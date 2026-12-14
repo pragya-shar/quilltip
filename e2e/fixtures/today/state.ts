@@ -4,6 +4,9 @@ import {
   readAnchor,
   shorterOpeningsOf,
 } from '../../../convex/lib/todayOpening'
+import type { FunctionArgs, FunctionReturnType } from 'convex/server'
+import type { api } from '../../../convex/_generated/api'
+import type { Id } from '../../../convex/_generated/dataModel'
 import { answerFixtureQuery } from '../../../scripts/perf/convex-fixture'
 import type { TodayData, TodayResult } from '../../../components/today/types'
 
@@ -16,12 +19,14 @@ import type { TodayData, TodayResult } from '../../../components/today/types'
  * - `auth`: signed-out (default), signed-in, loading (never answers).
  * - `draft`: none (default) or some: the signed-in person's latest draft.
  * - `latest`: none (default), some, long (a long name and title) or error:
- *   the followed writer's article. An article in the query's `exclude` is
- *   never the answer.
- * - `tips`: none (default), one, many (three), long (a long title) or error:
- *   the writer's tips not thanked. The newest is at `TIPS_AT`.
+ *   the followed writers' newest article, and an earlier one by another
+ *   writer. An article in the query's `exclude` is never the answer.
+ * - `tips`: none (default), one, many (three), long (a long title),
+ *   unpublished (its article has no link now) or error: the writer's tips
+ *   not thanked. The newest is at `TIPS_AT`. Balance lists them.
  * - `slow`: the name of one row's query that answers 5 s late (`latest`,
- *   `draft` or `tips`).
+ *   `draft` or `tips`). `todayLive(row, value)`: that row's answer changes
+ *   now, on every open page.
  * - `delay`: ms before auth answers, like a slow backend (300).
  * - `title`: long, a title of three lines at 390 and 360 (four at 320).
  * - `arrive`: load (default) or client: Today is drawn only after the page
@@ -68,19 +73,30 @@ export type RowAnswer =
   | { status: 'success'; data: unknown }
   | { status: 'error'; error: Error }
 
-const DRAFT = {
-  id: 'draftfixture0001',
+type Draft = FunctionReturnType<typeof api.today.latestDraft>
+type Latest = FunctionReturnType<typeof api.today.followedNew>
+type Pending = FunctionReturnType<typeof api.thanks.pending>
+
+const DRAFT: NonNullable<Draft> = {
+  id: 'draftfixture0001' as Id<'articles'>,
   title: 'The year I stopped buying books',
   words: 812,
 }
 /** When the newest tip of the fixture's writer came. */
 export const TIPS_AT = FIXTURE_NOW
-const LATEST = {
-  articleId: 'latestfixture0001',
+const LATEST: NonNullable<Latest> = {
+  articleId: 'latestfixture0001' as Id<'articles'>,
   title: 'What the river kept',
   href: '/tomas_rivera/what-the-river-kept',
   publishedAt: FIXTURE_NOW,
-  writer: { name: 'Tomás Rivera', username: 'tomas_rivera', avatar: null },
+  writer: { name: 'Tomás Rivera', username: 'tomas_rivera' },
+}
+const EARLIER: NonNullable<Latest> = {
+  articleId: 'earlierfixture001' as Id<'articles'>,
+  title: 'Notes on a lighthouse',
+  href: '/noor/notes-on-a-lighthouse',
+  publishedAt: FIXTURE_NOW - 24 * 60 * 60 * 1000,
+  writer: { name: 'Noor Haddad', username: 'noor' },
 }
 
 /** What a signed-in row's query answers, and how late. */
@@ -103,7 +119,7 @@ export function answerRow(
       after,
       answer: { status: 'error', error: new Error(`[fixture] ${name}`) },
     }
-  const success = (data: unknown) => ({
+  const success = (data: Draft | Latest | Pending) => ({
     after,
     answer: { status: 'success' as const, data },
   })
@@ -117,21 +133,23 @@ export function answerRow(
             newestAt: TIPS_AT,
             article: {
               title: value === 'long' ? WORST.longTitle : 'A field of rye',
-              href: '/reader/a-field-of-rye',
+              href: value === 'unpublished' ? null : '/reader/a-field-of-rye',
             },
           }
     )
-  const { exclude } = args as { exclude: string[] }
-  if (!value || value === 'none' || exclude.includes(LATEST.articleId))
-    return success(null)
+  const { exclude } = args as FunctionArgs<typeof api.today.followedNew>
+  if (!value || value === 'none') return success(null)
+  const newest = [LATEST, EARLIER].find(
+    ({ articleId }) => !exclude?.includes(articleId)
+  )
   return success(
-    value === 'long'
+    value === 'long' && newest
       ? {
-          ...LATEST,
+          ...newest,
           title: WORST.longTitle,
-          writer: { ...LATEST.writer, name: 'Wilhelmina-Alexandra Okonkwo' },
+          writer: { ...newest.writer, name: 'Wilhelmina-Alexandra Okonkwo' },
         }
-      : LATEST
+      : (newest ?? null)
   )
 }
 

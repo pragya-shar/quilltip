@@ -35,12 +35,16 @@ declare global {
 const query = new URLSearchParams(location.search)
 // `?writer=`: the writer's name in other lengths. `longest` has the longest
 // first name a tip's words show (20 letters), `over` one past it (24
-// letters, shown as "the writer"), `one` a one-letter name.
+// letters, shown as "the writer"), `one` a one-letter name, `fifty` the
+// longest name a writer can have (50 characters), `arabic` a right-to-left
+// one.
 const WRITER_NAMES: Record<string, string> = {
   long: 'Bartholomew Reyes',
   longest: 'Wolfgangalexandrovic Reyes',
   over: 'Wolfgangalexandrovichius Reyes',
   one: 'Q',
+  fifty: 'Wolfgangalexandrovic Featherstonhaugh-Cholmondeley',
+  arabic: 'ليلى أحمد منصور',
 }
 const writerName = WRITER_NAMES[query.get('writer') ?? '']
 const articleFixture = writerName

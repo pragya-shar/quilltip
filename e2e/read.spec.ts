@@ -630,6 +630,9 @@ test.describe('Follow on the receipt', () => {
         starts.push(range.getBoundingClientRect().left)
       }
       return {
+        words: [...el.querySelectorAll(':scope > span')]
+          .filter(shown)
+          .map((span) => (span as HTMLElement).innerText.trim()),
         marks: [...el.querySelectorAll('svg')]
           .filter(shown)
           .map((svg) =>
@@ -656,10 +659,14 @@ test.describe('Follow on the receipt', () => {
       const before = await label(button)
       const box = await button.boundingBox()
       expect(before.marks).toEqual(['add'])
+      expect(before.words).toEqual([
+        `Follow ${query ? 'Wolfgangalexandrovic' : 'Tomás'}`,
+      ])
       await press(page, button)
       await expect(button).toHaveAccessibleName(/^Following /)
       const after = await label(button)
       expect(after.marks).toEqual(['done'])
+      expect(after.words).toEqual(['Following'])
       expect(after.start).toBe(before.start)
       expect(await button.boundingBox()).toEqual(box)
     })
@@ -716,8 +723,81 @@ test.describe('Follow on the receipt', () => {
     await expect(following(sheet)).toHaveCount(0)
   })
 
+  for (const code of ['NOT_SIGNED_IN', 'FOLLOW_SELF', 'WRITER_NOT_FOUND'])
+    test(`a tap the server refuses goes back, and nothing says it was kept (${code})`, async ({
+      page,
+    }) => {
+      const sheet = await receipt(page, `&follow=${code}`)
+      const button = follow(sheet)
+      await sheetAtRest(button)
+      const box = await button.boundingBox()
+      await press(page, button)
+      await expect(
+        page.getByText('Not following Tomás. Try again.')
+      ).toBeVisible()
+      await expect(button).toBeVisible()
+      expect(await button.boundingBox()).toEqual(box)
+      await expect(
+        sheet.getByRole('status').filter({ hasText: /follow/i })
+      ).toHaveCount(0)
+    })
+
+  /** The fixture's Follow: what the server does while the receipt is open. */
+  const followServer = (page: Page, act: 'answer' | 'failRead' | 'signOut') =>
+    page.evaluate(
+      (act) =>
+        (window as unknown as { follow: Record<string, () => void> }).follow[
+          act
+        ]!(),
+      act
+    )
+
+  test('with no answer for 8 s the follow stays, and is said to be not saved yet', async ({
+    page,
+  }) => {
+    const sheet = await receipt(page, '&follow=slow')
+    await press(page, follow(sheet))
+    await expect(following(sheet)).toBeVisible()
+    const late = sheet
+      .getByRole('status')
+      .filter({ hasText: 'Not saved yet. Quilltip keeps trying.' })
+    await expect(late).toHaveCount(0)
+    await expect(late).toHaveCount(1, { timeout: 10_000 })
+    await expect(following(sheet)).toBeVisible()
+    await followServer(page, 'answer')
+    await expect(late).toHaveCount(0)
+    await expect(following(sheet)).toBeVisible()
+  })
+
+  for (const [name, act] of [
+    ['the read fails', 'failRead'],
+    ['the reader is signed out', 'signOut'],
+  ] as const)
+    test(`when ${name} the button goes and the link beside it stays where it was`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 568 })
+      const sheet = await receipt(page)
+      const slot = sheet.locator('.qt-receipt__follow')
+      const more = sheet.getByRole('link', { name: 'More from Tomás' })
+      await sheetAtRest(more)
+      const link = await more.boundingBox()
+      const held = await slot.boundingBox()
+      await followServer(page, act)
+      await expect(follow(sheet)).toHaveCount(0)
+      await expect(slot).toBeHidden()
+      expect(await more.boundingBox()).toEqual(link)
+      expect(await slot.boundingBox()).toEqual(held)
+      // Not reached by key, and its status region is still there.
+      await slot.evaluate((el) => (el as HTMLElement).focus())
+      await expect(slot).not.toBeFocused()
+      await expect(
+        sheet.locator('.qt-receipt__next [role="status"]')
+      ).toHaveText('')
+    })
+
   test('at the limit the reader is told why', async ({ page }) => {
-    const sheet = await receipt(page, '&follow=limit')
+    const sheet = await receipt(page, '&follow=FOLLOW_LIMIT')
     await press(page, follow(sheet))
     await expect(
       page.getByText(
@@ -1094,7 +1174,7 @@ test.describe('the receipt on a short screen', () => {
         sheet.evaluate((el) =>
           [...el.querySelectorAll('a, button, dl, p')].map((each) => {
             const { x, y, width, height } = each.getBoundingClientRect()
-            return [x, y, width, height].map(Math.round)
+            return [x, y, width, height]
           })
         )
       const before = await places()
@@ -1112,7 +1192,76 @@ test.describe('the receipt on a short screen', () => {
       expect(await places()).toEqual(before)
     })
 
-  test('at twice the text size the facts can still be read', async ({
+  for (const size of [
+    { width: 320, height: 568 },
+    { width: 390, height: 844 },
+    { width: 900, height: 600 },
+  ])
+    for (const scale of [100, 200])
+      for (const [writer, words] of [
+        ['usual', 'the usual name'],
+        ['fifty', 'a name of 50 characters'],
+        ['arabic', 'an Arabic name'],
+      ] as const)
+        test(`at ${size.width} by ${size.height} and ${scale}% text every step and the last fact can be reached (${words})`, async ({
+          page,
+        }) => {
+          await page.setViewportSize(size)
+          await page.addInitScript((scale) => {
+            document.addEventListener('DOMContentLoaded', () => {
+              document.documentElement.style.fontSize = `${scale}%`
+            })
+          }, scale)
+          const sheet = await shortReceipt(
+            page,
+            `&writer=${writer}&supporter=1`
+          )
+          await expect(sheet.getByText(/first supporter/)).toBeVisible()
+          const missed = await sheet.evaluate((el) => {
+            const facts = [
+              ...el.querySelectorAll<HTMLElement>('.qt-receipt__row dd'),
+            ].filter((fact) => fact.offsetHeight > 0)
+            const steps = {
+              Follow: el.querySelector('.qt-receipt__follow'),
+              'More from': el.querySelector('.qt-receipt__next a'),
+              'the last fact': facts.at(-1),
+            }
+            return Object.entries(steps).flatMap(([name, step]) => {
+              if (!step) return [`${name}: not there`]
+              step.scrollIntoView({ block: 'center' })
+              const { left, top, width, height } = step.getBoundingClientRect()
+              const at = document.elementFromPoint(
+                left + width / 2,
+                top + height / 2
+              )
+              return step.contains(at)
+                ? []
+                : [`${name}: under ${at?.className}`]
+            })
+          })
+          expect(missed).toEqual([])
+          // Pinned as one block, or not at all; pinned, it leaves the receipt
+          // room above it.
+          const foot = await sheet
+            .locator('.qt-receipt__foot')
+            .evaluate((el) => {
+              const body = el.closest('.qt-modal__body')!
+              const rem = parseFloat(
+                getComputedStyle(document.documentElement).fontSize
+              )
+              return {
+                pinned: getComputedStyle(el).position === 'sticky',
+                inside: [...el.querySelectorAll('*')].filter(
+                  (each) => getComputedStyle(each).position === 'sticky'
+                ).length,
+                room: (body.clientHeight - el.clientHeight) / rem,
+              }
+            })
+          expect(foot.inside).toBe(0)
+          expect(foot.pinned).toBe(foot.room >= 6)
+        })
+
+  test('at twice the text size both buttons stay inside the sheet', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 320, height: 568 })
@@ -1120,14 +1269,19 @@ test.describe('the receipt on a short screen', () => {
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '200%'
     })
-    const fact = sheet.getByRole('definition').first()
-    await fact.evaluate((el) => el.scrollIntoView({ block: 'start' }))
-    expect(
-      await fact.evaluate((el) => {
-        const { left, top } = el.getBoundingClientRect()
-        return el.contains(document.elementFromPoint(left + 4, top + 12))
-      })
-    ).toBe(true)
+    const { right, buttons, sideways } = await sheet.evaluate((el) => {
+      const body = el.querySelector('.qt-modal__body')!
+      return {
+        right: el.getBoundingClientRect().right,
+        sideways: body.scrollWidth - body.clientWidth,
+        buttons: [...el.querySelectorAll('.qt-receipt__actions button')].map(
+          (button) => button.getBoundingClientRect().right
+        ),
+      }
+    })
+    expect(buttons).toHaveLength(2)
+    for (const edge of buttons) expect(edge).toBeLessThanOrEqual(right)
+    expect(sideways).toBeLessThanOrEqual(0)
   })
 })
 
@@ -1207,7 +1361,7 @@ for (const line of [false, true]) {
       sheet.evaluate((el) =>
         [...el.querySelectorAll('a, button, dl')].map((each) => {
           const { x, y, width, height } = each.getBoundingClientRect()
-          return [x, y, width, height].map(Math.round)
+          return [x, y, width, height]
         })
       )
     const before = await places()

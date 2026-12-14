@@ -3,7 +3,14 @@
 // fails); mutations are
 // recorded by the fixture server, so the spec can see what was saved.
 import { useSyncExternalStore } from 'react'
-import { getFunctionName, type FunctionReference } from 'convex/server'
+import { ConvexError } from 'convex/values'
+import {
+  getFunctionName,
+  type FunctionReference,
+  type FunctionReturnType,
+} from 'convex/server'
+import type { api } from '../../../convex/_generated/api'
+import { paymentsStore } from '../../../lib/payments/store'
 import { ARTICLE } from './article'
 
 const params = new URLSearchParams(location.search)
@@ -94,30 +101,62 @@ const allHeat = {
 }
 
 // `follow=`: what the reader's follow of the writer answers. `on`: already
-// following. `limit`: a new follow is refused, the reader is at the limit.
-// `refused`: every change fails. `own`: the reader is the writer. `unread`:
-// the read fails. `silent`: the read never answers.
+// following. `own`: the reader is the writer. `unread`: the read fails.
+// `silent`: the read never answers. `refused`: every change fails, with no
+// code. A code of `follows.set`: a change is refused with it. `slow`: a
+// change waits for `follow.answer()`. `follow.failRead()`: the read fails
+// from now on; `follow.signOut()`: the reader signed out elsewhere.
+type FollowSet = FunctionReturnType<typeof api.follows.set>
+type FollowState = FunctionReturnType<typeof api.follows.state>
 const follow = params.get('follow')
-let following = follow === 'on'
+const FOLLOWING: FollowState = { following: true }
+const NOT_FOLLOWING: FollowState = { following: false }
+let followed = follow === 'on' ? FOLLOWING : NOT_FOLLOWING
+let unread = follow === 'unread'
 const followListeners = new Set<() => void>()
+const tellFollow = () => followListeners.forEach((listener) => listener())
 const subscribeFollow = (listener: () => void) => {
   followListeners.add(listener)
   return () => {
     followListeners.delete(listener)
   }
 }
-/** What `follows.set` does, as convex/follows.ts: the answer, or a coded
- * refusal. The read changes before the mutation resolves, as the live
- * client orders them. */
-function setFollow(on: boolean) {
-  if (follow === 'refused') throw new Error('[fixture] follows:set: refused')
-  if (on && follow === 'limit')
-    throw Object.assign(new Error('refused'), {
-      data: { code: 'FOLLOW_LIMIT', message: 'You can follow at most 200.' },
-    })
-  following = on
-  followListeners.forEach((listener) => listener())
-  return { following }
+const heldFollows: Array<() => void> = []
+Object.assign(window, {
+  follow: {
+    answer: () => heldFollows.shift()?.(),
+    failRead: () => {
+      unread = true
+      tellFollow()
+    },
+    signOut: () => {
+      session = null
+      settleStore()
+    },
+  },
+})
+/** Refused whether the reader starts to follow or stops; the others are
+ * refusals of a start (convex/follows.ts). */
+const REFUSED_BOTH_WAYS = ['NOT_SIGNED_IN', 'FOLLOW_SELF']
+/** What `follows.set` does: its answer, or a coded refusal. As the live
+ * client orders it, the mutation resolves and then the read changes, in one
+ * task. */
+async function setFollow(on: boolean): Promise<FollowSet> {
+  if (follow === 'slow')
+    await new Promise<void>((resolve) => heldFollows.push(resolve))
+  if (follow === 'refused') throw new Error('[CONVEX] Server Error')
+  if (
+    follow &&
+    /^[A-Z_]+$/.test(follow) &&
+    (on || REFUSED_BOTH_WAYS.includes(follow))
+  )
+    throw new ConvexError({ code: follow, message: `[fixture] ${follow}` })
+  return new Promise((resolve) => {
+    const answer = on ? FOLLOWING : NOT_FOLLOWING
+    resolve(answer)
+    followed = answer
+    tellFollow()
+  })
 }
 
 type QueryAnswer =
@@ -138,23 +177,25 @@ export function useQuery_experimental({
   args: unknown
   throwOnError?: boolean
 }): QueryAnswer {
-  const on = useSyncExternalStore(
+  const state = useSyncExternalStore(
     subscribeFollow,
-    () => following,
-    () => following
+    () => followed,
+    () => followed
+  )
+  const failed = useSyncExternalStore(
+    subscribeFollow,
+    () => unread,
+    () => unread
   )
   if (args === 'skip') return { status: 'pending' }
   switch (getFunctionName(query)) {
     case 'users:getCurrentUser':
-      return {
-        status: 'success',
-        data: follow === 'own' ? { ...ME, _id: ARTICLE.author.id } : ME,
-      }
+      return { status: 'success', data: ME }
     case 'follows:state':
       if (follow === 'silent') return { status: 'pending' }
-      if (follow === 'unread')
+      if (failed)
         return { status: 'error', error: new Error('[fixture] follows:state') }
-      return { status: 'success', data: { following: on } }
+      return { status: 'success', data: state }
     default:
       return { status: 'pending' }
   }
@@ -247,15 +288,26 @@ export function useMutation(ref: FunctionReference<'mutation'>) {
 // until `?auth=delay-<ms>` has passed, as the payments fixture's reading.
 const signedIn = params.get('pay') !== 'signed-out'
 const AUTH = { isLoading: false, isAuthenticated: signedIn }
+// As the shell keeps it (components/payments/PaymentsShell): whose session
+// this browser holds. The fixture has no deployment, so no session token:
+// the store reads the reader's pair from here.
+let session: string | null = signedIn
+  ? `${follow === 'own' ? ARTICLE.author.id : ME._id}|fixture-session`
+  : null
+paymentsStore.readSession = () => paymentsStore.setSession(session)
+const settleStore = () =>
+  paymentsStore.set({ auth: session ? 'signed-in' : 'signed-out', session })
 const LOADING = { isLoading: true, isAuthenticated: false }
 const authDelay = Number(
   /^delay-(\d+)$/.exec(params.get('auth') ?? '')?.[1] ?? 0
 )
 let authAnswered = authDelay === 0
+if (authAnswered) settleStore()
 const authListeners = new Set<() => void>()
 if (!authAnswered)
   setTimeout(() => {
     authAnswered = true
+    settleStore()
     authListeners.forEach((listener) => listener())
   }, authDelay)
 const subscribeAuth = (listener: () => void) => {
@@ -273,18 +325,24 @@ export const useConvexAuth = () =>
 
 /**
  * The reader's supporter number, as the server answers it (or does not):
- * `?supporter=<n>` that number, `none` no number, `error` a refusal, `throw`
+ * `?supporter=<n>` that number (a whole one, 1 to 2,000), `none` no number, `error` a refusal, `throw`
  * a client that throws at once, `slow` no answer until the spec calls
  * `supporter.answer(n)`. `supporter.calls` is what was asked.
  */
 const supporterMode = params.get('supporter')
+type Mine = FunctionReturnType<typeof api.supporters.mine>
+const mineOf = (number: number): Mine => {
+  if (!Number.isInteger(number) || number < 1 || number > 2_000)
+    throw new Error(`[fixture] no supporter has the number ${number}`)
+  return { number }
+}
 const supporter = {
   calls: [] as Array<{ name: string; args: unknown }>,
   answer: (_number: number) => {},
 }
 Object.assign(window, { supporter })
 const client = {
-  query: (ref: FunctionReference<'query'>, args: unknown) => {
+  query: (ref: FunctionReference<'query'>, args: unknown): Promise<Mine> => {
     supporter.calls.push({ name: getFunctionName(ref), args })
     if (supporterMode === 'throw')
       throw new Error('[fixture] the client is closed')
@@ -292,10 +350,10 @@ const client = {
       return Promise.reject(new Error('[fixture] supporters.mine refused'))
     if (supporterMode === 'slow')
       return new Promise((resolve) => {
-        supporter.answer = (number) => resolve({ number })
+        supporter.answer = (number) => resolve(mineOf(number))
       })
     return Promise.resolve(
-      supporterMode === 'none' ? null : { number: Number(supporterMode) }
+      supporterMode === 'none' ? null : mineOf(Number(supporterMode))
     )
   },
 }

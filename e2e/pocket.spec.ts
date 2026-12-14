@@ -1672,18 +1672,19 @@ test.describe('thanks', () => {
     ).toBeVisible()
   })
 
-  for (const [thanker, words] of [
+  for (const [writer, words] of [
     ['Wolfgangalexandrovic Reyes', 'Wolfgangalexandrovic thanked you'],
     ['Wolfgangalexandrovichius Reyes', 'The writer thanked you'],
     ['', 'The writer thanked you'],
+    ['ليلى أحمد منصور', 'ليلى thanked you'],
   ] as const) {
-    test(`a thanks fits a 320 wide row (${thanker || 'no name'})`, async ({
+    test(`a thanks fits a 320 wide row (${writer || 'the writer’s account is gone'})`, async ({
       page,
     }) => {
       test.skip(wide(), 'phone widths')
       await page.setViewportSize({ width: 320, height: 568 })
       await page.goto(
-        `/pocket?scenario=ready&thanks=said&thanker=${encodeURIComponent(thanker)}`
+        `/pocket?scenario=ready&thanks=said&writer=${encodeURIComponent(writer)}`
       )
       await expect(row(page, 'reader', 1)).toContainText(words)
       const overflow = await horizontalOverflow(page)
@@ -1707,11 +1708,208 @@ test.describe('thanks', () => {
       ).toBeVisible()
       const known = await heights(page, 'writer')
       await page.goto(`/pocket?scenario=ready&thanks=${mode}`)
+      if (mode === 'loading') {
+        // The tips wait for their thanks, and for a second at most.
+        await expect(
+          page.getByRole('group', { name: 'Loading your activity' })
+        ).toBeVisible()
+      }
       await expect(row(page, 'writer', 1)).toBeVisible()
       await expect(page.getByText(/thank/i)).toHaveCount(0)
       expect(await heights(page, 'writer')).toEqual(known)
     })
   }
+})
+
+test.describe('thanks that come late', () => {
+  type Server = {
+    answerThanksRead: () => void
+    answerThanks: () => void
+    answerReader: () => void
+    thankNow: (id: string) => void
+    leaveOut: (id: string) => void
+    thanksSaid: string[]
+  }
+  const server = (
+    page: Page,
+    act: Exclude<keyof Server, 'thanksSaid'>,
+    id = ''
+  ) =>
+    page.evaluate(
+      ([act, id]) =>
+        (window as unknown as Record<string, (id: string) => void>)[act]!(id),
+      [act, id] as const
+    )
+  const said = (page: Page) =>
+    page.evaluate(() => (window as unknown as Server).thanksSaid)
+  const sent = (page: Page, n = 1) =>
+    page.locator('[data-role="reader"] > li').nth(n - 1)
+  const received = (page: Page, n = 1) =>
+    page.locator('[data-role="writer"] > li').nth(n - 1)
+  const NEWS = 'Wen thanked you.'
+  /** Where everything in the receipt is, not rounded. */
+  const places = (receipt: Locator) =>
+    receipt.evaluate((el) =>
+      [...el.querySelectorAll('a, button, dl, dl > div, h2')].map((each) => {
+        const { x, y, width, height } = each.getBoundingClientRect()
+        return [x, y, width, height]
+      })
+    )
+
+  test('tips wait a second for their thanks, then show; a late one adds its line and is said', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&thanks=held')
+    const news = page.locator('.qt-pocket__activity > [role="status"]')
+    // There and empty from the first frame.
+    await expect(news).toHaveText('')
+    await expect(
+      page.getByRole('group', { name: 'Loading your activity' })
+    ).toBeVisible()
+    await expect(sent(page)).toBeVisible()
+    await expect(sent(page)).not.toContainText('thanked you')
+    await server(page, 'answerThanksRead')
+    await expect(sent(page)).toContainText('Wen thanked you')
+    await expect(news).toHaveText(NEWS)
+    await expect(news).toHaveCount(1)
+  })
+
+  test('what was known at the first render is not said', async ({ page }) => {
+    await page.goto('/pocket?scenario=ready&thanks=said')
+    await expect(sent(page)).toContainText('Wen thanked you')
+    await page.waitForTimeout(300)
+    await expect(
+      page.locator('.qt-pocket__activity > [role="status"]')
+    ).toHaveText('')
+  })
+
+  test('a thanks said while the balance is open is said once, on its tip', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready')
+    await expect(sent(page)).toBeVisible()
+    await server(page, 'thankNow', 'reader-1')
+    await expect(sent(page)).toContainText('Wen thanked you')
+    await expect(sent(page, 2)).not.toContainText('thanked you')
+    await expect(
+      page.locator('.qt-pocket__activity > [role="status"]')
+    ).toHaveText(NEWS)
+  })
+
+  test('a thanks the server no longer answers for goes, and does not come back', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&thanks=said')
+    await expect(sent(page)).toContainText('Wen thanked you')
+    await server(page, 'leaveOut', 'reader-1')
+    await expect(sent(page)).not.toContainText('thanked you')
+    await press(sent(page).getByRole('button', { name: /^Wen/ }))
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText('Writer’s share')
+    await expect(receipt.getByText(/thanked you/)).toHaveCount(0)
+  })
+
+  test('the receipt takes the thanks the list has, with no line held', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready')
+    await press(sent(page).getByRole('button', { name: /^Wen/ }))
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText('Writer’s share')
+    await expect(receipt.locator('.qt-pocket__thanker')).toHaveCount(0)
+    await page.goto('/pocket?scenario=ready&thanks=said')
+    await press(sent(page).getByRole('button', { name: /^Wen/ }))
+    await expect(receipt.getByText(NEWS)).toBeVisible()
+    await page.waitForTimeout(300)
+    await expect(
+      receipt.locator('[role="status"]').filter({ hasText: 'thanked' })
+    ).toHaveCount(0)
+  })
+
+  test('a receipt opened before the answer holds its line: the thanks moves nothing and is said', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&thanks=held')
+    await press(sent(page).getByRole('button', { name: /^Wen/ }))
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText('Writer’s share')
+    await settled(page)
+    const line = receipt.locator('.qt-pocket__thanker')
+    await expect(line).toHaveText('')
+    const before = await places(receipt)
+    await server(page, 'answerThanksRead')
+    await expect(line).toHaveText(NEWS)
+    await expect(
+      receipt.getByRole('status').filter({ hasText: NEWS })
+    ).toHaveCount(1)
+    expect(await places(receipt)).toEqual(before)
+  })
+
+  for (const width of [320, 340, 390])
+    test(`a late first-supporter line moves nothing at ${width}`, async ({
+      page,
+    }) => {
+      test.skip(wide(), 'phone widths')
+      await page.setViewportSize({ width, height: 844 })
+      await page.goto('/pocket?scenario=ready&supporter=slow')
+      await press(sent(page).getByRole('button', { name: /^Wen/ }))
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      await expect(receipt).toContainText('Writer’s share')
+      await settled(page)
+      const line = receipt.locator('.qt-supporter [role="status"]')
+      await expect(line).toHaveText('')
+      const before = await places(receipt)
+      await page.evaluate(() =>
+        (
+          window as unknown as { answerSupporter: (n: number) => void }
+        ).answerSupporter(1)
+      )
+      await expect(line).toHaveText(
+        'You’re the first supporter of this article.'
+      )
+      expect(await places(receipt)).toEqual(before)
+    })
+
+  test('a press in the list shows in its receipt while it is on its way, and is sent once', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&role=writer&thanks=slow')
+    await press(received(page).getByRole('button', { name: /^Say thanks/ }))
+    await press(received(page).getByRole('button', { name: /^A reader/ }))
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    const thanked = receipt.getByRole('button', { name: /^Thanked/ })
+    await expect(thanked).toHaveAttribute('aria-disabled', 'true')
+    await settled(page)
+    await thanked.focus()
+    await page.keyboard.press('Enter')
+    expect(await said(page)).toEqual(['writer-1'])
+    // Eight seconds with no answer: it stays, and says so.
+    await expect(
+      receipt.getByText('Not saved yet. Quilltip keeps trying.')
+    ).toBeAttached({ timeout: 10_000 })
+    await expect(thanked).toHaveText('Thanked')
+    await server(page, 'answerThanks')
+    await expect(receipt.getByText(/Not saved yet/)).toHaveCount(0)
+    await expect(receipt.getByText('Thanked', { exact: true })).toBeVisible()
+    expect(await said(page)).toEqual(['writer-1'])
+  })
+
+  test('tips to you count as seen when they show, not when they loaded', async ({
+    page,
+  }) => {
+    const seen = () =>
+      page.evaluate(() => localStorage.getItem('quilltip:tips-seen:v1'))
+    await page.goto('/?scenario=ready&tips&hold=reader')
+    await press(page.getByRole('link', { name: /^A reader tipped/ }))
+    await expect(
+      pocket(page).getByRole('group', { name: 'Loading your activity' })
+    ).toBeVisible()
+    await page.waitForTimeout(1500)
+    expect(await seen()).toBeNull()
+    await server(page, 'answerReader')
+    await expect(received(page)).toBeInViewport()
+    await expect.poll(seen).toMatch(/^\{"person1":\d+\}$/)
+  })
 })
 
 test.describe('review cases', () => {

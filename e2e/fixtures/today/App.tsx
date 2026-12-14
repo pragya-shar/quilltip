@@ -8,6 +8,8 @@ import { SheetHost } from '../../../shell/SheetHost'
 import { ToastRegion } from '../../../system/components/ToastRegion'
 import { TodayView } from '../../../components/today/TodayView'
 import { paymentsStore } from '../../../lib/payments/store'
+import { PocketSourceContext } from '../../../lib/pocket/source'
+import { pocketSource } from './pocketSource'
 import { todayData, type FixtureState } from './state'
 
 /** The pair the server answered for, and the token's own. */
@@ -26,6 +28,8 @@ export function FixtureApp({ state }: { state: FixtureState }) {
   }, [])
   useEffect(() => {
     if (state.auth === 'loading') return
+    // No deployment, so no session token: the store reads the pair from here.
+    paymentsStore.readSession = () => {}
     const timer = setTimeout(
       () =>
         paymentsStore.set(
@@ -36,7 +40,7 @@ export function FixtureApp({ state }: { state: FixtureState }) {
                 owner: SESSION,
                 session: SESSION,
               }
-            : { auth: 'signed-out' }
+            : { auth: 'signed-out', session: null }
         ),
       state.delay
     )
@@ -60,16 +64,18 @@ export function FixtureApp({ state }: { state: FixtureState }) {
       : { auth: 'signed-out', available: null, status: 'unavailable' }
   return (
     <BalanceSourceContext.Provider value={() => balance}>
-      <AppShell
-        beside={
-          <>
-            <SheetHost />
-            <ToastRegion />
-          </>
-        }
-      >
-        {arrived ? <TodayView data={todayData(state)} /> : null}
-      </AppShell>
+      <PocketSourceContext.Provider value={pocketSource}>
+        <AppShell
+          beside={
+            <>
+              <SheetHost />
+              <ToastRegion />
+            </>
+          }
+        >
+          {arrived ? <TodayView data={todayData(state)} /> : null}
+        </AppShell>
+      </PocketSourceContext.Provider>
     </BalanceSourceContext.Provider>
   )
 }

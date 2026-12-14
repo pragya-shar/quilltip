@@ -11,7 +11,8 @@ import type {
  * - `tips`: ready (default: four tips), empty, unavailable;
  * - `you`: named (default), unnamed, or picture (a picture, no name);
  * - `thanks`: none (default), said (the first tip's writer thanked the
- *   reader), unnamed (thanked, with no writer's name in the answer);
+ *   reader), unnamed (thanked, with no writer's name in the answer).
+ *   `thankNow()`: the first tip's writer thanks the reader now;
  * - `kept`: ready (default), more (a second page after "Show more"),
  *   empty, unavailable, throw (the account's query throws while rendering,
  *   until the page sets `window.__shelfKeptFails = false`);

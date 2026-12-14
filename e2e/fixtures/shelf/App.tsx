@@ -29,6 +29,17 @@ import {
  */
 export function FixtureApp({ state }: { state: ShelfState }) {
   const source = useMemo((): ShelfSource => {
+    const before = tipsView(state)
+    const after = tipsView({ ...state, thanks: 'said' })
+    let tips = before
+    const tipListeners = new Set<() => void>()
+    if (typeof window !== 'undefined')
+      Object.assign(window, {
+        thankNow: () => {
+          tips = after
+          tipListeners.forEach((listener) => listener())
+        },
+      })
     // Kept lines the page can remove and restore, as the account would.
     let kept = state.kept === 'empty' ? [] : fixtureKept(state)
     let morePages = state.kept === 'more'
@@ -53,7 +64,15 @@ export function FixtureApp({ state }: { state: ShelfState }) {
             ? 'signed-in'
             : 'signed-out'
       },
-      useTips: () => tipsView(state),
+      useTips: () =>
+        useSyncExternalStore(
+          (listener) => {
+            tipListeners.add(listener)
+            return () => tipListeners.delete(listener)
+          },
+          () => tips,
+          () => before
+        ),
       useKept: (signedIn): KeptView => {
         const items = useSyncExternalStore(
           (l) => {
