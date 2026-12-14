@@ -1076,8 +1076,9 @@ describe('a recount', () => {
     })
   })
 
-  // Cents that differ from before the split with one contract. Each corrected token then wrote the one total, so the last one,
-  // here the token with no claim record, left it at 0.
+  // Cents that differ from before the split with one contract: each corrected
+  // token then wrote the one total, so the last one, here the token with no
+  // claim record, left it at 0.
   it('a correction with one contract keeps the cents of a token that is not configured apart', async () => {
     const w = await world(['xlm'])
     await w.tip('xlm', 10)
