@@ -13,13 +13,13 @@
  *   every guard.
  * - Without `--step`: the report on all steps. With it: a dry run of that step
  *   and the confirmation value a send must repeat.
- * - Exit code 3 when the chain is not as the expectation file says.
+ * - Exit code 3 when the report names anything that stands in the way.
+ * - Every file must be the file itself, not a symbolic link.
  */
-import { readFileSync } from 'fs'
-
-import { Refusal } from './upgrade-v2/errors'
 import { STEPS, type StepName } from './upgrade-v2/expect'
-import { realDeps, report, runStep, type Deps } from './upgrade-v2/run'
+import { readInput, readJson } from './upgrade-v2/files'
+import { report } from './upgrade-v2/report'
+import { realDeps, runStep, type Deps } from './upgrade-v2/run'
 
 export const USAGE = `Usage: bun scripts/contracts/upgrade-v2-testnet.ts --expect <file> --log <file> [options]
 
@@ -48,14 +48,6 @@ function parseArgs(argv: string[]): Map<string, string> {
   return values
 }
 
-function readJson(path: string, what: string): unknown {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'))
-  } catch {
-    throw new Refusal('BAD_FILE', `${what} is not a readable JSON file`)
-  }
-}
-
 export async function main(
   argv: string[],
   env: Record<string, string | undefined> = process.env,
@@ -68,7 +60,9 @@ export async function main(
     env,
     expect: readJson(values.get('expect')!, 'the expectation file'),
     logPath: values.get('log')!,
-    ...(wasmPath ? { wasm: new Uint8Array(readFileSync(wasmPath)) } : {}),
+    ...(wasmPath
+      ? { wasm: new Uint8Array(readInput(wasmPath, 'the Wasm file')) }
+      : {}),
     deps,
   }
   const step = values.get('step')

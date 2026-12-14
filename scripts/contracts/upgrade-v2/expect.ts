@@ -19,6 +19,7 @@ export const STEPS = [
   'revoke',
 ] as const
 export type StepName = (typeof STEPS)[number]
+export const WAY_BACK: StepName[] = ['rollback-code', 'revoke']
 
 type Check = (value: unknown) => boolean
 type Fields = { [name: string]: Check | Fields }
@@ -33,10 +34,19 @@ const contract: Check = (value) =>
   typeof value === 'string' && StrKey.isValidContract(value)
 const hash = matches(/^[0-9a-f]{64}$/)
 const sequence = matches(/^(0|[1-9][0-9]{0,18})$/)
-const stroops = matches(/^[1-9][0-9]{0,18}$/)
+const INT64_MAX = BigInt('9223372036854775807')
+const UINT32_MAX = 4_294_967_295
+const stroopsTo =
+  (most: bigint): Check =>
+  (value) =>
+    matches(/^[1-9][0-9]{0,18}$/)(value) && BigInt(value as string) <= most
+const stroops = stroopsTo(INT64_MAX)
 const text = matches(/^[\x20-\x7e]{1,200}$/)
 const count: Check = (value) =>
-  typeof value === 'number' && Number.isInteger(value) && value >= 0
+  typeof value === 'number' &&
+  Number.isInteger(value) &&
+  value >= 0 &&
+  value <= UINT32_MAX
 const oneOf =
   (...words: unknown[]): Check =>
   (value) =>
@@ -129,9 +139,20 @@ export type Expectation = {
     schemaVersion: number
     /** Tokens minted so far; more is fine, fewer is not. */
     tokenCount: number
+    /** The pause flag. A paused contract mints nothing. */
+    paused: boolean
   }
-  /** Fees in stroops: the inclusion bid, a ceiling per step, one for the run. */
-  fees: { inclusion: string; run: string; steps: Record<StepName, string> }
+  /**
+   * Fees in stroops: the inclusion bid, a ceiling per step, and one for all
+   * forward steps. The two steps of the way back have a ceiling of their own,
+   * which nothing spent on the way forward can use up.
+   */
+  fees: {
+    inclusion: string
+    forward: string
+    back: string
+    steps: Record<StepName, string>
+  }
 }
 
 const EXPECTATION: Fields = {
@@ -159,10 +180,12 @@ const EXPECTATION: Fields = {
     symbol: text,
     schemaVersion: count,
     tokenCount: count,
+    paused: oneOf(true, false),
   },
   fees: {
-    inclusion: stroops,
-    run: stroops,
+    inclusion: stroopsTo(BigInt(UINT32_MAX)),
+    forward: stroops,
+    back: stroops,
     steps: Object.fromEntries(STEPS.map((step) => [step, stroops])),
   },
 }

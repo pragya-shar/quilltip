@@ -266,10 +266,11 @@ is skipped when it is done, and is proven by a read:
 bun run contracts:upgrade-v2 --expect <file> --log <file outside the repo> --wasm <file>
 ```
 
-The command only reads and simulates. It prints the state of every step, the
-entries each call restores, its fee and the lifetimes; with `--step <name>`, the
-confirmation value of that step. A send needs a signer, which only a caller of
-`runStep` can give.
+The command only reads and simulates. It prints the state of every step, each
+call with its fee and its ledger keys beside the keys it may have, the lifetimes,
+and under `blockers` everything that stands in the way; the exit code is then 3.
+With `--step <name>` it prints the plan of that step and its confirmation value.
+A send needs a signer, which only a caller of `runStep` can give.
 
 - **One pair of codes.** The hash of the deployed code and of the new one are
   constants of the tool (`CODE_PINS`).
@@ -282,6 +283,17 @@ confirmation value of that step. A send needs a signer, which only a caller of
 - **The minter has its planned balance.** After the minter has paid a fee,
   `account`, `grant` and `extend-role` refuse until a new expectation file has
   the new balance. `revoke` does not look at it.
+- **The signer sees the planned envelope only.** `envelope.ts` lists the ledger
+  keys each step reads, writes and may restore. Another key, a missing one, or
+  any authorization but the one of the call itself refuses before the signature.
+- **Two budgets.** `fees.forward` and `fees.back` each count their own steps, so
+  the way forward cannot use up what the way back needs. The confirmation value
+  approves a step up to its ceiling; the printed fee is an estimate.
+- **Time.** An envelope can land for 120 seconds. The signer is not asked with
+  under 45 of them left, and nothing is sent with under 10.
+- **Files.** The four input files must not be symbolic links, and no JSON object
+  may name a field twice. A `.lock` file beside the log is never removed by
+  another run.
 
 ## Testnet deployment
 

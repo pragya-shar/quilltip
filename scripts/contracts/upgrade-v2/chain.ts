@@ -40,8 +40,8 @@ export type Entry = {
 export type Simulation = {
   raw: sdk.Api.RawSimulateTransactionResponse
   value: unknown
-  /** Ledger keys (base64) the transaction reads or writes. */
-  footprint: string[]
+  /** Ledger keys (base64) the transaction reads, and those it may write. */
+  footprint: { readOnly: string[]; readWrite: string[] }
   /** Ledger keys (base64) the transaction restores before it runs. */
   restores: string[]
 }
@@ -50,6 +50,16 @@ export type Outcome =
   | { status: 'success' | 'failed'; ledger: number; feeCharged: string }
   | { status: 'absent' }
   | { status: 'pending' }
+
+export type AccountState = {
+  balance: bigint
+  /** Promised to open offers. */
+  selling: bigint
+  /** Base reserves the account must keep. */
+  reserves: number
+  sequence: bigint
+  onlyMasterSigns: boolean
+}
 
 export type ContractInstance = {
   wasmHash: string
@@ -100,6 +110,9 @@ export const roleKeys = {
     roleEntryKey(contract, 'HasRole', address(holder), symbol(role)),
   count: (contract: string, role: string) =>
     roleEntryKey(contract, 'RoleAccountsCount', symbol(role)),
+  /** The role that administers a role. */
+  admin: (contract: string, role: string) =>
+    roleEntryKey(contract, 'RoleAdmin', symbol(role)),
   /** The first holder of a role. */
   member: (contract: string, role: string) =>
     roleEntryKey(
@@ -130,6 +143,25 @@ export function roleEntryName(
     .join(' ')
 }
 
+/** The ledger key of an entry, from what the entry itself says. */
+function keyOfEntry(data: xdr.LedgerEntryData): string | undefined {
+  if (data.type === 'account')
+    return xdr.LedgerKey.account(
+      new xdr.LedgerKeyAccount({ accountId: data.account.accountId })
+    ).toXDR('base64')
+  if (data.type === 'contractData') {
+    const { contract, key, durability } = data.contractData
+    return xdr.LedgerKey.contractData(
+      new xdr.LedgerKeyContractData({ contract, key, durability })
+    ).toXDR('base64')
+  }
+  if (data.type === 'contractCode')
+    return xdr.LedgerKey.contractCode(
+      new xdr.LedgerKeyContractCode({ hash: data.contractCode.hash })
+    ).toXDR('base64')
+  return undefined
+}
+
 /** A host error as its type and code only, never the server's own text. */
 function errorCode(text: string): string {
   const found = /Error\(([A-Za-z]{1,20}), (#?[A-Za-z0-9]{1,30})\)/.exec(text)
@@ -157,6 +189,12 @@ function closeTimeOf(value: unknown): number {
 
 const REREADS = 20
 
+export class Kept {
+  answers = new Map<string, { reply: Reply; ledger: number }>()
+  entries = new Map<string, Entry | undefined>()
+  ledger = 0
+}
+
 export class Chain {
   /**
    * No answer may be older than this ledger. It is the ledger of the last
@@ -167,7 +205,9 @@ export class Chain {
   constructor(
     readonly net: DeployNetwork,
     private readonly fetcher: Fetcher,
-    private readonly sleep: (ms: number) => Promise<void>
+    private readonly sleep: (ms: number) => Promise<void>,
+    /** For a report: the same question is asked once. */
+    private readonly kept?: Kept
   ) {}
 
   private async call<T>(method: string, params: unknown): Promise<T> {
@@ -184,12 +224,18 @@ export class Chain {
     method: string,
     params: unknown
   ): Promise<{ reply: Reply; ledger: number }> {
+    const question = JSON.stringify([method, params])
+    const known = this.kept?.answers.get(question)
+    if (known) return known
     for (let attempt = 0; ; attempt++) {
       const reply = await this.call<unknown>(method, params)
       if (!isObject(reply)) throw malformed(method)
       const ledger = reply.latestLedger
       if (!isCount(ledger)) throw malformed(method)
-      if (ledger >= this.floor) return { reply, ledger }
+      if (ledger >= this.floor) {
+        this.kept?.answers.set(question, { reply, ledger })
+        return { reply, ledger }
+      }
       if (attempt >= REREADS)
         throw new ReadFailed(
           `${method}: the server is behind ledger ${this.floor}`
@@ -200,6 +246,23 @@ export class Chain {
 
   /** The entries of these ledger keys, in order. */
   async entries(
+    keys: string[]
+  ): Promise<{ ledger: number; found: (Entry | undefined)[] }> {
+    const { kept } = this
+    if (!kept) return this.readEntries(keys)
+    const asked = keys.filter((key) => !kept.entries.has(key))
+    if (asked.length > 0) {
+      const { ledger, found } = await this.readEntries(asked)
+      kept.ledger = ledger
+      asked.forEach((key, index) => kept.entries.set(key, found[index]))
+    }
+    return {
+      ledger: kept.ledger,
+      found: keys.map((key) => kept.entries.get(key)),
+    }
+  }
+
+  private async readEntries(
     keys: string[]
   ): Promise<{ ledger: number; found: (Entry | undefined)[] }> {
     const method = 'getLedgerEntries'
@@ -221,8 +284,7 @@ export class Chain {
       } catch {
         throw malformed(method)
       }
-      if (data.type !== xdr.LedgerKey.fromXDR(entry.key, 'base64').type)
-        throw malformed(method)
+      if (keyOfEntry(data) !== entry.key) throw malformed(method)
       const liveUntil = entry.liveUntilLedgerSeq
       if (data.type === 'account') {
         byKey.set(entry.key, { data, ledger, remaining: 0 })
@@ -275,7 +337,9 @@ export class Chain {
   /** Ledgers left of a code entry whose bytes hash to its own name. */
   async code(
     wasmHash: string
-  ): Promise<{ remaining: number; bytes: number } | undefined> {
+  ): Promise<
+    { remaining: number; liveUntil?: number; bytes: number } | undefined
+  > {
     const entry = await this.entry(codeKey(wasmHash))
     if (!entry) return undefined
     if (entry.data.type !== 'contractCode')
@@ -283,21 +347,28 @@ export class Chain {
     const { code } = entry.data.contractCode
     if (sha256(code) !== wasmHash)
       throw new Refusal('PROOF', 'the code entry holds other bytes')
-    return { remaining: entry.remaining, bytes: code.length }
+    const { remaining, liveUntil } = entry
+    return { remaining, liveUntil, bytes: code.length }
   }
 
-  async account(
-    id: string
-  ): Promise<
-    { balance: bigint; sequence: bigint; onlyMasterSigns: boolean } | undefined
-  > {
+  async account(id: string): Promise<AccountState | undefined> {
     const entry = await this.entry(accountKey(id))
     if (!entry) return undefined
     if (entry.data.type !== 'account')
       throw new ReadFailed('the account entry is malformed')
-    const { balance, seqNum, signers, thresholds } = entry.data.account
+    const { balance, seqNum, signers, thresholds, numSubEntries, ext } =
+      entry.data.account
+    const more = ext.type === 'v1' ? ext.v1 : undefined
+    const sponsors = more?.ext.type === 'v2' ? more.ext.v2 : undefined
     return {
       balance,
+      selling: more?.liabilities.selling ?? BigInt(0),
+      // Two for the account itself, one for each entry it pays for.
+      reserves:
+        2 +
+        numSubEntries +
+        (sponsors?.numSponsoring ?? 0) -
+        (sponsors?.numSponsored ?? 0),
       sequence: BigInt(seqNum.toString()),
       onlyMasterSigns:
         signers.length === 0 && thresholds.toBytes().join() === '1,0,0,0',
@@ -349,34 +420,32 @@ export class Chain {
         reply.transactionData,
         'base64'
       )
+      if (data.resourceFee !== BigInt(reply.minResourceFee))
+        throw malformed(method)
       const { readOnly, readWrite } = data.resources.footprint
       const archived =
         data.ext.type === 'resourceExt'
           ? data.ext.resourceExt.archivedSorobanEntries
           : []
-      for (const entry of auth) {
-        const { credentials } = xdr.SorobanAuthorizationEntry.fromXDR(
-          entry,
-          'base64'
-        )
-        if (credentials.type !== 'sorobanCredentialsSourceAccount')
-          throw new Refusal('SIMULATION', 'the call needs another signature')
-      }
+      for (const entry of auth)
+        xdr.SorobanAuthorizationEntry.fromXDR(entry, 'base64')
+      // An index that names no written entry is no answer.
+      if (archived.some((index) => !readWrite[index])) throw malformed(method)
       return {
         raw: reply as unknown as sdk.Api.RawSimulateTransactionResponse,
         value:
           value === undefined
             ? undefined
             : (scValToNative(xdr.ScVal.fromXDR(value, 'base64')) as unknown),
-        footprint: [...readOnly, ...readWrite].map((key) =>
-          key.toXDR('base64')
-        ),
+        footprint: {
+          readOnly: readOnly.map((key) => key.toXDR('base64')),
+          readWrite: readWrite.map((key) => key.toXDR('base64')),
+        },
         restores: archived
           .map((index) => readWrite[index]!.toXDR('base64'))
           .sort(),
       }
-    } catch (error) {
-      if (error instanceof Refusal) throw error
+    } catch {
       throw malformed(method)
     }
   }
@@ -427,6 +496,33 @@ export class Chain {
     return { reply, latest, oldest }
   }
 
+  /** The transaction hash of an envelope; undefined when it is none. */
+  private hashOf(envelope: unknown): string | undefined {
+    if (!isText(envelope)) return undefined
+    try {
+      const tx = TransactionBuilder.fromXDR(envelope, this.net.passphrase)
+      return Buffer.from(tx.hash()).toString('hex')
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Stroops an account keeps for each entry, from the latest ledger. */
+  async baseReserve(): Promise<bigint> {
+    const method = 'getLatestLedger'
+    const reply = await this.call<unknown>(method, {})
+    if (!isObject(reply) || !isText(reply.headerXdr)) throw malformed(method)
+    let header: xdr.LedgerHeader
+    try {
+      header = xdr.LedgerHeader.fromXDR(reply.headerXdr, 'base64')
+    } catch {
+      throw malformed(method)
+    }
+    if (header.ledgerSeq !== reply.sequence || !(header.baseReserve > 0))
+      throw malformed(method)
+    return BigInt(header.baseReserve)
+  }
+
   /** Close time of the latest ledger, in seconds. */
   async closeTime(): Promise<number> {
     return (await this.transaction('0'.repeat(64))).latest
@@ -439,12 +535,12 @@ export class Chain {
    */
   async lookup(
     txHash: string,
-    window: { closedAt: number; maxTime: number }
+    sent: { closedAt: number; maxTime: number; bid: string }
   ): Promise<Outcome> {
     const { reply, latest, oldest } = await this.transaction(txHash)
     if (reply.status === 'NOT_FOUND') {
-      if (latest <= window.maxTime) return { status: 'pending' }
-      if (!(oldest <= window.closedAt && window.closedAt < window.maxTime))
+      if (latest <= sent.maxTime) return { status: 'pending' }
+      if (!(oldest <= sent.closedAt && sent.closedAt < sent.maxTime))
         throw new ReadFailed(
           `the server no longer holds the time of envelope ${txHash}; look it up elsewhere`
         )
@@ -452,7 +548,15 @@ export class Chain {
     }
     const result = resultOf(reply.resultXdr)
     const landed = reply.status === 'SUCCESS'
-    if (!result || !isCount(reply.ledger) || landed !== result.succeeded)
+    if (
+      !result ||
+      !isCount(reply.ledger) ||
+      reply.ledger === 0 ||
+      landed !== result.succeeded ||
+      !isDigits(result.feeCharged) ||
+      BigInt(result.feeCharged) > BigInt(sent.bid) ||
+      this.hashOf(reply.envelopeXdr) !== txHash
+    )
       throw malformed('getTransaction')
     return {
       status: landed ? 'success' : 'failed',

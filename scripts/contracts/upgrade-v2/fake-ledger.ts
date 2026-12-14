@@ -98,10 +98,12 @@ export const EXPECT: Expectation = {
     symbol: 'ART',
     schemaVersion: 1,
     tokenCount: 1,
+    paused: false,
   },
   fees: {
     inclusion: '1000',
-    run: '3000000000',
+    forward: '3000000000',
+    back: '200000000',
     steps: {
       ...(Object.fromEntries(STEPS.map((step) => [step, '5000000'])) as Record<
         (typeof STEPS)[number],
@@ -129,6 +131,16 @@ function readOnlyOf(tx: Transaction): xdr.LedgerKey[] {
     : []
 }
 
+/** What the server answers wrongly from now on. */
+export type Fault =
+  /** One more entry than was asked for. */
+  | 'extra-entry'
+  | 'close-time-zero'
+  | 'unknown-status'
+  /** The status says the opposite of the result. */
+  | 'other-status'
+
+type Footprint = { readOnly: string[]; readWrite: string[] }
 type Stored = { data: xdr.LedgerEntryData; until?: number }
 type Call = { fn: string; given: xdr.ScVal[] }
 
@@ -152,13 +164,24 @@ export class FakeLedger {
   /** Restore keys every simulation claims on top of its own. */
   extraRestores: string[] = []
   preamble = false
+  /** Changes the footprint that a simulation proposes. */
+  footprint: (found: Footprint) => Footprint = (found) => found
+  /** Changes the authorization that a simulation proposes. */
+  auth: (
+    entry: xdr.SorobanAuthorizationEntry
+  ) => xdr.SorobanAuthorizationEntry[] = (entry) => [entry]
+  fault?: Fault
+  /** Stroops for each entry an account keeps. */
+  baseReserve = 5_000_000
   /** Code under which a read of token 0 fails. */
   unreadable?: string
+  /** A contract function that fails. */
+  failing?: string
   /** Runs before a request is answered. */
   onRequest: (method: string) => void = () => {}
   private results = new Map<
     string,
-    { ok: boolean; ledger: number; fee: string }
+    { ok: boolean; ledger: number; fee: string; envelope: string }
   >()
 
   constructor() {
@@ -196,7 +219,8 @@ export class FakeLedger {
     address: string,
     balance: bigint,
     sequence = BigInt(7),
-    signers: string[] = []
+    signers: string[] = [],
+    ext: xdr.AccountEntryExt = xdr.AccountEntryExt.v0()
   ) {
     this.entries.set(accountKey(address), {
       data: xdr.LedgerEntryData.account(
@@ -218,7 +242,7 @@ export class FakeLedger {
                 weight: 1,
               })
           ),
-          ext: xdr.AccountEntryExt.v0(),
+          ext,
         })
       ),
     })
@@ -331,7 +355,7 @@ export class FakeLedger {
   private uploaded = ({ given }: Call) =>
     Buffer.from(scValToNative(given[0]!) as Uint8Array)
 
-  /** Entries the call reads or writes; archived ones are restored. */
+  /** Entries the call may restore: those that are archived. */
   private touched(call: Call): string[] {
     const { fn, given } = call
     if (fn === 'upload') return [codeKey(sha256(this.uploaded(call)))]
@@ -354,6 +378,62 @@ export class FakeLedger {
     return this.touched(call).filter((key) => (this.remaining(key) ?? 0) < 0)
   }
 
+  /** The footprint that the network proposes for the call. */
+  private footprintOf(call: Call, tx: Transaction): Footprint {
+    const { fn, given } = call
+    const touched = this.touched(call)
+    const instance = instanceKey(NFT)
+    const running = this.entries.has(instance) ? codeKey(this.wasmHash) : ''
+    switch (fn) {
+      case 'upload':
+        return { readOnly: [], readWrite: touched }
+      case 'extend':
+        // An entry that is not there is left out, without an error.
+        return {
+          readOnly: readOnlyOf(tx)
+            .map((key) => key.toXDR('base64'))
+            .filter((key) => this.entries.has(key)),
+          readWrite: [],
+        }
+      case 'upgrade': {
+        const wanted = Buffer.from(scValToNative(given[0]!) as Uint8Array)
+        const archived = this.archived(call)
+        return {
+          readOnly: [
+            ...new Set([running, codeKey(wanted.toString('hex'))]),
+            ...touched.filter((key) => !archived.includes(key)),
+          ],
+          readWrite: [...archived, instance],
+        }
+      }
+      case 'grant_role':
+      case 'revoke_role':
+        return {
+          readOnly: [
+            instance,
+            running,
+            // Only the old code reads the role above the attester.
+            ...(this.wasmHash === EXPECT.oldWasmSha256
+              ? [roleKeys.admin(NFT, 'attester')]
+              : []),
+          ],
+          readWrite: touched,
+        }
+      default:
+        return { readOnly: [instance, running], readWrite: [] }
+    }
+  }
+
+  /** Token 0 is `token`; a later one has an article of its own. */
+  private articleOf = (tokenId: number) =>
+    tokenId === 0 ? this.token.article : sha256(Buffer.from(`token ${tokenId}`))
+
+  private tokenOf(article: string): xdr.ScVal {
+    for (let tokenId = 0; tokenId < 100; tokenId++)
+      if (this.articleOf(tokenId) === article) return args.u32(tokenId)
+    return xdr.ScVal.scvVoid()
+  }
+
   private answer({ fn, given }: Call): xdr.ScVal {
     const native = given.map((value) => scValToNative(value) as string)
     const none = xdr.ScVal.scvVoid()
@@ -367,7 +447,9 @@ export class FakeLedger {
       case 'owner_of':
         return args.address(this.token.owner)
       case 'article_of_token':
-        return args.bytes(this.token.article)
+        return args.bytes(this.articleOf(Number(native[0])))
+      case 'token_of_article':
+        return this.tokenOf(Buffer.from(native[0]!).toString('hex'))
       case 'token_uri':
         return nativeToScVal(`${BASE_URI}0`)
       default:
@@ -417,43 +499,71 @@ export class FakeLedger {
 
   // ------------------------------------------------------------ RPC
 
+  /** A change of the contract needs the account that sends it. */
+  private authOf(tx: Transaction): xdr.SorobanAuthorizationEntry[] {
+    const operation = tx.operations[0]!
+    if (
+      operation.type !== 'invokeHostFunction' ||
+      operation.func.type !== 'hostFunctionTypeInvokeContract' ||
+      !['upgrade', 'grant_role', 'revoke_role'].includes(this.callOf(tx).fn)
+    )
+      return []
+    return this.auth(
+      new xdr.SorobanAuthorizationEntry({
+        credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+        rootInvocation: new xdr.SorobanAuthorizedInvocation({
+          function:
+            xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+              operation.func.invokeContract
+            ),
+          subInvocations: [],
+        }),
+      })
+    )
+  }
+
   private simulate(envelope: string) {
     const tx = TransactionBuilder.fromXDR(
       envelope,
       this.passphrase
     ) as Transaction
     const call = this.callOf(tx)
-    if (call.fn === 'owner_of' && this.wasmHash === this.unreadable)
+    if (
+      call.fn === this.failing ||
+      (!['upload', 'extend'].includes(call.fn) &&
+        !this.entries.has(instanceKey(NFT))) ||
+      (call.fn === 'owner_of' && this.wasmHash === this.unreadable)
+    )
       return {
         latestLedger: this.sequence,
         error: 'HostError: Error(Contract, #1)',
       }
     const restores = [...this.archived(call), ...this.extraRestores]
-    const written = [...new Set([...this.touched(call), ...restores])]
-    const invokes = !['upload', 'extend', 'create'].includes(call.fn)
+    const found = this.footprint(this.footprintOf(call, tx))
+    const readWrite = [...new Set([...found.readWrite, ...this.extraRestores])]
     const cost =
       (call.fn === 'upload'
         ? CODE_FEE
         : call.fn === 'extend'
           ? CALL_FEE * 10
           : CALL_FEE) + this.surcharge
+    const keys = (list: string[]) =>
+      list.map((key) => xdr.LedgerKey.fromXDR(key, 'base64'))
     const data = new xdr.SorobanTransactionData({
       ext:
         restores.length > 0
           ? xdr.SorobanTransactionDataExt.resourceExt(
               new xdr.SorobanResourcesExtV0({
                 archivedSorobanEntries: restores.map((key) =>
-                  written.indexOf(key)
+                  readWrite.indexOf(key)
                 ),
               })
             )
           : xdr.SorobanTransactionDataExt.v0(),
       resources: new xdr.SorobanResources({
         footprint: new xdr.LedgerFootprint({
-          readOnly: invokes
-            ? [xdr.LedgerKey.fromXDR(instanceKey(NFT), 'base64')]
-            : readOnlyOf(tx),
-          readWrite: written.map((key) => xdr.LedgerKey.fromXDR(key, 'base64')),
+          readOnly: keys(found.readOnly),
+          readWrite: keys(readWrite),
         }),
         instructions: 1,
         diskReadBytes: 1,
@@ -470,7 +580,14 @@ export class FakeLedger {
       // The network leaves the field out when there is no result.
       ...(call.fn === 'extend'
         ? {}
-        : { results: [{ auth: [], xdr: this.answer(call).toXDR('base64') }] }),
+        : {
+            results: [
+              {
+                auth: this.authOf(tx).map((entry) => entry.toXDR('base64')),
+                xdr: this.answer(call).toXDR('base64'),
+              },
+            ],
+          }),
       ...(this.preamble
         ? { restorePreamble: { minResourceFee: '1', transactionData: data } }
         : {}),
@@ -503,15 +620,17 @@ export class FakeLedger {
     this.sequence += 1
     const ok = next !== 'fail'
     if (ok) this.apply(tx)
+    const charged = BigInt(tx.fee) - BigInt(100)
     this.setAccount(
       tx.source,
-      source.account.balance - BigInt(tx.fee),
+      source.account.balance - charged,
       BigInt(tx.sequence)
     )
     this.results.set(Buffer.from(tx.hash()).toString('hex'), {
       ok,
       ledger: this.sequence,
-      fee: String(BigInt(tx.fee) - BigInt(100)),
+      fee: String(charged),
+      envelope,
     })
     if (next === 'land-unanswered') throw new Error('no answer')
     return { status: 'PENDING' }
@@ -521,6 +640,32 @@ export class FakeLedger {
     return Math.floor(this.now / 1000)
   }
 
+  private header(): xdr.LedgerHeader {
+    const zero = '00'.repeat(32)
+    return new xdr.LedgerHeader({
+      ledgerVersion: 25,
+      previousLedgerHash: zero,
+      scpValue: new xdr.StellarValue({
+        txSetHash: zero,
+        closeTime: BigInt(this.closeTime),
+        upgrades: [],
+        ext: xdr.StellarValueExt.stellarValueBasic(),
+      }),
+      txSetResultHash: zero,
+      bucketListHash: zero,
+      ledgerSeq: this.sequence,
+      totalCoins: BigInt(1),
+      feePool: BigInt(0),
+      inflationSeq: 0,
+      idPool: BigInt(0),
+      baseFee: 100,
+      baseReserve: this.baseReserve,
+      maxTxSetSize: 100,
+      skipList: [zero, zero, zero, zero],
+      ext: xdr.LedgerHeaderExt.v0(),
+    })
+  }
+
   private handle(method: string, params: Record<string, unknown>): unknown {
     switch (method) {
       case 'getNetwork':
@@ -528,7 +673,14 @@ export class FakeLedger {
       case 'getLedgerEntries':
         return {
           latestLedger: this.sequence,
-          entries: (params.keys as string[]).flatMap((key) => {
+          entries: [
+            ...(params.keys as string[]),
+            ...(this.fault === 'extra-entry'
+              ? [accountKey(EXPECT.admin), codeKey(EXPECT.oldWasmSha256)]
+                  .filter((key) => !(params.keys as string[]).includes(key))
+                  .slice(0, 1)
+              : []),
+          ].flatMap((key) => {
             const entry = this.entries.get(key)
             if (!entry) return []
             return {
@@ -548,14 +700,27 @@ export class FakeLedger {
         const found = this.results.get(params.hash as string)
         const common = {
           latestLedger: this.sequence,
-          latestLedgerCloseTime: String(this.closeTime),
+          latestLedgerCloseTime:
+            this.fault === 'close-time-zero' ? '0' : String(this.closeTime),
           oldestLedgerCloseTime: String(this.closeTime - 86_400),
         }
-        if (!found) return { ...common, status: 'NOT_FOUND' }
+        if (!found)
+          return {
+            ...common,
+            status: this.fault === 'unknown-status' ? 'TRY_LATER' : 'NOT_FOUND',
+          }
+        const says = this.fault === 'other-status' ? !found.ok : found.ok
         return {
           ...common,
-          status: found.ok ? 'SUCCESS' : 'FAILED',
+          status:
+            this.fault === 'unknown-status'
+              ? 'TRY_LATER'
+              : says
+                ? 'SUCCESS'
+                : 'FAILED',
+          txHash: params.hash,
           ledger: found.ledger,
+          envelopeXdr: found.envelope,
           resultXdr: new xdr.TransactionResult({
             feeCharged: BigInt(found.fee),
             result: found.ok
@@ -565,6 +730,13 @@ export class FakeLedger {
           }).toXDR('base64'),
         }
       }
+      case 'getLatestLedger':
+        return {
+          id: '0'.repeat(64),
+          protocolVersion: 25,
+          sequence: this.sequence,
+          headerXdr: this.header().toXDR('base64'),
+        }
       default:
         throw new Error(`no such method ${method}`)
     }

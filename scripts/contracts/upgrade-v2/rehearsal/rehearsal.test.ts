@@ -29,17 +29,25 @@ import { Client as CoreClient } from '../../../../lib/stellar/v2/bindings/core'
 import { Client as NftClient } from '../../../../lib/stellar/v2/bindings/nft'
 import { resolveDeployNetwork } from '../../deploy-v2/network'
 import { archivalSettings } from '../../ops-v2/ledger'
-import { Chain, codeKey, roleEntryName, roleKeys, sha256 } from '../chain'
+import {
+  Chain,
+  codeKey,
+  instanceKey,
+  roleEntryName,
+  roleKeys,
+  sha256,
+} from '../chain'
+import { accessOf, footprintFaults } from '../envelope'
 import {
   STEPS,
   type Expectation,
   type QuietStatement,
   type StepName,
 } from '../expect'
+import { report } from '../report'
 import {
   OPERATION,
   realDeps,
-  report,
   runStep,
   type Deps,
   type RunOptions,
@@ -204,10 +212,12 @@ async function deployTarget(
         symbol: metadata.symbol,
         schemaVersion: 1,
         tokenCount: 1,
+        paused: false,
       },
       fees: {
         inclusion: '1000',
-        run: String(BigInt(5_000) * XLM),
+        forward: String(BigInt(5_000) * XLM),
+        back: String(BigInt(2_000) * XLM),
         steps: Object.fromEntries(
           STEPS.map((step) => [step, String(BigInt(1_000) * XLM)])
         ) as Record<StepName, string>,
@@ -290,11 +300,51 @@ async function renew(t: Target, step: StepName) {
   t.expect = { ...t.expect, minterFunding: String(balance) }
 }
 
+/**
+ * The keys of the envelope that landed, beside the set of the step. The set
+ * was written from the contract's code; this is the network's own answer.
+ */
+async function landedKeys(t: Target, step: StepName, hash: string) {
+  const reply = await h.server.getTransaction(hash)
+  if (reply.status !== rpc.Api.GetTransactionStatus.SUCCESS)
+    throw new Error(`${step} did not land`)
+  const { envelopeXdr } = reply
+  const ext =
+    envelopeXdr.type === 'envelopeTypeTx' ? envelopeXdr.v1.tx.ext : undefined
+  if (ext?.type !== 'sorobanData') return undefined
+  const { readOnly, readWrite } = ext.sorobanData.resources.footprint
+  const keys = (list: xdr.LedgerKey[]) => list.map((key) => key.toXDR('base64'))
+  const found = { readOnly: keys(readOnly), readWrite: keys(readWrite) }
+  // The step changed the running code, so either code may have been the one.
+  const { oldWasmSha256, newWasmSha256 } = t.expect
+  const faults = [oldWasmSha256, newWasmSha256].map((running) =>
+    footprintFaults(found, accessOf(step, t.expect, running)!)
+  )
+  expect(
+    faults.some((list) => list.length === 0),
+    `${step}: ${JSON.stringify(faults)}`
+  ).toBe(true)
+  const name = (key: string) =>
+    key === codeKey(oldWasmSha256)
+      ? 'old code'
+      : key === codeKey(newWasmSha256)
+        ? 'new code'
+        : key === instanceKey(t.expect.nftContractId)
+          ? 'instance'
+          : (roleEntryName(key, t.expect.nftContractId) ?? key)
+  return {
+    readOnly: found.readOnly.map(name),
+    readWrite: found.readWrite.map(name),
+  }
+}
+
 const identities = {
   deployer: () => deployer,
   admin: () => admin,
   upgrader: () => upgrader,
 }
+/** How long each signature took, in milliseconds. */
+const turnarounds: number[] = []
 async function submit(t: Target, step: StepName, wire: Wire) {
   const { plan } = await runStep(options(t, step, realDeps))
   return runStep({
@@ -303,7 +353,12 @@ async function submit(t: Target, step: StepName, wire: Wire) {
     confirm: plan?.confirm ?? 'none',
     signers: async (role) => ({
       address: identities[role]().publicKey(),
-      sign: async (txHash) => identities[role]().sign(txHash),
+      sign: async (txHash) => {
+        const from = performance.now()
+        const signature = identities[role]().sign(txHash)
+        turnarounds.push(performance.now() - from)
+        return signature
+      },
     }),
   })
 }
@@ -317,8 +372,11 @@ async function runOnce(t: Target, step: StepName, label = step as string) {
   record({
     step: label,
     ledger: sent.ledger,
-    bid: sent.plan!.bid,
+    bid: sent.bid,
     feeCharged: sent.feeCharged,
+    signedInMs: turnarounds.at(-1),
+    secondsLeft: sent.plan!.secondsLeft,
+    keys: await landedKeys(t, step, sent.hash!),
     restores: sent.plan!.restores,
     proof: sent.proof,
   })
@@ -379,11 +437,15 @@ async function mintEligible(t: Target, article: Uint8Array) {
       : []
   const envelope = rpc.assembleTransaction(call, simulation).build()
   envelope.sign(t.minter)
+  const sequenceOf = async () =>
+    (await chain.account(t.minter.publicKey()))!.sequence
+  const first = await sequenceOf()
   const { hash } = await h.server.sendTransaction(envelope)
   const reply = await h.server.pollTransaction(hash, { attempts: 60 })
   return {
     landed: reply.status === rpc.Api.GetTransactionStatus.SUCCESS,
     status: reply.status,
+    transactions: Number((await sequenceOf()) - first),
     isSimulationRestore: rpc.Api.isSimulationRestore(simulation),
     restores: archived.map((index) => {
       const key = data.resources.footprint.readWrite[index]!.toXDR('base64')
@@ -456,10 +518,9 @@ describe('a contract whose role entries are archived', () => {
     })
     const found = await report({ ...options(t, 'upload', realDeps) })
     record({ report: found })
-    expect(found).toMatchObject({ ok: true, code: 'old' })
-    expect(found.simulated[1]!.restores).toEqual([
-      `HasRole ${t.expect.upgrader} upgrader`,
-    ])
+    expect(found).toMatchObject({ blockers: [], ok: true, code: 'old' })
+    const upgrade = found.simulated.find(({ step }) => step === 'upgrade')!
+    expect(upgrade.restores).toEqual([`HasRole ${t.expect.upgrader} upgrader`])
   })
 
   it('uploads, and uploads again what has archived since', async () => {
@@ -501,6 +562,14 @@ describe('a contract whose role entries are archived', () => {
     )
     const mint = await mintEligible(t, article)
     record({ mint: 'role entry archived', ...mint })
+    // One transaction restores the one entry and mints, for half a coin.
+    expect(mint).toMatchObject({
+      landed: true,
+      isSimulationRestore: false,
+      transactions: 1,
+      restores: [`HasRole ${t.expect.minter} attester`],
+    })
+    expect(Number(mint.bid)).toBeLessThanOrEqual(5_000_000)
     const entry = await chain.entry(minterRole())
     record({
       entry: 'HasRole attester after the mint',
@@ -520,7 +589,26 @@ describe('a contract whose role entries are archived', () => {
   })
 
   it('goes back, and forward again', async () => {
-    await runOnce(t, 'rollback-code')
+    const { plan } = await runStep(options(t, 'rollback-code', realDeps))
+    expect(plan!.notes[0]).toBe(
+      '3 collectibles exist; 2 of them were created since the upgrade'
+    )
+    const back = await runOnce(t, 'rollback-code')
+    expect(back.proof).toContain(
+      '2 collectibles were created since the upgrade; read: 2'
+    )
+    // Read once more by a client of the contract, under the old code.
+    expect((await chain.instance(id))!.wasmHash).toBe(oldHash)
+    const reader = nftAs(id, author)
+    for (const token_id of [1, 2]) {
+      const owner = (await reader.owner_of({ token_id })).result
+      const article_id = (await reader.article_of_token({ token_id })).result
+      expect(owner).toBe(author.publicKey())
+      expect((await reader.token_of_article({ article_id })).result).toBe(
+        token_id
+      )
+      record({ tokenUnderOldCode: token_id, owner })
+    }
     const revoked = await runOnce(t, 'revoke')
     expect(revoked.plan!.restores.length).toBeGreaterThan(0)
     await runOnce(t, 'upgrade', 'upgrade, again')
@@ -529,7 +617,7 @@ describe('a contract whose role entries are archived', () => {
       await runOnce(t, step, `${step}, again`)
     const found = await report(options(t, 'upload', realDeps))
     record({ report: found })
-    expect(found).toMatchObject({ ok: true, code: 'new', unproven: [] })
+    expect(found).toMatchObject({ blockers: [], ok: true, code: 'new' })
     const mint = await mintEligible(t, await registerArticle())
     record({ mint: 'after going forward again', ...mint })
     expect(mint).toMatchObject({ landed: true })

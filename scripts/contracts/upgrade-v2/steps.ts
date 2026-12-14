@@ -17,11 +17,11 @@ import {
   codeKey,
   isCount,
   isText,
-  roleEntryName,
   roleKeys,
   type Chain,
   type ContractInstance,
 } from './chain'
+import { ATTESTER, PAUSER, UPGRADER } from './envelope'
 import { Refusal } from './errors'
 import type { Expectation, StepName } from './expect'
 
@@ -32,16 +32,14 @@ export const EXTENDED = 2_000_000
 /** The old code lives at least this long (30 days) when a rollback starts. */
 export const ROLLBACK_MIN = 518_400
 
-export const ATTESTER = 'attester'
-export const UPGRADER = 'upgrader'
-export const PAUSER = 'pauser'
-
 export type SignerRole = 'deployer' | 'upgrader' | 'admin'
 
 export type StepContext = {
   chain: Chain
   expect: Expectation
   wasm?: Uint8Array
+  /** How many collectibles there were when the new code came in. */
+  tokensAtUpgrade: number
 }
 
 export type Planned = {
@@ -64,20 +62,20 @@ export type Step = {
   fee: (expect: Expectation) => string
   state: (c: StepContext) => Promise<'done' | 'due'>
   plan: (c: StepContext) => Planned
-  mayRestore: (c: StepContext, key: string) => boolean
   /** A step of the way back: what it says when there is nothing to undo. */
   nothing?: string
+  /** What else a person needs to know before they approve the step. */
+  notes?: (c: StepContext) => Promise<string[]>
   /** Read just before the envelope is signed, and kept with it. */
   before?: (c: StepContext) => Promise<unknown>
   /**
-   * `sent`: this run sent the transaction. `before`: what was read before the
-   * send, from this run or from the log.
+   * `sent`: this run sent the transaction. `before` and `ledger`: what was
+   * read before the send and where it landed, from this run or from the log.
    */
-  prove: (
-    c: StepContext,
-    given: { sent: boolean; before: unknown }
-  ) => Promise<Proof>
+  prove: (c: StepContext, given: Given) => Promise<Proof>
 }
+
+export type Given = { sent: boolean; before?: unknown; ledger?: number }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const differs = (what: string) => new Refusal('PROOF', `${what} differs`)
@@ -92,6 +90,10 @@ async function requireInstance(c: StepContext): Promise<ContractInstance> {
 
 const tokenCount = (instance: ContractInstance) =>
   asNumber(instance.named.get('TokenIdCounter'))
+
+/** The contract writes the flag when it is first paused. */
+export const isPaused = (instance: ContractInstance): unknown =>
+  instance.named.get('Paused') ?? false
 
 /** Names of the stored values that are not the expected ones. */
 export function stateDifferences(
@@ -112,6 +114,7 @@ export function stateDifferences(
     ['symbol', metadata?.symbol === state.symbol],
     ['schema version', stored.get('SchemaVersion') === state.schemaVersion],
     ['token count', tokenCount(instance) >= state.tokenCount],
+    ['pause flag', isPaused(instance) === state.paused],
   ]
   return checks.filter(([, ok]) => !ok).map(([name]) => name)
 }
@@ -225,7 +228,7 @@ const COUNTER_KEY = xdr.ScVal.scvVec([COUNTER]).toXDR('base64')
 async function proveCode(
   c: StepContext,
   wanted: string,
-  given: { sent: boolean; before: unknown }
+  given: Given
 ): Promise<Proof> {
   const instance = await requireInstance(c)
   if (instance.wasmHash !== wanted) throw differs('the running code')
@@ -268,11 +271,57 @@ async function proveCode(
   return { lines }
 }
 
-/** A code or data entry that was extended. */
-function proveExtended(entry: { remaining: number } | undefined, what: string) {
+/** Up to this many new collectibles are read one by one after a rollback. */
+const READ_TOKENS = 20
+
+/**
+ * The collectibles that the new code created stay readable under the old one:
+ * each has an owner and an article, and its article names it.
+ */
+async function proveNewTokens(c: StepContext): Promise<string[]> {
+  const first = c.tokensAtUpgrade
+  const end = tokenCount(await requireInstance(c))
+  const created = Math.max(0, end - first)
+  if (created === 0) return ['no collectible was created since the upgrade']
+  const ids =
+    created <= READ_TOKENS
+      ? Array.from({ length: created }, (_, index) => first + index)
+      : [first, end - 1]
+  const lines = [
+    `${created} collectibles were created since the upgrade; read: ${ids.length}`,
+  ]
+  for (const id of ids) {
+    const owner = await view(c, 'owner_of', isText, args.u32(id))
+    const article = await view(c, 'article_of_token', isBytes, args.u32(id))
+    const hex = Buffer.from(article).toString('hex')
+    const back = await view(c, 'token_of_article', isIndex, args.bytes(hex))
+    if (back !== id) throw differs(`the article of token ${id}`)
+    lines.push(`token ${id}: owner ${owner}, article ${hex}`)
+  }
+  return lines
+}
+
+/**
+ * A code or data entry that was extended. Where the extension landed, the
+ * entry lives for the whole extension from that ledger on.
+ */
+function proveExtended(
+  entry: { remaining: number; liveUntil?: number } | undefined,
+  what: string,
+  { ledger }: Given
+) {
   if (!entry || entry.remaining <= EXTENDED)
     throw new Refusal('PROOF', `${what} has not over ${EXTENDED} ledgers left`)
-  return { lines: [`${what} has ${entry.remaining} ledgers left`] }
+  if (ledger !== undefined && (entry.liveUntil ?? 0) < ledger + EXTEND_TO)
+    throw new Refusal(
+      'PROOF',
+      `${what} does not live ${EXTEND_TO} ledgers from ledger ${ledger}`
+    )
+  return {
+    lines: [
+      `${what} lives until ledger ${entry.liveUntil}, ${entry.remaining} ledgers left`,
+    ],
+  }
 }
 
 function extendPlan(key: string, what: string): Planned {
@@ -302,15 +351,8 @@ function invokePlan(c: StepContext, fn: string, ...given: string[]): Planned {
   }
 }
 
-export const upgradePlan = (c: StepContext, wasmHash: string) =>
+const upgradePlan = (c: StepContext, wasmHash: string) =>
   invokePlan(c, 'upgrade', wasmHash, c.expect.upgrader)
-export const grantPlan = (c: StepContext) =>
-  invokePlan(c, 'grant_role', c.expect.minter, ATTESTER, c.expect.admin)
-
-const roleEntry = (c: StepContext, key: string) =>
-  roleEntryName(key, c.expect.nftContractId) !== undefined
-const nothing = () => false
-
 /** The inputs of an exported function as `name: type`. */
 function inputsOf(spec: sdkContract.Spec, fn: string): string {
   try {
@@ -405,7 +447,6 @@ const upload: Step = {
       call: ['upload', c.expect.newWasmSha256],
     }
   },
-  mayRestore: (c, key) => key === codeKey(c.expect.newWasmSha256),
   prove: async (c) => {
     const code = await c.chain.code(c.expect.newWasmSha256)
     if (!code || code.remaining < 0)
@@ -436,11 +477,11 @@ const extend: Step = {
       codeKey(c.expect.newWasmSha256),
       `code ${c.expect.newWasmSha256}`
     ),
-  mayRestore: nothing,
-  prove: async (c) =>
+  prove: async (c, given) =>
     proveExtended(
       await c.chain.code(c.expect.newWasmSha256),
-      'the new code entry'
+      'the new code entry',
+      given
     ),
 }
 
@@ -462,7 +503,6 @@ const upgrade: Step = {
     return 'due'
   },
   plan: (c) => upgradePlan(c, c.expect.newWasmSha256),
-  mayRestore: roleEntry,
   before: (c) => readKept(c),
   prove: (c, given) => proveCode(c, c.expect.newWasmSha256, given),
 }
@@ -487,7 +527,6 @@ const account: Step = {
       call: ['create account', c.expect.minter, c.expect.minterFunding],
     }
   },
-  mayRestore: nothing,
   prove: async (c) => {
     if (!(await minterExists(c)))
       throw new Refusal('PROOF', 'the minter account does not exist')
@@ -507,8 +546,8 @@ const grant: Step = {
     await requireReadyForRole(c)
     return (await attesterState(c)).index === null ? 'due' : 'done'
   },
-  plan: grantPlan,
-  mayRestore: roleEntry,
+  plan: (c) =>
+    invokePlan(c, 'grant_role', c.expect.minter, ATTESTER, c.expect.admin),
   prove: async (c) => {
     const held = await roleHolders(c, ATTESTER, c.expect.minter)
     if (held.index !== 0) throw differs('has_role(minter, attester)')
@@ -537,11 +576,11 @@ const extendRole: Step = {
   },
   plan: (c) =>
     extendPlan(hasAttester(c), `HasRole ${c.expect.minter} ${ATTESTER}`),
-  mayRestore: nothing,
-  prove: async (c) =>
+  prove: async (c, given) =>
     proveExtended(
       await c.chain.entry(hasAttester(c)),
-      'HasRole(minter, attester)'
+      'HasRole(minter, attester)',
+      given
     ),
 }
 
@@ -569,14 +608,24 @@ const rollbackCode: Step = {
     return 'due'
   },
   plan: (c) => upgradePlan(c, c.expect.oldWasmSha256),
-  mayRestore: roleEntry,
   // A new code that cannot read token 0 is a reason to go back.
   before: (c) =>
     readKept(c, (error) => {
       if (error instanceof Refusal) return undefined
       throw error
     }),
-  prove: (c, given) => proveCode(c, c.expect.oldWasmSha256, given),
+  notes: async (c) => {
+    const tokens = tokenCount(await requireInstance(c))
+    const created = Math.max(0, tokens - c.tokensAtUpgrade)
+    return [
+      `${tokens} collectibles exist; ${created} of them were created since the upgrade`,
+      'all of them stay owned and recorded under the old code; a rollback removes none',
+    ]
+  },
+  prove: async (c, given) => {
+    const { lines } = await proveCode(c, c.expect.oldWasmSha256, given)
+    return { lines: [...lines, ...(await proveNewTokens(c))] }
+  },
 }
 
 const revoke: Step = {
@@ -596,7 +645,6 @@ const revoke: Step = {
   },
   plan: (c) =>
     invokePlan(c, 'revoke_role', c.expect.minter, ATTESTER, c.expect.admin),
-  mayRestore: roleEntry,
   prove: async (c) => {
     const held = await roleHolders(c, ATTESTER, c.expect.minter)
     if (held.index !== null) throw differs('has_role(minter, attester)')

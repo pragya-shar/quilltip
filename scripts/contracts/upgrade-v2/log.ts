@@ -4,10 +4,13 @@
  * what became of it. It never decides whether a step is done: the chain does.
  */
 import { execFileSync } from 'child_process'
+import { randomUUID } from 'crypto'
 import {
   closeSync,
+  constants,
   existsSync,
   fsyncSync,
+  lstatSync,
   openSync,
   readFileSync,
   realpathSync,
@@ -17,7 +20,8 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path'
 
 import { Refusal } from './errors'
-import { STEPS, isTime, type StepName } from './expect'
+import { readInput } from './files'
+import { STEPS, WAY_BACK, isTime, type StepName } from './expect'
 
 export type LogEvent =
   | {
@@ -95,6 +99,31 @@ function wellFormed(line: LogLine): boolean {
   )
 }
 
+/**
+ * Whether each outcome is the one outcome of an envelope that was sent before
+ * it, and not dearer than its bid. The charges and the open envelopes are
+ * counted from these lines.
+ */
+function paired(lines: LogLine[]): boolean {
+  const sent = new Map<string, { step: StepName; bid: string; open: boolean }>()
+  for (const line of lines) {
+    if (line.event === 'sending') {
+      if (sent.has(line.hash)) return false
+      sent.set(line.hash, { ...line, open: true })
+    } else if (line.event === 'outcome') {
+      const envelope = sent.get(line.hash)
+      if (
+        !envelope?.open ||
+        envelope.step !== line.step ||
+        BigInt(line.feeCharged) > BigInt(envelope.bid)
+      )
+        return false
+      envelope.open = false
+    }
+  }
+  return true
+}
+
 /** Refuses a log inside the repository: it names keys and transactions. */
 function outsideRepo(path: string): string {
   const full = resolve(path)
@@ -121,6 +150,8 @@ function outsideRepo(path: string): string {
 export class StepLog {
   private readonly path: string
   private locked = false
+  /** The process, and which run of it. */
+  private readonly owner = `${process.pid} ${randomUUID()}`
   lines: LogLine[]
 
   constructor(
@@ -133,10 +164,10 @@ export class StepLog {
   }
 
   private read(): LogLine[] {
-    if (!existsSync(this.path)) return []
+    if (!lstatSync(this.path, { throwIfNoEntry: false })) return []
+    const raw = readInput(this.path, 'the step log').toString('utf8')
     let lines: LogLine[]
     try {
-      const raw = readFileSync(this.path, 'utf8')
       if (raw !== '' && !raw.endsWith('\n')) throw new Error('cut line')
       lines = raw
         .split('\n')
@@ -147,6 +178,11 @@ export class StepLog {
     }
     if (!lines.every(wellFormed))
       throw new Refusal('LOG', 'the step log has a line of no known shape')
+    if (!paired(lines))
+      throw new Refusal(
+        'LOG',
+        'the step log has an outcome that is not the one outcome of a send'
+      )
     const first = lines[0]
     if (!first) return []
     for (const name of Object.keys(this.header) as (keyof Header)[]) {
@@ -156,30 +192,35 @@ export class StepLog {
     return lines
   }
 
-  /** One sending run at a time. A lock whose process is gone is taken over. */
+  /**
+   * One sending run at a time. A lock that is there is never removed, not even
+   * one whose process is gone: only a person can tell what that run did.
+   */
   lock(): void {
     const path = `${this.path}.lock`
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const fd = openSync(path, 'wx', 0o600)
-        writeSync(fd, String(process.pid))
-        closeSync(fd)
-        this.locked = true
-        this.lines = this.read()
-        return
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-        const pid = Number(readFileSync(path, 'utf8'))
-        if (!Number.isInteger(pid) || pid <= 0 || alive(pid)) break
-        rmSync(path)
-      }
+    let fd: number
+    try {
+      fd = openSync(path, 'wx', 0o600)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      throw new Refusal(
+        'LOG',
+        `another run holds ${path}; delete that file only when its process is gone`
+      )
     }
-    throw new Refusal('LOG', `another run holds ${basename(path)}`)
+    this.locked = true
+    writeSync(fd, this.owner)
+    closeSync(fd)
+    this.lines = this.read()
   }
 
+  /** Frees the lock that this run took, and no other. */
   unlock(): void {
-    if (this.locked) rmSync(`${this.path}.lock`, { force: true })
+    if (!this.locked) return
     this.locked = false
+    const path = `${this.path}.lock`
+    if (existsSync(path) && readFileSync(path, 'utf8') === this.owner)
+      rmSync(path)
   }
 
   /** Writes one event. A run without the lock keeps it in memory only. */
@@ -189,7 +230,9 @@ export class StepLog {
     const line = { at: new Date(this.now()).toISOString(), ...event } as LogLine
     this.lines.push(line)
     if (!this.locked) return
-    const fd = openSync(this.path, 'a', 0o600)
+    const { O_APPEND, O_CREAT, O_NOFOLLOW, O_WRONLY } = constants
+    const flags = O_APPEND | O_CREAT | O_NOFOLLOW | O_WRONLY
+    const fd = openSync(this.path, flags, 0o600)
     try {
       writeSync(fd, `${JSON.stringify(line)}\n`)
       fsyncSync(fd)
@@ -215,12 +258,11 @@ export class StepLog {
     )
   }
 
-  /** Stroops charged so far, by this log. */
-  charged(): bigint {
-    return [...this.outcomes().values()].reduce(
-      (sum, line) => sum + BigInt(line.feeCharged),
-      BigInt(0)
-    )
+  /** Stroops charged so far for the steps forward, or for the way back. */
+  charged(way: 'forward' | 'back'): bigint {
+    return [...this.outcomes().values()]
+      .filter((line) => WAY_BACK.includes(line.step) === (way === 'back'))
+      .reduce((sum, line) => sum + BigInt(line.feeCharged), BigInt(0))
   }
 
   /** The ledger of the last envelope that landed, or 0. */
@@ -257,25 +299,15 @@ export class StepLog {
     return [...open]
   }
 
-  /** The step's last envelope that landed and succeeded. */
-  landed(step: StepName): Sending | undefined {
-    const known = this.outcomes()
-    return this.lines
-      .filter(
-        (line): line is Sending =>
-          line.event === 'sending' &&
-          line.step === step &&
-          known.get(line.hash)?.status === 'success'
-      )
+  /** The step's last success: where it landed, and what was read before it. */
+  landed(step: StepName): { ledger?: number; before?: unknown } | undefined {
+    const last = [...this.outcomes().values()]
+      .filter((line) => line.step === step && line.status === 'success')
       .at(-1)
-  }
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
+    if (!last) return undefined
+    const sent = this.lines.find(
+      (line) => line.event === 'sending' && line.hash === last.hash
+    ) as Sending
+    return { ledger: last.ledger, before: sent.before }
   }
 }
