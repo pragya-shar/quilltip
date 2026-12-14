@@ -113,9 +113,11 @@ describe('windowCounts:otherContracts', () => {
     const { t, pair } = await cleanWorld()
     const also = (contract: string, chainEpoch: string, reader = pair.reader) =>
       addPair(t, contract, { reader, voucher: paid, account: { chainEpoch } })
-    // Another reader's account, and this reader's of another epoch.
+    // Another reader's account, and this reader's of another epoch or of the
+    // same contract again.
     await addPair(t, USDC_TAB, { voucher: paid })
     await also(USDC_TAB, OLD)
+    await also(TAB, EPOCH)
     expect(await read(t)).toEqual(none)
     await also(USDC_TAB, EPOCH)
     expect(await read(t)).toEqual({ ...none, readersInSeveralContracts: 1 })
