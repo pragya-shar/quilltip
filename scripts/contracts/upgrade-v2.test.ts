@@ -21,6 +21,7 @@ import {
   Account,
   Address,
   Keypair,
+  SorobanDataBuilder,
   TransactionBuilder,
   nativeToScVal,
   xdr,
@@ -406,6 +407,12 @@ describe('the step log', () => {
     }
   })
 
+  it('begins in a file that is there and empty', async () => {
+    writeFileSync(logPath, '')
+    expect((await send('upload')).status).toBe('sent')
+    expect(events()).toEqual(['open', 'sending', 'outcome', 'proof'])
+  })
+
   it('lets one run send at a time, and never removes the lock of another', async () => {
     const lock = `${logPath}.lock`
     const { confirm } = (await dry('upload')).plan!
@@ -531,6 +538,31 @@ describe('the step log', () => {
           ),
       ],
       ['an envelope twice', () => rewrite((t) => t + line('sending'))],
+      [
+        'an envelope again after it never landed',
+        () =>
+          rewrite(
+            (t) =>
+              t.replace(
+                line('outcome'),
+                line('outcome', {
+                  status: 'absent',
+                  ledger: undefined,
+                  feeCharged: undefined,
+                })
+              ) + line('sending')
+          ),
+      ],
+      [
+        'the outcome of another envelope',
+        () =>
+          rewrite((t) =>
+            t.replace(
+              line('outcome'),
+              line('outcome', { hash: 'ab'.repeat(32) })
+            )
+          ),
+      ],
       ['an empty line', () => rewrite((t) => `${t}\n`)],
       [
         'a field twice',
@@ -951,6 +983,10 @@ describe('what a step needs before it', () => {
     await sendAll(['upload', 'extend', 'upgrade', 'account'])
     ledger.setRole('attester', KEYS.other.publicKey())
     await expect(dry('grant')).rejects.toEqual(refuses('OTHER_ATTESTER'))
+    // Not beside the minter either.
+    ledger.setRole('attester', EXPECT.minter)
+    ledger.set(roleKeys.count(NFT, 'attester'), args.u32(2), 100)
+    await expect(dry('grant')).rejects.toEqual(refuses('OTHER_ATTESTER'))
   })
 
   const admins = roleKeys.admin(NFT, 'attester')
@@ -1113,7 +1149,7 @@ describe('the fee ceilings', () => {
     await sendAll(BACK)
   })
 
-  it('leave each signer what its step of the way back may cost', async () => {
+  it('leave each signer, each with a key of its own, what its step of the way back may cost', async () => {
     const reserve = BigInt(10_000_000)
     const kept = BigInt(EXPECT.fees.steps.revoke)
     for (const [step, who] of [
@@ -1421,6 +1457,9 @@ describe('the proofs', () => {
     await expect(dry('extend')).rejects.toEqual(refuses('PROOF'))
     ledger.setRemaining(newCode, EXTEND_TO - 5)
     expect((await dry('extend')).status).toBe('done')
+    // Long after the send, the rest of its life is no proof any more.
+    ledger.sequence += EXTEND_TO - EXTENDED
+    await expect(dry('extend')).rejects.toThrow(`has not over ${EXTENDED}`)
   })
 
   describe('upgrade', () => {
@@ -1622,10 +1661,34 @@ describe('the order of the steps', () => {
     expect((await send('extend')).status).toBe('sent')
   })
 
+  it('does not prove a step while its signer sent something else', async () => {
+    await landUnproven('upload')
+    const sequence = BigInt(EXPECT.startSequences.deployer) + BigInt(1)
+    for (const [now, code] of [
+      [sequence + BigInt(1), 'UNKNOWN_SEND'],
+      [sequence - BigInt(1), 'SEQUENCE'],
+    ] as const) {
+      ledger.setAccount(EXPECT.deployer, BigInt(70_000_000_000), now)
+      await expect(dry('upload')).rejects.toEqual(refuses(code))
+    }
+    ledger.setAccount(EXPECT.deployer, BigInt(70_000_000_000), sequence)
+    expect((await dry('upload')).status).toBe('done')
+  })
+
   it('sends a step again that failed: it changed nothing', async () => {
     ledger.next = 'fail'
     await expect(send('upload')).rejects.toEqual(refuses('TX_FAILED'))
     expect((await send('upload')).status).toBe('sent')
+  })
+
+  it('proves a step from its last success, and not from a later failure', async () => {
+    await sendAll(['upload', 'extend'])
+    const until = ledger.sequence + EXTEND_TO
+    ledger.setRemaining(newCode, EXTENDED)
+    ledger.next = 'fail'
+    await expect(send('extend')).rejects.toEqual(refuses('TX_FAILED'))
+    ledger.setRemaining(newCode, until - ledger.sequence)
+    expect((await dry('extend')).status).toBe('done')
   })
 
   it('goes back from an upgrade whose proof fails', async () => {
@@ -1939,6 +2002,11 @@ describe('the answers of the server', () => {
       'getTransaction',
       (r) => ({ ...r, oldestLedgerCloseTime: '' }),
     ],
+    [
+      'a history from the time 0',
+      'getTransaction',
+      (r) => ({ ...r, oldestLedgerCloseTime: '0' }),
+    ],
   ]
   it.each(cases)('%s from %s is a failed read', async (_name, method, edit) => {
     ledger.setCode(NEW_WASM, EXTENDED + 1)
@@ -1965,6 +2033,21 @@ describe('the answers of the server', () => {
       await expect(dry('extend', { deps })).rejects.toThrow('malformed')
     }
   )
+
+  it('another address of token 0 than before the upgrade stops the proof', async () => {
+    await sendAll(['upload', 'extend', 'upgrade'])
+    const text = (value: string) => nativeToScVal(value).toXDR('base64')
+    const deps = overlay('simulateTransaction', (reply) => {
+      const [result] = reply.results as Reply[]
+      return result?.xdr === text(`${EXPECT.state.baseUri}0`)
+        ? firstResult({ xdr: text('https://example.com/0') })(reply)
+        : reply
+    })
+    await expect(dry('upgrade', { deps })).rejects.toThrow(
+      'PROOF: token 0 differs'
+    )
+    expect((await dry('upgrade')).status).toBe('done')
+  })
 
   it('no read is older than the last transaction of the log', async () => {
     await send('upload')
@@ -2396,6 +2479,9 @@ describe('the envelope of a step', () => {
       ledger.extraRestores = [key]
       await expect(dry('upgrade')).rejects.toThrow('RESTORE: the call would')
     }
+    // The archived key itself, named a second time.
+    ledger.extraRestores = [role]
+    await expect(dry('upgrade')).rejects.toThrow('RESTORE: the call would')
     ledger.extraRestores = []
     ledger.lostRestores = [role]
     await expect(dry('upgrade')).rejects.toThrow(
@@ -2559,6 +2645,12 @@ describe('the envelope of a step', () => {
     expect(() =>
       checkEnvelope(tx(create), create, undefined, [], (key) => key)
     ).not.toThrow()
+    const withFootprint = TransactionBuilder.cloneFrom(tx(create))
+      .setSorobanData(new SorobanDataBuilder().build())
+      .build()
+    expect(() =>
+      checkEnvelope(withFootprint, create, undefined, [], (key) => key)
+    ).toThrow('FOOTPRINT: this operation has no footprint')
   })
 })
 
@@ -2615,7 +2707,10 @@ describe('the minter account', () => {
       needed - charged - spent(['upload', 'extend', 'upgrade']) - funding
     const found = await report(options('account'))
     expect(found.blockers).toEqual([])
-    expect(found.budgets.forward.left).toBe(String(rest))
+    expect(found.budgets.forward).toMatchObject({
+      charged: String(needed - funding - rest),
+      left: String(rest),
+    })
     expect(found.balances[0]!.needed).toBe(String(funding + rest))
     const held = funding + rest + BigInt(2) * base
     ledger.setAccount(EXPECT.deployer, held - BigInt(1), BigInt(9))
@@ -2779,6 +2874,19 @@ describe('the collectibles on the way back', () => {
       await expect(changed(change)).rejects.toThrow(`PROOF: ${what}`)
       expect(ledger.wasmHash).toBe(EXPECT.oldWasmSha256)
     }
+    // Right after the rollback, and wrong before it.
+    fresh()
+    await sendAll(FORWARD)
+    grow(3)
+    ledger.later.set(2, { back: 1 })
+    const sends = ledger.sent.length
+    ledger.onRequest = () => {
+      if (ledger.sent.length > sends) ledger.later.clear()
+    }
+    await expect(send('rollback-code')).rejects.toThrow(
+      'PROOF: token 2 differs'
+    )
+    ledger.onRequest = () => {}
     fresh()
     // A later run cannot tell a new owner from a wrong one, and says so.
     await expect(changed({ owner: EXPECT.admin })).rejects.toThrow('PROOF')
@@ -2820,6 +2928,9 @@ describe('the collectibles on the way back', () => {
     expect((await send('rollback-code')).proof).toContain(
       'no collectible was created since the upgrade'
     )
+    ledger.setInstance(EXPECT.oldWasmSha256, { TokenIdCounter: args.u32(5) })
+    await send('upgrade')
+    expect((await dry('rollback-code')).plan!.notes[0]).toContain('0 of them')
   })
 })
 
@@ -2829,6 +2940,11 @@ describe('the time to sign', () => {
       ledgerClosedAt: '2030-01-01T00:00:00.000Z',
       secondsLeft: 120,
     })
+    // Every second since the envelope was built is gone.
+    ledger.onRequest = (method) => {
+      if (method === 'simulateTransaction') ledger.now += 20_000
+    }
+    expect((await dry('upload')).plan!.secondsLeft).toBe(100)
   })
 
   it.each([
@@ -3028,7 +3144,17 @@ describe('the report', () => {
     ).rejects.toEqual(refuses('PROOF'))
     ledger.onRequest = () => {}
     const found = await blocks('upload landed and is not proven')
+    expect(found.blockers).toContain('upload landed and is not proven')
     expect(found.unproven).toEqual(['upload'])
+  })
+
+  it('is not ok when a step of the way back is refused', async () => {
+    await sendAll(FORWARD)
+    expect((await get()).ok).toBe(true)
+    ledger.setCode(OLD_WASM, ROLLBACK_MIN - 1)
+    const found = await blocks('rollback-code: CODE_SHORT')
+    expect(found.blockers).toHaveLength(1)
+    expect(found.next).toBe(null)
   })
 
   it('is not ok without a live instance, or without its live code', async () => {
@@ -3175,6 +3301,8 @@ describe('the report', () => {
       expect(found.blockers).toContainEqual(
         expect.stringMatching(new RegExp(`^the next step is upload: ${code}: `))
       )
+      // Once, and not again as the call of that step.
+      expect(found.blockers.join()).not.toContain('the call of upload')
       await expect(dry('upload', given)).rejects.toEqual(refuses(code))
     }
     await both('NO_WASM', {}, false)
@@ -3214,6 +3342,16 @@ describe('the report', () => {
     await blocks('the call of account: CEILING', steps({ account: '999' }))
     const found = await get(steps({ extend: '5' }))
     expect(found).toMatchObject({ ok: true, blockers: [] })
+    expect(call(found, 'extend').refused).toBeUndefined()
+    // What is wrong with an estimate is shown, and counts for nothing.
+    ledger.footprint = ({ readOnly, readWrite }) => ({
+      readOnly: readWrite.length === 0 ? [...readOnly, newCode] : readOnly,
+      readWrite,
+    })
+    const shown = await get()
+    expect(call(shown, 'extend').refused).toContain('FOOTPRINT')
+    expect(shown).toMatchObject({ ok: true, blockers: [] })
+    ledger.footprint = (asIs) => asIs
     // With the new code there it is the real call, and counts.
     ledger.setCode(NEW_WASM, 50_000)
     const real = await blocks('the next step is extend: CEILING', {
@@ -3297,15 +3435,31 @@ describe('the report', () => {
   })
 
   it('leaves the minter alone once its role is proven, until the role is taken back', async () => {
-    await sendAll(FORWARD)
+    const paid = () => ledger.setAccount(EXPECT.minter, BigInt(99_000_000))
+    const minter = async () =>
+      (await get()).blockers.filter((line) =>
+        line.startsWith('the minter account')
+      )
+    await sendAll(before('extend-role'))
+    // The extension falls short: its proof fails.
+    ledger.onRequest = () => {
+      if (ledger.sent.length === 6) ledger.setRemaining(minterRole, EXTENDED)
+    }
+    await expect(send('extend-role')).rejects.toEqual(refuses('PROOF'))
+    ledger.onRequest = () => {}
+    paid()
+    expect(await minter()).toHaveLength(1)
+    ledger.setRemaining(minterRole, EXTEND_TO)
+    expect((await send('extend-role')).status).toBe('done')
+    expect(await minter()).toEqual([])
     await send('rollback-code')
-    // It paid for a mint meanwhile.
-    ledger.setAccount(EXPECT.minter, BigInt(99_000_000))
-    const minter = (found: Awaited<ReturnType<typeof get>>) =>
-      found.blockers.filter((line) => line.startsWith('the minter account'))
-    expect(minter(await get())).toEqual([])
+    expect(await minter()).toEqual([])
+    // A revoke that failed has taken nothing back.
+    ledger.next = 'fail'
+    await expect(send('revoke')).rejects.toEqual(refuses('TX_FAILED'))
+    expect(await minter()).toEqual([])
     await send('revoke')
-    expect(minter(await get())).toHaveLength(1)
+    expect(await minter()).toHaveLength(1)
   })
 
   it('says from which ledgers its reads are, and when the last one closed', async () => {
@@ -3322,6 +3476,11 @@ describe('the report', () => {
     }
     const { readAt } = await get()
     expect(readAt.highest - readAt.lowest).toBe(50)
+    // The time of the ledger, and not of the clock here.
+    const deps = { ...ledger.deps, now: () => ledger.now + 5_000 }
+    expect((await get({ deps })).ledgerClosedAt).toBe(
+      '2030-01-01T00:00:00.000Z'
+    )
   })
 
   it('shows how long the entries of the first collectible live', async () => {
@@ -3395,9 +3554,15 @@ describe('the report', () => {
     ledger.setInstance('cd'.repeat(32))
     expect(await blocks('an unknown code')).toMatchObject({ code: 'unknown' })
     ledger.setInstance(EXPECT.oldWasmSha256, { Threshold: args.u32(1) })
-    expect(await blocks('not as expected: threshold')).toMatchObject({
-      differences: ['threshold'],
+    const found = await blocks('not as expected: threshold')
+    expect(found.differences).toEqual(['threshold'])
+    ledger.setInstance(EXPECT.oldWasmSha256, {
+      TokenIdCounter: args.symbol('x'),
     })
+    const none = fileOf({ state: { ...EXPECT.state, tokenCount: 0 } })
+    await blocks('not as expected: token count', { expect: none })
+    // On a line of its own, and not only as the reason of a step.
+    expect(found.blockers).toContain('not as expected: threshold')
   })
 
   it('stops at a failed read', async () => {
