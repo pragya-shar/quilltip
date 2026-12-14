@@ -481,8 +481,9 @@ describe('sign-up only creates', () => {
     const before = await tableSizes(t)
     expect(await signUp(t, PASSWORD)).toEqual(EMAIL_IN_USE)
     expect(await signUp(t, WRONG(1))).toEqual(EMAIL_IN_USE)
-    // No second account, user or session.
-    expect(await tableSizes(t)).toEqual(before)
+    // No second account, user or session. The library counts each refused
+    // create as a failed sign-in on the account that has the id.
+    expect(await tableSizes(t)).toEqual({ ...before, authRateLimits: 1 })
   })
 
   test('the library refuses the sign-up secret for an id that has an account', async () => {
@@ -504,9 +505,7 @@ describe('sign-up only creates', () => {
     expect(plain.account.providerAccountId).toBe(EMAIL)
     // The marked secret sign-up sends: refused, whatever the password.
     for (const password of [PASSWORD, WRONG(1)]) {
-      await expect(create(signUpSecret(password))).rejects.toThrow(
-        `Account ${EMAIL} already exists`
-      )
+      expect(await create(signUpSecret(password))).toBe('AccountAlreadyExists')
     }
   })
 

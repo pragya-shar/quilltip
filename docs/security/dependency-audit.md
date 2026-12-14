@@ -39,6 +39,10 @@ The live registry gate now reports **0 critical, 6 high, 5 moderate and 1 low** 
 
 Update `@convex-dev/auth` from 0.0.96 to **0.0.98**, the patched release for [GHSA-hmvv-g278-4x95](https://github.com/advisories/GHSA-hmvv-g278-4x95). Its dependencies and peer dependencies stay the same.
 
+## 2026-12-14 remediation
+
+Update `@convex-dev/auth` from 0.0.98 to **0.0.100** for [GHSA-8294-qrgq-r2pw](https://github.com/advisories/GHSA-8294-qrgq-r2pw) and [GHSA-v5f6-vr9p-5pr6](https://github.com/advisories/GHSA-v5f6-vr9p-5pr6) (both critical), which affect releases below 0.0.99. The first applies to apps with a password provider, which Quilltip has; the second needs a phone provider, which it does not have. The package's deprecation notice on 0.0.98 and 0.0.99 asks for 0.0.100 or later. Its dependencies, peer dependencies and tables stay the same, and the lockfile diff changes only its entries. No audit code, thresholds or exceptions changed.
+
 ## Reproduce and enforce
 
 Use Bun 1.4.4, pinned in `packageManager` and CI. A local global upgrade is unnecessary: `npm exec --yes --package=bun@1.4.4 -- bun run security:audit` works with an older global Bun. Run `bun install --frozen-lockfile` first. Version-scoped overrides produce Bun lockfile version 3, which older Bun installers cannot read.
