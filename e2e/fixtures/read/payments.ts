@@ -26,6 +26,10 @@ import type {
   UnavailableReason,
 } from '../../../lib/payments/types'
 import type { BalanceReading } from '../../../shell/balance'
+import type {
+  TipController as HoldingController,
+  TipPhase as HoldingPhase,
+} from '../../../hooks/read/payments'
 
 export type Scenario =
   | 'ready'
@@ -43,6 +47,8 @@ export type Scenario =
   /** An answer that is late: after 6 s of Sending, the money layer checks
    * the tip ('checking') until the answer comes. */
   | 'late'
+  /** A press holds the tip before it is sent, until Cancel. */
+  | 'hold'
   | 'needs-funds'
   | 'no-price'
   | 'own-article'
@@ -83,7 +89,7 @@ let state = {
   // Short of the $1 default when blocked on the balance.
   available: scenario === 'needs-funds' ? 40 : 1840,
   online: navigator.onLine,
-  phase: { phase: 'idle' } as TipPhase,
+  phase: { phase: 'idle' } as HoldingPhase,
   /** `device`: quick tips were set up here (the quick-tips stand-in). */
   setUp: false,
   /** `failed-final`: the target whose controller holds the refusal; the
@@ -226,6 +232,7 @@ async function tip(target: TipTarget) {
         available: convertedMoney(state.available),
       },
     })
+  if (scenario === 'hold') return set({ phase: { phase: 'holding', amount } })
   const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2)}`
   const entry: Sent = { requestId, cents: state.cents, target }
   writeOutbox([...readOutbox(), entry])
@@ -286,7 +293,7 @@ async function tip(target: TipTarget) {
 }
 
 function controller(target: TipTarget): TipController {
-  return {
+  const shown: HoldingController = {
     // As the engine's: the target this controller sends for.
     target,
     state:
@@ -306,7 +313,20 @@ function controller(target: TipTarget): TipController {
     unavailable: unavailable(),
     // Always present: the layer's public offer while signed out, else null.
     signedOut: scenario === 'signed-out' ? base.tip.signedOut : null,
+    hold:
+      state.phase.phase === 'holding'
+        ? {
+            projected: {
+              before: convertedMoney(state.available),
+              after: convertedMoney(state.available - state.cents),
+            },
+            onCancel: () => set({ phase: { phase: 'idle' } }),
+            onAddOne: () => {},
+          }
+        : null,
   }
+  // The layer's type has no hold yet (hooks/read/payments.ts).
+  return shown as TipController
 }
 
 /** The device as the layer reads it: `device` is not set up (`?key=` picks

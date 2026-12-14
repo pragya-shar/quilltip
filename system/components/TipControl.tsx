@@ -227,6 +227,9 @@ export function TipControl({
   const parts = unavailable
     ? { words: unavailable, amount: null }
     : tipButtonParts(state, amount, target, recipientFirstName ?? recipient)
+  // The first word ("Tip") stays whole while the rest of them (the writer's
+  // name) shorten: money.css.
+  const first = parts.words.split(' ', 1)[0]!
   const noteText = tipNote(state)
 
   useEffect(() => watchInputModality(), [])
@@ -387,7 +390,14 @@ export function TipControl({
         )}
       </span>
       <span className="qt-tip__label">
-        <span className="qt-tip__words">{parts.words}</span>{' '}
+        <span className="qt-tip__words">
+          <span className="qt-tip__first">{first}</span>
+          {first.length < parts.words.length ? (
+            <span className="qt-tip__rest">
+              <span>{parts.words.slice(first.length)}</span>
+            </span>
+          ) : null}
+        </span>{' '}
         {parts.amount ? (
           <span className="qt-tip__amount">{parts.amount}</span>
         ) : null}
