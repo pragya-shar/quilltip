@@ -752,8 +752,10 @@ that gives their number. If it is above 0, rebuild the lifetime totals and run
 it again. The line is a diagnostic. It is not a gate and it proves nothing: a
 row it does not name can still hold cents under the wrong token.
 
-Before `BALANCE_CONTRACTS` is set on a deployment for the first time, count the
-earnings rows that already name another token:
+Cents of a second token and the part that names them always move in the same
+mutation. Only rows from before the first list can hold such cents with no part.
+So before `BALANCE_CONTRACTS` is set on a deployment for the first time, count
+the earnings rows that already name another token:
 
 ```bash
 bunx convex run balanceBackfill:otherTokenRows '{}'
@@ -762,12 +764,16 @@ bunx convex run balanceBackfill:otherTokenRows '{}'
 `withUnits` is the number of rows with units of another token in balance tips,
 and `withZeroOnly` the number of rows that name one at zero alone.
 `withUnitsRows` and `withZeroOnlyRows` give the ids of the first 20
-`authorEarnings` rows of each kind. Set the list only when both counts are 0.
-From then on every payment in a second token that is worth any cents writes its
-part, so no row from before the split can appear. `NO_PRIMARY_TOKEN` means that
-the deployment has no `TAB_CONTRACT_ID`, and then no list is valid.
+`authorEarnings` rows of each kind. `NO_PRIMARY_TOKEN` means that the deployment
+has no `TAB_CONTRACT_ID`, and then no list is valid.
 
-To clear a count above 0:
+Set the list only if both counts are 0. This gate holds once, before the first
+list. After a list is set, the count is not a check, and a count above 0 is
+normal: a claim ahead of its settlement, a pending tip or a payment that rounds
+to 0 cents gives a row units of the second token and no part. The absent part
+is then right: it is 0 cents of that token.
+
+If either count is above 0 before the first list:
 
 1. Run the recount. It goes over every writer, so it needs no row id:
 
@@ -778,8 +784,11 @@ To clear a count above 0:
    `NO_PRIMARY_TOKEN` means that it recounted nothing. Set `TAB_CONTRACT_ID`
    first.
 
-2. Wait until no `balanceBackfill` function is scheduled any more.
-3. Count again. Both numbers must now be 0.
+2. Wait until no `balanceBackfill` function is scheduled any more. A run in
+   progress when `TAB_CONTRACT_ID` is removed stops with the log line
+   `EARNINGS_RECOUNT_STOPPED`. Start it again once the setting is back: a
+   recount writes the same values again.
+3. Count again. Set the list only if both are 0. If either is above 0, read on.
 
 The recount removes a token with no collected units from
 `tabMatchedBaseUnits`, `tabAheadBaseUnits` and `tabCollectedAppliedBaseUnits`.
