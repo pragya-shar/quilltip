@@ -35,6 +35,7 @@ import {
   accountKey,
   codeKey,
   instanceKey,
+  isCounter,
   roleKeys,
   sha256,
 } from './upgrade-v2/chain'
@@ -1509,6 +1510,46 @@ describe('the proofs', () => {
     })
     await expect(dry('upgrade')).rejects.toThrow('the stored state differs')
   })
+
+  it.each([
+    ['absent', 'a counter of 0', 0],
+    ['0', 'no counter', undefined],
+  ])(
+    'upgrade: a later run refuses a counter that was %s, and is %s',
+    async (_before, _after, count) => {
+      /** The stored values with this counter, or without one. */
+      const setCounter = (code: string, value: number | undefined) => {
+        ledger.setInstance(code, { TokenIdCounter: args.u32(value ?? 0) })
+        const entry = ledger.entries.get(instanceKey(NFT))!
+        if (
+          entry.data.type !== 'contractData' ||
+          entry.data.contractData.val.type !== 'scvContractInstance'
+        )
+          throw new Error('not reached')
+        const { executable, storage } = entry.data.contractData.val.instance
+        if (value !== undefined) return
+        const others = storage!.filter(
+          ({ key }) => !isCounter(key.toXDR('base64'))
+        )
+        expect(others).toHaveLength(storage!.length - 1)
+        ledger.set(
+          instanceKey(NFT),
+          xdr.ScVal.scvContractInstance(
+            new xdr.ScContractInstance({ executable, storage: others })
+          ),
+          entry.until! - ledger.sequence
+        )
+      }
+      const was = count === undefined ? 0 : undefined
+      run = { state: { ...EXPECT.state, tokenCount: 0 } }
+      setCounter(EXPECT.oldWasmSha256, was)
+      await sendAll(['upload', 'extend', 'upgrade'])
+      setCounter(EXPECT.newWasmSha256, was)
+      expect((await dry('upgrade')).proof.join()).toContain('are byte-equal')
+      setCounter(EXPECT.newWasmSha256, count)
+      await expect(dry('upgrade')).rejects.toThrow('the stored state differs')
+    }
+  )
 
   it('upgrade: without a read in the log, the file is compared and said so', async () => {
     ledger.setInstance(EXPECT.newWasmSha256)
