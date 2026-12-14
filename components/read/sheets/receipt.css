@@ -93,15 +93,28 @@
     gap: 0 var(--qt-space-4);
     min-width: 0;
   }
+  /* The link's place: beside Follow where that leaves room for "More from" on
+   * one line and for the name whole, else on a line of its own. Beside it,
+   * the link's words take a second line in the same 44 px where one is too
+   * short for them, as in a wide font on a narrow phone. */
+  .qt-receipt__more {
+    display: flex;
+    flex: 1 1 6.5rem;
+    max-width: 100%;
+  }
   /* Underlined, as a link inside text: the bold facts above it are not links,
    * and nothing else would tell them apart. */
   .qt-receipt__next .qt-link {
     max-width: 100%;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
     text-decoration: underline;
     text-decoration-color: var(--qt-line-strong);
     text-decoration-thickness: 1px;
     text-underline-offset: 0.2em;
+  }
+  /* A name wider than the whole line breaks rather than leave the sheet. */
+  .qt-receipt__next .qt-link > span {
+    min-width: 0;
   }
   /* Follow: a quiet button, told by the mark before its words. Both labels
    * share one cell, so the wider keeps the width and a tap moves nothing. */

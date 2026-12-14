@@ -106,13 +106,15 @@ export default function Receipt({
           {writerId ? (
             <FollowWriter writerId={writerId} writer={writer} />
           ) : null}
-          <TextLink href={`/${username}`} variant="standalone">
-            {/* One box: the link is a flex container, where the words and
-                the name apart would lose the space between them. */}
-            <span>
-              More from <bdi>{writer}</bdi>
-            </span>
-          </TextLink>
+          <div className="qt-receipt__more">
+            <TextLink href={`/${username}`} variant="standalone">
+              {/* One box: the link is a flex container, where the words and
+                  the name apart would lose the space between them. */}
+              <span>
+                More from <bdi>{writer}</bdi>
+              </span>
+            </TextLink>
+          </div>
         </div>
         <div className="qt-receipt__actions">
           <ReceiptShare {...props} open={open} />

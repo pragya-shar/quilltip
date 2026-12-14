@@ -18,6 +18,7 @@ import {
   PRICE_PAUSE_FIGURE,
   PRICE_PAUSE_WORDS,
 } from '../lib/payments/pricePause'
+import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
 
 // The article view on the application shell, on a fake payments runtime
 // (e2e/fixtures/read). Real input only: touch taps on touch contexts, keys
@@ -732,17 +733,23 @@ test.describe('Follow on the receipt', () => {
     expect(gap.space).toBeLessThan(0.5)
   })
 
-  test('both actions share one line on a 320 wide screen', async ({ page }) => {
-    await page.setViewportSize({ width: 320, height: 568 })
-    const sheet = await receipt(page)
-    await sheetAtRest(follow(sheet))
-    const button = (await follow(sheet).boundingBox())!
-    const more = (await sheet
-      .getByRole('link', { name: 'More from Tomás' })
-      .boundingBox())!
-    expect(more.y).toBe(button.y)
-    expect(more.x).toBeGreaterThanOrEqual(button.x + button.width)
-  })
+  for (const [font, wide] of FONTS)
+    test(`both actions share one line on a 320 wide screen (${font})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 568 })
+      const sheet = await receipt(page)
+      if (wide) await setInAWideFont(page)
+      await sheetAtRest(follow(sheet))
+      const button = (await follow(sheet).boundingBox())!
+      const link = sheet.getByRole('link', { name: 'More from Tomás' })
+      const more = (await link.boundingBox())!
+      expect(more.y).toBe(button.y)
+      expect(more.x).toBeGreaterThanOrEqual(button.x + button.width)
+      // Its words take a second line in its own box where they need one.
+      expect(more.height).toBe(button.height)
+      expect(await notWhole(link)).toEqual([])
+    })
 
   test('a writer already followed reads Following', async ({ page }) => {
     const sheet = await receipt(page, '&follow=on')
@@ -923,42 +930,43 @@ test.describe('Follow on the receipt', () => {
     ['longest', 'Wolfgangalexandrovic'],
     ['over', 'the writer'],
     ['one', 'Q'],
-  ] as const) {
-    test(`fits a 320 wide receipt and stays put (${writer} name)`, async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width: 320, height: 568 })
-      const sheet = await receipt(page, `&writer=${writer}`)
-      const button = sheet.getByRole('button', {
-        name: new RegExp(`^Follow(ing)? ${name}`),
+  ] as const)
+    for (const [font, wide] of FONTS)
+      test(`fits a 320 wide receipt and stays put (${writer} name, ${font})`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 320, height: 568 })
+        const sheet = await receipt(page, `&writer=${writer}`)
+        if (wide) await setInAWideFont(page)
+        const button = sheet.getByRole('button', {
+          name: new RegExp(`^Follow(ing)? ${name}`),
+        })
+        // On this short screen the two buttons stay at the bottom edge: Follow
+        // is above them without a scroll.
+        await sheetAtRest(button)
+        await expect(button).toBeVisible()
+        const box = (await button.boundingBox())!
+        const actions = (await sheet
+          .locator('.qt-receipt__actions')
+          .boundingBox())!
+        expect(box.y + box.height).toBeLessThanOrEqual(actions.y)
+        expect(box.x).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width).toBeLessThanOrEqual(320)
+        expect(box.height).toBeGreaterThanOrEqual(44)
+        expect(box.width).toBeGreaterThanOrEqual(44)
+        // Follow first; the link is after it, beside or on its own line.
+        const link = sheet.getByRole('link', { name: /^More from / })
+        const more = (await link.boundingBox())!
+        expect(await notWhole(link)).toEqual([])
+        if (more.y < box.y + box.height)
+          expect(more.x).toBeGreaterThanOrEqual(box.x + box.width)
+        else expect(more.x).toBe(box.x)
+        await press(page, button)
+        await expect(button).toHaveAccessibleName(
+          `Following ${name}. Stop following`
+        )
+        expect(await button.boundingBox()).toEqual(box)
       })
-      // On this short screen the two buttons stay at the bottom edge: Follow
-      // is above them without a scroll.
-      await sheetAtRest(button)
-      await expect(button).toBeVisible()
-      const box = (await button.boundingBox())!
-      const actions = (await sheet
-        .locator('.qt-receipt__actions')
-        .boundingBox())!
-      expect(box.y + box.height).toBeLessThanOrEqual(actions.y)
-      expect(box.x).toBeGreaterThanOrEqual(0)
-      expect(box.x + box.width).toBeLessThanOrEqual(320)
-      expect(box.height).toBeGreaterThanOrEqual(44)
-      expect(box.width).toBeGreaterThanOrEqual(44)
-      // Follow first; the link is after it, beside or on its own line.
-      const more = (await sheet
-        .getByRole('link', { name: /^More from / })
-        .boundingBox())!
-      if (more.y < box.y + box.height)
-        expect(more.x).toBeGreaterThanOrEqual(box.x + box.width)
-      else expect(more.x).toBe(box.x)
-      await press(page, button)
-      await expect(button).toHaveAccessibleName(
-        `Following ${name}. Stop following`
-      )
-      expect(await button.boundingBox()).toEqual(box)
-    })
-  }
 })
 
 for (const [writer, name] of [
