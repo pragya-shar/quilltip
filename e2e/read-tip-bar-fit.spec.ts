@@ -157,6 +157,7 @@ function layout(page: Page) {
       rest: rest && {
         ...text(rest),
         clips: clips(rest),
+        ending: getComputedStyle(rest).textOverflow,
         left: second.getBoundingClientRect().left,
       },
       /** The first word and the amount, whole. */
@@ -201,28 +202,51 @@ const inFlow = (page: Page) =>
 
 const tipButton = (page: Page) => page.locator('.qt-read__dock .qt-tip__button')
 
-const phases = [
-  { name: 'idle, a usual name', query: '', controls: ['$1', 'Tip Tomás $1'] },
+/** The controls as read, and as heard: null for a status, which is heard
+ * as it is read. */
+const phases: {
+  name: string
+  query: string
+  press?: boolean
+  waits?: boolean
+  offline?: boolean
+  controls: (string | RegExp)[]
+  heard: (string | null)[]
+}[] = [
+  {
+    name: 'idle, a usual name',
+    query: '',
+    controls: ['$1', 'Tip Tomás $1'],
+    heard: ['Change amount, 1 dollar', 'Tip Tomás $1'],
+  },
   {
     name: 'idle, a name of 50 letters',
     query: '&writer=fifty',
     controls: ['$1', 'Tip Wolfgangalexandrovic $1'],
+    heard: ['Change amount, 1 dollar', 'Tip Wolfgangalexandrovic $1'],
   },
   {
     name: 'idle, an Arabic name',
     query: '&writer=arabic',
     controls: ['$1', 'Tip عبدالرحمن $1'],
+    heard: ['Change amount, 1 dollar', 'Tip عبدالرحمن $1'],
   },
   {
     name: 'idle, a name of one letter',
     query: '&writer=one',
     controls: ['$1', 'Tip Q $1'],
+    heard: ['Change amount, 1 dollar', 'Tip Q $1'],
   },
   {
     name: 'held, with Cancel',
     query: '&pay=hold',
     press: true,
-    controls: ['Cancel', /^Sending \$1/, '+$1'],
+    controls: [
+      'Cancel',
+      /^Sending \$1\.00 to Tomás Reyes\. Cancel stops it\./,
+      '+$1',
+    ],
+    heard: ['Cancel', null, 'Add $1'],
   },
   {
     name: 'sending',
@@ -230,12 +254,21 @@ const phases = [
     press: true,
     waits: true,
     controls: ['Sending $1.00'],
+    heard: [null],
+  },
+  {
+    name: 'sent',
+    query: '&pay=sent-stays',
+    press: true,
+    controls: ['Sent $1.00 to Tomás Reyes'],
+    heard: [null],
   },
   {
     name: 'being checked',
     query: '&pay=failed-unknown',
     press: true,
     controls: ['Checking your tip $1.00'],
+    heard: [null],
   },
   {
     name: 'offline',
@@ -243,12 +276,21 @@ const phases = [
     press: true,
     offline: true,
     controls: ['Offline. You can tip when you reconnect.'],
+    heard: ['Offline. You can tip when you reconnect.'],
   },
   {
     name: 'not sent',
     query: '&pay=failed',
     press: true,
-    controls: ['$1', 'Try again: tip $1', 'Not now'],
+    controls: ['$1', 'Try again $1', 'Not now'],
+    heard: ['Change amount, 1 dollar', 'Try again: tip $1', 'Not now'],
+  },
+  {
+    name: 'not confirmed',
+    query: '&pay=unconfirmed',
+    press: true,
+    controls: ['$1', 'Open Balance', 'Tip $1 again'],
+    heard: ['Change amount, 1 dollar', 'Open Balance', 'Tip $1 again'],
   },
 ]
 
@@ -267,6 +309,8 @@ for (const phase of phases)
     if (phase.press) await tipButton(page).tap()
     const parts = page.locator('.qt-read__dock .qt-tip__bar > *')
     await expect(parts).toHaveText(phase.controls)
+    // The end of a tip is read from its status, which has the focus.
+    if (phase.name === 'sent') await expect(tipButton(page)).toBeFocused()
 
     for (const { width, height, text } of SIZES)
       await test.step(`${width} by ${height}, ${text}% text`, async () => {
@@ -274,6 +318,10 @@ for (const phase of phases)
         const seen = await controls(page)
         expectOnScreen(seen, width, height)
         expectTargets(seen, width <= ZOOMED ? 24 : 44)
+        // Cut or not, each control is heard with every word.
+        for (const [i, name] of phase.heard.entries())
+          if (name !== null)
+            await expect(parts.nth(i)).toHaveAccessibleName(name)
         expect(
           await page.evaluate(() => {
             const { scrollWidth, clientWidth } = document.documentElement
@@ -310,8 +358,14 @@ for (const phase of phases)
           expect(first.left - at.mark.right).toBeGreaterThanOrEqual(
             at.gap / 2 - 0.5
           )
+          expect(at.mark.top).toBeGreaterThanOrEqual(button.top)
+          expect(at.mark.bottom).toBeLessThanOrEqual(button.bottom)
         } else expect(at.nib.clips).toBe(true)
-        if (rest?.shown) expect(marked).toBe(true)
+        // "Try again" is the one whose words stay and whose mark goes.
+        const retry = phase.name === 'not sent'
+        if (rest?.shown && !retry) expect(marked).toBe(true)
+        if (retry && marked)
+          expect(rest!.whole).toBeLessThanOrEqual(rest!.shown)
         // Offline, the words take all the lines they need.
         if (phase.offline) {
           expect(at.words.left).toBeGreaterThanOrEqual(button.left)
@@ -320,9 +374,13 @@ for (const phase of phases)
           expect(at.words.bottom).toBeLessThanOrEqual(button.bottom)
           return
         }
-        // The sides never go below 20 and 24 px, or 11 px under page zoom.
-        for (const [i, least] of (width < 320 ? [11, 11] : [20, 24]).entries())
+        // The sides never go below 20 and 24 px, or 11 px under page zoom;
+        // those of "Try again" are 16 px on the narrower phones.
+        const sides =
+          width < 320 ? [11, 11] : retry && width < 375 ? [16, 16] : [20, 24]
+        for (const [i, least] of sides.entries())
           expect(at.sides[i]).toBeGreaterThanOrEqual(least)
+        if (retry && width < 375) expect(at.sides).toEqual(sides)
         // The button leaves the row only when the least of it does not fit
         // beside what comes before it.
         const needed = phase.name.startsWith('held') ? button.width : at.least
@@ -341,6 +399,7 @@ for (const phase of phases)
         if (rest && rest.whole > rest.shown) {
           expect(start).toBeCloseTo(room.left, 0)
           expect(rest.clips).toBe(true)
+          expect(rest.ending).toBe('ellipsis')
         } else if (!at.balances)
           expect(button.width).toBeLessThanOrEqual(
             at.least + at.nib.width + (rest?.whole ?? 0) + 1
@@ -350,12 +409,6 @@ for (const phase of phases)
         // the dock, taller than half the screen, in the page's flow.
         if (!phase.press) expect(await inFlow(page)).toBe(!oneRow)
       })
-    // Cut or not, the button is heard with every word.
-    const button = tipButton(page)
-    const said = phase.controls.find((said) =>
-      /Tip |Try |Offline/.test(`${said}`)
-    )
-    if (said) await expect(button).toHaveAccessibleName(said)
   })
 
 /** A font of known widths, so a near thing on one system is not a fault on
@@ -407,6 +460,51 @@ test('in Arial, a held tip is in one row on a phone, and on a narrower one its s
   )
 })
 
+test('in Arial, "Try again" and its amount are whole on a phone, and the mark is there where all three fit', async ({
+  page,
+}) => {
+  await open(page, '&pay=failed')
+  await setInArial(page)
+  await tipButton(page).tap()
+  const parts = page.locator('.qt-read__dock .qt-tip__bar > *')
+  await expect(parts).toHaveText(['$1', 'Try again $1', 'Not now'])
+  for (const { width, sides, mark } of [
+    { width: 360, sides: [16, 16], mark: false },
+    { width: 374, sides: [16, 16], mark: false },
+    { width: 375, sides: [20, 24], mark: false },
+    { width: 390, sides: [20, 24], mark: false },
+    { width: 399, sides: [20, 24], mark: false },
+    { width: 400, sides: [20, 24], mark: true },
+  ])
+    await test.step(`${width} px wide`, async () => {
+      await resize(page, width, 800, 100)
+      const seen = await controls(page)
+      expectOnScreen(seen, width, 800)
+      expectTargets(seen, 44)
+      const at = await layout(page)
+      const { room, button, amount, first, rest, before, after, gap } = at
+      expect(rest!.whole).toBeLessThanOrEqual(rest!.shown)
+      for (const part of [first, at.words, amount!]) {
+        expect(part.left).toBeGreaterThanOrEqual(button.left + sides[0]!)
+        expect(part.right).toBeLessThanOrEqual(button.right - sides[1]! + 0.5)
+      }
+      expect(at.words.right).toBeLessThan(amount!.left)
+      expect(at.sides).toEqual(sides)
+      expect(at.mark.right > at.nib.left).toBe(mark)
+      // All three controls are in one row.
+      expect(before!.left).toBeGreaterThanOrEqual(room.left - 0.5)
+      expect(before!.right + gap).toBeCloseTo(button.left, 0)
+      expect(button.right + gap).toBeCloseTo(after!.left, 0)
+      await expect(tipButton(page)).toHaveAccessibleName('Try again: tip $1')
+    })
+  // At large text the words are cut on the widest phone too, and no mark
+  // takes room from them.
+  await resize(page, 430, 932, 200)
+  const large = await layout(page)
+  expect(large.rest!.whole).toBeGreaterThan(large.rest!.shown)
+  expect(large.mark.right > large.nib.left).toBe(false)
+})
+
 test('in Arial, the amount and the button share a row with 8 px to spare', async ({
   page,
 }) => {
@@ -426,29 +524,41 @@ test('in Arial, the amount and the button share a row with 8 px to spare', async
       })
 })
 
-test('under page zoom the amount gives 7 px of its sides, and both controls keep their height', async ({
+test('under page zoom the sides narrow in steps, and both controls keep their height', async ({
   page,
 }) => {
   await open(page)
-  const boxes = async () => {
-    const seen = await controls(page)
-    return {
-      heights: seen.map(({ top, bottom }) => bottom - top),
-      amount: seen[0]!.right - seen[0]!.left,
-    }
-  }
+  const heights = (seen: Control[]) =>
+    seen.map(({ top, bottom }) => bottom - top)
   await resize(page, 390, 844, 100)
-  const usual = await boxes()
-  expect(usual.heights).toHaveLength(2)
-  for (const width of [ZOOMED + 1, ZOOMED, 207, 195, 160])
+  const usual = heights(await controls(page))
+  expect(usual).toHaveLength(2)
+  for (const { width, amount, tip } of [
+    { width: 213, amount: [12, 8], tip: 17 },
+    { width: 212, amount: [12, 8], tip: 16 },
+    { width: 211, amount: [11, 8], tip: 15 },
+    { width: 208, amount: [8, 5], tip: 12 },
+    { width: 207, amount: [8, 5], tip: 11 },
+    { width: 206, amount: [8, 5], tip: 11 },
+    { width: 195, amount: [8, 5], tip: 11 },
+    { width: 160, amount: [8, 5], tip: 11 },
+  ])
     await test.step(`${width} px wide`, async () => {
       await resize(page, width, 422, 100)
       const seen = await controls(page)
       expectOnScreen(seen, width, 422)
-      expectTargets(seen, 24)
-      const { heights, amount } = await boxes()
-      expect(heights).toEqual(usual.heights)
-      expect(usual.amount - amount).toBeCloseTo(width < ZOOMED ? 7 : 0, 1)
+      expectTargets(seen, width <= ZOOMED ? 24 : 44)
+      expect(heights(seen)).toEqual(usual)
+      const sides = await page
+        .locator('.qt-read__dock .qt-tip__bar > *')
+        .evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const { paddingInlineStart, paddingInlineEnd } =
+              getComputedStyle(node)
+            return [paddingInlineStart, paddingInlineEnd].map(parseFloat)
+          })
+        )
+      expect(sides).toEqual([amount, [tip, tip]])
     })
 })
 

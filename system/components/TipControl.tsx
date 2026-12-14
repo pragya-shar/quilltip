@@ -224,7 +224,7 @@ export function TipControl({
   const stuck = state.phase === 'needs-funds' && !onAddMoney
   const inert =
     state.phase === 'offline' || Boolean(unavailable) || stuck || disabled
-  const parts = unavailable
+  const parts: ReturnType<typeof tipButtonParts> = unavailable
     ? { words: unavailable, amount: null }
     : tipButtonParts(state, amount, target, recipientFirstName ?? recipient)
   // The first word ("Tip") stays whole while the rest of them (the writer's
@@ -532,6 +532,9 @@ export function TipControl({
             type="button"
             className="qt-tip__button"
             data-focus-main=""
+            // "Try again $1" drawn, "Try again: tip $1" heard.
+            data-retry={parts.heard ? '' : undefined}
+            aria-label={parts.heard}
             aria-disabled={inert || undefined}
             // A final refusal's note is said once, by the status below.
             aria-describedby={

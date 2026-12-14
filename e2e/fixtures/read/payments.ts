@@ -49,6 +49,10 @@ export type Scenario =
   | 'late'
   /** A press holds the tip before it is sent, until Cancel. */
   | 'hold'
+  /** Sent, and no answer says whether the tip went through. */
+  | 'unconfirmed'
+  /** An accepted tip whose "Sent" stays: the bar's return to idle is off. */
+  | 'sent-stays'
   | 'needs-funds'
   | 'no-price'
   | 'own-article'
@@ -253,7 +257,8 @@ async function tip(target: TipTarget) {
       scenario === 'failed' ||
       scenario === 'failed-final' ||
       scenario === 'price-at-press' ||
-      scenario === 'failed-unknown'
+      scenario === 'failed-unknown' ||
+      scenario === 'unconfirmed'
         ? await fetch(`/api/wait?run=${run}`).then(() => false)
         : await post(entry)
   } catch {
@@ -271,20 +276,22 @@ async function tip(target: TipTarget) {
     return set({
       finalFor: scenario === 'failed-final' ? targetKey(target) : null,
       phase:
-        scenario === 'price-at-press'
-          ? { phase: 'failed', code: 'STOPPED_price_out_of_bounds', amount }
-          : scenario === 'failed-final'
-            ? {
-                phase: 'failed',
-                code: 'STOPPED_wrong_tab',
-                amount,
-                final: 'mismatch',
-              }
-            : {
-                phase: 'failed',
-                code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'FIXTURE',
-                amount,
-              },
+        scenario === 'unconfirmed'
+          ? { phase: 'unconfirmed', amount, requestId }
+          : scenario === 'price-at-press'
+            ? { phase: 'failed', code: 'STOPPED_price_out_of_bounds', amount }
+            : scenario === 'failed-final'
+              ? {
+                  phase: 'failed',
+                  code: 'STOPPED_wrong_tab',
+                  amount,
+                  final: 'mismatch',
+                }
+              : {
+                  phase: 'failed',
+                  code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'FIXTURE',
+                  amount,
+                },
     })
   set({
     available: state.available - entry.cents,
@@ -305,7 +312,10 @@ function controller(target: TipTarget): TipController {
     amounts: noAmount ? [] : AMOUNTS,
     setAmount: (cents) => set({ cents }),
     tip: () => tip(target),
-    reset: () => set({ phase: { phase: 'idle' }, finalFor: null }),
+    reset: () => {
+      if (scenario === 'sent-stays' && state.phase.phase === 'sent') return
+      set({ phase: { phase: 'idle' }, finalFor: null })
+    },
     ready: scenario !== 'loading',
     warming: false,
     queued: false,

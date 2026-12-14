@@ -210,7 +210,7 @@
       )
       min(
         var(--qt-space-6),
-        max(clamp(11px, 100vw - 192px, 24px), 100vw - 13rem)
+        max(clamp(11px, 100vw - 196px, 24px), 100vw - 13rem)
       );
     border: 1px solid transparent;
     border-radius: var(--qt-radius-pill);
@@ -350,6 +350,23 @@
   .qt-tip[data-phase='failed'] .qt-tip__nib {
     color: var(--qt-danger);
   }
+  /* "Try again" stays whole on a phone, beside the amount and "Not now": the
+   * mark is there from 400px at 100% text (25rem), and below 375px the sides
+   * are 16px, as those of "Not now" are. */
+  .qt-tip__button[data-retry] .qt-tip__nib {
+    grid-template-columns: minmax(
+      0,
+      min(
+        var(--qt-tip-mark) + var(--qt-space-2),
+        max(0px, (100vw - 24.9375rem) * 1000)
+      )
+    );
+  }
+  @media (max-width: 374.98px) {
+    .qt-tip__button[data-retry] {
+      padding-inline: clamp(11px, 100vw - 196px, 16px);
+    }
+  }
   /* Off: offline, unavailable, and a button disabled for the page view
    * (TipControl `disabled`). The same look, so a button that takes no
    * press never reads as one that does. */
@@ -379,6 +396,7 @@
   }
   /* The smaller second step beside a main action ("Tip $1 again"). */
   .qt-tip__again {
+    min-height: var(--qt-hit);
     padding: 0;
     border: 0;
     background: none;
