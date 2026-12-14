@@ -58,61 +58,76 @@ export function thanksQuestions(receiptIds: readonly string[]): string[][] {
   return questions
 }
 
+/** What the server last said of a receipt: its thanks, or null when its
+ * answer left the receipt out. */
+type Told = {
+  thanks: Thanks | null
+  /** Which answer said so: a later one has a higher number. */
+  turn: number
+}
+
+/** The order the answers came in, by the answer itself: two lists can draw
+ * an older and a newer one, and commit in either order. */
+const turns = new WeakMap<object, number>()
+let lastTurn = 0
+function turnOf(answer: readonly Answer[]): number {
+  const turn = turns.get(answer) ?? ++lastTurn
+  turns.set(answer, turn)
+  return turn
+}
+
 /**
  * What is known of each receipt now. A question with no answer (a longer
  * list asks a new question; a read failed) keeps what was last known, so a
  * row never loses its words while the next page loads. An answer wins: a
- * receipt it leaves out is not known.
+ * receipt it leaves out has no thanks to show.
  */
 export function thanksViewOf(
   questions: readonly string[][],
   answers: readonly (readonly Answer[] | Error | undefined)[],
-  last: ReadonlyMap<string, Thanks>
-): ThanksView & ThanksLearned {
-  const known = new Map<string, Thanks>()
-  const left: string[] = []
+  last: ReadonlyMap<string, Told>
+): ThanksView & ThanksTold {
+  const known = new Map<string, Told | undefined>()
+  const told = new Map<string, Told>()
   let settled = true
   questions.forEach((receiptIds, index) => {
     const answer = answers[index]
     if (Array.isArray(answer)) {
+      const turn = turnOf(answer)
+      for (const id of receiptIds) told.set(id, { thanks: null, turn })
       for (const { receiptId, thanked, writerName } of answer as Answer[])
-        known.set(receiptId, { thanked, writerName })
-      for (const id of receiptIds) if (!known.has(id)) left.push(id)
+        told.set(receiptId, { thanks: { thanked, writerName }, turn })
       return
     }
     if (answer === undefined && !receiptIds.every((id) => last.has(id)))
       settled = false
-    for (const id of receiptIds) {
-      const before = last.get(id)
-      if (before) known.set(id, before)
-    }
+    for (const id of receiptIds) known.set(id, last.get(id))
   })
-  return { of: (id) => known.get(id) ?? null, settled, known, left }
+  return {
+    of: (id) => (told.get(id) ?? known.get(id))?.thanks ?? null,
+    settled,
+    told,
+  }
 }
 
-type ThanksLearned = {
-  known: ReadonlyMap<string, Thanks>
-  /** Asked about and left out of the answer: no longer known. */
-  left: readonly string[]
-}
+/** What this view's own answers said, and nothing it only remembered. */
+type ThanksTold = { told: ReadonlyMap<string, Told> }
 
 /**
- * What this page last knew, per account, so a list that opens again, or asks
- * for one more page, shows its thanks at once. An answer always replaces
- * what is here, and takes away what it leaves out.
+ * What the server last said on this page, per account, so a list or a
+ * receipt that opens again, or asks for one more page, shows its thanks at
+ * once, and waits for nothing already answered. Only answers are kept, and
+ * the latest one wins.
  */
-const remembered = new Map<string, Map<string, Thanks>>()
-const NOTHING: ReadonlyMap<string, Thanks> = new Map()
+const remembered = new Map<string, Map<string, Told>>()
+const NOTHING: ReadonlyMap<string, Told> = new Map()
 
-export const lastThanks = (account: string): ReadonlyMap<string, Thanks> =>
+export const lastThanks = (account: string): ReadonlyMap<string, Told> =>
   remembered.get(account) ?? NOTHING
 
-export function rememberThanks(
-  account: string,
-  { known, left }: ThanksLearned
-) {
-  const own = remembered.get(account) ?? new Map<string, Thanks>()
+export function rememberThanks(account: string, { told }: ThanksTold) {
+  const own = remembered.get(account) ?? new Map<string, Told>()
   remembered.set(account, own)
-  for (const [id, thanks] of known) own.set(id, thanks)
-  for (const id of left) own.delete(id)
+  for (const [id, now] of told)
+    if (now.turn >= (own.get(id)?.turn ?? 0)) own.set(id, now)
 }

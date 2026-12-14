@@ -5,7 +5,7 @@ import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ThankAction } from '@/components/pocket/ThankAction'
-import { LATE_MS, NOT_SAVED_YET } from '@/lib/convex/useSharedWrite'
+import { LATE_MS, STILL_SAVING } from '@/lib/convex/useSharedWrite'
 import { fakePayments } from '@/lib/payments/fake'
 import { paymentsStore } from '@/lib/payments/store'
 import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
@@ -109,17 +109,36 @@ it('a refusal gives both back and says why', async () => {
   })
 })
 
-it('no answer undoes nothing and is said, until the answer', async () => {
+it('no answer undoes nothing: one toast says so for both, and the answer none', async () => {
   await tap(0)
   act(() => vi.advanceTimersByTime(LATE_MS))
   expect(words()).toEqual(['Thanked', 'Thanked'])
-  expect(status()).toEqual([NOT_SAVED_YET, NOT_SAVED_YET])
-  expect(toasts).not.toHaveBeenCalled()
+  expect(status()).toEqual(['Thanked', ''])
+  expect(toasts.mock.calls).toEqual([[{ title: STILL_SAVING }]])
   thanked = true
   draw()
   await act(async () => answer())
-  expect(status().join('')).toBe('')
-  expect(words()[0]).toBe('Thanked')
+  expect(words()).toEqual(['Thanked', 'Thanked'])
+  expect(toasts).toHaveBeenCalledTimes(1)
+})
+
+it('after the answer, only what the server says counts', async () => {
+  await tap(0)
+  await act(async () => answer())
+  expect(words()).toEqual(['Say thanks', 'Say thanks'])
+})
+
+it('a refusal that came while signed out leaves the thanks to be said again', async () => {
+  await tap(0)
+  act(() => paymentsStore.set({ auth: 'signed-out', session: null }))
+  await act(async () => answer({ data: { code: 'NOT_SIGNED_IN' } }))
+  act(() => paymentsStore.set({ auth: 'signed-in', session: 'writer1|s2' }))
+  expect(words()).toEqual(['Say thanks', 'Say thanks'])
+  expect(status()).toEqual(['', ''])
+  expect(toasts).not.toHaveBeenCalled()
+  await tap(0)
+  expect(said).toEqual([item.id, item.id])
+  await act(async () => answer())
 })
 
 it('offline, nothing is sent and the writer is told at once', async () => {
@@ -137,6 +156,7 @@ it('another account sees nothing of it', async () => {
   await tap(0)
   act(() => paymentsStore.set({ session: 'writer2|s1' }))
   expect(words()).toEqual(['Say thanks', 'Say thanks'])
+  expect(status()).toEqual(['', ''])
   await act(async () => answer({ data: { code: 'NOT_SIGNED_IN' } }))
   expect(toasts).not.toHaveBeenCalled()
 })

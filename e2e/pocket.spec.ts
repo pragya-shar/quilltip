@@ -1812,18 +1812,36 @@ test.describe('thanks that come late', () => {
   test('the receipt takes the thanks the list has, with no line held', async ({
     page,
   }) => {
-    await page.goto('/pocket?scenario=ready')
+    // The list has its answer; the receipt's own read has none yet.
+    await page.goto('/pocket?scenario=ready&receipt=held')
     await press(sent(page).getByRole('button', { name: /^Wen/ }))
     const receipt = page.getByRole('dialog', { name: 'Receipt' })
     await expect(receipt).toContainText('Writer’s share')
     await expect(receipt.locator('.qt-pocket__thanker')).toHaveCount(0)
-    await page.goto('/pocket?scenario=ready&thanks=said')
+    await page.goto('/pocket?scenario=ready&thanks=said&receipt=held')
     await press(sent(page).getByRole('button', { name: /^Wen/ }))
     await expect(receipt.getByText(NEWS)).toBeVisible()
+    await settled(page)
+    const before = await places(receipt)
+    await server(page, 'answerThanksRead')
     await page.waitForTimeout(300)
+    expect(await places(receipt)).toEqual(before)
     await expect(
       receipt.locator('[role="status"]').filter({ hasText: 'thanked' })
     ).toHaveCount(0)
+  })
+
+  test('a receipt the server left out of the list’s answer holds no line', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&thanks=said&receipt=held')
+    await expect(sent(page)).toContainText('Wen thanked you')
+    await server(page, 'leaveOut', 'reader-1')
+    await expect(sent(page)).not.toContainText('thanked you')
+    await press(sent(page).getByRole('button', { name: /^Wen/ }))
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText('Writer’s share')
+    await expect(receipt.locator('.qt-pocket__thanker')).toHaveCount(0)
   })
 
   test('a receipt opened before the answer holds its line: the thanks moves nothing and is said', async ({
@@ -1870,6 +1888,40 @@ test.describe('thanks that come late', () => {
       expect(await places(receipt)).toEqual(before)
     })
 
+  for (const scale of [100, 200])
+    for (const [number, words] of [
+      [1, 'You’re the first supporter of this article.'],
+      [2000, 'You’re supporter 2,000 of this article.'],
+    ] as const)
+      test(`at ${scale}% text supporter ${number} moves nothing, from 320 to 340 wide`, async ({
+        page,
+      }) => {
+        test.skip(wide(), 'phone widths')
+        await page.addInitScript((scale) => {
+          document.addEventListener('DOMContentLoaded', () => {
+            document.documentElement.style.fontSize = `${scale}%`
+          })
+        }, scale)
+        for (const width of [320, 327, 334, 340]) {
+          await page.setViewportSize({ width, height: 844 })
+          await page.goto('/pocket?scenario=ready&supporter=slow')
+          await press(sent(page).getByRole('button', { name: /^Wen/ }))
+          const receipt = page.getByRole('dialog', { name: 'Receipt' })
+          await expect(receipt).toContainText('Writer’s share')
+          await settled(page)
+          const before = await places(receipt)
+          await page.evaluate(
+            (number) =>
+              (
+                window as unknown as { answerSupporter: (n: number) => void }
+              ).answerSupporter(number),
+            number
+          )
+          await expect(receipt.getByText(words)).toBeVisible()
+          expect(await places(receipt), `at ${width}`).toEqual(before)
+        }
+      })
+
   test('a press in the list shows in its receipt while it is on its way, and is sent once', async ({
     page,
   }) => {
@@ -1883,14 +1935,35 @@ test.describe('thanks that come late', () => {
     await thanked.focus()
     await page.keyboard.press('Enter')
     expect(await said(page)).toEqual(['writer-1'])
-    // Eight seconds with no answer: it stays, and says so.
-    await expect(
-      receipt.getByText('Not saved yet. Quilltip keeps trying.')
-    ).toBeAttached({ timeout: 10_000 })
+    // Eight seconds with no answer: it stays, and one toast says so.
+    const late = page.getByText('Still saving. Quilltip keeps trying.')
+    await expect(late).toBeVisible({ timeout: 10_000 })
+    await expect(late).toHaveCount(1)
     await expect(thanked).toHaveText('Thanked')
+    // At the answer it never reads "Say thanks" again, in either place.
+    await page.evaluate(() => {
+      const read: string[] = []
+      Object.assign(window, { readAgain: read })
+      new MutationObserver(() => {
+        for (const button of document.querySelectorAll(
+          '[data-role="writer"] > li:first-child .qt-pocket__thank, .qt-pocket__receipt .qt-pocket__thank'
+        ))
+          if (button.textContent !== 'Thanked') read.push(button.textContent!)
+      }).observe(document.body, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+      })
+    })
     await server(page, 'answerThanks')
-    await expect(receipt.getByText(/Not saved yet/)).toHaveCount(0)
     await expect(receipt.getByText('Thanked', { exact: true })).toBeVisible()
+    await expect(late).toHaveCount(0)
+    await expect(page.locator('.qt-toast')).toHaveCount(0)
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { readAgain: string[] }).readAgain
+      )
+    ).toEqual([])
     expect(await said(page)).toEqual(['writer-1'])
   })
 
@@ -1908,6 +1981,55 @@ test.describe('thanks that come late', () => {
     expect(await seen()).toBeNull()
     await server(page, 'answerReader')
     await expect(received(page)).toBeInViewport()
+    await expect.poll(seen).toMatch(/^\{"person1":\d+\}$/)
+  })
+
+  test('a tip to you is seen by the whole first line of its row, however tall the row', async ({
+    page,
+  }) => {
+    await page.setViewportSize({
+      width: page.viewportSize()!.width,
+      height: 400,
+    })
+    await page.addInitScript(() =>
+      document.addEventListener('DOMContentLoaded', () => {
+        const css = document.createElement('style')
+        css.textContent =
+          '[data-role="writer"] > li:first-child { height: 250vh }'
+        document.head.append(css)
+      })
+    )
+    const seen = () =>
+      page.evaluate(() => localStorage.getItem('quilltip:tips-seen:v1'))
+    await page.goto('/pocket?scenario=ready')
+    const line = received(page).locator('.qt-activity__name')
+    await expect(line).toBeVisible()
+    /** Puts the line's bottom this far above the screen's bottom edge, and
+     * says how much of the line and of the row is on the screen. */
+    const scrollTo = async (above: number) => {
+      const shown = await line.evaluate((el, above) => {
+        scrollBy({
+          top: el.getBoundingClientRect().bottom - (innerHeight - above),
+          behavior: 'instant',
+        })
+        const part = (of: Element) => {
+          const { top, bottom, height } = of.getBoundingClientRect()
+          return (Math.min(bottom, innerHeight) - Math.max(top, 0)) / height
+        }
+        return { line: part(el), row: part(el.closest('li')!) }
+      }, above)
+      await page.waitForTimeout(300)
+      return shown
+    }
+    // Cut by the edge: the row shows, its line does not show whole.
+    const cut = await scrollTo(-6)
+    expect(cut.line).toBeGreaterThan(0.3)
+    expect(cut.line).toBeLessThan(0.9)
+    expect(await seen()).toBeNull()
+    const whole = await scrollTo(6)
+    expect(whole.line).toBe(1)
+    // Far less than half of the row.
+    expect(whole.row).toBeLessThan(0.2)
     await expect.poll(seen).toMatch(/^\{"person1":\d+\}$/)
   })
 })

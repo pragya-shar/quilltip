@@ -1,3 +1,7 @@
+/** The server counts this far (`convex/supporters.ts`) and gives no number
+ * past it. */
+export const SUPPORTERS_COUNTED = 2_000
+
 /**
  * The reader's supporter line on a receipt: "You're supporter 12 of this
  * article." It counts readers, not tips, and only the reader sees it. Null

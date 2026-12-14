@@ -8,7 +8,6 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { Icon } from '@/system/components/Icon'
-import { forgetRowsMemory } from '@/lib/auth/rowsMemoryKey'
 import { PendingIcon } from '@/system/icons'
 import { OwnRow } from './OwnRow'
 import {
@@ -123,9 +122,9 @@ export function ResumeRows() {
   const hasDraft = draft && true
   const hasTips = tips && true
   useEffect(() => {
-    if (account === undefined) return
-    // Signed out here: the next visit holds nothing for anyone.
-    if (account === null) return forgetRowsMemory()
+    // Auth can read "signed out" for a moment and take it back, so that
+    // clears nothing here: a completed sign-out does (shell/signOut/today.ts).
+    if (!account) return
     try {
       const last = rowsMemoryOf(localStorage, account)
       if (

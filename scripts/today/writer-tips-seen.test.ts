@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 /**
  * Balance's "Tips to you": the newest tip becomes the time Today's tips row
- * compares with once its row is in view, not when the list only loaded.
+ * compares with once the first line of its row is in view, whole, not when
+ * the list only loaded.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -36,19 +37,27 @@ const LOADING: ActivityView = {
   items: [],
 }
 
-/** The rows the page watches, and whether they are in view. */
+/** The lines the page watches, and how much of each is in view. A browser
+ * tells of each at once, whatever the threshold, then past the threshold. */
 const watched = new Map<Element, (entries: object[]) => void>()
+const thresholds: unknown[] = []
 class Watcher {
-  constructor(private told: (entries: object[]) => void) {}
-  observe = (row: Element) => void watched.set(row, this.told)
+  constructor(
+    private told: (entries: object[]) => void,
+    options: { threshold: number }
+  ) {
+    thresholds.push(options.threshold)
+  }
+  observe = (line: Element) => void watched.set(line, this.told)
   disconnect = () => {
-    for (const [row, told] of watched)
-      if (told === this.told) watched.delete(row)
+    for (const [line, told] of watched)
+      if (told === this.told) watched.delete(line)
   }
 }
-const inView = (isIntersecting = true) =>
+const inView = (intersectionRatio = 1) =>
   act(() => {
-    for (const told of [...watched.values()]) told([{ isIntersecting }])
+    for (const told of [...watched.values()])
+      told([{ isIntersecting: intersectionRatio > 0, intersectionRatio }])
   })
 
 let root: Root
@@ -89,7 +98,7 @@ test('nothing is seen while the other list holds the section back', () => {
   expect(readRowsMemory(localStorage).tips).toBe(true)
   show(views.readerActivity, tips(900, 700))
   expect(tipsSeenAt('writer1')).toBeNull()
-  inView(false)
+  inView(0)
   expect(tipsSeenAt('writer1')).toBeNull()
   inView()
   expect(tipsSeenAt('writer1')).toBe(900)
@@ -101,6 +110,22 @@ test('nothing is seen while the other list holds the section back', () => {
     latest: null,
     tips: false,
   })
+})
+
+test('only the whole first line counts, also in the first entry', () => {
+  show(views.readerActivity, tips(900, 700))
+  // The name's line of the newest row, whatever the row's height.
+  expect([...watched.keys()].map((line) => line.className)).toEqual([
+    'qt-activity__name',
+  ])
+  for (const ratio of [0.1, 0.5, 0.98]) {
+    inView(ratio)
+    expect(tipsSeenAt('writer1')).toBeNull()
+  }
+  expect(thresholds.at(-1)).toBe(0.99)
+  inView(0.99)
+  expect(tipsSeenAt('writer1')).toBe(900)
+  expect(watched.size).toBe(0)
 })
 
 test('a tip that arrives while Balance shows is seen once it is in view', () => {

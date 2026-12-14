@@ -12,8 +12,17 @@ let host: HTMLElement
 let root: Root
 const draw = (props: Props) =>
   act(() => root.render(createElement(ThanksNews, props)))
-const tips = (by: Record<string, string | null>) =>
-  Object.entries(by).map(([id, by]) => ({ id, by }))
+/** Each tip, and who thanked for it; its writer's whole name is `names`'s,
+ * or the one shown. */
+const tips = (
+  by: Record<string, string | null>,
+  names: Record<string, string> = {}
+) =>
+  Object.entries(by).map(([id, by]) => ({
+    id,
+    by,
+    writer: names[id] ?? by ?? '',
+  }))
 const region = () => host.querySelector('[role="status"]')!
 
 beforeEach(() => {
@@ -45,6 +54,37 @@ it('says each thanks that comes later, a second by the same writer too', () => {
   draw({ tips: tips({ a: 'Tomás', b: 'Tomás' }) })
   expect(said.textContent).toBe('Tomás thanked you.')
   expect(said.firstChild).not.toBe(words)
+})
+
+const NONE = { a: null, b: null, c: null, d: null }
+it.each([
+  [{ a: 'Tomás', b: 'Wen' }, 'Tomás and Wen thanked you.', ['Tomás', 'Wen']],
+  [{ a: 'Tomás', b: 'Tomás' }, 'Tomás thanked you.', ['Tomás']],
+  [
+    { a: 'Tomás', b: 'The writer' },
+    'Tomás and the writer thanked you.',
+    ['Tomás', 'the writer'],
+  ],
+  [{ a: 'Tomás', b: 'Wen', c: 'Noor' }, '3 writers thanked you.', []],
+  [{ a: 'Tomás', b: 'Wen', c: 'Noor', d: 'Wen' }, '3 writers thanked you.', []],
+])('one update, one sentence: %j', (by, words, names) => {
+  draw({ tips: tips(NONE) })
+  draw({ tips: tips({ ...NONE, ...by }) })
+  expect(region().textContent).toBe(words)
+  expect(
+    [...region().querySelectorAll('bdi')].map((name) => name.textContent)
+  ).toEqual(names)
+})
+
+it('two writers with one first name are two', () => {
+  draw({ tips: tips(NONE) })
+  draw({
+    tips: tips(
+      { a: 'Tomás', b: 'Tomás' },
+      { a: 'Tomás Reyes', b: 'Tomás Ito' }
+    ),
+  })
+  expect(region().textContent).toBe('Tomás and Tomás thanked you.')
 })
 
 it('a further page of tips brings its thanks without a word', () => {

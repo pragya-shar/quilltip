@@ -2,22 +2,22 @@
 
 import { useCallback, useState, useSyncExternalStore } from 'react'
 import { accountNow } from '@/lib/auth/account'
+import { showToast } from '@/system/toast'
 
 /**
  * One write rule for a tap that shows at once (Thanks, Follow). The write is
  * kept once per account and target, so every control for that target shows
  * the same state. Nothing goes back on a timer: the Convex client keeps a
  * write and sends it again when it is connected, so only the server's answer
- * says what happened. Past `LATE_MS` the controls say it is not saved yet.
+ * says what happened. Past `LATE_MS` one toast says that it is still saving;
+ * the toast is what a screen reader hears too.
  */
 export const LATE_MS = 8_000
-export const NOT_SAVED_YET = 'Not saved yet. Quilltip keeps trying.'
+export const STILL_SAVING = 'Still saving. Quilltip keeps trying.'
 
 type Write = {
   /** What the last tap asked for. */
   on: boolean
-  /** No answer for `LATE_MS`. */
-  late: boolean
   turn: number
 }
 
@@ -43,16 +43,18 @@ function subscribe(listener: () => void) {
  * nothing is sent and it is refused at once.
  */
 async function send(
+  account: string,
   name: string,
   on: boolean,
   write: () => Promise<unknown>
-): Promise<{ late: boolean; refused: { error: unknown } | null } | null> {
+): Promise<{ refused: { error: unknown } | null } | null> {
   if (navigator.onLine === false)
-    return { late: false, refused: { error: new Error('offline') } }
+    return { refused: { error: new Error('offline') } }
   const turn = ++turns
-  put(name, { on, late: false, turn })
+  put(name, { on, turn })
   const timer = setTimeout(() => {
-    if (writes.get(name)?.turn === turn) put(name, { on, late: true, turn })
+    if (writes.get(name)?.turn === turn && accountNow() === account)
+      showToast({ title: STILL_SAVING })
   }, LATE_MS)
   let refused: { error: unknown } | null = null
   try {
@@ -61,10 +63,9 @@ async function send(
     refused = { error }
   }
   clearTimeout(timer)
-  const last = writes.get(name)
-  if (last?.turn !== turn) return null
+  if (writes.get(name)?.turn !== turn) return null
   put(name, null)
-  return { late: last.late, refused }
+  return { refused }
 }
 
 /** The write a control shares with every other for `target`, by `account`. */
@@ -78,26 +79,27 @@ export function useSharedWrite(
     () => (name ? (writes.get(name) ?? null) : null),
     () => null
   )
-  // What this control's status region says of its own last tap.
-  const [said, setSaid] = useState<boolean | null>(null)
+  // What this control's status region says of its own last tap, for the
+  // account that made it.
+  const [said, setSaid] = useState<{ name: string; on: boolean } | null>(null)
   const write = useCallback(
     /** Resolves with the refusal to tell the person, or null. */
     async (on: boolean, ask: () => Promise<unknown>) => {
-      if (!name) return null
-      setSaid(on)
-      const outcome = await send(name, on, ask)
-      // A later tap speaks for itself; another account hears nothing.
-      if (!outcome || accountNow() !== account) return null
-      if (outcome.late || outcome.refused) setSaid(null)
-      return outcome.refused
+      if (!name || !account) return null
+      setSaid({ name, on })
+      const outcome = await send(account, name, on, ask)
+      // A later tap speaks for itself.
+      if (!outcome) return null
+      if (outcome.refused) setSaid(null)
+      // Another account hears nothing of it.
+      return accountNow() === account ? outcome.refused : null
     },
     [name, account]
   )
   return {
     /** What the write that is out asked for; null when none is. */
     asked: held ? held.on : null,
-    late: held?.late ?? false,
-    said,
+    said: said?.name === name ? said.on : null,
     write,
   }
 }

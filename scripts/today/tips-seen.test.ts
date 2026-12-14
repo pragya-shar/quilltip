@@ -78,6 +78,19 @@ describe('the seen time on this device', () => {
     }
   })
 
+  test('Today hears of it when another tab saw them', () => {
+    const told: (number | null)[] = []
+    const stop = onTipsSeen(() => told.push(tipsSeenAt('writer1')))
+    localStorage.setItem(TIPS_SEEN_KEY, '{"writer1":700}')
+    const event = () =>
+      window.dispatchEvent(new StorageEvent('storage', { key: TIPS_SEEN_KEY }))
+    event()
+    expect(told).toEqual([700])
+    stop()
+    event()
+    expect(told).toEqual([700])
+  })
+
   test('Today hears of it at once in the same tab', () => {
     let heard = 0
     const stop = onTipsSeen(() => heard++)

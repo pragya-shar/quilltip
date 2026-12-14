@@ -35,6 +35,9 @@ const thanked = new Map<string, number>()
 /** Receipts the server leaves out of an answer (another person's). */
 const left = new Set<string>()
 let reading = mode !== 'loading' && mode !== 'held'
+// `?receipt=held`: a receipt's own read, of its one tip, has no answer until
+// `answerThanksRead()`; the lists' reads have theirs.
+let receiptHeld = params.get('receipt') === 'held'
 let version = 0
 const listeners = new Set<() => void>()
 const changed = () => {
@@ -104,9 +107,10 @@ Object.assign(window, {
   thanksSaid,
   /** Answers the tap held by `?thanks=slow`. */
   answerThanks: () => answerSay(),
-  /** Answers the reads held by `?thanks=held`. */
+  /** Answers the reads held by `?thanks=held` and `?receipt=held`. */
   answerThanksRead: () => {
     reading = true
+    receiptHeld = false
     changed()
   },
   /** The tip's writer says thanks now, on their own device. */
@@ -138,9 +142,11 @@ export function useQueries(
         Object.entries(queries).map(([key, { query, args }]) => {
           if (getFunctionName(query) !== 'thanks:forReceipts')
             throw new Error(`[fixture] ${getFunctionName(query)}`)
-          if (!reading) return [key, undefined]
+          const asked = args as FunctionArgs<ForReceipts>
+          if (!reading || (receiptHeld && asked.receiptIds.length === 1))
+            return [key, undefined]
           try {
-            return [key, forReceipts(args as FunctionArgs<ForReceipts>)]
+            return [key, forReceipts(asked)]
           } catch (error) {
             return [key, error as Error]
           }

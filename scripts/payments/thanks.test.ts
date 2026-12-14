@@ -10,10 +10,11 @@ import { ThankedYou } from '@/components/payments/ThankedYou'
 import { thanksNotSent } from '@/components/pocket/copy'
 import { useSayThanks, useThanks } from '@/hooks/payments/useThanks'
 import {
+  lastThanks,
+  rememberThanks,
   THANKS_READ_LIMIT,
   thanksQuestions,
   thanksViewOf,
-  type Thanks,
   type ThanksView,
 } from '@/lib/payments/thanks'
 import { paymentsStore } from '@/lib/payments/store'
@@ -48,7 +49,18 @@ const yes = (receiptId: string, writerName: string | null = null) => ({
   thanked: true,
   writerName,
 })
-const none = new Map<string, Thanks>()
+const none = lastThanks('nobody')
+/** What an account knows after these answers about receipt `a`. */
+let accounts = 0
+const after = (...answers: ReturnType<typeof yes>[][]) => {
+  const account = `known-${++accounts}`
+  for (const answer of answers)
+    rememberThanks(
+      account,
+      thanksViewOf([['a']], [answer], lastThanks(account))
+    )
+  return lastThanks(account)
+}
 
 describe('what is asked', () => {
   it('asks in groups no larger than the server takes', () => {
@@ -69,7 +81,7 @@ describe('what is known', () => {
     expect(view.settled).toBe(true)
   })
   it('keeps what was last known while a new question is out, or failed', () => {
-    const last = new Map([['a', { thanked: true, writerName: null }]])
+    const last = after([yes('a')])
     const waiting = thanksViewOf([['a', 'b']], [undefined], last)
     expect(waiting.of('a')?.thanked).toBe(true)
     expect(waiting.of('b')).toBeNull()
@@ -79,12 +91,47 @@ describe('what is known', () => {
     expect(failed.settled).toBe(true)
   })
   it('an answer wins over what was last known', () => {
-    const last = new Map([['a', { thanked: true, writerName: null }]])
+    const last = after([yes('a')])
     expect(
       thanksViewOf([['a']], [[{ ...yes('a'), thanked: false }]], last).of('a')
         ?.thanked
     ).toBe(false)
     expect(thanksViewOf([['a']], [[]], last).of('a')).toBeNull()
+  })
+  it('a view that still waits puts back nothing the server left out', () => {
+    const account = 'two-views'
+    const view = (answer: unknown[] | Error | undefined) =>
+      thanksViewOf([['a']], [answer as never], lastThanks(account))
+    rememberThanks(account, view([yes('a')]))
+    // Both drawn while `a` was thanked; the one that waits commits last.
+    const answered = view([])
+    const waiting = view(undefined)
+    expect(waiting.of('a')?.thanked).toBe(true)
+    rememberThanks(account, answered)
+    rememberThanks(account, waiting)
+    expect(view(new Error('no')).of('a')).toBeNull()
+  })
+  it('the later answer wins, whichever view keeps its own last', () => {
+    const account = 'two-answers'
+    const view = (answer: unknown[]) =>
+      thanksViewOf([['a']], [answer as never], lastThanks(account))
+    const older = view([yes('a')])
+    const newer = view([])
+    rememberThanks(account, newer)
+    rememberThanks(account, older)
+    expect(
+      thanksViewOf([['a']], [undefined], lastThanks(account)).of('a')
+    ).toBe(null)
+    // And it is an answer: thanked after that is thanked again.
+    rememberThanks(account, view([yes('a')]))
+    expect(
+      thanksViewOf([['a']], [undefined], lastThanks(account)).of('a')?.thanked
+    ).toBe(true)
+  })
+  it('a receipt the server left out is answered: nothing waits for it', () => {
+    const view = thanksViewOf([['a']], [undefined], after([]))
+    expect(view.of('a')).toBeNull()
+    expect(view.settled).toBe(true)
   })
   it('nothing asked is nothing to wait for', () => {
     expect(thanksViewOf([], [], none).settled).toBe(true)

@@ -70,6 +70,8 @@ import { holdReceipts } from './convex-react'
 //               holds the tap until `answerThanks()`. `thankNow(id)`: the
 //               writer of a tip sent thanks it now.
 //               ./convex-react answers for the server.
+//   ?receipt=held  a receipt's own read of its thanks has no answer until
+//               `answerThanksRead()`; the lists' reads have theirs
 //   ?hold=reader  the tips sent stay loading until `answerReader()`
 //   ?tips       Today's row for the tips a writer has not seen, at /
 //   ?open=      a declared sheet to open on load (withdraw, add-money), as a

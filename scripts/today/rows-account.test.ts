@@ -5,12 +5,13 @@ import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { getFunctionName } from 'convex/server'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { ResumeRows } from '@/components/today/ResumeRows'
 import { useTodayRows } from '@/components/today/rowsSource'
 import { rowsMemoryOf, ROWS_MEMORY_KEY } from '@/components/today/rowsMemory'
 import { paymentsStore } from '@/lib/payments/store'
 
-/** What the server answers now, for whom it is asked. */
-let server: { title: string } | null = null
+/** What the server answers now, for whom it is asked; undefined: not yet. */
+let server: { title: string } | null | undefined = null
 vi.mock('convex/react', () => ({
   // As the live client: an answer stays until its question is dropped, also
   // past a change of account, and a new question gets a new answer.
@@ -22,6 +23,7 @@ vi.mock('convex/react', () => ({
     }
     if (getFunctionName(query) !== 'today:followedNew')
       return { status: 'success', data: null }
+    if (server === undefined) return { status: 'pending' }
     held.current ??= {
       status: 'success',
       data: server && {
@@ -55,7 +57,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-test('a followed writer’s article shows when payments have failed', () => {
+test('the source gives a followed writer’s article when payments have failed', () => {
   server = { title: 'What the river kept' }
   paymentsStore.set({ auth: 'signed-in', session: 'reader1|s1', owner: null })
   paymentsStore.fail()
@@ -75,6 +77,31 @@ test('an answer for one account never shows for another', () => {
   expect(titles()).not.toContain('For reader 1')
   act(() => paymentsStore.set({ auth: 'signed-out', session: null }))
   expect(seen.at(-1)!.latest).toBeNull()
+})
+
+test('a moment signed out keeps the space the next visit needs', () => {
+  const html = document.documentElement
+  html.setAttribute('data-session', 'held')
+  localStorage.setItem(
+    ROWS_MEMORY_KEY,
+    JSON.stringify({ account: 'reader1', latest: 'a1' })
+  )
+  const here = { auth: 'signed-in', session: 'reader1|s1' } as const
+  paymentsStore.set(here)
+  // The read is out for the whole visit.
+  server = undefined
+  const visit = () => act(() => root.render(createElement(ResumeRows)))
+  visit()
+  act(() => paymentsStore.set({ auth: 'signed-out', session: null }))
+  expect(rowsMemoryOf(localStorage, 'reader1').latest).toBe('a1')
+  act(() => paymentsStore.set(here))
+  act(() => root.render(null))
+  html.removeAttribute('data-today-own')
+  visit()
+  expect(html.hasAttribute('data-today-own')).toBe(true)
+  html.removeAttribute('data-session')
+  html.removeAttribute('data-today-own')
+  localStorage.clear()
 })
 
 test('a remembered row of another account, or of no one, is dropped', () => {

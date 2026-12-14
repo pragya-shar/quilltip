@@ -7,7 +7,8 @@ import { getFunctionName } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSupporterNumber } from '@/hooks/payments/useSupporterNumber'
 import { paymentsStore } from '@/lib/payments/store'
-import { supporterWords } from '@/lib/payments/supporter'
+import { supporterWords, SUPPORTERS_COUNTED } from '@/lib/payments/supporter'
+import { SUPPORTER_SCAN_LIMIT } from '@/convex/supporters'
 import { tipCounts } from '@/lib/payments/tipCounts'
 
 const query = vi.fn()
@@ -22,6 +23,12 @@ describe('the words', () => {
       'You’re the first supporter of this article.'
     )
     expect(supporterWords(1999)).toBe('You’re supporter 1,999 of this article.')
+  })
+  it('knows the highest number the server gives', () => {
+    expect(SUPPORTERS_COUNTED).toBe(SUPPORTER_SCAN_LIMIT)
+    expect(supporterWords(SUPPORTERS_COUNTED)).toBe(
+      'You’re supporter 2,000 of this article.'
+    )
   })
   it('says nothing for no number, or one that is not a place', () => {
     for (const number of [null, 0, -1, 1.5, NaN, Infinity])

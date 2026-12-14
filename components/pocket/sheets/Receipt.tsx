@@ -76,8 +76,8 @@ export default function ReceiptBody({
   // as long as the receipt is open. The list under it usually knows.
   const [thanksHeld] = useState(reader && !read.settled)
   const thankers = useMemo(
-    () => [{ id: item.id, by: thanker }],
-    [item.id, thanker]
+    () => [{ id: item.id, by: thanker, writer: item.counterparty.name }],
+    [item.id, item.counterparty.name, thanker]
   )
   const token = item.exact ? (reader ? item.exact.gross : item.exact.net) : null
   return (
@@ -88,11 +88,16 @@ export default function ReceiptBody({
           size="l"
           tone={words.status === 'failed' ? 'muted' : 'default'}
           label={
-            item.kept
-              ? KEPT_TITLE
-              : reader
-                ? `to ${item.counterparty.name} for ${item.passage ? 'this line' : 'the article'}`
-                : `your share of a ${item.amount.display} tip from a reader, for ${item.passage ? 'this line' : 'your article'}`
+            item.kept ? (
+              KEPT_TITLE
+            ) : reader ? (
+              <>
+                to <bdi>{item.counterparty.name}</bdi> for{' '}
+                {item.passage ? 'this line' : 'the article'}
+              </>
+            ) : (
+              `your share of a ${item.amount.display} tip from a reader, for ${item.passage ? 'this line' : 'your article'}`
+            )
           }
         />
         {supporterOf ? <SupporterLine number={supporter} /> : null}

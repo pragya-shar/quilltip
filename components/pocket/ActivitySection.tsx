@@ -29,7 +29,11 @@ export function ActivitySection({
   const sent = activity.lists.find((list) => list.role === 'reader')?.view.items
   const thankers = useMemo(
     () =>
-      (sent ?? []).map(({ id }) => ({ id, by: thankedBy(thanks.reader, id) })),
+      (sent ?? []).map(({ id, counterparty }) => ({
+        id,
+        by: thankedBy(thanks.reader, id),
+        writer: counterparty.name,
+      })),
     [sent, thanks.reader]
   )
   return (

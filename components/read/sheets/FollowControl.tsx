@@ -4,7 +4,7 @@ import { useMutation } from 'convex/react'
 import type { Id } from '@/convex/_generated/dataModel'
 import { api } from '@/lib/convex/api'
 import { useQueryState } from '@/lib/convex/useQueryState'
-import { NOT_SAVED_YET, useSharedWrite } from '@/lib/convex/useSharedWrite'
+import { useSharedWrite } from '@/lib/convex/useSharedWrite'
 import { Icon } from '@/system/components/Icon'
 import { AddIcon, DoneIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
@@ -24,10 +24,7 @@ export function FollowControl({ account, writerId, writer }: Props) {
     account ? { writerId } : 'skip'
   )
   const set = useMutation(api.follows.set)
-  const { asked, late, said, write } = useSharedWrite(
-    account,
-    `follow ${writerId}`
-  )
+  const { asked, said, write } = useSharedWrite(account, `follow ${writerId}`)
   const known = state.status === 'success'
   const following = asked ?? (known && state.data.following)
   const name = <bdi>{writer}</bdi>
@@ -63,9 +60,7 @@ export function FollowControl({ account, writerId, writer }: Props) {
         </span>
       </button>
       <span role="status" className="qt-visually-hidden">
-        {late ? (
-          NOT_SAVED_YET
-        ) : said === null ? null : said ? (
+        {said === null ? null : said ? (
           <>You follow {name}.</>
         ) : (
           <>You stopped following {name}.</>

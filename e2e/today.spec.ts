@@ -1046,7 +1046,7 @@ test.describe('the latest article by a writer the reader follows', () => {
     await still(page)
   })
 
-  test('signed out there is no row, and the next visit holds no space', async ({
+  test('read as signed out, there is no row; the space the next visit needs is kept', async ({
     page,
   }) => {
     await seed(page, { token: true, memory })
@@ -1058,6 +1058,62 @@ test.describe('the latest article by a writer the reader follows', () => {
     await ownSpaceKept(page)
     await expect(latest(page)).toHaveCount(0)
     await still(page)
+    // Only a completed sign-out clears it (scripts/auth/account.test.ts).
+    await page.goto('/?auth=signed-in&latest=some&delay=500')
+    await expect(latest(page)).toBeVisible()
+    await still(page)
+  })
+
+  test('by key, a row that comes late is one step before the opening, and takes no focus', async ({
+    page,
+    browserName,
+  }) => {
+    const tab = browserName === 'webkit' ? 'Alt+Tab' : 'Tab'
+    const back = browserName === 'webkit' ? 'Alt+Shift+Tab' : 'Shift+Tab'
+    const answer = (value: string) =>
+      page.evaluate(
+        (value) =>
+          (
+            window as unknown as {
+              todayLive: (row: string, value: string) => void
+            }
+          ).todayLive('latest', value),
+        value
+      )
+    await seed(page, { token: true, places: [PLACE], memory })
+    await page.goto('/?auth=signed-in&latest=none')
+    await hydrated(page)
+    await ownSpaceKept(page)
+    const writer = page.locator('.qt-today__writer')
+    // While the space is empty it is no stop.
+    await place(page).focus()
+    await page.keyboard.press(tab)
+    await expect(latest(page)).toHaveCount(0)
+    expect(
+      await page.evaluate(() =>
+        Boolean(document.activeElement?.closest('[data-slot="own"]'))
+      )
+    ).toBe(false)
+    await writer.focus()
+    await answer('some')
+    await expect(latest(page)).toBeVisible()
+    await expect(writer).toBeFocused()
+    // From the place it is the next stop.
+    await place(page).focus()
+    await page.keyboard.press(tab)
+    await expect(latest(page)).toBeFocused()
+    await page.keyboard.press(back)
+    await expect(place(page)).toBeFocused()
+
+    // The return visit: there from the start, in the same order.
+    await page.goto('/?auth=signed-in&latest=some')
+    await expect(latest(page)).toBeVisible()
+    await place(page).focus()
+    await page.keyboard.press(tab)
+    await expect(latest(page)).toBeFocused()
+    // And with nothing to say again, the visit after holds no space.
+    await answer('none')
+    await ownSpaceKept(page)
     await nextVisitFree(page)
   })
 

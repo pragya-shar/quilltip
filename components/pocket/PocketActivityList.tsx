@@ -108,9 +108,13 @@ export function PocketActivityList({
   )
 }
 
+/** All of a line, but for a fraction of a pixel lost in rounding. */
+const WHOLE = 0.99
+
 /**
  * Today's row for the tips a writer has not seen is over once the newest one
- * (the list's first, at `at`) is in view here, not when it only loaded.
+ * (the list's first, at `at`) is in view here, not when it only loaded. In
+ * view is its first line, whole: a row can be taller than the screen.
  */
 function useTipsSeen(
   row: RefObject<HTMLElement | null>,
@@ -118,16 +122,18 @@ function useTipsSeen(
 ) {
   const account = useAccount()
   useEffect(() => {
-    if (!account || at === undefined || !row.current) return
+    const line = row.current?.querySelector('.qt-activity__name')
+    if (!account || at === undefined || !line) return
     const observer = new IntersectionObserver(
       (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return
+        // The first entry comes at once, whatever is in view.
+        if (!entries.some((entry) => entry.intersectionRatio >= WHOLE)) return
         observer.disconnect()
         noteTipsSeen(account, at)
       },
-      { threshold: 0.5 }
+      { threshold: WHOLE }
     )
-    observer.observe(row.current)
+    observer.observe(line)
     return () => observer.disconnect()
   }, [account, at, row])
 }

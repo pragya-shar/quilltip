@@ -51,9 +51,8 @@ export default function Receipt({
     <div className="qt-receipt">
       <MoneyFigure size="l" value={props.amount} />
       <p className="qt-receipt__to">
-        {props.line
-          ? `to ${writerName} for this line`
-          : `to ${writerName} for “${props.article.title}”`}
+        to <bdi>{writerName}</bdi> for{' '}
+        {props.line ? 'this line' : `“${props.article.title}”`}
       </p>
       <SupporterLine number={supporter} />
       {props.line ? (
@@ -108,7 +107,11 @@ export default function Receipt({
             <FollowWriter writerId={writerId} writer={writer} />
           ) : null}
           <TextLink href={`/${username}`} variant="standalone">
-            More from <bdi>{writer}</bdi>
+            {/* One box: the link is a flex container, where the words and
+                the name apart would lose the space between them. */}
+            <span>
+              More from <bdi>{writer}</bdi>
+            </span>
           </TextLink>
         </div>
         <div className="qt-receipt__actions">

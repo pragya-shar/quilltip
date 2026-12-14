@@ -7,7 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Id } from '@/convex/_generated/dataModel'
 import { FollowWriter } from '@/components/read/sheets/FollowWriter'
-import { LATE_MS, NOT_SAVED_YET } from '@/lib/convex/useSharedWrite'
+import { LATE_MS, STILL_SAVING } from '@/lib/convex/useSharedWrite'
 import { paymentsStore } from '@/lib/payments/store'
 import { getFunctionName } from 'convex/server'
 
@@ -131,12 +131,15 @@ it('follows at once, then stops, each asked of the server', async () => {
 })
 
 it.each([
-  [undefined, 'Not following Tomás. Try again.'],
+  [undefined, 'Not following \u2068Tomás\u2069. Try again.'],
   [
     'FOLLOW_LIMIT',
-    'Not following Tomás. You already follow 200 writers, the most you can.',
+    'Not following \u2068Tomás\u2069. You already follow 200 writers, the most you can.',
   ],
-  ['NOT_SIGNED_IN', 'Not following Tomás. Sign in again, then try once more.'],
+  [
+    'NOT_SIGNED_IN',
+    'Not following \u2068Tomás\u2069. Sign in again, then try once more.',
+  ],
   ['WRITER_NOT_FOUND', 'This writer is no longer on Quilltip.'],
 ])('a refused follow goes back and says why (%s)', async (code, title) => {
   server.set = async () => {
@@ -160,26 +163,59 @@ it('a stop that fails reads Following again', async () => {
   expect(label()).toBe('Following Tomás. Stop following')
   expect(toasts).toHaveBeenCalledWith({
     tone: 'failure',
-    title: 'You still follow Tomás. Try again.',
+    title: 'You still follow \u2068Tomás\u2069. Try again.',
   })
 })
 
-it('a server that does not answer undoes nothing: it is said, until the answer', async () => {
+it('a server that does not answer undoes nothing: one toast says so, once', async () => {
   let answer!: () => void
   server.set = () => new Promise<void>((resolve) => (answer = resolve))
   draw()
   await tap()
   act(() => vi.advanceTimersByTime(LATE_MS - 1))
-  expect(status()).toBe('You follow Tomás.')
-  act(() => vi.advanceTimersByTime(1))
-  expect(status()).toBe(NOT_SAVED_YET)
-  expect(label()).toBe('Following Tomás. Stop following')
   expect(toasts).not.toHaveBeenCalled()
+  act(() => vi.advanceTimersByTime(1))
+  expect(toasts.mock.calls).toEqual([[{ title: STILL_SAVING }]])
+  // The toast is announced; the hidden region adds nothing to it.
+  expect(status()).toBe('You follow Tomás.')
+  expect(label()).toBe('Following Tomás. Stop following')
   server.state = ok({ following: true })
   await act(async () => answer())
-  expect(status()).toBe('')
+  act(() => vi.advanceTimersByTime(LATE_MS))
+  expect(status()).toBe('You follow Tomás.')
   expect(label()).toBe('Following Tomás. Stop following')
-  expect(toasts).not.toHaveBeenCalled()
+  expect(toasts).toHaveBeenCalledTimes(1)
+})
+
+it('a late refusal says its own words after it', async () => {
+  let refuse!: () => void
+  server.set = () =>
+    new Promise((_, reject) => (refuse = () => reject(new Error('x'))))
+  draw()
+  await tap()
+  act(() => vi.advanceTimersByTime(LATE_MS))
+  await act(async () => refuse())
+  expect(label()).toBe('Follow Tomás')
+  expect(status()).toBe('')
+  expect(toasts.mock.calls.map(([toast]) => toast.title)).toEqual([
+    STILL_SAVING,
+    'Not following \u2068Tomás\u2069. Try again.',
+  ])
+})
+
+it('two taps that wait say it once, and no one else is told', async () => {
+  // These writes are never answered: no other test's account.
+  signIn('u8')
+  server.set = () => new Promise(() => {})
+  draw()
+  await tap()
+  await tap()
+  act(() => vi.advanceTimersByTime(LATE_MS))
+  expect(toasts).toHaveBeenCalledTimes(1)
+  await tap()
+  act(() => signIn('u9'))
+  act(() => vi.advanceTimersByTime(LATE_MS))
+  expect(toasts).toHaveBeenCalledTimes(1)
 })
 
 it('offline, nothing is asked and the reader is told at once', async () => {
@@ -191,7 +227,7 @@ it('offline, nothing is asked and the reader is told at once', async () => {
   expect(label()).toBe('Follow Tomás')
   expect(toasts).toHaveBeenCalledWith({
     tone: 'failure',
-    title: 'Not following Tomás. Try again.',
+    title: 'Not following \u2068Tomás\u2069. Try again.',
   })
 })
 

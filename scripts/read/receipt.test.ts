@@ -117,6 +117,32 @@ it('offers more from the writer, a link to their page that closes the receipt', 
   expect(close).toHaveBeenCalledTimes(1)
 })
 
+it('isolates the writer’s name, and keeps it in one box with the words before it', () => {
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  act(() => root.render(receipt()))
+  expect(host.querySelector('.qt-receipt__to')!.innerHTML).toBe(
+    'to <bdi>Tomás Reyes</bdi> for “The Ledger”'
+  )
+  expect(host.querySelector('.qt-receipt__next a')!.innerHTML).toBe(
+    '<span>More from <bdi>Tomás</bdi></span>'
+  )
+  act(() => root.unmount())
+})
+
+it('holds the space of the longest supporter sentences from the start', () => {
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  act(() => root.render(receipt()))
+  expect({
+    ...host.querySelector<HTMLElement>('.qt-supporter')!.dataset,
+  }).toEqual({
+    first: 'You’re the first supporter of this article.',
+    last: 'You’re supporter 2,000 of this article.',
+  })
+  act(() => root.unmount())
+})
+
 it('says that the receipt goes on while its end is out of view', () => {
   const told: Array<(entries: object[]) => void> = []
   vi.stubGlobal(

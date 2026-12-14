@@ -35,7 +35,11 @@ export function TipsSection({
     () =>
       (items ?? [])
         .slice(0, SHELF_TIPS)
-        .map(({ id, thankedBy }) => ({ id, by: thankedBy })),
+        .map(({ id, thankedBy, counterparty }) => ({
+          id,
+          by: thankedBy,
+          writer: counterparty.name,
+        })),
     [items]
   )
   // Shown only with rows (or while they load): the empty Shelf speaks for

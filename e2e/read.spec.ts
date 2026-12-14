@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SKIP_SELECTOR } from '../hooks/read/passageOffsets'
 import { SHARE_CHANGED_NOTICE } from '../lib/share/landing'
+import { isolated } from '../lib/text/isolate'
 import {
   ARTICLE,
   ARTICLE_PATH,
@@ -695,6 +696,35 @@ test.describe('Follow on the receipt', () => {
       .toBe(true)
   })
 
+  test('a space shows between "More from" and the name', async ({ page }) => {
+    const sheet = await receipt(page)
+    const more = sheet.getByRole('link', { name: 'More from Tomás' })
+    await sheetAtRest(more)
+    const gap = await more.evaluate((el) => {
+      const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const ink = (from: number, to: number) => {
+        const range = document.createRange()
+        range.setStart(words.currentNode, from)
+        range.setEnd(words.currentNode, to)
+        return range.getBoundingClientRect()
+      }
+      words.nextNode()
+      const before = ink(0, words.currentNode.textContent!.trimEnd().length)
+      words.nextNode()
+      const name = ink(0, words.currentNode.textContent!.length)
+      return {
+        line: name.top - before.top,
+        space:
+          (name.left - before.right) /
+          parseFloat(getComputedStyle(el).fontSize),
+      }
+    })
+    expect(gap.line).toBe(0)
+    // A word space, of about a quarter of the text's size.
+    expect(gap.space).toBeGreaterThan(0.15)
+    expect(gap.space).toBeLessThan(0.5)
+  })
+
   test('both actions share one line on a 320 wide screen', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 568 })
     const sheet = await receipt(page)
@@ -717,13 +747,20 @@ test.describe('Follow on the receipt', () => {
     const sheet = await receipt(page, '&follow=refused')
     await press(page, follow(sheet))
     await expect(
-      page.getByText('Not following Tomás. Try again.')
+      page.getByText(`Not following ${isolated('Tomás')}. Try again.`)
     ).toBeVisible()
     await expect(follow(sheet)).toBeVisible()
     await expect(following(sheet)).toHaveCount(0)
   })
 
-  for (const code of ['NOT_SIGNED_IN', 'FOLLOW_SELF', 'WRITER_NOT_FOUND'])
+  for (const [code, words] of [
+    [
+      'NOT_SIGNED_IN',
+      `Not following ${isolated('Tomás')}. Sign in again, then try once more.`,
+    ],
+    ['FOLLOW_SELF', `Not following ${isolated('Tomás')}. Try again.`],
+    ['WRITER_NOT_FOUND', 'This writer is no longer on Quilltip.'],
+  ] as const)
     test(`a tap the server refuses goes back, and nothing says it was kept (${code})`, async ({
       page,
     }) => {
@@ -732,9 +769,7 @@ test.describe('Follow on the receipt', () => {
       await sheetAtRest(button)
       const box = await button.boundingBox()
       await press(page, button)
-      await expect(
-        page.getByText('Not following Tomás. Try again.')
-      ).toBeVisible()
+      await expect(page.getByText(words, { exact: true })).toBeVisible()
       await expect(button).toBeVisible()
       expect(await button.boundingBox()).toEqual(box)
       await expect(
@@ -752,20 +787,24 @@ test.describe('Follow on the receipt', () => {
       act
     )
 
-  test('with no answer for 8 s the follow stays, and is said to be not saved yet', async ({
+  test('with no answer for 8 s the follow stays, and one toast says it is still saving', async ({
     page,
   }) => {
     const sheet = await receipt(page, '&follow=slow')
     await press(page, follow(sheet))
     await expect(following(sheet)).toBeVisible()
-    const late = sheet
-      .getByRole('status')
-      .filter({ hasText: 'Not saved yet. Quilltip keeps trying.' })
+    const late = page.getByText('Still saving. Quilltip keeps trying.')
     await expect(late).toHaveCount(0)
-    await expect(late).toHaveCount(1, { timeout: 10_000 })
+    await expect(late).toBeVisible({ timeout: 10_000 })
+    // Said once: by the toast's own region, and by no other.
+    await expect(
+      sheet.getByRole('status').filter({ hasText: /still saving/i })
+    ).toHaveCount(1)
     await expect(following(sheet)).toBeVisible()
     await followServer(page, 'answer')
     await expect(late).toHaveCount(0)
+    await page.waitForTimeout(300)
+    await expect(page.locator('.qt-toast')).toHaveCount(0)
     await expect(following(sheet)).toBeVisible()
   })
 
@@ -801,7 +840,7 @@ test.describe('Follow on the receipt', () => {
     await press(page, follow(sheet))
     await expect(
       page.getByText(
-        'Not following Tomás. You already follow 200 writers, the most you can.'
+        `Not following ${isolated('Tomás')}. You already follow 200 writers, the most you can.`
       )
     ).toBeVisible()
     await expect(follow(sheet)).toBeVisible()
@@ -1192,6 +1231,76 @@ test.describe('the receipt on a short screen', () => {
       expect(await places()).toEqual(before)
     })
 
+  /** The browser's own text size, from before the first paint. */
+  const textSize = (page: Page, scale: number) =>
+    page.addInitScript((scale) => {
+      document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = `${scale}%`
+      })
+    }, scale)
+
+  for (const scale of [100, 200])
+    for (const [number, words] of [
+      [1, 'You’re the first supporter of this article.'],
+      [2000, 'You’re supporter 2,000 of this article.'],
+    ] as const)
+      test(`at ${scale}% text supporter ${number} moves nothing, from 320 to 340 wide`, async ({
+        page,
+      }) => {
+        await textSize(page, scale)
+        for (const width of [320, 326, 332, 340]) {
+          await page.setViewportSize({ width, height: 844 })
+          const sheet = await shortReceipt(page, '&supporter=slow')
+          const places = () =>
+            sheet.evaluate((el) =>
+              [...el.querySelectorAll('a, button, dl, dl > div, p')].map(
+                (each) => {
+                  const { x, y, width, height } = each.getBoundingClientRect()
+                  return [x, y, width, height]
+                }
+              )
+            )
+          const before = await places()
+          await page.evaluate(
+            (number) =>
+              (
+                window as unknown as { supporter: SupporterFixture }
+              ).supporter.answer(number),
+            number
+          )
+          await expect(sheet.getByText(words)).toBeVisible()
+          expect(await places(), `at ${width}`).toEqual(before)
+        }
+      })
+
+  test('at 390 by 844 and 200% text no fact scrolled to the middle is under the pinned actions', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await textSize(page, 200)
+    const sheet = await shortReceipt(page, '&supporter=1')
+    const foot = sheet.locator('.qt-receipt__foot')
+    expect(await foot.evaluate((el) => getComputedStyle(el).position)).toBe(
+      'sticky'
+    )
+    const facts = await sheet.evaluate((el) => {
+      const foot = el.querySelector('.qt-receipt__foot')!
+      return [...el.querySelectorAll<HTMLElement>('.qt-receipt__row dd')]
+        .filter((fact) => fact.offsetHeight > 0)
+        .map((fact) => {
+          fact.scrollIntoView({ block: 'center' })
+          return {
+            fact: fact.innerText,
+            clear:
+              fact.getBoundingClientRect().bottom <=
+              foot.getBoundingClientRect().top,
+          }
+        })
+    })
+    expect(facts.length).toBeGreaterThan(1)
+    expect(facts.filter(({ clear }) => !clear)).toEqual([])
+  })
+
   for (const size of [
     { width: 320, height: 568 },
     { width: 390, height: 844 },
@@ -1207,11 +1316,7 @@ test.describe('the receipt on a short screen', () => {
           page,
         }) => {
           await page.setViewportSize(size)
-          await page.addInitScript((scale) => {
-            document.addEventListener('DOMContentLoaded', () => {
-              document.documentElement.style.fontSize = `${scale}%`
-            })
-          }, scale)
+          await textSize(page, scale)
           const sheet = await shortReceipt(
             page,
             `&writer=${writer}&supporter=1`
