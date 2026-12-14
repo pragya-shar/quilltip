@@ -5,8 +5,10 @@
  */
 import fs, {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -93,11 +95,14 @@ const minterRole = roleKeys.has(NFT, EXPECT.minter, 'attester')
 let dir: string
 let logPath: string
 let ledger: FakeLedger
+/** What the file of this run has besides its log. */
+let run: Partial<Expectation>
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'nft-upgrade-'))
+  dir = mkdtempSync(join(realpathSync(tmpdir()), 'nft-upgrade-'))
   logPath = join(dir, 'steps.jsonl')
   ledger = new FakeLedger()
+  run = {}
 })
 afterEach(() => {
   vi.restoreAllMocks()
@@ -106,14 +111,41 @@ afterEach(() => {
 })
 
 const signers: RunOptions['signers'] = async (role) => signerFor(KEYS[role])
+/** The file of this test: it names the log of this test. */
+const fileOf = (change: Partial<Expectation> = {}): Expectation => ({
+  ...EXPECT,
+  ...run,
+  stepLog: logPath,
+  ...change,
+})
+/** Another network and no log: everything from the start. */
+function fresh() {
+  ledger = new FakeLedger()
+  rmSync(logPath, { force: true })
+}
+/** A new run on the same network: a new file, with a log of its own. */
+function newRun(change: Partial<Expectation> = {}) {
+  const start = (who: Keypair) => {
+    const data = ledger.entries.get(accountKey(who.publicKey()))?.data
+    return data?.type === 'account' ? String(data.account.seqNum) : '0'
+  }
+  run = {
+    startSequences: {
+      deployer: start(KEYS.deployer),
+      admin: start(KEYS.admin),
+      upgrader: start(KEYS.upgrader),
+    },
+    ...change,
+  }
+  logPath = join(dir, `steps-${ledger.sent.length}.jsonl`)
+}
 const options = (
   step: StepName,
   change: Partial<RunOptions> = {}
 ): RunOptions => ({
   env: ENV,
-  expect: EXPECT,
+  expect: fileOf(),
   step,
-  logPath,
   wasm: NEW_WASM,
   quiet: () => quietAt(ledger.now),
   deps: ledger.deps,
@@ -126,8 +158,9 @@ async function send(step: StepName, change: Partial<RunOptions> = {}) {
   const confirm = (await dry(step, change)).plan?.confirm
   return runStep(options(step, { submit: true, confirm, signers, ...change }))
 }
-async function sendAll(steps: StepName[]) {
-  for (const step of steps) expect((await send(step)).status, step).toBe('sent')
+async function sendAll(steps: StepName[], change: Partial<RunOptions> = {}) {
+  for (const step of steps)
+    expect((await send(step, change)).status, step).toBe('sent')
 }
 const refuses = (code: string) =>
   expect.objectContaining({ name: 'Refusal', code }) as Error
@@ -137,12 +170,21 @@ const logLines = () =>
     .split('\n')
     .map((line) => JSON.parse(line) as LogLine)
 const events = () => logLines().map((line) => line.event)
+/** Stroops charged in the log for these steps. */
+const spent = (steps: StepName[]) =>
+  logLines().reduce(
+    (sum, line) =>
+      line.event === 'outcome' &&
+      line.status !== 'absent' &&
+      steps.includes(line.step)
+        ? sum + BigInt(line.feeCharged)
+        : sum,
+    BigInt(0)
+  )
 const sending = () =>
   logLines().filter((line): line is Sending => line.event === 'sending')
-const withFees = (fees: Partial<Expectation['fees']>): Expectation => ({
-  ...EXPECT,
-  fees: { ...EXPECT.fees, ...fees },
-})
+const withFees = (fees: Partial<Expectation['fees']>): Expectation =>
+  fileOf({ fees: { ...EXPECT.fees, ...fees } })
 const hashesOf = ({ oldWasmSha256, newWasmSha256 }: typeof CODE_PINS) => ({
   oldWasmSha256,
   newWasmSha256,
@@ -251,7 +293,7 @@ describe('the network and the files', () => {
 
   it('refuses a file of another network', async () => {
     await expect(
-      dry('upload', { expect: { ...EXPECT, network: 'LOCAL' } })
+      dry('upload', { expect: { ...fileOf(), network: 'LOCAL' } })
     ).rejects.toEqual(refuses('NETWORK_MISMATCH'))
     expect(ledger.requests).toEqual([])
   })
@@ -272,6 +314,10 @@ describe('the network and the files', () => {
   it('refuses a missing, extra or malformed field, and names no value', () => {
     expect(parseExpectation(EXPECT)).toEqual(EXPECT)
     const { admin: _, ...missing } = EXPECT
+    for (const name of ['stepLog', 'chargedBefore'] as const) {
+      const { [name]: __, ...rest } = EXPECT
+      expect(() => parseExpectation(rest)).toThrow(`${name} is missing`)
+    }
     const bad: [unknown, string][] = [
       [missing, 'admin is missing'],
       [{ ...EXPECT, secret: 'SHOWN' }, 'a field is not known'],
@@ -307,20 +353,50 @@ describe('the network and the files', () => {
 describe('the step log', () => {
   it('stays outside the repository', async () => {
     await expect(
-      dry('upload', { logPath: join(__dirname, 'steps.jsonl') })
+      dry('upload', { expect: fileOf({ stepLog: join(__dirname, 'x.jsonl') }) })
     ).rejects.toEqual(refuses('LOG'))
   })
 
-  it('belongs to one contract and one pair of codes', async () => {
+  it('belongs to one file: every other one is refused, whatever it changes', async () => {
     await send('upload')
-    const oldWasmSha256 = 'ab'.repeat(32)
-    const pins = { ...ledger.deps.pins!, oldWasmSha256 }
-    await expect(
-      dry('extend', {
-        expect: { ...EXPECT, oldWasmSha256 },
-        deps: { ...ledger.deps, pins },
-      })
-    ).rejects.toEqual(refuses('LOG'))
+    const others: Partial<Expectation>[] = [
+      { deployment: 'backend-2' },
+      { startSequences: { ...EXPECT.startSequences, admin: '8' } },
+      { chargedBefore: { forward: '1', back: '0' } },
+      { chargedBefore: { forward: '0', back: '1' } },
+      { state: { ...EXPECT.state, tokenCount: 0 } },
+      { fees: { ...EXPECT.fees, forward: '2999999999' } },
+    ]
+    for (const other of others)
+      for (const step of ['extend', 'rollback-code'] as const)
+        await expect(dry(step, { expect: fileOf(other) })).rejects.toEqual(
+          refuses('LOG_ANCHOR')
+        )
+    expect((await dry('extend')).status).toBe('planned')
+    const [header] = logLines()
+    expect(header).toMatchObject({
+      event: 'open',
+      expectation: sha256(Buffer.from(JSON.stringify(fileOf()))),
+    })
+  })
+
+  it('is at its real path, named in full', async () => {
+    const link = join(dir, 'link')
+    const real = join(dir, 'real')
+    mkdirSync(real)
+    symlinkSync(real, link)
+    for (const stepLog of [
+      join(link, 'steps.jsonl'),
+      `${dir}/real/../steps.jsonl`,
+      join(dir, 'none', 'steps.jsonl'),
+    ])
+      await expect(
+        dry('upload', { expect: fileOf({ stepLog }) })
+      ).rejects.toEqual(refuses('LOG'))
+    const stepLog = join(real, 'steps.jsonl')
+    expect((await dry('upload', { expect: fileOf({ stepLog }) })).status).toBe(
+      'planned'
+    )
   })
 
   it('refuses a line that does not parse or has no known shape', async () => {
@@ -455,6 +531,100 @@ describe('the step log', () => {
           ),
       ],
       ['an envelope twice', () => rewrite((t) => t + line('sending'))],
+      ['an empty line', () => rewrite((t) => `${t}\n`)],
+      [
+        'a field twice',
+        () => rewrite((t) => t.replace('"event":"open"', '$&,"event":"open"')),
+      ],
+      ['no header', () => rewrite((t) => t.slice(t.indexOf('\n') + 1))],
+      ['a second header', () => rewrite((t) => t + line('open'))],
+      ...(['open', 'sending', 'outcome', 'proof'] as const).map(
+        (event): [string, () => void] => [
+          `a field that a line of ${event} does not have`,
+          () =>
+            rewrite((t) => t.replace(line(event), line(event, { more: 1 }))),
+        ]
+      ),
+      [
+        'a header of another contract under the same file',
+        () =>
+          rewrite((t) =>
+            t.replace(line('open'), line('open', { contract: 'another' }))
+          ),
+      ],
+      ...(
+        [
+          ['a charge', { status: 'absent', ledger: undefined }],
+          ['a ledger', { status: 'absent', feeCharged: undefined }],
+        ] as const
+      ).map(([what, change]): [string, () => void] => [
+        `an absent envelope with ${what}`,
+        () =>
+          rewrite((t) =>
+            t.replace(line('outcome'), line('outcome', { ...change }))
+          ),
+      ]),
+      ...(
+        [
+          ['no charge', { feeCharged: undefined }],
+          ['no ledger', { ledger: undefined }],
+          ['ledger 0', { ledger: 0 }],
+        ] as const
+      ).map(([what, change]): [string, () => void] => [
+        `an envelope that landed with ${what}`,
+        () =>
+          rewrite((t) =>
+            t.replace(line('outcome'), line('outcome', { ...change }))
+          ),
+      ]),
+      ...(
+        [
+          ['no result', { result: undefined }],
+          ['another result', { result: 'maybe' }],
+          ['no lines', { lines: undefined }],
+          ['an empty list of lines', { lines: [] }],
+          ['a line that is no text', { lines: ['a', 1] }],
+          ['text for lines', { lines: 'a' }],
+        ] as const
+      ).map(([what, change]): [string, () => void] => [
+        `a proof with ${what}`,
+        () =>
+          rewrite((t) =>
+            t.replace(line('proof'), line('proof', { ...change }))
+          ),
+      ]),
+      ...(
+        [
+          ['a sequence number one too high', { sequence: '9' }],
+          ['a sequence number one too low', { sequence: '7' }],
+          ['another signer', { signer: EXPECT.admin }],
+          ['a time bound before the send', { closedAt: 2e9, maxTime: 2e9 }],
+        ] as const
+      ).map(([what, change]): [string, () => void] => [
+        `a send with ${what}`,
+        () =>
+          rewrite((t) =>
+            t.replace(line('sending'), line('sending', { ...change }))
+          ),
+      ]),
+      [
+        'a send while another is open',
+        () =>
+          rewrite(
+            (t) =>
+              t.replace(line('outcome'), '') +
+              line('sending', { hash: 'ab'.repeat(32) })
+          ),
+      ],
+      [
+        'an envelope that was sent and not sent',
+        () =>
+          rewrite(
+            (t) =>
+              t +
+              `${JSON.stringify({ at: logLines()[0]!.at, event: 'unsent', step: 'upload', hash: sending()[0]!.hash, reason: 'QUIET' })}\n`
+          ),
+      ],
       [
         'a symbolic link',
         () => {
@@ -477,6 +647,52 @@ describe('the step log', () => {
       for (const step of ['extend', 'revoke'] as const)
         await expect(dry(step)).rejects.toThrow(/^(LOG|BAD_FILE): /)
     })
+
+    it('a sequence number that does not follow the sends before it', async () => {
+      await send('extend')
+      const good = readFileSync(logPath, 'utf8')
+      const last = sending().at(-1)!
+      expect(last.sequence).toBe('9')
+      for (const sequence of ['8', '10']) {
+        const bad = JSON.stringify({ ...last, sequence })
+        writeFileSync(logPath, good.replace(JSON.stringify(last), bad))
+        await expect(dry('upgrade')).rejects.toThrow(
+          'a sequence number does not follow'
+        )
+      }
+      // Two lines that landed in one ledger, or in the wrong order.
+      const ledgers = logLines().flatMap((l) =>
+        l.event === 'outcome' && l.status !== 'absent' ? [l.ledger] : []
+      )
+      writeFileSync(
+        logPath,
+        good.replace(`"ledger":${ledgers[1]}`, `"ledger":${ledgers[0]}`)
+      )
+      await expect(dry('upgrade')).rejects.toThrow('the ledgers go back')
+      writeFileSync(logPath, good)
+      expect((await dry('upgrade')).status).toBe('planned')
+    })
+  })
+
+  it('takes the envelope that was not sent when it is built again', async () => {
+    const { confirm } = (await dry('upload')).plan!
+    const submit = { submit: true, confirm, signers }
+    const cut: RunOptions['signers'] = async () => ({
+      ...signerFor(KEYS.deployer),
+      sign: async (txHash) => {
+        ledger.down.add('getNetwork')
+        return KEYS.deployer.sign(txHash)
+      },
+    })
+    await expect(
+      runStep(options('upload', { ...submit, signers: cut }))
+    ).rejects.toThrow()
+    ledger.down.clear()
+    expect(events()).toEqual(['open', 'unsent'])
+    expect((await runStep(options('upload', submit))).status).toBe('sent')
+    const hashes = logLines().flatMap((l) => ('hash' in l ? [l.hash] : []))
+    expect(new Set(hashes).size).toBe(1)
+    expect((await dry('extend')).status).toBe('planned')
   })
 
   it('is not written by a dry run', async () => {
@@ -533,9 +749,9 @@ describe('an envelope without an outcome', () => {
     expect(ledger.sent).toHaveLength(2)
     expect(
       logLines().flatMap((line) =>
-        line.event === 'outcome' ? [line.status, line.feeCharged] : []
+        line.event === 'outcome' ? [line.status, Object.keys(line).length] : []
       )
-    ).toEqual(['absent', '0', 'success', expect.any(String)])
+    ).toEqual(['absent', 5, 'success', 7])
   })
 
   it('is not called absent by a server without the history', async () => {
@@ -643,6 +859,8 @@ describe('what a step needs before it', () => {
     ['threshold token', { ThresholdToken: args.address(NFT) }],
     ['schema version', { SchemaVersion: args.u32(2) }],
     ['token count', { TokenIdCounter: args.u32(0) }],
+    ['token count', { TokenIdCounter: xdr.ScVal.scvString('4294967296') }],
+    ['token count', { TokenIdCounter: nativeToScVal(1, { type: 'u64' }) }],
   ])('upgrade: the expected %s', async (name, change) => {
     ledger.setCode(NEW_WASM, EXTENDED + 1)
     ledger.setInstance(EXPECT.oldWasmSha256, change)
@@ -651,10 +869,30 @@ describe('what a step needs before it', () => {
     )
   })
 
+  it('upgrade: an upgrader that its list of holders names too', async () => {
+    ledger.setCode(NEW_WASM, EXTENDED + 1)
+    const role = roleKeys.has(NFT, EXPECT.upgrader, 'upgrader')
+    const count = roleKeys.count(NFT, 'upgrader')
+    const refused = () =>
+      expect(dry('upgrade')).rejects.toThrow('not as expected: upgrader')
+    // The index is not below the count.
+    ledger.set(role, args.u32(1), 100)
+    ledger.members.set(1, args.address(EXPECT.upgrader))
+    await refused()
+    // Another one is at the index.
+    ledger.set(count, args.u32(2), 100)
+    expect((await dry('upgrade')).status).toBe('planned')
+    ledger.members.set(1, args.address(EXPECT.admin))
+    await refused()
+    expect((await report(options('upgrade'))).blockers).toContain(
+      'the upgrader: STATE_DIFFERS: not as expected: upgrader'
+    )
+  })
+
   it('upgrade: the expected upgrader', async () => {
     ledger.setCode(NEW_WASM, EXTENDED + 1)
     ledger.setAccount(KEYS.other.publicKey(), BigInt(70_000_000_000))
-    const other = { ...EXPECT, upgrader: KEYS.other.publicKey() }
+    const other = { ...fileOf(), upgrader: KEYS.other.publicKey() }
     await expect(dry('upgrade', { expect: other })).rejects.toThrow(
       'not as expected: upgrader'
     )
@@ -691,6 +929,10 @@ describe('what a step needs before it', () => {
     await conflicts()
     ledger.setAccount(EXPECT.minter, funding)
     expect((await dry(step)).proof).toBeDefined()
+    ledger.baseReserve = Number(funding) / 2 + 1
+    await conflicts()
+    ledger.baseReserve = Number(funding) / 2
+    expect((await dry(step)).proof).toBeDefined()
     ledger.setRole('pauser', EXPECT.minter)
     await conflicts()
   })
@@ -710,6 +952,49 @@ describe('what a step needs before it', () => {
     ledger.setRole('attester', KEYS.other.publicKey())
     await expect(dry('grant')).rejects.toEqual(refuses('OTHER_ATTESTER'))
   })
+
+  const admins = roleKeys.admin(NFT, 'attester')
+  it.each([100, -1])(
+    'grant, and revoke under the old code: no role above attester, with %i ledgers left',
+    async (remaining) => {
+      const above = () => ledger.set(admins, args.symbol('lead'), remaining)
+      await sendAll(['upload', 'extend', 'upgrade', 'account'])
+      above()
+      await expect(dry('grant')).rejects.toEqual(refuses('ROLE_ADMIN_SET'))
+      ledger.entries.delete(admins)
+      await send('grant')
+      above()
+      // The new code does not ask for that role.
+      expect((await dry('revoke')).status).toBe('planned')
+      await send('rollback-code')
+      await expect(dry('revoke')).rejects.toEqual(refuses('ROLE_ADMIN_SET'))
+      ledger.entries.delete(admins)
+      expect((await send('revoke')).status).toBe('sent')
+    }
+  )
+
+  it.each([0, 1])(
+    'revoke: the minter alone, not at index %i of two',
+    async (index) => {
+      await sendAll(FORWARD)
+      ledger.set(roleKeys.count(NFT, 'attester'), args.u32(2), 100)
+      ledger.set(minterRole, args.u32(index), 100)
+      ledger.members.set(1, args.address(EXPECT.minter))
+      const asked = ledger.requests.length
+      await expect(dry('revoke')).rejects.toThrow(
+        `OTHER_ATTESTER: 2 accounts hold attester, and the minter has the index ${index}`
+      )
+      // Refused from what it read: no call was built.
+      expect(ledger.requests.slice(asked)).not.toContain('getTransaction')
+      const found = await report(options('revoke'))
+      expect(found.ok).toBe(false)
+      expect(found.steps.revoke.why).toContain('OTHER_ATTESTER')
+      expect((await dry('rollback-code')).status).toBe('planned')
+      ledger.set(roleKeys.count(NFT, 'attester'), args.u32(1), 100)
+      ledger.set(minterRole, args.u32(1), 100)
+      await expect(dry('revoke')).rejects.toEqual(refuses('OTHER_ATTESTER'))
+    }
+  )
 
   it('extend-role: a live entry', async () => {
     ledger.setInstance(EXPECT.newWasmSha256)
@@ -782,35 +1067,80 @@ describe('the fee ceilings', () => {
     )
   })
 
-  const charged = (line: LogLine) =>
-    line.event === 'outcome' ? BigInt(line.feeCharged) : BigInt(0)
-  const spent = (steps: StepName[]) =>
-    logLines()
-      .filter((line) => line.event === 'outcome' && steps.includes(line.step))
-      .reduce((sum, line) => sum + charged(line), BigInt(0))
-
   it.each([
-    ['extend-role', 'forward', FORWARD],
-    ['revoke', 'back', BACK],
-  ] as const)(
-    '%s: counts what the way %s was charged before, and nothing else',
-    async (step, way, steps) => {
-      await sendAll([...before(step), ...(way === 'back' ? [BACK[0]!] : [])])
+    ['extend-role', 'forward', before('extend-role')],
+    ['revoke', 'back', [...FORWARD, 'rollback-code']],
+  ] as ['extend-role' | 'revoke', 'forward' | 'back', StepName[]][])(
+    '%s: counts what the way %s was charged, in the log and before it',
+    async (step, way, earlier) => {
+      // A first run says what the steps cost.
+      await sendAll(earlier)
       const { bidEstimate } = (await dry(step)).plan!
-      const run = spent(steps) + BigInt(bidEstimate)
-      const other = way === 'back' ? { forward: '1' } : { back: '1' }
-      const at = (ceiling: bigint) =>
-        dry(step, { expect: withFees({ ...other, [way]: String(ceiling) }) })
-      await expect(at(run - BigInt(1))).rejects.toThrow(`for the way ${way}`)
-      expect((await at(run)).status).toBe('planned')
+      const own = way === 'back' ? BACK : FORWARD
+      const all = spent(own) + BigInt(1234) + BigInt(bidEstimate)
+      for (const short of [1, 0]) {
+        fresh()
+        run = {
+          chargedBefore: { forward: '0', back: '0', [way]: '1234' },
+          fees: {
+            ...EXPECT.fees,
+            ...(way === 'forward' ? { back: '1' } : {}),
+            [way]: String(all - BigInt(short)),
+          },
+        }
+        await sendAll(earlier)
+        if (short)
+          await expect(dry(step)).rejects.toThrow(
+            `CEILING: with ${all - BigInt(bidEstimate)} stroops charged, a fee of ${bidEstimate} can pass the ${all - BigInt(1)} for the way ${way}`
+          )
+        else expect((await dry(step)).status).toBe('planned')
+      }
     }
   )
 
   it('a way forward that used up its ceiling leaves the way back open', async () => {
     await sendAll(FORWARD)
-    const expect_ = withFees({ forward: String(spent(FORWARD)) })
-    for (const step of BACK)
-      expect((await send(step, { expect: expect_ })).status).toBe('sent')
+    // The last bid is 100 above its charge.
+    const fees = {
+      ...EXPECT.fees,
+      forward: String(spent(FORWARD) + BigInt(100)),
+    }
+    fresh()
+    run = { fees }
+    await sendAll(FORWARD)
+    ledger.setRemaining(minterRole, 5)
+    await expect(dry('extend-role')).rejects.toEqual(refuses('CEILING'))
+    await sendAll(BACK)
+  })
+
+  it('leave each signer what its step of the way back may cost', async () => {
+    const reserve = BigInt(10_000_000)
+    const kept = BigInt(EXPECT.fees.steps.revoke)
+    for (const [step, who] of [
+      ['grant', EXPECT.admin],
+      ['upgrade', EXPECT.upgrader],
+    ] as const) {
+      fresh()
+      await sendAll(before(step))
+      const { bidEstimate } = (await dry(step)).plan!
+      const least = reserve + kept + BigInt(bidEstimate)
+      ledger.setAccount(who, least - BigInt(1))
+      await expect(dry(step)).rejects.toThrow(
+        `FUNDS: the ${step === 'grant' ? 'admin' : 'upgrader'} can spend ${least - reserve - BigInt(1)} stroops; after a fee of ${bidEstimate} it must have ${kept} left`
+      )
+      ledger.setAccount(who, least)
+      expect((await send(step)).status).toBe('sent')
+      // The way back itself may use what was kept for it.
+      ledger.setAccount(who, reserve + BigInt(1), BigInt(8))
+      const back = step === 'grant' ? 'revoke' : 'rollback-code'
+      expect((await dry(back)).status).toBe('planned')
+    }
+    // The deployer undoes nothing: it needs the fee alone.
+    fresh()
+    ledger.setAccount(EXPECT.deployer, reserve + BigInt(40_001_000))
+    expect((await dry('upload')).status).toBe('planned')
+    ledger.setAccount(EXPECT.deployer, reserve + BigInt(40_000_999))
+    await expect(dry('upload')).rejects.toEqual(refuses('FUNDS'))
   })
 
   it('shows the ceiling as the approval and the fee of now as an estimate', async () => {
@@ -861,7 +1191,7 @@ describe('the confirmation and the signature', () => {
       }),
       await (ledger.setInstance(EXPECT.newWasmSha256), dry('account')),
       await dry('account', {
-        expect: { ...EXPECT, minterFunding: '1000000001' },
+        expect: { ...fileOf(), minterFunding: '1000000001' },
       }),
     ].map((result) => result.plan!.confirm)
     expect(new Set(values).size).toBe(4)
@@ -937,7 +1267,7 @@ describe('the confirmation and the signature', () => {
   })
 
   it('refuses a signer account that does not exist', async () => {
-    const expectation = { ...EXPECT, deployer: Keypair.random().publicKey() }
+    const expectation = { ...fileOf(), deployer: Keypair.random().publicKey() }
     await expect(dry('upload', { expect: expectation })).rejects.toEqual(
       refuses('SIGNER')
     )
@@ -1155,8 +1485,13 @@ describe('the proofs', () => {
     await expect(
       tamper('account', () => ledger.setAccount(EXPECT.minter, BigInt(5)))
     ).rejects.toEqual(refuses('MINTER_CONFLICT'))
-    expect(events().at(-1)).toBe('outcome')
-    ledger.entries.delete(accountKey(EXPECT.minter))
+    expect(logLines().at(-1)).toMatchObject({
+      event: 'proof',
+      result: 'failed',
+      lines: [expect.stringContaining('MINTER_CONFLICT')],
+    })
+    fresh()
+    ledger.setInstance(EXPECT.newWasmSha256)
     await expect(
       tamper('account', () => ledger.entries.delete(accountKey(EXPECT.minter)))
     ).rejects.toEqual(refuses('PROOF'))
@@ -1251,6 +1586,48 @@ describe('the order of the steps', () => {
     expect(ledger.sent).toHaveLength(2)
   })
 
+  it('never sends a step again that landed without a proof', async () => {
+    await send('upload')
+    // The extension falls short: the proof cannot pass, and the step is due.
+    const key = newCode
+    ledger.onRequest = (method) => {
+      if (method === 'getLedgerEntries' && ledger.sent.length === 2)
+        ledger.setRemaining(key, EXTENDED - 1)
+    }
+    await expect(send('extend')).rejects.toEqual(refuses('PROOF'))
+    ledger.onRequest = () => {}
+    for (const submit of [false, true])
+      await expect(
+        runStep(options('extend', { submit, confirm: 'x', signers }))
+      ).rejects.toEqual(refuses('PROOF'))
+    expect(logLines().slice(-2)).toEqual(
+      Array(2).fill(
+        expect.objectContaining({ event: 'proof', result: 'failed' })
+      )
+    )
+    const found = await report(options('extend'))
+    expect(found).toMatchObject({ ok: false, unproven: ['extend'] })
+    expect(found.blockers.join('\n')).toContain(
+      'the next step is extend: UNPROVEN: step extend landed and is not proven; its rerun proves it'
+    )
+    expect(ledger.sent).toHaveLength(2)
+    // The way back, or a new run. It knows what this one was charged.
+    for (const step of BACK) expect((await dry(step)).status).toBe('done')
+    newRun({
+      chargedBefore: {
+        forward: String(spent(['upload', 'extend'])),
+        back: '0',
+      },
+    })
+    expect((await send('extend')).status).toBe('sent')
+  })
+
+  it('sends a step again that failed: it changed nothing', async () => {
+    ledger.next = 'fail'
+    await expect(send('upload')).rejects.toEqual(refuses('TX_FAILED'))
+    expect((await send('upload')).status).toBe('sent')
+  })
+
   it('goes back from an upgrade whose proof fails', async () => {
     await sendAll(['upload', 'extend'])
     const article = ledger.token.article
@@ -1273,9 +1650,18 @@ describe('the order of the steps', () => {
       passed: ['upgrade'],
     })
     expect(ledger.wasmHash).toBe(EXPECT.oldWasmSha256)
-    expect((await send('revoke')).proof).toEqual(['nothing to revoke'])
-    // The proven way back settles the upgrade: forward is open again.
+    expect((await send('revoke')).proof).toEqual([
+      'nothing to revoke',
+      'passed, not proven: upgrade',
+    ])
+    // Nothing proves that upgrade any more: the way forward of this run is
+    // over, and a new run with a file of its own goes on.
     ledger.token.article = article
+    await expect(send('upgrade')).rejects.toEqual(refuses('PROOF'))
+    for (const step of ['upload', 'account'] as const)
+      await expect(dry(step)).rejects.toEqual(refuses('UNPROVEN'))
+    expect(ledger.sent).toHaveLength(4)
+    newRun()
     expect((await send('upgrade')).status).toBe('sent')
   })
 
@@ -1392,6 +1778,26 @@ describe('a late signature', () => {
     )
   })
 
+  it('does not begin after a signer that took too long to answer', async () => {
+    let asked = 0
+    const slow =
+      (seconds: number): RunOptions['signers'] =>
+      async () => {
+        ledger.now += seconds * 1000
+        return {
+          ...signerFor(KEYS.deployer),
+          sign: async (txHash) => (asked++, KEYS.deployer.sign(txHash)),
+        }
+      }
+    await expect(send('upload', { signers: slow(76) })).rejects.toEqual(
+      refuses('TOO_LATE')
+    )
+    expect(asked).toBe(0)
+    expect(existsSync(logPath)).toBe(false)
+    expect((await send('upload', { signers: slow(75) })).status).toBe('sent')
+    expect(asked).toBe(1)
+  })
+
   it('with 10 seconds left is sent', async () => {
     expect((await send('upload', { signers: late(110) })).status).toBe('sent')
   })
@@ -1484,6 +1890,17 @@ describe('the answers of the server', () => {
     ],
     ['no results', 'simulateTransaction', ({ results: _, ...rest }) => rest],
     ['empty results', 'simulateTransaction', (r) => ({ ...r, results: [] })],
+    ['null results', 'simulateTransaction', (r) => ({ ...r, results: null })],
+    [
+      'two results',
+      'simulateTransaction',
+      (r) => ({ ...r, results: [r.results, r.results].flat() }),
+    ],
+    [
+      'a fee as a number',
+      'simulateTransaction',
+      (r) => ({ ...r, minResourceFee: Number(r.minResourceFee) }),
+    ],
     [
       'a result without a value',
       'simulateTransaction',
@@ -1539,6 +1956,28 @@ describe('the answers of the server', () => {
     }
   )
 
+  it.each([null, [{ xdr: 'AAAAAQ==' }], {}])(
+    'an extension with the results %j is a failed read',
+    async (results) => {
+      ledger.setCode(NEW_WASM, 50_000)
+      expect((await dry('extend')).status).toBe('planned')
+      const deps = overlay('simulateTransaction', (r) => ({ ...r, results }))
+      await expect(dry('extend', { deps })).rejects.toThrow('malformed')
+    }
+  )
+
+  it('no read is older than the last transaction of the log', async () => {
+    await send('upload')
+    const landed = ledger.sequence
+    const deps = overlay('getLedgerEntries', (reply) => ({
+      ...reply,
+      latestLedger: landed - 1,
+    }))
+    await expect(dry('extend', { deps })).rejects.toThrow(
+      `the server is behind ledger ${landed}`
+    )
+  })
+
   it('an entry of another key under the one that was asked for is a failed read', async () => {
     const chain = new Chain(
       resolveDeployNetwork(ENV),
@@ -1580,6 +2019,10 @@ describe('the answers of the server', () => {
       ['ledger 0', () => ({ ledger: 0 })],
       ['half a ledger', () => ({ ledger: 1.5 })],
       ['a ledger as text', () => ({ ledger: '5' })],
+      [
+        'a ledger that has not closed',
+        ({ latestLedger }) => ({ ledger: Number(latestLedger) + 1 }),
+      ],
       ['a charge above the bid', () => charged('40001001')],
       ['a negative charge', () => charged('-1')],
       ['no result', () => ({ resultXdr: undefined })],
@@ -1745,7 +2188,7 @@ describe('the two codes', () => {
 
   it('plan with the deployed code and the pinned one', async () => {
     const { pins: _, ...deps } = ledger.deps
-    const expectation = { ...EXPECT, ...hashesOf(CODE_PINS) }
+    const expectation = { ...fileOf(), ...hashesOf(CODE_PINS) }
     ledger.setInstance(CODE_PINS.oldWasmSha256)
     const found = await dry('rollback-code', {
       deps,
@@ -1763,6 +2206,12 @@ describe('the two codes', () => {
     await expect(
       dry('upload', { deps: { ...ledger.deps, pins } })
     ).rejects.toEqual(refuses('WRONG_WASM'))
+    // The same size and the same interface, and one other letter.
+    const wasm = wasmWith(['upgrade', 'mint_eligible'], 'few')
+    expect(wasm).toHaveLength(NEW_WASM.length)
+    await expect(dry('upload', { wasm })).rejects.toThrow(
+      'WRONG_WASM: the file has not the expected hash'
+    )
   })
 })
 
@@ -1774,7 +2223,7 @@ describe('what a confirmation value binds', () => {
 
   it('the whole file and the statement', async () => {
     ledger.setCode(NEW_WASM, EXTENDED + 1)
-    const later = { ...EXPECT, chainEpoch: 'epoch-2' }
+    const later = { ...fileOf(), chainEpoch: 'epoch-2' }
     const values = [
       await planned('upgrade'),
       await planned('upgrade', { quiet: undefined }),
@@ -1784,8 +2233,27 @@ describe('what a confirmation value binds', () => {
       }),
       await planned('upgrade', { expect: withFees({ forward: '2999999999' }) }),
       await planned('upgrade', { expect: withFees({ back: '199999999' }) }),
+      // Nothing else of the confirmation knows these.
+      await planned('upgrade', {
+        expect: fileOf({ state: { ...EXPECT.state, tokenCount: 0 } }),
+      }),
+      await planned('upgrade', {
+        expect: fileOf({ chargedBefore: { forward: '1', back: '0' } }),
+      }),
+      await planned('upgrade', {
+        expect: fileOf({ stepLog: join(dir, 'other.jsonl') }),
+      }),
     ]
-    expect(new Set(values).size).toBe(5)
+    expect(new Set(values).size).toBe(8)
+  })
+
+  it('the call itself, whatever file it came from', async () => {
+    ledger.setInstance(EXPECT.newWasmSha256)
+    const confirm = await planned('account')
+    const other = { ...fileOf(), minterFunding: '1000000001' }
+    const plan = STEP.account.plan({ expect: other } as never)
+    vi.spyOn(STEP.account, 'plan').mockReturnValue(plan)
+    expect(await planned('account')).not.toBe(confirm)
   })
 
   it('holds for a new envelope, and ends with the next send of the account', async () => {
@@ -1860,55 +2328,61 @@ describe('the envelope of a step', () => {
   })
 
   it.each(['upload', 'upgrade', 'grant', 'rollback-code', 'revoke'] as const)(
-    '%s: needs each of its keys, and takes no other',
+    '%s: needs each of its keys with its own permission, and takes no other',
     async (step) => {
       await sendAll(before(step))
       ledger.setRemaining(role, 100)
-      const running = ledger.wasmHash
-      const access = accessOf(step, EXPECT, running)!
-      const needed = [...access.reads, ...access.writes]
-      expect(needed.length).toBeGreaterThan(0)
-      for (const key of needed) {
-        ledger.footprint = ({ readOnly, readWrite }) => ({
-          readOnly: without(key)(readOnly),
-          readWrite: without(key)(readWrite),
-        })
-        await expect(dry(step), 'one is missing').rejects.toEqual(
-          refuses('FOOTPRINT')
+      const access = accessOf(step, EXPECT, ledger.wasmHash)!
+      const faults = async (
+        change: FakeLedger['footprint'],
+        fault: string
+      ): Promise<void> => {
+        ledger.footprint = change
+        await expect(dry(step)).rejects.toThrow(
+          new RegExp(`^FOOTPRINT: .*${fault}`)
         )
       }
-      for (const key of [stranger, accountKey(EXPECT.minter)])
-        for (const where of ['readOnly', 'readWrite'] as const) {
-          ledger.footprint = (found) => ({
-            ...found,
-            [where]: [...found[where], key],
-          })
-          await expect(dry(step), 'one too many').rejects.toEqual(
-            refuses('FOOTPRINT')
+      expect(access.writes.length).toBeGreaterThan(0)
+      for (const key of [...access.reads, ...access.writes])
+        await faults(
+          ({ readOnly, readWrite }) => ({
+            readOnly: without(key)(readOnly),
+            readWrite: without(key)(readWrite),
+          }),
+          'is missing'
+        )
+      for (const key of [
+        stranger,
+        ...['minter', 'admin', 'upgrader', 'deployer'].map((who) =>
+          accountKey(EXPECT[who as 'minter'])
+        ),
+      ])
+        for (const where of ['readOnly', 'readWrite'] as const)
+          await faults(
+            (found) => ({ ...found, [where]: [...found[where], key] }),
+            'is not a key of this step'
           )
-        }
-      for (const key of access.reads) {
-        ledger.footprint = ({ readOnly, readWrite }) => ({
-          readOnly: without(key)(readOnly),
-          readWrite: [...readWrite, key],
-        })
-        await expect(dry(step), 'one may only be read').rejects.toThrow(
+      for (const key of access.reads)
+        await faults(
+          ({ readOnly, readWrite }) => ({
+            readOnly: without(key)(readOnly),
+            readWrite: [...readWrite, key],
+          }),
           'may only be read'
         )
-      }
-      for (const key of access.optional) {
-        ledger.footprint = (found) => ({
-          ...found,
-          readOnly: [...found.readOnly, key],
-        })
-        expect((await dry(step)).status).toBe('planned')
-      }
+      for (const key of access.writes)
+        await faults(
+          ({ readOnly, readWrite }) => ({
+            readOnly: [...readOnly, key],
+            readWrite: without(key)(readWrite),
+          }),
+          'must be written'
+        )
+      expect(ledger.sent).toHaveLength(before(step).length)
     }
   )
 
-  it('restores an entry by its full key only', async () => {
-    const { restores } = accessOf('upgrade', EXPECT, EXPECT.oldWasmSha256)!
-    expect(restores).toEqual([role])
+  it('restores what is archived, all of it and nothing else', async () => {
     await sendAll(['upload', 'extend'])
     for (const key of [
       stranger,
@@ -1916,22 +2390,36 @@ describe('the envelope of a step', () => {
       roleKeys.has(EXPECT.coreContractId, EXPECT.upgrader, 'upgrader'),
       roleKeys.count(NFT, 'upgrader'),
       roleKeys.existing(NFT),
+      // A key of the step, and live.
+      newCode,
     ]) {
       ledger.extraRestores = [key]
-      await expect(dry('upgrade')).rejects.toEqual(refuses('RESTORE'))
+      await expect(dry('upgrade')).rejects.toThrow('RESTORE: the call would')
     }
     ledger.extraRestores = []
+    ledger.lostRestores = [role]
+    await expect(dry('upgrade')).rejects.toThrow(
+      `RESTORE: the call does not restore what is archived: HasRole ${EXPECT.upgrader}`
+    )
+    ledger.lostRestores = []
     await sendAll(['upgrade', 'account'])
-    for (const key of [
-      role,
-      roleKeys.admin(NFT, 'attester'),
-      roleKeys.count(NFT, 'upgrader'),
-    ]) {
-      ledger.extraRestores = [key]
-      await expect(dry('grant')).rejects.toEqual(refuses('RESTORE'))
-    }
-    ledger.extraRestores = [roleKeys.existing(NFT)]
+    const existing = roleKeys.existing(NFT)
+    ledger.extraRestores = [existing]
+    await expect(dry('grant')).rejects.toEqual(refuses('RESTORE'))
+    ledger.extraRestores = []
+    ledger.setRemaining(existing, -1)
     expect((await dry('grant')).plan!.restores).toEqual(['ExistingRoles'])
+    // It is written and archived: without its restore the call would fail.
+    ledger.lostRestores = [existing]
+    await expect(dry('grant')).rejects.toThrow('does not restore')
+  })
+
+  it('goes back although the code that runs is archived', async () => {
+    await sendAll(['upload', 'extend', 'upgrade'])
+    ledger.setRemaining(newCode, -1)
+    const { plan } = await send('rollback-code')
+    expect(plan!.restores).toEqual(['new code'])
+    expect(ledger.wasmHash).toBe(EXPECT.oldWasmSha256)
   })
 
   type Auth = FakeLedger['auth']
@@ -2062,14 +2550,14 @@ describe('the envelope of a step', () => {
     })
     for (const wrong of [[other], [planned, planned], [from]])
       expect(() =>
-        checkEnvelope(tx(...wrong), planned, access, (key) => key)
+        checkEnvelope(tx(...wrong), planned, access, [], (key) => key)
       ).toThrow('CALL')
     const create = STEP.account.plan(context).operation
     expect(() =>
-      checkEnvelope(tx(create), planned, access, (key) => key)
+      checkEnvelope(tx(create), planned, access, [], (key) => key)
     ).toThrow('CALL')
     expect(() =>
-      checkEnvelope(tx(create), create, undefined, (key) => key)
+      checkEnvelope(tx(create), create, undefined, [], (key) => key)
     ).not.toThrow()
   })
 })
@@ -2115,10 +2603,35 @@ describe('the minter account', () => {
     }
   })
 
+  it('needs no charge twice: what was spent no longer counts', async () => {
+    const funding = BigInt(EXPECT.minterFunding)
+    const charged = BigInt(1_000_000)
+    run = { chargedBefore: { forward: String(charged), back: '0' } }
+    const least = needed - charged + BigInt(2) * base
+    deployer(least)
+    expect((await report(options('upload'))).ok).toBe(true)
+    await sendAll(['upload', 'extend', 'upgrade'])
+    const rest =
+      needed - charged - spent(['upload', 'extend', 'upgrade']) - funding
+    const found = await report(options('account'))
+    expect(found.blockers).toEqual([])
+    expect(found.budgets.forward.left).toBe(String(rest))
+    expect(found.balances[0]!.needed).toBe(String(funding + rest))
+    const held = funding + rest + BigInt(2) * base
+    ledger.setAccount(EXPECT.deployer, held - BigInt(1), BigInt(9))
+    expect((await report(options('account'))).ok).toBe(false)
+    await expect(dry('account')).rejects.toThrow(
+      `the funding and the rest of the forward ceiling are ${funding + rest}`
+    )
+    ledger.setAccount(EXPECT.deployer, held, BigInt(9))
+    expect((await report(options('account'))).ok).toBe(true)
+    expect((await send('account')).status).toBe('sent')
+  })
+
   it('gets at least what the network lets an account hold', async () => {
     ready()
     const at = (minterFunding: string) =>
-      dry('account', { expect: { ...EXPECT, minterFunding } })
+      dry('account', { expect: { ...fileOf(), minterFunding } })
     await expect(at('9999999')).rejects.toThrow('the least balance of 10000000')
     expect((await at('10000000')).status).toBe('planned')
     // The network says what it is, not this tool.
@@ -2162,6 +2675,12 @@ describe('the limits of the files', () => {
     const good = [
       { ...EXPECT, minterFunding: '9223372036854775807' },
       withFees({ inclusion: '4294967295' }),
+      fileOf({
+        startSequences: {
+          ...EXPECT.startSequences,
+          admin: '9223372036854775807',
+        },
+      }),
       state({ tokenCount: 4_294_967_295, schemaVersion: 0 }),
       state({ name: 'x'.repeat(200) }),
       state({ paused: true }),
@@ -2169,6 +2688,15 @@ describe('the limits of the files', () => {
     for (const value of good) expect(parseExpectation(value)).toBe(value)
     const bad: [unknown, string][] = [
       [{ ...EXPECT, minterFunding: '9223372036854775808' }, 'minterFunding'],
+      ...['9223372036854775808', '-1', ''].map((admin): [unknown, string] => [
+        fileOf({ startSequences: { ...EXPECT.startSequences, admin } }),
+        'startSequences.admin',
+      ]),
+      ...['9223372036854775808', '-1', ''].map((back): [unknown, string] => [
+        fileOf({ chargedBefore: { forward: '0', back } }),
+        'chargedBefore.back',
+      ]),
+      [fileOf({ stepLog: 'steps.jsonl' }), 'stepLog'],
       [withFees({ forward: '9223372036854775808' }), 'fees.forward'],
       [withFees({ back: '0' }), 'fees.back'],
       [withFees({ inclusion: '4294967296' }), 'fees.inclusion'],
@@ -2190,48 +2718,97 @@ describe('the collectibles on the way back', () => {
       TokenIdCounter: args.u32(count),
     })
 
-  it('are counted before the rollback, and read after it', async () => {
+  const compared = (some: number, all: number) =>
+    `collectibles created since the upgrade: compared ${some} of ${all} with the read from before the rollback`
+
+  it('are counted before the rollback, and compared after it', async () => {
     await sendAll(FORWARD)
     grow(4)
     expect((await dry('rollback-code')).plan!.notes).toEqual([
       '4 collectibles exist; 3 of them were created since the upgrade',
-      expect.stringContaining('stay owned and recorded'),
+      'the proof compares 3 of the new ones with a read from before the send, and says nothing about the others',
     ])
     const { proof } = await send('rollback-code')
-    expect(proof).toContain(
-      '3 collectibles were created since the upgrade; read: 3'
-    )
+    expect(proof).toContain(compared(3, 3))
     for (const tokenId of [1, 2, 3])
       expect(proof.join('\n')).toContain(`token ${tokenId}: owner G`)
-    // A later run proves the same again.
-    expect((await dry('rollback-code')).proof).toContain(
-      '3 collectibles were created since the upgrade; read: 3'
-    )
+    // A later run proves the same again, from the read in the log.
+    expect((await dry('rollback-code')).proof).toContain(compared(3, 3))
   })
 
   it.each([
-    [20, 20],
-    [21, 2],
-  ])('of %i new ones %i are read', async (created, read) => {
+    [20, [1, 10, 11, 20]],
+    [21, [1, 10, 12, 21]],
+    [50, [1, 10, 41, 50]],
+  ])('of %i new ones both ends are compared', async (created, some) => {
     await sendAll(FORWARD)
     grow(1 + created)
-    const { proof } = await send('rollback-code')
+    const { plan, proof } = await send('rollback-code')
+    expect(plan!.notes[1]).toContain('compares 20 of the new ones')
     const ids = proof.flatMap((line) => /^token (\d+): /.exec(line)?.[1] ?? [])
-    expect(ids).toHaveLength(read)
-    expect([ids[0], ids.at(-1)]).toEqual(['1', String(created)])
-    expect(proof).toContain(
-      `${created} collectibles were created since the upgrade; read: ${read}`
+    expect(ids).toHaveLength(20)
+    expect([ids[0], ids[9], ids[10], ids[19]].map(Number)).toEqual(some)
+    expect(proof).toContain(compared(20, created))
+  })
+
+  /** The rollback lands, and token 2 reads otherwise from then on. */
+  async function changed(change: {
+    owner?: string
+    article?: string
+    back?: number
+  }) {
+    await sendAll(FORWARD)
+    grow(3)
+    const sends = ledger.sent.length
+    ledger.onRequest = () => {
+      if (ledger.sent.length > sends) ledger.later.set(2, change)
+    }
+    const sent = send('rollback-code')
+    await sent.catch(() => undefined)
+    ledger.onRequest = () => {}
+    return sent
+  }
+
+  it('must each have the owner, the article and the mapping from before', async () => {
+    for (const [change, what] of [
+      [{ owner: EXPECT.admin }, 'the owner of token 2 differs'],
+      [{ article: 'cd'.repeat(32) }, 'token 2 differs'],
+      [{ back: 1 }, 'the article of token 2 differs'],
+    ] as const) {
+      fresh()
+      await expect(changed(change)).rejects.toThrow(`PROOF: ${what}`)
+      expect(ledger.wasmHash).toBe(EXPECT.oldWasmSha256)
+    }
+    fresh()
+    // A later run cannot tell a new owner from a wrong one, and says so.
+    await expect(changed({ owner: EXPECT.admin })).rejects.toThrow('PROOF')
+    expect((await dry('rollback-code')).proof).toContain(
+      'token 2 has another owner than before the send'
     )
   })
 
-  it('must each be the one of its article', async () => {
+  it('that the new code cannot read are read after it, and not counted as compared', async () => {
     await sendAll(FORWARD)
-    // Token 1 and token 0 now name the same article, which is the one of 0.
-    ledger.token.article = sha256(Buffer.from('token 1'))
-    grow(2)
+    grow(3)
+    ledger.unreadable = EXPECT.newWasmSha256
+    const { proof } = await send('rollback-code')
+    expect(proof).toContain(compared(0, 2))
+    expect(proof.join('\n')).toContain('token 2: owner G')
+  })
+
+  it('a counter of another type stops the proof, and not the way back', async () => {
+    await sendAll(FORWARD)
+    ledger.setInstance(EXPECT.newWasmSha256, {
+      TokenIdCounter: args.symbol('x'),
+    })
+    expect((await dry('rollback-code')).plan!.notes).toEqual([
+      'the token counter is not a number of 32 bits',
+    ])
     await expect(send('rollback-code')).rejects.toThrow(
-      'the article of token 1 differs'
+      'the type of the token counter differs'
     )
+    expect(ledger.wasmHash).toBe(EXPECT.oldWasmSha256)
+    expect((await send('revoke')).status).toBe('sent')
   })
 
   it('counts from the last upgrade of the log, or from the file', async () => {
@@ -2273,7 +2850,10 @@ describe('the time to sign', () => {
         options('upgrade', {
           submit: true,
           confirm,
-          signers: async () => (asked++, signerFor(KEYS.upgrader)),
+          signers: async () => ({
+            ...signerFor(KEYS.upgrader),
+            sign: async (txHash) => (asked++, KEYS.upgrader.sign(txHash)),
+          }),
         })
       )
       if (result === 'sent') expect((await run).status).toBe('sent')
@@ -2288,8 +2868,7 @@ describe('the report', () => {
   const get = (change: object = {}) =>
     report({
       env: ENV,
-      expect: EXPECT,
-      logPath,
+      expect: fileOf(),
       wasm: NEW_WASM,
       deps: ledger.deps,
       ...change,
@@ -2339,15 +2918,11 @@ describe('the report', () => {
       bid: '40001000',
       restores: [],
       footprint: { readOnly: [], readWrite: ['new code'] },
-      allowed: {
-        reads: [],
-        writes: ['new code'],
-        optional: [],
-        restores: ['new code'],
-      },
+      allowed: { reads: [], writes: ['new code'] },
     })
     // The new code is not there yet, so the old one stands in for it.
     expect(call(found, 'extend')).toMatchObject({
+      estimate: 'the rent of the old code, not of the new one',
       call: ['extend', `code ${EXPECT.oldWasmSha256}`, '2073600'],
       bid: '2001000',
       footprint: { readOnly: ['old code'], readWrite: [] },
@@ -2358,12 +2933,12 @@ describe('the report', () => {
       bid: '201000',
       restores: [role],
       footprint: { readOnly: ['old code'], readWrite: [role, 'instance'] },
-      allowed: {
-        reads: ['old code'],
-        writes: ['instance', role],
-        optional: ['upgrader account'],
-        restores: [role],
-      },
+      allowed: { reads: ['old code', role], writes: ['instance'] },
+    })
+    expect(call(found, 'account')).toEqual({
+      step: 'account',
+      call: ['create account', EXPECT.minter, EXPECT.minterFunding],
+      bid: '1000',
     })
     expect(call(found, 'grant').footprint!.readOnly).toEqual([
       'instance',
@@ -2411,10 +2986,12 @@ describe('the report', () => {
         if (!line.skipped) seen.push(`${found.code} ${line.step}`)
     }
     expect([...new Set(seen)].sort()).toEqual([
+      'new account',
       'new extend-role',
       'new grant',
       'new revoke',
       'new rollback-code',
+      'old account',
       'old extend',
       'old grant',
       'old revoke',
@@ -2432,7 +3009,7 @@ describe('the report', () => {
   it('is not ok when an account sent more than the log holds', async () => {
     const zero = { deployer: '0', admin: '7', upgrader: '7' }
     const found = await blocks('the deployer has the sequence number 7', {
-      expect: { ...EXPECT, startSequences: zero },
+      expect: { ...fileOf(), startSequences: zero },
     })
     expect(found.sequences[0]).toEqual({
       role: 'deployer',
@@ -2481,10 +3058,10 @@ describe('the report', () => {
       ledger.setCode(NEW_WASM, EXTENDED + 1)
       expect((await get()).ok).toBe(true)
       ledger.failing = 'has_role'
-      await blocks('the upgrader could not be checked: SIMULATION')
+      await blocks('the upgrader: SIMULATION')
       ledger.failing = undefined
       ledger.entries.delete(roleKeys.has(NFT, EXPECT.upgrader, 'upgrader'))
-      await blocks('the expected upgrader does not hold its role')
+      await blocks('the upgrader: STATE_DIFFERS')
     }
   })
 
@@ -2527,7 +3104,7 @@ describe('the report', () => {
     await blocks('the call of grant: AUTHORIZATION')
     ledger = new FakeLedger()
     ledger.extraRestores = [oldCode]
-    await blocks('the call of upload: RESTORE')
+    await blocks('the next step is upload: RESTORE')
   })
 
   it('compares the pause flag with the file', async () => {
@@ -2540,7 +3117,7 @@ describe('the report', () => {
     })
     const found = await blocks('not as expected: pause flag')
     expect(found).toMatchObject({ paused: true, differences: ['pause flag'] })
-    const paused = { ...EXPECT, state: { ...EXPECT.state, paused: true } }
+    const paused = { ...fileOf(), state: { ...EXPECT.state, paused: true } }
     expect((await get({ expect: paused })).ok).toBe(true)
   })
 
@@ -2553,10 +3130,19 @@ describe('the report', () => {
         role: 'deployer',
         stroops: String(needed + reserve),
         spendable: String(needed),
+        wayBack: '0',
         needed: String(needed),
       },
-      expect.objectContaining({ role: 'admin', needed: '10000000' }),
-      expect.objectContaining({ role: 'upgrader', needed: '10000000' }),
+      expect.objectContaining({
+        role: 'admin',
+        wayBack: '5000000',
+        needed: '10000000',
+      }),
+      expect.objectContaining({
+        role: 'upgrader',
+        wayBack: '5000000',
+        needed: '10000000',
+      }),
     ])
     ledger.setAccount(EXPECT.deployer, needed + reserve - BigInt(1))
     await blocks('the deployer can spend')
@@ -2565,7 +3151,7 @@ describe('the report', () => {
     await blocks('the admin can spend 9999999 stroops of 10000000')
     ledger = new FakeLedger()
     await blocks('the least balance', {
-      expect: { ...EXPECT, minterFunding: '9999999' },
+      expect: { ...fileOf(), minterFunding: '9999999' },
     })
     // The funding is spent once: later only the forward ceiling counts.
     ledger.setInstance(EXPECT.newWasmSha256)
@@ -2575,6 +3161,188 @@ describe('the report', () => {
     expect((await get()).blockers).toEqual([])
     ledger.setAccount(EXPECT.deployer, BigInt(EXPECT.fees.forward))
     await blocks('the deployer can spend')
+  })
+
+  it('is ok only when the dry run of the next step would plan', async () => {
+    const steps = (change: Partial<Record<StepName, string>>) =>
+      withFees({ steps: { ...EXPECT.fees.steps, ...change } })
+    // The report and the dry run, side by side.
+    const both = async (code: string, change: object, wasm = true) => {
+      const given = { ...change, ...(wasm ? {} : { wasm: undefined }) }
+      const found = await get(given)
+      expect(found.next).toBe('upload')
+      expect(found.ok).toBe(false)
+      expect(found.blockers).toContainEqual(
+        expect.stringMatching(new RegExp(`^the next step is upload: ${code}: `))
+      )
+      await expect(dry('upload', given)).rejects.toEqual(refuses(code))
+    }
+    await both('NO_WASM', {}, false)
+    await both('CEILING', { expect: steps({ upload: '40000999' }) })
+    await both('CEILING', { expect: withFees({ forward: '40000999' }) })
+    const tight = withFees({ forward: '1000000000' })
+    await both('CEILING', {
+      expect: { ...tight, chargedBefore: { forward: '959999001', back: '0' } },
+    })
+    const fits = {
+      ...tight,
+      chargedBefore: { forward: '959999000', back: '7' },
+    }
+    expect((await get({ expect: fits })).budgets).toEqual({
+      forward: {
+        ceiling: '1000000000',
+        chargedBefore: '959999000',
+        charged: '959999000',
+        left: '40001000',
+      },
+      back: {
+        ceiling: '200000000',
+        chargedBefore: '7',
+        charged: '7',
+        left: '199999993',
+      },
+    })
+    expect((await get({ expect: fits })).ok).toBe(true)
+    expect((await dry('upload', { expect: fits })).status).toBe('planned')
+  })
+
+  it('is not ok when a later call is above its ceiling, unless it is an estimate', async () => {
+    const steps = (change: Partial<Record<StepName, string>>) => ({
+      expect: withFees({ steps: { ...EXPECT.fees.steps, ...change } }),
+    })
+    await blocks('the call of grant: CEILING', steps({ grant: '200999' }))
+    await blocks('the call of account: CEILING', steps({ account: '999' }))
+    const found = await get(steps({ extend: '5' }))
+    expect(found).toMatchObject({ ok: true, blockers: [] })
+    // With the new code there it is the real call, and counts.
+    ledger.setCode(NEW_WASM, 50_000)
+    const real = await blocks('the next step is extend: CEILING', {
+      ...steps({ extend: '5' }),
+    })
+    expect(call(real, 'extend').estimate).toBeUndefined()
+    // No Wasm file is needed once the code is there.
+    expect((await get({ wasm: undefined })).ok).toBe(true)
+  })
+
+  it('names the steps that need a quiet statement, and goes on', async () => {
+    const found = await get()
+    expect(found.notes.join()).toContain(
+      'need a quiet statement, which this report does not check: upgrade, grant, rollback-code, revoke'
+    )
+    await sendAll(['upload', 'extend'])
+    expect(await get()).toMatchObject({ next: 'upgrade', ok: true })
+    await sendAll(['upgrade', 'account', 'grant', 'extend-role'])
+    expect(await get()).toMatchObject({ next: null, ok: true })
+  })
+
+  it.each(['deployer', 'admin', 'upgrader'] as const)(
+    'is not ok when the key of the %s cannot sign alone',
+    async (role) => {
+      const own = (thresholds: number[]) =>
+        ledger.setAccount(
+          EXPECT[role],
+          BigInt(70_000_000_000),
+          BigInt(7),
+          [],
+          undefined,
+          thresholds
+        )
+      for (const bad of [
+        [0, 0, 0, 0],
+        [1, 0, 2, 0],
+        [1, 2, 0, 0],
+      ]) {
+        own(bad)
+        await blocks(`SIGNER: the key of the ${role} cannot sign alone`)
+      }
+      if (role === 'deployer')
+        await expect(dry('upload')).rejects.toEqual(refuses('SIGNER'))
+      for (const good of [
+        [1, 0, 0, 2],
+        [2, 1, 2, 3],
+      ]) {
+        own(good)
+        expect((await get()).ok).toBe(true)
+      }
+    }
+  )
+
+  it.each([100, -1])(
+    'is not ok in any phase while a role administers attester, with %i ledgers left',
+    async (remaining) => {
+      expect((await get()).attesterAdmin).toBe(null)
+      const key = roleKeys.admin(NFT, 'attester')
+      ledger.set(key, args.symbol('lead'), remaining)
+      const what = 'ROLE_ADMIN_SET: the role lead administers attester'
+      expect((await blocks(what)).attesterAdmin).toBe('lead')
+      ledger.setCode(NEW_WASM, EXTENDED + 1)
+      ledger.setInstance(EXPECT.newWasmSha256)
+      await blocks(what)
+    }
+  )
+
+  it('is not ok when the minter account is there and not as planned, in every phase', async () => {
+    const funding = BigInt(EXPECT.minterFunding)
+    ledger.setAccount(EXPECT.minter, funding - BigInt(1))
+    const found = await blocks('the minter account: MINTER_CONFLICT')
+    expect(found.steps.account.state).toBe('waits')
+    ledger.setAccount(EXPECT.minter, funding, BigInt(1), [EXPECT.admin])
+    await blocks('other keys can sign')
+    ledger.setAccount(EXPECT.minter, BigInt(9_999_999))
+    await blocks('the minter account is below the least balance', {
+      expect: fileOf({ minterFunding: '9999999' }),
+    })
+    ledger.setAccount(EXPECT.minter, funding)
+    expect((await get()).ok).toBe(true)
+  })
+
+  it('leaves the minter alone once its role is proven, until the role is taken back', async () => {
+    await sendAll(FORWARD)
+    await send('rollback-code')
+    // It paid for a mint meanwhile.
+    ledger.setAccount(EXPECT.minter, BigInt(99_000_000))
+    const minter = (found: Awaited<ReturnType<typeof get>>) =>
+      found.blockers.filter((line) => line.startsWith('the minter account'))
+    expect(minter(await get())).toEqual([])
+    await send('revoke')
+    expect(minter(await get())).toHaveLength(1)
+  })
+
+  it('says from which ledgers its reads are, and when the last one closed', async () => {
+    const start = ledger.sequence
+    ledger.onRequest = (method) => {
+      if (method === 'simulateTransaction') ledger.sequence++
+    }
+    expect(await get()).toMatchObject({
+      readAt: { lowest: start, highest: start + 9 },
+      ledgerClosedAt: '2030-01-01T00:00:00.000Z',
+    })
+    ledger.onRequest = (method) => {
+      if (method === 'getLatestLedger') ledger.sequence += 50
+    }
+    const { readAt } = await get()
+    expect(readAt.highest - readAt.lowest).toBe(50)
+  })
+
+  it('shows how long the entries of the first collectible live', async () => {
+    const lives = async () =>
+      (await get()).lifetimes.flatMap(({ entry, remaining }) =>
+        /^(Owner|TokenArticle|MintedArticle) /.test(entry)
+          ? [[entry, remaining]]
+          : []
+      )
+    expect(await lives()).toEqual([
+      ['Owner 0', 300_000],
+      ['TokenArticle 0', 200_000],
+      [`MintedArticle ${'ab'.repeat(32)}`, 100_000],
+    ])
+    for (const key of [...ledger.entries.keys()])
+      if (/Owner|TokenArticle|MintedArticle/.test(atob(key)))
+        ledger.entries.delete(key)
+    const none = fileOf({ state: { ...EXPECT.state, tokenCount: 0 } })
+    ledger.setInstance(EXPECT.oldWasmSha256, { TokenIdCounter: args.u32(0) })
+    const { lifetimes } = await get({ expect: none })
+    expect(lifetimes.some(({ entry }) => entry.endsWith(' 0'))).toBe(false)
   })
 
   it('shows how long every entry lives', async () => {
@@ -2643,19 +3411,31 @@ describe('the report', () => {
 
 describe('the command line', () => {
   const printed: string[] = []
+  const files = () => ({
+    '--expect': join(dir, 'expect.json'),
+    '--wasm': join(dir, 'new.wasm'),
+    '--quiet': join(dir, 'quiet.json'),
+  })
   const command = (...argv: string[]) => {
-    const expectFile = join(dir, 'expect.json')
-    const wasmFile = join(dir, 'new.wasm')
-    writeFileSync(expectFile, JSON.stringify(EXPECT))
-    writeFileSync(wasmFile, NEW_WASM)
+    const paths = files()
+    writeFileSync(paths['--expect'], JSON.stringify(fileOf()))
+    writeFileSync(paths['--wasm'], NEW_WASM)
+    writeFileSync(paths['--quiet'], JSON.stringify(quietAt(ledger.now)))
     printed.length = 0
-    return main(
-      ['--expect', expectFile, '--log', logPath, '--wasm', wasmFile, ...argv],
-      ENV,
-      ledger.deps,
-      (text) => printed.push(text)
+    const given = [
+      ['--expect', paths['--expect']],
+      ['--wasm', paths['--wasm']],
+    ].filter(([name]) => !argv.includes(name!))
+    return main([...given.flat(), ...argv], ENV, ledger.deps, (text) =>
+      printed.push(text)
     )
   }
+  const refused = async (what: string, ...argv: string[]) => {
+    expect(await command(...argv)).toBe(1)
+    expect(printed[0]).toContain(what)
+  }
+  const made = (count: number, most = 30) =>
+    `requests to the server: ${count} of at most ${most}`
 
   it('prints the report, or the dry run of one step', async () => {
     expect(await command()).toBe(0)
@@ -2667,60 +3447,97 @@ describe('the command line', () => {
     expect(ledger.sent).toHaveLength(0)
   })
 
-  it('exits with 3 when the chain differs from the file', async () => {
+  it('exits with 3 when anything stands in the way', async () => {
+    expect(
+      await main(['--expect', files()['--expect']], ENV, ledger.deps, () => {})
+    ).toBe(1)
+    await command()
+    expect(
+      await main(['--expect', files()['--expect']], ENV, ledger.deps, () => {})
+    ).toBe(3)
     ledger.setInstance('cd'.repeat(32))
     expect(await command()).toBe(3)
   })
 
   it('has no way to send', async () => {
-    await expect(command('--step', 'upload', '--submit', 'x')).rejects.toThrow(
-      'never sends'
-    )
-    await expect(command('--submit')).rejects.toThrow('never sends')
+    await refused('never sends', '--step', 'upload', '--submit', 'x')
+    await refused('never sends', '--submit')
     expect(ledger.requests).toEqual([])
+    expect(printed.at(-1)).toBe(made(0))
   })
 
   it('refuses an unknown option or step, and an unreadable file', async () => {
-    await expect(command('--confirm', 'x')).rejects.toThrow('Unknown option')
-    await expect(command('--step', 'x')).rejects.toThrow('Unknown step')
-    await expect(command('--step')).rejects.toThrow('with a value')
+    await refused('Unknown option', '--confirm', 'x')
+    // The expectation file names the log, and nothing else does.
+    await refused('Unknown option', '--log', logPath)
+    await refused('Unknown step', '--step', 'x')
+    await refused('with a value', '--step')
+    for (const most of ['0', '-1', '1.5', 'x', '10000'])
+      await refused('a number from 1 to 9999', '--max-requests', most)
     ledger.setCode(NEW_WASM, EXTENDED + 1)
-    await expect(
-      command('--step', 'upgrade', '--quiet', join(dir, 'none'))
-    ).rejects.toThrow('the quiet statement cannot be read')
+    const none = join(dir, 'none')
+    await refused(
+      'the quiet statement cannot be read',
+      ...['--step', 'upgrade', '--quiet', none]
+    )
   })
 
-  it.each(['--expect', '--quiet', '--wasm'])(
-    'refuses a symbolic link for %s',
+  it('counts every request, and prints the count last', async () => {
+    await command()
+    expect(printed.at(-1)).toBe(made(14))
+    expect(ledger.requests).toHaveLength(14)
+    expect(await command('--max-requests', '14')).toBe(0)
+    expect(printed.at(-1)).toBe(made(14, 14))
+    ledger.requests.length = 0
+    await refused('REQUEST_LIMIT: ', '--max-requests', '13')
+    expect(printed.at(-1)).toBe(made(13, 13))
+    expect(ledger.requests).toHaveLength(13)
+    await refused('REQUEST_LIMIT: ', '--step', 'upload', '--max-requests', '1')
+    expect(printed.at(-1)).toBe(made(1, 1))
+  })
+
+  it('stops at 30 when no number is given, and counts each try', async () => {
+    ledger = new FakeLedger()
+    await send('upload')
+    // The server is often behind the log: a read is tried three times.
+    const { fetcher } = ledger.deps
+    ledger.requests.length = 0
+    ledger.deps = {
+      ...ledger.deps,
+      fetcher: async (url, init) => {
+        const body = await (await fetcher(url, init)).json()
+        if (ledger.requests.length % 3 !== 0) body.result.latestLedger = 5
+        return Response.json(body)
+      },
+    }
+    await refused('REQUEST_LIMIT: the run needs more than the 30 requests')
+    expect(ledger.requests).toHaveLength(30)
+    expect(printed.at(-1)).toBe(made(30))
+  })
+
+  it.each(['--expect', '--quiet', '--wasm'] as const)(
+    'refuses a symbolic link in the path of %s',
     async (option) => {
-      const link = join(dir, 'link')
-      const files = {
-        '--expect': join(dir, 'expect.json'),
-        '--wasm': join(dir, 'new.wasm'),
-        '--quiet': join(dir, 'quiet.json'),
-      }
-      writeFileSync(files['--expect'], JSON.stringify(EXPECT))
-      writeFileSync(files['--wasm'], NEW_WASM)
-      writeFileSync(files['--quiet'], JSON.stringify(quietAt(ledger.now)))
       ledger.setCode(NEW_WASM, EXTENDED + 1)
-      const run = (paths: Record<string, string>) =>
-        main(
-          [
-            '--log',
-            logPath,
-            '--step',
-            'upgrade',
-            ...Object.entries(paths),
-          ].flat(),
-          ENV,
-          ledger.deps,
-          () => {}
-        )
-      expect(await run(files)).toBe(0)
-      symlinkSync(files[option as keyof typeof files], link)
-      await expect(run({ ...files, [option]: link })).rejects.toThrow(
-        'is a symbolic link'
-      )
+      const argv = ['--step', 'upgrade']
+      const all = () => ({ ...files() })
+      const run_ = (paths: Record<string, string>) =>
+        command(...argv, ...Object.entries(paths).flat())
+      expect(await run_(all())).toBe(0)
+      const link = join(dir, 'link')
+      symlinkSync(files()[option], link)
+      expect(await run_({ ...all(), [option]: link })).toBe(1)
+      expect(printed[0]).toContain('is a symbolic link')
+      // The folder is a link, and the file in it is none.
+      const folder = join(realpathSync(tmpdir()), `${Date.now()}-link`)
+      symlinkSync(dir, folder)
+      try {
+        const path = join(folder, files()[option].split('/').at(-1)!)
+        expect(await run_({ ...all(), [option]: path })).toBe(1)
+        expect(printed[0]).toContain('a part of its path is a symbolic link')
+      } finally {
+        rmSync(folder)
+      }
     }
   )
 })

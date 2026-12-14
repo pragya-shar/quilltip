@@ -2,6 +2,11 @@
  * The step log: one JSON line per event, appended and flushed before the tool
  * goes on. It records what was signed, so that a run that stopped can find out
  * what became of it. It never decides whether a step is done: the chain does.
+ *
+ * One expectation file has one log. The first line holds the digest of that
+ * file, and every later line must agree with the file and with the lines
+ * before it. A log that a person edited with care still passes: the sequence
+ * numbers on the chain are the only witness from outside.
  */
 import { execFileSync } from 'child_process'
 import { randomUUID } from 'crypto'
@@ -17,15 +22,26 @@ import {
   rmSync,
   writeSync,
 } from 'fs'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'path'
+import { isAbsolute, relative, resolve } from 'path'
 
+import { digest } from './chain'
 import { Refusal } from './errors'
-import { readInput } from './files'
-import { STEPS, WAY_BACK, isTime, type StepName } from './expect'
+import { inRealFolder, readInput, repeatsAField } from './files'
+import {
+  SIGNER,
+  STEPS,
+  isTime,
+  wayOf,
+  type Expectation,
+  type StepName,
+  type Way,
+} from './expect'
 
 export type LogEvent =
   | {
       event: 'open'
+      /** Digest of the expectation file, as a confirmation value binds it. */
+      expectation: string
       network: string
       contract: string
       oldWasmSha256: string
@@ -54,82 +70,166 @@ export type LogEvent =
       event: 'outcome'
       step: StepName
       hash: string
-      status: 'success' | 'failed' | 'absent'
-      ledger?: number
-      /** Stroops charged; '0' when the envelope never landed. */
+      status: 'success' | 'failed'
+      ledger: number
+      /** Stroops charged. */
       feeCharged: string
     }
+  /** It never landed, and no longer can. It was charged nothing. */
+  | { event: 'outcome'; step: StepName; hash: string; status: 'absent' }
   /** Signed, but never handed to the network. */
   | { event: 'unsent'; step: StepName; hash: string; reason: string }
-  | { event: 'proof'; step: StepName; lines: string[] }
+  | {
+      event: 'proof'
+      step: StepName
+      result: 'passed' | 'failed'
+      lines: string[]
+    }
 
 export type LogLine = LogEvent & { at: string }
 export type Sending = Extract<LogLine, { event: 'sending' }>
 type Outcome = Extract<LogLine, { event: 'outcome' }>
-type Header = Omit<Extract<LogEvent, { event: 'open' }>, 'event'>
+type Included = Extract<Outcome, { feeCharged: string }>
+type Header = Extract<LogEvent, { event: 'open' }>
 
-const UNDOES: Partial<Record<StepName, StepName[]>> = {
-  'rollback-code': ['upgrade'],
-  revoke: ['grant', 'extend-role'],
+const isIncluded = (line: LogLine): line is Included =>
+  line.event === 'outcome' && line.status !== 'absent'
+
+type Check = (value: unknown) => boolean
+const isText: Check = (value) => typeof value === 'string' && value !== ''
+const isHash: Check = (value) =>
+  typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+const isAmount: Check = (value) =>
+  typeof value === 'string' && /^(0|[1-9]\d{0,18})$/.test(value)
+const isPositive: Check = (value) =>
+  Number.isSafeInteger(value) && (value as number) > 0
+const isStep: Check = (value) => STEPS.includes(value as StepName)
+const isListOf =
+  (check: Check): Check =>
+  (value) =>
+    Array.isArray(value) && value.every(check)
+const is =
+  (...words: string[]): Check =>
+  (value) =>
+    words.includes(value as string)
+
+const SENT = { step: isStep, hash: isHash }
+type Shape = Record<string, Check>
+/** The fields of each line beside `at` and `event`. A `?` may be missing. */
+const SHAPES: Record<string, Shape> = {
+  open: {
+    expectation: isHash,
+    network: isText,
+    contract: isText,
+    oldWasmSha256: isHash,
+    newWasmSha256: isHash,
+  },
+  sending: {
+    ...SENT,
+    signer: isText,
+    sequence: isAmount,
+    closedAt: isPositive,
+    maxTime: isPositive,
+    bid: isAmount,
+    restores: isListOf(isText),
+    'passed?': isListOf(isStep),
+    'before?': () => true,
+  },
+  unsent: { ...SENT, reason: isText },
+  proof: {
+    step: isStep,
+    result: is('passed', 'failed'),
+    lines: (value) => isListOf(isText)(value) && (value as []).length > 0,
+  },
 }
+const INCLUDED: Shape = {
+  ...SENT,
+  status: is('success', 'failed'),
+  ledger: isPositive,
+  feeCharged: isAmount,
+}
+const ABSENT: Shape = { ...SENT, status: is('absent') }
 
-const HASH = /^[0-9a-f]{64}$/
-
-function wellFormed(line: LogLine): boolean {
-  if (!isTime(line?.at)) return false
-  if (line.event === 'open') return true
-  if (!STEPS.includes(line.step)) return false
-  if (line.event === 'proof') return true
-  if (!HASH.test(line.hash)) return false
-  if (line.event === 'unsent') return true
-  if (line.event === 'sending')
-    return (
-      typeof line.signer === 'string' &&
-      /^\d{1,19}$/.test(line.sequence) &&
-      Number.isSafeInteger(line.closedAt) &&
-      Number.isSafeInteger(line.maxTime) &&
-      line.closedAt < line.maxTime &&
-      /^\d{1,19}$/.test(line.bid)
-    )
+function wellFormed(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const { at, event, ...line } = value as Record<string, unknown>
+  const shapes = new Map(Object.entries(SHAPES))
+  const fields =
+    event === 'outcome'
+      ? line.status === 'absent'
+        ? ABSENT
+        : INCLUDED
+      : shapes.get(event as string)
   return (
-    line.event === 'outcome' &&
-    ['success', 'failed', 'absent'].includes(line.status) &&
-    (line.status === 'absent' || Number.isSafeInteger(line.ledger)) &&
-    /^\d{1,19}$/.test(line.feeCharged)
+    isTime(at) &&
+    fields !== undefined &&
+    Object.keys(line).every(
+      (name) => Object.hasOwn(fields, name) || Object.hasOwn(fields, `${name}?`)
+    ) &&
+    Object.entries(fields).every(([name, check]) => {
+      const bare = name.replace('?', '')
+      return Object.hasOwn(line, bare) ? check(line[bare]) : bare !== name
+    })
   )
 }
 
 /**
- * Whether each outcome is the one outcome of an envelope that was sent before
- * it, and not dearer than its bid. The charges and the open envelopes are
- * counted from these lines.
+ * What in the lines contradicts the file or an earlier line. The charges, the
+ * open envelopes and the sequence numbers are counted from these lines.
  */
-function paired(lines: LogLine[]): boolean {
-  const sent = new Map<string, { step: StepName; bid: string; open: boolean }>()
-  for (const line of lines) {
+function contradiction(
+  lines: LogLine[],
+  expect: Expectation
+): string | undefined {
+  const sent = new Set<string>()
+  const used = new Map<string, number>()
+  let open: Sending | undefined
+  let ledger = 0
+  for (const [index, line] of lines.entries()) {
+    if ((line.event === 'open') !== (index === 0))
+      return 'its one header is not its first line'
+    // One that was not sent can be built again, the same to the byte.
+    if (line.event === 'unsent' && sent.has(line.hash))
+      return 'an envelope was sent and not sent'
     if (line.event === 'sending') {
-      if (sent.has(line.hash)) return false
-      sent.set(line.hash, { ...line, open: true })
-    } else if (line.event === 'outcome') {
-      const envelope = sent.get(line.hash)
+      if (sent.has(line.hash)) return 'an envelope was sent twice'
+      sent.add(line.hash)
+      const role = SIGNER[line.step]
+      const signer = expect[role]
+      const before = used.get(signer) ?? 0
+      if (open) return 'an envelope was sent while another was open'
+      if (line.signer !== signer) return 'a step has another signer'
       if (
-        !envelope?.open ||
-        envelope.step !== line.step ||
-        BigInt(line.feeCharged) > BigInt(envelope.bid)
+        BigInt(line.sequence) !==
+        BigInt(expect.startSequences[role]) + BigInt(before + 1)
       )
-        return false
-      envelope.open = false
+        return 'a sequence number does not follow the ones before it'
+      if (line.closedAt >= line.maxTime) return 'a time bound is in the past'
+      open = line
+    }
+    if (line.event === 'outcome') {
+      if (open?.hash !== line.hash || open.step !== line.step)
+        return 'an outcome is not the one outcome of a send'
+      if (isIncluded(line)) {
+        if (BigInt(line.feeCharged) > BigInt(open.bid))
+          return 'a charge is above its bid'
+        if (line.ledger <= ledger) return 'the ledgers go back'
+        ledger = line.ledger
+        used.set(open.signer, (used.get(open.signer) ?? 0) + 1)
+      }
+      open = undefined
     }
   }
-  return true
+  return undefined
 }
 
-/** Refuses a log inside the repository: it names keys and transactions. */
-function outsideRepo(path: string): string {
-  const full = resolve(path)
-  if (!existsSync(dirname(full)))
-    throw new Refusal('LOG', 'the folder of the step log does not exist')
-  const real = join(realpathSync(dirname(full)), basename(full))
+/** The path of the log, outside the repository: it names keys and transactions. */
+function checkedPath(path: string): string {
+  if (resolve(path) !== path || !inRealFolder(path))
+    throw new Refusal(
+      'LOG',
+      'the folder of the step log does not exist, or its path is not the real path'
+    )
   let top = ''
   try {
     top = realpathSync(
@@ -141,54 +241,69 @@ function outsideRepo(path: string): string {
   } catch {
     throw new Refusal('LOG', 'the repository root is not known')
   }
-  const rel = relative(top, real)
+  const rel = relative(top, path)
   if (!rel.startsWith('..') && !isAbsolute(rel))
     throw new Refusal('LOG', 'keep the step log outside the repository')
-  return real
+  return path
 }
 
 export class StepLog {
   private readonly path: string
+  private readonly header: Header
   private locked = false
   /** The process, and which run of it. */
   private readonly owner = `${process.pid} ${randomUUID()}`
   lines: LogLine[]
 
   constructor(
-    path: string,
-    private readonly header: Header,
+    private readonly expect: Expectation,
     private readonly now: () => number
   ) {
-    this.path = outsideRepo(path)
+    this.path = checkedPath(expect.stepLog)
+    this.header = {
+      event: 'open',
+      expectation: digest(expect),
+      network: expect.network,
+      contract: expect.nftContractId,
+      oldWasmSha256: expect.oldWasmSha256,
+      newWasmSha256: expect.newWasmSha256,
+    }
     this.lines = this.read()
   }
 
   private read(): LogLine[] {
     if (!lstatSync(this.path, { throwIfNoEntry: false })) return []
     const raw = readInput(this.path, 'the step log').toString('utf8')
+    if (raw === '') return []
     let lines: LogLine[]
     try {
-      if (raw !== '' && !raw.endsWith('\n')) throw new Error('cut line')
+      if (!raw.endsWith('\n')) throw new Error('cut line')
       lines = raw
+        .slice(0, -1)
         .split('\n')
-        .filter((line) => line !== '')
-        .map((line) => JSON.parse(line) as LogLine)
+        .map((line) => {
+          const value = JSON.parse(line) as LogLine
+          if (repeatsAField(line)) throw new Error('a field twice')
+          return value
+        })
     } catch {
       throw new Refusal('LOG', 'the step log has a line that does not parse')
     }
     if (!lines.every(wellFormed))
       throw new Refusal('LOG', 'the step log has a line of no known shape')
-    if (!paired(lines))
+    const first = lines[0]!
+    if (first.event === 'open' && first.expectation !== this.header.expectation)
       throw new Refusal(
-        'LOG',
-        'the step log has an outcome that is not the one outcome of a send'
+        'LOG_ANCHOR',
+        'the step log belongs to another expectation file; a new file needs a new log'
       )
-    const first = lines[0]
-    if (!first) return []
-    for (const name of Object.keys(this.header) as (keyof Header)[]) {
-      if (first.event !== 'open' || first[name] !== this.header[name])
-        throw new Refusal('LOG', `the step log is for another ${name}`)
-    }
+    const { at: _, ...header } = first
+    const wrong =
+      first.event === 'open' && digest(header) !== digest(this.header)
+        ? 'its header does not agree with the expectation file'
+        : contradiction(lines, this.expect)
+    if (wrong)
+      throw new Refusal('LOG', `the step log is not coherent: ${wrong}`)
     return lines
   }
 
@@ -226,7 +341,7 @@ export class StepLog {
   /** Writes one event. A run without the lock keeps it in memory only. */
   append(event: LogEvent): void {
     if (this.lines.length === 0 && event.event !== 'open')
-      this.append({ event: 'open', ...this.header })
+      this.append(this.header)
     const line = { at: new Date(this.now()).toISOString(), ...event } as LogLine
     this.lines.push(line)
     if (!this.locked) return
@@ -241,67 +356,75 @@ export class StepLog {
     }
   }
 
-  private outcomes(): Map<string, Outcome> {
-    return new Map(
-      this.lines
-        .filter((line): line is Outcome => line.event === 'outcome')
-        .map((line) => [line.hash, line])
+  /** The envelope that was about to be sent and has no outcome yet. */
+  open(): Sending | undefined {
+    const last = this.lines.findLast(
+      (line) => line.event === 'sending' || line.event === 'outcome'
     )
+    return last?.event === 'sending' ? last : undefined
   }
 
-  /** Envelopes that were about to be sent and whose outcome is not known. */
-  open(): Sending[] {
-    const known = this.outcomes()
-    return this.lines.filter(
-      (line): line is Sending =>
-        line.event === 'sending' && !known.has(line.hash)
-    )
+  private included(): Included[] {
+    return this.lines.filter(isIncluded)
   }
 
-  /** Stroops charged so far for the steps forward, or for the way back. */
-  charged(way: 'forward' | 'back'): bigint {
-    return [...this.outcomes().values()]
-      .filter((line) => WAY_BACK.includes(line.step) === (way === 'back'))
-      .reduce((sum, line) => sum + BigInt(line.feeCharged), BigInt(0))
+  /** Stroops charged for one way in this window: before this log, and in it. */
+  charged(way: Way): bigint {
+    return this.included()
+      .filter((line) => wayOf(line.step) === way)
+      .reduce(
+        (sum, line) => sum + BigInt(line.feeCharged),
+        BigInt(this.expect.chargedBefore[way])
+      )
+  }
+
+  /** What is left of the ceiling of one way. */
+  left(way: Way): bigint {
+    return BigInt(this.expect.fees[way]) - this.charged(way)
   }
 
   /** The ledger of the last envelope that landed, or 0. */
   latestLedger(): number {
-    return Math.max(
-      0,
-      ...[...this.outcomes().values()].map((line) => line.ledger ?? 0)
-    )
+    return this.included().at(-1)?.ledger ?? 0
   }
 
   /** Envelopes of this account in a ledger: each used a sequence number. */
   consumed(signer: string): number {
-    const known = this.outcomes()
-    return this.lines.filter((line) => {
-      if (line.event !== 'sending' || line.signer !== signer) return false
-      const status = known.get(line.hash)?.status
-      return status === 'success' || status === 'failed'
-    }).length
+    const hashes = this.included().map((line) => line.hash)
+    return this.lines.filter(
+      (line) =>
+        line.event === 'sending' &&
+        line.signer === signer &&
+        hashes.includes(line.hash)
+    ).length
   }
 
-  /**
-   * Steps that landed and were not proven since. A proven way back also
-   * settles the steps that it undoes.
-   */
+  /** Steps that landed and have no passed proof since. */
   unproven(): StepName[] {
     const open = new Set<StepName>()
     for (const line of this.lines) {
-      if (line.event === 'outcome' && line.status === 'success')
-        open.add(line.step)
-      if (line.event !== 'proof') continue
-      for (const step of [line.step, ...(UNDOES[line.step] ?? [])])
-        open.delete(step)
+      if (isIncluded(line) && line.status === 'success') open.add(line.step)
+      if (line.event === 'proof' && line.result === 'passed')
+        open.delete(line.step)
     }
     return [...open]
   }
 
+  /** Whether `step` has a passed proof, and `undo` has not landed after it. */
+  provenSince(step: StepName, undo: StepName): boolean {
+    let proven = false
+    for (const line of this.lines) {
+      if (line.event === 'proof' && line.result === 'passed')
+        proven ||= line.step === step
+      if (isIncluded(line) && line.status === 'success' && line.step === undo)
+        proven = false
+    }
+    return proven
+  }
+
   /** The step's last success: where it landed, and what was read before it. */
-  landed(step: StepName): { ledger?: number; before?: unknown } | undefined {
-    const last = [...this.outcomes().values()]
+  landed(step: StepName): { ledger: number; before?: unknown } | undefined {
+    const last = this.included()
       .filter((line) => line.step === step && line.status === 'success')
       .at(-1)
     if (!last) return undefined

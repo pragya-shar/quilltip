@@ -16,6 +16,7 @@ import {
   args,
   codeKey,
   isCount,
+  isCounter,
   isText,
   roleKeys,
   type Chain,
@@ -31,8 +32,6 @@ export const EXTEND_TO = 2_073_600
 export const EXTENDED = 2_000_000
 /** The old code lives at least this long (30 days) when a rollback starts. */
 export const ROLLBACK_MIN = 518_400
-
-export type SignerRole = 'deployer' | 'upgrader' | 'admin'
 
 export type StepContext = {
   chain: Chain
@@ -54,7 +53,6 @@ export type Proof = { lines: string[] }
 
 export type Step = {
   name: StepName
-  signer: SignerRole
   /** Needs the backend quiet: it changes the contract or its attester. */
   quiet: boolean
   /** False for an operation that simulation does not cover. */
@@ -79,7 +77,6 @@ export type Given = { sent: boolean; before?: unknown; ledger?: number }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const differs = (what: string) => new Refusal('PROOF', `${what} differs`)
-const asNumber = (value: unknown) => Number(value ?? 0)
 
 async function requireInstance(c: StepContext): Promise<ContractInstance> {
   const instance = await c.chain.instance(c.expect.nftContractId)
@@ -87,9 +84,6 @@ async function requireInstance(c: StepContext): Promise<ContractInstance> {
     throw new Refusal('CONTRACT_MISSING', 'the contract instance is not live')
   return instance
 }
-
-const tokenCount = (instance: ContractInstance) =>
-  asNumber(instance.named.get('TokenIdCounter'))
 
 /** The contract writes the flag when it is first paused. */
 export const isPaused = (instance: ContractInstance): unknown =>
@@ -113,7 +107,10 @@ export function stateDifferences(
     ['name', metadata?.name === state.name],
     ['symbol', metadata?.symbol === state.symbol],
     ['schema version', stored.get('SchemaVersion') === state.schemaVersion],
-    ['token count', tokenCount(instance) >= state.tokenCount],
+    [
+      'token count',
+      instance.tokens !== null && instance.tokens >= state.tokenCount,
+    ],
     ['pause flag', isPaused(instance) === state.paused],
   ]
   return checks.filter(([, ok]) => !ok).map(([name]) => name)
@@ -162,7 +159,8 @@ export type RoleHolders = {
   /** Index of the expected holder, or null. */
   index: number | null
   count: number
-  first: string | null
+  /** Who is at that index, or at index 0 when the holder has none. */
+  member: string | null
 }
 
 export async function roleHolders(
@@ -183,46 +181,67 @@ export async function roleHolders(
     isCount,
     args.symbol(role)
   )
-  const first =
-    count > 0
-      ? await view(c, 'get_role_member', isText, args.symbol(role), args.u32(0))
+  const at = index ?? 0
+  const member =
+    at < count
+      ? await view(
+          c,
+          'get_role_member',
+          isText,
+          args.symbol(role),
+          args.u32(at)
+        )
       : null
-  return { index, count, first }
+  return { index, count, member }
 }
 
-async function requireUpgrader(c: StepContext) {
+/** The role names the upgrader, and its list of holders says the same. */
+export async function requireUpgrader(c: StepContext) {
   const held = await roleHolders(c, UPGRADER, c.expect.upgrader)
-  if (held.index === null)
+  if (held.index === null || held.member !== c.expect.upgrader)
     throw new Refusal('STATE_DIFFERS', 'not as expected: upgrader')
 }
 
-type Token = { owner: string; article: string; uri: string }
+/** Who a collectible belongs to, and both directions of its article. */
+type Token = { owner: string; article: string; back: number | null }
 
-async function firstToken(c: StepContext): Promise<Token> {
-  return {
-    owner: await view(c, 'owner_of', isText, args.u32(0)),
-    article: Buffer.from(
-      await view(c, 'article_of_token', isBytes, args.u32(0))
-    ).toString('hex'),
-    uri: await view(c, 'token_uri', isText, args.u32(0)),
-  }
+async function readToken(c: StepContext, id: number): Promise<Token> {
+  const owner = await view(c, 'owner_of', isText, args.u32(id))
+  const article = Buffer.from(
+    await view(c, 'article_of_token', isBytes, args.u32(id))
+  ).toString('hex')
+  const back = await view(c, 'token_of_article', isIndex, args.bytes(article))
+  return { owner, article, back }
+}
+
+/** A read that the contract refuses is no read; every other error is one. */
+function orRefused(error: unknown): undefined {
+  if (error instanceof Refusal) return undefined
+  throw error
 }
 
 /** What an upgrade must leave as it is. */
-type Kept = { storage: [string, string][]; tokens: number; token?: Token }
+type Kept = {
+  storage: [string, string][]
+  tokens: number | null
+  token?: Token & { uri: string }
+}
+
+async function firstToken(c: StepContext) {
+  return {
+    ...(await readToken(c, 0)),
+    uri: await view(c, 'token_uri', isText, args.u32(0)),
+  }
+}
 
 async function readKept(
   c: StepContext,
   unreadable?: (error: unknown) => undefined
 ): Promise<Kept> {
-  const instance = await requireInstance(c)
-  const tokens = tokenCount(instance)
-  const token = tokens > 0 ? await firstToken(c).catch(unreadable) : undefined
-  return { storage: instance.storage, tokens, ...(token ? { token } : {}) }
+  const { storage, tokens } = await requireInstance(c)
+  const token = tokens ? await firstToken(c).catch(unreadable) : undefined
+  return { storage, tokens, ...(token ? { token } : {}) }
 }
-
-const COUNTER = args.symbol('TokenIdCounter')
-const COUNTER_KEY = xdr.ScVal.scvVec([COUNTER]).toXDR('base64')
 
 /** Runs the wanted code, and every stored value is what it was before. */
 async function proveCode(
@@ -245,8 +264,9 @@ async function proveCode(
   } else {
     // A collectible minted after the send moves the counter, and nothing else.
     const rest = (map: [string, string][]) =>
-      map.filter(([key]) => key !== COUNTER_KEY)
-    const grew = tokenCount(instance) > before.tokens
+      map.filter(([key]) => !isCounter(key))
+    const grew =
+      before.tokens !== null && (instance.tokens ?? -1) > before.tokens
     if (
       given.sent ||
       !grew ||
@@ -254,51 +274,99 @@ async function proveCode(
     )
       throw differs('the stored state')
     lines.push(
-      `stored values equal; tokens went from ${before.tokens} to ${tokenCount(instance)} since the send`
+      `stored values equal; tokens went from ${before.tokens} to ${instance.tokens} since the send`
     )
   }
-  if (tokenCount(instance) > 0) {
+  if (instance.tokens === null) throw differs('the type of the token counter')
+  if (instance.tokens > 0) {
     const token = await firstToken(c)
     const old = before?.token
-    if (old && (token.article !== old.article || token.uri !== old.uri))
-      throw differs('token 0')
-    if (old && token.owner !== old.owner) {
-      if (given.sent) throw differs('the owner of token 0')
-      lines.push('token 0 has another owner than before the send')
-    }
+    if (old && token.uri !== old.uri) throw differs('token 0')
+    lines.push(...sameToken(0, token, old, given))
     lines.push(`token 0 reads: owner ${token.owner}, article ${token.article}`)
   }
   return { lines }
 }
 
-/** Up to this many new collectibles are read one by one after a rollback. */
-const READ_TOKENS = 20
+/**
+ * A collectible names its article and the article names it, as before the
+ * send. Only a later run accepts another owner: it can have been given away.
+ */
+function sameToken(
+  id: number,
+  now: Token,
+  old: Token | undefined,
+  { sent }: Given
+): string[] {
+  if (now.back !== id) throw differs(`the article of token ${id}`)
+  if (!old) return []
+  if (now.article !== old.article || now.back !== old.back)
+    throw differs(`token ${id}`)
+  if (now.owner === old.owner) return []
+  if (sent) throw differs(`the owner of token ${id}`)
+  return [`token ${id} has another owner than before the send`]
+}
+
+/** A rollback reads this many new collectibles at the start and at the end. */
+const READ_TOKENS = 10
+
+const range = (from: number, length: number) =>
+  Array.from({ length }, (_, index) => from + index)
 
 /**
- * The collectibles that the new code created stay readable under the old one:
- * each has an owner and an article, and its article names it.
+ * How many collectibles were created since the upgrade, and which of them a
+ * rollback reads before and after it: all of a few, or both ends of many.
  */
-async function proveNewTokens(c: StepContext): Promise<string[]> {
-  const first = c.tokensAtUpgrade
-  const end = tokenCount(await requireInstance(c))
-  const created = Math.max(0, end - first)
-  if (created === 0) return ['no collectible was created since the upgrade']
+function newTokens(first: number, tokens: number | null) {
+  const created = Math.max(0, (tokens ?? 0) - first)
   const ids =
-    created <= READ_TOKENS
-      ? Array.from({ length: created }, (_, index) => first + index)
-      : [first, end - 1]
-  const lines = [
-    `${created} collectibles were created since the upgrade; read: ${ids.length}`,
-  ]
-  for (const id of ids) {
-    const owner = await view(c, 'owner_of', isText, args.u32(id))
-    const article = await view(c, 'article_of_token', isBytes, args.u32(id))
-    const hex = Buffer.from(article).toString('hex')
-    const back = await view(c, 'token_of_article', isIndex, args.bytes(hex))
-    if (back !== id) throw differs(`the article of token ${id}`)
-    lines.push(`token ${id}: owner ${owner}, article ${hex}`)
+    created <= 2 * READ_TOKENS
+      ? range(first, created)
+      : [
+          ...range(first, READ_TOKENS),
+          ...range(first + created - READ_TOKENS, READ_TOKENS),
+        ]
+  return { created, ids }
+}
+
+/** `null`: the code before the rollback could not read this one. */
+type Created = { created: number; tokens: [id: number, read: Token | null][] }
+
+async function readCreated(c: StepContext): Promise<Created> {
+  const { tokens } = await requireInstance(c)
+  const { created, ids } = newTokens(c.tokensAtUpgrade, tokens)
+  const read: Created['tokens'] = []
+  for (const id of ids)
+    read.push([id, (await readToken(c, id).catch(orRefused)) ?? null])
+  return { created, tokens: read }
+}
+
+/**
+ * The collectibles that the new code created, under the old one: each that is
+ * read has its owner and its article as before the rollback.
+ */
+async function proveCreated(c: StepContext, given: Given): Promise<string[]> {
+  const before = given.before as { since?: Created } | undefined
+  const now = newTokens(c.tokensAtUpgrade, (await requireInstance(c)).tokens)
+  const { created, tokens } = before?.since ?? {
+    created: now.created,
+    tokens: now.ids.map((id): [number, null] => [id, null]),
   }
-  return lines
+  if (created === 0) return ['no collectible was created since the upgrade']
+  const lines: string[] = []
+  let compared = 0
+  for (const [id, old] of tokens) {
+    const token = await readToken(c, id)
+    lines.push(
+      ...sameToken(id, token, old ?? undefined, given),
+      `token ${id}: owner ${token.owner}, article ${token.article}`
+    )
+    if (old) compared++
+  }
+  return [
+    `collectibles created since the upgrade: compared ${compared} of ${created} with the read from before the rollback`,
+    ...lines,
+  ]
 }
 
 /**
@@ -392,9 +460,18 @@ export function checkInterface(wasm: Uint8Array): void {
 
 async function attesterState(c: StepContext): Promise<RoleHolders> {
   const held = await roleHolders(c, ATTESTER, c.expect.minter)
-  if (held.count > 1 || (held.count === 1 && held.first !== c.expect.minter))
+  if (held.count > 1 || (held.count === 1 && held.member !== c.expect.minter))
     throw new Refusal('OTHER_ATTESTER', 'another account holds attester')
   return held
+}
+
+/**
+ * The tool supports the one state in which nobody but the admin hands out the
+ * attester role. Any entry counts, whether it is live or archived.
+ */
+async function requireNoRoleAdmin(c: StepContext): Promise<void> {
+  if (await c.chain.entry(roleKeys.admin(c.expect.nftContractId, ATTESTER)))
+    throw new Refusal('ROLE_ADMIN_SET', 'another role administers attester')
 }
 
 const hasAttester = (c: StepContext) =>
@@ -403,9 +480,9 @@ const hasAttester = (c: StepContext) =>
 /**
  * Whether the minter account is there. One that is there must be as planned:
  * signed for by its own key only, with no other role, and with its funding to
- * the stroop.
+ * the stroop, which the network must let it hold.
  */
-async function minterExists(c: StepContext): Promise<boolean> {
+export async function minterExists(c: StepContext): Promise<boolean> {
   const conflict = (what: string) => new Refusal('MINTER_CONFLICT', what)
   for (const role of [PAUSER, UPGRADER])
     if ((await roleHolders(c, role, c.expect.minter)).index !== null)
@@ -416,6 +493,8 @@ async function minterExists(c: StepContext): Promise<boolean> {
     throw conflict('other keys can sign for the minter')
   if (account.balance !== BigInt(c.expect.minterFunding))
     throw conflict('the minter account has not its planned balance')
+  if (account.balance < BigInt(2) * (await c.chain.baseReserve()))
+    throw conflict('the minter account is below the least balance')
   return true
 }
 
@@ -431,7 +510,6 @@ async function requireReadyForRole(c: StepContext): Promise<void> {
 
 const upload: Step = {
   name: 'upload',
-  signer: 'deployer',
   quiet: false,
   soroban: true,
   fee: (e) => e.fees.steps.upload,
@@ -461,7 +539,6 @@ const upload: Step = {
 
 const extend: Step = {
   name: 'extend',
-  signer: 'deployer',
   quiet: false,
   soroban: true,
   fee: (e) => e.fees.steps.extend,
@@ -487,7 +564,6 @@ const extend: Step = {
 
 const upgrade: Step = {
   name: 'upgrade',
-  signer: 'upgrader',
   quiet: true,
   soroban: true,
   fee: (e) => e.fees.steps.upgrade,
@@ -509,7 +585,6 @@ const upgrade: Step = {
 
 const account: Step = {
   name: 'account',
-  signer: 'deployer',
   quiet: false,
   soroban: false,
   fee: (e) => e.fees.steps.account,
@@ -538,13 +613,14 @@ const account: Step = {
 
 const grant: Step = {
   name: 'grant',
-  signer: 'admin',
   quiet: true,
   soroban: true,
   fee: (e) => e.fees.steps.grant,
   state: async (c) => {
     await requireReadyForRole(c)
-    return (await attesterState(c)).index === null ? 'due' : 'done'
+    if ((await attesterState(c)).index !== null) return 'done'
+    await requireNoRoleAdmin(c)
+    return 'due'
   },
   plan: (c) =>
     invokePlan(c, 'grant_role', c.expect.minter, ATTESTER, c.expect.admin),
@@ -552,14 +628,13 @@ const grant: Step = {
     const held = await roleHolders(c, ATTESTER, c.expect.minter)
     if (held.index !== 0) throw differs('has_role(minter, attester)')
     if (held.count !== 1) throw differs('the number of attesters')
-    if (held.first !== c.expect.minter) throw differs('the attester')
+    if (held.member !== c.expect.minter) throw differs('the attester')
     return { lines: ['the minter is the one attester'] }
   },
 }
 
 const extendRole: Step = {
   name: 'extend-role',
-  signer: 'deployer',
   quiet: false,
   soroban: true,
   fee: (e) => e.fees.steps['extend-role'],
@@ -591,7 +666,6 @@ const extendRole: Step = {
 const rollbackCode: Step = {
   name: 'rollback-code',
   nothing: 'nothing to roll back',
-  signer: 'upgrader',
   quiet: true,
   soroban: true,
   fee: (e) => e.fees.steps['rollback-code'],
@@ -608,40 +682,44 @@ const rollbackCode: Step = {
     return 'due'
   },
   plan: (c) => upgradePlan(c, c.expect.oldWasmSha256),
-  // A new code that cannot read token 0 is a reason to go back.
-  before: (c) =>
-    readKept(c, (error) => {
-      if (error instanceof Refusal) return undefined
-      throw error
-    }),
+  // A new code that cannot read a collectible is a reason to go back.
+  before: async (c) => ({
+    ...(await readKept(c, orRefused)),
+    since: await readCreated(c),
+  }),
   notes: async (c) => {
-    const tokens = tokenCount(await requireInstance(c))
-    const created = Math.max(0, tokens - c.tokensAtUpgrade)
+    const { tokens } = await requireInstance(c)
+    if (tokens === null) return ['the token counter is not a number of 32 bits']
+    const { created, ids } = newTokens(c.tokensAtUpgrade, tokens)
     return [
       `${tokens} collectibles exist; ${created} of them were created since the upgrade`,
-      'all of them stay owned and recorded under the old code; a rollback removes none',
+      `the proof compares ${ids.length} of the new ones with a read from before the send, and says nothing about the others`,
     ]
   },
   prove: async (c, given) => {
     const { lines } = await proveCode(c, c.expect.oldWasmSha256, given)
-    return { lines: [...lines, ...(await proveNewTokens(c))] }
+    return { lines: [...lines, ...(await proveCreated(c, given))] }
   },
 }
 
 const revoke: Step = {
   name: 'revoke',
   nothing: 'nothing to revoke',
-  signer: 'admin',
   quiet: true,
   soroban: true,
   fee: (e) => e.fees.steps.revoke,
+  // Its one call is for the state that `grant` leaves: one holder, the minter.
   state: async (c) => {
-    await requireKnownCode(c)
-    const held = await roleHolders(c, ATTESTER, c.expect.minter)
-    if (held.index !== null) return 'due'
-    if (held.count > 0)
-      throw new Refusal('OTHER_ATTESTER', 'another account holds attester')
-    return 'done'
+    const { wasmHash } = await requireKnownCode(c)
+    const { index, count } = await roleHolders(c, ATTESTER, c.expect.minter)
+    if (index === null && count === 0) return 'done'
+    if (index !== 0 || count !== 1)
+      throw new Refusal(
+        'OTHER_ATTESTER',
+        `${count} accounts hold attester, and the minter ${index === null ? 'is none of them' : `has the index ${index}`}; this tool sends nothing in this state`
+      )
+    if (wasmHash === c.expect.oldWasmSha256) await requireNoRoleAdmin(c)
+    return 'due'
   },
   plan: (c) =>
     invokePlan(c, 'revoke_role', c.expect.minter, ATTESTER, c.expect.admin),

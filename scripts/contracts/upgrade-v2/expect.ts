@@ -20,6 +20,23 @@ export const STEPS = [
 ] as const
 export type StepName = (typeof STEPS)[number]
 export const WAY_BACK: StepName[] = ['rollback-code', 'revoke']
+export const FORWARD = STEPS.filter((step) => !WAY_BACK.includes(step))
+export type Way = 'forward' | 'back'
+export const wayOf = (step: StepName): Way =>
+  WAY_BACK.includes(step) ? 'back' : 'forward'
+
+export type SignerRole = 'deployer' | 'admin' | 'upgrader'
+/** Who signs each step. */
+export const SIGNER: Record<StepName, SignerRole> = {
+  upload: 'deployer',
+  extend: 'deployer',
+  upgrade: 'upgrader',
+  account: 'deployer',
+  grant: 'admin',
+  'extend-role': 'deployer',
+  'rollback-code': 'upgrader',
+  revoke: 'admin',
+}
 
 type Check = (value: unknown) => boolean
 type Fields = { [name: string]: Check | Fields }
@@ -33,8 +50,11 @@ const account: Check = (value) =>
 const contract: Check = (value) =>
   typeof value === 'string' && StrKey.isValidContract(value)
 const hash = matches(/^[0-9a-f]{64}$/)
-const sequence = matches(/^(0|[1-9][0-9]{0,18})$/)
 const INT64_MAX = BigInt('9223372036854775807')
+/** A signed 64-bit number that is not negative, as text. */
+const int64: Check = (value) =>
+  matches(/^(0|[1-9][0-9]{0,18})$/)(value) &&
+  BigInt(value as string) <= INT64_MAX
 const UINT32_MAX = 4_294_967_295
 const stroopsTo =
   (most: bigint): Check =>
@@ -42,6 +62,7 @@ const stroopsTo =
     matches(/^[1-9][0-9]{0,18}$/)(value) && BigInt(value as string) <= most
 const stroops = stroopsTo(INT64_MAX)
 const text = matches(/^[\x20-\x7e]{1,200}$/)
+const fullPath = matches(/^\/[\x20-\x7e]{1,1000}$/)
 const count: Check = (value) =>
   typeof value === 'number' &&
   Number.isInteger(value) &&
@@ -124,7 +145,17 @@ export type Expectation = {
    * Sequence number of each signing account before the first step. With the
    * step log it tells whether an account sent anything the log does not know.
    */
-  startSequences: { deployer: string; admin: string; upgrader: string }
+  startSequences: Record<SignerRole, string>
+  /**
+   * The full path of the step log of this run, outside the repository. Another
+   * log needs another file, and with it another confirmation.
+   */
+  stepLog: string
+  /**
+   * Stroops charged in this window before this log began: '0' on a first run.
+   * They count against the two ceilings like the charges of the log.
+   */
+  chargedBefore: Record<Way, string>
   /** Every other key of the set. The minter is none of them. */
   otherKeys: string[]
   /** Starting balance of the minter account, in stroops. */
@@ -169,7 +200,9 @@ const EXPECTATION: Fields = {
   admin: account,
   upgrader: account,
   minter: account,
-  startSequences: { deployer: sequence, admin: sequence, upgrader: sequence },
+  startSequences: { deployer: int64, admin: int64, upgrader: int64 },
+  stepLog: fullPath,
+  chargedBefore: { forward: int64, back: int64 },
   otherKeys: (value) => Array.isArray(value) && value.every(account),
   minterFunding: stroops,
   state: {

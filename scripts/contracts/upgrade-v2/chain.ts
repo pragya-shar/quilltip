@@ -58,7 +58,10 @@ export type AccountState = {
   /** Base reserves the account must keep. */
   reserves: number
   sequence: bigint
+  /** Its own key signs for it, and no other key does. */
   onlyMasterSigns: boolean
+  /** Its own key alone is enough for every step. */
+  masterSigns: boolean
 }
 
 export type ContractInstance = {
@@ -66,17 +69,25 @@ export type ContractInstance = {
   entry: Entry
   /** The storage map as stored: base64 key and value, in order. */
   storage: [key: string, value: string][]
+  /** Collectibles minted so far; null when the counter is not a `u32`. */
+  tokens: number | null
   /** The same map by key name, decoded. */
   named: Map<string, unknown>
 }
 
-/** Keys the OpenZeppelin access control writes to persistent storage. */
-const ROLE_KEYS = [
+/**
+ * What the contract writes to persistent storage, as far as it is shown: the
+ * entries of the OpenZeppelin access control and those of a collectible.
+ */
+const STORED = [
   'ExistingRoles',
   'RoleAccounts',
   'HasRole',
   'RoleAccountsCount',
   'RoleAdmin',
+  'Owner',
+  'TokenArticle',
+  'MintedArticle',
 ]
 
 const symbol = (name: string) => xdr.ScVal.scvSymbol(name)
@@ -99,23 +110,23 @@ export const accountKey = (id: string) =>
     })
   ).toXDR('base64')
 
-function roleEntryKey(contract: string, name: string, ...rest: xdr.ScVal[]) {
+function storedKey(contract: string, name: string, ...rest: xdr.ScVal[]) {
   const key = xdr.ScVal.scvVec([symbol(name), ...rest]).toXDR('base64')
   return dataEntry('nft', contract, key, 'file').ledgerKey
 }
 
 export const roleKeys = {
-  existing: (contract: string) => roleEntryKey(contract, 'ExistingRoles'),
+  existing: (contract: string) => storedKey(contract, 'ExistingRoles'),
   has: (contract: string, holder: string, role: string) =>
-    roleEntryKey(contract, 'HasRole', address(holder), symbol(role)),
+    storedKey(contract, 'HasRole', address(holder), symbol(role)),
   count: (contract: string, role: string) =>
-    roleEntryKey(contract, 'RoleAccountsCount', symbol(role)),
+    storedKey(contract, 'RoleAccountsCount', symbol(role)),
   /** The role that administers a role. */
   admin: (contract: string, role: string) =>
-    roleEntryKey(contract, 'RoleAdmin', symbol(role)),
+    storedKey(contract, 'RoleAdmin', symbol(role)),
   /** The first holder of a role. */
   member: (contract: string, role: string) =>
-    roleEntryKey(
+    storedKey(
       contract,
       'RoleAccounts',
       xdr.ScVal.scvMap([
@@ -125,21 +136,39 @@ export const roleKeys = {
     ),
 }
 
-/** The name of an access-control entry of `contract`, or undefined. */
-export function roleEntryName(
-  key: string,
-  contract: string
-): string | undefined {
+export const tokenKeys = {
+  owner: (contract: string, id: number) =>
+    storedKey(contract, 'Owner', args.u32(id)),
+  article: (contract: string, id: number) =>
+    storedKey(contract, 'TokenArticle', args.u32(id)),
+  /** `article`: the value of the `TokenArticle` entry. */
+  minted: (contract: string, article: xdr.ScVal) =>
+    storedKey(contract, 'MintedArticle', article),
+}
+
+const COUNTER_KEY = xdr.ScVal.scvVec([symbol('TokenIdCounter')]).toXDR('base64')
+
+/** Whether this storage key is the token counter, which every mint moves. */
+export const isCounter = (key: string) => key === COUNTER_KEY
+
+/** The name of a stored entry of `contract`, or undefined. */
+export function storedName(key: string, contract: string): string | undefined {
   const decoded = xdr.LedgerKey.fromXDR(key, 'base64')
   if (decoded.type !== 'contractData') return undefined
   const { contractData } = decoded
   if (Address.fromScAddress(contractData.contract).toString() !== contract)
     return undefined
   const native: unknown = scValToNative(contractData.key)
-  if (!Array.isArray(native) || !ROLE_KEYS.includes(native[0] as string))
+  if (!Array.isArray(native) || !STORED.includes(native[0] as string))
     return undefined
   return native
-    .map((part) => (typeof part === 'object' ? JSON.stringify(part) : part))
+    .map((part) =>
+      part instanceof Uint8Array
+        ? Buffer.from(part).toString('hex')
+        : typeof part === 'object'
+          ? JSON.stringify(part)
+          : part
+    )
     .join(' ')
 }
 
@@ -189,10 +218,14 @@ function closeTimeOf(value: unknown): number {
 
 const REREADS = 20
 
+/** What a report was told, and at which ledgers. */
 export class Kept {
   answers = new Map<string, { reply: Reply; ledger: number }>()
   entries = new Map<string, Entry | undefined>()
   ledger = 0
+  reserve?: bigint
+  /** The ledger of every answer. */
+  ledgers: number[] = []
 }
 
 export class Chain {
@@ -234,6 +267,7 @@ export class Chain {
       if (!isCount(ledger)) throw malformed(method)
       if (ledger >= this.floor) {
         this.kept?.answers.set(question, { reply, ledger })
+        this.kept?.ledgers.push(ledger)
         return { reply, ledger }
       }
       if (attempt >= REREADS)
@@ -316,11 +350,16 @@ export class Chain {
     )
       throw new ReadFailed('the contract instance is malformed')
     const storage = value.instance.storage ?? []
+    const counter = storage.find((item) =>
+      isCounter(item.key.toXDR('base64'))
+    )?.val
     return {
       wasmHash: Buffer.from(
         value.instance.executable.wasmHash.toBytes()
       ).toString('hex'),
       entry,
+      // The contract writes the counter with its first collectible.
+      tokens: !counter ? 0 : counter.type === 'scvU32' ? counter.u32 : null,
       storage: storage.map((item) => [
         item.key.toXDR('base64'),
         item.val.toXDR('base64'),
@@ -360,6 +399,7 @@ export class Chain {
       entry.data.account
     const more = ext.type === 'v1' ? ext.v1 : undefined
     const sponsors = more?.ext.type === 'v2' ? more.ext.v2 : undefined
+    const [weight = 0, low = 0, medium = 0] = thresholds.toBytes()
     return {
       balance,
       selling: more?.liabilities.selling ?? BigInt(0),
@@ -372,6 +412,8 @@ export class Chain {
       sequence: BigInt(seqNum.toString()),
       onlyMasterSigns:
         signers.length === 0 && thresholds.toBytes().join() === '1,0,0,0',
+      // Sending needs the low threshold, each operation of a step the medium.
+      masterSigns: weight >= Math.max(1, low, medium),
     }
   }
 
@@ -392,7 +434,7 @@ export class Chain {
       )
     // One result for a contract call or an upload, none for an extension.
     const invokes = tx.operations[0]?.type === 'invokeHostFunction'
-    const results = reply.results ?? (invokes ? undefined : [])
+    const results = reply.results === undefined && !invokes ? [] : reply.results
     if (
       !isText(reply.transactionData) ||
       !isDigits(reply.minResourceFee) ||
@@ -401,15 +443,7 @@ export class Chain {
     )
       throw malformed(method)
     const result = results[0] as unknown
-    if (
-      invokes &&
-      (!isObject(result) ||
-        !isText(result.xdr) ||
-        !(
-          result.auth === undefined ||
-          (Array.isArray(result.auth) && result.auth.every(isText))
-        ))
-    )
+    if (invokes && (!isObject(result) || !isText(result.xdr)))
       throw malformed(method)
     const { xdr: value, auth = [] } = (result ?? {}) as {
       xdr?: string
@@ -485,7 +519,9 @@ export class Chain {
   }
 
   private async transaction(txHash: string) {
-    const { reply } = await this.fresh('getTransaction', { hash: txHash })
+    const { reply, ledger } = await this.fresh('getTransaction', {
+      hash: txHash,
+    })
     const latest = closeTimeOf(reply.latestLedgerCloseTime)
     const oldest = closeTimeOf(reply.oldestLedgerCloseTime)
     if (
@@ -493,7 +529,7 @@ export class Chain {
       !['SUCCESS', 'FAILED', 'NOT_FOUND'].includes(reply.status as string)
     )
       throw malformed('getTransaction')
-    return { reply, latest, oldest }
+    return { reply, ledger, latest, oldest }
   }
 
   /** The transaction hash of an envelope; undefined when it is none. */
@@ -509,6 +545,8 @@ export class Chain {
 
   /** Stroops an account keeps for each entry, from the latest ledger. */
   async baseReserve(): Promise<bigint> {
+    const { kept } = this
+    if (kept?.reserve) return kept.reserve
     const method = 'getLatestLedger'
     const reply = await this.call<unknown>(method, {})
     if (!isObject(reply) || !isText(reply.headerXdr)) throw malformed(method)
@@ -520,7 +558,12 @@ export class Chain {
     }
     if (header.ledgerSeq !== reply.sequence || !(header.baseReserve > 0))
       throw malformed(method)
-    return BigInt(header.baseReserve)
+    const reserve = BigInt(header.baseReserve)
+    if (kept) {
+      kept.reserve = reserve
+      kept.ledgers.push(header.ledgerSeq)
+    }
+    return reserve
   }
 
   /** Close time of the latest ledger, in seconds. */
@@ -537,7 +580,7 @@ export class Chain {
     txHash: string,
     sent: { closedAt: number; maxTime: number; bid: string }
   ): Promise<Outcome> {
-    const { reply, latest, oldest } = await this.transaction(txHash)
+    const { reply, ledger, latest, oldest } = await this.transaction(txHash)
     if (reply.status === 'NOT_FOUND') {
       if (latest <= sent.maxTime) return { status: 'pending' }
       if (!(oldest <= sent.closedAt && sent.closedAt < sent.maxTime))
@@ -552,6 +595,7 @@ export class Chain {
       !result ||
       !isCount(reply.ledger) ||
       reply.ledger === 0 ||
+      reply.ledger > ledger ||
       landed !== result.succeeded ||
       !isDigits(result.feeCharged) ||
       BigInt(result.feeCharged) > BigInt(sent.bid) ||
@@ -569,3 +613,7 @@ export class Chain {
 export function sha256(bytes: Uint8Array): string {
   return Buffer.from(hash(Buffer.from(bytes))).toString('hex')
 }
+
+/** SHA-256 of a value as JSON. */
+export const digest = (value: unknown) =>
+  sha256(Buffer.from(JSON.stringify(value)))

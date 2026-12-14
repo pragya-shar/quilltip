@@ -23,6 +23,7 @@ import {
   instanceKey,
   roleKeys,
   sha256,
+  tokenKeys,
 } from './chain'
 import { STEPS, type Expectation, type QuietStatement } from './expect'
 import type { Deps, StepSigner } from './run'
@@ -88,6 +89,9 @@ export const EXPECT: Expectation = {
   upgrader: KEYS.upgrader.publicKey(),
   minter: KEYS.minter.publicKey(),
   startSequences: { deployer: '7', admin: '7', upgrader: '7' },
+  // A test that reaches the log names one of its own.
+  stepLog: '/no-such-folder/steps.jsonl',
+  chargedBefore: { forward: '0', back: '0' },
   otherKeys: [KEYS.other.publicKey()],
   minterFunding: '1000000000',
   state: {
@@ -155,6 +159,8 @@ export class FakeLedger {
   refused: Transaction[] = []
   requests: string[] = []
   token = { owner: KEYS.other.publicKey(), article: 'ab'.repeat(32) }
+  /** What reads of a later token answer instead of their own values. */
+  later = new Map<number, { owner?: string; article?: string; back?: number }>()
   /** Methods that answer with an HTTP error. */
   down = new Set<string>()
   /** What happens to the next envelope. */
@@ -163,6 +169,8 @@ export class FakeLedger {
   surcharge = 0
   /** Restore keys every simulation claims on top of its own. */
   extraRestores: string[] = []
+  /** Restores that no simulation names. */
+  lostRestores: string[] = []
   preamble = false
   /** Changes the footprint that a simulation proposes. */
   footprint: (found: Footprint) => Footprint = (found) => found
@@ -171,6 +179,8 @@ export class FakeLedger {
     entry: xdr.SorobanAuthorizationEntry
   ) => xdr.SorobanAuthorizationEntry[] = (entry) => [entry]
   fault?: Fault
+  /** Holders of a role beyond the first, by index. */
+  members = new Map<number, xdr.ScVal>()
   /** Stroops for each entry an account keeps. */
   baseReserve = 5_000_000
   /** Code under which a read of token 0 fails. */
@@ -193,6 +203,10 @@ export class FakeLedger {
     this.setRole('upgrader', EXPECT.upgrader, -1)
     this.setRole('pauser', KEYS.other.publicKey(), -1)
     this.set(roleKeys.existing(NFT), args.symbol('roles'), 500_000)
+    const article = args.bytes(this.token.article)
+    this.set(tokenKeys.owner(NFT, 0), args.address(this.token.owner), 300_000)
+    this.set(tokenKeys.article(NFT, 0), article, 200_000)
+    this.set(tokenKeys.minted(NFT, article), args.u32(0), 100_000)
   }
 
   // ------------------------------------------------------------ entries
@@ -220,7 +234,8 @@ export class FakeLedger {
     balance: bigint,
     sequence = BigInt(7),
     signers: string[] = [],
-    ext: xdr.AccountEntryExt = xdr.AccountEntryExt.v0()
+    ext: xdr.AccountEntryExt = xdr.AccountEntryExt.v0(),
+    thresholds = [1, 0, 0, 0]
   ) {
     this.entries.set(accountKey(address), {
       data: xdr.LedgerEntryData.account(
@@ -232,7 +247,7 @@ export class FakeLedger {
           inflationDest: null,
           flags: 0,
           homeDomain: '',
-          thresholds: Buffer.from([1, 0, 0, 0]),
+          thresholds: Buffer.from(thresholds),
           signers: signers.map(
             (signer) =>
               new xdr.Signer({
@@ -355,38 +370,47 @@ export class FakeLedger {
   private uploaded = ({ given }: Call) =>
     Buffer.from(scValToNative(given[0]!) as Uint8Array)
 
-  /** Entries the call may restore: those that are archived. */
-  private touched(call: Call): string[] {
-    const { fn, given } = call
-    if (fn === 'upload') return [codeKey(sha256(this.uploaded(call)))]
-    if (fn === 'upgrade')
-      return [roleKeys.has(NFT, scValToNative(given[1]!) as string, 'upgrader')]
-    if (fn === 'grant_role' || fn === 'revoke_role') {
-      const holder = scValToNative(given[0]!) as string
-      const role = scValToNative(given[1]!) as string
-      return [
-        roleKeys.has(NFT, holder, role),
-        roleKeys.count(NFT, role),
-        roleKeys.member(NFT, role),
-        roleKeys.existing(NFT),
-      ]
-    }
-    return []
+  private isArchived = (key: string) => (this.remaining(key) ?? 0) < 0
+
+  /** The keys that a change of the role writes. */
+  private roleOf({ given }: Call): string[] {
+    const holder = scValToNative(given[0]!) as string
+    const role = scValToNative(given[1]!) as string
+    return [
+      roleKeys.has(NFT, holder, role),
+      roleKeys.count(NFT, role),
+      roleKeys.member(NFT, role),
+      roleKeys.existing(NFT),
+    ]
   }
 
-  private archived(call: Call): string[] {
-    return this.touched(call).filter((key) => (this.remaining(key) ?? 0) < 0)
-  }
-
-  /** The footprint that the network proposes for the call. */
+  /**
+   * The footprint that the network proposes for the call. What is read and
+   * archived is among the written keys: the call restores it.
+   */
   private footprintOf(call: Call, tx: Transaction): Footprint {
+    const { readOnly, readWrite } = this.keysOf(call, tx)
+    const archived =
+      call.fn === 'extend' ? [] : readOnly.filter(this.isArchived)
+    return {
+      readOnly: readOnly.filter((key) => !archived.includes(key)),
+      readWrite: [...archived, ...readWrite],
+    }
+  }
+
+  private restoresOf = (call: Call, tx: Transaction) =>
+    this.footprintOf(call, tx).readWrite.filter(this.isArchived)
+
+  private keysOf(call: Call, tx: Transaction): Footprint {
     const { fn, given } = call
-    const touched = this.touched(call)
     const instance = instanceKey(NFT)
     const running = this.entries.has(instance) ? codeKey(this.wasmHash) : ''
     switch (fn) {
       case 'upload':
-        return { readOnly: [], readWrite: touched }
+        return {
+          readOnly: [],
+          readWrite: [codeKey(sha256(this.uploaded(call)))],
+        }
       case 'extend':
         // An entry that is not there is left out, without an error.
         return {
@@ -397,13 +421,13 @@ export class FakeLedger {
         }
       case 'upgrade': {
         const wanted = Buffer.from(scValToNative(given[0]!) as Uint8Array)
-        const archived = this.archived(call)
+        const operator = scValToNative(given[1]!) as string
         return {
           readOnly: [
             ...new Set([running, codeKey(wanted.toString('hex'))]),
-            ...touched.filter((key) => !archived.includes(key)),
+            roleKeys.has(NFT, operator, 'upgrader'),
           ],
-          readWrite: [...archived, instance],
+          readWrite: [instance],
         }
       }
       case 'grant_role':
@@ -417,7 +441,7 @@ export class FakeLedger {
               ? [roleKeys.admin(NFT, 'attester')]
               : []),
           ],
-          readWrite: touched,
+          readWrite: this.roleOf(call),
         }
       default:
         return { readOnly: [instance, running], readWrite: [] }
@@ -426,11 +450,15 @@ export class FakeLedger {
 
   /** Token 0 is `token`; a later one has an article of its own. */
   private articleOf = (tokenId: number) =>
-    tokenId === 0 ? this.token.article : sha256(Buffer.from(`token ${tokenId}`))
+    tokenId === 0
+      ? this.token.article
+      : (this.later.get(tokenId)?.article ??
+        sha256(Buffer.from(`token ${tokenId}`)))
 
   private tokenOf(article: string): xdr.ScVal {
     for (let tokenId = 0; tokenId < 100; tokenId++)
-      if (this.articleOf(tokenId) === article) return args.u32(tokenId)
+      if (this.articleOf(tokenId) === article)
+        return args.u32(this.later.get(tokenId)?.back ?? tokenId)
     return xdr.ScVal.scvVoid()
   }
 
@@ -443,9 +471,13 @@ export class FakeLedger {
       case 'get_role_member_count':
         return this.value(roleKeys.count(NFT, native[0]!)) ?? args.u32(0)
       case 'get_role_member':
-        return this.value(roleKeys.member(NFT, native[0]!))!
+        return Number(native[1]) === 0
+          ? this.value(roleKeys.member(NFT, native[0]!))!
+          : (this.members.get(Number(native[1])) ?? none)
       case 'owner_of':
-        return args.address(this.token.owner)
+        return args.address(
+          this.later.get(Number(native[0]))?.owner ?? this.token.owner
+        )
       case 'article_of_token':
         return args.bytes(this.articleOf(Number(native[0])))
       case 'token_of_article':
@@ -460,7 +492,7 @@ export class FakeLedger {
   private apply(tx: Transaction) {
     const call = this.callOf(tx)
     const { fn, given } = call
-    for (const key of this.archived(call)) this.setRemaining(key, MIN_TTL)
+    for (const key of this.restoresOf(call, tx)) this.setRemaining(key, MIN_TTL)
     const native = given.map((value) => scValToNative(value) as string)
     if (fn === 'upload') {
       const wasm = this.uploaded(call)
@@ -493,7 +525,7 @@ export class FakeLedger {
     } else if (fn === 'grant_role') {
       this.setRole(native[1]!, native[0]!)
     } else if (fn === 'revoke_role') {
-      for (const key of this.touched(call).slice(0, 3)) this.entries.delete(key)
+      for (const key of this.roleOf(call).slice(0, 3)) this.entries.delete(key)
     }
   }
 
@@ -538,7 +570,10 @@ export class FakeLedger {
         latestLedger: this.sequence,
         error: 'HostError: Error(Contract, #1)',
       }
-    const restores = [...this.archived(call), ...this.extraRestores]
+    const restores = [
+      ...this.restoresOf(call, tx),
+      ...this.extraRestores,
+    ].filter((key) => !this.lostRestores.includes(key))
     const found = this.footprint(this.footprintOf(call, tx))
     const readWrite = [...new Set([...found.readWrite, ...this.extraRestores])]
     const cost =

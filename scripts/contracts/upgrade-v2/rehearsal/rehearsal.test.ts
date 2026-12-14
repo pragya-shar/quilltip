@@ -9,7 +9,13 @@
  * a week. `run.ts` starts such a network; the suite refuses any
  * other. Its `nft-upgrade.json` holds every fee and restore set.
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
@@ -33,9 +39,9 @@ import {
   Chain,
   codeKey,
   instanceKey,
-  roleEntryName,
   roleKeys,
   sha256,
+  storedName,
 } from '../chain'
 import { accessOf, footprintFaults } from '../envelope'
 import {
@@ -44,6 +50,7 @@ import {
   type QuietStatement,
   type StepName,
 } from '../expect'
+import { StepLog } from '../log'
 import { report } from '../report'
 import {
   OPERATION,
@@ -82,7 +89,7 @@ const env = localEnv()
 const net = resolveDeployNetwork(env, OPERATION)
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const chain = new Chain(net, realDeps.fetcher, realDeps.sleep)
-const dir = mkdtempSync(join(tmpdir(), 'nft-upgrade-log-'))
+const dir = mkdtempSync(join(realpathSync(tmpdir()), 'nft-upgrade-log-'))
 
 let deployer: Keypair, admin: Keypair, upgrader: Keypair, pauser: Keypair
 let author: Keypair, tipper: Keypair
@@ -99,7 +106,6 @@ function record(row: Record<string, unknown>) {
 type Target = {
   expect: Expectation
   wasm: Uint8Array
-  logPath: string
   minter: Keypair
   article: Uint8Array
 }
@@ -145,6 +151,16 @@ function relabeled(wasm: Uint8Array, label: string): Uint8Array {
   ])
 }
 
+async function sequencesNow(): Promise<Expectation['startSequences']> {
+  const of = async (who: Keypair) =>
+    String((await chain.account(who.publicKey()))!.sequence)
+  return {
+    deployer: await of(deployer),
+    admin: await of(admin),
+    upgrader: await of(upgrader),
+  }
+}
+
 /** A contract as it runs on testnet now: the old code and one token. */
 async function deployTarget(
   name: string,
@@ -176,13 +192,10 @@ async function deployTarget(
     name: string
     symbol: string
   }
-  const startOf = async (who: Keypair) =>
-    String((await chain.account(who.publicKey()))!.sequence)
   return {
     wasm,
     minter,
     article,
-    logPath: join(dir, `${name}.jsonl`),
     expect: {
       version: 1,
       network: 'LOCAL',
@@ -197,11 +210,9 @@ async function deployTarget(
       admin: admin.publicKey(),
       upgrader: upgrader.publicKey(),
       minter: minter.publicKey(),
-      startSequences: {
-        deployer: await startOf(deployer),
-        admin: await startOf(admin),
-        upgrader: await startOf(upgrader),
-      },
+      startSequences: await sequencesNow(),
+      stepLog: join(dir, `${name}.jsonl`),
+      chargedBefore: { forward: '0', back: '0' },
       otherKeys: [pauser.publicKey()],
       minterFunding: String(BigInt(100) * XLM),
       state: {
@@ -274,7 +285,6 @@ function options(t: Target, step: StepName, deps: Deps): RunOptions {
     env,
     expect: e,
     step,
-    logPath: t.logPath,
     wasm: t.wasm,
     quiet: () => quiet,
     deps: {
@@ -288,16 +298,31 @@ function options(t: Target, step: StepName, deps: Deps): RunOptions {
   }
 }
 
+let runs = 0
 /**
- * The expectation file after the minter paid for a mint: a step that names the
- * minter refuses until the file has the balance that the account has now.
+ * A new run: another expectation file with another log, the sequence numbers
+ * and the minter's balance of now, and what the runs before it were charged.
  */
+async function newRun(t: Target) {
+  const log = new StepLog(t.expect, Date.now)
+  t.expect = {
+    ...t.expect,
+    startSequences: await sequencesNow(),
+    stepLog: join(dir, `run-${++runs}.jsonl`),
+    chargedBefore: {
+      forward: String(log.charged('forward')),
+      back: String(log.charged('back')),
+    },
+    minterFunding: String((await chain.account(t.minter.publicKey()))!.balance),
+  }
+}
+
+/** After the minter paid for a mint, a step that names it needs a new run. */
 async function renew(t: Target, step: StepName) {
   await expect(runStep(options(t, step, realDeps))).rejects.toEqual(
     refuses('MINTER_CONFLICT')
   )
-  const { balance } = (await chain.account(t.minter.publicKey()))!
-  t.expect = { ...t.expect, minterFunding: String(balance) }
+  await newRun(t)
 }
 
 /**
@@ -312,13 +337,20 @@ async function landedKeys(t: Target, step: StepName, hash: string) {
   const ext =
     envelopeXdr.type === 'envelopeTypeTx' ? envelopeXdr.v1.tx.ext : undefined
   if (ext?.type !== 'sorobanData') return undefined
-  const { readOnly, readWrite } = ext.sorobanData.resources.footprint
+  const { resources, ext: more } = ext.sorobanData
+  const { readOnly, readWrite } = resources.footprint
   const keys = (list: xdr.LedgerKey[]) => list.map((key) => key.toXDR('base64'))
   const found = { readOnly: keys(readOnly), readWrite: keys(readWrite) }
+  const restored =
+    more.type === 'resourceExt'
+      ? more.resourceExt.archivedSorobanEntries.map(
+          (index) => found.readWrite[index]!
+        )
+      : []
   // The step changed the running code, so either code may have been the one.
   const { oldWasmSha256, newWasmSha256 } = t.expect
   const faults = [oldWasmSha256, newWasmSha256].map((running) =>
-    footprintFaults(found, accessOf(step, t.expect, running)!)
+    footprintFaults(found, accessOf(step, t.expect, running)!, restored)
   )
   expect(
     faults.some((list) => list.length === 0),
@@ -331,7 +363,7 @@ async function landedKeys(t: Target, step: StepName, hash: string) {
         ? 'new code'
         : key === instanceKey(t.expect.nftContractId)
           ? 'instance'
-          : (roleEntryName(key, t.expect.nftContractId) ?? key)
+          : (storedName(key, t.expect.nftContractId) ?? key)
   return {
     readOnly: found.readOnly.map(name),
     readWrite: found.readWrite.map(name),
@@ -449,7 +481,7 @@ async function mintEligible(t: Target, article: Uint8Array) {
     isSimulationRestore: rpc.Api.isSimulationRestore(simulation),
     restores: archived.map((index) => {
       const key = data.resources.footprint.readWrite[index]!.toXDR('base64')
-      return roleEntryName(key, id) ?? key
+      return storedName(key, id) ?? key
     }),
     bid: envelope.fee,
     feeCharged:
@@ -595,7 +627,7 @@ describe('a contract whose role entries are archived', () => {
     )
     const back = await runOnce(t, 'rollback-code')
     expect(back.proof).toContain(
-      '2 collectibles were created since the upgrade; read: 2'
+      'collectibles created since the upgrade: compared 2 of 2 with the read from before the rollback'
     )
     // Read once more by a client of the contract, under the old code.
     expect((await chain.instance(id))!.wasmHash).toBe(oldHash)
@@ -621,6 +653,32 @@ describe('a contract whose role entries are archived', () => {
     const mint = await mintEligible(t, await registerArticle())
     record({ mint: 'after going forward again', ...mint })
     expect(mint).toMatchObject({ landed: true })
+  })
+
+  it('sends no revoke while another account holds the role too', async () => {
+    const other = { account: pauser.publicKey(), role: 'attester' }
+    const caller = admin.publicKey()
+    await sendOk(nftAs(id, admin).grant_role({ ...other, caller }))
+    // The admin sent something outside the tool: this run is over.
+    await expect(runStep(options(t, 'revoke', realDeps))).rejects.toEqual(
+      refuses('UNKNOWN_SEND')
+    )
+    await newRun(t)
+    const refused = runStep(options(t, 'revoke', realDeps))
+    await expect(refused).rejects.toThrow(
+      'OTHER_ATTESTER: 2 accounts hold attester, and the minter has the index 0'
+    )
+    const found = await report(options(t, 'revoke', realDeps))
+    expect(found.ok).toBe(false)
+    expect(found.steps.revoke).toMatchObject({ state: 'refused' })
+    const back = await runStep(options(t, 'rollback-code', realDeps))
+    expect(back.status).toBe('planned')
+    record({ twoAttesters: found.steps.revoke.why, rollback: back.status })
+
+    await sendOk(nftAs(id, admin).revoke_role({ ...other, caller }))
+    await newRun(t)
+    const last = await runOnce(t, 'revoke', 'revoke, the minter alone again')
+    expect(last.proof).toEqual(['nobody holds attester'])
   })
 })
 
@@ -674,12 +732,22 @@ describe('a run that stops right after each send', () => {
     await runOnce(t, 'upload', 'upload, after a late signature')
   })
 
-  it('refuses a new log after a send', async () => {
+  it('refuses a new log after a send, and an old log under a new file', async () => {
     const t = await deployTarget('fourth', relabeled(newWasm, 'fourth'))
     await runOnce(t, 'upload', 'upload, before the log is lost')
-    const other = { ...t, logPath: join(dir, 'another.jsonl') }
-    await expect(runStep(options(other, 'extend', realDeps))).rejects.toEqual(
-      refuses('UNKNOWN_SEND')
+    const under = (change: Partial<Expectation>) =>
+      runStep(
+        options(
+          { ...t, expect: { ...t.expect, ...change } },
+          'extend',
+          realDeps
+        )
+      )
+    await expect(
+      under({ stepLog: join(dir, 'another.jsonl') })
+    ).rejects.toEqual(refuses('UNKNOWN_SEND'))
+    await expect(under({ deployment: 'another' })).rejects.toEqual(
+      refuses('LOG_ANCHOR')
     )
   })
 

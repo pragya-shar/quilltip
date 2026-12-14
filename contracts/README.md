@@ -263,37 +263,58 @@ is skipped when it is done, and is proven by a read:
 | `revoke`        | admin    | Nobody is `attester`                               |
 
 ```bash
-bun run contracts:upgrade-v2 --expect <file> --log <file outside the repo> --wasm <file>
+bun run contracts:upgrade-v2 --expect <file> --wasm <file>
 ```
 
 The command only reads and simulates. It prints the state of every step, each
 call with its fee and its ledger keys beside the keys it may have, the lifetimes,
-and under `blockers` everything that stands in the way; the exit code is then 3.
-With `--step <name>` it prints the plan of that step and its confirmation value.
-A send needs a signer, which only a caller of `runStep` can give.
+the budgets, and under `blockers` everything that stands in the way; the exit
+code is then 3. Without a blocker, a dry run of the step under `next` would
+plan: both ask the same function. With `--step <name>` it prints the plan of
+that step and its confirmation value. A send needs a signer, which only a caller
+of `runStep` can give.
 
 - **One pair of codes.** The hash of the deployed code and of the new one are
   constants of the tool (`CODE_PINS`).
+- **One file, one log.** The expectation file names its step log, outside the
+  repository. The first line of the log holds the digest of that file, so a
+  changed file refuses the old log (`LOG_ANCHOR`).
 - **Order.** A step refuses until the steps before it are on the chain. A step
-  that landed without a proof stops the others until its own rerun proves it.
-  It never stops `rollback-code` and `revoke`.
+  that landed without a proof is never sent again: its rerun only reads. Until
+  that proves it, the other steps forward refuse. `rollback-code` and `revoke`
+  never wait for it.
 - **The log accounts for every send.** The expectation file holds the sequence
   number of each signing account before the first step. When an account has sent
-  more than the log knows, every step refuses.
+  more than the log knows, every step refuses (`UNKNOWN_SEND`).
+- **A new run after a lost log.** Nothing imports or repairs a log. After a lost
+  log, a send from outside the tool, or a proof that cannot pass, write a new
+  expectation file: another `stepLog`, the sequence numbers of now, and under
+  `chargedBefore` the stroops that the window was charged so far for each way,
+  read from the chain. First wait until the last envelope can no longer land.
+  The new file also keeps the way back open. The tool does not detect a log that
+  a person edited so that it still agrees with itself and the chain.
 - **The minter has its planned balance.** After the minter has paid a fee,
-  `account`, `grant` and `extend-role` refuse until a new expectation file has
-  the new balance. `revoke` does not look at it.
-- **The signer sees the planned envelope only.** `envelope.ts` lists the ledger
-  keys each step reads, writes and may restore. Another key, a missing one, or
-  any authorization but the one of the call itself refuses before the signature.
-- **Two budgets.** `fees.forward` and `fees.back` each count their own steps, so
-  the way forward cannot use up what the way back needs. The confirmation value
-  approves a step up to its ceiling; the printed fee is an estimate.
-- **Time.** An envelope can land for 120 seconds. The signer is not asked with
-  under 45 of them left, and nothing is sent with under 10.
-- **Files.** The four input files must not be symbolic links, and no JSON object
-  may name a field twice. A `.lock` file beside the log is never removed by
-  another run.
+  `account`, `grant` and `extend-role` refuse; a new run states the new balance.
+  `revoke` does not look at it.
+- **One attester, and no role above it.** When a second account holds `attester`,
+  `revoke` sends nothing (`OTHER_ATTESTER`). When a role administers `attester`,
+  the report has a blocker (`ROLE_ADMIN_SET`). `rollback-code` runs in both.
+- **The signer sees the planned envelope only.** `envelope.ts` lists for each
+  step the ledger keys it reads and those it writes. Another key, a missing one,
+  another permission, a restore of what is not archived, or any authorization but
+  the one of the call itself refuses before the signature.
+- **Two budgets.** `fees.forward` and `fees.back` each count their own steps. A
+  step forward also leaves its signer what its step of the way back may cost. The
+  confirmation value approves a step up to its ceiling; the printed fee is an
+  estimate.
+- **Time.** An envelope can land for 120 seconds. No signature starts with under
+  45 of them left, and nothing is sent with under 10.
+- **Requests.** Every request to the server counts. The command stops before it
+  makes more than `--max-requests` (30 when not given), and its last line is the
+  count.
+- **Files.** No part of the path of an input file or of the log may be a symbolic
+  link, and no JSON object may name a field twice. A `.lock` file beside the log
+  is never removed by another run.
 
 ## Testnet deployment
 

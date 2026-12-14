@@ -3,7 +3,7 @@
  * contract, and prints what each of its steps would send.
  *
  *   bun scripts/contracts/upgrade-v2-testnet.ts \
- *     --expect <file> --log <file outside the repo> [--wasm <file>] \
+ *     --expect <file> [--wasm <file>] [--max-requests <n>] \
  *     [--step <name> [--quiet <file>]]
  *
  * - Guarded by `assertScriptStellarTestnetOnly`; mainnet is refused in every
@@ -13,23 +13,30 @@
  *   every guard.
  * - Without `--step`: the report on all steps. With it: a dry run of that step
  *   and the confirmation value a send must repeat.
- * - Exit code 3 when the report names anything that stands in the way.
- * - Every file must be the file itself, not a symbolic link.
+ * - The expectation file names the step log. No option names another one.
+ * - Exit code 3 when the report names anything that stands in the way, 1 when
+ *   a run is refused.
+ * - Every request to the server counts, and the last line says how many there
+ *   were. The run stops before it makes one too many.
+ * - Every file must be the file itself, with no symbolic link in its path.
  */
+import { Refusal } from './upgrade-v2/errors'
 import { STEPS, type StepName } from './upgrade-v2/expect'
 import { readInput, readJson } from './upgrade-v2/files'
 import { report } from './upgrade-v2/report'
 import { realDeps, runStep, type Deps } from './upgrade-v2/run'
 
-export const USAGE = `Usage: bun scripts/contracts/upgrade-v2-testnet.ts --expect <file> --log <file> [options]
+const MAX_REQUESTS = 30
 
-  --expect <file>  JSON file with the expected values
-  --log <file>     Step log, outside the repository
-  --wasm <file>    The new contract Wasm
-  --step <name>    Dry run of one step: ${STEPS.join(', ')}
-  --quiet <file>   JSON quiet statement to check with a dry run`
+export const USAGE = `Usage: bun scripts/contracts/upgrade-v2-testnet.ts --expect <file> [options]
 
-const OPTIONS = ['expect', 'log', 'wasm', 'step', 'quiet']
+  --expect <file>     JSON file with the expected values
+  --wasm <file>       The new contract Wasm
+  --step <name>       Dry run of one step: ${STEPS.join(', ')}
+  --quiet <file>      JSON quiet statement to check with a dry run
+  --max-requests <n>  Requests to the server at most; ${MAX_REQUESTS} when not given`
+
+const OPTIONS = ['expect', 'wasm', 'step', 'quiet', 'max-requests']
 
 function parseArgs(argv: string[]): Map<string, string> {
   const values = new Map<string, string>()
@@ -44,22 +51,45 @@ function parseArgs(argv: string[]): Map<string, string> {
       throw new Error(`Give --${name} once, with a value.\n${USAGE}`)
     values.set(name, value)
   }
-  if (!values.has('expect') || !values.has('log')) throw new Error(USAGE)
+  if (!values.has('expect')) throw new Error(USAGE)
+  if (!/^[1-9]\d{0,3}$/.test(values.get('max-requests') ?? '1'))
+    throw new Error(`Give --max-requests a number from 1 to 9999.\n${USAGE}`)
   return values
 }
 
-export async function main(
+/** Counts what goes to the server, and lets no more than `most` through. */
+class Counter {
+  made = 0
+  most = MAX_REQUESTS
+  /** Set when a request was held back: the run has no answer then. */
+  full = false
+
+  over(fetcher: Deps['fetcher']): Deps['fetcher'] {
+    return (url, init) => {
+      if (this.made >= this.most) {
+        this.full = true
+        throw new Error('no more requests')
+      }
+      this.made++
+      return fetcher(url, init)
+    }
+  }
+}
+
+async function run(
   argv: string[],
-  env: Record<string, string | undefined> = process.env,
-  deps: Deps = realDeps,
-  print: (text: string) => void = console.log
+  env: Record<string, string | undefined>,
+  given: Deps,
+  print: (text: string) => void,
+  counter: Counter
 ): Promise<number> {
   const values = parseArgs(argv)
+  counter.most = Number(values.get('max-requests') ?? MAX_REQUESTS)
+  const deps = { ...given, fetcher: counter.over(given.fetcher) }
   const wasmPath = values.get('wasm')
   const common = {
     env,
     expect: readJson(values.get('expect')!, 'the expectation file'),
-    logPath: values.get('log')!,
     ...(wasmPath
       ? { wasm: new Uint8Array(readInput(wasmPath, 'the Wasm file')) }
       : {}),
@@ -87,11 +117,28 @@ export async function main(
   return 0
 }
 
-if (import.meta.main) {
-  main(process.argv.slice(2))
-    .then((code) => process.exit(code))
-    .catch((error: unknown) => {
-      console.error(error instanceof Error ? error.message : error)
-      process.exit(1)
-    })
+export async function main(
+  argv: string[],
+  env: Record<string, string | undefined> = process.env,
+  deps: Deps = realDeps,
+  print: (text: string) => void = console.log
+): Promise<number> {
+  const counter = new Counter()
+  try {
+    return await run(argv, env, deps, print, counter)
+  } catch (error) {
+    const reason = counter.full
+      ? new Refusal(
+          'REQUEST_LIMIT',
+          `the run needs more than the ${counter.most} requests it may make`
+        )
+      : error
+    print(reason instanceof Error ? reason.message : String(reason))
+    return 1
+  } finally {
+    print(`requests to the server: ${counter.made} of at most ${counter.most}`)
+  }
 }
+
+if (import.meta.main)
+  main(process.argv.slice(2)).then((code) => process.exit(code))

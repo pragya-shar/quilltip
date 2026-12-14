@@ -22,31 +22,35 @@ import {
 } from '../deploy-v2/network'
 import {
   Chain,
-  Kept,
   accountKey,
   codeKey,
+  digest,
   instanceKey,
-  roleEntryName,
   sha256,
+  storedName,
   type AccountState,
+  type Kept,
 } from './chain'
 import { accessOf, checkEnvelope, type Access } from './envelope'
 import { ReadFailed, Refusal } from './errors'
 import {
   CODE_PINS,
+  SIGNER,
   WAY_BACK,
   checkQuiet,
   parseExpectation,
+  wayOf,
   type CodePins,
   type Expectation,
+  type SignerRole,
   type StepName,
 } from './expect'
 import { StepLog } from './log'
 import {
   STEP,
   checkInterface,
+  type Given,
   type Planned,
-  type SignerRole,
   type Step,
   type StepContext,
 } from './steps'
@@ -92,7 +96,6 @@ export type RunOptions = {
   env: Record<string, string | undefined>
   expect: unknown
   step: StepName
-  logPath: string
   wasm?: Uint8Array
   /** Reads the quiet statement from its source, every time it is called. */
   quiet?: () => unknown
@@ -150,9 +153,9 @@ export function open(options: {
   wasm?: Uint8Array
   deps: Deps
   /** For a report: see `Chain`. */
-  readOnce?: boolean
+  kept?: Kept
 }): Opened {
-  const { env, wasm, deps, readOnce } = options
+  const { env, wasm, deps, kept } = options
   const net = resolveDeployNetwork(env, OPERATION)
   const expect = parseExpectation(options.expect)
   if (expect.network !== net.network)
@@ -177,25 +180,16 @@ export function open(options: {
       throw new Refusal('WRONG_WASM', 'the file has not the expected hash')
     checkInterface(wasm)
   }
-  const kept = readOnce ? new Kept() : undefined
   const chain = new Chain(net, deps.fetcher, deps.sleep, kept)
   return { net, expect, wasm, chain }
 }
 
-export const openLog = ({ net, expect }: Opened, path: string, deps: Deps) =>
-  new StepLog(
-    path,
-    {
-      network: net.network,
-      contract: expect.nftContractId,
-      oldWasmSha256: expect.oldWasmSha256,
-      newWasmSha256: expect.newWasmSha256,
-    },
-    deps.now
-  )
-
-export const signerAddress = (expect: Expectation, role: SignerRole) =>
-  expect[role]
+export type Built = {
+  tx: Transaction
+  maxTime: number
+  restores: string[]
+  footprint: { readOnly: string[]; readWrite: string[] }
+}
 
 /**
  * The transaction as it will be signed. Resources, fee, footprint and
@@ -206,12 +200,7 @@ export async function build(
   planned: Planned,
   from: { address: string; sequence: bigint },
   soroban: boolean
-): Promise<{
-  tx: Transaction
-  maxTime: number
-  restores: string[]
-  footprint: { readOnly: string[]; readWrite: string[] }
-}> {
+): Promise<Built> {
   const maxTime = (await chain.closeTime()) + VALID_SECONDS
   const builder = new TransactionBuilder(
     new Account(from.address, String(from.sequence)),
@@ -239,14 +228,46 @@ export async function build(
   }
 }
 
+/** The keys of a step that are archived, read before its simulation. */
+export async function archivedOf(chain: Chain, access: Access | undefined) {
+  if (!access) return []
+  const keys = [...access.reads, ...access.writes]
+  const { found } = await chain.entries(keys)
+  return keys.filter((_, index) => (found[index]?.remaining ?? 0) < 0)
+}
+
 /** Refuses a transaction that is not the planned one, see `envelope.ts`. */
 export const checkBuilt = (
   expect: Expectation,
   tx: Transaction,
   planned: Planned,
-  access: Access | undefined
+  access: Access | undefined,
+  archived: string[]
 ) =>
-  checkEnvelope(tx, planned.operation, access, (key) => entryName(expect, key))
+  checkEnvelope(tx, planned.operation, access, archived, (key) =>
+    entryName(expect, key)
+  )
+
+/** Refuses a fee above the ceiling of the step, or above what its way has left. */
+export function checkFee(
+  expect: Expectation,
+  log: StepLog,
+  step: StepName,
+  bid: bigint
+): void {
+  const ceiling = expect.fees.steps[step]
+  if (bid > BigInt(ceiling))
+    throw new Refusal(
+      'CEILING',
+      `the fee can reach ${bid} stroops, the step allows ${ceiling}`
+    )
+  const way = wayOf(step)
+  if (bid > log.left(way))
+    throw new Refusal(
+      'CEILING',
+      `with ${log.charged(way)} stroops charged, a fee of ${bid} can pass the ${expect.fees[way]} for the way ${way}`
+    )
+}
 
 /** A ledger entry in words; one that no step touches stays a key. */
 export function entryName(expect: Expectation, key: string): string {
@@ -255,19 +276,18 @@ export function entryName(expect: Expectation, key: string): string {
   if (key === instanceKey(expect.nftContractId)) return 'instance'
   for (const role of ROLES)
     if (key === accountKey(expect[role])) return `${role} account`
-  return roleEntryName(key, expect.nftContractId) ?? key
+  return storedName(key, expect.nftContractId) ?? key
 }
 
 const ROLES: SignerRole[] = ['deployer', 'admin', 'upgrader']
 
-const digest = (value: unknown) => sha256(Buffer.from(JSON.stringify(value)))
-
 /**
- * Finds out what became of every envelope an earlier run left open. From here
- * on no read is older than the last transaction of the log.
+ * Finds out what became of the envelope that an earlier run left open. From
+ * here on no read is older than the last transaction of the log.
  */
 export async function settleOpen(chain: Chain, log: StepLog) {
-  for (const line of log.open()) {
+  const line = log.open()
+  if (line) {
     const outcome = await chain.lookup(line.hash, line)
     if (outcome.status === 'pending')
       throw new Refusal(
@@ -278,7 +298,7 @@ export async function settleOpen(chain: Chain, log: StepLog) {
       event: 'outcome',
       step: line.step,
       hash: line.hash,
-      ...fee(outcome),
+      ...outcome,
     })
   }
   chain.floor = log.latestLedger()
@@ -299,7 +319,7 @@ export async function readSequences(
 ): Promise<Sequence[]> {
   const read: Sequence[] = []
   for (const role of ROLES) {
-    const address = signerAddress(expect, role)
+    const address = expect[role]
     const account = await chain.account(address)
     read.push({
       role,
@@ -339,26 +359,67 @@ export const spendable = (account: AccountState, baseReserve: bigint) =>
   account.selling -
   baseReserve * BigInt(Math.max(0, account.reserves))
 
-/** Why the minter account cannot be created as planned; empty when it can. */
-export function fundingFaults(
+/**
+ * What the deployer must be able to spend: what is left of the ceiling for the
+ * way forward, and the funding until the minter account is there.
+ */
+export function deployerNeeds(
   expect: Expectation,
-  deployer: AccountState | undefined,
-  reserve: bigint
-): string[] {
-  const funding = BigInt(expect.minterFunding)
-  const needed = funding + BigInt(expect.fees.forward)
-  const held = deployer ? spendable(deployer, reserve) : BigInt(0)
+  log: StepLog,
+  minterIsThere: boolean
+): bigint {
+  const left = log.left('forward')
+  const fees = left > BigInt(0) ? left : BigInt(0)
+  return minterIsThere ? fees : fees + BigInt(expect.minterFunding)
+}
+
+/** Refuses a funding that the network does not let an account hold. */
+export function checkFunding(expect: Expectation, reserve: bigint): void {
   const least = reserve * BigInt(2)
-  return [
-    ...(funding < least
-      ? [`the funding of the minter is below the least balance of ${least}`]
-      : []),
-    ...(held < needed
-      ? [
-          `the deployer can spend ${held} stroops, the funding and the forward ceiling are ${needed}`,
-        ]
-      : []),
-  ]
+  if (BigInt(expect.minterFunding) < least)
+    throw new Refusal(
+      'FUNDS',
+      `the funding of the minter is below the least balance of ${least}`
+    )
+}
+
+/** The ceilings of the steps with which this account undoes the others. */
+export const keptForWayBack = (expect: Expectation, role: SignerRole) =>
+  WAY_BACK.filter((step) => expect[SIGNER[step]] === expect[role]).reduce(
+    (sum, step) => sum + BigInt(expect.fees.steps[step]),
+    BigInt(0)
+  )
+
+/**
+ * Refuses a step forward that its signer cannot pay for. What the signer needs
+ * for the way back must be left after the bid, and the minter account takes
+ * its funding and everything the way forward may still cost. Nothing asks this
+ * about the way back itself.
+ */
+export function checkFunds(
+  expect: Expectation,
+  log: StepLog,
+  step: StepName,
+  account: AccountState | undefined,
+  bid: bigint,
+  reserve: bigint
+): void {
+  const role = SIGNER[step]
+  const held = account ? spendable(account, reserve) : BigInt(0)
+  const kept = keptForWayBack(expect, role)
+  if (held - bid < kept)
+    throw new Refusal(
+      'FUNDS',
+      `the ${role} can spend ${held} stroops; after a fee of ${bid} it must have ${kept} left for the way back`
+    )
+  if (step !== 'account') return
+  checkFunding(expect, reserve)
+  const needed = deployerNeeds(expect, log, false)
+  if (held < needed)
+    throw new Refusal(
+      'FUNDS',
+      `the deployer can spend ${held} stroops, the funding and the rest of the forward ceiling are ${needed}`
+    )
 }
 
 /** How many collectibles there were at the last upgrade, as the log has it. */
@@ -367,19 +428,69 @@ export const tokensAtUpgrade = (expect: Expectation, log: StepLog): number =>
   expect.state.tokenCount
 
 /**
- * A step that landed without a proof stops every other step until its own
- * rerun has proven it. It never stops the way back, which may be the only
- * answer to a proof that fails. Returns the steps that the way back passes.
+ * A step that landed without a proof is never sent again: its rerun only
+ * reads. Until that has proven it, it stops every other step forward. It never
+ * stops the way back, which may be the only answer to a proof that fails.
  */
-function checkProven(log: StepLog, step: Step): StepName[] {
-  const others = log.unproven().filter((name) => name !== step.name)
-  const other = others[0]
-  if (other && !step.nothing)
+function checkProven(log: StepLog, step: StepName): void {
+  const unproven = log.unproven()
+  if (unproven.includes(step))
     throw new Refusal(
       'UNPROVEN',
-      `step ${other} landed and is not proven; run it again first`
+      `step ${step} landed and is not proven; its rerun proves it and sends nothing`
     )
-  return others
+  if (unproven.length > 0 && wayOf(step) === 'forward')
+    throw new Refusal(
+      'UNPROVEN',
+      `step ${unproven[0]} landed and is not proven; run it again first`
+    )
+}
+
+export type Ready = Built & {
+  planned: Planned
+  bid: bigint
+  source: string
+}
+
+/**
+ * The one answer to whether a step can run now: `done`, or its transaction,
+ * built and checked up to the signature, or a refusal. A dry run, a send and
+ * the report all ask here.
+ */
+export async function gate(
+  opened: Opened,
+  log: StepLog,
+  step: Step,
+  sequences: Sequence[],
+  c: StepContext
+): Promise<'done' | Ready> {
+  const { expect, chain } = opened
+  checkSequences(sequences)
+  checkProven(log, step.name)
+  if ((await step.state(c)) === 'done') return 'done'
+
+  const role = SIGNER[step.name]
+  const source = expect[role]
+  const { expected: sequence, account } = sequences.find(
+    (line) => line.role === role
+  )!
+  if (!account!.masterSigns)
+    throw new Refusal('SIGNER', `the key of the ${role} cannot sign alone`)
+  const planned = step.plan(c)
+  // Read after `state`, so the code is one that the tool knows.
+  const running = step.quiet
+    ? (await chain.instance(expect.nftContractId))?.wasmHash
+    : undefined
+  const access = accessOf(step.name, expect, running)
+  const archived = await archivedOf(chain, access)
+  const from = { address: source, sequence }
+  const built = await build(opened, planned, from, step.soroban)
+  checkBuilt(expect, built.tx, planned, access, archived)
+  const bid = BigInt(built.tx.fee)
+  checkFee(expect, log, step.name, bid)
+  if (wayOf(step.name) === 'forward')
+    checkFunds(expect, log, step.name, account, bid, await chain.baseReserve())
+  return { ...built, planned, bid, source }
 }
 
 /**
@@ -408,9 +519,6 @@ type Settled = Exclude<
   Awaited<ReturnType<Chain['lookup']>>,
   { status: 'pending' }
 >
-/** An envelope that never landed is charged nothing. */
-const fee = (outcome: Settled) =>
-  outcome.status === 'absent' ? { ...outcome, feeCharged: '0' } : outcome
 
 /**
  * Waits until the envelope landed or its time is over. A read that fails is
@@ -438,17 +546,11 @@ async function waitFor(
 }
 
 /** The signed envelope, whoever signed it: checked against our own hash. */
-async function signed(
-  tx: Transaction,
-  address: string,
-  signer: StepSigner | undefined
-): Promise<string> {
-  if (!signer) throw new Refusal('SIGNER', 'no signer is given')
-  if (signer.address !== address)
-    throw new Refusal('SIGNER', `the signer is not ${address}`)
+async function signed(tx: Transaction, signer: StepSigner): Promise<string> {
   const signature = Buffer.from(
     await signer.sign(Buffer.from(tx.hash()), tx.toXDR())
   )
+  const { address } = signer
   if (!Keypair.fromPublicKey(address).verify(tx.hash(), signature))
     throw new Refusal('SIGNER', 'the signature is not for this transaction')
   tx.addSignature(address, signature.toString('base64'))
@@ -460,29 +562,50 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
   const step = STEP[options.step]
   const opened = open({ ...options, deps })
   const { net, expect, chain, wasm } = opened
-  const log = openLog(opened, options.logPath, deps)
+  const log = new StepLog(expect, deps.now)
   try {
     if (submit) log.lock()
     await confirmNetwork(net, deps.fetcher)
     await settleOpen(chain, log)
-    const sequences = await readSequences(opened, log)
-    checkSequences(sequences)
-    const passed = checkProven(log, step)
-
     const c: StepContext = {
       chain,
       expect,
       wasm,
       tokensAtUpgrade: tokensAtUpgrade(expect, log),
     }
-    if ((await step.state(c)) === 'done') {
-      const landed = log.landed(step.name)
+    const name = step.name
+    const note = (result: 'passed' | 'failed', lines: string[]) => {
+      if (submit) log.append({ event: 'proof', step: name, result, lines })
+    }
+    /** Reads the result back, and writes down how that went. */
+    const prove = async (given: Given) => {
+      try {
+        const { lines } = await step.prove(c, given)
+        note('passed', lines)
+        return lines
+      } catch (error) {
+        if (error instanceof Refusal) note('failed', [error.message])
+        throw error
+      }
+    }
+
+    const sequences = await readSequences(opened, log)
+    const unproven = log.unproven()
+    if (unproven.includes(name)) {
+      checkSequences(sequences)
+      const proof = await prove({ sent: false, ...log.landed(name) })
+      return { step: name, status: 'done', proof }
+    }
+    const passed = unproven
+    const ready = await gate(opened, log, step, sequences, c)
+    if (ready === 'done') {
+      const landed = log.landed(name)
       const lines = step.nothing ? [step.nothing] : []
       if (passed.length > 0) lines.push(`passed, not proven: ${passed}`)
       if (!step.nothing || landed)
-        lines.push(...(await step.prove(c, { sent: false, ...landed })).lines)
-      if (submit) log.append({ event: 'proof', step: step.name, lines })
-      return { step: step.name, status: 'done', proof: lines }
+        lines.push(...(await prove({ sent: false, ...landed })))
+      else note('passed', lines)
+      return { step: name, status: 'done', proof: lines }
     }
 
     const quietNow = async () => {
@@ -494,44 +617,9 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       step.quiet && (submit || options.quiet !== undefined)
         ? await quietNow()
         : undefined
-
-    const source = signerAddress(expect, step.signer)
-    const planned = step.plan(c)
-    const { expected: sequence, account } = sequences.find(
-      ({ role }) => role === step.signer
-    )!
-    if (step.name === 'account') {
-      const reserve = await chain.baseReserve()
-      const faults = fundingFaults(expect, account, reserve)
-      if (faults.length > 0) throw new Refusal('FUNDS', faults.join('; '))
-    }
-    // Read after `state`, so the code is one that the tool knows.
-    const running = step.quiet
-      ? (await chain.instance(expect.nftContractId))?.wasmHash
-      : undefined
-    const { tx, maxTime, restores } = await build(
-      opened,
-      planned,
-      { address: source, sequence },
-      step.soroban
-    )
-    checkBuilt(expect, tx, planned, accessOf(step.name, expect, running))
-
-    const bid = BigInt(tx.fee)
-    const ceiling = step.fee(expect)
-    if (bid > BigInt(ceiling))
-      throw new Refusal(
-        'CEILING',
-        `the fee can reach ${bid} stroops, the step allows ${ceiling}`
-      )
-    const way = WAY_BACK.includes(step.name) ? 'back' : 'forward'
-    const charged = log.charged(way)
-    if (charged + bid > BigInt(expect.fees[way]))
-      throw new Refusal(
-        'CEILING',
-        `with ${charged} stroops charged, a fee of ${bid} can pass the ${expect.fees[way]} for the way ${way}`
-      )
-
+    const { tx, maxTime, restores, planned, source } = ready
+    const bid = String(ready.bid)
+    const ceiling = expect.fees.steps[name]
     const notes = (await step.notes?.(c)) ?? []
     const before = submit ? await step.before?.(c) : undefined
     const latest = await chain.closeTime()
@@ -539,7 +627,7 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       call: planned.call,
       signer: source,
       approvedUpTo: ceiling,
-      bidEstimate: String(bid),
+      bidEstimate: bid,
       restores: restores.map((key) => entryName(expect, key)),
       notes,
       ledgerClosedAt: new Date(latest * 1000).toISOString(),
@@ -555,7 +643,7 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
           quiet.chainEpoch,
           quiet.deployment,
         ],
-        step.name,
+        name,
         callDigest(tx, net.passphrase),
         tx.source,
         tx.sequence,
@@ -565,23 +653,24 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
         expect.fees.back,
       ]).slice(0, 12),
     }
-    if (!submit) return { step: step.name, status: 'planned', plan, proof: [] }
+    if (!submit) return { step: name, status: 'planned', plan, proof: [] }
     if (options.confirm !== plan.confirm)
       throw new Refusal(
         'CONFIRM',
         `this call has the confirmation value ${plan.confirm}; compare it with the dry run`
       )
 
-    if (plan.secondsLeft < SIGN_SECONDS)
+    const signer = await options.signers?.(SIGNER[name], source)
+    if (!signer) throw new Refusal('SIGNER', 'no signer is given')
+    if (signer.address !== source)
+      throw new Refusal('SIGNER', `the signer is not ${source}`)
+    // The last thing before the signature: getting the signer can take long.
+    if (maxTime - (await chain.closeTime()) < SIGN_SECONDS)
       throw new Refusal(
         'TOO_LATE',
         `under ${SIGN_SECONDS} seconds are left to sign; run the step again`
       )
-    const envelope = await signed(
-      tx,
-      source,
-      await options.signers?.(step.signer, source)
-    )
+    const envelope = await signed(tx, signer)
     const hash = Buffer.from(tx.hash()).toString('hex')
     // Signing can wait for a person: what may have changed is read again.
     let closedAt: number
@@ -597,28 +686,26 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
         )
     } catch (error) {
       const reason = error instanceof Refusal ? error.code : 'a failed read'
-      log.append({ event: 'unsent', step: step.name, hash, reason })
+      log.append({ event: 'unsent', step: name, hash, reason })
       throw error
     }
     log.append({
       event: 'sending',
-      step: step.name,
+      step: name,
       hash,
       signer: source,
       sequence: tx.sequence,
       closedAt,
       maxTime,
-      bid: String(bid),
+      bid,
       restores: plan.restores,
       ...(passed.length > 0 ? { passed } : {}),
       ...(before === undefined ? {} : { before }),
     })
     // Whatever the send answers, only the ledger says what became of it.
     await chain.send(envelope).catch(() => undefined)
-    const outcome = fee(
-      await waitFor(chain, deps, hash, { closedAt, maxTime, bid: String(bid) })
-    )
-    log.append({ event: 'outcome', step: step.name, hash, ...outcome })
+    const outcome = await waitFor(chain, deps, hash, { closedAt, maxTime, bid })
+    log.append({ event: 'outcome', step: name, hash, ...outcome })
     if (outcome.status === 'absent')
       throw new Refusal('TX_ABSENT', `envelope ${hash} never landed`)
     if (outcome.status === 'failed')
@@ -626,17 +713,16 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
 
     const { ledger, feeCharged } = outcome
     chain.floor = ledger
-    const { lines } = await step.prove(c, { sent: true, before, ledger })
-    log.append({ event: 'proof', step: step.name, lines })
+    const proof = await prove({ sent: true, before, ledger })
     return {
-      step: step.name,
+      step: name,
       status: 'sent',
       plan,
       hash,
-      bid: String(bid),
+      bid,
       ledger,
       feeCharged,
-      proof: lines,
+      proof,
     }
   } finally {
     log.unlock()

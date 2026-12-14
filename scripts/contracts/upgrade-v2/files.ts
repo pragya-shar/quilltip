@@ -1,12 +1,36 @@
 /**
- * The files a person hands to the tool. Each must be the file itself: a link
- * can point elsewhere between the check and the use.
+ * The files a person hands to the tool. Each must be the file itself, in a
+ * folder under its real path: a link can point elsewhere between the check and
+ * the use.
  */
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'fs'
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from 'fs'
+import { dirname, resolve } from 'path'
 
 import { Refusal } from './errors'
 
+/** Whether the folder of `path` is there, and no part of it is a link. */
+export function inRealFolder(path: string): boolean {
+  const folder = dirname(resolve(path))
+  try {
+    return realpathSync(folder) === folder
+  } catch {
+    return false
+  }
+}
+
 export function readInput(path: string, what: string): Buffer {
+  if (!inRealFolder(path))
+    throw new Refusal(
+      'BAD_FILE',
+      `the folder of ${what} does not exist, or a part of its path is a symbolic link`
+    )
   let fd: number
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
@@ -42,7 +66,7 @@ export function readJson(path: string, what: string): unknown {
 }
 
 /** `JSON.parse` keeps the last of two fields. `text` is valid JSON. */
-function repeatsAField(text: string): boolean {
+export function repeatsAField(text: string): boolean {
   const objects: Set<string>[] = []
   const tokens = /"(?:[^"\\]|\\.)*"(\s*:)?|[{}]/g
   for (const [token, colon] of text.matchAll(tokens)) {

@@ -3,24 +3,43 @@
  * everything that stands in the way. It reads and simulates; it sends nothing
  * and needs no signer.
  */
-import { Address, xdr } from '@stellar/stellar-sdk'
+import { Address, scValToNative, xdr } from '@stellar/stellar-sdk'
 
 import { confirmNetwork } from '../deploy-v2/network'
-import { accountKey, codeKey, instanceKey, roleKeys, type Entry } from './chain'
+import {
+  Kept,
+  accountKey,
+  codeKey,
+  instanceKey,
+  roleKeys,
+  tokenKeys,
+  type Entry,
+} from './chain'
 import { ATTESTER, PAUSER, UPGRADER, accessOf } from './envelope'
 import { Refusal, type RefusalCode } from './errors'
-import { STEPS, type StepName } from './expect'
 import {
+  FORWARD,
+  SIGNER,
+  STEPS,
+  type SignerRole,
+  type StepName,
+  type Way,
+} from './expect'
+import { StepLog } from './log'
+import {
+  archivedOf,
   build,
   checkBuilt,
+  checkFee,
+  checkFunding,
+  deployerNeeds,
   entryName,
-  fundingFaults,
+  gate,
+  keptForWayBack,
   open,
-  openLog,
   readSequences,
   realDeps,
   settleOpen,
-  signerAddress,
   spendable,
   tokensAtUpgrade,
   type Deps,
@@ -29,9 +48,9 @@ import {
 import {
   STEP,
   isPaused,
-  roleHolders,
+  minterExists,
+  requireUpgrader,
   stateDifferences,
-  type SignerRole,
   type StepContext,
 } from './steps'
 
@@ -45,32 +64,52 @@ export type SimulatedStep = {
   step: StepName
   /** Why there was nothing to simulate. */
   skipped?: string
+  /** Why the numbers are not those of the real call. It counts for nothing. */
+  estimate?: string
   call?: string[]
   /** The most the transaction could be charged now, in stroops. */
   bid?: string
   restores?: string[]
   /** The keys of the simulation and the keys the step may have, by name. */
   footprint?: { readOnly: string[]; readWrite: string[] }
-  allowed?: Record<'reads' | 'writes' | 'optional' | 'restores', string[]>
+  allowed?: Record<'reads' | 'writes', string[]>
   refused?: string
 }
 
 export type Report = {
   network: string
   ledger: number
-  /** True when nothing stands in the way: `blockers` is empty. */
+  /** The oldest and the newest ledger of all reads. */
+  readAt: { lowest: number; highest: number }
+  /** Close time of the latest ledger, in UTC, as the time bounds use it. */
+  ledgerClosedAt: string
+  /**
+   * True when nothing stands in the way: `blockers` is empty, and a dry run
+   * of `next` would plan.
+   */
   ok: boolean
   blockers: string[]
+  /** What else to know. It stops nothing. */
+  notes: string[]
+  /** The first step forward that is not done; null when all are. */
+  next: StepName | null
   code: 'old' | 'new' | 'unknown' | 'none'
   /** Stored values that are not the expected ones. */
   differences: string[]
   paused: boolean
+  /** The role that administers the attester role, in words; null for none. */
+  attesterAdmin: string | null
   steps: Record<StepName, Row>
   simulated: SimulatedStep[]
   /** Steps that landed without a proof. Their own rerun comes first. */
   unproven: StepName[]
   /** `chain` must equal `expected`: the start of the file plus the log. */
   sequences: { role: SignerRole; expected: string; chain: string | null }[]
+  /** For each way: its ceiling, and what is charged and left of it. */
+  budgets: Record<
+    Way,
+    { ceiling: string; chargedBefore: string; charged: string; left: string }
+  >
   /** Every entry a step reads or writes, and the entries of the pauser. */
   lifetimes: {
     entry: string
@@ -78,14 +117,22 @@ export type Report = {
     liveUntil: number | null
     remaining: number | null
     archives: string
-    /** The steps that restore it when it is archived. */
+    /**
+     * The steps that restore it when it is archived. The code that runs is not
+     * followed here: it stands in the way while it is archived.
+     */
     restoredBy: StepName[]
   }[]
-  /** `needed`: the ceilings of the steps it signs, and what it hands out. */
+  /**
+   * `wayBack`: the part that a step forward must leave for the way back.
+   * `needed`: that and the ceilings of its steps forward that are not done;
+   * for the deployer, the rest of the forward ceiling and the funding.
+   */
   balances: {
     role: SignerRole
     stroops: string | null
     spendable: string | null
+    wayBack: string
     needed: string
   }[]
 }
@@ -138,15 +185,15 @@ async function readSteps(c: StepContext): Promise<Record<StepName, Row>> {
 export async function report(options: {
   env: RunOptions['env']
   expect: unknown
-  logPath: string
   wasm?: Uint8Array
   deps?: Deps
 }): Promise<Report> {
   const { deps = realDeps } = options
-  const opened = open({ ...options, deps, readOnce: true })
+  const kept = new Kept()
+  const opened = open({ ...options, deps, kept })
   const { net, expect, chain, wasm } = opened
   const { nftContractId: id, oldWasmSha256, newWasmSha256 } = expect
-  const log = openLog(opened, options.logPath, deps)
+  const log = new StepLog(expect, deps.now)
   await confirmNetwork(net, deps.fetcher)
   await settleOpen(chain, log)
   const blockers: string[] = []
@@ -167,6 +214,9 @@ export async function report(options: {
     [roleKeys.admin(id, ATTESTER), []],
     [roleKeys.member(id, PAUSER), []],
     [roleKeys.count(id, PAUSER), []],
+    // What the proofs read of the first collectible.
+    [tokenKeys.owner(id, 0), []],
+    [tokenKeys.article(id, 0), []],
   ])
   // One request for them and the accounts: one ledger, and few requests.
   const accounts = [expect.deployer, expect.admin, expect.upgrader]
@@ -183,6 +233,10 @@ export async function report(options: {
       )
   const unproven = log.unproven()
   for (const step of unproven) blockers.push(`${step} landed and is not proven`)
+
+  for (const { role, account } of sequences)
+    if (account && !account.masterSigns)
+      blockers.push(`SIGNER: the key of the ${role} cannot sign alone`)
 
   // ---- the contract
 
@@ -212,12 +266,27 @@ export async function report(options: {
     wasm,
     tokensAtUpgrade: tokensAtUpgrade(expect, log),
   }
+  /** Adds the refusal of a check to what stands in the way. */
+  const check = async (what: string, run: () => unknown) => {
+    const result = await refusalOr(async () => run())
+    if (result instanceof Refusal) blockers.push(`${what}: ${result.message}`)
+  }
   // In every phase: the way back needs the upgrader as much as the upgrade.
-  const held = await refusalOr(() => roleHolders(c, UPGRADER, expect.upgrader))
-  if (held instanceof Refusal)
-    blockers.push(`the upgrader could not be checked: ${held.message}`)
-  else if (held.index === null)
-    blockers.push('the expected upgrader does not hold its role')
+  await check('the upgrader', () => requireUpgrader(c))
+  // And under the old code it needs the admin alone to hand out the role.
+  const above = (await chain.entry(roleKeys.admin(id, ATTESTER)))?.data
+  const attesterAdmin =
+    above?.type === 'contractData'
+      ? String(scValToNative(above.contractData.val))
+      : null
+  if (attesterAdmin !== null)
+    blockers.push(
+      `ROLE_ADMIN_SET: the role ${attesterAdmin} administers attester`
+    )
+  // `grant` runs the same check, which an earlier step can keep out of sight.
+  const minterIsThere = (await chain.account(expect.minter)) !== undefined
+  if (minterIsThere && !log.provenSince('extend-role', 'revoke'))
+    await check('the minter account', () => minterExists(c))
 
   const steps = await readSteps(c)
   for (const name of STEPS)
@@ -225,6 +294,14 @@ export async function report(options: {
       blockers.push(`${name}: ${steps[name].why}`)
   if (code === 'old' && steps.revoke.state === 'due')
     blockers.push('the minter holds the role while the old code runs')
+
+  // ---- the next step forward, as its own dry run sees it
+
+  const next = FORWARD.find((name) => steps[name].state !== 'done') ?? null
+  if (next)
+    await check(`the next step is ${next}`, () =>
+      gate(opened, log, STEP[next], sequences, c)
+    )
 
   // ---- each call, long before its step may run
 
@@ -234,69 +311,83 @@ export async function report(options: {
   // Until the new code is there, its two calls are shown with the old one.
   const early = { ...expect, newWasmSha256: oldWasmSha256 }
   for (const step of STEPS) {
-    const { soroban, signer } = STEP[step]
-    if (!soroban) continue
+    const { soroban } = STEP[step]
     const { state } = steps[step]
     const skipped =
       step === 'upload' && !wasm
         ? 'no Wasm file is given'
         : step === 'extend-role' && state === 'waits'
           ? 'the entry does not exist yet'
-          : state === 'done'
-            ? (STEP[step].nothing ?? 'the step is done')
-            : undefined
+          : state === 'refused'
+            ? 'the step is refused'
+            : state === 'done'
+              ? (STEP[step].nothing ?? 'the step is done')
+              : undefined
     if (skipped) {
       simulated.push({ step, skipped })
       continue
     }
-    const given =
-      !newCodeLive && (step === 'extend' || step === 'upgrade') ? early : expect
+    const standsIn = !newCodeLive && (step === 'extend' || step === 'upgrade')
+    const given = standsIn ? early : expect
     const planned = STEP[step].plan({ ...c, expect: given })
-    const access = accessOf(step, given, running)!
+    const access = accessOf(step, given, running)
     const names = (keys: string[]) => keys.map((key) => entryName(expect, key))
-    const line: SimulatedStep = {
-      step,
-      call: planned.call,
-      allowed: {
+    const line: SimulatedStep = { step, call: planned.call }
+    // The rent follows the size of the code, which is not the new one's.
+    if (standsIn && step === 'extend')
+      line.estimate = 'the rent of the old code, not of the new one'
+    if (access)
+      line.allowed = {
         reads: names(access.reads),
         writes: names(access.writes),
-        optional: names(access.optional),
-        restores: names(access.restores),
-      },
-    }
-    simulated.push(line)
-    const sequence = sequences.find(({ role }) => role === signer)!.expected
-    const result = await refusalOr(async () => {
-      const address = signerAddress(expect, signer)
-      const built = await build(opened, planned, { address, sequence }, true)
-      const { readOnly, readWrite } = built.footprint
-      for (const key of [...readOnly, ...readWrite]) touched.add(key)
-      line.bid = built.tx.fee
-      line.restores = names(built.restores)
-      line.footprint = {
-        readOnly: names(readOnly),
-        readWrite: names(readWrite),
       }
-      checkBuilt(expect, built.tx, planned, access)
+    simulated.push(line)
+    const { expected: sequence } = sequences.find(
+      ({ role }) => role === SIGNER[step]
+    )!
+    const result = await refusalOr(async () => {
+      const archived = await archivedOf(chain, access)
+      const from = { address: expect[SIGNER[step]], sequence }
+      const built = await build(opened, planned, from, soroban)
+      line.bid = built.tx.fee
+      if (access) {
+        const { readOnly, readWrite } = built.footprint
+        for (const key of [...readOnly, ...readWrite]) touched.add(key)
+        line.restores = names(built.restores)
+        line.footprint = {
+          readOnly: names(readOnly),
+          readWrite: names(readWrite),
+        }
+      }
+      checkBuilt(expect, built.tx, planned, access, archived)
+      if (!line.estimate) checkFee(expect, log, step, BigInt(built.tx.fee))
     })
     if (result instanceof Refusal) {
       line.refused = result.message
-      blockers.push(`the call of ${step}: ${result.message}`)
+      // The next step has had its say above.
+      if (!line.estimate && step !== next)
+        blockers.push(`the call of ${step}: ${result.message}`)
     }
   }
 
   // ---- how long each entry lives
 
-  const pauser = (await chain.entry(roleKeys.member(id, PAUSER)))?.data
-  if (pauser?.type === 'contractData')
+  const valueOf = async (key: string) => {
+    const data = (await chain.entry(key))?.data
+    return data?.type === 'contractData' ? data.contractData.val : undefined
+  }
+  const pauser = await valueOf(roleKeys.member(id, PAUSER))
+  if (pauser)
     restoredBy.set(
-      roleKeys.has(
-        id,
-        Address.fromScVal(pauser.contractData.val).toString(),
-        PAUSER
-      ),
+      roleKeys.has(id, Address.fromScVal(pauser).toString(), PAUSER),
       []
     )
+  if (instance?.tokens === 0) {
+    restoredBy.delete(tokenKeys.owner(id, 0))
+    restoredBy.delete(tokenKeys.article(id, 0))
+  }
+  const article = await valueOf(tokenKeys.article(id, 0))
+  if (article) restoredBy.set(tokenKeys.minted(id, article), [])
   // What a simulation names beyond these is shown too. An account has no
   // lifetime.
   for (const key of touched)
@@ -319,47 +410,57 @@ export async function report(options: {
   // ---- what each account can pay
 
   const reserve = await chain.baseReserve()
-  const minterIsThere = (await chain.account(expect.minter)) !== undefined
   if (!minterIsThere)
-    blockers.push(
-      ...fundingFaults(
-        expect,
-        sequences.find(({ role }) => role === 'deployer')!.account,
-        reserve
-      )
-    )
+    await check('the minter account', () => checkFunding(expect, reserve))
   const balances = sequences.map(({ role, account }) => {
+    const wayBack = keptForWayBack(expect, role)
     const needed =
       role === 'deployer'
-        ? BigInt(expect.fees.forward) +
-          BigInt(minterIsThere ? 0 : expect.minterFunding)
-        : STEPS.filter((name) => STEP[name].signer === role).reduce(
+        ? deployerNeeds(expect, log, minterIsThere)
+        : FORWARD.filter(
+            (name) => SIGNER[name] === role && steps[name].state !== 'done'
+          ).reduce(
             (sum, name) => sum + BigInt(expect.fees.steps[name]),
-            BigInt(0)
+            wayBack
           )
     const left = account ? spendable(account, reserve) : null
-    if (
-      left !== null &&
-      left < needed &&
-      (role !== 'deployer' || minterIsThere)
-    )
-      blockers.push(`the ${role} can spend ${left} stroops of ${needed}`)
+    if (left !== null && left < needed)
+      blockers.push(`FUNDS: the ${role} can spend ${left} stroops of ${needed}`)
     return {
       role,
       stroops: account ? String(account.balance) : null,
       spendable: left === null ? null : String(left),
+      wayBack: String(wayBack),
       needed: String(needed),
     }
   })
+  const budgetOf = (way: Way) => ({
+    ceiling: expect.fees[way],
+    chargedBefore: expect.chargedBefore[way],
+    charged: String(log.charged(way)),
+    left: String(log.left(way)),
+  })
+  const closeTime = await chain.closeTime()
+  const quiet = STEPS.filter((name) => STEP[name].quiet)
 
   return {
     network: net.network,
     ledger,
+    readAt: {
+      lowest: Math.min(...kept.ledgers),
+      highest: Math.max(...kept.ledgers),
+    },
+    ledgerClosedAt: new Date(closeTime * 1000).toISOString(),
     ok: blockers.length === 0,
     blockers,
+    notes: [
+      `these steps need a quiet statement, which this report does not check: ${quiet.join(', ')}`,
+    ],
+    next,
     code,
     differences,
     paused: instance !== undefined && isPaused(instance) !== false,
+    attesterAdmin,
     steps,
     simulated,
     unproven,
@@ -368,6 +469,7 @@ export async function report(options: {
       expected: String(line.expected),
       chain: line.chain === null ? null : String(line.chain),
     })),
+    budgets: { forward: budgetOf('forward'), back: budgetOf('back') },
     lifetimes: keys.map((key, index) => ({
       entry: entryName(expect, key),
       liveUntil: found[index]?.liveUntil ?? null,

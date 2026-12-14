@@ -3,13 +3,13 @@
  * and restores, and who authorizes it. The server proposes the footprint and
  * the authorization; the signer only sees an envelope that is exactly this.
  *
- * The sets follow from the contract's code (contracts/article-nft/src,
+ * The tables follow from the contract's code (contracts/article-nft/src,
  * contracts/shared/src/roles.rs and the OpenZeppelin access control). The
  * rehearsal compares them with the envelopes that landed.
  */
 import type { Transaction, xdr } from '@stellar/stellar-sdk'
 
-import { accountKey, codeKey, instanceKey, roleKeys } from './chain'
+import { codeKey, instanceKey, roleKeys } from './chain'
 import { Refusal } from './errors'
 import type { Expectation, StepName } from './expect'
 
@@ -17,16 +17,12 @@ export const ATTESTER = 'attester'
 export const UPGRADER = 'upgrader'
 export const PAUSER = 'pauser'
 
-/** Ledger keys in base64. */
+/** Every ledger key of a step, in base64, by what the step does with it. */
 export type Access = {
-  /** Must be there, and only be read. */
+  /** Read-only. Among the written keys only while the call restores it. */
   reads: string[]
-  /** Must be there, read or written. */
+  /** Read-write. */
   writes: string[]
-  /** May be there. */
-  optional: string[]
-  /** May be restored by the transaction. */
-  restores: string[]
 }
 
 /** `running`: the code the contract runs now, if there is one. */
@@ -38,46 +34,30 @@ export function accessOf(
   const id = expect.nftContractId
   const code = (...hashes: (string | undefined)[]) =>
     [...new Set(hashes)].flatMap((hash) => (hash ? [codeKey(hash)] : []))
-  const only = (part: Partial<Access>): Access => ({
-    reads: [],
-    writes: [],
-    optional: [],
-    restores: [],
-    ...part,
-  })
   const newCode = codeKey(expect.newWasmSha256)
-  const upgradeTo = (hash: string) => {
-    const role = roleKeys.has(id, expect.upgrader, UPGRADER)
-    return only({
-      reads: code(running, hash),
-      // Read, and among the written keys when it is restored.
-      writes: [instanceKey(id), role],
-      optional: [accountKey(expect.upgrader)],
-      restores: [role],
-    })
-  }
+  const upgradeTo = (hash: string): Access => ({
+    reads: [
+      ...code(running, hash),
+      roleKeys.has(id, expect.upgrader, UPGRADER),
+    ],
+    writes: [instanceKey(id)],
+  })
   switch (step) {
     case 'account':
       return undefined
     case 'upload':
-      return only({ writes: [newCode], restores: [newCode] })
+      return { reads: [], writes: [newCode] }
     case 'extend':
-      return only({ reads: [newCode] })
+      return { reads: [newCode], writes: [] }
     case 'extend-role':
-      return only({ reads: [roleKeys.has(id, expect.minter, ATTESTER)] })
+      return { reads: [roleKeys.has(id, expect.minter, ATTESTER)], writes: [] }
     case 'upgrade':
       return upgradeTo(expect.newWasmSha256)
     case 'rollback-code':
       return upgradeTo(expect.oldWasmSha256)
     case 'grant':
-    case 'revoke': {
-      const role = [
-        roleKeys.has(id, expect.minter, ATTESTER),
-        roleKeys.count(id, ATTESTER),
-        roleKeys.member(id, ATTESTER),
-        roleKeys.existing(id),
-      ]
-      return only({
+    case 'revoke':
+      return {
         reads: [
           instanceKey(id),
           ...code(running),
@@ -86,31 +66,38 @@ export function accessOf(
             ? [roleKeys.admin(id, ATTESTER)]
             : []),
         ],
-        writes: role,
-        optional: [accountKey(expect.admin)],
-        restores: role,
-      })
-    }
+        // The one holder comes or goes: each of these changes.
+        writes: [
+          roleKeys.has(id, expect.minter, ATTESTER),
+          roleKeys.count(id, ATTESTER),
+          roleKeys.member(id, ATTESTER),
+          roleKeys.existing(id),
+        ],
+      }
   }
 }
 
 export type Footprint = { readOnly: string[]; readWrite: string[] }
 
-/** Keys that differ from the set of the step, each with what is wrong. */
+/** Keys that are not as the table of the step, each with what is wrong. */
 export function footprintFaults(
   { readOnly, readWrite }: Footprint,
-  access: Access
+  { reads, writes }: Access,
+  restored: string[]
 ): { key: string; fault: string }[] {
   const all = [...readOnly, ...readWrite]
-  const { reads, writes, optional } = access
+  const table = [...reads, ...writes]
   return [
     ...all
-      .filter((key) => ![...reads, ...writes, ...optional].includes(key))
+      .filter((key) => !table.includes(key))
       .map((key) => ({ key, fault: 'is not a key of this step' })),
     ...readWrite
-      .filter((key) => reads.includes(key))
+      .filter((key) => reads.includes(key) && !restored.includes(key))
       .map((key) => ({ key, fault: 'may only be read' })),
-    ...[...reads, ...writes]
+    ...readOnly
+      .filter((key) => writes.includes(key))
+      .map((key) => ({ key, fault: 'must be written' })),
+    ...table
       .filter((key) => !all.includes(key))
       .map((key) => ({ key, fault: 'is missing' })),
     ...all
@@ -122,12 +109,15 @@ export function footprintFaults(
 /**
  * Refuses an assembled transaction that is not the planned one: one operation
  * without a source of its own, the planned call, its authorization by the
- * source account and nothing else, and the keys of the step.
+ * source account and nothing else, and the keys of the step. `archived` holds
+ * the keys of the step that a read before the simulation found archived: the
+ * call restores these and no other.
  */
 export function checkEnvelope(
   tx: Transaction,
   planned: xdr.Operation,
   access: Access | undefined,
+  archived: string[],
   nameOf: (key: string) => string
 ): void {
   const envelope = tx.toEnvelope()
@@ -161,21 +151,30 @@ export function checkEnvelope(
   const { resources, ext: more } = ext.sorobanData
   const keys = (list: xdr.LedgerKey[]) => list.map((key) => key.toXDR('base64'))
   const readWrite = keys(resources.footprint.readWrite)
-  // Before the footprint: a key that may not be restored has its own answer.
-  if (more.type === 'resourceExt') {
-    const indexes = more.resourceExt.archivedSorobanEntries
-    const foreign = indexes
-      .map((index) => readWrite[index])
-      .filter((key) => key === undefined || !access.restores.includes(key))
-    if (foreign.length > 0 || new Set(indexes).size !== indexes.length)
-      throw new Refusal(
-        'RESTORE',
-        `the call would restore ${foreign.map((key) => (key ? nameOf(key) : 'a key it does not name')).join(', ')}`
-      )
-  }
+  const indexes =
+    more.type === 'resourceExt' ? more.resourceExt.archivedSorobanEntries : []
+  const restored = indexes.map((index) => readWrite[index] ?? '')
+  // Before the footprint: a restore that is wrong has its own answer.
+  const names = (list: string[]) =>
+    list.map((key) => (key ? nameOf(key) : 'a key it does not name')).join(', ')
+  const extra = restored.filter((key) => !archived.includes(key))
+  if (extra.length > 0 || new Set(indexes).size !== indexes.length)
+    throw new Refusal(
+      'RESTORE',
+      `the call would restore what is not an archived key of this step: ${names(extra)}`
+    )
+  if (restored.length > 0 && body.type !== 'invokeHostFunction')
+    throw new Refusal('RESTORE', 'an extension restores nothing')
+  const left = archived.filter((key) => !restored.includes(key))
+  if (left.length > 0)
+    throw new Refusal(
+      'RESTORE',
+      `the call does not restore what is archived: ${names(left)}`
+    )
   const faults = footprintFaults(
     { readOnly: keys(resources.footprint.readOnly), readWrite },
-    access
+    access,
+    restored
   )
   if (faults.length > 0)
     throw new Refusal(

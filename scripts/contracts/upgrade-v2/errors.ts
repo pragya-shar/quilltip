@@ -11,6 +11,7 @@ export type RefusalCode =
   | 'WRONG_WASM'
   | 'NO_WASM'
   | 'LOG'
+  | 'LOG_ANCHOR'
   | 'ENVELOPE_OPEN'
   | 'UNKNOWN_SEND'
   | 'SEQUENCE'
@@ -25,6 +26,7 @@ export type RefusalCode =
   | 'CODE_NOT_NEW'
   | 'MINTER_CONFLICT'
   | 'OTHER_ATTESTER'
+  | 'ROLE_ADMIN_SET'
   | 'ROLE_MISSING'
   | 'ROLE_ARCHIVED'
   | 'QUIET'
@@ -40,6 +42,7 @@ export type RefusalCode =
   | 'TX_FAILED'
   | 'TX_ABSENT'
   | 'PROOF'
+  | 'REQUEST_LIMIT'
 
 export class Refusal extends Error {
   constructor(
