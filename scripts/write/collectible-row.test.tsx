@@ -48,7 +48,10 @@ afterEach(() => {
 })
 
 /** Draws the row with these answers; a read left out has not answered. */
-function draw(reads: { desk?: unknown; index?: unknown; record?: unknown }) {
+function draw(
+  reads: { desk?: unknown; index?: unknown; record?: unknown },
+  ownAddress: string | null = OWN
+) {
   answers.clear()
   if (reads.desk) answers.set('nftAutoMintStore:deskStatus', reads.desk)
   if (reads.index) answers.set('nftsV2:getMintProgress', reads.index)
@@ -57,7 +60,7 @@ function draw(reads: { desk?: unknown; index?: unknown; record?: unknown }) {
     root.render(
       createElement(CollectibleRow, {
         articleId: 'article' as Id<'articles'>,
-        ownAddress: OWN,
+        ownAddress,
       })
     )
   )
@@ -93,6 +96,36 @@ describe('the live region', () => {
     }
   })
 
+  it.each([
+    ['switched off', ok(index.none('DISABLED'))],
+    ['not found', ok(index.none('NOT_FOUND'))],
+    ['refused', refused],
+    ['null', ok(null)],
+  ])('waits for the progress after a record that is %s', (_, found) => {
+    draw({})
+    const region = live()
+    draw({ index: found })
+    expect(live()).toBe(region)
+    expect(region!.textContent).toBe('')
+    for (const progress of [desk.created(), desk.counting('420000000')]) {
+      draw({ desk: ok(progress), index: found })
+      expect(live()).toBe(region)
+      expect(region!.textContent).not.toBe('')
+    }
+    draw({ desk: ok(desk.off()), index: found })
+    expect(host.innerHTML).toBe('')
+  })
+
+  it('holds each sentence once: the room kept for the others has no text', () => {
+    draw({ desk: ok(desk.held()), index: ok(index.notMinted()) })
+    const room = [...host.querySelectorAll('.qt-write-details__room')]
+    expect(room.length).toBeGreaterThan(0)
+    for (const kept of room) {
+      expect(kept.getAttribute('aria-hidden')).toBe('true')
+      expect(kept.textContent).toBe('')
+    }
+  })
+
   it('does not change with the percentage', () => {
     draw({ desk: ok(desk.counting('420000000')) })
     const before = live()!.innerHTML
@@ -125,6 +158,19 @@ describe('the holder', () => {
     draw({ ...held, record: ok(record.minted(OTHER, 'Ama Mensah')) })
     expect(lines()).toEqual(['Held by Ama Mensah', 'on Stellar testnet'])
     expect(host.querySelector('p')!.title).toBe(OTHER)
+  })
+
+  it('has their name for a writer with no address of their own', () => {
+    draw({ index: ok(index.minted(OTHER)) }, null)
+    expect(asked.get(PROFILE)).toEqual({ articleId: 'article' })
+    draw(
+      {
+        index: ok(index.minted(OTHER)),
+        record: ok(record.minted(OTHER, 'Ama Mensah')),
+      },
+      null
+    )
+    expect(lines()[0]).toBe('Held by Ama Mensah')
   })
 
   it('never takes the name on the record of another collectible', () => {
@@ -163,6 +209,6 @@ it('a record that answers with nothing leaves what the progress says', () => {
     'Waiting on a check.',
     'Your tips are not affected.',
   ])
-  draw({ index: ok(null) })
+  draw({ desk: ok(desk.off()), index: ok(null) })
   expect(host.innerHTML).toBe('')
 })

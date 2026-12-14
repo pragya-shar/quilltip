@@ -17,6 +17,7 @@ import {
 } from '../../../convex/lib/articleTitle.ts'
 import { documentShapeProblem } from '../../../convex/lib/write/document.ts'
 import { sameExtras, shownExtras } from '../../../lib/drafts/publishExtras.ts'
+import { answerDesk, answerIndex, answerRecord } from './collectible.ts'
 import { FIXTURE_CORE, PASSPHRASE, WRITER } from './fake-stellar.ts'
 
 let counter = 0
@@ -96,6 +97,8 @@ function makeState() {
     /** By function name: the calls waiting for `/__hold?on=0`. */
     holds: new Map(),
     fails: new Map(),
+    /** Functions that answer null, whatever they know. */
+    nulls: new Set(),
     refusals: new Map(),
     calls: [],
     permanentStorage: false,
@@ -322,20 +325,19 @@ const queries = {
         : {}),
     }
   },
-  'nftsV2:getMintProgress': (s, _user, { articleId }) => {
-    const article = s.articles.get(articleArg(articleId))
-    return article?.published && article.mintProgress
-      ? article.mintProgress
-      : { state: 'NOT_REGISTERED', ownerAddress: null }
-  },
-  // The automatic collectible, as its author reads it: the article's seeded
-  // `deskStatus`, or null (also for anyone else).
+  // An article's collectible: its seeded answers, else what the account says
+  // of an article without one (collectible.ts).
+  'nftsV2:getMintProgress': (s, _user, { articleId }) =>
+    answerIndex(s.articles.get(articleArg(articleId)), articleId, {
+      chainV2: s.chainV2,
+      registered: s.chain.get(articleId)?.registration?.status === 'REGISTERED',
+    }),
   'nftAutoMintStore:deskStatus': (s, user, { articleId }) => {
     const article = s.articles.get(articleArg(articleId))
-    return article?.authorId === user ? (article.deskStatus ?? null) : null
+    return user && article?.authorId === user ? answerDesk(article) : null
   },
   'nfts:getNFTByArticle': (s, _user, { articleId }) =>
-    s.articles.get(articleArg(articleId))?.nftRecord ?? null,
+    answerRecord(s.articles.get(articleArg(articleId)), articleId),
   'permanentStorage:isEnabled': (s) => s.permanentStorage,
   // Whether passkeys can be made here (`/__passkey?registration=1`):
   // closed by default, as on a deployment.
@@ -748,6 +750,7 @@ export async function call(kind, run, user, name, args, origin) {
       status: 503,
       body: { error: 'The fixture account is failing on purpose' },
     }
+  if (s.nulls.has(name)) return { status: 200, body: { value: null } }
   try {
     return {
       status: 200,

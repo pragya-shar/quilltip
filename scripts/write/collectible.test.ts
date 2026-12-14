@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { GOAL, desk, index } from '../../e2e/fixtures/write/collectible'
 import {
+  GOAL,
+  answerDesk,
+  answerIndex,
+  answerRecord,
+  desk,
+  index,
+  record,
+  seedProblem,
+} from '../../e2e/fixtures/write/collectible'
+import {
+  COLLECTIBLE_ROOM,
   collectiblePercent,
   collectibleWords,
   type CollectibleProgress,
@@ -151,16 +161,105 @@ describe('the words of the collectible row', () => {
     expect(row(pending, minted(null))).toEqual(created)
   })
 
+  const nothing = [
+    error,
+    ok(null),
+    ok(index.none('DISABLED')),
+    ok(index.none('NOT_FOUND')),
+  ]
+
+  it('keeps its place, with nothing to say, until the progress has answered', () => {
+    for (const record of [pending, ...nothing])
+      expect(row(pending, record)).toEqual(words())
+  })
+
   it('reads as it does without progress when that is off, late, refused or not yours', () => {
     for (const progress of [ok(desk.off()), pending, error, ok(null)]) {
       expect(row(progress)).toEqual(today)
       expect(row(progress, ok(index.none('NOT_REGISTERED')))).toEqual(today)
       // Nothing known yet: the row keeps its space and says nothing.
       expect(row(progress, pending)).toEqual(words())
-      // Nothing to say: no row.
-      expect(row(progress, error)).toBeNull()
-      expect(row(progress, ok(null))).toBeNull()
-      expect(row(progress, ok(index.none('DISABLED')))).toBeNull()
     }
+    // Both have answered or failed, and there is nothing to say: no row.
+    for (const progress of [ok(desk.off()), error, ok(null)])
+      for (const record of nothing) expect(row(progress, record)).toBeNull()
+  })
+
+  it('has room kept for every set of words', () => {
+    for (const progress of [
+      desk.countingUnknown(),
+      desk.countingDirect('1'),
+      desk.counting(GOAL),
+      desk.creating(),
+      desk.held(),
+      desk.created(),
+    ]) {
+      const { figure, lines } = row(ok(progress))!
+      expect(COLLECTIBLE_ROOM).toContain(
+        [...(figure ? [figure] : []), ...lines].join('\n')
+      )
+    }
+  })
+})
+
+describe("the fixture account's answers", () => {
+  const on = { chainV2: true, registered: false }
+  const article = { published: true }
+
+  it('are whole for an article that was seeded with none', () => {
+    expect(answerDesk(article)).toEqual(desk.off())
+    expect(answerRecord(article, 'a1')).toEqual(record.notMinted())
+    expect(answerRecord(undefined, 'a1')).toBeNull()
+    const none = (state: Parameters<typeof index.none>[0]) => ({
+      ...index.none(state),
+      articleId: 'a1',
+    })
+    expect(answerIndex(article, 'a1', on)).toEqual(none('NOT_REGISTERED'))
+    expect(answerIndex({}, 'a1', on)).toEqual(none('NOT_FOUND'))
+    expect(answerIndex(undefined, 'a1', on)).toEqual(none('NOT_FOUND'))
+    expect(answerIndex(article, 'a1', { ...on, registered: true })).toEqual({
+      ...index.notMinted(),
+      articleId: 'a1',
+    })
+  })
+
+  it('name the article that was asked for, and follow the chain switch', () => {
+    const seeded = { ...article, mintProgress: index.minted(OTHER) }
+    expect(answerIndex(seeded, 'a1', on)).toEqual({
+      ...index.minted(OTHER),
+      articleId: 'a1',
+    })
+    expect(answerIndex(seeded, 'a1', { ...on, chainV2: false })).toMatchObject({
+      state: 'DISABLED',
+      ownerAddress: null,
+    })
+    expect(answerRecord(seeded, 'a1')).toMatchObject({
+      isMinted: true,
+      articleId: 'a1',
+    })
+  })
+
+  it('are refused as a seed when a field is missing', () => {
+    const whole = {
+      deskStatus: desk.created(),
+      mintProgress: index.minted(OTHER),
+      nftRecord: record.minted(OTHER, 'Ama Mensah'),
+    }
+    const sent = (seed: object) => JSON.parse(JSON.stringify(seed))
+    expect(seedProblem(sent({}))).toBeNull()
+    expect(seedProblem(sent(whole))).toBeNull()
+    expect(seedProblem(sent({ nftRecord: record.notMinted() }))).toBeNull()
+    for (const name of ['deskStatus', 'mintProgress', 'nftRecord'] as const) {
+      expect(seedProblem({ [name]: null })).toBe(`${name} is not an object`)
+      const { [Object.keys(sent(whole[name]))[0]!]: _, ...rest } = sent(
+        whole[name]
+      )
+      expect(seedProblem({ [name]: rest })).toMatch(`${name} lacks `)
+    }
+    const { ownerInfo, ...nft } = sent(whole.nftRecord)
+    delete ownerInfo.username
+    expect(seedProblem({ nftRecord: { ...nft, ownerInfo } })).toBe(
+      'nftRecord.ownerInfo lacks username'
+    )
   })
 })

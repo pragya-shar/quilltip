@@ -19,6 +19,7 @@ import {
   index,
   record,
   type DeskStatus,
+  type MintProgress,
 } from './fixtures/write/collectible'
 
 // Write on the fixture account (e2e/fixtures/write). The rule above every
@@ -2829,16 +2830,38 @@ test.describe('publishing', () => {
     expect(articles[0]).not.toHaveProperty('arweaveStatus')
   })
 
-  const collectibleId = 'minted-shelf'
   const unknownHolder =
     'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4'
   const namedHolder = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
 
-  async function seedCollectible(
-    state: 'MINTED' | 'NOT_MINTED',
-    ownerAddress: string | null,
-    id?: string,
-    profile?: { stellarAddress: string; name: string }
+  const ownHolder = WRITER.publicKey()
+
+  type CollectibleSeed = {
+    title?: string
+    /** What `nftAutoMintStore.deskStatus` answers. */
+    progress?: DeskStatus
+    /** What `nftsV2.getMintProgress` answers, if not what `holder` makes it. */
+    indexed?: MintProgress
+    /** Who holds it. An address of null: the record names nobody. */
+    holder?: {
+      address: string | null
+      name?: string
+      /** The address of the profile with that name, if another. */
+      profile?: string
+    }
+  }
+
+  /** The writer's published article, with its collectible where it is. */
+  async function putCollectible(
+    {
+      title = 'The shelf',
+      progress = desk.off(),
+      holder,
+      indexed = holder
+        ? index.minted(holder.address)
+        : index.notMinted(progress.coreTotal ?? '0'),
+    }: CollectibleSeed,
+    id?: string
   ) {
     const response = await fetch(
       `${BASE}/__seed?run=${encodeURIComponent(run)}`,
@@ -2846,21 +2869,25 @@ test.describe('publishing', () => {
         method: 'POST',
         body: JSON.stringify({
           _id: id,
-          title: 'The shelf',
+          title,
           authorId: 'u1',
           authorUsername: 'kim',
           slug: 'the-shelf',
           published: true,
           publishedAt: Date.now(),
           content: { type: 'doc', content: [] },
-          mintProgress: { state, ownerAddress, nftId: collectibleId },
-          nftRecord: profile
-            ? { isMinted: true, _id: collectibleId, ownerInfo: profile }
-            : null,
+          mintProgress: indexed,
+          nftRecord: holder
+            ? record.minted(
+                holder.profile ?? holder.address,
+                holder.name ?? null
+              )
+            : record.notMinted(),
+          deskStatus: progress,
         }),
       }
     )
-    expect(response.ok).toBe(true)
+    expect(response.ok, await response.clone().text()).toBe(true)
     return ((await response.json()) as { id: string }).id
   }
 
@@ -2871,7 +2898,7 @@ test.describe('publishing', () => {
     await signIn(context, 'u1')
     await page.setViewportSize({ width: 375, height: 812 })
     const ownAddress = WRITER.publicKey()
-    const id = await seedCollectible('NOT_MINTED', ownAddress)
+    const id = await putCollectible({})
     const reads: unknown[] = []
     page.on('request', (request) => {
       if (!request.url().endsWith('/api/call')) return
@@ -2890,7 +2917,7 @@ test.describe('publishing', () => {
       details.getByText('No collectible yet.', { exact: true })
     ).toBeVisible()
     expect(reads[0]).toEqual({ articleId: id })
-    await seedCollectible('MINTED', ownAddress, id)
+    await putCollectible({ holder: { address: ownAddress } }, id)
     const holder = details.getByText('Held by you', { exact: true })
     await expect(holder).toBeVisible()
     await expect(holder).toHaveAttribute('title', ownAddress)
@@ -2910,9 +2937,8 @@ test.describe('publishing', () => {
   }) => {
     await signIn(context, 'u1')
     await page.setViewportSize({ width: 320, height: 812 })
-    const id = await seedCollectible('MINTED', namedHolder, undefined, {
-      stellarAddress: namedHolder,
-      name: 'Ama Mensah',
+    const id = await putCollectible({
+      holder: { address: namedHolder, name: 'Ama Mensah' },
     })
     await page.goto('/write')
     await page.getByRole('button', { name: 'Details for The shelf' }).click()
@@ -2920,10 +2946,16 @@ test.describe('publishing', () => {
     const named = details.getByText('Held by Ama Mensah', { exact: true })
     await expect(named).toHaveAttribute('title', namedHolder)
     // The former holder's profile must never name the new address.
-    await seedCollectible('MINTED', unknownHolder, id, {
-      stellarAddress: namedHolder,
-      name: 'Ama Mensah',
-    })
+    await putCollectible(
+      {
+        holder: {
+          address: unknownHolder,
+          name: 'Ama Mensah',
+          profile: namedHolder,
+        },
+      },
+      id
+    )
     const shortened = details.getByText('Held by CAAA…BSC4', { exact: true })
     await expect(shortened).toBeVisible()
     await expect(shortened).toHaveAttribute('title', unknownHolder)
@@ -2937,51 +2969,9 @@ test.describe('publishing', () => {
     const overflow = await horizontalOverflow(page)
     expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
     expect(overflow.offenders).toEqual([])
-    await seedCollectible('MINTED', null, id)
+    await putCollectible({ holder: { address: null } }, id)
     await expect(details.getByText('Created', { exact: true })).toBeVisible()
   })
-
-  const ownHolder = WRITER.publicKey()
-
-  type CollectibleSeed = {
-    title?: string
-    /** What `nftAutoMintStore.deskStatus` answers; null: nothing. */
-    progress?: DeskStatus | null
-    /** Who holds it. An address of null: the record names nobody. */
-    holder?: { address: string | null; name?: string }
-  }
-
-  /** The writer's published article, with its collectible where it is. */
-  async function putCollectible(
-    { title = 'The shelf', progress = null, holder }: CollectibleSeed,
-    id?: string
-  ) {
-    const response = await fetch(
-      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          _id: id,
-          title,
-          authorId: 'u1',
-          authorUsername: 'kim',
-          slug: 'the-shelf',
-          published: true,
-          publishedAt: Date.now(),
-          content: { type: 'doc', content: [] },
-          mintProgress: holder
-            ? index.minted(holder.address)
-            : index.notMinted(),
-          nftRecord: holder?.address
-            ? record.minted(holder.address, holder.name ?? null)
-            : record.notMinted(),
-          deskStatus: progress,
-        }),
-      }
-    )
-    expect(response.ok).toBe(true)
-    return ((await response.json()) as { id: string }).id
-  }
 
   const DESK_STATUS = 'nftAutoMintStore:deskStatus'
   const MINT_PROGRESS = 'nftsV2:getMintProgress'
@@ -3004,19 +2994,31 @@ test.describe('publishing', () => {
     return { details, note }
   }
 
-  /** The sheet's height, and whether its content scrolls. */
+  /** The sheet's height, and that of its content. */
   const sheetSize = (details: Locator) =>
     details.locator('.qt-modal__panel').evaluate((panel) => {
       const body = panel.querySelector('.qt-modal__body')!
       return {
         height: Math.round(panel.getBoundingClientRect().height * 10) / 10,
+        content: body.scrollHeight,
         scrolls: body.scrollHeight > body.clientHeight,
       }
     })
 
+  /** Each height the sheet takes from here on, between the checks too. */
+  const watchHeight = (details: Locator) =>
+    details.locator('.qt-modal__panel').evaluateHandle((panel) => {
+      const seen: number[] = []
+      new ResizeObserver(() => {
+        const height =
+          Math.round(panel.getBoundingClientRect().height * 10) / 10
+        if (height !== seen.at(-1)) seen.push(height)
+      }).observe(panel)
+      return seen
+    })
+
   /** The row's words, line by line. */
   const collectibleStates: readonly [string, CollectibleSeed, string[]][] = [
-    ['null', {}, ['No collectible yet.']],
     ['off', { progress: desk.off() }, ['No collectible yet.']],
     [
       'counting without totals',
@@ -3094,53 +3096,119 @@ test.describe('publishing', () => {
     ],
   ]
 
-  test('the collectible says where it is, and no state moves the sheet', async ({
-    context,
-    page,
-  }) => {
-    await signIn(context, 'u1')
-    await page.setViewportSize({ width: 320, height: 568 })
-    await holdRead(DESK_STATUS, true)
-    await holdRead(MINT_PROGRESS, true)
-    const id = await putCollectible({})
-    const { details, note } = await openCollectible(page)
-    // Nothing known yet: the space, and not a word that could be wrong.
-    await expect(note).toBeVisible()
-    await expect(note).toHaveText('')
-    const size = await sheetSize(details)
-    expect(size.scrolls).toBe(false)
-    // Every height the sheet takes from here on, between the checks too.
-    const heights = await details
-      .locator('.qt-modal__panel')
-      .evaluateHandle((panel) => {
-        const seen = new Set<number>()
-        new ResizeObserver(() =>
-          seen.add(Math.round(panel.getBoundingClientRect().height * 10) / 10)
-        ).observe(panel)
-        return seen
-      })
-    await holdRead(DESK_STATUS, false)
-    await holdRead(MINT_PROGRESS, false)
-    for (const [state, seed, lines] of collectibleStates) {
-      await putCollectible(seed, id)
-      await expect(note.locator('p'), state).toHaveText(lines)
-      expect(await sheetSize(details), state).toEqual(size)
-    }
-    expect(await heights.evaluate((seen) => [...seen])).toEqual([size.height])
-    // The longest name is cut on its one line; the address stays whole.
-    const holder = note.locator('p').first()
-    expect(LONG_NAME).toHaveLength(50)
-    expect(
-      await holder.evaluate((line) => ({
-        cut: line.scrollWidth > line.clientWidth,
-        ellipsis: getComputedStyle(line).textOverflow,
-      }))
-    ).toEqual({ cut: true, ellipsis: 'ellipsis' })
-    await expect(holder).toHaveAttribute('title', namedHolder)
-    // Nothing to press but the sheet's own way out and the article.
-    await expect(details.getByRole('button')).toHaveCount(1)
-    await expect(details.getByRole('link')).toHaveText(['Read more'])
-  })
+  for (const text of ['100%', '200%'])
+    test(`the collectible says where it is, and no state moves the sheet, at ${text} text`, async ({
+      context,
+      page,
+    }) => {
+      await signIn(context, 'u1')
+      await page.setViewportSize({ width: 320, height: 568 })
+      await holdRead(DESK_STATUS, true)
+      await holdRead(MINT_PROGRESS, true)
+      const id = await putCollectible({})
+      const { details, note } = await openCollectible(page)
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = size
+      }, text)
+      // Nothing known yet: the room, and not a word that could be wrong.
+      await expect(note).toBeVisible()
+      await expect(note).toHaveText('')
+      const size = await sheetSize(details)
+      if (text === '100%') expect(size.scrolls).toBe(false)
+      const heights = await watchHeight(details)
+      await holdRead(DESK_STATUS, false)
+      await holdRead(MINT_PROGRESS, false)
+      for (const [state, seed, lines] of collectibleStates) {
+        await putCollectible(seed, id)
+        await expect(note.locator('p'), state).toHaveText(lines)
+        expect(await sheetSize(details), state).toEqual(size)
+      }
+      expect(await heights.jsonValue()).toEqual([size.height])
+      // The longest name is cut on its one line; the address stays whole.
+      const holder = note.locator('p').first()
+      expect(LONG_NAME).toHaveLength(50)
+      expect(
+        await holder.evaluate((line) => ({
+          cut: line.scrollWidth > line.clientWidth,
+          ellipsis: getComputedStyle(line).textOverflow,
+        }))
+      ).toEqual({ cut: true, ellipsis: 'ellipsis' })
+      await expect(holder).toHaveAttribute('title', namedHolder)
+      // Nothing to press but the sheet's own way out and the article.
+      await expect(details.getByRole('button')).toHaveCount(1)
+      await expect(details.getByRole('link')).toHaveText(['Read more'])
+      // Off, and no collectibles here at all: nothing to say, and no row.
+      await putCollectible(
+        { progress: desk.off(), indexed: index.none('DISABLED') },
+        id
+      )
+      await expect(
+        details.getByText('Collectible', { exact: true })
+      ).toHaveCount(0)
+      await expect(note).toHaveCount(0)
+      expect((await sheetSize(details)).content).toBeLessThan(size.content)
+    })
+
+  for (const [name, indexed, path] of [
+    ['switched off', index.none('DISABLED'), null],
+    ['not found', index.none('NOT_FOUND'), null],
+    ['refused', undefined, `/__fail?name=${MINT_PROGRESS}&on=1`],
+    ['null', undefined, `/__null?name=${MINT_PROGRESS}&on=1`],
+  ] as const)
+    test(`the collectible row waits for its progress after a record that is ${name}`, async ({
+      context,
+      page,
+    }) => {
+      await signIn(context, 'u1')
+      await page.setViewportSize({ width: 320, height: 568 })
+      if (path) await control(path)
+      const id = await putCollectible({ indexed })
+      for (const [progress, lines] of [
+        [desk.created(), ['Created', 'on Stellar testnet']],
+        [
+          desk.counting('420000000'),
+          ['42% of the tips it needs', 'It creates itself at 100%.'],
+        ],
+        [desk.off(), []],
+      ] as const) {
+        await holdRead(DESK_STATUS, true)
+        await holdRead(MINT_PROGRESS, true)
+        await putCollectible({ progress, indexed }, id)
+        const { details, note } = await openCollectible(page)
+        const live = details.getByRole('status', { name: 'Collectible' })
+        await expect(live).toHaveText('')
+        const region = (await live.elementHandle())!
+        const size = await sheetSize(details)
+        const heights = await watchHeight(details)
+        const answered = page.waitForResponse(
+          (response) =>
+            response.url().endsWith('/api/call') &&
+            response.request().postDataJSON().name === MINT_PROGRESS
+        )
+        await holdRead(MINT_PROGRESS, false)
+        await answered
+        // Long enough for the row to leave, if it did.
+        await page.waitForTimeout(300)
+        expect(await region.evaluate((first) => first.isConnected)).toBe(true)
+        expect(await sheetSize(details)).toEqual(size)
+        await holdRead(DESK_STATUS, false)
+        if (lines.length === 0) {
+          await expect(note).toHaveCount(0)
+          const { height } = await sheetSize(details)
+          expect(height).toBeLessThan(size.height)
+          await expect
+            .poll(() => heights.jsonValue())
+            .toEqual([size.height, height])
+          continue
+        }
+        await expect(note.locator('p')).toHaveText([...lines])
+        expect(await live.evaluate((now, first) => now === first, region)).toBe(
+          true
+        )
+        expect(await sheetSize(details)).toEqual(size)
+        expect(await heights.jsonValue()).toEqual([size.height])
+      }
+    })
 
   test('each state of the collectible is said once, in one live region, and a change of the count is not', async ({
     context,

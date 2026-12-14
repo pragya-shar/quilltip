@@ -4,7 +4,8 @@ import type { Id } from '../../../convex/_generated/dataModel'
 
 // What the account answers about an article's collectible, as the real
 // queries build it in each state. Typed by those queries, so an answer whose
-// shape changes there does not compile here.
+// shape changes there does not compile here. The server takes no seeded
+// answer that lacks a field of it (`seedProblem`).
 
 export type DeskStatus = NonNullable<
   FunctionReturnType<typeof api.nftAutoMintStore.deskStatus>
@@ -99,14 +100,18 @@ export const index = {
     ...PROGRESS,
     state,
   }),
-  notMinted: (): MintProgress => ({
+  /** `total`: the direct tips. The record counts no balance tips. */
+  notMinted: (total = '0'): MintProgress => ({
     ...PROGRESS,
     state: 'NOT_MINTED',
     thresholdToken: TOKEN,
     threshold: GOAL,
-    total: '0',
-    remaining: GOAL,
-    reached: false,
+    total,
+    remaining: (BigInt(total) < BigInt(GOAL)
+      ? BigInt(GOAL) - BigInt(total)
+      : BigInt(0)
+    ).toString(),
+    reached: BigInt(total) >= BigInt(GOAL),
     paused: false,
     configRefreshedAt: AT,
     chainArticleUpdatedAt: AT,
@@ -132,7 +137,7 @@ export const record = {
   }),
   /** `name` null: no profile has the holder's address. */
   minted: (
-    address: string,
+    address: string | null,
     name: string | null,
     id: Id<'articleNFTs'> = NFT_ID
   ): NftRecord => ({
@@ -146,7 +151,7 @@ export const record = {
     metadataUrl: 'https://quilltip.test/api/nft/7',
     mintedBy: undefined,
     currentOwner: undefined,
-    ownerAddress: address,
+    ownerAddress: address ?? undefined,
     txHash: undefined,
     chainVerifiedAt: AT,
     network: 'TESTNET',
@@ -159,7 +164,7 @@ export const record = {
     isMinted: true,
     isEligible: true,
     tipThreshold: 1000,
-    owner: address,
+    owner: address ?? 'Unknown',
     mintedAt: new Date(AT).toISOString(),
     transferCount: 0,
     rarity: 'common',
@@ -176,4 +181,143 @@ export const record = {
     minterInfo: null,
     updatedAt: AT,
   }),
+}
+
+// ---- The seed check -------------------------------------------------------
+
+/** The fields a JSON answer always has: those that are never undefined. */
+type Fields<T> = Record<
+  { [K in keyof T]-?: undefined extends T[K] ? never : K }[keyof T],
+  true
+>
+type Minted = Extract<NftRecord, { isMinted: true }>
+
+const DESK_FIELDS: Fields<DeskStatus> = {
+  state: true,
+  counted: true,
+  coreTotal: true,
+  tabTotal: true,
+  threshold: true,
+  token: true,
+  heldReason: true,
+  tokenId: true,
+  link: true,
+  checkedAt: true,
+}
+const INDEX_FIELDS: Fields<MintProgress> = {
+  state: true,
+  network: true,
+  articleId: true,
+  nftContractId: true,
+  thresholdToken: true,
+  threshold: true,
+  total: true,
+  remaining: true,
+  reached: true,
+  paused: true,
+  tokenId: true,
+  nftId: true,
+  ownerAddress: true,
+  configRefreshedAt: true,
+  chainArticleUpdatedAt: true,
+}
+const NOT_MINTED_FIELDS: Fields<Extract<NftRecord, { isMinted: false }>> = {
+  isMinted: true,
+  isEligible: true,
+  tipThreshold: true,
+  transferCount: true,
+  rarity: true,
+}
+const MINTED_FIELDS: Fields<Minted> = {
+  ...NOT_MINTED_FIELDS,
+  _id: true,
+  _creationTime: true,
+  articleId: true,
+  tokenId: true,
+  contractVersion: true,
+  recordLabel: true,
+  metadataUrl: true,
+  owner: true,
+  mintedAt: true,
+  ownerInfo: true,
+  minterInfo: true,
+  updatedAt: true,
+}
+const OWNER_FIELDS: Fields<NonNullable<Minted['ownerInfo']>> = {
+  id: true,
+  username: true,
+  stellarAddress: true,
+}
+
+/** What an article is seeded with, beside its own fields. */
+export type CollectibleAnswers = {
+  deskStatus?: DeskStatus
+  mintProgress?: MintProgress
+  nftRecord?: NftRecord
+}
+
+/** The first field a seeded answer lacks, or null where each is whole. */
+export function seedProblem(article: Record<string, unknown>): string | null {
+  const nft = article.nftRecord as Partial<Minted> | null | undefined
+  for (const [name, fields] of [
+    ['deskStatus', DESK_FIELDS],
+    ['mintProgress', INDEX_FIELDS],
+    ['nftRecord', nft?.isMinted ? MINTED_FIELDS : NOT_MINTED_FIELDS],
+    ['nftRecord.ownerInfo', OWNER_FIELDS],
+  ] as const) {
+    const answer =
+      name === 'nftRecord.ownerInfo'
+        ? (nft?.ownerInfo ?? undefined)
+        : article[name]
+    if (answer === undefined) continue
+    if (typeof answer !== 'object' || answer === null)
+      return `${name} is not an object`
+    for (const field of Object.keys(fields))
+      if (!(field in answer)) return `${name} lacks ${field}`
+  }
+  return null
+}
+
+// ---- What the server answers ------------------------------------------------
+
+type Seeded = { published?: boolean } & CollectibleAnswers
+
+/** `nftsV2.getMintProgress`: the branches in the order of the real query. */
+export function answerIndex(
+  article: Seeded | undefined,
+  articleId: string,
+  { chainV2, registered }: { chainV2: boolean; registered: boolean }
+): MintProgress {
+  const answer = !chainV2
+    ? index.none('DISABLED')
+    : !article?.published
+      ? index.none('NOT_FOUND')
+      : (article.mintProgress ??
+        (registered ? index.notMinted() : index.none('NOT_REGISTERED')))
+  return { ...answer, articleId: articleId as Id<'articles'> }
+}
+
+/** `nftAutoMintStore.deskStatus` for the article's author: never null. */
+export function answerDesk(article: Seeded): DeskStatus {
+  return (
+    article.deskStatus ??
+    (article.mintProgress?.state === 'MINTED' ? desk.created() : desk.off())
+  )
+}
+
+/** `nfts.getNFTByArticle`: null only for an article that does not exist. */
+export function answerRecord(
+  article: Seeded | undefined,
+  articleId: string
+): NftRecord | null {
+  if (!article) return null
+  const { mintProgress, nftRecord } = article
+  const answer =
+    nftRecord ??
+    (mintProgress?.state === 'MINTED'
+      ? record.minted(mintProgress.ownerAddress, null)
+      : record.notMinted())
+  return answer.isMinted
+    ? { ...answer, articleId: articleId as Id<'articles'> }
+    : answer
 }
