@@ -54,10 +54,11 @@ type SettleClient = Pick<RpcClient, 'getHealth' | 'getTransaction'>
  * `server` and `rpcClient` for a cycle beside `TAB_CONTRACT_ID`: each method
  * here is one RPC request, and each goes through `extraRequest`.
  *
- * An envelope that this run sent and saw included has used its sequence, so
- * an account read below it comes from a node that has not caught up. Such a
- * node would also refuse the next sequence, so the cycle signs nothing and
- * leaves its pairs to the next run.
+ * An envelope that the run saw included has used its sequence, whichever run
+ * sent it, so an account read below it comes from a node that has not caught
+ * up. Such a node would also refuse the next sequence, so the cycle signs
+ * nothing and leaves its pairs to the next run. This is for the envelopes of
+ * these cycles only: one of `TAB_CONTRACT_ID` takes the sequence it reads.
  */
 export function extraRpc(args: {
   server: SettleServer
@@ -176,7 +177,6 @@ export function localKeySubmitter(args: {
         reference: txHash,
         txHash,
         envelopeXdr: prepared.toXDR(),
-        sequence: prepared.sequence,
       }
     },
 

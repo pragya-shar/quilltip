@@ -21,6 +21,7 @@ import {
   HOLD_DUE_RULE,
   dueRuleFromEnv,
   newRun,
+  noteIncluded,
   runSettlementCycle,
   type ContractCycle,
   type DueRule,
@@ -228,6 +229,7 @@ export const settleDue = internalAction({
     })
     const holder = `settler-${Date.now()}-${Math.random().toString(36).slice(2)}`
     const source = keypair.publicKey()
+    const run = newRun()
     const withdrawal = withdrawalWorker({
       keypair,
       passphrase: chain.passphrase,
@@ -246,8 +248,8 @@ export const settleDue = internalAction({
           .catch(() => {
             throw new Error('Withdrawal ledger update failed')
           }),
+      included: (envelopeXdr) => noteIncluded(run, envelopeXdr),
     })
-    const run = newRun()
     const cycleOf = extraCycle(ctx, {
       keypair,
       passphrase: chain.passphrase,

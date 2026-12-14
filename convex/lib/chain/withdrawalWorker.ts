@@ -45,6 +45,8 @@ type WorkerDeps = {
     jobId: Withdrawal['_id'],
     change: WithdrawalChange
   ): Promise<Withdrawal | null>
+  /** Told the envelope of an open withdrawal found in a ledger. */
+  included?(envelopeXdr: string | undefined): void
 }
 
 const ZERO = BigInt(0)
@@ -237,6 +239,7 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
       .catch(() => null)
     const proof = found?.txHash === job.txHash ? found : undefined
     if (proof && proof.status !== 'NOT_FOUND' && proof.ledger !== null) {
+      deps.included?.(job.envelopeXdr)
       const released = await advance(job._id, {
         kind: 'complete',
         outcome:

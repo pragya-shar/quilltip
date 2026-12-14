@@ -206,8 +206,6 @@ export type PreparedSubmission = {
   reference: string
   txHash: string | null
   envelopeXdr: string | null
-  /** The source sequence it uses, where the submitter built it itself. */
-  sequence?: string
 }
 
 export type SendOutcome =
@@ -377,7 +375,10 @@ export type SettlerDeps = {
 export type RunState = {
   /** The start of the run (ms): the limits of its later cycles count from it. */
   startedAt: number
-  /** The highest source sequence of an envelope this run sent and saw included. */
+  /**
+   * The highest source sequence of an envelope that this run saw included,
+   * sent by it or by an earlier one (`noteIncluded`).
+   */
   included: bigint | null
   /** The last ledger that the cycle of `TAB_CONTRACT_ID` read. */
   latest: { sequence: number; closeTime: number } | null
@@ -659,13 +660,12 @@ export function settleArgs(
 }
 
 /**
- * The contract a transaction settles on: that of its one operation, when the
- * operation calls `settle`; null for any other transaction. Undefined for
- * what is not an envelope at all.
+ * The transaction of an envelope; null for an envelope of another kind.
+ * Undefined for what is not an envelope at all.
  */
-export function settledContract(
-  envelopeXdr: string | null
-): string | null | undefined {
+function transactionOf(
+  envelopeXdr: string | null | undefined
+): xdr.Transaction | null | undefined {
   if (!envelopeXdr) return undefined
   let envelope: xdr.TransactionEnvelope
   try {
@@ -673,8 +673,35 @@ export function settledContract(
   } catch {
     return undefined
   }
-  if (envelope.type !== 'envelopeTypeTx') return null
-  const { operations } = envelope.v1.tx
+  return envelope.type === 'envelopeTypeTx' ? envelope.v1.tx : null
+}
+
+/**
+ * Notes that the network included an envelope of the settler account, a
+ * settlement or a withdrawal, paid or failed: its sequence is used. The run
+ * then signs no envelope of a contract beside `TAB_CONTRACT_ID` at or below
+ * it (`extraRpc`). One with an older sequence changes nothing.
+ */
+export function noteIncluded(
+  run: RunState,
+  envelopeXdr: string | null | undefined
+): void {
+  const sequence = transactionOf(envelopeXdr)?.seqNum
+  if (sequence === undefined) return
+  if (run.included === null || sequence > run.included) run.included = sequence
+}
+
+/**
+ * The contract a transaction settles on: that of its one operation, when the
+ * operation calls `settle`; null for any other transaction. Undefined for
+ * what is not an envelope at all.
+ */
+export function settledContract(
+  envelopeXdr: string | null
+): string | null | undefined {
+  const tx = transactionOf(envelopeXdr)
+  if (!tx) return tx
+  const { operations } = tx
   const body = operations[0]?.body
   if (operations.length !== 1 || body?.type !== 'invokeHostFunction')
     return null
@@ -892,6 +919,7 @@ const emptyResult = (): CycleResult => ({
 /** Looks for the result of an open settlement of the cycle's own contract. */
 async function resolveOpen(
   deps: Pick<ContractCycle, 'ledger' | 'submitter' | 'tabContractId'>,
+  run: RunState,
   open: OpenSettlement,
   latest: { sequence: number; closeTime: number },
   resend = true,
@@ -918,6 +946,9 @@ async function resolveOpen(
       await deps.ledger.noteAttempt(open.settlementId, errorText(error))
     }
     return 'pending'
+  }
+  if (found.status === 'success' || found.status === 'failed') {
+    noteIncluded(run, open.envelopeXdr)
   }
   if (found.status === 'success') {
     const outcomes = parseSettlementEvents(
@@ -1039,7 +1070,7 @@ async function settleOnce(
         continue
       }
       result.resumed++
-      const state = await resolveOpen(deps, open, latest, true, result)
+      const state = await resolveOpen(deps, run, open, latest, true, result)
       if (state === 'pending') {
         return { ...result, status: 'pending', settlementId: open.settlementId }
       }
@@ -1134,7 +1165,7 @@ async function settleExtra(
         continue
       }
       result.resumed++
-      status = await resolveOpen(cycle, open, latest, true, result)
+      status = await resolveOpen(cycle, run, open, latest, true, result)
       if (status !== 'pending') continue
       taken = true
       result.settlementId = open.settlementId
@@ -1337,6 +1368,7 @@ async function settleDuePairs(
     if (!latest) break
     const state = await resolveOpen(
       deps,
+      run,
       {
         settlementId,
         status: 'SUBMITTED',
@@ -1350,12 +1382,7 @@ async function settleDuePairs(
       false,
       result
     )
-    if (state === 'pending') continue
-    // Included, paid or failed: the account's next sequence is above this one.
-    if (state !== 'expired' && prepared.sequence) {
-      run.included = BigInt(prepared.sequence)
-    }
-    return { ...result, status: state }
+    if (state !== 'pending') return { ...result, status: state }
   }
   return { ...result, status: 'pending' }
 }

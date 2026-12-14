@@ -7,7 +7,15 @@
  */
 import { convexTest } from 'convex-test'
 import { beforeEach, vi } from 'vitest'
-import { Address, Keypair, StrKey, xdr } from '@stellar/stellar-sdk'
+import {
+  Account,
+  Address,
+  Contract,
+  Keypair,
+  StrKey,
+  TransactionBuilder,
+  xdr,
+} from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import type { Doc, Id } from '../../convex/_generated/dataModel'
@@ -19,6 +27,7 @@ import {
   EXTRA_SETTLE_MS,
   extraRequest,
   newRun,
+  settleArgs,
   type ContractCycle,
   type LookupOutcome,
   type SettleVoucher,
@@ -347,7 +356,12 @@ export class FakeAccount {
   /** Writers whose voucher fails a simulation by itself. */
   poisoned = new Set<string>()
   windows: Record<string, number> = {}
-  txs = new Map<string, { contract: string; vouchers: SettleVoucher[] }>()
+  /** The account's, as of the last transaction that landed. */
+  sequence = 42
+  txs = new Map<
+    string,
+    { contract: string; vouchers: SettleVoucher[]; sequence: number }
+  >()
   private landed = new Set<string>()
 
   steps = () => this.calls.map((c) => c.step)
@@ -388,13 +402,33 @@ export class FakeAccount {
         await this.call(contract, 'prepare', vouchers.length)
         this.windows[nameOf(contract)] = maxTime
         const hash = (this.txs.size + 1).toString(16).padStart(64, '0')
-        this.txs.set(hash, { contract, vouchers })
-        return { reference: hash, txHash: hash, envelopeXdr: `env-${hash}` }
+        const source = SETTLER.publicKey()
+        const tx = new TransactionBuilder(
+          new Account(source, String(this.sequence)),
+          { fee: '100', networkPassphrase: PASSPHRASE }
+        )
+          .addOperation(
+            new Contract(contract).call(
+              'settle',
+              ...settleArgs(source, vouchers)
+            )
+          )
+          .setTimebounds(0, maxTime)
+          .build()
+        this.txs.set(hash, {
+          contract,
+          vouchers,
+          sequence: Number(tx.sequence),
+        })
+        return { reference: hash, txHash: hash, envelopeXdr: tx.toXDR() }
       },
       send: async ({ reference }) => {
         await this.call(contract, 'send')
-        const { contract: on } = this.txs.get(reference)!
-        if (!this.stuck.has(nameOf(on))) this.landed.add(reference)
+        const { contract: on, sequence } = this.txs.get(reference)!
+        if (!this.stuck.has(nameOf(on))) {
+          this.landed.add(reference)
+          this.sequence = Math.max(this.sequence, sequence)
+        }
         return { status: 'sent' }
       },
       lookup: async ({ reference }): Promise<LookupOutcome> => {

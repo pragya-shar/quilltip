@@ -423,6 +423,78 @@ describe('a scheduled run', () => {
     }
   )
 
+  describe.each([
+    ['in step', 0],
+    ['behind', 1],
+  ])(
+    'that finds an earlier transaction in a ledger, with an account read %s,',
+    (_how, behind) => {
+      it.each([
+        ['a paid XLM settlement', 'xlm settle', false],
+        ['a failed XLM settlement', 'xlm settle', true],
+        ['a paid USDC settlement', 'usdc settle', false],
+        ['a failed USDC settlement', 'usdc settle', true],
+        ['a withdrawal', 'xlm claim', false],
+        ['a failed withdrawal', 'xlm claim', true],
+      ])('takes the sequence of %s as used', async (_what, call, reverted) => {
+        const t = await deployment()
+        const net = fakeNetwork(t)
+        if (reverted) net.reverts.add(call)
+        const first =
+          call === 'xlm claim'
+            ? void (await aWithdrawal(t))
+            : await addPair(t, call === 'xlm settle' ? TAB : USDC_TAB)
+        const spy = errors()
+        // It lands, and the run that sent it does not see that.
+        net.onLookup = () => {
+          throw new Error('no lookup')
+        }
+        await settle(t)
+        expect(net.sends).toMatchObject([{ call, sequence: 43 }])
+        net.onLookup = undefined
+        net.reverts.clear()
+        // The pair of a failed XLM settlement is not due again in this run.
+        if (first && call === 'xlm settle')
+          await run(t, ({ db }) =>
+            db.patch(first.voucherId, { oldestUnsettledAt: Date.now() })
+          )
+        const usdc = await addPair(t, USDC_TAB)
+        net.behind = behind
+        const result = await settle(t)
+        const signed = net.sends.slice(1)
+        const said = logged(spy).filter(
+          (line) => line.code === 'TAB_SETTLER_ACCOUNT_BEHIND'
+        )
+        if (!behind) {
+          expect(result.extras).toMatchObject([{ status: 'confirmed' }])
+          expect(signed).toMatchObject([{ call: 'usdc settle', sequence: 44 }])
+          expect(said).toEqual([])
+          return
+        }
+        expect(result.extras).toMatchObject([
+          { tabContractId: USDC_TAB, status: 'waiting', submitted: 0 },
+        ])
+        expect(signed).toEqual([])
+        expect(said).toEqual([
+          {
+            code: 'TAB_SETTLER_ACCOUNT_BEHIND',
+            tabContractId: USDC_TAB,
+            sequence: '42',
+            included: '43',
+          },
+        ])
+        expect((await voucherOf(t, usdc)).settleQueue).toBe('ready')
+        // The next run reads the account in step.
+        net.behind = 0
+        await settle(t)
+        expect(net.sends.slice(1)).toMatchObject([
+          { call: 'usdc settle', sequence: 44 },
+        ])
+        expect((await voucherOf(t, usdc)).settleQueue).toBe('done')
+      })
+    }
+  )
+
   it.each([LIST, ''])(
     'settles when the balance of the account cannot be read, with %j as the list',
     async (list) => {
