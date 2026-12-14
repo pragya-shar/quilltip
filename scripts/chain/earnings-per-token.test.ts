@@ -1045,6 +1045,32 @@ describe('a recount', () => {
       }
     )
 
+    // A correction that takes back every collect of a token leaves this state.
+    it.each(Object.entries({ one: ['xlm'], two: NAMES }) as [string, Name[]][])(
+      'removes the key of a token whose collects are corrected to 0, with %s balance contract(s)',
+      async (_count, names) => {
+        const w = await world(names)
+        await w.tip('xlm', 10)
+        await w.settle('xlm')
+        await w.claim('xlm', BigInt(400_000))
+        const right = await w.row()
+        const zero = (units?: Record<string, string>) => ({
+          ...units,
+          [USDC_SAC]: '0',
+        })
+        await w.patch({
+          collectedBaseUnits: zero(right.collectedBaseUnits),
+          tabMatchedBaseUnits: zero(right.tabMatchedBaseUnits),
+          tabAheadBaseUnits: zero(right.tabAheadBaseUnits),
+          tabCollectedAppliedBaseUnits: zero(
+            right.tabCollectedAppliedBaseUnits
+          ),
+        })
+        await w.recount()
+        expect(maps(await w.row())).toEqual(maps(right))
+      }
+    )
+
     it('removes the key of a token that settled and was never collected', async () => {
       const w = await mixed()
       await w.claim('xlm', await w.net('xlm'))
