@@ -44,6 +44,7 @@ import {
   creditTokenCents,
   needsSplit,
   settledCentsOf,
+  settledTokensOf,
   tabSettledOf,
   tokenCents,
   type CentsByToken,
@@ -225,7 +226,7 @@ export async function recountCollected(
   if (needsSplit(row, primary)) return 'needs_rebuild'
   const tokens = new Set([
     primary,
-    ...Object.keys(row.tabSettledBaseUnits ?? {}),
+    ...settledTokensOf(row),
     ...Object.keys(row.collectedBaseUnits ?? {}),
     ...Object.keys(row.tabMatchedBaseUnits ?? {}),
   ])
