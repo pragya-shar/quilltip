@@ -264,10 +264,24 @@
   /* The Pocket's sheets */
   .qt-pocket__sheet,
   .qt-pocket__receipt {
+    /* Holds the hidden words said after "Say thanks": outside the body's
+     * scroller they would let the whole sheet scroll off the screen. */
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: var(--qt-space-4);
     min-width: 0;
+  }
+  /* On a sheet at the screen's foot a toast sits above the receipt's last
+   * line, the thanks button, so what it speaks of stays in sight. */
+  @media (width < 40rem), (height <= 30rem) {
+    .qt-modal:has(.qt-pocket__receipt > .qt-pocket__thank)
+      > .qt-toasts:not([data-place='top']) {
+      inset-block-end: calc(
+        var(--qt-safe-bottom) + var(--qt-control-h) + 2 * var(--qt-space-4) +
+          var(--qt-space-3)
+      );
+    }
   }
   .qt-pocket__unbuilt,
   .qt-pocket__act {

@@ -1922,6 +1922,56 @@ test.describe('thanks that come late', () => {
         }
       })
 
+  for (const [width, height, scale] of [
+    [320, 568, 100],
+    [390, 844, 100],
+    [390, 844, 200],
+    [900, 600, 100],
+  ] as const)
+    test(`at ${width} by ${height} and ${scale}% text a thanks said in the receipt keeps the sheet in place and its button in sight`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height })
+      await page.addInitScript((scale) => {
+        document.addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = `${scale}%`
+        })
+      }, scale)
+      await page.goto('/pocket?scenario=ready&role=writer&thanks=fail')
+      // Opened by key: at 200% the row leaves its words little room to press.
+      await received(page)
+        .getByRole('button', { name: /^A reader/ })
+        .press('Enter')
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      await settled(page)
+      const button = receipt.locator('.qt-pocket__thank')
+      await button.press('Enter')
+      await expect(button).toHaveText('Thanked')
+      // Nothing past the sheet's edge: it could scroll off the screen.
+      expect(
+        await receipt.evaluate((el) => [
+          el.scrollTop,
+          el.scrollHeight - el.clientHeight,
+        ])
+      ).toEqual([0, 0])
+      const toast = receipt.locator('.qt-toast')
+      await expect(toast).toBeVisible()
+      await settled(page)
+      // The button ends the receipt: scrolled to its end, it is in sight.
+      await receipt.evaluate((el) => {
+        for (const box of el.querySelectorAll(
+          '.qt-modal__panel, .qt-modal__body'
+        ))
+          box.scrollTop = box.scrollHeight
+      })
+      const shown = (await button.boundingBox())!
+      const card = (await toast.boundingBox())!
+      expect(
+        card.y >= shown.y + shown.height || card.y + card.height <= shown.y
+      ).toBe(true)
+      expect(card.y).toBeGreaterThanOrEqual(0)
+    })
+
   test('a press in the list shows in its receipt while it is on its way, and is sent once', async ({
     page,
   }) => {
