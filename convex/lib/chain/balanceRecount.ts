@@ -32,11 +32,15 @@
  * by more when tips at another price settled between its collects, because
  * the live path knew only the tips settled before each one.
  *
- * With one balance contract, only its token is rebuilt, and with none of the
- * deployment's own, no token is. With more, every token of the row is, from
- * nothing. A row whose settled cents
- * are not split yet (`needsSplit`) is then left as it is and reported: its
- * lifetime totals must be rebuilt first.
+ * With one balance contract, only its token is rebuilt. With none of the
+ * deployment's own, nothing is written. With more, every token of the row is
+ * rebuilt, from nothing. A row whose settled cents are not split yet
+ * (`needsSplit`) is then left as it is and reported: its lifetime totals must
+ * be rebuilt first.
+ *
+ * The unit maps written here name a token other than the own one only where
+ * the row has collected units of it. Without any, each of its figures is 0,
+ * and every reader takes an absent key as 0.
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
@@ -74,9 +78,15 @@ export const RECOUNT_PAGE = 200
 
 /**
  * `done`: recounted in one mutation; `paged`: too many, page instead;
- * `needs_rebuild`: nothing written, the lifetime totals come first.
+ * `needs_rebuild`: nothing written, the lifetime totals come first;
+ * `NO_PRIMARY_TOKEN`: nothing written, the deployment has no token of its own.
  */
-export type RecountOutcome = 'none' | 'done' | 'paged' | 'needs_rebuild'
+export type RecountOutcome =
+  | 'none'
+  | 'done'
+  | 'paged'
+  | 'needs_rebuild'
+  | 'NO_PRIMARY_TOKEN'
 
 async function centsOf(
   ctx: MutationCtx,
@@ -199,6 +209,21 @@ export async function rebuildCollected(
   })
 }
 
+/** A unit map without the tokens, other than `primary`, with no collects. */
+function collectedOnly(
+  units: Record<string, string> | undefined,
+  row: Doc<'authorEarnings'>,
+  primary: string
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(units ?? {}).filter(
+      ([token]) =>
+        token === primary ||
+        BigInt(row.collectedBaseUnits?.[token] ?? '0') > ZERO
+    )
+  )
+}
+
 /** True when a recount must leave the row: see the note at the top. */
 function awaitsRebuild(row: Doc<'authorEarnings'> | null): boolean {
   const primary = holdsSeveralTokens() ? primaryToken() : null
@@ -210,22 +235,28 @@ function awaitsRebuild(row: Doc<'authorEarnings'> | null): boolean {
  * the recount. With one balance contract: of its token (`primaryToken`, also
  * where no token setting names it). With more: of every token the row names,
  * from nothing, so the total is again the sum of the tokens' parts, whatever
- * the row held. With no contract of the deployment's own: of none.
+ * the row held. With no contract of the deployment's own, it writes nothing.
  */
 export async function recountCollected(
   ctx: MutationCtx,
   userId: Id<'users'>,
   now: number,
   figures: Partial<Doc<'authorEarnings'>> = {}
-): Promise<'done' | 'needs_rebuild'> {
+): Promise<'done' | 'needs_rebuild' | 'NO_PRIMARY_TOKEN'> {
   const primary = primaryToken()
-  if (primary !== null && !holdsSeveralTokens()) {
-    await rebuildCollected(ctx, userId, primary, now, figures)
-    return 'done'
-  }
+  if (primary === null) return 'NO_PRIMARY_TOKEN'
   const row = await earningsRow(ctx, userId, now)
-  if (primary === null) {
-    await ctx.db.patch(row._id, { ...figures, updatedAt: now })
+  if (!holdsSeveralTokens()) {
+    await ctx.db.patch(row._id, {
+      tabMatchedBaseUnits: collectedOnly(row.tabMatchedBaseUnits, row, primary),
+      tabAheadBaseUnits: collectedOnly(row.tabAheadBaseUnits, row, primary),
+      tabCollectedAppliedBaseUnits: collectedOnly(
+        row.tabCollectedAppliedBaseUnits,
+        row,
+        primary
+      ),
+    })
+    await rebuildCollected(ctx, userId, primary, now, figures)
     return 'done'
   }
   if (needsSplit(row, primary)) return 'needs_rebuild'
@@ -252,9 +283,9 @@ export async function recountCollected(
     ...figures,
     tabCollectedCents: cents.total,
     tabCollectedCentsByToken: cents.byToken,
-    tabMatchedBaseUnits: matched,
-    tabAheadBaseUnits: ahead,
-    tabCollectedAppliedBaseUnits: applied,
+    tabMatchedBaseUnits: collectedOnly(matched, row, primary),
+    tabAheadBaseUnits: collectedOnly(ahead, row, primary),
+    tabCollectedAppliedBaseUnits: collectedOnly(applied, row, primary),
     updatedAt: now,
   })
   return 'done'
@@ -264,7 +295,8 @@ export async function recountCollected(
  * Recounts one writer's figures in this mutation when their receipts fit
  * in one page (`done`); `paged` when they do not (nothing written: page with
  * `resyncWriterPage`, then `recountCollected`); `needs_rebuild` when the
- * row waits for its lifetime totals (nothing written); `none` without
+ * row waits for its lifetime totals (nothing written); `NO_PRIMARY_TOKEN`
+ * with no contract of the deployment's own (nothing written); `none` without
  * receipts.
  */
 export async function recountWriter(
@@ -272,6 +304,7 @@ export async function recountWriter(
   userId: Id<'users'>,
   now: number
 ): Promise<RecountOutcome> {
+  if (primaryToken() === null) return 'NO_PRIMARY_TOKEN'
   const receipts = await ctx.db
     .query('tabReceipts')
     .withIndex('by_author_accepted', (q) => q.eq('authorId', userId))

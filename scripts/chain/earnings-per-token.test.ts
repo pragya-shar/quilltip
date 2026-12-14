@@ -579,7 +579,9 @@ describe('a row of one token', () => {
   // One scripted history, with everything the ledger stores and shows of it
   // after every step. The files hold what the code from before the split
   // gives: run this test against that code to check them, and change a line
-  // only with an intended change of a stored or shown figure.
+  // only with an intended change of a stored or shown figure. One line is such
+  // a change: a recount removes the matched unit of a token with no collects,
+  // which that code kept.
   it.each<{ name: string; old: Partial<Doc<'authorEarnings'>> }>([
     { name: 'clean', old: {} },
     {
@@ -950,12 +952,10 @@ describe('a recount', () => {
       expect(row.tabMatchedBaseUnits).toEqual({
         [USDC_SAC]: (await w.net('usdc')).toString(),
         [XLM_SAC]: '0',
-        [TOKEN]: '0',
       })
       expect(row.tabAheadBaseUnits).toEqual({
         [USDC_SAC]: '0',
         [XLM_SAC]: '0',
-        [TOKEN]: '0',
       })
       expect(row.tabCollectedAppliedBaseUnits).toEqual(row.tabMatchedBaseUnits)
     }
@@ -980,27 +980,103 @@ describe('a recount', () => {
     expect(Object.keys(row.tabMatchedBaseUnits!)).toEqual([XLM_SAC])
   })
 
-  it('leaves the collected figures with no contract of its own, and still recounts the receipts', async () => {
+  it('says that it did nothing with no contract of its own, and changes nothing', async () => {
     const w = await world(['xlm'])
     await w.tip('xlm', 10)
     await w.settle('xlm')
     await w.claim('xlm', await w.net('xlm'))
     await w.patch({ tabCollectedCents: 4, tabPendingCents: 7 })
-    const before = await w.row()
+    const all = () =>
+      w.t.run(async (ctx) => ({
+        rows: await ctx.db.query('authorEarnings').collect(),
+        receipts: await ctx.db.query('tabReceipts').collect(),
+        accounts: await ctx.db.query('tabAccounts').collect(),
+        jobs: (await ctx.db.system.query('_scheduled_functions').collect())
+          .length,
+      }))
+    const before = await all()
     vi.stubEnv('TAB_CONTRACT_ID', '')
-    await w.recount()
-    const row = await w.row()
-    expect(row.tabPendingCents).toBe(0)
-    expect(row).toMatchObject({
-      tabCollectedCents: 4,
-      tabMatchedBaseUnits: before.tabMatchedBaseUnits,
-      tabAheadBaseUnits: before.tabAheadBaseUnits,
-      tabCollectedAppliedBaseUnits: before.tabCollectedAppliedBaseUnits,
+    const start = () => w.t.mutation(internal.balanceBackfill.start, {})
+    expect(await start()).toBe('NO_PRIMARY_TOKEN')
+    const direct = await w.t.run(async (ctx) => [
+      await recountWriter(ctx, w.s.authorId, Date.now()),
+      await recountCollected(ctx, w.s.authorId, Date.now()),
+    ])
+    expect(direct).toEqual(['NO_PRIMARY_TOKEN', 'NO_PRIMARY_TOKEN'])
+    expect(await all()).toStrictEqual(before)
+    vi.stubEnv('TAB_CONTRACT_ID', TAB)
+    expect(await start()).toBeNull()
+  })
+
+  // A key at 0 and no key read the same. Only the own token keeps its key.
+  describe('of units with no collect of their token', () => {
+    const maps = (row: Doc<'authorEarnings'>) => [
+      row.tabMatchedBaseUnits,
+      row.tabAheadBaseUnits,
+      row.tabCollectedAppliedBaseUnits,
+    ]
+    it.each(Object.entries({ one: ['xlm'], two: NAMES }) as [string, Name[]][])(
+      'removes them, also above 0, with %s balance contract(s)',
+      async (_count, names) => {
+        for (const units of ['0', '5']) {
+          const w = await world(names)
+          await w.tip('xlm', 10)
+          await w.settle('xlm')
+          await w.claim('xlm', BigInt(400_000))
+          const right = await w.row()
+          for (const token of ['', USDC_SAC])
+            for (const field of [
+              'tabMatchedBaseUnits',
+              'tabAheadBaseUnits',
+              'tabCollectedAppliedBaseUnits',
+            ] as const) {
+              await w.patch({ [field]: { ...right[field], [token]: units } })
+              await w.recount()
+              const row = await w.row()
+              expect(maps(row)).toEqual(maps(right))
+              expect(row.tabCollectedCents).toBe(right.tabCollectedCents)
+            }
+        }
+      }
+    )
+
+    it('removes the key of a token that settled and was never collected', async () => {
+      const w = await mixed()
+      await w.claim('xlm', await w.net('xlm'))
+      await w.recount()
+      const units = (await w.net('xlm')).toString()
+      expect(maps(await w.row())).toEqual([
+        { [XLM_SAC]: units },
+        { [XLM_SAC]: '0' },
+        { [XLM_SAC]: units },
+      ])
+    })
+
+    it('keeps a token with collects, also with one contract, and the own token at 0', async () => {
+      const w = await mixed()
+      await w.claim('usdc', BigInt(2_000_000))
+      await w.recount()
+      const want = [
+        { [XLM_SAC]: '0', [USDC_SAC]: '2000000' },
+        { [XLM_SAC]: '0', [USDC_SAC]: '0' },
+        { [XLM_SAC]: '0', [USDC_SAC]: '2000000' },
+      ]
+      expect(maps(await w.row())).toEqual(want)
+      expect(split(await w.row()).usdc).toEqual({
+        earned: 29.25,
+        collected: 20,
+      })
+      vi.stubEnv('BALANCE_CONTRACTS', '')
+      await w.recount()
+      expect(maps(await w.row())).toEqual(want)
+      expect(split(await w.row()).usdc).toEqual({
+        earned: 29.25,
+        collected: 20,
+      })
     })
   })
 
-  // The one stored figure that differs from before the split with one
-  // contract. Each corrected token then wrote the one total, so the last one,
+  // Cents that differ from before the split with one contract. Each corrected token then wrote the one total, so the last one,
   // here the token with no claim record, left it at 0.
   it('a correction with one contract keeps the cents of a token that is not configured apart', async () => {
     const w = await world(['xlm'])
@@ -1336,8 +1412,16 @@ describe('a recount', () => {
 })
 
 describe('the count of rows that name another token', () => {
-  const count = (w: World) =>
+  const answer = (w: World) =>
     w.t.query(internal.balanceBackfill.otherTokenRows, {})
+  /** The two numbers; the ids have a test of their own. */
+  async function count(w: World) {
+    const got = await answer(w)
+    if (got === 'NO_PRIMARY_TOKEN') return got
+    expect(got.withUnitsRows).toHaveLength(Math.min(got.withUnits, 20))
+    expect(got.withZeroOnlyRows).toHaveLength(Math.min(got.withZeroOnly, 20))
+    return { withUnits: got.withUnits, withZeroOnly: got.withZeroOnly }
+  }
   async function oneContract() {
     const w = await world(['xlm'])
     await w.tip('xlm', 10)
@@ -1397,6 +1481,35 @@ describe('the count of rows that name another token', () => {
     expect(await count(w)).toEqual({ withUnits: 1, withZeroOnly: 2 })
   })
 
+  it('gives the ids of 20 rows of each kind at most, and nothing else of a row', async () => {
+    const w = await oneContract()
+    const ids = await w.t.run(async (ctx) => {
+      const { _id, _creationTime, ...row } = (await ctx.db
+        .query('authorEarnings')
+        .first())!
+      void [_id, _creationTime]
+      const made = { units: [] as string[], zeros: [] as string[] }
+      for (let i = 0; i < 21; i += 1)
+        for (const [kind, units] of [
+          ['units', '7'],
+          ['zeros', '0'],
+        ] as const)
+          made[kind].push(
+            await ctx.db.insert('authorEarnings', {
+              ...row,
+              pendingBaseUnits: { [USDC_SAC]: units },
+            })
+          )
+      return made
+    })
+    expect(await answer(w)).toStrictEqual({
+      withUnits: 21,
+      withZeroOnly: 21,
+      withUnitsRows: ids.units.slice(0, 20),
+      withZeroOnlyRows: ids.zeros.slice(0, 20),
+    })
+  })
+
   it('finds nothing in a wallet tip of another token', async () => {
     const w = await oneContract()
     await w.t.run(async (ctx) => {
@@ -1435,7 +1548,7 @@ describe('the count of rows that name another token', () => {
     expect(await count(w)).toEqual({ withUnits: 0, withZeroOnly: 0 })
   })
 
-  it('finds the empty key that an earlier recount with no token setting left, and a recount now keeps it', async () => {
+  it('finds the empty key that an earlier recount with no token setting left, and one recount clears it', async () => {
     const w = await oneContract()
     const right = await w.row()
     // That recount took the empty key for the token: no cents collected, and
@@ -1449,18 +1562,18 @@ describe('the count of rows that name another token', () => {
         '': value,
       },
     })
-    await w.patch(empty('5'))
-    expect(await count(w)).toEqual({ withUnits: 1, withZeroOnly: 0 })
-    await w.patch(empty('0'))
-    expect(await count(w)).toEqual({ withUnits: 0, withZeroOnly: 1 })
-    await w.recount()
-    const row = await w.row()
-    expect(row.tabCollectedCents).toBe(right.tabCollectedCents)
-    expect(row.tabMatchedBaseUnits).toEqual({
-      ...right.tabMatchedBaseUnits,
-      '': '0',
-    })
-    expect(await count(w)).toEqual({ withUnits: 0, withZeroOnly: 1 })
+    for (const [units, found] of [
+      ['5', { withUnits: 1, withZeroOnly: 0 }],
+      ['0', { withUnits: 0, withZeroOnly: 1 }],
+    ] as const) {
+      await w.patch(empty(units))
+      expect(await count(w)).toEqual(found)
+      await w.recount()
+      expect(await count(w)).toEqual({ withUnits: 0, withZeroOnly: 0 })
+      const row = await w.row()
+      expect(row.tabCollectedCents).toBe(right.tabCollectedCents)
+      expect(row.tabMatchedBaseUnits).toEqual(right.tabMatchedBaseUnits)
+    }
   })
 
   it('compares with no token on a deployment with no contract of its own', async () => {

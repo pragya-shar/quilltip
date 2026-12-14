@@ -21,6 +21,9 @@
  * writers, 0 when there is none, and the first of them. Rebuild the lifetime
  * totals, then run this again. The line is a diagnostic: 0 does not prove
  * that the cents of every row are split right.
+ *
+ * With no balance contract of the deployment's own, `start` answers
+ * `NO_PRIMARY_TOKEN`, and nothing is recounted.
  */
 import { v, type Infer } from 'convex/values'
 import { internal } from './_generated/api'
@@ -49,11 +52,14 @@ const left = v.object({ count: v.number(), users: v.array(v.id('users')) })
 type Left = Infer<typeof left>
 /** Writers the log line names, at most. */
 const LEFT_NAMED = 50
+/** Rows of each kind `otherTokenRows` names, at most. */
+const ROWS_NAMED = 20
 
 /**
  * How many earnings rows name a token other than the primary one in the units
  * of balance tips: `withUnits` with units of it, `withZeroOnly` with its key
- * at zero alone. Both must be 0 before `BALANCE_CONTRACTS` is first set
+ * at zero alone, and the ids of the first rows of each. Both numbers must be
+ * 0 before `BALANCE_CONTRACTS` is first set
  * (`docs/operations/chain-runbook.md`). Read only. It reads every row in one
  * transaction, so past the read limit it fails and never counts short.
  *
@@ -62,26 +68,46 @@ const LEFT_NAMED = 50
 export const otherTokenRows = internalQuery({
   args: {},
   returns: v.union(
-    v.object({ withUnits: v.number(), withZeroOnly: v.number() }),
+    v.object({
+      withUnits: v.number(),
+      withZeroOnly: v.number(),
+      withUnitsRows: v.array(v.id('authorEarnings')),
+      withZeroOnlyRows: v.array(v.id('authorEarnings')),
+    }),
     // No balance contract of its own: no token to compare with.
     v.literal('NO_PRIMARY_TOKEN')
   ),
   handler: async (ctx) => {
     const primary = primaryToken()
     if (primary === null) return 'NO_PRIMARY_TOKEN' as const
-    const count = { units: 0, zeros: 0, none: 0 }
-    for await (const row of ctx.db.query('authorEarnings'))
-      count[otherTokenUnits(row, primary)] += 1
-    return { withUnits: count.units, withZeroOnly: count.zeros }
+    const count = { units: 0, zeros: 0 }
+    const rows = {
+      units: [] as Id<'authorEarnings'>[],
+      zeros: [] as Id<'authorEarnings'>[],
+    }
+    for await (const row of ctx.db.query('authorEarnings')) {
+      const kind = otherTokenUnits(row, primary)
+      if (kind === 'none') continue
+      count[kind] += 1
+      if (rows[kind].length < ROWS_NAMED) rows[kind].push(row._id)
+    }
+    return {
+      withUnits: count.units,
+      withZeroOnly: count.zeros,
+      withUnitsRows: rows.units,
+      withZeroOnlyRows: rows.zeros,
+    }
   },
 })
 
 export const start = internalMutation({
   args: {},
   handler: async (ctx) => {
+    if (primaryToken() === null) return 'NO_PRIMARY_TOKEN' as const
     await ctx.scheduler.runAfter(0, internal.balanceBackfill.readers, {
       cursor: null,
     })
+    return null
   },
 })
 

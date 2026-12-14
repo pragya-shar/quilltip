@@ -760,11 +760,33 @@ bunx convex run balanceBackfill:otherTokenRows '{}'
 ```
 
 `withUnits` is the number of rows with units of another token in balance tips,
-and `withZeroOnly` the number of rows that name one at zero alone. Set the list
-only when both are 0. From then on every payment in a second token that is
-worth any cents writes its part, so no row from before the split can appear.
-`NO_PRIMARY_TOKEN` means that the deployment has no `TAB_CONTRACT_ID`, and then
-no list is valid.
+and `withZeroOnly` the number of rows that name one at zero alone.
+`withUnitsRows` and `withZeroOnlyRows` give the ids of the first 20
+`authorEarnings` rows of each kind. Set the list only when both counts are 0.
+From then on every payment in a second token that is worth any cents writes its
+part, so no row from before the split can appear. `NO_PRIMARY_TOKEN` means that
+the deployment has no `TAB_CONTRACT_ID`, and then no list is valid.
+
+To clear a count above 0:
+
+1. Run the recount. It goes over every writer, so it needs no row id:
+
+   ```bash
+   bunx convex run balanceBackfill:start '{}'
+   ```
+
+   `NO_PRIMARY_TOKEN` means that it recounted nothing. Set `TAB_CONTRACT_ID`
+   first.
+
+2. Wait until no `balanceBackfill` function is scheduled any more.
+3. Count again. Both numbers must now be 0.
+
+The recount removes a token with no collected units from
+`tabMatchedBaseUnits`, `tabAheadBaseUnits` and `tabCollectedAppliedBaseUnits`.
+A row that the second count still gives names another token in
+`tabSettledBaseUnits`, `collectedBaseUnits` or `pendingBaseUnits`, or its
+writer has no tab tip. No recount clears that row. Do not set the list: read
+the row by its id, and find the tip or claim that the units are from.
 
 `earningsTotalsBackfill:dryRun` compares the earned split of a row only, and
 `balanceBackfill:start` has no dry run.

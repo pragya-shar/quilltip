@@ -652,13 +652,28 @@ describe('with two balance contracts, each token is ready on its own', () => {
   it('settings that point each token at the other’s contract leave no token ready', () => {
     // The contracts say truthfully what they hold; the settings are swapped.
     const swapped = {
-      ...base,
+      ...one,
+      TAB_CONTRACT_ID: TAB_USDC,
       BALANCE_CONTRACTS: `usdc:${TAB_XLM},xlm:${TAB_USDC}`,
     }
     expect(byToken(swapped, [usdcState(), xlmState()])).toEqual({
       usdc: ['token_mismatch'],
       xlm: ['token_mismatch'],
     })
+  })
+
+  it('a list with no contract of the deployment’s own gives no readiness', () => {
+    const listOnly = {
+      ...base,
+      BALANCE_CONTRACTS: `usdc:${TAB_XLM},xlm:${TAB_USDC}`,
+    }
+    expect(() =>
+      readinessByToken(listOnly, [usdcState(), xlmState()])
+    ).toThrowError(
+      expect.objectContaining({
+        data: expect.objectContaining({ code: 'CHAIN_CONFIG_INVALID' }),
+      })
+    )
   })
 
   it('what stops every token stops each one', () => {
