@@ -4699,7 +4699,7 @@
       ]
     },
     "settle: an open transaction of another contract that has landed": {
-      "start": "3d5340364f5feeef",
+      "start": "6c3f9172722af732",
       "runs": [
         {
           "result": {
@@ -4726,16 +4726,16 @@
             "getHealth @62000",
             "getTransaction @62000"
           ],
-          "logs": [
-            "error TAB_SETTLER_PAIR_PARKED",
-            "error TAB_SETTLER_PAIR_PARKED"
-          ],
+          "logs": ["error TAB_SETTLER_PAIR_PARKED"],
           "rows": [
+            "authorEarnings: earnedBaseUnits pendingBaseUnits updatedAt",
+            "tabAccounts: outstanding settledUnindexed settledUnindexedSince updatedAt",
+            "tabSessionKeys: spentOnChain updatedAt",
             "tabSettlements: ledger settled skipped status updatedAt, added",
-            "tabVouchers: lastSkipReason parked settleQueue settlementId updatedAt, lastSkipReason parked settleQueue updatedAt",
+            "tabVouchers: lastSkipReason parked settleQueue settlementId updatedAt, earnedNet indexedPaid oldestUnsettledAt paidLedger paidOnChain pendingNet settleQueue unsettled updatedAt",
             "chainLeases: added"
           ],
-          "digest": "4bba14ba5d9177e0"
+          "digest": "11ae7ab5d71daae5"
         },
         {
           "result": {
@@ -4749,10 +4749,558 @@
               "swept": 0
             }
           },
-          "rpc": ["getHealth @62000", "server getAccountEntry @62000"],
+          "rpc": ["getHealth @122000", "server getAccountEntry @122000"],
           "logs": [],
-          "rows": ["chainLeases: holder"],
-          "digest": "9646caacf70c2685"
+          "rows": ["chainLeases: holder lastOkAt"],
+          "digest": "7ded9d2597bdd6b8"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 0,
+              "settled": 0,
+              "status": "nothing_due",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @182000", "server getAccountEntry @182000"],
+          "logs": [],
+          "rows": ["chainLeases: holder lastOkAt"],
+          "digest": "d5a481ac3ff455a1"
+        }
+      ]
+    },
+    "settle: a record of another contract that was never sent": {
+      "start": "d3698d19fabc6aac",
+      "runs": [
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 1,
+              "settled": 1,
+              "settlementId": "000000000000010033tabSettlements",
+              "status": "confirmed",
+              "submitted": 1,
+              "swept": 0
+            }
+          },
+          "rpc": [
+            "getHealth @60000",
+            "server getAccountEntry @60000",
+            "server getAccount @60000",
+            "server simulateTransaction @60000",
+            "server getAccount @60000",
+            "server simulateTransaction @60000",
+            "server sendTransaction @60000",
+            "getHealth @62000",
+            "getTransaction @62000"
+          ],
+          "logs": [],
+          "rows": [
+            "authorEarnings: earnedBaseUnits pendingBaseUnits updatedAt",
+            "tabAccounts: outstanding settledUnindexed settledUnindexedSince updatedAt",
+            "tabSessionKeys: spentOnChain updatedAt",
+            "tabSettlements: lastError status updatedAt, added",
+            "tabVouchers: settleQueue settlementId updatedAt, earnedNet indexedPaid oldestUnsettledAt paidLedger paidOnChain pendingNet settleQueue unsettled updatedAt",
+            "chainLeases: added"
+          ],
+          "digest": "f8fa6785a75b9200"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 0,
+              "settled": 0,
+              "status": "nothing_due",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @122000", "server getAccountEntry @122000"],
+          "logs": [],
+          "rows": ["chainLeases: holder lastOkAt"],
+          "digest": "7ded9d2597bdd6b8"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 0,
+              "settled": 0,
+              "status": "nothing_due",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @182000", "server getAccountEntry @182000"],
+          "logs": [],
+          "rows": ["chainLeases: holder lastOkAt"],
+          "digest": "d5a481ac3ff455a1"
+        }
+      ]
+    },
+    "settle: an open transaction of another contract past its time": {
+      "start": "0a56a9b40a104343",
+      "runs": [
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 1,
+              "settled": 1,
+              "settlementId": "000000000000010033tabSettlements",
+              "status": "confirmed",
+              "submitted": 1,
+              "swept": 0
+            }
+          },
+          "rpc": [
+            "getHealth @60000",
+            "getTransaction @60000",
+            "server getAccountEntry @60000",
+            "server getAccount @60000",
+            "server simulateTransaction @60000",
+            "server getAccount @60000",
+            "server simulateTransaction @60000",
+            "server sendTransaction @60000",
+            "getHealth @62000",
+            "getTransaction @62000"
+          ],
+          "logs": [],
+          "rows": [
+            "authorEarnings: earnedBaseUnits pendingBaseUnits updatedAt",
+            "tabAccounts: outstanding settledUnindexed settledUnindexedSince updatedAt",
+            "tabSessionKeys: spentOnChain updatedAt",
+            "tabSettlements: lastError status updatedAt, added",
+            "tabVouchers: settleQueue settlementId updatedAt, earnedNet indexedPaid oldestUnsettledAt paidLedger paidOnChain pendingNet settleQueue unsettled updatedAt",
+            "chainLeases: added"
+          ],
+          "digest": "ea3c167113fa78f9"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 0,
+              "settled": 0,
+              "status": "nothing_due",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @122000", "server getAccountEntry @122000"],
+          "logs": [],
+          "rows": ["chainLeases: holder lastOkAt"],
+          "digest": "7ded9d2597bdd6b8"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 0,
+              "settled": 0,
+              "status": "nothing_due",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @182000", "server getAccountEntry @182000"],
+          "logs": [],
+          "rows": ["chainLeases: holder lastOkAt"],
+          "digest": "d5a481ac3ff455a1"
+        }
+      ]
+    },
+    "settle: one past its time that has landed": {
+      "start": "0a56a9b40a104343",
+      "runs": [
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 1,
+              "settled": 1,
+              "settlementId": "000000000000010033tabSettlements",
+              "status": "confirmed",
+              "submitted": 1,
+              "swept": 0
+            }
+          },
+          "rpc": [
+            "getHealth @60000",
+            "getTransaction @60000",
+            "server getAccountEntry @60000",
+            "server getAccount @60000",
+            "server simulateTransaction @60000",
+            "server getAccount @60000",
+            "server simulateTransaction @60000",
+            "server sendTransaction @60000",
+            "getHealth @62000",
+            "getTransaction @62000"
+          ],
+          "logs": ["error TAB_SETTLER_PAIR_PARKED"],
+          "rows": [
+            "authorEarnings: earnedBaseUnits pendingBaseUnits updatedAt",
+            "tabAccounts: outstanding settledUnindexed settledUnindexedSince updatedAt",
+            "tabSessionKeys: spentOnChain updatedAt",
+            "tabSettlements: ledger settled skipped status updatedAt, added",
+            "tabVouchers: lastSkipReason parked settleQueue settlementId updatedAt, earnedNet indexedPaid oldestUnsettledAt paidLedger paidOnChain pendingNet settleQueue unsettled updatedAt",
+            "chainLeases: added"
+          ],
+          "digest": "11ae7ab5d71daae5"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 0,
+              "settled": 0,
+              "status": "nothing_due",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @122000", "server getAccountEntry @122000"],
+          "logs": [],
+          "rows": ["chainLeases: holder lastOkAt"],
+          "digest": "7ded9d2597bdd6b8"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 0,
+              "settled": 0,
+              "status": "nothing_due",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @182000", "server getAccountEntry @182000"],
+          "logs": [],
+          "rows": ["chainLeases: holder lastOkAt"],
+          "digest": "d5a481ac3ff455a1"
+        }
+      ]
+    },
+    "settle: one past its time whose lookup fails": {
+      "start": "0a56a9b40a104343",
+      "runs": [
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 1,
+              "settled": 0,
+              "settlementId": "000000000000010031tabSettlements",
+              "status": "pending",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @60000", "getTransaction @60000"],
+          "logs": [],
+          "rows": [
+            "tabSettlements: attempts lastError updatedAt",
+            "chainLeases: added"
+          ],
+          "digest": "e462a6a0d88da701"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 1,
+              "settled": 0,
+              "settlementId": "000000000000010031tabSettlements",
+              "status": "pending",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @120000", "getTransaction @120000"],
+          "logs": [],
+          "rows": [
+            "chainLeases: holder lastOkAt",
+            "tabSettlements: attempts updatedAt"
+          ],
+          "digest": "1a01b90b40678cf6"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 1,
+              "settled": 0,
+              "settlementId": "000000000000010031tabSettlements",
+              "status": "pending",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @180000", "getTransaction @180000"],
+          "logs": [],
+          "rows": [
+            "chainLeases: holder lastOkAt",
+            "tabSettlements: attempts updatedAt"
+          ],
+          "digest": "384e4a4a93c01142"
+        }
+      ]
+    },
+    "settle: one past its time that names no contract": {
+      "start": "9cbc54aa94d742b0",
+      "runs": [
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 1,
+              "settled": 1,
+              "settlementId": "000000000000010033tabSettlements",
+              "status": "confirmed",
+              "submitted": 1,
+              "swept": 0
+            }
+          },
+          "rpc": [
+            "getHealth @60000",
+            "getTransaction @60000",
+            "server getAccountEntry @60000",
+            "server getAccount @60000",
+            "server simulateTransaction @60000",
+            "server getAccount @60000",
+            "server simulateTransaction @60000",
+            "server sendTransaction @60000",
+            "getHealth @62000",
+            "getTransaction @62000"
+          ],
+          "logs": [],
+          "rows": [
+            "authorEarnings: earnedBaseUnits pendingBaseUnits updatedAt",
+            "tabAccounts: outstanding settledUnindexed settledUnindexedSince updatedAt",
+            "tabSessionKeys: spentOnChain updatedAt",
+            "tabSettlements: lastError status updatedAt, added",
+            "tabVouchers: settleQueue settlementId updatedAt, earnedNet indexedPaid oldestUnsettledAt paidLedger paidOnChain pendingNet settleQueue unsettled updatedAt",
+            "chainLeases: added"
+          ],
+          "digest": "ea3c167113fa78f9"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 0,
+              "settled": 0,
+              "status": "nothing_due",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @122000", "server getAccountEntry @122000"],
+          "logs": [],
+          "rows": ["chainLeases: holder lastOkAt"],
+          "digest": "7ded9d2597bdd6b8"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 0,
+              "settled": 0,
+              "status": "nothing_due",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @182000", "server getAccountEntry @182000"],
+          "logs": [],
+          "rows": ["chainLeases: holder lastOkAt"],
+          "digest": "d5a481ac3ff455a1"
+        }
+      ]
+    },
+    "settle: a reader with an account in each of two contracts": {
+      "start": "b1281d78bf06ebee",
+      "runs": [
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 0,
+              "settled": 1,
+              "settlementId": "000000000000010032tabSettlements",
+              "status": "confirmed",
+              "submitted": 1,
+              "swept": 0
+            }
+          },
+          "rpc": [
+            "getHealth @60000",
+            "server getAccountEntry @60000",
+            "server getAccount @60000",
+            "server simulateTransaction @60000",
+            "server getAccount @60000",
+            "server simulateTransaction @60000",
+            "server sendTransaction @60000",
+            "getHealth @62000",
+            "getTransaction @62000"
+          ],
+          "logs": ["error TAB_SETTLER_PAIR_PARKED"],
+          "rows": [
+            "tabVouchers: lastSkipReason parked settleQueue updatedAt",
+            "chainLeases: added",
+            "tabSettlements: added"
+          ],
+          "digest": "c4a33f70b1770242"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 0,
+              "settled": 0,
+              "status": "nothing_due",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @122000", "server getAccountEntry @122000"],
+          "logs": [],
+          "rows": ["chainLeases: holder lastOkAt"],
+          "digest": "9e4c47a88cbd3b12"
+        },
+        {
+          "result": {
+            "value": {
+              "rejected": 0,
+              "remainingDue": 0,
+              "resumed": 0,
+              "settled": 0,
+              "status": "nothing_due",
+              "submitted": 0,
+              "swept": 0
+            }
+          },
+          "rpc": ["getHealth @182000", "server getAccountEntry @182000"],
+          "logs": [],
+          "rows": ["chainLeases: holder lastOkAt"],
+          "digest": "6455c1514d8f6c8a"
+        }
+      ]
+    },
+    "reconcile: a fenced account of another contract": {
+      "start": "f272a59113ba8049",
+      "runs": [
+        {
+          "result": {
+            "value": [
+              {
+                "autoTries": 1,
+                "eventId": null,
+                "fence": "backfill",
+                "ledger": null,
+                "readerAddress": "GAFVCOWZWSJEAFOKBEBO2B4QITJ2YXN6YIYG6BUURQINVDVW4OPS3OL6",
+                "since": 1796212800000,
+                "status": "OPEN",
+                "tabAccountId": "000000000000000010012tabAccounts"
+              },
+              {
+                "autoTries": 1,
+                "eventId": null,
+                "fence": "backfill",
+                "ledger": null,
+                "readerAddress": "GAUYU4DZLNPZCGELFPLTR5USHTZT6UMXEORQRSFWFEGG7PARTYAKIUQ7",
+                "since": 1796212800000,
+                "status": "OPEN",
+                "tabAccountId": "000000000000000010029tabAccounts"
+              }
+            ]
+          },
+          "rpc": [],
+          "logs": [],
+          "rows": [],
+          "digest": "96f4d092e10b7deb"
+        },
+        {
+          "result": {
+            "value": {
+              "off": false,
+              "started": [
+                "GAFVCOWZWSJEAFOKBEBO2B4QITJ2YXN6YIYG6BUURQINVDVW4OPS3OL6",
+                "GAUYU4DZLNPZCGELFPLTR5USHTZT6UMXEORQRSFWFEGG7PARTYAKIUQ7"
+              ]
+            }
+          },
+          "rpc": [],
+          "logs": [],
+          "rows": [
+            "tabAccounts: orderFence, orderFence",
+            "scheduled: added, added"
+          ],
+          "digest": "90f35ccd32dd9ed9"
+        },
+        {
+          "result": {},
+          "rpc": [
+            "simulateTransaction @60001",
+            "simulateTransaction @60001",
+            "simulateTransaction @60001",
+            "simulateTransaction @60001",
+            "simulateTransaction @60001",
+            "simulateTransaction @60001",
+            "simulateTransaction @60001",
+            "simulateTransaction @60001",
+            "simulateTransaction @60001",
+            "simulateTransaction @60001",
+            "simulateTransaction @60001",
+            "simulateTransaction @60001"
+          ],
+          "logs": [
+            "error CHAIN_TAB_PRE_GRANT_WASM_STALE",
+            "error CHAIN_TAB_PRE_GRANT_WASM_STALE",
+            "info CHAIN_TAB_RESERVE_RELEASED",
+            "log \"tabReconcile… 2a122892d0e8fb4b (514)\"",
+            "info CHAIN_TAB_RESERVE_RELEASED",
+            "log \"tabReconcile… c8ec2d1b6d6505a3 (514)\""
+          ],
+          "rows": [
+            "scheduled: state, state",
+            "tabAccounts: balanceEventId gift giftEventId lastEventId orderFence updatedAt, balanceEventId gift giftEventId lastEventId orderFence updatedAt",
+            "tabReserveReleases: added, added"
+          ],
+          "digest": "e1f315c6e7403aa4"
+        },
+        {
+          "result": {
+            "value": []
+          },
+          "rpc": [],
+          "logs": [],
+          "rows": [],
+          "digest": "d02c12fcdc3db027"
         }
       ]
     }

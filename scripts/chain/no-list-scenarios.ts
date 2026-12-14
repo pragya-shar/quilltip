@@ -238,6 +238,8 @@ function network(t: T) {
     stuck: false,
     /** Writers whose voucher fails the simulation. */
     poisoned: new Set<string>(),
+    /** Transactions whose lookup fails, each time. */
+    unanswered: new Set<string>(),
     landed: new Map<string, { status: string; events: string[] }>(),
     asked: 0,
   }
@@ -342,7 +344,10 @@ function network(t: T) {
           ? { ...params, view: viewCall(params.transaction).method }
           : params
       )
-      if (faulty && net.fault!.kind === 'fail')
+      if (
+        (faulty && net.fault!.kind === 'fail') ||
+        (method === 'getTransaction' && net.unanswered.has(params.hash))
+      )
         return { ok: false, status: 503, json: async () => ({}) }
       if (faulty)
         await new Promise<void>((resolve, reject) => {
@@ -980,12 +985,107 @@ const SINGLE: Record<string, () => Promise<Trace>> = {
     ),
 }
 
-/** The three cases in which the code differs on purpose. */
+/** The populations for which the code differs on purpose. */
 export const CHANGED = {
   selection: 'settle: rows of an older epoch fill the ranges of the selection',
   parked: 'settle: due parked rows of an older epoch fill the range',
-  foreign: 'settle: an open transaction of another contract that has landed',
+  landed: 'settle: an open transaction of another contract that has landed',
+  neverSent: 'settle: a record of another contract that was never sent',
+  outlived: 'settle: an open transaction of another contract past its time',
+  outlivedLanded: 'settle: one past its time that has landed',
+  outlivedUnanswered: 'settle: one past its time whose lookup fails',
+  outlivedUnnamed: 'settle: one past its time that names no contract',
+  twoAccounts: 'settle: a reader with an account in each of two contracts',
+  fence: 'reconcile: a fenced account of another contract',
 } as const
+
+/** Those in which a run stores the end of a hold (`holdEndedAt`). */
+export const OUTLIVED: readonly string[] = [
+  CHANGED.outlived,
+  CHANGED.outlivedLanded,
+  CHANGED.outlivedUnanswered,
+  CHANGED.outlivedUnnamed,
+]
+
+const strip = <R extends { _id: unknown; _creationTime: number }>({
+  _id,
+  _creationTime,
+  ...row
+}: R) => row
+
+/**
+ * The first pair of `twoTips` moves to another contract, with the account it
+ * is in, and the second one gets an account of the run's own contract.
+ * `reader` is the one of the account that moved.
+ */
+const movedPair = (
+  t: T,
+  reader: string,
+  over: Partial<Doc<'tabVouchers'>> = {}
+) =>
+  run(t, async ({ db }) => {
+    const [first, second] = await db.query('tabVouchers').collect()
+    const account = (await db.get(first!.tabAccountId))!
+    const key = (await db.query('tabSessionKeys').first())!
+    const tabAccountId = await db.insert('tabAccounts', strip(account))
+    await db.insert('tabSessionKeys', { ...strip(key), tabAccountId })
+    await db.patch(second!._id, { tabAccountId })
+    const of = { tabContractId: OTHER_CONTRACT, readerAddress: reader }
+    await db.patch(account._id, of)
+    await db.patch(first!._id, { ...of, ...over })
+    return first!
+  })
+
+const ELSEWHERE = 'ee'.repeat(32)
+
+/**
+ * Three runs that find a settlement of another contract open, of another
+ * reader's pair, with a due pair of their own beside it. Its time ends
+ * `seconds` after the first run starts.
+ */
+const openElsewhere =
+  (
+    of: { seconds: number; sent?: boolean; named?: boolean },
+    before: (net: Net) => unknown = () => {}
+  ) =>
+  () =>
+    traced(
+      async (t) => {
+        await twoTips(t)
+        const pair = await movedPair(t, AUTHOR)
+        const { sent = true, named = true } = of
+        await run(t, async ({ db }) => {
+          const settlementId = await db.insert('tabSettlements', {
+            network: 'TESTNET',
+            chainEpoch: EPOCH,
+            ...(named ? { tabContractId: OTHER_CONTRACT } : {}),
+            submitter: 'localKey',
+            ...(sent
+              ? {
+                  reference: ELSEWHERE,
+                  txHash: ELSEWHERE,
+                  envelopeXdr: 'AAAA',
+                }
+              : {}),
+            maxTime: Math.floor(Date.now() / 1000) + of.seconds,
+            voucherIds: [pair._id],
+            cumulatives: [pair.cumulative],
+            gross: '0',
+            fee: '0',
+            status: sent ? 'SUBMITTED' : 'PREPARED',
+            attempts: 0,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          })
+          await db.patch(pair._id, { settleQueue: 'inflight', settlementId })
+        })
+      },
+      async (world) => {
+        await before(world.net)
+        await threeRuns(world)
+      }
+    )
+const lands = (net: Net) => net.land(ELSEWHERE)
 
 const DIFFERENT: Record<
   (typeof CHANGED)[keyof typeof CHANGED],
@@ -1024,55 +1124,40 @@ const DIFFERENT: Record<
         )
       }
     ),
-  [CHANGED.foreign]: () =>
-    traced(twoTips, async (world) => {
-      const { t, net } = world
-      const hash = 'ee'.repeat(32)
-      await run(t, async ({ db }) => {
-        const [first, second] = await db.query('tabVouchers').collect()
-        const settlementId = await db.insert('tabSettlements', {
-          network: 'TESTNET',
-          chainEpoch: EPOCH,
-          tabContractId: OTHER_CONTRACT,
-          submitter: 'localKey',
-          reference: hash,
-          txHash: hash,
-          envelopeXdr: 'AAAA',
-          maxTime: Math.floor(Date.now() / 1000) + 60,
-          voucherIds: [first!._id],
-          cumulatives: [first!.cumulative],
-          gross: '0',
-          fee: '0',
-          status: 'SUBMITTED',
-          attempts: 0,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        })
-        await db.patch(first!._id, {
-          tabContractId: OTHER_CONTRACT,
-          settleQueue: 'inflight',
-          settlementId,
-        })
-        await db.patch(first!.tabAccountId, { tabContractId: OTHER_CONTRACT })
-        // The pair that is due is in an account of the run's own contract.
-        const account = (await db.get(second!.tabAccountId))!
-        const key = (await db.query('tabSessionKeys').first())!
-        const strip = <R extends { _id: unknown; _creationTime: number }>({
-          _id,
-          _creationTime,
-          ...row
-        }: R) => row
-        const tabAccountId = await db.insert('tabAccounts', {
-          ...strip(account),
-          tabContractId: TAB,
-        })
-        await db.insert('tabSessionKeys', { ...strip(key), tabAccountId })
-        await db.patch(second!._id, { tabAccountId })
+  [CHANGED.landed]: openElsewhere({ seconds: 60 }, lands),
+  [CHANGED.neverSent]: openElsewhere({ seconds: -100, sent: false }),
+  [CHANGED.outlived]: openElsewhere({ seconds: -100 }),
+  [CHANGED.outlivedLanded]: openElsewhere({ seconds: -100 }, lands),
+  [CHANGED.outlivedUnanswered]: openElsewhere({ seconds: -100 }, (net) =>
+    net.unanswered.add(ELSEWHERE)
+  ),
+  [CHANGED.outlivedUnnamed]: openElsewhere({ seconds: -100, named: false }),
+  [CHANGED.twoAccounts]: () =>
+    traced(async (t) => {
+      await twoTips(t)
+      const [pair] = await vouchers(t)
+      await movedPair(t, READER, {
+        paidOnChain: pair!.cumulative,
+        settleQueue: 'done',
+        unsettled: false,
       })
-      await net.land(hash)
-      await world.job(settle(world))
-      await world.job(settle(world))
-    }),
+    }, threeRuns),
+  [CHANGED.fence]: () =>
+    traced(
+      async (t) => {
+        await fenced({ autoTries: 1, autoAt: T0 - 900, autoDue: T0 - 5 })(t)
+        await movedPair(t, AUTHOR)
+      },
+      async ({ t, job }) => {
+        const { reconcileFenced, listReconcileRequired } =
+          internal.chain.tabReconcile
+        vi.stubEnv('TAB_FENCE_AUTO_RECONCILE', 'on')
+        await job(() => t.query(listReconcileRequired, {}))
+        await job(() => t.mutation(reconcileFenced, {}))
+        await job(() => t.finishAllScheduledFunctions(vi.runAllTimers))
+        await job(() => t.query(listReconcileRequired, {}))
+      }
+    ),
 }
 
 /** Every scenario by name. */
