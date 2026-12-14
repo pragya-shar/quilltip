@@ -1230,6 +1230,38 @@ is not in `TAB_CONTRACT_ID`: `listReconcileRequired`, `listStaleReserves` and
 `getStaleReserves` of `chain/tabReconcile`. `/ops/chain` uses the last one and
 does not show that name.
 
+### Before the first settler run
+
+The first deploy of this code to a deployment that holds data goes with
+settlement off, so that the cases above are counted before a run acts on them:
+
+1. Set `SETTLEMENT_ENABLED` to `false`, and wait until the settler run in
+   progress has ended. Withdrawals wait too.
+2. Deploy.
+3. Read the four counts. They come from one transaction and hold no address, id
+   or amount:
+
+   ```bash
+   bunx convex run windowCounts:otherContracts '{}'
+   ```
+
+   | Count                       | Rows                                                                                                                            | What they change in the first runs (the cases above)                                                                  |
+   | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+   | `openSettlements`           | Signed settlements with no result yet, of a contract that is not `TAB_CONTRACT_ID`                                              | Cases 3 and 4                                                                                                         |
+   | `readersInSeveralContracts` | Readers with accounts in more than one contract in one chain epoch                                                              | Case 5                                                                                                                |
+   | `fencedAccounts`            | Fenced accounts of a contract that is not `TAB_CONTRACT_ID`                                                                     | Case 6                                                                                                                |
+   | `openPairs`                 | Pairs with an unpaid amount that can still be settled, of another chain epoch or of another contract than the two settings name | Cases 1 and 2: receipts of `TAB_CONTRACT_ID` that waited behind these pairs can be paid. The pairs themselves are not |
+
+4. With four zeros, turn settlement on. With any other number, decide first what
+   the first runs will do: a payment of receipts that waited is then expected,
+   and not a fault.
+
+`COUNT_LIMIT`, or an error of Convex about a read limit, means that a table has
+more rows than one transaction can read. No number is given: the counts are
+unknown, not zero, and a second call fails in the same way. Leave settlement
+off. Count the rows of that table by the same rules in a private export of the
+deployment, or roll back ("Before a rollback").
+
 ## Testnet reset
 
 Detection: the ledger sequence dropped below the highest ledger recorded for

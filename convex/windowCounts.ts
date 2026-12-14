@@ -12,9 +12,14 @@
  * documents, well below a function's document-read limit (16,384), so it
  * answers on a busy day too. The scheduled-jobs table is read separately and
  * kept small: see `SCHEDULED_READ`.
+ *
+ * `windowCounts:otherContracts` is a second read, for the time between a
+ * deploy and the first settler run after it.
  */
-import { v } from 'convex/values'
+import { ConvexError, v } from 'convex/values'
 import { internalQuery, type QueryCtx } from './_generated/server'
+import { readChainEnv } from './lib/chain/env'
+import { contractOfSettlement } from './lib/chain/tabLedger'
 import { daySpent, utcDay } from './sponsorStore'
 
 /** Rows read per index range, plus one to tell a capped count. */
@@ -188,4 +193,95 @@ export const read = internalQuery({
       },
     }
   },
+})
+
+/**
+ * The most rows `otherContracts` reads of each of its three tables. The three
+ * together stay below a function's document-read limit.
+ */
+export const OTHER_CONTRACTS_READ = 4_000
+
+/**
+ * Counts for `otherContracts`. It reads each range whole, or fails with
+ * `COUNT_LIMIT`: a number it returns is never too low. Convex ends the call
+ * too when the rows are over its own limit in bytes.
+ */
+export async function countOtherContracts(
+  ctx: QueryCtx,
+  limit = OTHER_CONTRACTS_READ
+) {
+  const { tabContractId, chainEpoch } = readChainEnv()
+  const whole = <Row>(table: string, rows: Row[]): Row[] => {
+    if (rows.length <= limit) return rows
+    throw new ConvexError({
+      code: 'COUNT_LIMIT',
+      message: `${table} has more than ${limit} rows to read. Nothing is counted.`,
+    })
+  }
+  const submitted = whole(
+    'tabSettlements',
+    await ctx.db
+      .query('tabSettlements')
+      .withIndex('by_status', (q) => q.eq('status', 'SUBMITTED'))
+      .take(limit + 1)
+  )
+  const accounts = whole(
+    'tabAccounts',
+    await ctx.db.query('tabAccounts').take(limit + 1)
+  )
+  const unsettled = whole(
+    'tabVouchers',
+    await ctx.db
+      .query('tabVouchers')
+      .withIndex('by_due', (q) => q.eq('unsettled', true))
+      .take(limit + 1)
+  )
+
+  let openSettlements = 0
+  for (const row of submitted) {
+    if ((await contractOfSettlement(ctx, row)) !== tabContractId)
+      openSettlements++
+  }
+  // The first contract of each reader in each epoch, and the readers with
+  // another one beside it.
+  const first = new Map<string, string>()
+  const several = new Set<string>()
+  for (const a of accounts) {
+    const key = JSON.stringify([a.readerAddress, a.chainEpoch])
+    const seen = first.get(key)
+    if (seen === undefined) first.set(key, a.tabContractId)
+    else if (seen !== a.tabContractId) several.add(a.readerAddress)
+  }
+  return {
+    openSettlements,
+    readersInSeveralContracts: several.size,
+    fencedAccounts: accounts.filter(
+      (a) => a.orderFence !== undefined && a.tabContractId !== tabContractId
+    ).length,
+    openPairs: unsettled.filter(
+      (v) => v.chainEpoch !== chainEpoch || v.tabContractId !== tabContractId
+    ).length,
+  }
+}
+
+/**
+ * The rows that make a deployment with no list of balance contracts settle or
+ * reconcile otherwise than before (chain runbook, "Before the first settler
+ * run"), in one transaction (internal, read-only):
+ *
+ * - `openSettlements`: signed settlements with no result yet, of a contract
+ *   that is not `TAB_CONTRACT_ID`.
+ * - `readersInSeveralContracts`: readers with accounts in more than one
+ *   contract in one chain epoch.
+ * - `fencedAccounts`: accounts with an `orderFence` in a contract that is not
+ *   `TAB_CONTRACT_ID`, of any epoch.
+ * - `openPairs`: pairs with an unpaid amount that can still be settled, of
+ *   another epoch than `CHAIN_EPOCH` or of a contract that is not
+ *   `TAB_CONTRACT_ID`.
+ *
+ * Four numbers only: no address, id or amount leaves it.
+ */
+export const otherContracts = internalQuery({
+  args: {},
+  handler: (ctx) => countOtherContracts(ctx),
 })
