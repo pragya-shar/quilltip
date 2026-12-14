@@ -14,7 +14,7 @@ import {
   nativeToScVal,
   type rpc,
 } from '@stellar/stellar-sdk'
-import { internal } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
 import type { Doc, Id } from '../../convex/_generated/dataModel'
 import type { ActionCtx, QueryCtx } from '../../convex/_generated/server'
 import type { RpcClient } from '../../convex/lib/chain/rpc'
@@ -51,7 +51,10 @@ import {
   T0,
   TAB,
   XLM,
+  as,
   ev,
+  seed,
+  tip,
   type T,
 } from './tab-kit'
 import {
@@ -647,23 +650,81 @@ describe('the sweep of ended windows', () => {
     expect((await voucherOf(t, usdc)).state).toBe('ACTIVE')
   })
 
-  it('of XLM ends a call that the two queues of one epoch filled together', async () => {
-    const t = await deployment()
-    for (const over of [{}, older]) {
-      const pair = await addPair(t, TAB, { ...ended, voucher: over })
-      await copies(t, pair, 1)
-      await copies(t, pair, 2, { settleQueue: 'blocked' })
+  // Two from each queue: neither is at the limit, and nothing is left of it.
+  it.each([
+    ['over', 3],
+    ['exactly at', 4],
+  ])(
+    'of XLM ends a call that the two queues of one epoch filled together, %s the limit, and says that more is left',
+    async (_where, limit) => {
+      const t = await deployment()
+      for (const over of [{}, older]) {
+        const pair = await addPair(t, TAB, { ...ended, voucher: over })
+        await copies(t, pair, 1)
+        await copies(t, pair, 2, { settleQueue: 'blocked' })
+      }
+      const call = () =>
+        t.mutation(internal.tabSettlement.sweepExpired, {
+          ledger: LEDGER,
+          limit,
+        })
+      expect(await call()).toEqual({ closed: 4, more: true })
+      expect(await call()).toEqual({ closed: 4, more: true })
+      expect(await call()).toEqual({ closed: 0, more: false })
     }
-    const call = () =>
-      t.mutation(internal.tabSettlement.sweepExpired, {
-        ledger: LEDGER,
-        limit: 3,
+  )
+
+  it.each([
+    ['is listed', LIST, null],
+    ['has a stored position', '', LEDGER],
+  ])(
+    'leaves an ended pair of an older epoch of a contract that %s in what is on its way to the writer, until that epoch is voided',
+    async (_state, list, usdcLedger) => {
+      // A tip of the app, on a deployment with no list.
+      vi.stubEnv('BALANCE_CONTRACTS', '')
+      vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', 'off')
+      const t = await deployment({ usdcLedger })
+      const people = await seed(t)
+      await tip(t, people)
+      // The state after a reset of a contract that has this pair.
+      await run(t, async ({ db }) => {
+        const over = { ...older, tabContractId: USDC_TAB }
+        const pair = (await db.query('tabVouchers').first())!
+        await db.patch(pair._id, { ...over, ...ended })
+        await db.patch(pair.tabAccountId, over)
       })
-    // Two from each queue: neither is at the limit, and nothing is left of it.
-    expect(await call()).toEqual({ closed: 4, more: true })
-    expect(await call()).toEqual({ closed: 4, more: true })
-    expect(await call()).toEqual({ closed: 0, more: false })
-  })
+      vi.stubEnv('BALANCE_CONTRACTS', list)
+      const shown = async () => {
+        const mine = await as(t, people.authorId).query(api.earnings.mine, {})
+        return {
+          onItsWay: mine!.pendingCents > 0,
+          since: mine!.oldestPendingAt !== null,
+          tips: mine!.pendingCount,
+          notPaid: mine!.notPaidCount,
+        }
+      }
+      const waiting = { onItsWay: true, since: true, tips: 1, notPaid: 0 }
+      expect(await shown()).toEqual(waiting)
+      expect(await sweep(t)).toEqual({ closed: 0, more: false })
+      if (list)
+        expect(await sweep(t, USDC_TAB)).toMatchObject({
+          closed: 0,
+          more: false,
+        })
+      expect(await shown()).toEqual(waiting)
+
+      const voided = (chainEpoch: string) =>
+        t.mutation(internal.tabs.voidResetEpoch, { chainEpoch })
+      await expect(voided(EPOCH)).rejects.toThrow('TAB_EPOCH_CURRENT')
+      expect(await voided(older.chainEpoch)).toEqual({ voided: 1, more: false })
+      expect(await shown()).toEqual({
+        onItsWay: false,
+        since: false,
+        tips: 0,
+        notPaid: 1,
+      })
+    }
+  )
 
   it('of XLM closes its own pairs when that contract has a stored position too', async () => {
     vi.stubEnv('BALANCE_CONTRACTS', '')
