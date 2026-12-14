@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { getFunctionName } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSupporterNumber } from '@/hooks/payments/useSupporterNumber'
+import { paymentsStore } from '@/lib/payments/store'
 import { supporterWords } from '@/lib/payments/supporter'
 import { tipCounts } from '@/lib/payments/tipCounts'
 
@@ -54,10 +55,13 @@ describe('the read', () => {
   const render = (requestId: string | null) =>
     act(async () => root.render(createElement(Probe, { requestId })))
 
+  const signIn = (user: string) =>
+    paymentsStore.set({ auth: 'signed-in', session: `${user}|s1` })
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     query.mockReset()
     client = { query }
+    signIn('reader1')
     shown = null
     root = createRoot(document.createElement('div'))
   })
@@ -101,6 +105,21 @@ describe('the read', () => {
     query.mockReturnValueOnce(new Promise(() => {}))
     await render('request-3')
     expect(shown).toBeNull()
+  })
+
+  it('a number is the account’s that asked: gone at a sign-out, asked anew for another', async () => {
+    query.mockResolvedValue({ number: 12 })
+    await render('request-1')
+    expect(shown).toBe(12)
+    await act(async () =>
+      paymentsStore.set({ auth: 'signed-out', session: null })
+    )
+    expect(shown).toBeNull()
+    expect(query).toHaveBeenCalledTimes(1)
+    query.mockResolvedValue(null)
+    await act(async () => signIn('reader2'))
+    expect(shown).toBeNull()
+    expect(query).toHaveBeenCalledTimes(2)
   })
 
   it('asks nothing without a request id or a client', async () => {

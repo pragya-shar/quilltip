@@ -32,7 +32,7 @@ export function OwnRow({
         <Icon icon={ReadItIcon} size={20} />
         <span className="qt-today__row-stack">
           <span className="qt-today__row-label">
-            Latest from {latest.writer}
+            Latest from <bdi>{latest.writer}</bdi>
           </span>
           <span className="qt-today__row-title">{latest.title}</span>
         </span>

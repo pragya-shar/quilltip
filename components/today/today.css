@@ -69,6 +69,13 @@
     margin-block-start: var(--qt-space-3);
     border-block-start: 1px solid var(--qt-line);
   }
+  /* Nothing to show after all: the space stays, undrawn, so the opening
+   * does not move while someone reads it. */
+  :root .qt-today__slot[data-quiet][data-slot]:empty,
+  :root .qt-today__resume[data-quiet] {
+    background: none;
+    border-color: transparent;
+  }
   /* A returning person knows what Quilltip is; the rows take its place. */
   :root:is([data-today-place], [data-today-own]) .qt-today__intro {
     display: none;

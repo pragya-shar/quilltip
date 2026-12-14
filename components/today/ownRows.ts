@@ -1,5 +1,3 @@
-import { figuresShown, type PaymentsState } from '@/lib/payments/store'
-
 /**
  * The signed-in person's row, under "Your place". Today keeps space for one,
  * so a returning person never has more than two rows over the opening. The
@@ -13,22 +11,6 @@ export type OwnKind = (typeof OWN_ORDER)[number]
 /** How long the row waits for an answer that would come before the ones
  * already here. Past it, the best of those shows. */
 export const OWN_WAIT_MS = 3000
-
-/**
- * An answer that is this person's own, as a row may show it: `undefined`
- * while not known, `null` when there is nothing. It shows only while the
- * payments store is bound to the session the token names (`figuresShown`),
- * as the balance does. Unbound, it is not known yet; with the payments
- * engine failed, it never binds, so there is no row.
- */
-export function ownAnswer<T>(
-  session: PaymentsState,
-  answer: T | null | undefined
-): T | null | undefined {
-  if (!figuresShown(session))
-    return session.engine === 'failed' ? null : undefined
-  return answer
-}
 
 /**
  * Which row fills the one space: `undefined` while it is not decided, `null`
@@ -53,8 +35,8 @@ export function chooseOwn(
   return unknown ? undefined : null
 }
 
-/** A row that showed, and the person it was for (the payments store's pair). */
-export type Kept<T> = { owner: string | null; row: T }
+/** A row that showed, and the account it was for. */
+export type Kept<T> = { account: string; row: T }
 
 /**
  * The tips row stays for the whole visit once it showed, also after Balance
@@ -64,8 +46,8 @@ export type Kept<T> = { owner: string | null; row: T }
 export function keptForVisit<T>(
   live: T | null | undefined,
   kept: Kept<T> | null,
-  owner: string | null
+  account: string | null | undefined
 ): T | null | undefined {
   if (live) return live
-  return owner && kept?.owner === owner ? kept.row : live
+  return account && kept?.account === account ? kept.row : live
 }

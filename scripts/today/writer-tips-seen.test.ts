@@ -1,78 +1,119 @@
 // @vitest-environment happy-dom
 /**
- * Balance shows the writer's tips through the real WriterWatch; the newest
- * one shown becomes the time Today's tips row compares with.
+ * Balance's "Tips to you": the newest tip becomes the time Today's tips row
+ * compares with once its row is in view, not when the list only loaded.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { WriterWatch } from '../../components/payments/WriterWatch'
+import { activityLists } from '../../components/pocket/activityModel'
+import { ActivitySection } from '../../components/pocket/ActivitySection'
 import {
   readRowsMemory,
   writeRowsMemory,
 } from '../../components/today/rowsMemory'
 import { tipsSeenAt } from '../../components/today/tipsSeen'
+import { fakePayments } from '../../lib/payments/fake'
 import { paymentsStore } from '../../lib/payments/store'
-;(
-  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
-).IS_REACT_ACT_ENVIRONMENT = true
+import { NO_THANKS } from '../../lib/payments/thanks'
+import type { ActivityView } from '../../lib/payments/types'
 
-const list = vi.hoisted(() => ({
-  current: { status: 'LoadingFirstPage', results: [] as object[] },
-}))
-vi.mock('convex/react', () => ({
-  useConvexAuth: () => ({ isAuthenticated: true, isLoading: false }),
-  usePaginatedQuery: () => list.current,
-}))
+vi.mock('convex/react', () => ({}))
+vi.mock('@/lib/pocket/liveSource', () => ({ liveSource: {} }))
 
-const PAIR = 'writer1|session1'
-const tip = (at: number) => ({
-  id: `tip${at}`,
-  requestId: `request${at}`,
-  role: 'writer',
-  state: 'on-chain',
-  counterparty: null,
-  article: { id: 'a1', title: 'A field of rye', slug: null, username: null },
-  passage: null,
-  at,
+const views = fakePayments('ready')
+const tips = (...at: number[]): ActivityView => ({
+  ...views.writerActivity,
+  items: at.map((time) => ({
+    ...views.writerActivity.items[0]!,
+    id: `tip${time}`,
+    at: time,
+  })),
 })
-
-let root: Root
-const show = (live: boolean, current: typeof list.current) => {
-  list.current = current
-  act(() => root.render(h(WriterWatch, { now: 1_000, live })))
+const LOADING: ActivityView = {
+  ...views.readerActivity,
+  status: 'loading',
+  items: [],
 }
 
+/** The rows the page watches, and whether they are in view. */
+const watched = new Map<Element, (entries: object[]) => void>()
+class Watcher {
+  constructor(private told: (entries: object[]) => void) {}
+  observe = (row: Element) => void watched.set(row, this.told)
+  disconnect = () => {
+    for (const [row, told] of watched)
+      if (told === this.told) watched.delete(row)
+  }
+}
+const inView = (isIntersecting = true) =>
+  act(() => {
+    for (const told of [...watched.values()]) told([{ isIntersecting }])
+  })
+
+let root: Root
+const show = (reader: ActivityView, writer: ActivityView) =>
+  act(() =>
+    root.render(
+      h(ActivitySection, {
+        activity: activityLists(reader, writer),
+        thanks: { reader: NO_THANKS, writer: NO_THANKS },
+        headingLevel: 2,
+      })
+    )
+  )
+
 beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('IntersectionObserver', Watcher)
   localStorage.clear()
-  paymentsStore.set({ auth: 'signed-in', owner: PAIR, session: PAIR })
-  writeRowsMemory(localStorage, { draft: true, latest: null, tips: true })
+  watched.clear()
+  paymentsStore.set({ auth: 'signed-in', session: 'writer1|s1' })
+  writeRowsMemory(localStorage, {
+    account: 'writer1',
+    draft: true,
+    latest: null,
+    tips: true,
+  })
   root = createRoot(document.createElement('div'))
 })
-afterEach(() => act(() => root.unmount()))
+afterEach(() => {
+  act(() => root.unmount())
+  vi.unstubAllGlobals()
+})
 
-test('a list that has loaded marks its newest tip as seen, for this account', () => {
-  show(true, { status: 'Exhausted', results: [tip(900), tip(700)] })
-  expect(tipsSeenAt(PAIR)).toBe(900)
-  expect(tipsSeenAt('writer2|session2')).toBeNull()
+test('nothing is seen while the other list holds the section back', () => {
+  show(LOADING, tips(900, 700))
+  inView()
+  expect(tipsSeenAt('writer1')).toBeNull()
+  expect(readRowsMemory(localStorage).tips).toBe(true)
+  show(views.readerActivity, tips(900, 700))
+  expect(tipsSeenAt('writer1')).toBeNull()
+  inView(false)
+  expect(tipsSeenAt('writer1')).toBeNull()
+  inView()
+  expect(tipsSeenAt('writer1')).toBe(900)
+  expect(tipsSeenAt('writer2')).toBeNull()
   // The next visit to Today holds no space for the tips row; the draft stays.
   expect(readRowsMemory(localStorage)).toEqual({
+    account: 'writer1',
     draft: true,
     latest: null,
     tips: false,
   })
 })
 
-test('a tip that arrives while Balance shows is seen too', () => {
-  show(true, { status: 'Exhausted', results: [tip(700)] })
-  show(true, { status: 'Exhausted', results: [tip(900), tip(700)] })
-  expect(tipsSeenAt(PAIR)).toBe(900)
+test('a tip that arrives while Balance shows is seen once it is in view', () => {
+  show(views.readerActivity, tips(700))
+  inView()
+  expect(tipsSeenAt('writer1')).toBe(700)
+  show(views.readerActivity, tips(900, 700))
+  inView()
+  expect(tipsSeenAt('writer1')).toBe(900)
 })
 
-test('nothing is seen while the list loads, is empty or is not bound', () => {
-  show(true, { status: 'LoadingFirstPage', results: [] })
-  show(true, { status: 'Exhausted', results: [] })
-  show(false, { status: 'Exhausted', results: [tip(900)] })
-  expect(tipsSeenAt(PAIR)).toBeNull()
-  expect(readRowsMemory(localStorage).tips).toBe(true)
+test('the tips a reader sent mark nothing', () => {
+  show(views.readerActivity, { ...tips(), items: [] })
+  inView()
+  expect(tipsSeenAt('writer1')).toBeNull()
 })

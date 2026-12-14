@@ -7,6 +7,7 @@
 export const CONFIRM_MS = 15_000
 
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
+import { forgetRowsMemory } from './rowsMemoryKey'
 
 let signedInAt: number | null = null
 const listeners = new Set<() => void>()
@@ -18,6 +19,8 @@ export const signInSession = {
     signedInAt = now
     // A passkey lost before this sign-in is not this person's to recover.
     forgetLostPasskey()
+    // Nor is the row Today last held for someone here.
+    forgetRowsMemory()
     emit()
   },
   /** Auth answered, or the sign-in is abandoned. */

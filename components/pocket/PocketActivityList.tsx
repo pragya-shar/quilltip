@@ -1,11 +1,11 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Button } from '@/system/components/Button'
 import { focusDestination } from '@/system/inputModality'
-import { NO_THANKS } from '@/lib/payments/thanks'
-import { tipCounts } from '@/lib/payments/tipCounts'
-import { usePocketSource } from '@/lib/pocket/source'
+import { noteTipsSeen } from '@/components/today/tipsSeen'
+import { useAccount } from '@/lib/auth/account'
+import type { ThanksView } from '@/lib/payments/thanks'
 import { warmSheet } from '@/shell/sheets/preload'
 import type { ActivityList } from './activityModel'
 import { PocketActivityRow } from './PocketActivityRow'
@@ -19,18 +19,25 @@ import { RECEIPT_SHEET } from './sheetIds'
  */
 export function PocketActivityList({
   list,
+  thanks,
   level,
   now,
 }: {
   list: ActivityList
+  /** Whether the list's tips were thanked. */
+  thanks: ThanksView
   level: 3 | 4
   now: number
 }) {
   const id = `pocket-activity-${list.role}`
   const view = list.view
-  // One read for the list's tips, not one per row.
-  const useThanks = usePocketSource().useThanks ?? noThanks
-  const thanks = useThanks(view.items.filter(tipCounts).map((item) => item.id))
+  const newest = useRef<HTMLLIElement>(null)
+  useTipsSeen(
+    newest,
+    list.role === 'writer' && view.status === 'ready'
+      ? view.items[0]?.at
+      : undefined
+  )
   const loadingMore = view.loadingMore === true
   const [paged, setPaged] = useState(false)
   const button = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
@@ -59,8 +66,12 @@ export function PocketActivityList({
           aria-busy={loadingMore || undefined}
           {...warmSheet(RECEIPT_SHEET)}
         >
-          {view.items.map((item) => (
-            <li key={item.id} data-request={item.requestId ?? undefined}>
+          {view.items.map((item, index) => (
+            <li
+              key={item.id}
+              ref={index === 0 ? newest : undefined}
+              data-request={item.requestId ?? undefined}
+            >
               <PocketActivityRow
                 item={item}
                 now={now}
@@ -97,5 +108,26 @@ export function PocketActivityList({
   )
 }
 
-/** A source that reads no thanks. */
-const noThanks = () => NO_THANKS
+/**
+ * Today's row for the tips a writer has not seen is over once the newest one
+ * (the list's first, at `at`) is in view here, not when it only loaded.
+ */
+function useTipsSeen(
+  row: RefObject<HTMLElement | null>,
+  at: number | undefined
+) {
+  const account = useAccount()
+  useEffect(() => {
+    if (!account || at === undefined || !row.current) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return
+        observer.disconnect()
+        noteTipsSeen(account, at)
+      },
+      { threshold: 0.5 }
+    )
+    observer.observe(row.current)
+    return () => observer.disconnect()
+  }, [account, at, row])
+}

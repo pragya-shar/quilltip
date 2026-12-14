@@ -324,6 +324,8 @@
   }
   /* The receipt: a slip with ruled lines, label left and value right. */
   .qt-pocket__slip {
+    /* Holds the hidden words of its status region. */
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: var(--qt-space-4);
@@ -332,7 +334,7 @@
     border-radius: var(--qt-radius-card);
     min-width: 0;
   }
-  .qt-pocket__supporter {
+  .qt-pocket__thanker {
     min-height: calc(1em * var(--qt-lh-ui));
     margin: 0;
     font-size: var(--qt-text-ui);
@@ -340,7 +342,7 @@
     font-weight: var(--qt-weight-ui-strong);
   }
   /* The supporter number and the writer's thanks read as one pair. */
-  .qt-pocket__supporter + .qt-pocket__supporter {
+  .qt-supporter + .qt-pocket__thanker {
     margin-block-start: calc(-1 * var(--qt-space-3));
   }
   .qt-pocket__facts {

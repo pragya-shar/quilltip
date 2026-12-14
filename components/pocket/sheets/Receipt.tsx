@@ -1,5 +1,6 @@
 'use client'
 
+import { useMemo, useState } from 'react'
 import '../pocket.css'
 import { Button } from '@/system/components/Button'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
@@ -19,10 +20,11 @@ import {
 import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount } from '../rowAmount'
 import { paymentsStore } from '@/lib/payments/store'
-import { supporterWords } from '@/lib/payments/supporter'
-import { NO_THANKS } from '@/lib/payments/thanks'
+import { NO_THANKS, thankedBy } from '@/lib/payments/thanks'
 import { tipCounts } from '@/lib/payments/tipCounts'
+import { SupporterLine } from '@/components/payments/SupporterLine'
 import { ThankedYou } from '@/components/payments/ThankedYou'
+import { ThanksNews } from '@/components/payments/ThanksNews'
 import { ThankAction } from '../ThankAction'
 import { AddMoneyLink } from '../money/AddMoneyLink'
 import {
@@ -67,7 +69,16 @@ export default function ReceiptBody({
   const useSupporterNumber = source.useSupporterNumber ?? noSupporterNumber
   const supporter = useSupporterNumber(supporterOf)
   const useThanks = source.useThanks ?? noThanks
-  const thanks = useThanks(tipCounts(item) ? [item.id] : []).of(item.id)
+  const read = useThanks(tipCounts(item) ? [item.id] : [])
+  const thanks = read.of(item.id)
+  const thanker = reader ? thankedBy(read, item.id) : null
+  // A thanks not known when the receipt opens has one line held for it, for
+  // as long as the receipt is open. The list under it usually knows.
+  const [thanksHeld] = useState(reader && !read.settled)
+  const thankers = useMemo(
+    () => [{ id: item.id, by: thanker }],
+    [item.id, thanker]
+  )
   const token = item.exact ? (reader ? item.exact.gross : item.exact.net) : null
   return (
     <div className="qt-pocket__receipt">
@@ -84,15 +95,17 @@ export default function ReceiptBody({
                 : `your share of a ${item.amount.display} tip from a reader, for ${item.passage ? 'this line' : 'your article'}`
           }
         />
-        {/* Held from the start, so a late number moves nothing under it. */}
-        {supporterOf ? (
-          <p className="qt-pocket__supporter">{supporterWords(supporter)}</p>
-        ) : null}
-        {reader && thanks?.thanked ? (
-          <p className="qt-pocket__supporter">
-            <ThankedYou writerName={thanks.writerName} />.
+        {supporterOf ? <SupporterLine number={supporter} /> : null}
+        {thanksHeld || thanker ? (
+          <p className="qt-pocket__thanker">
+            {thanker ? (
+              <>
+                <ThankedYou writerName={thanks!.writerName} />.
+              </>
+            ) : null}
           </p>
         ) : null}
+        {reader ? <ThanksNews tips={thankers} /> : null}
         {item.passage && !item.kept ? (
           <blockquote className="qt-pocket__quote">{item.passage}</blockquote>
         ) : null}

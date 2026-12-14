@@ -20,6 +20,9 @@ export type ThanksView = {
   settled: boolean
 }
 
+/** Not known yet whose thanks these are. */
+export const THANKS_UNKNOWN: ThanksView = { of: () => null, settled: false }
+
 /** Where no thanks can be read: nothing is known, nothing is waited for. */
 export const NO_THANKS: ThanksView = { of: () => null, settled: true }
 
@@ -30,6 +33,16 @@ export const NO_THANKS: ThanksView = { of: () => null, settled: true }
 export function thankerName(writerName: string | null): string {
   const name = firstName(writerName ?? '')
   return name === 'the writer' ? 'The writer' : name
+}
+
+/** Who thanked the reader for a tip, as the words name them; null for no
+ * thanks, or not known. */
+export function thankedBy(
+  view: Pick<ThanksView, 'of'>,
+  receiptId: string
+): string | null {
+  const thanks = view.of(receiptId)
+  return thanks?.thanked ? thankerName(thanks.writerName) : null
 }
 
 /** At most this many receipts in one question, as the server allows. */
@@ -55,14 +68,16 @@ export function thanksViewOf(
   questions: readonly string[][],
   answers: readonly (readonly Answer[] | Error | undefined)[],
   last: ReadonlyMap<string, Thanks>
-): ThanksView & { known: Map<string, Thanks> } {
+): ThanksView & ThanksLearned {
   const known = new Map<string, Thanks>()
+  const left: string[] = []
   let settled = true
   questions.forEach((receiptIds, index) => {
     const answer = answers[index]
     if (Array.isArray(answer)) {
       for (const { receiptId, thanked, writerName } of answer as Answer[])
         known.set(receiptId, { thanked, writerName })
+      for (const id of receiptIds) if (!known.has(id)) left.push(id)
       return
     }
     if (answer === undefined && !receiptIds.every((id) => last.has(id)))
@@ -72,16 +87,32 @@ export function thanksViewOf(
       if (before) known.set(id, before)
     }
   })
-  return { of: (id) => known.get(id) ?? null, settled, known }
+  return { of: (id) => known.get(id) ?? null, settled, known, left }
+}
+
+type ThanksLearned = {
+  known: ReadonlyMap<string, Thanks>
+  /** Asked about and left out of the answer: no longer known. */
+  left: readonly string[]
 }
 
 /**
- * What this page last knew, so a list that opens again, or asks for one
- * more page, shows its thanks at once. Receipt ids are private to their two
- * sides, and an answer always replaces what is here.
+ * What this page last knew, per account, so a list that opens again, or asks
+ * for one more page, shows its thanks at once. An answer always replaces
+ * what is here, and takes away what it leaves out.
  */
-export const lastThanks = new Map<string, Thanks>()
+const remembered = new Map<string, Map<string, Thanks>>()
+const NOTHING: ReadonlyMap<string, Thanks> = new Map()
 
-export function rememberThanks(view: { known: ReadonlyMap<string, Thanks> }) {
-  for (const [id, thanks] of view.known) lastThanks.set(id, thanks)
+export const lastThanks = (account: string): ReadonlyMap<string, Thanks> =>
+  remembered.get(account) ?? NOTHING
+
+export function rememberThanks(
+  account: string,
+  { known, left }: ThanksLearned
+) {
+  const own = remembered.get(account) ?? new Map<string, Thanks>()
+  remembered.set(account, own)
+  for (const [id, thanks] of known) own.set(id, thanks)
+  for (const id of left) own.delete(id)
 }

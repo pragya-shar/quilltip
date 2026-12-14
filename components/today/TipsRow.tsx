@@ -22,7 +22,7 @@ const warm = () => {
 export function TipsRow({ tips }: { tips: TipsSummary }) {
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-    const at: PocketProps = { at: TIPS_TO_YOU }
+    const at: PocketProps = { at: TIPS_TO_YOU, since: Date.now() }
     if (sheetStack.open('pocket', at)) event.preventDefault()
   }
   return (

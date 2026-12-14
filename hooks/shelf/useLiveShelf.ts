@@ -17,6 +17,8 @@ import {
   type ShelfTipsView,
   type YouMark,
 } from '@/components/shelf/types'
+import { useThanksWait } from '@/hooks/payments/useThanksWait'
+import { useAccount } from '@/lib/auth/account'
 import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import type { ActivityItem, ActivityView } from '@/lib/payments/types'
 import type { ThankersView } from '@/lib/payments/thanksWatch'
@@ -35,8 +37,6 @@ function readerActivityNow(): ActivityView | 'unavailable' | null {
 }
 
 const NO_ITEMS: ActivityItem[] = []
-/** The tips stop waiting for their thanks after this long. */
-const THANKS_WAIT_MS = 1_000
 
 /** The money layer's wording, loaded on demand: it is not first-load code. */
 type Copy = (typeof import('@/lib/payments/copy'))['statusCopy']
@@ -76,17 +76,26 @@ function useTips(signedIn: boolean): ShelfTipsView {
       ? activity.items
       : NO_ITEMS
   const client = useConvex()
-  const [thankers, setThankers] = useState<ThankersView | null>(null)
+  const account = useAccount()
+  // One account's: another's tips start with no thanks known.
+  const [told, setTold] = useState<{
+    account: string
+    view: ThankersView
+  } | null>(null)
+  const thankers = told && told.account === account ? told.view : null
   useEffect(() => {
     const shown = items
       .filter((item) => item.role === 'reader')
       .slice(0, SHELF_TIPS)
-    if (shown.length === 0) return
+    if (shown.length === 0 || !account) return
     let stop: (() => void) | null = null
     let live = true
     import('@/lib/payments/thanksWatch').then(
       (m) => {
-        if (live) stop = m.watchThankers(client, shown, setThankers)
+        if (live)
+          stop = m.watchThankers(client, account, shown, (view) =>
+            setTold({ account, view })
+          )
       },
       // No code, no thanks: the tips show without them.
       () => {}
@@ -95,20 +104,11 @@ function useTips(signedIn: boolean): ShelfTipsView {
       live = false
       stop?.()
     }
-  }, [client, items])
-  // Waited for once: a tip sent later never takes the list away again.
-  const listed = items !== NO_ITEMS
-  const settled = items.length === 0 || thankers?.settled === true
-  const [waited, setWaited] = useState(false)
-  useEffect(() => {
-    if (!listed || waited) return
-    const timer = setTimeout(
-      () => setWaited(true),
-      settled ? 0 : THANKS_WAIT_MS
-    )
-    return () => clearTimeout(timer)
-  }, [listed, waited, settled])
-  const thanksReady = waited || settled
+  }, [client, account, items])
+  const thanksReady = useThanksWait(
+    items !== NO_ITEMS,
+    items.length === 0 || thankers?.settled === true
+  )
   return useMemo((): ShelfTipsView => {
     if (!signedIn)
       return { status: 'ready', items: [], receiptProps: () => null }

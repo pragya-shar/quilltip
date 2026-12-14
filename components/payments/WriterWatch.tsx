@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo } from 'react'
 import { useConvexAuth, usePaginatedQuery } from 'convex/react'
-import { noteTipsSeen } from '@/components/today/tipsSeen'
 import { api } from '@/convex/_generated/api'
 import { paymentsStore } from '@/lib/payments/store'
 import {
@@ -57,11 +56,5 @@ export function WriterWatch({
   useEffect(() => {
     if (live) paymentsStore.set({ writerActivity: view })
   }, [view, live])
-  // A screen shows these tips now: Today's row for them is over. The list
-  // is newest first.
-  const newestAt = view.status === 'ready' ? view.items[0]?.at : undefined
-  useEffect(() => {
-    if (live) noteTipsSeen(paymentsStore.get().owner, newestAt)
-  }, [newestAt, live])
   return null
 }

@@ -3,7 +3,7 @@ import { api } from '@/lib/convex/api'
 import {
   lastThanks,
   rememberThanks,
-  thankerName,
+  thankedBy,
   thanksQuestions,
   thanksViewOf,
 } from './thanks'
@@ -11,7 +11,7 @@ import { tipCounts } from './tipCounts'
 import type { ActivityItem } from './types'
 
 /**
- * Who thanked the reader for these few tips, live, for a page that loads
+ * Who thanked this account for these few tips, live, for a page that loads
  * payments code only on demand (the Shelf). Tells `onChange` at once and on
  * every answer: each tip's writer by the name to show, null for no thanks
  * or not known; `settled` once nothing is waited for. A read that fails is
@@ -19,6 +19,7 @@ import type { ActivityItem } from './types'
  */
 export function watchThankers(
   client: Pick<ConvexReactClient, 'watchQuery'>,
+  account: string,
   tips: readonly ActivityItem[],
   onChange: (view: ThankersView) => void
 ): () => void {
@@ -36,14 +37,11 @@ export function watchThankers(
           return error as Error
         }
       }),
-      lastThanks
+      lastThanks(account)
     )
-    rememberThanks(view)
+    rememberThanks(account, view)
     onChange({
-      of: (id) => {
-        const thanks = view.of(id)
-        return thanks?.thanked ? thankerName(thanks.writerName) : null
-      },
+      of: (id) => thankedBy(view, id),
       settled: view.settled,
     })
   }

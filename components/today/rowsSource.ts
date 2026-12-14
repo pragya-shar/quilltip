@@ -1,13 +1,12 @@
 'use client'
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useAccount } from '@/lib/auth/account'
 import { api } from '@/lib/convex/api'
 import { useQueryState, type QueryState } from '@/lib/convex/useQueryState'
-import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import { draftToShow, type DraftSummary } from './draftRow'
 import { skipListHere } from './finished'
 import { latestToShow, type LatestSummary } from './latestRow'
-import { ownAnswer } from './ownRows'
 import { tipsSeenAt, onTipsSeen } from './tipsSeen'
 import { tipsToShow, type TipsSummary } from './tipsNotice'
 import { readPlaces, type ReadingPlace } from './readingPlace'
@@ -17,9 +16,9 @@ import { readPlaces, type ReadingPlace } from './readingPlace'
  * known and absent.
  */
 export type TodayRowsReading = {
-  auth: 'loading' | 'signed-out' | 'signed-in'
-  /** Whose answers these are; null while that is not settled. */
-  owner: string | null
+  /** Whose answers these are: null signed out, undefined while that is not
+   * settled. */
+  account: string | null | undefined
   /** Every stored place (Your place, and the finished skip list). */
   places: ReadingPlace[] | undefined
   tips: TipsSummary | null | undefined
@@ -53,19 +52,16 @@ function answerOf<T>(read: QueryState<T>): T | null | undefined {
 }
 
 /**
- * Who is signed in comes from the payments store, the
- * shell's one reading of it (`PaymentsShell` keeps it in step with auth).
- * Everything of the person's shows only while the store is bound to the
- * session the token names (`ownAnswer`).
+ * Everything of the person's is asked for the account signed in now
+ * (`useAccount`), whatever the state of payments, and let go when it
+ * changes: the next account's rows are its own.
  */
 export function useTodayRows(): TodayRowsReading {
-  const session = useSyncExternalStore(
-    paymentsStore.subscribe,
-    paymentsStore.get,
-    paymentsStore.get
-  )
-  const auth = session.auth
-  const signedIn = auth === 'signed-in'
+  const account = useAccount()
+  const signedIn = typeof account === 'string'
+  /** Signed out there is nothing; not settled, nothing is known. */
+  const own = <T>(answer: T) =>
+    signedIn ? answer : account === null ? null : undefined
   // One indexed read of the caller's own newest draft: id, title, words.
   const draft = useQueryState(api.today.latestDraft, signedIn ? {} : 'skip')
   // What this browser opened or finished, as the server's own skip list,
@@ -82,16 +78,15 @@ export function useTodayRows(): TodayRowsReading {
   const pending = useQueryState(api.thanks.pending, signedIn ? {} : 'skip')
   const seenAt = useSyncExternalStore(
     onTipsSeen,
-    () => tipsSeenAt(session.owner),
+    () => tipsSeenAt(account),
     () => null
   )
   const places = useStoredPlaces()
   return {
-    auth,
-    owner: signedIn && figuresShown(session) ? session.owner : null,
+    account,
     places,
-    tips: ownAnswer(session, tipsToShow(answerOf(pending), seenAt)),
-    latest: ownAnswer(session, latestToShow(answerOf(latest))),
-    draft: ownAnswer(session, draftToShow(answerOf(draft))),
+    tips: own(tipsToShow(answerOf(pending), seenAt)),
+    latest: own(latestToShow(answerOf(latest))),
+    draft: own(draftToShow(answerOf(draft))),
   }
 }

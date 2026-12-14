@@ -21,11 +21,6 @@
     color: var(--qt-ink-2);
     overflow-wrap: anywhere;
   }
-  .qt-receipt__supporter {
-    min-height: calc(1em * var(--qt-lh-ui));
-    line-height: var(--qt-lh-ui);
-    font-weight: var(--qt-weight-ui-strong);
-  }
   .qt-receipt__line {
     margin-block: var(--qt-space-2);
   }
@@ -39,48 +34,48 @@
     padding-block: var(--qt-space-3);
     border-block-start: 1px dashed var(--qt-line);
   }
+  /* The writer's name breaks rather than widen the receipt. */
   .qt-receipt__row dt {
     color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
   }
   .qt-receipt__row dd {
     margin: 0;
     font-weight: var(--qt-weight-ui-strong);
   }
-  /* The next steps and the two buttons: pinned together at the bottom, so
-   * none is ever cut and a longer receipt scrolls behind them. Not where they
-   * would leave it no room: a phone on its side, a page zoomed in, or large
-   * text, which the width in rem tells. */
+  /* The next steps and the two buttons, one block. Pinned together at the
+   * bottom where the receipt keeps room above them (useFootPins.ts), so none
+   * is ever cut and a longer receipt scrolls behind them. Elsewhere all of
+   * them follow the receipt and nothing is pinned. */
   .qt-receipt__foot {
-    display: contents;
+    display: grid;
     gap: var(--qt-space-3);
+    min-width: 0;
   }
-  @media (min-height: 480px) {
-    .qt-receipt {
-      container: receipt / inline-size;
-    }
-    @container receipt (min-width: 16rem) {
-      .qt-receipt__foot {
-        position: sticky;
-        inset-block-end: 0;
-        z-index: 1;
-        display: grid;
-        background: var(--qt-surface);
-        /* The body's padding under it, where the receipt would show again. */
-        box-shadow: 0 var(--qt-space-4) 0 var(--qt-surface);
-      }
-      /* The receipt goes on behind it: a line from edge to edge, unlike the
-       * lines between the facts, and the last fact fades into it. */
-      .qt-receipt__foot[data-more]::before {
-        content: '';
-        position: absolute;
-        inset-inline: calc(-1 * var(--qt-space-5));
-        inset-block-end: 100%;
-        block-size: var(--qt-space-10);
-        border-block-end: 1px solid var(--qt-line);
-        background: linear-gradient(to top, var(--qt-surface), transparent);
-        pointer-events: none;
-      }
-    }
+  .qt-receipt__foot[data-pins] {
+    position: sticky;
+    inset-block-end: 0;
+    z-index: 1;
+    background: var(--qt-surface);
+    /* The body's padding under it, where the receipt would show again. */
+    box-shadow: 0 var(--qt-space-4) 0 var(--qt-surface);
+  }
+  /* What is scrolled to comes to rest clear of the pinned block. */
+  .qt-receipt > :not(.qt-receipt__foot),
+  .qt-receipt__row > * {
+    scroll-margin-block-end: var(--qt-receipt-foot, 0px);
+  }
+  /* The receipt goes on behind it: a line from edge to edge, unlike the
+   * lines between the facts, and the last fact fades into it. */
+  .qt-receipt__foot[data-pins][data-more]::before {
+    content: '';
+    position: absolute;
+    inset-inline: calc(-1 * var(--qt-space-5));
+    inset-block-end: 100%;
+    block-size: var(--qt-space-10);
+    border-block-end: 1px solid var(--qt-line-strong);
+    background: linear-gradient(to top, var(--qt-surface), transparent);
+    pointer-events: none;
   }
   .qt-receipt__next {
     /* Holds Follow's hidden words: outside the row they would sit past the
@@ -116,7 +111,8 @@
     user-select: none;
     -webkit-user-select: none;
   }
-  .qt-receipt__follow[data-waiting] {
+  /* Its place stays; the control is out of sight, focus and reading. */
+  .qt-receipt__follow[data-hidden] {
     visibility: hidden;
   }
   .qt-receipt__follow > span {
@@ -164,17 +160,11 @@
     .qt-receipt__foot {
       gap: 0;
     }
-    /* On its own only where the whole foot is not pinned. */
     .qt-receipt__actions {
-      position: sticky;
-      inset-block-end: 0;
-      z-index: 1;
       display: flex;
       flex-wrap: wrap;
       gap: var(--qt-space-2);
       padding-block-start: var(--qt-space-2);
-      background: var(--qt-surface);
-      box-shadow: 0 var(--qt-space-4) 0 var(--qt-surface);
     }
     .qt-receipt__actions .qt-button {
       flex: 1 1 8rem;
@@ -183,14 +173,6 @@
     }
     .qt-receipt__actions .qt-button[data-variant='primary'] {
       flex-grow: 1.2;
-    }
-  }
-
-  /* “You’re the first supporter of this article.” takes two lines here:
-   * both are held from the start. */
-  @media (max-width: 340px) {
-    .qt-receipt__supporter {
-      min-height: calc(2em * var(--qt-lh-ui));
     }
   }
 

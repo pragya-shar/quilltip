@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useMemo } from 'react'
 import { useMutation, useQueries } from 'convex/react'
 import type { Id } from '@/convex/_generated/dataModel'
+import { useAccount } from '@/lib/auth/account'
 import { api } from '@/lib/convex/api'
 import {
   lastThanks,
+  NO_THANKS,
   rememberThanks,
+  THANKS_UNKNOWN,
   thanksQuestions,
   thanksViewOf,
   type ThanksView,
@@ -16,10 +19,12 @@ import {
  * Whether these tips were thanked, live: the writer's own "Thanked" and the
  * reader's "Tomás thanked you". A read that fails is not known, never an
  * error on the page (`useQueries` hands errors back instead of throwing).
- * Ask only about tips that count (`tipCounts`).
+ * Ask only about tips that count (`tipCounts`). Asked and kept for the
+ * account signed in now.
  */
 export function useThanks(receiptIds: readonly string[]): ThanksView {
-  const key = receiptIds.join()
+  const account = useAccount()
+  const key = account ? receiptIds.join() : ''
   const questions = useMemo(
     () => thanksQuestions(key ? key.split(',') : []),
     [key]
@@ -38,15 +43,19 @@ export function useThanks(receiptIds: readonly string[]): ThanksView {
   )
   const view = useMemo(
     () =>
-      thanksViewOf(
-        questions,
-        questions.map((_, index) => answers[index]),
-        lastThanks
-      ),
-    [questions, answers]
+      account
+        ? thanksViewOf(
+            questions,
+            questions.map((_, index) => answers[index]),
+            lastThanks(account)
+          )
+        : null,
+    [account, questions, answers]
   )
-  useEffect(() => rememberThanks(view), [view])
-  return view
+  useEffect(() => {
+    if (account && view) rememberThanks(account, view)
+  }, [account, view])
+  return view ?? (account === null ? NO_THANKS : THANKS_UNKNOWN)
 }
 
 /** Says thanks for one tip. Rejects when the server refuses it. */

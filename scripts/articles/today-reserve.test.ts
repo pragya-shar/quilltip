@@ -157,6 +157,26 @@ const cases: [string, Record<string, string>, string?][] = [
     `qt_opened=${LATEST}`,
   ],
   [
+    'a remembered article another cookie names',
+    { [ROWS_MEMORY_KEY]: JSON.stringify({ latest: LATEST }), ...held },
+    `theme=${LATEST}; xqt_opened=${LATEST}; qt_opened=k57other0000000001`,
+  ],
+  [
+    'a remembered article inside a longer id',
+    { [ROWS_MEMORY_KEY]: JSON.stringify({ latest: LATEST }), ...held },
+    `qt_opened=${LATEST}0,0${LATEST}; qt_finished=x${LATEST}x`,
+  ],
+  [
+    'a remembered article encoded, after a broken entry',
+    { [ROWS_MEMORY_KEY]: JSON.stringify({ latest: LATEST }), ...held },
+    `qt_finished=%E0%A4%A,NOT-AN-ID,%6B${LATEST.slice(1)}`,
+  ],
+  [
+    'a remembered article past the twenty ids that are read',
+    { [ROWS_MEMORY_KEY]: JSON.stringify({ latest: LATEST }), ...held },
+    `qt_opened=${Array.from({ length: 20 }, (_, i) => `k57other00000000${10 + i}`).join()},${LATEST}`,
+  ],
+  [
     'a remembered article that is not an id',
     { [ROWS_MEMORY_KEY]: '{"latest":7}', ...held },
   ],
@@ -203,6 +223,14 @@ describe('what a remembered row still has to say', () => {
     expect(own({ latest: LATEST }, '')).toBe(true)
     expect(own({ latest: LATEST }, `qt_opened=${LATEST}`)).toBe(false)
     expect(own({ latest: LATEST }, `qt_finished=${LATEST}`)).toBe(false)
+  })
+
+  test('only the reading cookies say what was opened, by the exact id', () => {
+    expect(own({ latest: LATEST }, `session=${LATEST}`)).toBe(true)
+    expect(own({ latest: LATEST }, `qt_opened=${LATEST}9`)).toBe(true)
+    expect(
+      own({ latest: LATEST }, `session=1; qt_opened=x,${LATEST}; theme=dark`)
+    ).toBe(false)
   })
 
   test('a draft keeps the space an opened article left', () => {

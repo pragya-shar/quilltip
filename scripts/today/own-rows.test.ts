@@ -1,45 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { skipListHere } from '../../components/today/finished'
 import { latestToShow } from '../../components/today/latestRow'
-import {
-  chooseOwn,
-  keptForVisit,
-  ownAnswer,
-} from '../../components/today/ownRows'
-import { paymentsStore, type PaymentsState } from '../../lib/payments/store'
-
-const PAIR = 'user1|session1'
-
-/** The store as the payments shell leaves it, signed in, with `patch`. */
-const signedIn = (patch: Partial<PaymentsState>): PaymentsState => ({
-  ...paymentsStore.get(),
-  auth: 'signed-in',
-  ...patch,
-})
-
-describe('a row of the person’s own', () => {
-  test('is known while the store is bound to the token’s session', () => {
-    const bound = signedIn({ owner: PAIR, session: PAIR, engine: 'ready' })
-    expect(ownAnswer(bound, 'row')).toBe('row')
-    expect(ownAnswer(bound, null)).toBeNull()
-    expect(ownAnswer(bound, undefined)).toBeUndefined()
-  })
-
-  test('is not known while the store is not bound, even with an answer', () => {
-    // Not claimed yet, or claimed for another session than the token's.
-    for (const unbound of [
-      signedIn({ owner: null, session: PAIR, engine: 'loading' }),
-      signedIn({ owner: 'user2|session2', session: PAIR, engine: 'ready' }),
-      signedIn({ owner: PAIR, session: null, engine: 'ready' }),
-    ])
-      expect(ownAnswer(unbound, 'row')).toBeUndefined()
-  })
-
-  test('is absent when the payments engine failed and never binds', () => {
-    const failed = signedIn({ owner: null, session: PAIR, engine: 'failed' })
-    expect(ownAnswer(failed, 'row')).toBeNull()
-  })
-})
+import { chooseOwn, keptForVisit } from '../../components/today/ownRows'
 
 describe('which row fills the one space', () => {
   const row = {}
@@ -86,26 +48,26 @@ describe('which row fills the one space', () => {
 })
 
 describe('the tips row stays for the visit', () => {
-  const kept = { owner: PAIR, row: 'A field of rye' }
+  const kept = { account: 'user1', row: 'A field of rye' }
 
   test('after Balance showed the tips, or while the answer is read again', () => {
-    expect(keptForVisit(null, kept, PAIR)).toBe('A field of rye')
-    expect(keptForVisit(undefined, kept, PAIR)).toBe('A field of rye')
+    expect(keptForVisit(null, kept, 'user1')).toBe('A field of rye')
+    expect(keptForVisit(undefined, kept, 'user1')).toBe('A field of rye')
   })
 
   test('a newer tip takes its words', () => {
-    expect(keptForVisit('The long road', kept, PAIR)).toBe('The long road')
+    expect(keptForVisit('The long road', kept, 'user1')).toBe('The long road')
   })
 
   test('never for another person, or for no one', () => {
-    expect(keptForVisit(null, kept, 'user2|session2')).toBeNull()
-    expect(keptForVisit(undefined, kept, 'user2|session2')).toBeUndefined()
+    expect(keptForVisit(null, kept, 'user2')).toBeNull()
+    expect(keptForVisit(undefined, kept, 'user2')).toBeUndefined()
     expect(keptForVisit(null, kept, null)).toBeNull()
-    expect(keptForVisit(null, { owner: null, row: 'x' }, null)).toBeNull()
+    expect(keptForVisit(undefined, kept, undefined)).toBeUndefined()
   })
 
   test('nothing showed: nothing stays', () => {
-    expect(keptForVisit(null, null, PAIR)).toBeNull()
+    expect(keptForVisit(null, null, 'user1')).toBeNull()
   })
 })
 

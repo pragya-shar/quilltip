@@ -16,6 +16,7 @@ import {
   type Thanks,
   type ThanksView,
 } from '@/lib/payments/thanks'
+import { paymentsStore } from '@/lib/payments/store'
 import { THANKS_READ_LIMIT as SERVER_LIMIT } from '@/convex/thanks'
 
 type Questions = Record<
@@ -40,9 +41,10 @@ vi.mock('convex/react', () => ({
   },
 }))
 
+/** As the server answers: the writer's name goes to the reader only. */
 const yes = (receiptId: string, writerName: string | null = null) => ({
   receiptId,
-  role: 'writer' as const,
+  role: writerName === null ? ('writer' as const) : ('reader' as const),
   thanked: true,
   writerName,
 })
@@ -104,6 +106,7 @@ describe('the live read', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     asked.length = 0
     mutate.mockReset()
+    paymentsStore.set({ auth: 'signed-in', session: 'reader1|s1' })
     root = createRoot(document.createElement('div'))
   })
   afterEach(() => act(() => root.unmount()))
@@ -117,6 +120,44 @@ describe('the live read', () => {
     expect(asked.at(-1)).toEqual(['live-1', 'live-2'])
     expect(view.of('live-1')?.thanked).toBe(true)
     expect(view.of('live-2')).toBeNull()
+  })
+
+  it('a thanks the server leaves out does not come back with a failed read', async () => {
+    answer = (ids) => ids.map((id) => yes(id))
+    await render(['gone-1', 'stays-1'])
+    expect(view.of('gone-1')?.thanked).toBe(true)
+    answer = () => [yes('stays-1')]
+    await render(['stays-1', 'gone-1'])
+    expect(view.of('gone-1')).toBeNull()
+    answer = () => new Error('[CONVEX] Server Error')
+    await render(['gone-1', 'stays-1'])
+    expect(view.of('gone-1')).toBeNull()
+    expect(view.of('stays-1')?.thanked).toBe(true)
+  })
+
+  it('what one account knew is nothing to another', async () => {
+    answer = (ids) => ids.map((id) => yes(id))
+    await render(['mine-1'])
+    expect(view.of('mine-1')?.thanked).toBe(true)
+    answer = () => undefined
+    const signedInAs = (user: string | null) =>
+      act(async () =>
+        paymentsStore.set(
+          user
+            ? { auth: 'signed-in', session: `${user}|s1` }
+            : { auth: 'signed-out', session: null }
+        )
+      )
+    await signedInAs('reader2')
+    expect(view.of('mine-1')).toBeNull()
+    expect(view.settled).toBe(false)
+    asked.length = 0
+    await signedInAs(null)
+    expect(view.of('mine-1')).toBeNull()
+    expect(view.settled).toBe(true)
+    expect(asked).toEqual([])
+    await signedInAs('reader1')
+    expect(view.of('mine-1')?.thanked).toBe(true)
   })
 
   it('a read that fails is not known and never throws', async () => {

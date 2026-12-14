@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useOpenAt } from '@/components/pocket/openAt'
@@ -14,15 +14,27 @@ let host: HTMLElement
 const scrolled = vi.fn()
 
 function Balance({ settled, tips }: { settled: boolean; tips: boolean }) {
-  useOpenAt(settled)
-  return tips
-    ? createElement('h4', { id: TIPS_TO_YOU, tabIndex: -1 }, 'Tips to you')
-    : null
+  const own = useRef<HTMLDivElement>(null)
+  useOpenAt(settled, own)
+  return createElement(
+    'div',
+    { className: 'scroller', style: { overflowY: 'auto' } },
+    createElement(
+      'div',
+      { ref: own },
+      tips
+        ? createElement('h4', { id: TIPS_TO_YOU, tabIndex: -1 }, 'Tips to you')
+        : null
+    )
+  )
 }
 const draw = (settled: boolean, tips = true) =>
   act(() => root.render(createElement(Balance, { settled, tips })))
 const pass = (ms: number) => act(() => vi.advanceTimersByTime(ms))
-const ask = () => act(() => void sheetStack.open('pocket', { at: TIPS_TO_YOU }))
+const ask = () =>
+  act(
+    () => void sheetStack.open('pocket', { at: TIPS_TO_YOU, since: Date.now() })
+  )
 const atTips = () => document.activeElement?.id === TIPS_TO_YOU
 
 beforeEach(() => {
@@ -58,7 +70,7 @@ it('goes there once the figures above it have settled, and once only', () => {
   expect(scrolled).toHaveBeenCalledTimes(1)
 })
 
-it.each(['pointerdown', 'keydown', 'wheel'])(
+it.each(['pointerdown', 'touchstart', 'touchmove', 'keydown', 'wheel'])(
   'stays where the person is after a %s',
   (act) => {
     ask()
@@ -78,6 +90,51 @@ it('stays where it opened when the figures take longer than four seconds', () =>
   draw(true)
   pass(50)
   expect(atTips()).toBe(false)
+})
+
+it('counts the four seconds from the press, also when Balance came late', () => {
+  ask()
+  pass(4_100)
+  draw(true)
+  pass(50)
+  expect(atTips()).toBe(false)
+  expect(scrolled).not.toHaveBeenCalled()
+})
+
+it('stays where the person scrolled it, and only its own scroll counts', () => {
+  const scroll = (target: EventTarget) =>
+    target.dispatchEvent(new Event('scroll'))
+  const beside = document.body.appendChild(document.createElement('div'))
+  ask()
+  draw(false)
+  scroll(beside)
+  // The page behind it: what scrolls this balance is nearer.
+  scroll(document)
+  draw(true)
+  pass(50)
+  expect(atTips()).toBe(true)
+  beside.remove()
+  ;(document.activeElement as HTMLElement).blur()
+  scrolled.mockReset()
+  draw(false)
+  ask()
+  scroll(host.querySelector('.scroller')!)
+  draw(true)
+  pass(50)
+  expect(atTips()).toBe(false)
+  expect(scrolled).not.toHaveBeenCalled()
+})
+
+it('never goes to a heading outside its own balance', () => {
+  const other = document.body.appendChild(document.createElement('h4'))
+  other.id = TIPS_TO_YOU
+  other.tabIndex = -1
+  window.location.hash = `#${TIPS_TO_YOU}`
+  draw(true, false)
+  pass(50)
+  expect(document.activeElement).not.toBe(other)
+  expect(scrolled).not.toHaveBeenCalled()
+  other.remove()
 })
 
 it('opens as ever with no such list, and when nobody asked', () => {

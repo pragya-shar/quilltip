@@ -1,6 +1,3 @@
-/** How long a tap on Follow waits for the server before it goes back. */
-export const FOLLOW_ANSWER_MS = 8000
-
 /** The server's code for a refusal (`convex/follows.ts`), or null. */
 function refusalCode(error: unknown): string | null {
   const data = (error as { data?: unknown } | null)?.data

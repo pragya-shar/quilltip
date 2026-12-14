@@ -60,6 +60,11 @@ const tips = (prefix: string) => {
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   asked.length = 0
+  paymentsStore.set({
+    auth: 'signed-in',
+    session: 'reader1|s1',
+    owner: 'reader1|s1',
+  })
   // Payments code is loaded on demand; have it loaded first.
   await import('@/lib/payments/copy')
   await import('@/lib/payments/thanksWatch')

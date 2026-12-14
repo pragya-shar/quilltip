@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
 // Follow on the receipt (components/read/sheets/FollowWriter.tsx): who is
-// offered it, what each tap asks the server, and that a tap the server
-// refuses or never answers goes back and says so.
+// offered it, what each tap asks the server, that a tap goes back only when
+// the server refuses it, and that its place and its words are one account's.
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Id } from '@/convex/_generated/dataModel'
 import { FollowWriter } from '@/components/read/sheets/FollowWriter'
-import { FOLLOW_ANSWER_MS } from '@/components/read/sheets/followWords'
+import { LATE_MS, NOT_SAVED_YET } from '@/lib/convex/useSharedWrite'
+import { paymentsStore } from '@/lib/payments/store'
 import { getFunctionName } from 'convex/server'
 
 const WRITER = 'w1' as Id<'users'>
@@ -17,8 +18,6 @@ type Answer =
   | { status: 'error'; error: Error }
 
 const server = vi.hoisted(() => ({
-  auth: { isLoading: false, isAuthenticated: true },
-  me: null as unknown,
   state: null as unknown,
   set: null as unknown as (args: unknown) => Promise<unknown>,
   asked: [] as unknown[],
@@ -26,21 +25,21 @@ const server = vi.hoisted(() => ({
 const toasts = vi.hoisted(() => vi.fn())
 
 vi.mock('convex/react', () => ({
-  useConvexAuth: () => server.auth,
   useMutation: () => (args: unknown) => {
     server.asked.push(args)
     return server.set(args)
   },
   useQuery_experimental: ({ query, args }: { query: never; args: unknown }) =>
-    args === 'skip'
+    args === 'skip' || getFunctionName(query) !== 'follows:state'
       ? { status: 'pending' }
-      : getFunctionName(query) === 'follows:state'
-        ? server.state
-        : server.me,
+      : server.state,
 }))
 vi.mock('@/system/toast', () => ({ showToast: toasts }))
 
 const ok = (data: unknown): Answer => ({ status: 'success', data })
+const signIn = (user: string) =>
+  paymentsStore.set({ auth: 'signed-in', session: `${user}|s1` })
+const signOut = () => paymentsStore.set({ auth: 'signed-out', session: null })
 let host: HTMLElement
 let root: Root
 beforeEach(() => {
@@ -49,8 +48,7 @@ beforeEach(() => {
   ).IS_REACT_ACT_ENVIRONMENT = true
   vi.useFakeTimers()
   toasts.mockClear()
-  server.auth = { isLoading: false, isAuthenticated: true }
-  server.me = ok({ _id: 'u1' })
+  signIn('u1')
   server.state = ok({ following: false })
   server.set = async () => ({ following: true })
   server.asked = []
@@ -72,31 +70,42 @@ const button = () => host.querySelector('button')
 const label = () => button()?.getAttribute('aria-label')
 const tap = () => act(async () => button()!.click())
 
+const status = () => host.querySelector('[role="status"]')!.textContent
+/** There for the layout, and for nothing else. */
+const hidden = () => button()!.hasAttribute('data-hidden')
+
 it.each([
-  ['signed out', () => (server.auth.isAuthenticated = false)],
-  ['the reader is the writer', () => (server.me = ok({ _id: WRITER }))],
-  ['no account answered', () => (server.me = ok(null))],
-  [
-    'the follow read failed',
-    () => (server.state = { status: 'error', error: new Error('x') }),
-  ],
-  [
-    'the account read failed',
-    () => (server.me = { status: 'error', error: new Error('x') }),
-  ],
-])('is not offered: %s', (_, given) => {
+  ['signed out', signOut],
+  ['the reader is the writer', () => signIn(WRITER)],
+])('is not offered, and takes no place: %s', (_, given) => {
   given()
   draw()
-  expect(button()).toBeNull()
+  expect(host.innerHTML).toBe('')
+})
+
+it.each([
+  [
+    'a failed read',
+    () => (server.state = { status: 'error', error: new Error('x') }),
+  ],
+  ['a sign-out', signOut],
+])('%s hides it and keeps its place and its status region', (_, then) => {
+  draw()
+  expect(hidden()).toBe(false)
+  act(() => void then())
+  draw()
+  expect(hidden()).toBe(true)
+  expect(button()!.textContent).toContain('Follow Tomás')
+  expect(status()).toBe('')
 })
 
 it('keeps its place unseen until the answer is known', () => {
   server.state = { status: 'pending' }
   draw()
-  expect(button()!.hasAttribute('data-waiting')).toBe(true)
+  expect(hidden()).toBe(true)
   server.state = ok({ following: true })
   draw()
-  expect(button()!.hasAttribute('data-waiting')).toBe(false)
+  expect(hidden()).toBe(false)
   expect(label()).toBe('Following Tomás. Stop following')
 })
 
@@ -107,11 +116,13 @@ it('follows at once, then stops, each asked of the server', async () => {
   await tap()
   // Before the server answers.
   expect(label()).toBe('Following Tomás. Stop following')
+  expect(status()).toBe('You follow Tomás.')
   server.state = ok({ following: true })
   await act(async () => answer())
   expect(label()).toBe('Following Tomás. Stop following')
   await tap()
   expect(label()).toBe('Follow Tomás')
+  expect(status()).toBe('You stopped following Tomás.')
   expect(server.asked).toEqual([
     { writerId: WRITER, on: true },
     { writerId: WRITER, on: false },
@@ -134,6 +145,8 @@ it.each([
   draw()
   await tap()
   expect(label()).toBe('Follow Tomás')
+  // It does not go on saying that the reader follows them.
+  expect(status()).toBe('')
   expect(toasts).toHaveBeenCalledWith({ tone: 'failure', title })
 })
 
@@ -151,14 +164,49 @@ it('a stop that fails reads Following again', async () => {
   })
 })
 
-it('a server that never answers: back after the limit, said once', async () => {
-  server.set = () => new Promise(() => {})
+it('a server that does not answer undoes nothing: it is said, until the answer', async () => {
+  let answer!: () => void
+  server.set = () => new Promise<void>((resolve) => (answer = resolve))
   draw()
   await tap()
+  act(() => vi.advanceTimersByTime(LATE_MS - 1))
+  expect(status()).toBe('You follow Tomás.')
+  act(() => vi.advanceTimersByTime(1))
+  expect(status()).toBe(NOT_SAVED_YET)
   expect(label()).toBe('Following Tomás. Stop following')
-  act(() => vi.advanceTimersByTime(FOLLOW_ANSWER_MS))
+  expect(toasts).not.toHaveBeenCalled()
+  server.state = ok({ following: true })
+  await act(async () => answer())
+  expect(status()).toBe('')
+  expect(label()).toBe('Following Tomás. Stop following')
+  expect(toasts).not.toHaveBeenCalled()
+})
+
+it('offline, nothing is asked and the reader is told at once', async () => {
+  vi.stubGlobal('navigator', { onLine: false })
+  draw()
+  await tap()
+  vi.unstubAllGlobals()
+  expect(server.asked).toEqual([])
   expect(label()).toBe('Follow Tomás')
-  expect(toasts).toHaveBeenCalledTimes(1)
+  expect(toasts).toHaveBeenCalledWith({
+    tone: 'failure',
+    title: 'Not following Tomás. Try again.',
+  })
+})
+
+it('another account gets nothing of the last one’s tap', async () => {
+  let refuse!: () => void
+  server.set = () =>
+    new Promise((_, reject) => (refuse = () => reject(new Error('x'))))
+  draw()
+  await tap()
+  act(() => signIn('u2'))
+  expect(hidden()).toBe(false)
+  expect(label()).toBe('Follow Tomás')
+  expect(status()).toBe('')
+  await act(async () => refuse())
+  expect(toasts).not.toHaveBeenCalled()
 })
 
 it('only the last tap counts: an earlier refusal neither undoes it nor speaks', async () => {
@@ -172,4 +220,9 @@ it('only the last tap counts: an earlier refusal neither undoes it nor speaks', 
   await act(async () => first())
   expect(label()).toBe('Follow Tomás')
   expect(toasts).not.toHaveBeenCalled()
+})
+
+it('isolates the writer’s name from the words around it', () => {
+  draw()
+  expect(button()!.innerHTML).toContain('Follow <bdi>Tomás</bdi>')
 })

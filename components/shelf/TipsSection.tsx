@@ -1,6 +1,8 @@
 'use client'
 
+import { useMemo } from 'react'
 import { TestnetNote } from '@/system/components/TestnetNote'
+import { ThanksNews } from '@/components/payments/ThanksNews'
 import { directionOf } from '@/lib/text/direction'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
@@ -28,6 +30,14 @@ export function TipsSection({
   view: ShelfTipsView
   now: number
 }) {
+  const items = view.status === 'ready' ? view.items : null
+  const thankers = useMemo(
+    () =>
+      (items ?? [])
+        .slice(0, SHELF_TIPS)
+        .map(({ id, thankedBy }) => ({ id, by: thankedBy })),
+    [items]
+  )
   // Shown only with rows (or while they load): the empty Shelf speaks for
   // all of them.
   if (view.status === 'ready' && view.items.length === 0) return null
@@ -98,6 +108,7 @@ export function TipsSection({
           </p>
         </>
       )}
+      <ThanksNews tips={thankers} ready={items !== null} />
     </section>
   )
 }

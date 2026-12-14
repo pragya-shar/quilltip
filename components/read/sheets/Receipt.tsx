@@ -12,10 +12,11 @@ import type { SheetBodyProps } from '@/shell/sheets/types'
 import { useSupporterNumber } from '@/hooks/payments/useSupporterNumber'
 import { roundCents, writerShareCents } from '@/convex/lib/authorEarnings'
 import { formatMoney } from '@/lib/payments/money'
-import { supporterWords } from '@/lib/payments/supporter'
 import type { ReceiptProps } from '../receipt'
+import { SupporterLine } from '@/components/payments/SupporterLine'
 import { FollowWriter } from './FollowWriter'
 import { ReceiptShare } from './ReceiptShare'
+import { useFootPins } from './useFootPins'
 import { useMoreBelow } from './useMoreBelow'
 
 export { ReceiptShare } from './ReceiptShare'
@@ -38,6 +39,8 @@ export default function Receipt({
   const supporter = useSupporterNumber(props.requestId)
   const end = useRef<HTMLSpanElement>(null)
   const more = useMoreBelow(end)
+  const foot = useRef<HTMLDivElement>(null)
+  const pins = useFootPins(foot)
   const {
     id: writerId,
     name: writerName,
@@ -52,9 +55,7 @@ export default function Receipt({
           ? `to ${writerName} for this line`
           : `to ${writerName} for “${props.article.title}”`}
       </p>
-      {/* Its space is held from the start, so the number never moves what is
-          under it when it answers. */}
-      <p className="qt-receipt__supporter">{supporterWords(supporter)}</p>
+      <SupporterLine number={supporter} />
       {props.line ? (
         <Prose variant="line" className="qt-receipt__line">
           <p>
@@ -64,7 +65,9 @@ export default function Receipt({
       ) : null}
       <dl className="qt-receipt__rows">
         <div className="qt-receipt__row">
-          <dt>To {writer}</dt>
+          <dt>
+            To <bdi>{writer}</bdi>
+          </dt>
           <dd>{formatMoney(writerCents)} (97.5%)</dd>
         </div>
         <div className="qt-receipt__row">
@@ -82,9 +85,15 @@ export default function Receipt({
         </div>
       </dl>
       <TestnetNote />
-      {/* Pinned together at the bottom; `data-more` while the receipt goes on
-          behind them, so its last line, the testnet one, is not missed. */}
-      <div className="qt-receipt__foot" data-more={more || undefined}>
+      {/* Pinned together at the bottom where there is room; `data-more` while
+          the receipt goes on behind them, so its last line, the testnet one,
+          is not missed. */}
+      <div
+        className="qt-receipt__foot"
+        ref={foot}
+        data-pins={pins || undefined}
+        data-more={more || undefined}
+      >
         {/* Next steps after the tip: quiet actions, one row that wraps.
             Follow leads: a reader who just tipped is readiest for it. Leaving
             closes the receipt first, so nothing stays open over the next
@@ -99,7 +108,7 @@ export default function Receipt({
             <FollowWriter writerId={writerId} writer={writer} />
           ) : null}
           <TextLink href={`/${username}`} variant="standalone">
-            More from {writer}
+            More from <bdi>{writer}</bdi>
           </TextLink>
         </div>
         <div className="qt-receipt__actions">

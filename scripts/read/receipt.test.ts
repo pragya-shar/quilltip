@@ -8,58 +8,63 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import Receipt from '@/components/read/sheets/Receipt'
 import type { Id } from '@/convex/_generated/dataModel'
 import { tipAmount } from '@/lib/payments/money'
+import { paymentsStore } from '@/lib/payments/store'
 
 const query = vi.fn()
 const client = { query }
 vi.mock('convex/react', () => ({
   useMutation: () => vi.fn(),
   useConvex: () => client,
-  useConvexAuth: () => ({ isLoading: false, isAuthenticated: false }),
   useQuery_experimental: () => ({ status: 'pending' }),
 }))
 vi.mock('@/components/read/sheets/receipt.css', () => ({}))
+vi.mock('@/components/payments/supporter.css', () => ({}))
 
 beforeEach(() => {
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
   query.mockReset().mockResolvedValue(null)
+  paymentsStore.set({ auth: 'signed-out', session: null })
 })
+
+const receipt = (
+  cents = 100,
+  line: string | null = null,
+  close: () => void = () => {}
+) =>
+  createElement(Receipt, {
+    props: {
+      requestId: 'request-1',
+      amount: tipAmount(cents),
+      article: {
+        id: 'a1' as Id<'articles'>,
+        href: '/tomas/the-ledger',
+        title: 'The Ledger',
+        writer: {
+          id: 'w1' as Id<'users'>,
+          name: 'Tomás Reyes',
+          firstName: 'Tomás',
+          username: 'tomas',
+        },
+      },
+      line:
+        line === null
+          ? null
+          : {
+              text: line,
+              startOffset: 0,
+              endOffset: line.length,
+              anchor: 's-0-0',
+            },
+    },
+    close,
+  })
 
 function rows(cents: number, line: string | null, onLeave?: () => void) {
   const host = document.createElement('div')
   const root = createRoot(host)
-  act(() =>
-    root.render(
-      createElement(Receipt, {
-        props: {
-          requestId: 'request-1',
-          amount: tipAmount(cents),
-          article: {
-            id: 'a1' as Id<'articles'>,
-            href: '/tomas/the-ledger',
-            title: 'The Ledger',
-            writer: {
-              id: 'w1' as Id<'users'>,
-              name: 'Tomás Reyes',
-              firstName: 'Tomás',
-              username: 'tomas',
-            },
-          },
-          line:
-            line === null
-              ? null
-              : {
-                  text: line,
-                  startOffset: 0,
-                  endOffset: line.length,
-                  anchor: 's-0-0',
-                },
-        },
-        close: onLeave ?? (() => {}),
-      })
-    )
-  )
+  act(() => root.render(receipt(cents, line, onLeave)))
   const pairs = Array.from(host.querySelectorAll('.qt-receipt__row')).map(
     (row) => [
       row.querySelector('dt')!.textContent,
@@ -110,4 +115,51 @@ it('offers more from the writer, a link to their page that closes the receipt', 
   const { link } = rows(100, null, close)
   expect(link).toEqual({ name: 'More from Tomás', href: '/tomas' })
   expect(close).toHaveBeenCalledTimes(1)
+})
+
+it('says that the receipt goes on while its end is out of view', () => {
+  const told: Array<(entries: object[]) => void> = []
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(tell: (entries: object[]) => void) {
+        told.push(tell)
+      }
+      observe = () => {}
+      unobserve = () => {}
+      disconnect = () => {}
+    }
+  )
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  act(() => root.render(receipt()))
+  const foot = host.querySelector('.qt-receipt__foot')!
+  const endInView = (isIntersecting: boolean) =>
+    act(() => told.forEach((tell) => tell([{ isIntersecting }])))
+  expect(told).not.toEqual([])
+  endInView(false)
+  expect(foot.hasAttribute('data-more')).toBe(true)
+  endInView(true)
+  expect(foot.hasAttribute('data-more')).toBe(false)
+  act(() => root.unmount())
+  vi.unstubAllGlobals()
+})
+
+it('an open receipt says nothing of the reader once they are signed out', async () => {
+  query.mockResolvedValue({ number: 12 })
+  paymentsStore.set({ auth: 'signed-in', session: 'reader1|s1' })
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  await act(async () => root.render(receipt()))
+  expect(host.textContent).toContain('You’re supporter 12 of this article.')
+  // The number is said by a region that was there before it.
+  expect(host.querySelector('.qt-supporter [role="status"]')).not.toBeNull()
+  query.mockResolvedValue(null)
+  await act(async () =>
+    paymentsStore.set({ auth: 'signed-in', session: 'reader2|s1' })
+  )
+  expect(host.textContent).not.toContain('supporter')
+  act(() => paymentsStore.set({ auth: 'signed-out', session: null }))
+  expect(host.textContent).not.toContain('supporter')
+  act(() => root.unmount())
 })

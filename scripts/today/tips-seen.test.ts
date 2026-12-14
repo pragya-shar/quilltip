@@ -37,36 +37,54 @@ describe('what the tips row says', () => {
 describe('the seen time on this device', () => {
   beforeEach(() => localStorage.clear())
 
-  test('it only moves forward, and belongs to one account', () => {
-    noteTipsSeen('writer1|s1', 500)
-    noteTipsSeen('writer1|s2', 400)
-    expect(tipsSeenAt('writer1|s3')).toBe(500)
-    expect(tipsSeenAt('writer2|s1')).toBeNull()
-    noteTipsSeen('writer2|s1', 100)
-    expect(tipsSeenAt('writer2|s1')).toBe(100)
+  test('it only moves forward, and each account has its own', () => {
+    noteTipsSeen('writer1', 500)
+    noteTipsSeen('writer1', 400)
+    expect(tipsSeenAt('writer1')).toBe(500)
+    expect(tipsSeenAt('writer2')).toBeNull()
+    noteTipsSeen('writer2', 100)
+    expect(tipsSeenAt('writer2')).toBe(100)
+    expect(tipsSeenAt('writer1')).toBe(500)
+    expect(tipsSeenAt(null)).toBeNull()
+    expect(tipsSeenAt(undefined)).toBeNull()
   })
 
-  test('no account, no tip: nothing is kept', () => {
-    noteTipsSeen(null, 500)
-    noteTipsSeen('writer1|s1', undefined)
-    expect(localStorage.getItem(TIPS_SEEN_KEY)).toBeNull()
-    expect(tipsSeenAt(null)).toBeNull()
+  test('five accounts are kept, and the one written longest ago goes', () => {
+    for (const n of [1, 2, 3, 4, 5]) noteTipsSeen(`writer${n}`, n)
+    noteTipsSeen('writer1', 10)
+    noteTipsSeen('writer6', 6)
+    expect(tipsSeenAt('writer2')).toBeNull()
+    expect([1, 3, 4, 5, 6].map((n) => tipsSeenAt(`writer${n}`))).toEqual([
+      10, 3, 4, 5, 6,
+    ])
+  })
+
+  test('the one record kept before is taken over, once', () => {
+    localStorage.setItem(TIPS_SEEN_KEY, '{"account":"writer1","at":500}')
+    expect(tipsSeenAt('writer1')).toBe(500)
+    expect(JSON.parse(localStorage.getItem(TIPS_SEEN_KEY)!)).toEqual({
+      writer1: 500,
+    })
+    noteTipsSeen('writer2', 100)
+    expect(tipsSeenAt('writer1')).toBe(500)
   })
 
   test('a stored value that is not ours reads as nothing seen', () => {
     for (const value of ['{not json', '7', '{"account":"writer1","at":"x"}']) {
       localStorage.setItem(TIPS_SEEN_KEY, value)
-      expect(tipsSeenAt('writer1|s1')).toBeNull()
+      expect(tipsSeenAt('writer1')).toBeNull()
+      noteTipsSeen('writer1', 5)
+      expect(tipsSeenAt('writer1')).toBe(5)
     }
   })
 
   test('Today hears of it at once in the same tab', () => {
     let heard = 0
     const stop = onTipsSeen(() => heard++)
-    noteTipsSeen('writer1|s1', 500)
+    noteTipsSeen('writer1', 500)
     expect(heard).toBe(1)
     stop()
-    noteTipsSeen('writer1|s1', 600)
+    noteTipsSeen('writer1', 600)
     expect(heard).toBe(1)
   })
 })

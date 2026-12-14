@@ -1,0 +1,22 @@
+@layer base, components, surfaces;
+
+@layer surfaces {
+  .qt-supporter {
+    container-type: inline-size;
+  }
+  .qt-supporter > p {
+    min-height: calc(1em * var(--qt-lh-ui));
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  /* “You’re the first supporter of this article.” is about 18rem long. In
+   * less than this (the reader's sheet on a 340 wide screen) it can take two
+   * lines: both are held from the start. */
+  @container (max-width: 18.65rem) {
+    .qt-supporter > p {
+      min-height: calc(2em * var(--qt-lh-ui));
+    }
+  }
+}
