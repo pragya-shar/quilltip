@@ -8,7 +8,9 @@
  * second contract existed read as the first contract's token with no data
  * step.
  *
- * Settings: `BALANCE_CONTRACTS` lists one contract per token. Without it,
+ * Settings: `BALANCE_CONTRACTS` lists one contract per token, and is valid
+ * only beside a contract of the deployment's own (`TAB_CONTRACT_ID`), whose
+ * token the unnamed cents of a writer's row are in. Without the list,
  * `TAB_CONTRACT_ID` and `TOKEN_CONTRACT_ID` describe one token. That token
  * is priced and limited as XLM unless its token contract is a registered
  * token's, exactly as the ledger treated it before tokens: a deployment or
@@ -43,11 +45,14 @@ function invalid(message: string): never {
 /**
  * Every token of the deployment, in drawing order, each with its balance
  * contract (null when it has none). Throws `CHAIN_CONFIG_INVALID` when the
- * settings name an unknown token, a malformed contract, or disagree.
+ * settings name an unknown token, a malformed contract, or disagree, and for
+ * a list with no contract of the deployment's own.
  */
 export function deploymentTokens(env: EnvLike = process.env): ActiveToken[] {
   const chain = readChainEnv(env)
   const listed = env.BALANCE_CONTRACTS?.trim()
+  if (listed && !chain.tabContractId)
+    invalid('BALANCE_CONTRACTS is set and TAB_CONTRACT_ID is not.')
   const registry = registryFor(chain.network)
   // One contract, and a token contract the registry does not know: the
   // native asset at that contract, as before tokens.
@@ -92,8 +97,7 @@ export function balanceContractIds(env: EnvLike = process.env): string[] {
 /**
  * The token of `TAB_CONTRACT_ID`: what a request that names no token means,
  * so callers from before tokens keep their meaning. Null when the
- * deployment has no balance contract, or only the list setting and no
- * single contract.
+ * deployment has no balance contract of its own.
  */
 export function defaultToken(env: EnvLike = process.env): HeldToken | null {
   const chain = readChainEnv(env)

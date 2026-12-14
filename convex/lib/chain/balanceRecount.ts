@@ -32,8 +32,9 @@
  * by more when tips at another price settled between its collects, because
  * the live path knew only the tips settled before each one.
  *
- * With one balance contract, only the deployment's token is rebuilt. With
- * more, every token of the row is, from nothing. A row whose settled cents
+ * With one balance contract, only its token is rebuilt, and with none of the
+ * deployment's own, no token is. With more, every token of the row is, from
+ * nothing. A row whose settled cents
  * are not split yet (`needsSplit`) is then left as it is and reported: its
  * lifetime totals must be rebuilt first.
  */
@@ -206,29 +207,35 @@ function awaitsRebuild(row: Doc<'authorEarnings'> | null): boolean {
 
 /**
  * Rebuilds the collected bookkeeping of a row, with the other `figures` of
- * the recount. With one balance contract: of `token`. With more: of every
- * token the row names, from nothing, so the total is again the sum of the
- * tokens' parts, whatever the row held.
+ * the recount. With one balance contract: of its token (`primaryToken`, also
+ * where no token setting names it). With more: of every token the row names,
+ * from nothing, so the total is again the sum of the tokens' parts, whatever
+ * the row held. With no contract of the deployment's own: of none.
  */
 export async function recountCollected(
   ctx: MutationCtx,
   userId: Id<'users'>,
-  token: string,
   now: number,
   figures: Partial<Doc<'authorEarnings'>> = {}
 ): Promise<'done' | 'needs_rebuild'> {
   const primary = primaryToken()
-  if (primary === null || !holdsSeveralTokens()) {
-    await rebuildCollected(ctx, userId, token, now, figures)
+  if (primary !== null && !holdsSeveralTokens()) {
+    await rebuildCollected(ctx, userId, primary, now, figures)
     return 'done'
   }
   const row = await earningsRow(ctx, userId, now)
+  if (primary === null) {
+    await ctx.db.patch(row._id, { ...figures, updatedAt: now })
+    return 'done'
+  }
   if (needsSplit(row, primary)) return 'needs_rebuild'
   const tokens = new Set([
     primary,
     ...settledTokensOf(row),
     ...Object.keys(row.collectedBaseUnits ?? {}),
     ...Object.keys(row.tabMatchedBaseUnits ?? {}),
+    ...Object.keys(row.tabAheadBaseUnits ?? {}),
+    ...Object.keys(row.tabCollectedAppliedBaseUnits ?? {}),
   ])
   let cents: CentsByToken = { total: 0 }
   const matched = { ...row.tabMatchedBaseUnits }
@@ -263,7 +270,6 @@ export async function recountCollected(
 export async function recountWriter(
   ctx: MutationCtx,
   userId: Id<'users'>,
-  token: string,
   now: number
 ): Promise<RecountOutcome> {
   const receipts = await ctx.db
@@ -301,7 +307,7 @@ export async function recountWriter(
         moneyReservedCents: target.reserved,
       })
   }
-  return recountCollected(ctx, userId, token, now, {
+  return recountCollected(ctx, userId, now, {
     tabPendingCents: cents.pending,
     tabPendingCount: counts.pending,
     tabOnHoldCents: cents.onHold,

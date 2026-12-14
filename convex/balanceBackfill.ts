@@ -19,14 +19,19 @@
  * the lifetime totals (`earningsTotalsBackfill`) can split them. The run ends
  * with one log line, `EARNINGS_RECOUNT_NEEDS_REBUILD`: the number of such
  * writers, 0 when there is none, and the first of them. Rebuild the lifetime
- * totals, then run this again.
+ * totals, then run this again. The line is a diagnostic: 0 does not prove
+ * that the cents of every row are split right.
  */
 import { v, type Infer } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Id } from './_generated/dataModel'
-import { internalMutation, type MutationCtx } from './_generated/server'
-import { readChainEnv } from './lib/chain/env'
-import { holdsSeveralTokens } from './lib/chain/tokens'
+import {
+  internalMutation,
+  internalQuery,
+  type MutationCtx,
+} from './_generated/server'
+import { holdsSeveralTokens, primaryToken } from './lib/chain/tokens'
+import { otherTokenUnits } from './lib/lifetimeEarnings'
 import {
   recountCollected,
   recountReader,
@@ -45,7 +50,31 @@ type Left = Infer<typeof left>
 /** Writers the log line names, at most. */
 const LEFT_NAMED = 50
 
-const token = () => readChainEnv().tokenContractId ?? ''
+/**
+ * How many earnings rows name a token other than the primary one in the units
+ * of balance tips: `withUnits` with units of it, `withZeroOnly` with its key
+ * at zero alone. Both must be 0 before `BALANCE_CONTRACTS` is first set
+ * (`docs/operations/chain-runbook.md`). Read only. It reads every row in one
+ * transaction, so past the read limit it fails and never counts short.
+ *
+ *   npx convex run balanceBackfill:otherTokenRows
+ */
+export const otherTokenRows = internalQuery({
+  args: {},
+  returns: v.union(
+    v.object({ withUnits: v.number(), withZeroOnly: v.number() }),
+    // No balance contract of its own: no token to compare with.
+    v.literal('NO_PRIMARY_TOKEN')
+  ),
+  handler: async (ctx) => {
+    const primary = primaryToken()
+    if (primary === null) return 'NO_PRIMARY_TOKEN' as const
+    const count = { units: 0, zeros: 0, none: 0 }
+    for await (const row of ctx.db.query('authorEarnings'))
+      count[otherTokenUnits(row, primary)] += 1
+    return { withUnits: count.units, withZeroOnly: count.zeros }
+  },
+})
 
 export const start = internalMutation({
   args: {},
@@ -138,7 +167,7 @@ export const writers = internalMutation({
     const after = { cursor: page.continueCursor, done: page.isDone }
     const user = page.page[0]
     const outcome = user
-      ? await recountWriter(ctx, user._id, token(), Date.now())
+      ? await recountWriter(ctx, user._id, Date.now())
       : 'none'
     const rebuild =
       user && outcome === 'needs_rebuild'
@@ -178,7 +207,7 @@ export const writerPages = internalMutation({
       })
       return
     }
-    const outcome = await recountCollected(ctx, args.userId, token(), now)
+    const outcome = await recountCollected(ctx, args.userId, now)
     await afterWriter(
       ctx,
       args.after,

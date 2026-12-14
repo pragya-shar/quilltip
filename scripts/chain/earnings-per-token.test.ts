@@ -22,7 +22,9 @@ import { ingestEvents } from '../../convex/lib/chain/indexerStore'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import {
   defaultToken,
+  deploymentTokens,
   holdsSeveralTokens,
+  listedBalanceContract,
   primaryToken,
   tokenCodeOf,
 } from '../../convex/lib/chain/tokens'
@@ -36,6 +38,7 @@ import {
   tokenCents,
   type CentsByToken,
 } from '../../convex/lib/lifetimeEarnings'
+import { applyV2TipEarnings } from '../../convex/lib/v2Earnings'
 import {
   EPOCH,
   LEDGER,
@@ -364,6 +367,33 @@ describe('a claim', () => {
     await w.tip('usdc', 30)
     await w.settle('xlm')
     await w.settle('usdc')
+    const xlm = {
+      token: 'XLM',
+      settledCents: 9.75,
+      collectedCents: 0,
+      availableCents: 9.75,
+    }
+    // Both ready and neither claimed: the sum is of both, the exact amount is
+    // the XLM alone.
+    expect(await w.mine()).toMatchObject({
+      availableCents: 39,
+      collectedCents: 0,
+      totalCents: 39,
+      baseUnits: {
+        token: 'XLM',
+        available: (await w.net('xlm')).toString(),
+        collected: '0',
+      },
+      byToken: [
+        xlm,
+        {
+          token: 'USDC',
+          settledCents: 29.25,
+          collectedCents: 0,
+          availableCents: 29.25,
+        },
+      ],
+    })
     await w.claim('usdc', await w.net('usdc'))
     expect(await w.mine()).toMatchObject({
       availableCents: 9.75,
@@ -376,12 +406,7 @@ describe('a claim', () => {
       },
       figures: { settledCents: 39, tabCollectedCents: 29.25 },
       byToken: [
-        {
-          token: 'XLM',
-          settledCents: 9.75,
-          collectedCents: 0,
-          availableCents: 9.75,
-        },
+        xlm,
         {
           token: 'USDC',
           settledCents: 29.25,
@@ -482,7 +507,7 @@ describe('a row of one token', () => {
     withdrawnUsd: 0,
   })
 
-  it('is stored and read as before the split', async () => {
+  it('is stored as before the split after a claim of a part', async () => {
     const w = await oneContract()
     await w.claim(BigInt(3_250_000))
     expect(await w.money()).toStrictEqual(
@@ -586,7 +611,7 @@ describe('a row of one token', () => {
       },
     },
   ])(
-    'is stored and shown as before the split through a whole history: $name',
+    'has its row, views and log lines as before the split through tips, claims, recounts and a rebuild: $name',
     async ({ name, old }) => {
       const logged: unknown[] = []
       for (const level of ['log', 'info', 'warn', 'error'] as const)
@@ -808,9 +833,9 @@ describe('a recount', () => {
           moneyReservedCents: undefined,
         })
     })
-    expect(
-      await w.t.run((ctx) => recountWriter(ctx, writer, XLM_SAC, Date.now()))
-    ).toBe('paged')
+    expect(await w.t.run((ctx) => recountWriter(ctx, writer, Date.now()))).toBe(
+      'paged'
+    )
   }
   const recounts = {
     'of a writer with few receipts': async (w: World) => {
@@ -877,7 +902,7 @@ describe('a recount', () => {
   // Every claim rounds its cents once, by half a grid step at most, and the
   // recount rounds each token once: with every tip settled before the first
   // claim, `claims` claims are at most `claims + 1` half steps apart.
-  it('is within half a grid step per rounding of the live path after partial claims', async () => {
+  it('is within half a grid step per rounding of the live path after partial claims of tips settled before them', async () => {
     const w = await mixed()
     const claims = 5
     for (let i = 0; i < claims; i += 1) {
@@ -896,30 +921,125 @@ describe('a recount', () => {
     }
   })
 
-  it('repairs parts and units that nothing accounts for', async () => {
-    const w = await mixed()
-    await w.claim('usdc', await w.net('usdc'))
-    const live = split(await w.row())
-    await w.t.run(async (ctx) => {
-      const row = (await ctx.db
-        .query('authorEarnings')
-        .withIndex('by_user', (q) => q.eq('userId', w.s.authorId))
-        .first())!
-      await ctx.db.patch(row._id, {
-        tabCollectedCents: 77,
-        tabCollectedCentsByToken: { [USDC_SAC]: 5, [TOKEN]: 12 },
-        tabMatchedBaseUnits: { [XLM_SAC]: '400', [TOKEN]: '9' },
+  it.each([
+    ['matched', { tabMatchedBaseUnits: { [XLM_SAC]: '400', [TOKEN]: '9' } }],
+    ['ahead', { tabAheadBaseUnits: { [TOKEN]: '500000' } }],
+    ['applied', { tabCollectedAppliedBaseUnits: { [TOKEN]: '500000' } }],
+  ])(
+    'repairs parts and units that nothing accounts for: a token only %s units name',
+    async (_kind, units) => {
+      const w = await mixed()
+      await w.claim('usdc', await w.net('usdc'))
+      const live = split(await w.row())
+      await w.t.run(async (ctx) => {
+        const row = (await ctx.db
+          .query('authorEarnings')
+          .withIndex('by_user', (q) => q.eq('userId', w.s.authorId))
+          .first())!
+        await ctx.db.patch(row._id, {
+          tabCollectedCents: 77,
+          tabCollectedCentsByToken: { [USDC_SAC]: 5, [TOKEN]: 12 },
+          ...units,
+        })
+        await recountCollected(ctx, w.s.authorId, Date.now())
       })
-      await recountCollected(ctx, w.s.authorId, XLM_SAC, Date.now())
-    })
+      const row = await w.row()
+      expect(split(row)).toEqual(live)
+      expect(row.tabCollectedCents).toBe(29.25)
+      expect(row.tabCollectedCentsByToken).toEqual({ [USDC_SAC]: 29.25 })
+      expect(row.tabMatchedBaseUnits).toEqual({
+        [USDC_SAC]: (await w.net('usdc')).toString(),
+        [XLM_SAC]: '0',
+        [TOKEN]: '0',
+      })
+      expect(row.tabAheadBaseUnits).toEqual({
+        [USDC_SAC]: '0',
+        [XLM_SAC]: '0',
+        [TOKEN]: '0',
+      })
+      expect(row.tabCollectedAppliedBaseUnits).toEqual(row.tabMatchedBaseUnits)
+    }
+  )
+
+  it('takes the token of the own contract where no token setting names it', async () => {
+    const w = await world(['xlm'])
+    await w.tip('xlm', 10)
+    await w.settle('xlm')
+    await w.claim('xlm', await w.net('xlm'))
+    const right = await w.row()
+    await w.patch({ tabCollectedCents: 4 })
+    vi.stubEnv('TOKEN_CONTRACT_ID', undefined)
+    await w.recount()
     const row = await w.row()
-    expect(split(row)).toEqual(live)
-    expect(row.tabCollectedCents).toBe(29.25)
-    expect(row.tabCollectedCentsByToken).toEqual({ [USDC_SAC]: 29.25 })
-    expect(row.tabMatchedBaseUnits).toEqual({
-      [USDC_SAC]: (await w.net('usdc')).toString(),
-      [XLM_SAC]: '0',
-      [TOKEN]: '0',
+    expect(row.tabCollectedCents).toBe(9.75)
+    expect(row.tabMatchedBaseUnits).toEqual(right.tabMatchedBaseUnits)
+    expect(row.tabAheadBaseUnits).toEqual(right.tabAheadBaseUnits)
+    expect(row.tabCollectedAppliedBaseUnits).toEqual(
+      right.tabCollectedAppliedBaseUnits
+    )
+    expect(Object.keys(row.tabMatchedBaseUnits!)).toEqual([XLM_SAC])
+  })
+
+  it('leaves the collected figures with no contract of its own, and still recounts the receipts', async () => {
+    const w = await world(['xlm'])
+    await w.tip('xlm', 10)
+    await w.settle('xlm')
+    await w.claim('xlm', await w.net('xlm'))
+    await w.patch({ tabCollectedCents: 4, tabPendingCents: 7 })
+    const before = await w.row()
+    vi.stubEnv('TAB_CONTRACT_ID', '')
+    await w.recount()
+    const row = await w.row()
+    expect(row.tabPendingCents).toBe(0)
+    expect(row).toMatchObject({
+      tabCollectedCents: 4,
+      tabMatchedBaseUnits: before.tabMatchedBaseUnits,
+      tabAheadBaseUnits: before.tabAheadBaseUnits,
+      tabCollectedAppliedBaseUnits: before.tabCollectedAppliedBaseUnits,
+    })
+  })
+
+  // The one stored figure that differs from before the split with one
+  // contract. Each corrected token then wrote the one total, so the last one,
+  // here the token with no claim record, left it at 0.
+  it('a correction with one contract keeps the cents of a token that is not configured apart', async () => {
+    const w = await world(['xlm'])
+    await w.tip('xlm', 10)
+    await w.settle('xlm')
+    await w.claim('xlm', BigInt(487_500))
+    const both = { [XLM_SAC]: '487500', [USDC_SAC]: '1000000' }
+    await w.patch({
+      tabEarnedCents: 39,
+      tabCollectedCents: 12,
+      tabSettledBaseUnits: { [XLM_SAC]: '975000', [USDC_SAC]: '2925000' },
+      collectedBaseUnits: both,
+      tabMatchedBaseUnits: both,
+      tabCollectedAppliedBaseUnits: both,
+    })
+    await w.t.run(async (ctx) => {
+      const claim = (await ctx.db.query('tabClaims').first())!
+      await ctx.db.patch(claim._id, { amount: '292500' })
+    })
+    const result = await w.t.mutation(
+      internal.chain.tabClaims.recomputeCollected,
+      { apply: true }
+    )
+    expect(result.differences.map((d) => d.token)).toEqual([XLM_SAC, USDC_SAC])
+    const row = await w.row()
+    // 39 cents at 292,500 of 975,000 units: 11.7 of them are collected.
+    expect(row.tabCollectedCents).toBe(11.7)
+    expect(row).not.toHaveProperty('tabCollectedCentsByToken')
+    expect(row.collectedBaseUnits).toEqual({
+      [XLM_SAC]: '292500',
+      [USDC_SAC]: '0',
+    })
+    expect(
+      await as(w.t, w.s.authorId).query(api.tips.getAuthorEarnings, {})
+    ).toMatchObject({ tabCollectedCents: 11.7 })
+    expect(await w.mine()).toMatchObject({
+      collectedCents: 11.7,
+      availableCents: 27.3,
+      figures: { tabCollectedCents: 11.7 },
     })
   })
 
@@ -1064,7 +1184,7 @@ describe('a recount', () => {
         const named = { count: 1, users: [w.s.authorId] }
         expect(lines.splice(0)).toEqual([{ code: CODE, ...named }])
         const direct = await w.t.run((ctx) =>
-          recountCollected(ctx, w.s.authorId, XLM_SAC, Date.now())
+          recountCollected(ctx, w.s.authorId, Date.now())
         )
         expect(direct).toBe('needs_rebuild')
         expect(await w.row()).toStrictEqual(before)
@@ -1093,7 +1213,7 @@ describe('a recount', () => {
       expect(lines).toEqual([{ code: CODE, count: 1, users: [w.s.authorId] }])
     })
 
-    it('reports it also when only the last page meets it', async () => {
+    it('reports it from the last page of a writer too, and leaves its collected cents', async () => {
       const { w } = await unsplit()
       const { tabCollectedCents } = await w.row()
       const lines = reports()
@@ -1113,6 +1233,26 @@ describe('a recount', () => {
       ])
     })
 
+    it('names 50 of them at most, and counts every one', async () => {
+      const { w } = await unsplit()
+      const lines = reports()
+      const named = Array(49).fill(w.s.otherAuthorId)
+      for (const count of [49, 50])
+        await w.t.mutation(internal.balanceBackfill.writerPages, {
+          userId: w.s.authorId,
+          receipts: null,
+          after: { cursor: null, done: true },
+          rebuild: {
+            count,
+            users: count === 49 ? named : [...named, w.s.readerId],
+          },
+        })
+      expect(lines).toEqual([
+        { code: CODE, count: 50, users: [...named, w.s.authorId] },
+        { code: CODE, count: 51, users: [...named, w.s.readerId] },
+      ])
+    })
+
     it('recounts a row that names another token with no units', async () => {
       const w = await world()
       await w.tip('xlm', 10)
@@ -1129,7 +1269,7 @@ describe('a recount', () => {
       expect(lines).toEqual([{ code: CODE, count: 0, users: [] }])
     })
 
-    it('names it in the answer of its own step and in those after it', async () => {
+    it('names it in the answer of its own step', async () => {
       const { w } = await unsplit()
       const answers = []
       let cursor: string | null = null
@@ -1172,7 +1312,7 @@ describe('a recount', () => {
       expect(split(await w.row()).usdc.earned).toBe(29.25)
     })
 
-    it.each(['', 'usdc'])(
+    it.each(['', 'usdc', `xlm:${TAB}`])(
       'with one contract configured, recounts the own token alone (list "%s")',
       async (list) => {
         const { w } = await unsplit()
@@ -1192,6 +1332,141 @@ describe('a recount', () => {
         expect(lines).toEqual([])
       }
     )
+  })
+})
+
+describe('the count of rows that name another token', () => {
+  const count = (w: World) =>
+    w.t.query(internal.balanceBackfill.otherTokenRows, {})
+  async function oneContract() {
+    const w = await world(['xlm'])
+    await w.tip('xlm', 10)
+    await w.settle('xlm')
+    await w.claim('xlm', BigInt(400_000))
+    return w
+  }
+
+  it('is of none on a deployment that only ever held its own token, also with no token setting', async () => {
+    const w = await oneContract()
+    await w.tip('xlm', 20)
+    const none = { withUnits: 0, withZeroOnly: 0 }
+    expect(await count(w)).toStrictEqual(none)
+    vi.stubEnv('TOKEN_CONTRACT_ID', '')
+    expect(await count(w)).toStrictEqual(none)
+    await w.recount()
+    expect(await count(w)).toStrictEqual(none)
+  })
+
+  it.each([
+    'tabSettledBaseUnits',
+    'tabMatchedBaseUnits',
+    'tabAheadBaseUnits',
+    'tabCollectedAppliedBaseUnits',
+    'collectedBaseUnits',
+    'pendingBaseUnits',
+  ] as const)('finds a key in %s, with units or at zero', async (field) => {
+    const w = await oneContract()
+    const own = (await w.row())[field]
+    await w.patch({ [field]: { ...own, [USDC_SAC]: '1' } })
+    expect(await count(w)).toEqual({ withUnits: 1, withZeroOnly: 0 })
+    await w.patch({ [field]: { ...own, [USDC_SAC]: '0' } })
+    expect(await count(w)).toEqual({ withUnits: 0, withZeroOnly: 1 })
+  })
+
+  it('counts each row once, by the units it has in any map', async () => {
+    const w = await oneContract()
+    await w.t.run(async (ctx) => {
+      const { _id, _creationTime, ...row } = (await ctx.db
+        .query('authorEarnings')
+        .first())!
+      void _creationTime
+      const zero = { [USDC_SAC]: '0', [TOKEN]: '0' }
+      await ctx.db.patch(_id, {
+        tabAheadBaseUnits: zero,
+        tabMatchedBaseUnits: { ...zero, [TOKEN]: '2' },
+        collectedBaseUnits: { [USDC_SAC]: '3' },
+      })
+      for (const userId of [w.s.readerId, w.s.otherAuthorId])
+        await ctx.db.insert('authorEarnings', {
+          ...row,
+          userId,
+          tabAheadBaseUnits: zero,
+          pendingBaseUnits: zero,
+        })
+    })
+    expect(await count(w)).toEqual({ withUnits: 1, withZeroOnly: 2 })
+  })
+
+  it('finds nothing in a wallet tip of another token', async () => {
+    const w = await oneContract()
+    await w.t.run(async (ctx) => {
+      const id = await ctx.db.insert('tips', {
+        articleId: w.s.articleId,
+        tipperId: w.s.readerId,
+        authorId: w.s.authorId,
+        articleTitle: 'On Writing Well',
+        articleSlug: 'on-writing-well',
+        amountUsd: 0.2,
+        amountCents: 20,
+        status: 'MISMATCH',
+        mismatchReason: 'field:token',
+        needsReview: false,
+        reviewResolution: 'credit_decoded',
+        contractVersion: 'v2',
+        channel: 'direct',
+        tokenContractId: XLM_SAC,
+        onChainTokenContractId: USDC_SAC,
+        grossBaseUnits: '2000000',
+        netBaseUnits: '1950000',
+        onChainAuthorAddress: WRITER,
+        expectedAuthorAddress: WRITER,
+        chainEpoch: EPOCH,
+        verifiedAt: Date.now(),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+      expect(await applyV2TipEarnings(ctx, 'tips', id, Date.now())).toBe(
+        'credited'
+      )
+    })
+    const row = await w.row()
+    expect(row.earnedBaseUnits).toMatchObject({ [USDC_SAC]: '1950000' })
+    expect(row.walletEarnedBaseUnits).toEqual({ [USDC_SAC]: '1950000' })
+    expect(await count(w)).toEqual({ withUnits: 0, withZeroOnly: 0 })
+  })
+
+  it('finds the empty key that an earlier recount with no token setting left, and a recount now keeps it', async () => {
+    const w = await oneContract()
+    const right = await w.row()
+    // That recount took the empty key for the token: no cents collected, and
+    // the key in three maps.
+    const empty = (value: string) => ({
+      tabCollectedCents: 0,
+      tabMatchedBaseUnits: { ...right.tabMatchedBaseUnits, '': '0' },
+      tabAheadBaseUnits: { ...right.tabAheadBaseUnits, '': value },
+      tabCollectedAppliedBaseUnits: {
+        ...right.tabCollectedAppliedBaseUnits,
+        '': value,
+      },
+    })
+    await w.patch(empty('5'))
+    expect(await count(w)).toEqual({ withUnits: 1, withZeroOnly: 0 })
+    await w.patch(empty('0'))
+    expect(await count(w)).toEqual({ withUnits: 0, withZeroOnly: 1 })
+    await w.recount()
+    const row = await w.row()
+    expect(row.tabCollectedCents).toBe(right.tabCollectedCents)
+    expect(row.tabMatchedBaseUnits).toEqual({
+      ...right.tabMatchedBaseUnits,
+      '': '0',
+    })
+    expect(await count(w)).toEqual({ withUnits: 0, withZeroOnly: 1 })
+  })
+
+  it('compares with no token on a deployment with no contract of its own', async () => {
+    const w = await oneContract()
+    vi.stubEnv('TAB_CONTRACT_ID', '')
+    expect(await count(w)).toBe('NO_PRIMARY_TOKEN')
   })
 })
 
@@ -1254,7 +1529,7 @@ describe('a rebuild of the lifetime totals', () => {
     expect(await run('after')).toEqual(during)
   })
 
-  it('clears a split its history does not have, and a removal clears it too', async () => {
+  it('reports and clears an earned split its history does not have, and a removal clears it too', async () => {
     const w = await world()
     await w.tip('xlm', 10)
     await w.settle('xlm')
@@ -1323,7 +1598,7 @@ const credit = (token: string, a: ReturnType<typeof amount>) => ({
 })
 
 describe('cents by token', () => {
-  it('splits rows of three tokens right after every credit and correction', () => {
+  it('splits rows of three tokens right after every credit, and every correction within a part', () => {
     const next = sequence(20_261_214)
     const tokens = ['A', 'B', 'C']
     for (let row = 0; row < 400; row += 1) {
@@ -1362,7 +1637,7 @@ describe('cents by token', () => {
 
   it.each([
     ['the own token', 'A'],
-    ['any token of a deployment with no contract of its own', null],
+    ['one token, with no contract of its own and no list', null],
   ])('keeps rows of %s field for field, with no split', (_name, primary) => {
     const next = sequence(7)
     for (let row = 0; row < 400; row += 1) {
@@ -1450,7 +1725,7 @@ describe('cents by token', () => {
     })
   })
 
-  it('two rows differ in their split when any part does', () => {
+  it('two rows differ in their earned split when any part does', () => {
     const row = (parts?: Record<string, number>) => ({
       ...emptyLifetimeTotals(),
       tabEarnedCents: 10,
@@ -1487,7 +1762,11 @@ describe('the own token of a deployment', () => {
       { TOKEN_CONTRACT_ID: TOKEN, BALANCE_CONTRACTS: '' },
       TOKEN,
     ],
-    ['no contract of its own', { TAB_CONTRACT_ID: '' }, null],
+    [
+      'no contract of its own and no list',
+      { TAB_CONTRACT_ID: '', BALANCE_CONTRACTS: '' },
+      null,
+    ],
   ])('is the token a request with no token means: %s', (_name, set, want) => {
     for (const [key, value] of Object.entries(set)) vi.stubEnv(key, value)
     expect(primaryToken()).toBe(want)
@@ -1501,6 +1780,37 @@ describe('the own token of a deployment', () => {
     expect(holdsSeveralTokens()).toBe(false)
     vi.stubEnv('BALANCE_CONTRACTS', '')
     expect(holdsSeveralTokens()).toBe(false)
+  })
+})
+
+describe('a list with no contract of the own', () => {
+  it('is refused as any malformed list, and lists nothing', () => {
+    const code = () => {
+      try {
+        deploymentTokens()
+      } catch (error) {
+        return (error as { data?: { code?: string } }).data?.code
+      }
+      return null
+    }
+    expect(code()).toBeNull()
+    expect(listedBalanceContract(USDC_TAB)).toEqual({
+      tokenContractId: USDC_SAC,
+    })
+    const refused = () => {
+      expect(code()).toBe('CHAIN_CONFIG_INVALID')
+      expect(holdsSeveralTokens()).toBe(false)
+      expect(listedBalanceContract(USDC_TAB)).toBeNull()
+    }
+    vi.stubEnv('TAB_CONTRACT_ID', '')
+    for (const list of [LIST, `usdc:${USDC_TAB}`, `xlm:${TAB}`]) {
+      vi.stubEnv('BALANCE_CONTRACTS', list)
+      refused()
+    }
+    vi.stubEnv('TOKEN_CONTRACT_ID', '')
+    refused()
+    vi.stubEnv('BALANCE_CONTRACTS', '')
+    expect(code()).toBeNull()
   })
 })
 

@@ -184,6 +184,32 @@ export function needsSplit(
 }
 
 /**
+ * What a row holds of tokens other than `primary` in the unit maps that only
+ * balance tips write: units, keys at zero alone, or nothing. Wallet tips are
+ * in `earnedBaseUnits` and `walletEarnedBaseUnits`, which no split is made of,
+ * so those two are not read.
+ */
+export function otherTokenUnits(
+  row: Doc<'authorEarnings'>,
+  primary: string
+): 'units' | 'zeros' | 'none' {
+  const others = [
+    row.tabSettledBaseUnits,
+    row.tabMatchedBaseUnits,
+    row.tabAheadBaseUnits,
+    row.tabCollectedAppliedBaseUnits,
+    row.collectedBaseUnits,
+    row.pendingBaseUnits,
+  ]
+    .flatMap((units) => Object.entries(units ?? {}))
+    .filter(([token]) => token !== primary)
+  if (others.length === 0) return 'none'
+  return others.some(([, units]) => BigInt(units) !== BigInt(0))
+    ? 'units'
+    : 'zeros'
+}
+
+/**
  * `a` plus `b`. A tab change is of one token, the one its units name
  * (`tabPaidTotals`, `tabPaidDelta`), and `primary` says where its cents go;
  * any other change has no tab cents.
