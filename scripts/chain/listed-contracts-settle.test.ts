@@ -21,12 +21,15 @@ import type { RpcClient } from '../../convex/lib/chain/rpc'
 import {
   DUE_AMOUNT,
   EXPIRING_LEDGERS,
+  EXTRA_POLL_MS,
   HOLD_DUE_RULE,
   LAG_ALERT_MS,
   MAX_PARK_RETURNS,
   MAX_SETTLE_BATCH,
   PARK_RETURNS_PER_RUN,
   SETTLE_TX_WINDOW_SECONDS,
+  newRun,
+  noteIncluded,
   parseSettlementEvents,
   runSettlementCycle,
   settledContract,
@@ -588,6 +591,75 @@ describe('the sweep of ended windows', () => {
     expect(await sweep(t)).toEqual({ closed: 3, more: false })
   })
 
+  it.each([
+    ['no list', '', null, 'UNPAID'],
+    ['a list', LIST, null, 'ACTIVE'],
+    ['the position of a contract that was listed', '', LEDGER, 'ACTIVE'],
+  ])(
+    'of XLM, with %s, closes pairs of any epoch, and those of a contract with no sweep of its own',
+    async (_state, list, usdcLedger, usdc) => {
+      vi.stubEnv('BALANCE_CONTRACTS', list)
+      const t = await deployment({ usdcLedger })
+      const old = { ...ended, voucher: older, account: older }
+      const mine = [
+        await addPair(t, TAB, ended),
+        await addPair(t, TAB, old),
+        await addPair(t, TAB, { ...old, voucher: { chainEpoch: 'z-epoch' } }),
+        await addPair(t, UNLISTED, ended),
+        await addPair(t, UNLISTED, old),
+      ]
+      const open = await addPair(t, TAB, { voucher: older, account: older })
+      const others = [
+        await addPair(t, USDC_TAB, ended),
+        await addPair(t, USDC_TAB, old),
+      ]
+      const closed = mine.length + (usdc === 'UNPAID' ? others.length : 0)
+      expect(await sweep(t)).toEqual({ closed, more: false })
+      for (const pair of mine)
+        expect((await voucherOf(t, pair)).state).toBe('UNPAID')
+      for (const pair of others)
+        expect((await voucherOf(t, pair)).state).toBe(usdc)
+      expect((await voucherOf(t, open)).state).toBe('ACTIVE')
+    }
+  )
+
+  it('of XLM goes on over more than one call, and closes no more in one than without a list', async () => {
+    const t = await deployment()
+    const usdc = await addPair(t, USDC_TAB, ended)
+    for (const over of [{}, older]) {
+      const pair = await addPair(t, TAB, { ...ended, voucher: over })
+      await copies(t, pair, 2)
+      await copies(t, pair, 2, { settleQueue: 'blocked' })
+    }
+    const calls = []
+    do {
+      calls.push(
+        await t.mutation(internal.tabSettlement.sweepExpired, {
+          ledger: LEDGER,
+          limit: 2,
+        })
+      )
+    } while (calls.at(-1)!.more && calls.length < 20)
+    // At most the limit from each of the two queues.
+    for (const { closed } of calls) expect(closed).toBeLessThanOrEqual(4)
+    expect(calls.reduce((sum, { closed }) => sum + closed, 0)).toBe(10)
+    expect(calls.at(-1)!.more).toBe(false)
+    expect((await voucherOf(t, usdc)).state).toBe('ACTIVE')
+  })
+
+  it('of XLM closes its own pairs when that contract has a stored position too', async () => {
+    vi.stubEnv('BALANCE_CONTRACTS', '')
+    const t = await deployment()
+    await run(t, async ({ db }) =>
+      db.patch((await db.query('tabContractCursors').first())!._id, {
+        tabContractId: TAB,
+      })
+    )
+    const xlm = await addPair(t, TAB, ended)
+    expect(await sweep(t)).toEqual({ closed: 1, more: false })
+    expect((await voucherOf(t, xlm)).state).toBe('UNPAID')
+  })
+
   /** Changes the USDC position. */
   const patchPosition = (
     t: T,
@@ -624,6 +696,52 @@ describe('the sweep of ended windows', () => {
       expect(health).toMatchObject({ uncovered: 1 - closed })
     }
   )
+
+  it.each([
+    ['has no position', null, {}],
+    [
+      'has a position that stopped',
+      LEDGER - 100,
+      { status: 'BEHIND_RETENTION' as const },
+    ],
+  ])(
+    'tells an operator what the settler logs while the contract %s',
+    async (_why, usdcLedger, over) => {
+      const t = await deployment({ usdcLedger })
+      if (usdcLedger) await patchPosition(t, over)
+      await addPair(t, USDC_TAB, ended)
+      await addPair(t, USDC_TAB, { settleBy: LEDGER })
+      const health = () =>
+        t.query(internal.tabSettlement.parkedPairs, {
+          tabContractId: USDC_TAB,
+        })
+      expect(await sweep(t, USDC_TAB)).toMatchObject({ uncovered: 1 })
+      expect(await health()).toMatchObject({ uncovered: 1 })
+      // The ledger of another epoch says nothing.
+      await run(t, async ({ db }) =>
+        db.patch((await db.query('chainCursor').first())!._id, older)
+      )
+      expect(await health()).toMatchObject({ uncovered: 0 })
+    }
+  )
+
+  it('tells an operator what the settler logs while the XLM position is the older one', async () => {
+    const t = await deployment({ followedAt: T0 })
+    await run(t, async ({ db }) =>
+      db.patch((await db.query('chainCursor').first())!._id, {
+        lastLedger: LEDGER - 100,
+        latestLedger: LEDGER - 100,
+      })
+    )
+    await addPair(t, USDC_TAB, ended)
+    const uncovered = { uncovered: 1 }
+    expect(await sweep(t, USDC_TAB)).toMatchObject(uncovered)
+    expect(
+      await t.query(internal.tabSettlement.parkedPairs, {
+        tabContractId: USDC_TAB,
+      })
+    ).toMatchObject(uncovered)
+  })
 
   it('closes a covered USDC pair behind more uncovered ones than one call reads, and counts both queues', async () => {
     const t = await deployment({ followedAt: T0 })
@@ -1194,30 +1312,39 @@ describe('an open settlement', () => {
     expect((await voucherOf(t, xlm)).settleQueue).toBe('ready')
   })
 
-  it('of a contract that was never sent holds nothing, and its own cycle releases the pairs', async () => {
-    const t = await deployment()
-    const xlm = await addPair(t, TAB)
-    const usdc = await addPair(t, USDC_TAB)
-    await ledgerFor(t, USDC_TAB).begin({
-      voucherIds: [usdc.voucherId],
-      cumulatives: [XLM.toString()],
-      submitter: 'localKey',
-      maxTime: T0 / 1000 + 60,
-      closeTime: T0 / 1000,
-    })
-    const account = new FakeAccount()
-    expect(await runSettlementCycle(runDeps(t, account))).toMatchObject({
-      status: 'confirmed',
-      extras: [{ resumed: 1, status: 'confirmed' }],
-    })
-    expect((await settlementsOf(t)).map((s) => s.status)).toEqual([
-      'FAILED',
-      'CONFIRMED',
-      'CONFIRMED',
-    ])
-    for (const pair of [xlm, usdc])
-      expect((await voucherOf(t, pair)).settleQueue).toBe('done')
-  })
+  it.each([
+    ['in its time', 60],
+    ['past its time', -60],
+  ])(
+    'of a contract that was never sent holds nothing %s, and its own cycle releases the pairs',
+    async (_when, seconds) => {
+      const t = await deployment()
+      const xlm = await addPair(t, TAB)
+      const usdc = await addPair(t, USDC_TAB)
+      await ledgerFor(t, USDC_TAB).begin({
+        voucherIds: [usdc.voucherId],
+        cumulatives: [XLM.toString()],
+        submitter: 'localKey',
+        maxTime: T0 / 1000 + seconds,
+        closeTime: T0 / 1000,
+      })
+      const account = new FakeAccount()
+      expect(await runSettlementCycle(runDeps(t, account))).toMatchObject({
+        status: 'confirmed',
+        extras: [{ resumed: 1, status: 'confirmed' }],
+      })
+      const all = await settlementsOf(t)
+      expect(all.map((s) => s.status)).toEqual([
+        'FAILED',
+        'CONFIRMED',
+        'CONFIRMED',
+      ])
+      // It had no hold, so no end of one is stored.
+      expect(all[0]).not.toHaveProperty('holdEndedAt')
+      for (const pair of [xlm, usdc])
+        expect((await voucherOf(t, pair)).settleQueue).toBe('done')
+    }
+  )
 
   it('of a contract that is no longer listed is followed to its end, and nothing new is sent for it', async () => {
     const { t, xlm, account, later } = await usdcUnderWay()
@@ -1234,12 +1361,101 @@ describe('an open settlement', () => {
     })
     expect(deps.logs).toEqual([])
     expect((await voucherOf(t, xlm)).settleQueue).toBe('done')
-    expect((await usdcRow(t)).status).toBe('EXPIRED')
+    // The end of its hold is stored with no list too.
+    expect(await usdcRow(t)).toMatchObject({
+      status: 'EXPIRED',
+      holdEndedAt: T0 / 1000 + 91,
+    })
     account.calls = []
     expect(await runSettlementCycle(alone())).not.toHaveProperty('extras')
     expect(account.steps()).toEqual(['xlm health'])
     expect((await voucherOf(t, later)).settleQueue).toBe('ready')
   })
+
+  it('found after a newer transaction does not lower the sequence that the run has seen', async () => {
+    const t = await deployment()
+    await addPair(t, USDC_TAB)
+    const account = new FakeAccount()
+    account.throws.add('usdc lookup')
+    await runSettlementCycle(runDeps(t, account))
+    // It landed at 43, and its time passes with no answer.
+    vi.setSystemTime(T0 + 91_000)
+    account.throws.clear()
+    await addPair(t, TAB)
+    const deps = runDeps(t, account)
+    expect(await runSettlementCycle(deps)).toMatchObject({
+      status: 'confirmed',
+      extras: [{ resumed: 1, settled: 1 }],
+    })
+    expect(account.sequence).toBe(44)
+    expect(deps.run!.included).toBe(BigInt(44))
+  })
+
+  it('whose lookup is refused for time counts no attempt', async () => {
+    const { t, account } = await usdcUnderWay()
+    const before = await usdcRow(t)
+    account.takes = { 'xlm health': EXTRA_POLL_MS - 1, 'usdc health': 1 }
+    const result = await runSettlementCycle(runDeps(t, account))
+    expect(result).toMatchObject({ extras: [{ status: 'pending' }] })
+    expect(account.steps()).toEqual(['xlm health', 'usdc health'])
+    expect(await usdcRow(t)).toEqual(before)
+  })
+
+  it.each([
+    ['a withdrawal of the run', true],
+    ['another open transaction', false],
+  ])(
+    'of a third contract past its time does not end the hold of %s on USDC',
+    async (_what, withdrawing) => {
+      const t = await deployment()
+      const usdc = await addPair(t, USDC_TAB)
+      const openOf = async (
+        contract: string,
+        hash: string,
+        maxTime: number
+      ) => {
+        const pair = await addPair(t, contract)
+        await run(t, async ({ db }) => {
+          const settlementId = await db.insert('tabSettlements', {
+            network: 'TESTNET',
+            chainEpoch: EPOCH,
+            tabContractId: contract,
+            reference: hash.repeat(32),
+            txHash: hash.repeat(32),
+            maxTime,
+            voucherIds: [pair.voucherId],
+            gross: '0',
+            fee: '0',
+            status: 'SUBMITTED',
+            createdAt: T0,
+            updatedAt: T0,
+          })
+          await db.patch(pair.voucherId, {
+            settleQueue: 'inflight',
+            settlementId,
+          })
+        })
+      }
+      if (!withdrawing) await openOf(UNLISTED, 'ab', T0 / 1000 + 60)
+      await openOf(UNLISTED, 'cd', T0 / 1000 - 60)
+      const account = new FakeAccount()
+      const deps = runDeps(t, account, {
+        withdrawal: {
+          recover: async () => withdrawing,
+          dispatch: async () => false,
+        },
+      })
+      expect(await runSettlementCycle(deps)).toMatchObject({
+        status: 'pending',
+        extras: [
+          { tabContractId: USDC_TAB, status: 'waiting', submitted: 0 },
+          {},
+        ],
+      })
+      expect(account.steps()).not.toContain('usdc prepare 1')
+      expect((await voucherOf(t, usdc)).settleQueue).toBe('ready')
+    }
+  )
 
   it('of XLM makes USDC wait, with its own lag alert', async () => {
     const t = await deployment()
@@ -1389,6 +1605,27 @@ describe('the time a USDC cycle may take', () => {
     expect(late.calls.map((c) => c.step)).toEqual(['usdc health'])
     expect(await settlementsOf(late.t)).toEqual([])
     expect(late.deps.logs).toEqual([])
+  })
+
+  it('reads its queue by the ledger of the XLM cycle when the run is too late for a call', async () => {
+    const t = await deployment()
+    await addPair(t, USDC_TAB, { ageMs: LAG_ALERT_MS[0] + 1 })
+    const account = new FakeAccount()
+    account.takes = { 'xlm health': EXTRA_POLL_MS }
+    const deps = runDeps(t, account)
+    expect(await runSettlementCycle(deps)).toMatchObject({
+      status: 'nothing_due',
+      extras: [{ status: 'waiting', submitted: 0 }],
+    })
+    expect(account.steps()).toEqual(['xlm health'])
+    expect(deps.logs).toEqual([
+      {
+        code: 'TAB_SETTLER_LAG',
+        tabContractId: USDC_TAB,
+        lagMs: LAG_ALERT_MS[0] + 1 + EXTRA_POLL_MS,
+        thresholdMs: LAG_ALERT_MS[0],
+      },
+    ])
   })
 
   it('counts its own first call before it starts', async () => {
@@ -1597,6 +1834,25 @@ describe('before a settlement is sent', () => {
     ).toBeNull()
     for (const none of [null, '', 'fixture', 'AAAA'])
       expect(settledContract(none)).toBeUndefined()
+  })
+
+  it('a run notes the sequence of an included envelope, and nothing for what it cannot read', () => {
+    const run = newRun()
+    const bumped = TransactionBuilder.buildFeeBumpTransaction(
+      Keypair.random(),
+      '200',
+      envelope(TAB),
+      passphrase
+    ).toXDR()
+    for (const none of [undefined, null, '', 'fixture', bumped])
+      noteIncluded(run, none)
+    expect(run.included).toBeNull()
+    noteIncluded(run, envelope(USDC_TAB).toXDR())
+    expect(run.included).toBe(BigInt(2))
+    // A withdrawal uses the same account.
+    run.included = BigInt(1)
+    noteIncluded(run, envelope(TAB, 'claim').toXDR())
+    expect(run.included).toBe(BigInt(2))
   })
 
   it.each([

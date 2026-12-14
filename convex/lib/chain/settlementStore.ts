@@ -575,34 +575,76 @@ async function uncoveredPairs(
   return count
 }
 
-/** `uncoveredPairs` for operators, up to the ledger the indexer last saw. */
+/**
+ * `uncoveredPairs` for operators, up to the ledger that the indexer last saw
+ * in its read of any contract: one without a position has pairs to count too.
+ */
 export async function readUncoveredPairs(
   ctx: QueryCtx,
   chain: Chain
 ): Promise<number> {
-  const position = await contractCursor(ctx, chain)
+  const own = await contractCursor(ctx, chain)
+  const main = await ctx.db
+    .query('chainCursor')
+    .withIndex('by_network', (q) => q.eq('network', chain.network))
+    .first()
+  const seen = [own, main].flatMap((position) =>
+    position?.chainEpoch === chain.chainEpoch ? [position.latestLedger] : []
+  )
   return uncoveredPairs(
     ctx,
     chain,
-    position?.latestLedger ?? 0,
+    Math.max(0, ...seen),
     await coverageOf(ctx, chain)
   )
+}
+
+/**
+ * Each contract and epoch that a pair is of, without the contracts in `but`.
+ * It reads one row for each, however many pairs there are.
+ */
+async function pairGroups(
+  ctx: QueryCtx,
+  but: ReadonlySet<string>
+): Promise<Array<{ tabContractId: string; chainEpoch: string }>> {
+  const groups: Array<{ tabContractId: string; chainEpoch: string }> = []
+  const pairs = () => ctx.db.query('tabVouchers')
+  let row: Doc<'tabVouchers'> | null = await pairs()
+    .withIndex('by_contract_settle_by')
+    .first()
+  while (row) {
+    const { tabContractId, chainEpoch } = row
+    row = null
+    if (!but.has(tabContractId)) {
+      groups.push({ tabContractId, chainEpoch })
+      row = await pairs()
+        .withIndex('by_contract_settle_by', (q) =>
+          q.eq('tabContractId', tabContractId).gt('chainEpoch', chainEpoch)
+        )
+        .first()
+    }
+    row ??= await pairs()
+      .withIndex('by_contract_settle_by', (q) =>
+        q.gt('tabContractId', tabContractId)
+      )
+      .first()
+  }
+  return groups
 }
 
 /**
  * Closes pairs whose settle window ended before `ledger`, as `UNPAID`. The
  * settler's sweep and the operator's are this one.
  *
- * With one contract followed, one sweep closes the pairs of every contract
- * and epoch. With more, a sweep closes the pairs of one contract, `extra` or
- * `TAB_CONTRACT_ID`: each contract is indexed to its own position, and
- * one position says nothing of another contract's last ledgers. That stays so
- * after a contract leaves the list, which is why the stored positions count
- * too.
+ * Without `extra` it closes the pairs of every contract and epoch, but for
+ * the contracts that have a position of their own to be judged by: those that
+ * are listed, and those with a stored position, so that one stays apart after
+ * it leaves the list. The position of `TAB_CONTRACT_ID` says nothing of their
+ * last ledgers.
  *
- * For `extra`, `ledger` is only an upper bound. Its own position decides, and
- * only for pairs whose payments it covers; the others are counted in
- * `uncovered`.
+ * With `extra` it closes that contract's pairs of this epoch. `ledger` is
+ * then only an upper bound: the contract's position decides, and only for
+ * pairs whose payments it covers; the others are counted in `uncovered`.
  */
 export async function sweepEndedPairs(
   ctx: MutationCtx,
@@ -635,16 +677,22 @@ export async function sweepEndedPairs(
     const uncovered = await uncoveredPairs(ctx, own, ledger, coverage)
     return { ...swept, uncovered }
   }
-  const several =
-    extraBalanceContracts().contracts.length > 0 ||
-    (await ctx.db.query('tabContractCursors').first()) !== null
-  const { tabContractId } = chain
-  return sweepExpiredPairs(ctx, {
-    ledger,
-    limit,
-    now,
-    ...(several && tabContractId ? { of: { tabContractId, chainEpoch } } : {}),
-  })
+  // One small row for each contract and epoch that was ever followed.
+  const positions = await ctx.db.query('tabContractCursors').collect()
+  const apart = new Set([
+    ...extraBalanceContracts().contracts,
+    ...positions.map((p) => p.tabContractId),
+  ])
+  if (chain.tabContractId) apart.delete(chain.tabContractId)
+  if (!apart.size) return sweepExpiredPairs(ctx, { ledger, limit, now })
+  let closed = 0
+  for (const of of await pairGroups(ctx, apart)) {
+    const left = limit - closed
+    const swept = await sweepExpiredPairs(ctx, { ledger, limit: left, now, of })
+    closed += swept.closed
+    if (swept.more || closed >= limit) return { closed, more: true }
+  }
+  return { closed, more: false }
 }
 
 async function release(
