@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
-// "Tomás thanked you." for a screen reader (components/payments/ThanksNews):
+// "Tomás thanked you." for a screen reader (components/thanks/ThanksNews):
 // only what arrives while the tips are on screen, and for one account.
 import { act, createElement, Fragment, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ThanksNews } from '@/components/payments/ThanksNews'
+import { ThanksNews } from '@/components/thanks/ThanksNews'
 import { activityLists } from '@/components/pocket/activityModel'
 import { ActivitySection } from '@/components/pocket/ActivitySection'
 import { TipsSection } from '@/components/shelf/TipsSection'

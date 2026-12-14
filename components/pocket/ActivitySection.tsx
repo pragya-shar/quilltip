@@ -3,7 +3,7 @@
 import { useMemo } from 'react'
 import { Heading } from '@/system/components/Heading'
 import { Skeleton } from '@/system/components/Skeleton'
-import { ThanksNews } from '@/components/payments/ThanksNews'
+import { ThanksNews } from '@/components/thanks/ThanksNews'
 import { thankedBy, type ThanksView } from '@/lib/payments/thanks'
 import type { ActivityList, PocketActivity } from './activityModel'
 import { PocketActivityList } from './PocketActivityList'

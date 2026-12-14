@@ -24,7 +24,7 @@ import { NO_THANKS, thankedBy } from '@/lib/payments/thanks'
 import { tipCounts } from '@/lib/payments/tipCounts'
 import { SupporterLine } from '@/components/payments/SupporterLine'
 import { ThankedYou } from '@/components/payments/ThankedYou'
-import { ThanksNews } from '@/components/payments/ThanksNews'
+import { ThanksNews } from '@/components/thanks/ThanksNews'
 import { ThankAction } from '../ThankAction'
 import { AddMoneyLink } from '../money/AddMoneyLink'
 import {

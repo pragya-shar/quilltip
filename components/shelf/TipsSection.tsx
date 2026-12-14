@@ -2,7 +2,7 @@
 
 import { useMemo } from 'react'
 import { TestnetNote } from '@/system/components/TestnetNote'
-import { ThanksNews } from '@/components/payments/ThanksNews'
+import { ThanksNews } from '@/components/thanks/ThanksNews'
 import { directionOf } from '@/lib/text/direction'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
