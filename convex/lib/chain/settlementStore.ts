@@ -690,7 +690,7 @@ export async function sweepEndedPairs(
     const left = limit - closed
     const swept = await sweepExpiredPairs(ctx, { ledger, limit: left, now, of })
     closed += swept.closed
-    if (swept.more || closed >= limit) return { closed, more: true }
+    if (closed >= limit) return { closed, more: true }
   }
   return { closed, more: false }
 }

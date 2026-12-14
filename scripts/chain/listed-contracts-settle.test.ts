@@ -647,6 +647,24 @@ describe('the sweep of ended windows', () => {
     expect((await voucherOf(t, usdc)).state).toBe('ACTIVE')
   })
 
+  it('of XLM ends a call that the two queues of one epoch filled together', async () => {
+    const t = await deployment()
+    for (const over of [{}, older]) {
+      const pair = await addPair(t, TAB, { ...ended, voucher: over })
+      await copies(t, pair, 1)
+      await copies(t, pair, 2, { settleQueue: 'blocked' })
+    }
+    const call = () =>
+      t.mutation(internal.tabSettlement.sweepExpired, {
+        ledger: LEDGER,
+        limit: 3,
+      })
+    // Two from each queue: neither is at the limit, and nothing is left of it.
+    expect(await call()).toEqual({ closed: 4, more: true })
+    expect(await call()).toEqual({ closed: 4, more: true })
+    expect(await call()).toEqual({ closed: 0, more: false })
+  })
+
   it('of XLM closes its own pairs when that contract has a stored position too', async () => {
     vi.stubEnv('BALANCE_CONTRACTS', '')
     const t = await deployment()
