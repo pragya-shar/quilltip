@@ -859,16 +859,29 @@
     white-space: nowrap;
     user-select: text;
   }
-  /* Two lines kept for the collectible, whichever words are in them: an
-     answer that arrives never moves the sheet. No minimum width, so that the
-     holder's line is cut and not the row made wider. */
+  /* The words the collectible has now lie over every set it can have, all in
+     one cell: the tallest keeps the room at any width and text size, so an
+     answer never moves the sheet. The column may be narrower than its words,
+     so that the holder's line is cut and not the row made wider. */
   .qt-write-details__collectible {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    font-variant-numeric: tabular-nums;
+  }
+  .qt-write-details__collectible > * {
+    grid-area: 1 / 1;
     min-inline-size: 0;
-    min-block-size: 2lh;
+  }
+  /* Drawn from an attribute, so the page holds each sentence once. */
+  .qt-write-details__room {
+    visibility: hidden;
+    white-space: pre-line;
+  }
+  .qt-write-details__room::before {
+    content: attr(data-words);
   }
   .qt-write-details__figure {
     color: var(--qt-ink);
-    font-variant-numeric: tabular-nums;
   }
 
   .qt-write-card {

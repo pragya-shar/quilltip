@@ -92,6 +92,21 @@ function countingWords(progress: CollectibleProgress): CollectibleWords {
   }
 }
 
+/**
+ * Every set of words the row can show, one line of text for each of its
+ * lines. The row keeps room for the tallest, whatever the width and the text
+ * size make of them. Of the counts, these two have the longest figures; a
+ * holder's name stays on one line, as `Created` does.
+ */
+export const COLLECTIBLE_ROOM: readonly string[] = [
+  ZERO,
+  countingWords({ state: 'counting', counted: '1', threshold: '1000' }),
+  countingWords({ state: 'counting', counted: '1', threshold: '1' }),
+  CREATING,
+  HELD,
+  CREATED,
+].map(({ figure, lines }) => [figure, ...lines].filter(Boolean).join('\n'))
+
 /** Who holds it: the writer, a reader by name, or the two ends of an address. */
 function holderWords(
   address: string,
@@ -111,7 +126,8 @@ function holderWords(
 
 /**
  * The row's words, with no lines while nothing is known yet: the row keeps
- * its space. Null when there is nothing to say: no row.
+ * its place. Null when both have answered or failed and there is nothing to
+ * say: no row.
  *
  * The indexed record wins: once it names a holder, that is who holds it.
  * Progress that failed, is late or is off says nothing, so the row reads as
@@ -148,5 +164,9 @@ export function collectibleWords({
   if (found?.state === 'NOT_MINTED' || found?.state === 'NOT_REGISTERED') {
     return say(NONE_YET)
   }
-  return record.status === 'pending' ? NOTHING_KNOWN : null
+  // A record that names nothing does not end the row while the progress can
+  // still say more: the row would leave and come back.
+  return record.status === 'pending' || progress.status === 'pending'
+    ? NOTHING_KNOWN
+    : null
 }
