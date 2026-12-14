@@ -134,6 +134,8 @@ export function useQueries(
   useEffect(() => {
     const listener = () => setSeen(version)
     listeners.add(listener)
+    // What changed between the first draw and now is not missed.
+    listener()
     return () => void listeners.delete(listener)
   }, [])
   return useMemo(
