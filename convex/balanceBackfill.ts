@@ -22,8 +22,10 @@
  * totals, then run this again. The line is a diagnostic: 0 does not prove
  * that the cents of every row are split right.
  *
- * With no balance contract of the deployment's own, `start` answers
- * `NO_PRIMARY_TOKEN`, and nothing is recounted.
+ * With no balance contract of the deployment's own, `start` and every
+ * scheduled step answer `NO_PRIMARY_TOKEN` and write nothing. A run in
+ * progress when the contract is unset ends at its next step, with one log
+ * line, `EARNINGS_RECOUNT_STOPPED`: start it again once the setting is back.
  */
 import { v, type Infer } from 'convex/values'
 import { internal } from './_generated/api'
@@ -58,10 +60,16 @@ const ROWS_NAMED = 20
 /**
  * How many earnings rows name a token other than the primary one in the units
  * of balance tips: `withUnits` with units of it, `withZeroOnly` with its key
- * at zero alone, and the ids of the first rows of each. Both numbers must be
- * 0 before `BALANCE_CONTRACTS` is first set
- * (`docs/operations/chain-runbook.md`). Read only. It reads every row in one
- * transaction, so past the read limit it fails and never counts short.
+ * at zero alone, and the ids of the first rows of each. Read only. It reads
+ * every row in one transaction, so past the read limit it fails and never
+ * counts short.
+ *
+ * It is a check once: both numbers must be 0 before `BALANCE_CONTRACTS` is
+ * first set on a deployment (`docs/operations/chain-runbook.md`). After that
+ * a number above 0 is normal: a claim ahead of its settlement, a pending tip
+ * or a payment worth no cents gives a row units of a second token and no
+ * cents of it. What holds then is that cents of a second token and the part
+ * that names them move in the same mutation.
  *
  *   npx convex run balanceBackfill:otherTokenRows
  */
@@ -99,6 +107,16 @@ export const otherTokenRows = internalQuery({
     }
   },
 })
+
+/**
+ * Whether a scheduled step must end the run, because the deployment has no
+ * balance contract of its own any more; says so in the log.
+ */
+function recountStopped(): boolean {
+  if (primaryToken() !== null) return false
+  console.info(JSON.stringify({ code: 'EARNINGS_RECOUNT_STOPPED' }))
+  return true
+}
 
 export const start = internalMutation({
   args: {},
@@ -148,6 +166,7 @@ function addLeft(before: Left | undefined, user: Id<'users'>): Left {
 export const readers = internalMutation({
   args: { cursor },
   handler: async (ctx, args) => {
+    if (recountStopped()) return 'NO_PRIMARY_TOKEN' as const
     const page = await ctx.db
       .query('tabAccounts')
       .paginate({ cursor: args.cursor, numItems: 1 })
@@ -168,6 +187,7 @@ export const readers = internalMutation({
 export const readerPages = internalMutation({
   args: { accountId: v.id('tabAccounts'), receipts: cursor, after: next },
   handler: async (ctx, args) => {
+    if (recountStopped()) return 'NO_PRIMARY_TOKEN' as const
     const page = await resyncReaderPage(
       ctx,
       args.accountId as Id<'tabAccounts'>,
@@ -187,6 +207,7 @@ export const readerPages = internalMutation({
 export const writers = internalMutation({
   args: { cursor, rebuild: v.optional(left) },
   handler: async (ctx, args) => {
+    if (recountStopped()) return 'NO_PRIMARY_TOKEN' as const
     const page = await ctx.db
       .query('users')
       .paginate({ cursor: args.cursor, numItems: 1 })
@@ -224,6 +245,7 @@ export const writerPages = internalMutation({
     rebuild: v.optional(left),
   },
   handler: async (ctx, args) => {
+    if (recountStopped()) return 'NO_PRIMARY_TOKEN' as const
     const now = Date.now()
     const page = await resyncWriterPage(ctx, args.userId, args.receipts, now)
     if (!page.isDone) {

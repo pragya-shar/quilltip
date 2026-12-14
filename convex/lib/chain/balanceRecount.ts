@@ -39,8 +39,10 @@
  * be rebuilt first.
  *
  * The unit maps written here name a token other than the own one only where
- * the row has collected units of it. Without any, each of its figures is 0,
- * and every reader takes an absent key as 0.
+ * the row has collected units of it. Without any, each of its figures is 0.
+ * Taking the key away changes no figure, but the row that
+ * `tips.getAuthorEarnings` returns to its owner no longer has it. No app code
+ * reads the three maps.
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'

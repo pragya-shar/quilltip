@@ -582,7 +582,11 @@ describe('a row of one token', () => {
   // only with an intended change of a stored or shown figure. One line is such
   // a change: a recount removes the matched unit of a token with no collects,
   // which that code kept.
-  it.each<{ name: string; old: Partial<Doc<'authorEarnings'>> }>([
+  it.each<{
+    name: string
+    old: Partial<Doc<'authorEarnings'>>
+    but?: string
+  }>([
     { name: 'clean', old: {} },
     {
       name: 'cents-without-units',
@@ -599,6 +603,7 @@ describe('a row of one token', () => {
     },
     {
       name: 'matched-unit-of-another-token',
+      but: ', but for that unit, which a recount removes',
       old: { tabMatchedBaseUnits: { [USDC_SAC]: '1' } },
     },
     {
@@ -613,7 +618,7 @@ describe('a row of one token', () => {
       },
     },
   ])(
-    'has its row, views and log lines as before the split through tips, claims, recounts and a rebuild: $name',
+    'has its row, views and log lines as before the split through tips, claims, recounts and a rebuild: $name$but',
     async ({ name, old }) => {
       const logged: unknown[] = []
       for (const level of ['log', 'info', 'warn', 'error'] as const)
@@ -1013,6 +1018,121 @@ describe('a recount', () => {
     expect(await start()).toBeNull()
   })
 
+  describe('in progress when the own contract is unset', () => {
+    const STOPPED = JSON.stringify({ code: 'EARNINGS_RECOUNT_STOPPED' })
+    const all = (w: World) =>
+      w.t.run(async (ctx) => ({
+        rows: await ctx.db.query('authorEarnings').collect(),
+        receipts: await ctx.db.query('tabReceipts').collect(),
+        accounts: await ctx.db.query('tabAccounts').collect(),
+      }))
+    const pending = (w: World) =>
+      w.t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+          (job) => job.state.kind === 'pending'
+        )
+      )
+    const infos = () => {
+      const lines: unknown[] = []
+      vi.spyOn(console, 'info').mockImplementation((line) => {
+        lines.push(line)
+      })
+      return lines
+    }
+    /** The cursor whose next row of `table` is `id`. */
+    const cursorTo = (w: World, table: 'users' | 'tabAccounts', id: string) =>
+      w.t.run(async (ctx) => {
+        let cursor: string | null = null
+        for (;;) {
+          const page = await ctx.db
+            .query(table)
+            .paginate({ cursor, numItems: 1 })
+          if (page.page[0]?._id === id) return cursor
+          if (page.isDone) throw new Error(`no ${table} row ${id}`)
+          cursor = page.continueCursor
+        }
+      })
+    /** A tip on its way whose figures and markers a recount sets right. */
+    async function wrong() {
+      const w = await world(['xlm'])
+      await w.tip('xlm', 10)
+      const accountId = await w.t.run(async (ctx) => {
+        const receipt = (await ctx.db.query('tabReceipts').first())!
+        await ctx.db.patch(receipt._id, {
+          moneyAppliedStatus: undefined,
+          moneyAppliedCents: undefined,
+          moneyReservedCents: undefined,
+        })
+        await ctx.db.patch(receipt.tabAccountId, { reservedCents: 3 })
+        return receipt.tabAccountId
+      })
+      await w.patch({ tabPendingCents: 0, tabPendingCount: 0 })
+      return { w, accountId }
+    }
+
+    const after = { cursor: null, done: false }
+    const steps = {
+      readers: async (w: World, id: Doc<'tabAccounts'>['_id']) => {
+        const cursor = await cursorTo(w, 'tabAccounts', id)
+        return () => w.t.mutation(internal.balanceBackfill.readers, { cursor })
+      },
+      readerPages: async (w: World, accountId: Doc<'tabAccounts'>['_id']) => {
+        const args = { accountId, receipts: null, after }
+        return () => w.t.mutation(internal.balanceBackfill.readerPages, args)
+      },
+      writers: async (w: World) => {
+        const cursor = await cursorTo(w, 'users', w.s.authorId)
+        return () => w.t.mutation(internal.balanceBackfill.writers, { cursor })
+      },
+      writerPages: async (w: World) => {
+        const args = { userId: w.s.authorId, receipts: null, after }
+        return () => w.t.mutation(internal.balanceBackfill.writerPages, args)
+      },
+    }
+    it.each(Object.entries(steps))(
+      'its step %s writes nothing, schedules nothing and says so',
+      async (_name, prepare) => {
+        const { w, accountId } = await wrong()
+        const step = await prepare(w, accountId)
+        const before = await all(w)
+        const lines = infos()
+        vi.stubEnv('TAB_CONTRACT_ID', '')
+        const answer = await step()
+        expect(await all(w)).toStrictEqual(before)
+        expect(await pending(w)).toEqual([])
+        expect(lines).toEqual([STOPPED])
+        expect(answer).toBe('NO_PRIMARY_TOKEN')
+        // With the setting back, the same step writes and goes on.
+        vi.stubEnv('TAB_CONTRACT_ID', TAB)
+        await step()
+        expect(await all(w)).not.toEqual(before)
+        expect(await pending(w)).toHaveLength(1)
+        expect(lines).toEqual([STOPPED])
+      }
+    )
+
+    it('stops before the first page of a writer with more receipts than a page, and a new run is right', async () => {
+      const { w } = await wrong()
+      await manyTips(w)
+      const step = await steps.writers(w)
+      expect(await step()).toMatchObject({
+        writer: w.s.authorId,
+        outcome: 'paged',
+      })
+      expect(await pending(w)).toHaveLength(1)
+      const before = await all(w)
+      const lines = infos()
+      vi.stubEnv('TAB_CONTRACT_ID', '')
+      await w.t.finishAllScheduledFunctions(vi.runAllTimers)
+      expect(await all(w)).toStrictEqual(before)
+      expect(lines).toEqual([STOPPED])
+      vi.stubEnv('TAB_CONTRACT_ID', TAB)
+      await w.recount()
+      expect((await w.row()).tabPendingCount).toBe(RECOUNT_PAGE + 2)
+      expect(await pending(w)).toEqual([])
+    })
+  })
+
   // A key at 0 and no key read the same. Only the own token keeps its key.
   describe('of units with no collect of their token', () => {
     const maps = (row: Doc<'authorEarnings'>) => [
@@ -1045,9 +1165,8 @@ describe('a recount', () => {
       }
     )
 
-    // A correction that takes back every collect of a token leaves this state.
     it.each(Object.entries({ one: ['xlm'], two: NAMES }) as [string, Name[]][])(
-      'removes the key of a token whose collects are corrected to 0, with %s balance contract(s)',
+      'cleans a row in the state that a correction to 0 collects leaves, with %s balance contract(s)',
       async (_count, names) => {
         const w = await world(names)
         await w.tip('xlm', 10)
@@ -1083,7 +1202,7 @@ describe('a recount', () => {
       ])
     })
 
-    it('keeps a token with collects, also with one contract, and the own token at 0', async () => {
+    it('keeps the collects of a second token, also while only one contract is configured, and the own token at 0', async () => {
       const w = await mixed()
       await w.claim('usdc', BigInt(2_000_000))
       await w.recount()
@@ -1392,7 +1511,11 @@ describe('a recount', () => {
         )
         cursor = continueCursor
       }
-      expect(answers.filter((a) => a.outcome === 'needs_rebuild')).toEqual([
+      expect(
+        answers.filter(
+          (a) => typeof a !== 'string' && a.outcome === 'needs_rebuild'
+        )
+      ).toEqual([
         {
           writer: w.s.authorId,
           outcome: 'needs_rebuild',
@@ -1511,6 +1634,65 @@ describe('the count of rows that name another token', () => {
         })
     })
     expect(await count(w)).toEqual({ withUnits: 1, withZeroOnly: 2 })
+  })
+
+  it('is no check once a list is set: a claim ahead of its settlement gives units and no cents', async () => {
+    const w = await world()
+    await w.tip('xlm', 10)
+    await w.settle('xlm')
+    await w.claim('xlm', BigInt(400_000))
+    vi.stubEnv('BALANCE_CONTRACTS', '')
+    expect(await count(w)).toEqual({ withUnits: 0, withZeroOnly: 0 })
+    vi.stubEnv('BALANCE_CONTRACTS', LIST)
+    await w.tip('usdc', 30)
+
+    const units = (row: Doc<'authorEarnings'>, token: string) => ({
+      settled: row.tabSettledBaseUnits?.[token],
+      collected: row.collectedBaseUnits?.[token],
+      matched: row.tabMatchedBaseUnits?.[token],
+      ahead: row.tabAheadBaseUnits?.[token],
+      applied: row.tabCollectedAppliedBaseUnits?.[token],
+    })
+    const xlm = { earned: 9.75, collected: 4 }
+    const xlmUnits = {
+      settled: '975000',
+      collected: '400000',
+      matched: '400000',
+      ahead: '0',
+      applied: '400000',
+    }
+
+    await w.claim('usdc', BigInt(1_000_000))
+    const ahead = await w.row()
+    expect(units(ahead, USDC_SAC)).toEqual({
+      settled: undefined,
+      collected: '1000000',
+      matched: '0',
+      ahead: '1000000',
+      applied: '1000000',
+    })
+    expect(ahead).not.toHaveProperty('tabEarnedCentsByToken')
+    expect(ahead).not.toHaveProperty('tabCollectedCentsByToken')
+    expect(ahead).toMatchObject({ tabEarnedCents: 9.75, tabCollectedCents: 4 })
+    expect(split(ahead)).toEqual({ xlm, usdc: { earned: 0, collected: 0 } })
+    expect(units(ahead, XLM_SAC)).toEqual(xlmUnits)
+    expect(await count(w)).toEqual({ withUnits: 1, withZeroOnly: 0 })
+
+    // The settlement: 29.25 cents at 2,925,000 units, 1,000,000 collected.
+    await w.settle('usdc')
+    const paid = await w.row()
+    expect(paid.tabEarnedCentsByToken).toEqual({ [USDC_SAC]: 29.25 })
+    expect(paid.tabCollectedCentsByToken).toEqual({ [USDC_SAC]: 10 })
+    expect(paid).toMatchObject({ tabEarnedCents: 39, tabCollectedCents: 14 })
+    expect(units(paid, USDC_SAC)).toEqual({
+      settled: '2925000',
+      collected: '1000000',
+      matched: '1000000',
+      ahead: '0',
+      applied: '1000000',
+    })
+    expect(split(paid).xlm).toEqual(xlm)
+    expect(units(paid, XLM_SAC)).toEqual(xlmUnits)
   })
 
   it('gives the ids of 20 rows of each kind at most, and nothing else of a row', async () => {
