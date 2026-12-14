@@ -582,11 +582,11 @@ describe('a row of one token', () => {
   // only with an intended change of a stored or shown figure. One line is such
   // a change: a recount removes the matched unit of a token with no collects,
   // which that code kept.
-  it.each<{
+  const histories: {
     name: string
     old: Partial<Doc<'authorEarnings'>>
     but?: string
-  }>([
+  }[] = [
     { name: 'clean', old: {} },
     {
       name: 'cents-without-units',
@@ -617,9 +617,10 @@ describe('a row of one token', () => {
         collectedBaseUnits: { [USDC_SAC]: '1000000' },
       },
     },
-  ])(
-    'has its row, views and log lines as before the split through tips, claims, recounts and a rebuild: $name$but',
-    async ({ name, old }) => {
+  ]
+  it.each(histories.map((h) => [h.name + (h.but ?? ''), h] as const))(
+    'has its row, views and log lines as before the split through tips, claims, recounts and a rebuild: %s',
+    async (_title, { name, old }) => {
       const logged: unknown[] = []
       for (const level of ['log', 'info', 'warn', 'error'] as const)
         vi.spyOn(console, level).mockImplementation((...line: unknown[]) => {
