@@ -919,6 +919,18 @@ describe('a stored page', () => {
     ])
   })
 
+  it('needs a lease that holds for 90 seconds, and then goes to another run', async () => {
+    const t = await seeded()
+    const acquire = (holder: string) =>
+      t.mutation(internal.chain.indexer.acquireIndexerLease, { holder })
+    vi.setSystemTime(T0)
+    expect(await acquire('me')).toBe(true)
+    vi.setSystemTime(T0 + 89_000)
+    expect(await acquire('another')).toBe(false)
+    vi.setSystemTime(T0 + 91_000)
+    expect(await acquire('another')).toBe(true)
+  })
+
   it('that an operator brings holds events of every listed contract', async () => {
     const t = await seeded()
     expect(

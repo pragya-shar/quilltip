@@ -663,12 +663,29 @@ describe('the sweep of ended windows', () => {
     })
   })
 
+  it('counts a USDC pair it may not close only once the position is past its window', async () => {
+    const t = await deployment({ followedAt: T0, usdcLedger: LEDGER - 100 })
+    const old = await addPair(t, USDC_TAB, ended)
+    const waits = { closed: 0, more: false, uncovered: 0 }
+    expect(await sweep(t, USDC_TAB)).toEqual(waits)
+    await patchPosition(t, { lastLedger: LEDGER })
+    expect(await sweep(t, USDC_TAB)).toEqual({ ...waits, uncovered: 1 })
+    expect((await voucherOf(t, old)).state).toBe('ACTIVE')
+  })
+
   it('logs the pairs it leaves once a run, with their contract and count', async () => {
     const t = await deployment({ followedAt: T0 })
     const old = await addPair(t, USDC_TAB, ended)
     await copies(t, old, 2)
+    // More pairs to close than one call takes.
+    const covered = await addPair(t, USDC_TAB, {
+      ...ended,
+      voucher: { oldestUnsettledAt: T0 + 1 },
+    })
+    await copies(t, covered, 100)
     const deps = runDeps(t, new FakeAccount())
-    await runSettlementCycle(deps)
+    const result = await runSettlementCycle(deps)
+    expect(result.extras).toMatchObject([{ swept: 101 }])
     expect(deps.logs).toEqual([
       {
         code: 'TAB_SETTLER_PAIRS_UNCOVERED',
@@ -837,6 +854,20 @@ describe('a run with two contracts', () => {
       expect((await settlerRow(t))!.expiresAt).toBeLessThanOrEqual(Date.now())
     }
   )
+
+  it('settles XLM when its submitter cannot read the balance', async () => {
+    const t = await deployment()
+    await addPair(t, TAB)
+    const deps = runDeps(t, new FakeAccount())
+    deps.submitter.balance = async () => {
+      throw new Error('no balance')
+    }
+    expect(await runSettlementCycle(deps)).toMatchObject({
+      status: 'confirmed',
+      settled: 1,
+    })
+    expect(deps.logs).toEqual([])
+  })
 
   it('settles USDC when the XLM cycle throws, and still throws that error', async () => {
     const t = await deployment()
@@ -1412,9 +1443,9 @@ describe('the time a USDC cycle may take', () => {
     expect(
       quick.calls.filter((c) => c.step === 'usdc lookup').map((c) => c.at)
     ).toEqual([2_000, 7_000, 12_000])
-    for (const [sendMs, lookups] of [
-      [22_999, [34_999]],
-      [23_000, []],
+    for (const [sendMs, lookups, ends] of [
+      [22_999, [34_999], 34_999],
+      [23_000, [], 33_000],
     ] as const) {
       vi.setSystemTime(T0)
       const slow = await timed(
@@ -1426,6 +1457,8 @@ describe('the time a USDC cycle may take', () => {
         slow.calls.filter((c) => c.step === 'usdc lookup').map((c) => c.at)
       ).toEqual(lookups)
       expect(slow.extra.status).toBe('pending')
+      // It does not sleep toward a lookup that it may not make.
+      expect(slow.deps.now() - T0).toBe(ends)
     }
   })
 

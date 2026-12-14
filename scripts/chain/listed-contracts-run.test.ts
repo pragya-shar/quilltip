@@ -86,7 +86,10 @@ const callOf = (tx: Parameters<rpc.Server['simulateTransaction']>[0]) => {
   return op.func.invokeContract
 }
 
-/** An RPC for both contracts. A sent call lands unless `stuck` names it. */
+/**
+ * An RPC for both contracts. A sent call lands unless `stuck` names it, and
+ * fails on chain where `reverts` does.
+ */
 function fakeNetwork(t: T) {
   const net = {
     ledger: LEDGER,
@@ -95,6 +98,7 @@ function fakeNetwork(t: T) {
     /** How far behind it the next account reads are. */
     behind: 0,
     stuck: new Set<string>(),
+    reverts: new Set<string>(),
     sends: [] as Sent[],
     /** Each request in order, with its start; the account's and the
      * contract's ones by the server they came from. */
@@ -114,7 +118,10 @@ function fakeNetwork(t: T) {
       net.ledger += Math.ceil(seconds / 5)
     },
   }
-  const landed = new Map<string, { ledger: number; events: string[] }>()
+  const landed = new Map<
+    string,
+    { ledger: number; events: string[]; status: 'SUCCESS' | 'FAILED' }
+  >()
   const asked = (name: string, from?: rpc.Server) => {
     const usdc = from?.httpClient.defaults.timeout === EXTRA_CALL_MS
     net.requests.push([from && usdc ? `usdc ${name}` : name, Date.now() - T0])
@@ -168,7 +175,7 @@ function fakeNetwork(t: T) {
       const found = landed.get(txHash)
       return {
         ...window(),
-        status: found ? 'SUCCESS' : 'NOT_FOUND',
+        status: found?.status ?? 'NOT_FOUND',
         txHash,
         ledger: found?.ledger ?? null,
         createdAt: null,
@@ -233,8 +240,12 @@ function fakeNetwork(t: T) {
     }
     if (sequence !== net.sequence + 1) return { status: 'ERROR', ...answer }
     if (!net.stuck.has(call)) {
-      const events = await eventsOf(call, hash)
-      landed.set(hash, { ledger: net.ledger, events })
+      const reverted = net.reverts.has(call)
+      landed.set(hash, {
+        ledger: net.ledger,
+        events: reverted ? [] : await eventsOf(call, hash),
+        status: reverted ? 'FAILED' : 'SUCCESS',
+      })
       net.sequence = sequence
     }
     net.sends.push({
@@ -368,38 +379,49 @@ describe('a scheduled run', () => {
     }
   )
 
-  it('leaves USDC to the next run when the account read is behind the XLM send', async () => {
-    const t = await deployment()
-    const net = fakeNetwork(t)
-    const usdc = await addPair(t, USDC_TAB)
-    await addPair(t, TAB)
-    // The node that answers USDC has not seen the ledger of the XLM one.
-    net.onUsdc = () => {
-      net.behind = 1
+  it.each([
+    ['confirmed', []],
+    ['failed', ['xlm settle']],
+  ])(
+    'leaves USDC to the next run when the account read is behind an XLM send that %s',
+    async (status, reverts) => {
+      const t = await deployment()
+      const net = fakeNetwork(t)
+      net.reverts = new Set(reverts)
+      const usdc = await addPair(t, USDC_TAB)
+      await addPair(t, TAB)
+      // The node that answers USDC has not seen the ledger of the XLM one.
+      net.onUsdc = () => {
+        net.behind = 1
+      }
+      const spy = errors()
+      expect(await settle(t)).toMatchObject({
+        status,
+        extras: [{ tabContractId: USDC_TAB, status: 'waiting', submitted: 0 }],
+      })
+      expect(logged(spy)).toEqual([
+        {
+          code: 'TAB_SETTLER_ACCOUNT_BEHIND',
+          tabContractId: USDC_TAB,
+          sequence: '42',
+          included: '43',
+        },
+      ])
+      expect(net.calls()).toEqual(['xlm settle'])
+      expect(await settlementsOf(t)).toHaveLength(1)
+      expect((await voucherOf(t, usdc)).settleQueue).toBe('ready')
+      net.onUsdc = undefined
+      net.behind = 0
+      net.reverts.clear()
+      expect(await settle(t)).toMatchObject({
+        extras: [{ status: 'confirmed' }],
+      })
+      // The XLM pair of a failed transaction is sent again, and comes first.
+      expect(net.sends.map((s) => s.sequence)).toEqual(
+        reverts.length ? [43, 44, 45] : [43, 44]
+      )
     }
-    const spy = errors()
-    expect(await settle(t)).toMatchObject({
-      status: 'confirmed',
-      extras: [{ tabContractId: USDC_TAB, status: 'waiting', submitted: 0 }],
-    })
-    expect(logged(spy)).toEqual([
-      {
-        code: 'TAB_SETTLER_ACCOUNT_BEHIND',
-        tabContractId: USDC_TAB,
-        sequence: '42',
-        included: '43',
-      },
-    ])
-    expect(net.calls()).toEqual(['xlm settle'])
-    expect(await settlementsOf(t)).toHaveLength(1)
-    expect((await voucherOf(t, usdc)).settleQueue).toBe('ready')
-    net.onUsdc = undefined
-    net.behind = 0
-    expect(await settle(t)).toMatchObject({
-      extras: [{ status: 'confirmed' }],
-    })
-    expect(net.sends.map((s) => s.sequence)).toEqual([43, 44])
-  })
+  )
 
   it.each([LIST, ''])(
     'settles when the balance of the account cannot be read, with %j as the list',
