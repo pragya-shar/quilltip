@@ -5,6 +5,7 @@ import {
   auditTextContrast,
   horizontalOverflow,
 } from './helpers/systemAudit'
+import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
 
 // The balance (the Pocket) on the application shell, on fixture money
 // (e2e/fixtures/pocket): it opens over a place or an article and gives
@@ -1888,39 +1889,86 @@ test.describe('thanks that come late', () => {
       expect(await places(receipt)).toEqual(before)
     })
 
-  for (const scale of [100, 200])
-    for (const [number, words] of [
-      [1, 'You’re the first supporter of this article.'],
-      [2000, 'You’re supporter 2,000 of this article.'],
-    ] as const)
-      test(`at ${scale}% text supporter ${number} moves nothing, from 320 to 340 wide`, async ({
-        page,
-      }) => {
-        test.skip(wide(), 'phone widths')
-        await page.addInitScript((scale) => {
-          document.addEventListener('DOMContentLoaded', () => {
-            document.documentElement.style.fontSize = `${scale}%`
-          })
-        }, scale)
-        for (const width of [320, 327, 334, 340]) {
-          await page.setViewportSize({ width, height: 844 })
-          await page.goto('/pocket?scenario=ready&supporter=slow')
-          await press(sent(page).getByRole('button', { name: /^Wen/ }))
-          const receipt = page.getByRole('dialog', { name: 'Receipt' })
-          await expect(receipt).toContainText('Writer’s share')
-          await settled(page)
-          const before = await places(receipt)
-          await page.evaluate(
-            (number) =>
-              (
-                window as unknown as { answerSupporter: (n: number) => void }
-              ).answerSupporter(number),
-            number
-          )
-          await expect(receipt.getByText(words)).toBeVisible()
-          expect(await places(receipt), `at ${width}`).toEqual(before)
-        }
+  /** The root text size, before the page draws. */
+  const textAt = (page: Page, scale: number) =>
+    page.addInitScript((scale) => {
+      document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = `${scale}%`
       })
+    }, scale)
+
+  for (const scale of [100, 200])
+    for (const [font, wideFont] of FONTS)
+      for (const [number, words] of [
+        [1, 'You’re the first supporter of this article.'],
+        [2000, 'You’re supporter 2,000 of this article.'],
+      ] as const)
+        test(`at ${scale}% text in ${font} supporter ${number} moves nothing, from 320 to 340 wide`, async ({
+          page,
+        }) => {
+          test.skip(wide(), 'phone widths')
+          await textAt(page, scale)
+          for (const width of [320, 327, 334, 340]) {
+            await page.setViewportSize({ width, height: 844 })
+            await page.goto('/pocket?scenario=ready&supporter=slow')
+            if (wideFont) await setInAWideFont(page)
+            await press(sent(page).getByRole('button', { name: /^Wen/ }))
+            const receipt = page.getByRole('dialog', { name: 'Receipt' })
+            await expect(receipt).toContainText('Writer’s share')
+            await settled(page)
+            const before = await places(receipt)
+            await page.evaluate(
+              (number) =>
+                (
+                  window as unknown as { answerSupporter: (n: number) => void }
+                ).answerSupporter(number),
+              number
+            )
+            await expect(receipt.getByText(words)).toBeVisible()
+            expect(await places(receipt), `at ${width}`).toEqual(before)
+          }
+        })
+
+  for (const scale of [100, 200])
+    for (const [font, wideFont] of FONTS)
+      for (const [role, list] of [
+        ['reader', sent],
+        ['writer', received],
+      ] as const)
+        test(`at ${scale}% text in ${font} a ${role}’s row keeps its name in reach and its amount whole`, async ({
+          page,
+        }) => {
+          test.skip(wide(), 'phone widths')
+          await textAt(page, scale)
+          await page.goto(`/pocket?scenario=ready&role=${role}&thanks=said`)
+          if (wideFont) await setInAWideFont(page)
+          const item = list(page)
+          await expect(item).toContainText(
+            role === 'reader' ? 'Wen thanked you' : 'Thanked'
+          )
+          for (const width of [320, 327, 334, 340, 390]) {
+            await page.setViewportSize({ width, height: 844 })
+            const at = `at ${width}`
+            const button = item.locator('.qt-activity__link')
+            expect((await button.boundingBox())!.width, at).toBeGreaterThan(44)
+            // The name itself opens the receipt, not something over it.
+            await button.click({ trial: true })
+            expect(
+              await notWhole(item.locator('.qt-activity__detail')),
+              at
+            ).toEqual([])
+            const row = (await item.boundingBox())!
+            const amount = (await item.locator('.qt-money').boundingBox())!
+            expect(amount.x, at).toBeGreaterThanOrEqual(row.x)
+            expect(amount.x + amount.width, at).toBeLessThanOrEqual(
+              row.x + row.width
+            )
+            expect(
+              await item.evaluate((el) => el.scrollWidth - el.clientWidth),
+              at
+            ).toBe(0)
+          }
+        })
 
   for (const [width, height, scale] of [
     [320, 568, 100],
@@ -1938,10 +1986,7 @@ test.describe('thanks that come late', () => {
         })
       }, scale)
       await page.goto('/pocket?scenario=ready&role=writer&thanks=fail')
-      // Opened by key: at 200% the row leaves its words little room to press.
-      await received(page)
-        .getByRole('button', { name: /^A reader/ })
-        .press('Enter')
+      await press(received(page).getByRole('button', { name: /^A reader/ }))
       const receipt = page.getByRole('dialog', { name: 'Receipt' })
       await settled(page)
       const button = receipt.locator('.qt-pocket__thank')
