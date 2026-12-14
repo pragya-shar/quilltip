@@ -48,7 +48,7 @@ export function ThankAction({
     return <p className="qt-pocket__thanked">Thanked</p>
 
   const thank = async () => {
-    if (pressed || !account) return
+    if (!account) return
     setMine(account)
     const refused = await write(true, () => say(item.id))
     if (!refused) return
