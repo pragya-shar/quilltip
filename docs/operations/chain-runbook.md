@@ -749,11 +749,28 @@ balance contract, `balanceBackfill:start` recounts every token of a writer. It
 changes nothing for a writer with settled tips in another token and no cents
 named for it, and ends with one log line, `EARNINGS_RECOUNT_NEEDS_REBUILD`,
 that gives their number. If it is above 0, rebuild the lifetime totals and run
-it again.
+it again. The line is a diagnostic. It is not a gate and it proves nothing: a
+row it does not name can still hold cents under the wrong token.
 
-Changing the token of the deployment's own balance contract changes whose the
-unnamed cents are. Before any tip settles or is claimed under the new setting,
-rebuild the lifetime totals of every row, then run `balanceBackfill:start`.
+Before `BALANCE_CONTRACTS` is set on a deployment for the first time, count the
+earnings rows that already name another token:
+
+```bash
+bunx convex run balanceBackfill:otherTokenRows '{}'
+```
+
+`withUnits` is the number of rows with units of another token in balance tips,
+and `withZeroOnly` the number of rows that name one at zero alone. Set the list
+only when both are 0. From then on every payment in a second token that is
+worth any cents writes its part, so no row from before the split can appear.
+`NO_PRIMARY_TOKEN` means that the deployment has no `TAB_CONTRACT_ID`, and then
+no list is valid.
+
+`earningsTotalsBackfill:dryRun` compares the earned split of a row only, and
+`balanceBackfill:start` has no dry run.
+
+The token of the deployment's own balance contract is fixed: a change needs a
+new deployment, or a migration that is built for it.
 
 ## Tab activity not accepted here
 
