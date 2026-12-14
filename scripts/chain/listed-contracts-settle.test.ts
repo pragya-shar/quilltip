@@ -1725,20 +1725,22 @@ describe('a settlement event', () => {
     const usdc = await addPair(t, USDC_TAB)
     const hash = 'ef'.repeat(32)
     const spy = errors()
-    const settlement = await run(t, ({ db }) =>
-      db.insert('tabSettlements', {
-        network: 'TESTNET',
-        chainEpoch: EPOCH,
-        tabContractId: TAB,
-        txHash: hash,
-        voucherIds: [],
-        gross: '0',
-        fee: '0',
-        status: 'CONFIRMED',
-        createdAt: T0,
-        updatedAt: T0,
-      })
-    )
+    const sentOn = (tabContractId: string) =>
+      run(t, ({ db }) =>
+        db.insert('tabSettlements', {
+          network: 'TESTNET',
+          chainEpoch: EPOCH,
+          tabContractId,
+          txHash: hash,
+          voucherIds: [],
+          gross: '0',
+          fee: '0',
+          status: 'CONFIRMED',
+          createdAt: T0,
+          updatedAt: T0,
+        })
+      )
+    const settlement = await sentOn(TAB)
     const quarter = XLM / BigInt(4)
     /** Pays one more quarter of the voucher, outside any settlement run. */
     const pay = (nth: number) =>
@@ -1778,16 +1780,14 @@ describe('a settlement event', () => {
     )
     await pay(2)
     expect(await outside()).toHaveLength(2)
-    // The same settlement on the event's own contract is ours.
-    await run(t, ({ db }) => db.patch(settlement, { tabContractId: USDC_TAB }))
+    // One on the event's own contract is ours, also behind the other.
+    const own = await sentOn(USDC_TAB)
     await pay(3)
     expect(await outside()).toHaveLength(2)
-    await run(t, ({ db }) =>
-      db.patch(settlement, {
-        tabContractId: undefined,
-        voucherIds: [usdc.voucherId],
-      })
-    )
+    await run(t, async ({ db }) => {
+      await db.delete(own)
+      await db.patch(settlement, { voucherIds: [usdc.voucherId] })
+    })
     await pay(4)
     expect(await outside()).toHaveLength(2)
   })

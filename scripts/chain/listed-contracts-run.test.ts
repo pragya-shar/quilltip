@@ -104,7 +104,7 @@ function fakeNetwork(t: T) {
      * contract's ones by the server they came from. */
     requests: [] as Array<[name: string, at: number]>,
     /** Runs at each request of the server of the USDC cycle. */
-    onUsdc: undefined as ((name: string) => void) | undefined,
+    onUsdc: undefined as ((name: string) => Promise<never> | void) | undefined,
     /** The time limit of the server that each `getAccount` came from. */
     limits: [] as Array<number | undefined>,
     health: 0,
@@ -125,7 +125,7 @@ function fakeNetwork(t: T) {
   const asked = (name: string, from?: rpc.Server) => {
     const usdc = from?.httpClient.defaults.timeout === EXTRA_CALL_MS
     net.requests.push([from && usdc ? `usdc ${name}` : name, Date.now() - T0])
-    if (usdc) net.onUsdc?.(name)
+    return usdc ? net.onUsdc?.(name) : undefined
   }
   const window = () => ({
     latestLedger: net.ledger,
@@ -193,7 +193,7 @@ function fakeNetwork(t: T) {
     source: string
   ) {
     net.limits.push(this.httpClient.defaults.timeout)
-    asked('getAccount', this)
+    await asked('getAccount', this)
     return new Account(source, String(net.sequence - net.behind))
   })
   vi.spyOn(server, 'getAccountEntry').mockResolvedValue({
@@ -203,7 +203,7 @@ function fakeNetwork(t: T) {
     this: rpc.Server,
     tx
   ) {
-    asked('simulateTransaction', this)
+    await asked('simulateTransaction', this)
     const name = String(callOf(tx).functionName)
     const config = { token: XLM_SAC, treasury: OTHER_CONTRACT }
     const field: ['symbol', 'address'] = ['symbol', 'address']
@@ -227,7 +227,7 @@ function fakeNetwork(t: T) {
     this: rpc.Server,
     tx
   ) {
-    asked('sendTransaction', this)
+    await asked('sendTransaction', this)
     const { contractAddress, functionName } = callOf(tx)
     const hash = Buffer.from(tx.hash()).toString('hex')
     const on = Address.fromScAddress(contractAddress).toString()
@@ -528,6 +528,37 @@ describe('an RPC call for USDC', () => {
     })
   })
 
+  it.each([
+    ['the account read', 1, 'error'],
+    ['the simulation', 2, 'error'],
+    ['the account read for the envelope', 3, 'error'],
+    ['the simulation that prepares the envelope', 4, 'error'],
+    // Nobody knows whether it arrived, so the next run looks for it.
+    ['the send', 5, 'pending'],
+  ])(
+    'that does not answer is left after 5 seconds: %s',
+    async (_which, nth, status) => {
+      const t = await deployment()
+      const net = fakeNetwork(t)
+      const usdc = await addPair(t, USDC_TAB)
+      errors()
+      let asked = 0
+      net.onUsdc = () => (++asked === nth ? never() : undefined)
+      expect(await settle(t)).toMatchObject({
+        status: 'nothing_due',
+        extras: [{ tabContractId: USDC_TAB, status }],
+      })
+      expect(asked).toBe(nth)
+      expect(Date.now() - T0).toBe(EXTRA_CALL_MS)
+      expect(net.calls()).toEqual([])
+      net.onUsdc = undefined
+      await settle(t)
+      await settle(t)
+      expect((await voucherOf(t, usdc)).settleQueue).toBe('done')
+      expect(net.calls()).toEqual(['usdc settle'])
+    }
+  )
+
   it('that does not answer leaves a sent transaction to the next run', async () => {
     const t = await deployment()
     const net = fakeNetwork(t)
@@ -599,6 +630,16 @@ describe('each request of the USDC cycle', () => {
     expect(settlement).toMatchObject({ status: 'SUBMITTED' })
     expect(net.calls()).toEqual(['usdc settle'])
     expect(pair.settleQueue).toBe('inflight')
+  })
+
+  it('is refused from then on: without the first simulation no settlement begins', async () => {
+    const ms = EXTRA_SETTLE_MS - EXTRA_START_MS + 1
+    const { extra, requests, settlement, pair } = await timed(ms)
+    expect(starts(ms, 1)).toBe(EXTRA_SETTLE_MS)
+    expect(requests).toEqual([['usdc getAccount', starts(ms, 0)]])
+    expect(extra).toMatchObject({ status: 'waiting', submitted: 0 })
+    expect(settlement).toBeUndefined()
+    expect(pair.settleQueue).toBe('ready')
   })
 
   it.each([
