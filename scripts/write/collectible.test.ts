@@ -169,20 +169,24 @@ describe('the words of the collectible row', () => {
   ]
 
   it('keeps its place, with nothing to say, until the progress has answered', () => {
-    for (const record of [pending, ...nothing])
+    for (const record of [
+      pending,
+      notMinted,
+      ok(index.none('NOT_REGISTERED')),
+      ...nothing,
+    ])
       expect(row(pending, record)).toEqual(words())
   })
 
-  it('reads as it does without progress when that is off, late, refused or not yours', () => {
-    for (const progress of [ok(desk.off()), pending, error, ok(null)]) {
+  it('reads as it does without progress when that is off, refused or not yours', () => {
+    for (const progress of [ok(desk.off()), error, ok(null)]) {
       expect(row(progress)).toEqual(today)
       expect(row(progress, ok(index.none('NOT_REGISTERED')))).toEqual(today)
       // Nothing known yet: the row keeps its space and says nothing.
       expect(row(progress, pending)).toEqual(words())
-    }
-    // Both have answered or failed, and there is nothing to say: no row.
-    for (const progress of [ok(desk.off()), error, ok(null)])
+      // Both have answered or failed, and there is nothing to say: no row.
       for (const record of nothing) expect(row(progress, record)).toBeNull()
+    }
   })
 
   it('has room kept for every set of words', () => {

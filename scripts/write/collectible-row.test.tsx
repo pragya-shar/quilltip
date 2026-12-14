@@ -78,7 +78,7 @@ describe('the live region', () => {
     expect(lines()).toEqual([])
     const notMinted = ok(index.notMinted())
     const steps: [Parameters<typeof draw>[0], string][] = [
-      [{ index: notMinted }, 'No collectible yet.'],
+      [{ desk: refused, index: notMinted }, 'No collectible yet.'],
       [
         { desk: ok(desk.counting('420000000')), index: notMinted },
         'It creates itself at 100%.',
@@ -96,24 +96,37 @@ describe('the live region', () => {
     }
   })
 
+  const alone = 'No collectible yet.'
   it.each([
-    ['switched off', ok(index.none('DISABLED'))],
-    ['not found', ok(index.none('NOT_FOUND'))],
-    ['refused', refused],
-    ['null', ok(null)],
-  ])('waits for the progress after a record that is %s', (_, found) => {
+    ['not minted', ok(index.notMinted('420000000')), alone],
+    ['not registered', ok(index.none('NOT_REGISTERED')), alone],
+    ['switched off', ok(index.none('DISABLED')), null],
+    ['not found', ok(index.none('NOT_FOUND')), null],
+    ['refused', refused, null],
+    ['null', ok(null), null],
+  ])('waits for the progress after a record that is %s', (_, found, left) => {
     draw({})
     const region = live()
     draw({ index: found })
     expect(live()).toBe(region)
     expect(region!.textContent).toBe('')
-    for (const progress of [desk.created(), desk.counting('420000000')]) {
+    for (const [progress, said] of [
+      [desk.created(), ['Created', 'on Stellar testnet']],
+      [
+        desk.counting('420000000'),
+        ['42% of the tips it needs', 'It creates itself at 100%.'],
+      ],
+    ] as const) {
       draw({ desk: ok(progress), index: found })
       expect(live()).toBe(region)
-      expect(region!.textContent).not.toBe('')
+      expect(lines()).toEqual(said)
     }
-    draw({ desk: ok(desk.off()), index: found })
-    expect(host.innerHTML).toBe('')
+    // Progress that failed or is off leaves what the record says alone.
+    for (const progress of [refused, ok(desk.off())]) {
+      draw({ desk: progress, index: found })
+      expect(live()).toBe(left ? region : null)
+      expect(lines()).toEqual(left ? [left] : [])
+    }
   })
 
   it('holds each sentence once: the room kept for the others has no text', () => {

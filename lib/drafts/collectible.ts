@@ -125,13 +125,14 @@ function holderWords(
 }
 
 /**
- * The row's words, with no lines while nothing is known yet: the row keeps
+ * The row's words, with no lines while nothing is certain yet: the row keeps
  * its place. Null when both have answered or failed and there is nothing to
  * say: no row.
  *
- * The indexed record wins: once it names a holder, that is who holds it.
- * Progress that failed, is late or is off says nothing, so the row reads as
- * it does without it.
+ * The indexed record wins once the collectible is in it. Until then the
+ * progress may know more (the record comes a little after the collectible),
+ * so the row waits for it: its words change once, and are never untrue.
+ * Progress that failed or is off says nothing, and the record speaks alone.
  */
 export function collectibleWords({
   progress,
@@ -150,6 +151,7 @@ export function collectibleWords({
       ? holderWords(found.ownerAddress, ownAddress, holderName)
       : CREATED
   }
+  if (progress.status === 'pending') return NOTHING_KNOWN
   const known = progress.status === 'success' ? progress.data : null
   switch (known?.state) {
     case 'counting':
@@ -164,9 +166,5 @@ export function collectibleWords({
   if (found?.state === 'NOT_MINTED' || found?.state === 'NOT_REGISTERED') {
     return say(NONE_YET)
   }
-  // A record that names nothing does not end the row while the progress can
-  // still say more: the row would leave and come back.
-  return record.status === 'pending' || progress.status === 'pending'
-    ? NOTHING_KNOWN
-    : null
+  return record.status === 'pending' ? NOTHING_KNOWN : null
 }

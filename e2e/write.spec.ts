@@ -3149,11 +3149,19 @@ test.describe('publishing', () => {
       expect((await sheetSize(details)).content).toBeLessThan(size.content)
     })
 
-  for (const [name, indexed, path] of [
-    ['switched off', index.none('DISABLED'), null],
-    ['not found', index.none('NOT_FOUND'), null],
-    ['refused', undefined, `/__fail?name=${MINT_PROGRESS}&on=1`],
-    ['null', undefined, `/__null?name=${MINT_PROGRESS}&on=1`],
+  // What the row says of the record alone, when the progress adds nothing.
+  for (const [name, alone, indexed, path] of [
+    ['not minted', ['No collectible yet.'], index.notMinted('420000000'), null],
+    [
+      'not registered',
+      ['No collectible yet.'],
+      index.none('NOT_REGISTERED'),
+      null,
+    ],
+    ['switched off', [], index.none('DISABLED'), null],
+    ['not found', [], index.none('NOT_FOUND'), null],
+    ['refused', [], undefined, `/__fail?name=${MINT_PROGRESS}&on=1`],
+    ['null', [], undefined, `/__null?name=${MINT_PROGRESS}&on=1`],
   ] as const)
     test(`the collectible row waits for its progress after a record that is ${name}`, async ({
       context,
@@ -3169,11 +3177,14 @@ test.describe('publishing', () => {
           desk.counting('420000000'),
           ['42% of the tips it needs', 'It creates itself at 100%.'],
         ],
-        [desk.off(), []],
+        [desk.off(), alone],
+        ['refused', alone],
       ] as const) {
         await holdRead(DESK_STATUS, true)
         await holdRead(MINT_PROGRESS, true)
-        await putCollectible({ progress, indexed }, id)
+        if (progress === 'refused')
+          await control(`/__fail?name=${DESK_STATUS}&on=1`)
+        else await putCollectible({ progress, indexed }, id)
         const { details, note } = await openCollectible(page)
         const live = details.getByRole('status', { name: 'Collectible' })
         await expect(live).toHaveText('')
@@ -3187,9 +3198,10 @@ test.describe('publishing', () => {
         )
         await holdRead(MINT_PROGRESS, false)
         await answered
-        // Long enough for the row to leave, if it did.
+        // Long enough for the row to speak or to leave, if it did.
         await page.waitForTimeout(300)
         expect(await region.evaluate((first) => first.isConnected)).toBe(true)
+        await expect(note).toHaveText('')
         expect(await sheetSize(details)).toEqual(size)
         await holdRead(DESK_STATUS, false)
         if (lines.length === 0) {
@@ -3288,11 +3300,12 @@ test.describe('publishing', () => {
     ])
   })
 
-  for (const [name, path] of [
-    ['refused', '/__fail?name=nftAutoMintStore:deskStatus&on=1'],
-    ['never answered', '/__hold?name=nftAutoMintStore:deskStatus&on=1'],
+  for (const [name, path, lines] of [
+    ['refused', `/__fail?name=${DESK_STATUS}&on=1`, ['No collectible yet.']],
+    // Nothing certain to say, and the sheet is whole around it.
+    ['never answered', `/__hold?name=${DESK_STATUS}&on=1`, []],
   ] as const)
-    test(`collectible progress that is ${name} leaves the row without it`, async ({
+    test(`collectible progress that is ${name} leaves the sheet and the holder as they are`, async ({
       context,
       page,
     }) => {
@@ -3308,10 +3321,12 @@ test.describe('publishing', () => {
       )
       const { details, note } = await openCollectible(page)
       await asked
-      await expect(note.locator('p')).toHaveText(['No collectible yet.'])
+      await expect(note).toBeVisible()
+      await expect(note.locator('p')).toHaveText([...lines])
       // Long enough for a late answer or a second try to show.
       await page.waitForTimeout(1500)
-      await expect(note.locator('p')).toHaveText(['No collectible yet.'])
+      await expect(note).toBeVisible()
+      await expect(note.locator('p')).toHaveText([...lines])
       await expect(details.getByRole('heading', { level: 3 })).toHaveText(
         'The shelf'
       )
