@@ -49,7 +49,6 @@ import {
   creditTokenCents,
   needsSplit,
   settledCentsOf,
-  settledTokensOf,
   tabSettledOf,
   tokenCents,
   type CentsByToken,
@@ -209,19 +208,15 @@ export async function rebuildCollected(
   })
 }
 
-/** A unit map without the tokens, other than `primary`, with no collects. */
-function collectedOnly(
-  units: Record<string, string> | undefined,
+/** The tokens a recount names: `primary`, and each one with collects. */
+function recountedTokens(
   row: Doc<'authorEarnings'>,
   primary: string
-): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(units ?? {}).filter(
-      ([token]) =>
-        token === primary ||
-        BigInt(row.collectedBaseUnits?.[token] ?? '0') > ZERO
-    )
-  )
+): Set<string> {
+  const collected = Object.entries(row.collectedBaseUnits ?? {})
+    .filter(([, units]) => BigInt(units) > ZERO)
+    .map(([token]) => token)
+  return new Set([primary, ...collected])
 }
 
 /** True when a recount must leave the row: see the note at the top. */
@@ -233,9 +228,10 @@ function awaitsRebuild(row: Doc<'authorEarnings'> | null): boolean {
 /**
  * Rebuilds the collected bookkeeping of a row, with the other `figures` of
  * the recount. With one balance contract: of its token (`primaryToken`, also
- * where no token setting names it). With more: of every token the row names,
+ * where no token setting names it). With more: of every token with collects,
  * from nothing, so the total is again the sum of the tokens' parts, whatever
- * the row held. With no contract of the deployment's own, it writes nothing.
+ * the row held. Either way the key of any other token goes. With no contract
+ * of the deployment's own, it writes nothing.
  */
 export async function recountCollected(
   ctx: MutationCtx,
@@ -246,32 +242,25 @@ export async function recountCollected(
   const primary = primaryToken()
   if (primary === null) return 'NO_PRIMARY_TOKEN'
   const row = await earningsRow(ctx, userId, now)
+  const tokens = recountedTokens(row, primary)
   if (!holdsSeveralTokens()) {
+    const only = (units: Record<string, string> | undefined) =>
+      Object.fromEntries(
+        Object.entries(units ?? {}).filter(([token]) => tokens.has(token))
+      )
     await ctx.db.patch(row._id, {
-      tabMatchedBaseUnits: collectedOnly(row.tabMatchedBaseUnits, row, primary),
-      tabAheadBaseUnits: collectedOnly(row.tabAheadBaseUnits, row, primary),
-      tabCollectedAppliedBaseUnits: collectedOnly(
-        row.tabCollectedAppliedBaseUnits,
-        row,
-        primary
-      ),
+      tabMatchedBaseUnits: only(row.tabMatchedBaseUnits),
+      tabAheadBaseUnits: only(row.tabAheadBaseUnits),
+      tabCollectedAppliedBaseUnits: only(row.tabCollectedAppliedBaseUnits),
     })
     await rebuildCollected(ctx, userId, primary, now, figures)
     return 'done'
   }
   if (needsSplit(row, primary)) return 'needs_rebuild'
-  const tokens = new Set([
-    primary,
-    ...settledTokensOf(row),
-    ...Object.keys(row.collectedBaseUnits ?? {}),
-    ...Object.keys(row.tabMatchedBaseUnits ?? {}),
-    ...Object.keys(row.tabAheadBaseUnits ?? {}),
-    ...Object.keys(row.tabCollectedAppliedBaseUnits ?? {}),
-  ])
   let cents: CentsByToken = { total: 0 }
-  const matched = { ...row.tabMatchedBaseUnits }
-  const ahead = { ...row.tabAheadBaseUnits }
-  const applied = { ...row.tabCollectedAppliedBaseUnits }
+  const matched: Record<string, string> = {}
+  const ahead: Record<string, string> = {}
+  const applied: Record<string, string> = {}
   for (const each of tokens) {
     const rebuilt = collectedOfToken(row, each)
     cents = creditTokenCents(cents, each, primary, rebuilt.collectedCents)
@@ -283,9 +272,9 @@ export async function recountCollected(
     ...figures,
     tabCollectedCents: cents.total,
     tabCollectedCentsByToken: cents.byToken,
-    tabMatchedBaseUnits: collectedOnly(matched, row, primary),
-    tabAheadBaseUnits: collectedOnly(ahead, row, primary),
-    tabCollectedAppliedBaseUnits: collectedOnly(applied, row, primary),
+    tabMatchedBaseUnits: matched,
+    tabAheadBaseUnits: ahead,
+    tabCollectedAppliedBaseUnits: applied,
     updatedAt: now,
   })
   return 'done'

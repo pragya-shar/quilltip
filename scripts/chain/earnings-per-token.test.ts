@@ -986,6 +986,11 @@ describe('a recount', () => {
     await w.settle('xlm')
     await w.claim('xlm', await w.net('xlm'))
     await w.patch({ tabCollectedCents: 4, tabPendingCents: 7 })
+    // A marker that a recount would set right.
+    await w.t.run(async (ctx) => {
+      const receipt = (await ctx.db.query('tabReceipts').first())!
+      await ctx.db.patch(receipt._id, { moneyReservedCents: 3 })
+    })
     const all = () =>
       w.t.run(async (ctx) => ({
         rows: await ctx.db.query('authorEarnings').collect(),

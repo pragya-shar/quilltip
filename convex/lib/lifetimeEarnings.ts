@@ -286,11 +286,6 @@ export function tabSettledOf(
   }
 }
 
-/** Every token a row has settled tab tips in. */
-export function settledTokensOf(row: Doc<'authorEarnings'>): string[] {
-  return Object.keys(row.tabSettledBaseUnits ?? {})
-}
-
 /**
  * What one tip row adds to its author's totals: a verified v1 tip, or a tab
  * tip settled on chain (`earningsAppliedAt`). Wallet tips are credited per
