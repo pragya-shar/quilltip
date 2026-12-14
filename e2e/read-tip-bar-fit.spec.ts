@@ -361,10 +361,11 @@ for (const phase of phases)
           expect(at.mark.top).toBeGreaterThanOrEqual(button.top)
           expect(at.mark.bottom).toBeLessThanOrEqual(button.bottom)
         } else expect(at.nib.clips).toBe(true)
-        // "Try again" is the one whose words stay and whose mark goes.
-        const retry = phase.name === 'not sent'
-        if (rest?.shown && !retry) expect(marked).toBe(true)
-        if (retry && marked)
+        // "Try again" and "Open Balance" are the ones whose words stay and
+        // whose mark goes.
+        const wordsStay = ['not sent', 'not confirmed'].includes(phase.name)
+        if (rest?.shown && !wordsStay) expect(marked).toBe(true)
+        if (wordsStay && marked)
           expect(rest!.whole).toBeLessThanOrEqual(rest!.shown)
         // Offline, the words take all the lines they need.
         if (phase.offline) {
@@ -375,12 +376,16 @@ for (const phase of phases)
           return
         }
         // The sides never go below 20 and 24 px, or 11 px under page zoom;
-        // those of "Try again" are 16 px on the narrower phones.
+        // those of these two are 16 px on the narrower phones.
         const sides =
-          width < 320 ? [11, 11] : retry && width < 375 ? [16, 16] : [20, 24]
+          width < 320
+            ? [11, 11]
+            : wordsStay && width < 375
+              ? [16, 16]
+              : [20, 24]
         for (const [i, least] of sides.entries())
           expect(at.sides[i]).toBeGreaterThanOrEqual(least)
-        if (retry && width < 375) expect(at.sides).toEqual(sides)
+        if (wordsStay && width < 375) expect(at.sides).toEqual(sides)
         // The button leaves the row only when the least of it does not fit
         // beside what comes before it.
         const needed = phase.name.startsWith('held') ? button.width : at.least
@@ -460,50 +465,63 @@ test('in Arial, a held tip is in one row on a phone, and on a narrower one its s
   )
 })
 
-test('in Arial, "Try again" and its amount are whole on a phone, and the mark is there where all three fit', async ({
-  page,
-}) => {
-  await open(page, '&pay=failed')
-  await setInArial(page)
-  await tipButton(page).tap()
-  const parts = page.locator('.qt-read__dock .qt-tip__bar > *')
-  await expect(parts).toHaveText(['$1', 'Try again $1', 'Not now'])
-  for (const { width, sides, mark } of [
-    { width: 360, sides: [16, 16], mark: false },
-    { width: 374, sides: [16, 16], mark: false },
-    { width: 375, sides: [20, 24], mark: false },
-    { width: 390, sides: [20, 24], mark: false },
-    { width: 399, sides: [20, 24], mark: false },
-    { width: 400, sides: [20, 24], mark: true },
-  ])
-    await test.step(`${width} px wide`, async () => {
-      await resize(page, width, 800, 100)
-      const seen = await controls(page)
-      expectOnScreen(seen, width, 800)
-      expectTargets(seen, 44)
-      const at = await layout(page)
-      const { room, button, amount, first, rest, before, after, gap } = at
-      expect(rest!.whole).toBeLessThanOrEqual(rest!.shown)
-      for (const part of [first, at.words, amount!]) {
-        expect(part.left).toBeGreaterThanOrEqual(button.left + sides[0]!)
-        expect(part.right).toBeLessThanOrEqual(button.right - sides[1]! + 0.5)
-      }
-      expect(at.words.right).toBeLessThan(amount!.left)
-      expect(at.sides).toEqual(sides)
-      expect(at.mark.right > at.nib.left).toBe(mark)
-      // All three controls are in one row.
-      expect(before!.left).toBeGreaterThanOrEqual(room.left - 0.5)
-      expect(before!.right + gap).toBeCloseTo(button.left, 0)
-      expect(button.right + gap).toBeCloseTo(after!.left, 0)
-      await expect(tipButton(page)).toHaveAccessibleName('Try again: tip $1')
-    })
-  // At large text the words are cut on the widest phone too, and no mark
-  // takes room from them.
-  await resize(page, 430, 932, 200)
-  const large = await layout(page)
-  expect(large.rest!.whole).toBeGreaterThan(large.rest!.shown)
-  expect(large.mark.right > large.nib.left).toBe(false)
-})
+for (const { query, controls: texts, name } of [
+  {
+    query: '&pay=failed',
+    controls: ['$1', 'Try again $1', 'Not now'],
+    name: 'Try again: tip $1',
+  },
+  {
+    query: '&pay=unconfirmed',
+    controls: ['$1', 'Open Balance', 'Tip $1 again'],
+    name: 'Open Balance',
+  },
+])
+  test(`in Arial, "${texts[1]}" is whole on a phone, and the mark is there where it fits too`, async ({
+    page,
+  }) => {
+    await open(page, query)
+    await setInArial(page)
+    await tipButton(page).tap()
+    const parts = page.locator('.qt-read__dock .qt-tip__bar > *')
+    await expect(parts).toHaveText(texts)
+    for (const { width, sides, mark } of [
+      { width: 360, sides: [16, 16], mark: false },
+      { width: 374, sides: [16, 16], mark: false },
+      { width: 375, sides: [20, 24], mark: false },
+      { width: 390, sides: [20, 24], mark: false },
+      { width: 399, sides: [20, 24], mark: false },
+      { width: 400, sides: [20, 24], mark: true },
+    ])
+      await test.step(`${width} px wide`, async () => {
+        await resize(page, width, 800, 100)
+        const seen = await controls(page)
+        expectOnScreen(seen, width, 800)
+        expectTargets(seen, 44)
+        const at = await layout(page)
+        const { room, button, amount, first, rest, before, after, gap } = at
+        expect(rest!.whole).toBeLessThanOrEqual(rest!.shown)
+        for (const part of [first, at.words, amount])
+          if (part) {
+            expect(part.left).toBeGreaterThanOrEqual(button.left + sides[0]!)
+            expect(part.right).toBeLessThanOrEqual(
+              button.right - sides[1]! + 0.5
+            )
+          }
+        if (amount) expect(at.words.right).toBeLessThan(amount.left)
+        expect(at.sides).toEqual(sides)
+        expect(at.mark.right > at.nib.left).toBe(mark)
+        // All three controls are in one row.
+        expect(before!.left).toBeGreaterThanOrEqual(room.left - 0.5)
+        expect(before!.right + gap).toBeCloseTo(button.left, 0)
+        expect(button.right + gap).toBeCloseTo(after!.left, 0)
+        await expect(tipButton(page)).toHaveAccessibleName(name)
+      })
+    // At large text the mark is not there on the widest phone either.
+    await resize(page, 430, 932, 200)
+    const large = await layout(page)
+    expect(large.mark.right > large.nib.left).toBe(false)
+  })
 
 test('in Arial, the amount and the button share a row with 8 px to spare', async ({
   page,

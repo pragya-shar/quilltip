@@ -350,10 +350,11 @@
   .qt-tip[data-phase='failed'] .qt-tip__nib {
     color: var(--qt-danger);
   }
-  /* "Try again" stays whole on a phone, beside the amount and "Not now": the
-   * mark is there from 400px at 100% text (25rem), and below 375px the sides
-   * are 16px, as those of "Not now" are. */
-  .qt-tip__button[data-retry] .qt-tip__nib {
+  /* "Try again" and "Open Balance" stay whole on a phone, between two other
+   * controls: the mark is there from 400px at 100% text (25rem), and below
+   * 375px the sides are 16px, as those of "Not now" are. */
+  :is(.qt-tip__button[data-retry], .qt-tip[data-phase='unconfirmed'])
+    .qt-tip__nib {
     grid-template-columns: minmax(
       0,
       min(
@@ -363,7 +364,8 @@
     );
   }
   @media (max-width: 374.98px) {
-    .qt-tip__button[data-retry] {
+    .qt-tip__button[data-retry],
+    .qt-tip[data-phase='unconfirmed'] .qt-tip__button {
       padding-inline: clamp(11px, 100vw - 196px, 16px);
     }
   }
