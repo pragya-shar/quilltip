@@ -677,15 +677,24 @@ describe('the sweep of ended windows', () => {
     const t = await deployment({ followedAt: T0 })
     const old = await addPair(t, USDC_TAB, ended)
     await copies(t, old, 2)
-    // More pairs to close than one call takes.
     const covered = await addPair(t, USDC_TAB, {
       ...ended,
       voucher: { oldestUnsettledAt: T0 + 1 },
     })
-    await copies(t, covered, 100)
+    await copies(t, covered, 2)
     const deps = runDeps(t, new FakeAccount())
+    let calls = 0
+    deps.extras![0]!.ledger.sweepExpired = (ledger) => {
+      calls++
+      return t.mutation(internal.tabSettlement.sweepExpired, {
+        ledger,
+        limit: 2,
+        tabContractId: USDC_TAB,
+      })
+    }
     const result = await runSettlementCycle(deps)
-    expect(result.extras).toMatchObject([{ swept: 101 }])
+    expect(result.extras).toMatchObject([{ swept: 3 }])
+    expect(calls).toBe(2)
     expect(deps.logs).toEqual([
       {
         code: 'TAB_SETTLER_PAIRS_UNCOVERED',
