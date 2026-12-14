@@ -129,9 +129,16 @@
     align-items: flex-end;
     gap: var(--qt-space-2);
   }
+  /* It wraps, so it is never wider than the control and nothing in it runs
+   * off the screen at large text. The button is at least its first word and
+   * its amount. When room is short, its other words give way first, then its
+   * mark; the bar wraps, its rows at the right edge, only when that least
+   * button does not fit beside what comes before it. */
   .qt-tip__bar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-end;
     gap: var(--qt-space-2);
   }
   .qt-tip__round {
@@ -162,7 +169,12 @@
     align-items: center;
     gap: var(--qt-space-1);
     min-height: var(--qt-control-h);
-    padding-inline: var(--qt-space-3) var(--qt-space-2);
+    /* As the button's below: 8px and 5px at 208px and under. */
+    padding-inline: min(
+        var(--qt-space-3),
+        max(clamp(8px, 100vw - 200px, 12px), 100vw - 13.75rem)
+      )
+      min(var(--qt-space-2), max(clamp(5px, 100vw - 203px, 8px), 100vw - 14rem));
     border: 1px solid var(--qt-line);
     border-radius: var(--qt-radius-pill);
     background: var(--qt-surface);
@@ -184,11 +196,22 @@
   }
   .qt-tip__button {
     display: inline-flex;
+    flex: 1 1 7.5rem;
+    flex-basis: min-content;
     align-items: center;
-    gap: var(--qt-space-2);
     min-height: var(--qt-control-h-l);
-    min-width: 7.5rem;
-    padding-inline: var(--qt-space-5) var(--qt-space-6);
+    max-width: max-content;
+    /* Large text on a narrow phone: the sides give their room to the words,
+     * never below what they are at 100% text, save on a screen narrower
+     * than any phone's (page zoom): 11px at 207px and under. */
+    padding-inline: min(
+        var(--qt-space-5),
+        max(clamp(11px, 100vw - 196px, 20px), 100vw - 13.25rem)
+      )
+      min(
+        var(--qt-space-6),
+        max(clamp(11px, 100vw - 196px, 24px), 100vw - 13rem)
+      );
     border: 1px solid transparent;
     border-radius: var(--qt-radius-pill);
     background: var(--qt-action-bg);
@@ -206,19 +229,51 @@
       color var(--qt-dur-quick) var(--qt-ease-out),
       border-color var(--qt-dur-quick) var(--qt-ease-out);
   }
+  /* The mark and the space after it: a track from nothing to both, so they
+   * count in the button's full width and not in its smallest. The mark is
+   * drawn whole or, with no room for it and half its space, moved out of
+   * sight. */
   .qt-tip__nib {
+    --qt-tip-mark: 20px;
     display: inline-grid;
-    place-items: center;
+    grid-template-columns: minmax(
+      0,
+      calc(var(--qt-tip-mark) + var(--qt-space-2))
+    );
+    align-items: center;
+    overflow: hidden;
     color: var(--qt-action-icon);
+  }
+  .qt-tip__nib:has(> .qt-spinner) {
+    --qt-tip-mark: 1.125rem;
+  }
+  .qt-tip__nib > * {
+    margin-inline-start: min(
+      0px,
+      (100% - var(--qt-tip-mark) - var(--qt-space-1)) * 1000
+    );
   }
   .qt-tip__label {
     display: inline-flex;
+    /* Its words shorten before the mark goes, and no further. */
+    flex-shrink: 1000000;
     gap: 0.3em;
+    min-width: min-content;
+  }
+  /* The words after the first may be cut, to nothing if need be; the first
+   * one and the amount never are. */
+  .qt-tip__words {
+    display: flex;
     min-width: 0;
   }
-  /* The words may be cut; the amount never is. */
-  .qt-tip__words {
+  /* A track like the mark's, from nothing to all these words. */
+  .qt-tip__rest {
+    display: grid;
+    grid-template-columns: minmax(0, max-content);
     min-width: 0;
+    white-space: pre;
+  }
+  .qt-tip__rest > span {
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -230,8 +285,6 @@
   .qt-tip__button:has(.qt-tip__detail) {
     display: inline-grid;
     grid-template-columns: auto minmax(0, 1fr);
-    column-gap: var(--qt-space-2);
-    row-gap: 0;
     align-content: center;
   }
   .qt-tip__button:has(.qt-tip__detail) .qt-tip__nib {
@@ -246,11 +299,14 @@
     font-weight: var(--qt-weight-ui);
     opacity: 0.8;
   }
-  .qt-tip__button {
-    max-width: 100%;
-  }
   .qt-tip__button:not(button) {
     cursor: default;
+  }
+  /* A status too narrow for its words and its amount on one line: the
+   * amount goes under the words, within the button's height. */
+  .qt-tip__button[data-status] .qt-tip__label {
+    flex-wrap: wrap;
+    row-gap: 0;
   }
   /* A press made before the page scripts ran, held for the tip bar
    * (shell/earlyTip.ts): pressed until the bar takes it. */
@@ -294,6 +350,25 @@
   .qt-tip[data-phase='failed'] .qt-tip__nib {
     color: var(--qt-danger);
   }
+  /* "Try again" and "Open Balance" stay whole on a phone, between two other
+   * controls: the mark is there from 400px at 100% text (25rem), and below
+   * 375px the sides are 16px, as those of "Not now" are. */
+  :is(.qt-tip__button[data-retry], .qt-tip[data-phase='unconfirmed'])
+    .qt-tip__nib {
+    grid-template-columns: minmax(
+      0,
+      min(
+        var(--qt-tip-mark) + var(--qt-space-2),
+        max(0px, (100vw - 24.9375rem) * 1000)
+      )
+    );
+  }
+  @media (max-width: 374.98px) {
+    .qt-tip__button[data-retry],
+    .qt-tip[data-phase='unconfirmed'] .qt-tip__button {
+      padding-inline: clamp(11px, 100vw - 196px, 16px);
+    }
+  }
   /* Off: offline, unavailable, and a button disabled for the page view
    * (TipControl `disabled`). The same look, so a button that takes no
    * press never reads as one that does. */
@@ -323,6 +398,7 @@
   }
   /* The smaller second step beside a main action ("Tip $1 again"). */
   .qt-tip__again {
+    min-height: var(--qt-hit);
     padding: 0;
     border: 0;
     background: none;
@@ -734,7 +810,12 @@
     font-variant-numeric: tabular-nums;
   }
   .qt-tip[data-phase='offline'] .qt-tip__words {
+    display: block;
     white-space: normal;
+  }
+  .qt-tip[data-phase='offline'] .qt-tip__words * {
+    display: inline;
+    white-space: inherit;
   }
   .qt-tip__round[aria-disabled='true'] {
     color: var(--qt-ink-3);
@@ -750,19 +831,31 @@
   }
   .qt-tip[data-phase='holding'] .qt-tip__button {
     display: grid;
+    flex-basis: max-content;
     grid-template-columns: auto 1fr;
-    column-gap: var(--qt-space-2);
+    row-gap: var(--qt-space-2);
     align-items: center;
     padding-block: var(--qt-space-1);
   }
+  /* Three controls in a row: a phone has room for them and not for the
+   * mark, which counts from 410px at 100% text. */
   .qt-tip[data-phase='holding'] .qt-tip__nib {
     grid-row: span 2;
+    grid-template-columns: minmax(
+      0,
+      min(
+        var(--qt-tip-mark) + var(--qt-space-2),
+        max(var(--qt-space-2), (100vw - 25.625rem) * 1000)
+      )
+    );
   }
   .qt-tip__arrow {
     font-family: var(--qt-font-ui);
   }
+  /* Two balances: they take a second line before a figure is cut. */
   .qt-tip__projected {
     grid-column: 2;
+    white-space: normal;
     font-size: var(--qt-text-ui-xs);
     line-height: var(--qt-lh-ui-xs);
     font-weight: var(--qt-weight-ui);

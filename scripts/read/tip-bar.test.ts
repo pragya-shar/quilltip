@@ -464,7 +464,7 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     it(`${code} is a refusal: "not charged", and Try again is a new tip`, () => {
       const failed = failedAfter(code)
       expect(text()).toContain('You were not charged.')
-      expect(text()).toContain('Try again: tip')
+      expect(text()).toContain('Try again $1')
       act(() => vi.advanceTimersByTime(500))
       press()
       expect(failed.tip).toHaveBeenCalledTimes(1)
