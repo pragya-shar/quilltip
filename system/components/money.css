@@ -129,17 +129,18 @@
     align-items: flex-end;
     gap: var(--qt-space-2);
   }
-  /* It wraps, so it is never wider than the control and nothing in it runs
-   * off the screen at large text. The button is at least its first word and
-   * its amount. When room is short, its other words give way first, then its
-   * mark; the bar wraps, its rows at the right edge, only when that least
-   * button does not fit beside what comes before it. */
+  /* It wraps, and it is never wider than the control, however wide the
+   * font: nothing in it runs off the screen at large text. The button is at
+   * least its first word and its amount. When room is short, its other words
+   * give way first, then its mark; the bar wraps, its rows at the right edge,
+   * only when that least button does not fit beside what comes before it. */
   .qt-tip__bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
     gap: var(--qt-space-2);
+    max-width: 100%;
   }
   .qt-tip__round {
     display: inline-grid;
@@ -809,9 +810,20 @@
     font-weight: var(--qt-weight-ui-strong);
     font-variant-numeric: tabular-nums;
   }
+  /* Offline, the words take the lines they need. With no room for the mark
+   * beside the longest of them, the mark goes; a word wider than the button
+   * itself breaks. */
+  .qt-tip[data-phase='offline'] .qt-tip__nib {
+    flex-shrink: 1000000;
+  }
+  .qt-tip[data-phase='offline'] .qt-tip__label {
+    flex: 1 1 min-content;
+    min-width: 0;
+  }
   .qt-tip[data-phase='offline'] .qt-tip__words {
     display: block;
     white-space: normal;
+    overflow-wrap: break-word;
   }
   .qt-tip[data-phase='offline'] .qt-tip__words * {
     display: inline;

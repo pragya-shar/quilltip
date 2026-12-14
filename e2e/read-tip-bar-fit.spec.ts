@@ -18,6 +18,10 @@ const SIZES = [
   { width: 195, height: 422, text: 100 },
 ]
 
+/** The narrowest phone at 200% text, in a font as wide as some readers'
+ * systems have. */
+const IN_A_WIDE_FONT = { width: 320, height: 568, text: 200, wide: true }
+
 /** The widest screen on which the chip's sides are narrower than 12 and 8
  * px: less than any phone's, so a px there is two or more of its own. */
 const ZOOMED = 212
@@ -279,6 +283,19 @@ const phases: {
     heard: ['Offline. You can tip when you reconnect.'],
   },
   {
+    name: 'not available',
+    query: '&pay=unavailable',
+    controls: ['Tipping is not available now'],
+    heard: ['Tipping is not available now'],
+  },
+  {
+    name: 'refused for good',
+    query: '&pay=failed-final',
+    press: true,
+    controls: ['Keep reading'],
+    heard: ['Keep reading'],
+  },
+  {
     name: 'not sent',
     query: '&pay=failed',
     press: true,
@@ -312,8 +329,12 @@ for (const phase of phases)
     // The end of a tip is read from its status, which has the focus.
     if (phase.name === 'sent') await expect(tipButton(page)).toBeFocused()
 
-    for (const { width, height, text } of SIZES)
-      await test.step(`${width} by ${height}, ${text}% text`, async () => {
+    for (const { width, height, text, wide } of [
+      ...SIZES.map((size) => ({ ...size, wide: false })),
+      IN_A_WIDE_FONT,
+    ])
+      await test.step(`${width} by ${height}, ${text}% text${wide ? ', a wide font' : ''}`, async () => {
+        if (wide) await setInAWideFont(page)
         await resize(page, width, height, text)
         const seen = await controls(page)
         expectOnScreen(seen, width, height)
@@ -367,10 +388,15 @@ for (const phase of phases)
         if (rest?.shown && !wordsStay) expect(marked).toBe(true)
         if (wordsStay && marked)
           expect(rest!.whole).toBeLessThanOrEqual(rest!.shown)
-        // Offline, the words take all the lines they need.
+        // Offline, the words take all the lines they need, between the
+        // sides; they break only where the mark has left them all the room.
         if (phase.offline) {
-          expect(at.words.left).toBeGreaterThanOrEqual(button.left)
-          expect(at.words.right).toBeLessThanOrEqual(button.right)
+          const [left, right] = at.sides
+          expect(at.words.left).toBeGreaterThanOrEqual(button.left + left!)
+          expect(at.words.right).toBeLessThanOrEqual(
+            button.right - right! + 0.5
+          )
+          if (wide) expect(at.nib.width).toBeCloseTo(0, 0)
           expect(at.words.top).toBeGreaterThanOrEqual(button.top)
           expect(at.words.bottom).toBeLessThanOrEqual(button.bottom)
           return
@@ -412,20 +438,17 @@ for (const phase of phases)
         // How much room the words take is the font's: an idle bar is in one
         // row and the dock at the foot of the screen, or it is in two and
         // the dock, taller than half the screen, in the page's flow.
-        if (!phase.press) expect(await inFlow(page)).toBe(!oneRow)
+        if (before && !phase.press) expect(await inFlow(page)).toBe(!oneRow)
       })
   })
 
-/** A font of known widths, so a near thing on one system is not a fault on
- * another: Arial, or the one a system without it has with the same widths
- * (Liberation Sans). */
-async function setInArial(page: Page) {
-  await page.addStyleTag({
-    content: ':root { --qt-font-ui: Arial !important; }',
-  })
-  // At 2048 px each letter is a whole number of px wide, however a system
-  // rounds it at the size of the words.
-  const words = await page.evaluate(() => {
+const ARIAL_WORDS = 13088
+
+/** How wide "Tip Tomás $1" is in the bar's font at 2048 px: there each
+ * letter is a whole number of px wide, however a system rounds it at the
+ * size of the words. */
+const wordsAt2048 = (page: Page) =>
+  page.evaluate(() => {
     const node = document.createElement('span')
     node.textContent = 'Tip Tomás $1'
     node.style.cssText =
@@ -435,9 +458,30 @@ async function setInArial(page: Page) {
     node.remove()
     return width
   })
+
+/** Verdana, or DejaVu Sans on a system without it: both much wider than
+ * Arial. */
+async function setInAWideFont(page: Page) {
+  await page.addStyleTag({
+    content: `:root { --qt-font-ui: Verdana, 'DejaVu Sans' !important; }`,
+  })
   expect(
-    Math.abs(words - 13088),
-    `No font with the widths of Arial Bold here: "Tip Tomás $1" is ${words} px wide at 2048 px, not 13088. Install Arial or Liberation Sans.`
+    await wordsAt2048(page),
+    'No wide font here. Install Verdana or DejaVu Sans.'
+  ).toBeGreaterThan(ARIAL_WORDS * 1.15)
+}
+
+/** A font of known widths, so a near thing on one system is not a fault on
+ * another: Arial, or the one a system without it has with the same widths
+ * (Liberation Sans). */
+async function setInArial(page: Page) {
+  await page.addStyleTag({
+    content: ':root { --qt-font-ui: Arial !important; }',
+  })
+  const words = await wordsAt2048(page)
+  expect(
+    Math.abs(words - ARIAL_WORDS),
+    `No font with the widths of Arial Bold here: "Tip Tomás $1" is ${words} px wide at 2048 px, not ${ARIAL_WORDS}. Install Arial or Liberation Sans.`
   ).toBeLessThanOrEqual(0.5)
 }
 

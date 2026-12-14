@@ -29,7 +29,7 @@ export const routes: PerfRoutes = {
   // whether the desk is empty: the server HTML holds the heading and the
   // skeleton that keeps the space, and the largest paint (the empty desk's
   // line, or the draft last edited) comes after the device read. Budgets:
-  // measured on a production build (server HTML 31 KB, CSS 16 KB, fonts
+  // measured on a production build (server HTML 31 KB, CSS 19 KB, fonts
   // 59 KB; CLS 0.000 on both profiles) plus 2 KB; the phone largest paint
   // gated at 2500 ms.
   pageLoad: [
@@ -38,7 +38,7 @@ export const routes: PerfRoutes = {
       path: '/write',
       budget: {
         htmlKb: 33,
-        cssKb: 18,
+        cssKb: 21,
         fontKb: 61,
         cls: 0.05,
         // As the routes drawn from the browser's session: CI measured a
