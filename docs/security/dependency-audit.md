@@ -60,6 +60,15 @@ The live registry gate now reports **0 critical, 6 high, 5 moderate and 1 low** 
 
 Update `@convex-dev/auth` from 0.0.96 to **0.0.98**, the patched release for [GHSA-hmvv-g278-4x95](https://github.com/advisories/GHSA-hmvv-g278-4x95). Its dependencies and peer dependencies stay the same.
 
+## 2026-12-14 remediation
+
+Update `@convex-dev/auth` from 0.0.98 to **0.0.100**. [GHSA-8294-qrgq-r2pw](https://github.com/advisories/GHSA-8294-qrgq-r2pw) and [GHSA-v5f6-vr9p-5pr6](https://github.com/advisories/GHSA-v5f6-vr9p-5pr6) (both critical) affect releases below 0.0.99; the package's own notice on 0.0.99 asks for 0.0.100 or later.
+
+- 0.0.100 was published on 2026-12-09, less than 14 days before this change. The published tarballs of 0.0.98, 0.0.99 and 0.0.100 were compared in full instead. The changes are in six server source files and their builds; the React and Next.js client code is identical. There are no new files, dependencies or install-time scripts.
+- The lockfile diff changes only the `@convex-dev/auth` entry. No other package version moves.
+- The hosted backend runs the library inside its functions bundle, so it gets this release only with a backend deploy.
+- The live lockfile scan reports **0 critical, 0 high, 6 moderate and 1 low** records. No audit code, thresholds or exceptions changed.
+
 ## Reproduce and enforce
 
 Use Bun 1.4.4, pinned in `packageManager` and CI. A local global upgrade is unnecessary: `npm exec --yes --package=bun@1.4.4 -- bun run security:audit` works with an older global Bun. Run `bun install --frozen-lockfile` first. Version-scoped overrides produce Bun lockfile version 3, which older Bun installers cannot read.
