@@ -788,6 +788,49 @@ test.describe('Follow on the receipt', () => {
       act
     )
 
+  /** How far the toast on the screen reaches over the receipt's next steps
+   * and its buttons, and past the screen's edges: nothing, or it is named. */
+  const toastCovers = async (sheet: Locator) => {
+    const toast = sheet.locator('.qt-toast')
+    await expect(toast).toBeVisible()
+    await sheetAtRest(toast)
+    return sheet.evaluate((el) => {
+      const toast = el.querySelector('.qt-toast')!.getBoundingClientRect()
+      const under = [
+        ...el.querySelectorAll(
+          '.qt-receipt__follow, .qt-receipt__next a, .qt-receipt__actions button'
+        ),
+      ].flatMap((step) => {
+        const { top, bottom } = step.getBoundingClientRect()
+        return top < toast.bottom && bottom > toast.top ? [step.className] : []
+      })
+      return toast.top < 0 || toast.bottom > innerHeight
+        ? [...under, 'off the screen']
+        : under
+    })
+  }
+
+  for (const [width, height, scale] of [
+    [390, 844, 100],
+    [390, 844, 200],
+    [320, 568, 100],
+    [900, 600, 100],
+    [1440, 900, 100],
+  ] as const)
+    test(`at ${width} by ${height} and ${scale}% text a toast leaves the next steps in sight`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height })
+      await page.addInitScript((scale) => {
+        document.addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = `${scale}%`
+        })
+      }, scale)
+      const sheet = await receipt(page, '&follow=refused')
+      await press(page, follow(sheet))
+      expect(await toastCovers(sheet)).toEqual([])
+    })
+
   test('with no answer for 8 s the follow stays, and one toast says it is still saving', async ({
     page,
   }) => {
@@ -801,6 +844,7 @@ test.describe('Follow on the receipt', () => {
     await expect(
       sheet.getByRole('status').filter({ hasText: /still saving/i })
     ).toHaveCount(1)
+    expect(await toastCovers(sheet)).toEqual([])
     await expect(following(sheet)).toBeVisible()
     await followServer(page, 'answer')
     await expect(late).toHaveCount(0)

@@ -65,6 +65,12 @@
   .qt-receipt__row > * {
     scroll-margin-block-end: var(--qt-receipt-foot, 0px);
   }
+  /* A toast over the receipt sits above the pinned block, so the control it
+   * speaks of stays in sight. */
+  .qt-modal:has(.qt-receipt__foot[data-pins])
+    > .qt-toasts:not([data-place='top']) {
+    inset-block-end: calc(var(--qt-receipt-lift) + var(--qt-space-3));
+  }
   /* The receipt goes on behind it: a line from edge to edge, unlike the
    * lines between the facts, and the last fact fades into it. */
   .qt-receipt__foot[data-pins][data-more]::before {
