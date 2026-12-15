@@ -210,7 +210,7 @@ export function ownTipFields(tip: TipRow) {
   }
 }
 
-export async function withTipper<T extends { tipperId: Id<'users'> }>(
+export async function withTipper<T extends { tipperId?: Id<'users'> }>(
   db: DatabaseReader,
   tip: T
 ): Promise<PublicUser | null> {

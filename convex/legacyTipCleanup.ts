@@ -76,7 +76,7 @@ export const run = internalMutation({
     const userIds = new Set<Id<'users'>>()
     for (const tip of legacy) {
       articleIds.add(tip.articleId)
-      userIds.add(tip.tipperId)
+      if (tip.tipperId) userIds.add(tip.tipperId)
       userIds.add(tip.authorId)
     }
 

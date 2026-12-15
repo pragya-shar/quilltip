@@ -416,7 +416,9 @@ export default defineSchema({
   tips: defineTable({
     // References
     articleId: v.id('articles'),
-    tipperId: v.id('users'),
+    // Unset for a tip paid from a wallet with no Quilltip account
+    // (`chainSubmissions.payerKind`): the reader is not known.
+    tipperId: v.optional(v.id('users')),
     authorId: v.id('users'),
 
     // Denormalized data
@@ -493,6 +495,8 @@ export default defineSchema({
     // Not unique for v2: batch rows share one hash.
     .index('by_stellar_tx', ['stellarTxId'])
     .index('by_client_ref', ['clientRef'])
+    // A writer's direct and batch tips by time (activity.mine).
+    .index('by_author_channel_created', ['authorId', 'channel', 'createdAt'])
     // Rows flagged for operator review (convex/chain/review.ts).
     .index('by_needs_review', ['needsReview', 'updatedAt'])
     .index('by_request', ['requestId']),
@@ -502,7 +506,8 @@ export default defineSchema({
     // Core references
     highlightId: v.string(), // SHA256 hash stored in Stellar memo
     articleId: v.id('articles'),
-    tipperId: v.id('users'),
+    // Unset for a tip paid from a wallet with no Quilltip account.
+    tipperId: v.optional(v.id('users')),
     authorId: v.id('users'),
 
     // Denormalized data for performance
@@ -597,6 +602,8 @@ export default defineSchema({
     .index('by_highlight_tip_intent', ['highlightTipIntentId'])
     .index('by_stellar_tx', ['stellarTxId'])
     .index('by_client_ref', ['clientRef'])
+    // A writer's direct and batch tips by time (activity.mine).
+    .index('by_author_channel_created', ['authorId', 'channel', 'createdAt'])
     // Rows flagged for operator review (convex/chain/review.ts).
     .index('by_needs_review', ['needsReview', 'updatedAt'])
     .index('by_request', ['requestId']),

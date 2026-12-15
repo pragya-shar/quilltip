@@ -173,7 +173,8 @@ async function identityOf(
   source: TipSource,
   row: TipRow
 ): Promise<Identity> {
-  const tipper = await ctx.db.get(row.tipperId)
+  // A wallet tip with no account has no tipper: not a known reader.
+  const tipper = row.tipperId ? await ctx.db.get(row.tipperId) : null
   const base = {
     articleId: row.articleId,
     authorId: row.authorId,

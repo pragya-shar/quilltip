@@ -847,13 +847,32 @@ export const chainTables = {
     /** Article submissions only: the values verification expects. */
     expectedArticle: v.optional(expectedArticleValidator),
     ledger: v.optional(v.number()),
+    /**
+     * Who pays a tip submission when it is not a signed-in user's linked
+     * wallet (`convex/walletTips.ts`). `wallet`: the address that signs,
+     * known only by its signature; it carries no account, profile or
+     * verified identity. Unset for every other submission. A later payer
+     * type is a new literal here, never a reuse of `wallet`.
+     */
+    payerKind: v.optional(v.literal('wallet')),
+    /** The paying address for `payerKind`; the transaction source. */
+    payerAddress: v.optional(v.string()),
+    /**
+     * SHA-256 (lowercase hex) of the observer key the browser that started
+     * a wallet tip holds. Its status is readable only with that key.
+     */
+    observerKeyHash: v.optional(v.string()),
+    /** The article's on-chain content version bound at prepare. */
+    boundContentVersion: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index('by_request', ['requestId'])
     .index('by_tx', ['txHash'])
     .index('by_status_updated', ['status', 'updatedAt'])
-    .index('by_nft_key', ['nftKey']),
+    .index('by_nft_key', ['nftKey'])
+    // A wallet's open tips, so it reconciles one before it pays again.
+    .index('by_payer_status', ['payerAddress', 'status']),
 
   chainEvents: defineTable({
     network: chainNetworkValidator,

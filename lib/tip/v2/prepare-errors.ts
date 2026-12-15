@@ -128,6 +128,20 @@ export const PREPARE_REFUSALS: Record<
     kind: 'refused',
     copy: PREPARE_REFUSAL_COPY.generic,
   }),
+  // Tip from wallet's own codes (convex/walletTips.ts); its sheet words
+  // them itself (lib/walletTip/words.ts). Here only for completeness.
+  WALLET_TIPS_OFF: () => ({
+    kind: 'refused',
+    copy: PREPARE_REFUSAL_COPY.generic,
+  }),
+  INVALID_ADDRESS: () => ({
+    kind: 'refused',
+    copy: PREPARE_REFUSAL_COPY.generic,
+  }),
+  OPEN_TIP: () => ({
+    kind: 'refused',
+    copy: PREPARE_REFUSAL_COPY.generic,
+  }),
 }
 
 export type RefusalContext = {

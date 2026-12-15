@@ -166,40 +166,56 @@ export const recordSubmitted = mutation({
   args: { submissionId: v.id('chainSubmissions'), txHash: v.string() },
   handler: async (ctx, args) => {
     await requireOwnSubmission(ctx, args.submissionId)
-    readChainEnv()
-    const txHash = args.txHash.trim().toLowerCase()
-    if (!TX_HASH.test(txHash)) {
-      throw new ConvexError({
-        code: 'INVALID_TX_HASH',
-        message: 'Invalid transaction hash.',
-      })
-    }
-    const submission = (await ctx.db.get(args.submissionId))!
-    if (submission.txHash === txHash) {
-      return { status: submission.status, duplicate: true }
-    }
-    if (submission.status !== 'PREPARED' || submission.txHash) {
-      throw new ConvexError({
-        code: 'INVALID_STATE',
-        message: `Submission is ${submission.status}.`,
-      })
-    }
-    // (txHash, clientRef) deduplication: a hash belongs to one submission.
-    const other = await ctx.db
-      .query('chainSubmissions')
-      .withIndex('by_tx', (q) => q.eq('txHash', txHash))
-      .first()
-    if (other && other._id !== submission._id) {
-      throw new ConvexError({
-        code: 'DUPLICATE_TX',
-        message: 'This transaction is already recorded.',
-      })
-    }
-
-    await markSubmitted(ctx, submission, txHash, Date.now())
-    return { status: 'SUBMITTED' as const, duplicate: false }
+    return recordSubmittedHash(ctx, args.submissionId, args.txHash)
   },
 })
+
+/**
+ * The body of `recordSubmitted` once the caller is allowed to record for
+ * the submission (its owner, or the observer of a wallet tip,
+ * `convex/walletTips.ts`): stores the hash once and schedules verification.
+ */
+export async function recordSubmittedHash(
+  ctx: MutationCtx,
+  submissionId: Id<'chainSubmissions'>,
+  rawHash: string
+): Promise<{
+  status: Doc<'chainSubmissions'>['status']
+  duplicate: boolean
+}> {
+  readChainEnv()
+  const txHash = rawHash.trim().toLowerCase()
+  if (!TX_HASH.test(txHash)) {
+    throw new ConvexError({
+      code: 'INVALID_TX_HASH',
+      message: 'Invalid transaction hash.',
+    })
+  }
+  const submission = (await ctx.db.get(submissionId))!
+  if (submission.txHash === txHash) {
+    return { status: submission.status, duplicate: true }
+  }
+  if (submission.status !== 'PREPARED' || submission.txHash) {
+    throw new ConvexError({
+      code: 'INVALID_STATE',
+      message: `Submission is ${submission.status}.`,
+    })
+  }
+  // (txHash, clientRef) deduplication: a hash belongs to one submission.
+  const other = await ctx.db
+    .query('chainSubmissions')
+    .withIndex('by_tx', (q) => q.eq('txHash', txHash))
+    .first()
+  if (other && other._id !== submission._id) {
+    throw new ConvexError({
+      code: 'DUPLICATE_TX',
+      message: 'This transaction is already recorded.',
+    })
+  }
+
+  await markSubmitted(ctx, submission, txHash, Date.now())
+  return { status: 'SUBMITTED' as const, duplicate: false }
+}
 
 /**
  * Client step 3 or 5: simulation failed, or `sendTransaction` returned

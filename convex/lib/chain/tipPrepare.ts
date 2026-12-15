@@ -18,6 +18,7 @@ import { verifiedStellarAddress, walletLinkState } from '../walletVerification'
 import { requireChainV2Enabled, type ChainEnv } from './env'
 import { FEE_BPS } from './fees'
 import { highlightIdHex } from './ids'
+import { StrKey } from '@stellar/stellar-sdk'
 import {
   MAX_BATCH_ITEMS,
   loadTipRows,
@@ -86,6 +87,15 @@ export const TIP_V2_ERROR_CODES = [
   'INVALID_TX_HASH',
   /** The transaction hash is recorded on another submission. */
   'DUPLICATE_TX',
+  /** Wallet tips are off on this deployment (`WALLET_TIPS_ENABLED`). */
+  'WALLET_TIPS_OFF',
+  /** The paying address is not a Stellar account address. */
+  'INVALID_ADDRESS',
+  /**
+   * The paying wallet has a sent tip whose outcome is not known yet: it is
+   * reconciled before the wallet pays again.
+   */
+  'OPEN_TIP',
 ] as const
 
 export type TipV2ErrorCode = (typeof TIP_V2_ERROR_CODES)[number]
@@ -393,13 +403,13 @@ export async function requireTippableArticle(
 /** The tipper is neither the owner, the on-chain author nor a recipient. */
 export function assertNotSelfTip(
   target: TippableArticle,
-  userId: Id<'users'>,
+  userId: Id<'users'> | null,
   tipperAddress: string,
   itemIndex?: number
 ): void {
   const { article, chainArticle } = target
   if (
-    article.authorId === userId ||
+    (userId !== null && article.authorId === userId) ||
     chainArticle.authorAddress === tipperAddress ||
     chainArticle.splits.some((s) => s.recipient === tipperAddress)
   ) {
@@ -581,7 +591,7 @@ export async function preparedResponse(
  * from the offsets, so an omitted path matches and a supplied one must equal
  * the stored path.
  */
-function sameRequest(
+export function sameRequest(
   loaded: Array<{ table: string; row: TipRow }>,
   items: TipItemInput[]
 ): boolean {
@@ -613,13 +623,67 @@ function sameRequest(
   )
 }
 
+/**
+ * A tip paid by a wallet that is not the signed-in user's verified linked
+ * wallet (`convex/walletTips.ts`): the address is the transaction source
+ * and Core's `tipper`. It proves only that it can sign.
+ */
+export type WalletPayerInput = {
+  address: string
+  /** SHA-256 hex of the observer key the starting browser holds. */
+  observerKeyHash: string
+}
+
 export type PrepareTipsArgs = {
-  userId: Id<'users'>
+  /**
+   * The signed-in tipper. Null only with `wallet`: a reader with no
+   * Quilltip account.
+   */
+  userId: Id<'users'> | null
+  /** Unset: the user's verified linked wallet pays. */
+  wallet?: WalletPayerInput
   requestId: string
   items: TipItemInput[]
   /** `direct` and `highlight` take one item; `batch` takes 1 to 10. */
   mode: 'direct' | 'highlight' | 'batch'
   now: number
+}
+
+/** Wallet tips per paying address per window. A replayed request is free. */
+export const WALLET_PREPARE_RATE_LIMIT = 6
+/** Wallet tips per window from every address together. */
+export const WALLET_PREPARE_GLOBAL_LIMIT = 120
+const OBSERVER_KEY_HASH = /^[0-9a-f]{64}$/
+
+/** True when `WALLET_TIPS_ENABLED=true` on this deployment. Off by default. */
+export function walletTipsEnabled(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return env.WALLET_TIPS_ENABLED?.trim() === 'true'
+}
+
+/** States of a wallet's submission whose money may still be moving. */
+const OPEN_WALLET_STATUSES = ['SUBMITTED'] as const
+
+/** Refuses a new wallet tip while the same wallet has a sent one open. */
+async function assertNoOpenWalletTip(
+  ctx: QueryCtx,
+  address: string
+): Promise<void> {
+  for (const status of OPEN_WALLET_STATUSES) {
+    const open = await ctx.db
+      .query('chainSubmissions')
+      .withIndex('by_payer_status', (q) =>
+        q.eq('payerAddress', address).eq('status', status)
+      )
+      .first()
+    if (open) {
+      tipError(
+        'OPEN_TIP',
+        'Your last wallet tip is still being checked. Try again when it is done.'
+      )
+    }
+  }
 }
 
 /**
@@ -646,7 +710,11 @@ export async function prepareTips(
   if (prior) {
     const loaded = await loadTipRows(ctx, prior)
     if (
-      prior.userId !== args.userId ||
+      (prior.userId ?? null) !== args.userId ||
+      (prior.payerKind ?? null) !== (args.wallet ? 'wallet' : null) ||
+      (args.wallet &&
+        (prior.payerAddress !== args.wallet.address ||
+          prior.observerKeyHash !== args.wallet.observerKeyHash)) ||
       (prior.kind !== 'tip' && prior.kind !== 'tip_batch') ||
       !sameRequest(loaded, args.items)
     ) {
@@ -671,23 +739,54 @@ export async function prepareTips(
   if (args.mode !== 'batch' && args.items.length !== 1) {
     tipError('INVALID_PREPARE', 'A direct tip has exactly one item.')
   }
-
-  const limit = await consumeFixedWindow(
-    ctx,
-    `tipsV2:prepare:${args.userId}`,
-    PREPARE_RATE_LIMIT,
-    PREPARE_RATE_WINDOW_MS,
-    args.now
-  )
-  if (!limit.ok) {
-    tipError('RATE_LIMITED', 'Too many tips in a short time. Wait a moment.', {
-      retryAfterMs: limit.retryAfterMs,
-    })
+  const wallet = args.wallet
+  if (wallet) {
+    if (args.mode === 'batch') {
+      tipError('INVALID_PREPARE', 'A wallet tip has exactly one item.')
+    }
+    if (!StrKey.isValidEd25519PublicKey(wallet.address)) {
+      tipError('INVALID_ADDRESS', 'That is not a Stellar account address.')
+    }
+    if (!OBSERVER_KEY_HASH.test(wallet.observerKeyHash)) {
+      tipError('INVALID_PREPARE', 'observerKeyHash must be 64 hex digits.')
+    }
+  } else if (args.userId === null) {
+    tipError('UNAUTHENTICATED', 'Sign in first.')
   }
 
-  const user = await ctx.db.get(args.userId)
-  if (!user) tipError('UNAUTHENTICATED', 'Sign in first.')
-  const tipperAddress = requireTipperAddress(user, chain)
+  const limits = wallet
+    ? [
+        {
+          key: `walletTips:prepare:${wallet.address}`,
+          limit: WALLET_PREPARE_RATE_LIMIT,
+        },
+        { key: 'walletTips:prepare', limit: WALLET_PREPARE_GLOBAL_LIMIT },
+      ]
+    : [{ key: `tipsV2:prepare:${args.userId}`, limit: PREPARE_RATE_LIMIT }]
+  for (const { key, limit: most } of limits) {
+    const limit = await consumeFixedWindow(
+      ctx,
+      key,
+      most,
+      PREPARE_RATE_WINDOW_MS,
+      args.now
+    )
+    if (!limit.ok) {
+      tipError(
+        'RATE_LIMITED',
+        'Too many tips in a short time. Wait a moment.',
+        { retryAfterMs: limit.retryAfterMs }
+      )
+    }
+  }
+
+  const user = args.userId ? await ctx.db.get(args.userId) : null
+  if (args.userId && !user) tipError('UNAUTHENTICATED', 'Sign in first.')
+  // A wallet payer signs as itself; otherwise the user's linked wallet.
+  const tipperAddress = wallet
+    ? wallet.address
+    : requireTipperAddress(user!, chain)
+  if (wallet) await assertNoOpenWalletTip(ctx, wallet.address)
   const minTip = await requireCoreOpen(ctx, chain)
   const price = await freshPrice(ctx, args.now)
   if (!price) {
@@ -699,6 +798,8 @@ export async function prepareTips(
 
   const items: PrepareTipItem[] = []
   let transfers = 0
+  // The registered content version the one wallet tip is bound to.
+  let boundVersion: number | null = null
   for (const [index, input] of args.items.entries()) {
     const itemIndex = args.mode === 'batch' ? index : undefined
     const at = itemIndex === undefined ? {} : { itemIndex }
@@ -737,16 +838,18 @@ export async function prepareTips(
       )
     }
     transfers += transferCount(target.chainArticle.splits)
+    boundVersion = target.chainArticle.contentVersion
 
     const { article, author, chainArticle } = target
     const fields = {
       articleId: article._id,
-      tipperId: args.userId,
+      ...(args.userId ? { tipperId: args.userId } : {}),
       authorId: article.authorId,
       articleTitle: article.title,
       articleSlug: article.slug,
-      tipperName: user.name || user.username,
-      tipperAvatar: user.avatar,
+      // A wallet with no account is not named.
+      tipperName: user ? user.name || user.username : undefined,
+      tipperAvatar: user?.avatar,
       authorName: author.name || author.username,
       authorAvatar: author.avatar,
       amountUsd: input.amountCents / 100,
@@ -805,6 +908,15 @@ export async function prepareTips(
 
   const prepared = await prepareTipSubmission(ctx, {
     userId: args.userId,
+    ...(wallet
+      ? {
+          payer: {
+            kind: 'wallet' as const,
+            observerKeyHash: wallet.observerKeyHash,
+            boundContentVersion: boundVersion ?? 1,
+          },
+        }
+      : {}),
     requestId: args.requestId,
     tipperAddress,
     items,
