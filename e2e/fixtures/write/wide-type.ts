@@ -19,8 +19,9 @@ export async function useWideType(page: Page) {
     }
     return width(wide) / width("Arial, 'Liberation Sans'")
   }, WIDE)
+  // DejaVu Sans against Liberation Sans measures about 1.146 in WebKit on Linux.
   expect(
     ratio,
     'No wide font here: install Verdana or DejaVu Sans.'
-  ).toBeGreaterThan(1.15)
+  ).toBeGreaterThan(1.1)
 }
