@@ -47,6 +47,8 @@ import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
 import { amountWithin } from './amountWithin'
 import { TESTNET_SENTENCE } from './testnet'
+import { WALLET_TIP_ON } from '@/lib/walletTip/flag'
+import { WalletTipAction } from './WalletTipAction'
 
 /** The arrival after a first publish: loaded only when it is armed. */
 const LiveArrivalSlot = lazyPart(() =>
@@ -802,9 +804,22 @@ export function TipBar({
   // the server render, or from the money layer once it has loaded.
   const notTippable =
     article.tippable === false || tip.unavailable === 'not-tippable'
+  // Tip from wallet (a build with it on): offered beside the balance tip,
+  // and on an article whose balance tips are not on but whose writer has a
+  // verified payout address registered. Never on the reader's own article,
+  // away from the article, or while the article's state is not known.
+  const walletTip =
+    WALLET_TIP_ON &&
+    !away &&
+    !closed &&
+    article.walletTippable !== false &&
+    !(notTippable && article.walletTippable !== true) &&
+    tip.unavailable !== 'own-article'
   const notTippableLine = (
     <p className="qt-read__dock-line" role="status">
-      Tips are not on for this article.
+      {walletTip
+        ? 'Tips from a balance are not on for this article.'
+        : 'Tips are not on for this article.'}
     </p>
   )
   // The public offer: the layer's, or before it has loaded the server's.
@@ -1450,13 +1465,15 @@ export function TipBar({
           where the balance still shows. Once tips prove off it keeps its
           room unseen, so the bar never changes size under the reader. Away
           from the article (the writer page) its note carries the line. */}
-      {article.tippable !== false && !away ? (
+      {(article.tippable !== false || walletTip) && !away ? (
         // The system's testnet line (`TestnetNote`'s class), with marks.
         // Unseen while the receipt is open (read.css): the screen carries
         // the line there, once.
         <p
           className="qt-testnet qt-read__testnet-first"
-          {...(notTippable ? { 'data-unseen': '', 'aria-hidden': true } : {})}
+          {...(notTippable && !walletTip
+            ? { 'data-unseen': '', 'aria-hidden': true }
+            : {})}
         >
           {TESTNET_SENTENCE}
         </p>
@@ -1585,6 +1602,9 @@ export function TipBar({
           {control}
         </div>
       </div>
+      {walletTip ? (
+        <WalletTipAction article={article} passage={passage} />
+      ) : null}
       {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
       <p className="qt-visually-hidden qt-read__said" role="status">
         {said}

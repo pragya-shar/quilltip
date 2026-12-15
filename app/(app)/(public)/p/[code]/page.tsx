@@ -6,7 +6,11 @@ import { loadArticle } from '@/components/read/loadArticle'
 import { toReadArticle } from '@/components/read/readModel'
 import { readNextBudget, readNextFor } from '@/components/read/readNext'
 import { PREVIEW_CARD_SIZE } from '@/components/read/shareCardSize'
-import { articleTippable, publicTipTerms } from '@/components/read/tipState'
+import {
+  articleTippable,
+  articleWalletTippable,
+  publicTipTerms,
+} from '@/components/read/tipState'
 import {
   articleParts,
   landingForBody,
@@ -209,14 +213,15 @@ export default async function SharePage({ params }: SharePageProps) {
     ? ((await headers()).get(NONCE_HEADER) ?? undefined)
     : undefined
   const left = readNextBudget(Date.now() - loaded.startedAt)
-  const [readNext, tippable, tipTerms] = await Promise.all([
+  const [readNext, tippable, tipTerms, walletTippable] = await Promise.all([
     readNextFor(article._id, left),
     articleTippable(article._id, left),
     publicTipTerms(left),
+    articleWalletTippable(article._id, left),
   ])
   return (
     <ArticleView
-      article={{ ...toReadArticle(article), tippable }}
+      article={{ ...toReadArticle(article), tippable, walletTippable }}
       bodyHtml={marked ?? html}
       readNext={readNext}
       tipTerms={tipTerms}

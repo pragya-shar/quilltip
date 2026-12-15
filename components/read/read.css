@@ -433,6 +433,14 @@
     gap: var(--qt-space-3);
     min-width: 0;
   }
+  /* Tip from wallet, under the balance tip: one full-width button. */
+  .qt-read__wallet {
+    display: flex;
+    min-width: 0;
+  }
+  .qt-read__wallet > .qt-button {
+    min-width: 0;
+  }
   /* A plain line where no control can help (no price known). */
   .qt-read__dock-line {
     flex: 1;

@@ -30,4 +30,13 @@ export const sheets: SheetDeclarations = {
     title: 'Share this line',
     load: () => import('@/components/read/sheets/ShareLine'),
   },
+  // Tip from wallet (`WALLET_TIP_SHEET` in lib/walletTip/flag.ts; props
+  // in components/read/walletTip.ts). It may hold a tip already sent, so a
+  // failed load never says nothing was sent.
+  'read-wallet-tip': {
+    title: (props: { line: unknown } | null) =>
+      props?.line ? 'Tip this line from your wallet' : 'Tip from your wallet',
+    afterSend: true,
+    load: () => import('@/components/read/sheets/WalletTip'),
+  },
 }

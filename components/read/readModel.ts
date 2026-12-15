@@ -44,6 +44,13 @@ export type ReadArticle = {
    * not known, and the money layer decides in the browser.
    */
   tippable: boolean | null
+  /**
+   * Whether the article takes a tip from a wallet (`walletTips.terms`),
+   * read on the server only in a build with Tip from wallet on: a
+   * registered article whose payee is the writer's verified payout address,
+   * whether or not the balance is ready. Unset or null when not read.
+   */
+  walletTippable?: boolean | null
   /** The fields that change on an edit, for the live check. */
   version: { updatedAt?: number; contentVersion?: number }
 }
@@ -55,7 +62,7 @@ export type ReadArticle = {
  */
 export type IslandArticle = Pick<
   ReadArticle,
-  'id' | 'slug' | 'title' | 'href' | 'tippable' | 'version'
+  'id' | 'slug' | 'title' | 'href' | 'tippable' | 'walletTippable' | 'version'
 > & {
   writer: Pick<
     ReadArticle['writer'],
@@ -64,13 +71,15 @@ export type IslandArticle = Pick<
 }
 
 export function islandArticle(article: ReadArticle): IslandArticle {
-  const { id, slug, title, href, tippable, version, writer } = article
+  const { id, slug, title, href, tippable, walletTippable, version, writer } =
+    article
   return {
     id,
     slug,
     title,
     href,
     tippable,
+    ...(walletTippable === undefined ? {} : { walletTippable }),
     version,
     writer: {
       id: writer.id,
