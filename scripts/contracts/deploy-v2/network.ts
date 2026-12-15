@@ -184,7 +184,7 @@ const RECEIPT_TRIES = 20
 const SUCCESS_RESULTS = ['txSuccess', 'txFeeBumpInnerSuccess']
 
 /** What a result XDR says; undefined when it does not decode. */
-function resultOf(
+export function resultOf(
   resultXdr: unknown
 ): { succeeded: boolean; feeCharged: string } | undefined {
   if (typeof resultXdr !== 'string') return undefined
