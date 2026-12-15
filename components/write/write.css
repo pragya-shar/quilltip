@@ -837,8 +837,7 @@
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-2);
   }
-  .qt-write-details__title,
-  .qt-write-details__holder {
+  .qt-write-details__title {
     overflow-wrap: anywhere;
   }
   /* Each reason on its own line, at the title's edge: the notice's glyph
@@ -851,9 +850,38 @@
     gap: var(--qt-space-2);
   }
 
+  /* One line, cut at its end: a long name never takes a line more. The whole
+     address is in the line's title. */
   .qt-write-details__holder {
+    overflow: hidden;
     color: var(--qt-ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
     user-select: text;
+  }
+  /* The words the collectible has now lie over every set it can have, all in
+     one cell: the tallest keeps the room at any width and text size, so an
+     answer never moves the sheet. The column may be narrower than its words,
+     so that the holder's line is cut and not the row made wider. */
+  .qt-write-details__collectible {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    font-variant-numeric: tabular-nums;
+  }
+  .qt-write-details__collectible > * {
+    grid-area: 1 / 1;
+    min-inline-size: 0;
+  }
+  /* Drawn from an attribute, so the page holds each sentence once. */
+  .qt-write-details__room {
+    visibility: hidden;
+    white-space: pre-line;
+  }
+  .qt-write-details__room::before {
+    content: attr(data-words);
+  }
+  .qt-write-details__figure {
+    color: var(--qt-ink);
   }
 
   .qt-write-card {

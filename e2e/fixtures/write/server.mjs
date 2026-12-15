@@ -7,6 +7,8 @@
 //
 // Controls (per run, `?run=` or the cookie):
 //   /__delay?name=write:saveDraft&ms=5000      delay one function ('*': all)
+//   /__hold?name=write:saveDraft&on=1          one function answers only after on=0
+//   /__null?name=nftsV2:getMintProgress&on=1   one query answers null, as none should
 //   /__fail?name=write:saveDraft&on=1          fail one function ('*': all mutations)
 //   /__state                                  the run's drafts and calls
 //   /__seed (POST JSON article)               add an article to the run
@@ -21,7 +23,8 @@
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
-import { call, markSent, newId, reset, stateOf } from './backend.mjs'
+import { seedProblem } from './collectible.ts'
+import { call, hold, markSent, newId, reset, stateOf } from './backend.mjs'
 
 const PORT = Number(process.env.WRITE_FIXTURE_PORT ?? 4300)
 const ORIGIN = `http://127.0.0.1:${PORT}`
@@ -210,6 +213,20 @@ Bun.serve({
       else s.refusals.delete(name)
       return json({ ok: true })
     }
+    if (url.pathname === '/__hold') {
+      hold(
+        s,
+        url.searchParams.get('name') ?? '',
+        url.searchParams.get('on') === '1'
+      )
+      return json({ ok: true })
+    }
+    if (url.pathname === '/__null') {
+      const name = url.searchParams.get('name') ?? ''
+      if (url.searchParams.get('on') === '1') s.nulls.add(name)
+      else s.nulls.delete(name)
+      return json({ ok: true })
+    }
     if (url.pathname === '/__fail') {
       s.fails.set(
         url.searchParams.get('name') ?? '*',
@@ -266,6 +283,8 @@ Bun.serve({
       })
     if (url.pathname === '/__seed' && request.method === 'POST') {
       const article = await request.json()
+      const problem = seedProblem(article)
+      if (problem) return json({ error: problem }, 400)
       const id = article._id ?? newId()
       s.articles.set(id, {
         _id: id,
