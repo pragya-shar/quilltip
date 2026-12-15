@@ -71,7 +71,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-type T = ReturnType<typeof convexTest>
+const newWorld = () => convexTest(schema, modules)
+type T = ReturnType<typeof newWorld>
 
 async function seed(t: T, paused = false) {
   return t.run(async ({ db }) => {
