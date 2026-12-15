@@ -35,6 +35,10 @@ const result = await Bun.build({
     // on (the newcomer-article suite); off for every other suite.
     'process.env.NEXT_PUBLIC_FIRST_TIP':
       process.env.READ_FIXTURE_FIRST_TIP === '1' ? '"passkey"' : '""',
+    // READ_FIXTURE_WALLET_TIP=1: the article built with Tip from wallet on
+    // (the wallet tip suite); off for every other suite.
+    'process.env.NEXT_PUBLIC_WALLET_TIP':
+      process.env.READ_FIXTURE_WALLET_TIP === '1' ? '"on"' : '""',
     'process.env': '{}',
   },
   plugins: [
@@ -86,6 +90,12 @@ const result = await Bun.build({
           args.importer.includes('/e2e/fixtures/')
             ? undefined
             : { path: path.join(here, 'liveArrivalLoader.ts') }
+        )
+        // Tip from wallet's wallet and server: an emulated pair.
+        build.onResolve({ filter: /\/walletTipLoader$/ }, (args) =>
+          args.importer.includes('/e2e/fixtures/')
+            ? undefined
+            : { path: path.join(here, 'walletTipLoader.ts') }
         )
         build.onResolve({ filter: /\/receiptLoader$/ }, () => ({
           path: path.join(here, 'receiptLoader.ts'),
