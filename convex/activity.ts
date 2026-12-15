@@ -7,12 +7,17 @@
  *   reader identity); only the article and the passage are.
  *
  * One entry per `tabReceipts` row (invariant M1 in `lib/moneyViews.ts`).
+ * The writer's list also holds one entry per verified direct tip (a tip
+ * paid straight to the writer's wallet, as from "Tip from wallet"), merged
+ * by time into the balance tips' pages (`directEntries`). Those never have
+ * a receipt and are paid when listed.
  */
 import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
 import type { Doc } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { roundCents, tabShareCents } from './lib/authorEarnings'
+import { countsAsPaid, paidToExpectedAuthor } from './lib/tipReads'
 import { unpaidCents } from './lib/chain/balanceFigures'
 import { receiptArticlePublication } from './lib/publishedArticle'
 import {
@@ -137,6 +142,92 @@ async function entryOf(
   }
 }
 
+/** Verified direct tips one writer page merges in, at most. */
+export const DIRECT_ENTRIES_PER_PAGE = 50
+
+type DirectRow = Doc<'tips'> | Doc<'highlightTips'>
+
+function directEntryOf(
+  row: DirectRow,
+  authorUsername: string | null
+): ActivityEntry {
+  const cents = row.amountCents
+  const gross = BigInt(row.onChainGrossBaseUnits ?? row.grossBaseUnits ?? '0')
+  // The writer's 97.5% of the tip's own cents, on the running figures' grid.
+  const share = tabShareCents(cents, gross, gross)
+  return {
+    id: row._id,
+    requestId: row.requestId ?? null,
+    role: 'writer',
+    counterparty: { name: 'A reader', username: null },
+    article: {
+      id: row.articleId,
+      title: row.articleTitle,
+      slug: row.articleSlug,
+      authorUsername,
+    },
+    passage: passagePreview(row),
+    amountCents: cents,
+    netCents: share,
+    paidCents: cents,
+    paidNetCents: share,
+    feeCents: roundCents(cents - share),
+    unpaidCents: 0,
+    unpaidNetCents: 0,
+    // Paid on chain in the verified transaction itself.
+    state: 'on-chain',
+    notPaidReason: null,
+    at: row.createdAt,
+    txHash: row.stellarTxId ?? null,
+    baseUnits: {
+      token: 'XLM',
+      gross: gross.toString(),
+      net: row.netBaseUnits ?? '0',
+    },
+  }
+}
+
+/**
+ * The writer's verified direct and batch tips of this epoch made in
+ * `(after, upTo]`, newest first: paid to this writer's verified address,
+ * as the earnings credit them (`countsAsPaid`, `paidToExpectedAuthor`).
+ */
+async function directEntries(
+  ctx: QueryCtx,
+  me: { userId: Doc<'users'>['_id']; address: string | null; epoch: string },
+  authorUsername: string | null,
+  after: number,
+  upTo: number
+): Promise<ActivityEntry[]> {
+  const rows: DirectRow[] = []
+  for (const table of ['tips', 'highlightTips'] as const) {
+    for (const channel of ['direct', 'batch'] as const) {
+      const found = await ctx.db
+        .query(table)
+        .withIndex('by_author_channel_created', (q) => {
+          const base = q.eq('authorId', me.userId).eq('channel', channel)
+          const lower = Number.isFinite(after)
+            ? base.gt('createdAt', after)
+            : base
+          return Number.isFinite(upTo) ? lower.lte('createdAt', upTo) : lower
+        })
+        .order('desc')
+        .take(DIRECT_ENTRIES_PER_PAGE)
+      rows.push(...found)
+    }
+  }
+  return rows
+    .filter(
+      (row) =>
+        row.chainEpoch === me.epoch &&
+        countsAsPaid(row) &&
+        paidToExpectedAuthor(row, me.address)
+    )
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, DIRECT_ENTRIES_PER_PAGE)
+    .map((row) => directEntryOf(row, authorUsername))
+}
+
 async function activityPage(
   ctx: QueryCtx,
   receipts: Doc<'tabReceipts'>[],
@@ -192,7 +283,48 @@ export const mine = query({
       .order('desc')
       .filter((q) => q.eq(q.field('chainEpoch'), epoch))
       .paginate(opts)
-    return { ...result, page: await activityPage(ctx, result.page, 'writer') }
+    const page = await activityPage(ctx, result.page, 'writer')
+    // Direct tips join the page whose time span holds them: from this
+    // page's oldest receipt (or the beginning, on the last page) up to the
+    // receipt just newer than this page (or now, on the first page).
+    const newest = result.page[0]?.acceptedAt
+    const newer =
+      args.paginationOpts.cursor === null
+        ? null
+        : await ctx.db
+            .query('tabReceipts')
+            .withIndex('by_author_accepted', (q) =>
+              newest === undefined
+                ? q.eq('authorId', me.userId)
+                : q.eq('authorId', me.userId).gt('acceptedAt', newest)
+            )
+            .order('asc')
+            .filter((q) => q.eq(q.field('chainEpoch'), epoch))
+            .first()
+    const upTo =
+      args.paginationOpts.cursor === null
+        ? Number.POSITIVE_INFINITY
+        : newer
+          ? newer.acceptedAt - 1
+          : Number.POSITIVE_INFINITY
+    const after = result.isDone
+      ? Number.NEGATIVE_INFINITY
+      : (result.page[result.page.length - 1]?.acceptedAt ?? 0) - 1
+    // On a page after the first, a span with no newer receipt was already
+    // listed by the first page.
+    const direct =
+      args.paginationOpts.cursor !== null && !newer
+        ? []
+        : await directEntries(
+            ctx,
+            { userId: me.userId, address: me.address, epoch },
+            me.user.username ?? null,
+            after,
+            upTo
+          )
+    if (direct.length === 0) return { ...result, page }
+    const merged = [...page, ...direct].sort((a, b) => b.at - a.at)
+    return { ...result, page: merged }
   },
 })
 
