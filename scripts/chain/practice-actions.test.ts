@@ -326,7 +326,7 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { readChainEnv } from '../../convex/lib/chain/env'
 import { renewalMessage } from '../../lib/balance/renewal'
-import { GRANT_FEE_CAP } from '../../convex/practice'
+import { GRANT_FEE_CAP, practiceConfig } from '../../convex/practice'
 import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
 import { KEY_UNPROTECTED_MESSAGE } from '../../convex/lib/chain/keyProtection'
 
@@ -1004,14 +1004,25 @@ describe('a grant before the passkey account is deployed', () => {
 
 describe('the grant fee cap', () => {
   it('is the highest fee measured on testnet plus a margin', () => {
-    // 3,505,274: the highest simulated `grant_session` fee on 30 November 2026.
-    expect(GRANT_FEE_CAP).toBe(BigInt(5_000_000))
-    expect(Number(GRANT_FEE_CAP) / 3_505_274).toBeGreaterThan(1.4)
+    // 5,262,947: the simulated `grant_session` fee on 15 December 2026, at a
+    // rent rate of about 3,890 a KB. The cap holds at 10,000 a KB.
+    expect(GRANT_FEE_CAP).toBe(BigInt(15_000_000))
+    expect(Number(GRANT_FEE_CAP) / 5_262_947).toBeGreaterThan(10_000 / 3_890)
+  })
+
+  it('the default fee budget fits 50 first grants a day at the cap', () => {
+    const { dailyFeeBudgetStroops } = practiceConfig({
+      STELLAR_NETWORK: 'TESTNET',
+      PRACTICE_GRANTS_ENABLED: 'true',
+      TAB_CONTRACT_ID: TAB,
+      PRACTICE_TREASURY_PUBLIC_KEY: Keypair.random().publicKey(),
+    })
+    expect(dailyFeeBudgetStroops).toBe(BigInt(50) * GRANT_FEE_COMMIT)
   })
 
   it('a first grant at the highest measured fee is sent', async () => {
     const { t, as } = await setup()
-    node.grantSimFee = 3_505_274
+    node.grantSimFee = 5_262_947
     expect((await first(as)).code).toBe('ALLOWED')
     expect(node.sent).toHaveLength(1)
     expect((await grants(t))[0]).toMatchObject({ status: 'sent' })
@@ -2462,7 +2473,7 @@ describe('the signed-out offer', () => {
 
   it("today's fee budget with room for exactly one grant's fee: grant; one stroop less: none", async () => {
     const { t } = await ready()
-    const feeBudget = BigInt(100_000_000)
+    const feeBudget = BigInt(750_005_000)
     expect(GRANT_FEE_COMMIT).toBe(GRANT_FEE_CAP + BigInt(100))
     const id = await t.run((ctx) =>
       ctx.db.insert('practiceDays', {
@@ -2486,8 +2497,8 @@ describe('the signed-out offer', () => {
       ctx.db.insert('practiceDays', {
         day: today(),
         givenStroops: '0',
-        feeStroops: '50000000',
-        laterFeeStroops: '50000000',
+        feeStroops: '375002500',
+        laterFeeStroops: '375002500',
       })
     )
     expect((await offer(t)).mode).toBe('grant')

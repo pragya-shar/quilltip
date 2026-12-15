@@ -133,12 +133,12 @@ describe('the registration call', () => {
     )
   })
 
-  it('caps a registration at 3,000,000 stroops of resource fee, 3,000,100 committed', () => {
-    // Set from the testnet measurement (policy.ts): the signed registration
-    // charged 2,074,327 to 2,225,996. A change of the value is a decision,
-    // so it fails here first.
-    expect(REGISTER_ARTICLE_FEE_CAP).toBe(BigInt(3_000_000))
-    expect(commitStroops('register_article')).toBe(BigInt(3_000_100))
+  it('caps a registration at 10,000,000 stroops of resource fee, 10,000,100 committed', () => {
+    // Set from the testnet measurement (policy.ts): simulated at 3,197,748
+    // to 3,467,055. A change of the value is a decision, so it fails here
+    // first.
+    expect(REGISTER_ARTICLE_FEE_CAP).toBe(BigInt(10_000_000))
+    expect(commitStroops('register_article')).toBe(BigInt(10_000_100))
   })
 
   it('holds a writer to 2 open registrations and 40 re-prepares a day', () => {

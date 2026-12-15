@@ -495,8 +495,8 @@ describe('the reconciler closes by the chain, not by our clock', () => {
 
 describe('the budget commits what a call may cost', () => {
   it('commits the cap, not the simulated fee', async () => {
-    // Room for one cap (2,000,100) but not two, although each simulates at 80,100.
-    const { t, as } = await setup({ SPONSOR_DAILY_BUDGET_STROOPS: '3000000' })
+    // Room for one cap (7,000,100) but not two, although each simulates at 80,100.
+    const { t, as } = await setup({ SPONSOR_DAILY_BUDGET_STROOPS: '8000000' })
     expect((await outcome(prepare(as))).code).toBe('ALLOWED')
     expect((await outcome(prepare(as))).code).toBe('SPONSOR_BUDGET_REACHED')
     // A budget below one cap sponsors nothing.
@@ -504,7 +504,7 @@ describe('the budget commits what a call may cost', () => {
     expect((await outcome(prepare(small.as))).code).toBe(
       'SPONSOR_BUDGET_REACHED'
     )
-    expect((await rows(t))[0]!.feeStroops).toBe('2000100')
+    expect((await rows(t))[0]!.feeStroops).toBe('7000100')
   })
 })
 

@@ -24,7 +24,7 @@ everyone.
 | `PRACTICE_READER_TOTAL_STROOPS`     | 3000000000 (300 XLM)    | g                                                           | one reader, in all (by user and by address)  |
 | `PRACTICE_DAILY_BUDGET_STROOPS`     | 5000000000 (500 XLM)    | g                                                           | everyone, per UTC day                        |
 | `PRACTICE_TOTAL_BUDGET_STROOPS`     | 20000000000 (2,000 XLM) | g                                                           | everyone, in all                             |
-| `PRACTICE_DAILY_FEE_BUDGET_STROOPS` | 100000000 (10 XLM)      | 15000300: three grants                                      | grant fees, everyone, per UTC day            |
+| `PRACTICE_DAILY_FEE_BUDGET_STROOPS` | 750005000 (75 XLM)      | 45000300: three grants                                      | grant fees, everyone, per UTC day            |
 | `PRACTICE_MIN_TREASURY_STROOPS`     | 100000000 (10 XLM)      | 100000000                                                   | the floor: below it plus one gift, not ready |
 | `PRACTICE_MAX_TREASURY_STROOPS`     | 5000000000 (500 XLM)    | the funding (floor + 2g + 1 XLM), rounded up to a whole XLM | the ceiling: above it, a warning and a sweep |
 
@@ -36,8 +36,11 @@ A reader past a cap gets `PRACTICE_CAP_REACHED`; a budget that is used up
 gives `PRACTICE_BUSY`.
 
 The fee budget counts every grant that signs, key grants too, at the most
-its envelope may cost: the grant fee cap plus the inclusion fee, 5,000,100
-stroops. A grant closed before it was signed gives its fee back. First
+its envelope may cost: the grant fee cap plus the inclusion fee, 15,000,100
+stroops. The default fits 50 first grants a day. A deployment that sets
+`PRACTICE_DAILY_FEE_BUDGET_STROOPS` keeps its own value: raise it with the
+cap. A cap is a ceiling, not the price paid: on 15 December 2026 a first grant
+simulated at about 0.53 XLM. A grant closed before it was signed gives its fee back. First
 grants may use the whole fee budget. Later grants (a daily gift, a new or
 renewed key) may together commit at most half of it, so an account renewing
 keys, or a few opened accounts, cannot leave the day's newcomers without a
