@@ -11,33 +11,50 @@
  * The indexer stops instead of skipping ahead when it falls behind RPC
  * retention or detects a testnet reset: records only expire on proven
  * coverage, so a gap must be filled or a new epoch started by an operator.
+ *
+ * A balance contract that `BALANCE_CONTRACTS` lists beside `TAB_CONTRACT_ID`
+ * is read in the same run and under the same lease, after the contracts
+ * above, from its own position (`tabContractCursors`) and inside its own time
+ * bounds (`followContracts`). No fault of it reaches the run's own result.
  */
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { ConvexError, v } from 'convex/values'
 import { internal } from '../_generated/api'
+import type { Doc } from '../_generated/dataModel'
 import {
   internalAction,
   internalMutation,
   internalQuery,
   query,
+  type ActionCtx,
 } from '../_generated/server'
 import { readChainEnv, type ChainEnv } from '../lib/chain/env'
 import { acquireLease, releaseLease } from '../lib/chain/lease'
 import {
+  RPC_TIMEOUT_MS,
   RpcError,
   createBackendRpcClient,
+  withinMs,
   type GetEventsParams,
+  type GetHealthResult,
   type RawRpcEvent,
+  type RpcClient,
 } from '../lib/chain/rpc'
 import {
+  contractCursor,
   ingestEvents,
   logIndexerAlert,
   redispatchPending,
   returnErrorRows,
+  saveContractCursor,
   saveCursor,
+  startContractCursor,
+  stopContractCursor,
   stopCursor,
   type ContractRoles,
 } from '../lib/chain/indexerStore'
+import { bytesToHex, sha256 } from '../lib/chain/ids'
+import { extraBalanceContracts, namedExtraContract } from '../lib/chain/tokens'
 import { chunksByTransaction } from '../lib/chain/chunks'
 import { readView } from './config'
 
@@ -49,6 +66,24 @@ export const INDEXER_MAX_PAGES = 10
 /** Events per ingest mutation; a page is split into chunks of this size. */
 export const INDEXER_CHUNK_SIZE = 250
 export { chunksByTransaction }
+
+/**
+ * The bounds of the reads that follow the run's own pages, for each contract
+ * with its own position. Times are from the start of the run. A read starts
+ * only before the first bound and asks for no page after the second, so with
+ * one page's RPC call (`RPC_TIMEOUT_MS`) and its mutations it ends inside the
+ * cron's minute and the lease.
+ */
+export const FOLLOW_START_MS = 25_000
+export const FOLLOW_LAST_PAGE_MS = 35_000
+export const FOLLOW_MAX_PAGES = 5
+/**
+ * A contract's first read starts this many ledgers (about 10 minutes) after
+ * the oldest one RPC serves, which moves on while the request is under way.
+ */
+export const FOLLOW_FIRST_MARGIN_LEDGERS = 120
+/** The `chainLeases` row that remembers the last list that was not valid. */
+export const BALANCE_LISTING_MARK = 'balance-contracts'
 
 const rawEventValidator = v.object({
   type: v.string(),
@@ -71,6 +106,10 @@ function rolesOf(chain: ChainEnv): ContractRoles {
     ...(chain.nftContractId ? { nft: chain.nftContractId } : {}),
   }
 }
+
+/** The contracts one call works on: the named one alone, or the run's own. */
+const rolesFor = (chain: ChainEnv, own: string | null): ContractRoles =>
+  own ? { tab: own } : rolesOf(chain)
 
 /** `INDEXER_START_LEDGER` for this deployment's own contract set. */
 export function indexerStartLedger(
@@ -131,10 +170,18 @@ export const releaseIndexerLease = internalMutation({
     releaseLease(ctx, { name: 'indexer', holder: args.holder }),
 })
 
+/**
+ * The stored position: of `TAB_CONTRACT_ID`, Core and NFT, or of the named
+ * balance contract where it has its own.
+ */
 export const readCursor = internalQuery({
-  args: {},
-  handler: async (ctx) => {
+  args: { tabContractId: v.optional(v.string()) },
+  handler: async (ctx, args) => {
     const chain = readChainEnv()
+    const { tabContractId } = args
+    if (tabContractId !== undefined && tabContractId !== chain.tabContractId) {
+      return contractCursor(ctx, { ...chain, tabContractId })
+    }
     return ctx.db
       .query('chainCursor')
       .withIndex('by_network', (q) => q.eq('network', chain.network))
@@ -157,11 +204,14 @@ async function holdsLease(
 /**
  * Stores one chunk of a page. Only the last chunk of a page carries the
  * cursor; it is saved in the same transaction as those events. Refused
- * unless the caller still holds the indexer lease.
+ * unless the caller still holds the indexer lease. `tabContractId` names a
+ * contract with its own position: only its events are stored and only that
+ * position moves.
  */
 export const ingestPage = internalMutation({
   args: {
     holder: v.string(),
+    tabContractId: v.optional(v.string()),
     events: v.array(rawEventValidator),
     cursor: v.optional(
       v.object({
@@ -182,20 +232,23 @@ export const ingestPage = internalMutation({
         message: 'The indexer lease is held by another run.',
       })
     }
+    const own = namedExtraContract(args.tabContractId)
     const result = await ingestEvents(ctx, {
       events: args.events,
-      roles: rolesOf(chain),
+      roles: rolesFor(chain, own),
       network: chain.network,
       chainEpoch: chain.chainEpoch,
       now,
     })
     if (args.cursor) {
-      await saveCursor(ctx, {
+      const update = {
         network: chain.network,
         chainEpoch: chain.chainEpoch,
         ...args.cursor,
         now,
-      })
+      }
+      if (own) await saveContractCursor(ctx, { ...update, tabContractId: own })
+      else await saveCursor(ctx, update)
     }
     return result
   },
@@ -219,19 +272,113 @@ export const stopIndexer = internalMutation({
   },
 })
 
-export const noteIndexerError = internalMutation({
-  args: { error: v.string() },
+/**
+ * The stored position of a contract beside `TAB_CONTRACT_ID`. Its first call
+ * stores it, with the ledger its read starts at (`startContractCursor`).
+ */
+export const startContract = internalMutation({
+  args: {
+    tabContractId: v.string(),
+    firstLedger: v.number(),
+    latestLedger: v.number(),
+    oldestLedger: v.number(),
+  },
   handler: async (ctx, args) => {
     const chain = readChainEnv()
+    return startContractCursor(ctx, {
+      network: chain.network,
+      chainEpoch: chain.chainEpoch,
+      ...args,
+      now: Date.now(),
+    })
+  },
+})
+
+/** Stops the read of one contract with its own position; see `stopIndexer`. */
+export const stopContract = internalMutation({
+  args: {
+    tabContractId: v.string(),
+    reason: v.string(),
+    latestLedger: v.number(),
+    oldestLedger: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const chain = readChainEnv()
+    await stopContractCursor(ctx, {
+      network: chain.network,
+      chainEpoch: chain.chainEpoch,
+      ...args,
+      now: Date.now(),
+    })
+  },
+})
+
+export const noteIndexerError = internalMutation({
+  args: { error: v.string(), tabContractId: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const chain = readChainEnv()
+    const note = { lastError: args.error.slice(0, 300), lastRunAt: Date.now() }
+    if (args.tabContractId !== undefined) {
+      const own = await contractCursor(ctx, {
+        ...chain,
+        tabContractId: args.tabContractId,
+      })
+      if (own) await ctx.db.patch(own._id, note)
+      return
+    }
     const cursor = await ctx.db
       .query('chainCursor')
       .withIndex('by_network', (q) => q.eq('network', chain.network))
       .first()
-    if (cursor) {
-      await ctx.db.patch(cursor._id, {
-        lastError: args.error.slice(0, 300),
-        lastRunAt: Date.now(),
+    if (cursor) await ctx.db.patch(cursor._id, note)
+  },
+})
+
+/**
+ * Logs `CHAIN_BALANCE_CONTRACTS_INVALID` once for each value of
+ * `BALANCE_CONTRACTS` that is not a valid list. The row remembers a short
+ * hash of that value, never the value: a setting can hold anything. A valid
+ * list clears the mark, so the same bad value is logged again after a good
+ * one.
+ */
+export const noteBalanceListing = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const { listed, valid } = extraBalanceContracts()
+    if (!listed) return
+    const chain = readChainEnv()
+    const value = new TextEncoder().encode(
+      process.env.BALANCE_CONTRACTS!.trim()
+    )
+    const mark = valid
+      ? 'ok'
+      : `invalid-${bytesToHex(await sha256(value)).slice(0, 16)}`
+    const row = await ctx.db
+      .query('chainLeases')
+      .withIndex('by_name', (q) => q.eq('name', BALANCE_LISTING_MARK))
+      .first()
+    if (row ? row.holder === mark : valid) return
+    const fields = {
+      network: chain.network,
+      chainEpoch: chain.chainEpoch,
+      holder: mark,
+    }
+    if (row) await ctx.db.patch(row._id, fields)
+    else {
+      await ctx.db.insert('chainLeases', {
+        ...fields,
+        name: BALANCE_LISTING_MARK,
+        expiresAt: 0,
       })
+    }
+    if (!valid) {
+      console.error(
+        JSON.stringify({
+          code: 'CHAIN_BALANCE_CONTRACTS_INVALID',
+          message:
+            'BALANCE_CONTRACTS is not a valid list. Only TAB_CONTRACT_ID is followed.',
+        })
+      )
     }
   },
 })
@@ -265,6 +412,242 @@ type PollResult =
       lastLedger: number | null
     }
 
+type PagesRead = {
+  pages: number
+  stored: number
+  duplicates: number
+  lastLedger: number | null
+}
+
+/**
+ * Reads pages of events of `contractIds` from `resumeCursor`, or from
+ * `firstLedger` without one, and stores each with its position. Ends at the
+ * latest ledger, at `maxPages`, or when `mayAsk` says no.
+ */
+async function readPages(
+  ctx: ActionCtx,
+  rpc: Pick<RpcClient, 'getEvents'>,
+  args: {
+    holder: string
+    contractIds: string[]
+    /** A contract with its own position (`ingestPage`). */
+    tabContractId?: string
+    resumeCursor: string | undefined
+    firstLedger: number
+    oldestLedger: number
+    pageLimit: number
+    maxPages: number
+    mayAsk: () => boolean
+  }
+): Promise<PagesRead> {
+  const { holder, contractIds, firstLedger, pageLimit } = args
+  let pageCursor = args.resumeCursor
+  let pages = 0
+  let stored = 0
+  let duplicates = 0
+  let lastLedger: number | null = null
+  while (pages < args.maxPages && args.mayAsk()) {
+    const params: GetEventsParams = {
+      filters: [{ type: 'contract', contractIds }],
+      pagination: pageCursor
+        ? { cursor: pageCursor, limit: pageLimit }
+        : { limit: pageLimit },
+      ...(pageCursor ? {} : { startLedger: firstLedger }),
+    }
+    const page = await rpc.getEvents(params)
+    // A full page can end inside a transaction: Stellar RPC counts the
+    // limit in events. Its trailing events are held back for the next
+    // page, and the cursor sent next is the id of the last event kept.
+    //
+    // What is known about that cursor: the RPC `getEvents` examples
+    // (developers.stellar.org) return a full page's cursor equal to its
+    // last event's id, and both are TOID strings of one fixed-width
+    // format. js-stellar-sdk 17 says to set `cursor` from an event's
+    // `pagingToken`, but its event type has no such field, only `id`.
+    // Whether the next page starts after the cursor or at it is not
+    // documented, so the indexer is safe either way: events at or before
+    // the cursor it sent are dropped here (a repeated event can neither
+    // stall a run nor be applied twice; stored events are skipped as
+    // duplicates too). `scripts/chain/check-rpc-cursor.ts` checks a real
+    // node, read-only.
+    const raw = page.events.length
+    const fetched = [...page.events.map(trimEvent)]
+      .filter((e) => !pageCursor || e.id > pageCursor)
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    const full = raw >= pageLimit
+    const lastHash = fetched[fetched.length - 1]?.txHash
+    let cut = fetched.length
+    if (full && lastHash) {
+      while (cut > 0 && fetched[cut - 1]!.txHash === lastHash) cut--
+    }
+    // A page that is all one transaction's part is taken whole: holding
+    // it back would make no progress. At INDEXER_PAGE_LIMIT (1000) that
+    // needs a transaction of more than 1000 events; ours publish well
+    // under 100.
+    if (cut === 0) cut = fetched.length
+    pages++
+    const events = fetched.slice(0, cut)
+    const pageEndCursor =
+      cut < fetched.length ? events[events.length - 1]!.id : page.cursor
+    // RPC scans at most 10,000 ledgers per request. A short page means the
+    // scan window is exhausted, and its cursor marks the window's last
+    // ledger. Only a window that reached the latest ledger proves coverage.
+    const cursorLedger = page.cursor ? ledgerOfCursor(page.cursor) : null
+    const finalPage =
+      !full && cursorLedger !== null && cursorLedger >= page.latestLedger
+    const chunks: RawRpcEvent[][] = chunksByTransaction(
+      events,
+      INDEXER_CHUNK_SIZE
+    )
+    if (chunks.length === 0) chunks.push([])
+    for (const [index, chunk] of chunks.entries()) {
+      const last = index === chunks.length - 1
+      const result = await ctx.runMutation(internal.chain.indexer.ingestPage, {
+        holder,
+        ...(args.tabContractId ? { tabContractId: args.tabContractId } : {}),
+        events: chunk,
+        ...(last
+          ? {
+              cursor: {
+                cursor: pageEndCursor,
+                latestLedger: page.latestLedger,
+                oldestLedger: args.oldestLedger,
+                // Every ledger up to the response's latest ledger has
+                // been read.
+                ...(finalPage
+                  ? {
+                      coveredLedger: page.latestLedger,
+                      coveredLedgerCloseTime: page.latestLedgerCloseTime,
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+      })
+      stored += result.stored
+      duplicates += result.duplicates
+    }
+    if (finalPage) lastLedger = page.latestLedger
+    pageCursor = pageEndCursor
+    if (
+      finalPage ||
+      !pageEndCursor ||
+      pageEndCursor === params.pagination?.cursor
+    )
+      break
+  }
+  return { pages, stored, duplicates, lastLedger }
+}
+
+/**
+ * Reads each listed balance contract that has its own position, after the
+ * run's own pages. A fault of one is logged with its contract and stops only
+ * that one until the next run; nothing here throws. Its position is stored
+ * even in a run that is too late to read a page.
+ */
+async function followContracts(
+  ctx: ActionCtx,
+  rpc: RpcClient,
+  run: { holder: string; started: number; health: GetHealthResult }
+): Promise<void> {
+  for (const tabContractId of extraBalanceContracts().contracts) {
+    try {
+      await followContract(ctx, rpc, { ...run, tabContractId })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      logIndexerAlert('RUN_FAILED', { message, tabContractId })
+      await ctx
+        .runMutation(internal.chain.indexer.noteIndexerError, {
+          error: message,
+          tabContractId,
+        })
+        .catch(() => undefined)
+    }
+  }
+}
+
+/**
+ * What a run does for `BALANCE_CONTRACTS`, after its own pages and under its
+ * lease: nothing at all without that setting. Never throws, so neither the
+ * list nor a listed contract changes the run's result.
+ */
+async function afterOwnPages(
+  ctx: ActionCtx,
+  rpc: RpcClient,
+  run: { holder: string; started: number; health: GetHealthResult | null }
+): Promise<void> {
+  const { health } = run
+  try {
+    if (!extraBalanceContracts().listed) return
+    await ctx.runMutation(internal.chain.indexer.noteBalanceListing, {})
+    if (health) await followContracts(ctx, rpc, { ...run, health })
+  } catch (error) {
+    logIndexerAlert('RUN_FAILED', {
+      message: error instanceof Error ? error.message : String(error),
+      step: 'balance_contracts',
+    })
+  }
+}
+
+async function followContract(
+  ctx: ActionCtx,
+  rpc: RpcClient,
+  run: {
+    holder: string
+    started: number
+    health: GetHealthResult
+    tabContractId: string
+  }
+): Promise<void> {
+  const { holder, started, health, tabContractId } = run
+  const { latestLedger, oldestLedger } = health
+  // Everything RPC still serves: the contract can be older than its listing.
+  // Never after the latest ledger, so that each later one is read.
+  const start = Math.min(
+    latestLedger,
+    Math.max(
+      indexerStartLedger() ?? 0,
+      oldestLedger + FOLLOW_FIRST_MARGIN_LEDGERS
+    )
+  )
+  const cursor: Doc<'tabContractCursors'> = await ctx.runMutation(
+    internal.chain.indexer.startContract,
+    { tabContractId, firstLedger: start, latestLedger, oldestLedger }
+  )
+  if (Date.now() - started >= FOLLOW_START_MS) return
+  const resumeCursor = cursor.cursor
+  const firstLedger = resumeCursor
+    ? (ledgerOfCursor(resumeCursor) ?? cursor.lastLedger)
+    : (cursor.startLedger ?? cursor.lastLedger)
+  if (firstLedger < oldestLedger) {
+    await ctx.runMutation(internal.chain.indexer.stopContract, {
+      tabContractId,
+      reason: `start_${firstLedger}_before_oldest_${oldestLedger}`,
+      latestLedger,
+      oldestLedger,
+    })
+    return
+  }
+  await readPages(
+    ctx,
+    {
+      getEvents: (params) =>
+        withinMs(rpc.getEvents(params), RPC_TIMEOUT_MS, 'getEvents'),
+    },
+    {
+      holder,
+      contractIds: [tabContractId],
+      tabContractId,
+      resumeCursor,
+      firstLedger,
+      oldestLedger,
+      pageLimit: INDEXER_PAGE_LIMIT,
+      maxPages: FOLLOW_MAX_PAGES,
+      mayAsk: () => Date.now() - started < FOLLOW_LAST_PAGE_MS,
+    }
+  )
+}
+
 /**
  * Cron (every minute). `pageLimit` and `maxPages` exist for tests and stay
  * at the spec values in production.
@@ -277,7 +660,7 @@ export const pollEvents = internalAction({
   handler: async (ctx, args): Promise<PollResult> => {
     const chain = readChainEnv()
     const roles = rolesOf(chain)
-    const contractIds = Object.values(roles)
+    const contractIds = Object.values(roles) as string[]
     const startLedger = indexerStartLedger()
     if (contractIds.length === 0 || !chain.coreContractId || !startLedger) {
       return { status: 'skipped', reason: 'not_configured' }
@@ -293,6 +676,8 @@ export const pollEvents = internalAction({
 
     const started = Date.now()
     const rpc = createBackendRpcClient()
+    /** Set once the network itself is checked: no reset, and RPC answers. */
+    let network: GetHealthResult | null = null
     try {
       const cursor = await ctx.runQuery(internal.chain.indexer.readCursor, {})
       const sameEpoch = cursor?.chainEpoch === chain.chainEpoch
@@ -329,6 +714,7 @@ export const pollEvents = internalAction({
         if (error instanceof RpcError) throw error
         // Any other view failure (paused, budget) does not stop indexing.
       }
+      network = health
 
       // Where to read from: the stored cursor, a replay start, or the start
       // ledger of this deployment's contract set.
@@ -358,105 +744,17 @@ export const pollEvents = internalAction({
         args.maxPages ?? INDEXER_MAX_PAGES,
         INDEXER_MAX_PAGES
       )
-      let pageCursor = resumeCursor
-      const pageLimit = limit
-      let pages = 0
-      let stored = 0
-      let duplicates = 0
-      let lastLedger: number | null = null
-      while (pages < maxPages && Date.now() - started < INDEXER_RUN_BUDGET_MS) {
-        const params: GetEventsParams = {
-          filters: [{ type: 'contract', contractIds }],
-          pagination: pageCursor
-            ? { cursor: pageCursor, limit: pageLimit }
-            : { limit: pageLimit },
-          ...(pageCursor ? {} : { startLedger: firstLedger }),
-        }
-        const page = await rpc.getEvents(params)
-        // A full page can end inside a transaction: Stellar RPC counts the
-        // limit in events. Its trailing events are held back for the next
-        // page, and the cursor sent next is the id of the last event kept.
-        //
-        // What is known about that cursor: the RPC `getEvents` examples
-        // (developers.stellar.org) return a full page's cursor equal to its
-        // last event's id, and both are TOID strings of one fixed-width
-        // format. js-stellar-sdk 17 says to set `cursor` from an event's
-        // `pagingToken`, but its event type has no such field, only `id`.
-        // Whether the next page starts after the cursor or at it is not
-        // documented, so the indexer is safe either way: events at or before
-        // the cursor it sent are dropped here (a repeated event can neither
-        // stall a run nor be applied twice; stored events are skipped as
-        // duplicates too). `scripts/chain/check-rpc-cursor.ts` checks a real
-        // node, read-only.
-        const raw = page.events.length
-        const fetched = [...page.events.map(trimEvent)]
-          .filter((e) => !pageCursor || e.id > pageCursor)
-          .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-        const full = raw >= pageLimit
-        const lastHash = fetched[fetched.length - 1]?.txHash
-        let cut = fetched.length
-        if (full && lastHash) {
-          while (cut > 0 && fetched[cut - 1]!.txHash === lastHash) cut--
-        }
-        // A page that is all one transaction's part is taken whole: holding
-        // it back would make no progress. At INDEXER_PAGE_LIMIT (1000) that
-        // needs a transaction of more than 1000 events; ours publish well
-        // under 100.
-        if (cut === 0) cut = fetched.length
-        pages++
-        const events = fetched.slice(0, cut)
-        const pageEndCursor =
-          cut < fetched.length ? events[events.length - 1]!.id : page.cursor
-        // RPC scans at most 10,000 ledgers per request. A short page means the
-        // scan window is exhausted, and its cursor marks the window's last
-        // ledger. Only a window that reached the latest ledger proves coverage.
-        const cursorLedger = page.cursor ? ledgerOfCursor(page.cursor) : null
-        const finalPage =
-          !full && cursorLedger !== null && cursorLedger >= page.latestLedger
-        const chunks: RawRpcEvent[][] = chunksByTransaction(
-          events,
-          INDEXER_CHUNK_SIZE
-        )
-        if (chunks.length === 0) chunks.push([])
-        for (const [index, chunk] of chunks.entries()) {
-          const last = index === chunks.length - 1
-          const result = await ctx.runMutation(
-            internal.chain.indexer.ingestPage,
-            {
-              holder,
-              events: chunk,
-              ...(last
-                ? {
-                    cursor: {
-                      cursor: pageEndCursor,
-                      latestLedger: page.latestLedger,
-                      oldestLedger: health.oldestLedger,
-                      // Every ledger up to the response's latest ledger has
-                      // been read.
-                      ...(finalPage
-                        ? {
-                            coveredLedger: page.latestLedger,
-                            coveredLedgerCloseTime: page.latestLedgerCloseTime,
-                          }
-                        : {}),
-                    },
-                  }
-                : {}),
-            }
-          )
-          stored += result.stored
-          duplicates += result.duplicates
-        }
-        if (finalPage) lastLedger = page.latestLedger
-        pageCursor = pageEndCursor
-        if (
-          finalPage ||
-          !pageEndCursor ||
-          pageEndCursor === params.pagination?.cursor
-        )
-          break
-      }
-      return { status: 'ok', pages, stored, duplicates, lastLedger }
+      const read = await readPages(ctx, rpc, {
+        holder,
+        contractIds,
+        resumeCursor,
+        firstLedger,
+        oldestLedger: health.oldestLedger,
+        pageLimit: limit,
+        maxPages,
+        mayAsk: () => Date.now() - started < INDEXER_RUN_BUDGET_MS,
+      })
+      return { status: 'ok', ...read }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       logIndexerAlert('RUN_FAILED', { message })
@@ -468,6 +766,8 @@ export const pollEvents = internalAction({
       }
       throw error
     } finally {
+      // After the run's own pages, whatever became of them.
+      await afterOwnPages(ctx, rpc, { holder, started, health: network })
       await ctx.runMutation(internal.chain.indexer.releaseIndexerLease, {
         holder,
       })
@@ -480,6 +780,9 @@ export const pollEvents = internalAction({
  * Stored events are skipped and handlers are idempotent, so replaying an
  * indexed range changes nothing. Clears `BEHIND_RETENTION` and
  * `RESET_DETECTED`; the cursor's covered ledger does not move back.
+ * `tabContractId` names a listed contract with its own position; without it
+ * the replay is of `TAB_CONTRACT_ID`, Core and NFT. A listed contract gets its
+ * position in the first indexer run, and until then it has nothing to replay.
  */
 export const replayFrom = internalMutation({
   args: {
@@ -490,6 +793,7 @@ export const replayFrom = internalMutation({
      * ledger would let the next run claim coverage of ledgers never read.
      */
     gapBackfilled: v.optional(v.boolean()),
+    tabContractId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const chain = readChainEnv()
@@ -499,51 +803,70 @@ export const replayFrom = internalMutation({
         message: 'fromLedger must be a positive ledger number.',
       })
     }
-    const cursor = await ctx.db
-      .query('chainCursor')
-      .withIndex('by_network', (q) => q.eq('network', chain.network))
-      .first()
+    const own = namedExtraContract(args.tabContractId)
+    const ownCursor =
+      own && (await contractCursor(ctx, { ...chain, tabContractId: own }))
+    if (own && !ownCursor) {
+      throw new ConvexError({
+        code: 'NO_POSITION',
+        message: 'The indexer has not started to read this contract yet.',
+      })
+    }
+    const mainCursor = own
+      ? null
+      : await ctx.db
+          .query('chainCursor')
+          .withIndex('by_network', (q) => q.eq('network', chain.network))
+          .first()
+    const cursor = ownCursor || mainCursor
     const now = Date.now()
+    // The first ledger not read yet. During a first read that is where it
+    // started: a replay from later would claim the ledgers between.
+    const unread =
+      cursor && cursor.lastLedger > 0
+        ? cursor.lastLedger + 1
+        : ownCursor
+          ? ownCursor.firstLedger
+          : null
     if (
       cursor &&
       cursor.chainEpoch === chain.chainEpoch &&
-      cursor.lastLedger > 0 &&
-      args.fromLedger > cursor.lastLedger + 1
+      unread !== null &&
+      args.fromLedger > unread
     ) {
       if (args.gapBackfilled !== true) {
         throw new ConvexError({
           code: 'REPLAY_GAP',
-          message: `Ledgers ${cursor.lastLedger + 1} to ${args.fromLedger - 1} were never indexed. Fill them with ingestBackfill, then pass gapBackfilled: true.`,
+          message: `Ledgers ${unread} to ${args.fromLedger - 1} were never indexed. Fill them with ingestBackfill, then pass gapBackfilled: true.`,
         })
       }
       logIndexerAlert('REPLAY_GAP_BACKFILLED', {
         lastLedger: cursor.lastLedger,
         fromLedger: args.fromLedger,
+        ...(own ? { tabContractId: own } : {}),
       })
     }
+    const replay = {
+      startLedger: args.fromLedger,
+      status: 'OK' as const,
+      statusReason: `replay_from_${args.fromLedger}`,
+      updatedAt: now,
+    }
+    const fresh = {
+      network: chain.network,
+      chainEpoch: chain.chainEpoch,
+      lastLedger: 0,
+      lastLedgerCloseTime: 0,
+      latestLedger: 0,
+      oldestLedger: 0,
+      lagLedgers: 0,
+      ...replay,
+    }
     if (cursor && cursor.chainEpoch === chain.chainEpoch) {
-      await ctx.db.patch(cursor._id, {
-        cursor: undefined,
-        startLedger: args.fromLedger,
-        status: 'OK',
-        statusReason: `replay_from_${args.fromLedger}`,
-        updatedAt: now,
-      })
+      await ctx.db.patch(cursor._id, { cursor: undefined, ...replay })
     } else {
       if (cursor) await ctx.db.delete(cursor._id)
-      await ctx.db.insert('chainCursor', {
-        network: chain.network,
-        chainEpoch: chain.chainEpoch,
-        startLedger: args.fromLedger,
-        lastLedger: 0,
-        lastLedgerCloseTime: 0,
-        latestLedger: 0,
-        oldestLedger: 0,
-        lagLedgers: 0,
-        status: 'OK',
-        statusReason: `replay_from_${args.fromLedger}`,
-        updatedAt: now,
-      })
+      await ctx.db.insert('chainCursor', fresh)
     }
     return { fromLedger: args.fromLedger }
   },
@@ -561,7 +884,8 @@ export const replayFrom = internalMutation({
  * until a reconciliation. `inChainOrder` is for callers that hand whole
  * transactions in chain order (tests): no `backfill` fence is set. An event
  * older than its account's high-water mark is fenced (`out_of_order`) on
- * every path, this flag included.
+ * every path, this flag included. Events of every listed balance contract
+ * are stored, each for its own contract.
  */
 export const ingestBackfill = internalMutation({
   args: {
@@ -572,7 +896,10 @@ export const ingestBackfill = internalMutation({
     const chain = readChainEnv()
     return ingestEvents(ctx, {
       events: args.events,
-      roles: rolesOf(chain),
+      roles: {
+        ...rolesOf(chain),
+        otherTabs: extraBalanceContracts().contracts,
+      },
       network: chain.network,
       chainEpoch: chain.chainEpoch,
       now: Date.now(),
@@ -581,13 +908,21 @@ export const ingestBackfill = internalMutation({
   },
 })
 
-/** Dispatches stored `pending` events again after a handler ships. */
+/**
+ * Dispatches stored `pending` events again after a handler ships: those of
+ * `TAB_CONTRACT_ID`, Core and NFT, or those of the listed contract
+ * `tabContractId` names. One call reads one of the two, so waiting rows of
+ * one contract never take a place in the other's page.
+ */
 export const redispatch = internalMutation({
-  args: { limit: v.optional(v.number()) },
+  args: {
+    limit: v.optional(v.number()),
+    tabContractId: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     const chain = readChainEnv()
     return redispatchPending(ctx, {
-      roles: rolesOf(chain),
+      roles: rolesFor(chain, namedExtraContract(args.tabContractId)),
       chainEpoch: chain.chainEpoch,
       limit: Math.min(Math.max(1, args.limit ?? 200), 500),
       now: Date.now(),
@@ -599,6 +934,7 @@ export const redispatch = internalMutation({
  * Returns stored `error` events to `pending` after their handler is fixed,
  * so `redispatch` dispatches them again; fences each Tab event's account
  * until a reconciliation. Without `apply` it is a dry run that lists them.
+ * `tabContractId` as for `redispatch`.
  *
  *   bunx convex run chain/indexer:returnErrors '{}'
  *   bunx convex run chain/indexer:returnErrors '{"eventIds":["…"],"apply":true}'
@@ -608,11 +944,12 @@ export const returnErrors = internalMutation({
     eventIds: v.optional(v.array(v.string())),
     limit: v.optional(v.number()),
     apply: v.optional(v.boolean()),
+    tabContractId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const chain = readChainEnv()
     return returnErrorRows(ctx, {
-      roles: rolesOf(chain),
+      roles: rolesFor(chain, namedExtraContract(args.tabContractId)),
       network: chain.network,
       chainEpoch: chain.chainEpoch,
       ...(args.eventIds ? { eventIds: args.eventIds } : {}),
@@ -668,7 +1005,23 @@ export const getIndexerStatus = query({
       ...(await openSubmissions('PREPARED')),
       ...(await openSubmissions('SUBMITTED')),
     ]
+    // Each balance contract with its own position; absent without one.
+    const balanceContracts = []
+    for (const tabContractId of extraBalanceContracts().contracts) {
+      const own = await contractCursor(ctx, { ...chain, tabContractId })
+      balanceContracts.push({
+        tabContractId,
+        firstLedger: own?.firstLedger ?? null,
+        status: own?.status ?? null,
+        statusReason: own?.statusReason ?? null,
+        lastLedger: own?.lastLedger ?? null,
+        lagLedgers: own?.lagLedgers ?? null,
+        lastRunAt: own?.lastRunAt ?? null,
+        lastError: own?.lastError ?? null,
+      })
+    }
     return {
+      ...(balanceContracts.length ? { balanceContracts } : {}),
       network: chain.network,
       chainEpoch: chain.chainEpoch,
       startLedger: indexerStartLedger(),

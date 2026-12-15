@@ -1539,6 +1539,7 @@ describe('read-only path: the listed functions in the Convex source', () => {
       'writer',
       'apply',
       'note',
+      'tabContractId',
       'resume',
     ])
     expect(run.body).toContain('apply: args.apply === true')

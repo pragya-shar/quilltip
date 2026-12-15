@@ -37,9 +37,58 @@ export const tabContractStateFields = {
   lastError: v.optional(v.string()),
 }
 
+/**
+ * How far the indexer has read each balance contract other than
+ * `TAB_CONTRACT_ID`, one row per contract and chain epoch. `chainCursor`
+ * keeps the position of `TAB_CONTRACT_ID`, Core and NFT; its fields have the
+ * same meaning here.
+ *
+ * Each contract has its own position, so a page of one that cannot be stored
+ * stops only that one, and a contract that leaves `BALANCE_CONTRACTS` goes on
+ * from its row when it is listed again. Empty until such a contract is
+ * followed.
+ *
+ * The row is written before the first page is asked for, so its creation
+ * time is before every ledger that the read does not cover on that side: a
+ * receipt accepted later can only be paid in a ledger from `firstLedger` on.
+ */
+export const tabContractCursorFields = {
+  network: chainNetworkValidator,
+  chainEpoch: v.string(),
+  tabContractId: v.string(),
+  /**
+   * The ledger the first read started at. It never changes: events of the
+   * contract before it were not read.
+   */
+  firstLedger: v.number(),
+  cursor: v.optional(v.string()),
+  lastLedger: v.number(),
+  /** Unix seconds. */
+  lastLedgerCloseTime: v.number(),
+  latestLedger: v.number(),
+  oldestLedger: v.number(),
+  lagLedgers: v.number(),
+  /** A network reset is on `chainCursor`: it stops every contract. */
+  status: v.union(
+    v.literal('OK'),
+    v.literal('LAGGING'),
+    v.literal('BEHIND_RETENTION')
+  ),
+  /** First ledger to read when `cursor` is unset (a replay). */
+  startLedger: v.optional(v.number()),
+  statusReason: v.optional(v.string()),
+  lastRunAt: v.optional(v.number()),
+  lastError: v.optional(v.string()),
+  updatedAt: v.number(),
+}
+
 export const tokensTables = {
   tabContractStates: defineTable(tabContractStateFields).index('by_contract', [
     'network',
     'tabContractId',
   ]),
+  tabContractCursors: defineTable(tabContractCursorFields).index(
+    'by_contract',
+    ['network', 'chainEpoch', 'tabContractId']
+  ),
 }

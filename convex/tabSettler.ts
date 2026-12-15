@@ -15,17 +15,23 @@ import { internal } from './_generated/api'
 import type { Id } from './_generated/dataModel'
 import { internalAction, type ActionCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
-import { createBackendRpcClient } from './lib/chain/rpc'
+import { createBackendRpcClient, type RpcClient } from './lib/chain/rpc'
 import {
+  EXTRA_CALL_MS,
   HOLD_DUE_RULE,
   dueRuleFromEnv,
+  newRun,
+  noteIncluded,
   runSettlementCycle,
+  type ContractCycle,
   type DueRule,
+  type RunState,
   type SettlementLedger,
   type SettlementSubmitter,
 } from './lib/chain/settler'
 import { nextRun, settleAfterAcceptMs } from './lib/chain/settleSchedule'
-import { localKeySubmitter } from './lib/chain/settlementSubmitter'
+import { extraRpc, localKeySubmitter } from './lib/chain/settlementSubmitter'
+import { extraBalanceContracts } from './lib/chain/tokens'
 import { withdrawalWorker } from './lib/chain/withdrawalWorker'
 
 type EnvLike = Record<string, string | undefined>
@@ -62,11 +68,17 @@ export function settlerKeypair(env: EnvLike = process.env): Keypair {
   return Keypair.fromSecret(secret)
 }
 
+/**
+ * The ledger side of a run. `tabContractId` names the listed contract it
+ * works on; without it, every call is for `TAB_CONTRACT_ID`.
+ */
 export function convexSettlementLedger(
   ctx: ActionCtx,
-  source?: string
+  source?: string,
+  tabContractId?: string
 ): SettlementLedger {
   const t = internal.tabSettlement
+  const of = tabContractId ? { tabContractId } : {}
   return {
     acquireLease: (holder) =>
       ctx.runMutation(t.acquireSettlerLease, { holder }),
@@ -74,9 +86,10 @@ export function convexSettlementLedger(
       await ctx.runMutation(t.releaseSettlerLease, { holder })
     },
     openSettlements: () => ctx.runQuery(t.listOpenSettlements, {}),
-    sweepExpired: (ledger) => ctx.runMutation(t.sweepExpired, { ledger }),
-    returnParked: (now) => ctx.runMutation(t.returnParked, { now }),
-    select: (args) => ctx.runQuery(t.selectCandidates, args),
+    sweepExpired: (ledger) =>
+      ctx.runMutation(t.sweepExpired, { ledger, ...of }),
+    returnParked: (now) => ctx.runMutation(t.returnParked, { now, ...of }),
+    select: (args) => ctx.runQuery(t.selectCandidates, { ...args, ...of }),
     reject: async (items) => {
       await ctx.runMutation(t.rejectSettlementVouchers, {
         items: items.map((i) => ({
@@ -88,6 +101,7 @@ export function convexSettlementLedger(
     begin: (args) =>
       ctx.runMutation(t.begin, {
         ...args,
+        ...of,
         ...(source ? { source } : {}),
         voucherIds: args.voucherIds as Id<'tabVouchers'>[],
       }),
@@ -105,6 +119,12 @@ export function convexSettlementLedger(
         error,
       })
     },
+    endHold: async (settlementId, closeTime) => {
+      await ctx.runMutation(t.endHold, {
+        settlementId: settlementId as Id<'tabSettlements'>,
+        closeTime,
+      })
+    },
     recordRun: async (at) => {
       await ctx.runMutation(t.recordSettlerRun, { at })
     },
@@ -119,6 +139,51 @@ export function convexSettlementLedger(
 
 function log(code: string, details: Record<string, unknown>) {
   console.error(JSON.stringify({ code, ...details }))
+}
+
+/**
+ * The cycle of a balance contract other than `TAB_CONTRACT_ID`: its own view
+ * of the ledger, and a submitter that signs for that contract alone, from the
+ * same Stellar account. Each RPC request has the limits of `extraRequest`.
+ */
+function extraCycle(
+  ctx: ActionCtx,
+  args: {
+    keypair: Keypair
+    passphrase: string
+    rpcUrl: string
+    rpcClient: RpcClient
+    run: RunState
+  }
+): (tabContractId: string) => ContractCycle {
+  const { keypair, passphrase, run } = args
+  return (tabContractId) => {
+    const { server, rpcClient } = extraRpc({
+      // Its own limit ends the connection of a request that gets no answer.
+      server: new rpc.Server(args.rpcUrl, { timeout: EXTRA_CALL_MS }),
+      rpcClient: args.rpcClient,
+      run,
+      now: () => Date.now(),
+    })
+    return {
+      tabContractId,
+      ledger: convexSettlementLedger(ctx, keypair.publicKey(), tabContractId),
+      submitter: localKeySubmitter({
+        keypair,
+        passphrase,
+        tabContractId,
+        server,
+        rpcClient,
+      }),
+      latestLedger: async () => {
+        const health = await rpcClient.getHealth()
+        return {
+          sequence: health.latestLedger,
+          closeTime: health.latestLedgerCloseTime,
+        }
+      },
+    }
+  }
 }
 
 /**
@@ -164,6 +229,7 @@ export const settleDue = internalAction({
     })
     const holder = `settler-${Date.now()}-${Math.random().toString(36).slice(2)}`
     const source = keypair.publicKey()
+    const run = newRun()
     const withdrawal = withdrawalWorker({
       keypair,
       passphrase: chain.passphrase,
@@ -182,9 +248,19 @@ export const settleDue = internalAction({
           .catch(() => {
             throw new Error('Withdrawal ledger update failed')
           }),
+      included: (envelopeXdr) => noteIncluded(run, envelopeXdr),
     })
+    const cycleOf = extraCycle(ctx, {
+      keypair,
+      passphrase: chain.passphrase,
+      rpcUrl: chain.rpcUrl,
+      rpcClient,
+      run,
+    })
+    const { contracts, listed } = extraBalanceContracts()
     const result = await runSettlementCycle({
       holder,
+      run,
       withdrawal,
       passphrase: chain.passphrase,
       tabContractId: chain.tabContractId,
@@ -202,6 +278,8 @@ export const settleDue = internalAction({
       log,
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       due: runDueRule(requested),
+      ...(listed ? { extras: contracts.map(cycleOf) } : {}),
+      recover: cycleOf,
       // The fallback run, while settlement is not held.
       returnParked:
         !requested &&

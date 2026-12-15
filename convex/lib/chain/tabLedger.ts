@@ -37,7 +37,7 @@ import {
 } from '../walletVerification'
 import { syncPaidPart, syncReceiptMoney, type PaidPart } from './balanceFigures'
 import { syncTipCountsForReceipt } from '../counts/sync'
-import { requireChainV2Enabled, type ChainEnv } from './env'
+import { readChainEnv, requireChainV2Enabled, type ChainEnv } from './env'
 import { BPS_DENOMINATOR, FEE_BPS } from './fees'
 import { highlightIdHex, isHexOfLength, newClientRefHex } from './ids'
 import {
@@ -357,6 +357,24 @@ export async function currentLedgerEstimate(
 
 // ---------------------------------------------------------------------------
 // Lookups
+
+/**
+ * The balance contract of a settlement. A row recorded before it named its
+ * contract takes it from its own vouchers, which always name theirs: the
+ * setting may name another contract since. The setting counts only when none
+ * of them exists any more.
+ */
+export async function contractOfSettlement(
+  ctx: QueryCtx,
+  settlement: Pick<Doc<'tabSettlements'>, 'tabContractId' | 'voucherIds'>
+): Promise<string | null> {
+  if (settlement.tabContractId) return settlement.tabContractId
+  for (const id of settlement.voucherIds) {
+    const voucher = await ctx.db.get(id)
+    if (voucher) return voucher.tabContractId
+  }
+  return readChainEnv().tabContractId
+}
 
 /**
  * A reader's account in one balance contract and chain epoch, by that exact
@@ -2711,17 +2729,43 @@ export async function resolveUnpaidPairs(
  */
 export async function sweepExpiredPairs(
   ctx: MutationCtx,
-  args: { ledger: number; limit: number; now: number }
+  args: {
+    ledger: number
+    limit: number
+    now: number
+    /** Only the pairs of one contract and epoch; every pair without it. */
+    of?: {
+      tabContractId: string
+      chainEpoch: string
+      /** Only pairs with no unsettled receipt accepted before this (ms). */
+      acceptedFrom?: number
+    }
+  }
 ): Promise<{ closed: number; more: boolean }> {
   let closed = 0
   let more = false
+  const { of } = args
   for (const queue of ['ready', 'blocked'] as const) {
-    const rows = await ctx.db
-      .query('tabVouchers')
-      .withIndex('by_queue_settle_by', (q) =>
-        q.eq('settleQueue', queue).lt('settleBy', args.ledger)
-      )
-      .take(args.limit)
+    const pairs = ctx.db.query('tabVouchers')
+    const rows = await (
+      of
+        ? pairs
+            .withIndex('by_contract_settle_by', (q) =>
+              q
+                .eq('tabContractId', of.tabContractId)
+                .eq('chainEpoch', of.chainEpoch)
+                .eq('settleQueue', queue)
+                .lt('settleBy', args.ledger)
+            )
+            .filter((q) =>
+              of.acceptedFrom === undefined
+                ? true
+                : q.gte(q.field('oldestUnsettledAt'), of.acceptedFrom)
+            )
+        : pairs.withIndex('by_queue_settle_by', (q) =>
+            q.eq('settleQueue', queue).lt('settleBy', args.ledger)
+          )
+    ).take(args.limit)
     if (rows.length === args.limit) more = true
     for (const voucher of rows) {
       await closePair(ctx, voucher, 'UNPAID', args.now)

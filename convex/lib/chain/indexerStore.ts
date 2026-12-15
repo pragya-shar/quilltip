@@ -9,7 +9,7 @@
  * and only for the lease holder, so overlapping runs cannot move it back.
  */
 import type { Doc } from '../../_generated/dataModel'
-import type { MutationCtx } from '../../_generated/server'
+import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import { StrKey, scValToNative, xdr } from '@stellar/stellar-sdk'
 import { bytesToHex } from './ids'
 import {
@@ -73,13 +73,23 @@ export const EVENT_HANDLERS: Readonly<Record<string, ChainEventHandler>> = {
   ...NFT_EVENT_HANDLERS,
 }
 
-export type ContractRoles = Partial<Record<ContractRole, string>>
+const CONTRACT_ROLES = ['core', 'tab', 'nft'] as const
+
+export type ContractRoles = Partial<Record<ContractRole, string>> & {
+  /**
+   * Other balance contracts whose events are stored too, each with the role
+   * `tab`. They take no place in a page of waiting rows (`rowsOfContracts`):
+   * that page is of one set of roles, and a contract of its own names itself
+   * as `tab`.
+   */
+  otherTabs?: readonly string[]
+}
 
 function roleOf(contractId: string, roles: ContractRoles): ContractRole | null {
-  for (const role of ['core', 'tab', 'nft'] as const) {
+  for (const role of CONTRACT_ROLES) {
     if (roles[role] && roles[role] === contractId) return role
   }
-  return null
+  return roles.otherTabs?.includes(contractId) ? 'tab' : null
 }
 
 /** JSON-safe form of a decoded value: bigint as string, bytes as hex. */
@@ -352,7 +362,7 @@ async function rowsOfContracts(
   limit: number
 ): Promise<Doc<'chainEvents'>[]> {
   const rows: Doc<'chainEvents'>[] = []
-  for (const contractId of new Set(Object.values(roles))) {
+  for (const contractId of new Set(CONTRACT_ROLES.map((role) => roles[role]))) {
     if (!contractId) continue
     rows.push(
       ...(await ctx.db
@@ -513,6 +523,76 @@ export function cursorStatus(args: {
   return 'OK'
 }
 
+/** A stored position: the fields one page of events moves. */
+type Position = Pick<
+  Doc<'chainCursor'>,
+  'cursor' | 'lastLedger' | 'lastLedgerCloseTime' | 'startLedger'
+>
+
+/** The position after a page; `existing` is null in a new chain epoch. */
+function advancedPosition(
+  existing: Position | null,
+  update: Omit<CursorUpdate, 'network' | 'chainEpoch'>
+) {
+  const previousLedger = existing?.lastLedger ?? 0
+  const advances =
+    update.coveredLedger !== undefined && update.coveredLedger >= previousLedger
+  const lastLedger = advances ? update.coveredLedger! : previousLedger
+  return {
+    // RPC paging cursors are event ids, which sort in chain order; an older
+    // page's cursor never replaces a newer one.
+    cursor:
+      update.cursor !== undefined &&
+      (!existing?.cursor || update.cursor > existing.cursor)
+        ? update.cursor
+        : existing?.cursor,
+    lastLedger,
+    lastLedgerCloseTime: advances
+      ? (update.coveredLedgerCloseTime ?? 0)
+      : (existing?.lastLedgerCloseTime ?? 0),
+    latestLedger: update.latestLedger,
+    oldestLedger: update.oldestLedger,
+    lagLedgers: Math.max(0, update.latestLedger - lastLedger),
+    status: cursorStatus({
+      lastLedger,
+      latestLedger: update.latestLedger,
+      oldestLedger: update.oldestLedger,
+    }),
+    // A saved paging cursor supersedes a replay start.
+    startLedger:
+      update.cursor !== undefined ? undefined : existing?.startLedger,
+    lastRunAt: update.now,
+    updatedAt: update.now,
+  }
+}
+
+/** The alerts of a position; `of` names its contract where it has its own. */
+function logPositionAlerts(
+  row: ReturnType<typeof advancedPosition>,
+  of: { tabContractId?: string } = {}
+): void {
+  const { lastLedger, latestLedger, oldestLedger, lagLedgers, status } = row
+  if (status === 'LAGGING') {
+    logIndexerAlert('LAGGING', {
+      lastLedger,
+      latestLedger,
+      lagLedgers,
+      ...of,
+    })
+  }
+  if (
+    status !== 'BEHIND_RETENTION' &&
+    lastLedger - oldestLedger < RETENTION_ALERT_LEDGERS
+  ) {
+    logIndexerAlert('RETENTION_RISK', {
+      lastLedger,
+      oldestLedger,
+      ledgersLeft: lastLedger - oldestLedger,
+      ...of,
+    })
+  }
+}
+
 export function logIndexerAlert(
   code: string,
   details: Record<string, unknown>
@@ -533,66 +613,14 @@ export async function saveCursor(
     .withIndex('by_network', (q) => q.eq('network', update.network))
     .first()
   const sameEpoch = existing?.chainEpoch === update.chainEpoch
-  const previousLedger = sameEpoch ? existing!.lastLedger : 0
-  const advances =
-    update.coveredLedger !== undefined && update.coveredLedger >= previousLedger
-  const lastLedger = advances ? update.coveredLedger! : previousLedger
-  const lastLedgerCloseTime = advances
-    ? (update.coveredLedgerCloseTime ?? 0)
-    : sameEpoch
-      ? existing!.lastLedgerCloseTime
-      : 0
-  const lagLedgers = Math.max(0, update.latestLedger - lastLedger)
-  const status = cursorStatus({
-    lastLedger,
-    latestLedger: update.latestLedger,
-    oldestLedger: update.oldestLedger,
-  })
   const row = {
     network: update.network,
     chainEpoch: update.chainEpoch,
-    // RPC paging cursors are event ids, which sort in chain order; an older
-    // page's cursor never replaces a newer one.
-    cursor:
-      update.cursor !== undefined &&
-      (!sameEpoch || !existing?.cursor || update.cursor > existing.cursor)
-        ? update.cursor
-        : sameEpoch
-          ? existing?.cursor
-          : undefined,
-    lastLedger,
-    lastLedgerCloseTime,
-    latestLedger: update.latestLedger,
-    oldestLedger: update.oldestLedger,
-    lagLedgers,
-    status,
-    // A saved paging cursor supersedes a replay start.
-    startLedger:
-      update.cursor !== undefined || !sameEpoch
-        ? undefined
-        : existing?.startLedger,
-    lastRunAt: update.now,
-    updatedAt: update.now,
+    ...advancedPosition(sameEpoch ? existing! : null, update),
   }
   if (existing) await ctx.db.replace(existing._id, row)
   else await ctx.db.insert('chainCursor', row)
-  if (status === 'LAGGING') {
-    logIndexerAlert('LAGGING', {
-      lastLedger,
-      latestLedger: update.latestLedger,
-      lagLedgers,
-    })
-  }
-  if (
-    status !== 'BEHIND_RETENTION' &&
-    lastLedger - update.oldestLedger < RETENTION_ALERT_LEDGERS
-  ) {
-    logIndexerAlert('RETENTION_RISK', {
-      lastLedger,
-      oldestLedger: update.oldestLedger,
-      ledgersLeft: lastLedger - update.oldestLedger,
-    })
-  }
+  logPositionAlerts(row)
   return (await ctx.db
     .query('chainCursor')
     .withIndex('by_network', (q) => q.eq('network', update.network))
@@ -643,5 +671,121 @@ export async function stopCursor(
     reason: args.reason,
     latestLedger: args.latestLedger,
     oldestLedger: args.oldestLedger,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// The position of a balance contract other than `TAB_CONTRACT_ID`
+
+type PositionOf = {
+  network: 'TESTNET' | 'MAINNET'
+  chainEpoch: string
+  tabContractId: string
+}
+
+/** How far the events of `of.tabContractId` were read, or null: not yet. */
+export async function contractCursor(
+  ctx: QueryCtx,
+  of: PositionOf
+): Promise<Doc<'tabContractCursors'> | null> {
+  return ctx.db
+    .query('tabContractCursors')
+    .withIndex('by_contract', (q) =>
+      q
+        .eq('network', of.network)
+        .eq('chainEpoch', of.chainEpoch)
+        .eq('tabContractId', of.tabContractId)
+    )
+    .first()
+}
+
+/**
+ * What a position reads until its first read is through. It covers no ledger
+ * yet, so it is neither behind nor in step; no alert goes with it.
+ */
+const FIRST_READ = { status: 'LAGGING', statusReason: 'first_read' } as const
+
+/**
+ * Stores the position of a contract that has none, before its first page is
+ * asked for, and returns the contract's position. `firstLedger` is where the
+ * read starts; a position that exists stays as it is.
+ */
+export async function startContractCursor(
+  ctx: MutationCtx,
+  args: PositionOf & {
+    firstLedger: number
+    latestLedger: number
+    oldestLedger: number
+    now: number
+  }
+): Promise<Doc<'tabContractCursors'>> {
+  const existing = await contractCursor(ctx, args)
+  if (existing) return existing
+  const { now, ...fields } = args
+  const id = await ctx.db.insert('tabContractCursors', {
+    ...fields,
+    ...FIRST_READ,
+    startLedger: args.firstLedger,
+    lastLedger: 0,
+    lastLedgerCloseTime: 0,
+    lagLedgers: args.latestLedger,
+    updatedAt: now,
+  })
+  return (await ctx.db.get(id))!
+}
+
+/**
+ * `saveCursor` for a contract with its own position. The position must
+ * exist: without one, nothing says where its read started.
+ */
+export async function saveContractCursor(
+  ctx: MutationCtx,
+  update: CursorUpdate & { tabContractId: string }
+): Promise<void> {
+  const { network, chainEpoch, tabContractId } = update
+  const existing = await contractCursor(ctx, update)
+  if (!existing) throw new Error('The contract has no position yet')
+  const position = advancedPosition(existing, update)
+  await ctx.db.replace(existing._id, {
+    network,
+    chainEpoch,
+    tabContractId,
+    firstLedger: existing.firstLedger,
+    ...position,
+    ...(position.lastLedger === 0 ? FIRST_READ : {}),
+  })
+  logPositionAlerts(position, { tabContractId })
+}
+
+/**
+ * Stops one contract behind RPC retention, with the same status and alert as
+ * `stopCursor`. Every other contract goes on.
+ */
+export async function stopContractCursor(
+  ctx: MutationCtx,
+  args: PositionOf & {
+    reason: string
+    latestLedger: number
+    oldestLedger: number
+    now: number
+  }
+): Promise<void> {
+  const existing = await contractCursor(ctx, args)
+  if (!existing) return
+  const { reason, latestLedger, oldestLedger, tabContractId } = args
+  await ctx.db.patch(existing._id, {
+    status: 'BEHIND_RETENTION',
+    statusReason: reason,
+    latestLedger,
+    oldestLedger,
+    lagLedgers: Math.max(0, latestLedger - existing.lastLedger),
+    lastRunAt: args.now,
+    updatedAt: args.now,
+  })
+  logIndexerAlert('BEHIND_RETENTION', {
+    reason,
+    latestLedger,
+    oldestLedger,
+    tabContractId,
   })
 }

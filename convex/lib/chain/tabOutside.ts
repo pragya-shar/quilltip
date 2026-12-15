@@ -37,6 +37,7 @@ import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
 import type { IndexedEvent } from './indexerStore'
 import type { TabOutsideKind } from './schema'
+import { contractOfSettlement } from './tabLedger'
 
 export const TAB_OUTSIDE_LOG_CODE = 'CHAIN_TAB_OUTSIDE_EVENT'
 export const TAB_SETTLER_UNRECORDED_LOG_CODE = 'CHAIN_TAB_SETTLER_UNRECORDED'
@@ -49,6 +50,9 @@ const NOT_OURS: ReadonlySet<TabOutsideKind> = new Set([
   'settled_not_sent',
 ])
 
+/** Settlements with one transaction hash that `settledHere` reads at most. */
+const SAME_HASH_SCAN = 10
+
 /**
  * Whether a settlement of this site's voucher on chain is one this
  * deployment sent: a `tabSettlements` row of the epoch has the event's
@@ -57,26 +61,27 @@ const NOT_OURS: ReadonlySet<TabOutsideKind> = new Set([
  * no hash yet, as a relayer may leave it until it confirms. The local-key
  * submitter stores the hash before it sends, so an open settlement with a
  * hash is ours only for that hash: another transaction for the same voucher
- * is not.
+ * is not. Either way the settlement must be of the event's own balance
+ * contract (`contractOfSettlement`).
  */
 export async function settledHere(
   ctx: MutationCtx,
-  doc: Pick<Doc<'chainEvents'>, 'chainEpoch' | 'txHash'>,
+  doc: Pick<Doc<'chainEvents'>, 'chainEpoch' | 'txHash' | 'contractId'>,
   voucher: Pick<Doc<'tabVouchers'>, 'settlementId'>
 ): Promise<boolean> {
+  const onContract = async (row: Doc<'tabSettlements'>) =>
+    (await contractOfSettlement(ctx, row)) === doc.contractId
   const sent = await ctx.db
     .query('tabSettlements')
     .withIndex('by_epoch_tx', (q) =>
       q.eq('chainEpoch', doc.chainEpoch).eq('txHash', doc.txHash)
     )
-    .first()
-  if (sent) return true
+    .take(SAME_HASH_SCAN)
+  for (const row of sent) if (await onContract(row)) return true
   if (!voucher.settlementId) return false
   const open = await ctx.db.get(voucher.settlementId)
-  return (
-    (open?.status === 'PREPARED' || open?.status === 'SUBMITTED') &&
-    !open.txHash
-  )
+  if (open?.status !== 'PREPARED' && open?.status !== 'SUBMITTED') return false
+  return !open.txHash && (await onContract(open))
 }
 
 export type OutsideEventFields = {

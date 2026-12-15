@@ -40,7 +40,6 @@ import {
   requireTabChain,
   reservedOf,
   readerSpendable,
-  sweepExpiredPairs,
   settlementVoucher,
   submitTabTip,
   tabAccountForReader,
@@ -51,6 +50,8 @@ import {
 } from './lib/chain/tabLedger'
 import { requireTabReady } from './lib/chain/tabReadiness'
 import { tipRequestStates } from './lib/chain/tipRequestState'
+import { namedExtraContract } from './lib/chain/tokens'
+import { sweepEndedPairs } from './lib/chain/settlementStore'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 const receiptValidator = v.object({
@@ -556,14 +557,23 @@ export const getLatestVouchersForWriter = query({
  * Marks receipts `UNPAID` for pairs whose key settle window
  * (`valid_until + SETTLE_GRACE`) has ended, whatever the account status. The
  * settler runs the same sweep each cycle. Bounded per call.
+ *
+ * It takes the ledger from the clock, so it can be ahead of the indexer.
+ * Pairs of a listed contract beside `TAB_CONTRACT_ID` close only when
+ * `tabContractId` names it, and then by that contract's own position
+ * (`sweepEndedPairs`).
  */
 export const sweepUnpaid = internalMutation({
-  args: { limit: v.optional(v.number()) },
+  args: {
+    limit: v.optional(v.number()),
+    tabContractId: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     const chain = readChainEnv()
     const now = Date.now()
     const ledger = await currentLedgerEstimate(ctx, chain, now)
-    return sweepExpiredPairs(ctx, {
+    return sweepEndedPairs(ctx, {
+      extra: namedExtraContract(args.tabContractId),
       ledger,
       limit: Math.min(Math.max(1, args.limit ?? 100), 500),
       now,

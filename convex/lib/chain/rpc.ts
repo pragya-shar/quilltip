@@ -371,3 +371,25 @@ export function createBackendRpcClient(
 ): RpcClient {
   return createRpcClient({ url: backendRpcUrl(env), fetch: fetchImpl })
 }
+
+/**
+ * `call`, or a transient error after `ms`. The client's own limit ends with
+ * the response's headers; this one covers the whole answer.
+ */
+export function withinMs<V>(
+  call: Promise<V>,
+  ms: number,
+  name: string
+): Promise<V> {
+  let timer: ReturnType<typeof setTimeout>
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new RpcError('transient', `RPC ${name} took more than ${ms} ms`)
+        ),
+      ms
+    )
+  })
+  return Promise.race([call, limit]).finally(() => clearTimeout(timer))
+}
