@@ -67,6 +67,12 @@ async function press(page: Page, target: Locator) {
   }
   const x = box!.x + box!.width / 2
   const y = box!.y + box!.height / 2
+  // The page clips what runs off its sides, so no scroll brings it back: a
+  // press there reaches nothing, and the test would fail later, elsewhere.
+  if (x < 0 || x >= viewport.width)
+    throw new Error(
+      `The point to press is off the screen sideways: x ${Math.round(x)}, and the screen is ${viewport.width} px wide (${target}).`
+    )
   if (touch(page)) await page.touchscreen.tap(x, y)
   else await page.mouse.click(x, y)
 }
@@ -2288,6 +2294,20 @@ test('a phone upright keeps the dock in rows: the control under the balance', as
     'data-in-flow'
   )
   expect(Math.abs(dock.y + dock.height - height)).toBeLessThanOrEqual(1)
+})
+
+test('the suite refuses a press on a point off the screen sideways', async ({
+  page,
+}) => {
+  await open(page)
+  const button = tipButton(page)
+  await expect(button).toHaveAccessibleName('Tip Tomás $1')
+  for (const side of [-1, 1]) {
+    await button.evaluate((node, side) => {
+      node.style.translate = `${side * innerWidth}px`
+    }, side)
+    await expect(press(page, button)).rejects.toThrow('off the screen sideways')
+  }
 })
 
 for (const [amount, offer] of [

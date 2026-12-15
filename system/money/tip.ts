@@ -156,14 +156,15 @@ export { FIRST_NAME_MAX, firstName } from './firstName'
 
 /**
  * The words on the tip button for a phase, and the amount apart from them:
- * the words may be cut with an ellipsis, the amount never is.
+ * the words may be cut with an ellipsis, the amount never is. `heard` is the
+ * button's accessible name where it says more than the two.
  */
 export function tipButtonParts(
   state: TipControlPhase,
   amount: MoneyValue | null,
   target: 'article' | 'passage',
   recipient = ''
-): { words: string; amount: string | null } {
+): { words: string; amount: string | null; heard?: string } {
   switch (state.phase) {
     case 'holding':
     case 'sending':
@@ -175,13 +176,16 @@ export function tipButtonParts(
       return { words: 'Checking your tip', amount: labelAmount(state.amount) }
     // After a refusal the reader may choose another amount: the button
     // states the amount it will send now, as the amount control does.
-    case 'failed':
+    case 'failed': {
       // A refusal no retry can change: nothing to try again.
       if (state.final) return { words: 'Keep reading', amount: null }
+      const again = labelAmount(buttonAmount(state, amount)!)
       return {
-        words: 'Try again: tip',
-        amount: labelAmount(buttonAmount(state, amount)!),
+        words: 'Try again',
+        amount: again,
+        heard: `Try again: tip ${again}`,
       }
+    }
     case 'offline':
       return { words: 'Offline. You can tip when you reconnect.', amount: null }
     case 'needs-funds':
@@ -210,7 +214,7 @@ export function tipButtonParts(
   }
 }
 
-/** The whole label, as a screen reader and a test read it. */
+/** The whole label, as a screen reader hears it. */
 export function tipButtonLabel(
   state: TipControlPhase,
   amount: MoneyValue | null,
@@ -218,6 +222,7 @@ export function tipButtonLabel(
   recipient = ''
 ): string {
   const parts = tipButtonParts(state, amount, target, recipient)
+  if (parts.heard) return parts.heard
   return parts.amount ? `${parts.words} ${parts.amount}` : parts.words
 }
 

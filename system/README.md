@@ -107,7 +107,7 @@ Wire `TipControl` to `useTip(target, meta)` from `hooks/payments`:
 
 Amounts on the button are the money layer's short text when it gives one (`short`: "$1"), else `display`. The words follow the design's tip moment: "Tip Tomás $1", "Tip this line $1", "Sending $1",
 "Sent $1", "Checking your tip $1" (sent, the answer lost: no promise about
-money, no new tip), "Try again: tip $1" with "Not now" and the reason "That
+money, no new tip), "Try again $1" (heard "Try again: tip $1") with "Not now" and the reason "That
 tip did not go through. You were not charged." (only for a refusal the
 server confirmed, and one a retry can change), "Offline. You can tip
 when you reconnect.", "Add money to tip $1". A refusal no retry can change

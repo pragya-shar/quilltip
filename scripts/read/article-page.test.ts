@@ -206,7 +206,9 @@ describe('the article route and an article that cannot take a tip', () => {
     expect(bar).toContain('data-when="held"')
     expect(bar).toMatch(/qt-tip\b/)
     // The server's label: the writer's first name and the default amount.
-    expect(bar).toMatch(/Tip [^<]+<\/span> <span class="qt-tip__amount">\$1</)
+    const held = bar.slice(bar.indexOf('data-when="held"'))
+    expect(held).toContain('<span class="qt-tip__amount">$1</span>')
+    expect(held.replace(/<[^>]+>/g, '')).toMatch(/Tip \S+ \$1/)
   })
 })
 

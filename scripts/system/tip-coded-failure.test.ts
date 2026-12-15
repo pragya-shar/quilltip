@@ -77,7 +77,11 @@ describe("the money layer's failed phase, passed as is", () => {
   it('a confirmed refusal says not charged and offers Try again', async () => {
     await render({ phase: 'failed', code: 'TAB_SELF_TIP', amount: three })
     expect(allText()).toContain(NOT_CHARGED)
-    expect(allText()).toContain('Try again: tip')
+    // Drawn short for a phone, and heard in full.
+    expect(allText()).toContain('Try again $3')
+    expect(
+      host.querySelector('.qt-tip__button')?.getAttribute('aria-label')
+    ).toBe('Try again: tip $3')
   })
 
   it('a failure with no code is the caller’s refusal, as before', async () => {

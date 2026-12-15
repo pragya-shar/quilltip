@@ -359,7 +359,7 @@ test('a refused tip moves focus to the reason, and Try again is there', async ({
   const button = group.locator('.qt-tip__button')
   await press(page, page.getByText('Refuse the next tip'))
   await press(page, button)
-  await expect(button).toHaveText('Try again: tip $1')
+  await expect(button).toHaveText('Try again $1')
   await expect(group.getByRole('button', { name: 'Not now' })).toBeVisible()
   await expect
     .poll(async () => (await focused(page)).text)
