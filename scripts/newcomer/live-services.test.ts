@@ -296,6 +296,7 @@ describe('the grant, when its answer is late', () => {
     for (const code of [
       'PRACTICE_EMPTY',
       'PRACTICE_ACCOUNT_FAILED',
+      'PRACTICE_ACCOUNT_FEE',
       'PRACTICE_NOT_PASSKEY',
       'SIGN_IN_AGAIN',
       'PRACTICE_BUSY',
@@ -317,6 +318,7 @@ describe('the grant, when its answer is late', () => {
     expect(seen).toEqual({
       PRACTICE_EMPTY: { ok: false, reason: 'empty' },
       PRACTICE_ACCOUNT_FAILED: { ok: false, reason: 'account-failed' },
+      PRACTICE_ACCOUNT_FEE: { ok: false, reason: 'account-fee' },
       PRACTICE_NOT_PASSKEY: { ok: false, reason: 'not-passkey' },
       SIGN_IN_AGAIN: { ok: false, reason: 'sign-in-again' },
       // Given out for now: no day is promised.
@@ -328,8 +330,8 @@ describe('the grant, when its answer is late', () => {
     })
     // Each refusal registered no key: its note goes and its setup ends.
     expect({ notSent: reservation.notSent, ended: reservation.ended }).toEqual({
-      notSent: 9,
-      ended: 9,
+      notSent: 10,
+      ended: 10,
     })
   })
 
@@ -359,7 +361,8 @@ describe('the grant, when its answer is late', () => {
     }
     const once = { answer: { ok: false, reason: 'refused' }, asked: 1 }
     expect(seen).toEqual({
-      SPONSOR_FEE_OVER_CAP: once,
+      // Its own reason: the fee is why.
+      SPONSOR_FEE_OVER_CAP: { answer: { ok: false, reason: 'fee' }, asked: 1 },
       PRACTICE_FAILED: once,
       SPONSOR_TX_FAILED: once,
       PRACTICE_NOT_READY_SOMETHING_NEW: once,
@@ -368,6 +371,22 @@ describe('the grant, when its answer is late', () => {
       notSent: 4,
       ended: 4,
     })
+  })
+
+  it('an account whose deploy failed, with a retry to come: pending, and said not open', async () => {
+    const m = await load()
+    const c = convexWith({
+      grantFirst: async () => {
+        throw refusal('PRACTICE_ACCOUNT_WAITING')
+      },
+    })
+    c.setStage('failed')
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    expect(
+      await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({ ok: 'pending', account: 'not-open' })
   })
 
   it('a ready account still waiting for its grant: answered at once, the flow paces the asks', async () => {

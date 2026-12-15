@@ -110,6 +110,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_NOT_RENEWABLE',
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
+  'PRACTICE_ACCOUNT_FEE',
   'PRACTICE_ACCOUNT_WAITING',
   'PRACTICE_ACCOUNT_IN_USE',
   'PRACTICE_RETRY_LATER',
@@ -147,6 +148,7 @@ const CLIENT_CODES = new Set([
   'PRACTICE_NOT_RENEWABLE',
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
+  'PRACTICE_ACCOUNT_FEE',
   'PRACTICE_ACCOUNT_WAITING',
   'PRACTICE_ACCOUNT_IN_USE',
   'PRACTICE_RETRY_LATER',
@@ -1242,7 +1244,11 @@ export const sendWhenDeployed = internalAction({
       if (!r) return
       if (r.gone) return void (await fail('PRACTICE_NOT_PASSKEY'))
       // A deploy that failed: closed now, not after the whole wait.
-      if (r.failed) return void (await fail('PRACTICE_ACCOUNT_FAILED'))
+      if (r.failed) {
+        return void (await fail(
+          r.feeOverCap ? 'PRACTICE_ACCOUNT_FEE' : 'PRACTICE_ACCOUNT_FAILED'
+        ))
+      }
       if (!r.deployed) {
         if (args.attempt >= DEPLOY_WAIT_CHECKS) {
           return void (await fail('PRACTICE_DEPLOY_WAIT'))

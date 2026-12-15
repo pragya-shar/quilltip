@@ -1338,6 +1338,36 @@ describe('only a deploy under way, written minutes ago, holds a grant before the
     expect((await first(s2.as)).code).toBe('PRACTICE_ACCOUNT_FAILED')
   })
 
+  it('a deploy over its fee cap: PRACTICE_ACCOUNT_FEE at once, though a retry is to come, and a waiting send closes with it', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    const grantId = (await grants(t))[0]!._id
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: {
+          ...row.account!,
+          stage: 'failed',
+          retrying: true,
+          error: 'SPONSOR_FEE_OVER_CAP',
+        },
+      })
+    })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 2 })
+    expect(await t.run((ctx) => ctx.db.get(grantId))).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_ACCOUNT_FEE',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+    expect(await first(as)).toMatchObject({
+      code: 'PRACTICE_ACCOUNT_FEE',
+      message:
+        'Stellar testnet fees are higher than Quilltip can pay right now, so your account did not open.',
+    })
+  })
+
   it('a waiting send whose deploy fails with a retry to come keeps waiting, and sends once the retry opens the account', async () => {
     const { t, as } = await setup()
     await account(t, 'pending')

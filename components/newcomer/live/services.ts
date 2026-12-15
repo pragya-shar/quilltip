@@ -112,6 +112,7 @@ const REFUSED: Record<string, GiftRefusal> = {
   PRACTICE_RATE_LIMITED: 'rate-limited',
   PRACTICE_PRICE_UNAVAILABLE: 'price',
   PRACTICE_ACCOUNT_FAILED: 'account-failed',
+  PRACTICE_ACCOUNT_FEE: 'account-fee',
   PRACTICE_NOT_PASSKEY: 'not-passkey',
   TAB_KEY_UNPROTECTED: 'key-unprotected',
   // Final: its own sentence, Keep reading only.
@@ -767,8 +768,11 @@ export function liveServices(): NewcomerServices {
             // ready, the flow paces the asks (the server answers the
             // same grant again).
             const from = (await myPasskey())?.account?.stage ?? null
-            if (from === 'setting-up') await stageChange(from, 30_000)
-            return { ok: 'pending' }
+            const stage =
+              from === 'setting-up' ? await stageChange(from, 30_000) : from
+            return stage && stage !== 'ready'
+              ? { ok: 'pending', account: 'not-open' }
+              : { ok: 'pending' }
           }
           // No answer: not a refusal; the flow asks again with this key,
           // and the setup is kept for that ask.
@@ -796,6 +800,8 @@ export function liveServices(): NewcomerServices {
           }
           done()
           if (startedHere) return { ok: true }
+          if (code === 'SPONSOR_FEE_OVER_CAP')
+            return { ok: false, reason: 'fee' }
           return { ok: false, reason: REFUSED[code] ?? 'refused' }
         }
       }

@@ -9,13 +9,15 @@ import type { GiftRefusal } from './services'
 import { PAGE_RETIRED_WORDS } from '@/lib/passkey/pageRetired'
 import { TAB_KEY_PROTECTION } from '@/lib/copy/tab'
 
-/** Why the account is ready but the tip was not sent. */
+/** Why the tip was not sent, after the passkey. */
 /** 'unanswered': the grant had no answer within its bound; the tip never
- * left this browser. */
+ * left this browser. 'not-open': the same, and the server last said the
+ * account is not open yet. */
 export type Refusal =
   | GiftRefusal
   | 'device'
   | 'unanswered'
+  | 'not-open'
   | 'other-account'
   | 'reader-changed'
 
@@ -186,6 +188,9 @@ export const words = {
     'The time to open your account ran out. Make a new passkey to try again.',
   otherAccountTitle: 'Signed in as another account',
   readerChangedTitle: 'Your tip was not sent',
+  /** Whether the account is open is not known. */
+  notSentTitle: 'Your tip was not sent',
+  notOpenTitle: 'Your account is not open yet',
   // A sign-in is needed for another reason than the session's age; the
   // sheet adds `signInToSend` only where it offers the sign-in.
   signInAgainWhy: {
@@ -213,6 +218,11 @@ export const words = {
     empty: 'Practice money has run out for now, so the tip was not sent.',
     'account-failed':
       'Stellar testnet could not open your account, so the tip was not sent. Your passkey is saved.',
+    'account-fee':
+      'Stellar testnet fees are higher than Quilltip can pay right now, so your account did not open and the tip was not sent. Your passkey is saved.',
+    fee: 'Stellar testnet fees are higher than Quilltip can pay right now, so the tip was not sent.',
+    'not-open':
+      'Stellar testnet has not opened your account yet, so the tip was not sent. Your passkey is saved.',
     'not-passkey':
       'Practice money is not available for this account, so the tip was not sent.',
     'sign-in-again':
@@ -232,7 +242,7 @@ export const words = {
     paused: 'Practice money is paused right now, so the tip was not sent.',
     device:
       'This browser cannot tip with practice money, so the tip was not sent.',
-    unanswered: 'The tip was not sent.',
+    unanswered: 'There was no answer in time, so the tip was not sent.',
     'other-account': 'You signed in as another account. Nothing was sent.',
     // Another tab signed someone else in on this browser.
     'reader-changed':

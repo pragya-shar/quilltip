@@ -80,7 +80,12 @@ Two answers, two meanings:
   `PRACTICE_ACCOUNT_FAILED` ("Your account did not open. Try again."). A
   waiting send whose deploy fails that way closes at the next check with the
   same code and gives its amount back.
-- A failed deploy with an automatic retry still to come (`willRetry`; the
+- A deploy refused because its fee is over the sponsor's cap
+  (`SPONSOR_FEE_OVER_CAP`) gets `PRACTICE_ACCOUNT_FEE` at once, though a retry
+  is to come: the retries meet the same fee. A waiting send closes with the
+  same code and gives its amount back. The sheet names the fee as the reason
+  and offers one Try again, which asks for the deploy once more.
+- Any other failed deploy with an automatic retry still to come (`willRetry`; the
   retries come after 5 s, 30 s, 2 min and 10 min) is not the end: a new
   request gets `PRACTICE_ACCOUNT_WAITING` and holds nothing, and a waiting
   send keeps waiting. The retries can take longer than the send's 9 minutes:
