@@ -1,7 +1,7 @@
 import { v } from 'convex/values'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { query, type QueryCtx } from './_generated/server'
-import type { Doc } from './_generated/dataModel'
+import type { Doc, Id } from './_generated/dataModel'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { isArticleListingReady } from './lib/articleListingReady'
 import { articleTipPayee } from './lib/articleTips'
@@ -426,5 +426,91 @@ export const latestDraft = query({
       title: draft.title.trim(),
       words: countWords(draft.content),
     }
+  },
+})
+
+/** `followedNew` reads the caller's newest this many follows. */
+export const FOLLOWED_SCAN = 50
+
+/**
+ * `followedNew` reads at most this many whole article documents. Writers
+ * are ranked from their desk rows (`deskRows`, small rows), and only the
+ * best candidates' articles are read, newest first. A query may read at
+ * most 16 MiB and a document is at most 1 MiB, so the read is at most
+ * 6 × 1 MiB of articles and 6 × 1 MiB of their writers' user rows, 12 MiB,
+ * plus 50 follow rows and 50 desk rows. Those are small: a desk row's title
+ * and first line are cut (`deskFieldsOf`) and its slug comes from the slug
+ * helper, so 100 rows stay under 1 MiB.
+ */
+export const FOLLOWED_CANDIDATES = 6
+
+/**
+ * For Today's "New from …" row: from the signed-in reader's newest
+ * FOLLOWED_SCAN follows, each writer's newest published desk row; a writer
+ * whose newest row is in `exclude` (the articles the reader opened or
+ * finished, as `opening` takes them), or who has no row, gives nothing.
+ * The rest are ranked by publication time, newest first, and the first of
+ * at most FOLLOWED_CANDIDATES whose article document is published, has a
+ * slug and is ready for listing is the answer. The answer comes from the
+ * article document; the desk row only ranks, so a stale row can hide an
+ * article but never shows a draft or a wrong title. Between two articles of
+ * one writer with an equal publication time, the desk index decides which is
+ * the newest. Null when signed out or when there is none. Only the caller's
+ * own follows; the public `opening` read and Today's order do not change.
+ */
+export const followedNew = query({
+  args: { exclude: v.optional(v.array(v.string())) },
+  returns: v.union(
+    v.null(),
+    v.object({
+      articleId: v.id('articles'),
+      title: v.string(),
+      href: v.string(),
+      publishedAt: v.number(),
+      /** The writer's public name and username; the web shows the first word. */
+      writer: authorValidator,
+    })
+  ),
+  handler: async (ctx, args) => {
+    const readerId = await getAuthUserId(ctx)
+    if (!readerId) return null
+    const skip = cleanExclude(args.exclude)
+    const follows = await ctx.db
+      .query('follows')
+      .withIndex('by_reader_created', (q) => q.eq('readerId', readerId))
+      .order('desc')
+      .take(FOLLOWED_SCAN)
+    const ranked: { articleId: Id<'articles'>; publishedAt: number }[] = []
+    for (const follow of follows) {
+      const row = await ctx.db
+        .query('deskRows')
+        .withIndex('by_author_published_at', (q) =>
+          q.eq('authorId', follow.writerId).eq('published', true)
+        )
+        .order('desc')
+        .first()
+      if (!row || row.publishedAt === null) continue
+      if (skip.has(row.articleId)) continue
+      ranked.push({ articleId: row.articleId, publishedAt: row.publishedAt })
+    }
+    // Newest first; a stable sort keeps the newer follow first on a tie.
+    ranked.sort((a, b) => b.publishedAt - a.publishedAt)
+    for (const candidate of ranked.slice(0, FOLLOWED_CANDIDATES)) {
+      const article = await ctx.db.get(candidate.articleId)
+      if (!article || !article.published || article.publishedAt === undefined)
+        continue
+      if (!article.slug.trim() || !isArticleListingReady(article)) continue
+      const writer = await ctx.db.get(article.authorId)
+      const username = writer?.username.trim()
+      if (!writer || !username) continue
+      return {
+        articleId: article._id,
+        title: article.title.trim(),
+        href: `/${encodeURIComponent(username)}/${encodeURIComponent(article.slug)}`,
+        publishedAt: article.publishedAt,
+        writer: { name: writer.name?.trim() || username, username },
+      }
+    }
+    return null
   },
 })

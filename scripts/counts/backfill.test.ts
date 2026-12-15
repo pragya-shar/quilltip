@@ -100,6 +100,45 @@ describe('backfill', () => {
     await expectFiguresMatch(w, tips)
   })
 
+  test('every call answers when its run started: new, going on, finished, restarted', async () => {
+    const w = await world()
+    await seedUnsynced(w, 5, 2 * BACKFILL_BATCH + 1)
+    const call = (restart?: boolean) =>
+      w.t.mutation(internal.counts.backfill, restart ? { restart } : {})
+    const stored = async () =>
+      (await w.t.run((ctx) => ctx.db.query('countsBackfills').unique()))!
+        .startedAt
+    const first = await call()
+    expect(first.done).toBe(false)
+    expect(first.startedAt).toBe(await stored())
+    // A later step of the same run, called as the scheduler calls it.
+    vi.setSystemTime(Date.now() + 1_000)
+    expect(await call()).toMatchObject({
+      done: false,
+      startedAt: first.startedAt,
+    })
+    expect(await stored()).toBe(first.startedAt)
+    await w.t.finishAllScheduledFunctions(vi.runAllTimers)
+    // Finished: the stored run's start, not the time of the call.
+    vi.setSystemTime(Date.now() + 1_000)
+    expect(await call()).toMatchObject({
+      done: true,
+      startedAt: first.startedAt,
+    })
+    expect(await stored()).toBe(first.startedAt)
+    // Restarted: a later start, held through the new run's steps.
+    const again = await call(true)
+    expect(again.done).toBe(false)
+    expect(again.startedAt).toBeGreaterThan(first.startedAt)
+    expect(again.startedAt).toBe(await stored())
+    vi.setSystemTime(Date.now() + 1_000)
+    expect((await call()).startedAt).toBe(again.startedAt)
+    // Restarted before it finished: a later start again.
+    const third = await call(true)
+    expect(third.startedAt).toBeGreaterThan(again.startedAt)
+    expect(third.startedAt).toBe(await stored())
+  })
+
   test('beside live syncs: the same end state', async () => {
     const w = await world()
     const tips = await seedUnsynced(w, 11, 14)

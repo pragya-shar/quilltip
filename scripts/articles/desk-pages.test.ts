@@ -8,6 +8,7 @@
  * reads only small rows; and the backfill run twice changes nothing.
  */
 import { convexTest } from 'convex-test'
+import { getDocumentSize } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
@@ -18,7 +19,8 @@ import {
   rowsRemain,
 } from '../../convex/write'
 import { firstLineOf } from '../../convex/lib/write/document'
-import { deskFieldsOf } from '../../convex/lib/write/deskRow'
+import { deskFieldsOf, syncDeskRow } from '../../convex/lib/write/deskRow'
+import type { MutationCtx } from '../../convex/_generated/server'
 import { CORE, seedAddress } from '../chain/fixtures'
 
 vi.mock('../../lib/arweave/client', () => ({
@@ -426,6 +428,44 @@ describe('the rows stay equal to their articles', () => {
     expect((await draftPages(w.writer)).items.map((d) => d._id)).toEqual([a])
   })
 
+  test('a title over the limit is cut in the row only, never inside a character', async () => {
+    const w = await setup()
+    const row = (title: string) =>
+      w.t.run(async (ctx) => {
+        const id = await ctx.db.insert('articles', {
+          title,
+          slug: 'long',
+          content: doc('Words.'),
+          authorId: w.ids.writer,
+          authorUsername: 'ines',
+          published: true,
+          publishedAt: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        })
+        await syncDeskRow(ctx as unknown as MutationCtx, id)
+        const desk = await ctx.db
+          .query('deskRows')
+          .withIndex('by_article', (q) => q.eq('articleId', id))
+          .unique()
+        return { desk: desk!.title, article: (await ctx.db.get(id))!.title }
+      })
+    const long = 'T'.repeat(352 * 1024)
+    expect(await row(long)).toEqual({ desk: 'T'.repeat(200), article: long })
+    // At the limit a title is kept whole.
+    expect((await row('t'.repeat(200))).desk).toBe('t'.repeat(200))
+    // An emoji across the cut is left out whole; one before it stays.
+    expect((await row('a'.repeat(199) + '🚲🚲')).desk).toBe('a'.repeat(199))
+    expect((await row('a'.repeat(198) + '🚲🚲')).desk).toBe(
+      'a'.repeat(198) + '🚲'
+    )
+    // The desk lists the cut title.
+    const page = await w.writer.query(api.write.deskPublished, {
+      paginationOpts: { numItems: 5, cursor: null },
+    })
+    expect(page.page.map((p) => p.title.length)).toEqual([200, 199, 200, 200])
+  })
+
   test('a published row carries no updatedAt; a draft row always does', async () => {
     const w = await setup()
     tRef = w.t
@@ -564,6 +604,47 @@ describe('the backfill', () => {
     expect(drafts.map((d) => d.title)).toEqual(
       [17, 13, 11, 7, 5, 1].map((i) => `Old ${i}`)
     )
+  })
+
+  test('every call answers when its run started: new, going on, finished, restarted', async () => {
+    const w = await setup()
+    tRef = w.t
+    await makeDrafts(w.writer, 3)
+    const call = (restart?: boolean) =>
+      w.t.mutation(internal.write.backfillDeskRows, restart ? { restart } : {})
+    const stored = async () =>
+      (await w.t.run((ctx) => ctx.db.query('deskRowBackfills').unique()))!
+        .startedAt
+    const first = await call()
+    expect(first.done).toBe(false)
+    expect(first.startedAt).toBe(await stored())
+    // A later step of the same run, called as the scheduler calls it.
+    vi.setSystemTime(Date.now() + 1_000)
+    expect(await call()).toMatchObject({
+      rows: 2,
+      done: false,
+      startedAt: first.startedAt,
+    })
+    expect(await stored()).toBe(first.startedAt)
+    await w.t.finishAllScheduledFunctions(vi.runAllTimers)
+    // Finished: the stored run's start, not the time of the call.
+    vi.setSystemTime(Date.now() + 1_000)
+    expect(await call()).toMatchObject({
+      done: true,
+      startedAt: first.startedAt,
+    })
+    expect(await stored()).toBe(first.startedAt)
+    // Restarted: a later start, held through the new run's steps.
+    const again = await call(true)
+    expect(again.done).toBe(false)
+    expect(again.startedAt).toBeGreaterThan(first.startedAt)
+    expect(again.startedAt).toBe(await stored())
+    vi.setSystemTime(Date.now() + 1_000)
+    expect((await call()).startedAt).toBe(again.startedAt)
+    // Restarted before it finished: a later start again.
+    const third = await call(true)
+    expect(third.startedAt).toBeGreaterThan(again.startedAt)
+    expect(third.startedAt).toBe(await stored())
   })
 })
 
@@ -789,13 +870,13 @@ describe('what one call reads', () => {
     expect((deep as { pageStatus?: string }).pageStatus).toBe('SplitRequired')
   })
 
-  test('the backfill reads each article once and at most 8 a step, in both phases', async () => {
-    // Under 9 MiB a step: 8 documents near 1 MiB read once fit; read twice,
-    // or 100 at a time, they do not.
+  test('the backfill reads each article once and one a step, in both phases', async () => {
+    // Under 1.5 MiB a step: one document near 1 MiB read once fits; read
+    // twice, or two at a time, it does not.
     const t = convexTest({
       schema,
       modules,
-      transactionLimits: { bytesRead: 9 * 1024 * 1024 },
+      transactionLimits: { bytesRead: 1.5 * 1024 * 1024 },
     })
     const writer = await t.run((ctx) =>
       ctx.db.insert('users', {
@@ -830,6 +911,113 @@ describe('what one call reads', () => {
       (await t.run((ctx) => ctx.db.query('deskRows').collect())).length
     ).toBe(20)
   })
+})
+
+describe('a backfill step on the largest stored rows', () => {
+  const MiB = 1024 * 1024
+
+  /**
+   * Eight articles of exactly 1 MiB, the most a document may hold, each with
+   * a desk row from before titles were cut: it holds the whole title, so it
+   * is as large. The second phase meets such rows when it goes on from a
+   * walk that began before the cut, or when a row's article is gone.
+   */
+  async function largest(shape: 'articles' | 'rows' | 'orphan rows') {
+    const t = convexTest({
+      schema,
+      modules,
+      transactionLimits: {
+        bytesRead: 16 * MiB,
+        bytesWritten: 8 * MiB,
+        databaseQueries: 4096,
+      },
+    })
+    const authorId = await t.run((ctx) =>
+      ctx.db.insert('users', {
+        email: 'cap@example.test',
+        username: 'cap',
+        createdAt: 1,
+        updatedAt: 1,
+      })
+    )
+    for (let i = 0; i < 8; i++)
+      await t.run(async (ctx) => {
+        const id = await ctx.db.insert('articles', {
+          title: '',
+          slug: `cap-${i}`,
+          content: doc(),
+          authorId,
+          authorUsername: 'cap',
+          published: true,
+          publishedAt: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        })
+        const bare = getDocumentSize((await ctx.db.get(id))!)
+        const title = 'T'.repeat(MiB - bare)
+        await ctx.db.patch(id, { title })
+        const article = (await ctx.db.get(id))!
+        expect(getDocumentSize(article)).toBe(MiB)
+        const { updatedAt: _draftsOnly, ...fields } = deskFieldsOf(article)
+        const row = await ctx.db.insert('deskRows', {
+          articleId: id,
+          ...fields,
+          title,
+        })
+        expect(getDocumentSize((await ctx.db.get(row))!)).toBeGreaterThan(
+          MiB - 1024
+        )
+        if (shape === 'orphan rows') await ctx.db.delete(id)
+      })
+    if (shape !== 'articles')
+      await t.run((ctx) =>
+        ctx.db.insert('deskRowBackfills', {
+          key: 'desk',
+          phase: 'rows',
+          cursor: null,
+          rows: 0,
+          changed: 0,
+          startedAt: 1,
+          updatedAt: 1,
+        })
+      )
+    return t
+  }
+
+  test.each([
+    ['articles', 3, 8],
+    ['rows', 4, 8],
+    ['orphan rows', 3, 0],
+  ] as const)(
+    '%s: reads %i MiB, at least two times under the limit, and the walk ends',
+    async (shape, mib, left) => {
+      const t = await largest(shape)
+      const { step, used } = await t.mutation(async (ctx) => ({
+        step: await ctx.runMutation(internal.write.backfillDeskRows, {}),
+        used: await ctx.meta.getTransactionMetrics(),
+      }))
+      expect(step).toMatchObject({ rows: 1, changed: 1, done: false })
+      // The documents, and under 1 KiB for the walk's own position.
+      expect(used.bytesRead.used).toBeGreaterThan(mib * MiB - 1024)
+      expect(used.bytesRead.used).toBeLessThan(mib * MiB + 1024)
+      expect(used.bytesRead.used * 2).toBeLessThanOrEqual(16 * MiB)
+      expect(used.bytesWritten.used * 2).toBeLessThanOrEqual(8 * MiB)
+      expect(used.databaseQueries.used * 2).toBeLessThanOrEqual(4096)
+      // Every later step keeps inside the limits too.
+      await t.finishAllScheduledFunctions(vi.runAllTimers)
+      const end = await t.run(async (ctx) => ({
+        state: await ctx.db.query('deskRowBackfills').unique(),
+        titles: (await ctx.db.query('deskRows').collect()).map(
+          (row) => row.title.length
+        ),
+      }))
+      expect(end.state).toMatchObject({
+        finishedAt: expect.any(Number),
+        changed: 8,
+      })
+      expect(end.titles).toEqual(Array(left).fill(200))
+    }
+  )
 })
 
 describe('the look-ahead that ends a list on its last full page', () => {

@@ -52,6 +52,7 @@ import { syncDeskRow } from './lib/write/deskRow'
 import { tiptapJsonHasNonEmptyText } from './lib/tiptapContent'
 import { syncArticleUploadReferences } from './lib/uploadReferences'
 import {
+  TITLE_MAX_LENGTH,
   publishedDocument,
   serverReadingSources,
   isStorageAddress,
@@ -82,7 +83,6 @@ import { isArticleLocked } from '../lib/articles/publishedLock'
  */
 export const DESK_DEFAULT_LIMIT = 7
 export const DESK_MAX_LIMIT = 7
-export const TITLE_MAX_LENGTH = 200
 const CLIENT_ID_PATTERN = /^l-[0-9a-f-]{36}$/
 
 function clampLimit(limit: number | undefined): number {
@@ -747,12 +747,15 @@ export const deskPublished = query({
 })
 
 /**
- * Articles one backfill step reads, in either phase: each can be up to
- * 1 MiB, and a function may read 16 MiB. The first phase passes each paged
- * document to the sync, so it is read once; the second reads one article
- * per row to learn whether it still exists.
+ * Rows one backfill step pages, in either phase. An article can be up to
+ * 1 MiB, and so can its desk row if it was written before titles were cut
+ * (`deskFieldsOf`). At that size the first phase reads 3 MiB for each: the
+ * article, its row, and the row again to patch it. The second reads 4 MiB:
+ * the paged row, the article, the row by its article, and the row again to
+ * patch it. One a step keeps a step at a quarter of the 16 MiB a function
+ * may read; two would read just over half.
  */
-export const DESK_BACKFILL_ARTICLES = 8
+export const DESK_BACKFILL_ARTICLES = 1
 
 /**
  * Writes the desk row of every article, then removes desk rows whose article
@@ -768,6 +771,8 @@ export const backfillDeskRows = internalMutation({
     rows: v.number(),
     changed: v.number(),
     done: v.boolean(),
+    /** The start of the run this call worked on, the same in each step. */
+    startedAt: v.number(),
   }),
   handler: async (ctx, args) => {
     const now = Date.now()
@@ -797,6 +802,7 @@ export const backfillDeskRows = internalMutation({
         rows: state.rows,
         changed: state.changed,
         done: true,
+        startedAt: state.startedAt,
       }
     }
     let read: number
@@ -838,6 +844,7 @@ export const backfillDeskRows = internalMutation({
       rows: state.rows + read,
       changed: state.changed + changed,
       done: next === null,
+      startedAt: state.startedAt,
     }
   },
 })
