@@ -584,6 +584,13 @@ export const reserve = internalMutation({
     // Before the deploy, only for an account whose deploy is under way and
     // was written minutes ago, and only while few such grants are held.
     if (!deployed) {
+      // The fee is over the cap: said now, though a retry is to come.
+      if (passkey!.feeOverCap) {
+        practiceError(
+          'PRACTICE_ACCOUNT_FEE',
+          'Stellar testnet fees are higher than Quilltip can pay right now, so your account did not open.'
+        )
+      }
       // A failure with an automatic retry to come is not the end yet.
       if (passkey!.stage === 'failed' && passkey!.willRetry) {
         practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
@@ -1212,12 +1219,14 @@ export const reservedGrant = internalQuery({
         account.contractId === row.reader &&
         account.deployed,
       gone: account === null || account.contractId !== row.reader,
-      // Failed with no retry left; a retry to come keeps the send waiting.
+      // Failed with no retry left; a retry to come keeps the send waiting,
+      // unless the deploy's fee is over its cap (`feeOverCap`).
       failed:
         account !== null &&
         account.contractId === row.reader &&
         account.stage === 'failed' &&
-        !account.willRetry,
+        (!account.willRetry || account.feeOverCap === true),
+      feeOverCap: account?.feeOverCap === true,
     }
   },
 })

@@ -53,6 +53,9 @@ export type PasskeyAccount = {
    * stage, and for a failure with no retry left.
    */
   willRetry: boolean
+  /** The deploy failed because its fee is over the sponsor's cap: a retry
+   * meets the same refusal until the network's fee or the cap changes. */
+  feeOverCap?: true
   /** When the passkey and its account were written, ms since the epoch. */
   createdAt: number
 }
@@ -108,6 +111,9 @@ export async function passkeyAccountOf(
       deployed: a.stage === 'deployed',
       stage: a.stage,
       willRetry: a.stage === 'failed' && a.retrying === true,
+      ...(a.stage === 'failed' && a.error === 'SPONSOR_FEE_OVER_CAP'
+        ? { feeOverCap: true as const }
+        : {}),
       createdAt: row.createdAt,
     }
   }

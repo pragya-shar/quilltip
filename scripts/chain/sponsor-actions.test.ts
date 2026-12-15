@@ -178,6 +178,7 @@ import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import {
+  DEPLOY_RESOURCE_FEE_CAP,
   PER_USER_PER_HOUR,
   balanceCallArgs,
   contractFn,
@@ -495,8 +496,8 @@ describe('the reconciler closes by the chain, not by our clock', () => {
 
 describe('the budget commits what a call may cost', () => {
   it('commits the cap, not the simulated fee', async () => {
-    // Room for one cap (2,000,100) but not two, although each simulates at 80,100.
-    const { t, as } = await setup({ SPONSOR_DAILY_BUDGET_STROOPS: '3000000' })
+    // Room for one cap (7,000,100) but not two, although each simulates at 80,100.
+    const { t, as } = await setup({ SPONSOR_DAILY_BUDGET_STROOPS: '8000000' })
     expect((await outcome(prepare(as))).code).toBe('ALLOWED')
     expect((await outcome(prepare(as))).code).toBe('SPONSOR_BUDGET_REACHED')
     // A budget below one cap sponsors nothing.
@@ -504,7 +505,7 @@ describe('the budget commits what a call may cost', () => {
     expect((await outcome(prepare(small.as))).code).toBe(
       'SPONSOR_BUDGET_REACHED'
     )
-    expect((await rows(t))[0]!.feeStroops).toBe('2000100')
+    expect((await rows(t))[0]!.feeStroops).toBe('7000100')
   })
 })
 
@@ -668,12 +669,29 @@ describe('readiness fails closed', () => {
     const r = await t.action(internal.sponsor.checkReadiness, {})
     expect(r).toMatchObject({ ready: true, failed: [] })
     expect(r?.warnings).toEqual(['no_confirmed_call_yet'])
-    expect(node.simulated).toEqual(['config'])
+    expect(node.simulated).toEqual(['config', 'deploy'])
     expect(node.sent).toEqual([])
     const row = await t.query(internal.sponsorStore.readiness, {
       service: 'sponsor',
     })
     expect(row?.ready).toBe(true)
+  })
+
+  it("a new account's deploy over its fee cap, or refused: a warning, and calls for readers with an account go on", async () => {
+    const { t, as } = await setup()
+    node.simFee = Number(DEPLOY_RESOURCE_FEE_CAP)
+    const at = await t.action(internal.sponsor.checkReadiness, {})
+    expect(at?.warnings).toEqual(['no_confirmed_call_yet'])
+    node.simFee = Number(DEPLOY_RESOURCE_FEE_CAP) + 1
+    const over = await t.action(internal.sponsor.checkReadiness, {})
+    expect(over).toMatchObject({ ready: true, failed: [] })
+    expect(over?.warnings).toContain('deploy_fee_over_cap')
+    expect((await outcome(prepare(as))).code).toBe('ALLOWED')
+    node.simError = 'HostError: Error(Storage, MissingValue)'
+    const refused = await t.action(internal.sponsor.checkReadiness, {})
+    expect(refused).toMatchObject({ ready: true, failed: [] })
+    expect(refused?.warnings).toContain('deploy_not_simulated')
+    expect(node.sent).toEqual([])
   })
 
   it('a changed secret makes the next call check again', async () => {

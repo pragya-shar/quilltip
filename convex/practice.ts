@@ -59,7 +59,7 @@ import {
   xdr,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { ConvexError, v } from 'convex/values'
 import { api, internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
@@ -85,6 +85,7 @@ import { READINESS_TTL_MS, refuse } from './lib/sponsor/policy'
 import {
   knownNotLanded,
   lookupSent,
+  probeFee,
   sendAsSource,
   type SendHooks,
 } from './lib/sponsor/run'
@@ -109,6 +110,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_NOT_RENEWABLE',
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
+  'PRACTICE_ACCOUNT_FEE',
   'PRACTICE_ACCOUNT_WAITING',
   'PRACTICE_ACCOUNT_IN_USE',
   'PRACTICE_RETRY_LATER',
@@ -146,6 +148,7 @@ const CLIENT_CODES = new Set([
   'PRACTICE_NOT_RENEWABLE',
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
+  'PRACTICE_ACCOUNT_FEE',
   'PRACTICE_ACCOUNT_WAITING',
   'PRACTICE_ACCOUNT_IN_USE',
   'PRACTICE_RETRY_LATER',
@@ -319,6 +322,31 @@ function fingerprint(
     .digest('hex')
 }
 
+/** The first grant's call: the key may spend the whole gift, and only it. */
+function firstGrantOp(
+  cfg: Config,
+  g: {
+    reader: string
+    amount: bigint
+    devicePublicKey: string
+    validUntil: number | undefined
+  }
+): xdr.Operation {
+  const amount = nativeToScVal(g.amount, { type: 'i128' })
+  return Operation.invokeContractFunction({
+    contract: cfg.tabContractId,
+    function: 'grant_session',
+    args: [
+      new Address(cfg.treasuryPublicKey).toScVal(),
+      new Address(g.reader).toScVal(),
+      amount,
+      xdr.ScVal.scvBytes(Buffer.from(g.devicePublicKey, 'hex')),
+      nativeToScVal(g.validUntil, { type: 'u32' }),
+      amount,
+    ],
+  })
+}
+
 /**
  * The treasury's readiness. Never logs or returns the secret or anything
  * derived from it except the comparison's result.
@@ -360,6 +388,7 @@ async function checkTreasury(
   if (alerts.unexplained > 0) failed.push('unexplained_grant')
   if (alerts.unindexed > 0) failed.push('grant_not_indexed')
   const net = rpcServer(chain.rpcUrl)
+  let latestLedger = 0
   const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
   if (!price) failed.push('price_unavailable')
   try {
@@ -428,6 +457,7 @@ async function checkTreasury(
       .setTimeout(60)
       .build()
     const sim = await net.simulateTransaction(tx)
+    latestLedger = sim.latestLedger
     const retval = rpc.Api.isSimulationError(sim)
       ? undefined
       : (sim as rpc.Api.SimulateTransactionSuccessResponse).result?.retval
@@ -499,6 +529,25 @@ async function checkTreasury(
     }
   } catch {
     failed.push('grant_limits_unreadable')
+  }
+  // A first grant to a reader nobody is, simulated and never sent: over its
+  // fee cap, or refused, stops the offer (`FIRST_TIP_STOPS`), not the grants
+  // of readers who started.
+  if (failed.length === 0 && price) {
+    const fee = await probeFee(
+      net,
+      chain.passphrase,
+      key,
+      firstGrantOp(cfg, {
+        reader: StrKey.encodeContract(randomBytes(32)),
+        amount: tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct),
+        devicePublicKey: randomBytes(32).toString('hex'),
+        validUntil: latestLedger + cfg.keyDays * DAY_LEDGERS,
+      }),
+      GRANT_FEE_CAP
+    )
+    if (fee === 'over_cap') warnings.push('grant_fee_over_cap')
+    if (fee === 'not_simulated') warnings.push('grant_not_simulated')
   }
   const last = await ctx.runQuery(internal.practiceStore.lastGoodGrant, {})
   if (last === null) warnings.push('no_confirmed_grant_yet')
@@ -966,31 +1015,21 @@ async function sendGrant(
         `Treasury balance ${balance} is below the floor ${cfg.minTreasury}.`
       )
     }
-    const i128 = (n: bigint) => nativeToScVal(n, { type: 'i128' })
-    const funder = new Address(treasury.publicKey()).toScVal()
-    const readerVal = new Address(reader).toScVal()
     const op =
       g.kind === 'session'
-        ? Operation.invokeContractFunction({
-            contract: cfg.tabContractId,
-            function: 'grant_session',
-            args: [
-              funder,
-              readerVal,
-              i128(amount),
-              xdr.ScVal.scvBytes(Buffer.from(g.devicePublicKey, 'hex')),
-              nativeToScVal(validUntil, { type: 'u32' }),
-              // The key may spend the whole gift, and only the gift.
-              i128(amount),
-            ],
+        ? firstGrantOp(cfg, {
+            reader,
+            amount,
+            devicePublicKey: g.devicePublicKey,
+            validUntil,
           })
         : Operation.invokeContractFunction({
             contract: cfg.tabContractId,
             function: 'grant_gift',
             args: [
-              funder,
-              readerVal,
-              i128(amount),
+              new Address(treasury.publicKey()).toScVal(),
+              new Address(reader).toScVal(),
+              nativeToScVal(amount, { type: 'i128' }),
               giftKeyVal(raiseKeyId, device, validUntil),
             ],
           })
@@ -1205,7 +1244,11 @@ export const sendWhenDeployed = internalAction({
       if (!r) return
       if (r.gone) return void (await fail('PRACTICE_NOT_PASSKEY'))
       // A deploy that failed: closed now, not after the whole wait.
-      if (r.failed) return void (await fail('PRACTICE_ACCOUNT_FAILED'))
+      if (r.failed) {
+        return void (await fail(
+          r.feeOverCap ? 'PRACTICE_ACCOUNT_FEE' : 'PRACTICE_ACCOUNT_FAILED'
+        ))
+      }
       if (!r.deployed) {
         if (args.attempt >= DEPLOY_WAIT_CHECKS) {
           return void (await fail('PRACTICE_DEPLOY_WAIT'))

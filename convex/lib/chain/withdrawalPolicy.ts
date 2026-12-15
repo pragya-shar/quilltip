@@ -2,8 +2,14 @@ import type { Doc } from '../../_generated/dataModel'
 import type { QueryCtx } from '../../_generated/server'
 import type { ChainEnv } from './env'
 
-/** Sampled claim simulation: 8,156 stroops, with 11,844 stroops of margin. */
-export const CLAIM_ENVELOPE_CEILING = BigInt(20_000)
+/**
+ * The most a claim's envelope may cost, in stroops. Simulated on testnet on
+ * 15 December 2026: 105,354 to a wallet and 524,548 to a passkey account
+ * (which gets a new balance entry), nearly all rent, plus the inclusion fee.
+ * Rent follows the size of the network's live contract state, so the ceiling
+ * leaves room for the rate at that state's target size.
+ */
+export const CLAIM_ENVELOPE_CEILING = BigInt(1_500_000)
 export const CLAIM_INCLUSION_FEE = '1000'
 export const CLAIM_ENVELOPE_SECONDS = 60
 /** Leave a ledger's worth of time for authorization and submission. */

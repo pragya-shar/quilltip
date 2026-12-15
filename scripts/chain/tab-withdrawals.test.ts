@@ -874,12 +874,12 @@ describe('server withdrawals', () => {
     const f = await fixture()
     const rpc = fakeRpc(f.t)
     const low = await f.request()
-    rpc.setBalance(BigInt(500_019_999))
+    rpc.setBalance(BigInt(501_499_999))
     await f.run()
     expect((await f.status(low.jobId)).reason).toBe('source_balance')
     expect(rpc.account).not.toHaveBeenCalled()
     rpc.setBalance(BigInt(900_000_000))
-    rpc.setFee(BigInt(19_001))
+    rpc.setFee(BigInt(1_499_001))
     const highFee = await f.request()
     await f.run()
     expect((await f.status(highFee.jobId)).reason).toBe('fee_ceiling')
@@ -942,7 +942,7 @@ describe('server withdrawals', () => {
     expect(await f.allowance()).toEqual({
       allowanceGranted: 1,
       unitsUsed: 1,
-      envelopeCeilingStroops: '20000',
+      envelopeCeilingStroops: '1500000',
     })
   })
 
