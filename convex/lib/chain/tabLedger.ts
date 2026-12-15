@@ -358,16 +358,25 @@ export async function currentLedgerEstimate(
 // ---------------------------------------------------------------------------
 // Lookups
 
+/**
+ * A reader's account in one balance contract and chain epoch, by that exact
+ * key. A reader can hold an account in each, so the caller always names the
+ * contract, from the event, the settlement or the request it works for. There
+ * is no default here: a caller that forgets the contract does not compile.
+ */
 export async function tabAccountForReader(
   ctx: QueryCtx,
-  readerAddress: string,
-  chainEpoch: string
+  of: { readerAddress: string; tabContractId: string; chainEpoch: string }
 ): Promise<Doc<'tabAccounts'> | null> {
-  const rows = await ctx.db
+  return ctx.db
     .query('tabAccounts')
-    .withIndex('by_reader', (q) => q.eq('readerAddress', readerAddress))
-    .take(20)
-  return rows.find((row) => row.chainEpoch === chainEpoch) ?? null
+    .withIndex('by_reader_contract', (q) =>
+      q
+        .eq('readerAddress', of.readerAddress)
+        .eq('tabContractId', of.tabContractId)
+        .eq('chainEpoch', of.chainEpoch)
+    )
+    .first()
 }
 
 export async function tabKey(
@@ -539,11 +548,11 @@ export async function checkTabTip(
     tabError('TAB_READER_UNVERIFIED', 'Verify your Stellar wallet first.')
   }
 
-  const account = await tabAccountForReader(
-    ctx,
+  const account = await tabAccountForReader(ctx, {
     readerAddress,
-    chain.chainEpoch
-  )
+    tabContractId: chain.tabContractId,
+    chainEpoch: chain.chainEpoch,
+  })
   if (!account || account.userId !== user._id) {
     tabError('TAB_NO_ACCOUNT', 'Open a tab first.')
   }

@@ -811,6 +811,7 @@ async function grantSteps(
     ...(g.kind === 'key' && g.renewOnly ? { renewOnly: true } : {}),
     ...(g.sessionId ? { sessionId: g.sessionId } : {}),
     passphrase: chain.passphrase,
+    tabContractId: cfg.tabContractId,
     chainEpoch: chain.chainEpoch,
     dailyBudgetStroops: cfg.dailyBudgetStroops.toString(),
     totalBudgetStroops: cfg.totalBudgetStroops.toString(),

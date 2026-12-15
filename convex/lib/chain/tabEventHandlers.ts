@@ -25,7 +25,7 @@
  *   (`releaseIncludedReserves`); the late event then neither debits nor
  *   releases again.
  */
-import { matchPracticeGrant } from './practiceMatch'
+import { holdsPracticeMoney, matchPracticeGrant } from './practiceMatch'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
@@ -56,6 +56,7 @@ import {
   uniqueVerifiedUser,
   updateKeySettleBy,
 } from './tabLedger'
+import { listedBalanceContract } from './tokens'
 
 type Data = Record<string, unknown>
 
@@ -111,8 +112,22 @@ function passphrase(): string {
   return readChainEnv().passphrase
 }
 
+/** The reader's account in the contract and epoch the stored event names. */
+function accountOfEvent(
+  ctx: MutationCtx,
+  doc: Doc<'chainEvents'>,
+  readerAddress: string
+): Promise<Doc<'tabAccounts'> | null> {
+  return tabAccountForReader(ctx, {
+    readerAddress,
+    tabContractId: doc.contractId,
+    chainEpoch: doc.chainEpoch,
+  })
+}
+
 /**
- * The reader's tab account in the event's epoch. `Deposited` and
+ * The reader's account in the event's own balance contract and epoch. An
+ * event never reaches an account of another contract. `Deposited` and
  * `KeyRegistered` (the events of `open_session`) create it for a reader whose
  * address exactly one user verified; other events never create one.
  */
@@ -122,7 +137,7 @@ async function accountFor(
   reader: string,
   create: boolean
 ): Promise<Doc<'tabAccounts'> | null> {
-  const existing = await tabAccountForReader(ctx, reader, event.doc.chainEpoch)
+  const existing = await accountOfEvent(ctx, event.doc, reader)
   if (existing || !create) return existing
   const user = await uniqueVerifiedUser(ctx, reader, passphrase())
   if (!user) return null
@@ -413,9 +428,7 @@ const keyRegistered: ChainEventHandler = async (ctx, event) => {
       pendingKeys: account.pendingKeys.filter((k) => k.publicKey !== publicKey),
       updatedAt: event.now,
     })
-  } else if (
-    !(await practiceGrantKey(ctx, reader, publicKey, event.doc.txHash))
-  ) {
+  } else if (!(await practiceGrantKey(ctx, event, reader, publicKey))) {
     // The app declares every key before the reader registers it. A practice
     // grant registers its device key in the grant's own transaction, so its
     // grant row declares it.
@@ -430,21 +443,23 @@ const keyRegistered: ChainEventHandler = async (ctx, event) => {
 
 /**
  * Whether a registered key is the device key of this deployment's practice
- * grant: a `practiceGrants` row with the event's transaction hash, for the
- * same reader and the same device public key. The treasury's
- * `grant_session` or `grant_gift` registers that key itself, so the client
- * never declares it in `pendingKeys`.
+ * grant: an event of the contract the treasury grants on, with a
+ * `practiceGrants` row of its transaction hash, for the same reader and the
+ * same device public key. The treasury's `grant_session` or `grant_gift`
+ * registers that key itself, so the client never declares it in
+ * `pendingKeys`.
  */
 async function practiceGrantKey(
   ctx: Parameters<ChainEventHandler>[0],
+  event: Parameters<ChainEventHandler>[1],
   reader: string,
-  publicKey: string,
-  txHash: string
+  publicKey: string
 ): Promise<boolean> {
+  if (!holdsPracticeMoney(event.doc.contractId)) return false
   const key = publicKey.toLowerCase()
   const rows = ctx.db
     .query('practiceGrants')
-    .withIndex('by_tx_hash', (q) => q.eq('txHash', txHash))
+    .withIndex('by_tx_hash', (q) => q.eq('txHash', event.doc.txHash))
   for await (const row of rows) {
     if (row.reader === reader && row.devicePublicKey?.toLowerCase() === key) {
       return true
@@ -778,6 +793,7 @@ async function checkGrant(
     reader,
     amount,
     ...(keyId !== undefined ? { keyId } : {}),
+    contractId: event.doc.contractId,
     now: event.now,
   })
 }
@@ -913,7 +929,9 @@ const voucherSkipped: ChainEventHandler = async (ctx, event) => {
 const claimed: ChainEventHandler = async (ctx, event) => {
   const recipient = address(event.doc.topics[1], 'recipient')
   const amount = int(data(event).amount, 'amount')
-  const token = readChainEnv().tokenContractId
+  // The token of the contract that paid, never of another one the settings
+  // name: the amount is in that token's base units.
+  const token = listedBalanceContract(event.doc.contractId)?.tokenContractId
   if (!token) return 'pending'
   // A relink after dispatch changes neither the destination nor the writer
   // credited for this exact transaction.
@@ -1013,7 +1031,7 @@ export async function fenceEventAccount(
 ): Promise<string | null> {
   const reader = accountReader(doc)
   if (!reader) return null
-  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  const account = await accountOfEvent(ctx, doc, reader)
   if (!account) return null
   await fence(ctx, account, reason, now)
   return reader
@@ -1035,7 +1053,7 @@ export async function fenceForRetry(
 ): Promise<string | null> {
   const reader = accountReader(doc)
   if (!reader) return null
-  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  const account = await accountOfEvent(ctx, doc, reader)
   if (!account) return null
   if (account.orderFence) {
     const { since, reason, autoRunUntil, autoRunStart } = account.orderFence
@@ -1116,7 +1134,7 @@ export async function handledAfter(
 ): Promise<boolean> {
   const reader = accountReader(doc)
   if (!reader) return false
-  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  const account = await accountOfEvent(ctx, doc, reader)
   const latest = account && recordedEventId(account)
   return latest != null && doc.eventId < latest
 }
@@ -1137,7 +1155,7 @@ export async function afterTabEvent(
 ): Promise<void> {
   const reader = accountReader(doc)
   if (!reader) return
-  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  const account = await accountOfEvent(ctx, doc, reader)
   if (!account) return
   if (result === 'error') await fence(ctx, account, 'handler_error', now)
   else if (outOfOrder) await fence(ctx, account, 'out_of_order', now)

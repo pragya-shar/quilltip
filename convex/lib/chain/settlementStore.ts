@@ -5,7 +5,7 @@
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
-import type { ChainEnv } from './env'
+import { readChainEnv, type ChainEnv } from './env'
 import type {
   OpenSettlement,
   PreparedSubmission,
@@ -382,6 +382,24 @@ async function release(
 }
 
 /**
+ * The balance contract of a settlement. A row recorded before it named its
+ * contract takes it from its own vouchers, which always name theirs: the
+ * setting may name another contract since. The setting counts only when none
+ * of them exists any more.
+ */
+async function contractOfSettlement(
+  ctx: MutationCtx,
+  settlement: Doc<'tabSettlements'>
+): Promise<string | null> {
+  if (settlement.tabContractId) return settlement.tabContractId
+  for (const id of settlement.voucherIds) {
+    const voucher = await ctx.db.get(id)
+    if (voucher) return voucher.tabContractId
+  }
+  return readChainEnv().tabContractId
+}
+
+/**
  * Applies a settlement's result and releases its pairs. A `CONFIRMED` result
  * applies each `TabSettled` and `VoucherSkipped` outcome to its pair; the
  * indexer applies the same events again idempotently and debits the balance.
@@ -414,12 +432,15 @@ export async function finishSettlement(
   let skipped = 0
   /** Pairs of this settlement that an outcome named. */
   const answered = new Set<string>()
+  const tabContractId = await contractOfSettlement(ctx, settlement)
   for (const o of result.outcomes) {
-    const account = await tabAccountForReader(
-      ctx,
-      o.reader,
-      settlement.chainEpoch
-    )
+    const account = tabContractId
+      ? await tabAccountForReader(ctx, {
+          readerAddress: o.reader,
+          tabContractId,
+          chainEpoch: settlement.chainEpoch,
+        })
+      : null
     const voucher = account
       ? await tabVoucher(ctx, account._id, o.keyId, o.writer)
       : null

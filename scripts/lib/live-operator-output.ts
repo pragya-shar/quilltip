@@ -453,6 +453,11 @@ const NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {
   ],
   'chain/tabReconcile:run': ['marksRead', 'pairsRead'],
   'chain/tabReconcile:runApply': ['marksRead', 'pairsRead'],
+  'chain/tabReconcile:countAccountContracts': [
+    'tabContract',
+    'otherContract',
+    'truncated',
+  ],
 }
 
 const LIST_FIELDS: Readonly<Record<string, readonly string[]>> = {
