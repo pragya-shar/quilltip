@@ -13,6 +13,7 @@ import {
 } from './helpers/systemAudit'
 import { passkeysOffered } from './helpers/webAuthn'
 import { WRITER } from './fixtures/write/fake-stellar'
+import { useWideType } from './fixtures/write/wide-type'
 import {
   GOAL,
   desk,
@@ -3096,17 +3097,22 @@ test.describe('publishing', () => {
     ],
   ]
 
-  for (const text of ['100%', '200%'])
-    test(`the collectible says where it is, and no state moves the sheet, at ${text} text`, async ({
+  for (const [text, wide, width] of ['100%', '200%'].flatMap((text) =>
+    [false, true].flatMap((wide) =>
+      [320, 360].map((width) => [text, wide, width] as const)
+    )
+  ))
+    test(`the collectible says where it is, and no state moves the sheet, at ${text} text${wide ? ' in a wide font' : ''}, ${width} px wide`, async ({
       context,
       page,
     }) => {
       await signIn(context, 'u1')
-      await page.setViewportSize({ width: 320, height: 568 })
+      await page.setViewportSize({ width, height: 568 })
       await holdRead(DESK_STATUS, true)
       await holdRead(MINT_PROGRESS, true)
       const id = await putCollectible({})
       const { details, note } = await openCollectible(page)
+      if (wide) await useWideType(page)
       await page.evaluate((size) => {
         document.documentElement.style.fontSize = size
       }, text)
@@ -3122,7 +3128,27 @@ test.describe('publishing', () => {
         await putCollectible(seed, id)
         await expect(note.locator('p'), state).toHaveText(lines)
         expect(await sheetSize(details), state).toEqual(size)
+        // Every line inside the sheet, and only the holder's cut short.
+        expect(
+          await note.evaluate((row) => {
+            const sheet = row
+              .closest('.qt-modal__panel')!
+              .getBoundingClientRect()
+            return [...row.querySelectorAll('p')]
+              .filter((line) => {
+                const box = line.getBoundingClientRect()
+                const cut =
+                  line.scrollWidth > line.clientWidth + 1 &&
+                  !line.classList.contains('qt-write-details__holder')
+                return cut || box.left < sheet.left || box.right > sheet.right
+              })
+              .map((line) => line.textContent)
+          }),
+          state
+        ).toEqual([])
       }
+      const page320 = await horizontalOverflow(page)
+      expect(page320.scrollWidth).toBeLessThanOrEqual(page320.width)
       expect(await heights.jsonValue()).toEqual([size.height])
       // The longest name is cut on its one line; the address stays whole.
       const holder = note.locator('p').first()
