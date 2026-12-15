@@ -33,6 +33,7 @@ import {
   type NftVerification,
 } from './nftEvents'
 import { verifiedStellarAddress } from '../walletVerification'
+import { closeIndexedAutoMint } from './mintJobs'
 
 /** States from which chain evidence may resolve a submission. */
 const RESOLVABLE: readonly string[] = ['PREPARED', 'SUBMITTED', 'EXPIRED']
@@ -244,6 +245,9 @@ export async function applyMintedEvent(
       chainArticleKey: facts.articleKey,
       minterAddress: facts.author,
       totalAtMintBaseUnits: facts.totalAtMint,
+      ...(facts.tabTotal === undefined
+        ? {}
+        : { tabTotalAtMintBaseUnits: facts.tabTotal }),
       mintEventId: ev.eventId,
       mintLedger: ev.ledger,
       ownerEventId: ev.eventId,
@@ -262,6 +266,7 @@ export async function applyMintedEvent(
     // Transfers stored before the mint row existed wait as `pending`.
     await applyWaitingTransfers(ctx, nft, ev)
   }
+  await closeIndexedAutoMint(ctx, nft, ev.now)
   await resolveNftSubmissionsFromEvent(ctx, {
     nftKey: mintNftKey(ev.contractId, facts.articleKey),
     facts,
@@ -545,6 +550,7 @@ const factsValidator = v.union(
     author: v.string(),
     tokenId: v.number(),
     totalAtMint: v.string(),
+    tabTotal: v.optional(v.string()),
   }),
   v.object({
     name: v.literal(NFT_TRANSFER_EVENT),

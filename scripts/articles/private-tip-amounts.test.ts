@@ -419,6 +419,7 @@ async function addLegacyNft(
       tipThreshold: 1000,
       totalTipsAtMint: 1500,
       totalAtMintBaseUnits: '530000000',
+      tabTotalAtMintBaseUnits: '270000000',
       mintedAt: 1,
       updatedAt: 1,
     })
@@ -434,6 +435,7 @@ const NFT_AMOUNT_KEYS = [
   'totalTips',
   'totalTipsAtMint',
   'totalAtMintBaseUnits',
+  'tabTotalAtMintBaseUnits',
   'dollars',
 ]
 
