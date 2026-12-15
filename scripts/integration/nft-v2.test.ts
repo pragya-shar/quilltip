@@ -683,13 +683,14 @@ describe('mint_eligible after an upgrade from the deployed NFT code', () => {
       total_at_mint: coreTotal,
       tab_total: tabTotal,
     })
-    // The deployed event decoder reads the event and ignores `tab_total`.
+    // The event decoder reads both totals of the event.
     expect(decodedNftEventFacts(minted[0]!)).toEqual({
       name: 'article_nft_minted',
       articleKey: Buffer.from(articleTwo).toString('hex'),
       author: author.publicKey(),
       tokenId: 1,
       totalAtMint: coreTotal.toString(),
+      tabTotal: tabTotal.toString(),
     })
     // Replay, by either path.
     await expectContractError(mintEligible(minter, articleTwo, tabTotal), 71)
