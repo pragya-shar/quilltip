@@ -2063,7 +2063,12 @@ describe('the treasury readiness fails closed', () => {
     const r = await t.action(internal.practice.checkReadiness, {})
     expect(r).toMatchObject({ ready: true, failed: [] })
     expect(r?.warnings).toEqual(['no_confirmed_grant_yet'])
-    expect(node.simulated).toEqual(['has_role', 'config', 'grant_limits'])
+    expect(node.simulated).toEqual([
+      'has_role',
+      'config',
+      'grant_limits',
+      'grant_session',
+    ])
     expect(node.sent).toEqual([])
     await t.mutation(internal.sponsorStore.recordReadiness, {
       service: 'sponsor',
@@ -2354,6 +2359,46 @@ describe('the signed-out offer', () => {
     const { t: t2 } = await ready({ PRACTICE_GIFT_CENTS: '250' })
     expect(await offer(t2)).toEqual({ mode: 'grant', giftCents: 250 })
   })
+
+  it('a first grant over its fee cap at the last check: ready for readers who started, no offer; at the cap: grant', async () => {
+    const { t } = await ready()
+    node.grantSimFee = Number(GRANT_FEE_CAP) + 1
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true, failed: [] })
+    expect(r?.warnings).toContain('grant_fee_over_cap')
+    expect(await offer(t)).toEqual(NONE)
+    expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(false)
+    node.grantSimFee = Number(GRANT_FEE_CAP)
+    await t.action(internal.practice.checkReadiness, {})
+    expect((await offer(t)).mode).toBe('grant')
+    expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(true)
+    expect(node.sent).toEqual([])
+  })
+
+  it('a first grant the Tab refuses to simulate: no offer', async () => {
+    const { t } = await ready()
+    node.tabRefuses = { code: 54 }
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.warnings).toContain('grant_not_simulated')
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it.each(['deploy_fee_over_cap', 'deploy_not_simulated'])(
+    "the sponsor's %s: no offer, and no first tip with a passkey",
+    async (warning) => {
+      const { t } = await ready()
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query('signerReadiness').collect()).find(
+          (r) => r.service === 'sponsor'
+        )!
+        await ctx.db.patch(row._id, { warnings: [warning] })
+      })
+      expect(await offer(t)).toEqual(NONE)
+      expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(
+        false
+      )
+    }
+  )
 
   it.each([
     ['grants off', { PRACTICE_GRANTS_ENABLED: 'false' }],

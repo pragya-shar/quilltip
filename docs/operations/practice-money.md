@@ -179,8 +179,9 @@ first grant would pass the checks that do not depend on the reader:
   passkey registration is open (`passkeys.isRegistrationOpen`), and
   `TAB_PRE_GRANT_WASM` is not set;
 - the sponsor's and the practice treasury's readiness rows are both ready
-  (what `sponsorStore.passkeyTipAvailable` requires), and the gift is not
-  below the Tab's minimum deposit;
+  (what `sponsorStore.passkeyTipAvailable` requires), neither has a warning
+  that stops a first tip (below), and the gift is not below the Tab's minimum
+  deposit;
 - no practice alert is open;
 - there is a current price, and room for one gift in today's budget, the
   total budget and one reader's daily cap;
@@ -190,6 +191,24 @@ Otherwise it answers `{ mode: 'none', giftCents: null }`. Of the Tab's
 readiness, the offer and the first grant read only `settlement_off`, from
 the setting on every call. The Tab's other readiness causes (its cached
 state, the settler, the acceptor) are checked by the tip itself.
+
+### The fee caps in readiness
+
+Each readiness check simulates, and never sends, what a newcomer's first tip
+needs: the sponsor's check a new account's deploy, the treasury's check a
+first `grant_session`. Four warnings stop the offer and
+`passkeyTipAvailable`:
+
+- `deploy_fee_over_cap`, `grant_fee_over_cap`: the simulated fee is over
+  `DEPLOY_RESOURCE_FEE_CAP` or `GRANT_FEE_CAP`;
+- `deploy_not_simulated`, `grant_not_simulated`: the network refused the call
+  or did not answer.
+
+They are warnings, not failures: calls and key renewals for readers who have
+an account go on. The checks run every 10 minutes, so a fee that crosses its
+cap between two checks is seen at the next one. Nearly all of these fees is
+rent, which the network prices by the size of its live contract state: when a
+fee nears its cap, the cap is raised in code and deployed.
 
 ### When the offer says `grant` and the first grant still refuses
 
