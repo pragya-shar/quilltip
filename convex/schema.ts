@@ -653,6 +653,11 @@ export default defineSchema({
      * this, not the v1 `availableBalanceCents` (earned minus withdrawn).
      */
     tabCollectedCents: v.optional(v.number()),
+    /**
+     * The parts of `tabCollectedCents` by token contract, as
+     * `tabEarnedCentsByToken` is of `tabEarnedCents`.
+     */
+    tabCollectedCentsByToken: v.optional(v.record(v.string(), v.number())),
     /** Collected base units matched against settled ones, per token. */
     tabMatchedBaseUnits: v.optional(v.record(v.string(), v.string())),
     /** Collected base units seen before the settlement that funded them. */

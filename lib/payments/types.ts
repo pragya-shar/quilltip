@@ -292,7 +292,7 @@ export type ActivityItem = {
   kept?: true
   txHash: string | null
   /** The exact token amounts, for the detail view. */
-  exact: { token: 'XLM'; gross: string; net: string } | null
+  exact: { token: 'XLM' | 'USDC'; gross: string; net: string } | null
 }
 
 export type ActivityView = {

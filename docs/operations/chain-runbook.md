@@ -737,6 +737,72 @@ sets the amount to that sum and writes a `tabClaimCorrections` row for
 each change. The Tab contract keeps no total of past claims, only what is
 still claimable, so the records are the reference.
 
+Collected and settled cents are kept per token beside their totals, so a
+claim moves the cents of its own token only. `tabEarnedCentsByToken` and
+`tabCollectedCentsByToken` name the cents of the tokens other than the token
+of the deployment's own balance contract (`TAB_CONTRACT_ID`). Every other cent
+of the totals is of that token, also one from before the split, so a
+deployment with one balance contract has neither field and needs no data step.
+
+A correction rebuilds the cents of the corrected token only. With more than one
+balance contract, `balanceBackfill:start` recounts every token of a writer. It
+changes nothing for a writer with settled tips in another token and no cents
+named for it, and ends with one log line, `EARNINGS_RECOUNT_NEEDS_REBUILD`,
+that gives their number. If it is above 0, rebuild the lifetime totals and run
+it again. The line is a diagnostic. It is not a gate and it proves nothing: a
+row it does not name can still hold cents under the wrong token.
+
+Cents of a second token and the part that names them always move in the same
+mutation. Only rows from before the first list can hold such cents with no part.
+So before `BALANCE_CONTRACTS` is set on a deployment for the first time, count
+the earnings rows that already name another token:
+
+```bash
+bunx convex run balanceBackfill:otherTokenRows '{}'
+```
+
+`withUnits` is the number of rows with units of another token in balance tips,
+and `withZeroOnly` the number of rows that name one at zero alone.
+`withUnitsRows` and `withZeroOnlyRows` give the ids of the first 20
+`authorEarnings` rows of each kind. `NO_PRIMARY_TOKEN` means that the deployment
+has no `TAB_CONTRACT_ID`, and then no list is valid.
+
+Set the list only if both counts are 0. This gate holds once, before the first
+list. After a list is set, the count is not a check, and a count above 0 is
+normal: a claim ahead of its settlement, a pending tip or a payment that rounds
+to 0 cents gives a row units of the second token and no part. The absent part
+is then right: it is 0 cents of that token.
+
+If either count is above 0 before the first list:
+
+1. Run the recount. It goes over every writer, so it needs no row id:
+
+   ```bash
+   bunx convex run balanceBackfill:start '{}'
+   ```
+
+   `NO_PRIMARY_TOKEN` means that it recounted nothing. Set `TAB_CONTRACT_ID`
+   first.
+
+2. Wait until no `balanceBackfill` function is scheduled any more. A run in
+   progress when `TAB_CONTRACT_ID` is removed stops with the log line
+   `EARNINGS_RECOUNT_STOPPED`. Start it again once the setting is back: a
+   recount writes the same values again.
+3. Count again. Set the list only if both are 0. If either is above 0, read on.
+
+The recount removes a token with no collected units from
+`tabMatchedBaseUnits`, `tabAheadBaseUnits` and `tabCollectedAppliedBaseUnits`.
+A row that the second count still gives names another token in
+`tabSettledBaseUnits`, `collectedBaseUnits` or `pendingBaseUnits`, or its
+writer has no tab tip. No recount clears that row. Do not set the list: read
+the row by its id, and find the tip or claim that the units are from.
+
+`earningsTotalsBackfill:dryRun` compares the earned split of a row only, and
+`balanceBackfill:start` has no dry run.
+
+The token of the deployment's own balance contract is fixed: a change needs a
+new deployment, or a migration that is built for it.
+
 ## Tab activity not accepted here
 
 `/ops/chain` shows a count above 0 under "Tab activity not accepted here",
