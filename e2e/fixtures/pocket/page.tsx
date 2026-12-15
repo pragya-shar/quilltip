@@ -17,6 +17,10 @@ import {
   type MoneyActPhase,
   type PocketSource,
 } from '../../../lib/pocket/source'
+import { useSayThanks, useThanks } from '../../../hooks/payments/useThanks'
+import { useSupporterNumber } from '../../../hooks/payments/useSupporterNumber'
+import { paymentsStore } from '../../../lib/payments/store'
+import { tipCounts } from '../../../lib/payments/tipCounts'
 import type {
   ActivityItem,
   ActivityView,
@@ -38,6 +42,7 @@ import { ArticleStandIn } from './ArticleStandIn'
 import { ElsewherePage } from './ElsewherePage'
 import { TodayStandIn } from './TodayStandIn'
 import { withdrawalFixture } from './withdrawal'
+import { holdReceipts } from './convex-react'
 
 // The balance inside the real application shell, on the money layer's own
 // fake scenarios (./scenarios), with no backend: what
@@ -54,6 +59,21 @@ import { withdrawalFixture } from './withdrawal'
 //   ?writer-converted, ?unwired  see below
 //   ?passkey    the account is a passkey account (no wallet can fund it);
 //               ?passkey=loading: the account kind has not answered yet
+//   ?writer=    the name of the writer of every tip sent (Wen Hsu); empty:
+//               a writer whose account is gone
+//   ?supporter= the reader's supporter number (./convex-react)
+//   ?thanks=    none (default: nothing is thanked yet, a tap says it),
+//               said (every tip that counts is thanked), loading, held
+//               (said, once `answerThanksRead()` is called), error (the
+//               read failed), or a refusal of the tap: fail, or a code of
+//               `thanks.say`. `thanksSaid` is what was sent; ?thanks=slow
+//               holds the tap until `answerThanks()`. `thankNow(id)`: the
+//               writer of a tip sent thanks it now.
+//               ./convex-react answers for the server.
+//   ?receipt=held  a receipt's own read of its thanks has no answer until
+//               `answerThanksRead()`; the lists' reads have theirs
+//   ?hold=reader  the tips sent stay loading until `answerReader()`
+//   ?tips       Today's row for the tips a writer has not seen, at /
 //   ?open=      a declared sheet to open on load (withdraw, add-money), as a
 //               later caller might, whatever the balance offers
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
@@ -71,6 +91,10 @@ const auth = (params.get('auth') ?? 'signed-in') as BalanceReading['auth']
 // unless this visit is signed out (?held=no: signed out with no token).
 if (auth !== 'signed-out' || params.get('held') === 'yes')
   document.documentElement.setAttribute('data-session', 'held')
+// No deployment, so no session token: the store reads the pair from here.
+const session = auth === 'signed-in' ? 'person1|session1' : null
+paymentsStore.readSession = () => paymentsStore.setSession(session)
+paymentsStore.set({ auth, session })
 const actKind = params.get('act')
 
 const SERVER_KEY = 'pocket-fixture:server'
@@ -96,6 +120,44 @@ const NOW = Date.now()
 // converted at today's price: two decimals and the flag; the figure adds
 // the approximate mark.
 const base = scenario(name, NOW, role)
+// `?writer=`: as the server names a tip's writer (convex/activity.ts).
+const writerName = params.get('writer') ?? 'Wen Hsu'
+if (params.has('writer'))
+  base.reader = {
+    ...base.reader,
+    items: base.reader.items.map((item) => ({
+      ...item,
+      counterparty: writerName
+        ? { ...item.counterparty, name: writerName }
+        : { name: 'Writer', username: null },
+    })),
+  }
+holdReceipts(
+  [...base.reader.items, ...base.writer.items].map((item) => ({
+    id: item.id,
+    role: item.role,
+    writerName: item.role === 'reader' ? writerName || null : 'Theo Lund',
+    counted: tipCounts(item),
+  }))
+)
+let readerHeld = params.get('hold') === 'reader'
+const heldListeners = new Set<() => void>()
+const subscribeHeld = (listener: () => void) => {
+  heldListeners.add(listener)
+  return () => void heldListeners.delete(listener)
+}
+Object.assign(window, {
+  answerReader: () => {
+    readerHeld = false
+    heldListeners.forEach((listener) => listener())
+  },
+})
+const LOADING_TIPS: ActivityView = {
+  status: 'loading',
+  items: [],
+  canLoadMore: false,
+  loadMore: () => {},
+}
 const approx = (figure: Money | null): Money | null =>
   figure && {
     cents: figure.cents,
@@ -217,7 +279,9 @@ const source: PocketSource = {
       const extra = JSON.parse(server) as ActivityItem[]
       return { ...base, items: [...extra, ...base.items] }
     }, [base, server, side])
-    return usePaged(merged)
+    const held = useSyncExternalStore(subscribeHeld, () => readerHeld)
+    const paged = usePaged(merged)
+    return side === 'reader' && held ? LOADING_TIPS : paged
   },
   useAddMoney: () => {
     const act = useFakeAct(
@@ -231,6 +295,10 @@ const source: PocketSource = {
   useWithdraw: withdrawals.useWithdraw,
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
+  // The real hooks, over ./convex-react.
+  useSupporterNumber,
+  useThanks,
+  useSayThanks,
 }
 
 const reading: BalanceReading = {

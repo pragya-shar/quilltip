@@ -12,16 +12,24 @@ import { BalanceIcon } from '@/system/icons'
 import { useBalanceReading } from '@/shell/balance'
 import { POCKET } from '@/shell/navigation'
 import { openSignIn } from '@/shell/signIn'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import { usePocketSource } from '@/lib/pocket/source'
-import type { BalanceView, EarningsView } from '@/lib/pocket/types'
-import { activityLists } from './activityModel'
+import type {
+  ActivityView,
+  BalanceView,
+  EarningsView,
+} from '@/lib/pocket/types'
+import { activityLists, LOADING_ACTIVITY } from './activityModel'
 import { ActivitySection } from './ActivitySection'
 import { ago } from './copy'
 import { EarningsSection } from './EarningsSection'
 import { SpendableSection } from './SpendableSection'
 import { useNow } from '@/hooks/payments/useNow'
+import { useThanksWait } from '@/hooks/payments/useThanksWait'
+import { NO_THANKS } from '@/lib/payments/thanks'
+import { tipCounts } from '@/lib/payments/tipCounts'
+import { useOpenAt } from './openAt'
 import { PocketPlaceholder } from './PocketPlaceholder'
 import { usePracticeKeyRenewal } from './practiceRenewal'
 import { writerMemory } from './writerMemory'
@@ -108,6 +116,12 @@ function writerSignal(earnings: EarningsView): boolean | null {
   return earnings.isWriter ?? null
 }
 
+/** A source that reads no thanks. */
+const noThanks = () => NO_THANKS
+/** The tips of a list that can be thanked. */
+const countedIds = (view: ActivityView) =>
+  view.items.filter(tipCounts).map((item) => item.id)
+
 /**
  * The balance: what you can tip with, a writer's earnings kept apart, and
  * money activity with a receipt for each row. The same content in the
@@ -136,6 +150,28 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
   const reader = source.useActivity('reader')
   const writer = source.useActivity('writer')
   const now = useNow()
+  // One read for each list's tips, not one per row. The lists wait for it
+  // a moment, so a row is drawn once, with its thanks.
+  const useThanks = source.useThanks ?? noThanks
+  const thanks = {
+    reader: useThanks(countedIds(reader)),
+    writer: useThanks(countedIds(writer)),
+  }
+  const lists = activityLists(reader, writer)
+  const thanksReady = useThanksWait(
+    lists.status === 'ready',
+    thanks.reader.settled && thanks.writer.settled
+  )
+  const activity =
+    lists.status === 'ready' && !thanksReady ? LOADING_ACTIVITY : lists
+  const root = useRef<HTMLDivElement>(null)
+  useOpenAt(
+    writer.status === 'ready' &&
+      activity.status !== 'loading' &&
+      balance.status !== 'loading' &&
+      earnings.status !== 'loading',
+    root
+  )
   const open = orderOpen(
     balance,
     earnings,
@@ -199,7 +235,6 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
   const signal = writerSignal(earnings)
   if (signal !== null) writerMemory.set(owner, signal)
   const isWriter = signal ?? writerMemory.get(owner)
-  const activity = activityLists(reader, writer)
   const down =
     balance.status === 'unavailable' &&
     earnings.status === 'unavailable' &&
@@ -215,7 +250,7 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
     isWriter === true &&
     leadsWithEarnings(balance, earnings)
   return (
-    <div className="qt-pocket" data-writer={isWriter || undefined}>
+    <div className="qt-pocket" data-writer={isWriter || undefined} ref={root}>
       {down ? (
         <Notice
           tone="info"
@@ -281,7 +316,11 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
           ) : null}
         </>
       )}
-      <ActivitySection activity={activity} headingLevel={headingLevel} />
+      <ActivitySection
+        activity={activity}
+        thanks={thanks}
+        headingLevel={headingLevel}
+      />
       {/* Where the earnings show, the one testnet line sits under their
           97.5% (EarningsSection); otherwise here. */}
       {!answering && isWriter === true ? null : <TestnetNote />}

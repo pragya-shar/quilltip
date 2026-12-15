@@ -6,6 +6,10 @@
 
 @layer surfaces {
   .qt-pocket {
+    /* Holds the figures' hidden words: outside the body's scroller they would
+     * count as the sheet's own overflow, and it would scroll as one, its
+     * title and Close with it. */
+    position: relative;
     align-items: stretch;
     gap: var(--qt-space-8);
     min-width: 0;
@@ -186,6 +190,8 @@
     line-height: var(--qt-lh-ui-s);
     font-weight: var(--qt-weight-ui-strong);
     color: var(--qt-ink-2);
+    border-radius: var(--qt-radius-tag);
+    scroll-margin-block-start: var(--qt-space-2);
   }
   .qt-pocket__rows {
     margin: 0;
@@ -195,6 +201,34 @@
   }
   .qt-pocket__rows .qt-activity__main {
     min-width: 0;
+  }
+  .qt-pocket__rows .qt-activity__detail {
+    overflow-wrap: anywhere;
+  }
+  /* "Say thanks" sits on the row's last line, under the time, and takes no
+   * height of its own: its 44 px reach into the row's padding and the line
+   * above. The place is held before the state is known. */
+  .qt-pocket__rows .qt-activity__action {
+    display: flex;
+    justify-content: flex-end;
+    min-inline-size: 5rem;
+    min-block-size: 1.5rem;
+  }
+  .qt-pocket__rows .qt-pocket__thank {
+    margin-block: calc((1.5rem - var(--qt-hit)) / 2);
+    /* Its padding and border, so its words end where the amount does. */
+    margin-inline: calc(-1px - var(--qt-space-3));
+    font-size: var(--qt-text-ui-s);
+  }
+  .qt-pocket__thank[aria-disabled='true'] {
+    cursor: default;
+  }
+  .qt-pocket__thanked {
+    margin: 0;
+    color: var(--qt-ink-3);
+    font-size: var(--qt-text-ui-s);
+    line-height: 1.5rem;
+    font-weight: var(--qt-weight-ui-strong);
   }
   .qt-pocket__row-skeleton {
     display: flex;
@@ -230,10 +264,24 @@
   /* The Pocket's sheets */
   .qt-pocket__sheet,
   .qt-pocket__receipt {
+    /* Holds the hidden words said after "Say thanks": outside the body's
+     * scroller they would let the whole sheet scroll off the screen. */
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: var(--qt-space-4);
     min-width: 0;
+  }
+  /* On a sheet at the screen's foot a toast sits above the receipt's last
+   * line, the thanks button, so what it speaks of stays in sight. */
+  @media (width < 40rem), (height <= 30rem) {
+    .qt-modal:has(.qt-pocket__receipt > .qt-pocket__thank)
+      > .qt-toasts:not([data-place='top']) {
+      inset-block-end: calc(
+        var(--qt-safe-bottom) + var(--qt-control-h) + 2 * var(--qt-space-4) +
+          var(--qt-space-3)
+      );
+    }
   }
   .qt-pocket__unbuilt,
   .qt-pocket__act {
@@ -290,6 +338,8 @@
   }
   /* The receipt: a slip with ruled lines, label left and value right. */
   .qt-pocket__slip {
+    /* Holds the hidden words of its status region. */
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: var(--qt-space-4);
@@ -297,6 +347,17 @@
     border: 1px dashed var(--qt-line-strong);
     border-radius: var(--qt-radius-card);
     min-width: 0;
+  }
+  .qt-pocket__thanker {
+    min-height: calc(1em * var(--qt-lh-ui));
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  /* The supporter number and the writer's thanks read as one pair. */
+  .qt-supporter + .qt-pocket__thanker {
+    margin-block-start: calc(-1 * var(--qt-space-3));
   }
   .qt-pocket__facts {
     display: flex;

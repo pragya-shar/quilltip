@@ -28,14 +28,14 @@ function storage(items: Record<string, string>): Storage {
  * Runs the shell's pre-paint script, then Today's, as the page does, and
  * returns what Today reserved and whether the shell marked a session.
  */
-function runScripts(items: Record<string, string>) {
+function runScripts(items: Record<string, string>, cookie = '') {
   const attrs = new Map<string, string>()
   const root = {
     dataset: {} as Record<string, string>,
     setAttribute: (name: string, value: string) => attrs.set(name, value),
     getAttribute: (name: string) => attrs.get(name) ?? null,
   }
-  const document = { documentElement: root }
+  const document = { documentElement: root, cookie }
   const store = storage(items)
   new Function('localStorage', 'document', PRE_PAINT_SCRIPT)(store, document)
   new Function('localStorage', 'document', reserveScript(READING_PLACE_KEY))(
@@ -46,7 +46,7 @@ function runScripts(items: Record<string, string>) {
     sessionHeld: attrs.get('data-session') === 'held',
     reserved: {
       place: attrs.has('data-today-place'),
-      draft: attrs.has('data-today-draft'),
+      own: attrs.has('data-today-own'),
     },
   }
 }
@@ -62,7 +62,10 @@ const place = (over: object = {}) => ({
   ...over,
 })
 
-const cases: [string, Record<string, string>][] = [
+const LATEST = 'k57latest000000001'
+const held = { __convexAuthJWT_x: 't' }
+
+const cases: [string, Record<string, string>, string?][] = [
   ['nothing stored', {}],
   ['a started place', { [READING_PLACE_KEY]: JSON.stringify([place()]) }],
   [
@@ -131,24 +134,109 @@ const cases: [string, Record<string, string>][] = [
     { [ROWS_MEMORY_KEY]: '{"draft":true}', __convexAuthJWT_x: 't' },
   ],
   ['a session, no draft shown before', { __convexAuthJWT_x: 't' }],
+  [
+    'a remembered article with a session',
+    { [ROWS_MEMORY_KEY]: JSON.stringify({ latest: LATEST }), ...held },
+    'qt_opened=k57other0000000001',
+  ],
+  [
+    'a remembered article, signed out',
+    { [ROWS_MEMORY_KEY]: JSON.stringify({ latest: LATEST }) },
+  ],
+  [
+    'a remembered article opened since',
+    { [ROWS_MEMORY_KEY]: JSON.stringify({ latest: LATEST }), ...held },
+    `qt_opened=k57other0000000001,${LATEST}`,
+  ],
+  [
+    'a remembered article opened since, and a draft',
+    {
+      [ROWS_MEMORY_KEY]: JSON.stringify({ latest: LATEST, draft: true }),
+      ...held,
+    },
+    `qt_opened=${LATEST}`,
+  ],
+  [
+    'a remembered article another cookie names',
+    { [ROWS_MEMORY_KEY]: JSON.stringify({ latest: LATEST }), ...held },
+    `theme=${LATEST}; xqt_opened=${LATEST}; qt_opened=k57other0000000001`,
+  ],
+  [
+    'a remembered article inside a longer id',
+    { [ROWS_MEMORY_KEY]: JSON.stringify({ latest: LATEST }), ...held },
+    `qt_opened=${LATEST}0,0${LATEST}; qt_finished=x${LATEST}x`,
+  ],
+  [
+    'a remembered article encoded, after a broken entry',
+    { [ROWS_MEMORY_KEY]: JSON.stringify({ latest: LATEST }), ...held },
+    `qt_finished=%E0%A4%A,NOT-AN-ID,%6B${LATEST.slice(1)}`,
+  ],
+  [
+    'a remembered article past the twenty ids that are read',
+    { [ROWS_MEMORY_KEY]: JSON.stringify({ latest: LATEST }), ...held },
+    `qt_opened=${Array.from({ length: 20 }, (_, i) => `k57other00000000${10 + i}`).join()},${LATEST}`,
+  ],
+  [
+    'a remembered article that is not an id',
+    { [ROWS_MEMORY_KEY]: '{"latest":7}', ...held },
+  ],
+  [
+    'remembered tips with a session',
+    { [ROWS_MEMORY_KEY]: '{"tips":true}', ...held },
+  ],
+  ['remembered tips, signed out', { [ROWS_MEMORY_KEY]: '{"tips":true}' }],
+  [
+    'tips seen since, nothing else',
+    { [ROWS_MEMORY_KEY]: '{"tips":false}', ...held },
+  ],
+  ['rows memory that is not an object', { [ROWS_MEMORY_KEY]: '7', ...held }],
 ]
 
 describe('the pre-paint script reserves what the rows island will show', () => {
-  test.each(cases)('%s', (_, items) => {
-    const { sessionHeld, reserved } = runScripts(items)
+  test.each(cases)('%s', (_, items, cookie) => {
+    const { sessionHeld, reserved } = runScripts(items, cookie)
     const expected = reservation(
       sessionHeld,
       storage(items),
-      currentPlace(parsePlaces(items[READING_PLACE_KEY] ?? null)) !== null
+      currentPlace(parsePlaces(items[READING_PLACE_KEY] ?? null)) !== null,
+      cookie ?? ''
     )
     expect(reserved).toEqual(expected)
   })
 
   test('the cases cover both rows reserved and not', () => {
-    const results = cases.map(([, items]) => runScripts(items).reserved)
+    const results = cases.map(
+      ([, items, cookie]) => runScripts(items, cookie).reserved
+    )
     expect(results.some((r) => r.place)).toBe(true)
-    expect(results.some((r) => r.draft)).toBe(true)
-    expect(results.some((r) => !r.place && !r.draft)).toBe(true)
+    expect(results.some((r) => r.own)).toBe(true)
+    expect(results.some((r) => !r.place && !r.own)).toBe(true)
+  })
+})
+
+describe('what a remembered row still has to say', () => {
+  const own = (memory: object, cookie: string) =>
+    runScripts({ [ROWS_MEMORY_KEY]: JSON.stringify(memory), ...held }, cookie)
+      .reserved.own
+
+  test('a followed writer’s article keeps its space until it is opened here', () => {
+    expect(own({ latest: LATEST }, '')).toBe(true)
+    expect(own({ latest: LATEST }, `qt_opened=${LATEST}`)).toBe(false)
+    expect(own({ latest: LATEST }, `qt_finished=${LATEST}`)).toBe(false)
+  })
+
+  test('only the reading cookies say what was opened, by the exact id', () => {
+    expect(own({ latest: LATEST }, `session=${LATEST}`)).toBe(true)
+    expect(own({ latest: LATEST }, `qt_opened=${LATEST}9`)).toBe(true)
+    expect(
+      own({ latest: LATEST }, `session=1; qt_opened=x,${LATEST}; theme=dark`)
+    ).toBe(false)
+  })
+
+  test('a draft keeps the space an opened article left', () => {
+    expect(own({ latest: LATEST, draft: true }, `qt_opened=${LATEST}`)).toBe(
+      true
+    )
   })
 })
 

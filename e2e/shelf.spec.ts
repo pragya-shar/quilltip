@@ -286,6 +286,45 @@ test.describe('with script', () => {
     )
   })
 
+  test('signed in: a thanks that comes later adds its line and is said', async ({
+    page,
+  }) => {
+    await page.goto('/shelf?auth=signed-in')
+    const first = tips(page).locator('li').first()
+    await expect(first).toContainText('Tomás Reyes')
+    await expect(first).not.toContainText('thanked you')
+    const news = tips(page).getByRole('status')
+    await expect(news).toHaveText('')
+    await page.evaluate(() =>
+      (window as unknown as { thankNow: () => void }).thankNow()
+    )
+    await expect(first).toContainText('Tomás thanked you')
+    await expect(news).toHaveText('Tomás thanked you.')
+    // Known at the first render, it is shown and not said.
+    await page.goto('/shelf?auth=signed-in&thanks=said')
+    await expect(first).toContainText('Tomás thanked you')
+    await page.waitForTimeout(300)
+    await expect(news).toHaveText('')
+  })
+
+  test('signed in: a tip says when its writer thanked the reader', async ({
+    page,
+  }) => {
+    const first = tips(page).getByRole('button', {
+      name: /She wrote down every coin/,
+    })
+    await page.goto('/shelf?auth=signed-in&thanks=said')
+    await expect(first).toContainText('Tomás thanked you')
+    // Once, on that tip only, and nothing to press but the tip itself.
+    await expect(tips(page).getByText(/thanked you/)).toHaveCount(1)
+    await expect(tips(page).getByText(/Say thanks/)).toHaveCount(0)
+    await page.goto('/shelf?auth=signed-in&thanks=unnamed')
+    await expect(first).toContainText('The writer thanked you')
+    await page.goto('/shelf?auth=signed-in')
+    await expect(first).toContainText('to Tomás Reyes')
+    await expect(tips(page).getByText(/thanked you/)).toHaveCount(0)
+  })
+
   test('signed in: the three newest tips, then All in Balance', async ({
     page,
   }) => {

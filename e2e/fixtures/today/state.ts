@@ -4,9 +4,11 @@ import {
   readAnchor,
   shorterOpeningsOf,
 } from '../../../convex/lib/todayOpening'
+import type { FunctionArgs, FunctionReturnType } from 'convex/server'
+import type { api } from '../../../convex/_generated/api'
+import type { Id } from '../../../convex/_generated/dataModel'
 import { answerFixtureQuery } from '../../../scripts/perf/convex-fixture'
 import type { TodayData, TodayResult } from '../../../components/today/types'
-import type { DraftSummary } from '../../../components/today/rowsSource'
 
 /**
  * What one fixture page shows, from its query string:
@@ -16,7 +18,16 @@ import type { DraftSummary } from '../../../components/today/rowsSource'
  *   sentence (an opening whose first sentence runs past 60 words).
  * - `auth`: signed-out (default), signed-in, loading (never answers).
  * - `draft`: none (default) or some: the signed-in person's latest draft.
- * - `delay`: ms before auth and drafts answer, like a slow backend (300).
+ * - `latest`: none (default), some, long (a long name and title) or error:
+ *   the followed writers' newest article, and an earlier one by another
+ *   writer. An article in the query's `exclude` is never the answer.
+ * - `tips`: none (default), one, many (three), long (a long title),
+ *   unpublished (its article has no link now) or error: the writer's tips
+ *   not thanked. The newest is at `TIPS_AT`. Balance lists them.
+ * - `slow`: the name of one row's query that answers 5 s late (`latest`,
+ *   `draft` or `tips`). `todayLive(row, value)`: that row's answer changes
+ *   now, on every open page.
+ * - `delay`: ms before auth answers, like a slow backend (300).
  * - `title`: long, a title of three lines at 390 and 360 (four at 320).
  * - `arrive`: load (default) or client: Today is drawn only after the page
  *   hydrated, as an arrival from inside the app is, so its inline script
@@ -26,7 +37,6 @@ import type { DraftSummary } from '../../../components/today/rowsSource'
 export type FixtureState = {
   data: 'ready' | 'empty' | 'unreachable' | 'long' | 'worst' | 'sentence'
   auth: 'signed-out' | 'signed-in' | 'loading'
-  draft: DraftSummary | null
   delay: number
   title: 'long' | null
   arrive: 'load' | 'client'
@@ -49,14 +59,6 @@ export function stateFrom(search: string): FixtureState {
         ? data
         : 'ready',
     auth: auth === 'signed-in' || auth === 'loading' ? auth : 'signed-out',
-    draft:
-      params.get('draft') === 'some'
-        ? {
-            id: 'draftfixture0001',
-            title: 'The year I stopped buying books',
-            words: 812,
-          }
-        : null,
     delay: Number(params.get('delay') ?? 300) || 0,
     title: params.get('title') === 'long' ? 'long' : null,
     arrive: params.get('arrive') === 'client' ? 'client' : 'load',
@@ -64,6 +66,91 @@ export function stateFrom(search: string): FixtureState {
       ? params.get('stale')
       : null,
   }
+}
+
+export type RowAnswer =
+  | { status: 'pending' }
+  | { status: 'success'; data: unknown }
+  | { status: 'error'; error: Error }
+
+type Draft = FunctionReturnType<typeof api.today.latestDraft>
+type Latest = FunctionReturnType<typeof api.today.followedNew>
+type Pending = FunctionReturnType<typeof api.thanks.pending>
+
+const DRAFT: NonNullable<Draft> = {
+  id: 'draftfixture0001' as Id<'articles'>,
+  title: 'The year I stopped buying books',
+  words: 812,
+}
+/** When the newest tip of the fixture's writer came. */
+export const TIPS_AT = FIXTURE_NOW
+const LATEST: NonNullable<Latest> = {
+  articleId: 'latestfixture0001' as Id<'articles'>,
+  title: 'What the river kept',
+  href: '/tomas_rivera/what-the-river-kept',
+  publishedAt: FIXTURE_NOW,
+  writer: { name: 'Tomás Rivera', username: 'tomas_rivera' },
+}
+const EARLIER: NonNullable<Latest> = {
+  articleId: 'earlierfixture001' as Id<'articles'>,
+  title: 'Notes on a lighthouse',
+  href: '/noor/notes-on-a-lighthouse',
+  publishedAt: FIXTURE_NOW - 24 * 60 * 60 * 1000,
+  writer: { name: 'Noor Haddad', username: 'noor' },
+}
+
+/** What a signed-in row's query answers, and how late. */
+export function answerRow(
+  name: string,
+  args: unknown,
+  search: string
+): { after: number; answer: RowAnswer } {
+  const params = new URLSearchParams(search)
+  const row = {
+    'today:latestDraft': 'draft',
+    'today:followedNew': 'latest',
+    'thanks:pending': 'tips',
+  }[name]
+  if (!row) return { after: 0, answer: { status: 'pending' } }
+  const value = params.get(row)
+  const after = params.get('slow') === row ? 5000 : 0
+  if (value === 'error')
+    return {
+      after,
+      answer: { status: 'error', error: new Error(`[fixture] ${name}`) },
+    }
+  const success = (data: Draft | Latest | Pending) => ({
+    after,
+    answer: { status: 'success' as const, data },
+  })
+  if (row === 'draft') return success(value === 'some' ? DRAFT : null)
+  if (row === 'tips')
+    return success(
+      !value || value === 'none'
+        ? null
+        : {
+            count: value === 'many' ? 3 : 1,
+            newestAt: TIPS_AT,
+            article: {
+              title: value === 'long' ? WORST.longTitle : 'A field of rye',
+              href: value === 'unpublished' ? null : '/reader/a-field-of-rye',
+            },
+          }
+    )
+  const { exclude } = args as FunctionArgs<typeof api.today.followedNew>
+  if (!value || value === 'none') return success(null)
+  const newest = [LATEST, EARLIER].find(
+    ({ articleId }) => !exclude?.includes(articleId)
+  )
+  return success(
+    value === 'long' && newest
+      ? {
+          ...newest,
+          title: WORST.longTitle,
+          writer: { ...newest.writer, name: 'Wilhelmina-Alexandra Okonkwo' },
+        }
+      : (newest ?? null)
+  )
 }
 
 const LONG_WORD = 'Unbreakablewordwithoutanyspacesthatkeepsgoingandgoing'

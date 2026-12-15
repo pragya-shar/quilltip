@@ -50,7 +50,8 @@ export const sheetStack = {
   /**
    * Opens a sheet on top: the Pocket, a sheet registered by loaded code, or
    * one declared in shell/sheets (loaded now). A sheet already open is not
-   * opened twice.
+   * opened twice; the Pocket, which can stay open beside a page, takes the
+   * new props, so a link to a place in it still goes there.
    */
   open(id: SheetId, props?: unknown): boolean {
     // An id that is neither the Pocket, registered nor declared is refused:
@@ -62,7 +63,15 @@ export const sheetStack = {
         )
       return false
     }
-    if (entries.some((entry) => entry.id === id && entry.open)) return true
+    if (sheetStack.isOpen(id)) {
+      if (id === 'pocket' && props) {
+        entries = entries.map((entry) =>
+          entry.id === id && entry.open ? { ...entry, props } : entry
+        )
+        emit()
+      }
+      return true
+    }
     entries = [...entries, { key: nextKey++, id, open: true, props }]
     emit()
     return true

@@ -3,7 +3,7 @@
 // as an app route. Today's real components in the real application shell,
 // rendered to HTML on the server and hydrated in the browser (as Next.js
 // does), with next/link and next/navigation replaced by plain stand-ins and
-// a fake for auth and drafts. No backend, no secrets.
+// stand-ins for the session and the rows' queries. No backend, no secrets.
 import os from 'node:os'
 import path from 'node:path'
 import { mkdtemp, readFile } from 'node:fs/promises'
@@ -25,6 +25,12 @@ const plugins = [
       build.onResolve({ filter: /^next\/link$/ }, () => ({
         path: path.join(root, 'e2e/fixtures/system/link.tsx'),
       }))
+      // The stand-in itself reads the real module.
+      build.onResolve({ filter: /^convex\/react$/ }, (args) =>
+        args.importer === path.join(here, 'convex-react.ts')
+          ? undefined
+          : { path: path.join(here, 'convex-react.ts') }
+      )
       build.onResolve({ filter: /^@\/lib\/addMoney\/live\/services$/ }, () => ({
         path: path.join(root, 'e2e/fixtures/system/no-add-money.ts'),
       }))
@@ -35,6 +41,11 @@ const define = { 'process.env.NODE_ENV': '"production"' }
 // The shell's own pre-paint script, in the head as the root layout puts it:
 // it marks a held session on <html>, which Today's rows read.
 const { PRE_PAINT_SCRIPT } = await import(path.join(root, 'shell/prePaint.ts'))
+// The icon sprite, as the app serves it (app/icons.svg/route.ts).
+const { buildIconSprite } = await import(
+  path.join(root, 'system/iconSprite.ts')
+)
+const sprite = buildIconSprite()
 
 const out = await mkdtemp(path.join(os.tmpdir(), 'today-fixture-'))
 const server = await Bun.build({
@@ -82,6 +93,10 @@ Bun.serve({
         ),
         { headers: { 'Content-Type': 'font/woff2' } }
       )
+    if (url.pathname === '/icons.svg')
+      return new Response(sprite, {
+        headers: { 'Content-Type': 'image/svg+xml' },
+      })
     const output = outputs.get(url.pathname.slice(1))
     if (output)
       return new Response(output, {

@@ -119,6 +119,27 @@ export function rowWords(item: ActivityItem): RowWords {
   }
 }
 
+/**
+ * Why a thanks did not go, in plain words, from the server's refusal code
+ * (`thanks.say`). A refusal no retry can change says what is so; anything
+ * else says to try again.
+ */
+export function thanksNotSent(error: unknown): string {
+  const code = (error as { data?: { code?: unknown } } | null)?.data?.code
+  switch (code) {
+    case 'THANKS_NOT_COUNTED':
+      return 'This tip did not go through, so it cannot be thanked.'
+    case 'THANKS_NOT_CURRENT':
+      return 'This tip is from an earlier test period and cannot be thanked.'
+    case 'THANKS_NOT_ALLOWED':
+      return 'Only the writer who got this tip can thank it.'
+    case 'NOT_SIGNED_IN':
+      return 'Your thanks did not go. Sign in and try again.'
+    default:
+      return 'Your thanks did not go. Try again.'
+  }
+}
+
 /** "3 tips", "1 tip": a count of tips says tips, never readers. */
 export function tipsCount(n: number): string {
   return `${n.toLocaleString('en-US')} ${n === 1 ? 'tip' : 'tips'}`

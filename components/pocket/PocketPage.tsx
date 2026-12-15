@@ -1,6 +1,6 @@
 'use client'
 
-import { Pocket } from './Pocket'
+import { PocketContent } from './PocketContent'
 
 /**
  * The balance as a page's content: where a link to /pocket lands, and where
@@ -10,7 +10,7 @@ import { Pocket } from './Pocket'
 export function PocketPage() {
   return (
     <div className="qt-pocket-page__live">
-      <Pocket headingLevel={2} />
+      <PocketContent headingLevel={2} />
     </div>
   )
 }

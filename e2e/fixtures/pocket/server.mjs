@@ -21,6 +21,14 @@ const result = await Bun.build({
     {
       name: 'pocket-collaborators',
       setup(build) {
+        // Only the hooks this page runs for real read the stand-in.
+        build.onResolve({ filter: /^convex\/react$/ }, (args) =>
+          /hooks\/payments\/use(Thanks|SupporterNumber)\.ts$/.test(
+            args.importer
+          )
+            ? { path: path.join(here, 'convex-react.ts') }
+            : undefined
+        )
         build.onResolve({ filter: /^\/fonts\// }, (args) => ({
           path: args.path,
           external: true,

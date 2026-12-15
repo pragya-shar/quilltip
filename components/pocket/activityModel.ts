@@ -12,6 +12,8 @@ export type PocketActivity =
   | { status: 'loading' | 'unavailable' | 'empty'; lists: [] }
   | { status: 'ready'; lists: ActivityList[] }
 
+export const LOADING_ACTIVITY: PocketActivity = { status: 'loading', lists: [] }
+
 const TITLES = { reader: 'Your tips', writer: 'Tips to you' }
 
 /**
@@ -26,8 +28,7 @@ export function activityLists(
   writer: ActivityView
 ): PocketActivity {
   const both = [reader, writer]
-  if (both.some((view) => view.status === 'loading'))
-    return { status: 'loading', lists: [] }
+  if (both.some((view) => view.status === 'loading')) return LOADING_ACTIVITY
   if (both.every((view) => view.status === 'unavailable'))
     return { status: 'unavailable', lists: [] }
   const order: ActivityList['role'][] = ['reader', 'writer']

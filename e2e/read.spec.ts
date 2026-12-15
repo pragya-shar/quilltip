@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SKIP_SELECTOR } from '../hooks/read/passageOffsets'
 import { SHARE_CHANGED_NOTICE } from '../lib/share/landing'
+import { isolated } from '../lib/text/isolate'
 import {
   ARTICLE,
   ARTICLE_PATH,
@@ -17,6 +18,7 @@ import {
   PRICE_PAUSE_FIGURE,
   PRICE_PAUSE_WORDS,
 } from '../lib/payments/pricePause'
+import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
 
 // The article view on the application shell, on a fake payments runtime
 // (e2e/fixtures/read). Real input only: touch taps on touch contexts, keys
@@ -572,6 +574,401 @@ test('the receipt leads to more from the writer and closes on the way', async ({
   await expect(page.getByRole('dialog', { name: 'Receipt' })).toBeHidden()
 })
 
+test.describe('Follow on the receipt', () => {
+  const receipt = async (page: Page, query = '') => {
+    await open(page, query)
+    await press(page, tipButton(page))
+    await press(page, page.getByRole('button', { name: 'Receipt' }))
+    const sheet = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(sheet.getByRole('link', { name: /^More from / })).toBeVisible()
+    return sheet
+  }
+  const follow = (sheet: Locator) =>
+    sheet.getByRole('button', { name: 'Follow Tomás', exact: true })
+  const following = (sheet: Locator) =>
+    sheet.getByRole('button', { name: 'Following Tomás. Stop following' })
+  const asked = (page: Page) =>
+    page.evaluate(async (run) => {
+      const response = await fetch(`/api/mutations?run=${run}`)
+      const saved = (await response.json()) as { name: string; args: unknown }[]
+      return saved.filter((m) => m.name === 'follows:set').map((m) => m.args)
+    }, run)
+
+  test('a tap follows, a second tap stops, and nothing moves', async ({
+    page,
+  }) => {
+    const sheet = await receipt(page)
+    await expect(follow(sheet)).toBeVisible()
+    await expect(follow(sheet)).toHaveText(/Follow Tomás/)
+    await sheetAtRest(follow(sheet))
+    const box = (await follow(sheet).boundingBox())!
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    expect(box.width).toBeGreaterThanOrEqual(44)
+
+    await press(page, follow(sheet))
+    await expect(following(sheet)).toBeVisible()
+    await expect(
+      following(sheet).getByText('Following', { exact: true })
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('status').filter({ hasText: 'You follow Tomás.' })
+    ).toHaveCount(1)
+    expect(await following(sheet).boundingBox()).toEqual(box)
+
+    await press(page, following(sheet))
+    await expect(follow(sheet)).toBeVisible()
+    expect(await asked(page)).toEqual([
+      { writerId: ARTICLE.author.id, on: true },
+      { writerId: ARTICLE.author.id, on: false },
+    ])
+    await expect(sheet).toBeVisible()
+  })
+
+  /** The marks that show in the button, and where its words start. */
+  const label = (button: Locator) =>
+    button.evaluate((el) => {
+      const shown = (node: Element) =>
+        getComputedStyle(node).visibility === 'visible'
+      const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const starts: number[] = []
+      while (words.nextNode()) {
+        if (!shown(words.currentNode.parentElement!)) continue
+        const range = document.createRange()
+        range.selectNodeContents(words.currentNode)
+        starts.push(range.getBoundingClientRect().left)
+      }
+      return {
+        words: [...el.querySelectorAll(':scope > span')]
+          .filter(shown)
+          .map((span) => (span as HTMLElement).innerText.trim()),
+        marks: [...el.querySelectorAll('svg')]
+          .filter(shown)
+          .map((svg) =>
+            svg
+              .querySelector('use')!
+              .getAttribute('href')!
+              .split('#qt-i-')
+              .at(1)
+          ),
+        start: Math.min(...starts),
+      }
+    })
+
+  for (const [query, words] of [
+    ['', 'the usual name'],
+    ['&writer=longest', 'the longest name'],
+  ] as const)
+    test(`a plus, then a tick, leads words that start in one place (${words})`, async ({
+      page,
+    }) => {
+      const sheet = await receipt(page, query)
+      const button = sheet.getByRole('button', { name: /^Follow/ })
+      await sheetAtRest(button)
+      const before = await label(button)
+      const box = await button.boundingBox()
+      expect(before.marks).toEqual(['add'])
+      expect(before.words).toEqual([
+        `Follow ${query ? 'Wolfgangalexandrovic' : 'Tomás'}`,
+      ])
+      await press(page, button)
+      await expect(button).toHaveAccessibleName(/^Following /)
+      const after = await label(button)
+      expect(after.marks).toEqual(['done'])
+      expect(after.words).toEqual(['Following'])
+      expect(after.start).toBe(before.start)
+      expect(await button.boundingBox()).toEqual(box)
+    })
+
+  test('the link to the writer is underlined, the button is not', async ({
+    page,
+  }) => {
+    const sheet = await receipt(page)
+    await sheetAtRest(follow(sheet))
+    if (!touch(page)) await page.mouse.move(0, 0)
+    const line = (of: Locator) =>
+      of.evaluate((el) => getComputedStyle(el).textDecorationLine)
+    const more = sheet.getByRole('link', { name: 'More from Tomás' })
+    expect(await line(more)).toBe('underline')
+    expect(await line(follow(sheet))).toBe('none')
+    if (touch(page)) return
+    // Under a mouse its line takes the ink of the words.
+    await more.hover()
+    await expect
+      .poll(() =>
+        more.evaluate((el) => {
+          const { color, textDecorationColor } = getComputedStyle(el)
+          return textDecorationColor === color
+        })
+      )
+      .toBe(true)
+  })
+
+  test('a space shows between "More from" and the name', async ({ page }) => {
+    const sheet = await receipt(page)
+    const more = sheet.getByRole('link', { name: 'More from Tomás' })
+    await sheetAtRest(more)
+    const gap = await more.evaluate((el) => {
+      const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const ink = (from: number, to: number) => {
+        const range = document.createRange()
+        range.setStart(words.currentNode, from)
+        range.setEnd(words.currentNode, to)
+        return range.getBoundingClientRect()
+      }
+      words.nextNode()
+      const before = ink(0, words.currentNode.textContent!.trimEnd().length)
+      words.nextNode()
+      const name = ink(0, words.currentNode.textContent!.length)
+      return {
+        line: name.top - before.top,
+        space:
+          (name.left - before.right) /
+          parseFloat(getComputedStyle(el).fontSize),
+      }
+    })
+    // The two parts share one line: a wrapped name sits a full line lower.
+    expect(Math.abs(gap.line)).toBeLessThan(1)
+    // A word space, of about a quarter of the text's size.
+    expect(gap.space).toBeGreaterThan(0.15)
+    expect(gap.space).toBeLessThan(0.5)
+  })
+
+  for (const [font, wide] of FONTS)
+    test(`both actions share one line on a 320 wide screen (${font})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 568 })
+      const sheet = await receipt(page)
+      if (wide) await setInAWideFont(page)
+      await sheetAtRest(follow(sheet))
+      const button = (await follow(sheet).boundingBox())!
+      const link = sheet.getByRole('link', { name: 'More from Tomás' })
+      const more = (await link.boundingBox())!
+      expect(more.y).toBe(button.y)
+      expect(more.x).toBeGreaterThanOrEqual(button.x + button.width)
+      // Its words take a second line in its own box where they need one.
+      expect(more.height).toBe(button.height)
+      expect(await notWhole(link)).toEqual([])
+    })
+
+  test('a writer already followed reads Following', async ({ page }) => {
+    const sheet = await receipt(page, '&follow=on')
+    await expect(following(sheet)).toBeVisible()
+    await expect(follow(sheet)).toHaveCount(0)
+  })
+
+  test('a tap that fails goes back and says so', async ({ page }) => {
+    const sheet = await receipt(page, '&follow=refused')
+    await press(page, follow(sheet))
+    await expect(
+      page.getByText(`Not following ${isolated('Tomás')}. Try again.`)
+    ).toBeVisible()
+    await expect(follow(sheet)).toBeVisible()
+    await expect(following(sheet)).toHaveCount(0)
+  })
+
+  for (const [code, words] of [
+    [
+      'NOT_SIGNED_IN',
+      `Not following ${isolated('Tomás')}. Sign in again, then try once more.`,
+    ],
+    ['FOLLOW_SELF', `Not following ${isolated('Tomás')}. Try again.`],
+    ['WRITER_NOT_FOUND', 'This writer is no longer on Quilltip.'],
+  ] as const)
+    test(`a tap the server refuses goes back, and nothing says it was kept (${code})`, async ({
+      page,
+    }) => {
+      const sheet = await receipt(page, `&follow=${code}`)
+      const button = follow(sheet)
+      await sheetAtRest(button)
+      const box = await button.boundingBox()
+      await press(page, button)
+      await expect(page.getByText(words, { exact: true })).toBeVisible()
+      await expect(button).toBeVisible()
+      expect(await button.boundingBox()).toEqual(box)
+      await expect(
+        sheet.getByRole('status').filter({ hasText: /follow/i })
+      ).toHaveCount(0)
+    })
+
+  /** The fixture's Follow: what the server does while the receipt is open. */
+  const followServer = (page: Page, act: 'answer' | 'failRead' | 'signOut') =>
+    page.evaluate(
+      (act) =>
+        (window as unknown as { follow: Record<string, () => void> }).follow[
+          act
+        ]!(),
+      act
+    )
+
+  /** How far the toast on the screen reaches over the receipt's next steps
+   * and its buttons, and past the screen's edges: nothing, or it is named. */
+  const toastCovers = async (sheet: Locator) => {
+    const toast = sheet.locator('.qt-toast')
+    await expect(toast).toBeVisible()
+    await sheetAtRest(toast)
+    return sheet.evaluate((el) => {
+      const toast = el.querySelector('.qt-toast')!.getBoundingClientRect()
+      const under = [
+        ...el.querySelectorAll(
+          '.qt-receipt__follow, .qt-receipt__next a, .qt-receipt__actions button'
+        ),
+      ].flatMap((step) => {
+        const { top, bottom } = step.getBoundingClientRect()
+        return top < toast.bottom && bottom > toast.top ? [step.className] : []
+      })
+      return toast.top < 0 || toast.bottom > innerHeight
+        ? [...under, 'off the screen']
+        : under
+    })
+  }
+
+  for (const [width, height, scale] of [
+    [390, 844, 100],
+    [390, 844, 200],
+    [320, 568, 100],
+    [900, 600, 100],
+    [1440, 900, 100],
+  ] as const)
+    test(`at ${width} by ${height} and ${scale}% text a toast leaves the next steps in sight`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height })
+      await page.addInitScript((scale) => {
+        document.addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = `${scale}%`
+        })
+      }, scale)
+      const sheet = await receipt(page, '&follow=refused')
+      await press(page, follow(sheet))
+      expect(await toastCovers(sheet)).toEqual([])
+    })
+
+  test('with no answer for 8 s the follow stays, and one toast says it is still saving', async ({
+    page,
+  }) => {
+    const sheet = await receipt(page, '&follow=slow')
+    await press(page, follow(sheet))
+    await expect(following(sheet)).toBeVisible()
+    const late = page.getByText('Still saving. Quilltip keeps trying.')
+    await expect(late).toHaveCount(0)
+    await expect(late).toBeVisible({ timeout: 10_000 })
+    // Said once: by the toast's own region, and by no other.
+    await expect(
+      sheet.getByRole('status').filter({ hasText: /still saving/i })
+    ).toHaveCount(1)
+    expect(await toastCovers(sheet)).toEqual([])
+    await expect(following(sheet)).toBeVisible()
+    await followServer(page, 'answer')
+    await expect(late).toHaveCount(0)
+    await page.waitForTimeout(300)
+    await expect(page.locator('.qt-toast')).toHaveCount(0)
+    await expect(following(sheet)).toBeVisible()
+  })
+
+  for (const [name, act] of [
+    ['the read fails', 'failRead'],
+    ['the reader is signed out', 'signOut'],
+  ] as const)
+    test(`when ${name} the button goes and the link beside it stays where it was`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 568 })
+      const sheet = await receipt(page)
+      const slot = sheet.locator('.qt-receipt__follow')
+      const more = sheet.getByRole('link', { name: 'More from Tomás' })
+      await sheetAtRest(more)
+      const link = await more.boundingBox()
+      const held = await slot.boundingBox()
+      await followServer(page, act)
+      await expect(follow(sheet)).toHaveCount(0)
+      await expect(slot).toBeHidden()
+      expect(await more.boundingBox()).toEqual(link)
+      expect(await slot.boundingBox()).toEqual(held)
+      // Not reached by key, and its status region is still there.
+      await slot.evaluate((el) => (el as HTMLElement).focus())
+      await expect(slot).not.toBeFocused()
+      await expect(
+        sheet.locator('.qt-receipt__next [role="status"]')
+      ).toHaveText('')
+    })
+
+  test('at the limit the reader is told why', async ({ page }) => {
+    const sheet = await receipt(page, '&follow=FOLLOW_LIMIT')
+    await press(page, follow(sheet))
+    await expect(
+      page.getByText(
+        `Not following ${isolated('Tomás')}. You already follow 200 writers, the most you can.`
+      )
+    ).toBeVisible()
+    await expect(follow(sheet)).toBeVisible()
+  })
+
+  for (const state of ['own', 'unread', 'silent']) {
+    test(`not offered when the answer is ${state}`, async ({ page }) => {
+      // The same receipt offers it when the answer is there.
+      await expect(follow(await receipt(page))).toBeVisible()
+      const sheet = await receipt(page, `&follow=${state}`)
+      await expect(
+        sheet.getByRole('button', { name: 'Keep reading' })
+      ).toBeVisible()
+      // Long enough for an answer to have drawn it.
+      await page.waitForTimeout(300)
+      await expect(follow(sheet)).toHaveCount(0)
+      await expect(following(sheet)).toHaveCount(0)
+      await expect(
+        page.getByRole('heading', {
+          level: 1,
+          name: TITLE,
+          includeHidden: true,
+        })
+      ).toHaveCount(1)
+    })
+  }
+
+  for (const [writer, name] of [
+    ['longest', 'Wolfgangalexandrovic'],
+    ['over', 'the writer'],
+    ['one', 'Q'],
+  ] as const)
+    for (const [font, wide] of FONTS)
+      test(`fits a 320 wide receipt and stays put (${writer} name, ${font})`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 320, height: 568 })
+        const sheet = await receipt(page, `&writer=${writer}`)
+        if (wide) await setInAWideFont(page)
+        const button = sheet.getByRole('button', {
+          name: new RegExp(`^Follow(ing)? ${name}`),
+        })
+        // On this short screen the two buttons stay at the bottom edge: Follow
+        // is above them without a scroll.
+        await sheetAtRest(button)
+        await expect(button).toBeVisible()
+        const box = (await button.boundingBox())!
+        const actions = (await sheet
+          .locator('.qt-receipt__actions')
+          .boundingBox())!
+        expect(box.y + box.height).toBeLessThanOrEqual(actions.y)
+        expect(box.x).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width).toBeLessThanOrEqual(320)
+        expect(box.height).toBeGreaterThanOrEqual(44)
+        expect(box.width).toBeGreaterThanOrEqual(44)
+        // Follow first; the link is after it, beside or on its own line.
+        const link = sheet.getByRole('link', { name: /^More from / })
+        const more = (await link.boundingBox())!
+        expect(await notWhole(link)).toEqual([])
+        if (more.y < box.y + box.height)
+          expect(more.x).toBeGreaterThanOrEqual(box.x + box.width)
+        else expect(more.x).toBe(box.x)
+        await press(page, button)
+        await expect(button).toHaveAccessibleName(
+          `Following ${name}. Stop following`
+        )
+        expect(await button.boundingBox()).toEqual(box)
+      })
+})
+
 for (const [writer, name] of [
   ['longest', 'More from Wolfgangalexandrovic'],
   ['over', 'More from the writer'],
@@ -604,6 +1001,543 @@ for (const [writer, name] of [
       const at = (await action.boundingBox())!
       expect(at.x + at.width).toBeLessThanOrEqual(width)
     }
+  })
+}
+
+test.describe('the receipt on a short screen', () => {
+  /** Opens a receipt for an article or a line tip, at rest. */
+  const shortReceipt = async (page: Page, query: string, line = false) => {
+    await open(page, query)
+    if (line) await tapLine(page, 'person next to')
+    await press(page, tipButton(page))
+    await press(page, page.getByRole('button', { name: 'Receipt' }))
+    const sheet = page.getByRole('dialog', { name: 'Receipt' })
+    await sheetAtRest(sheet.getByRole('button', { name: 'Keep reading' }))
+    return sheet
+  }
+
+  for (const size of [
+    { width: 320, height: 568 },
+    // A 375 by 667 phone with the browser's bars shown.
+    { width: 375, height: 553 },
+  ])
+    for (const line of [false, true])
+      for (const [query, words] of [
+        [
+          '&writer=longest&supporter=1',
+          'You’re the first supporter of this article.',
+        ],
+        ['&supporter=12', 'You’re supporter 12 of this article.'],
+      ] as const)
+        test(`every next step shows whole, with no scroll, at ${size.width} by ${size.height} (${line ? 'line' : 'article'} tip, ${words})`, async ({
+          page,
+        }) => {
+          await page.setViewportSize(size)
+          const sheet = await shortReceipt(page, query, line)
+          await expect(sheet.getByText(words, { exact: true })).toBeVisible()
+          const buttons = (await sheet
+            .locator('.qt-receipt__actions')
+            .boundingBox())!
+          for (const step of [
+            sheet.getByRole('button', { name: /^Follow / }),
+            sheet.getByRole('link', { name: /^More from / }),
+          ]) {
+            const box = (await step.boundingBox())!
+            expect(box.height).toBeGreaterThanOrEqual(44)
+            expect(box.y + box.height).toBeLessThanOrEqual(buttons.y)
+            // Nothing lies over it: its corners answer to it.
+            expect(
+              await step.evaluate((el) => {
+                const { left, right, top, bottom } = el.getBoundingClientRect()
+                return [
+                  [left + 4, top + 4],
+                  [right - 4, bottom - 4],
+                ].every(([x, y]) =>
+                  el.contains(document.elementFromPoint(x!, y!))
+                )
+              })
+            ).toBe(true)
+          }
+          expect(
+            await sheet
+              .locator('.qt-modal__body')
+              .evaluate((body) => body.scrollTop)
+          ).toBe(0)
+        })
+
+  /** The actions that do not show whole: past an edge, or with something
+   * over them. */
+  const notWhole = (sheet: Locator) =>
+    sheet.locator('.qt-receipt__foot').evaluate((foot) =>
+      [...foot.querySelectorAll('a, button')]
+        .filter((el) => {
+          const { left, right, top, bottom } = el.getBoundingClientRect()
+          const [x, y] = [(left + right) / 2, (top + bottom) / 2]
+          return ![
+            [x, top + 2],
+            [x, bottom - 2],
+            [left + 3, y],
+            [right - 3, y],
+          ].every(([x, y]) => el.contains(document.elementFromPoint(x!, y!)))
+        })
+        .map((el) => el.textContent)
+    )
+
+  for (const size of [
+    { width: 320, height: 621 },
+    { width: 320, height: 655 },
+    // Either side of the height where the two buttons stack.
+    { width: 320, height: 730 },
+    { width: 320, height: 731 },
+    { width: 375, height: 647 },
+  ])
+    test(`at ${size.width} by ${size.height} no action is cut, and the testnet line can be scrolled to`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(size)
+      for (const line of [false, true])
+        for (const query of ['&writer=longest&supporter=1', '&supporter=12']) {
+          const sheet = await shortReceipt(page, query, line)
+          const label = `${line ? 'line' : 'article'} tip ${query}`
+          await expect(sheet.getByText(/supporter/)).toBeVisible()
+          await expect(
+            sheet.locator('.qt-receipt__foot').locator('a, button')
+          ).toHaveCount(4)
+          expect(await notWhole(sheet), label).toEqual([])
+          // The receipt scrolls behind the actions, to its last line.
+          await sheet.locator('.qt-modal__body').evaluate((body) => {
+            body.scrollTop = body.scrollHeight
+          })
+          const note = (await sheet
+            .getByText(/Quilltip runs on Stellar testnet/)
+            .boundingBox())!
+          const foot = (await sheet.locator('.qt-receipt__next').boundingBox())!
+          expect(note.y + note.height, label).toBeLessThanOrEqual(foot.y + 0.5)
+          expect(await notWhole(sheet), label).toEqual([])
+        }
+    })
+
+  /** What the foot says of the receipt behind it, and where things are. */
+  const foot = (sheet: Locator) =>
+    sheet.locator('.qt-receipt__foot').evaluate((el) => {
+      const body = el.closest('.qt-modal__body')!
+      const line = getComputedStyle(el, '::before')
+      return {
+        hint: line.content !== 'none' && parseFloat(line.height) > 24,
+        sideways: body.scrollWidth - body.clientWidth,
+      }
+    })
+  const scrollTo = (sheet: Locator, end: boolean) =>
+    sheet.locator('.qt-modal__body').evaluate((body, end) => {
+      body.scrollTop = end ? body.scrollHeight : 0
+    }, end)
+
+  for (const line of [false, true])
+    test(`the foot shows that the receipt goes on, until its end (${line ? 'line' : 'article'} tip)`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 621 })
+      const sheet = await shortReceipt(
+        page,
+        '&writer=longest&supporter=1',
+        line
+      )
+      await expect(sheet.getByText(/first supporter/)).toBeVisible()
+      await expect.poll(() => foot(sheet)).toEqual({ hint: true, sideways: 0 })
+      // It takes no room: without it everything is where it was.
+      const places = () =>
+        sheet.evaluate((el) =>
+          [...el.querySelectorAll('a, button, p, dl > div')].map((each) => {
+            const { x, y, width, height } = each.getBoundingClientRect()
+            return [x, y, width, height]
+          })
+        )
+      const shown = await places()
+      const mark = (on: boolean) =>
+        sheet
+          .locator('.qt-receipt__foot')
+          .evaluate((el, on) => el.toggleAttribute('data-more', on), on)
+      await mark(false)
+      expect((await foot(sheet)).hint).toBe(false)
+      expect(await places()).toEqual(shown)
+      await mark(true)
+
+      await scrollTo(sheet, true)
+      await expect.poll(() => foot(sheet)).toEqual({ hint: false, sideways: 0 })
+      const note = (await sheet
+        .getByText(/Quilltip runs on Stellar testnet/)
+        .boundingBox())!
+      const next = (await sheet.locator('.qt-receipt__next').boundingBox())!
+      expect(note.y + note.height).toBeLessThanOrEqual(next.y + 0.5)
+      await scrollTo(sheet, false)
+      await expect.poll(async () => (await foot(sheet)).hint).toBe(true)
+    })
+
+  for (const size of [
+    { width: 375, height: 667 },
+    { width: 390, height: 844 },
+  ])
+    test(`a receipt that fits has no such hint at ${size.width} by ${size.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(size)
+      const sheet = await shortReceipt(page, '&writer=longest&supporter=1')
+      // Long enough for the observer to have answered.
+      await page.waitForTimeout(300)
+      expect(await foot(sheet)).toEqual({ hint: false, sideways: 0 })
+    })
+
+  test('a long tipped line does not show again under the buttons', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 621 })
+    const sheet = await shortReceipt(page, '&supporter=12', true)
+    const buttons = (await sheet.locator('.qt-receipt__actions').boundingBox())!
+    const top = Math.ceil(buttons.y + buttons.height)
+    const under = () =>
+      page.screenshot({
+        clip: { x: 0, y: top, width: 320, height: 621 - top },
+      })
+    const bare = await under()
+    await sheet.locator('.qt-receipt__line p').evaluate((el) => {
+      el.append(' A line as long as a paragraph can be.'.repeat(24))
+    })
+    expect((await under()).equals(bare)).toBe(true)
+  })
+
+  test('the pinned actions are read and reached after the receipt', async ({
+    page,
+    browserName,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 621 })
+    const sheet = await shortReceipt(page, '&writer=longest&supporter=1', true)
+    // Read in this order.
+    const read = await sheet.locator('.qt-receipt').ariaSnapshot()
+    const at = [
+      'first supporter',
+      'Status',
+      'Quilltip runs on Stellar testnet',
+      'Follow Wolfgangalexandrovic',
+      'More from Wolfgangalexandrovic',
+      'Share this line',
+      'Keep reading',
+    ].map((words) => read.indexOf(words))
+    expect(Math.min(...at)).toBeGreaterThan(0)
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+    // Reached in this order, and each one shows whole when it has focus.
+    await sheet.getByRole('heading', { name: 'Receipt' }).focus()
+    const names: string[] = []
+    for (let i = 0; i < 4; i += 1) {
+      await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
+      names.push(
+        await page.evaluate(() => {
+          const el = document.activeElement as HTMLElement
+          return el.getAttribute('aria-label') ?? el.innerText.trim()
+        })
+      )
+      expect(await notWhole(sheet)).toEqual([])
+    }
+    expect(names).toEqual([
+      'Follow Wolfgangalexandrovic',
+      'More from Wolfgangalexandrovic',
+      'Share this line',
+      'Keep reading',
+    ])
+  })
+
+  test('leaves out where it came from and that it is final, for everyone', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    const sheet = await shortReceipt(page, '')
+    const terms = () =>
+      sheet
+        .getByRole('term')
+        .evaluateAll((all) => all.map((term) => term.textContent))
+    expect(await terms()).toEqual(['To Tomás', 'To Quilltip'])
+    for (const words of ['From', 'Your balance', 'Status', 'Final'])
+      await expect(sheet.getByText(words, { exact: true })).toBeHidden()
+    // A taller screen says all four.
+    await page.setViewportSize({ width: 320, height: 693 })
+    expect(await terms()).toEqual(['To Tomás', 'To Quilltip', 'From', 'Status'])
+  })
+
+  for (const height of [568, 693])
+    test(`a late first-supporter line of two rows moves nothing at 320 by ${height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height })
+      const sheet = await shortReceipt(page, '&writer=longest&supporter=slow')
+      const places = () =>
+        sheet.evaluate((el) =>
+          [...el.querySelectorAll('a, button, dl, p')].map((each) => {
+            const { x, y, width, height } = each.getBoundingClientRect()
+            return [x, y, width, height]
+          })
+        )
+      const before = await places()
+      await page.evaluate(() =>
+        (window as unknown as { supporter: SupporterFixture }).supporter.answer(
+          1
+        )
+      )
+      const words = sheet.getByText(
+        'You’re the first supporter of this article.'
+      )
+      await expect(words).toBeVisible()
+      // Two rows of words, in the space held for them.
+      expect((await words.boundingBox())!.height).toBeGreaterThan(40)
+      expect(await places()).toEqual(before)
+    })
+
+  /** The browser's own text size, from before the first paint. */
+  const textSize = (page: Page, scale: number) =>
+    page.addInitScript((scale) => {
+      document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = `${scale}%`
+      })
+    }, scale)
+
+  for (const scale of [100, 200])
+    for (const [number, words] of [
+      [1, 'You’re the first supporter of this article.'],
+      [2000, 'You’re supporter 2,000 of this article.'],
+    ] as const)
+      test(`at ${scale}% text supporter ${number} moves nothing, from 320 to 340 wide`, async ({
+        page,
+      }) => {
+        await textSize(page, scale)
+        for (const width of [320, 326, 332, 340]) {
+          await page.setViewportSize({ width, height: 844 })
+          const sheet = await shortReceipt(page, '&supporter=slow')
+          const places = () =>
+            sheet.evaluate((el) =>
+              [...el.querySelectorAll('a, button, dl, dl > div, p')].map(
+                (each) => {
+                  const { x, y, width, height } = each.getBoundingClientRect()
+                  return [x, y, width, height]
+                }
+              )
+            )
+          const before = await places()
+          await page.evaluate(
+            (number) =>
+              (
+                window as unknown as { supporter: SupporterFixture }
+              ).supporter.answer(number),
+            number
+          )
+          await expect(sheet.getByText(words)).toBeVisible()
+          expect(await places(), `at ${width}`).toEqual(before)
+        }
+      })
+
+  test('at 390 by 844 and 200% text no fact scrolled to the middle is under the pinned actions', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await textSize(page, 200)
+    const sheet = await shortReceipt(page, '&supporter=1')
+    const foot = sheet.locator('.qt-receipt__foot')
+    expect(await foot.evaluate((el) => getComputedStyle(el).position)).toBe(
+      'sticky'
+    )
+    const facts = await sheet.evaluate((el) => {
+      const foot = el.querySelector('.qt-receipt__foot')!
+      return [...el.querySelectorAll<HTMLElement>('.qt-receipt__row dd')]
+        .filter((fact) => fact.offsetHeight > 0)
+        .map((fact) => {
+          fact.scrollIntoView({ block: 'center' })
+          return {
+            fact: fact.innerText,
+            clear:
+              fact.getBoundingClientRect().bottom <=
+              foot.getBoundingClientRect().top,
+          }
+        })
+    })
+    expect(facts.length).toBeGreaterThan(1)
+    expect(facts.filter(({ clear }) => !clear)).toEqual([])
+  })
+
+  for (const size of [
+    { width: 320, height: 568 },
+    { width: 390, height: 844 },
+    { width: 900, height: 600 },
+  ])
+    for (const scale of [100, 200])
+      for (const [writer, words] of [
+        ['usual', 'the usual name'],
+        ['fifty', 'a name of 50 characters'],
+        ['arabic', 'an Arabic name'],
+      ] as const)
+        test(`at ${size.width} by ${size.height} and ${scale}% text every step and the last fact can be reached (${words})`, async ({
+          page,
+        }) => {
+          await page.setViewportSize(size)
+          await textSize(page, scale)
+          const sheet = await shortReceipt(
+            page,
+            `&writer=${writer}&supporter=1`
+          )
+          await expect(sheet.getByText(/first supporter/)).toBeVisible()
+          const missed = await sheet.evaluate((el) => {
+            const facts = [
+              ...el.querySelectorAll<HTMLElement>('.qt-receipt__row dd'),
+            ].filter((fact) => fact.offsetHeight > 0)
+            const steps = {
+              Follow: el.querySelector('.qt-receipt__follow'),
+              'More from': el.querySelector('.qt-receipt__next a'),
+              'the last fact': facts.at(-1),
+            }
+            return Object.entries(steps).flatMap(([name, step]) => {
+              if (!step) return [`${name}: not there`]
+              step.scrollIntoView({ block: 'center' })
+              const { left, top, width, height } = step.getBoundingClientRect()
+              const at = document.elementFromPoint(
+                left + width / 2,
+                top + height / 2
+              )
+              return step.contains(at)
+                ? []
+                : [`${name}: under ${at?.className}`]
+            })
+          })
+          expect(missed).toEqual([])
+          // Pinned as one block, or not at all; pinned, it leaves the receipt
+          // room above it.
+          const foot = await sheet
+            .locator('.qt-receipt__foot')
+            .evaluate((el) => {
+              const body = el.closest('.qt-modal__body')!
+              const rem = parseFloat(
+                getComputedStyle(document.documentElement).fontSize
+              )
+              return {
+                pinned: getComputedStyle(el).position === 'sticky',
+                inside: [...el.querySelectorAll('*')].filter(
+                  (each) => getComputedStyle(each).position === 'sticky'
+                ).length,
+                room: (body.clientHeight - el.clientHeight) / rem,
+              }
+            })
+          expect(foot.inside).toBe(0)
+          expect(foot.pinned).toBe(foot.room >= 6)
+        })
+
+  test('at twice the text size both buttons stay inside the sheet', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    const sheet = await shortReceipt(page, '&writer=longest')
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%'
+    })
+    const { right, buttons, sideways } = await sheet.evaluate((el) => {
+      const body = el.querySelector('.qt-modal__body')!
+      return {
+        right: el.getBoundingClientRect().right,
+        sideways: body.scrollWidth - body.clientWidth,
+        buttons: [...el.querySelectorAll('.qt-receipt__actions button')].map(
+          (button) => button.getBoundingClientRect().right
+        ),
+      }
+    })
+    expect(buttons).toHaveLength(2)
+    for (const edge of buttons) expect(edge).toBeLessThanOrEqual(right)
+    expect(sideways).toBeLessThanOrEqual(0)
+  })
+})
+
+type SupporterFixture = {
+  calls: Array<{ name: string; args: { requestId: string } }>
+  answer: (number: number) => void
+}
+const supporterCalls = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { supporter: SupporterFixture }).supporter.calls
+  )
+
+for (const [number, words] of [
+  ['12', 'You’re supporter 12 of this article.'],
+  ['1', 'You’re the first supporter of this article.'],
+  ['1204', 'You’re supporter 1,204 of this article.'],
+] as const) {
+  test(`the receipt says the reader's supporter number (${number})`, async ({
+    page,
+  }) => {
+    await open(page, `&supporter=${number}`)
+    await press(page, tipButton(page))
+    const receipt = page.getByRole('button', { name: 'Receipt' })
+    await expect(receipt).toBeVisible()
+    // Not in the peek, and not asked for before the receipt opens.
+    await expect(page.getByText(/supporter/)).toHaveCount(0)
+    expect(await supporterCalls(page)).toEqual([])
+    await press(page, receipt)
+    const sheet = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(sheet.getByText(words, { exact: true })).toBeVisible()
+    // Asked once, for this tip.
+    const { accepted } = await server(page)
+    expect(await supporterCalls(page)).toEqual([
+      {
+        name: 'supporters:mine',
+        args: { requestId: accepted[0]!.requestId },
+      },
+    ])
+  })
+}
+
+for (const mode of ['none', 'error', 'throw', 'slow']) {
+  test(`with no supporter number the receipt says nothing (${mode})`, async ({
+    page,
+  }) => {
+    await open(page, `&supporter=${mode}`)
+    await press(page, tipButton(page))
+    await press(page, page.getByRole('button', { name: 'Receipt' }))
+    const sheet = page.getByRole('dialog', { name: 'Receipt' })
+    const keep = sheet.getByRole('button', { name: 'Keep reading' })
+    await expect(keep).toBeVisible()
+    await expect.poll(async () => (await supporterCalls(page)).length).toBe(1)
+    await expect(sheet).toContainText('to Tomás Reyes for')
+    await expect(sheet.getByText(/supporter/)).toHaveCount(0)
+    // The page behind it is the article still, not an error.
+    await press(page, keep)
+    await expect(sheet).toBeHidden()
+    await expect(
+      page.getByRole('heading', { level: 1, name: TITLE })
+    ).toBeVisible()
+    await expect(tipButton(page)).toBeVisible()
+  })
+}
+
+for (const line of [false, true]) {
+  test(`a late supporter number moves nothing on the receipt (${line ? 'line' : 'article'} tip)`, async ({
+    page,
+  }) => {
+    await open(page, '&supporter=slow')
+    if (line) await tapLine(page, 'person next to')
+    await press(page, tipButton(page))
+    await press(page, page.getByRole('button', { name: 'Receipt' }))
+    const sheet = page.getByRole('dialog', { name: 'Receipt' })
+    const more = sheet.getByRole('link', { name: 'More from Tomás' })
+    await sheetAtRest(more)
+    const places = () =>
+      sheet.evaluate((el) =>
+        [...el.querySelectorAll('a, button, dl')].map((each) => {
+          const { x, y, width, height } = each.getBoundingClientRect()
+          return [x, y, width, height]
+        })
+      )
+    const before = await places()
+    await page.evaluate(() =>
+      (window as unknown as { supporter: SupporterFixture }).supporter.answer(
+        12
+      )
+    )
+    await expect(
+      sheet.getByText('You’re supporter 12 of this article.')
+    ).toBeVisible()
+    expect(await places()).toEqual(before)
   })
 }
 
@@ -1609,7 +2543,7 @@ test('a line receipt shares its address from one press', async ({ page }) => {
       cardReads.push(request.url())
   })
   const sheet = await openTipReceipt(page, true)
-  const actions = sheet.locator('.qt-receipt').getByRole('button')
+  const actions = sheet.locator('.qt-receipt__actions').getByRole('button')
   await expect(actions).toHaveText(['Share this line', 'Keep reading'])
   await expect(actions.last()).toHaveAttribute('data-variant', 'primary')
   expect(cardReads).toEqual([])
@@ -1664,9 +2598,9 @@ test('after a slow answer the receipt shares the prepared address during the sec
   await page.clock.resume()
   const ready = sheet.getByRole('button', { name: 'Share now' })
   await expect(ready).toBeVisible()
-  await expect(sheet.locator('.qt-receipt').getByRole('status')).toHaveText(
-    'Share now'
-  )
+  await expect(
+    sheet.locator('.qt-receipt__actions').getByRole('status')
+  ).toHaveText('Share now')
   await press(page, ready)
   await expect
     .poll(async () =>
@@ -1688,10 +2622,9 @@ test('an article receipt shares the article address during the press without a f
 }) => {
   await stubReceiptShare(page, {})
   const sheet = await openTipReceipt(page, false)
-  await expect(sheet.locator('.qt-receipt').getByRole('button')).toHaveText([
-    'Share article',
-    'Keep reading',
-  ])
+  await expect(
+    sheet.locator('.qt-receipt__actions').getByRole('button')
+  ).toHaveText(['Share article', 'Keep reading'])
   await press(page, sheet.getByRole('button', { name: 'Share article' }))
   await expect
     .poll(() => receiptShareCalls(page))
@@ -1711,9 +2644,9 @@ test('a refused article share is offered again and Keep reading works', async ({
   const sheet = await openTipReceipt(page, false)
   await press(page, sheet.getByRole('button', { name: 'Share article' }))
   await expect(sheet.getByRole('button', { name: 'Share now' })).toBeVisible()
-  await expect(sheet.locator('.qt-receipt').getByRole('status')).toHaveText(
-    'Share now'
-  )
+  await expect(
+    sheet.locator('.qt-receipt__actions').getByRole('status')
+  ).toHaveText('Share now')
   await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
   await expect(sheet).toBeHidden()
 })

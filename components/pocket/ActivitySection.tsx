@@ -1,8 +1,11 @@
 'use client'
 
+import { useMemo } from 'react'
 import { Heading } from '@/system/components/Heading'
 import { Skeleton } from '@/system/components/Skeleton'
-import type { PocketActivity } from './activityModel'
+import { ThanksNews } from '@/components/thanks/ThanksNews'
+import { thankedBy, type ThanksView } from '@/lib/payments/thanks'
+import type { ActivityList, PocketActivity } from './activityModel'
 import { PocketActivityList } from './PocketActivityList'
 import { useNow } from '@/hooks/payments/useNow'
 
@@ -13,13 +16,26 @@ import { useNow } from '@/hooks/payments/useNow'
  */
 export function ActivitySection({
   activity,
+  thanks,
   headingLevel,
 }: {
   activity: PocketActivity
+  /** Whether the tips of each list were thanked. */
+  thanks: Record<ActivityList['role'], ThanksView>
   headingLevel: 2 | 3
 }) {
   const now = useNow()
   const listLevel = (headingLevel + 1) as 3 | 4
+  const sent = activity.lists.find((list) => list.role === 'reader')?.view.items
+  const thankers = useMemo(
+    () =>
+      (sent ?? []).map(({ id, counterparty }) => ({
+        id,
+        by: thankedBy(thanks.reader, id),
+        writer: counterparty.username ?? counterparty.name,
+      })),
+    [sent, thanks.reader]
+  )
   return (
     <section className="qt-pocket__activity" aria-labelledby="pocket-activity">
       <Heading level={headingLevel} variant="section" id="pocket-activity">
@@ -54,11 +70,17 @@ export function ActivitySection({
           <PocketActivityList
             key={list.role}
             list={list}
+            thanks={thanks[list.role]}
             level={listLevel}
             now={now}
           />
         ))
       )}
+      <ThanksNews
+        tips={thankers}
+        ready={activity.status === 'ready'}
+        settled={thanks.reader.settled}
+      />
     </section>
   )
 }

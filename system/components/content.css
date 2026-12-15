@@ -128,12 +128,14 @@
     transform: scaleX(-1);
   }
 
-  /* Activity row */
+  /* Activity row. The amount never shrinks: where it would leave the words
+   * under 4.5rem, as at 200% text on a phone, it takes a line below them. */
   .qt-activity {
     position: relative;
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
-    gap: var(--qt-space-3);
+    gap: var(--qt-space-1) var(--qt-space-3);
     min-height: 4.125rem;
     padding-block: var(--qt-space-3);
     border-block-end: 1px solid var(--qt-line);
@@ -144,7 +146,7 @@
   }
   .qt-activity__main {
     display: flex;
-    flex: 1;
+    flex: 1 1 4.5rem;
     flex-direction: column;
     gap: 0.125rem;
     min-width: 0;
@@ -235,6 +237,7 @@
     flex-shrink: 0;
     align-items: flex-end;
     gap: 0.125rem;
+    margin-inline-start: auto;
     text-align: end;
   }
   .qt-activity__time {

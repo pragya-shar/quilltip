@@ -19,16 +19,16 @@ export const routes: PerfRoutes = {
     {
       name: 'today',
       path: '/',
-      // Measured 62.3 KB of server HTML on the fixture backend, with the
+      // Measured 64.3 KB of server HTML on the fixture backend, with the
       // full 12 "More to read" items that a live page shows: the shell's own
       // page is 33 KB, and Today adds its opening (up to 90 words) and the
       // items, each once in the HTML and once in the page's
       // server-component payload (about 2 KB an item; each link is the
       // shell's AppLink, a client component, so it adds a reference and its
-      // props there), plus the row-reservation script, also twice (2 KB).
+      // props there), plus the row-reservation script, also twice (3 KB).
       // Budget: that measurement plus 2.
       budget: {
-        htmlKb: 64,
+        htmlKb: 66,
         cssKb: 28,
         fontKb: 101,
         cls: 0.05,

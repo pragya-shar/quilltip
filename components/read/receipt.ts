@@ -6,9 +6,14 @@ import type { IslandArticle } from './readModel'
 export const RECEIPT_SHEET = 'read-receipt'
 
 export type ReceiptProps = {
+  /** The tip's request id: the receipt asks for its supporter number by it. */
+  requestId: string
   amount: Money
   article: Pick<IslandArticle, 'id' | 'href' | 'title'> & {
-    writer: Pick<IslandArticle['writer'], 'name' | 'firstName' | 'username'>
+    writer: Pick<
+      IslandArticle['writer'],
+      'id' | 'name' | 'firstName' | 'username'
+    >
   }
   /** The tipped line, or null for a tip on the whole article. */
   line: Pick<ChosenLine, 'text' | 'startOffset' | 'endOffset' | 'anchor'> | null

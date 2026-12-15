@@ -1,5 +1,6 @@
 'use client'
 
+import { useMemo, useState } from 'react'
 import '../pocket.css'
 import { Button } from '@/system/components/Button'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
@@ -19,6 +20,12 @@ import {
 import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount } from '../rowAmount'
 import { paymentsStore } from '@/lib/payments/store'
+import { NO_THANKS, thankedBy } from '@/lib/payments/thanks'
+import { tipCounts } from '@/lib/payments/tipCounts'
+import { SupporterLine } from '@/components/payments/SupporterLine'
+import { ThankedYou } from '@/components/payments/ThankedYou'
+import { ThanksNews } from '@/components/thanks/ThanksNews'
+import { ThankAction } from '../ThankAction'
 import { AddMoneyLink } from '../money/AddMoneyLink'
 import {
   ADD_MONEY_LATER,
@@ -57,6 +64,21 @@ export default function ReceiptBody({
     item.status === 'not-paid' && paid.cents > 0 && unpaid ? unpaid : null
   // A tip the server has not accepted has no share or fee yet.
   const accepted = item.status !== 'sending'
+  // Only a reader's tip that counts has a supporter number.
+  const supporterOf = reader && tipCounts(item) ? item.requestId : null
+  const useSupporterNumber = source.useSupporterNumber ?? noSupporterNumber
+  const supporter = useSupporterNumber(supporterOf)
+  const useThanks = source.useThanks ?? noThanks
+  const read = useThanks(tipCounts(item) ? [item.id] : [])
+  const thanks = read.of(item.id)
+  const thanker = reader ? thankedBy(read, item.id) : null
+  // A thanks not known when the receipt opens has one line held for it, for
+  // as long as the receipt is open. The list under it usually knows.
+  const [thanksHeld] = useState(reader && !read.settled)
+  const thankers = useMemo(
+    () => [{ id: item.id, by: thanker, writer: item.counterparty.name }],
+    [item.id, item.counterparty.name, thanker]
+  )
   const token = item.exact ? (reader ? item.exact.gross : item.exact.net) : null
   return (
     <div className="qt-pocket__receipt">
@@ -66,13 +88,29 @@ export default function ReceiptBody({
           size="l"
           tone={words.status === 'failed' ? 'muted' : 'default'}
           label={
-            item.kept
-              ? KEPT_TITLE
-              : reader
-                ? `to ${item.counterparty.name} for ${item.passage ? 'this line' : 'the article'}`
-                : `your share of a ${item.amount.display} tip from a reader, for ${item.passage ? 'this line' : 'your article'}`
+            item.kept ? (
+              KEPT_TITLE
+            ) : reader ? (
+              <>
+                to <bdi>{item.counterparty.name}</bdi> for{' '}
+                {item.passage ? 'this line' : 'the article'}
+              </>
+            ) : (
+              `your share of a ${item.amount.display} tip from a reader, for ${item.passage ? 'this line' : 'your article'}`
+            )
           }
         />
+        {supporterOf ? <SupporterLine number={supporter} /> : null}
+        {thanksHeld || thanker ? (
+          <p className="qt-pocket__thanker">
+            {thanker ? (
+              <>
+                <ThankedYou writerName={thanks!.writerName} />.
+              </>
+            ) : null}
+          </p>
+        ) : null}
+        {reader ? <ThanksNews tips={thankers} /> : null}
         {item.passage && !item.kept ? (
           <blockquote className="qt-pocket__quote">{item.passage}</blockquote>
         ) : null}
@@ -175,9 +213,14 @@ export default function ReceiptBody({
           </TextLink>
         </p>
       ) : null}
+      {reader ? null : <ThankAction item={item} thanks={thanks} block />}
     </div>
   )
 }
 
 /** A source that does not say: a wallet account. */
 const walletAccount = () => false
+/** A source with no supporter numbers. */
+const noSupporterNumber = () => null
+/** A source that reads no thanks. */
+const noThanks = () => NO_THANKS
