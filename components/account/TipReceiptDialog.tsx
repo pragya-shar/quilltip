@@ -59,10 +59,7 @@ export function tipStatusLabel(
   return labels[status] ?? `Unrecognized status (${status})`
 }
 
-/**
- * "Testnet v1" for a row recorded with the earlier contracts
- * (docs/operations/payments-v2-cutover.md, sections 4.1 and 7.1).
- */
+/** "Testnet v1" for a row recorded with the earlier contracts. */
 export function tipGenerationLabel(
   item: Pick<TipActivityItem, 'contractVersion' | 'stellarNetwork'>
 ): string | null {

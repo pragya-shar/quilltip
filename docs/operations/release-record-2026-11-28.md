@@ -2,8 +2,9 @@
 
 Payments v2 went live on the Quilltip site on 2026-11-28, on **Stellar
 testnet**. Testnet XLM has no monetary value. It took three windows on the
-live Convex deployment, each approved by the owner
-([cutover runbook](payments-v2-cutover.md), section 5.0.3). Times are UTC.
+live Convex deployment, each approved by the owner.
+The window procedure, its tool and its runbook are retired; the repository
+history holds them. Times are UTC.
 A command's time is when the window tool's log records it as finished; a
 merge's time is the pull request's merge time.
 The live contract set is recorded in

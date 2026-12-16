@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from 'async_hooks'
 import { spawn } from 'child_process'
 import fs from 'fs'
 import { setTimeout as nextTurn } from 'timers/promises'
-import { stripVTControlCharacters } from 'util'
 import {
   NetworkGuardError,
   assertTestnetOnly,
@@ -51,10 +50,8 @@ export function operatorRefusal(
 }
 
 const WRAPPER_CODES = new Set<RefusalCode>([
-  'LIVE_WINDOW_BUILD',
-  'LIVE_WINDOW_LOG',
-  'LIVE_WINDOW_OPERATION',
-  'LIVE_WINDOW_RESTORE',
+  'LIVE_READ_BUILD',
+  'LIVE_READ_LOG',
   'LIVE_READ_OPERATION',
   'LIVE_READ_CHECKOUT',
   'LIVE_LOCK_BUSY',
@@ -72,7 +69,7 @@ export function operatorError(
         return operatorRefusal(refusal.code, refusal.message, ...fields)
       const code = WRAPPER_CODES.has(refusal.code)
         ? refusal.code
-        : 'LIVE_WINDOW_OPERATION'
+        : 'LIVE_READ_OPERATION'
       return operatorRefusal(
         code,
         'The operation was refused.',
@@ -232,7 +229,7 @@ export type CapturedCommand = {
   timedOut?: boolean
 }
 
-// Give large exports and validation work the maximum live-window duration.
+// A long read pages through a whole table.
 const CHILD_TIMEOUT_MS = 4 * 60 * 60 * 1000
 
 class OperatorInterrupted extends Error {
@@ -338,20 +335,13 @@ type OperatorCommand = {
   env: Record<string, string>
 }
 
-/** Convex's export creates the supplied file exclusively with this inherited mask. */
 export function captureConvex(
   command: OperatorCommand,
-  privateArchive: boolean,
   signal?: AbortSignal
 ): Promise<CapturedCommand> {
-  return operatorAsyncBoundary('LIVE_WINDOW_OPERATION', async () => {
+  return operatorAsyncBoundary('LIVE_READ_OPERATION', async () => {
     await checkOperatorInterrupt(signal)
-    const originalMask = privateArchive ? process.umask(0o077) : null
-    try {
-      return captureOperatorChild(command, { signal })
-    } finally {
-      if (originalMask !== null) process.umask(originalMask)
-    }
+    return captureOperatorChild(command, { signal })
   })
 }
 
@@ -436,15 +426,6 @@ export function captureOperatorChild(
 // Numbers only from named fields of known function results. A value with
 // private data, an unknown key, or an unparseable result stays in the streams.
 const NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  'authorEarningsBackfill:run': ['rows', 'changedRows', 'skippedRows'],
-  'legacyTipCleanup:run': ['scanned'],
-  'chain/backfill:setContractVersionV1': ['scanned', 'toUpdate', 'updated'],
-  'chain/tabClaims:seedClaimRecords': ['checked', 'seeded'],
-  'chain/tabClaims:recomputeCollected': ['checked'],
-  'chain/indexer:redispatch': ['checked', 'resolved'],
-  'chain/indexer:ingestBackfill': ['stored', 'duplicates', 'skipped'],
-  'earningsTotalsBackfill:retryFailed': ['retried'],
-  'earningsTotalsBackfill:reset': ['reset'],
   'earningsTotalsBackfill:progress': [
     'total',
     'rebuilt',
@@ -452,7 +433,6 @@ const NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {
     'settledTabRowsWithoutApplied',
   ],
   'chain/tabReconcile:run': ['marksRead', 'pairsRead'],
-  'chain/tabReconcile:runApply': ['marksRead', 'pairsRead'],
   'chain/tabReconcile:countAccountContracts': [
     'tabContract',
     'otherContract',
@@ -461,15 +441,9 @@ const NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {
 }
 
 const LIST_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  'legacyTipCleanup:run': ['unverified', 'counterChanges'],
   'auth:planEmailKeys': ['rows'],
-  'chain/tabClaims:recomputeCollected': ['differences'],
-  'chain/config:refreshChainConfig': ['errors'],
-  'chain/indexer:ingestBackfill': ['fenced'],
-  'earningsTotalsBackfill:dryRun': ['rows'],
   'earningsTotalsBackfill:progress': ['inProgress', 'failed'],
   'chain/tabReconcile:run': ['pairs'],
-  'chain/tabReconcile:runApply': ['pairs'],
 }
 
 function auditObject(value: unknown): Record<string, unknown> {
@@ -563,47 +537,12 @@ export type ConvexSummary = {
     | 'capture-failed'
     | 'child-interrupted'
     | 'child-exit'
-    | 'CONFIRMATION_REQUIRED'
     | 'CHILD_TIMEOUT'
-  confirmationKind?: 'index-deletion' | 'index-backfill' | 'staged-schema'
-}
-
-export type DeploymentVerification = 'locally-approved' | 'dry-run-verified'
-
-function deployConfirmation(stderr: string): ConvexSummary['confirmationKind'] {
-  const output = stripVTControlCharacters(stderr)
-  // The two index checks share one non-interactive error. Their preceding
-  // warnings have distinct fixed text in the pinned CLI.
-  if (!output.includes('To confirm the push:')) return
-  if (
-    output.includes(
-      'run the deploy command with the --allow-unstaging-schema flag'
-    )
-  ) {
-    return 'staged-schema'
-  }
-  if (
-    !output.includes(
-      'run the deploy command with the --skip-large-indexes-check flag'
-    )
-  )
-    return
-  if (/This code push will delete the following index(?:es)?\b/.test(output)) {
-    return 'index-deletion'
-  }
-  if (
-    /This push will create the following (?:index on a large table|indexes on large tables)\b/.test(
-      output
-    )
-  ) {
-    return 'index-backfill'
-  }
 }
 
 export function summarizeConvex(
   command: CapturedCommand,
-  fn?: string,
-  isDeploy = false
+  fn?: string
 ): ConvexSummary {
   const counts =
     command.status === 0 && !command.captureFailed && fn
@@ -621,12 +560,6 @@ export function summarizeConvex(
   if (command.captureFailed) return { ...summary, errorClass: 'capture-failed' }
   if (command.status === null)
     return { ...summary, errorClass: 'child-interrupted' }
-  const confirmationKind =
-    isDeploy && command.status === 1
-      ? deployConfirmation(command.stderr)
-      : undefined
-  if (confirmationKind)
-    return { ...summary, errorClass: 'CONFIRMATION_REQUIRED', confirmationKind }
   if (command.status !== 0) return { ...summary, errorClass: 'child-exit' }
   return summary
 }
@@ -635,14 +568,13 @@ export function reportConvex(
   operation: string,
   deployment: string,
   summary: ConvexSummary,
-  artifact?: PrivateArtifact,
-  deploymentVerification: DeploymentVerification = 'locally-approved'
+  artifact?: PrivateArtifact
 ) {
   operatorTerminal.log(
     JSON.stringify({
       operation,
       deployment,
-      deploymentVerification,
+      deploymentVerification: 'locally-approved',
       ...summary,
       ...(artifact ? { artifact } : {}),
     })

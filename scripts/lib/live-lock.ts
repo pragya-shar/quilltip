@@ -1,6 +1,5 @@
 /**
- * One run at a time per live deployment, for both live tools
- * (`scripts/live-window.ts` and `scripts/live-read.ts`).
+ * One run at a time per live deployment (`scripts/live-read.ts`).
  *
  * The lock is a file, `~/.quilltip/locks/live-<deployment>.lock`, taken
  * before a run's build starts and removed when the run ends. It names its
@@ -24,8 +23,7 @@
  * stale, so a live run's lock is never removed.
  *
  * The lock lives in this user's home on this machine, so it cannot stop an
- * operator on another machine or under another OS user. One named operator
- * per window stays a runbook rule.
+ * operator on another machine or under another OS user.
  */
 import { execFileSync } from 'child_process'
 import { randomBytes } from 'crypto'
@@ -34,7 +32,7 @@ import os from 'os'
 import path from 'path'
 
 import type { NetworkGuardRefusal } from '../../convex/lib/networkGuard'
-import { systemBinary } from './live-window-build'
+import { systemBinary } from './live-build'
 import {
   maskedField,
   operatorBoundary,
@@ -43,7 +41,7 @@ import {
   type RefusalField,
 } from './live-operator-output'
 
-export type LiveTool = 'live-window' | 'live-read'
+export type LiveTool = 'live-read'
 
 /** The argument that takes over a lock held from another host. */
 export const TAKE_OVER_LOCK_FLAG = '--take-over-lock'
@@ -100,10 +98,7 @@ export function processIsAlive(pid: number): boolean {
 
 /** The folders that hold live runs' builds (and so their Convex CLIs). */
 export function liveBuildRoots(home = os.homedir()): string[] {
-  return [
-    path.join(home, '.quilltip', 'live-window', 'builds'),
-    path.join(home, '.quilltip', 'live-read', 'builds'),
-  ]
+  return [path.join(home, '.quilltip', 'live-read', 'builds')]
 }
 
 /**

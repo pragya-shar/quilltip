@@ -492,15 +492,14 @@ comes, the reader is one grant short (later tips can be refused as
 later, the indexer reopens it as sent (`failed_landed`), credits only its
 cents (its amount was never given back), and raises the alert.
 
-On the live deployment it is a window operation, with a new window approval
-([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
-`bun scripts/live-window.ts run convex-run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what was found>"}'`.
+On the live deployment, run `practiceStore:closeStuckGrant` with
+`{"txHash":"<hash>","note":"<what was found>"}`, as in
+[One write on the live deployment](chain-runbook.md#one-write-on-the-live-deployment).
 Before the call, read the current epoch's index cursor and check that its
 `lastLedgerCloseTime` is more than 10 minutes past the grant's `maxTime`. A
 cursor of another epoch does not count. With no cursor for the current epoch,
 or one not far enough past the bound, the call refuses
-(`PRACTICE_BAD_STATE`). The window accepts exactly
-these two arguments, and refuses every other shape:
+(`PRACTICE_BAD_STATE`). Check both arguments yourself before the call:
 
 - the hash is 64 lower-case hex characters;
 - the note is printable ASCII, 1 to 500 characters, not only spaces, with no

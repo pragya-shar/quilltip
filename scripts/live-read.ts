@@ -1,6 +1,6 @@
 /**
- * Runs a read-only operation on the live Convex deployment, outside a
- * maintenance window (docs/operations/chain-runbook.md, "Read-only operations
+ * Runs a read-only operation on the live Convex deployment
+ * (docs/operations/chain-runbook.md, "Read-only operations
  * on the live deployment").
  *
  *   bun scripts/live-read.ts check [<function> [json]]   # dry mode, no network
@@ -13,7 +13,7 @@
  * `check` evaluates the approval (and the operation, if given) from local
  * state only. `run` evaluates again, prints a warning and writes the log
  * line, builds the Convex CLI from the checkout's HEAD commit
- * (scripts/lib/live-window-build.ts: export by object id, frozen install
+ * (scripts/lib/live-build.ts: export by object id, frozen install
  * without scripts, system Node, an environment with the deploy key only),
  * checks again, and runs `convex run <function> <json>` there, with the
  * arguments rebuilt from the checked values. It never pushes code.
@@ -34,16 +34,16 @@ import {
   type LiveReadFacts,
 } from './lib/live-read'
 import {
-  appendLiveWindowLog,
-  readLiveWindowFacts,
-  type LiveWindowLogEntry,
-} from './lib/live-window'
+  appendLiveLog,
+  readCheckoutFacts,
+  type LiveLogEntry,
+} from './lib/live-checkout'
 import {
   TAKE_OVER_LOCK_FLAG,
   acquireLiveLock,
   type LiveLock,
 } from './lib/live-lock'
-import { prepareWindowBuild, type WindowBuild } from './lib/live-window-build'
+import { prepareLiveBuild, type LiveBuild } from './lib/live-build'
 import { NetworkGuardError } from './lib/network-guard'
 import {
   captureConvex,
@@ -82,10 +82,9 @@ export type LiveReadDeps = {
   /** Remove the build. */
   close: () => void
   /** Append one log line; throws NetworkGuardError when it cannot. */
-  log: (entry: LiveWindowLogEntry, now: Date) => void
+  log: (entry: LiveLogEntry, now: Date) => void
   /**
-   * The run lock for the deployment (scripts/lib/live-lock.ts), shared with
-   * the window tool. Throws NetworkGuardError when another run holds it.
+   * The run lock for the deployment (scripts/lib/live-lock.ts). Throws NetworkGuardError when another run holds it.
    */
   lock: (request: {
     operation: string
@@ -95,30 +94,25 @@ export type LiveReadDeps = {
 }
 
 /** Read the local facts: the checkout, the clock and the `.env*` files. */
-export function readLiveReadFacts(env: EnvLike): LiveReadFacts {
-  const base = readLiveWindowFacts(env)
+export function readLiveReadFacts(): LiveReadFacts {
+  const base = readCheckoutFacts()
   return {
-    now: base.now,
-    head: base.head,
-    dirty: base.dirty,
-    ...(base.dirtyPaths ? { dirtyPaths: base.dirtyPaths } : {}),
-    checkoutRoot: base.checkoutRoot,
-    cwdRoot: base.cwdRoot,
+    ...base,
     envFileHits: envFilesWithLiveAccess([base.checkoutRoot, process.cwd()]),
   }
 }
 
 function defaultDeps(env: EnvLike, signal?: AbortSignal): LiveReadDeps {
-  let build: WindowBuild | null = null
+  let build: LiveBuild | null = null
   return {
-    facts: () => readLiveReadFacts(env),
+    facts: () => readLiveReadFacts(),
     build: async (commit) => {
       const root = liveReadBuildRoot()
       pruneOtherCaches(root, commit)
-      build = await prepareWindowBuild({
+      build = await prepareLiveBuild({
         signal,
         commit,
-        repoRoot: readLiveWindowFacts(env).checkoutRoot,
+        repoRoot: readCheckoutFacts().checkoutRoot,
         deployKey: env.CONVEX_DEPLOY_KEY?.trim() ?? '',
         bun: process.execPath,
         bunVersion: process.versions.bun,
@@ -131,19 +125,14 @@ function defaultDeps(env: EnvLike, signal?: AbortSignal): LiveReadDeps {
     spawn: (convexArgs, signal) => {
       if (!build)
         return { status: null, stdout: '', stderr: '', captureFailed: true }
-      return captureConvex(build.command(convexArgs), false, signal)
+      return captureConvex(build.command(convexArgs), signal)
     },
     close: () => {
       build?.cleanup()
       build = null
     },
     log: (entry, now) => {
-      appendLiveWindowLog(
-        entry,
-        env,
-        readLiveWindowFacts(env).checkoutRoot,
-        now
-      )
+      appendLiveLog(entry, env, readCheckoutFacts().checkoutRoot, now)
     },
     lock: (request) => acquireLiveLock({ tool: 'live-read', ...request }),
   }
@@ -173,7 +162,7 @@ function allowedSummary(): string {
   ].join('\n')
 }
 
-function log(deps: LiveReadDeps, entry: LiveWindowLogEntry, now: Date) {
+function log(deps: LiveReadDeps, entry: LiveLogEntry, now: Date) {
   try {
     deps.log(entry, now)
     return true

@@ -68,7 +68,6 @@ import { dirname, join, resolve } from 'path'
 
 import {
   LIVE_BACKEND_APPROVAL_ENV,
-  LIVE_WINDOW_APPROVAL_ENV,
   NETWORK_GUARD_OPT_IN_ENV,
   isLocalUrl,
 } from '../../convex/lib/networkGuard'
@@ -239,7 +238,6 @@ const SETTINGS_OF: Record<string, readonly string[]> = {
   CONFLICTING_URL: URL_SETTINGS,
   CONVEX_KEY_FOR_STELLAR_ONLY: ['CONVEX_DEPLOY_KEY', 'CONVEX_DEPLOYMENT_TOKEN'],
   APPROVAL_NOT_FOR_DEPLOY: [LIVE_BACKEND_APPROVAL_ENV],
-  LIVE_WINDOW_NOT_FOR_TOOL: [LIVE_WINDOW_APPROVAL_ENV],
 }
 
 function guardCodes(error: unknown): string[] {
