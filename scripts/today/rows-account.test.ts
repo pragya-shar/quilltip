@@ -113,6 +113,7 @@ test('a remembered row of another account, or of no one, is dropped', () => {
     expect(rowsMemoryOf(localStorage, 'reader2')).toEqual({
       account: 'reader2',
       draft: false,
+      followed: null,
       latest: null,
       tips: false,
     })
