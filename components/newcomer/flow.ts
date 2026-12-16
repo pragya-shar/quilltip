@@ -271,9 +271,14 @@ export function createFlow(deps: Deps) {
     title: string | null
     anchor: string | null
   } | null = null
+  /** A press on Try again waits for its new challenge: it is for the tip
+   * whose prompt it closed, which the sheet names until its prompt is up. An
+   * opening for another tip meanwhile waits in `asked`, as while a prompt is
+   * up. */
+  let repeating = false
   /** The tip of the last press, until a passkey or a run fixes one. */
   const takeAsked = () => {
-    if (!asked || passkey || run) return
+    if (!asked || passkey || run || repeating) return
     intent = asked.tip
     intentTitle = asked.title
     intentAnchor = asked.anchor
@@ -617,30 +622,30 @@ export function createFlow(deps: Deps) {
     if (view.name !== 'preparing') return
     const at = heldAt
     heldAt = null
-    showStart(note)
     const heldIn = heldSheet
     heldSheet = null
     // A closed sheet holds no press: dismiss() lets it go as it sets
     // `closed`, and create() holds none after. Another opening of the
     // sheet does not inherit it, even before its body's open() runs.
-    if (
+    const letGo =
       at === null ||
       note !== null ||
-      (ui.shown && (heldIn === null || ui.shown() !== heldIn)) ||
-      current().name !== 'start'
-    )
-      return
-    if (now() - at > HELD_PRESS_MS || !activation()) {
-      set({ name: 'start', note: 'tap-again' })
-      return
+      (ui.shown && (heldIn === null || ui.shown() !== heldIn))
+    const late = at !== null && (now() - at > HELD_PRESS_MS || !activation())
+    if (letGo || late) repeating = false
+    showStart(note)
+    if (!letGo && current().name === 'start') {
+      if (late) set({ name: 'start', note: 'tap-again' })
+      else createNow()
     }
-    createNow()
+    repeating = false
   }
   /** The view now (read again after a call that may have changed it). */
   const current = (): View => view
   /** The prepare failed: said on the start; a held press is let go. */
   const notPrepared = (error: unknown) => {
     heldAt = null
+    repeating = false
     set({ name: 'start', note: prepareNote(error) })
   }
 
@@ -1126,7 +1131,7 @@ export function createFlow(deps: Deps) {
     shown: (next: TipIntent): TipIntent =>
       // Once a passkey or a run exists, the tip is the press that made it:
       // the sheet always names the tip Try again sends.
-      (inFlight() || passkey || run) && intent ? intent : next,
+      (inFlight() || passkey || run || repeating) && intent ? intent : next,
     prepared: () => prepared,
     /** What the sheet shows: the run under way, else what was prepared. */
     offer: (): Pick<Prepared, 'mode' | 'gift'> | null =>
@@ -1236,6 +1241,7 @@ export function createFlow(deps: Deps) {
       }
       // A new opening of the sheet never inherits a press made in another.
       heldAt = null
+      repeating = false
       // The other tab let go while this sheet says "another tab": this
       // sheet offers the press again.
       lock.onHeld?.(() => {
@@ -1426,8 +1432,10 @@ export function createFlow(deps: Deps) {
     ): boolean {
       if (ui.shown?.()) return false
       // Its passkey is asked for already: the same press. With no answer to
-      // it for a while, the sheet has the way out.
+      // it for a while, the sheet has the way out. Another tip's press is
+      // not the same: the sheet says which one the passkey is for.
       if (view.name === 'prompting') {
+        if (intent && !sameTip(intent, next)) return false
         if (view.slow === 'device' && intent) ui.open(intent)
         return true
       }
@@ -1586,6 +1594,7 @@ export function createFlow(deps: Deps) {
           if (again && kind === 'cancelled' && !closed) {
             // Try again: a new challenge, then the same press's prompt.
             prepared = null
+            repeating = true
             heldAt = again.at
             heldSheet = again.sheet
             set({ name: 'preparing', held: true })
@@ -1642,9 +1651,6 @@ export function createFlow(deps: Deps) {
     promptAgain() {
       if (view.name !== 'prompting' || !view.again) return
       againAt = { at: now(), sheet: ui.shown?.() ?? null }
-      // For the tip the sheet names, whatever was pressed on the bar since.
-      if (intent)
-        asked = { tip: intent, title: intentTitle, anchor: intentAnchor }
       services.passkeyPrompt?.cancel()
     },
 
@@ -2031,6 +2037,7 @@ export function createFlow(deps: Deps) {
       kept = false
       asked = resumed = null
       heldAt = null
+      repeating = false
       lock.release()
       lock.drop?.()
       set({ name: 'preparing' })
@@ -2096,6 +2103,7 @@ export function createFlow(deps: Deps) {
       // Closed while a press waited for the answer: that press is let go.
       if (closed && heldAt !== null) {
         heldAt = null
+        repeating = false
         if (view.name === 'preparing') set({ name: 'preparing' })
       }
       // Closed before the press: an unused challenge is kept for the next

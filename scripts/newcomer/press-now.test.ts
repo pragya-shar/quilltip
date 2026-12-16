@@ -138,7 +138,9 @@ describe('a press that is ready', () => {
   it('a second press while the passkey sheet is up asks for no second one', async () => {
     const s = await armed()
     s.flow.pressNow(ONE)
-    expect(s.flow.pressNow(tipOf(500))).toBe(true)
+    expect(s.flow.pressNow(ONE)).toBe(true)
+    // Another tip's press is not this one: the sheet answers it.
+    expect(s.flow.pressNow(tipOf(500))).toBe(false)
     expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
     expect(s.ui.open).not.toHaveBeenCalled()
     s.passkey().made({ passkey: 'made' })
