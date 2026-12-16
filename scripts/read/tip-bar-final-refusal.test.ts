@@ -152,13 +152,6 @@ function render(over: Partial<HarnessProps>) {
   current = { ...current, ...over }
   act(() => root.render(createElement(Harness, current)))
 }
-const target = () => targets.at(-1)
-const press = () =>
-  act(() =>
-    (
-      host.querySelector('[data-when="held"] .qt-tip__button') as HTMLElement
-    ).click()
-  )
 const lineState = (state: TipController['state']) =>
   live(controller({ target: lineTarget(LINE), state }))
 const articleState = (state: TipController['state']) =>

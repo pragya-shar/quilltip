@@ -260,7 +260,7 @@ test('a chosen line: inked from the press, marked once it has arrived', async ({
   await tapLine(page, LINES.pesos)
   await tap(page, action(page))
   await stands(page, 'sending')
-  await expect(ink(page).first()).toBeVisible()
+  await expect(ink(page)).toHaveCount(1)
   // The wallet has this tip: the balance's button waits.
   await expect(page.locator('.qt-read__dock-row')).toHaveAttribute('inert', '')
   // Not marked while the server still checks it.

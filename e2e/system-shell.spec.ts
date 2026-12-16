@@ -1229,7 +1229,7 @@ test('a converted balance reads about, and every state keeps the slot width', as
   expect(new Set(widths).size).toBe(1)
 })
 
-test('the docked tip bar opens and closes its amounts without moving the page', async ({
+test('choosing an amount in the docked tip bar moves neither the page nor the bar', async ({
   page,
 }) => {
   await page.goto('/reading')
@@ -1240,30 +1240,20 @@ test('the docked tip bar opens and closes its amounts without moving the page', 
   const start = await at()
   expect(start).toBeGreaterThan(0)
   const dock = page.locator('.qt-dock')
-  const amount = dock.getByRole('button', { name: 'Change amount' })
+  const before = await dock.boundingBox()
   // Raw input at the control's centre: Playwright's own scroll before a
   // press moves a page under a sticky dock, and that is not the product's.
-  const pressHere = async (target: Locator) => {
-    const box = (await target.boundingBox())!
-    const x = box.x + box.width / 2
-    const y = box.y + box.height / 2
-    if (hasTouch()) await page.touchscreen.tap(x, y)
-    else await page.mouse.click(x, y)
-  }
-  // Closed by Escape: focus returns to the amount control.
-  await pressHere(amount)
-  await expect(dock.getByRole('radiogroup')).toBeVisible()
-  expect(await at(), 'opening the amounts').toBe(start)
-  await page.keyboard.press('Escape')
-  await expect(dock.getByRole('radiogroup')).toBeHidden()
-  await expect(amount).toBeFocused()
-  expect(await at(), 'closing the amounts by Escape').toBe(start)
-  // Closed by choosing an amount.
-  await pressHere(amount)
-  await expect(dock.getByRole('radiogroup')).toBeVisible()
-  await pressHere(dock.getByRole('radio', { name: '$3', exact: true }))
-  await expect(dock.getByRole('radiogroup')).toBeHidden()
-  expect(await at(), 'closing the amounts by a choice').toBe(start)
+  const box = (await dock
+    .locator('label')
+    .filter({ hasText: '$2' })
+    .boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  if (hasTouch()) await page.touchscreen.tap(x, y)
+  else await page.mouse.click(x, y)
+  await expect(dock.locator('.qt-tip__button')).toHaveText('Tip Tomás $2')
+  expect(await at()).toBe(start)
+  expect(await dock.boundingBox()).toEqual(before)
 })
 
 for (const width of [360, 390]) {

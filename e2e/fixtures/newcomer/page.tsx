@@ -136,7 +136,7 @@ function Article() {
   const [fresh, setFresh] = useState<number | null>(null)
   const [sending, setSending] = useState<number | null>(null)
   const [phase, setPhase] = useState<TipControlPhase>({ phase: 'idle' })
-  const [amount, setAmount] = useState<MoneyValue>(ONE)
+  const [amount, setAmount] = useState<MoneyValue>(worst ? AMOUNTS[0]! : ONE)
   const [peek, setPeek] = useState<Peek>(null)
   const [firstSending, setFirstSending] = useState<number | null>(null)
   /** "$1 was not sent.", said once in the alert region when a first tip
