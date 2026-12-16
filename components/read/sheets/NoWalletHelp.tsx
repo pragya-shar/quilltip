@@ -42,6 +42,10 @@ export function NoWalletHelp({
   close: () => void
 }) {
   const [rows, setRows] = useState<WalletRow[] | null>(known)
+  // While the passkey prompt is up no wallet and no Back: one tip at a time
+  // (the prompt's own Cancel, or closing the sheet, is the way out).
+  const [promptUp, setPromptUp] = useState(false)
+  const locked = pendingId !== null || promptUp
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     if (known) return
@@ -65,7 +69,7 @@ export function NoWalletHelp({
         <h3 className="qt-add__heading" ref={heading} tabIndex={-1}>
           {WORDS.noWalletHeading}
         </h3>
-        <Button variant="quiet" disabled={pendingId !== null} onClick={onBack}>
+        <Button variant="quiet" disabled={locked} onClick={onBack}>
           {WORDS.back}
         </Button>
       </div>
@@ -75,6 +79,7 @@ export function NoWalletHelp({
           shown={shown}
           disabled={pendingId !== null}
           close={close}
+          onPrompt={setPromptUp}
         />
       ) : null}
       <p className="qt-add__body">
@@ -97,8 +102,10 @@ export function NoWalletHelp({
                 type="button"
                 className="qt-add__wallet"
                 aria-busy={pendingId === row.id || undefined}
-                disabled={pendingId !== null && pendingId !== row.id}
-                onClick={() => pendingId === null && onChoose(row)}
+                disabled={
+                  promptUp || (pendingId !== null && pendingId !== row.id)
+                }
+                onClick={() => !locked && onChoose(row)}
               >
                 <span className="qt-add__wallet-mark" aria-hidden="true">
                   {row.name.charAt(0)}

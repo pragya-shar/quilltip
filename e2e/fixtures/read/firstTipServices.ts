@@ -5,6 +5,7 @@ import {
   type NewcomerServices,
   type Prepared,
 } from '../../../components/newcomer/services'
+import { firstTip } from '../../../shell/firstTip'
 
 // `?firstTip=fixture` (a build with the first-tip path on, the wallet tip
 // suite): the services under a newcomer's first tip, enough for its start
@@ -15,11 +16,13 @@ import {
 //
 // Counted for the tests: `window.__firstTip.prepares` (challenges asked
 // for), `creates` (passkeys asked for) and `disposes` (challenges given
-// back unused).
+// back unused). `window.__firstTipNow()` reads the first tip the bar
+// carries (shell/firstTip.ts): its phase and the line it sends.
 
 declare global {
   interface Window {
     __firstTip?: { prepares: number; creates: number; disposes: number }
+    __firstTipNow?: () => ReturnType<typeof firstTip.get>
   }
 }
 
@@ -40,6 +43,7 @@ function fromWebAuthn(error: unknown): NewcomerError {
 
 if (params.get('firstTip') === 'fixture') {
   const counts = (window.__firstTip = { prepares: 0, creates: 0, disposes: 0 })
+  window.__firstTipNow = () => firstTip.get()
   const gift = { cents: 500, display: '$5.00', short: '$5' }
   const services: NewcomerServices = {
     support: () => detectSupport(),

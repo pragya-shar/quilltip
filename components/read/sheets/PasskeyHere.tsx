@@ -10,6 +10,7 @@ import type {
   View,
 } from '@/components/newcomer/flow'
 import { words } from '@/components/newcomer/words'
+import { useBalanceReading } from '@/shell/balance'
 import type { PendingLine } from '@/lib/walletTip/pending'
 import { WORDS } from '@/lib/walletTip/words'
 import type { WithoutWallet } from '../walletTip'
@@ -111,20 +112,29 @@ function noteWords(note: StartNote): string {
  * one this sheet shows (article, line and amount). Once the passkey is
  * made the sheet closes and the bar carries the tip; a closed prompt, or
  * anything else that stops the press before a passkey, is said here.
+ *
+ * While the system's prompt is up the help says so (`onPrompt`), so no
+ * wallet starts a second tip meanwhile; the help closing closes the
+ * prompt. Signed in meanwhile (another tab): nothing is offered, as the
+ * first-tip sheet closes then.
  */
 export function PasskeyHere({
   withoutWallet,
   shown,
   disabled,
   close,
+  onPrompt,
 }: {
   withoutWallet: WithoutWallet
   shown: Shown
   disabled: boolean
   close: () => void
+  /** Whether the system's passkey prompt is up. */
+  onPrompt?: (up: boolean) => void
 }) {
   const [here, setHere] = useState<Here>({ status: 'loading' })
   const pressed = useRef(false)
+  const signedIn = useBalanceReading().auth === 'signed-in'
 
   useEffect(() => {
     let alive = true
@@ -203,9 +213,26 @@ export function PasskeyHere({
     const stopWatch = flow.watch()
     return () => {
       stopWatch()
+      // Closed with the system's prompt up: it closes too, and nothing is
+      // sent from a sheet no longer shown.
+      if (flow.get().name === 'prompting') flow.cancelPrompt()
       flow.dismiss(token)
     }
   }, [here])
+
+  const prompting = view.name === 'prompting'
+  useEffect(() => {
+    onPrompt?.(prompting)
+  }, [prompting, onPrompt])
+  useEffect(() => () => onPrompt?.(false), [onPrompt])
+
+  // Signed in meanwhile, with no prompt up and no passkey made: the reader
+  // has an account, so no first tip (and no second account) is offered.
+  const settled = signedIn && !prompting && view.name !== 'away'
+  useEffect(() => {
+    if (settled)
+      setHere((now) => (now.status === 'none' ? now : { status: 'none' }))
+  }, [settled])
 
   // The passkey is made: the bar carries the tip from here.
   useEffect(() => {
@@ -213,7 +240,7 @@ export function PasskeyHere({
       close()
   }, [view, here, close])
 
-  if (here.status === 'none') return null
+  if (here.status === 'none' || settled) return null
   const ready = here.status === 'ready' ? here : null
   const tip = ready ? short(ready.intent.amount) : withoutWallet.amountDisplay
   const offer = ready?.flow.offer() ?? null
@@ -282,6 +309,13 @@ export function PasskeyHere({
           {said}
         </p>
       ) : null}
+      {/* The first tip's own fine print (testnet, and the Terms), above the
+          button: in view at the press, also in large text. Where the phone
+          keeps the passkey, its own sheet says at the prompt. */}
+      <p className="qt-add__fine">
+        {words.fine}
+        <TextLink href="/terms">{words.terms}</TextLink>.
+      </p>
       <Button
         variant="primary"
         block
@@ -290,9 +324,22 @@ export function PasskeyHere({
         data-wallet-help-passkey=""
         // Straight to the system prompt: nothing awaited first.
         onClick={() => {
-          if (!ready || !pressable) return
+          if (!ready || !pressable || signedIn) return
+          const { flow, intent, options } = ready
+          // The tip the flow sends is the one this sheet shows: if another
+          // opening took it meanwhile, this one is opened again first.
+          const sends = flow.intent()
+          if (!sends || !bound(sends, shown))
+            flow.open(intent, {
+              ...(options.articleTitle
+                ? { articleTitle: options.articleTitle }
+                : {}),
+              ...(options.anchor ? { anchor: options.anchor } : {}),
+            })
+          const now = flow.intent()
+          if (!now || !bound(now, shown)) return
           pressed.current = true
-          ready.flow.create()
+          flow.create()
         }}
       >
         {offlineFirst
@@ -306,12 +353,6 @@ export function PasskeyHere({
           {words.cancel}
         </Button>
       ) : null}
-      {/* The first tip's own fine print (testnet, and the Terms). Where
-          the phone keeps the passkey, its own sheet says at the prompt. */}
-      <p className="qt-add__fine">
-        {words.fine}
-        <TextLink href="/terms">{words.terms}</TextLink>.
-      </p>
     </div>
   )
 }
