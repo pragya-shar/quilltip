@@ -33,6 +33,26 @@
     unicode-bidi: plaintext;
     overflow-wrap: anywhere;
   }
+  /* Follow for a reader, Edit profile for the writer: one of them comes once
+   * it is known who reads, in space held from the first paint. */
+  .qt-writer__action {
+    min-height: 48px;
+  }
+  @media (scripting: none) {
+    .qt-writer__action {
+      display: none;
+    }
+  }
+  /* Both words share one cell, so a tap changes no width. */
+  .qt-writer__follow .qt-button__label {
+    display: inline-grid;
+  }
+  .qt-writer__follow .qt-button__label > span {
+    grid-area: 1 / 1;
+  }
+  .qt-writer__follow [data-off] {
+    visibility: hidden;
+  }
   .qt-writer__edit {
     margin-inline-start: calc(-1 * var(--qt-space-3));
   }

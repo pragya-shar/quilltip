@@ -89,6 +89,7 @@ const LATEST: NonNullable<Latest> = {
   title: 'What the river kept',
   href: '/tomas_rivera/what-the-river-kept',
   publishedAt: FIXTURE_NOW,
+  newest: true,
   writer: { name: 'Tomás Rivera', username: 'tomas_rivera' },
 }
 const EARLIER: NonNullable<Latest> = {
@@ -96,6 +97,7 @@ const EARLIER: NonNullable<Latest> = {
   title: 'Notes on a lighthouse',
   href: '/noor/notes-on-a-lighthouse',
   publishedAt: FIXTURE_NOW - 24 * 60 * 60 * 1000,
+  newest: true,
   writer: { name: 'Noor Haddad', username: 'noor' },
 }
 

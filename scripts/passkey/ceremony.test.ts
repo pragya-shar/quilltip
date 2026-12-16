@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const startRegistration = vi.fn()
 const startAuthentication = vi.fn()
+const cancelCeremony = vi.fn()
 // The helper's wrapper for errors of the device's create step, as shipped.
 const { WebAuthnError } = vi.hoisted(() => ({
   WebAuthnError: class WebAuthnError extends Error {
@@ -21,6 +22,7 @@ const { WebAuthnError } = vi.hoisted(() => ({
 vi.mock('@simplewebauthn/browser', () => ({
   startRegistration: (o: unknown) => startRegistration(o),
   startAuthentication: (o: unknown) => startAuthentication(o),
+  WebAuthnAbortService: { cancelCeremony: () => cancelCeremony() },
   WebAuthnError,
   browserSupportsWebAuthn: () => librarySupports(),
 }))
@@ -52,6 +54,7 @@ beforeEach(() => {
   signIn.mockClear()
   startRegistration.mockReset()
   startAuthentication.mockReset()
+  cancelCeremony.mockReset()
   startRegistration.mockResolvedValue({ id: 'x', rawId: 'x' })
   startAuthentication.mockResolvedValue({ id: 'x', rawId: 'x' })
   vi.stubGlobal('window', {
@@ -71,6 +74,51 @@ const ceremony = (kind: 'register' | 'signIn' = 'register') =>
   createCeremony(kind, { begin, signIn, now: () => now })
 
 describe('passkey ceremony', () => {
+  describe('closed by the page, while nobody answers the sheet', () => {
+    it.each(['register', 'signIn'] as const)(
+      '%s ends cancelled, sends nothing, and the next tap works',
+      async (kind) => {
+        const start =
+          kind === 'register' ? startRegistration : startAuthentication
+        // Some browsers answer an abort with nothing at all.
+        start.mockReturnValueOnce(new Promise(() => {}))
+        const c = ceremony(kind)
+        await c.prepare()
+        expect([c.atDevice(), c.cancel()]).toEqual([false, false])
+        const run = c.run()!
+        expect(c.atDevice()).toBe(true)
+        expect(c.cancel()).toBe(true)
+        expect(cancelCeremony).toHaveBeenCalledTimes(1)
+        expect(await run).toEqual({
+          ok: false,
+          failure: { kind: 'cancelled' },
+        })
+        expect(c.atDevice()).toBe(false)
+        expect(signIn).not.toHaveBeenCalled()
+        await c.prepare()
+        expect(await c.run()).toMatchObject({ ok: true })
+        c.dispose()
+      }
+    )
+
+    it('does nothing once the device has answered', async () => {
+      let land!: () => void
+      signIn.mockReturnValueOnce(
+        new Promise((resolve) => (land = () => resolve({})))
+      )
+      const c = ceremony()
+      await c.prepare()
+      const run = c.run()!
+      await Promise.resolve()
+      await Promise.resolve()
+      await vi.waitFor(() => expect(signIn).toHaveBeenCalled())
+      expect([c.atDevice(), c.cancel()]).toEqual([false, false])
+      land()
+      expect(await run).toMatchObject({ ok: true })
+      c.dispose()
+    })
+  })
+
   describe('creating, when the answer is lost', () => {
     const lost = () =>
       Object.assign(new TypeError('Failed to fetch'), { name: 'TypeError' })

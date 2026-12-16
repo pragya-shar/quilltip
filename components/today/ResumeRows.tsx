@@ -138,6 +138,8 @@ export function ResumeRows() {
         latest: latestId === undefined ? last.latest : latestId,
         tips: hasTips === undefined ? last.tips : hasTips !== null,
         draft: hasDraft === undefined ? last.draft : hasDraft !== null,
+        // Nothing to show for the follow: no space is held for it.
+        followed: latestId === null ? null : last.followed,
       })
     } catch {
       // Storage blocked.

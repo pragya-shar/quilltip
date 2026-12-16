@@ -6,6 +6,7 @@
  * A writer with no passkey, or with a sign-in-only passkey because they
  * have a wallet, is not this block's (null): the wallet's tips step applies.
  */
+import { PASSKEY_LOOK } from '@/lib/passkey/promptWait'
 import {
   TESTNET_FOOT,
   TIPS_NOT_HERE_STEP,
@@ -60,6 +61,8 @@ export type PasskeyTipsAction =
   | { kind: 'turn-on'; label: string; waits: boolean }
   /** A press that asks for a request: the first Turn on tips, Try again. */
   | { kind: 'retry'; label: string }
+  /** Closes a passkey prompt nobody answered. */
+  | { kind: 'cancel'; label: string }
   | { kind: 'retry-account'; label: string }
 
 export type PasskeyTipsView = {
@@ -175,6 +178,8 @@ export function passkeyTipsView(input: {
   recorded?: TipsState['kind']
   /** The held request's passkey prompt closed with nothing approved. */
   cancelled?: boolean
+  /** The passkey prompt has had no answer for `PASSKEY_HINT_MS`. */
+  unanswered?: boolean
 }): PasskeyTipsView | null {
   const { stage, availability, tips } = input
   const network = input.network ?? stellarNetworkName()
@@ -285,6 +290,13 @@ export function passkeyTipsView(input: {
         busy: false,
       }
     case 'approving':
+      // No answer for a while: where to look, and the way out.
+      if (input.unanswered)
+        return {
+          words: `${approving(input.title, network)} ${PASSKEY_LOOK}`,
+          action: { kind: 'cancel', label: 'Cancel' },
+          busy: false,
+        }
       return {
         words: approving(input.title, network),
         action: null,

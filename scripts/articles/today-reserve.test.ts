@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { READING_PLACE_KEY } from '../../components/today/readingPlace'
 import {
+  FOLLOWED_MS,
   ROWS_MEMORY_KEY,
   reservation,
   reserveScript,
@@ -189,6 +190,30 @@ const cases: [string, Record<string, string>, string?][] = [
     'tips seen since, nothing else',
     { [ROWS_MEMORY_KEY]: '{"tips":false}', ...held },
   ],
+  [
+    'a follow a moment ago, its article opened',
+    {
+      [ROWS_MEMORY_KEY]: JSON.stringify({
+        latest: LATEST,
+        followed: Date.now(),
+      }),
+      ...held,
+    },
+    `qt_opened=${LATEST}`,
+  ],
+  [
+    'a follow two days ago',
+    {
+      [ROWS_MEMORY_KEY]: JSON.stringify({
+        followed: Date.now() - 2 * FOLLOWED_MS,
+      }),
+      ...held,
+    },
+  ],
+  [
+    'a follow that is no time',
+    { [ROWS_MEMORY_KEY]: '{"followed":"x"}', ...held },
+  ],
   ['rows memory that is not an object', { [ROWS_MEMORY_KEY]: '7', ...held }],
 ]
 
@@ -231,6 +256,15 @@ describe('what a remembered row still has to say', () => {
     expect(
       own({ latest: LATEST }, `session=1; qt_opened=x,${LATEST}; theme=dark`)
     ).toBe(false)
+  })
+
+  test('a follow holds the space on the first visit after it, for a day', () => {
+    const now = Date.now()
+    expect(own({ followed: now }, '')).toBe(true)
+    expect(own({ followed: now, latest: LATEST }, `qt_opened=${LATEST}`)).toBe(
+      true
+    )
+    expect(own({ followed: now - FOLLOWED_MS - 1000 }, '')).toBe(false)
   })
 
   test('a draft keeps the space an opened article left', () => {

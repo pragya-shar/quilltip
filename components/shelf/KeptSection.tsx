@@ -7,6 +7,7 @@ import { Heading } from '@/system/components/Heading'
 import { IconButton } from '@/system/components/IconButton'
 import { PassageMark } from '@/system/components/PassageMark'
 import { Skeleton } from '@/system/components/Skeleton'
+import { MetaDot } from '@/system/components/MetaDot'
 import { CloseIcon } from '@/system/icons'
 import type { KeptLine, KeptView } from './types'
 import { dayLabel } from './when'
@@ -50,11 +51,9 @@ export function KeptSection({
                   <span className="qt-shelf__foot">
                     <span className="qt-shelf__meta">
                       <bdi>{line.writer}</bdi>
-                      <span aria-hidden="true"> · </span>
-                      <span className="qt-visually-hidden">, </span>
+                      <MetaDot />
                       <bdi>{line.articleTitle}</bdi>
-                      <span aria-hidden="true"> · </span>
-                      <span className="qt-visually-hidden">, </span>
+                      <MetaDot />
                       {dayLabel(line.at, now)}
                     </span>
                     {/* The article at the kept line. Its box covers the row,

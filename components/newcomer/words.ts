@@ -7,6 +7,7 @@ import { firstTipTitle, goToFirstTipArticle } from '@/shell/firstTipWords'
  */
 import type { GiftRefusal } from './services'
 import { PAGE_RETIRED_WORDS } from '@/lib/passkey/pageRetired'
+import { PASSKEY_LOOK } from '@/lib/passkey/promptWait'
 import { TAB_KEY_PROTECTION } from '@/lib/copy/tab'
 
 /** Why the tip was not sent, after the passkey. */
@@ -72,6 +73,12 @@ export const words = {
   overLimit: (limit: string) => `A first tip can be up to ${limit}.`,
   changeAmount: 'Change the amount',
   waitingForPasskey: 'Waiting for your passkey',
+  // The prompt stands unanswered (PASSKEY_HINT_MS): where to look.
+  passkeyLook: `${PASSKEY_LOOK} Nothing is sent until you confirm it.`,
+  // The device answered, the server has not.
+  passkeyAnswered:
+    'Your passkey worked. Quilltip is taking longer than usual to open your account. You can keep reading.',
+  cancel: 'Cancel',
   haveAccount: 'I have an account',
   // The wallet way starts with an email account; the wallet is linked
   // after it (Add money). The words say so before the press.
@@ -165,10 +172,15 @@ export const words = {
   noKeyLead: 'This browser cannot tip with practice money,',
   useWallet: 'Create account, then wallet',
 
-  // On the bar while the account opens (the tip is taken, not sent).
+  // On the bar from the passkey to the tip's own sending, in this order and
+  // never back (flow.ts, `BAR_STAGES`): each says what is under way now.
   sending: (tip: string) => `Sending ${tip}`,
   opening: 'Opening your account',
-  slow: 'Still sending. You can keep reading.',
+  openingSlow: 'Still opening. You can keep reading.',
+  // The account is open, or was before this tip.
+  money: 'Adding your practice money',
+  moneySlow: 'Still adding money. You can keep reading.',
+  moneyReady: 'Your practice money is ready',
 
   notNow: 'Not now',
 

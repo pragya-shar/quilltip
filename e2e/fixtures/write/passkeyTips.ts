@@ -93,6 +93,9 @@ export function useTurnOnTips(input: {
       store.runs++
       w.__setTurnOnTips!('approving')
     },
+    cancel: () => {
+      if (store.state === 'approving') w.__setTurnOnTips!('ready')
+    },
     retry: () => {
       store.retries++
       w.__setTurnOnTips!('checking')

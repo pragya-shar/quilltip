@@ -1,11 +1,12 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { usePasskeyAuth } from '@/hooks/auth/usePasskeyAuth'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
 import { AUTH_MESSAGES, type AuthFailure } from '@/lib/auth/authErrors'
 import type { PasskeyFailure } from '@/lib/passkey/ceremony'
+import { PASSKEY_HINT_MS, PASSKEY_LOOK } from '@/lib/passkey/promptWait'
 
 /**
  * The failure to show for a passkey sign-in, in the form's own words: each
@@ -93,10 +94,20 @@ export function PasskeyChoice({
   onPending?: (pending: boolean) => void
 }) {
   const supported = usePasskeySupported()
-  const { run, pending, state } = usePasskeyAuth('signIn')
+  const { run, cancel, pending, state } = usePasskeyAuth('signIn')
   useEffect(() => {
     onPending?.(pending)
   }, [pending, onPending])
+  // Unanswered for a while: where to look, and the way out.
+  const [late, setLate] = useState(false)
+  useEffect(() => {
+    if (!pending) return
+    const timer = setTimeout(() => setLate(true), PASSKEY_HINT_MS)
+    return () => {
+      clearTimeout(timer)
+      setLate(false)
+    }
+  }, [pending])
   // Gone from the page: it waits for nothing any more.
   useEffect(() => () => onPending?.(false), [onPending])
   if (!supported) return null
@@ -143,6 +154,16 @@ export function PasskeyChoice({
       >
         Sign in with a passkey
       </Button>
+      {late ? (
+        <>
+          <p className="qt-signin__passkey-note" role="status">
+            {PASSKEY_LOOK}
+          </p>
+          <Button type="button" variant="quiet" block onClick={cancel}>
+            Cancel
+          </Button>
+        </>
+      ) : null}
       {state === 'failed' || unavailable ? (
         <p
           id="signin-passkey-note"

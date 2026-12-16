@@ -808,6 +808,28 @@ test.describe('signing out from a legacy page ends the session first', () => {
     // Said once.
     await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
   })
+  test('with the sign-in page slow to answer, the page asks for it once', async ({
+    page,
+  }) => {
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/dashboard/stats'))
+    await signIn(page)
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    // Every page load asked for from now on; the page is still there while
+    // the first is under way, so anything else of it can ask for another.
+    const loads: string[] = []
+    await page.route('**/*', async (route) => {
+      const request = route.request()
+      if (!request.isNavigationRequest()) return route.fallback()
+      loads.push(new URL(request.url()).pathname)
+      await new Promise((resolve) => setTimeout(resolve, 1_500))
+      await route.continue().catch(() => {})
+    })
+    await signOutFromMenu(page)
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    expect(loads).toEqual(['/signin'])
+  })
 })
 
 /*
@@ -1000,8 +1022,7 @@ test.describe('a returning reader with an expired token', () => {
   })
 })
 
-/** How long the sign-out's own navigation to /login (which redirects to
- * /signin) is held (#608). */
+/** How long the sign-out's own load of /signin is held (#608). */
 const SIGN_OUT_NAVIGATION_HOLD_MS = 3_000
 
 test('a sign-out whose navigation is slow still lands on sign in without a return path', async ({
@@ -1010,16 +1031,12 @@ test('a sign-out whose navigation is slow still lands on sign in without a retur
   await page.goto(loginUrl('/dashboard/stats'))
   await signIn(page)
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // A full load of the dashboard, so nothing of /login is cached and the
-  // guard's navigation there must wait for the server. No route of the
-  // older tree matches /login, so that navigation is a full page load.
+  // A full load of the dashboard, so nothing of the sign-in page is cached.
   await page.goto('/dashboard/stats')
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // The page leaves by one of two ways, whichever comes first: the
-  // dashboard's guard sends it to plain /login once auth reads signed out,
-  // or the sign-out, once its own steps end, loads /signin. Hold the first
-  // such navigation (a document load, or a router fetch were a route of the
-  // tree to match it), so the guard can run while it is pending.
+  // The sign-out, once its own steps end, loads /signin. Hold that load, so
+  // the dashboard's guard can run while it is pending: the guard must not
+  // send the reader anywhere.
   let held = 0
   await page.route(
     (url) =>

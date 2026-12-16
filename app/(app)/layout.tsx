@@ -18,10 +18,10 @@ import { PRE_PAINT_SCRIPT } from '@/shell/prePaint'
 import { EARLY_TIP_SCRIPT } from '@/shell/earlyTipScript'
 import { READING_INPUT_SCRIPT } from '@/components/read/readingInput'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
-import { SITE_NAME, SITE_ORIGIN } from '@/lib/seo/siteMetadata'
+import { pageOrigin, SITE_NAME } from '@/lib/seo/siteMetadata'
 
 export const metadata: Metadata = {
-  metadataBase: new URL(SITE_ORIGIN),
+  metadataBase: new URL(pageOrigin()),
   title: { default: SITE_NAME, template: `%s · ${SITE_NAME}` },
 }
 

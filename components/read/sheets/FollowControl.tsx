@@ -1,14 +1,9 @@
 'use client'
 
-import { useMutation } from 'convex/react'
 import type { Id } from '@/convex/_generated/dataModel'
-import { api } from '@/lib/convex/api'
-import { useQueryState } from '@/lib/convex/useQueryState'
-import { useSharedWrite } from '@/lib/convex/useSharedWrite'
 import { Icon } from '@/system/components/Icon'
 import { AddIcon, DoneIcon } from '@/system/icons'
-import { showToast } from '@/system/toast'
-import { followRefusal } from './followWords'
+import { useFollow } from './useFollow'
 
 type Props = {
   /** Whose follow it is; null for someone who cannot follow the writer. */
@@ -19,25 +14,12 @@ type Props = {
 
 /** The control of `FollowWriter`, for one account, and what it says. */
 export function FollowControl({ account, writerId, writer }: Props) {
-  const state = useQueryState(
-    api.follows.state,
-    account ? { writerId } : 'skip'
+  const { known, following, said, follow } = useFollow(
+    account,
+    writerId,
+    writer
   )
-  const set = useMutation(api.follows.set)
-  const { asked, said, write } = useSharedWrite(account, `follow ${writerId}`)
-  const known = state.status === 'success'
-  const following = asked ?? (known && state.data.following)
   const name = <bdi>{writer}</bdi>
-
-  const toggle = async () => {
-    const on = !following
-    const refused = await write(on, () => set({ writerId, on }))
-    if (refused)
-      showToast({
-        tone: 'failure',
-        title: followRefusal(on, writer, refused.error),
-      })
-  }
 
   return (
     <>
@@ -48,7 +30,7 @@ export function FollowControl({ account, writerId, writer }: Props) {
         aria-label={
           following ? `Following ${writer}. Stop following` : `Follow ${writer}`
         }
-        onClick={toggle}
+        onClick={() => follow(!following)}
       >
         <span data-off={following ? '' : undefined}>
           <Icon icon={AddIcon} size={16} />

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { skipListHere } from '../../components/today/finished'
 import { latestToShow } from '../../components/today/latestRow'
+import { FOLLOWED_MS } from '../../components/today/rowsMemory'
 import { chooseOwn, keptForVisit } from '../../components/today/ownRows'
 
 describe('which row fills the one space', () => {
@@ -98,6 +99,7 @@ describe('what the followed writer’s row asks and says', () => {
       title: 'What the river kept',
       href: '/tomas/what-the-river-kept',
       writer: 'Tomás',
+      newest: true,
     })
     expect(
       latestToShow({
@@ -105,7 +107,16 @@ describe('what the followed writer’s row asks and says', () => {
         writer: { name: 'Wilhelmina-Alexandra-Josephine Okonkwo' },
       })?.writer
     ).toBe('the writer')
+    expect(latestToShow({ ...answer, newest: false })?.newest).toBe(false)
     expect(latestToShow(null)).toBeNull()
     expect(latestToShow(undefined)).toBeUndefined()
+  })
+
+  test('an article opened already shows for a day after the follow, then not', () => {
+    const opened = { ...answer, followedAt: 1_000 }
+    expect(latestToShow(opened, 1_000 + FOLLOWED_MS - 1)?.title).toBe(
+      answer.title
+    )
+    expect(latestToShow(opened, 1_000 + FOLLOWED_MS)).toBeNull()
   })
 })

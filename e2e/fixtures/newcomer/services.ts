@@ -16,6 +16,8 @@ import { ACCOUNT, session } from './session'
 // a test can count the prompts.
 //
 //   ?mode=       grant (default), none
+//   ?offerMs=    the offer is read this long after the open (default 40),
+//                the challenge after ?prepareMs= more
 //   ?support=    yes, in-app, no (default: what the browser says)
 //   ?prepare=    offline: the sheet opens with no answer (then answers)
 //   ?account=    fail, fail-once
@@ -64,6 +66,9 @@ const renewalSignIn: Partial<NewcomerServices> =
         },
       }
     : {}
+
+/** The system prompt of the passkey being made, while it is up. */
+let prompt: AbortController | null = null
 
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
 
@@ -127,25 +132,35 @@ export const fixtureServices: NewcomerServices = {
   support: () =>
     (params.get('support') as PasskeySupport | null) ?? detectSupport(),
 
-  async prepare(): Promise<Prepared> {
+  async prepare(onOffer): Promise<Prepared> {
+    await wait(ms('offerMs', 40))
+    const mode = (params.get('mode') ?? 'grant') as Prepared['mode']
+    const gift = { cents: 500, display: '$5.00', short: '$5' }
+    const perTip = gift
+    if (mode === 'grant' && prepareFailures === 0)
+      onOffer?.({ mode, gift, perTip })
     await wait(ms('prepareMs', 120))
     if (prepareFailures > 0) {
       prepareFailures -= 1
       throw new NewcomerError('network')
     }
-    const mode = (params.get('mode') ?? 'grant') as Prepared['mode']
     return {
       create: { challenge: random(32), handle: 'reader-7f3k' },
       mode,
       // ?keys=no: this browser cannot hold a key script cannot read.
       keys: params.get('keys') === 'no' ? ('no' as const) : ('yes' as const),
-      gift: { cents: 500, display: '$5.00', short: '$5' },
-      perTip: { cents: 500, display: '$5.00', short: '$5' },
+      gift,
+      perTip,
     }
   },
 
   // XLM's price at the press, USD: the fixture's own figure.
   notePress: async () => 0.12,
+
+  passkeyPrompt: {
+    open: () => prompt !== null,
+    cancel: () => prompt?.abort(),
+  },
 
   createPasskey(prepared) {
     const { challenge, handle } = prepared as {
@@ -153,8 +168,11 @@ export const fixtureServices: NewcomerServices = {
       handle: string
     }
     // The system prompt, first: nothing awaited before it.
+    const asked = new AbortController()
+    prompt = asked
     return navigator.credentials
       .create({
+        signal: asked.signal,
         publicKey: {
           challenge: challenge as BufferSource,
           rp: { name: 'Quilltip', id: location.hostname },
@@ -180,6 +198,9 @@ export const fixtureServices: NewcomerServices = {
           throw fromWebAuthn(error)
         }
       )
+      .finally(() => {
+        prompt = null
+      })
   },
 
   async openAccount() {

@@ -146,6 +146,8 @@ export function YouView() {
               href={`/${encodeURIComponent(profile.username)}`}
               prefetch={ARTICLE_LINK_PREFETCH}
             >
+              {/* The public address in words, on every deployment; the link
+               * itself opens the page on the site being read. */}
               {`${SITE_HOST}/${profile.username}`}
             </TextLink>
           ) : null}

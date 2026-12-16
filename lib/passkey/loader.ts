@@ -42,6 +42,8 @@ export type LoadedFlow = {
   /** Whether a fresh challenge is held. */
   hasFresh(): boolean
   run(): Promise<PasskeyResult> | null
+  /** Closes the system sheet; false once the device has answered. */
+  cancel?(): boolean
   dispose(): void
 }
 
@@ -197,6 +199,7 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
     start,
     run,
     refresh,
+    cancel: () => flow?.cancel?.() ?? false,
     state: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)

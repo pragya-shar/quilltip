@@ -4,6 +4,7 @@ import { directionOf } from '@/lib/text/direction'
 import { AppLink } from '@/system/components/AppLink'
 import { Heading } from '@/system/components/Heading'
 import { IconButton } from '@/system/components/IconButton'
+import { MetaDot } from '@/system/components/MetaDot'
 import { CloseIcon } from '@/system/icons'
 import type { ReadingPlace } from './places'
 import { dayLabel } from './when'
@@ -55,8 +56,7 @@ export function ReadingSection({
                 <span className="qt-shelf__foot">
                   <span className="qt-shelf__meta">
                     {percent}% read
-                    <span aria-hidden="true"> · </span>
-                    <span className="qt-visually-hidden">, </span>
+                    <MetaDot />
                     {dayLabel(place.updatedAt, now)}
                   </span>
                   {/* The article at the reader's sentence. Its box covers

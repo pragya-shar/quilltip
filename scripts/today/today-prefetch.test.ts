@@ -91,7 +91,7 @@ beforeAll(async () => {
   )
 })
 
-test('an earlier opening still renders its paragraphs and its continuation link', async () => {
+test('an earlier opening still renders its paragraphs, and its Read more opens the article at the top', async () => {
   const { TodayOpening } = await import('@/components/today/TodayOpening')
   const html = renderToStaticMarkup(
     createElement(TodayOpening, {
@@ -112,7 +112,8 @@ test('an earlier opening still renders its paragraphs and its continuation link'
   )
   expect(html).toContain('The train came early.')
   expect(html).toContain('At the platform')
-  expect(html).toContain('href="/ada/morning#s-2-0"')
+  expect(html).toContain('href="/ada/morning"')
+  expect(html).not.toContain('#s-')
   expect(html).toContain('Read more: Morning at the station')
   expect(html).not.toContain('data-fits=')
 })
@@ -163,7 +164,8 @@ test('a malformed list of shorter openings renders the full opening alone', asyn
   )
   expect(html).not.toContain('/eve/other')
   expect(html).toContain('data-fits="1"')
-  expect(html).toContain('href="/ada/morning#s-1-0"')
+  expect(html).toContain('href="/ada/morning"')
+  expect(html).not.toContain('#s-')
 })
 
 test('a level that links to the article itself is kept; one from another site or with a broken field is not', async () => {
@@ -226,7 +228,7 @@ test('a rendered Today links the writer page and articles through next/link, nev
   expect(by('/tomas')?.prefetch).toBe('false')
   // Read more and the article in More to read are the new app's article
   // view: next/link, so no full page load, and never prefetched.
-  for (const href of ['/tomas/what-the-ledger-kept#s-7-0', '/ama/noon'])
+  for (const href of ['/tomas/what-the-ledger-kept', '/ama/noon'])
     expect(by(href)?.prefetch, href).toBe('false')
 })
 
