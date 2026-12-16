@@ -26,6 +26,7 @@ import {
   PROFILE_NAME_MAX_LENGTH,
 } from '../lib/profile/profileRules'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { callerSignedIn } from './lib/liveSession'
 import { passwordMeetsRule as meetsSharedRule } from '../lib/validations/password-rules'
 import {
   RESET_UNAVAILABLE,
@@ -41,6 +42,8 @@ export const PASSWORD_RESET_INVALID_CODE = 'PASSWORD_RESET_INVALID_CODE'
 // codes (lib/auth/authErrors.ts), never error text.
 export const EMAIL_IN_USE = 'EMAIL_IN_USE'
 export const SIGN_UP_RATE_LIMITED = 'SIGN_UP_RATE_LIMITED'
+/** Sign-up by a caller that is signed in: no second account is made. */
+export const ALREADY_SIGNED_IN = 'ALREADY_SIGNED_IN'
 export {
   SIGN_UP_NAME_TOO_LONG,
   SIGN_UP_EMAIL_TOO_LONG,
@@ -179,6 +182,14 @@ export async function findPasswordAccount(
  * (`findPasswordAccount`), or null. Sign-in, reset and reset verification
  * run with this id, so any case variant opens the account it names.
  */
+/** Whether the caller is signed in now (`callerSignedIn`), for sign-up,
+ * which runs in an action. */
+export const signedInCaller = internalQuery({
+  args: {},
+  returns: v.boolean(),
+  handler: (ctx) => callerSignedIn(ctx),
+})
+
 export const passwordAccountId = internalQuery({
   args: { email: v.string() },
   returns: v.union(v.string(), v.null()),
@@ -423,6 +434,11 @@ const {
             }
           }
           if (params.flow === 'signUp') {
+            // A signed-in caller makes no second account (its sign-in would
+            // replace the session it has). First, so nothing is counted.
+            if (await ctx.runQuery(internal.auth.signedInCaller, {})) {
+              throw new ConvexError(ALREADY_SIGNED_IN)
+            }
             // An account is made only for one plain address. Refused before
             // any lookup or count, so the answer says nothing about accounts.
             const email = validatedSignUpEmail(params.email)

@@ -2756,6 +2756,30 @@ describe('a passkey account is made signed out only', () => {
     expect(row?.usedAt).toBeUndefined()
   })
 
+  it('takes a token whose session was signed out as signed out: the account is made', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    // Sign-out ends the session's row; the token itself lasts to its end.
+    await as.action(api.auth.signOut, {})
+    const begun = await as.mutation(api.passkeys.beginRegistration, {
+      origin: ORIGIN,
+    })
+    const r = await registration(t)
+    expect(begun.challengeId).toBeTruthy()
+    // Finished with the same ended token: a new account, as signed out.
+    const result = (await as.action(api.auth.signIn, {
+      provider: 'passkey',
+      params: {
+        flow: 'register',
+        challengeId: r.begun.challengeId,
+        response: JSON.stringify(r.response),
+      },
+    })) as { tokens: { token: string } | null }
+    expect(result.tokens?.token).toBeTruthy()
+    expect(await counts(t)).toMatchObject({ users: 2, credentials: 2 })
+  })
+
   it('makes the account signed out, as before: one user, signed in as it', async () => {
     const t = newTest()
     const made = await createAccount(t)
