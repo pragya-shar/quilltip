@@ -10,7 +10,7 @@ import {
   type HandleEditor,
 } from '@/lib/profile/handleEditor'
 import { handleFormatError } from '@/lib/profile/handleRules'
-import { SITE_HOST } from '@/lib/profile/profileUrl'
+import { writerLinkHost } from '@/lib/drafts/writerLink'
 
 const CHECK_DELAY_MS = 300
 
@@ -65,7 +65,7 @@ export function useHandleField(current: string): HandleEditor {
     value,
     setValue,
     check,
-    message: handleCheckMessage(check, handle, SITE_HOST),
+    message: handleCheckMessage(check, handle, writerLinkHost()),
     canSave: check.kind === 'available',
     save,
   }

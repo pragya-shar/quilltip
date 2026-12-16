@@ -20,7 +20,7 @@ import { useBalanceReading } from '@/shell/balance'
 import type { MoneyValue } from '@/system/money/figure'
 import { clearIntent } from '@/lib/auth/intent'
 import { isGeneratedHandle } from '@/lib/profile/handleRules'
-import { SITE_HOST } from '@/lib/profile/profileUrl'
+import { writerLink } from '@/lib/drafts/writerLink'
 import {
   DELETE_ACCOUNT_SHEET,
   FEEDBACK_SHEET,
@@ -146,7 +146,7 @@ export function YouView() {
               href={`/${encodeURIComponent(profile.username)}`}
               prefetch={ARTICLE_LINK_PREFETCH}
             >
-              {`${SITE_HOST}/${profile.username}`}
+              {writerLink(profile.username)}
             </TextLink>
           ) : null}
         </div>
