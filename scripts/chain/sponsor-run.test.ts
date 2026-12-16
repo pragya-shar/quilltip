@@ -19,7 +19,7 @@ import {
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import {
-  BadSequence,
+  NotQueued,
   RESOURCE_FEE_CAP,
   SponsorRefusal,
   balanceCallArgs,
@@ -741,16 +741,19 @@ describe('sendAsSource', () => {
     expect(outcome).toBe('sent')
   })
 
-  it('a stale sequence number is told apart from any other refusal', async () => {
+  it('a stale sequence number and a busy queue are told apart from any other refusal', async () => {
     const c = chain()
     const source = Keypair.random()
     const stale = new Account(source.publicKey(), '7')
     await expect(
       sendAsSource(c.server, PASSPHRASE, source, op, CAP, {}, stale)
-    ).rejects.toBeInstanceOf(BadSequence)
+    ).rejects.toBeInstanceOf(NotQueued)
+    await expect(send(fake({ send: 'try_again' }))).rejects.toBeInstanceOf(
+      NotQueued
+    )
     const refused = send(fake({ send: 'error' })).catch((e: unknown) => e)
     expect(await refused).toBeInstanceOf(SponsorRefusal)
-    expect(await refused).not.toBeInstanceOf(BadSequence)
+    expect(await refused).not.toBeInstanceOf(NotQueued)
   })
 
   it('uses the account its caller has read', async () => {

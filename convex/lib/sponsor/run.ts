@@ -19,12 +19,12 @@ import { Buffer } from 'buffer'
 import { requireProtectedKey } from '../chain/keyProtection'
 import {
   checkDeployPayload,
-  BadSequence,
   checkRecordedAuthFor,
   checkResourceFee,
   checkSignedMatchesPrepared,
   DEPLOY_RESOURCE_FEE_CAP,
   feeCap,
+  NotQueued,
   refuse,
   SIGNATURE_EXPIRY_LEDGERS,
   sponsoredCallArgs,
@@ -204,7 +204,7 @@ function feeCharged(got: { resultXdr: unknown }): string {
  * whose send outcome is unknown, or that is not confirmed in time, is
  * `SPONSOR_PENDING`: never failed, because it can still land until its time
  * bound. `SPONSOR_SEND_REFUSED` means the node did not take it
- * (`BadSequence` when that was for its sequence number).
+ * (`NotQueued` when that was for its sequence number or `TRY_AGAIN_LATER`).
  *
  * `rebuild` gives the same call with a sequence number and a time bound read
  * now. It is used after `hooks.beforeSign`: another transaction of the same
@@ -257,8 +257,11 @@ async function signSendConfirm(
   // Only these two answers say the node did not take the transaction.
   if (sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER') {
     const why = `The network refused it (${sent.status}).`
-    if (sent.errorResult?.result.type === 'txBadSeq') {
-      throw new BadSequence('SPONSOR_SEND_REFUSED', why)
+    if (
+      sent.status === 'TRY_AGAIN_LATER' ||
+      sent.errorResult?.result.type === 'txBadSeq'
+    ) {
+      throw new NotQueued('SPONSOR_SEND_REFUSED', why)
     }
     refuse('SPONSOR_SEND_REFUSED', why)
   }

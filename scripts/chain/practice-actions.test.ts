@@ -9,7 +9,7 @@ import { setTimeout as nodeSetTimeout } from 'node:timers'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-type SendMode = 'pending' | 'error' | 'bad_seq' | 'throws'
+type SendMode = 'pending' | 'error' | 'bad_seq' | 'try_again' | 'throws'
 type GetMode = 'not_found' | 'success' | 'failed'
 type Union = { type: string } & Record<string, unknown>
 
@@ -307,6 +307,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
       node.sent.push(hash)
       node.sequences.push(tx.sequence)
       if (node.send === 'throws') throw new Error('socket hang up')
+      if (node.send === 'try_again') return { status: 'TRY_AGAIN_LATER', hash }
       if (node.send === 'bad_seq') {
         return {
           status: 'ERROR',
@@ -2403,6 +2404,11 @@ describe('a grant is recorded before it is sent', () => {
   it.each([
     ['its sequence number: the fee commitment goes back too', 'bad_seq', '0'],
     [
+      'a queue that takes no more now: the fee commitment goes back too',
+      'try_again',
+      '0',
+    ],
+    [
       'another reason: the fee stays committed',
       'error',
       GRANT_FEE_COMMIT.toString(),
@@ -2414,12 +2420,37 @@ describe('a grant is recorded before it is sent', () => {
     const row = (await grants(t))[0]!
     expect(row).toMatchObject({ status: 'failed', txHash: node.sent[0] })
     expect(row.feeStroops ?? '0').toBe(fee)
-    const days = await t.run((ctx) => ctx.db.query('practiceDays').collect())
-    expect(days.map((d) => d.feeStroops)).toEqual([fee])
+    const dayFees = async () =>
+      (await t.run((ctx) => ctx.db.query('practiceDays').collect())).map(
+        (d) => d.feeStroops
+      )
+    expect(await dayFees()).toEqual([fee])
     expect(await given(t)).toEqual(['0'])
-    // Closed, so the same browser can ask for a new one.
+    // Closing it again, and the reconciler, give nothing back twice.
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: row._id,
+      error: 'again',
+      force: true,
+      noFee: true,
+      now: Date.now(),
+    })
+    await t.action(internal.practice.reconcile, {})
+    expect(await dayFees()).toEqual([fee])
+    // Closed, so the same browser can ask: a new grant, with its own fee and
+    // amount, each counted once.
     node.send = 'pending'
     expect((await first(as)).code).toBe('ALLOWED')
+    const [closed, again] = await grants(t)
+    expect(await grants(t)).toHaveLength(2)
+    expect(closed).toMatchObject({ _id: row._id, status: 'failed' })
+    expect(again).toMatchObject({
+      status: 'sent',
+      feeStroops: GRANT_FEE_COMMIT.toString(),
+    })
+    expect(await dayFees()).toEqual([
+      (BigInt(fee) + GRANT_FEE_COMMIT).toString(),
+    ])
+    expect(await given(t)).toEqual([again!.amount])
   })
 })
 

@@ -41,7 +41,8 @@ stroops. The default fits 50 first grants a day. A deployment that sets
 `PRACTICE_DAILY_FEE_BUDGET_STROOPS` keeps its own value: raise it with the
 cap. A cap is a ceiling, not the price paid: on 15 December 2026 a first grant
 simulated at about 0.53 XLM. A grant closed before it was signed gives its fee back,
-and so does one the node refused for its sequence number (`txBadSeq`). First
+and so does one the node did not queue (`txBadSeq` or `TRY_AGAIN_LATER`). Asking
+again makes a new grant with its own fee. First
 grants may use the whole fee budget. Later grants (a daily gift, a new or
 renewed key) may together commit at most half of it, so an account renewing
 keys, or a few opened accounts, cannot leave the day's newcomers without a

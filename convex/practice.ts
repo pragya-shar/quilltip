@@ -84,7 +84,7 @@ import {
 } from './lib/practiceConfig'
 import { tokensFor } from './lib/practiceTokens'
 import { codeOf, errorDetail, toClientError } from './lib/sponsor/clientError'
-import { BadSequence, READINESS_TTL_MS, refuse } from './lib/sponsor/policy'
+import { NotQueued, READINESS_TTL_MS, refuse } from './lib/sponsor/policy'
 import {
   knownNotLanded,
   lookupSent,
@@ -1197,7 +1197,7 @@ async function sendGrant(
         grantId,
         error: keyCap ? 'PRACTICE_KEY_CAP' : (code ?? 'PRACTICE_FAILED'),
         force: true,
-        noFee: error instanceof BadSequence,
+        noFee: error instanceof NotQueued,
         now: Date.now(),
       })
     }

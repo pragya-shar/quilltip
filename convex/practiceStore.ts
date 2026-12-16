@@ -1096,8 +1096,9 @@ async function ensurePracticeCents(
 
 /**
  * Closes a grant as failed and returns its amount to the day's budget, and,
- * when nothing was signed or the node refused it for its sequence number
- * (`noFee`), its fee commitment to the day's fee budget. A
+ * when nothing was signed or the node did not queue it (`noFee`), its fee
+ * commitment to the day's fee budget, once: the row then holds no fee, and
+ * asking again makes a new grant with its own commitment. A
  * grant with a hash may still land, so it stays pending unless `force` (the
  * network's answer is FAILED, or its time bound passed with no answer).
  */
@@ -1106,7 +1107,7 @@ export const fail = internalMutation({
     grantId: v.id('practiceGrants'),
     error: v.string(),
     force: v.optional(v.boolean()),
-    /** Signed, and known to charge no fee: the node did not take it. */
+    /** Signed, and known to charge no fee: the node did not queue it. */
     noFee: v.optional(v.boolean()),
     now: v.number(),
   },
@@ -1130,7 +1131,7 @@ export const fail = internalMutation({
     }
     // Before the status changes, so a first seeding of the total counts it.
     await addGiven(ctx, row.day, -BigInt(row.amount))
-    // Nothing signed, or refused for its sequence number: no fee can be
+    // Nothing signed, or not queued by the node (`NotQueued`): no fee can be
     // charged, so the commitment goes back. Any other signed grant closed by
     // force keeps it (a failed transaction pays).
     const feeBack = !row.txHash || args.noFee === true

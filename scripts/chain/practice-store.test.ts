@@ -2853,6 +2853,59 @@ describe('a daily fee budget counts every grant that signs', () => {
     expect(await dayFee(t)).toBe(FEE.toString())
   })
 
+  it.each(['session', 'key'] as const)(
+    'a %s grant the node did not queue gives its fee back once, and holds it again if it landed after all',
+    async (kind) => {
+      const t = convexTest(schema, modules)
+      const id = kind === 'session' ? await user(t) : await started(t)
+      const r = await reserve(t, args(id, { kind, devicePublicKey: device() }))
+      await t.mutation(internal.practiceStore.markSigned, {
+        grantId: r.grantId,
+        txHash: 'not-queued',
+        maxTime: 1,
+        now: NOW,
+      })
+      const later = kind === 'key' ? FEE.toString() : '0'
+      expect([await dayFee(t), await laterFee(t)]).toEqual([
+        FEE.toString(),
+        later,
+      ])
+      for (let i = 0; i < 2; i++) {
+        await t.mutation(internal.practiceStore.fail, {
+          grantId: r.grantId,
+          error: 'SPONSOR_SEND_REFUSED',
+          force: true,
+          noFee: true,
+          now: NOW,
+        })
+      }
+      expect([await dayFee(t), await laterFee(t)]).toEqual(['0', '0'])
+      for (const eventId of ['e-1', 'e-1']) {
+        await t.run((ctx) =>
+          matchPracticeGrant(ctx, {
+            event: 'session_granted',
+            eventId,
+            txHash: 'not-queued',
+            ledger: LEDGER,
+            funder: Keypair.random().publicKey(),
+            reader: r.reader,
+            amount: BigInt(r.amount),
+            keyId: 0,
+            now: NOW,
+          })
+        )
+      }
+      expect([await dayFee(t), await laterFee(t)]).toEqual([
+        FEE.toString(),
+        later,
+      ])
+      expect(await t.run((ctx) => ctx.db.get(r.grantId))).toMatchObject({
+        status: 'sent',
+        feeStroops: FEE.toString(),
+      })
+    }
+  )
+
   it('the third grant of the day under a two-grant fee budget is refused before any network call; the next UTC day is open', async () => {
     const t = convexTest(schema, modules)
     const id = await started(t)
