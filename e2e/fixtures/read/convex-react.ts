@@ -287,7 +287,7 @@ export function useMutation(ref: FunctionReference<'mutation'>) {
 // Signed in, unless the payments scenario is a signed-out visitor; loading
 // until `?auth=delay-<ms>` has passed, as the payments fixture's reading.
 const signedIn = params.get('pay') !== 'signed-out'
-const AUTH = { isLoading: false, isAuthenticated: signedIn }
+let AUTH = { isLoading: false, isAuthenticated: signedIn }
 // As the shell keeps it (components/payments/PaymentsShell): whose session
 // this browser holds. The fixture has no deployment, so no session token:
 // the store reads the reader's pair from here.
@@ -315,6 +315,14 @@ const subscribeAuth = (listener: () => void) => {
   return () => {
     authListeners.delete(listener)
   }
+}
+/** A passkey account opened here (./cold.ts): the reader is signed in. */
+export function signInFixture() {
+  session = `${ME._id}|fixture-session`
+  AUTH = { isLoading: false, isAuthenticated: true }
+  document.documentElement.setAttribute('data-session', 'held')
+  settleStore()
+  authListeners.forEach((listener) => listener())
 }
 export const useConvexAuth = () =>
   useSyncExternalStore(

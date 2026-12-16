@@ -59,7 +59,7 @@ export type Scenario =
   | 'no-key'
 
 const params = new URLSearchParams(location.search)
-export const scenario = (params.get('pay') ?? 'ready') as Scenario
+export let scenario = (params.get('pay') ?? 'ready') as Scenario
 const run = params.get('run') ?? 'default'
 const OUTBOX = `read-fixture:outbox:${run}`
 
@@ -68,7 +68,7 @@ const OUTBOX = `read-fixture:outbox:${run}`
  * of about 64¢: 10¢, 25¢, 50¢; `offer=high`: $1 and up), loading and
  * unavailable; otherwise ready.
  */
-const base = fakePayments(
+let base = fakePayments(
   scenario === 'signed-out'
     ? params.get('offer') === 'high'
       ? 'signed-out-dollar'
@@ -102,6 +102,13 @@ const set = (next: Partial<typeof state>) => {
 }
 /** The quick-tips stand-in finished: this device can tip now. */
 export const setUpQuickTipsHere = () => set({ setUp: true })
+/** The signed-out reader made an account here (./cold.ts): signed in, with
+ * `cents` of practice money. */
+export function signInHere(cents: number) {
+  scenario = 'ready'
+  base = fakePayments('ready')
+  set({ available: cents })
+}
 const subscribe = (listener: () => void) => {
   listeners.add(listener)
   return () => listeners.delete(listener)
@@ -211,7 +218,7 @@ const blocked: TipController['blocked'] =
       : null
 /** No amount fits: loading, signed out, unavailable or blocked. */
 // No balance: the layer has no amounts and no limits to offer, as live.
-const noAmount =
+const noAmount = () =>
   blocked !== null ||
   scenario === 'no-balance' ||
   scenario === 'loading' ||
@@ -219,7 +226,7 @@ const noAmount =
   scenario === 'unavailable'
 
 async function tip(target: TipTarget) {
-  if (state.phase.phase === 'sending' || noAmount) return
+  if (state.phase.phase === 'sending' || noAmount()) return
   const amount = money(state.cents)
   if (!state.online) return set({ phase: { phase: 'offline', amount } })
   if (state.cents > state.available)
@@ -300,9 +307,9 @@ function controller(target: TipTarget): TipController {
       state.finalFor !== null && state.finalFor !== targetKey(target)
         ? { phase: 'idle' }
         : state.phase,
-    amount: noAmount ? null : money(state.cents),
+    amount: noAmount() ? null : money(state.cents),
     blocked,
-    amounts: noAmount ? [] : AMOUNTS,
+    amounts: noAmount() ? [] : AMOUNTS,
     setAmount: (cents) => set({ cents }),
     tip: () => tip(target),
     reset: () => {
@@ -389,7 +396,7 @@ function balanceView(s: typeof state): BalanceView {
           ? 'balance'
           : null,
     limits: LIMITS,
-    amounts: noAmount ? [] : AMOUNTS,
+    amounts: noAmount() ? [] : AMOUNTS,
     online: s.online,
   }
 }

@@ -917,27 +917,24 @@ export function TipBar({
     FIRST_TIP && newcomer && signedOut && passage && !notTippable && !closed ? (
       <p id={coldId} className="qt-read__dock-note qt-read__cold">
         A passkey makes your account and pays this tip in practice money, on
-        these <TextLink href="/terms">Terms</TextLink>.
-        {newcomerHeld ? null : (
-          <>
-            {' '}
-            <button
-              type="button"
-              className="qt-read__cold-act"
-              onClick={() =>
-                void intents().then(
-                  (code) =>
-                    code
-                      .prepareReadSignIn(askedFor('tip', signInHref(returnTo)))
-                      .toSignIn(),
-                  () => router.push(signInHref(returnTo))
-                )
-              }
-            >
-              I have an account
-            </button>
-          </>
-        )}
+        these <TextLink href="/terms">Terms</TextLink>.{' '}
+        <button
+          type="button"
+          className="qt-read__cold-act"
+          // Away while the press is under way; its room stays.
+          style={newcomerHeld ? { visibility: 'hidden' } : undefined}
+          onClick={() =>
+            void intents().then(
+              (code) =>
+                code
+                  .prepareReadSignIn(askedFor('tip', signInHref(returnTo)))
+                  .toSignIn(),
+              () => router.push(signInHref(returnTo))
+            )
+          }
+        >
+          I have an account
+        </button>
       </p>
     ) : null
   const signInButton = (

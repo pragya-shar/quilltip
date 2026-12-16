@@ -504,6 +504,9 @@
     gap: var(--qt-space-3);
   }
 
+  .qt-read__when > .qt-tip__bar {
+    flex: 1;
+  }
   /* Signed out: the same button, as a link to sign in. */
   .qt-read__signin {
     text-decoration: none;
@@ -531,15 +534,23 @@
    * writer page's dock): where the tip goes, and the testnet fact. */
   .qt-read__dock-note {
     margin: 0;
-    padding-block-end: var(--qt-space-2);
+    padding-block-end: min(var(--qt-space-2), 8px);
     color: var(--qt-ink-3);
     font-size: var(--qt-text-ui-xs);
     overflow-wrap: anywhere;
   }
+  /* At large text on a small screen the fine lines stop growing, so the
+   * dock keeps to half of it and the chosen line stays in view. */
+  .qt-read__dock :is(.qt-read__testnet-first, .qt-read__cold) {
+    font-size: min(
+      var(--qt-text-ui-xs),
+      max(14px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999)
+    );
+    line-height: 1.35;
+  }
   /* What a signed-out press on a line agrees to, under its button. */
   .qt-read__cold {
     text-wrap: pretty;
-    line-height: 1.35;
   }
   .qt-read__cold-act {
     position: relative;

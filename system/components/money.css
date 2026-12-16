@@ -296,6 +296,7 @@
     display: inline-grid;
     grid-template-columns: auto minmax(0, 1fr);
     align-content: center;
+    padding-inline: min(var(--qt-space-4), 24px);
   }
   .qt-tip__button:has(.qt-tip__detail) .qt-tip__nib {
     grid-row: span 2;
@@ -303,6 +304,7 @@
   .qt-tip__detail {
     min-width: 0;
     overflow: hidden;
+    text-align: start;
     text-overflow: ellipsis;
     font-size: var(--qt-text-ui-xs);
     line-height: var(--qt-lh-ui-xs);

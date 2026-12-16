@@ -1,0 +1,86 @@
+import {
+  installNewcomerServices,
+  NewcomerError,
+  type CreatedPasskey,
+  type GiftResult,
+  type NewcomerFailure,
+  type NewcomerServices,
+  type Prepared,
+} from '../../../components/newcomer/services'
+import { signInFixture } from './convex-react'
+import { signInHere } from './payments'
+
+// `?pay=signed-out&cold=1` (a build with the first-tip path on): a signed-out
+// reader's first tip on the real tip bar, up to its receipt. The system's
+// passkey sheet is the spec's to answer:
+//
+//   passkey.asked          how many times it was asked for
+//   passkey.inTap          whether each ask was made inside the tap's click
+//   passkey.make()         the passkey is made
+//   passkey.stop(reason)   it stops: 'cancelled', 'exists', 'failed', ...
+//
+//   ?gift=none             no practice money now
+//   ?prepareMs=  ?openMs=  ?giftMs=   waits, in ms
+
+const params = new URLSearchParams(location.search)
+const wait = (name: string, fallback: number) =>
+  new Promise((done) => setTimeout(done, Number(params.get(name) ?? fallback)))
+
+if (params.get('cold')) {
+  let answer: {
+    made: (made: CreatedPasskey) => void
+    stopped: (error: NewcomerError) => void
+  } | null = null
+  let tapping = false
+  // From the click's first listener to its last, with nothing awaited.
+  addEventListener('click', () => void (tapping = true), true)
+  addEventListener('click', () => void (tapping = false))
+  const passkey = {
+    prepared: 0,
+    asked: 0,
+    inTap: [] as boolean[],
+    make: () => answer?.made({ passkey: 'fixture-passkey' }),
+    stop: (reason: NewcomerFailure) =>
+      answer?.stopped(new NewcomerError(reason)),
+  }
+  Object.assign(window, { passkey })
+  const five = { cents: 500, display: '$5.00', short: '$5' }
+  const services: Partial<NewcomerServices> = {
+    support: () => 'yes',
+    async prepare(): Promise<Prepared> {
+      passkey.prepared += 1
+      await wait('prepareMs', 60)
+      return {
+        create: 'fixture-challenge',
+        mode: params.get('gift') === 'none' ? 'none' : 'grant',
+        gift: five,
+        perTip: five,
+        keys: 'yes',
+      }
+    },
+    notePress: async () => 0.1,
+    createPasskey: () => {
+      passkey.asked += 1
+      passkey.inTap.push(tapping)
+      return new Promise((made, stopped) => {
+        answer = { made, stopped }
+      })
+    },
+    async openAccount() {
+      await wait('openMs', 300)
+      signInFixture()
+      return { account: 'fixture-passkey', user: 'u1' }
+    },
+    deviceKey: async () => ({ publicKey: 'fixture-key', extractable: false }),
+    async grantGift(): Promise<GiftResult> {
+      await wait('giftMs', 300)
+      signInHere(500)
+      return { ok: true }
+    },
+    giftKey: async () => ({ held: false }),
+    registerGiftKey: async () => ({ ok: true }),
+    forgetGiftKey: async () => {},
+    account: () => null,
+  }
+  installNewcomerServices(services as NewcomerServices)
+}
