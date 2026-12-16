@@ -844,6 +844,22 @@ test('signed in from another tab while the help is open: no passkey is offered',
   expect((await asks(page)).creates).toBe(0)
 })
 
+test('refused as signed in at the press: the help says so, offers no passkey again, and asks the phone for none', async ({
+  page,
+}) => {
+  await heldSystemSheet(page, true)
+  await openHelp(page, `${NO_WALLET}&firstTipCreate=signed-in`)
+  await expect(passkeyButton(page)).toBeEnabled()
+  await tap(page, passkeyButton(page))
+  await expect(help(page).locator('[data-wallet-help-note]')).toHaveText(
+    'You are already signed in. Nothing was sent.'
+  )
+  await expect(passkeyButton(page)).toHaveCount(0)
+  // The wallets stay; no passkey was asked for.
+  await expect(help(page).locator('.qt-add__wallet')).toHaveCount(2)
+  expect((await asks(page)).creates).toBe(0)
+})
+
 for (const after of ['before a press', 'after a closed prompt'] as const)
   test(`"No wallet yet" at 200% text, ${after}: the Terms are in view with the button`, async ({
     page,
