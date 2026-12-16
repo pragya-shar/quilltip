@@ -2707,3 +2707,95 @@ describe('a change of the receiving address needs a fresh session, for every kin
     expect(await link(t, again)).toBeNull()
   })
 })
+
+describe('a passkey account is made signed out only', () => {
+  const challenges = (t: T) =>
+    t.run(
+      async (ctx) => (await ctx.db.query('passkeyChallenges').collect()).length
+    )
+
+  it('refuses a signed-in caller a registration challenge, and writes nothing', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    const before = { ...(await counts(t)), challenges: await challenges(t) }
+    expect(
+      await errorCode(
+        as.mutation(api.passkeys.beginRegistration, { origin: ORIGIN })
+      )
+    ).toBe('ALREADY_SIGNED_IN')
+    expect({ ...(await counts(t)), challenges: await challenges(t) }).toEqual(
+      before
+    )
+  })
+
+  it('refuses a signed-in caller the account, also with a challenge asked for signed out', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    // Asked for signed out, answered with a passkey, finished signed in.
+    const r = await registration(t)
+    const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    const before = await counts(t)
+    expect(
+      await errorCode(
+        as.action(api.auth.signIn, {
+          provider: 'passkey',
+          params: {
+            flow: 'register',
+            challengeId: r.begun.challengeId,
+            response: JSON.stringify(r.response),
+          },
+        })
+      )
+    ).toBe('ALREADY_SIGNED_IN')
+    // No user, no credential, no deploy, and the challenge is not used.
+    expect(await counts(t)).toEqual(before)
+    const row = await t.run((ctx) =>
+      ctx.db.get(r.begun.challengeId as Id<'passkeyChallenges'>)
+    )
+    expect(row?.usedAt).toBeUndefined()
+  })
+
+  it('makes the account signed out, as before: one user, signed in as it', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    expect(await counts(t)).toMatchObject({
+      users: 1,
+      credentials: 1,
+      authAccounts: 1,
+    })
+    const row = await rowOf(t, made.userId)
+    expect(row?.userId).toBe(made.userId)
+  })
+
+  it('still adds a passkey to the signed-in account itself, with no new user', async () => {
+    const t = newTest()
+    const signedUp = (await t.action(api.auth.signIn, {
+      provider: 'password',
+      params: {
+        email: 'reader@example.test',
+        password: PASSWORD,
+        flow: 'signUp',
+      },
+    })) as { tokens: { token: string } }
+    const who = subject(signedUp.tokens.token)
+    const as = t.withIdentity({ subject: `${who.userId}|${who.sessionId}` })
+    const begun = await as.mutation(api.passkeys.beginAddPasskey, {
+      origin: ORIGIN,
+    })
+    const made = await createCredential({
+      challenge: begun.options.challenge,
+      origin: ORIGIN,
+      rpId: RP,
+      userHandle: begun.options.user.id,
+    })
+    const result = await as.action(api.passkeys.addPasskey, {
+      challengeId: begun.challengeId,
+      response: JSON.stringify(made.response),
+      password: PASSWORD,
+    })
+    expect(result).toEqual({ withAccount: true })
+    expect(await counts(t)).toMatchObject({ users: 1, credentials: 1 })
+    expect((await rowOf(t, who.userId))?.userId).toBe(who.userId)
+  })
+})
