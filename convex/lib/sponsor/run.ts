@@ -8,6 +8,7 @@ import {
   Address,
   BASE_FEE,
   Keypair,
+  type Account,
   Operation,
   TransactionBuilder,
   rpc,
@@ -23,6 +24,7 @@ import {
   checkSignedMatchesPrepared,
   DEPLOY_RESOURCE_FEE_CAP,
   feeCap,
+  NotQueued,
   refuse,
   SIGNATURE_EXPIRY_LEDGERS,
   sponsoredCallArgs,
@@ -50,7 +52,7 @@ export type SponsorDeps = {
   cfg: SponsorConfig
   /** How long to wait for a sent transaction's result (default 45 s). */
   confirmTimeoutMs?: number
-  /** Polling interval while waiting (default 500 ms). */
+  /** Polling interval while waiting (default `confirmPollMs`). */
   pollMs?: number
 }
 
@@ -62,8 +64,15 @@ export type SponsorDeps = {
  *   nothing was sent.
  * - `onFee` reports the fee charged once the result is known (success or
  *   failure).
+ * - `beforeSign` runs once the call is simulated within its cap and before
+ *   anything is signed. If it throws, nothing was signed or sent. It may wait,
+ *   so the source's sequence number is read again after it.
+ * - `onStage` is told each step as it ends, for timing only.
  */
+export type SendStage = 'simulated' | 'signed' | 'submitted' | 'confirmed'
 export type SendHooks = {
+  onStage?: (stage: SendStage) => void
+  beforeSign?: () => Promise<void>
   onSigned?: (
     hash: string,
     envelopeFee: string,
@@ -76,7 +85,15 @@ export type SendHooks = {
 export const SUGGESTED_EXPIRY_LEDGERS = 100
 /** Seconds a sent transaction can still land: its upper time bound. */
 export const SUBMIT_TIME_BOUND_S = 120
-const CONFIRM_POLL_MS = 500
+/**
+ * How long to wait between two reads of a sent transaction. A ledger closes
+ * about every 5 s, so nearly every result comes in the first 10 s: those reads
+ * are close together, later ones far apart. Over the whole wait this makes
+ * fewer reads than one every 500 ms.
+ */
+export function confirmPollMs(waitedMs: number): number {
+  return waitedMs < 10_000 ? 250 : 1_000
+}
 const CONFIRM_TIMEOUT_MS = 45_000
 
 /** Refuses below the floor. This module never logs. */
@@ -151,10 +168,11 @@ async function checkReaderAccount(d: SponsorDeps, reader: string) {
 async function buildTx(
   d: SponsorDeps,
   op: xdr.Operation,
-  maxTime: number
+  maxTime: number,
+  account?: Account
 ): Promise<Transaction> {
-  const account = await d.server.getAccount(d.sponsor.publicKey())
-  return new TransactionBuilder(account, {
+  const source = account ?? (await d.server.getAccount(d.sponsor.publicKey()))
+  return new TransactionBuilder(source, {
     fee: BASE_FEE,
     networkPassphrase: d.passphrase,
   })
@@ -172,6 +190,8 @@ async function simulate(d: SponsorDeps, tx: Transaction) {
 }
 
 export type Confirmed = { hash: string; ledger: number; fee: string }
+/** With the call's return value, from the answer that confirmed it. */
+type ConfirmedCall = Confirmed & { returnValue: xdr.ScVal | null }
 
 function feeCharged(got: { resultXdr: unknown }): string {
   const raw = (got.resultXdr as { feeCharged: unknown }).feeCharged
@@ -183,24 +203,40 @@ function feeCharged(got: { resultXdr: unknown }): string {
  * cap, signs as source, records the hash, sends, then waits. A transaction
  * whose send outcome is unknown, or that is not confirmed in time, is
  * `SPONSOR_PENDING`: never failed, because it can still land until its time
- * bound. `SPONSOR_SEND_REFUSED` means the node did not take it.
+ * bound. `SPONSOR_SEND_REFUSED` means the node did not take it
+ * (`NotQueued` when that was for its sequence number or `TRY_AGAIN_LATER`).
+ *
+ * `rebuild` gives the same call with a sequence number and a time bound read
+ * now. It is used after `hooks.beforeSign`: another transaction of the same
+ * source can land during that wait. The simulation holds no sequence number,
+ * so it still fits.
  */
 async function signSendConfirm(
   d: SponsorDeps,
   tx: Transaction,
   sim: rpc.Api.SimulateTransactionSuccessResponse,
   resourceCap: bigint,
-  hooks: SendHooks
-): Promise<Confirmed> {
-  const prepared = rpc.assembleTransaction(tx, sim).build()
+  hooks: SendHooks,
+  rebuild?: () => Promise<Transaction>
+): Promise<ConfirmedCall> {
   // The envelope's fee is what is paid: inclusion fee plus the resource fee
   // from the simulation's transaction data, which a wrong or hostile RPC
-  // could set apart from `minResourceFee`.
-  if (BigInt(prepared.fee) > resourceCap + BigInt(BASE_FEE)) {
-    refuse(
-      'SPONSOR_FEE_OVER_CAP',
-      `The envelope fee ${prepared.fee} is over the cap ${resourceCap + BigInt(BASE_FEE)}.`
-    )
+  // could set apart from `minResourceFee`. Checked on every envelope built.
+  const assemble = (from: Transaction) => {
+    const built = rpc.assembleTransaction(from, sim).build()
+    if (BigInt(built.fee) > resourceCap + BigInt(BASE_FEE)) {
+      refuse(
+        'SPONSOR_FEE_OVER_CAP',
+        `The envelope fee ${built.fee} is over the cap ${resourceCap + BigInt(BASE_FEE)}.`
+      )
+    }
+    return built
+  }
+  let prepared = assemble(tx)
+  hooks.onStage?.('simulated')
+  if (hooks.beforeSign) {
+    await hooks.beforeSign()
+    if (rebuild) prepared = assemble(await rebuild())
   }
   prepared.sign(d.sponsor)
   const hash = Buffer.from(prepared.hash()).toString('hex')
@@ -209,6 +245,7 @@ async function signSendConfirm(
     prepared.fee,
     Number(prepared.timeBounds?.maxTime ?? 0)
   )
+  hooks.onStage?.('signed')
   let sent: Awaited<ReturnType<SponsorServer['sendTransaction']>>
   try {
     sent = await d.server.sendTransaction(prepared)
@@ -219,9 +256,18 @@ async function signSendConfirm(
   }
   // Only these two answers say the node did not take the transaction.
   if (sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER') {
-    refuse('SPONSOR_SEND_REFUSED', `The network refused it (${sent.status}).`)
+    const why = `The network refused it (${sent.status}).`
+    if (
+      sent.status === 'TRY_AGAIN_LATER' ||
+      sent.errorResult?.result.type === 'txBadSeq'
+    ) {
+      throw new NotQueued('SPONSOR_SEND_REFUSED', why)
+    }
+    refuse('SPONSOR_SEND_REFUSED', why)
   }
-  const deadline = Date.now() + (d.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS)
+  hooks.onStage?.('submitted')
+  const sentAt = Date.now()
+  const deadline = sentAt + (d.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS)
   while (Date.now() < deadline) {
     let got: Awaited<ReturnType<SponsorServer['getTransaction']>> | null = null
     try {
@@ -235,9 +281,17 @@ async function signSendConfirm(
       if (got.status === 'FAILED') {
         refuse('SPONSOR_TX_FAILED', `The transaction failed: ${hash}`)
       }
-      return { hash, ledger: got.ledger, fee }
+      hooks.onStage?.('confirmed')
+      return {
+        hash,
+        ledger: got.ledger,
+        fee,
+        returnValue: got.returnValue ?? null,
+      }
     }
-    await new Promise((r) => setTimeout(r, d.pollMs ?? CONFIRM_POLL_MS))
+    await new Promise((r) =>
+      setTimeout(r, d.pollMs ?? confirmPollMs(Date.now() - sentAt))
+    )
   }
   refuse('SPONSOR_PENDING', `Not confirmed yet: ${hash}`)
 }
@@ -447,12 +501,16 @@ export async function runDeploy(
     expectedContractId: payload.contractId,
     passphrase: d.passphrase,
   })
-  await checkFloor(d)
-  const tx = await buildTx(
+  // The sequence number is read beside the floor: a refusal at the floor
+  // still comes before anything is simulated.
+  const building = buildTx(
     d,
     Operation.invokeHostFunction({ func, auth }),
     Math.floor(Date.now() / 1000) + SUBMIT_TIME_BOUND_S
   )
+  building.catch(() => {})
+  await checkFloor(d)
+  const tx = await building
   const sim = await simulate(d, tx)
   checkResourceFee('deploy', BigInt(sim.minResourceFee))
   return signSendConfirm(d, tx, sim, DEPLOY_RESOURCE_FEE_CAP, hooks)
@@ -463,6 +521,8 @@ export async function runDeploy(
  * (an account that authorizes its own part, such as the practice treasury),
  * and waits for the result, with the same envelope fee check and the same
  * pending rule as the sponsor. No policy of its own: callers check first.
+ * `account` is the source's account when the caller has read it already; after
+ * `hooks.beforeSign` it is read again.
  */
 export async function sendAsSource(
   server: SponsorServer,
@@ -470,14 +530,13 @@ export async function sendAsSource(
   source: Keypair,
   op: xdr.Operation,
   maxResourceFee: bigint,
-  hooks: SendHooks = {}
-): Promise<Confirmed & { returnValue: xdr.ScVal | null }> {
+  hooks: SendHooks = {},
+  account?: Account
+): Promise<ConfirmedCall> {
   const d = { server, passphrase, sponsor: source } as SponsorDeps
-  const tx = await buildTx(
-    d,
-    op,
-    Math.floor(Date.now() / 1000) + SUBMIT_TIME_BOUND_S
-  )
+  const build = (read?: Account) =>
+    buildTx(d, op, Math.floor(Date.now() / 1000) + SUBMIT_TIME_BOUND_S, read)
+  const tx = await build(account)
   const sim = await simulate(d, tx)
   if (BigInt(sim.minResourceFee) > maxResourceFee) {
     refuse(
@@ -485,15 +544,5 @@ export async function sendAsSource(
       `The fee ${sim.minResourceFee} is over the cap ${maxResourceFee}.`
     )
   }
-  const confirmed = await signSendConfirm(d, tx, sim, maxResourceFee, hooks)
-  // The transaction is confirmed; a failed read of its return value does not
-  // undo that.
-  let returnValue: xdr.ScVal | null = null
-  try {
-    const got = await server.getTransaction(confirmed.hash)
-    returnValue = got.status === 'SUCCESS' ? (got.returnValue ?? null) : null
-  } catch {
-    // keep null
-  }
-  return { ...confirmed, returnValue }
+  return signSendConfirm(d, tx, sim, maxResourceFee, hooks, () => build())
 }
