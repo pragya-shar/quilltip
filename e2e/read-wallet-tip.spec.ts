@@ -880,3 +880,26 @@ for (const after of ['before a press', 'after a closed prompt'] as const)
       })
     ).toBeInViewport()
   })
+
+test('a passkey made for one line while the help shows another: the bar sends the first line, and no sheet still shows the other', async ({
+  page,
+}) => {
+  await heldSystemSheet(page, false)
+  await openHelp(page, NO_WALLET, LINES.pesos)
+  await expect(passkeyButton(page)).toBeEnabled()
+  await tap(page, passkeyButton(page))
+  await expect.poll(async () => (await asks(page)).creates).toBe(1)
+  await page.keyboard.press('Escape')
+  await expect(sheet(page)).toHaveCount(0)
+  await helpOnLine(page, LINES.gate)
+  // The prompt for the first line is answered: a passkey is made.
+  await answer(page, '__passkeyMade')
+  await expect.poll(async () => (await firstTipNow(page)).phase).toBe('opening')
+  expect((await firstTipNow(page)).passage?.text).toBe(LINES.pesos)
+  // Nothing on screen still offers or names the other line's tip.
+  await expect(sheet(page)).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock).toContainText('Sending $1')
+  await expect(dock).not.toContainText(LINES.gate)
+})

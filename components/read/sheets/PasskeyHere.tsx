@@ -234,9 +234,19 @@ export function PasskeyHere({
       setHere((now) => (now.status === 'none' ? now : { status: 'none' }))
   }, [settled])
 
-  // The passkey is made: the bar carries the tip from here.
+  // The passkey is made: the bar carries the tip from here. Also when the
+  // prompt this help showed was asked for by another sheet's press (on
+  // another line): that press's tip is the one sent, so this sheet, which
+  // shows its own line, closes too.
+  const before = useRef<View['name']>(view.name)
   useEffect(() => {
-    if (here.status === 'ready' && pressed.current && view.name === 'away')
+    const was = before.current
+    before.current = view.name
+    if (
+      here.status === 'ready' &&
+      view.name === 'away' &&
+      (pressed.current || was === 'prompting')
+    )
       close()
   }, [view, here, close])
 
