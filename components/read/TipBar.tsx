@@ -1472,21 +1472,6 @@ export function TipBar({
     setSaid(once)
     return () => setSaid((now) => (now === once ? '' : now))
   }, [once])
-  // In the page's flow (large text) the words over the button may be under
-  // the page's header: they come out from it. A pinned bar is in view.
-  useEffect(() => {
-    const words =
-      notMade &&
-      controlBox.current
-        ?.closest('[data-in-flow]')
-        ?.querySelector('.qt-read__who')
-    if (
-      words &&
-      words.getBoundingClientRect().top <
-        parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop)
-    )
-      words.scrollIntoView()
-  }, [notMade])
   const balanceOffered =
     (checking || state.phase === 'checking' || sendingLong) && !signedOut
   // This reader's other tips on this article with no outcome yet (the

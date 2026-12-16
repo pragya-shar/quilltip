@@ -116,6 +116,21 @@ const pressNotes: Partial<Record<StartNote, string>> = {
   offline: words.offline,
 }
 
+/** In the page's flow (large text) what the bar says, over its button, may be
+ * under the page's header: it comes out from it, once it is drawn. A pinned
+ * bar is in view already. */
+const wordsInView = () =>
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      const said = document.querySelector(
+        '.qt-read__dock[data-in-flow] .qt-read__who[data-said]'
+      )
+      const top = getComputedStyle(document.documentElement).scrollPaddingTop
+      if (said && said.getBoundingClientRect().top < parseFloat(top))
+        said.scrollIntoView()
+    })
+  )
+
 /** A press here whose passkey is asked for now, until that ends. */
 let underWay = false
 
@@ -153,6 +168,7 @@ export function pressReady(
             ? { line: passage, words: pressNotes[end] ?? words.createFailed }
             : false
       )
+      if (end && end !== 'made') wordsInView()
     },
   })
   if (!taken) return false
