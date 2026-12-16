@@ -89,9 +89,7 @@ export async function stepConvexEnv(
 ): Promise<string[]> {
   const deployment = convexDeploymentForSet(state.set)
   if (!deployment || state.network !== 'TESTNET') {
-    throw new Error(
-      'convex-env runs only on testnet, for the integration or v3 set.'
-    )
+    throw new Error('convex-env runs only on testnet, for the integration set.')
   }
   const c = state.contracts
   if (!c?.core || !c.tab || !c.nft || !state.nativeSac || !state.verify?.ok) {

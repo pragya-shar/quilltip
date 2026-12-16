@@ -50,19 +50,35 @@ export type GuardedNetwork = 'TESTNET' | 'LOCAL'
 /** Non-production Convex deployments any guarded tool may target. */
 export const ALLOWED_CONVEX_DEPLOYMENTS: readonly string[] = [
   'efficient-tern-39',
-  'tacit-salmon-216',
 ]
 
 /**
- * Convex deployments that serve the live site. Refused by default; see
- * LIVE_BACKEND_APPROVAL_ENV.
+ * Convex deployments that serve, or served, the live site. Refused by
+ * default; see LIVE_BACKEND_APPROVAL_ENV. `tacit-salmon-216` serves
+ * quilltip.me; `upbeat-mockingbird-579` keeps the earlier site's record.
  */
 export const LIVE_CONVEX_DEPLOYMENTS: readonly string[] = [
   'upbeat-mockingbird-579',
+  'tacit-salmon-216',
 ]
 
 /** Kept for callers of the earlier name. */
 export const PRODUCTION_CONVEX_DEPLOYMENTS = LIVE_CONVEX_DEPLOYMENTS
+
+/**
+ * The live deployment that serves quilltip.me: the only live deployment a
+ * deploy-kind run may reach, and only with SITE_DEPLOY_ENV naming it.
+ */
+export const SITE_CONVEX_DEPLOYMENT = 'tacit-salmon-216'
+
+/**
+ * Explicit opt-in for one deploy-kind run (a function or schema push, an
+ * env change) on the site's backend. Its value must be exactly
+ * SITE_CONVEX_DEPLOYMENT, every Convex target must be that deployment, and
+ * it never applies to operational runs or LOCAL mode. Set it per command,
+ * never in a file. No value opens any other live deployment.
+ */
+export const SITE_DEPLOY_ENV = 'QUILLTIP_SITE_BACKEND_DEPLOY'
 
 /**
  * Env var that confirms the network mode before a guarded operation runs:
@@ -169,6 +185,10 @@ export type NetworkGuardCode =
   // One live run at a time per deployment (scripts/lib/live-lock.ts).
   | 'LIVE_LOCK_BUSY'
   | 'LIVE_LOCK_UNREADABLE'
+  // A deploy to the site's backend (SITE_DEPLOY_ENV).
+  | 'SITE_DEPLOY_NOT_FOR_TOOL'
+  | 'SITE_DEPLOY_INVALID'
+  | 'SITE_DEPLOY_OTHER_TARGET'
 
 export type NetworkGuardRefusal = {
   code: NetworkGuardCode
@@ -232,6 +252,8 @@ export type NetworkGuardInput = {
    * Stellar checks.
    */
   liveWindowDeployment?: string | null
+  /** Value of QUILLTIP_SITE_BACKEND_DEPLOY (SITE_DEPLOY_ENV). */
+  siteDeploy?: string | null
   /** Set false to skip Stellar checks for Convex-only tools. */
   checkStellar?: boolean
   /** Set false to skip Convex checks (backend network check only). */
@@ -254,6 +276,8 @@ export type NetworkGuardResult = {
   liveBackendApproved: boolean
   /** True when a maintenance-window deploy run targets a live backend. */
   liveWindowApproved?: boolean
+  /** True when an opted-in deploy run targets the site's backend. */
+  siteDeployApproved?: boolean
 }
 
 function present(value: string | null | undefined): value is string {
@@ -396,6 +420,7 @@ type Evaluation = {
   deployments: string[]
   liveBackendApproved: boolean
   liveWindowApproved: boolean
+  siteDeployApproved: boolean
 }
 
 /**
@@ -439,6 +464,7 @@ function evaluate(input: NetworkGuardInput): Evaluation {
       deployments: [],
       liveBackendApproved: false,
       liveWindowApproved: false,
+      siteDeployApproved: false,
     }
   }
   const convex = collectConvexRefusals(input, mode)
@@ -448,6 +474,7 @@ function evaluate(input: NetworkGuardInput): Evaluation {
     deployments: convex.deployments,
     liveBackendApproved: convex.liveBackendApproved,
     liveWindowApproved: convex.liveWindowApproved,
+    siteDeployApproved: convex.siteDeployApproved,
   }
 }
 
@@ -527,6 +554,7 @@ function collectConvexRefusals(
   deployments: string[]
   liveBackendApproved: boolean
   liveWindowApproved: boolean
+  siteDeployApproved: boolean
 } {
   const refusals: NetworkGuardRefusal[] = []
   const kind = input.kind ?? 'deploy'
@@ -537,6 +565,7 @@ function collectConvexRefusals(
   const approval = input.liveBackendApproval?.trim().toLowerCase() ?? ''
   const windowDeployment =
     input.liveWindowDeployment?.trim().toLowerCase() ?? ''
+  const siteDeploy = input.siteDeploy?.trim().toLowerCase() ?? ''
 
   for (const name of extraAllowed) {
     if (live.has(name)) {
@@ -590,6 +619,33 @@ function collectConvexRefusals(
       refusals.push({
         code: 'LIVE_WINDOW_INVALID',
         message: `The maintenance-window approval names "${windowDeployment}", which is not a live deployment.`,
+      })
+    }
+  }
+
+  if (siteDeploy) {
+    if (local) {
+      refusals.push({
+        code: 'LOCAL_LIVE_APPROVAL',
+        message: `${SITE_DEPLOY_ENV} is set. LOCAL mode runs against a local backend only. Unset it.`,
+      })
+    }
+    if (kind !== 'deploy') {
+      refusals.push({
+        code: 'SITE_DEPLOY_NOT_FOR_TOOL',
+        message: `${SITE_DEPLOY_ENV} applies only to a deploy to the site's backend, never to operational runs. Unset it.`,
+      })
+    }
+    if (siteDeploy !== SITE_CONVEX_DEPLOYMENT) {
+      refusals.push({
+        code: 'SITE_DEPLOY_INVALID',
+        message: `${SITE_DEPLOY_ENV} must be exactly ${SITE_CONVEX_DEPLOYMENT}, the site's backend.`,
+      })
+    }
+    if (windowDeployment) {
+      refusals.push({
+        code: 'SITE_DEPLOY_INVALID',
+        message: `${SITE_DEPLOY_ENV} and a maintenance-window approval are both set. Use one.`,
       })
     }
   }
@@ -672,8 +728,16 @@ function collectConvexRefusals(
     })
   }
 
+  if (siteDeploy && hasLocalTarget) {
+    refusals.push({
+      code: 'SITE_DEPLOY_OTHER_TARGET',
+      message: `A local Convex target is set together with ${SITE_DEPLOY_ENV}. Clear every other target.`,
+    })
+  }
+
   let liveBackendApproved = false
   let liveWindowApproved = false
+  let siteDeployApproved = false
   const seen = new Set<string>()
   for (const target of targets) {
     const key = `${target.label}:${target.name}`
@@ -695,6 +759,14 @@ function collectConvexRefusals(
       continue
     }
 
+    if (siteDeploy && target.name !== siteDeploy) {
+      refusals.push({
+        code: 'SITE_DEPLOY_OTHER_TARGET',
+        message: `${target.label} targets "${target.name}", but ${SITE_DEPLOY_ENV} names "${siteDeploy}". Clear every other target.`,
+      })
+      continue
+    }
+
     if (live.has(target.name)) {
       if (windowDeployment && target.type === 'prod') {
         // A production-type deployment is never opened, not even in a window.
@@ -710,6 +782,15 @@ function collectConvexRefusals(
         target.type !== 'prod'
       ) {
         liveWindowApproved = true
+      } else if (
+        kind === 'deploy' &&
+        siteDeploy === target.name &&
+        target.name === SITE_CONVEX_DEPLOYMENT &&
+        !windowDeployment &&
+        !local &&
+        target.type !== 'prod'
+      ) {
+        siteDeployApproved = true
       } else if (kind === 'deploy') {
         refusals.push({
           code: 'LIVE_BACKEND_DEPLOY',
@@ -747,6 +828,7 @@ function collectConvexRefusals(
     deployments: [...new Set(targets.map((t) => t.name))],
     liveBackendApproved,
     liveWindowApproved,
+    siteDeployApproved,
   }
 }
 
@@ -765,6 +847,7 @@ export function assertTestnetOnly(
     convexDeployments: result.deployments,
     liveBackendApproved: result.liveBackendApproved,
     ...(result.liveWindowApproved ? { liveWindowApproved: true } : {}),
+    ...(result.siteDeployApproved ? { siteDeployApproved: true } : {}),
   }
 }
 
