@@ -65,7 +65,6 @@ const draw = () =>
     root.render(
       createElement(WriterFollow, { writerId: WRITER, name: 'Tomás Reyes' })
     )
-    await import('@/components/writer/FollowButton')
   })
 const button = () => host.querySelector('button')
 const label = () => button()?.getAttribute('aria-label')

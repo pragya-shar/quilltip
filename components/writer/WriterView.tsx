@@ -17,12 +17,11 @@ import {
   type WriterPage,
 } from './writerModel'
 import { LineRows } from './LineRows'
+import { WriterAction } from './WriterAction'
 import { WriterShare } from './WriterShare'
-import { EditProfile } from './EditProfile'
 import { OwnLines } from './OwnLines'
 import { OwnNothingPublished } from './OwnNothingPublished'
 import { WriterDock } from './WriterDock'
-import { WriterFollow } from './WriterFollow'
 import { OthersOnly } from './OthersOnly'
 
 const TITLE_ID = 'writer-name'
@@ -87,8 +86,7 @@ export function WriterView({
             </p>
           ) : null}
           <div className="qt-writer__action">
-            <EditProfile userId={writer.userId} />
-            <WriterFollow writerId={writer.userId} name={writer.name} />
+            <WriterAction writerId={writer.userId} name={writer.name} />
           </div>
         </header>
         <OwnLines userId={writer.userId}>{publicLines}</OwnLines>
