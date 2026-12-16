@@ -3,7 +3,11 @@
  * and production settings.
  */
 import { describe, expect, it } from 'vitest'
-import { originAllowed, passkeyConfig } from '../../convex/lib/passkey/config'
+import {
+  originAllowed,
+  passkeyConfig,
+  rpIdFor,
+} from '../../convex/lib/passkey/config'
 
 describe('passkey config', () => {
   it('uses localhost for a local or unset site, any local port', () => {
@@ -77,5 +81,49 @@ describe('passkey config', () => {
     const cfg = passkeyConfig({ SITE_URL: 'https://quilltip-git-x.vercel.app' })
     expect(cfg.rpId).toBe('quilltip-git-x.vercel.app')
     expect(originAllowed(cfg, 'https://quilltip.me')).toBe(false)
+  })
+
+  it('serves listed preview origins as their own relying party', () => {
+    const preview = 'https://quilltip-git-x.vercel.app'
+    const cfg = passkeyConfig({
+      SITE_URL: 'https://www.quilltip.me',
+      PASSKEY_RP_ID: 'quilltip.me',
+      PASSKEY_ORIGINS: 'https://quilltip.me',
+      PASSKEY_PREVIEW_ORIGINS: ` ${preview}/ `,
+    })
+    expect(cfg.rpId).toBe('quilltip.me')
+    expect(originAllowed(cfg, 'https://www.quilltip.me')).toBe(true)
+    expect(rpIdFor(cfg, 'https://www.quilltip.me')).toBe('quilltip.me')
+    expect(rpIdFor(cfg, 'https://quilltip.me')).toBe('quilltip.me')
+    expect(originAllowed(cfg, preview)).toBe(true)
+    expect(rpIdFor(cfg, preview)).toBe('quilltip-git-x.vercel.app')
+    // Another preview host is still refused.
+    expect(originAllowed(cfg, 'https://quilltip-git-y.vercel.app')).toBe(false)
+    // Without the setting, nothing changes.
+    expect(passkeyConfig({ SITE_URL: 'https://quilltip.me' }).previews).toEqual(
+      []
+    )
+  })
+
+  it('refuses a preview origin that is not https, local or listed twice', () => {
+    const site = { SITE_URL: 'https://quilltip.me' }
+    expect(() =>
+      passkeyConfig({ ...site, PASSKEY_PREVIEW_ORIGINS: 'http://x.vercel.app' })
+    ).toThrow(/not https/)
+    expect(() =>
+      passkeyConfig({ ...site, PASSKEY_PREVIEW_ORIGINS: 'not an origin' })
+    ).toThrow(/PASSKEY_PREVIEW_ORIGINS/)
+    expect(() =>
+      passkeyConfig({
+        ...site,
+        PASSKEY_PREVIEW_ORIGINS: 'https://quilltip.me',
+      })
+    ).toThrow(/listed twice/)
+    expect(() =>
+      passkeyConfig({
+        SITE_URL: 'http://localhost:3000',
+        PASSKEY_PREVIEW_ORIGINS: 'https://x.vercel.app',
+      })
+    ).toThrow(/no preview origins/)
   })
 })
