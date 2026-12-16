@@ -209,7 +209,7 @@ test('where no passkey can be made, the receipt names the form it opens', async 
       json: { ok: false, code: 'PASSKEY_UNAVAILABLE' },
     })
   )
-  await open(page, '&wallet=connected&pay=signed-out')
+  await open(page, '&wallet=connected&pay=signed-out&signin=sheet')
   await tap(page, action(page))
   await verify(page)
   const save = receipt(page).getByRole('button', {

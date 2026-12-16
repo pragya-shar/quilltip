@@ -99,6 +99,18 @@ for (const scheme of ['light', 'dark'] as const) {
   }) => {
     await page.emulateMedia({ colorScheme: scheme })
     await open(page)
+    // A refusal's words fade in: they are read once they are in.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document
+              .getAnimations()
+              .filter((a) => (a as CSSAnimation).animationName === 'qt-tip-in')
+              .length
+        )
+      )
+      .toBe(0)
     expect(await auditTextContrast(page)).toEqual([])
     expect(await auditControlContrast(page)).toEqual([])
     await open(page, '/reading')
@@ -1190,10 +1202,10 @@ test('a refusal no retry can change offers only Keep reading, and says why once'
   )
   await expect(specimen.getByRole('button')).toHaveText(['Keep reading'])
   await expect(specimen.locator('.qt-tip__note')).toHaveText(
-    'Tips on this article are not working right now. This tip did not go through, and you were not charged.'
+    'Tips on this article are not working. You were not charged.'
   )
   await expect(specimen.getByRole('status')).toHaveText(
-    'Tips on this article are not working right now. This tip did not go through, and you were not charged.'
+    'Tips on this article are not working. You were not charged.'
   )
 })
 
@@ -1539,6 +1551,8 @@ test('icons draw from one sprite, and nothing moves while it arrives', async ({
     await held
     await route.continue()
   })
+  // A tip on its way moves its mark; here nothing else may move one.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
   await expect(page.locator('.qt-shell')).toBeVisible()
   // The icons on screen (a closed menu's, or the session switch's other
