@@ -12,6 +12,7 @@ import {
   LIVE_WINDOW_APPROVAL_ENV,
   NETWORK_GUARD_OPT_IN_ENV,
   NetworkGuardError,
+  SITE_DEPLOY_ENV,
   assertTestnetOnly,
   type NetworkGuardRefusal,
   type NetworkGuardResult,
@@ -75,6 +76,7 @@ export function convexInputs(env: EnvLike) {
     extraAllowedDeployments: env[CONVEX_ALLOWLIST_ENV],
     extraProductionDeployments: env[EXTRA_PRODUCTION_DEPLOYMENTS_ENV],
     liveBackendApproval: env[LIVE_BACKEND_APPROVAL_ENV],
+    siteDeploy: env[SITE_DEPLOY_ENV],
   }
 }
 
@@ -226,9 +228,9 @@ export function resolveScriptStellarOnlyNetwork(
 
 /**
  * Deploy-kind tools: function or schema pushes (`convex dev`), imports,
- * migrations, and env changes. Never allowed on a live backend, and neither
- * the live backend approval nor the maintenance-window approval may be set.
- * The window operations run through `scripts/live-window.ts` instead.
+ * migrations, and env changes. Never allowed on a live backend, except the
+ * site's backend with QUILLTIP_SITE_BACKEND_DEPLOY naming it; neither the
+ * live backend approval nor the maintenance-window approval may be set.
  */
 export function assertScriptConvexDeployAllowed(
   operation: string,

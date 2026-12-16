@@ -5,7 +5,7 @@
  *
  *   bun scripts/ci/local.ts
  *       what this checkout changes (commits and uncommitted files, against
- *       the merge base with origin/overhaul/v3), as CI would plan it
+ *       the merge base with origin/main), as CI would plan it
  *   bun scripts/ci/local.ts --base <rev>     plan against another base
  *   bun scripts/ci/local.ts --jobs app --shards system,surfaces
  *       every app job and the named shards, whatever changed
@@ -530,12 +530,11 @@ async function main(argv: string[]): Promise<number> {
   const at = argv.indexOf('--base')
   const base =
     (at === -1 ? undefined : argv[at + 1]) ??
-    spawnSync('git', ['merge-base', 'HEAD', 'origin/overhaul/v3'], {
+    spawnSync('git', ['merge-base', 'HEAD', 'origin/main'], {
       cwd: root,
       encoding: 'utf8',
     }).stdout.trim()
-  if (!base)
-    throw new Error('No merge base with origin/overhaul/v3; pass --base')
+  if (!base) throw new Error('No merge base with origin/main; pass --base')
   const changes = changedFiles(base)
   const check = shardCheck()
   const plan = withShardCheck(

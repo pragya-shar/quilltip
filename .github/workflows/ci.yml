@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, overhaul/v2, overhaul/v3]
+    branches: [main]
   pull_request:
-    branches: [main, overhaul/v2, overhaul/v3]
+    branches: [main]
     # The default three, and a draft marked ready: that run plans from the
     # changes on the same head, and is the one Required can pass.
     types: [opened, synchronize, reopened, ready_for_review]
