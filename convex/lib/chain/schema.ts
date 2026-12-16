@@ -870,9 +870,7 @@ export const chainTables = {
     .index('by_request', ['requestId'])
     .index('by_tx', ['txHash'])
     .index('by_status_updated', ['status', 'updatedAt'])
-    .index('by_nft_key', ['nftKey'])
-    // A wallet's open tips, so it reconciles one before it pays again.
-    .index('by_payer_status', ['payerAddress', 'status']),
+    .index('by_nft_key', ['nftKey']),
 
   chainEvents: defineTable({
     network: chainNetworkValidator,

@@ -52,10 +52,11 @@ export const WORDS = {
   ownArticle: 'This is your article.',
   ownAddress:
     'Your wallet receives this article’s tips. Choose another wallet.',
-  open: 'Your last wallet tip is still being checked. Try again when it is done.',
   busy: 'Too many tips just now. Wait a moment, then try again.',
   offline: 'You are offline. Nothing was sent.',
   failed: 'The tip did not go through. Nothing was sent.',
+  unconfirmed:
+    'We could not confirm this tip in time. If your wallet sent it, the writer still receives it. You can tip again now.',
   viewTx: 'View on Stellar testnet',
 } as const
 
@@ -64,8 +65,6 @@ export function refusalWords(code: string | null): string {
   switch (code) {
     case 'SELF_TIP':
       return WORDS.ownAddress
-    case 'OPEN_TIP':
-      return WORDS.open
     case 'RATE_LIMITED':
       return WORDS.busy
     case 'PAUSED':

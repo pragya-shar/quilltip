@@ -124,7 +124,7 @@ const services: WalletTipServices = {
         })
       )
     keep(null)
-    input.onPrepared(id)
+    input.onPrepared(id, Math.floor(Date.now() / 1000) + 300)
     input.onSigning()
     window.__walletTip.approvals++
     await pause(400)
@@ -138,6 +138,7 @@ const services: WalletTipServices = {
     input.onSent(txHash)
     return { kind: 'sent', submissionId: id, txHash }
   },
+  async record() {},
   watch(submissionId, _key, onReceipt) {
     let last = ''
     const tick = () => {

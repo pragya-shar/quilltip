@@ -50,7 +50,7 @@ export const INDEXER_MAX_PAGES = 10
 export const INDEXER_CHUNK_SIZE = 250
 export { chunksByTransaction }
 
-const rawEventValidator = v.object({
+export const rawEventValidator = v.object({
   type: v.string(),
   ledger: v.number(),
   ledgerClosedAt: v.string(),
@@ -88,7 +88,7 @@ export function indexerStartLedger(
   return ledger
 }
 
-function trimEvent(event: RawRpcEvent): RawRpcEvent {
+export function trimEvent(event: RawRpcEvent): RawRpcEvent {
   return {
     type: event.type,
     ledger: event.ledger,

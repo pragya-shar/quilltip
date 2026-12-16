@@ -60,8 +60,11 @@ export type PayInput = {
   observerKey: string
   /** The connected wallet's address: the payer. */
   address: string
-  /** The server holds the tip: kept so a reload can follow it. */
-  onPrepared: (submissionId: string) => void
+  /**
+   * The server holds the tip until `maxTime` (Unix seconds): kept so a
+   * reload can follow it.
+   */
+  onPrepared: (submissionId: string, maxTime: number) => void
   /** The wallet is asked now. */
   onSigning: () => void
   /** The network took it; the hash is kept before it is recorded. */
@@ -75,12 +78,19 @@ export type WalletTipServices = {
   /** Connects the chosen wallet; throws a wallet error when it does not. */
   connect(walletId: string): Promise<string>
   pay(input: PayInput): Promise<PayResult>
+  /** Records a sent hash again, when the server has not got it. */
+  record(
+    submissionId: string,
+    observerKey: string,
+    txHash: string
+  ): Promise<void>
   /** Follows the receipt; returns the stop. */
   watch(
     submissionId: string,
     observerKey: string,
     onReceipt: (receipt: WalletTipReceiptView | null) => void
   ): () => void
+  /** A new random observer key (64 hex digits); the flow keeps one. */
   newObserverKey(): string
   newRequestId(): string
   now(): number

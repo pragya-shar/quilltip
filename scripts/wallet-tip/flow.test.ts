@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   isFinal,
   receiptPhase,
@@ -6,8 +6,11 @@ import {
   type WalletTipPhase,
 } from '@/lib/walletTip/flow'
 import {
+  OBSERVER_KEY_KEY,
   PENDING_KEY,
+  browserObserverKey,
   clearPending,
+  holdsBrowser,
   readPending,
   writePending,
   type PendingWalletTip,
@@ -20,8 +23,18 @@ import type {
   WalletTipServices,
 } from '@/lib/walletTip/services'
 import { WORDS } from '@/lib/walletTip/words'
+import { onWalletTipSent, type WalletTipSent } from '@/lib/walletTip/sent'
 
 const KEY = 'a'.repeat(64)
+/** Far after the harness clock (1 s): every kept tip here can still land. */
+const MAX_TIME = 10_000
+
+beforeEach(() => {
+  vi.useFakeTimers()
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
 const OTHER_KEY = 'b'.repeat(64)
 
 function memoryStore() {
@@ -69,6 +82,7 @@ type Harness = {
   /** Pushes a receipt to the open watcher. */
   push: (r: WalletTipReceiptView | null) => void
   watched: { submissionId: string; key: string }[]
+  recorded: { submissionId: string; key: string; txHash: string }[]
   unwatched: () => number
 }
 
@@ -83,12 +97,16 @@ function harness(opts: {
   const payCalls: PayInput[] = []
   const connectCalls: string[] = []
   const watched: { submissionId: string; key: string }[] = []
+  const recorded: { submissionId: string; key: string; txHash: string }[] = []
   let listener: ((r: WalletTipReceiptView | null) => void) | null = null
   let stops = 0
   let ids = 0
   const services: WalletTipServices = {
     connection: async () => opts.address ?? null,
     wallets: async () => [],
+    record: async (submissionId, key, txHash) => {
+      recorded.push({ submissionId, key, txHash })
+    },
     connect: async (id) => {
       connectCalls.push(id)
       return opts.connect ? opts.connect(id) : 'GREADER'
@@ -122,6 +140,7 @@ function harness(opts: {
     connectCalls,
     push: (r) => listener?.(r),
     watched,
+    recorded,
     unwatched: () => stops,
   }
 }
@@ -135,7 +154,7 @@ function run(h: Harness) {
 
 /** A pay that prepares, asks the wallet once and sends. */
 function sendingPay(input: PayInput): Promise<PayResult> {
-  input.onPrepared('sub-1')
+  input.onPrepared('sub-1', MAX_TIME)
   input.onSigning()
   input.onSent('hash-1')
   return Promise.resolve({
@@ -258,7 +277,7 @@ describe('walletTipRun', () => {
     const h = harness({
       address: 'GREADER',
       pay: async (input) => {
-        input.onPrepared('sub-1')
+        input.onPrepared('sub-1', MAX_TIME)
         input.onSigning()
         return { kind: 'cancelled', submissionId: 'sub-1' }
       },
@@ -292,7 +311,7 @@ describe('walletTipRun', () => {
       store,
       pay: async (input) => {
         seenBeforePrepare = readPending(store)
-        input.onPrepared('sub-1')
+        input.onPrepared('sub-1', MAX_TIME)
         input.onSigning()
         // The page goes away while the wallet is open.
         return new Promise<PayResult>(() => {})
@@ -321,6 +340,7 @@ describe('walletTipRun', () => {
         line: null,
         amountCents: 100,
         startedAt: 1,
+        maxTime: MAX_TIME,
       },
       store
     )
@@ -351,6 +371,7 @@ describe('walletTipRun', () => {
         line: null,
         amountCents: 100,
         startedAt: 1,
+        maxTime: MAX_TIME,
       },
       store
     )
@@ -373,6 +394,7 @@ describe('walletTipRun', () => {
         line: null,
         amountCents: 100,
         startedAt: 1,
+        maxTime: MAX_TIME,
       },
       store
     )
@@ -387,7 +409,7 @@ describe('walletTipRun', () => {
     const h = harness({
       address: 'GREADER',
       pay: async (input) => {
-        input.onPrepared('sub-1')
+        input.onPrepared('sub-1', MAX_TIME)
         input.onSigning()
         throw new Error('network went away')
       },
@@ -440,6 +462,7 @@ describe('pending store', () => {
     line: { text: 'A line.', startOffset: 0, endOffset: 7 },
     amountCents: 100,
     startedAt: 1,
+    maxTime: null,
   }
 
   it('clears only the tip that ended', () => {
@@ -458,5 +481,70 @@ describe('pending store', () => {
     store.setItem(PENDING_KEY, 'not json')
     expect(readPending(store)).toBeNull()
     expect(readPending(null)).toBeNull()
+  })
+})
+
+describe('round two', () => {
+  it('records a sent hash again when the server has none', async () => {
+    const h = harness({ address: 'GREADER', pay: sendingPay })
+    await run(h).start()
+    // The record call failed: the server still holds the tip unsent.
+    h.push(receipt('checking'))
+    h.push(receipt('checking'))
+    expect(h.recorded).toEqual([
+      { submissionId: 'sub-1', key: KEY, txHash: 'hash-1' },
+    ])
+    h.push(receipt('checking', { txHash: 'hash-1' }))
+    expect(h.recorded).toHaveLength(1)
+  })
+
+  it('tells the article once that a line was paid', async () => {
+    const told: WalletTipSent[] = []
+    const stop = onWalletTipSent((sent) => told.push(sent))
+    const line = { text: 'A line.', startOffset: 0, endOffset: 7 }
+    const h = harness({ address: 'GREADER', pay: sendingPay })
+    h.services.newRequestId = () => 'req-line'
+    await walletTipRun(h.services, { ...request, line }, h.emit).start()
+    h.push(receipt('confirmed', { txHash: 'hash-1' }))
+    h.push(receipt('confirmed', { txHash: 'hash-1' }))
+    stop()
+    expect(told).toEqual([
+      {
+        requestId: 'req-line',
+        articleId: 'article-1',
+        amountCents: 100,
+        line,
+      },
+    ])
+  })
+
+  it('uses one observer key per browser', async () => {
+    const store = memoryStore()
+    let made = 0
+    const fresh = () => String(++made).padStart(64, '0')
+    const first = browserObserverKey(fresh, store)
+    expect(browserObserverKey(fresh, store)).toBe(first)
+    expect(store.getItem(OBSERVER_KEY_KEY)).toBe(first)
+    expect(made).toBe(1)
+  })
+
+  it('holds the browser only while the kept tip can still land', () => {
+    const base: PendingWalletTip = {
+      requestId: 'r',
+      observerKey: KEY,
+      articleId: 'a',
+      submissionId: 's',
+      txHash: null,
+      maxTime: 1_000,
+      line: null,
+      amountCents: 100,
+      startedAt: 0,
+    }
+    expect(holdsBrowser(base, 1_000_000)).toBe(true)
+    expect(holdsBrowser(base, 1_060_000)).toBe(false)
+    const sent = { ...base, txHash: 'h' }
+    expect(holdsBrowser(sent, 1_060_000)).toBe(true)
+    expect(holdsBrowser(sent, 1_900_000)).toBe(false)
+    expect(holdsBrowser({ ...base, submissionId: null }, 0)).toBe(false)
   })
 })

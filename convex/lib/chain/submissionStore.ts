@@ -780,7 +780,17 @@ export function indexerCoversMaxTime(
  */
 export async function resolveWithoutTransaction(
   ctx: MutationCtx,
-  args: { submissionId: Id<'chainSubmissions'>; now: number }
+  args: {
+    submissionId: Id<'chainSubmissions'>
+    now: number
+    /**
+     * Close time (Unix seconds) of the last ledger a direct RPC read of the
+     * record's Core events covered, with none of its client_refs found
+     * there (`walletTips.reconcile`). It proves expiry as the indexer's
+     * coverage does.
+     */
+    scannedThrough?: number
+  }
 ): Promise<'linked' | 'expired' | 'flagged' | 'waiting' | 'skipped'> {
   const submission = await ctx.db.get(args.submissionId)
   if (!submission) return 'skipped'
@@ -825,7 +835,12 @@ export async function resolveWithoutTransaction(
     .query('chainCursor')
     .withIndex('by_network', (q) => q.eq('network', submission.network))
     .first()
-  if (indexerCoversMaxTime(cursor, submission.maxTime)) {
+  if (
+    indexerCoversMaxTime(cursor, submission.maxTime) ||
+    (args.scannedThrough !== undefined &&
+      args.scannedThrough >=
+        submission.maxTime + EXPIRY_COVERAGE_MARGIN_SECONDS)
+  ) {
     const rows = await loadTipRows(ctx, submission)
     for (const { table, row } of rows) {
       if (row.status !== 'PREPARED' && row.status !== 'SUBMITTED') continue

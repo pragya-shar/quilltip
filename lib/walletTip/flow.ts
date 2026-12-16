@@ -14,13 +14,21 @@
  *   reload all come back to the same tip. While it is open, a press shows
  *   it again instead of starting another.
  * - A declined or closed wallet spends nothing and says so.
+ * - The kept tip lets the browser go by itself once the tip can no longer
+ *   land (`releaseAt`), so a reload during the wallet's prompt, or a server
+ *   that never learns the outcome, cannot block it.
+ * - A sent hash the server has not got is recorded again.
  */
 import {
+  browserObserverKey,
   clearPending,
+  holdsBrowser,
   readPending,
+  releaseAt,
   writePending,
   type PendingWalletTip,
 } from './pending'
+import { announceWalletTipSent } from './sent'
 import type {
   WalletRow,
   WalletTipReceiptView,
@@ -104,6 +112,7 @@ export function walletTipRun(
 ): WalletTipRun {
   let stopped = false
   let unwatch: (() => void) | null = null
+  let release: ReturnType<typeof setTimeout> | null = null
   let busy = false
   const store = () => services.store()
   let said: WalletTipPhase | null = null
@@ -116,28 +125,54 @@ export function walletTipRun(
     emit(phase)
   }
 
-  const end = (pending: PendingWalletTip, phase: WalletTipPhase) => {
-    clearPending(pending.requestId, store())
+  const unfollow = () => {
     unwatch?.()
     unwatch = null
+    if (release !== null) clearTimeout(release)
+    release = null
+  }
+
+  const end = (pending: PendingWalletTip, phase: WalletTipPhase) => {
+    clearPending(pending.requestId, store())
+    unfollow()
+    if (phase.phase === 'sent')
+      announceWalletTipSent({
+        requestId: pending.requestId,
+        articleId: pending.articleId,
+        amountCents: pending.amountCents,
+        line: pending.line,
+      })
     say(phase)
   }
 
   const follow = (pending: PendingWalletTip, sentSeen: boolean) => {
-    if (!pending.submissionId) return
-    unwatch?.()
-    unwatch = services.watch(
-      pending.submissionId,
-      pending.observerKey,
-      (receipt) => {
-        if (stopped || !receipt) return
-        const phase = receiptPhase(
-          receipt,
-          sentSeen || readPending(store())?.txHash != null
-        )
-        if (isFinal(phase.phase)) end(pending, phase)
-        else say(phase)
+    const submissionId = pending.submissionId
+    if (!submissionId) return
+    unfollow()
+    let recorded = false
+    unwatch = services.watch(submissionId, pending.observerKey, (receipt) => {
+      if (stopped || !receipt) return
+      const kept = readPending(store())
+      const hash = kept?.requestId === pending.requestId ? kept.txHash : null
+      // Sent, but the server has no hash (its record call failed, or the
+      // page went away first): record it again, once per follow.
+      if (hash && !receipt.txHash && !recorded) {
+        recorded = true
+        void services
+          .record(submissionId, pending.observerKey, hash)
+          .catch(() => undefined)
       }
+      const phase = receiptPhase(receipt, sentSeen || hash !== null)
+      if (isFinal(phase.phase)) end(pending, phase)
+      else say(phase)
+    })
+    // The browser is let go once the tip can no longer land, whatever the
+    // server has said by then.
+    const kept = readPending(store())
+    const current = kept?.requestId === pending.requestId ? kept : pending
+    release = setTimeout(
+      () => end(current, { phase: 'not-sent', message: WORDS.unconfirmed }),
+      Math.max(0, releaseAt(current) - services.now())
     )
   }
 
@@ -146,10 +181,11 @@ export function walletTipRun(
     busy = true
     let pending: PendingWalletTip = {
       requestId: services.newRequestId(),
-      observerKey: services.newObserverKey(),
+      observerKey: browserObserverKey(services.newObserverKey, store()),
       articleId: request.articleId,
       submissionId: null,
       txHash: null,
+      maxTime: null,
       line: request.line,
       amountCents: request.amountCents,
       startedAt: services.now(),
@@ -167,7 +203,7 @@ export function walletTipRun(
         requestId: pending.requestId,
         observerKey: pending.observerKey,
         address,
-        onPrepared: (submissionId) => keep({ submissionId }),
+        onPrepared: (submissionId, maxTime) => keep({ submissionId, maxTime }),
         onSigning: () => say({ phase: 'approve' }),
         onSent: (txHash) => {
           keep({ txHash })
@@ -211,9 +247,9 @@ export function walletTipRun(
     async start() {
       const open = readPending(store())
       if (open) {
-        // Prepared before the page went away, or not even that: before the
-        // server held it nothing could be signed, so it is let go.
-        if (!open.submissionId) {
+        // Not prepared before the page went away (nothing could be signed),
+        // or past the time it can land: it is let go.
+        if (!holdsBrowser(open, services.now())) {
           clearPending(open.requestId, store())
         } else {
           say({ phase: open.txHash ? 'sending' : 'waiting' })
@@ -252,8 +288,7 @@ export function walletTipRun(
     },
     stop() {
       stopped = true
-      unwatch?.()
-      unwatch = null
+      unfollow()
     },
   }
 }

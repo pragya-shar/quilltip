@@ -91,11 +91,6 @@ export const TIP_V2_ERROR_CODES = [
   'WALLET_TIPS_OFF',
   /** The paying address is not a Stellar account address. */
   'INVALID_ADDRESS',
-  /**
-   * The paying wallet has a sent tip whose outcome is not known yet: it is
-   * reconciled before the wallet pays again.
-   */
-  'OPEN_TIP',
 ] as const
 
 export type TipV2ErrorCode = (typeof TIP_V2_ERROR_CODES)[number]
@@ -649,10 +644,15 @@ export type PrepareTipsArgs = {
   now: number
 }
 
-/** Wallet tips per paying address per window. A replayed request is free. */
+/**
+ * Wallet tips per browser per window, keyed on the browser's observer key
+ * (its SHA-256 here). Only that browser holds the key, so no caller can
+ * spend another browser's budget. Nothing is keyed on the paying address,
+ * which prepare cannot prove, and there is no budget shared by every
+ * caller, which one caller could use up for all. A replayed request is
+ * free.
+ */
 export const WALLET_PREPARE_RATE_LIMIT = 6
-/** Wallet tips per window from every address together. */
-export const WALLET_PREPARE_GLOBAL_LIMIT = 120
 const OBSERVER_KEY_HASH = /^[0-9a-f]{64}$/
 
 /** True when `WALLET_TIPS_ENABLED=true` on this deployment. Off by default. */
@@ -660,30 +660,6 @@ export function walletTipsEnabled(
   env: Record<string, string | undefined> = process.env
 ): boolean {
   return env.WALLET_TIPS_ENABLED?.trim() === 'true'
-}
-
-/** States of a wallet's submission whose money may still be moving. */
-const OPEN_WALLET_STATUSES = ['SUBMITTED'] as const
-
-/** Refuses a new wallet tip while the same wallet has a sent one open. */
-async function assertNoOpenWalletTip(
-  ctx: QueryCtx,
-  address: string
-): Promise<void> {
-  for (const status of OPEN_WALLET_STATUSES) {
-    const open = await ctx.db
-      .query('chainSubmissions')
-      .withIndex('by_payer_status', (q) =>
-        q.eq('payerAddress', address).eq('status', status)
-      )
-      .first()
-    if (open) {
-      tipError(
-        'OPEN_TIP',
-        'Your last wallet tip is still being checked. Try again when it is done.'
-      )
-    }
-  }
 }
 
 /**
@@ -757,10 +733,9 @@ export async function prepareTips(
   const limits = wallet
     ? [
         {
-          key: `walletTips:prepare:${wallet.address}`,
+          key: `walletTips:prepare:${wallet.observerKeyHash}`,
           limit: WALLET_PREPARE_RATE_LIMIT,
         },
-        { key: 'walletTips:prepare', limit: WALLET_PREPARE_GLOBAL_LIMIT },
       ]
     : [{ key: `tipsV2:prepare:${args.userId}`, limit: PREPARE_RATE_LIMIT }]
   for (const { key, limit: most } of limits) {
@@ -786,7 +761,6 @@ export async function prepareTips(
   const tipperAddress = wallet
     ? wallet.address
     : requireTipperAddress(user!, chain)
-  if (wallet) await assertNoOpenWalletTip(ctx, wallet.address)
   const minTip = await requireCoreOpen(ctx, chain)
   const price = await freshPrice(ctx, args.now)
   if (!price) {

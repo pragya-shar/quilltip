@@ -138,10 +138,6 @@ export const PREPARE_REFUSALS: Record<
     kind: 'refused',
     copy: PREPARE_REFUSAL_COPY.generic,
   }),
-  OPEN_TIP: () => ({
-    kind: 'refused',
-    copy: PREPARE_REFUSAL_COPY.generic,
-  }),
 }
 
 export type RefusalContext = {

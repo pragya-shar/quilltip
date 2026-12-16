@@ -3,6 +3,7 @@
 // signing, the observer-only receipt, and verified reconciliation through
 // the shared v2 path (match, mismatch, replay, duplicate, orphan), projected
 // once into the counts, the writer's activity and earnings, never a balance.
+import { xdr } from '@stellar/stellar-sdk'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +14,9 @@ import {
   TIP_V2_ERROR_CODES,
   WALLET_PREPARE_RATE_LIMIT,
   highlightSource,
+  prepareTips,
 } from '../../convex/lib/chain/tipPrepare'
+import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import { applyStoredTippedEvent } from '../../convex/lib/chain/submissionStore'
 import { highlightIdHex } from '../../convex/lib/chain/ids'
 import { observerKeyHash } from '../../convex/walletTips'
@@ -27,6 +30,7 @@ import {
   successResponse,
   tippedEventXdr,
 } from '../chain/fixtures'
+import { rpcEventId } from '../chain/coreEvents'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -175,7 +179,7 @@ async function prepare(
     articleId,
     amountCents: options.amountCents ?? 100,
     payerAddress: options.payer ?? GUEST,
-    observerKeyHash: await observerKeyHash(options.key ?? KEY),
+    observerKey: options.key ?? KEY,
     highlight: options.line
       ? { text: HL_TEXT, startOffset: HL_START, endOffset: HL_END }
       : null,
@@ -343,7 +347,7 @@ describe('intent binding', () => {
           articleId: s.articleId,
           amountCents: 100,
           payerAddress: GUEST,
-          observerKeyHash: await observerKeyHash(KEY),
+          observerKey: KEY,
           highlight: { text: 'not in it', startOffset: 0, endOffset: 9 },
         })
       )
@@ -415,7 +419,7 @@ describe('intent binding', () => {
           articleId: s.articleId,
           amountCents: 100,
           payerAddress: GUEST,
-          observerKeyHash: 'xyz',
+          observerKey: 'xyz',
         })
       )
     ).toBe('INVALID_PREPARE')
@@ -445,17 +449,20 @@ describe('intent binding', () => {
     ).toBe('REQUEST_CONFLICT')
   })
 
-  it('rate-limits each paying address', async () => {
+  it('rate-limits each browser key, never a paying address', async () => {
     const t = newWorld()
     const s = await seed(t)
     for (let i = 0; i < WALLET_PREPARE_RATE_LIMIT; i++)
       await prepare(t, s.articleId)
     expect(await code(prepare(t, s.articleId))).toBe('RATE_LIMITED')
-    // Another wallet is not held up.
-    await prepare(t, s.articleId, { payer: GUEST2 })
+    // Another browser naming the same wallet is not held up.
+    await prepare(t, s.articleId, { key: KEY2 })
+    // The window passes.
+    vi.advanceTimersByTime(60_000)
+    await prepare(t, s.articleId)
   })
 
-  it('reconciles a sent tip before the same wallet pays again', async () => {
+  it('lets the same wallet tip again while a sent tip is still checked', async () => {
     const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId)
@@ -468,8 +475,15 @@ describe('intent binding', () => {
       observerKey: KEY,
       txHash: HASH,
     })
-    expect(await code(prepare(t, s.articleId))).toBe('OPEN_TIP')
-    await prepare(t, s.articleId, { payer: GUEST2 })
+    await prepare(t, s.articleId)
+  })
+
+  it('takes only the fixed one-dollar amount', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    expect(await code(prepare(t, s.articleId, { amountCents: 500 }))).toBe(
+      'INVALID_PREPARE'
+    )
   })
 
   it('attaches a signed-in reader’s tip to them', async () => {
@@ -758,5 +772,318 @@ describe('reconciliation', () => {
       canRetry: false,
     })
     expect((await money(t, s)).earnings).toBeNull()
+  })
+})
+
+/** Returns the error code, or 'ok' when the call went through. */
+async function outcome(promise: Promise<unknown>) {
+  return promise.then(
+    () => 'ok',
+    (e: unknown) => (e as { data: { code: string } }).data.code
+  )
+}
+
+/** A 64-hex browser key from a number. */
+const keyOf = (n: number) => n.toString(16).padStart(4, '0').repeat(16)
+
+describe('one caller cannot hold up another', () => {
+  it('many browsers preparing at once leave a new reader free to tip', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    for (let k = 0; k < 20; k++)
+      for (let i = 0; i < WALLET_PREPARE_RATE_LIMIT; i++)
+        await prepare(t, s.articleId, {
+          payer: seedAddress(100 + k),
+          key: keyOf(k + 1),
+        })
+    expect(await outcome(prepare(t, s.articleId))).toBe('ok')
+  })
+
+  it('a tip that names someone else’s wallet does not stop that wallet', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    vi.stubGlobal(
+      'fetch',
+      fakeRpcFetch(() => ({ status: 'NOT_FOUND' }))
+    )
+    const theirs = await prepare(t, s.articleId, { payer: GUEST, key: KEY2 })
+    await t.mutation(api.walletTips.recordSubmitted, {
+      submissionId: theirs.submissionId,
+      observerKey: KEY2,
+      txHash: 'ee'.repeat(32),
+    })
+    expect(await outcome(prepare(t, s.articleId, { payer: GUEST }))).toBe('ok')
+  })
+
+  it('prepares naming an address do not spend that address’s budget', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    for (let i = 0; i < WALLET_PREPARE_RATE_LIMIT; i++)
+      await prepare(t, s.articleId, { payer: GUEST, key: KEY2 })
+    expect(await outcome(prepare(t, s.articleId, { payer: GUEST }))).toBe('ok')
+  })
+
+  it('records on other tips do not stop a reader recording a sent hash', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    vi.stubGlobal(
+      'fetch',
+      fakeRpcFetch(() => ({ status: 'NOT_FOUND' }))
+    )
+    for (let a = 0; a < 60; a++) {
+      const p = await prepare(t, s.articleId, {
+        payer: seedAddress(100 + (a % 20)),
+        key: keyOf(a + 1),
+      })
+      for (let i = 0; i < 10; i++)
+        await t.mutation(api.walletTips.recordSubmitted, {
+          submissionId: p.submissionId,
+          observerKey: keyOf(a + 1),
+          txHash: 'ee'.repeat(31) + (a + 16).toString(16),
+        })
+    }
+    const mine = await prepare(t, s.articleId)
+    expect(
+      await outcome(
+        t.mutation(api.walletTips.recordSubmitted, {
+          submissionId: mine.submissionId,
+          observerKey: KEY,
+          txHash: HASH,
+        })
+      )
+    ).toBe('ok')
+  })
+
+  it('the same hash recorded again is free', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    vi.stubGlobal(
+      'fetch',
+      fakeRpcFetch(() => ({ status: 'NOT_FOUND' }))
+    )
+    const mine = await prepare(t, s.articleId)
+    for (let i = 0; i < 30; i++)
+      expect(
+        await outcome(
+          t.mutation(api.walletTips.recordSubmitted, {
+            submissionId: mine.submissionId,
+            observerKey: KEY,
+            txHash: HASH,
+          })
+        )
+      ).toBe('ok')
+  })
+})
+
+/** Ledgers close every 5 seconds; the latest ledger closes now. */
+const LATEST = 6_000_500
+const nowSeconds = () => Math.floor(Date.now() / 1000)
+
+/** The raw RPC form of a prepared tip's `Tipped` event. */
+function rawEvent(prepared: PreparedWalletTip, txHash: string): RawRpcEvent {
+  const event = xdr.ContractEvent.fromXdr(eventFor(prepared), 'base64')
+  if (event.body.type !== 'v0') throw new Error('unexpected event body')
+  const body = event.body.v0
+  return {
+    type: 'contract',
+    ledger: LATEST - 10,
+    ledgerClosedAt: new Date((nowSeconds() - 50) * 1000).toISOString(),
+    contractId: CORE,
+    id: rpcEventId(LATEST - 10, 1, 0, 0),
+    operationIndex: 0,
+    transactionIndex: 1,
+    txHash,
+    topic: body.topics.map((topic) => topic.toXdr('base64')),
+    value: body.data.toXdr('base64'),
+    inSuccessfulContractCall: true,
+  }
+}
+
+/** An RPC that answers health and one short events page up to now. */
+function chainWith(events: RawRpcEvent[]) {
+  return fakeRpcFetch((method) => {
+    const window = {
+      latestLedger: LATEST,
+      latestLedgerCloseTime: String(nowSeconds()),
+      oldestLedger: LATEST - 100_000,
+      oldestLedgerCloseTime: '1795000000',
+    }
+    if (method === 'getHealth')
+      return { ...window, status: 'healthy', ledgerRetentionWindow: 120960 }
+    if (method === 'getEvents')
+      return {
+        ...window,
+        events,
+        cursor: rpcEventId(LATEST, 0xfffff, 0xfff, 4294967295),
+      }
+    if (method === 'getTransaction') return { ...window, status: 'NOT_FOUND' }
+    throw new Error(`unexpected RPC ${method}`)
+  })
+}
+
+describe('the tip is found without the page', () => {
+  it('confirms a paid tip by its reference when no hash was recorded', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const prepared = await prepare(t, s.articleId)
+    vi.stubGlobal('fetch', chainWith([rawEvent(prepared, HASH2)]))
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    expect(await receipt(t, prepared)).toMatchObject({
+      status: 'CONFIRMED',
+      uiState: 'confirmed',
+      txHash: HASH2,
+    })
+    expect((await money(t, s)).earnings).toMatchObject({ v2TipCount: 1 })
+  })
+
+  it('ends a tip never sent once every ledger past its expiry was read', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const prepared = await prepare(t, s.articleId)
+    vi.stubGlobal('fetch', chainWith([]))
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    expect(await receipt(t, prepared)).toMatchObject({ status: 'EXPIRED' })
+    expect((await money(t, s)).earnings).toBeNull()
+  })
+
+  it('changes nothing while RPC cannot answer', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const prepared = await prepare(t, s.articleId)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal(
+      'fetch',
+      fakeRpcFetch(() => ({ httpStatus: 503 }))
+    )
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    expect(await receipt(t, prepared)).toMatchObject({ status: 'PREPARED' })
+  })
+})
+
+describe('the writer’s activity and supporters', () => {
+  const page = (t: T, s: Seeded, cursor: string | null, numItems = 20) =>
+    as(t, s.authorId).query(api.activity.mine, {
+      role: 'writer',
+      paginationOpts: { cursor, numItems },
+    })
+
+  it('unsent prepares never push a paid tip out of the list', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const paid = await prepare(t, s.articleId)
+    await sendAndVerify(t, paid, () =>
+      successResponse(HASH, [[eventFor(paid)]])
+    )
+    for (let i = 0; i < 50; i++) {
+      vi.advanceTimersByTime(1_000)
+      await prepare(t, s.articleId, {
+        payer: seedAddress(200 + (i % 9)),
+        key: keyOf(i + 1),
+      })
+    }
+    const listed = await page(t, s, null)
+    expect(listed.page.map((e) => e.txHash)).toEqual([HASH])
+    expect(listed.isDone).toBe(true)
+  })
+
+  it('loads on past fifty paid tips, each once', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const hashes = new Set<string>()
+    for (let i = 0; i < 51; i++) {
+      vi.advanceTimersByTime(1_000)
+      // Each verification runs the clock past the tip's expiry: keep the
+      // price fresh.
+      await t.run(async (ctx) => {
+        for (const row of await ctx.db.query('xlmPriceCache').collect())
+          await ctx.db.patch(row._id, { fetchedAt: Date.now() })
+      })
+      const key = keyOf(i + 1)
+      const p = await prepare(t, s.articleId, {
+        payer: seedAddress(100 + (i % 20)),
+        key,
+      })
+      const hash = keyOf(0xf000 + i)
+      hashes.add(hash)
+      vi.stubGlobal(
+        'fetch',
+        fakeRpcFetch(() => successResponse(hash, [[eventFor(p)]]))
+      )
+      await t.mutation(api.walletTips.recordSubmitted, {
+        submissionId: p.submissionId,
+        observerKey: key,
+        txHash: hash,
+      })
+      await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    }
+    const seen: string[] = []
+    let cursor: string | null = null
+    for (let n = 0; n < 10; n++) {
+      const next: Awaited<ReturnType<typeof page>> = await page(t, s, cursor)
+      seen.push(...next.page.map((e) => e.txHash ?? ''))
+      if (next.isDone) break
+      cursor = next.continueCursor
+    }
+    expect(seen).toHaveLength(51)
+    expect(new Set(seen)).toEqual(hashes)
+  })
+
+  it('counts two wallets on one line as two supporters', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const a = await prepare(t, s.articleId, { line: true })
+    await sendAndVerify(t, a, () => successResponse(HASH, [[eventFor(a)]]))
+    const b = await prepare(t, s.articleId, {
+      line: true,
+      payer: GUEST2,
+      key: KEY2,
+    })
+    vi.stubGlobal(
+      'fetch',
+      fakeRpcFetch(() => successResponse(HASH2, [[eventFor(b)]]))
+    )
+    await t.mutation(api.walletTips.recordSubmitted, {
+      submissionId: b.submissionId,
+      observerKey: KEY2,
+      txHash: HASH2,
+    })
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    const stats = await as(t, s.authorId).query(
+      api.highlightTips.getOwnArticlePassageStats,
+      { articleId: s.articleId, window: 'all', asOfHour: 0 }
+    )
+    expect(stats!.totalTips).toBe(2)
+    expect(stats!.uniqueTippers).toBe(2)
+  })
+
+  it('lists a signed-in reader’s verified direct tip with both switches off', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await t.run((ctx) =>
+      ctx.db.patch(s.readerId, { stellarAddress: GUEST2, ...VERIFIED })
+    )
+    vi.stubEnv('WALLET_TIPS_ENABLED', 'false')
+    const prepared = await t.run((ctx) =>
+      prepareTips(ctx, {
+        userId: s.readerId,
+        requestId: 'signed-in-direct',
+        mode: 'direct',
+        items: [{ articleId: s.articleId, amountCents: 100, highlight: null }],
+        now: Date.now(),
+      })
+    )
+    const linked = await t.run((ctx) =>
+      applyStoredTippedEvent(ctx, {
+        contractId: CORE,
+        txHash: HASH,
+        ledger: 6_000_000,
+        eventId: '0006000000-0000000001',
+        event: storedEvent(prepared as unknown as PreparedWalletTip),
+        now: Date.now(),
+      })
+    )
+    expect(linked).toBe('linked')
+    const listed = await page(t, s, null)
+    expect(listed.page.map((e) => e.txHash)).toEqual([HASH])
   })
 })

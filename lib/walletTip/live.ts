@@ -28,15 +28,6 @@ import type {
 } from './services'
 import { WORDS } from './words'
 
-/** SHA-256 of the observer key's text, lowercase hex, as the server keeps. */
-export async function observerKeyHash(key: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(key)
-  )
-  return bytesToHex(new Uint8Array(digest))
-}
-
 function siteOf(url: string | undefined): string {
   try {
     return url ? new URL(url).host : ''
@@ -84,7 +75,6 @@ export function createLiveWalletTipServices(
     async pay(input): Promise<PayResult> {
       const runtime = v2Runtime()
       const { request } = input
-      const hash = await observerKeyHash(input.observerKey)
       const highlight = request.line
         ? {
             text: request.line.text,
@@ -114,7 +104,7 @@ export function createLiveWalletTipServices(
             amountCents: request.amountCents,
             highlight,
             payerAddress: input.address,
-            observerKeyHash: hash,
+            observerKey: input.observerKey,
           }),
         connect: async () => {
           if (payeeDiffers) return null
@@ -140,7 +130,7 @@ export function createLiveWalletTipServices(
           submissionId = prepared.submissionId
           const payee = prepared.items[0]?.authorAddress ?? null
           if (request.payee && payee !== request.payee) payeeDiffers = true
-          input.onPrepared(prepared.submissionId)
+          input.onPrepared(prepared.submissionId, prepared.maxTime)
         },
         onStep: (step) => {
           if (step === 'signing') input.onSigning()
@@ -190,6 +180,13 @@ export function createLiveWalletTipServices(
           return { kind: 'not-sent', submissionId, message: WORDS.failed }
         }
       }
+    },
+    async record(submissionId, observerKey, txHash) {
+      await convex.mutation(api.walletTips.recordSubmitted, {
+        submissionId: submissionId as Id<'chainSubmissions'>,
+        observerKey,
+        txHash,
+      })
     },
     watch(submissionId, observerKey, onReceipt) {
       const watch = convex.watchQuery(api.walletTips.receipt, {
