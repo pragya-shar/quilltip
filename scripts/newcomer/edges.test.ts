@@ -288,7 +288,7 @@ describe('one tip, one account, one passkey: the edges', () => {
     expect(reopened).not.toContain('Line one.')
   })
 
-  it('a sheet closed while its challenge is still on its way gives it back, and nothing renews it after', async () => {
+  it('a sheet closed while its challenge is still on its way gives it back when it ages, and nothing renews it after', async () => {
     const first = deferred<Prepared>()
     const prepare = vi.fn(() =>
       prepare.mock.calls.length === 1 ? first.promise : Promise.resolve(answer)

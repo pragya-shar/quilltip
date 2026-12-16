@@ -169,16 +169,25 @@ export const PENDING_SLOW_RETRY_MS = 10_000
 export const ALIVE_EVERY_MS = 15_000
 
 /** A prepared challenge is asked for again past this (the server keeps one
- * for 5 minutes). */
-export const PREPARED_MAX_MS = 240_000
+ * for 5 minutes). Before the passkey code's own renewal (a minute before
+ * that end), so one that nobody needs is let go, not asked for twice. */
+export const PREPARED_MAX_MS = 225_000
 
 /** A press held while the sheet prepares acts when the answer comes
  * within this long; later, the sheet asks for one more tap. Under the
  * 5 s the browsers keep a press's permission to ask for a passkey. */
 export const HELD_PRESS_MS = 4_000
 
-/** A sheet closed this long gives its prepared challenge back. */
+/** A sheet closed this long is closed, not drawn again: this browser's one
+ * place goes back, and so does an offer no press could use. */
 export const DISPOSE_AFTER_MS = 1_000
+
+/** One tip: the same line, or article, and the same amount. */
+const sameTip = (a: TipIntent, b: TipIntent) =>
+  a.articleId === b.articleId &&
+  a.amount.cents === b.amount.cents &&
+  a.passage?.startOffset === b.passage?.startOffset &&
+  a.passage?.endOffset === b.passage?.endOffset
 
 type Listener = () => void
 
@@ -223,6 +232,20 @@ export function createFlow(deps: Deps) {
   let intentTitle: string | null = null
   /** The pressed line's anchor, so a way to the article opens on it. */
   let intentAnchor: string | null = null
+  /** The last press: what the bar's button, or the sheet, names now. The
+   * sheet's primary sends this one, whatever was pressed before it. */
+  let asked: {
+    tip: TipIntent
+    title: string | null
+    anchor: string | null
+  } | null = null
+  /** The tip of the last press, until a passkey or a run fixes one. */
+  const takeAsked = () => {
+    if (!asked || passkey || run) return
+    intent = asked.tip
+    intentTitle = asked.title
+    intentAnchor = asked.anchor
+  }
   /** The user the opened account signed in as (the bar's check). */
   let accountUser: string | null = null
   /** The one openAccount call in flight. */
@@ -237,6 +260,12 @@ export function createFlow(deps: Deps) {
   let accountRetried = false
   /** The sheet is closed (dismissed, not reopened). */
   let closed = false
+  /** This reader's flow ended (a sign-out): nothing asked for before it is
+   * kept. */
+  let ended = false
+  /** The unused challenge of a line let go, or of a sheet closed, waits for
+   * this tab's next press (`keepUnused`). */
+  let kept = false
   /** A signed-in reader whose practice money never started: the start
    * asks for the gift with no passkey. */
   let signedInStart = false
@@ -253,8 +282,9 @@ export function createFlow(deps: Deps) {
   /** The offer was asked for with no sheet open, for a press on the bar
    * itself (`arm`). */
   let armed = false
-  /** The sheet now opening says what stopped such a press (`open`). */
-  let resumed = false
+  /** Such a press that was stopped, while the sheet that says so opens
+   * (`open`). */
+  let resumed: TipIntent | null = null
   /** When the primary was pressed while the sheet prepared, or null. The
    * press belongs to one opening of the sheet (so to its one tip), and
    * goes with it: at the close, and at the next open. */
@@ -419,13 +449,26 @@ export function createFlow(deps: Deps) {
     })
   }
 
-  /** Gives a prepared challenge back (the sheet closed, or it aged). */
+  /** Gives a prepared challenge back (it aged, or no press can use it). */
   const disposePrepared = () => {
     stopRefresh?.()
     stopRefresh = null
     if (prepared) services.dispose?.(prepared.create)
     prepared = null
+    kept = false
   }
+  /**
+   * Nothing is pressed now: an unused challenge stays for this tab's next
+   * press, until it is used or ages. The server counts each one it gives,
+   * for this reader's network too, so a reader who looks at many lines asks
+   * for one. An offer with nothing to press on costs nothing to ask again.
+   */
+  const keepUnused = () => {
+    if (sendsNow(prepared)) kept = true
+    else disposePrepared()
+  }
+  /** Older than the server keeps it. */
+  const aged = () => now() - preparedAt > PREPARED_MAX_MS
   /** Asked for before it ages past what the server keeps. The start is
    * drawn again when the answer comes, or fails, so its primary always
    * says what a press does now (a signed-in start has no offer between). */
@@ -436,8 +479,8 @@ export function createFlow(deps: Deps) {
       if (passkey || view.name === 'prompting') return
       disposePrepared()
       // With no sheet open it is not asked for again on its own: the next
-      // press opens the sheet.
-      if (armed) {
+      // line, or the sheet, asks.
+      if (armed || closed) {
         armed = false
         closed = true
         return
@@ -453,14 +496,15 @@ export function createFlow(deps: Deps) {
     preparing ??= services
       .prepare()
       .then((answer) => {
-        // Arrived after the sheet closed: given back at once, never kept.
-        if (closed) {
+        // Arrived after its reader signed out: given back at once.
+        if (ended) {
           services.dispose?.(answer.create)
           return
         }
         prepared = answer
         preparedAt = now()
         refreshLater()
+        if (closed) keepUnused()
       })
       .finally(() => {
         preparing = null
@@ -1089,7 +1133,19 @@ export function createFlow(deps: Deps) {
       stopDispose?.()
       stopLetGo?.()
       stopDispose = stopLetGo = null
-      closed = armed = false
+      closed = armed = ended = false
+      // A kept offer too old to press on is asked for again now, not at the
+      // press; and one asked for signed out is not a signed-in reader's.
+      if (kept && (options.signedIn || aged())) disposePrepared()
+      kept = false
+      const stopped = resumed && sameTip(resumed, next)
+      resumed = null
+      if (!stopped)
+        asked = {
+          tip: next,
+          title: options.articleTitle ?? null,
+          anchor: options.anchor ?? null,
+        }
       // A new opening of the sheet never inherits a press made in another.
       heldAt = null
       // The other tab let go while this sheet says "another tab": this
@@ -1102,10 +1158,9 @@ export function createFlow(deps: Deps) {
         lock.prime?.()
         return
       }
-      // Opened over a press on the bar whose passkey stopped: it says so,
-      // and the press keeps its own tip.
-      if (resumed) {
-        resumed = false
+      // Opened for a press on the bar whose passkey stopped: it says so, for
+      // that press. Any other tip is its own.
+      if (stopped) {
         lock.prime?.()
         return
       }
@@ -1157,11 +1212,7 @@ export function createFlow(deps: Deps) {
       // otherwise this press is the one the sheet shows and sends.
       // Once a passkey exists the tip is the press that made it: a press
       // elsewhere never replaces what Try again sends.
-      if (!inFlight() && !passkey && !run) {
-        intent = next
-        intentTitle = options.articleTitle ?? null
-        intentAnchor = options.anchor ?? null
-      }
+      if (!inFlight()) takeAsked()
       // A signed-in start, read again at each open while none runs: the
       // account and its passkey are the reader's signed in now.
       if (options.signedIn && !passkey && !run) {
@@ -1224,18 +1275,20 @@ export function createFlow(deps: Deps) {
      * The offer and its challenge, asked for with no sheet open, so a press
      * on the bar can go straight to the system's passkey sheet
      * (`pressNow`). For a signed-out reader who chose a line and stayed on
-     * it: a challenge is spent for each. Silent: whatever is not ready at
-     * the press is the sheet's to say.
+     * it: the first line asks for a challenge, and the next ones use it
+     * while it lasts. Silent: whatever is not ready at the press is the
+     * sheet's to say.
      */
     arm() {
-      if (armed || prepared || passkey || run) return
+      if (armed || passkey || run) return
       if (signedInStart || ui.shown?.() || inFlight()) return
       if (view.name !== 'preparing' && view.name !== 'start') return
       if (services.support() !== 'yes') return
       stopDispose?.()
       stopLetGo?.()
       stopDispose = stopLetGo = null
-      closed = false
+      if (prepared && aged()) disposePrepared()
+      closed = ended = kept = false
       armed = true
       lock.prime?.()
       prepare().then(
@@ -1250,13 +1303,14 @@ export function createFlow(deps: Deps) {
       )
     },
 
-    /** The line was let go, or the page is out of sight: the challenge and
-     * this browser's one place go back. Nothing under way is touched. */
+    /** The line was let go, or the page is out of sight: this browser's one
+     * place goes back, and the challenge stays for the next line. Nothing
+     * under way is touched. */
     disarm() {
       if (!armed || inFlight()) return
       armed = false
       closed = true
-      disposePrepared()
+      keepUnused()
       lock.release()
       lock.drop?.()
     },
@@ -1278,15 +1332,17 @@ export function createFlow(deps: Deps) {
       } = {}
     ): boolean {
       if (!armed || !sendsNow(prepared) || ui.shown?.()) return false
-      if (now() - preparedAt > PREPARED_MAX_MS) return false
+      if (aged()) return false
       if (
         next.amount.cents > Math.min(prepared.gift.cents, prepared.perTip.cents)
       )
         return false
       const before = view
-      intent = next
-      intentTitle = options.articleTitle ?? null
-      intentAnchor = options.anchor ?? null
+      asked = {
+        tip: next,
+        title: options.articleTitle ?? null,
+        anchor: options.anchor ?? null,
+      }
       view = { name: 'start', note: null }
       api.create()
       if (current().name !== 'prompting') {
@@ -1301,7 +1357,9 @@ export function createFlow(deps: Deps) {
         // The passkey is made, and the bar carries the rest; or the page
         // let the flow go (a sign-out).
         if (view.name === 'away' || closed || !intent) return
-        resumed = true
+        // A sheet already open says so itself, for the tip it names.
+        if (ui.shown?.()) return
+        resumed = intent
         ui.open(intent)
       })
       return true
@@ -1327,18 +1385,17 @@ export function createFlow(deps: Deps) {
         return
       }
       if (view.name !== 'start') return
+      // The tip its button names at this press.
+      takeAsked()
       // Aged past what the server keeps: ask again; no prompt this press.
-      const aged =
-        Boolean(prepared) &&
-        !signedInStart &&
-        now() - preparedAt > PREPARED_MAX_MS
-      if (aged) disposePrepared()
+      const old = Boolean(prepared) && !signedInStart && aged()
+      if (old) disposePrepared()
       if (!prepared) {
         // Offline at open: this press asks again; no prompt without it.
         set({ name: 'preparing' })
         prepare().then(
           // This tap's permission went on the new challenge: one more tap.
-          () => preparedFor(aged ? 'tap-again' : null),
+          () => preparedFor(old ? 'tap-again' : null),
           notPrepared
         )
         return
@@ -1824,7 +1881,9 @@ export function createFlow(deps: Deps) {
       signedInStart = false
       accountUnknown = false
       accountExpired = false
-      closed = true
+      closed = ended = true
+      kept = false
+      asked = resumed = null
       heldAt = null
       lock.release()
       lock.drop?.()
@@ -1891,13 +1950,16 @@ export function createFlow(deps: Deps) {
         heldAt = null
         if (view.name === 'preparing') set({ name: 'preparing' })
       }
-      // Closed before the press: the prepared challenge goes back, unless
-      // the sheet opens again at once (a remount).
+      // Closed before the press: an unused challenge is kept for the next
+      // one, and what stopped this press is over, unless the sheet opens
+      // again at once (a remount).
       if (!passkey && closed) {
         stopDispose?.()
         stopDispose = after(DISPOSE_AFTER_MS, () => {
           stopDispose = null
-          disposePrepared()
+          keepUnused()
+          if (view.name === 'start' && view.note)
+            set({ name: 'start', note: null })
         })
       }
     },

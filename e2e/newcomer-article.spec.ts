@@ -174,6 +174,103 @@ test('a passkey the reader closes sends nothing, says so, and offers one way on'
   await expect(tip(page)).not.toHaveAttribute('aria-busy')
 })
 
+/** An amount of the bar, tapped. */
+const choose = (page: Page, amount: string) =>
+  bar(page)
+    .locator('[data-when="signed-out"] label')
+    .filter({ hasText: amount })
+    .tap()
+const tapTwice = async (page: Page) => {
+  const box = (await tip(page).boundingBox())!
+  const at = [box.x + box.width / 2, box.y + box.height / 2] as const
+  await page.touchscreen.tap(...at)
+  await page.touchscreen.tap(...at)
+}
+
+test('a double tap is one press: no sheet comes over the passkey', async ({
+  page,
+}, info) => {
+  await cold(page, info.testId)
+  await tapTwice(page)
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  // Long enough for a sheet to open, if the second tap had asked for one.
+  await page.waitForTimeout(800)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(tip(page)).toHaveAttribute('aria-busy', 'true')
+  expect((await passkey(page)).asked).toBe(1)
+})
+
+test('after a double tap and a closed passkey, the next tip is the one its button names', async ({
+  page,
+}, info) => {
+  await cold(page, info.testId)
+  await choose(page, '$5')
+  await expect(tip(page)).toHaveAccessibleName('Tip this line $5')
+  await tapTwice(page)
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  // The reader looks at the passkey sheet: whatever the second tap asked for
+  // has come by the time it is closed.
+  await page.waitForTimeout(1_000)
+  await page.evaluate(() =>
+    (window as unknown as { passkey: Passkey }).passkey.stop('cancelled')
+  )
+  const sheet = page.getByRole('dialog')
+  await expect(sheet).toContainText('Create a passkey and tip $5')
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+
+  // Another amount, then the line let go: the article's own tip. A moment
+  // later: a tap at once after a sheet goes is kept from what was under it.
+  await page.waitForTimeout(600)
+  await choose(page, '$1')
+  await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
+  await page.keyboard.press('Escape')
+  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  await tip(page).tap()
+  const create = sheet.getByRole('button', {
+    name: 'Create a passkey and tip $1',
+  })
+  await create.tap()
+  await expect.poll(async () => (await passkey(page)).asked).toBe(2)
+  await page.evaluate(() =>
+    (window as unknown as { passkey: Passkey }).passkey.make()
+  )
+  await expect(receipt(page).getByRole('heading')).toHaveText(
+    'Sent $1 to Tomás Reyes',
+    { timeout: 15_000 }
+  )
+  // For the article, not the line of the press before.
+  await expect(receipt(page).locator('blockquote')).toHaveText(TITLE)
+})
+
+test('many lines chosen, one challenge asked for', async ({ page }, info) => {
+  await cold(page, info.testId)
+  const lines = page.locator('#read-body p')
+  for (let n = 0; n < 4; n++) {
+    await page.keyboard.press('Escape')
+    await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+    const at = await lines.nth(1).evaluate((p) => {
+      const text = document.createRange()
+      text.selectNodeContents(p)
+      const line = text.getClientRects()[0]!
+      return { x: line.left + 60, y: line.top + line.height / 2 }
+    })
+    await page.touchscreen.tap(at.x, at.y)
+    await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
+    await page.waitForTimeout(600)
+  }
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { passkey: { prepared: number } }).passkey
+          .prepared
+    )
+  ).toBe(1)
+  // And that one is good for the press.
+  await tip(page).tap()
+  await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
+})
+
 for (const [name, query] of [
   ['its challenge is not here yet', '&prepareMs=60000'],
   ['there is no practice money now', '&gift=none'],

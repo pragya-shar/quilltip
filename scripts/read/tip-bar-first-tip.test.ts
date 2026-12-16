@@ -346,6 +346,40 @@ describe('the tip bar with the first tip on', () => {
       expect(ready.press.mock.calls[0]![0].amount.cents).toBe(200)
     })
 
+    it('with no amount on it, opens the sheet that states one', async () => {
+      await choose({
+        live: live(
+          controller({
+            signedOut: null as never,
+            amount: null as never,
+            amounts: [],
+          })
+        ),
+      })
+      await wait()
+      expect(link().textContent!.trim()).toBe('Tip this line')
+      act(() => link().click())
+      await flush()
+      expect(ready.press).not.toHaveBeenCalled()
+      expect(opened.calls).toBe(1)
+    })
+
+    it('pressed again while the passkey is asked for: the same press, and no sheet over it', async () => {
+      await choose()
+      await wait()
+      act(() => link().click())
+      ready.press.mockReturnValue(false)
+      act(() => link().click())
+      await flush()
+      expect(opened.calls).toBe(0)
+      expect(link().getAttribute('aria-busy')).toBe('true')
+      act(() => end())
+      expect(link().hasAttribute('aria-busy')).toBe(false)
+      act(() => link().click())
+      await flush()
+      expect(opened.calls).toBe(1)
+    })
+
     it('says what the press agrees to before it, with the way in for an account', async () => {
       render()
       const note = host.querySelector('.qt-read__cold')!

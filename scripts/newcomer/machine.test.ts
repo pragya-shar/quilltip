@@ -1392,7 +1392,7 @@ describe('the prepared challenge', () => {
     expect(r.services.prepare).toHaveBeenCalledTimes(2)
   })
 
-  it('goes back when the sheet stays closed, and not on a remount', async () => {
+  it('waits for the next press when the sheet closes, and goes back when it ages', async () => {
     const dispose = vi.fn()
     const r = rig({ dispose })
     r.flow.open(one)
@@ -1400,10 +1400,16 @@ describe('the prepared challenge', () => {
     r.flow.dismiss()
     r.flow.open(one)
     await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
-    expect(dispose).not.toHaveBeenCalled()
     r.flow.dismiss()
     await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
-    expect(dispose).toHaveBeenCalledWith('challenge-1')
+    r.flow.open(one)
+    await flush()
+    expect(r.services.prepare).toHaveBeenCalledTimes(1)
+    expect(dispose).not.toHaveBeenCalled()
+    r.flow.dismiss()
+    await vi.advanceTimersByTimeAsync(PREPARED_MAX_MS)
+    expect(dispose).toHaveBeenCalledExactlyOnceWith('challenge-1')
+    expect(r.services.prepare).toHaveBeenCalledTimes(1)
   })
 })
 

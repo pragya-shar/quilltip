@@ -7,6 +7,7 @@ import { tipIntent } from '@/lib/auth/intent'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import {
   createFlow,
+  DISPOSE_AFTER_MS,
   PREPARED_MAX_MS,
   type TipIntent,
 } from '@/components/newcomer/flow'
@@ -17,11 +18,11 @@ import {
   type Prepared,
 } from '@/components/newcomer/services'
 
-const tipOf = (cents: number, articleId = 'a1') =>
+const tipOf = (cents: number, articleId = 'a1', startOffset = 10) =>
   tipIntent({
     path: '/tomas/ledger',
     articleId,
-    passage: { text: 'A line.', startOffset: 10, endOffset: 17 },
+    passage: { text: 'A line.', startOffset, endOffset: startOffset + 7 },
     amount: { cents, display: `$${cents / 100}.00`, short: `$${cents / 100}` },
     writer: 'Tomás Reyes',
   }) as TipIntent
@@ -181,6 +182,69 @@ describe('a passkey that stops', () => {
   })
 })
 
+// The tip is the one its button names at the press: what was pressed before
+// it never decides what is sent.
+describe('a tip pressed after one whose passkey was closed', () => {
+  const A = tipOf(500)
+  const B = tipOf(100, 'a1', 200)
+  /** What the sheet states for this press, then what is sent on its press. */
+  const pressedIn = async (s: Awaited<ReturnType<typeof armed>>) => {
+    const shown = s.flow.shown(B)
+    s.flow.create()
+    s.passkey().made({ passkey: 'made' })
+    await tick()
+    return { shown, sent: firstTip.get() }
+  }
+  const isB = {
+    shown: B,
+    sent: {
+      phase: 'opening',
+      amount: { cents: 100 },
+      passage: { startOffset: 200 },
+      about: { title: 'The Ledger, again' },
+    },
+  }
+  const againIn = { articleTitle: 'The Ledger, again' }
+
+  it('sends that one, when our sheet stood open over the passkey’s', async () => {
+    const s = await armed()
+    s.flow.pressNow(A, { articleTitle: 'The Ledger' })
+    s.open()
+    s.flow.open(A)
+    s.passkey().stopped(new NewcomerError('cancelled'))
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: 'cancelled' })
+    s.ui.close()
+    s.flow.dismiss()
+    s.open()
+    s.flow.open(B, againIn)
+    expect(await pressedIn(s)).toMatchObject(isB)
+  })
+
+  it('sends that one, when the sheet that says so never opened', async () => {
+    const s = await armed()
+    s.ui.open.mockImplementation(() => {})
+    s.flow.pressNow(A)
+    s.passkey().stopped(new NewcomerError('cancelled'))
+    await tick()
+    s.open()
+    s.flow.open(B, againIn)
+    expect(await pressedIn(s)).toMatchObject(isB)
+  })
+
+  it('sends that one, when its sheet opened while the passkey was asked for', async () => {
+    const s = await armed()
+    s.flow.pressNow(A)
+    s.open()
+    s.flow.open(B, againIn)
+    // The tip under way is the one the sheet names meanwhile.
+    expect(s.flow.shown(B)).toBe(A)
+    s.passkey().stopped(new NewcomerError('cancelled'))
+    await tick()
+    expect(await pressedIn(s)).toMatchObject(isB)
+  })
+})
+
 describe('what the sheet answers instead', () => {
   it.each([
     ['not armed', async () => setup(), ONE],
@@ -231,12 +295,76 @@ describe('what it costs the server', () => {
     expect(s.flow.pressNow(ONE)).toBe(false)
   })
 
-  it('let go with the line: the challenge and the one place go back', async () => {
+  it('let go with the line: the one place goes back, and the challenge stays for the next line', async () => {
     const s = await armed()
     s.flow.disarm()
-    expect(s.services.dispose).toHaveBeenCalledWith('challenge')
     expect(s.lock.drop).toHaveBeenCalled()
     expect(s.flow.pressNow(ONE)).toBe(false)
+    s.flow.arm()
+    await tick()
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+    expect(s.services.dispose).not.toHaveBeenCalled()
+    expect(s.flow.pressNow(ONE)).toBe(true)
+  })
+
+  it('one for twenty-five lines, the article’s own sheet between them included', async () => {
+    const s = setup()
+    for (let line = 0; line < 25; line++) {
+      s.flow.arm()
+      await tick()
+      s.flow.disarm()
+      s.flow.open(ONE)
+      await tick()
+      expect(s.flow.get()).toEqual({ name: 'start', note: null })
+      s.flow.dismiss()
+      s.runTimer(DISPOSE_AFTER_MS)
+    }
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('a new one once the kept one was used, or grew too old', async () => {
+    const used = await armed()
+    used.flow.pressNow(ONE)
+    used.passkey().made({ passkey: 'made' })
+    await tick()
+    expect(used.flow.prepared()).toBeNull()
+
+    const old = await armed()
+    old.flow.disarm()
+    old.later(PREPARED_MAX_MS + 1)
+    old.flow.arm()
+    await tick()
+    expect(old.services.prepare).toHaveBeenCalledTimes(2)
+    expect(old.flow.pressNow(ONE)).toBe(true)
+
+    // Its time ran out with no line chosen: given back, not asked for again.
+    const idle = await armed()
+    idle.flow.disarm()
+    idle.runTimer(PREPARED_MAX_MS)
+    await tick()
+    expect(idle.flow.prepared()).toBeNull()
+    expect(idle.services.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('never kept past a sign-out, nor for a start that is signed in', async () => {
+    const out = await armed()
+    out.flow.disarm()
+    out.flow.stop()
+    expect(out.flow.prepared()).toBeNull()
+
+    const signedIn = await armed()
+    signedIn.flow.disarm()
+    signedIn.flow.open(ONE, { signedIn: true })
+    await tick()
+    expect(signedIn.services.prepare).toHaveBeenCalledTimes(2)
+  })
+
+  it('an answer with nothing to press on is asked for again with the next line', async () => {
+    const s = await armed({ mode: 'none' })
+    s.flow.disarm()
+    s.flow.arm()
+    await tick()
+    expect(s.services.prepare).toHaveBeenCalledTimes(2)
   })
 
   it('let go before its answer came, then chosen again: the answer is used', async () => {
