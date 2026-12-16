@@ -106,6 +106,7 @@ import type * as lib_counts_shareSource from "../lib/counts/shareSource.js";
 import type * as lib_counts_sync from "../lib/counts/sync.js";
 import type * as lib_email from "../lib/email.js";
 import type * as lib_enrich from "../lib/enrich.js";
+import type * as lib_firstTipStages from "../lib/firstTipStages.js";
 import type * as lib_fixedWindowLimit from "../lib/fixedWindowLimit.js";
 import type * as lib_freshSession from "../lib/freshSession.js";
 import type * as lib_handleOwner from "../lib/handleOwner.js";
@@ -320,6 +321,7 @@ declare const fullApi: ApiFromModules<{
   "lib/counts/sync": typeof lib_counts_sync;
   "lib/email": typeof lib_email;
   "lib/enrich": typeof lib_enrich;
+  "lib/firstTipStages": typeof lib_firstTipStages;
   "lib/fixedWindowLimit": typeof lib_fixedWindowLimit;
   "lib/freshSession": typeof lib_freshSession;
   "lib/handleOwner": typeof lib_handleOwner;
