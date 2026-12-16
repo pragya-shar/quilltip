@@ -28,11 +28,11 @@ export const WORDS = {
   noWalletHeading: 'No wallet yet',
   whatIsAWallet:
     'A Stellar wallet is an app or website that holds your XLM and approves each payment you make.',
-  webWallets: 'These open in this browser, with nothing to install:',
+  webWallets: 'These open in a new window, with nothing to install:',
   noWebWallets: 'No wallet opens in this browser.',
-  withPasskey: (amount: string) => `Create a passkey and tip ${amount}`,
-  withPasskeyFine:
-    'No wallet needed: a passkey gives you a Quilltip account and practice money for this tip.',
+  // The tip without a wallet: the first tip's own sentences and button
+  // (components/newcomer/words.ts), so both places say the same.
+  passkeyCancelled: 'No passkey was made. Nothing was sent.',
   back: 'Back',
   /** The bar's button, from the press to the end. */
   opening: 'Opening your wallet',

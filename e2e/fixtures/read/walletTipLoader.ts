@@ -10,6 +10,8 @@
  *   ?walletconnect=<id> with ?wallets=phone, a site configured with this
  *                       WalletConnect project ID (checked as the build
  *                       checks it): the mobile wallet row is added
+ *   ?walletsMs=         how long the kit takes to list its wallets
+ *                       (default 50)
  *
  * `window.__walletTip.next`: approve (default) or decline, the wallet's
  * answer to the one approval it is asked for.
@@ -108,7 +110,7 @@ const services: WalletTipServices = {
     return connected
   },
   async wallets() {
-    await pause(50)
+    await pause(Number(params.get('walletsMs') ?? 50))
     return WALLETS
   },
   async connect() {

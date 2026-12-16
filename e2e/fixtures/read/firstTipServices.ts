@@ -1,0 +1,127 @@
+import {
+  NewcomerError,
+  detectSupport,
+  installNewcomerServices,
+  type NewcomerServices,
+  type Prepared,
+} from '../../../components/newcomer/services'
+import { firstTip } from '../../../shell/firstTip'
+
+// `?firstTip=fixture` (a build with the first-tip path on, the wallet tip
+// suite): the services under a newcomer's first tip, enough for its start
+// and its press (components/newcomer/services.ts). The passkey is the
+// browser's own WebAuthn call, so a test's stand-in for the system sheet
+// answers it. After the passkey the account stays opening: the bar carries
+// the tip from there, and these tests stop at that hand-off.
+// `prepareMs=`: how long the passkey's challenge takes (default 120). A press
+// on the bar before it is here opens the first-tip sheet.
+//
+// Counted for the tests: `window.__firstTip.prepares` (challenges asked
+// for), `creates` (passkeys asked for) and `disposes` (challenges given
+// back unused). `window.__firstTipNow()` reads the first tip the bar
+// carries (shell/firstTip.ts): its phase and the line it sends.
+
+declare global {
+  interface Window {
+    __firstTip?: { prepares: number; creates: number; disposes: number }
+    __firstTipNow?: () => ReturnType<typeof firstTip.get>
+  }
+}
+
+const params = new URLSearchParams(location.search)
+const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+let prompt: AbortController | null = null
+
+function fromWebAuthn(error: unknown): NewcomerError {
+  const name = (error as { name?: string })?.name
+  if (name === 'NotAllowedError' || name === 'AbortError')
+    return new NewcomerError('cancelled', error)
+  if (name === 'InvalidStateError') return new NewcomerError('exists', error)
+  if (name === 'NotSupportedError' || name === 'SecurityError')
+    return new NewcomerError('unsupported', error)
+  return new NewcomerError('failed', error)
+}
+
+if (params.get('firstTip') === 'fixture') {
+  const counts = (window.__firstTip = { prepares: 0, creates: 0, disposes: 0 })
+  window.__firstTipNow = () => firstTip.get()
+  const gift = { cents: 500, display: '$5.00', short: '$5' }
+  const services: NewcomerServices = {
+    support: () => detectSupport(),
+    async prepare(onOffer): Promise<Prepared> {
+      counts.prepares++
+      await wait(40)
+      onOffer?.({ mode: 'grant', gift, perTip: gift })
+      await wait(Number(params.get('prepareMs') ?? 120))
+      return {
+        create: { challenge: random(32), handle: 'reader-7f3k' },
+        mode: 'grant',
+        keys: 'yes',
+        gift,
+        perTip: gift,
+      }
+    },
+    dispose: () => {
+      counts.disposes++
+    },
+    notePress: async () => 0.1,
+    passkeyPrompt: {
+      open: () => prompt !== null,
+      cancel: () => prompt?.abort(),
+    },
+    createPasskey(prepared) {
+      counts.creates++
+      const { challenge, handle } = prepared as {
+        challenge: Uint8Array
+        handle: string
+      }
+      // The system prompt, first: nothing awaited before it.
+      const asked = new AbortController()
+      prompt = asked
+      return navigator.credentials
+        .create({
+          signal: asked.signal,
+          publicKey: {
+            challenge: challenge as BufferSource,
+            rp: { name: 'Quilltip', id: location.hostname },
+            user: {
+              id: random(16) as BufferSource,
+              name: handle,
+              displayName: handle,
+            },
+            pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+            authenticatorSelection: {
+              residentKey: 'required',
+              userVerification: 'required',
+            },
+            timeout: 60_000,
+          },
+        })
+        .then(
+          (credential) => {
+            if (!credential) throw new NewcomerError('failed')
+            return { passkey: credential.id }
+          },
+          (error) => {
+            throw fromWebAuthn(error)
+          }
+        )
+        .finally(() => {
+          prompt = null
+        })
+    },
+    // The account stays opening: the tests stop at the bar's hand-off.
+    openAccount: () => new Promise(() => {}),
+    deviceKey: async () => ({
+      publicKey: 'fixture-device-key',
+      extractable: false,
+    }),
+    grantGift: () => new Promise(() => {}),
+    registerGiftKey: async () => ({ ok: false, reason: 'network' }),
+    giftKey: async () => ({ held: false }),
+    account: () => null,
+    forgetGiftKey: async () => {},
+  }
+  installNewcomerServices(services)
+}

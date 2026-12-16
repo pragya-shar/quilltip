@@ -126,9 +126,11 @@ const declineNext = (page: Page) =>
 const verify = (page: Page) =>
   page.evaluate(() => localStorage.setItem('fixture.walletTip.verified', '1'))
 
-/** Nothing in it runs off the screen sideways. */
-async function fitsWidth(target: Locator) {
-  const overflow = await target.evaluate((el) => {
+/** Nothing in it (the page's wallet tip sheet, or a part named) runs off
+ * the screen sideways. */
+async function fitsWidth(target: Page | Locator) {
+  const part = 'goto' in target ? sheet(target) : target
+  const overflow = await part.evaluate((el) => {
     const width = document.documentElement.clientWidth
     return [...el.querySelectorAll<HTMLElement>('*')]
       .filter((child) => {
@@ -563,38 +565,164 @@ test('"No wallet on this phone?" helps and never closes the sheet: a wallet that
   expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
 })
 
-test('signed out, with no wallet: "Create a passkey and tip $1" starts the first tip the bar starts', async ({
+// The tip without a wallet, in "No wallet yet": the first tip's own start,
+// on the fixture's first-tip services (e2e/fixtures/read/firstTipServices.ts,
+// `firstTip=fixture`). Signed out, at a $1 cap (the live site's signed-out
+// offer), with the wallets a phone browser offers.
+const NO_WALLET = '&pay=signed-out&offer=high&wallets=phone&firstTip=fixture'
+const NOTICE =
+  'A passkey gives you a Quilltip account and $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.'
+const FINE =
+  'Quilltip runs on Stellar testnet. Tips have no cash value. By continuing you agree to the Terms.'
+/** A long line of the article: the sheet shows three rows of it. */
+const LONG_LINE =
+  'Every evening after the dishes she sat at the kitchen table and wrote down what had gone out and what had come in.'
+
+type Asks = { asked: boolean[]; prepares: number; creates: number }
+/** The passkeys the page asked the system for, with whether each ask came
+ * inside the press's user activation, and the challenges it prepared. */
+const asks = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as {
+      __passkeyAsks?: boolean[]
+      __firstTip?: { prepares: number; creates: number }
+    }
+    return {
+      asked: w.__passkeyAsks ?? [],
+      prepares: w.__firstTip?.prepares ?? 0,
+      creates: w.__firstTip?.creates ?? 0,
+    } satisfies Asks
+  })
+
+/**
+ * A browser that can make a passkey, in every engine (WebKit on Linux
+ * cannot by itself), and a stand-in for the system's passkey sheet: it
+ * makes the passkey (`make`), the person closes it (`cancel`), or the
+ * browser refuses to make one after all (`refuse`).
+ */
+async function systemSheet(page: Page, answer: 'make' | 'cancel' | 'refuse') {
+  await page.addInitScript(passkeysOffered)
+  await page.addInitScript((answer) => {
+    const asked: boolean[] = ((
+      window as unknown as { __passkeyAsks: boolean[] }
+    ).__passkeyAsks = [])
+    const create = () => {
+      asked.push(navigator.userActivation?.isActive ?? false)
+      return answer === 'make'
+        ? new Promise((made) =>
+            setTimeout(() => made({ id: 'fixture-credential' }), 150)
+          )
+        : Promise.reject(
+            answer === 'cancel'
+              ? new DOMException('The person closed it.', 'NotAllowedError')
+              : new DOMException('Not on this browser.', 'SecurityError')
+          )
+    }
+    // In place of the browser's own (WebKit keeps its method read-only).
+    Object.defineProperty(navigator, 'credentials', {
+      configurable: true,
+      value: { create, get: create },
+    })
+  }, answer)
+}
+
+/** "No wallet on this phone?" on a chosen line; `first` runs once the
+ * article shows. */
+async function openHelp(
+  page: Page,
+  query: string,
+  line: string = LINES.pesos,
+  first?: () => Promise<void>
+) {
+  await open(page, query)
+  await skipUnlessPhone(page)
+  await first?.()
+  await tapLine(page, line)
+  await expect(action(page)).toHaveText('Use a wallet')
+  await tap(page, action(page))
+  const ask = sheet(page).getByRole('button', {
+    name: 'No wallet on this phone?',
+  })
+  // Under the rows: on a short screen the sheet scrolls to it.
+  await ask.scrollIntoViewIfNeeded()
+  await tap(page, ask)
+  await expect(help(page)).toBeVisible()
+}
+
+const passkeyButton = (page: Page) =>
+  help(page).locator('[data-wallet-help-passkey]')
+
+test('"Create a passkey and tip $1" in the help: one press makes the passkey, and the bar sends this tip', async ({
   page,
 }) => {
-  // A browser that can make a passkey, in every engine (WebKit on Linux
-  // cannot by itself).
-  await page.addInitScript(passkeysOffered)
-  // A high cap: the signed-out offer is $1, as on the live site.
-  await open(page, '&pay=signed-out&offer=high&wallets=phone')
-  await skipUnlessPhone(page)
-  await tap(page, action(page))
-  await tap(
-    page,
-    sheet(page).getByRole('button', { name: 'No wallet on this phone?' })
-  )
-  const passkey = help(page).locator('[data-wallet-help-passkey]')
-  await expect(passkey).toHaveText('Create a passkey and tip $1')
-  await expect(help(page)).toContainText(
-    'No wallet needed: a passkey gives you a Quilltip account and practice money for this tip.'
-  )
-  await fitsWidth(sheet(page))
-  await tap(page, passkey)
-  // The wallet sheet gives way to the bar's own first-tip press: the
-  // newcomer's first tip sheet, with the passkey and "I have an account".
-  // (This fixture has no first-tip services, so the sheet cannot start the
-  // tip itself; e2e/newcomer.spec.ts covers that sheet.)
+  await systemSheet(page, 'make')
+  await openHelp(page, NO_WALLET)
+  // The first tip's own sentences are in view before the press.
+  await expect(passkeyButton(page)).toHaveText('Create a passkey and tip $1')
+  await expect(passkeyButton(page)).toBeEnabled()
+  await expect(help(page)).toContainText(NOTICE)
+  await expect(help(page)).toContainText(FINE)
+  for (const part of [
+    help(page).getByText(NOTICE),
+    passkeyButton(page),
+    help(page).getByRole('link', { name: 'Terms' }),
+  ])
+    await expect(part).toBeInViewport({ ratio: 1 })
+  // Its passkey was prepared while the help showed: one challenge.
+  expect(await asks(page)).toEqual({ asked: [], prepares: 1, creates: 0 })
+
+  await tap(page, passkeyButton(page))
+  // The system's sheet, asked once, inside the press.
+  await expect.poll(async () => (await asks(page)).asked).toEqual([true])
+  expect((await asks(page)).creates).toBe(1)
+  // No second sheet with the same button: the wallet sheet closes, and the
+  // bar sends this line's $1 as the account opens.
   await expect(sheet(page)).toHaveCount(0)
-  const first = page.getByRole('dialog', { name: 'Tip Tomás' })
-  await expect(first).toBeVisible()
-  await expect(
-    first.getByRole('button', { name: 'I have an account' })
-  ).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('.qt-read__dock')).toContainText('Sending $1')
   expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+})
+
+test('a closed passkey sheet comes back to the help: no passkey was made, nothing was sent', async ({
+  page,
+}) => {
+  await systemSheet(page, 'cancel')
+  await openHelp(page, NO_WALLET)
+  await expect(passkeyButton(page)).toBeEnabled()
+  await tap(page, passkeyButton(page))
+  await expect.poll(async () => (await asks(page)).asked).toEqual([true])
+  await expect(
+    help(page).getByText('No passkey was made. Nothing was sent.')
+  ).toBeVisible()
+  await expect(passkeyButton(page)).toHaveText('Create a passkey and tip $1')
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'choose')
+  await expect(page.locator('.qt-read__dock')).not.toContainText('Sending')
+  // Asked again from the next press, with the same help.
+  await expect(passkeyButton(page)).toBeEnabled()
+  await tap(page, passkeyButton(page))
+  await expect.poll(async () => (await asks(page)).asked).toEqual([true, true])
+  expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+})
+
+test('a browser that refuses the passkey at the press: the help says so, and the wallets stay', async ({
+  page,
+}) => {
+  await systemSheet(page, 'refuse')
+  await openHelp(page, NO_WALLET)
+  await expect(passkeyButton(page)).toBeEnabled()
+  await tap(page, passkeyButton(page))
+  await expect(
+    help(page).getByText(
+      'This browser cannot make a passkey. Nothing was sent.'
+    )
+  ).toBeVisible()
+  await expect(passkeyButton(page)).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  await expect(help(page).locator('.qt-add__wallet')).toHaveCount(2)
+  expect((await asks(page)).asked).toEqual([true])
+  // The testnet line is said again under the sheet.
+  await expect(sheet(page).locator('.qt-add__foot')).toBeVisible()
 })
 
 test('signed out, in a browser that cannot make a passkey: the help offers no passkey, only the wallets and Back', async ({
@@ -606,16 +734,326 @@ test('signed out, in a browser that cannot make a passkey: the help offers no pa
       configurable: true,
     })
   )
-  await open(page, '&pay=signed-out&offer=high&wallets=phone')
-  await skipUnlessPhone(page)
-  await tap(page, action(page))
-  await tap(
-    page,
-    sheet(page).getByRole('button', { name: 'No wallet on this phone?' })
-  )
-  await expect(help(page)).toBeVisible()
+  await openHelp(page, NO_WALLET)
   await expect(help(page).locator('.qt-add__wallet')).toHaveCount(2)
-  await expect(help(page).locator('[data-wallet-help-passkey]')).toHaveCount(0)
+  await expect(passkeyButton(page)).toHaveCount(0)
   await expect(help(page)).not.toContainText('passkey')
   await expect(help(page).getByRole('button', { name: 'Back' })).toBeVisible()
+  // No passkey was prepared for it.
+  expect((await asks(page)).prepares).toBe(0)
+})
+
+test('a first tip at another amount than the sheet shows is not offered in the help', async ({
+  page,
+}) => {
+  await systemSheet(page, 'make')
+  // The fixture's usual signed-out offer is $0.10: not this sheet's $1.
+  await openHelp(page, '&pay=signed-out&wallets=phone&firstTip=fixture')
+  await expect(help(page).locator('.qt-add__wallet')).toHaveCount(2)
+  await expect(passkeyButton(page)).toHaveCount(0)
+  // The bar made its own press ready on this line; the help asked for none.
+  expect((await asks(page)).prepares).toBe(1)
+})
+
+test('"No wallet yet" moves nothing while the wallets are read', async ({
+  page,
+}) => {
+  await systemSheet(page, 'make')
+  // The kit takes a second to list its wallets, as on the live site.
+  await openHelp(page, `${NO_WALLET}&walletsMs=1000`)
+  const places = () =>
+    help(page).evaluate((el) =>
+      [...el.querySelectorAll('button, a')].map((b) => {
+        const r = b.getBoundingClientRect()
+        return `${(b as HTMLElement).innerText.trim().split('\n')[0]} ${Math.round(r.top)}`
+      })
+    )
+  const at0 = await places()
+  await page.waitForTimeout(1000)
+  const at1 = await places()
+  await page.waitForTimeout(1000)
+  const at2 = await places()
+  expect(at0).toHaveLength(5)
+  expect(at1).toEqual(at0)
+  expect(at2).toEqual(at0)
+})
+
+for (const [font, wide] of FONTS)
+  test(`"No wallet yet" at its width, 844 high (${font}): every action on screen without a scroll, the line in three rows`, async ({
+    page,
+  }) => {
+    await systemSheet(page, 'make')
+    await openHelp(page, NO_WALLET, LONG_LINE, async () => {
+      if (wide) await setInAWideFont(page)
+      const width = page.viewportSize()!.width
+      await page.setViewportSize({ width, height: 844 })
+    })
+    await expect(passkeyButton(page)).toBeEnabled()
+    await stillBox(page, passkeyButton(page))
+    for (const part of [
+      help(page).getByRole('button', { name: 'Back' }),
+      passkeyButton(page),
+      help(page).getByRole('link', { name: 'Terms' }),
+      walletRow(page, 'xBull'),
+      walletRow(page, 'Albedo'),
+    ])
+      await expect(part).toBeInViewport({ ratio: 1 })
+    const fit = await sheet(page).evaluate((el) => {
+      const body = el.closest('.qt-modal__body') as HTMLElement
+      const line = el.querySelector<HTMLElement>('.qt-wallet-tip__line p')!
+      const label = el.querySelector<HTMLElement>(
+        '[data-wallet-help-passkey] .qt-button__label'
+      )!
+      return {
+        scrolls: body.scrollHeight > body.clientHeight + 1,
+        rows: Math.round(
+          line.clientHeight / parseFloat(getComputedStyle(line).lineHeight)
+        ),
+        lineCut: line.scrollHeight > line.clientHeight + 1,
+        labelCut: label.scrollWidth > label.clientWidth + 1,
+      }
+    })
+    expect(fit).toEqual({
+      scrolls: false,
+      rows: 3,
+      lineCut: true,
+      labelCut: false,
+    })
+    await fitsWidth(page)
+  })
+
+/**
+ * A system passkey sheet the test answers by hand: `__passkeyMade()` makes
+ * the passkey, `__passkeyClosed()` closes it. `honorsAbort`: the page
+ * closing it (an aborted call) ends it, as a browser's own sheet does;
+ * without it the sheet stays up until the test answers, as a slow one can.
+ */
+async function heldSystemSheet(page: Page, honorsAbort: boolean) {
+  await page.addInitScript(passkeysOffered)
+  await page.addInitScript((honorsAbort) => {
+    const w = window as unknown as {
+      __passkeyAsks: boolean[]
+      __passkeyAborts: number
+      __passkeyMade?: () => void
+      __passkeyClosed?: () => void
+    }
+    w.__passkeyAsks = []
+    w.__passkeyAborts = 0
+    const create = (options?: { signal?: AbortSignal }) => {
+      w.__passkeyAsks.push(navigator.userActivation?.isActive ?? false)
+      return new Promise((made, closed) => {
+        w.__passkeyMade = () => made({ id: 'fixture-credential' })
+        w.__passkeyClosed = () =>
+          closed(new DOMException('The person closed it.', 'NotAllowedError'))
+        options?.signal?.addEventListener('abort', () => {
+          w.__passkeyAborts++
+          if (honorsAbort)
+            closed(new DOMException('The page closed it.', 'AbortError'))
+        })
+      })
+    }
+    Object.defineProperty(navigator, 'credentials', {
+      configurable: true,
+      value: { create, get: create },
+    })
+  }, honorsAbort)
+}
+
+const answer = (page: Page, how: '__passkeyMade' | '__passkeyClosed') =>
+  page.evaluate(
+    (how) => (window as unknown as Record<string, () => void>)[how]!(),
+    how
+  )
+
+type FirstTipNow = { phase: string; passage?: { text: string } | null }
+/** The first tip the bar carries: its phase and the line it sends. */
+const firstTipNow = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __firstTipNow: () => FirstTipNow }).__firstTipNow()
+  )
+
+/** The help again, on another line of the same page. */
+async function helpOnLine(page: Page, line: string) {
+  await tapLine(page, line)
+  await expect(action(page)).toHaveText('Use a wallet')
+  await tap(page, action(page))
+  const ask = sheet(page).getByRole('button', {
+    name: 'No wallet on this phone?',
+  })
+  await ask.scrollIntoViewIfNeeded()
+  await tap(page, ask)
+  await expect(help(page)).toBeVisible()
+}
+
+/** The tip bar's own first-tip sheet, on a chosen line. */
+const firstTipSheet = (page: Page) => page.locator('.qt-newcomer')
+const firstTipCreate = (page: Page) =>
+  firstTipSheet(page).getByRole('button', {
+    name: 'Create a passkey and tip $1',
+  })
+async function firstTipOnLine(page: Page, line: string) {
+  await tapLine(page, line)
+  await tap(
+    page,
+    page
+      .locator(
+        '.qt-read__control button:not([data-wallet-tip-action]), .qt-read__control a'
+      )
+      .filter({ hasText: /Tip/ })
+      .filter({ visible: true })
+      .first()
+  )
+  await expect(firstTipSheet(page)).toBeVisible()
+}
+
+test('a passkey prompt left up on one line, then the help on another: the press sends the line the help shows', async ({
+  page,
+}) => {
+  await heldSystemSheet(page, false)
+  await openHelp(page, NO_WALLET, LINES.pesos)
+  await expect(passkeyButton(page)).toBeEnabled()
+  await tap(page, passkeyButton(page))
+  await expect.poll(async () => (await asks(page)).creates).toBe(1)
+  // The sheet closes; this prompt stays up.
+  await page.keyboard.press('Escape')
+  await expect(sheet(page)).toHaveCount(0)
+  await helpOnLine(page, LINES.gate)
+  await expect(sheet(page)).toContainText(LINES.gate)
+  // The prompt ends with no passkey: the help's own line is the tip now.
+  await answer(page, '__passkeyClosed')
+  await expect(passkeyButton(page)).toBeEnabled()
+  await tap(page, passkeyButton(page))
+  await expect.poll(async () => (await asks(page)).creates).toBe(2)
+  await answer(page, '__passkeyMade')
+  await expect.poll(async () => (await firstTipNow(page)).phase).toBe('opening')
+  expect((await firstTipNow(page)).passage?.text).toBe(LINES.gate)
+})
+
+test("the first-tip sheet: a prompt left up on one line, then the sheet on another: the press sends the sheet's line", async ({
+  page,
+}) => {
+  await heldSystemSheet(page, false)
+  // A press before its passkey is ready opens the sheet, not the prompt.
+  await open(page, `${NO_WALLET}&prepareMs=2500`)
+  await skipUnlessPhone(page)
+  await firstTipOnLine(page, LINES.pesos)
+  await expect(firstTipCreate(page)).toBeEnabled()
+  await tap(page, firstTipCreate(page))
+  await expect.poll(async () => (await asks(page)).creates).toBe(1)
+  await page.keyboard.press('Escape')
+  await expect(firstTipSheet(page)).toHaveCount(0)
+  await firstTipOnLine(page, LINES.gate)
+  await answer(page, '__passkeyClosed')
+  await expect(firstTipSheet(page)).toContainText(LINES.gate)
+  await expect(firstTipCreate(page)).toBeEnabled()
+  await tap(page, firstTipCreate(page))
+  await expect.poll(async () => (await asks(page)).creates).toBe(2)
+  await answer(page, '__passkeyMade')
+  await expect.poll(async () => (await firstTipNow(page)).phase).toBe('opening')
+  expect((await firstTipNow(page)).passage?.text).toBe(LINES.gate)
+})
+
+test('while the passkey prompt is up no wallet and no Back work, and closing the sheet closes the prompt', async ({
+  page,
+}) => {
+  await heldSystemSheet(page, true)
+  await openHelp(page, NO_WALLET)
+  await expect(passkeyButton(page)).toBeEnabled()
+  await tap(page, passkeyButton(page))
+  await expect.poll(async () => (await asks(page)).creates).toBe(1)
+  await expect(walletRow(page, 'xBull')).toBeDisabled()
+  await expect(walletRow(page, 'Albedo')).toBeDisabled()
+  await expect(help(page).getByRole('button', { name: 'Back' })).toBeDisabled()
+  // The sheet closes: so does the prompt, and nothing is sent.
+  await page.keyboard.press('Escape')
+  await expect(sheet(page)).toHaveCount(0)
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as { __passkeyAborts: number }).__passkeyAborts
+      )
+    )
+    .toBe(1)
+  expect((await firstTipNow(page)).phase).toBe('idle')
+  expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+  // The help again (on another line: a second tap on the chosen one lets it
+  // go): the wallets work, and the passkey is offered afresh.
+  await helpOnLine(page, LINES.gate)
+  await expect(passkeyButton(page)).toBeEnabled()
+  await expect(walletRow(page, 'xBull')).toBeEnabled()
+})
+
+test('signed in from another tab while the help is open: no passkey is offered', async ({
+  page,
+}) => {
+  await heldSystemSheet(page, true)
+  await openHelp(page, NO_WALLET)
+  await expect(passkeyButton(page)).toBeEnabled()
+  await page.evaluate(() =>
+    (window as unknown as { __signInElsewhere: () => void }).__signInElsewhere()
+  )
+  await expect(passkeyButton(page)).toHaveCount(0)
+  await expect(help(page)).not.toContainText('passkey')
+  await expect(help(page).locator('.qt-add__wallet')).toHaveCount(2)
+  expect((await asks(page)).creates).toBe(0)
+})
+
+for (const after of ['before a press', 'after a closed prompt'] as const)
+  test(`"No wallet yet" at 200% text, ${after}: the Terms are in view with the button`, async ({
+    page,
+  }) => {
+    await heldSystemSheet(page, true)
+    await openHelp(page, NO_WALLET, LONG_LINE, async () => {
+      const width = page.viewportSize()!.width
+      await page.setViewportSize({ width, height: 844 })
+    })
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%'
+    })
+    await expect(passkeyButton(page)).toBeEnabled()
+    if (after === 'after a closed prompt') {
+      await passkeyButton(page).scrollIntoViewIfNeeded()
+      await tap(page, passkeyButton(page))
+      await expect.poll(async () => (await asks(page)).creates).toBe(1)
+      await answer(page, '__passkeyClosed')
+      await expect(
+        help(page).getByText('No passkey was made. Nothing was sent.')
+      ).toBeVisible()
+      await expect(passkeyButton(page)).toBeEnabled()
+    }
+    // Scrolled to the button, as a person does to press it.
+    await passkeyButton(page).scrollIntoViewIfNeeded()
+    await stillBox(page, passkeyButton(page))
+    await expect(passkeyButton(page)).toBeInViewport({ ratio: 1 })
+    await expect(
+      help(page).getByRole('link', { name: 'Terms' })
+    ).toBeInViewport({ ratio: 1 })
+    await expect(
+      help(page).getByText('Quilltip runs on Stellar testnet.', {
+        exact: false,
+      })
+    ).toBeInViewport()
+  })
+
+test('a passkey made for one line while the help shows another: the bar sends the first line, and no sheet still shows the other', async ({
+  page,
+}) => {
+  await heldSystemSheet(page, false)
+  await openHelp(page, NO_WALLET, LINES.pesos)
+  await expect(passkeyButton(page)).toBeEnabled()
+  await tap(page, passkeyButton(page))
+  await expect.poll(async () => (await asks(page)).creates).toBe(1)
+  await page.keyboard.press('Escape')
+  await expect(sheet(page)).toHaveCount(0)
+  await helpOnLine(page, LINES.gate)
+  // The prompt for the first line is answered: a passkey is made.
+  await answer(page, '__passkeyMade')
+  await expect.poll(async () => (await firstTipNow(page)).phase).toBe('opening')
+  expect((await firstTipNow(page)).passage?.text).toBe(LINES.pesos)
+  // Nothing on screen still offers or names the other line's tip.
+  await expect(sheet(page)).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock).toContainText('Sending $1')
+  await expect(dock).not.toContainText(LINES.gate)
 })

@@ -30,7 +30,7 @@ export default function WalletTip({
   return (
     <div className="qt-add" data-wallet-tip="choose">
       {props.line ? (
-        <Prose variant="line">
+        <Prose variant="line" className="qt-wallet-tip__line">
           <p>
             <PassageMark state="chosen">{props.line.text}</PassageMark>
           </p>
@@ -49,6 +49,11 @@ export default function WalletTip({
           onChoose={walletTip.choose}
           pendingId={choice?.connecting ?? null}
           withoutWallet={props.withoutWallet ?? null}
+          shown={{
+            articleId: props.articleId,
+            amountCents: props.amountCents,
+            line: props.line,
+          }}
           close={close}
         />
       </div>

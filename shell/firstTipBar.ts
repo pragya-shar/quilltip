@@ -17,6 +17,43 @@ import { crossTabLockName, withCrossTabLock } from '@/lib/browser/crossTabLock'
  * this module.
  */
 
+type FirstTipOptions = {
+  signedIn?: boolean
+  anchor?: string | null
+  /** The article's title, so the sheet can name this tip later. */
+  articleTitle?: string
+}
+
+type TakeStart = (
+  intent: Extract<SignInIntent, { kind: 'tip' }>,
+  options: FirstTipOptions
+) => void
+
+let startHere: TakeStart | null = null
+
+/**
+ * Whether a signed-out tip press can start a first tip with a passkey now:
+ * the path is on, its sheet is known, and no first tip is under way.
+ */
+export function firstTipStartable(): boolean {
+  return (
+    firstTip.enabled() && knownSheet(FIRST_TIP_SHEET) && !firstTipUnderWay()
+  )
+}
+
+/**
+ * The next signed-out first-tip opening is shown by the caller instead of
+ * the first-tip sheet: the wallet tip sheet's "No wallet yet" shows the
+ * start in place, so one press there makes the passkey. Taken once; the
+ * returned function lets it go if no opening came.
+ */
+export function startFirstTipHere(take: TakeStart): () => void {
+  startHere = take
+  return () => {
+    if (startHere === take) startHere = null
+  }
+}
+
 /**
  * Opens the first-tip sheet for a signed-out tip press, or for a signed-in
  * passkey reader whose practice money never started (`signedIn`: the same
@@ -26,15 +63,17 @@ import { crossTabLockName, withCrossTabLock } from '@/lib/browser/crossTabLock'
  */
 export function openFirstTip(
   intent: SignInIntent | null | undefined,
-  options: {
-    signedIn?: boolean
-    anchor?: string | null
-    /** The article's title, so the sheet can name this tip later. */
-    articleTitle?: string
-  } = {}
+  options: FirstTipOptions = {}
 ): boolean {
   if (!firstTip.enabled() || !intent || intent.kind !== 'tip') return false
   if (!knownSheet(FIRST_TIP_SHEET)) return false
+  // A sheet that shows the first tip's start itself takes this opening.
+  const take = startHere
+  if (take && !options.signedIn) {
+    startHere = null
+    take(intent, options)
+    return true
+  }
   const title = firstTipTitle(intent)
   return sheetStack.open(FIRST_TIP_SHEET, {
     intent,

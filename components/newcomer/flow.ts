@@ -1241,7 +1241,8 @@ export function createFlow(deps: Deps) {
       lock.onHeld?.(() => {
         if (view.name === 'other-tab' && !closed) showStart(null)
       })
-      // The system's sheet is up: it stays as it is.
+      // The system's sheet is up: it stays as it is. This opening is kept
+      // (`asked`) for when its prompt ends with no passkey.
       if (view.name === 'prompting' || (renewal?.busy && !renewal.done)) {
         lock.prime?.()
         return
@@ -1591,6 +1592,9 @@ export function createFlow(deps: Deps) {
             prepare().then(() => preparedFor(null), notPrepared)
             return
           }
+          // No passkey: a sheet opened while the prompt was up now holds
+          // the tip, as an open after it would.
+          takeAsked()
           if (kind === 'unsupported') {
             set({ name: 'unsupported', why: 'no' })
             return

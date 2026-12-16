@@ -443,13 +443,25 @@ if (!authAnswered)
     emit()
   }, authDelay)
 
+/**
+ * A signed-out page signed in from another tab: `window.__signInElsewhere()`
+ * turns the reading signed in, as the session's answer would.
+ */
+let signedInElsewhere = false
+;(window as unknown as { __signInElsewhere: () => void }).__signInElsewhere =
+  () => {
+    signedInElsewhere = true
+    emit()
+  }
+
 /** The shell's balance item reads this. */
 export function useFakeBalanceReading(): BalanceReading {
   const s = useSyncExternalStore(subscribe, () => state)
   useSyncExternalStore(subscribe, () => authAnswered)
+  useSyncExternalStore(subscribe, () => signedInElsewhere)
   if (!authAnswered)
     return { auth: 'loading', available: null, status: 'loading' }
-  if (scenario === 'signed-out')
+  if (scenario === 'signed-out' && !signedInElsewhere)
     return { auth: 'signed-out', available: null, status: 'unavailable' }
   if (scenario === 'unavailable' || scenario === 'no-price')
     return { auth: 'signed-in', available: null, status: 'unavailable' }
