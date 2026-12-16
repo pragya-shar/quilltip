@@ -5,6 +5,10 @@
  *   example `quilltip.me`). Default: the host of `SITE_URL`.
  * - `PASSKEY_ORIGINS`: comma-separated origins allowed to run a ceremony.
  *   Default: the origin of `SITE_URL`.
+ * - `PASSKEY_PREVIEW_ORIGINS`: comma-separated https origins of preview sites
+ *   that share this backend but are not on the relying party (a Vercel
+ *   preview host). Each is its own relying party, its own host: a passkey
+ *   made there works only there.
  * - With `SITE_URL` local (or unset on a local backend), `localhost` is the
  *   relying party and any `http://localhost:<port>` or
  *   `http://127.0.0.1:<port>` origin is allowed (`127.0.0.1` cannot be a
@@ -23,6 +27,8 @@ export type PasskeyConfig = {
   rpId: string
   rpName: string
   origins: string[]
+  /** Origins that are their own relying party (`PASSKEY_PREVIEW_ORIGINS`). */
+  previews: string[]
 }
 
 export const RP_NAME = 'Quilltip'
@@ -78,13 +84,26 @@ export function passkeyConfig(
   if (!HOST.test(rpId)) {
     throw new PasskeyConfigError('PASSKEY_RP_ID is not a host name.')
   }
+  const previews: string[] = []
+  for (const o of (env.PASSKEY_PREVIEW_ORIGINS ?? '').split(',')) {
+    if (!o.trim()) continue
+    const n = normalizeOrigin(o.trim())
+    if (!n) throw new PasskeyConfigError(`PASSKEY_PREVIEW_ORIGINS has "${o}".`)
+    if (new URL(n).protocol !== 'https:') {
+      throw new PasskeyConfigError(`${n} is not https.`)
+    }
+    previews.push(n)
+  }
   if (isLocal(site)) {
     if (rpId !== 'localhost') {
       throw new PasskeyConfigError(
         'A local site uses the relying party localhost.'
       )
     }
-    return { rpId, rpName: RP_NAME, origins }
+    if (previews.length > 0) {
+      throw new PasskeyConfigError('A local site has no preview origins.')
+    }
+    return { rpId, rpName: RP_NAME, origins, previews }
   }
   if (origins.length === 0) {
     throw new PasskeyConfigError('No origin is allowed for passkeys.')
@@ -99,7 +118,12 @@ export function passkeyConfig(
       throw new PasskeyConfigError(`${o} is not on ${rpId}.`)
     }
   }
-  return { rpId, rpName: RP_NAME, origins }
+  for (const o of previews) {
+    if (origins.includes(o)) {
+      throw new PasskeyConfigError(`${o} is listed twice.`)
+    }
+  }
+  return { rpId, rpName: RP_NAME, origins, previews }
 }
 
 /** True when `origin` may run a ceremony under `cfg`. */
@@ -128,10 +152,19 @@ export function isLocalDeployment(
 export function originAllowed(cfg: PasskeyConfig, origin: string): boolean {
   const n = normalizeOrigin(origin)
   if (!n) return false
-  if (cfg.origins.includes(n)) return true
+  if (cfg.origins.includes(n) || cfg.previews.includes(n)) return true
   return (
     cfg.rpId === 'localhost' &&
     cfg.origins.every((o) => LOCAL_ORIGIN.test(o)) &&
     LOCAL_ORIGIN.test(n)
   )
+}
+
+/**
+ * The relying party a ceremony on `origin` uses: a preview origin's own host,
+ * otherwise the site's. Call it only for an origin `originAllowed` accepts.
+ */
+export function rpIdFor(cfg: PasskeyConfig, origin: string): string {
+  const n = normalizeOrigin(origin)
+  return n && cfg.previews.includes(n) ? new URL(n).hostname : cfg.rpId
 }
