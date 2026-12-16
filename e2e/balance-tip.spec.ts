@@ -321,8 +321,10 @@ test.describe('passage tip from the balance', () => {
     await open(page, 'balance', 'reader-slow', run)
     const rows = page.getByTestId('activity-row')
     await expect(rows).toHaveCount(1)
-    await expect(rows.first()).toContainText(/Sending|Sent/)
-    await expect(rows.first()).toContainText('Sent', { timeout: 15_000 })
+    await expect(rows.first()).toContainText(/Sending|On its way/)
+    await expect(rows.first()).toContainText('On its way', {
+      timeout: 15_000,
+    })
     const state = await backend(page)
     expect(state.receipts).toHaveLength(1)
     // Reopen in a new page with the same storage: still once.
@@ -358,7 +360,7 @@ test.describe('passage tip from the balance', () => {
     await page.reload()
     await expect(page.getByTestId('activity-row')).toHaveCount(1)
     await expect(page.getByTestId('activity-row').first()).toContainText(
-      'Sent',
+      'On its way',
       {
         timeout: 15_000,
       }
