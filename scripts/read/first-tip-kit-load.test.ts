@@ -95,7 +95,13 @@ describe("the kit's loading of the first tip's code", () => {
     vi.doMock(PARTS, async () => {
       await late
       loads.parts += 1
-      return { pressedOn: () => {}, barParts: () => ({}) }
+      return {
+        openPress: () => {
+          loads.opened += 1
+          return true
+        },
+        barParts: () => ({}),
+      }
     })
     const kit = await mountKit()
     const toSignIn = vi.fn()
