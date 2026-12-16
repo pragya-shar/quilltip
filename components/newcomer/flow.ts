@@ -609,6 +609,20 @@ export function createFlow(deps: Deps) {
     look(PASSKEY_HINT_MS)
   }
 
+  /**
+   * A sheet opened while the system's passkey prompt was up: open() keeps
+   * the press that asked for the prompt, and holds the newest opening here.
+   * If that prompt ends with no passkey, the opening becomes the tip, as an
+   * open() after the prompt would make it: the tip sent is always the one
+   * shown at the last press. A passkey made drops it (the tip is the press
+   * that made the passkey).
+   */
+  let openedMeanwhile: {
+    intent: TipIntent
+    title: string | null
+    anchor: string | null
+  } | null = null
+
   /** A tip is between its press and the bar: its intent is fixed. */
   const inFlight = () =>
     view.name === 'prompting' ||
@@ -1154,8 +1168,15 @@ export function createFlow(deps: Deps) {
       lock.onHeld?.(() => {
         if (view.name === 'other-tab' && !closed) showStart(null)
       })
-      // The system's sheet is up: it stays as it is.
+      // The system's sheet is up: it stays as it is. This opening is kept
+      // for when its prompt ends with no passkey (openedMeanwhile).
       if (view.name === 'prompting' || (renewal?.busy && !renewal.done)) {
+        if (view.name === 'prompting')
+          openedMeanwhile = {
+            intent: next,
+            title: options.articleTitle ?? null,
+            anchor: options.anchor ?? null,
+          }
         lock.prime?.()
         return
       }
@@ -1347,6 +1368,7 @@ export function createFlow(deps: Deps) {
       firstTipWriter.pressing(true)
       making.then(
         (created) => {
+          openedMeanwhile = null
           passkey = created
           resent = false
           run = { mode, gift, perTip }
@@ -1373,6 +1395,15 @@ export function createFlow(deps: Deps) {
           const kind = failureOf(error)
           const again = againAt
           againAt = null
+          // No passkey: a sheet opened meanwhile now holds the tip, unless
+          // Try again asks for this same press's prompt once more.
+          const meanwhile = openedMeanwhile
+          if (meanwhile && !(again && kind === 'cancelled' && !closed)) {
+            openedMeanwhile = null
+            intent = meanwhile.intent
+            intentTitle = meanwhile.title
+            intentAnchor = meanwhile.anchor
+          }
           if (again && kind === 'cancelled' && !closed) {
             // Try again: a new challenge, then the same press's prompt.
             prepared = null
@@ -1797,7 +1828,7 @@ export function createFlow(deps: Deps) {
       stopLetGo?.()
       stopPrompt?.()
       stopTimer = stopLimit = stopRefresh = stopDispose = stopLetGo = null
-      stopPrompt = againAt = early = null
+      stopPrompt = againAt = early = openedMeanwhile = null
       notOpen = false
       stopEndWatch()
       barWaiting = false
