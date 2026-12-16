@@ -22,9 +22,12 @@
  * - a wallet or v1 tip while `countsAsPaid` holds (the earnings rule), with
  *   an operator's `credit_decoded` resolution counted at the decoded amount.
  *
- * Readers: a tip whose tipper is a signed-in user adds a membership; one
- * whose tipper is not known adds to `unidentifiedTipCount` and never to the
- * reader figure. Every read and write here is a single indexed document.
+ * Readers: a tip whose tipper is a signed-in user adds a membership, and so
+ * does a wallet tip paid with no account, keyed by its paying wallet (one
+ * wallet is one reader); one whose tipper is not known adds to
+ * `unidentifiedTipCount` and never to the reader figure. Only counts read
+ * the reader key: no credit or earnings depends on it. Every read and write
+ * here is a single indexed document.
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
@@ -167,18 +170,45 @@ async function countedStateOf(
   }
 }
 
+/**
+ * The reader key of a wallet tip paid with no account: `w:` and the SHA-256
+ * of the paying address, so one wallet is one reader, the same as one
+ * account. The key holds no address. Null for any other row.
+ */
+async function walletReaderKey(
+  ctx: MutationCtx,
+  row: TipRow
+): Promise<string | null> {
+  if (row.tipperId || !row.submissionId) return null
+  const submission = await ctx.db.get(row.submissionId)
+  if (submission?.payerKind !== 'wallet' || !submission.payerAddress)
+    return null
+  return `w:${await sha256Hex(submission.payerAddress)}`
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(text)
+  )
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, '0')
+  ).join('')
+}
+
 /** The row's article, passage and reader, computed once. */
 async function identityOf(
   ctx: MutationCtx,
   source: TipSource,
   row: TipRow
 ): Promise<Identity> {
-  // A wallet tip with no account has no tipper: not a known reader.
+  // A signed-in tipper is a reader by account; a wallet tip with no account
+  // is a reader by its paying wallet; any other row is not a known reader.
   const tipper = row.tipperId ? await ctx.db.get(row.tipperId) : null
   const base = {
     articleId: row.articleId,
     authorId: row.authorId,
-    readerKey: tipper ? `u:${row.tipperId}` : null,
+    readerKey: tipper ? `u:${row.tipperId}` : await walletReaderKey(ctx, row),
     ...(await sourceOf(ctx, row)),
   }
   if (source !== 'highlightTips' || !('highlightId' in row)) {

@@ -33,13 +33,19 @@ import {
 } from '@/lib/walletTip/pending'
 import { announceWalletTipSent, onWalletTipSent } from '@/lib/walletTip/sent'
 import type { WalletTipReceiptView } from '@/lib/walletTip/services'
-import { ACTION, QUIET, WORDS, wayAfter } from '@/lib/walletTip/words'
+import {
+  ACTION,
+  ACTION_LINE,
+  QUIET,
+  WORDS,
+  wayAfter,
+} from '@/lib/walletTip/words'
 import { labelAmount } from '@/system/money/tip'
 import { focusIsOurs } from './dockFocus'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 import type { SentTip } from './TipBar'
-import type { WalletTipProps } from './walletTip'
+import type { WalletTipProps, WithoutWallet } from './walletTip'
 import { walletTip } from './walletTipStore'
 
 /** The one amount a wallet tip sends, in cents and in the bar's words. */
@@ -53,7 +59,8 @@ export const WALLET_HOLD_MS = 20_000
 export type WalletHold = { line: ChosenLine | null } | null
 
 /**
- * "Tip $1 from wallet", under the balance tip: one press, one approval in
+ * "Tip $1 from wallet" ("Tip line $1 from wallet" with a line chosen), under
+ * the balance tip: one press, one approval in
  * the reader's own wallet, and no account. The button says where the tip is
  * from the press to its end, and the line holds its ink meanwhile; a tip
  * that did not go says why above it, with one way on. Once the server has
@@ -71,6 +78,7 @@ export function WalletTipAction({
   sent = null,
   onHold,
   onSent,
+  withoutWallet = null,
 }: {
   article: IslandArticle
   passage: ChosenLine | null
@@ -83,6 +91,9 @@ export function WalletTipAction({
   sent?: Money | null
   onHold: (hold: WalletHold) => void
   onSent: (sent: SentTip) => void
+  /** The bar's tip without a wallet (a passkey), offered in the sheet to a
+   * reader who has none; null where the bar does not offer it. */
+  withoutWallet?: WithoutWallet | null
 }) {
   const convex = useConvex()
   const run = useSyncExternalStore(
@@ -218,7 +229,9 @@ export function WalletTipAction({
         leave: WORDS.keepReading,
       }[way!]
     : phase === 'idle'
-      ? ACTION
+      ? passage
+        ? ACTION_LINE
+        : ACTION
       : !mine && open?.articleId !== article.id
         ? WORDS.elsewhere
         : phase === 'approve'
@@ -295,6 +308,7 @@ export function WalletTipAction({
         startOffset: passage.startOffset,
         endOffset: passage.endOffset,
       },
+      withoutWallet,
     }
     void walletTip.press(asked, convex, {
       // A link states no amount: it opens the choice of wallet, which does.

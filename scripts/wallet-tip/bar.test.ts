@@ -191,7 +191,7 @@ describe('a tip from the wallet, in the bar', () => {
       return new Promise((resolve) => (answer = resolve))
     }
     draw()
-    expect(says()).toBe('Tip $1 from wallet')
+    expect(says()).toBe('Tip line $1 from wallet')
     expect(h.load).not.toHaveBeenCalled()
     await press()
     expect(h.opened).toEqual([])
@@ -218,7 +218,7 @@ describe('a tip from the wallet, in the bar', () => {
       amount: { cents: 100 },
       passage: { startOffset: 0, anchor: 's-1-0' },
     })
-    expect(says()).toBe('Tip $1 from wallet')
+    expect(says()).toBe('Tip line $1 from wallet')
     expect(held()).toBeNull()
   })
 
@@ -240,7 +240,7 @@ describe('a tip from the wallet, in the bar', () => {
       h.isOpen = false
       h.sheet.forEach((each) => each())
     })
-    expect(says()).toBe('Tip $1 from wallet')
+    expect(says()).toBe('Tip line $1 from wallet')
     expect(held()).toBeNull()
     expect(requests).toBe(0)
   })
@@ -286,7 +286,7 @@ describe('a tip from the wallet, in the bar', () => {
     expect(says()).toBe('Keep reading')
     await press()
     expect(note()).toBeNull()
-    expect(says()).toBe('Tip $1 from wallet')
+    expect(says()).toBe('Tip line $1 from wallet')
     expect(requests).toBe(1)
   })
 

@@ -853,6 +853,8 @@ export function TipBar({
       kind === 'tip' &&
       // Only with its amount and what it agrees to on screen.
       shownCold &&
+      // A press from a sheet over the bar does not have them in view.
+      opener &&
       cold === 'on' &&
       newcomer?.now(asked, passage, opener)
     )
@@ -1863,6 +1865,16 @@ export function TipBar({
               off={locks && !walletHeld}
               quiet={!!cold}
               sent={accepted?.payer === 'wallet' ? accepted.amount : null}
+              // A newcomer with no wallet: the same first tip as the bar's
+              // own press, offered in the wallet sheet's help.
+              withoutWallet={
+                cold && signedOut && coldAmount
+                  ? {
+                      amountDisplay: short(coldAmount).display,
+                      start: () => signInWith('tip', signInHref(returnTo)),
+                    }
+                  : null
+              }
               onHold={onWalletHold}
               onSent={onWalletSent}
             />

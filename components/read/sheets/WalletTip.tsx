@@ -4,11 +4,11 @@ import '../../pocket/money/addMoney.css'
 import { useSyncExternalStore } from 'react'
 import { PassageMark } from '@/system/components/PassageMark'
 import { Prose } from '@/system/components/Prose'
-import { WalletChoice } from '@/components/pocket/money/WalletChoice'
 import type { SheetBodyProps } from '@/shell/sheets/types'
-import { TESTNET, WORDS, amountLine } from '@/lib/walletTip/words'
+import { TESTNET, amountLine } from '@/lib/walletTip/words'
 import type { WalletTipProps } from '../walletTip'
 import { walletTip } from '../walletTipStore'
+import { WalletChooseStep } from './WalletChooseStep'
 
 /**
  * Which wallet pays: Tip from wallet's one sheet, opened by a press on the
@@ -44,13 +44,12 @@ export default function WalletTip({
         <p className="qt-add__body" role="status">
           {choice?.note}
         </p>
-        <WalletChoice
-          title={WORDS.choose}
+        <WalletChooseStep
           load={walletTip.wallets}
           onChoose={walletTip.choose}
-          onNoWallet={close}
           pendingId={choice?.connecting ?? null}
-          note={WORDS.chooseNote}
+          withoutWallet={props.withoutWallet ?? null}
+          close={close}
         />
       </div>
       <p className="qt-add__foot">{TESTNET}</p>
