@@ -88,6 +88,23 @@
     color: var(--qt-ink);
     font-weight: var(--qt-weight-ui-strong);
   }
+  /* Not read yet: a bar on each row the sentence will take. Its words are
+   * generated, so they are never text of the sheet. */
+  .qt-newcomer__notice[data-unread] > ::before {
+    content: attr(data-words);
+    color: transparent;
+    background: var(--qt-sunk);
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+  .qt-newcomer__ways {
+    display: flex;
+    gap: var(--qt-space-2);
+  }
+  .qt-newcomer__ways > .qt-button {
+    flex: 1 1 0;
+    min-width: 0;
+  }
   .qt-newcomer__actions {
     display: flex;
     flex-direction: column;

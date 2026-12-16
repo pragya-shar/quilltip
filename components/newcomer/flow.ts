@@ -12,12 +12,14 @@ import {
   type GiftResult,
   type NewcomerFailure,
   type NewcomerServices,
+  type Offer,
   type OpenedAccount,
   type PasskeySupport,
   type Prepared,
 } from './services'
 import { giftMark } from './giftMark'
 import { FLOW_LIMIT_MS } from './flowLimit'
+import { PASSKEY_HINT_MS } from '@/lib/passkey/promptWait'
 import { words, type Refusal } from './words'
 
 export type TipIntent = Extract<SignInIntent, { kind: 'tip' }>
@@ -73,8 +75,11 @@ export type View =
    * ways in, and no passkey asked for. 'practice': no practice money now;
    * 'key': this browser cannot hold a device key that script cannot read. */
   | { name: 'no-gift'; why: 'practice' | 'key' }
-  /** The system's passkey sheet is up. */
-  | { name: 'prompting' }
+  /** The system's passkey sheet is up. `slow`, once nothing has come of it
+   * for a while: 'device', it is still open, so the sheet says where to
+   * look and how to leave (`again`: it can also be asked for once more);
+   * 'server', the device answered and Quilltip has not. */
+  | { name: 'prompting'; slow?: 'device' | 'server'; again?: true }
   /** 'unknown': no answer, the account may exist (Try again finds out);
    * 'expired': the registration ran out of time before the account opened;
    * 'paused': new accounts are paused. */
@@ -177,6 +182,20 @@ export const PREPARED_MAX_MS = 240_000
  * 5 s the browsers keep a press's permission to ask for a passkey. */
 export const HELD_PRESS_MS = 4_000
 
+/** How often a slow prompt is looked at again, for what is true now. */
+export const PROMPT_LOOK_MS = 1_000
+
+/** The bar's words while a first tip is made, in the only order they take:
+ * a run goes forward through them and never back. */
+const BAR_STAGES = [
+  'opening',
+  'openingSlow',
+  'money',
+  'moneySlow',
+  'moneyReady',
+] as const
+type BarStage = (typeof BAR_STAGES)[number]
+
 /** A sheet closed this long gives its prepared challenge back. */
 export const DISPOSE_AFTER_MS = 1_000
 
@@ -213,6 +232,8 @@ export function createFlow(deps: Deps) {
   let view: View = { name: 'preparing' }
   let intent: TipIntent | null = null
   let prepared: Prepared | null = null
+  /** The offer as first read, before its challenge came (`prepare`). */
+  let early: Offer | null = null
   /** The run under way: its mode and gift, kept after its challenge is
    * used (a challenge is good for one passkey only). */
   let run: Pick<Prepared, 'mode' | 'gift' | 'perTip'> | null = null
@@ -311,8 +332,34 @@ export function createFlow(deps: Deps) {
     return endedTip === tipId()
   }
 
-  /** The bar: the tip is taken, the account is opening. */
-  const barOpening = (detail: string = words.opening) => {
+  /** Where the bar's words are in this run (BAR_STAGES). */
+  let stage: BarStage = 'opening'
+  /** The server last said this account is not open yet. Kept over a run
+   * that ended so: the next one opens it first. */
+  let notOpen = false
+  /** The run's words go on to `next`, never back to an earlier one. */
+  const barAt = (next: BarStage) => {
+    if (BAR_STAGES.indexOf(next) <= BAR_STAGES.indexOf(stage)) return
+    stage = next
+    if (!barWaiting) return
+    barSay()
+    if (next === 'money') barSlowLater()
+  }
+  /** Said once the words of this stage have stood for a while. */
+  const barSlowLater = () => {
+    stopTimer?.()
+    stopTimer = after(SLOW_AFTER_MS, () =>
+      barAt(stage === 'money' ? 'moneySlow' : 'openingSlow')
+    )
+  }
+  /** The bar: the tip is taken, and a run starts. An account known to be
+   * open only waits for its practice money. */
+  const barOpening = () => {
+    stage = account && !notOpen ? 'money' : 'opening'
+    barSay()
+    barSlowLater()
+  }
+  const barSay = () => {
     if (!intent || barEnded()) return
     barWaiting = true
     firstTipWriter.set({
@@ -321,7 +368,7 @@ export function createFlow(deps: Deps) {
       articleId: intent.articleId,
       passage: intent.passage,
       amount: intent.amount,
-      detail,
+      detail: words[stage],
       about: {
         amount: intent.amount.short ?? intent.amount.display,
         writer: intent.writer,
@@ -342,12 +389,6 @@ export function createFlow(deps: Deps) {
       })
     }
     beat()
-  }
-  const barSlowAfter = (ms: number) => {
-    stopTimer?.()
-    stopTimer = after(ms, () => {
-      if (barWaiting) barOpening(words.slow)
-    })
   }
   const barRefused = () => {
     stopTimer?.()
@@ -386,15 +427,15 @@ export function createFlow(deps: Deps) {
     barWaiting = false
     if (!intent || barEnded()) return
     mark('qt:first-tip:ready')
-    // One wait, one set of words: "Opening your account" stays under
-    // "Sending $1" through the bar's own sending, until Sent.
+    // These words stay under "Sending $1" through the bar's own sending,
+    // until Sent.
     firstTipWriter.set({
       phase: 'ready',
       id: tipId(),
       articleId: intent.articleId,
       passage: intent.passage,
       amount: intent.amount,
-      detail: words.opening,
+      detail: words.moneyReady,
       // A signed-in start's account is the session's own.
       // The user the account opened as, or the signed-in reader who
       // pressed: never whoever this page's session is by then.
@@ -433,7 +474,12 @@ export function createFlow(deps: Deps) {
   const prepare = (): Promise<void> => {
     if (prepared) return Promise.resolve()
     preparing ??= services
-      .prepare()
+      .prepare((offer) => {
+        if (closed) return
+        early = offer
+        // Said with the sheet, not once the challenge is here too.
+        if (view.name === 'preparing') set({ ...view })
+      })
       .then((answer) => {
         // Arrived after the sheet closed: given back at once, never kept.
         if (closed) {
@@ -529,6 +575,38 @@ export function createFlow(deps: Deps) {
   const notPrepared = (error: unknown) => {
     heldAt = null
     set({ name: 'start', note: prepareNote(error) })
+  }
+
+  let stopPrompt: (() => void) | null = null
+  /** A press on Try again while the prompt was up: the run it ended starts
+   * once more when its new challenge is here (preparedFor). */
+  let againAt: { at: number; sheet: unknown } | null = null
+  /**
+   * The system's passkey prompt is up. A person who never saw it, or whose
+   * browser shows none, is told so after PASSKEY_HINT_MS and given a way
+   * out, in place of a button that only spins until the prompt's own limit.
+   */
+  const promptUp = (again = false) => {
+    againAt = null
+    set({ name: 'prompting' })
+    const prompt = services.passkeyPrompt
+    if (!prompt) return
+    const look = (ms: number) => {
+      stopPrompt?.()
+      stopPrompt = after(ms, () => {
+        stopPrompt = null
+        if (view.name !== 'prompting') return
+        const slow = prompt.open() ? 'device' : 'server'
+        if (view.slow !== slow)
+          set({
+            name: 'prompting',
+            slow,
+            ...(again && slow === 'device' ? { again: true as const } : {}),
+          })
+        look(PROMPT_LOOK_MS)
+      })
+    }
+    look(PASSKEY_HINT_MS)
   }
 
   /** A tip is between its press and the bar: its intent is fixed. */
@@ -627,6 +705,7 @@ export function createFlow(deps: Deps) {
     stopRefresh?.()
     stopTimer = stopLimit = stopRefresh = null
     barWaiting = false
+    notOpen = false
     if (prepared) services.dispose?.(prepared.create)
     prepared = null
     passkey = null
@@ -786,9 +865,8 @@ export function createFlow(deps: Deps) {
       if (key.extractable) throw new NewcomerError('failed', 'device')
       // No answer is not a refusal: the grant may have landed. It is asked
       // again with the same key (the server answers the same grant).
-      // What the server last said of the account, kept over an ask that had
-      // no answer.
-      let notOpen = false
+      // What the server last said of the account (`notOpen`) is kept over
+      // an ask that had no answer.
       const askGift = (): Promise<GiftResult> => {
         const asked = services
           .grantGift({
@@ -803,6 +881,10 @@ export function createFlow(deps: Deps) {
           })
           .then((answer) => {
             if (answer.ok === 'pending') notOpen = answer.account === 'not-open'
+            // The server read the account: past its opening, for good.
+            else notOpen = false
+            if (id === runId && answer.ok === 'pending' && !notOpen)
+              barAt('money')
             return answer
           })
           .catch((error: unknown): GiftResult => {
@@ -852,7 +934,6 @@ export function createFlow(deps: Deps) {
           unanswered = true
           break
         }
-        if (barWaiting) barOpening(words.slow)
         const wait =
           now() - startedAt < FLOW_LIMIT_MS
             ? PENDING_RETRY_MS
@@ -972,7 +1053,8 @@ export function createFlow(deps: Deps) {
       (inFlight() || passkey || run) && intent ? intent : next,
     prepared: () => prepared,
     /** What the sheet shows: the run under way, else what was prepared. */
-    offer: (): Pick<Prepared, 'mode' | 'gift'> | null => run ?? prepared,
+    offer: (): Pick<Prepared, 'mode' | 'gift'> | null =>
+      run ?? prepared ?? early,
 
     /**
      * Follows the live answer "a first tip with a passkey is available".
@@ -1164,7 +1246,7 @@ export function createFlow(deps: Deps) {
      * the gift, both from the server's answer. Null until it answers, or
      * with no practice money. */
     firstTipLimit: (): Prepared['gift'] | null => {
-      const offer = prepared
+      const offer = prepared ?? early
       if (!offer || offer.mode === 'none') return null
       return offer.perTip.cents < offer.gift.cents ? offer.perTip : offer.gift
     },
@@ -1249,7 +1331,6 @@ export function createFlow(deps: Deps) {
         nextRun()
         set({ name: 'away' })
         barOpening()
-        barSlowAfter(SLOW_AFTER_MS)
         limitAfter()
         ui.close()
         void runGrant(runId)
@@ -1259,7 +1340,7 @@ export function createFlow(deps: Deps) {
       const making = services.createPasskey(prepared.create)
       // This press's price, right after its prompt started.
       notePrice()
-      set({ name: 'prompting' })
+      promptUp(true)
       // The bar's account slot and figures wait from this press.
       firstTipWriter.pressing(true)
       making.then(
@@ -1275,7 +1356,6 @@ export function createFlow(deps: Deps) {
           nextRun()
           set({ name: 'away' })
           barOpening()
-          barSlowAfter(SLOW_AFTER_MS)
           limitAfter()
           ui.close()
           void runGrant(runId)
@@ -1289,6 +1369,17 @@ export function createFlow(deps: Deps) {
           // no failure to show; the load shows the account.
           if (isMoved(error)) return
           const kind = failureOf(error)
+          const again = againAt
+          againAt = null
+          if (again && kind === 'cancelled' && !closed) {
+            // Try again: a new challenge, then the same press's prompt.
+            prepared = null
+            heldAt = again.at
+            heldSheet = again.sheet
+            set({ name: 'preparing', held: true })
+            prepare().then(() => preparedFor(null), notPrepared)
+            return
+          }
           if (kind === 'unsupported') {
             set({ name: 'unsupported', why: 'no' })
             return
@@ -1323,6 +1414,20 @@ export function createFlow(deps: Deps) {
           showStart(note)
         }
       )
+    },
+
+    /** "Cancel" while the prompt stands unanswered: it closes, and its call
+     * ends as when the person closes it. */
+    cancelPrompt() {
+      againAt = null
+      if (view.name === 'prompting') services.passkeyPrompt?.cancel()
+    },
+
+    /** "Try again" there: the prompt closes and opens once more. */
+    promptAgain() {
+      if (view.name !== 'prompting' || !view.again) return
+      againAt = { at: now(), sheet: ui.shown?.() ?? null }
+      services.passkeyPrompt?.cancel()
     },
 
     /**
@@ -1447,7 +1552,6 @@ export function createFlow(deps: Deps) {
         nextRun()
         set({ name: 'away' })
         barOpening()
-        barSlowAfter(SLOW_AFTER_MS)
         limitAfter()
         ui.close()
         void runGrant(runId)
@@ -1474,7 +1578,7 @@ export function createFlow(deps: Deps) {
           return
         }
         const before = view
-        set({ name: 'prompting' })
+        promptUp()
         const ownStart = !passkey
         const startUser = accountUser
         signing.then(
@@ -1591,7 +1695,7 @@ export function createFlow(deps: Deps) {
         const expired = accountExpired
         const signing = services.signInWithPasskey(passkey)
         const before = view
-        set({ name: 'prompting' })
+        promptUp()
         signing.then(
           (opened) => {
             accountOpened(opened)
@@ -1654,14 +1758,13 @@ export function createFlow(deps: Deps) {
       // The system prompt: first, with nothing awaited before it.
       const signing = services.signInAnyPasskey()
       const before = view
-      set({ name: 'prompting' })
+      promptUp()
       signing.then(
         (opened) => {
           accountOpened(opened)
           nextRun()
           set({ name: 'away' })
           barOpening()
-          barSlowAfter(SLOW_AFTER_MS)
           limitAfter()
           ui.close()
           void runGrant(runId)
@@ -1690,7 +1793,10 @@ export function createFlow(deps: Deps) {
       stopRefresh?.()
       stopDispose?.()
       stopLetGo?.()
+      stopPrompt?.()
       stopTimer = stopLimit = stopRefresh = stopDispose = stopLetGo = null
+      stopPrompt = againAt = early = null
+      notOpen = false
       stopEndWatch()
       barWaiting = false
       if (prepared) services.dispose?.(prepared.create)

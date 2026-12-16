@@ -25,6 +25,9 @@ export type GiftMode = 'grant' | 'none'
 
 export type Money = { cents: number; display: string; short?: string }
 
+/** What a first tip with a passkey gives, as the sheet says it. */
+export type Offer = Pick<Prepared, 'mode' | 'gift' | 'perTip'>
+
 export type Prepared = {
   /** Opaque to the sheet: what `createPasskey` needs at the tap. */
   create: unknown
@@ -170,7 +173,11 @@ export interface NewcomerServices extends PracticeKeyServices {
    * server, so no rate budget is spent. Optional. */
   warm?(): void
   /** When the sheet opens: the offer, then the registration's challenge. */
-  prepare(): Promise<Prepared>
+  prepare(
+    /** Told what the offer is as soon as it is read, before the
+     * registration's challenge, so the sheet can say it. */
+    onOffer?: (offer: Offer) => void
+  ): Promise<Prepared>
   /** Whether a first tip with a passkey is available, as it changes (a
    * live query). Optional: without it, the answer from `prepare` holds. */
   watchAvailable?(onChange: (available: boolean) => void): () => void
@@ -180,6 +187,10 @@ export interface NewcomerServices extends PracticeKeyServices {
    * flow signs in with this passkey. Never 'network' once a passkey
    * exists: a later press would make no new passkey. */
   createPasskey(prepared: Prepared['create']): Promise<CreatedPasskey>
+  /** The system's passkey prompt of the call under way. `open`: it is up
+   * and nothing was answered or sent. `cancel` closes it, so that call
+   * rejects 'cancelled'; it does nothing once the device has answered. */
+  passkeyPrompt?: { open(): boolean; cancel(): void }
   /** XLM's price in USD at a press that can lead to a handed tip (the
    * passkey press, a signed-in start, Try again), read at once; null when
    * it cannot be read. The bar's send is judged against it, and a tip

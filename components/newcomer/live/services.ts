@@ -217,6 +217,10 @@ export function liveServices(): NewcomerServices {
     return anyPasskey
   }
 
+  /** The flows whose system prompt may be up: one at a time is. */
+  const passkeyFlows = () =>
+    [register, bound?.flow, anyPasskey].filter((flow) => flow != null)
+
   const myPasskey = async (): Promise<MyPasskey> => {
     const { convex } = await deps()
     return (await convex.query(api.passkeys.myPasskey, {})) as MyPasskey
@@ -363,7 +367,7 @@ export function liveServices(): NewcomerServices {
       warmed = kept
     },
 
-    async prepare(): Promise<Prepared> {
+    async prepare(onOffer): Promise<Prepared> {
       const { convex } = await deps()
       // The offer first: with no practice money offered, no passkey is
       // made here, so no registration is started (with passkey sign-up
@@ -390,6 +394,8 @@ export function liveServices(): NewcomerServices {
       })
       // No per-tip figure or no gift: no first tip with a passkey now.
       if (offer.mode !== 'grant' || !terms) return none()
+      const gift = money(offer.giftCents)
+      onOffer?.({ mode: 'grant', gift, perTip })
       const closed = await flow.prepare().then(
         () => false,
         (error) => {
@@ -418,11 +424,16 @@ export function liveServices(): NewcomerServices {
       return {
         create: flow,
         mode: 'grant',
-        gift: money(offer.giftCents),
+        gift,
         perTip,
         keys,
         ...(lostNow ? { lost: { passkey: { lost: lostNow } } } : {}),
       }
+    },
+
+    passkeyPrompt: {
+      open: () => passkeyFlows().some((flow) => flow.atDevice()),
+      cancel: () => passkeyFlows().forEach((flow) => flow.cancel()),
     },
 
     createPasskey(create): Promise<CreatedPasskey> {
