@@ -40,7 +40,7 @@ export const practiceTables = {
     replaces: v.optional(v.number()),
     /**
      * Reserved before the reader's passkey account was deployed: sent by
-     * `practice.sendWhenDeployed`. At most `UNDEPLOYED_RESERVATIONS` are
+     * `practice.sendWhenDeployed`, beside the deploy or after it. At most `UNDEPLOYED_RESERVATIONS` are
      * pending at once.
      */
     beforeDeploy: v.optional(v.boolean()),

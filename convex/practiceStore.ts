@@ -255,8 +255,8 @@ export const LATER_FEES_PER_DAY = 3
  * - `keysPerDay`: new keys for new phones per reader per UTC day;
  * - `laterFeesPerDay`: later grants that commit a fee per reader per UTC day;
  * - `deployWaitShortStepMs`, `deployWaitShortChecks`, `deployWaitChecks`: how
- *   a grant reserved before its passkey account's deploy checks for the
- *   recorded deploy (`lib/practiceDeployWait.ts`).
+ *   a grant reserved before its passkey account's deploy checks for that
+ *   deploy (`lib/practiceDeployWait.ts`).
  */
 export const limits = internalQuery({
   args: {},
@@ -1186,6 +1186,7 @@ export const deviceReplay = internalQuery({
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
     /** `YYYY-MM-DD` (UTC): a daily grant replays only today's. */
     day: v.string(),
+    passphrase: v.string(),
   },
   handler: async (ctx, args) => {
     const rows = await ctx.db
@@ -1202,7 +1203,19 @@ export const deviceReplay = internalQuery({
         g.devicePublicKey === args.devicePublicKey
     )
     if (!row) return null
+    const account = await passkeyAccountOf(ctx, args.userId, args.passphrase)
+    const here = account?.contractId === row.reader ? account : null
     return {
+      // A first grant can land before its account's deploy is recorded:
+      // until then no tip can be accepted from it.
+      account:
+        row.kind !== 'session' || !here || here.deployed
+          ? ('open' as const)
+          : here.feeOverCap
+            ? ('fee' as const)
+            : here.stage === 'failed' && !here.willRetry
+              ? ('failed' as const)
+              : ('opening' as const),
       kind: row.kind,
       status: row.status,
       txHash: row.txHash ?? null,
@@ -1225,6 +1238,11 @@ export const reservedGrant = internalQuery({
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending' || row.txHash) return null
     const account = await passkeyAccountOf(ctx, row.userId, args.passphrase)
+    const deploys = await ctx.db
+      .query('sponsoredCalls')
+      .withIndex('by_reader', (q) => q.eq('reader', row.reader))
+      .order('desc')
+      .take(10)
     return {
       userId: row.userId,
       kind: row.kind,
@@ -1237,6 +1255,14 @@ export const reservedGrant = internalQuery({
         account !== null &&
         account.contractId === row.reader &&
         account.deployed,
+      // The sponsor's deploy of this address was simulated within its cap,
+      // signed and recorded for its send, and it has not failed.
+      deploySent: deploys.some(
+        (d) =>
+          d.call === 'deploy' &&
+          d.txHash !== undefined &&
+          (d.status === 'pending' || d.status === 'sent')
+      ),
       gone: account === null || account.contractId !== row.reader,
       // Failed with no retry left; a retry to come keeps the send waiting,
       // unless the deploy's fee is over its cap (`feeOverCap`).
