@@ -1638,6 +1638,9 @@ export function createFlow(deps: Deps) {
     promptAgain() {
       if (view.name !== 'prompting' || !view.again) return
       againAt = { at: now(), sheet: ui.shown?.() ?? null }
+      // For the tip the sheet names, whatever was pressed on the bar since.
+      if (intent)
+        asked = { tip: intent, title: intentTitle, anchor: intentAnchor }
       services.passkeyPrompt?.cancel()
     },
 
