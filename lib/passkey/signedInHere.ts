@@ -1,5 +1,5 @@
 import { refreshStored } from '@/lib/auth/rejectedToken'
-import { paymentsStore, tokenPair } from '@/lib/payments/store'
+import { tokenPair } from '@/lib/payments/store'
 
 /**
  * Whether this page holds a session: a stored session token, the one the
@@ -9,12 +9,10 @@ import { paymentsStore, tokenPair } from '@/lib/payments/store'
  * (`ALREADY_SIGNED_IN`).
  *
  * A token stored alone is not a session: the auth library keeps a token
- * the server rejected when it has no refresh token to replace it, and the
- * page reads signed out. Once the page's sign-in state has loaded as
- * signed out, no stored token counts either: the server has answered for
- * this page, and it still refuses a caller whose session lives.
+ * the server rejected when it has no refresh token to replace it. The
+ * page's own sign-in state does not decide it: a session another tab has
+ * just stored reads signed out here until the server confirms it, and a
+ * press meanwhile must not make a second account.
  */
 export const signedInHere = (): boolean =>
-  paymentsStore.get().auth !== 'signed-out' &&
-  tokenPair() !== null &&
-  refreshStored()
+  tokenPair() !== null && refreshStored()

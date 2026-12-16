@@ -724,7 +724,7 @@ describe('creating on a page that holds a session', () => {
     vi.unstubAllEnvs()
   })
 
-  it('a session token stored with no refresh token, or a page read signed out, is no session', async () => {
+  it('a session token stored with no refresh token is no session, whatever the page reads', async () => {
     const { signedInHere } = await import('../../lib/passkey/signedInHere')
     const { refreshKey } = await import('../../lib/auth/rejectedToken')
     const { paymentsStore, tokenKey } = await import('../../lib/payments/store')
@@ -741,9 +741,10 @@ describe('creating on a page that holds a session', () => {
     expect(signedInHere()).toBe(false)
     store.set(refreshKey()!, 'refresh|session')
     expect(signedInHere()).toBe(true)
-    // The page's sign-in state, once loaded, answers for it.
+    // The page's sign-in state does not answer for it: a session another
+    // tab just stored reads signed out here until the server confirms it.
     paymentsStore.setAuth('signed-out')
-    expect(signedInHere()).toBe(false)
+    expect(signedInHere()).toBe(true)
     paymentsStore.setAuth('signed-in')
     expect(signedInHere()).toBe(true)
     paymentsStore.setAuth('loading')
