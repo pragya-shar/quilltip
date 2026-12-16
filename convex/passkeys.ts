@@ -390,9 +390,40 @@ async function countCallerAccount(ctx: MutationCtx, caller: string | null) {
 }
 
 /**
+ * A passkey account is made signed out only. A signed-in caller is refused
+ * (`ALREADY_SIGNED_IN`) before anything is written or used: a new account
+ * would be a second user for the same person, and its sign-in would replace
+ * the session they have. Adding a passkey to the signed-in account is
+ * `beginAddPasskey` and `addPasskey`, which never make a user.
+ */
+async function refuseSignedIn(ctx: QueryCtx) {
+  if ((await getAuthUserId(ctx)) !== null) {
+    fail('ALREADY_SIGNED_IN', 'A passkey account is made signed out only.')
+  }
+}
+
+/**
+ * The finish's check, read in a query: the context Convex Auth gives
+ * `authorize` copies `auth` without its methods, and a query called from
+ * the action runs as the same caller.
+ */
+export const refuseSignedInCaller = internalQuery({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    await refuseSignedIn(ctx)
+    return null
+  },
+})
+
+/**
  * Before the tap, signed out: a challenge to create a passkey account.
  * Hosted, the site's route asks for it (`app/api/passkey/registration`)
  * with a signed caller key, counted per caller (`lib/passkey/callerGate`).
+ * That route asks with no session of its own, so a signed-in reader meets
+ * the refusal at the finish (`authorizePasskey`), which their own browser
+ * calls with their session. A caller that asks with a session is refused
+ * here.
  */
 export const beginRegistration = mutation({
   args: { origin: v.string(), gate: gateValidator },
@@ -402,6 +433,9 @@ export const beginRegistration = mutation({
     options: creationOptionsValidator,
   }),
   handler: async (ctx, args) => {
+    // Before anything is counted or issued: no challenge for a signed-in
+    // caller, so no passkey is made for an account that would not be.
+    await refuseSignedIn(ctx)
     registrationOpen()
     // Before the ceremony: when no account can be made, the device must not
     // be left with a passkey for nothing.
@@ -1108,7 +1142,9 @@ export async function authorizePasskey(
   try {
     const challengeId = String(params.challengeId ?? '')
     if (params.flow === 'register') {
-      // Before the challenge is used up: a closed switch writes nothing.
+      // Before the challenge is used up: a signed-in caller, or a closed
+      // switch, writes nothing, also with a challenge asked for signed out.
+      await ctx.runQuery(internal.passkeys.refuseSignedInCaller, {})
       registrationOpen()
       const response = parseResponse<RegistrationResponseJSON>(params.response)
       const issued = await ctx.runMutation(internal.passkeys.consumeChallenge, {
