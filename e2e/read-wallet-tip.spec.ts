@@ -208,6 +208,8 @@ test('a connected wallet: one press asks it at once, with no sheet', async ({
 test('with no account: a wallet chosen, one approval, and a way to save after it', async ({
   page,
 }) => {
+  // WebKit on Linux offers no passkey by itself.
+  await page.addInitScript(passkeysOffered)
   await open(page, '&wallet=connected&pay=signed-out')
   await tapLine(page, LINES.pesos)
   await useAWallet(page)
@@ -227,6 +229,8 @@ for (const [name, width, height, size] of [
   test(`${name}: the terms are in view with the button that makes an account, also after a try that failed`, async ({
     page,
   }) => {
+    // WebKit on Linux offers no passkey by itself.
+    await page.addInitScript(passkeysOffered)
     await page.setViewportSize({ width, height })
     await open(page, '&wallet=connected&pay=signed-out')
     await page.evaluate((size) => {

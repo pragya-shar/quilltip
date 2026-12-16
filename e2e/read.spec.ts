@@ -535,6 +535,8 @@ test('the tip bar works by keyboard: amount, then tip', async ({ page }) => {
   const one = page.locator('.qt-read__dock').getByRole('radio', {
     name: '1 dollar',
   })
+  // The amounts take no focus until what there is to tip with is known.
+  await expect(one).toBeEnabled()
   await one.focus()
   await page.keyboard.press('ArrowRight')
   await expect(
@@ -1703,6 +1705,13 @@ test('a failed tip says nothing was charged and takes focus', async ({
   await expect(barButton(page)).toHaveAccessibleName(spent)
   await barButton(page).click({ force: true })
   expect((await server(page)).requests).toBe(0)
+  // Nothing of it is kept past the page: after a reload the tip is offered
+  // again, and the answer is the server's own.
+  await page.reload()
+  await expect(tipButton(page)).toHaveAccessibleName(/^Tip /)
+  await expect(tipButton(page)).not.toHaveAttribute('aria-disabled', 'true')
+  await press(page, tipButton(page))
+  await expect(note).toBeVisible()
 })
 
 test('a refusal no retry can change: Keep reading alone, then tipping stays off for the page view', async ({
@@ -3112,27 +3121,33 @@ test('the dock keeps its height through Sending, In Balance, the check and Sent'
   expect(await height()).toBe(idle)
 })
 
-test("a tip still not known after a reload: the earlier-tip row takes the balance's place, and goes when the tip is answered", async ({
-  page,
-}) => {
-  await page.request.post(`/api/hold?run=${run}`)
-  await open(page)
-  const dock = page.locator('.qt-read__dock')
-  const height = async () => Math.round((await dock.boundingBox())!.height)
-  const idle = await height()
-  await press(page, tipButton(page))
-  await expect(dock).toContainText('Sending')
-  // Another page view: this bar pressed nothing, so the tip is an earlier one.
-  await page.reload()
-  const row = dock.locator('[data-row="earlier"]')
-  await expect(row).toBeVisible()
-  await expect(row).toContainText('Your earlier tip is still being checked')
-  await expect(row.getByRole('button', { name: 'In Balance' })).toBeVisible()
-  expect(await height()).toBe(idle)
-  await page.request.post(`/api/release?run=${run}`)
-  await expect(row).toHaveCount(0)
-  expect(await height()).toBe(idle)
-})
+for (const [font, wide] of FONTS)
+  test(`a tip still not known after a reload, in ${font}: the earlier-tip row takes the balance's place, and goes when the tip is answered`, async ({
+    page,
+  }) => {
+    await page.request.post(`/api/hold?run=${run}`)
+    await open(page)
+    if (wide) await setInAWideFont(page)
+    const dock = page.locator('.qt-read__dock')
+    const height = async () => Math.round((await dock.boundingBox())!.height)
+    const idle = await height()
+    await press(page, tipButton(page))
+    await expect(dock).toContainText('Sending')
+    // Another page view: this bar pressed nothing, so the tip is an earlier one.
+    await page.reload()
+    if (wide) await setInAWideFont(page)
+    const row = dock.locator('[data-row="earlier"]')
+    await expect(row).toBeVisible()
+    // The whole row is the way to Balance.
+    const toBalance = row.getByRole('button', {
+      name: 'Checking 1 earlier tip',
+    })
+    await expect(toBalance).toBeVisible()
+    expect(await height()).toBe(idle)
+    await page.request.post(`/api/release?run=${run}`)
+    await expect(row).toHaveCount(0)
+    expect(await height()).toBe(idle)
+  })
 
 test('signed out with no sign-in sheet, the link returns to the line and keeps the intent', async ({
   page,
