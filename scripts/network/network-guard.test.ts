@@ -124,18 +124,21 @@ describe('guard defaults', () => {
     })
   })
 
-  it('allowlists the integration and v3 deployments and lists the live one', () => {
+  it('allowlists the integration deployment and lists the live ones', () => {
     expect(ALLOWED_CONVEX_DEPLOYMENTS).toContain(ALLOWED)
-    expect(ALLOWED_CONVEX_DEPLOYMENTS).toContain('tacit-salmon-216')
-    expect(
+    expect(LIVE_CONVEX_DEPLOYMENTS).toContain(LIVE)
+    // The site's backend since the v3 cutover; refused like any live one.
+    expect(LIVE_CONVEX_DEPLOYMENTS).toContain('tacit-salmon-216')
+    for (const live of LIVE_CONVEX_DEPLOYMENTS) {
+      expect(ALLOWED_CONVEX_DEPLOYMENTS).not.toContain(live)
+    }
+    expect(() =>
       assertTestnetOnly({
         ...SAFE,
         convexUrls: ['https://tacit-salmon-216.convex.cloud'],
         convexDeployment: 'dev:tacit-salmon-216',
-      }).convexDeployments
-    ).toEqual(['tacit-salmon-216'])
-    expect(LIVE_CONVEX_DEPLOYMENTS).toContain(LIVE)
-    expect(ALLOWED_CONVEX_DEPLOYMENTS).not.toContain(LIVE)
+      })
+    ).toThrow()
   })
 
   it('refuses without the explicit opt-in', () => {
@@ -3648,7 +3651,7 @@ describe('window approval: the checkout is compared by content', () => {
 
 describe('window approval: review gaps', () => {
   it('does not open a deployment added to the extra production list', () => {
-    const other = 'tacit-salmon-216'
+    const other = 'quiet-heron-123'
     expect(
       windowCodes(['deploy'], {
         [LIVE_WINDOW_APPROVAL_ENV]: `${other}@${RELEASE}@2026-12-15T02:00Z+3h`,

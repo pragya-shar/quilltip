@@ -45,11 +45,11 @@ Avoid launching a duplicate backend or stopping another chat's server.
 
 ## Convex deployments
 
-| Deployment               | Type | Use                                                       |
-| ------------------------ | ---- | --------------------------------------------------------- |
-| `efficient-tern-39`      | dev  | v2 integration and operational testing on Stellar testnet |
-| `tacit-salmon-216`       | dev  | v3 integration on Stellar testnet (contract set `v3`)     |
-| `upbeat-mockingbird-579` | —    | Serves the live site. Guarded tools refuse it by default. |
+| Deployment               | Type | Use                                                                                           |
+| ------------------------ | ---- | --------------------------------------------------------------------------------------------- |
+| `efficient-tern-39`      | dev  | Integration and operational testing on Stellar testnet                                        |
+| `tacit-salmon-216`       | dev  | Serves quilltip.me (Stellar testnet, contract set `v3`). Guarded tools refuse it.             |
+| `upbeat-mockingbird-579` | —    | Served the site before the v3 cutover. Kept unchanged as the record. Guarded tools refuse it. |
 
 `efficient-tern-39` (`https://efficient-tern-39.convex.cloud`) is the shared
 non-production backend for v2 work. It is configured with `STELLAR_NETWORK=TESTNET`,
@@ -62,11 +62,12 @@ NEXT_PUBLIC_CONVEX_URL=https://efficient-tern-39.convex.cloud
 QUILLTIP_NETWORK_GUARD_OPT_IN=testnet
 ```
 
-`tacit-salmon-216` (`https://tacit-salmon-216.convex.cloud`) runs the `v3`
-contract set (`docs/contracts/v3-testnet-deployment.md`) for v3 work. Target it
-the same way, with its own name.
+`tacit-salmon-216` (`https://tacit-salmon-216.convex.cloud`) serves quilltip.me
+with the `v3` contract set (`docs/contracts/v3-testnet-deployment.md`). It is a
+live deployment: local builds, servers and tests never target it, and guarded
+tools refuse it unless a [release](DEPLOYMENT.md#release) approves the push.
 
-Data on these deployments is disposable test data. Pushing functions to one with
+Data on `efficient-tern-39` is disposable test data. Pushing functions to it with
 `bun run dev:backend` (add `--once` for a single push) updates the shared
 shared backend, so coordinate before pushing schema changes.
 

@@ -50,15 +50,16 @@ export type GuardedNetwork = 'TESTNET' | 'LOCAL'
 /** Non-production Convex deployments any guarded tool may target. */
 export const ALLOWED_CONVEX_DEPLOYMENTS: readonly string[] = [
   'efficient-tern-39',
-  'tacit-salmon-216',
 ]
 
 /**
- * Convex deployments that serve the live site. Refused by default; see
- * LIVE_BACKEND_APPROVAL_ENV.
+ * Convex deployments that serve, or served, the live site. Refused by
+ * default; see LIVE_BACKEND_APPROVAL_ENV. `tacit-salmon-216` serves
+ * quilltip.me; `upbeat-mockingbird-579` keeps the earlier site's record.
  */
 export const LIVE_CONVEX_DEPLOYMENTS: readonly string[] = [
   'upbeat-mockingbird-579',
+  'tacit-salmon-216',
 ]
 
 /** Kept for callers of the earlier name. */

@@ -5,6 +5,22 @@ verification results, confirm the target account/project/backend/network, and
 check environment configuration. A pushed commit, successful build, and deployed
 backend are separate results.
 
+## Release
+
+`main` is the only trunk. quilltip.me builds from it on Vercel and uses the
+Convex deployment `tacit-salmon-216` on Stellar testnet.
+
+1. Land each change on `main` by pull request. The checks `Required` and
+   `PR Hygiene Required` must pass.
+2. Tag the tested commit.
+3. If the release changes Convex functions, schema or environment, push them
+   to `tacit-salmon-216` from a checkout at that tag before the frontend
+   needs them, through the [guarded backend push](#convex). Read only the
+   filtered summary of the push.
+4. Merge. Vercel builds production from `main`; do not redeploy it by hand.
+5. Check that `GET /api/health` on `https://www.quilltip.me` names the
+   commit, `tacit-salmon-216` and `TESTNET`.
+
 ## Frontend
 
 [Vercel configuration](../vercel.json) defines the build/install commands, region,
@@ -20,9 +36,9 @@ otherwise. Use it to confirm which commit a deployment serves.
 
 Set `NEXT_PUBLIC_CONVEX_URL` separately for Production and Preview. The public
 backend URL is fixed when Next.js builds the app. A preview must use a
-non-production backend and the matching testnet contract settings. For
-`overhaul/v3`, use the branch's v3 testnet backend and contract set in the
-[deployment record](contracts/v3-testnet-deployment.md).
+non-production backend and the matching testnet contract settings. The build
+guard refuses `tacit-salmon-216` (the site's backend) and
+`upbeat-mockingbird-579` for a preview.
 
 The Vercel build command sets a marker even when system variables are hidden,
 and `next.config.ts` requires a recognized `VERCEL_ENV` after trimming and
@@ -71,7 +87,9 @@ every balance tip before it is signed.
 ## Convex
 
 The Convex CLI selects the project's production deployment by default.
-For the live Convex deployment, follow the
+`tacit-salmon-216` and `upbeat-mockingbird-579` are live deployments
+(`LIVE_CONVEX_DEPLOYMENTS` in `convex/lib/networkGuard.ts`): the plain push,
+`bun run dev:backend --once`, refuses them. For a live deployment, follow the
 [guarded backend push procedure](operations/payments-v2-cutover.md#502-backend-push-procedure).
 The live window wrapper checks the approved deployment and the release
 commit before pushing functions, schema and indexes.
@@ -99,9 +117,14 @@ The frontend and Convex code negotiate support for cursor scans. Existing
 frontend sessions continue to use the legacy search contract. New frontend
 sessions enable bounded search when the backend advertises support.
 
-Convex environment is separate from Vercel/local environment. For an authorized
-production auth-origin change, set `SITE_URL` to `https://quilltip.me` in the intended
-deployment's Convex dashboard because the window wrapper does not accept it.
+Convex environment is separate from Vercel/local environment. On
+`tacit-salmon-216`, `SITE_URL` is `https://www.quilltip.me`, `PASSKEY_RP_ID` is
+`quilltip.me`, and `PASSKEY_ORIGINS` lists `https://www.quilltip.me` and
+`https://quilltip.me`. A preview host that shares a backend with the site is
+listed in `PASSKEY_PREVIEW_ORIGINS`: it is its own relying party, so a passkey
+made there works only there. Change these only within an authorized release,
+with the Convex CLI or dashboard, because the window wrapper does not
+accept them.
 
 Use [setup](SETUP.md) for configuration responsibilities. Verify the frontend
 points to the intended backend; align contract IDs and Stellar networks.
