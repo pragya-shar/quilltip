@@ -22,23 +22,25 @@ export function OwnRow({
   draft: DraftSummary | null | undefined
 }) {
   if (kind === 'tips' && tips) return <TipsRow tips={tips} />
-  if (kind === 'latest' && latest)
+  if (kind === 'latest' && latest) {
+    const from = latest.newest ? 'Latest from' : 'More from'
     return (
       <AppLink
         href={latest.href}
         className="qt-today__row"
-        aria-label={`Latest from ${latest.writer}: ${latest.title}. Read more`}
+        aria-label={`${from} ${latest.writer}: ${latest.title}. Read more`}
       >
         <Icon icon={ReadItIcon} size={20} />
         <span className="qt-today__row-stack">
           <span className="qt-today__row-label">
-            Latest from <bdi>{latest.writer}</bdi>
+            {from} <bdi>{latest.writer}</bdi>
           </span>
           <span className="qt-today__row-title">{latest.title}</span>
         </span>
         <span className="qt-today__row-go">Read more</span>
       </AppLink>
     )
+  }
   if (kind === 'draft' && draft) {
     const words = `${draft.words} ${draft.words === 1 ? 'word' : 'words'}`
     return (

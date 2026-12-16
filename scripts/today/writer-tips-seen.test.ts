@@ -83,6 +83,7 @@ beforeEach(() => {
     draft: true,
     latest: null,
     tips: true,
+    followed: null,
   })
   root = createRoot(document.createElement('div'))
 })
@@ -107,6 +108,7 @@ test('nothing is seen while the other list holds the section back', () => {
   expect(readRowsMemory(localStorage)).toEqual({
     account: 'writer1',
     draft: true,
+    followed: null,
     latest: null,
     tips: false,
   })
