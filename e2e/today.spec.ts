@@ -171,8 +171,8 @@ test.describe('first visit, signed out', () => {
       opening.getByRole('link', { name: `Read more: ${TITLE}`, exact: true })
     ).toHaveAttribute(
       'href',
-      // It continues where the opening stopped: paragraph 2 of the article.
-      '/fixture-writer/the-lamp-on-orchard-street#s-2-0'
+      // The article's top, not the paragraph where the opening stopped.
+      '/fixture-writer/the-lamp-on-orchard-street'
     )
     await expect(
       page.getByText('Writing you can tip, down to the sentence.')
@@ -366,8 +366,7 @@ test('worst-case text: right to left where it is Arabic, three title lines at mo
 
 test.describe('a phone too short for the whole opening', () => {
   // Read more stays on the first screen, above the bar: the opening is
-  // shortened before the first paint, never after, and never past a word
-  // Read more would skip.
+  // shortened before the first paint, never after.
   const sizes = [
     { width: 390, height: 844, title: true },
     { width: 375, height: 667, title: false },
@@ -392,25 +391,13 @@ test.describe('a phone too short for the whole opening', () => {
             '.qt-today__onward a'
           ),
         ].find((a) => a.getBoundingClientRect().height > 0)!
-        const paragraphs = [
-          ...document.querySelectorAll('.qt-today__prose > p'),
-        ]
-        // The paragraph of the first hidden word, if any.
-        const hidden = paragraphs.findIndex(
-          (p) =>
-            getComputedStyle(p).display === 'none' ||
-            [...p.querySelectorAll('[data-l]')].some(
-              (span) => getComputedStyle(span).display === 'none'
-            )
-        )
         return {
           bottom: link.getBoundingClientRect().bottom,
           // The bar's whole box: its paper fade starts here.
           bar: document.querySelector('.qt-navbar')!.getBoundingClientRect()
             .top,
           level: document.documentElement.getAttribute('data-today-fit'),
-          paragraph: Number(/#s-(\d+)-0$/.exec(link.href)?.[1]),
-          hidden,
+          hash: new URL(link.href).hash,
           titleLines:
             document.querySelector('#today-title')!.getBoundingClientRect()
               .height /
@@ -425,8 +412,8 @@ test.describe('a phone too short for the whole opening', () => {
       // level, 20 words) does not: then the floor stays and Read more
       // needs a scroll.
       if (at.level !== '3') expect(at.bottom).toBeLessThanOrEqual(at.bar)
-      // Read more starts at or before the first word not shown.
-      if (at.hidden >= 0) expect(at.paragraph).toBeLessThanOrEqual(at.hidden)
+      // Read more opens the article at its top.
+      expect(at.hash).toBe('')
       // Shortened before the first paint: nothing moved.
       expect(await titleTop(page)).toBe(await firstTop(page))
       expect(await shift(page)).toBe(0)
@@ -444,10 +431,7 @@ test.describe('a phone too short for the whole opening', () => {
     ).toBe(false)
     await expect(
       page.getByRole('article').getByRole('link', { name: /^Read more: / })
-    ).toHaveAttribute(
-      'href',
-      '/fixture-writer/the-lamp-on-orchard-street#s-2-0'
-    )
+    ).toHaveAttribute('href', '/fixture-writer/the-lamp-on-orchard-street')
   })
 
   test('at 390 x 844 the opening shows whole or at its first cut, clear of the bar (Chromium)', async ({
@@ -504,10 +488,7 @@ test.describe('a phone too short for the whole opening', () => {
     ).toBe(false)
     await expect(
       page.getByRole('article').getByRole('link', { name: /^Read more: / })
-    ).toHaveAttribute(
-      'href',
-      '/fixture-writer/the-lamp-on-orchard-street#s-2-0'
-    )
+    ).toHaveAttribute('href', '/fixture-writer/the-lamp-on-orchard-street')
   })
 
   test.describe('with no script', () => {
@@ -523,7 +504,7 @@ test.describe('a phone too short for the whole opening', () => {
       await expect(readMore).toHaveCount(1)
       await expect(readMore).toHaveAttribute(
         'href',
-        '/fixture-writer/the-lamp-on-orchard-street#s-2-0'
+        '/fixture-writer/the-lamp-on-orchard-street'
       )
     })
   })
