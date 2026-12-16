@@ -206,7 +206,7 @@
   --qt-dur-sheet: 380ms;
   --qt-dur-sheet-exit: 240ms;
   --qt-dur-stroke: 260ms; /* the flood: band to full marker on acceptance */
-  --qt-flood-delay: 120ms; /* the flood starts this long after acceptance, so every other sign of it lands first */
+  --qt-flood-delay: 0ms; /* the flood starts this long after acceptance: at once, with the button's Sent */
   --qt-flood-step: 40ms; /* between line boxes, in reading order */
   --qt-dur-crossfade: 200ms; /* reduced motion: the flood fades in place; a fade does not travel, so it stays */
   --qt-dur-count: 420ms;
@@ -245,6 +245,10 @@
     --qt-marker-soft: oklch(0.41 0.09 125);
     --qt-marker-faint: oklch(0.28 0.05 125);
     --qt-marker-ink: oklch(0.85 0.16 125);
+    /* A tip on its way, under words in the full ink: the pale ink, and the
+     * marker's band over it, both dark enough for them. */
+    --qt-band-pale: oklch(0.33 0.07 125);
+    --qt-band-ink: oklch(0.5 0.11 125);
     --qt-danger: oklch(0.72 0.15 27);
     --qt-danger-soft: oklch(0.28 0.05 27);
     --qt-focus: oklch(0.76 0.12 250);
@@ -277,6 +281,10 @@
   --qt-marker-soft: oklch(0.41 0.09 125);
   --qt-marker-faint: oklch(0.28 0.05 125);
   --qt-marker-ink: oklch(0.85 0.16 125);
+  /* A tip on its way, under words in the full ink: the pale ink, and the
+   * marker's band over it, both dark enough for them. */
+  --qt-band-pale: oklch(0.33 0.07 125);
+  --qt-band-ink: oklch(0.5 0.11 125);
   --qt-danger: oklch(0.72 0.15 27);
   --qt-danger-soft: oklch(0.28 0.05 27);
   --qt-focus: oklch(0.76 0.12 250);

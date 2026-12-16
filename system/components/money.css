@@ -418,19 +418,6 @@
       opacity: 0;
     }
   }
-  /* The smaller second step beside a main action ("Tip $1 again"). */
-  .qt-tip__again {
-    min-height: var(--qt-hit);
-    padding: 0;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    text-decoration: underline;
-    text-underline-offset: 0.15em;
-    cursor: pointer;
-  }
-
   @keyframes qt-rise {
     from {
       opacity: 0;
@@ -611,7 +598,8 @@
     z-index: -1;
     background: linear-gradient(
       to top,
-      var(--qt-marker) calc(100% * var(--qt-hold-band-share)),
+      var(--qt-band-ink, var(--qt-marker))
+        calc(100% * var(--qt-hold-band-share)),
       transparent 0
     );
     pointer-events: none;
@@ -631,7 +619,7 @@
     position: absolute;
     inset: 0;
     border-radius: 0.18em;
-    background: var(--qt-marker);
+    background: var(--qt-band-ink, var(--qt-marker));
     transform-origin: inherit;
     transform: scaleX(0);
     animation: qt-band var(--qt-band-ms, 0ms) linear var(--qt-band-at, 0ms)
@@ -647,7 +635,7 @@
     position: absolute;
     z-index: -1;
     border-radius: 0.18em;
-    background: var(--qt-marker-soft);
+    background: var(--qt-band-pale, var(--qt-marker-soft));
     transform-origin: left center;
     transform: scaleX(0);
     pointer-events: none;
@@ -657,11 +645,11 @@
   [dir='rtl'] .qt-line-motion__ink {
     transform-origin: right center;
   }
-  .qt-line-motion {
-    transition: opacity var(--qt-dur-crossfade) linear;
-  }
-  .qt-line-motion[data-lift] {
+  /* Each part fades by itself: an opacity on the layer would lift it over
+   * the words it is drawn behind. */
+  .qt-line-motion[data-lift] > * {
     opacity: 0;
+    transition: opacity var(--qt-dur-crossfade) linear;
   }
   .qt-line-motion[data-flood] .qt-line-motion__bar {
     transform: scaleY(1);
@@ -671,6 +659,18 @@
   .qt-line-motion[data-flood] .qt-line-motion__bar::after {
     animation: none;
     transform: scaleX(1);
+    background: var(--qt-marker);
+    transition: background-color 80ms linear;
+  }
+  /* The words over the band: in the full ink while it waits (a quotation's
+   * own ink is paler), in the ink on the marker once it floods. */
+  :has(> .qt-line-motion) .qt-mark[data-state~='chosen'] {
+    color: var(--qt-ink);
+  }
+  :has(> .qt-line-motion[data-flood]) .qt-mark[data-state~='chosen'] {
+    /* Quicker than the flood: never grey on grey between the two. */
+    color: var(--qt-on-marker);
+    transition: color 60ms linear 20ms;
   }
   /* Reduced motion: nothing rises. The band keeps its growth over the
    * hold, as before: the hold is a rule, and its band is its clock. The
