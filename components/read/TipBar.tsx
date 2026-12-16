@@ -828,10 +828,10 @@ export function TipBar({
     )
   }
 
-  /** A tip made with no account: the reader may make one now. Nothing about
-   * the tip changes. */
-  const saveAccount = () => {
-    if (!openSignIn(null, { mode: 'create' })) router.push(signInHref(returnTo))
+  /** A tip made with no account: the reader may make one now, by email where
+   * the receipt's passkey cannot. Nothing about the tip changes. */
+  const saveAccount = (mode: 'create' | 'sign-in') => {
+    if (!openSignIn(null, { mode })) router.push(signInHref(returnTo))
   }
 
   /**

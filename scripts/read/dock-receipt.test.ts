@@ -18,6 +18,12 @@ vi.mock('convex/react', () => ({
   useConvex: () => ({ query: vi.fn(async () => null) }),
   useQuery_experimental: () => ({ status: 'pending' }),
 }))
+vi.mock('@/hooks/auth/usePasskeyAuth', () => ({
+  usePasskeyAuth: () => ({ run: vi.fn(), pending: false, state: 'ready' }),
+}))
+vi.mock('@/hooks/auth/usePasskeySupported', () => ({
+  usePasskeySupported: () => true,
+}))
 vi.mock('@/components/read/dockReceipt.css', () => ({}))
 
 let root: Root
@@ -127,13 +133,9 @@ it('Share is the first action', () => {
 })
 
 it('offers the account only to a reader with none', () => {
-  const onSave = vi.fn()
-  draw({ onSave })
-  const save = [...host.querySelectorAll('button')].find((b) =>
-    b.textContent!.startsWith('Save with a passkey')
-  )!
-  act(() => save.click())
-  expect(onSave).toHaveBeenCalledTimes(1)
+  draw({ onSave: vi.fn() })
+  expect(text()).toContain('Save with a passkey')
+  expect(text()).toContain('By saving you agree to the Terms.')
   draw()
   expect(text()).not.toContain('Save with a passkey')
 })

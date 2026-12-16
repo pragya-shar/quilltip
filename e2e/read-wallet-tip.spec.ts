@@ -200,6 +200,26 @@ test('with no account: the same one press, and a way to save after it', async ({
   await expect(mine(page)).toHaveCount(1)
 })
 
+test('where no passkey can be made, the receipt names the form it opens', async ({
+  page,
+}) => {
+  await page.route('**/api/passkey/registration', (route) =>
+    route.fulfill({
+      status: 503,
+      json: { ok: false, code: 'PASSKEY_UNAVAILABLE' },
+    })
+  )
+  await open(page, '&wallet=connected&pay=signed-out')
+  await tap(page, action(page))
+  await verify(page)
+  const save = receipt(page).getByRole('button', {
+    name: /Save with an account/,
+  })
+  await expect(save).toContainText('With your email and a password.')
+  await tap(page, save)
+  await expect(page.getByRole('dialog')).toBeVisible()
+})
+
 test('a declined approval says why, keeps the line and tries again', async ({
   page,
 }) => {

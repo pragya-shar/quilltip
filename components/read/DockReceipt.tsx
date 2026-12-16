@@ -7,11 +7,12 @@ import { formatMoney } from '@/lib/payments/money'
 import { Icon } from '@/system/components/Icon'
 import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 import { focusDestination } from '@/system/inputModality'
-import { DoneIcon, FingerprintIcon, ForwardIcon } from '@/system/icons'
+import { DoneIcon, ForwardIcon } from '@/system/icons'
 import { labelAmount } from '@/system/money/tip'
 import { focusIsOurs } from './dockFocus'
 import type { SentReceipt } from './receipt'
 import { ReceiptShare } from './ReceiptShare'
+import { SaveAccount } from './SaveAccount'
 import { FollowWriter } from './sheets/FollowWriter'
 
 /** How far the reader scrolls on before the receipt makes room. */
@@ -40,8 +41,9 @@ export type DockReceiptProps = {
   say: () => void
   /** The balance left, when it is known here. */
   left: string | null
-  /** Offered to a reader with no account: opens the sign-up. */
-  onSave: (() => void) | null
+  /** For a reader with no account: opens the sign-in sheet, where the
+   * passkey offered here cannot be made. */
+  onSave: ((mode: 'create' | 'sign-in') => void) | null
 }
 
 /**
@@ -185,15 +187,7 @@ export function DockReceipt({
       {writer.id ? (
         <FollowWriter writerId={writer.id} writer={writer.firstName} />
       ) : null}
-      {onSave ? (
-        <button type="button" className="qt-receipt__save" onClick={onSave}>
-          <Icon icon={FingerprintIcon} size={24} />
-          <span>
-            <strong>Save with a passkey</strong>
-            <span>Makes your account. No email, no password.</span>
-          </span>
-        </button>
-      ) : null}
+      {onSave ? <SaveAccount onForm={onSave} /> : null}
     </section>
   )
 }
