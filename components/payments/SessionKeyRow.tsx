@@ -8,8 +8,9 @@ import type { BaseUnits } from './payment-types'
 import './payments.css'
 
 interface SessionKeyRowProps {
-  /** Device label, for example "This browser" or "Firefox on Linux". */
-  label?: string
+  /** Device label, for example "This browser" or "Firefox on Linux".
+   * Null: none, while which device holds the key is not known yet. */
+  label?: string | null
   /** Formatted with `formatDay(estimateLedgerTime(validUntilLedger, …))`. */
   expiresAround?: string
   expired?: boolean
@@ -50,7 +51,7 @@ export function SessionKeyRow({
     >
       <KeyRound className="pay-key-icon" aria-hidden="true" />
       <div className="pay-key-body">
-        <p className="pay-key-label">{label}</p>
+        {label !== null ? <p className="pay-key-label">{label}</p> : null}
         <p className="pay-key-meta">
           {status ? <span>{status}</span> : null}
           <span className="pay-key-spend">

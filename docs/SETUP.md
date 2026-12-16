@@ -48,6 +48,7 @@ Avoid launching a duplicate backend or stopping another chat's server.
 | Deployment               | Type | Use                                                       |
 | ------------------------ | ---- | --------------------------------------------------------- |
 | `efficient-tern-39`      | dev  | v2 integration and operational testing on Stellar testnet |
+| `tacit-salmon-216`       | dev  | v3 integration on Stellar testnet (contract set `v3`)     |
 | `upbeat-mockingbird-579` | —    | Serves the live site. Guarded tools refuse it by default. |
 
 `efficient-tern-39` (`https://efficient-tern-39.convex.cloud`) is the shared
@@ -61,9 +62,13 @@ NEXT_PUBLIC_CONVEX_URL=https://efficient-tern-39.convex.cloud
 QUILLTIP_NETWORK_GUARD_OPT_IN=testnet
 ```
 
-Data on this deployment is disposable test data. Pushing functions to it with
+`tacit-salmon-216` (`https://tacit-salmon-216.convex.cloud`) runs the `v3`
+contract set (`docs/contracts/v3-testnet-deployment.md`) for v3 work. Target it
+the same way, with its own name.
+
+Data on these deployments is disposable test data. Pushing functions to one with
 `bun run dev:backend` (add `--once` for a single push) updates the shared
-integration backend, so coordinate before pushing schema changes.
+shared backend, so coordinate before pushing schema changes.
 
 ## Testnet guard
 
@@ -211,7 +216,7 @@ the article will be stored permanently.
   for new and existing emails. Mark entries invited with
   `waitlist:invite` (dry run unless `"apply": true`) and send the invitation
   yourself. A new account with the same email marks the entry `joined`.
-- **Feedback:** signed-in people send feedback from `/dashboard/feedback`
+- **Feedback:** signed-in people send feedback from Send feedback on `/you`
   (5 per person per hour). Read it with `feedback:listRecent`.
 - **Usage metrics:** `betaMetrics:getUsageMetrics` is an internal action for
   people with deployment access. It reads each table in pages and excludes
@@ -280,7 +285,12 @@ The Next.js side reads `NEXT_PUBLIC_CORE_CONTRACT_ID`,
 `NEXT_PUBLIC_TOKEN_CONTRACT_ID`. `NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID` must name the same contract as
 the backend's `NFT_CONTRACT_ID`; while it is unset or different, the article
 NFT panel says minting and transfers are not available on this site instead
-of offering them. The cutover order is in
+of offering them. The browser signs a balance tip only at the price of the token the Tab
+moves: the network's native XLM asset contract, committed per network
+(`lib/payments/tokenSetting.ts`). `NEXT_PUBLIC_TOKEN_CONTRACT_ID` overrides
+it only for a Tab that moves another token; set, it must be a contract id
+(the build stops otherwise) and equal the backend's `TOKEN_CONTRACT_ID`, or
+every balance tip is refused before it is signed. The cutover order is in
 [payments-v2-cutover.md](operations/payments-v2-cutover.md).
 
 Every function that reads the chain calls `assertBackendTestnet()` first. The
@@ -339,24 +349,108 @@ cached XLM price no older than 30 minutes, and the acceptor public key in the
 Tab's `acceptor_keys` (read by the hourly `refresh chain config` cron; a
 mismatch logs `TAB_ACCEPTOR_MISMATCH` and refuses acceptance).
 
-**Tab settler.** The `settle due tab vouchers` cron (`tabSettler:settleDue`,
-every 10 minutes) holds the `settler` lease and submits at most one
-`Tab.settle` of up to 32 vouchers at a time: closing tabs first, then the
-soonest key window end, then the oldest receipt. It verifies each voucher with
-the shared encoder, simulates, and splits a failing batch until the failing
-voucher is isolated; that voucher becomes `REJECTED` for review. The signed
-envelope is recorded before it is sent, so a run that stops halfway is resumed
-by the next one. Receipts of a pair whose key window
-(`valid_until + 7 days`) ended unsettled become `UNPAID`, for open and closed
-tabs alike, and the reader's reservation is released. Log codes:
-`TAB_SETTLER_LAG` (oldest due receipt over 6 h, again over 24 h),
+**Tab settler.** An accepted tab tip schedules one settler run
+(`tabSettler:settleDue`) 15 seconds later; the `settle due tab vouchers` cron
+runs the same action every minute as the fallback, for pairs older than 30
+seconds. No setting is needed.
+
+A run holds the `settler` lease and submits at most one `Tab.settle` of up to
+32 vouchers, in this order: closing tabs first, then the soonest key window
+end, then the oldest receipt. It verifies each voucher with the shared
+encoder, simulates, and splits a failing batch until the failing voucher is
+isolated; that voucher becomes `REJECTED` for review. The signed envelope is
+recorded before it is sent, so a run that stops halfway is resumed by the next
+one. A run that paid at least one pair and left pairs due starts the next run
+at once, at most 20 more times (21 runs and 672 vouchers in a chain). Receipts
+of a pair whose key window (`valid_until + 7 days`) ended unsettled become
+`UNPAID`, for open and closed tabs alike, and the reader's reservation is
+released.
+
+Settler settings:
+
+- `TAB_SETTLE_AFTER_ACCEPT_MS`: the delay in milliseconds, 1000 to 600000.
+  Only the value `off` holds settlement (any case, spaces around it
+  allowed): no run follows an acceptance, and the fallback settles only
+  closing tabs and keys within 2 days of their window end. Removing it
+  resumes settlement. Any other value outside 1000 to 600000 gives the
+  default 15 seconds; that includes `0`, which no longer means "no run".
+- `TAB_SETTLE_DUE_AGE_MS` and `TAB_SETTLE_DUE_AMOUNT` (base units): the
+  fallback run's thresholds. They steer only the fallback: a run that follows
+  an acceptance settles every ready pair, and while settlement is held they
+  are ignored. No setting restores the earlier policy of settling at 5 XLM or
+  after 6 hours.
+- To stop settlement and acceptance altogether, unset `SETTLEMENT_ENABLED`.
+
+Log codes: `TAB_SETTLER_LAG` (oldest unsettled receipt over 5 minutes, again
+over 1 hour; about once an hour while settlement is held),
 `TAB_SETTLER_KEY_EXPIRING` (unsettled value within 2 days of a window end),
 `TAB_SETTLER_BALANCE_LOW` (settler account under 50 XLM),
+`TAB_SETTLER_PAIR_PARKED` (a confirmed settlement skipped a pair for a reason
+the settler does not handle; the fallback puts it back an hour later, at most
+6 times; `tabSettlement:parkedPairs` shows the count and the oldest),
 `TAB_SETTLER_REJECTED` and `TAB_SETTLER_RUN_FAILED`.
 
 Operator functions: `tabs:sweepUnpaid` runs the `UNPAID` sweep on its own, and
 `tabs:voidResetEpoch` marks a closed epoch's unsettled receipts `VOID_RESET`
 after a testnet reset.
+
+**Automatic collectible.** The `mint eligible collectibles` cron runs
+`nftAutoMint:run` every minute. It mints an article's NFT on testnet when the
+article's direct tips plus its settled tab tips reach the NFT contract's
+threshold ([section 6.3](architecture/v2/06-app-integration.md#automatic-collectible)).
+Its Convex variables:
+
+- `NFT_AUTO_MINT_ENABLED`: only the exact text `true` turns it on, with no
+  spaces. Without it a run reads no other setting and writes nothing, and a
+  stored envelope is not sent. When it is removed during a run, an envelope that
+  was already sent can still land for up to 60 seconds.
+- `NFT_MINTER_SECRET`: the Stellar secret of the account that holds the NFT
+  contract's `attester` role. Read only after the switch, the testnet guard and
+  the contract IDs pass. It must have no other signing role: a run compares it
+  with the Tab's settler and acceptor lists and with `TAB_SETTLER_SECRET`,
+  `TAB_ACCEPTOR_SECRET`, `SPONSOR_SECRET`, `SPONSOR_PUBLIC_KEY`,
+  `PRACTICE_TREASURY_SECRET` and `PRACTICE_TREASURY_PUBLIC_KEY`, and refuses. A
+  value there that is no key stops the run too. Its balance is the cap on mint
+  fees. Never committed.
+
+Change a setting of the worker in this order. This includes the NFT contract's
+threshold and its token.
+
+1. Turn the switch off: remove `NFT_AUTO_MINT_ENABLED`. From then on no new run
+   takes the lease.
+2. Wait until no run is going. In the Convex dashboard, open the table
+   `chainLeases` and find the row whose `name` is `minter`. No run is going when
+   there is no such row, or when its `expiresAt` is in the past. `expiresAt` is a
+   time in milliseconds, and a run that ends sets it to `0`. To compare,
+   `node -p 'Date.now()'` prints the time now in the same unit. The wait is at
+   most 5 minutes.
+3. Before a change of `CHAIN_EPOCH`, a contract ID or the minter key, also wait
+   until every stored envelope is final or past its time bound (60 seconds). A
+   new Tab contract needs a new `CHAIN_EPOCH`.
+4. Change the setting. Then turn the switch on again.
+
+One minute, the interval of the cron, is not enough for step 2: a run may start
+checks of articles for up to 2 minutes, and its lease lasts 5 minutes. A run also
+reads every setting again before it signs, stores or sends, and stops the envelope
+when one has changed. That is a second line of defence and does not replace these
+steps.
+
+Log codes: `NFT_MINTER_LOW` (under 1.5 XLM: nothing is signed, tried again
+every 10 minutes), `NFT_MINTER_KEY_SHARED`, `NFT_AUTO_MINT_TOKEN_MISMATCH` (the
+Tab holds another token than the threshold counts; no article is checked),
+`NFT_AUTO_MINT_TRANSACTION_FAILED` with the hash (a ledger shows the mint as
+failed; the article is checked again after 10 minutes),
+`NFT_AUTO_MINT_CHECK_FAILED` (one article could not be summed; the others go on),
+`NFT_AUTO_MINT_EVENT_MISSING` (a mint of any chain epoch is on chain and its event
+has not arrived after one hour; written once, and nothing is signed again; look at
+the indexer)
+and `NFT_AUTO_MINT_HELD` with a `reason`. `NFT_MINTER_KEY_SHARED` and
+`NFT_AUTO_MINT_TOKEN_MISMATCH` are written once when the problem begins, not on
+each run. The reasons `restore_required` and
+`fee_ceiling` are tried again every 10 minutes. `attester_missing`,
+`wrong_token`, `invalid_tab_total`, `attempts_exhausted` (three authorized
+envelopes and no mint), `unconfirmed` and
+`sum_bound` stay until an operator looks; an indexed mint closes any of them.
 
 ## Checks and browser tests
 
@@ -370,14 +464,6 @@ real Convex Auth on the anonymous local backend `anonymous-agent`: it starts the
 backend, sets a new signing key, builds and serves the app, and creates its own
 account. It refuses a checkout whose `.env.local` selects another deployment,
 because `convex dev` rewrites that file. CI runs it as `Playwright (local auth)`.
-`scripts/ci/generated-api-modules.test.ts` (in `test:unit`) checks that
-`convex/_generated/api.d.ts` lists every module under `convex/`, with no
-deployment. It restates two rules of the installed convex version, which
-modules code generation lists and how it names them, and it is pinned to
-the version it read them from. The pin is deliberate: after any convex
-upgrade, a patch release included, the test fails until the two rules are
-read again. Its message names the two functions to read and the values to
-update together; treat the failure as that task, not as a broken test.
 `bun run test:contracts` runs `cargo test` for the contract workspace. Each crate pins its
 Rust toolchain (1.94.1) and the `wasm32v1-none` target in `rust-toolchain.toml`;
 build a contract with `cargo build --locked --target wasm32v1-none --release`
@@ -391,22 +477,6 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:3000 bunx playwright test e2e/site-chrome.s
 Install Playwright's Chromium browser if the runner requests it. See
 [playwright.config.ts](../playwright.config.ts) for defaults and
 [behavioral QA](workflow/qa-checklist.md) for evidence requirements.
-
-The console test command runs both the live public-page console suite and all
-seven article selection regressions:
-
-```bash
-PLAYWRIGHT_BASE_URL=http://127.0.0.1:3000 bun run test:e2e:eng-224
-```
-
-Start a production build (`bun run build`, then `bun run start`) at the selected
-URL first; development-mode console messages intentionally fail the live suite.
-Neither suite requires sign-in credentials. The selection regressions use
-isolated DOM fixtures and can also run without an app server or backend:
-
-```bash
-bunx playwright test e2e/article-console-selection.spec.ts
-```
 
 Signed-in navigation coverage lives in `e2e/account-navigation.spec.ts`. Run it
 against a frontend configured for a **development** Convex deployment, using a

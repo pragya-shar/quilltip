@@ -1,46 +1,42 @@
+import { readdirSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
 // Plain unit tests for lib/ helpers and tooling that need no Convex runtime.
+//
+// One rule, so no package edits this file: every `scripts/<dir>/*.test.ts`
+// (and `*.test.tsx`, for suites that render components)
+// runs here, unless `scripts/<dir>` has a Vitest config of its own
+// (`*.config.mts`): those suites need the Convex or edge runtime, a local
+// network or a security setup, and run through their own script in
+// package.json. A package's tests go in `scripts/<package>/`.
+
+const scripts = path.dirname(fileURLToPath(import.meta.url))
+
+/** Directories under scripts/ with tests and no config of their own. */
+export function unitTestDirs(root = scripts): string[] {
+  return readdirSync(root)
+    .filter((name) => statSync(path.join(root, name)).isDirectory())
+    .filter((name) => {
+      const files = readdirSync(path.join(root, name))
+      return (
+        files.some((file) => /\.test\.tsx?$/.test(file)) &&
+        !files.some((file) => file.endsWith('.config.mts'))
+      )
+    })
+    .sort()
+}
+
 export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
     environment: 'node',
     include: [
-      'scripts/network/*.test.ts',
-      'scripts/profile/*.test.ts',
-      // Protected-route auth gate (lib/auth/sessionConfirmation).
-      'scripts/auth/*.test.ts',
-      // The sign-in suite's runner: start-up and stop (scripts/auth-e2e/run.ts).
-      'scripts/auth-e2e/*.test.ts',
-      'scripts/health/*.test.ts',
-      'scripts/wallet/*.test.ts',
-      'scripts/stellar/*.test.ts',
-      // v2 tip flow state, basket and amount rules (lib/tip/v2).
-      'scripts/tip-flow/*.test.ts',
-      // The other scripts/chain suites run in the edge runtime (test:chain).
+      ...unitTestDirs().map((dir) => `scripts/${dir}/*.test.{ts,tsx}`),
+      // The one scripts/chain suite that needs no edge runtime; the others
+      // run in it (test:chain).
       'scripts/chain/canonical-article.test.ts',
-      'scripts/pr-hygiene/*.test.ts',
-      'scripts/brand/*.test.ts',
-      // The CI fixture shards against the fixture suite list.
-      'scripts/ci/*.test.ts',
-      'scripts/contracts/*.test.ts',
-      'scripts/perf/*.test.ts',
-      'scripts/payments/*.test.ts',
-      'scripts/nft/*.test.ts',
-      // The article storage status panel (components/articles/ArweaveStatus).
-      'scripts/storage/*.test.ts',
-      // Browser tab modules over fake-indexeddb and Node WebCrypto.
-      'scripts/tab/*.test.ts',
-      // Tab screens: flows and state models (lib/tab-ui).
-      'scripts/tab-ui/*.test.ts',
-      // Dialog focus: where focus returns on close (components/ui).
-      'scripts/ui/*.test.ts',
-      // Article content: links, embeds and images in the readers (happy-dom).
-      'scripts/article-content/*.test.{ts,tsx}',
-      // Convex default-runtime code bundled as Convex bundles it.
-      'scripts/convex-runtime/*.test.ts',
-      // Browse ranking (#818): the pure ranking and the comparison script.
-      'scripts/ranking/*.test.ts',
     ],
   },
 })

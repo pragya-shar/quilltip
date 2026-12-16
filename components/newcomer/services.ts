@@ -1,0 +1,328 @@
+import { hasWebAuthn } from '@/lib/passkey/support'
+
+/**
+ * What the first-tip sheet needs from the pieces under it. Each part has
+ * one owner; the sheet calls these and never reaches past them:
+ * - the passkey and the account: the passkey account and sign-in package;
+ * - the gift (practice money with this browser's key): the gift and
+ *   sponsor package;
+ * - this browser's device key: the money layer's key store.
+ *
+ * `prepare()` runs when the sheet opens, so the tap that creates the
+ * passkey awaits nothing of ours before the system prompt (Safari keeps the
+ * tap's permission only for the call it makes at once). No passkey signs
+ * a balance call here: the gift needs only the passkey's creation.
+ */
+
+/** Never decided from the platform-authenticator check: Safari says no
+ * and makes passkeys anyway. */
+export type PasskeySupport = 'yes' | 'in-app' | 'no'
+
+/** 'grant': the gift registers this browser's key; one prompt. 'none':
+ * no first tip with a passkey now; no reason is given, and the sheet asks
+ * for no passkey. */
+export type GiftMode = 'grant' | 'none'
+
+export type Money = { cents: number; display: string; short?: string }
+
+export type Prepared = {
+  /** Opaque to the sheet: what `createPasskey` needs at the tap. */
+  create: unknown
+  mode: GiftMode
+  /** The practice money a new account gets ("$5"). */
+  gift: Money
+  /** The per-tip limit (the money layer's, from the server). A first tip
+   * is at most the smaller of this and the gift. */
+  perTip: Money
+  /** Whether this browser can hold a device key that script cannot read
+   * (the money layer's own check). 'no': this tip needs a wallet, and the
+   * sheet says so before any passkey. Absent means 'yes'. */
+  keys?: 'yes' | 'no'
+  /** A passkey made in this tab whose answer was lost (kept across a
+   * reload): no new passkey; the sheet offers the sign-in with this one. */
+  lost?: CreatedPasskey
+}
+
+/** Opaque to the sheet: what `openAccount` needs. */
+export type CreatedPasskey = { readonly passkey: unknown }
+
+/** Opaque to the sheet: the signed-in passkey account. No address: it
+ * may change until the account is deployed, and the grant finds the
+ * account on the server. */
+export type OpenedAccount = {
+  readonly account: unknown
+  /** The user the account signed in as: the bar sends this tip only from
+   * that user's session. */
+  readonly user?: string
+}
+
+export type DeviceKey = { publicKey: string; extractable: boolean }
+
+/** See `NewcomerServices.grantWatch`. */
+export type GrantWatch = {
+  mark(): void
+  changed(signal: AbortSignal): Promise<void>
+  close(): void
+}
+
+/** Why the gift was refused. 'elsewhere': this account's practice money
+ * is already on another browser (its key is not this one's).
+ * 'phones-today': practice money already went to two new phones today. */
+export type GiftRefusal =
+  /** The practice treasury is low (no day is named: it refills on no
+   * schedule the reader sees). */
+  | 'empty'
+  /** The account's deploy failed with no retry left. */
+  | 'account-failed'
+  /** The account's deploy costs more than Quilltip pays: it did not open. */
+  | 'account-fee'
+  /** The gift's transaction costs more than Quilltip pays; nothing was
+   * sent. */
+  | 'fee'
+  | 'key-unprotected'
+  /** Practice money does not go to this account (after a proven conflict
+   * moved it, for an account the sheet made). Final. */
+  | 'not-passkey'
+  /** The session is older than the grant allows: a passkey sign-in, then
+   * the grant once more. */
+  | 'sign-in-again'
+  /** Practice money could not be checked this time (an earlier grant of
+   * this account is still being settled): Try again. */
+  | 'retry-later'
+  /** Any other definite refusal of the grant (the server answered, and
+   * nothing was sent): never asked again on its own. */
+  | 'refused'
+  | 'run-out'
+  | 'had-today'
+  | 'phones-today'
+  | 'network'
+  | 'paused'
+  | 'elsewhere'
+  | 'rate-limited'
+  | 'price'
+  /** Practice money is not for this account (an earlier grant of it was
+   * closed): final. */
+  | 'account-in-use'
+  /** Practice money could not be checked this time: Try again. */
+  | 'retry-later'
+
+export type GiftResult =
+  | { ok: true }
+  /** Sent and not yet confirmed: keep waiting, and ask again.
+   * `account`: the server last said the account is not open yet. */
+  | { ok: 'pending'; account?: 'not-open' }
+  | { ok: false; reason: GiftRefusal }
+
+/** The gift's key for this browser: 'none' when the account has no
+ * unspent practice money, so no key was registered. */
+export type GiftKeyResult = GiftResult | { ok: 'none' }
+
+/** Thrown by the services, with what happened. */
+export type NewcomerFailure =
+  | 'cancelled' // the reader closed the system sheet: their choice
+  | 'unsupported' // this browser cannot make a passkey after all
+  | 'exists' // a passkey for this account is already on the device
+  | 'expired' // the prepared challenge ran out
+  | 'network' // no answer: the outcome is unknown
+  | 'second-tab' // another tab is already making this account
+  | 'accounts-paused' // new accounts are paused on the server
+  | 'not-recognized' // signInWithPasskey: the account never opened
+  /** signInWithPasskey: its challenge is not here yet, so no prompt
+   * opened; nothing changed, and the next tap opens it. */
+  | 'not-ready'
+  /** No passkey now, before the prompt: `busy` says which limit. */
+  | 'busy'
+  /** After the prompt: a passkey was saved and no account was made (this
+   * network's account limit). Final for this passkey. */
+  | 'network-full'
+  /** signInWithPasskey: no account yet while a late answer may still make
+   * it; try again at `retryAt`. */
+  | 'not-yet'
+  /** signInWithPasskey: the account exists, with a passkey that is not on
+   * this device. */
+  | 'account-elsewhere'
+  /** Before the prompt: another account's session signed this page out,
+   * and it was not loaded again. No passkey is made here. */
+  | 'page-retired'
+  | 'failed' // anything else
+
+/** Which limit made `busy`: this network's accounts, this network's
+ * requests, or everyone's. */
+export type BusyCause = 'network' | 'requests' | 'shared'
+
+export class NewcomerError extends Error {
+  constructor(
+    readonly kind: NewcomerFailure,
+    cause?: unknown,
+    /** `busy`: which limit; `not-yet`: when to try again (ms). */
+    readonly detail: { busy?: BusyCause; retryAt?: number } = {}
+  ) {
+    super(kind, cause === undefined ? undefined : { cause })
+    this.name = 'NewcomerError'
+  }
+}
+
+export interface NewcomerServices extends PracticeKeyServices {
+  support(): PasskeySupport
+  /** A line was chosen: the offer's plain reads (queries), for the next
+   * `prepare()`, made once the services can reach the server (until then
+   * they wait). No challenge is asked for and nothing is kept on the
+   * server, so no rate budget is spent. Optional. */
+  warm?(): void
+  /** When the sheet opens: the offer, then the registration's challenge. */
+  prepare(): Promise<Prepared>
+  /** Whether a first tip with a passkey is available, as it changes (a
+   * live query). Optional: without it, the answer from `prepare` holds. */
+  watchAvailable?(onChange: (available: boolean) => void): () => void
+  /** Called inside the tap, at once: the system prompt is its first await.
+   * Resolves once a passkey exists, also when the answer to its
+   * registration was lost: openAccount then rejects 'network', and the
+   * flow signs in with this passkey. Never 'network' once a passkey
+   * exists: a later press would make no new passkey. */
+  createPasskey(prepared: Prepared['create']): Promise<CreatedPasskey>
+  /** XLM's price in USD at a press that can lead to a handed tip (the
+   * passkey press, a signed-in start, Try again), read at once; null when
+   * it cannot be read. The bar's send is judged against it, and a tip
+   * with none is never handed. */
+  notePress(): Promise<number | null>
+  /** Sends the registration once and signs the new account in (the
+   * payments store binds to its session); asks for the deploy without
+   * waiting for it. The flow keeps one call in flight. 'network' means the
+   * outcome is unknown: the account may exist. After one 'network', Try
+   * again calls it once more: the same answer, sent again while its
+   * challenge lasts ('expired' when it does not), with no prompt. */
+  openAccount(passkey: CreatedPasskey): Promise<OpenedAccount>
+  /** After an unknown outcome: a passkey sign-in with the passkey just
+   * made (one system prompt, called inside the tap). Resolves when the
+   * account exists; rejects 'not-recognized' when it never opened. The
+   * challenge offers only this passkey. The flow calls it after the
+   * registration was sent once more and still had no answer, or ran out of
+   * time. Without it, Try again then tries nothing. */
+  signInWithPasskey?(passkey: CreatedPasskey): Promise<OpenedAccount>
+  /** Whether this browser's passkey sheet can offer a nearby phone (the
+   * QR route) for a passkey that is not on this device. */
+  nearbyPhone?(): boolean
+  /** A passkey sign-in with no passkey named, so the system may offer a
+   * nearby phone: one system prompt, called inside the tap, its challenge
+   * asked for when the account was found to be elsewhere. Rejects
+   * 'not-ready' when that challenge is not here yet (no prompt opened),
+   * 'cancelled' when the system sheet was closed. */
+  signInAnyPasskey?(): Promise<OpenedAccount>
+  /** The signed-in account's own passkey (its credential id), as the server
+   * keeps it; null when it is not known. No prompt. */
+  accountPasskey?(): Promise<string | null>
+  /** Watches the reader's money state on the server (an account deployed,
+   * a grant sent or indexed) while a first grant is pending: one watch for
+   * the whole wait. `mark` takes the value seen as an ask leaves;
+   * `changed` resolves once the value differs from that mark (at once if it
+   * already does) and never while nothing changes; `close` lets it go. */
+  grantWatch?(): GrantWatch
+  /** Asks for the challenge of a sign-in bound to this passkey, so its
+   * later tap opens the prompt at once. No prompt. */
+  readySignIn?(credentialId: string): void
+  /** After the account's deploy failed with no retry left: asks the
+   * server to deploy it once more (no prompt). */
+  retryAccount?(): Promise<void>
+  /** The prepared challenge is no longer needed (the sheet closed). */
+  dispose?(prepared: Prepared['create']): void
+  /** This browser's key, from the store the money layer signs with: the
+   * same key until the first grant confirms. An extractable key is refused
+   * by the flow. */
+  deviceKey(input?: {
+    signal?: AbortSignal
+    reader?: string | null
+  }): Promise<DeviceKey>
+  /** The practice money, with this key registered for it. */
+  grantGift(input: {
+    devicePublicKey: string
+    extractable: boolean
+    /** Aborted when the run that asked ends: nothing is sent after it. */
+    signal?: AbortSignal
+    /** The reader the run is for: nothing is sent while another is
+     * signed in (or none). */
+    reader?: string | null
+    /** Called as the grant's request leaves for the server (not when an
+     * ask returns without sending: a setup that waits, another tab's). */
+    sent?: () => void
+  }): Promise<GiftResult>
+}
+
+/**
+ * A signed-in passkey reader's phone and the practice money. The grantor
+ * registers this browser's key for the unspent gift, with no prompt and no
+ * transfer: on a new phone, and when this phone's key has ended (a new
+ * device key each time). A passkey reader holds no money but practice money.
+ */
+export interface PracticeKeyServices {
+  /** No prompt: a new key on this browser for the account's unspent
+   * practice money. When this browser still holds the previous granted
+   * key, the call proves it (a renewal, which does not count as a new
+   * phone); otherwise it is a new phone. Idempotent for the same key. */
+  registerGiftKey(input?: {
+    signal?: AbortSignal
+    reader?: string | null
+    /** Only a renewal proven by the key this browser holds: never a
+     * request without that proof (a new phone is a visible step). */
+    renewOnly?: boolean
+  }): Promise<GiftKeyResult>
+  /** This browser's practice key for the signed-in account: none held,
+   * or held with its end (ms), ended or not. */
+  giftKey(): Promise<
+    | { held: false }
+    | {
+        held: true
+        endsAt: number
+        /** How long it has left, by the server's ledgers (no device clock):
+         * the live services give it. */
+        leftMs?: number
+      }
+  >
+  /** The signed-in account's id, or null. */
+  account(): string | null
+  /** Forgets this browser's practice key (sign-out). */
+  /** This browser's practice keys of the account: at sign-out, the
+   * account read last; with `reader`, only that reader's own account. */
+  forgetGiftKey(input?: { reader?: string | null }): Promise<void>
+}
+
+let installed: NewcomerServices | null = null
+let loading: Promise<NewcomerServices> | null = null
+
+/** A fixture or a test installs its own; nothing else should. */
+export function installNewcomerServices(services: NewcomerServices | null) {
+  installed = services
+  loading = null
+}
+
+/** Whether a fixture or a test installed its own services. */
+export function servicesInstalled(): boolean {
+  return installed !== null
+}
+
+/** The services: installed ones, else the live ones (loaded once). */
+export function newcomerServices(): Promise<NewcomerServices> {
+  if (installed) return Promise.resolve(installed)
+  // Only with the first tip on: the switch is a build constant, so with it
+  // off the live services (and the Convex code they use) are not built in.
+  loading ??=
+    process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+      ? import('./live/services').then((m) => m.liveServices())
+      : Promise.reject(new Error('The first tip is off in this build.'))
+  return loading
+}
+
+/** In-app browsers that cannot make a passkey (their own web views). */
+const IN_APP =
+  /\b(FBAN|FBAV|Instagram|Line\/|MicroMessenger|TikTok|musical_ly|Snapchat|LinkedInApp|Twitter|GSA\/)/i
+
+/** What this browser can do, from what it says about itself. */
+export function detectSupport(
+  scope: {
+    PublicKeyCredential?: unknown
+    navigator?: { userAgent?: string; credentials?: unknown }
+  } = globalThis as never
+): PasskeySupport {
+  const agent = scope.navigator?.userAgent ?? ''
+  if (IN_APP.test(agent)) return 'in-app'
+  return hasWebAuthn(scope) ? 'yes' : 'no'
+}

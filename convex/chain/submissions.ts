@@ -13,7 +13,7 @@
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { ConvexError, v } from 'convex/values'
 import { internal } from '../_generated/api'
-import type { Id } from '../_generated/dataModel'
+import type { Doc, Id } from '../_generated/dataModel'
 import {
   internalAction,
   internalMutation,
@@ -109,6 +109,55 @@ async function requireOwnSubmission(
 }
 
 /**
+ * Records the hash of a transaction that may land for a `PREPARED`
+ * submission (no hash yet): the submission, a registration's article row and
+ * its tip rows move to SUBMITTED, and verification is scheduled. Used by
+ * `recordSubmitted` (the client sent it) and by the fee sponsor, which
+ * records the hash before its own send (`sponsorStore.markSigned`).
+ */
+export async function markSubmitted(
+  ctx: MutationCtx,
+  submission: Doc<'chainSubmissions'>,
+  txHash: string,
+  now: number
+): Promise<void> {
+  await ctx.db.patch(submission._id, {
+    status: 'SUBMITTED',
+    txHash,
+    updatedAt: now,
+  })
+  if (submission.kind === 'register') {
+    const article = await relatedArticle(ctx, submission)
+    if (
+      article &&
+      article.lastSubmissionId === submission._id &&
+      article.status === 'PREPARED'
+    ) {
+      await ctx.db.patch(article._id, {
+        status: 'SUBMITTED',
+        txHash,
+        updatedAt: now,
+      })
+    }
+  }
+  for (const { table, row } of await loadTipRows(ctx, submission)) {
+    if (row.status !== 'PREPARED') continue
+    const patch = {
+      status: 'SUBMITTED',
+      stellarTxId: txHash,
+      verificationRequestedAt: now,
+      updatedAt: now,
+    }
+    if (table === 'tips') await ctx.db.patch(row._id as Id<'tips'>, patch)
+    else await ctx.db.patch(row._id as Id<'highlightTips'>, patch)
+  }
+  await ctx.scheduler.runAfter(0, internal.chain.submissions.verifySubmission, {
+    submissionId: submission._id,
+    attempt: 0,
+  })
+}
+
+/**
  * Client step 5: `sendTransaction` returned `PENDING` or `DUPLICATE`. Stores
  * the hash once and schedules verification. Repeating the call with the same
  * hash is a no-op; a different hash is refused.
@@ -147,45 +196,7 @@ export const recordSubmitted = mutation({
       })
     }
 
-    const now = Date.now()
-    await ctx.db.patch(submission._id, {
-      status: 'SUBMITTED',
-      txHash,
-      updatedAt: now,
-    })
-    if (submission.kind === 'register') {
-      const article = await relatedArticle(ctx, submission)
-      if (
-        article &&
-        article.lastSubmissionId === submission._id &&
-        article.status === 'PREPARED'
-      ) {
-        await ctx.db.patch(article._id, {
-          status: 'SUBMITTED',
-          txHash,
-          updatedAt: now,
-        })
-      }
-    }
-    for (const { table, row } of await loadTipRows(ctx, submission)) {
-      if (row.status !== 'PREPARED') continue
-      const patch = {
-        status: 'SUBMITTED',
-        stellarTxId: txHash,
-        verificationRequestedAt: now,
-        updatedAt: now,
-      }
-      if (table === 'tips') await ctx.db.patch(row._id as Id<'tips'>, patch)
-      else await ctx.db.patch(row._id as Id<'highlightTips'>, patch)
-    }
-    await ctx.scheduler.runAfter(
-      0,
-      internal.chain.submissions.verifySubmission,
-      {
-        submissionId: submission._id,
-        attempt: 0,
-      }
-    )
+    await markSubmitted(ctx, submission, txHash, Date.now())
     return { status: 'SUBMITTED' as const, duplicate: false }
   },
 })

@@ -1,0 +1,338 @@
+import { describe, expect, it } from 'vitest'
+import { consentFigures, keyUntil } from '@/lib/addMoney/consent'
+import { failureView } from '@/lib/addMoney/failures'
+import {
+  heldElsewhereWords,
+  balanceQuickTipsLine,
+  noKeyReviewLine,
+  capWords,
+  consentLine,
+  feeRow,
+  formatUntil,
+  networkName,
+  addedToast,
+  NOTHING_ADDED,
+  NOTHING_SET_UP,
+  QUICK_TIPS_NOT_ON,
+  noWalletLine,
+  quickTipsOnToast,
+  replacesLine,
+  signingLine,
+} from '@/lib/addMoney/words'
+import { stepFailureFromWallet } from '@/lib/addMoney/walletFailure'
+import {
+  SIGNED_FOR_ANOTHER_NETWORK,
+  WalletError,
+} from '@/lib/stellar/v2/wallet-errors'
+
+const DAY_LEDGERS = 17_280
+
+describe('the consent, from the prepared request', () => {
+  it('states the last moment tips are accepted, one day before the end, as a date and a time', () => {
+    const clock = { sequence: 1000, closedAt: Date.UTC(2026, 10, 28, 14, 20) }
+    const figures = consentFigures(
+      { validUntil: 1000 + 7 * DAY_LEDGERS, spendLimit: '865000000' },
+      clock,
+      0.12,
+      'UTC'
+    )
+    expect(figures.until).toBe('Fri 4 Dec, 14:20')
+    expect(figures.cap).toBe('86.5 XLM (≈ $10.38)')
+    expect(consentLine(figures.until, figures.cap)).toBe(
+      'Tip from your balance on this device until Fri 4 Dec, 14:20, up to 86.5 XLM (≈ $10.38), without asking your wallet each time.'
+    )
+    expect(consentLine(figures.until, figures.cap)).not.toMatch(/7 days|week/)
+  })
+
+  it('leads with Lumens, and drops the dollars with no price', () => {
+    expect(capWords('500000000', null)).toBe('50 XLM')
+    expect(capWords('500000000', 637)).toBe('50 XLM (≈ $6.37)')
+  })
+
+  it('says what the current approval allows when a new one replaces it: XLM exact for a wallet, dollars and the day for a passkey', () => {
+    const base = {
+      spendLimit: '392772977',
+      capCents: 500,
+      until: new Date(Date.UTC(2026, 11, 4, 14, 20)),
+      timeZone: 'UTC',
+    }
+    expect(replacesLine({ ...base, signer: 'wallet' })).toBe(
+      "This replaces this device's current approval, which allows up to 39.2772977 XLM (≈ $5.00) until Fri 4 Dec, 14:20."
+    )
+    expect(replacesLine({ ...base, signer: 'passkey' })).toBe(
+      "This replaces this device's current approval, which allows up to about $5.00 until Fri 4 Dec."
+    )
+    expect(replacesLine({ ...base, signer: 'passkey' })).not.toMatch(
+      /XLM|\d\d:\d\d/
+    )
+  })
+
+  it('has no date without a ledger clock', () => {
+    expect(keyUntil(5000, null)).toBeNull()
+  })
+
+  it('writes the time on a 24 hour clock', () => {
+    expect(formatUntil(new Date(Date.UTC(2026, 11, 4, 9, 5)), 'UTC')).toBe(
+      'Fri 4 Dec, 09:05'
+    )
+  })
+})
+
+describe('the line for a reader with no wallet', () => {
+  it('says what a wallet is for, and offers no passkey path while it is off', () => {
+    expect(noWalletLine(false)).toBe(
+      'A wallet holds your own testnet XLM; it is how you add money here.'
+    )
+    expect(noWalletLine(true)).toBe(
+      'A wallet holds your own testnet XLM; it is how you add money here. Practice money with a passkey needs no wallet.'
+    )
+  })
+})
+
+describe('the fee and the signing line', () => {
+  it('shows the fee in exact Lumens, to match the wallet, and dollars to the cent', () => {
+    expect(feeRow('953987', 1.21)).toBe(
+      '0.0953987 XLM (≈ $0.01), paid by your wallet'
+    )
+    expect(feeRow('4213', 0.0054)).toBe(
+      '0.0004213 XLM (≈ $0.00), paid by your wallet'
+    )
+    expect(feeRow('4213', null)).toBe('0.0004213 XLM, paid by your wallet')
+    // A passkey account's fee is paid by Quilltip's sponsor.
+    expect(feeRow('1364691', 1.7, 'quilltip')).toBe(
+      '0.1364691 XLM (≈ $0.02), paid by Quilltip'
+    )
+  })
+
+  it('names the network from the configuration', () => {
+    expect(networkName('TESTNET')).toBe('Stellar testnet')
+    expect(networkName(undefined)).toBe('Stellar testnet')
+  })
+
+  it('says what the wallet is asked, with quick tips when they are part of it', () => {
+    const line = signingLine({
+      xlm: '78.5546121 XLM',
+      dollars: '$10.00',
+      fee: '0.0004213 XLM',
+      network: 'Stellar testnet',
+      quickTips: { until: 'Fri 4 Dec, 14:20', cap: '86.5 XLM' },
+    })
+    expect(line).toBe(
+      'Approve in your wallet. It asks you to send 78.5546121 XLM ($10.00) to your Quilltip balance on Stellar testnet, and to let this device tip from it until Fri 4 Dec, 14:20, up to 86.5 XLM, plus the 0.0004213 XLM network fee.'
+    )
+  })
+})
+
+describe('wallet errors, from the existing mapping', () => {
+  it('treats declining, closing the window and no answer as the reader’s choice', () => {
+    for (const kind of ['rejected', 'cancelled', 'timeout'] as const)
+      expect(stepFailureFromWallet(new WalletError(kind, 'x'))).toEqual({
+        kind: 'cancelled',
+      })
+    expect(
+      failureView({ kind: 'cancelled' }, { balance: null, verb: 'add' })
+    ).toBeNull()
+  })
+
+  it('keeps a blocked window in the sheet, naming the wallet', () => {
+    const failure = stepFailureFromWallet(
+      new WalletError('popup-blocked', 'x', { walletId: 'albedo' })
+    )
+    expect(failure).toEqual({ kind: 'popup-blocked', wallet: 'Albedo' })
+    expect(failureView(failure, { balance: null, verb: 'add' })).toEqual({
+      body: 'Your browser blocked the Albedo window. Allow pop-ups for this site, then tap Try again. Nothing was sent.',
+      action: 'try-again',
+    })
+  })
+
+  it('tells a network refused before the prompt from a signature made for another', () => {
+    const before = stepFailureFromWallet(
+      new WalletError('wrong-network', 'x', {
+        walletPassphrase: 'Public Global Stellar Network ; September 2015',
+      })
+    )
+    expect(failureView(before, { balance: null, verb: 'add' })?.body).toBe(
+      'Switch your wallet to Testnet. It is on Mainnet. Quilltip runs on Stellar testnet only. Nothing was sent.'
+    )
+    const after = stepFailureFromWallet(
+      new WalletError('wrong-network', SIGNED_FOR_ANOTHER_NETWORK)
+    )
+    expect(failureView(after, { balance: null, verb: 'add' })?.body).toBe(
+      'Your wallet signed for another network. Switch it to Testnet, then try again. Nothing was sent.'
+    )
+  })
+
+  it('names both accounts when the wallet is on another one', () => {
+    const failure = stepFailureFromWallet(
+      new WalletError('wrong-account', 'x', {
+        expectedAddress:
+          'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSWXYZ',
+        walletAddress:
+          'GDEFDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSSTUV',
+      })
+    )
+    expect(failureView(failure, { balance: null, verb: 'add' })).toEqual({
+      body: 'Switch your wallet to GABC…WXYZ. That is the wallet linked to your Quilltip account. Your wallet is on GDEF…STUV. Switch accounts in your wallet, then connect again. Nothing was signed.',
+      action: 'connect-again',
+    })
+  })
+
+  it('says the balance is unchanged when the network did not confirm', () => {
+    expect(
+      failureView({ kind: 'failed' }, { balance: '≈ $0.40', verb: 'add' })?.body
+    ).toBe(
+      'This did not go through. Stellar testnet did not confirm it, and your balance is unchanged at ≈ $0.40.'
+    )
+  })
+
+  it('refuses a changed envelope and a fee above the ceiling with nothing signed or sent', () => {
+    expect(
+      failureView({ kind: 'envelope-changed' }, { balance: null, verb: 'add' })
+        ?.body
+    ).toMatch(/not sent/)
+    expect(
+      failureView(
+        {
+          kind: 'fee-too-high',
+          feeStroops: '20000000',
+          ceilingStroops: '10000000',
+        },
+        { balance: null, verb: 'add' }
+      )?.body
+    ).toBe(
+      'Stellar testnet asked for a fee of 2 XLM, above the 1 XLM this allows. Nothing was signed.'
+    )
+  })
+})
+
+describe('the toast when quick tips are on, over the tip', () => {
+  it('states the end and that no tip was sent', () => {
+    expect(quickTipsOnToast('Fri 4 Dec, 02:33')).toEqual({
+      title: 'Quick tips are on',
+      description: 'Until Fri 4 Dec, 02:33. No tip was sent.',
+    })
+  })
+})
+
+describe('the toast when money added from a tip is in', () => {
+  const toast = (state: Parameters<typeof addedToast>[1]) =>
+    addedToast('$10.00', state).description
+  it('names the amount, then quick tips, the tip it covers or not, and that no tip was sent', () => {
+    expect(
+      addedToast('$10.00', {
+        quickTips: { until: 'Fri 4 Dec, 02:33' },
+        ready: true,
+        short: null,
+      })
+    ).toEqual({
+      title: '$10.00 added',
+      description: 'Quick tips are on until Fri 4 Dec, 02:33. No tip was sent.',
+    })
+    expect(toast({ quickTips: null, ready: true, short: null })).toBe(
+      'Ready to tip. No tip was sent.'
+    )
+    expect(toast({ quickTips: null, ready: false, short: null })).toBe(
+      'No tip was sent.'
+    )
+  })
+
+  it('never says Ready to tip when the balance cannot cover the tip', () => {
+    expect(toast({ quickTips: null, ready: false, short: '$5' })).toBe(
+      'Still not enough to tip $5. No tip was sent.'
+    )
+    expect(
+      toast({
+        quickTips: { until: 'Fri 4 Dec, 02:33' },
+        ready: false,
+        short: '$5',
+      })
+    ).toBe(
+      'Quick tips are on until Fri 4 Dec, 02:33. Still not enough to tip $5. No tip was sent.'
+    )
+  })
+})
+
+describe('words after a signature', () => {
+  // "Nothing was sent" is kept for states where no transaction left the
+  // wallet (docs/design-system/payment-states.md). In this file only the
+  // two cancel sentences, said before anything is signed, may say it.
+  it('never say "nothing was sent", but for the two cancel sentences', async () => {
+    const { readFileSync } = await import('node:fs')
+    const source = readFileSync('lib/addMoney/words.ts', 'utf8')
+    expect(NOTHING_ADDED).toMatch(/nothing was sent/i)
+    expect(NOTHING_SET_UP).toMatch(/nothing was sent/i)
+    const rest = source
+      .replace(/export const NOTHING_ADDED =[^\n]*\n/, '')
+      .replace(/export const NOTHING_SET_UP =[^\n]*\n/, '')
+    expect(rest).not.toMatch(/nothing was sent/i)
+    const states: Parameters<typeof addedToast>[1][] = [
+      { quickTips: { until: 'U' }, ready: true, short: null },
+      { quickTips: null, ready: true, short: null },
+      { quickTips: null, ready: false, short: '$5' },
+      { quickTips: null, ready: false, short: null },
+    ]
+    const said = [
+      ...states.map((s) => addedToast('$10.00', s).description),
+      quickTipsOnToast('U').description,
+      QUICK_TIPS_NOT_ON,
+    ]
+    for (const line of said) {
+      expect(line).not.toMatch(/nothing was (sent|signed)/i)
+      expect(line).toMatch(/No tip was sent\.$/)
+    }
+  })
+})
+
+describe('a browser that keeps no key', () => {
+  it('names the cure for its cause: an updated browser, or a normal window', () => {
+    expect(
+      balanceQuickTipsLine({ kind: 'unavailable', cause: 'no-lock' })
+    ).toBe('This browser cannot use quick tips. An updated browser can.')
+    expect(
+      balanceQuickTipsLine({ kind: 'unavailable', cause: 'no-storage' })
+    ).toBe(
+      'This browser cannot save what quick tips need on this device. Allowing site data for Quilltip, or another browser, may fix this.'
+    )
+    expect(noKeyReviewLine('no-lock')).toBe(
+      'This browser cannot use quick tips. An updated browser can. Adding money works as usual.'
+    )
+  })
+})
+
+describe('a refusal that cannot be tried again', () => {
+  it('offers no Try again', () => {
+    expect(
+      failureView(
+        { kind: 'refused', message: 'Wait.', retry: false },
+        { balance: null, verb: 'add' }
+      )
+    ).toEqual({ body: 'Wait. Nothing was sent.', action: 'none' })
+    expect(
+      failureView(
+        { kind: 'refused', message: 'Busy.' },
+        { balance: null, verb: 'add' }
+      )
+    ).toEqual({ body: 'Busy. Nothing was sent.', action: 'try-again' })
+  })
+})
+
+describe('a quick tips setup another tab holds', () => {
+  const until = Date.UTC(2026, 10, 30, 10, 42)
+  it('says when to try again, as a time of day, then "now"', () => {
+    expect(heldElsewhereWords(until, until - 60_000, 'UTC')).toBe(
+      'Quick tips are being set up in another Quilltip tab. Finish there, or try again here after 10:42.'
+    )
+    expect(heldElsewhereWords(until, until, 'UTC')).toBe(
+      'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now.'
+    )
+  })
+
+  it('offers Try again, which opens at that time', () => {
+    expect(
+      failureView(
+        { kind: 'held-elsewhere', until },
+        { balance: null, verb: 'approve', now: until - 1 }
+      )
+    ).toMatchObject({ action: 'try-again', retryAt: until })
+  })
+})

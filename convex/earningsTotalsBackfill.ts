@@ -8,7 +8,8 @@ import {
   type DatabaseReader,
 } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
-import { receiptPaidNet, tabVoucher } from './lib/chain/tabLedger'
+import { paidPartOf, tabVoucher } from './lib/chain/tabLedger'
+import { primaryToken } from './lib/chain/tokens'
 import {
   addLifetimeTotals,
   addUnits,
@@ -99,7 +100,7 @@ async function tabRowTotals(
   )
   if (!pair) return null
   return tabPaidTotals(
-    receiptPaidNet(receipt, BigInt(pair.paidOnChain)),
+    paidPartOf(receipt, BigInt(pair.paidOnChain)),
     row.amountCents,
     BigInt(receipt.amount),
     pair.tokenContractId
@@ -143,9 +144,9 @@ async function advance(
     const unlisted = { ...r.unlistedPairNet }
     for (const tip of page.page as TipRow[]) {
       const v1 = tipRowTotals(tip)
-      if (v1) totals = addLifetimeTotals(totals, v1)
+      if (v1) totals = addLifetimeTotals(totals, v1, null)
       const tab = await tabRowTotals(db, tip)
-      if (tab) totals = addLifetimeTotals(totals, tab)
+      if (tab) totals = addLifetimeTotals(totals, tab, primaryToken())
       const address = tip.channel === 'tab' ? tip.expectedAuthorAddress : null
       if (address && !writers.includes(address)) {
         // Its pairs are read whole later, with every change so far.

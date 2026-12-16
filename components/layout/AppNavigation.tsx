@@ -138,7 +138,13 @@ export default function AppNavigation() {
           pathname={pathname}
           onClose={() => {
             setMenuOpen(false)
-            menuTriggerRef.current?.focus()
+            const trigger = menuTriggerRef.current
+            if (!trigger) return
+            // WebKit can judge whether the button takes focus from the
+            // layout before the dialog closed, and then drops the call:
+            // focus stays on the page. Reading the layout first updates it.
+            trigger.getBoundingClientRect()
+            trigger.focus()
           }}
         />
       </div>

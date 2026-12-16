@@ -1,4 +1,5 @@
 import { v } from 'convex/values'
+import { nonEditUpdatedAt } from './lib/write/deskRow'
 import { internalMutation, internalQuery } from './_generated/server'
 import { internal } from './_generated/api'
 
@@ -47,13 +48,14 @@ export const recordArweaveUpload = internalMutation({
     contentHash: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const article = await ctx.db.get(args.articleId)
     await ctx.db.patch(args.articleId, {
       arweaveTxId: args.txId,
       ...(args.contentHash ? { arweaveContentHash: args.contentHash } : {}),
       arweaveUrl: args.url,
       arweaveStatus: 'uploaded',
       arweaveTimestamp: Date.now(),
-      updatedAt: Date.now(),
+      ...nonEditUpdatedAt(article, Date.now()),
     })
 
     // Schedule verification after 10 minutes
@@ -73,10 +75,11 @@ export const recordArweaveFailure = internalMutation({
   },
   handler: async (ctx, args) => {
     const sanitizedError = sanitizeErrorMessage(args.error)
+    const article = await ctx.db.get(args.articleId)
     await ctx.db.patch(args.articleId, {
       arweaveStatus: 'failed',
       arweaveErrorMessage: sanitizedError,
-      updatedAt: Date.now(),
+      ...nonEditUpdatedAt(article, Date.now()),
     })
     // Log full error server-side for debugging, but store sanitized version
     console.error(
@@ -92,9 +95,10 @@ export const updateVerifyAttempts = internalMutation({
     attempts: v.number(),
   },
   handler: async (ctx, args) => {
+    const article = await ctx.db.get(args.articleId)
     await ctx.db.patch(args.articleId, {
       arweaveVerifyAttempts: args.attempts,
-      updatedAt: Date.now(),
+      ...nonEditUpdatedAt(article, Date.now()),
     })
   },
 })
@@ -106,9 +110,10 @@ export const updateArweaveStatus = internalMutation({
     status: v.string(),
   },
   handler: async (ctx, args) => {
+    const article = await ctx.db.get(args.articleId)
     await ctx.db.patch(args.articleId, {
       arweaveStatus: args.status,
-      updatedAt: Date.now(),
+      ...nonEditUpdatedAt(article, Date.now()),
     })
   },
 })

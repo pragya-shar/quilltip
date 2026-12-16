@@ -33,7 +33,6 @@ import type {
   TabCall,
   TabLimits,
   TabTipRow,
-  WaitingTabTip,
   WalletFunds,
 } from '../../../lib/tab-ui/types'
 import {
@@ -87,18 +86,13 @@ export type FixtureState = {
   tab: MyTab | null
   tips: TabTipRow[]
   settlementEnabled: boolean
+  /** How long settlement normally takes, as the server states it. */
+  settlementExpectedWithinMs: number
   /** `getTabSettlement.tabReady`: the settlement keys and the Tab are ready. */
   tabReady: boolean
   oldestUnsettledAt: number | null
   settleWindowEndsSoon: boolean
   earnings: MyTabEarnings | null
-  /**
-   * The writer's tab tips waiting to settle (#740), with each receipt's
-   * `_creationTime`, which orders tips accepted in the same millisecond.
-   */
-  waiting: FixtureWaitingTip[]
-  /** Every read of the waiting tips fails (a failed query keeps failing until read again). */
-  waitingFails: boolean
   claimable: string
   clock: LedgerClock
   /** How old the latest ledger read is, in ms (#671). */
@@ -162,10 +156,17 @@ export function tipLimitsFor(
 ): NonNullable<MyTab['tipLimits']> {
   const tipMax = BigInt(o.tipMax ?? TIP_MAX.toString())
   const priceUsd = o.priceUsd === undefined ? PRICE_USD : o.priceUsd
+  const acceptedToday = o.acceptedToday ?? '0'
   return {
     tipMax: tipMax.toString(),
     dailyLimit: DAILY_LIMIT.toString(),
-    acceptedToday: o.acceptedToday ?? '0',
+    // The fixture's price is fixed, so the day in cents and in XLM agree.
+    dailyLimitCents: Number(DAILY_LIMIT / STROOPS_PER_CENT),
+    acceptedToday,
+    acceptedTodayCents:
+      o.acceptedTodayCents !== undefined
+        ? o.acceptedTodayCents
+        : Number(BigInt(acceptedToday) / STROOPS_PER_CENT),
     acceptedDay: o.acceptedDay ?? utcDayOf(Date.now()),
     minTip: o.minTip === undefined ? '100000' : o.minTip,
     priceUsd,
@@ -211,12 +212,12 @@ export function baseState(scenario: string): FixtureState {
     tab: null,
     tips: [],
     settlementEnabled: true,
+    // The server's default: a run 15 s after acceptance, and a minute.
+    settlementExpectedWithinMs: 75_000,
     tabReady: true,
     oldestUnsettledAt: null,
     settleWindowEndsSoon: false,
     earnings: null,
-    waiting: [],
-    waitingFails: false,
     claimable: '0',
     clock: { sequence: LEDGER, closedAt: NOW },
     rpcDown: false,
@@ -321,54 +322,6 @@ export function tipRow(
   }
 }
 
-export type FixtureWaitingTip = WaitingTabTip & {
-  creationTime: number
-  /**
-   * From a pair that will not settle: the read counts it in its page and its
-   * `next`, but lists no row for it (#740).
-   */
-  inactive?: boolean
-}
-
-const TITLES = [
-  'The quiet economics of attention',
-  'Notes on slow reading',
-  'Why marginalia matter',
-  'A field guide to footnotes',
-  'Letters to a young editor',
-  'On the shape of paragraphs',
-]
-
-/** A waiting tab tip of the writer's (#740): newest first by `i`. */
-export function waitingTip(
-  i: number,
-  o: Partial<FixtureWaitingTip> = {}
-): FixtureWaitingTip {
-  const acceptedAt = NOW - (i + 1) * 7 * 60_000
-  return {
-    receiptId: `waiting-${i}` as WaitingTabTip['receiptId'],
-    acceptedAt,
-    creationTime: acceptedAt + 1,
-    articleTitle: TITLES[i % TITLES.length]!,
-    articleSlug: `article-${i % TITLES.length}`,
-    passage:
-      i % 4 === 1
-        ? 'The margin is where a reader argues back, and where the argument outlives the book.'
-        : null,
-    share: (BigInt(975_000) * BigInt((i % 5) + 1)).toString(),
-    state: 'settling',
-    ...o,
-  }
-}
-
-/** The writer's pending net: the sum of the waiting shares that can settle. */
-export function waitingNet(tips: readonly FixtureWaitingTip[]): string {
-  return tips
-    .filter((t) => !t.inactive)
-    .reduce((sum, t) => sum + BigInt(t.share), BigInt(0))
-    .toString()
-}
-
 export class FixtureError extends Error {
   constructor(
     readonly code: string,
@@ -397,6 +350,7 @@ export function activity(state: FixtureState): MyTabTips | null {
   if (!state.tab) return null
   return {
     settlementEnabled: state.settlementEnabled,
+    settlementExpectedWithinMs: state.settlementExpectedWithinMs,
     oldestUnsettledAt: state.oldestUnsettledAt,
     settleWindowEndsSoon: state.settleWindowEndsSoon,
     tips: [...state.tips].sort((a, b) => b.acceptedAt - a.acceptedAt),

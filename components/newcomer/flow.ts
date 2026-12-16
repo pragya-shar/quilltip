@@ -1,0 +1,1788 @@
+import type { SignInIntent } from '@/lib/auth/intent'
+import { isMoved } from '@/lib/auth/moved'
+import {
+  SLOW_AFTER_MS,
+  firstTip,
+  firstTipUnderWay,
+  firstTipWriter,
+} from '@/shell/firstTip'
+import {
+  NewcomerError,
+  type CreatedPasskey,
+  type GiftResult,
+  type NewcomerFailure,
+  type NewcomerServices,
+  type OpenedAccount,
+  type PasskeySupport,
+  type Prepared,
+} from './services'
+import { giftMark } from './giftMark'
+import { FLOW_LIMIT_MS } from './flowLimit'
+import { words, type Refusal } from './words'
+
+export type TipIntent = Extract<SignInIntent, { kind: 'tip' }>
+
+/** A neutral line under the start sheet's primary, after something
+ * stopped the first try. None is an error: nothing the reader did went
+ * wrong, and nothing was sent. */
+export type StartNote =
+  | 'cancelled'
+  | 'failed'
+  | 'exists'
+  | 'offline'
+  /** The passkey made before never reached Quilltip: a new one is needed. */
+  | 'lost'
+  /** The passkey's registration ran out of time: a new one is needed. */
+  | 'timed-out'
+  /** No passkey now, before the prompt: which limit (the primary asks
+   * again). */
+  | 'busy-network'
+  | 'busy-requests'
+  | 'busy-shared'
+  /** The sheet could not start the tip (not the network): asks again. */
+  | 'not-started'
+  /** The challenge aged out and a new one came: one more tap. */
+  | 'tap-again'
+  /** Another account's session signed this page out: no passkey here,
+   * only a full load goes on. */
+  | 'page-retired'
+
+/** What the sheet shows. */
+/** Why a sign-in is needed, besides the session's age. */
+export type SignInWhy = 'signed-out' | 'no-reader' | 'renewal' | 'back'
+
+/** A press's renewal (flow.refusedHere): the reader who pressed, the
+ * account's own passkey once looked up (`looked`), and whether its sign-in
+ * is under way. */
+type Renewal = {
+  reader: string | null
+  credential: string | null
+  looked: boolean
+  busy: boolean
+  /** Its key was asked for and the sheet closed: the next open resets it. */
+  done?: boolean
+}
+
+export type View =
+  /** The sheet opened; what the tap needs is on its way. `held`: the
+   * primary was pressed meanwhile, and that press acts when it arrives. */
+  | { name: 'preparing'; held?: true }
+  | { name: 'start'; note: StartNote | null }
+  | { name: 'unsupported'; why: Exclude<PasskeySupport, 'yes'> }
+  /** No first tip with a passkey now, known before the press: the other
+   * ways in, and no passkey asked for. 'practice': no practice money now;
+   * 'key': this browser cannot hold a device key that script cannot read. */
+  | { name: 'no-gift'; why: 'practice' | 'key' }
+  /** The system's passkey sheet is up. */
+  | { name: 'prompting' }
+  /** 'unknown': no answer, the account may exist (Try again finds out);
+   * 'expired': the registration ran out of time before the account opened;
+   * 'paused': new accounts are paused. */
+  | { name: 'account-failed'; reason: 'unknown' | 'expired' | 'paused' }
+  /** Another tab of this browser is making the account: nothing here. */
+  | { name: 'other-tab' }
+  /** This page's first tip is still opening its account (a press on
+   * another article or line): nothing is sent from this press. */
+  | { name: 'still-opening' }
+  | {
+      name: 'refused'
+      reason: Refusal
+      /** Why a sign-in is needed, when it is not the session's age: this
+       * browser was signed out, or the passkey step named no one. */
+      why?: SignInWhy
+    }
+  /** After the prompt: a passkey was saved, no account was made (this
+   * network's account limit). */
+  | { name: 'network-full' }
+  /** The sign-in with the saved passkey found no account yet while a late
+   * answer may still make it: Try again at `retryAt`, never a new passkey. */
+  | { name: 'account-wait'; retryAt: number }
+  /** The account exists with a passkey that is not on this device. */
+  | { name: 'account-elsewhere' }
+  /** Another account's session signed this page out, and its load was
+   * refused: nothing is sent from here; only a full load goes on. The
+   * saved passkey is kept for that load. */
+  | { name: 'page-retired' }
+  /** The sheet is closed; the tip bar shows the rest. */
+  | { name: 'away' }
+
+export type FlowUi = {
+  /** Opens the first-tip sheet again over the page (after a refusal). */
+  open(intent: TipIntent): void
+  close(): void
+  /** The open first-tip sheet (its stack entry's key), or null when none
+   * is open. Null from the reader's close, before its body unmounts (the
+   * sheet's exit keeps it mounted for a moment), and another key once
+   * another opening shows: a held press acts only in the sheet it was
+   * made in. */
+  shown?(): unknown
+}
+
+export type TabLock = {
+  /** False when another tab is making an account right now. */
+  take(): boolean
+  release(): void
+  /** When a sheet opens: asks for the lock if it is free, and keeps it;
+   * else waits for it while the sheet is open. */
+  prime?(): void
+  /** Told when a lock this tab waited for is now its own. */
+  onHeld?(listener: () => void): void
+  /** Lets the lock go: no first tip is under way or offered here (the
+   * reader closed the sheet before a passkey, the run ended, sign-out). */
+  drop?(): void
+}
+
+type Deps = {
+  services: NewcomerServices
+  ui: FlowUi
+  lock: TabLock
+  after?: (ms: number, run: () => void) => () => void
+  /** Marks for timing the first minute (performance.mark in a browser). */
+  mark?: (name: string) => void
+  now?: () => number
+  /** Whether the reader's last press still lets the page ask for a
+   * passkey (the browser's user activation). Read when a press held
+   * while the sheet prepared comes due. */
+  activation?: () => boolean
+  /** The user this page's session is signed in as (its token), or null:
+   * read when the account opens, so the bar sends only from that user. */
+  sessionUser?: () => string | null
+}
+
+export { FLOW_LIMIT_MS }
+
+/** How often a sent, unconfirmed grant is asked again. */
+export const PENDING_RETRY_MS = 3_000
+/** The least time between two grant asks when a change brings one
+ * forward. */
+export const CHANGE_FLOOR_MS = 500
+
+/** How long a grant with no answer is asked for before the tip ends as
+ * not sent (it never left this browser). */
+export const GRANT_ASK_LIMIT_MS = 2 * 60_000
+
+/** How often it is asked again past FLOW_LIMIT_MS. */
+export const PENDING_SLOW_RETRY_MS = 10_000
+
+/** How often a waiting flow tells the store it is still at work (well
+ * under the store's OPENING_LIMIT_MS backstop). */
+export const ALIVE_EVERY_MS = 15_000
+
+/** A prepared challenge is asked for again past this (the server keeps one
+ * for 5 minutes). */
+export const PREPARED_MAX_MS = 240_000
+
+/** A press held while the sheet prepares acts when the answer comes
+ * within this long; later, the sheet asks for one more tap. Under the
+ * 5 s the browsers keep a press's permission to ask for a passkey. */
+export const HELD_PRESS_MS = 4_000
+
+/** A sheet closed this long gives its prepared challenge back. */
+export const DISPOSE_AFTER_MS = 1_000
+
+type Listener = () => void
+
+/**
+ * A newcomer's first tip, from the sheet's open to the tip handed to the
+ * bar. One per page: the account it makes is the browser's.
+ *
+ * The rule it keeps: nothing reads as sent until the bar's controller has
+ * the server's acceptance. Every way out before that says nothing was
+ * sent.
+ */
+export function createFlow(deps: Deps) {
+  const { services, ui, lock } = deps
+  const after =
+    deps.after ??
+    ((ms: number, run: () => void) => {
+      const id = setTimeout(run, ms)
+      return () => clearTimeout(id)
+    })
+  const mark = deps.mark ?? (() => {})
+  const now = deps.now ?? (() => Date.now())
+  const activation =
+    deps.activation ??
+    (() => {
+      try {
+        return navigator.userActivation?.isActive ?? true
+      } catch {
+        return true
+      }
+    })
+
+  let view: View = { name: 'preparing' }
+  let intent: TipIntent | null = null
+  let prepared: Prepared | null = null
+  /** The run under way: its mode and gift, kept after its challenge is
+   * used (a challenge is good for one passkey only). */
+  let run: Pick<Prepared, 'mode' | 'gift' | 'perTip'> | null = null
+  let preparing: Promise<void> | null = null
+  let passkey: CreatedPasskey | null = null
+  let account: OpenedAccount | null = null
+  /** The title of the article the tip under way is for. */
+  let intentTitle: string | null = null
+  /** The pressed line's anchor, so a way to the article opens on it. */
+  let intentAnchor: string | null = null
+  /** The user the opened account signed in as (the bar's check). */
+  let accountUser: string | null = null
+  /** The one openAccount call in flight. */
+  let opening: Promise<OpenedAccount> | null = null
+  /** The last openAccount had no answer: the account may exist. */
+  let accountUnknown = false
+  /** The last openAccount said the registration ran out of time. */
+  let accountExpired = false
+  /** This passkey's registration was sent once more after no answer. */
+  let resent = false
+  /** The account's deploy was asked for once more after it failed. */
+  let accountRetried = false
+  /** The sheet is closed (dismissed, not reopened). */
+  let closed = false
+  /** A signed-in reader whose practice money never started: the start
+   * asks for the gift with no passkey. */
+  let signedInStart = false
+  /** A signed-in start from a reloaded page: the passkey that made its
+   * account, with the reader it belongs to. Its "Sign in and tip" signs in
+   * with this passkey only, and only while that reader is signed in. */
+  let signInCredential: { credentialId: string; user: string } | null = null
+  /** The credential of this signed-in start, if it is the reader's now. */
+  const ownCredential = (): string | null =>
+    signInCredential && signInCredential.user === deps.sessionUser?.()
+      ? signInCredential.credentialId
+      : null
+  let preparedAt = 0
+  /** When the primary was pressed while the sheet prepared, or null. The
+   * press belongs to one opening of the sheet (so to its one tip), and
+   * goes with it: at the close, and at the next open. */
+  let heldAt: number | null = null
+  /** The sheet the held press was made in (`ui.shown()` at the press). */
+  let heldSheet: unknown = null
+  /** The flow's own create(), for a held press that comes due. */
+  let createNow: () => void = () => {}
+  /** XLM's price at the last press that can lead to a handed tip. */
+  let runPrice: Promise<number | null> = Promise.resolve(null)
+  const notePrice = () => {
+    runPrice = services.notePress().catch(() => null)
+  }
+  let stopRefresh: (() => void) | null = null
+  let stopDispose: (() => void) | null = null
+  let stopLetGo: (() => void) | null = null
+  /** The sheet now showing this flow (`sheetShown`), if it said so. */
+  let shownSheet: object | null = null
+  let runId = 0
+  /** Ends a wait of the run under way (its watch let go at once). */
+  let runEnded: (() => void) | null = null
+  /** A new run, or none: the run under way ends here. */
+  const nextRun = () => {
+    runId += 1
+    runEnded?.()
+    runEnded = null
+  }
+  let stopTimer: (() => void) | null = null
+  let stopLimit: (() => void) | null = null
+  /** Whether the bar shows the opening wait now. */
+  let barWaiting = false
+  /** An account is being opened, not yet answered. */
+  let accountOpening = false
+  const listeners = new Set<Listener>()
+
+  const set = (next: View) => {
+    view = next
+    listeners.forEach((listener) => listener())
+  }
+  const failureOf = (error: unknown): NewcomerFailure =>
+    error instanceof NewcomerError ? error.kind : 'failed'
+  // Unique to this page: a tip a reloaded page says was not sent never
+  // shares an id with this page's own runs.
+  const pageMark = Math.random().toString(36).slice(2, 10)
+  const tipId = () => `first-tip-${pageMark}-${runId}`
+  /** The run whose tip ended in the store (the bar ended it when tipping
+   * went off there, or the run itself refused it). Kept here: a reader
+   * change that sets the store to idle never makes it writable again. */
+  let endedTip: string | null = null
+  const noteEnded = () => {
+    const state = firstTip.get()
+    if (state.phase === 'refused' && state.id === tipId()) endedTip = state.id
+  }
+  const stopEndWatch = firstTip.subscribe(noteEnded)
+  /** The bar ended this run's tip: the run goes on for the account, and
+   * writes no more of the tip. */
+  const barEnded = () => {
+    noteEnded()
+    return endedTip === tipId()
+  }
+
+  /** The bar: the tip is taken, the account is opening. */
+  const barOpening = (detail: string = words.opening) => {
+    if (!intent || barEnded()) return
+    barWaiting = true
+    firstTipWriter.set({
+      phase: 'opening',
+      id: tipId(),
+      articleId: intent.articleId,
+      passage: intent.passage,
+      amount: intent.amount,
+      detail,
+      about: {
+        amount: intent.amount.short ?? intent.amount.display,
+        writer: intent.writer,
+        title: intentTitle,
+      },
+    })
+  }
+  /** While the bar waits, the store hears that this attempt goes on, so
+   * its backstop never ends a tip whose answer may still land. */
+  const limitAfter = () => {
+    stopLimit?.()
+    const id = tipId()
+    const beat = () => {
+      stopLimit = after(ALIVE_EVERY_MS, () => {
+        if (!barWaiting || tipId() !== id) return
+        firstTipWriter.alive(id)
+        beat()
+      })
+    }
+    beat()
+  }
+  const barSlowAfter = (ms: number) => {
+    stopTimer?.()
+    stopTimer = after(ms, () => {
+      if (barWaiting) barOpening(words.slow)
+    })
+  }
+  const barRefused = () => {
+    stopTimer?.()
+    stopLimit?.()
+    barWaiting = false
+    if (!intent || barEnded()) return
+    firstTipWriter.set({
+      phase: 'refused',
+      id: tipId(),
+      articleId: intent.articleId,
+    })
+  }
+  /** The ready tip has no press price: it ends now, unsent, with nothing
+   * signed ("The tip was not sent. You were not charged."). */
+  const barUnpriced = () => {
+    stopTimer?.()
+    stopLimit?.()
+    barWaiting = false
+    if (!intent || barEnded()) return
+    firstTipWriter.set({
+      phase: 'refused',
+      id: tipId(),
+      articleId: intent.articleId,
+      notSent: true,
+      unconfirmed: true,
+      about: {
+        amount: intent.amount.short ?? intent.amount.display,
+        writer: intent.writer,
+        title: intentTitle,
+      },
+    })
+  }
+  const barReady = (priceUsd: number) => {
+    stopTimer?.()
+    stopLimit?.()
+    barWaiting = false
+    if (!intent || barEnded()) return
+    mark('qt:first-tip:ready')
+    // One wait, one set of words: "Opening your account" stays under
+    // "Sending $1" through the bar's own sending, until Sent.
+    firstTipWriter.set({
+      phase: 'ready',
+      id: tipId(),
+      articleId: intent.articleId,
+      passage: intent.passage,
+      amount: intent.amount,
+      detail: words.opening,
+      // A signed-in start's account is the session's own.
+      // The user the account opened as, or the signed-in reader who
+      // pressed: never whoever this page's session is by then.
+      account: accountUser,
+      priceUsd,
+      about: {
+        amount: intent.amount.short ?? intent.amount.display,
+        writer: intent.writer,
+        title: intentTitle,
+      },
+    })
+  }
+
+  /** Gives a prepared challenge back (the sheet closed, or it aged). */
+  const disposePrepared = () => {
+    stopRefresh?.()
+    stopRefresh = null
+    if (prepared) services.dispose?.(prepared.create)
+    prepared = null
+  }
+  /** Asked for before it ages past what the server keeps. The start is
+   * drawn again when the answer comes, or fails, so its primary always
+   * says what a press does now (a signed-in start has no offer between). */
+  const refreshLater = () => {
+    stopRefresh?.()
+    stopRefresh = after(PREPARED_MAX_MS, () => {
+      stopRefresh = null
+      if (passkey || view.name === 'prompting') return
+      disposePrepared()
+      const redraw = () => {
+        if (view.name === 'start') set({ ...view })
+      }
+      void prepare().then(redraw, redraw)
+    })
+  }
+  const prepare = (): Promise<void> => {
+    if (prepared) return Promise.resolve()
+    preparing ??= services
+      .prepare()
+      .then((answer) => {
+        // Arrived after the sheet closed: given back at once, never kept.
+        if (closed) {
+          services.dispose?.(answer.create)
+          return
+        }
+        prepared = answer
+        preparedAt = now()
+        refreshLater()
+      })
+      .finally(() => {
+        preparing = null
+      })
+    return preparing
+  }
+
+  /** Why prepare() failed, as the start sheet says it: which limit, or
+   * offline only when the network did not answer. */
+  const prepareNote = (error: unknown): StartNote => {
+    if (error instanceof NewcomerError && error.kind === 'busy')
+      return error.detail.busy === 'requests'
+        ? 'busy-requests'
+        : error.detail.busy === 'shared'
+          ? 'busy-shared'
+          : 'busy-network'
+    const kind = failureOf(error)
+    if (kind === 'page-retired') return 'page-retired'
+    return kind === 'network' ? 'offline' : 'not-started'
+  }
+
+  /** The start sheet, or what stands in for it before the press. */
+  const showStart = (note: StartNote | null) => {
+    // A passkey made before a reload whose answer was lost: never a new
+    // one; the sign-in with it finds out.
+    if (prepared?.lost && !passkey && !signedInStart) {
+      passkey = prepared.lost
+      accountUnknown = true
+      resent = true
+      set({ name: 'account-failed', reason: 'unknown' })
+      return
+    }
+    if (prepared?.keys === 'no') {
+      set({ name: 'no-gift', why: 'key' })
+      return
+    }
+    if (prepared?.mode === 'none') {
+      set({ name: 'no-gift', why: 'practice' })
+      return
+    }
+    set({ name: 'start', note })
+  }
+
+  /**
+   * The prepared answer arrived for a sheet still preparing: the start, or,
+   * for a press held meanwhile, that press, once. The press is let go if
+   * the sheet is closing (shown no more before its body unmounts), or if
+   * the start has a note to read first (why a new passkey is asked for).
+   * Late (past HELD_PRESS_MS, or the browser no longer counts the press),
+   * the start asks for one more tap. Never a second prompt: create() sends
+   * only from 'start'.
+   *
+   * Where the browser has no `navigator.userActivation`, `activation`
+   * says true and only the clock and the checks above guard the press. A
+   * press the browser no longer allows is refused by WebAuthn, and the
+   * start then says the prompt was cancelled.
+   */
+  const preparedFor = (note: StartNote | null) => {
+    if (view.name !== 'preparing') return
+    const at = heldAt
+    heldAt = null
+    showStart(note)
+    const heldIn = heldSheet
+    heldSheet = null
+    // A closed sheet holds no press: dismiss() lets it go as it sets
+    // `closed`, and create() holds none after. Another opening of the
+    // sheet does not inherit it, even before its body's open() runs.
+    if (
+      at === null ||
+      note !== null ||
+      (ui.shown && (heldIn === null || ui.shown() !== heldIn)) ||
+      current().name !== 'start'
+    )
+      return
+    if (now() - at > HELD_PRESS_MS || !activation()) {
+      set({ name: 'start', note: 'tap-again' })
+      return
+    }
+    createNow()
+  }
+  /** The view now (read again after a call that may have changed it). */
+  const current = (): View => view
+  /** The prepare failed: said on the start; a held press is let go. */
+  const notPrepared = (error: unknown) => {
+    heldAt = null
+    set({ name: 'start', note: prepareNote(error) })
+  }
+
+  /** A tip is between its press and the bar: its intent is fixed. */
+  const inFlight = () =>
+    view.name === 'prompting' ||
+    view.name === 'away' ||
+    view.name === 'still-opening'
+
+  /** The account: one call in flight, shared by every run that needs it. */
+  const openTheAccount = (): Promise<OpenedAccount> => {
+    if (account) return Promise.resolve(account)
+    opening ??= (async () => {
+      accountOpening = true
+      try {
+        const opened = await services.openAccount(passkey!)
+        accountOpened(opened)
+        return opened
+      } catch (error) {
+        const kind = failureOf(error)
+        // No answer, or a registration that ran out of time: the account may
+        // exist; Try again finds out by signing in with this passkey.
+        // No answer, a registration that ran out of time, or any failure
+        // after the answer was sent: the account may exist. The bounded
+        // path follows (one resend, then the sign-in), never a replay.
+        if (
+          kind === 'network' ||
+          kind === 'expired' ||
+          kind === 'failed' ||
+          kind === 'page-retired'
+        )
+          accountUnknown = true
+        accountExpired = kind === 'expired'
+        throw error
+      } finally {
+        accountOpening = false
+        opening = null
+      }
+    })()
+    return opening
+  }
+  /** The account exists. If the sheet already said it did not open (the
+   * 30 s end came first), it says now what is true. */
+  const accountOpened = (opened: OpenedAccount) => {
+    account = opened
+    accountUser = typeof opened.user === 'string' ? opened.user : null
+    accountUnknown = false
+    accountExpired = false
+    if (view.name === 'account-failed')
+      set({ name: 'refused', reason: 'network' })
+  }
+  /** This browser's key; a failure here is the browser's, not the
+   * network's (some private windows keep nothing). */
+  const keyOrRefuse = async (signal?: AbortSignal, reader?: string | null) => {
+    try {
+      return await services.deviceKey({ signal, reader })
+    } catch (error) {
+      // Dropped (the run ended, or its reader changed): no answer, not this
+      // browser's failure.
+      if (error instanceof NewcomerError && error.kind === 'network')
+        throw error
+      throw new NewcomerError('failed', 'device')
+    }
+  }
+  const refusalOf = (error: unknown): Refusal =>
+    error instanceof NewcomerError && error.cause === 'device'
+      ? 'device'
+      : 'network'
+
+  /**
+   * A sign-in that ended as someone other than the reader who pressed: no
+   * grant is asked and nothing is sent, the sheet says so, and nothing of
+   * the first reader's run stays (as at a sign-out): its tip ends, its
+   * practice key and mark here go, and the next open by the account now
+   * signed in starts afresh.
+   */
+  const otherAccount = (
+    reader: string | null,
+    reason: 'other-account' | 'reader-changed' = 'other-account'
+  ) => {
+    barRefused()
+    dropRun(reader)
+    set({ name: 'refused', reason })
+  }
+
+  /** Nothing of `reader`'s run stays here: their mark and keys (by their own
+   * account), the run's state, and the tab's lock. Says nothing. */
+  const dropRun = (reader: string | null) => {
+    // Only what this browser kept for that reader: their mark, and the keys
+    // of the account a call of theirs read (never the account read last,
+    // which may already be the next reader's).
+    if (reader && giftMark.had(reader)) giftMark.clear()
+    if (reader) void services.forgetGiftKey({ reader }).catch(() => {})
+    nextRun()
+    stopTimer?.()
+    stopLimit?.()
+    stopRefresh?.()
+    stopTimer = stopLimit = stopRefresh = null
+    barWaiting = false
+    if (prepared) services.dispose?.(prepared.create)
+    prepared = null
+    passkey = null
+    resent = false
+    account = null
+    accountUser = null
+    run = null
+    signedInStart = false
+    signInCredential = null
+    accountUnknown = false
+    accountExpired = false
+    lock.release()
+    lock.drop?.()
+  }
+
+  /** A press on a phone whose practice key the server no longer renews
+   * on this session: the reader who pressed, and the account's own passkey
+   * once the server has named it. One passkey sign-in, then this phone's
+   * key, never a first grant. */
+  let renewal: Renewal | null = null
+
+  /** The passkey sign-in of a renewal, then this phone's key. The renewal
+   * view stays up meanwhile, with its button loading. */
+  const confirmRenewal = () => {
+    const mine = renewal
+    if (!mine?.credential || mine.busy || !services.signInWithPasskey) return
+    const busy = (on: boolean) => {
+      mine.busy = on
+      if (renewal === mine) set({ ...view })
+    }
+    busy(true)
+    services
+      .signInWithPasskey({ passkey: { lost: mine.credential } })
+      .then(
+        async (opened) => {
+          if (renewal !== mine) return
+          // The session could not be read yet right after the sign-in:
+          // nothing is known, so nothing is said or cleared, and the same
+          // view offers the sign-in again.
+          if (!opened.user) {
+            busy(false)
+            return
+          }
+          // Signed in as someone else: nothing is asked for them here.
+          if (opened.user !== mine.reader) {
+            renewal = null
+            otherAccount(mine.reader)
+            return
+          }
+          // This phone's key for that reader: a key request, no grant.
+          const { practiceHereAfterSignIn } = await import('./practiceHere')
+          await practiceHereAfterSignIn(services).run({ user: opened.user })
+          if (renewal !== mine) return
+          // Another reader signed in meanwhile (another tab): this press
+          // ended for them, and the sheet says so.
+          if ((deps.sessionUser?.() ?? opened.user) !== mine.reader) {
+            renewal = null
+            set({ name: 'refused', reason: 'reader-changed' })
+            return
+          }
+          // Done here: the tip waits for its own press. The sheet closes on
+          // the renewal view, its button still loading; the next open
+          // starts afresh (open()).
+          mine.done = true
+          ui.close()
+        },
+        () => {
+          // No prompt, or it was closed: the same view; the next tap asks
+          // again.
+          busy(false)
+        }
+      )
+      .catch(() => busy(false))
+  }
+
+  /** No reader can be named for this run (no session here, or the
+   * passkey step named none): nothing is cleared, nothing is asked, and the
+   * sheet offers the sign-in again, saying which. */
+  const signInAgain = (why: SignInWhy) => {
+    barRefused()
+    lock.release()
+    set({ name: 'refused', reason: 'sign-in-again', why })
+  }
+
+  /** After the passkey: the account, then the gift. */
+  const runGrant = async (id: number) => {
+    const startedAt = now()
+    // The price noted at the press that started this run.
+    const pressPrice = runPrice
+    // Ended with the run, whichever way it ends: a key step or an ask
+    // still waiting then sends and writes nothing afterwards.
+    const ended = new AbortController()
+    try {
+      const opened = await openTheAccount()
+      if (id !== runId) return
+      // Signed in here, by this flow's own passkey step or sign-in: a reload
+      // from now speaks only to this run's own reader (never to a session
+      // another tab made), and knows the account's passkey.
+      const runUser =
+        typeof opened.user === 'string'
+          ? opened.user
+          : signedInStart
+            ? accountUser
+            : null
+      const credential =
+        passkey &&
+        typeof opened.account === 'string' &&
+        opened.account !== 'passkey'
+          ? opened.account
+          : signInCredential?.user === runUser
+            ? signInCredential?.credentialId
+            : undefined
+      if (runUser) firstTipWriter.accountOpened?.(tipId(), runUser, credential)
+      // The reader this whole run is for, taken once: every key step and
+      // ask of the run acts only for this reader, and the run ends as
+      // another account's the moment someone else is signed in here.
+      // Only the run's own: never whoever is signed in when it runs.
+      const runReader = runUser
+      // Whether this run may go on: its reader still the one signed in here.
+      // (The page always reads its session; a flow given no way to read it
+      // has the services' own reader check only.)
+      const readerGone = (): boolean => {
+        if (!deps.sessionUser) return false
+        const now = deps.sessionUser() ?? null
+        if (runReader && now === runReader) return false
+        // No reader for the run, or no session here: sign in again, with
+        // nothing cleared. Another reader: theirs is never touched.
+        if (!runReader) signInAgain('no-reader')
+        else if (!now) signInAgain('signed-out')
+        else otherAccount(runReader, 'reader-changed')
+        return true
+      }
+      // The key step reads the account over the connection: bounded as the
+      // grant's asks are. No answer in time ends the run not sent, with Try
+      // again (nothing was asked for).
+      if (readerGone()) return
+      const keyAsked = keyOrRefuse(ended.signal, runReader)
+      const key = await Promise.race([
+        keyAsked,
+        new Promise<null>((resolve) => {
+          const stop = after(GRANT_ASK_LIMIT_MS + 1, () => resolve(null))
+          void keyAsked.then(
+            () => stop?.(),
+            () => stop?.()
+          )
+        }),
+      ])
+      if (id !== runId) return
+      if (key === null) {
+        lock.release()
+        barRefused()
+        set({ name: 'refused', reason: 'unanswered' })
+        ui.open(intent!)
+        return
+      }
+      // A key that script can read is not offered for the gift.
+      if (key.extractable) throw new NewcomerError('failed', 'device')
+      // No answer is not a refusal: the grant may have landed. It is asked
+      // again with the same key (the server answers the same grant).
+      // What the server last said of the account, kept over an ask that had
+      // no answer.
+      let notOpen = false
+      const askGift = (): Promise<GiftResult> => {
+        const asked = services
+          .grantGift({
+            devicePublicKey: key.publicKey,
+            extractable: key.extractable,
+            signal: ended.signal,
+            reader: runReader,
+            // Its request left: a reload, or a second tab, from now knows
+            // its practice money may land. An ask that returned without
+            // sending notes nothing.
+            sent: () => firstTipWriter.grantAsked?.(tipId()),
+          })
+          .then((answer) => {
+            if (answer.ok === 'pending') notOpen = answer.account === 'not-open'
+            return answer
+          })
+          .catch((error: unknown): GiftResult => {
+            // This browser cannot keep the key: that is known, not late.
+            if (refusalOf(error) === 'device') throw error
+            // A definite answer before the tip was sent: not sent.
+            if (failureOf(error) === 'accounts-paused')
+              return { ok: false, reason: 'paused' }
+            // No answer: the grant may have landed; asked again.
+            return { ok: 'pending' }
+          })
+        // An answer held open (the connection up, no reply) is waited for
+        // only until the ask's limit: then it counts as no answer, and the
+        // wait ends with Try again. The server answers that same grant
+        // whenever it is asked again.
+        const left = Math.max(0, startedAt + GRANT_ASK_LIMIT_MS - now())
+        return Promise.race([
+          asked,
+          new Promise<GiftResult>((resolve) => {
+            const stop = after(left + 1, () => resolve({ ok: 'pending' }))
+            void asked.then(
+              () => stop?.(),
+              () => stop?.()
+            )
+          }),
+        ])
+      }
+      if (readerGone()) return
+      // The reader's money state, watched for the whole wait (one watch),
+      // and let go when the run ends.
+      const watch = services.grantWatch?.() ?? null
+      ended.signal.addEventListener('abort', () => watch?.close())
+      // Each ask marks what the watch sees as it leaves: a change after
+      // that, even during the ask, brings the next ask forward.
+      let askedAt = now()
+      watch?.mark()
+      let gift = await askGift()
+      // Sent, not yet confirmed: the bar keeps waiting, and the grant is
+      // asked again until the server answers, less often past the limit.
+      let unanswered = false
+      while (gift.ok === 'pending') {
+        if (id !== runId) return
+        // Asked long enough: the bar never sent this tip, so "not sent" is
+        // true; Try again asks once more for the same grant, with the same
+        // key (the services' deviceKey reuses the key it was sent with).
+        if (now() - startedAt > GRANT_ASK_LIMIT_MS) {
+          unanswered = true
+          break
+        }
+        if (barWaiting) barOpening(words.slow)
+        const wait =
+          now() - startedAt < FLOW_LIMIT_MS
+            ? PENDING_RETRY_MS
+            : PENDING_SLOW_RETRY_MS
+        // Asked again at the next tick, or as soon as the reader's money
+        // state changes on the server (the grant may answer then), but not
+        // sooner than CHANGE_FLOOR_MS after the last ask; and at once, with
+        // nothing asked, when the run ends.
+        await new Promise<void>((resolve) => {
+          const done = new AbortController()
+          let stopTick: (() => void) | null | undefined = null
+          let stopFloor: (() => void) | null | undefined = null
+          const go = () => {
+            if (done.signal.aborted) return
+            done.abort()
+            stopTick?.()
+            stopFloor?.()
+            if (runEnded === go) runEnded = null
+            resolve()
+          }
+          runEnded = go
+          stopTick = after(wait, go)
+          void watch?.changed(done.signal).then(() => {
+            const left = askedAt + CHANGE_FLOOR_MS - now()
+            if (left > 0) stopFloor = after(left, go)
+            else go()
+          })
+        })
+        if (id !== runId) return
+        // Another reader signed in meanwhile (another tab): this run's
+        // grant is never asked under their session.
+        if (readerGone()) return
+        askedAt = now()
+        watch?.mark()
+        gift = await askGift()
+      }
+      if (id !== runId) return
+      if (gift.ok === true) {
+        // This browser now holds the practice money's key.
+        giftMark.set(runReader)
+        // The press's price goes with the tip: the bar's send is judged
+        // against it, never against the price now. With none known, the
+        // tip is never handed: not sent, not charged, the account ready.
+        const priceUsd = await pressPrice.catch(() => null)
+        // The run is over once the bar has its ready tip (or its end, which
+        // clears the reload record): only then may another tab start a
+        // first tip, so a tab loading meanwhile never reads this tab's tip
+        // as left behind.
+        const over = () => {
+          lock.release()
+          lock.drop?.()
+        }
+        if (id !== runId) return over()
+        if (!priceUsd) barUnpriced()
+        else barReady(priceUsd)
+        over()
+        return
+      }
+      lock.release()
+      barRefused()
+      const reason =
+        unanswered || gift.ok !== false
+          ? notOpen
+            ? 'not-open'
+            : 'unanswered'
+          : gift.reason
+      // A fresh sign-in is asked for: on a signed-in start its passkey's
+      // challenge is asked for now, so the sheet's sign-in opens in its tap.
+      const own = reason === 'sign-in-again' ? ownCredential() : null
+      if (own) services.readySignIn?.(own)
+      set({ name: 'refused', reason })
+      ui.open(intent!)
+    } catch (error) {
+      if (id !== runId) return
+      barRefused()
+      lock.release()
+      if (account) {
+        // Signed in; the gift had no answer, or this browser kept no key.
+        set({ name: 'refused', reason: refusalOf(error) })
+      } else if (failureOf(error) === 'page-retired') {
+        set({ name: 'page-retired' })
+      } else {
+        const kind = failureOf(error)
+        set({
+          name: 'account-failed',
+          reason:
+            kind === 'accounts-paused'
+              ? 'paused'
+              : kind === 'expired'
+                ? 'expired'
+                : 'unknown',
+        })
+      }
+      ui.open(intent!)
+    } finally {
+      ended.abort()
+    }
+  }
+
+  const api = {
+    get: () => view,
+    subscribe(listener: Listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    intent: () => intent,
+    /** The article title of the tip under way, as its press stated it. */
+    intentTitle: () => intentTitle,
+    intentAnchor: () => intentAnchor,
+    /** What the sheet shows for this press: the tip under way, if one
+     * is, else this press. The same intent is the one sent. */
+    shown: (next: TipIntent): TipIntent =>
+      // Once a passkey or a run exists, the tip is the press that made it:
+      // the sheet always names the tip Try again sends.
+      (inFlight() || passkey || run) && intent ? intent : next,
+    prepared: () => prepared,
+    /** What the sheet shows: the run under way, else what was prepared. */
+    offer: (): Pick<Prepared, 'mode' | 'gift'> | null => run ?? prepared,
+
+    /**
+     * Follows the live answer "a first tip with a passkey is available".
+     * Only a sheet waiting for its first press changes: the start sheet
+     * becomes the other ways in, and back. Returns the way to stop.
+     */
+    watch(): () => void {
+      if (!services.watchAvailable) return () => {}
+      return services.watchAvailable((available) => {
+        if (!prepared || passkey) return
+        if (available && prepared.mode === 'none') {
+          // A "none" start made no registration: one is prepared now, and
+          // the start follows its answer.
+          if (!prepared.create) {
+            prepared = null
+            void prepare().then(
+              () => {
+                if (view.name === 'no-gift') showStart(null)
+              },
+              () => {}
+            )
+            return
+          }
+          prepared = { ...prepared, mode: 'grant' }
+          if (view.name === 'no-gift') showStart(null)
+        } else if (!available && prepared.mode !== 'none') {
+          prepared = { ...prepared, mode: 'none' }
+          if (view.name === 'start') showStart(null)
+        }
+      })
+    },
+
+    /** Whether this start asks for the gift of a signed-in reader. */
+    signedInStart: () => signedInStart,
+    /** Whether "Try again" would try nothing: an expired or twice
+     * unanswered registration, and no sign-in in the services. */
+    retryEnded: () =>
+      !account &&
+      !accountOpening &&
+      (accountExpired || (accountUnknown && resent)) &&
+      !services.signInWithPasskey,
+    /** Whether "Try again" signs in first (a system prompt). Never while
+     * the first call is still in flight: Try again then waits for it. */
+    retrySignsIn: () =>
+      !account &&
+      !accountOpening &&
+      accountUnknown &&
+      (accountExpired || resent) &&
+      Boolean(passkey) &&
+      Boolean(services.signInWithPasskey),
+    /** Whether the account's one retry was spent. */
+    accountRetried: () => accountRetried,
+    /** Whether "Sign in and tip" can sign in: with this passkey, or, on a
+     * signed-in start (no passkey here), a passkey sign-in that names
+     * none. Without either, the sheet offers no sign-in. */
+    /** A press's renewal: whether its passkey was looked up and found, and
+     * whether its sign-in is under way. Null with no renewal. */
+    renewal: () =>
+      renewal
+        ? {
+            looked: renewal.looked,
+            found: Boolean(renewal.credential),
+            busy: renewal.busy,
+          }
+        : null,
+
+    canSignInAgain: () =>
+      renewal
+        ? Boolean(services.signInWithPasskey && renewal.credential)
+        : Boolean(services.signInWithPasskey) &&
+          (Boolean(passkey) ||
+            (signedInStart && !passkey && Boolean(ownCredential()))),
+
+    /**
+     * The sheet opened with this intent. `signedIn`: the reader is signed
+     * in with a passkey account whose practice money never started (the
+     * account opened, the gift did not): the same start, with no passkey.
+     */
+    open(
+      next: TipIntent,
+      options: {
+        signedIn?: boolean
+        articleTitle?: string
+        anchor?: string
+      } = {}
+    ) {
+      stopDispose?.()
+      stopLetGo?.()
+      stopDispose = stopLetGo = null
+      closed = false
+      // A new opening of the sheet never inherits a press made in another.
+      heldAt = null
+      // The other tab let go while this sheet says "another tab": this
+      // sheet offers the press again.
+      lock.onHeld?.(() => {
+        if (view.name === 'other-tab' && !closed) showStart(null)
+      })
+      // The system's sheet is up: it stays as it is.
+      if (view.name === 'prompting' || (renewal?.busy && !renewal.done)) {
+        lock.prime?.()
+        return
+      }
+      // A press's renewal view does not outlive its sheet.
+      if (renewal) {
+        renewal = null
+        view = { name: 'preparing' }
+      }
+      // A run that ended signed out elsewhere, kept for its reader: who is
+      // signed in now decides. Another reader: nothing of that run is
+      // shown to them, and their own start opens. The run's reader back:
+      // the sign-out no longer holds.
+      if (
+        view.name === 'refused' &&
+        view.reason === 'sign-in-again' &&
+        view.why === 'signed-out' &&
+        accountUser &&
+        deps.sessionUser
+      ) {
+        const now = deps.sessionUser() ?? null
+        if (now && now !== accountUser) {
+          dropRun(accountUser)
+          view = { name: 'preparing' }
+        } else if (now === accountUser)
+          set({ name: 'refused', reason: 'sign-in-again', why: 'back' })
+      }
+      // Asked for after any reset above, which lets the lock go: a lock
+      // taken before it would be dropped while this sheet shows.
+      lock.prime?.()
+      // A first tip that finished (handed to the bar): a later press starts
+      // afresh, never on the old one's state.
+      if (
+        (passkey || signedInStart) &&
+        view.name === 'away' &&
+        !accountOpening &&
+        firstTip.get().phase === 'idle'
+      ) {
+        passkey = null
+        resent = false
+        account = null
+        accountUser = null
+        run = null
+        signedInStart = false
+        accountUnknown = false
+        nextRun()
+        view = { name: 'preparing' }
+      }
+      // A tip under way keeps the line and amount captured at its press;
+      // otherwise this press is the one the sheet shows and sends.
+      // Once a passkey exists the tip is the press that made it: a press
+      // elsewhere never replaces what Try again sends.
+      if (!inFlight() && !passkey && !run) {
+        intent = next
+        intentTitle = options.articleTitle ?? null
+        intentAnchor = options.anchor ?? null
+      }
+      // A signed-in start, read again at each open while none runs: the
+      // account and its passkey are the reader's signed in now.
+      if (options.signedIn && !passkey && !run) {
+        signedInStart = true
+        account = { account: services.account() }
+        signInCredential = firstTipWriter.unaskedCredential?.() ?? null
+      }
+      // A tip under way (a passkey made, or a signed-in start pressed): one
+      // tip at a time, and no second start.
+      if (passkey || (signedInStart && run)) {
+        if (view.name === 'away') {
+          // A press elsewhere while this page's first tip opens.
+          if (accountOpening || firstTipUnderWay())
+            set({ name: 'still-opening' })
+        }
+        // An account was started: the sheet shows where it stopped.
+        return
+      }
+      const support = services.support()
+      // A signed-in start makes no passkey: support does not matter.
+      if (support !== 'yes' && !signedInStart) {
+        set({ name: 'unsupported', why: support })
+        return
+      }
+      if (prepared) {
+        showStart(view.name === 'start' ? view.note : null)
+        return
+      }
+      set({ name: 'preparing' })
+      prepare().then(() => preparedFor(null), notPrepared)
+    },
+
+    /** The most a first tip can be: the smaller of the per-tip limit and
+     * the gift, both from the server's answer. Null until it answers, or
+     * with no practice money. */
+    firstTipLimit: (): Prepared['gift'] | null => {
+      const offer = prepared
+      if (!offer || offer.mode === 'none') return null
+      return offer.perTip.cents < offer.gift.cents ? offer.perTip : offer.gift
+    },
+
+    /**
+     * A signed-out reader chose a line: the offer's plain reads are asked
+     * for (`services.warm`). They go out once the live services have joined
+     * this tab (a sheet opened here before, or a signed-in session); in a
+     * tab where none has, they go out with the press's own, and nothing is
+     * gained. No challenge is asked for here: that spends a rate budget
+     * and keeps a row on the server, so only an open asks. Never while a
+     * sheet has its offer or asks for it, with a tip under way, or with no
+     * passkey support.
+     */
+    warm() {
+      if (prepared || preparing || passkey || run) return
+      if (signedInStart || view.name !== 'preparing') return
+      if (services.support() !== 'yes') return
+      services.warm?.()
+    },
+
+    /** Whether the primary can create a passkey now. */
+    canCreate: () => Boolean(prepared) && view.name === 'start',
+
+    /**
+     * The primary on the start sheet. Call it from the tap handler,
+     * directly: it calls the system prompt before anything is awaited.
+     */
+    create() {
+      // Pressed before the answer came: taken now, and acted on when it
+      // comes (preparedFor). A second press while held adds nothing. A
+      // signed-in start is not held: its press sends the gift and the tip
+      // with no prompt, so it waits for the label its offer gives.
+      if (view.name === 'preparing') {
+        if (heldAt !== null || closed || signedInStart) return
+        heldAt = now()
+        heldSheet = ui.shown?.() ?? null
+        set({ name: 'preparing', held: true })
+        return
+      }
+      if (view.name !== 'start') return
+      // Aged past what the server keeps: ask again; no prompt this press.
+      const aged =
+        Boolean(prepared) &&
+        !signedInStart &&
+        now() - preparedAt > PREPARED_MAX_MS
+      if (aged) disposePrepared()
+      if (!prepared) {
+        // Offline at open: this press asks again; no prompt without it.
+        set({ name: 'preparing' })
+        prepare().then(
+          // This tap's permission went on the new challenge: one more tap.
+          () => preparedFor(aged ? 'tap-again' : null),
+          notPrepared
+        )
+        return
+      }
+      // Never send more than a first tip can be (the sheet says so and
+      // offers no primary; this is the guard behind it).
+      if (
+        intent &&
+        prepared.mode !== 'none' &&
+        intent.amount.cents >
+          Math.min(prepared.gift.cents, prepared.perTip.cents)
+      )
+        return
+      // No practice money now, or no key this browser can hold: the sheet
+      // offers the other ways in, and no passkey.
+      if (prepared.mode !== 'grant' || prepared.keys === 'no') return
+      if (!lock.take()) {
+        set({ name: 'other-tab' })
+        return
+      }
+      const { mode, gift, perTip } = prepared
+      mark('qt:first-tip:press')
+      if (signedInStart) {
+        // Signed in already: no passkey, only the gift, then the tip, for
+        // the reader who pressed, at the price of this press.
+        notePrice()
+        accountUser = deps.sessionUser?.() ?? null
+        run = { mode, gift, perTip }
+        nextRun()
+        set({ name: 'away' })
+        barOpening()
+        barSlowAfter(SLOW_AFTER_MS)
+        limitAfter()
+        ui.close()
+        void runGrant(runId)
+        return
+      }
+      // The system prompt: first, with nothing awaited before it.
+      const making = services.createPasskey(prepared.create)
+      // This press's price, right after its prompt started.
+      notePrice()
+      set({ name: 'prompting' })
+      // The bar's account slot and figures wait from this press.
+      firstTipWriter.pressing(true)
+      making.then(
+        (created) => {
+          passkey = created
+          resent = false
+          run = { mode, gift, perTip }
+          // Its challenge is used: the next account needs a new one.
+          stopRefresh?.()
+          stopRefresh = null
+          prepared = null
+          mark('qt:first-tip:passkey')
+          nextRun()
+          set({ name: 'away' })
+          barOpening()
+          barSlowAfter(SLOW_AFTER_MS)
+          limitAfter()
+          ui.close()
+          void runGrant(runId)
+          firstTipWriter.pressing(false)
+        },
+        (error) => {
+          lock.release()
+          firstTipWriter.pressing(false)
+          // Answered on a page that loads afresh as the new account
+          // (lib/auth/accountMove.ts): no key step, grant or tip here, and
+          // no failure to show; the load shows the account.
+          if (isMoved(error)) return
+          const kind = failureOf(error)
+          if (kind === 'unsupported') {
+            set({ name: 'unsupported', why: 'no' })
+            return
+          }
+          if (kind === 'second-tab') {
+            set({ name: 'other-tab' })
+            return
+          }
+          if (kind === 'network-full') {
+            // A passkey was saved and no account made: a new challenge for
+            // a later press, and the sheet says so.
+            prepared = null
+            set({ name: 'network-full' })
+            return
+          }
+          if (kind === 'expired') {
+            // The challenge ran out while the sheet stood open: a new one,
+            // and the reader presses again.
+            prepared = null
+            void prepare().catch(() => {})
+          }
+          const note: StartNote =
+            kind === 'cancelled' || kind === 'expired'
+              ? 'cancelled'
+              : kind === 'exists'
+                ? 'exists'
+                : kind === 'network'
+                  ? 'offline'
+                  : kind === 'page-retired'
+                    ? 'page-retired'
+                    : 'failed'
+          showStart(note)
+        }
+      )
+    },
+
+    /**
+     * A signed-in press whose practice money's key was refused here (spent,
+     * or today's is out): the same refusal as a first tip's, with its way
+     * on. Nothing of a first tip under way is touched.
+     */
+    refusedHere(
+      next: TipIntent,
+      reason: Exclude<Refusal, 'network'>,
+      /** The reader who pressed, as the press read them. */
+      pressedBy?: string | null
+    ) {
+      if (inFlight()) return
+      intent = next
+      if (reason === 'sign-in-again') {
+        const mine: Renewal = {
+          reader:
+            pressedBy === undefined
+              ? (deps.sessionUser?.() ?? null)
+              : pressedBy,
+          credential: null,
+          looked: false,
+          busy: false,
+        }
+        renewal = mine
+        set({ name: 'refused', reason, why: 'renewal' })
+        // The account's own passkey, and its challenge asked for now, so
+        // the sheet's sign-in opens in its tap. Only the pressing reader's:
+        // with another session here now, none is named.
+        const found = (credential: string | null) => {
+          if (renewal !== mine) return
+          // Another reader signed in before the answer (another tab): the
+          // press was theirs no longer.
+          const now = deps.sessionUser?.() ?? null
+          if (now && mine.reader && now !== mine.reader) {
+            renewal = null
+            set({ name: 'refused', reason: 'reader-changed' })
+            return
+          }
+          const theirs =
+            credential && (deps.sessionUser?.() ?? null) === mine.reader
+          mine.credential = theirs ? credential : null
+          mine.looked = true
+          if (theirs) services.readySignIn?.(credential)
+          set({ name: 'refused', reason, why: 'renewal' })
+        }
+        if (!services.accountPasskey) found(null)
+        else
+          void services
+            .accountPasskey()
+            .then(found)
+            .catch(() => found(null))
+        return
+      }
+      renewal = null
+      set({ name: 'refused', reason })
+    },
+
+    /**
+     * "Try again" after the account or the gift did not come through. Call
+     * it from the tap handler, directly: after an unknown outcome it may
+     * call the system prompt (a passkey sign-in), first. It never makes a
+     * second passkey for the same try.
+     */
+    retry() {
+      // A renewal's sign-in: the account's own passkey, then the key.
+      if (
+        renewal &&
+        view.name === 'refused' &&
+        view.reason === 'sign-in-again' &&
+        view.why === 'renewal'
+      ) {
+        confirmRenewal()
+        return
+      }
+      // Signed in as another account: that screen offers nothing to retry.
+      if (
+        view.name === 'refused' &&
+        (view.reason === 'other-account' || view.reason === 'reader-changed')
+      )
+        return
+      // Another reader signed in since this tip's reader pressed (another
+      // tab): Try again asks nothing under their session. Signed out (no
+      // one is): it goes on to the sign-in with this run's own passkey, and
+      // the run's checks judge whoever that signs in.
+      const nowReader = deps.sessionUser?.() ?? null
+      if (
+        deps.sessionUser &&
+        (run || passkey || signedInStart) &&
+        accountUser &&
+        nowReader !== accountUser
+      ) {
+        if (nowReader) {
+          otherAccount(accountUser, 'reader-changed')
+          return
+        }
+        set({ name: 'refused', reason: 'sign-in-again', why: 'signed-out' })
+      }
+      // Try again is a press of its own: its run is judged at its price.
+      notePrice()
+      if (
+        view.name !== 'account-failed' &&
+        view.name !== 'refused' &&
+        view.name !== 'account-wait' &&
+        // The system sheet was closed (or found no passkey) while the
+        // account is known: the same sign-in, with the same passkey.
+        view.name !== 'account-elsewhere'
+      )
+        return
+      if (view.name === 'account-failed' && view.reason === 'paused') return
+      // Not yet: the same sign-in, once its time has come.
+      if (view.name === 'account-wait' && now() < view.retryAt) return
+      if (!passkey && !signedInStart) return
+      if (!lock.take()) {
+        set({ name: 'other-tab' })
+        return
+      }
+      // The tip is the press that made the passkey (`shown`), which was
+      // checked against the first tip's limit at that press.
+      const go = () => {
+        nextRun()
+        set({ name: 'away' })
+        barOpening()
+        barSlowAfter(SLOW_AFTER_MS)
+        limitAfter()
+        ui.close()
+        void runGrant(runId)
+      }
+      // The account is there; the grant needs a fresh session: a sign-in
+      // with this passkey (one prompt), then the gift once more. On a
+      // signed-in start there is no passkey here: a passkey sign-in that
+      // names none (one prompt), then the gift for whoever signed in.
+      if (view.name === 'refused' && view.reason === 'sign-in-again') {
+        // On a signed-in start, the passkey that made this account (the
+        // reload record's): never another account's.
+        const own = ownCredential()
+        const signing = !services.signInWithPasskey
+          ? null
+          : passkey
+            ? services.signInWithPasskey(passkey)
+            : signedInStart && own
+              ? services.signInWithPasskey({ passkey: { lost: own } })
+              : null
+        // No way to sign in here: asking the same grant again would get the
+        // same answer, so nothing is tried.
+        if (!signing) {
+          lock.release()
+          return
+        }
+        const before = view
+        set({ name: 'prompting' })
+        const ownStart = !passkey
+        const startUser = accountUser
+        signing.then(
+          (opened) => {
+            if (ownStart) {
+              // Signed in as someone other than the reader who pressed: no
+              // grant is asked and nothing is sent, and what this browser
+              // kept for that reader goes, as at a sign-out.
+              // The session could not be read yet right after the sign-in:
+              // nothing is known, nothing was asked or sent, and the same
+              // screen offers the sign-in again.
+              if (!opened.user) {
+                lock.release()
+                set(before)
+                return
+              }
+              // Strict: a start with no reader, or another reader, counts
+              // as another account.
+              if (!startUser || opened.user !== startUser) {
+                otherAccount(startUser)
+                return
+              }
+              accountOpened(opened)
+            } else if (
+              !accountUser &&
+              account &&
+              typeof opened.user === 'string'
+            ) {
+              // The passkey step named no one: the user is this run's own
+              // passkey sign-in's, never the session's.
+              accountOpened({ ...account, user: opened.user })
+            }
+            go()
+          },
+          (error) => {
+            lock.release()
+            // No prompt opened yet: the view the reader was on, unchanged.
+            if (failureOf(error) === 'not-ready') set(before)
+            // The cause the sheet said before the prompt still holds.
+            else
+              set({
+                name: 'refused',
+                reason: 'sign-in-again',
+                ...(before.name === 'refused' && before.why
+                  ? { why: before.why }
+                  : {}),
+              })
+          }
+        )
+        return
+      }
+      // The account did not open: the server tries its deploy once more,
+      // then the gift. A second failure offers no further try.
+      if (
+        view.name === 'refused' &&
+        (view.reason === 'account-failed' || view.reason === 'account-fee')
+      ) {
+        const { reason } = view
+        if (accountRetried || !services.retryAccount) {
+          lock.release()
+          return
+        }
+        accountRetried = true
+        services.retryAccount().then(go, () => {
+          lock.release()
+          set({ name: 'refused', reason })
+        })
+        return
+      }
+      // The first call is still in flight: this try waits for it, and never
+      // signs in while it may still land.
+      if (accountOpening) {
+        go()
+        return
+      }
+      // A new passkey, with a new prompt, said so: the one before cannot
+      // open an account.
+      const startAgain = (note: StartNote) => {
+        passkey = null
+        resent = false
+        run = null
+        accountUnknown = false
+        accountExpired = false
+        disposePrepared()
+        set({ name: 'preparing' })
+        prepare().then(() => preparedFor(note), notPrepared)
+      }
+      // An expired, used or twice unanswered registration may still have
+      // opened the account: only a sign-in with this passkey can tell.
+      // Without a sign-in in the services nothing is tried, and never a new
+      // passkey, which could make a second account for one person. The
+      // services that reach readers must define signInWithPasskey.
+      if (
+        !account &&
+        (accountExpired || (accountUnknown && resent)) &&
+        !services.signInWithPasskey
+      ) {
+        lock.release()
+        return
+      }
+      // The last try had no answer while the registration still lasts:
+      // it is sent once more, with no prompt. If it never reached the
+      // server, this opens the account; if it did, the answer is unknown
+      // again and the next try signs in.
+      if (!account && accountUnknown && !accountExpired && passkey && !resent) {
+        resent = true
+        accountUnknown = false
+        go()
+        return
+      }
+      // The account may exist. A passkey sign-in with that passkey finds
+      // out (one prompt).
+      if (!account && accountUnknown && passkey && services.signInWithPasskey) {
+        const expired = accountExpired
+        const signing = services.signInWithPasskey(passkey)
+        const before = view
+        set({ name: 'prompting' })
+        signing.then(
+          (opened) => {
+            accountOpened(opened)
+            go()
+          },
+          (error) => {
+            lock.release()
+            const kind = failureOf(error)
+            // No prompt opened yet (its challenge was on its way): the view
+            // the reader was on, with its words, unchanged; the next tap
+            // opens the prompt.
+            if (kind === 'not-ready') {
+              set(before)
+              return
+            }
+            if (kind === 'not-recognized') {
+              // It never opened: a new passkey, with a new prompt, said so.
+              startAgain(expired ? 'timed-out' : 'lost')
+              return
+            }
+            if (kind === 'not-yet' && error instanceof NewcomerError) {
+              // A late answer may still make the account: the same sign-in
+              // later, never a new passkey.
+              set({
+                name: 'account-wait',
+                retryAt: error.detail.retryAt ?? now() + 60_000,
+              })
+              return
+            }
+            if (kind === 'account-elsewhere') {
+              set({ name: 'account-elsewhere' })
+              return
+            }
+            // Cancelled or no answer: nothing changed.
+            set({
+              name: 'account-failed',
+              reason: expired ? 'expired' : 'unknown',
+            })
+          }
+        )
+        return
+      }
+      go()
+    },
+
+    /**
+     * "Sign in with a passkey" where the account is known to be elsewhere:
+     * the system's passkey prompt at once, inside this tap, with no
+     * passkey named, so it may offer a nearby phone. Signed in, the gift
+     * and the tip go on as after Try again. Closed, or its challenge not
+     * here yet: the same view, nothing changed.
+     */
+    signInHere() {
+      if (view.name !== 'account-elsewhere' || !services.signInAnyPasskey)
+        return
+      if (!lock.take()) {
+        set({ name: 'other-tab' })
+        return
+      }
+      // The system prompt: first, with nothing awaited before it.
+      const signing = services.signInAnyPasskey()
+      const before = view
+      set({ name: 'prompting' })
+      signing.then(
+        (opened) => {
+          accountOpened(opened)
+          nextRun()
+          set({ name: 'away' })
+          barOpening()
+          barSlowAfter(SLOW_AFTER_MS)
+          limitAfter()
+          ui.close()
+          void runGrant(runId)
+        },
+        () => {
+          lock.release()
+          set(before)
+        }
+      )
+    },
+
+    /**
+     * The page's flow is let go (sign-out): its run, its timers and its
+     * lock end here, and nothing of it reaches the next person.
+     */
+    stop() {
+      // This flow's tip in the shared store ends with it: the next person's
+      // bar reads idle, with no "not sent" and no sheet for this tip.
+      const shared = firstTip.get()
+      if ('id' in shared && shared.id === tipId())
+        firstTipWriter.set({ phase: 'idle' })
+      firstTipWriter.pressing(false)
+      nextRun()
+      stopTimer?.()
+      stopLimit?.()
+      stopRefresh?.()
+      stopDispose?.()
+      stopLetGo?.()
+      stopTimer = stopLimit = stopRefresh = stopDispose = stopLetGo = null
+      stopEndWatch()
+      barWaiting = false
+      if (prepared) services.dispose?.(prepared.create)
+      prepared = null
+      passkey = null
+      resent = false
+      account = null
+      accountUser = null
+      run = null
+      signedInStart = false
+      accountUnknown = false
+      accountExpired = false
+      closed = true
+      heldAt = null
+      lock.release()
+      lock.drop?.()
+      set({ name: 'preparing' })
+    },
+
+    /** This sheet is the one showing the flow now. */
+    sheetShown(sheet: object) {
+      shownSheet = sheet
+    },
+
+    /** "Not now", or the sheet closed by the reader. A sheet that is no
+     * longer the one showing (a sheet closed and opened again, whose old
+     * body unmounts after the new one opened) closes nothing: the open
+     * sheet keeps its lock, its view and its tip. */
+    dismiss(sheet?: object) {
+      if (sheet && shownSheet && sheet !== shownSheet) return
+      // Nothing under way here (no prompt, no run): the lock goes, so
+      // another tab is not told a first tip is being set up in this one.
+      // Not at once: a remount opens the sheet again straight away.
+      const underWay =
+        view.name === 'prompting' ||
+        view.name === 'away' ||
+        view.name === 'still-opening'
+      if (!underWay) {
+        stopLetGo?.()
+        stopLetGo = after(DISPOSE_AFTER_MS, () => {
+          stopLetGo = null
+          lock.release()
+          lock.drop?.()
+        })
+      }
+      if (view.name === 'still-opening') set({ name: 'away' })
+      // The bar's refusal goes with the sheet; a press made while the
+      // sheet closes (its own "Sending") stays.
+      if (
+        (view.name === 'refused' || view.name === 'account-failed') &&
+        firstTip.get().phase === 'refused'
+      ) {
+        firstTipWriter.set({ phase: 'idle' })
+      }
+      // A renewal that finished: reset with no redraw, so this sheet closes
+      // on its view and the next one never draws it.
+      if (renewal?.done) {
+        renewal = null
+        view = { name: 'preparing' }
+      }
+      // Paused: no account was made. The next press starts fresh (and the
+      // readiness answer says whether a first tip is available then).
+      if (view.name === 'account-failed' && view.reason === 'paused') {
+        passkey = null
+        resent = false
+        account = null
+        accountUser = null
+        run = null
+        accountUnknown = false
+        accountExpired = false
+        nextRun()
+        set({ name: 'preparing' })
+      }
+      if (view.name !== 'prompting' && view.name !== 'away') closed = true
+      // Closed while a press waited for the answer: that press is let go.
+      if (closed && heldAt !== null) {
+        heldAt = null
+        if (view.name === 'preparing') set({ name: 'preparing' })
+      }
+      // Closed before the press: the prepared challenge goes back, unless
+      // the sheet opens again at once (a remount).
+      if (!passkey && closed) {
+        stopDispose?.()
+        stopDispose = after(DISPOSE_AFTER_MS, () => {
+          stopDispose = null
+          disposePrepared()
+        })
+      }
+    },
+  }
+  createNow = () => api.create()
+  return api
+}
+
+export type Flow = ReturnType<typeof createFlow>

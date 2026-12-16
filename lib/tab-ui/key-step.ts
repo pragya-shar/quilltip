@@ -49,6 +49,34 @@ export function keyAbandoned(publicKey: string): boolean {
   return abandoned.has(publicKey)
 }
 
+/**
+ * This browser's keys for `scope`, read now, within the key step's limit:
+ * for a step that starts before the page's own read of them has landed.
+ * A store that cannot be read holds no key to reuse.
+ */
+export async function localKeysWithinLimit(input: {
+  store: SessionKeyStore
+  scope: SessionKeyScope
+  limitMs?: number
+}): Promise<LocalSessionKeyInfo[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new KeyStepTimeout()),
+      input.limitMs ?? KEY_STEP_LIMIT_MS
+    )
+  })
+  try {
+    const keys = await Promise.race([
+      input.store.list(input.scope).catch(() => []),
+      limit,
+    ])
+    return keys.map((k) => k.info)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function deviceKeyWithinLimit(input: {
   store: SessionKeyStore
   scope: SessionKeyScope

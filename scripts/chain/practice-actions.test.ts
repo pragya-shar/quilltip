@@ -1,0 +1,3443 @@
+/// <reference types="vite/client" />
+/**
+ * The practice treasury's actions (convex/practice.ts) end to end against a
+ * fake RPC node: the readiness check that fails closed, the public answer,
+ * a grant's record before its send, what the client is told, and how the
+ * reconciler closes grants. Each test names the rule it proves.
+ */
+import { convexTest } from 'convex-test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+type SendMode = 'pending' | 'error' | 'throws'
+type GetMode = 'not_found' | 'success' | 'failed'
+type Union = { type: string } & Record<string, unknown>
+
+const node = vi.hoisted(() => ({
+  send: 'pending' as SendMode,
+  get: 'success' as GetMode,
+  closeTime: 0,
+  oldestCloseTime: 0,
+  balance: '2000000000',
+  grantor: true,
+  minDeposit: BigInt(10_000_000),
+  /** The Tab's grant limits; null when none are set. */
+  grantLimits: BigInt(1_000_000_000_000) as bigint | null,
+  /** One limit set apart from the others. */
+  limitOf: {} as Record<string, bigint>,
+  /** The `grant_limits` read answers an error, or throws. */
+  grantLimitsFails: null as null | 'error' | 'throw',
+  configThrows: false,
+  /** A contract error code for a grant simulation: every one, or raises only. */
+  tabRefuses: null as null | { code: number; raiseOnly?: boolean },
+  /**
+   * What the Tab's `is_granted_key(reader, 0)` answers; any other key id
+   * answers false. `nonbool` answers a number.
+   */
+  grantedKeyZero: false as boolean | 'error' | 'throw' | 'nonbool',
+  /** The key ids `is_granted_key` was asked for. */
+  grantedKeyAsks: [] as number[],
+  rpcThrows: '',
+  sent: [] as string[],
+  simulated: [] as string[],
+  calls: [] as { name: string; args: unknown[] }[],
+  ledgerReads: 0,
+  /** The resource fee a grant's simulation answers (`grant_session`, `grant_gift`). */
+  grantSimFee: 1_300_000,
+  reset() {
+    this.send = 'pending'
+    this.get = 'success'
+    this.closeTime = 0
+    this.oldestCloseTime = 0
+    this.balance = '2000000000'
+    this.grantor = true
+    this.minDeposit = BigInt(10_000_000)
+    this.grantLimits = BigInt(1_000_000_000_000)
+    this.limitOf = {}
+    this.grantLimitsFails = null
+    this.configThrows = false
+    this.tabRefuses = null
+    this.grantedKeyZero = false
+    this.grantedKeyAsks = []
+    this.rpcThrows = ''
+    this.sent = []
+    this.simulated = []
+    this.calls = []
+    this.ledgerReads = 0
+    this.grantSimFee = 1_300_000
+  },
+}))
+
+/** When on, the send's own read of the open alerts sees one; the reservation's does not. */
+const alertAtSend = vi.hoisted(() => ({ on: false }))
+/** When on, the send's signed record carries no upper time bound. */
+const noTimeBound = vi.hoisted(() => ({ on: false }))
+/** Runs right after a reservation is written, before the send's own checks. */
+/** Runs inside `practiceStore.fail`, before its own read of the row. */
+const beforeFail = vi.hoisted(() => ({
+  run: null as null | ((ctx: { db: unknown }) => Promise<void>),
+}))
+const afterReserve = vi.hoisted(() => ({
+  attempts: 0,
+  run: null as
+    | null
+    | ((ctx: {
+        db: { delete: (id: never) => Promise<void> }
+      }) => unknown | Promise<unknown>),
+}))
+vi.mock('../../convex/practiceStore', async (importOriginal) => {
+  const m = (await importOriginal()) as Record<string, unknown>
+  const { internalMutation, internalQuery } =
+    await import('../../convex/_generated/server')
+  const { v } = await import('convex/values')
+  const real = (m.alertState as { _handler: (...a: unknown[]) => unknown })
+    ._handler
+  const realReserve = (m.reserve as { _handler: (...a: unknown[]) => unknown })
+    ._handler
+  const realMarkSigned = (
+    m.markSigned as { _handler: (...a: unknown[]) => unknown }
+  )._handler
+  const realFail = (m.fail as { _handler: (...a: unknown[]) => unknown })
+    ._handler
+  return {
+    ...m,
+    fail: internalMutation({
+      handler: async (ctx, args: never) => {
+        await beforeFail.run?.(ctx as never)
+        return realFail(ctx, args) as never
+      },
+    }),
+    markSigned: internalMutation({
+      handler: async (ctx, args: { maxTime: number }) =>
+        realMarkSigned(ctx, {
+          ...args,
+          ...(noTimeBound.on ? { maxTime: 0 } : {}),
+        }) as never,
+    }),
+    reserve: internalMutation({
+      handler: async (ctx, args: never) => {
+        afterReserve.attempts++
+        const r = await realReserve(ctx, args)
+        await afterReserve.run?.(ctx as never)
+        return r as never
+      },
+    }),
+    alertState: internalQuery({
+      args: { now: v.number() },
+      handler: async (ctx, args) =>
+        alertAtSend.on
+          ? {
+              unexplained: 1,
+              unindexed: 0,
+              unexplainedEvents: ['e1'],
+              unindexedHashes: [],
+            }
+          : (real(ctx, args) as never),
+    }),
+  }
+})
+
+/** Passkey registration's switch, as `passkeys.isRegistrationOpen` answers it. */
+const registration = vi.hoisted(() => ({ open: true }))
+vi.mock('../../convex/passkeys', async (importOriginal) => ({
+  ...((await importOriginal()) as object),
+  isRegistrationOpen: () => registration.open,
+}))
+
+vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
+  const m = (await importOriginal()) as typeof import('@stellar/stellar-sdk')
+  class Server {
+    constructor(public url: string) {}
+    async getAccount(id: string) {
+      return new m.Account(id, '1')
+    }
+    async getAccountEntry() {
+      if (node.rpcThrows) throw new Error(node.rpcThrows)
+      return { balance: node.balance }
+    }
+    async getLatestLedger() {
+      node.ledgerReads += 1
+      return { sequence: 1000 }
+    }
+    async simulateTransaction(tx: { operations: { func?: unknown }[] }) {
+      const func = tx.operations[0]?.func as Union | undefined
+      const name =
+        func?.type === 'hostFunctionTypeInvokeContract'
+          ? String(
+              (func.invokeContract as { functionName: unknown }).functionName
+            )
+          : 'other'
+      node.simulated.push(name)
+      if (name === 'is_granted_key') {
+        const keyArgs = (
+          func!.invokeContract as {
+            args: import('@stellar/stellar-sdk').xdr.ScVal[]
+          }
+        ).args
+        const keyId = Number(m.scValToNative(keyArgs[1]!))
+        node.grantedKeyAsks.push(keyId)
+        if (keyId !== 0) {
+          return {
+            id: '1',
+            latestLedger: 1000,
+            events: [],
+            _parsed: true,
+            result: { retval: m.nativeToScVal(false) },
+          }
+        }
+        if (node.grantedKeyZero === 'throw') throw new Error('socket hang up')
+        if (node.grantedKeyZero === 'nonbool') {
+          return {
+            id: '1',
+            latestLedger: 1000,
+            events: [],
+            _parsed: true,
+            result: { retval: m.nativeToScVal(1, { type: 'u32' }) },
+          }
+        }
+        if (node.grantedKeyZero === 'error') {
+          return {
+            id: '1',
+            latestLedger: 1000,
+            events: [],
+            _parsed: true,
+            error: 'HostError: Error(WasmVm, MissingValue)',
+          }
+        }
+        return {
+          id: '1',
+          latestLedger: 1000,
+          events: [],
+          _parsed: true,
+          result: { retval: m.nativeToScVal(node.grantedKeyZero) },
+        }
+      }
+      if (name === 'config' && node.configThrows) {
+        throw new Error('socket hang up')
+      }
+      if (name === 'grant_limits' && node.grantLimitsFails === 'throw') {
+        throw new Error('socket hang up')
+      }
+      if (name === 'grant_limits' && node.grantLimitsFails === 'error') {
+        return {
+          id: '1',
+          latestLedger: 1000,
+          events: [],
+          _parsed: true,
+          error: 'HostError: Error(WasmVm, MissingValue)',
+        }
+      }
+      if (
+        node.tabRefuses &&
+        (name === 'grant_session' || name === 'grant_gift')
+      ) {
+        const args = (
+          func!.invokeContract as {
+            args: import('@stellar/stellar-sdk').xdr.ScVal[]
+          }
+        ).args
+        const key = name === 'grant_gift' ? m.scValToNative(args[3]!) : null
+        const raise = Array.isArray(key) && key[0] === 'Raise'
+        if (!node.tabRefuses.raiseOnly || raise) {
+          return {
+            id: '1',
+            latestLedger: 1000,
+            events: [],
+            _parsed: true,
+            error: `HostError: Error(Contract, #${node.tabRefuses.code})`,
+          }
+        }
+      }
+      if (func?.type === 'hostFunctionTypeInvokeContract') {
+        const args = (func.invokeContract as { args: unknown[] }).args
+        node.calls.push({ name, args })
+      }
+      const retval =
+        name === 'has_role'
+          ? node.grantor
+            ? m.nativeToScVal(0, { type: 'u32' })
+            : m.xdr.ScVal.scvVoid()
+          : name === 'grant_session' || name === 'grant_gift'
+            ? m.nativeToScVal(0, { type: 'u32' })
+            : name === 'grant_limits'
+              ? node.grantLimits === null
+                ? m.xdr.ScVal.scvVoid()
+                : m.xdr.ScVal.scvMap(
+                    ['daily_cap', 'key_cap', 'reader_cap'].map(
+                      (k) =>
+                        new m.xdr.ScMapEntry({
+                          key: m.xdr.ScVal.scvSymbol(k),
+                          val: m.nativeToScVal(
+                            node.limitOf[k] ?? node.grantLimits,
+                            { type: 'i128' }
+                          ),
+                        })
+                    )
+                  )
+              : name === 'config'
+                ? m.xdr.ScVal.scvMap([
+                    new m.xdr.ScMapEntry({
+                      key: m.xdr.ScVal.scvSymbol('min_deposit'),
+                      val: m.nativeToScVal(node.minDeposit, { type: 'i128' }),
+                    }),
+                  ])
+                : m.xdr.ScVal.scvVoid()
+      const fee =
+        name === 'grant_session' || name === 'grant_gift'
+          ? node.grantSimFee
+          : 1_300_000
+      return {
+        _parsed: true,
+        id: '1',
+        latestLedger: 1000,
+        events: [],
+        minResourceFee: String(fee),
+        transactionData: new m.SorobanDataBuilder().setResourceFee(BigInt(fee)),
+        result: { auth: [], retval },
+      }
+    }
+    async sendTransaction(tx: { hash(): Uint8Array }) {
+      const hash = Buffer.from(tx.hash()).toString('hex')
+      node.sent.push(hash)
+      if (node.send === 'throws') throw new Error('socket hang up')
+      return { status: node.send === 'error' ? 'ERROR' : 'PENDING', hash }
+    }
+    async getTransaction() {
+      if (node.get === 'not_found')
+        return {
+          status: 'NOT_FOUND',
+          latestLedger: 900,
+          latestLedgerCloseTime: String(node.closeTime),
+          oldestLedgerCloseTime: String(node.oldestCloseTime),
+        }
+      return {
+        status: node.get === 'success' ? 'SUCCESS' : 'FAILED',
+        ledger: 1001,
+        resultXdr: { feeCharged: 1_337_066 },
+        returnValue: m.nativeToScVal(0, { type: 'u32' }),
+      }
+    }
+  }
+  return { ...m, rpc: { ...m.rpc, Server } }
+})
+
+import { Keypair, StrKey, scValToNative, type xdr } from '@stellar/stellar-sdk'
+import { Buffer } from 'buffer'
+import schema from '../../convex/schema'
+import { api, internal } from '../../convex/_generated/api'
+import { readChainEnv } from '../../convex/lib/chain/env'
+import { renewalMessage } from '../../lib/balance/renewal'
+import { GRANT_FEE_CAP, practiceConfig } from '../../convex/practice'
+import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
+import { KEY_UNPROTECTED_MESSAGE } from '../../convex/lib/chain/keyProtection'
+
+const modules = import.meta.glob('../../convex/**/*.ts')
+const PASSPHRASE = 'Test SDF Network ; September 2015'
+const TAB = StrKey.encodeContract(Buffer.alloc(32, 21))
+const READER = StrKey.encodeContract(Buffer.alloc(32, 7))
+const DEVICE = 'ab'.repeat(32)
+type T = ReturnType<typeof convexTest>
+
+/** A throwaway key made for the test; its secret only reaches the stubbed env. */
+let treasury = Keypair.random()
+
+function env(over: Record<string, string | undefined>) {
+  const base: Record<string, string | undefined> = {
+    STELLAR_NETWORK: 'TESTNET',
+    STELLAR_RPC_URL: 'http://127.0.0.1:9',
+    PRACTICE_GRANTS_ENABLED: 'true',
+    TAB_CONTRACT_ID: TAB,
+    PRACTICE_TREASURY_PUBLIC_KEY: treasury.publicKey(),
+    PRACTICE_TREASURY_SECRET: treasury.secret(),
+    SPONSOR_ENABLED: 'true',
+    SETTLEMENT_ENABLED: 'true',
+    // No index runs here: a grant does not wait for one.
+    PRACTICE_INDEX_WAIT_MS: '0',
+    ...over,
+  }
+  for (const [k, v] of Object.entries(base)) vi.stubEnv(k, v ?? '')
+}
+
+async function setup(over: Record<string, string | undefined> = {}) {
+  node.reset()
+  treasury = Keypair.random()
+  // One setup's overrides never leak into the next.
+  vi.unstubAllEnvs()
+  env(over)
+  const t = convexTest(schema, modules)
+  const now = Date.now()
+  await t.run(async (ctx) => {
+    await ctx.db.insert('xlmPriceCache', {
+      priceUsd: 0.1273,
+      source: 'test',
+      fetchedAt: now,
+    } as never)
+  })
+  const id = await t.run((ctx) =>
+    ctx.db.insert('users', {
+      username: 'reader1',
+      email: 'reader1@example.test',
+      stellarAddress: READER,
+      stellarAddressVerifiedAt: now,
+      stellarAddressVerifiedNetwork: PASSPHRASE,
+      createdAt: now,
+      updatedAt: now,
+    })
+  )
+  // The session the reader's passkey has just made (registration).
+  const sessionId = await t.run(async (ctx) => {
+    const sid = await ctx.db.insert('authSessions', {
+      userId: id,
+      expirationTime: now + 86_400_000,
+    })
+    const made = (await ctx.db.get(sid))!._creationTime
+    await ctx.db.insert('passkeyCredentials', {
+      userId: id,
+      credentialId: 'cred-reader1',
+      publicKey: 'pk',
+      publicKeyRaw: '04'.padEnd(130, '0'),
+      userHandle: 'handle',
+      rpId: 'localhost',
+      counter: 0,
+      backupEligible: true,
+      backedUp: true,
+      aaguid: '00000000-0000-0000-0000-000000000000',
+      account: {
+        contractId: READER,
+        salt: '00'.repeat(32),
+        deployer: 'G',
+        network: PASSPHRASE,
+        stage: 'deployed',
+        attempts: 1,
+        updatedAt: made,
+      },
+      createdAt: made,
+      lastUsedAt: made,
+    })
+    // The account signs in with this passkey only.
+    await ctx.db.insert('authAccounts', {
+      userId: id,
+      provider: 'passkey',
+      providerAccountId: 'cred-reader1',
+    })
+    return sid
+  })
+  return {
+    t,
+    id,
+    sessionId,
+    as: t.withIdentity({ subject: `${id}|${sessionId}` }),
+  }
+}
+
+async function outcome(p: Promise<unknown>) {
+  try {
+    return { code: 'ALLOWED', message: '', value: await p }
+  } catch (e) {
+    const data = (e as { data?: { code?: string; message?: string } }).data
+    return {
+      code: data?.code ?? 'THROWN',
+      message: data?.message ?? String((e as Error).message),
+      value: null,
+    }
+  }
+}
+
+const first = (as: ReturnType<T['withIdentity']>) =>
+  outcome(
+    as.action(api.practice.grantFirst, {
+      extractable: false,
+      devicePublicKey: DEVICE,
+    })
+  )
+const grants = (t: T) =>
+  t.run(async (ctx) => ctx.db.query('practiceGrants').collect())
+const given = (t: T) =>
+  t.run(async (ctx) =>
+    (await ctx.db.query('practiceDays').collect()).map((d) => d.givenStroops)
+  )
+
+beforeEach(() => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => Promise.reject(new Error('no network in tests')))
+  )
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+})
+
+it('refuses an extractable or undeclared practice key before attempting a reservation', async () => {
+  const { as } = await setup()
+  const args = { devicePublicKey: DEVICE, extractable: true }
+  const before = afterReserve.attempts
+  for (const fn of [
+    api.practice.grantFirst,
+    api.practice.grantDaily,
+    api.practice.grantKey,
+  ]) {
+    expect((await outcome(as.action(fn, args))).code).toBe(
+      'TAB_KEY_UNPROTECTED'
+    )
+  }
+  expect(
+    (
+      await outcome(
+        as.action(api.practice.grantDaily, { devicePublicKey: DEVICE })
+      )
+    ).code
+  ).toBe('TAB_KEY_UNPROTECTED')
+  expect(afterReserve.attempts).toBe(before)
+})
+
+/** The reader's open Tab with an unspent practice gift. */
+async function withGift(s: Awaited<ReturnType<typeof setup>>) {
+  const chain = readChainEnv()
+  await s.t.run(async (ctx) => {
+    const user = (await ctx.db.query('users').first())!
+    await ctx.db.insert('tabAccounts', {
+      network: chain.network,
+      chainEpoch: chain.chainEpoch,
+      userId: user._id,
+      readerAddress: READER,
+      tabContractId: TAB,
+      settledSinceBalance: [],
+      confirmedBalance: '50000000',
+      gift: '50000000',
+      outstanding: '0',
+      acceptedToday: '0',
+      acceptedDay: '2026-11-27',
+      status: 'OPEN',
+      pendingKeys: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+  })
+}
+
+describe('a first or renewed key with no protection flag', () => {
+  /** What a refused grant must not leave: rows, a given amount or a job. */
+  const traces = (t: T) =>
+    t.run(async (ctx) => ({
+      grants: (await ctx.db.query('practiceGrants').collect()).length,
+      given: (await ctx.db.query('practiceDays').collect()).map(
+        (d) => d.givenStroops
+      ),
+      jobs: (await ctx.db.system.query('_scheduled_functions').collect())
+        .length,
+    }))
+  const flags = [
+    ['no flag', {}],
+    ['extractable true', { extractable: true }],
+  ] as const
+
+  it.each(flags)(
+    'a first grant with %s gets the coded refusal and leaves nothing; with false it is granted',
+    async (_, flag) => {
+      const { t, as } = await setup()
+      const before = await traces(t)
+      const reserves = afterReserve.attempts
+      const sent = node.sent.length
+      const refused = await outcome(
+        as.action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          ...flag,
+        })
+      )
+      expect(refused).toMatchObject({
+        code: 'TAB_KEY_UNPROTECTED',
+        message: KEY_UNPROTECTED_MESSAGE,
+      })
+      expect(await traces(t)).toEqual(before)
+      expect(afterReserve.attempts).toBe(reserves)
+      expect(node.sent).toHaveLength(sent)
+      expect((await first(as)).code).toBe('ALLOWED')
+      expect(await grants(t)).toHaveLength(1)
+    }
+  )
+
+  it.each(flags)(
+    'a key for a new phone with %s gets the coded refusal and leaves nothing; with false it is granted',
+    async (_, flag) => {
+      const s = await setup()
+      expect((await first(s.as)).code).toBe('ALLOWED')
+      await withGift(s)
+      const before = await traces(s.t)
+      const reserves = afterReserve.attempts
+      const sent = node.sent.length
+      const refused = await outcome(
+        s.as.action(api.practice.grantKey, {
+          devicePublicKey: 'cd'.repeat(32),
+          ...flag,
+        })
+      )
+      expect(refused).toMatchObject({
+        code: 'TAB_KEY_UNPROTECTED',
+        message: KEY_UNPROTECTED_MESSAGE,
+      })
+      expect(await traces(s.t)).toEqual(before)
+      expect(afterReserve.attempts).toBe(reserves)
+      expect(node.sent).toHaveLength(sent)
+      const key = await outcome(
+        s.as.action(api.practice.grantKey, {
+          extractable: false,
+          devicePublicKey: 'cd'.repeat(32),
+        })
+      )
+      expect(key.code).toBe('ALLOWED')
+      expect((await grants(s.t)).filter((g) => g.kind === 'key')).toHaveLength(
+        1
+      )
+    }
+  )
+})
+
+describe('a grant before the passkey account is deployed', () => {
+  /** The user has a passkey account row at READER, not yet deployed. */
+  async function notDeployed(
+    t: T,
+    stage: 'pending' | 'deploying' | 'failed' = 'pending',
+    createdAt = Date.now()
+  ) {
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.patch(user._id, {
+        stellarAddress: null,
+        stellarAddressVerifiedAt: undefined,
+        stellarAddressVerifiedNetwork: undefined,
+      })
+      // The reader's own passkey row (`setup`), now not deployed.
+      const row = (await ctx.db
+        .query('passkeyCredentials')
+        .filter((q) => q.eq(q.field('userId'), user._id))
+        .first())!
+      await ctx.db.patch(row._id, {
+        account: {
+          ...row.account!,
+          contractId: READER,
+          stage,
+          attempts: 1,
+          updatedAt: Date.now(),
+        },
+        createdAt,
+      })
+    })
+  }
+  /** The deploy is recorded: the account is the user's verified address. */
+  async function deployed(t: T) {
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: { ...row.account!, stage: 'deployed' },
+      })
+      await ctx.db.patch(user._id, {
+        stellarAddress: READER,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    })
+  }
+  const continuations = (t: T) =>
+    t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.name.includes('sendWhenDeployed')
+      )
+    )
+
+  it('reserves at once, sends nothing, answers pending, and schedules the send', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_PENDING')
+    const rows = await grants(t)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ status: 'pending', reader: READER })
+    expect(rows[0]!.txHash).toBeUndefined()
+    expect(node.sent).toEqual([])
+    expect(node.simulated).toEqual([])
+    expect(await continuations(t)).toHaveLength(1)
+    // Asking again: still pending, no second reservation, and still one
+    // continuation (the forced close depends on it).
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    expect(await grants(t)).toHaveLength(1)
+    expect(await continuations(t)).toHaveLength(1)
+  })
+
+  it('the session gone while the send waits: SIGN_IN_AGAIN on the row, its amount given back, nothing sent', async () => {
+    const { t, as, sessionId } = await setup()
+    await notDeployed(t)
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    const grantId = (await grants(t))[0]!._id
+    // The reader signs out: Convex Auth deletes the session.
+    await t.run((ctx) => ctx.db.delete(sessionId))
+    await deployed(t)
+    await t.action(internal.practice.sendWhenDeployed, {
+      grantId,
+      attempt: 2,
+    })
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'SIGN_IN_AGAIN',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
+
+  /** Each continuation's delay and attempt, in the order scheduled. */
+  const schedule = async (t: T) =>
+    (await continuations(t))
+      .sort((a, b) => a._creationTime - b._creationTime)
+      .map((f) => ({
+        delay:
+          (f as unknown as { scheduledTime: number }).scheduledTime -
+          f._creationTime,
+        attempt: (f.args[0] as { attempt: number }).attempt,
+      }))
+  const near = (ms: number, want: number) =>
+    expect(Math.abs(ms - want)).toBeLessThan(500)
+
+  it('the first 6 checks come 2 s apart, from the reservation on, and every later one 15 s apart', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    let s = await schedule(t)
+    expect(s).toHaveLength(1)
+    expect(s[0]!.attempt).toBe(1)
+    near(s[0]!.delay, 2_000)
+    for (let attempt = 1; attempt <= 7; attempt++) {
+      await t.action(internal.practice.sendWhenDeployed, { grantId, attempt })
+    }
+    s = await schedule(t)
+    expect(s.map((x) => x.attempt)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    for (const x of s.slice(0, 6)) near(x.delay, 2_000)
+    for (const x of s.slice(6)) near(x.delay, 15_000)
+    expect(node.sent).toEqual([])
+  })
+
+  it('a deploy recorded 7 s after the reservation: the grant is sent at the next check, within one short step', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    // Follow the schedule as the scheduler would, on its own clock.
+    const DEPLOYED_AT = 7_000
+    let clock = 0
+    let attempt = 1
+    let deployedNow = false
+    for (;;) {
+      const next = (await schedule(t)).find((x) => x.attempt === attempt)!
+      clock += next.delay
+      if (!deployedNow && clock >= DEPLOYED_AT) {
+        await deployed(t)
+        deployedNow = true
+      }
+      await t.action(internal.practice.sendWhenDeployed, { grantId, attempt })
+      if (node.sent.length > 0) break
+      attempt++
+      expect(attempt).toBeLessThan(10)
+    }
+    expect(node.sent).toHaveLength(1)
+    expect((await grants(t))[0]!.status).toBe('sent')
+    expect(attempt).toBe(4)
+    expect(clock - DEPLOYED_AT).toBeLessThanOrEqual(2_000)
+  })
+
+  it('a deploy never recorded: one continuation at a time, 41 checks in 537 s, then closed as before', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t, 'deploying')
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    let checks = 0
+    let waited = 0
+    for (;;) {
+      const s = await schedule(t)
+      // Each check schedules at most the next one: never two continuations
+      // for the same attempt, and only the newest one is still to run.
+      expect(new Set(s.map((x) => x.attempt)).size).toBe(s.length)
+      expect(s.map((x) => x.attempt)).toEqual(
+        Array.from({ length: s.length }, (_, i) => i + 1)
+      )
+      if (s.length === checks) break
+      const next = s[s.length - 1]!
+      waited += next.delay
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId,
+        attempt: next.attempt,
+      })
+      checks++
+      expect(checks).toBeLessThanOrEqual(41)
+    }
+    expect(checks).toBe(41)
+    expect(Math.abs(waited - 537_000)).toBeLessThan(41 * 500)
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_DEPLOY_WAIT',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
+
+  it('the continuation sends only once the deploy is recorded, then the grant answers again', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    // Not deployed yet: it waits and checks again.
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 1 })
+    expect(node.sent).toEqual([])
+    expect((await continuations(t)).length).toBeGreaterThanOrEqual(2)
+    await deployed(t)
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 2 })
+    expect(node.sent).toHaveLength(1)
+    expect(node.calls.find((c) => c.name === 'grant_session')).toBeDefined()
+    const row = (await grants(t))[0]!
+    expect(row.status).toBe('sent')
+    // The same browser asking again gets that grant.
+    const again = await first(as)
+    expect(again.code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(1)
+  })
+
+  it('a deploy that is not recorded by the 41st check closes the reservation and gives its amount back', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t, 'deploying')
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    // The check before the last still waits.
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 40 })
+    expect((await grants(t))[0]!.status).toBe('pending')
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 41 })
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_DEPLOY_WAIT',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
+
+  it('a hash written after the reconciler read the unsigned grant: the reconciler leaves it open', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t, 'deploying')
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    // Unsigned for longer than the reconciler allows.
+    await t.run((ctx) =>
+      ctx.db.patch(grantId, { updatedAt: Date.now() - 601_000 })
+    )
+    // The send signs it between the reconciler's read and its close.
+    beforeFail.run = async (ctx) => {
+      const db = ctx.db as {
+        patch: (id: unknown, v: Record<string, unknown>) => Promise<void>
+      }
+      await db.patch(grantId, { txHash: 'signed-after-the-read' })
+    }
+    try {
+      await t.action(internal.practice.reconcile, {})
+    } finally {
+      beforeFail.run = null
+    }
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'pending',
+      txHash: 'signed-after-the-read',
+    })
+  })
+
+  it('an account row that no longer names the reserved address closes it', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: { ...row.account!, stage: 'conflict' },
+      })
+    })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 1 })
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_NOT_PASSKEY',
+    })
+    expect(node.sent).toEqual([])
+  })
+
+  it.each([
+    ['still being deployed', false],
+    ['deployed there, and verified', true],
+  ])(
+    'the account row moves to a new address while the send waits (%s): closed, nothing sent to either address',
+    async (_name, deployedThere) => {
+      const { t, as } = await setup()
+      await notDeployed(t)
+      await first(as)
+      const grantId = (await grants(t))[0]!._id
+      const moved = StrKey.encodeContract(Buffer.alloc(32, 8))
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query('passkeyCredentials').first())!
+        await ctx.db.patch(row._id, {
+          account: {
+            ...row.account!,
+            contractId: moved,
+            stage: deployedThere ? 'deployed' : 'pending',
+          },
+        })
+        if (deployedThere) {
+          const user = (await ctx.db.query('users').first())!
+          await ctx.db.patch(user._id, {
+            stellarAddress: moved,
+            stellarAddressVerifiedAt: Date.now(),
+            stellarAddressVerifiedNetwork: PASSPHRASE,
+          })
+        }
+      })
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId,
+        attempt: 2,
+      })
+      expect(await t.run((ctx) => ctx.db.get(grantId))).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_NOT_PASSKEY',
+      })
+      expect(node.sent).toEqual([])
+      expect(node.calls.filter((c) => c.name === 'grant_session')).toEqual([])
+      expect(await given(t)).toEqual(['0'])
+    }
+  )
+
+  it.each([
+    ['the old Tab setting', 'TAB_PRE_GRANT_WASM', () => 'a'.repeat(64)],
+    [
+      'a treasury key shared with the settler',
+      'TAB_SETTLER_SECRET',
+      () => treasury.secret(),
+    ],
+  ])(
+    '%s set while the send waits for the deploy: the send is refused and the reservation closes',
+    async (_name, setting, value) => {
+      const { t, as } = await setup()
+      await notDeployed(t)
+      await first(as)
+      const grantId = (await grants(t))[0]!._id
+      await deployed(t)
+      vi.stubEnv(setting, value())
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId,
+        attempt: 2,
+      })
+      expect(node.sent).toEqual([])
+      expect(node.simulated).toEqual([])
+      expect((await grants(t))[0]).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_NOT_READY',
+      })
+      expect(await given(t)).toEqual(['0'])
+    }
+  )
+
+  it.each([
+    [
+      'an unexplained grant on chain',
+      async (t: T) => {
+        await t.run((ctx) =>
+          ctx.db.insert('practiceUnexplained', {
+            eventId: 'e1',
+            txHash: 'f'.repeat(64),
+            event: 'gift_granted',
+            funder: treasury.publicKey(),
+            reader: READER,
+            amount: '1',
+            ledger: 1,
+            reason: 'no_record',
+            seenAt: Date.now(),
+          })
+        )
+      },
+    ],
+    [
+      'a sent grant never indexed past the wait',
+      async (t: T) => {
+        await t.run(async (ctx) => {
+          const user = (await ctx.db.query('users').first())!
+          const old = Date.now() - 31 * 60_000
+          await ctx.db.insert('practiceGrants', {
+            userId: user._id,
+            reader: READER,
+            kind: 'gift',
+            amount: '1',
+            day: new Date(old).toISOString().slice(0, 10),
+            status: 'sent',
+            txHash: 'e'.repeat(64),
+            createdAt: old,
+            updatedAt: old,
+          })
+        })
+      },
+    ],
+  ])(
+    '%s opened while the send waits, after a passing readiness check: the send is refused and the reservation closes',
+    async (_name, open) => {
+      const { t, as } = await setup()
+      expect(
+        (await t.action(internal.practice.checkReadiness, {}))?.ready
+      ).toBe(true)
+      await notDeployed(t)
+      expect((await first(as)).code).toBe('PRACTICE_PENDING')
+      const grantId = (await grants(t))[0]!._id
+      await open(t)
+      await deployed(t)
+      const simulated = node.simulated.length
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId,
+        attempt: 2,
+      })
+      expect(node.sent).toEqual([])
+      expect(node.simulated).toHaveLength(simulated)
+      expect(await t.run((ctx) => ctx.db.get(grantId))).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_NOT_READY',
+      })
+    }
+  )
+})
+
+describe('the grant fee cap', () => {
+  it('is the highest fee measured on testnet plus a margin', () => {
+    // 5,262,947: the simulated `grant_session` fee on 15 December 2026, at a
+    // rent rate of about 3,890 a KB. The cap holds at 10,000 a KB.
+    expect(GRANT_FEE_CAP).toBe(BigInt(15_000_000))
+    expect(Number(GRANT_FEE_CAP) / 5_262_947).toBeGreaterThan(10_000 / 3_890)
+  })
+
+  it('the default fee budget fits 50 first grants a day at the cap', () => {
+    const { dailyFeeBudgetStroops } = practiceConfig({
+      STELLAR_NETWORK: 'TESTNET',
+      PRACTICE_GRANTS_ENABLED: 'true',
+      TAB_CONTRACT_ID: TAB,
+      PRACTICE_TREASURY_PUBLIC_KEY: Keypair.random().publicKey(),
+    })
+    expect(dailyFeeBudgetStroops).toBe(BigInt(50) * GRANT_FEE_COMMIT)
+  })
+
+  it('a first grant at the highest measured fee is sent', async () => {
+    const { t, as } = await setup()
+    node.grantSimFee = 5_262_947
+    expect((await first(as)).code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(1)
+    expect((await grants(t))[0]).toMatchObject({ status: 'sent' })
+  })
+
+  it('a first grant at the cap is sent; one stroop over is refused, nothing sent, its amount given back', async () => {
+    const at = await setup()
+    node.grantSimFee = Number(GRANT_FEE_CAP)
+    expect((await first(at.as)).code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(1)
+
+    const { t, as } = await setup()
+    node.grantSimFee = Number(GRANT_FEE_CAP) + 1
+    expect((await first(as)).code).not.toBe('ALLOWED')
+    expect(node.sent).toEqual([])
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'SPONSOR_FEE_OVER_CAP',
+    })
+    expect(await given(t)).toEqual(['0'])
+  })
+})
+
+describe('the send checks again, and closes the reservation when it refuses', () => {
+  it('on the immediate path an alert seen at the send: PRACTICE_NOT_READY, the reservation closed at once and its amount given back', async () => {
+    const { t, as } = await setup()
+    alertAtSend.on = true
+    try {
+      const g = await first(as)
+      expect(g.code).toBe('PRACTICE_NOT_READY')
+    } finally {
+      alertAtSend.on = false
+    }
+    expect(await grants(t)).toHaveLength(1)
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_NOT_READY',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
+
+  it.each([
+    ['the old Tab setting', 'TAB_PRE_GRANT_WASM', () => 'a'.repeat(64)],
+    [
+      'a treasury key shared with the settler',
+      'TAB_SETTLER_SECRET',
+      () => treasury.secret(),
+    ],
+  ])(
+    'on the immediate path %s set after the reservation: PRACTICE_NOT_READY, the reservation closed at once',
+    async (_name, setting, value) => {
+      const { t, as } = await setup()
+      afterReserve.run = () => vi.stubEnv(setting, value())
+      try {
+        expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+      } finally {
+        afterReserve.run = null
+      }
+      expect((await grants(t))[0]).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_NOT_READY',
+      })
+      expect(await given(t)).toEqual(['0'])
+      expect(node.sent).toEqual([])
+    }
+  )
+
+  it('the grant records the session it was asked from', async () => {
+    const { t, as, sessionId } = await setup()
+    expect((await first(as)).code).toBe('ALLOWED')
+    expect((await grants(t))[0]!.sessionId).toBe(sessionId)
+  })
+
+  it('on the immediate path the session gone before the send: SIGN_IN_AGAIN, the reservation closed, its amount given back, nothing sent', async () => {
+    const { t, as, sessionId } = await setup()
+    afterReserve.run = (ctx) => ctx.db.delete(sessionId as never)
+    try {
+      expect((await first(as)).code).toBe('SIGN_IN_AGAIN')
+    } finally {
+      afterReserve.run = null
+    }
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'SIGN_IN_AGAIN',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
+
+  it('a signed grant with no upper time bound is refused before the send: nothing sent, the reservation closed', async () => {
+    const { t, as } = await setup()
+    noTimeBound.on = true
+    try {
+      const g = await first(as)
+      expect(g.code).not.toBe('ALLOWED')
+    } finally {
+      noTimeBound.on = false
+    }
+    expect(node.sent).toEqual([])
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_NO_TIME_BOUND',
+    })
+    expect((await grants(t))[0]!.txHash).toBeUndefined()
+    expect(await given(t)).toEqual(['0'])
+  })
+
+  it('the wait is pinned: 6 checks 2 s apart, then 15 s apart, 41 checks, 537 s, inside the 10 minutes after which an unsigned grant is failed', async () => {
+    const p = await import('../../convex/practice')
+    expect(p.DEPLOY_WAIT_SHORT_STEP_MS).toBe(2_000)
+    expect(p.DEPLOY_WAIT_SHORT_CHECKS).toBe(6)
+    expect(p.DEPLOY_WAIT_STEP_MS).toBe(15_000)
+    expect(p.DEPLOY_WAIT_CHECKS).toBe(41)
+    let total = 0
+    for (let a = 1; a <= p.DEPLOY_WAIT_CHECKS; a++) total += p.deployWaitStep(a)
+    expect(total).toBe(537_000)
+    // No shorter than the 36 checks of 15 s (540 s) by more than one step.
+    expect(total).toBeGreaterThan(540_000 - p.DEPLOY_WAIT_STEP_MS)
+    expect(total).toBeLessThan(p.NO_HASH_AFTER_MS)
+  })
+})
+
+describe('only a deploy under way, written minutes ago, holds a grant before the deploy', () => {
+  const MIN = 60_000
+  async function account(
+    t: T,
+    stage: 'pending' | 'deploying' | 'failed',
+    createdAt = Date.now(),
+    retrying?: boolean
+  ) {
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.patch(user._id, {
+        stellarAddress: null,
+        stellarAddressVerifiedAt: undefined,
+        stellarAddressVerifiedNetwork: undefined,
+      })
+      // The reader's own passkey row (`setup`), now not deployed.
+      const row = (await ctx.db
+        .query('passkeyCredentials')
+        .filter((q) => q.eq(q.field('userId'), user._id))
+        .first())!
+      await ctx.db.patch(row._id, {
+        account: {
+          ...row.account!,
+          contractId: READER,
+          stage,
+          attempts: 1,
+          ...(retrying !== undefined ? { retrying } : {}),
+          updatedAt: createdAt,
+        },
+        createdAt,
+      })
+    })
+  }
+  /** `n` grants already held for other accounts that are not deployed. */
+  async function heldBeforeDeploy(t: T, n: number) {
+    await t.run(async (ctx) => {
+      for (let i = 0; i < n; i++) {
+        const other = await ctx.db.insert('users', {
+          username: `waiting${i}`,
+          email: `waiting${i}@example.test`,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+        await ctx.db.insert('practiceGrants', {
+          userId: other,
+          reader: StrKey.encodeContract(Buffer.alloc(32, 20 + i)),
+          kind: 'session',
+          amount: '471327572',
+          day: new Date().toISOString().slice(0, 10),
+          status: 'pending',
+          beforeDeploy: true,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+      }
+    })
+  }
+  const mine = (t: T) =>
+    t.run(async (ctx) =>
+      (await ctx.db.query('practiceGrants').collect()).filter(
+        (g) => g.reader === READER
+      )
+    )
+
+  it('the settings are pinned: ten minutes, three held', async () => {
+    const store = await import('../../convex/practiceStore')
+    expect(store.UNDEPLOYED_ACCOUNT_MS).toBe(10 * 60_000)
+    expect(store.UNDEPLOYED_RESERVATIONS).toBe(3)
+  })
+
+  it('a deploy that failed: PRACTICE_ACCOUNT_FAILED, nothing reserved or held', async () => {
+    const { t, as } = await setup()
+    await account(t, 'failed')
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_ACCOUNT_FAILED')
+    expect(g.message).toBe('Your account did not open. Try again.')
+    expect(await grants(t)).toEqual([])
+    expect(await given(t)).toEqual([])
+  })
+
+  it('an account written more than ten minutes ago and still not deployed: told to wait, nothing held; just under: reserved', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending', Date.now() - 10 * MIN - 5_000)
+    const g = await first(as)
+    expect(g).toMatchObject({
+      code: 'PRACTICE_ACCOUNT_WAITING',
+      message: 'Your account is still being set up.',
+    })
+    expect(await grants(t)).toEqual([])
+    const s2 = await setup()
+    await account(s2.t, 'deploying', Date.now() - 10 * MIN + 5_000)
+    expect((await first(s2.as)).code).toBe('PRACTICE_PENDING')
+    expect(await grants(s2.t)).toHaveLength(1)
+    expect((await grants(s2.t))[0]!.beforeDeploy).toBe(true)
+  })
+
+  it('three grants held before their deploys: a fourth is told to wait and holds nothing; two: it is reserved', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    await heldBeforeDeploy(t, 3)
+    expect((await first(as)).code).toBe('PRACTICE_ACCOUNT_WAITING')
+    expect(await mine(t)).toEqual([])
+    const s2 = await setup()
+    await account(s2.t, 'pending')
+    await heldBeforeDeploy(s2.t, 2)
+    expect((await first(s2.as)).code).toBe('PRACTICE_PENDING')
+    expect(await mine(s2.t)).toHaveLength(1)
+  })
+
+  it('three pending grants of deployed readers do not count toward the cap: an account not deployed is still reserved', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 3; i++) {
+        const other = await ctx.db.insert('users', {
+          username: `deployed${i}`,
+          email: `deployed${i}@example.test`,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+        await ctx.db.insert('practiceGrants', {
+          userId: other,
+          reader: StrKey.encodeContract(Buffer.alloc(32, 40 + i)),
+          kind: 'session',
+          amount: '471327572',
+          day: new Date().toISOString().slice(0, 10),
+          status: 'pending',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+      }
+    })
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    expect(await mine(t)).toHaveLength(1)
+  })
+
+  it('with three held before their deploys, a deployed newcomer still gets the first grant within the budget', async () => {
+    // The budget is four gifts: three held, one left.
+    const { t, as } = await setup({
+      PRACTICE_DAILY_BUDGET_STROOPS: (471_327_572 * 4).toString(),
+    })
+    await heldBeforeDeploy(t, 3)
+    await t.run(async (ctx) => {
+      await ctx.db.insert('practiceDays', {
+        day: new Date().toISOString().slice(0, 10),
+        givenStroops: (471_327_572 * 3).toString(),
+      })
+    })
+    expect((await first(as)).code).toBe('ALLOWED')
+  })
+
+  it("before the deploy too, the first grant takes the key only from the passkey's own session", async () => {
+    const { t, as, id } = await setup()
+    await account(t, 'pending')
+    await t.run(async (ctx) => {
+      const row = (await ctx.db
+        .query('passkeyCredentials')
+        .filter((q) => q.eq(q.field('userId'), id))
+        .first())!
+      await ctx.db.patch(row._id, { lastUsedAt: row.lastUsedAt + 1 })
+    })
+    expect((await first(as)).code).toBe('SIGN_IN_AGAIN')
+    expect(await grants(t)).toEqual([])
+    const bare = await first(t.withIdentity({ subject: `${id}` }))
+    expect(bare.code).toBe('SIGN_IN_AGAIN')
+  })
+
+  it('before the deploy, a reservation records the passkey that made the session', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    expect((await grants(t))[0]).toMatchObject({
+      beforeDeploy: true,
+      credentialId: 'cred-reader1',
+    })
+  })
+
+  it('a failed deploy with a retry to come: PRACTICE_ACCOUNT_WAITING, nothing held; with none left: PRACTICE_ACCOUNT_FAILED', async () => {
+    const { t, as } = await setup()
+    await account(t, 'failed', Date.now(), true)
+    const g = await first(as)
+    expect(g).toMatchObject({
+      code: 'PRACTICE_ACCOUNT_WAITING',
+      message: 'Your account is still being set up.',
+    })
+    expect(await grants(t)).toEqual([])
+    expect(await given(t)).toEqual([])
+    const s2 = await setup()
+    await account(s2.t, 'failed', Date.now(), false)
+    expect((await first(s2.as)).code).toBe('PRACTICE_ACCOUNT_FAILED')
+  })
+
+  it('a deploy over its fee cap: PRACTICE_ACCOUNT_FEE at once, though a retry is to come, and a waiting send closes with it', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    const grantId = (await grants(t))[0]!._id
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: {
+          ...row.account!,
+          stage: 'failed',
+          retrying: true,
+          error: 'SPONSOR_FEE_OVER_CAP',
+        },
+      })
+    })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 2 })
+    expect(await t.run((ctx) => ctx.db.get(grantId))).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_ACCOUNT_FEE',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+    expect(await first(as)).toMatchObject({
+      code: 'PRACTICE_ACCOUNT_FEE',
+      message:
+        'Stellar testnet fees are higher than Quilltip can pay right now, so your account did not open.',
+    })
+  })
+
+  it('a waiting send whose deploy fails with a retry to come keeps waiting, and sends once the retry opens the account', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    const grantId = (await grants(t))[0]!._id
+    const setAccount = (patch: Record<string, unknown>) =>
+      t.run(async (ctx) => {
+        const row = (await ctx.db.query('passkeyCredentials').first())!
+        await ctx.db.patch(row._id, { account: { ...row.account!, ...patch } })
+      })
+    await setAccount({ stage: 'failed', retrying: true })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 2 })
+    expect((await grants(t))[0]!.status).toBe('pending')
+    expect(node.sent).toEqual([])
+    await setAccount({ stage: 'deployed', retrying: false })
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.patch(user._id, {
+        stellarAddress: READER,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 3 })
+    expect(node.sent).toHaveLength(1)
+    expect((await grants(t))[0]!.status).toBe('sent')
+  })
+
+  it('a deploy that fails while the send waits: closed at the next check, its amount given back, and asked again: PRACTICE_ACCOUNT_FAILED', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    const grantId = (await grants(t))[0]!._id
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: { ...row.account!, stage: 'failed' },
+      })
+    })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 2 })
+    expect(await t.run((ctx) => ctx.db.get(grantId))).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_ACCOUNT_FAILED',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+    expect((await first(as)).code).toBe('PRACTICE_ACCOUNT_FAILED')
+  })
+})
+
+describe('the treasury key is its own, and open alerts stop grants', () => {
+  for (const name of [
+    'TAB_SETTLER_SECRET',
+    'TAB_ACCEPTOR_SECRET',
+    'SPONSOR_SECRET',
+    'SPONSOR_PUBLIC_KEY',
+  ]) {
+    it(`a treasury key equal to ${name}: not ready, and no grant is reserved or signed`, async () => {
+      const { t, as } = await setup()
+      vi.stubEnv(
+        name,
+        name === 'SPONSOR_PUBLIC_KEY' ? treasury.publicKey() : treasury.secret()
+      )
+      const r = await t.action(internal.practice.checkReadiness, {})
+      expect(r?.failed).toContain('key_shared')
+      const g = await first(as)
+      expect(g.code).toBe('PRACTICE_NOT_READY')
+      expect(await grants(t)).toEqual([])
+      expect(node.sent).toEqual([])
+    })
+  }
+
+  it('an unexplained grant on chain: readiness fails with its cause, and a grant is refused', async () => {
+    const { t, as } = await setup()
+    await t.run((ctx) =>
+      ctx.db.insert('practiceUnexplained', {
+        eventId: 'e1',
+        txHash: 'f'.repeat(64),
+        event: 'gift_granted',
+        funder: treasury.publicKey(),
+        reader: READER,
+        amount: '1',
+        ledger: 1,
+        reason: 'no_record',
+        seenAt: Date.now(),
+      })
+    )
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.failed).toContain('unexplained_grant')
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_NOT_READY')
+    expect(node.sent).toEqual([])
+  })
+
+  it.each([
+    ['a ceiling at the floor', { PRACTICE_MAX_TREASURY_STROOPS: '100000000' }],
+    [
+      "a reader's daily cap above the reader's total",
+      { PRACTICE_READER_DAILY_STROOPS: '4000000000' },
+    ],
+    [
+      'a daily budget above the total budget',
+      { PRACTICE_DAILY_BUDGET_STROOPS: '30000000000' },
+    ],
+    ['a value in exponent form', { PRACTICE_GIFT_CENTS: '5e2' }],
+    ['a hex value', { PRACTICE_MAX_TREASURY_STROOPS: '0x3B9ACA00' }],
+  ])('settings that cannot hold: %s is refused', async (_name, over) => {
+    const { as } = await setup(over)
+    expect((await first(as)).code).toBe('PRACTICE_CONFIG_INVALID')
+  })
+})
+
+describe('the action passes each cap to the reservation', () => {
+  // The first grant is 500 cents plus the 20% margin at 0.1273 USD:
+  // 471,327,572 stroops.
+  const GIFT = 471_327_572
+  /** One stroop already given: to the reader on an earlier day, and in all. */
+  async function oneStroopGiven(t: T) {
+    await t.run(async (ctx) => {
+      const userId = (await ctx.db.query('users').first())!._id
+      await ctx.db.insert('practiceGrants', {
+        userId,
+        reader: READER,
+        kind: 'gift',
+        amount: '1',
+        day: '2026-01-01',
+        status: 'sent',
+        txHash: 'b'.repeat(64),
+        indexedAt: 0,
+        createdAt: 0,
+        updatedAt: 0,
+      })
+      await ctx.db.insert('practiceTotals', { scope: 'all', givenStroops: '1' })
+    })
+  }
+  const cases: [string, Record<string, string>, string][] = [
+    [
+      "the reader's daily cap",
+      { PRACTICE_READER_DAILY_STROOPS: String(GIFT - 1) },
+      'PRACTICE_CAP_REACHED',
+    ],
+    [
+      "the reader's total",
+      {
+        PRACTICE_READER_DAILY_STROOPS: String(GIFT),
+        PRACTICE_READER_TOTAL_STROOPS: String(GIFT),
+      },
+      'PRACTICE_CAP_REACHED',
+    ],
+    [
+      'the daily budget',
+      { PRACTICE_DAILY_BUDGET_STROOPS: String(GIFT - 1) },
+      'PRACTICE_BUSY',
+    ],
+    [
+      'the total budget',
+      {
+        PRACTICE_DAILY_BUDGET_STROOPS: String(GIFT),
+        PRACTICE_TOTAL_BUDGET_STROOPS: String(GIFT),
+      },
+      'PRACTICE_BUSY',
+    ],
+  ]
+  it.each(cases)(
+    '%s one stroop short refuses the grant before anything is sent',
+    async (_name, over, code) => {
+      const { t, as } = await setup(over)
+      await oneStroopGiven(t)
+      const g = await first(as)
+      expect(g.code).toBe(code)
+      expect(node.sent).toEqual([])
+    }
+  )
+
+  it("the reader's total and the total budget at exactly what is given let it through", async () => {
+    const { t, as } = await setup({
+      PRACTICE_READER_DAILY_STROOPS: String(GIFT),
+      PRACTICE_READER_TOTAL_STROOPS: String(GIFT + 1),
+      PRACTICE_DAILY_BUDGET_STROOPS: String(GIFT),
+      PRACTICE_TOTAL_BUDGET_STROOPS: String(GIFT + 1),
+    })
+    await oneStroopGiven(t)
+    expect((await first(as)).code).not.toMatch(/CAP_REACHED|BUSY/)
+  })
+})
+
+describe('the ceiling and the never-indexed alert in readiness', () => {
+  it('a balance at the ceiling is ready; above it, ready with a warning and an operator line', async () => {
+    const { t } = await setup()
+    node.balance = '5000000000'
+    expect(await t.action(internal.practice.checkReadiness, {})).toMatchObject({
+      ready: true,
+      failed: [],
+    })
+    node.balance = '5000000001'
+    const lines: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
+      lines.push(a.map(String).join(' '))
+    })
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true, failed: [] })
+    expect(r?.warnings).toContain('above_ceiling')
+    expect(
+      lines.some((l) => l.includes('PRACTICE_TREASURY_ABOVE_CEILING'))
+    ).toBe(true)
+    vi.restoreAllMocks()
+  })
+
+  it('a sent grant never indexed fails readiness with grant_not_indexed', async () => {
+    const { t } = await setup()
+    await t.run(async (ctx) => {
+      const userId = (await ctx.db.query('users').first())!._id
+      await ctx.db.insert('practiceGrants', {
+        userId,
+        reader: READER,
+        kind: 'session',
+        amount: '1',
+        day: '2026-01-01',
+        status: 'sent',
+        txHash: 'a'.repeat(64),
+        createdAt: 0,
+        updatedAt: 0,
+      })
+    })
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.failed).toContain('grant_not_indexed')
+  })
+})
+
+describe("a gift just above the Tab's min_deposit", () => {
+  it('is ready with the warning gift_near_min_deposit', async () => {
+    // 13 cents plus the 20% margin at 0.1273 USD is about 1.23 XLM: above
+    // 1 XLM, under 1.25.
+    const { t } = await setup({ PRACTICE_GIFT_CENTS: '13' })
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true, failed: [] })
+    expect(r?.warnings).toContain('gift_near_min_deposit')
+  })
+})
+
+describe("the gift against the Tab's min_deposit", () => {
+  // The first grant is 500 cents plus the 20% margin at 0.1273 USD:
+  // 471,327,572 stroops.
+  const GIFT = BigInt(471_327_572)
+
+  // A minimum grant below the Tab's minimum deposit fails readiness on its
+  // own, so these tests raise it with the deposit.
+  const high = { PRACTICE_MIN_GRANT_STROOPS: '1000000000000' }
+
+  it('the treasury floor is checked against the floor plus the first grant with its margin', async () => {
+    // Floor 100,000,000 plus 471,327,572 stroops of the first grant.
+    const { t } = await setup()
+    node.balance = '571327572'
+    let r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.failed).not.toContain('below_floor_plus_gift')
+    node.balance = '571327571'
+    r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.failed).toContain('below_floor_plus_gift')
+  })
+
+  it('the margin is a whole number from 0 to 100', async () => {
+    for (const [value, ok] of [
+      ['0', true],
+      ['100', true],
+      ['101', false],
+      ['-1', false],
+      ['2.5', false],
+    ] as const) {
+      const { as } = await setup({ PRACTICE_PRICE_MARGIN_PCT: value })
+      const g = await first(as)
+      if (ok) expect(g.code).toBe('ALLOWED')
+      else expect(g.code).toBe('PRACTICE_CONFIG_INVALID')
+    }
+  })
+
+  it("a minimum grant below the Tab's minimum deposit fails readiness: a top-up between the two would be refused", async () => {
+    const { t } = await setup({ PRACTICE_MIN_GRANT_STROOPS: '9999999' })
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.failed).toContain('min_grant_below_min_deposit')
+    const { t: t2 } = await setup({ PRACTICE_MIN_GRANT_STROOPS: '10000000' })
+    expect(
+      (await t2.action(internal.practice.checkReadiness, {}))?.failed
+    ).not.toContain('min_grant_below_min_deposit')
+  })
+
+  it('a gift exactly at min_deposit is not below it; one stroop more is', async () => {
+    const { t } = await setup(high)
+    node.minDeposit = GIFT
+    let r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.warnings).not.toContain('gift_below_min_deposit')
+    expect(r?.warnings).toContain('gift_near_min_deposit')
+    node.minDeposit = GIFT + BigInt(1)
+    r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.warnings).toContain('gift_below_min_deposit')
+  })
+
+  it('the near warning starts below 125% of min_deposit', async () => {
+    const { t } = await setup(high)
+    // 4 × gift = 1,885,310,288; 5 × min crosses it between these two.
+    node.minDeposit = BigInt(377_062_057)
+    let r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.warnings).not.toContain('gift_near_min_deposit')
+    node.minDeposit = BigInt(377_062_058)
+    r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.warnings).toContain('gift_near_min_deposit')
+  })
+
+  it('below it, readiness is ready with the warning and a gift is refused', async () => {
+    const { t, as } = await setup(high)
+    node.minDeposit = GIFT + BigInt(1)
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true, failed: [] })
+    expect(r?.warnings).toContain('gift_below_min_deposit')
+    expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+    expect(node.sent).toEqual([])
+  })
+
+  it('below it, a new key for an unspent gift is not refused', async () => {
+    const s = await setup(high)
+    expect((await first(s.as)).code).toBe('ALLOWED')
+    await s.t.run(async (ctx) => {
+      const chain = readChainEnv()
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.insert('tabAccounts', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        userId: user._id,
+        readerAddress: READER,
+        tabContractId: TAB,
+        settledSinceBalance: [],
+        confirmedBalance: '50000000',
+        gift: '50000000',
+        outstanding: '0',
+        acceptedToday: '0',
+        acceptedDay: '2026-11-27',
+        status: 'OPEN',
+        pendingKeys: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+      // The first grant's event was seen.
+      for (const g of await ctx.db.query('practiceGrants').collect()) {
+        await ctx.db.patch(g._id, { indexedAt: Date.now() })
+      }
+    })
+    node.minDeposit = BigInt(1_000_000_000_000)
+    // A setting change makes readiness run again.
+    vi.stubEnv('PRACTICE_GIFT_CENTS', '499')
+    const r = await s.t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true })
+    expect(r?.warnings).toContain('gift_below_min_deposit')
+    const key = await outcome(
+      s.as.action(api.practice.grantKey, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
+    )
+    expect(key.code).toBe('ALLOWED')
+  })
+})
+
+describe('practice money while the old Tab setting is set', () => {
+  it('with both the old Tab setting and a shared treasury key, readiness names both and a grant is refused', async () => {
+    const { t, as } = await setup({
+      TAB_PRE_GRANT_WASM:
+        '2773ff1ef9c979a69f3977056da0a7339b600c620c9e1b44cdfd1ecc96cc207f',
+    })
+    vi.stubEnv('TAB_SETTLER_SECRET', treasury.secret())
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.failed).toEqual(
+      expect.arrayContaining(['pre_grant_wasm_set', 'key_shared'])
+    )
+    expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+    // Each one alone still refuses: unset one, the other stays.
+    vi.stubEnv('TAB_PRE_GRANT_WASM', '')
+    expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+    vi.stubEnv('TAB_SETTLER_SECRET', '')
+    vi.stubEnv('TAB_PRE_GRANT_WASM', 'x')
+    expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+    expect(await grants(t)).toEqual([])
+    expect(node.sent).toEqual([])
+  })
+
+  it.each(['x', '0', 'on'])(
+    'any value that is not blank (%s) refuses grants',
+    async (value) => {
+      const { as } = await setup({ TAB_PRE_GRANT_WASM: value })
+      expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+    }
+  )
+
+  it('readiness fails with its cause, and a grant is refused before anything is reserved', async () => {
+    const { t, as } = await setup({
+      TAB_PRE_GRANT_WASM:
+        '2773ff1ef9c979a69f3977056da0a7339b600c620c9e1b44cdfd1ecc96cc207f',
+    })
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.failed).toContain('pre_grant_wasm_set')
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_NOT_READY')
+    expect(await grants(t)).toEqual([])
+    expect(node.sent).toEqual([])
+  })
+})
+
+describe("readiness reads the Tab's grant limits", () => {
+  // The first grant is 500 cents plus the 20% margin at 0.1273 USD:
+  // 471,327,572 stroops.
+  const GIFT = BigInt(471_327_572)
+
+  it.each([
+    ['a read the RPC refuses (the Tab before its upgrade)', 'error' as const],
+    ['a read that throws', 'throw' as const],
+  ])(
+    '%s: readiness fails grant_limits_unreadable, and a grant is refused',
+    async (_name, how) => {
+      const { t, as } = await setup()
+      node.grantLimitsFails = how
+      const r = await t.action(internal.practice.checkReadiness, {})
+      expect(r?.ready).toBe(false)
+      expect(r?.failed).toContain('grant_limits_unreadable')
+      expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+      expect(node.sent).toEqual([])
+    }
+  )
+
+  it.each(['daily_cap', 'reader_cap', 'key_cap'])(
+    '%s exactly at the gift passes; one stroop below fails, whatever the other two',
+    async (k) => {
+      const { t } = await setup()
+      node.limitOf = { [k]: GIFT }
+      let r = await t.action(internal.practice.checkReadiness, {})
+      expect(r?.failed).not.toContain('grant_limits_below_gift')
+      node.limitOf = { [k]: GIFT - BigInt(1) }
+      r = await t.action(internal.practice.checkReadiness, {})
+      expect(r?.failed).toContain('grant_limits_below_gift')
+    }
+  )
+})
+
+/** The Tab's names for its grant refusals (`TabError`). */
+const NAMES: Record<number, string> = {
+  53: 'GrantLimitsUnset',
+  54: 'GrantDailyCapReached',
+  55: 'GrantReaderCapReached',
+  56: 'GrantKeyCapExceeded',
+  57: 'InvalidGrantLimits',
+}
+
+describe("the Tab's grant refusals as the server's own", () => {
+  it.each([
+    [53, 'PRACTICE_NOT_READY'],
+    [54, 'PRACTICE_BUSY'],
+    [55, 'PRACTICE_CAP_REACHED'],
+    // A first grant above the Tab's key cap: a settings mismatch, never
+    // "you have had it all".
+    [56, 'PRACTICE_NOT_READY'],
+    [57, 'PRACTICE_NOT_READY'],
+  ])(
+    'code %i at the simulation answers %s, gives the reservation back and logs the Tab code',
+    async (code, answer) => {
+      const { t, as } = await setup()
+      node.tabRefuses = { code }
+      const lines: string[] = []
+      vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
+        lines.push(a.map(String).join(' '))
+      })
+      const g = await first(as)
+      vi.restoreAllMocks()
+      expect(
+        lines.filter(
+          (l) =>
+            l.includes('PRACTICE_TAB_REFUSED') &&
+            l.includes(`"tabCode":${code}`) &&
+            l.includes(`"name":"${NAMES[code]}"`)
+        )
+      ).toHaveLength(1)
+      expect(g.code).toBe(answer)
+      expect((await grants(t))[0]).toMatchObject({ status: 'failed' })
+      expect(await given(t)).toEqual(['0'])
+      expect(node.sent).toEqual([])
+    }
+  )
+
+  /** A reader whose first grant was yesterday, with a live granted key 0. */
+  async function liveKey(s: Awaited<ReturnType<typeof setup>>) {
+    expect((await first(s.as)).code).toBe('ALLOWED')
+    const chain = readChainEnv()
+    await s.t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      for (const g of await ctx.db.query('practiceGrants').collect()) {
+        await ctx.db.patch(g._id, { day: '2000-01-01', indexedAt: Date.now() })
+      }
+      await ctx.db.insert('chainCursor', {
+        network: 'TESTNET',
+        chainEpoch: chain.chainEpoch,
+        lastLedger: 1000,
+        lastLedgerCloseTime: Math.floor(Date.now() / 1000),
+        latestLedger: 1000,
+        oldestLedger: 1,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: Date.now(),
+      } as never)
+      const account = await ctx.db.insert('tabAccounts', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        userId: user._id,
+        readerAddress: READER,
+        tabContractId: TAB,
+        settledSinceBalance: [],
+        confirmedBalance: '50000000',
+        gift: '50000000',
+        outstanding: '0',
+        acceptedToday: '0',
+        acceptedDay: '2026-11-27',
+        status: 'OPEN',
+        pendingKeys: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+      await ctx.db.insert('tabSessionKeys', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        tabAccountId: account,
+        keyId: 0,
+        publicKey: DEVICE,
+        validUntilLedger: 1000 + 100_000,
+        spendLimit: '50000000',
+        spentOnChain: '0',
+        acceptedTotal: '0',
+        revoked: false,
+        extractable: false,
+        granted: true,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    })
+  }
+
+  it('a raise refused at the key cap comes with a new key at once, when the browser presents one', async () => {
+    const s = await setup()
+    await liveKey(s)
+    node.tabRefuses = { code: 56, raiseOnly: true }
+    const g = await outcome(
+      s.as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
+    )
+    expect(g.code).toBe('ALLOWED')
+    const gifts = (await grants(s.t)).filter((r) => r.kind === 'gift')
+    expect(gifts.map((r) => [r.status, r.error ?? null])).toEqual([
+      ['failed', 'PRACTICE_KEY_CAP'],
+      ['sent', null],
+    ])
+    const sent = node.calls.filter((c) => c.name === 'grant_gift').at(-1)!
+    const key = scValToNative(sent.args[3] as xdr.ScVal)
+    expect(key[0]).toBe('New')
+  })
+
+  it('a new key refused at the key cap is not a raise: no second fallback, a settings answer', async () => {
+    const s = await setup()
+    await liveKey(s)
+    // Every grant_gift is refused with 56: the raise, then the new key.
+    node.tabRefuses = { code: 56 }
+    const g = await outcome(
+      s.as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
+    )
+    expect(g.code).toBe('PRACTICE_NOT_READY')
+    const gifts = (await grants(s.t)).filter((r) => r.kind === 'gift')
+    expect(gifts.map((r) => r.status)).toEqual(['failed', 'failed'])
+    expect(gifts[0]!.error).toBe('PRACTICE_KEY_CAP')
+    expect(gifts[1]!.error).not.toBe('PRACTICE_KEY_CAP')
+    expect(node.sent).toHaveLength(1)
+  })
+
+  it("a key-cap close from another day does not stop today's raise", async () => {
+    const s = await setup()
+    await liveKey(s)
+    await s.t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.insert('practiceGrants', {
+        userId: user._id,
+        reader: READER,
+        kind: 'gift',
+        amount: '1',
+        day: '2000-01-02',
+        status: 'failed',
+        error: 'PRACTICE_KEY_CAP',
+        createdAt: 0,
+        updatedAt: 0,
+      })
+    })
+    const g = await outcome(
+      s.as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
+    )
+    expect(g.code).toBe('ALLOWED')
+    const sent = node.calls.filter((c) => c.name === 'grant_gift').at(-1)!
+    expect(scValToNative(sent.args[3] as xdr.ScVal)[0]).toBe('Raise')
+  })
+
+  it('without a device key it asks for one, and the next gift comes with a new key', async () => {
+    const s = await setup()
+    await liveKey(s)
+    node.tabRefuses = { code: 56, raiseOnly: true }
+    const g = await outcome(s.as.action(api.practice.grantDaily, {}))
+    expect(g.code).toBe('PRACTICE_KEY_NEEDED')
+    const again = await outcome(
+      s.as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
+    )
+    expect(again.code).toBe('ALLOWED')
+    const sent = node.calls.filter((c) => c.name === 'grant_gift').at(-1)!
+    expect(scValToNative(sent.args[3] as xdr.ScVal)[0]).toBe('New')
+  })
+})
+
+describe('the treasury readiness fails closed', () => {
+  const cases: [
+    string,
+    () => Record<string, string | undefined>,
+    () => void,
+    string,
+  ][] = [
+    [
+      'a malformed secret',
+      () => ({ PRACTICE_TREASURY_SECRET: 'SNOTASECRET' }),
+      () => {},
+      'secret_invalid',
+    ],
+    [
+      'a secret for another address',
+      () => ({ PRACTICE_TREASURY_PUBLIC_KEY: Keypair.random().publicKey() }),
+      () => {},
+      'secret_mismatch',
+    ],
+    [
+      'a treasury that is not the grantor',
+      () => ({}),
+      () => {
+        node.grantor = false
+      },
+      'not_grantor',
+    ],
+    [
+      'a balance under the floor plus one gift',
+      () => ({}),
+      () => {
+        node.balance = '100000001'
+      },
+      'below_floor_plus_gift',
+    ],
+    [
+      'a Tab config read that throws',
+      () => ({}),
+      () => {
+        node.configThrows = true
+      },
+      'config_unreadable',
+    ],
+    [
+      'a Tab with no grant limits set',
+      () => ({}),
+      () => {
+        node.grantLimits = null
+      },
+      'grant_limits_unset',
+    ],
+    [
+      'grant limits below the gift',
+      () => ({}),
+      () => {
+        node.grantLimits = BigInt(471_327_571)
+      },
+      'grant_limits_below_gift',
+    ],
+    [
+      'a Tab config that cannot be read',
+      () => ({}),
+      () => {
+        node.minDeposit = BigInt(0)
+      },
+      'config_unreadable',
+    ],
+  ]
+
+  for (const [name, over, arrange, failed] of cases) {
+    it(`${name}: not ready, the public answer is false, and no grant is signed`, async () => {
+      const { t, as } = await setup(over())
+      arrange()
+      const r = await t.action(internal.practice.checkReadiness, {})
+      expect(r?.ready).toBe(false)
+      expect(r?.failed).toContain(failed)
+      expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(
+        false
+      )
+      const g = await first(as)
+      expect(g.code).toBe('PRACTICE_NOT_READY')
+      expect(g.message).toBe('Practice money is not available right now.')
+      expect(
+        node.simulated.filter(
+          (f) => f === 'grant_session' || f === 'grant_gift'
+        )
+      ).toEqual([])
+      expect(node.sent).toEqual([])
+      // The refused grant gives its place in the day back.
+      expect((await grants(t))[0]!.status).toBe('failed')
+      expect(await given(t)).toEqual(['0'])
+    })
+  }
+
+  it('ready: a signed simulation of has_role ran, nothing was sent, and with the sponsor ready the public answer is true', async () => {
+    const { t } = await setup()
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true, failed: [] })
+    expect(r?.warnings).toEqual(['no_confirmed_grant_yet'])
+    expect(node.simulated).toEqual([
+      'has_role',
+      'config',
+      'grant_limits',
+      'grant_session',
+    ])
+    expect(node.sent).toEqual([])
+    await t.mutation(internal.sponsorStore.recordReadiness, {
+      service: 'sponsor',
+      ready: true,
+      failed: [],
+      warnings: [],
+      fingerprint: 'f',
+    })
+    expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(true)
+  })
+})
+
+describe('a grant is recorded before it is sent', () => {
+  it('confirmed: sent with key 0, and the cap is the whole gift', async () => {
+    const { t, as } = await setup()
+    const g = await first(as)
+    expect(g.code).toBe('ALLOWED')
+    const v = g.value as { keyId: number; amount: string; spendLimit: string }
+    expect(v.keyId).toBe(0)
+    expect(v.spendLimit).toBe(v.amount)
+    expect((await grants(t))[0]).toMatchObject({ status: 'sent', keyId: 0 })
+  })
+
+  it('a send that throws leaves the grant pending with its hash, and the client is told to wait', async () => {
+    const { t, as } = await setup()
+    node.send = 'throws'
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_PENDING')
+    expect(g.message).toBe('Waiting for Stellar testnet to confirm it.')
+    const [row] = await grants(t)
+    expect(row).toMatchObject({ status: 'pending', txHash: node.sent[0] })
+    expect(row!.maxTime).toBeGreaterThan(Math.floor(Date.now() / 1000))
+  })
+
+  it('the node refusing it fails the grant, gives the budget back, and says nothing was sent', async () => {
+    const { t, as } = await setup()
+    node.send = 'error'
+    const g = await first(as)
+    expect(g.code).toBe('SPONSOR_SEND_REFUSED')
+    expect(g.message).toBe('That did not go through. Nothing was sent.')
+    expect((await grants(t))[0]!.status).toBe('failed')
+    expect(await given(t)).toEqual(['0'])
+  })
+})
+
+describe('the reconciler closes grants by the chain', () => {
+  async function pending() {
+    const s = await setup()
+    node.send = 'throws'
+    await first(s.as)
+    const [row] = await grants(s.t)
+    await s.t.run(async (ctx) =>
+      ctx.db.patch(row!._id, { updatedAt: Date.now() - 200_000 })
+    )
+    return { ...s, row: row! }
+  }
+
+  it('not found before the time bound stays pending; success later finishes it with key 0', async () => {
+    const { t, row } = await pending()
+    node.get = 'not_found'
+    node.closeTime = row.maxTime! - 1
+    vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'false')
+    await t.action(internal.practice.reconcile, {})
+    expect((await grants(t))[0]!.status).toBe('pending')
+    node.get = 'success'
+    await t.action(internal.practice.reconcile, {})
+    expect((await grants(t))[0]).toMatchObject({ status: 'sent', keyId: 0 })
+  })
+
+  it('not found past the time bound fails it and gives the budget back', async () => {
+    const { t, row } = await pending()
+    node.get = 'not_found'
+    node.closeTime = row.maxTime! + 1
+    await t.action(internal.practice.reconcile, {})
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_NOT_LANDED',
+    })
+    expect(await given(t)).toEqual(['0'])
+  })
+})
+
+describe('nothing but codes in the log lines a public caller can receive', () => {
+  function captureLogs() {
+    const lines: string[] = []
+    const grab = (...a: unknown[]) => {
+      lines.push(
+        a.map((x) => (x instanceof Error ? x.message : String(x))).join(' ')
+      )
+    }
+    for (const level of ['error', 'warn', 'log', 'info'] as const) {
+      vi.spyOn(console, level).mockImplementation(grab)
+    }
+    return lines
+  }
+  afterEach(() => vi.restoreAllMocks())
+
+  it('a treasury under the floor at grant time: a fixed sentence, no figures', async () => {
+    const { t, as } = await setup()
+    await t.action(internal.practice.checkReadiness, {})
+    node.balance = '5'
+    const lines = captureLogs()
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_EMPTY')
+    expect(g.message).toBe('Practice money is not available right now.')
+    expect(lines.join('\n')).not.toMatch(/10000000000|\b5\b.*floor|floor/)
+    expect(lines.join('\n')).toContain('PRACTICE_EMPTY')
+  })
+
+  it('an RPC failure with host and token in its text', async () => {
+    const { as } = await setup()
+    node.rpcThrows = 'MARKER rpc-internal.example:8000 token=abc'
+    const lines = captureLogs()
+    const g = await first(as)
+    expect(g.message).not.toMatch(/MARKER|rpc-internal|token=/)
+    expect(lines.join('\n')).not.toMatch(/MARKER|rpc-internal|token=/)
+  })
+})
+
+describe('the same browser asking again', () => {
+  it('gets its first grant back while it is sent, and "still pending" while it is pending', async () => {
+    const { t, as } = await setup()
+    const one = await first(as)
+    expect(one.code).toBe('ALLOWED')
+    const again = await first(as)
+    expect(again.code).toBe('ALLOWED')
+    expect(again.value).toMatchObject({
+      txHash: (one.value as { txHash: string }).txHash,
+      keyId: 0,
+      amount: (one.value as { amount: string }).amount,
+      spendLimit: (one.value as { amount: string }).amount,
+    })
+    // Only one grant was sent.
+    expect(node.sent).toHaveLength(1)
+    // While pending, the answer is to wait.
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('practiceGrants').collect())[0]!
+      await ctx.db.patch(row._id, { status: 'pending' })
+    })
+    const waiting = await first(as)
+    expect(waiting.code).toBe('PRACTICE_PENDING')
+    expect(waiting.message).toBe('Waiting for Stellar testnet to confirm it.')
+  })
+
+  it('another device key is refused: the gift belongs to the first browser', async () => {
+    const { as } = await setup()
+    await first(as)
+    const other = await outcome(
+      as.action(api.practice.grantFirst, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
+    )
+    expect(other.code).toBe('PRACTICE_ALREADY_STARTED')
+    expect(node.sent).toHaveLength(1)
+  })
+})
+
+describe('"not found" proves nothing outside the node history window', () => {
+  it('a node whose history starts after the signing time leaves the grant pending', async () => {
+    const s = await setup()
+    node.send = 'throws'
+    await first(s.as)
+    const [row] = await grants(s.t)
+    await s.t.run(async (ctx) =>
+      ctx.db.patch(row!._id, { updatedAt: Date.now() - 200_000 })
+    )
+    node.get = 'not_found'
+    node.closeTime = row!.maxTime! + 1000
+    node.oldestCloseTime = row!.signedAt! + 300
+    await s.t.action(internal.practice.reconcile, {})
+    expect((await grants(s.t))[0]!.status).toBe('pending')
+    node.get = 'success'
+    await s.t.action(internal.practice.reconcile, {})
+    expect((await grants(s.t))[0]).toMatchObject({ status: 'sent', keyId: 0 })
+  })
+})
+
+describe("the first grant's session and the Tab's settlement", () => {
+  it('records the credential id of the passkey that made the session', async () => {
+    const { t, as } = await setup()
+    expect((await first(as)).code).toBe('ALLOWED')
+    const [row] = await grants(t)
+    expect(row!.credentialId).toBe('cred-reader1')
+  })
+
+  it.each([
+    ['off', 'false'],
+    ['unset', undefined],
+  ])(
+    'settlement %s: the first grant is PRACTICE_PAUSED, with nothing reserved, read or sent',
+    async (_name, value) => {
+      const { t, as } = await setup({ SETTLEMENT_ENABLED: value })
+      const g = await first(as)
+      expect(g.code).toBe('PRACTICE_PAUSED')
+      expect(g.message).toBe('Practice money is paused for now.')
+      expect(await grants(t)).toEqual([])
+      expect(node.ledgerReads).toBe(0)
+      expect(node.simulated).toEqual([])
+      expect(node.sent).toEqual([])
+    }
+  )
+
+  it('a caller with no session id: SIGN_IN_AGAIN, with nothing reserved, read or sent', async () => {
+    const { t, id } = await setup()
+    const g = await first(t.withIdentity({ subject: `${id}` }))
+    expect(g.code).toBe('SIGN_IN_AGAIN')
+    expect(g.message).toBe('Sign in again with your passkey.')
+    expect(await grants(t)).toEqual([])
+    expect(node.ledgerReads).toBe(0)
+    expect(node.sent).toEqual([])
+  })
+
+  it('a session the passkey did not make (a later passkey use): SIGN_IN_AGAIN', async () => {
+    const { t, as, id } = await setup()
+    await t.run(async (ctx) => {
+      const c = (await ctx.db
+        .query('passkeyCredentials')
+        .withIndex('by_user', (q) => q.eq('userId', id))
+        .first())!
+      await ctx.db.patch(c._id, { lastUsedAt: c.lastUsedAt + 1 })
+    })
+    expect((await first(as)).code).toBe('SIGN_IN_AGAIN')
+    expect(await grants(t)).toEqual([])
+    expect(node.sent).toEqual([])
+  })
+})
+
+describe('the first grant needs an account that signs in with its passkey only', () => {
+  it('a password account with an added passkey: PRACTICE_NOT_PASSKEY, with nothing reserved or sent', async () => {
+    const { t, as, id } = await setup()
+    await t.run((ctx) =>
+      ctx.db.insert('authAccounts', {
+        userId: id,
+        provider: 'password',
+        providerAccountId: 'reader1@example.test',
+      })
+    )
+    expect((await first(as)).code).toBe('PRACTICE_NOT_PASSKEY')
+    expect(await grants(t)).toEqual([])
+    expect(node.sent).toEqual([])
+  })
+
+  it('a passkey-only account inside the window gets the first grant once', async () => {
+    const { t, as } = await setup()
+    expect((await first(as)).code).toBe('ALLOWED')
+    const other = 'ef'.repeat(32)
+    const again = await outcome(
+      as.action(api.practice.grantFirst, {
+        extractable: false,
+        devicePublicKey: other,
+      })
+    )
+    expect(again.code).toBe('PRACTICE_ALREADY_STARTED')
+    expect(await grants(t)).toHaveLength(1)
+    expect(node.sent).toHaveLength(1)
+  })
+})
+
+describe('the signed-out offer', () => {
+  /** The sponsor's readiness row, ready or not. */
+  async function sponsorReady(t: T, ready = true) {
+    await t.run((ctx) =>
+      ctx.db.insert('signerReadiness', {
+        service: 'sponsor',
+        ready,
+        readyUntil: ready ? Date.now() + 600_000 : 0,
+        failed: ready ? [] : ['test'],
+        warnings: [],
+        fingerprint: 'sponsor',
+        checkedAt: Date.now(),
+      })
+    )
+  }
+  /** Everything a first grant needs: both readiness rows ready. */
+  async function ready(over: Record<string, string | undefined> = {}) {
+    const s = await setup(over)
+    await s.t.action(internal.practice.checkReadiness, {})
+    await sponsorReady(s.t)
+    return s
+  }
+  const offer = (t: T) => t.query(api.practiceOffer.offer, {})
+  const NONE = { mode: 'none', giftCents: null }
+
+  it('everything ready: grant, with the gift in cents and nothing else', async () => {
+    const { t } = await ready()
+    expect(await offer(t)).toEqual({ mode: 'grant', giftCents: 500 })
+    const { t: t2 } = await ready({ PRACTICE_GIFT_CENTS: '250' })
+    expect(await offer(t2)).toEqual({ mode: 'grant', giftCents: 250 })
+  })
+
+  it('a first grant over its fee cap at the last check: ready for readers who started, no offer; at the cap: grant', async () => {
+    const { t } = await ready()
+    node.grantSimFee = Number(GRANT_FEE_CAP) + 1
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true, failed: [] })
+    expect(r?.warnings).toContain('grant_fee_over_cap')
+    expect(await offer(t)).toEqual(NONE)
+    expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(false)
+    node.grantSimFee = Number(GRANT_FEE_CAP)
+    await t.action(internal.practice.checkReadiness, {})
+    expect((await offer(t)).mode).toBe('grant')
+    expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(true)
+    expect(node.sent).toEqual([])
+  })
+
+  it('a first grant the Tab refuses to simulate: no offer', async () => {
+    const { t } = await ready()
+    node.tabRefuses = { code: 54 }
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.warnings).toContain('grant_not_simulated')
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it.each(['deploy_fee_over_cap', 'deploy_not_simulated'])(
+    "the sponsor's %s: no offer, and no first tip with a passkey",
+    async (warning) => {
+      const { t } = await ready()
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query('signerReadiness').collect()).find(
+          (r) => r.service === 'sponsor'
+        )!
+        await ctx.db.patch(row._id, { warnings: [warning] })
+      })
+      expect(await offer(t)).toEqual(NONE)
+      expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(
+        false
+      )
+    }
+  )
+
+  it.each([
+    ['grants off', { PRACTICE_GRANTS_ENABLED: 'false' }],
+    ['the sponsor off', { SPONSOR_ENABLED: undefined }],
+    ['settlement off', { SETTLEMENT_ENABLED: 'false' }],
+    ['settlement unset', { SETTLEMENT_ENABLED: undefined }],
+    ['the old Tab setting set', { TAB_PRE_GRANT_WASM: 'a'.repeat(64) }],
+    ['settings that cannot hold', { PRACTICE_GIFT_CENTS: '5e2' }],
+    ['not testnet', { STELLAR_NETWORK: 'PUBLIC' }],
+  ])('a setting: %s gives none', async (_name, over) => {
+    const { t } = await ready()
+    for (const [k, v] of Object.entries(over)) vi.stubEnv(k, v ?? '')
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it('passkey registration closed: none', async () => {
+    const { t } = await ready()
+    registration.open = false
+    try {
+      expect(await offer(t)).toEqual(NONE)
+    } finally {
+      registration.open = true
+    }
+  })
+
+  it('no practice readiness row, or one not ready: none', async () => {
+    const { t } = await setup()
+    await sponsorReady(t)
+    expect(await offer(t)).toEqual(NONE)
+    node.grantor = false
+    await t.action(internal.practice.checkReadiness, {})
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it('no sponsor readiness row, or one not ready: none', async () => {
+    const { t } = await setup()
+    await t.action(internal.practice.checkReadiness, {})
+    expect(await offer(t)).toEqual(NONE)
+    await sponsorReady(t, false)
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it("a gift below the Tab's minimum deposit: none", async () => {
+    const s = await setup()
+    node.minDeposit = BigInt(1_000_000_000_000)
+    await s.t.action(internal.practice.checkReadiness, {})
+    await sponsorReady(s.t)
+    expect(await offer(s.t)).toEqual(NONE)
+  })
+
+  it('an open alert: none; acknowledged: grant again', async () => {
+    const { t } = await ready()
+    const id = await t.run((ctx) =>
+      ctx.db.insert('practiceUnexplained', {
+        eventId: 'e1',
+        txHash: 'f'.repeat(64),
+        event: 'gift_granted',
+        funder: treasury.publicKey(),
+        reader: READER,
+        amount: '1',
+        ledger: 1,
+        reason: 'no_record',
+        seenAt: Date.now(),
+      })
+    )
+    expect(await offer(t)).toEqual(NONE)
+    await t.run((ctx) => ctx.db.patch(id, { acknowledgedAt: Date.now() }))
+    expect((await offer(t)).mode).toBe('grant')
+  })
+
+  it('no current price: none', async () => {
+    const { t } = await ready()
+    await t.run(async (ctx) => {
+      for (const r of await ctx.db.query('xlmPriceCache').collect()) {
+        await ctx.db.delete(r._id)
+      }
+    })
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  // The first grant is 500 cents plus the 20% margin at 0.1273 USD:
+  // 471,327,572 stroops.
+  const GIFT = BigInt(471_327_572)
+  const today = () => new Date().toISOString().slice(0, 10)
+
+  it("today's budget with room for exactly one gift: grant; one stroop less: none", async () => {
+    const { t } = await ready()
+    const budget = BigInt(5_000_000_000)
+    const id = await t.run((ctx) =>
+      ctx.db.insert('practiceDays', {
+        day: today(),
+        givenStroops: (budget - GIFT).toString(),
+      })
+    )
+    expect((await offer(t)).mode).toBe('grant')
+    await t.run((ctx) =>
+      ctx.db.patch(id, { givenStroops: (budget - GIFT + BigInt(1)).toString() })
+    )
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it('the total budget with room for exactly one gift: grant; one stroop less: none', async () => {
+    const { t } = await ready()
+    const total = BigInt(20_000_000_000)
+    const id = await t.run((ctx) =>
+      ctx.db.insert('practiceTotals', {
+        scope: 'all',
+        givenStroops: (total - GIFT).toString(),
+      })
+    )
+    expect((await offer(t)).mode).toBe('grant')
+    await t.run((ctx) =>
+      ctx.db.patch(id, { givenStroops: (total - GIFT + BigInt(1)).toString() })
+    )
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it("today's fee budget with room for exactly one grant's fee: grant; one stroop less: none", async () => {
+    const { t } = await ready()
+    const feeBudget = BigInt(750_005_000)
+    expect(GRANT_FEE_COMMIT).toBe(GRANT_FEE_CAP + BigInt(100))
+    const id = await t.run((ctx) =>
+      ctx.db.insert('practiceDays', {
+        day: today(),
+        givenStroops: '0',
+        feeStroops: (feeBudget - GRANT_FEE_COMMIT).toString(),
+      })
+    )
+    expect((await offer(t)).mode).toBe('grant')
+    await t.run((ctx) =>
+      ctx.db.patch(id, {
+        feeStroops: (feeBudget - GRANT_FEE_COMMIT + BigInt(1)).toString(),
+      })
+    )
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it('later grants that used their half of the fee budget leave the offer open', async () => {
+    const { t } = await ready()
+    await t.run((ctx) =>
+      ctx.db.insert('practiceDays', {
+        day: today(),
+        givenStroops: '0',
+        feeStroops: '375002500',
+        laterFeeStroops: '375002500',
+      })
+    )
+    expect((await offer(t)).mode).toBe('grant')
+  })
+
+  it("a reader's daily cap of exactly one gift: grant; one stroop less: none", async () => {
+    const { t } = await ready({
+      PRACTICE_READER_DAILY_STROOPS: GIFT.toString(),
+    })
+    expect((await offer(t)).mode).toBe('grant')
+    const { t: t2 } = await ready({
+      PRACTICE_READER_DAILY_STROOPS: (GIFT - BigInt(1)).toString(),
+    })
+    expect(await offer(t2)).toEqual(NONE)
+  })
+
+  it('a sent grant never indexed past the wait: none; before the wait, or acknowledged: grant', async () => {
+    const { t, id } = await ready()
+    const at = (ms: number) =>
+      t.run((ctx) =>
+        ctx.db.insert('practiceGrants', {
+          userId: id,
+          reader: READER,
+          kind: 'gift',
+          amount: '1',
+          day: today(),
+          status: 'sent',
+          txHash: 'a'.repeat(64),
+          createdAt: ms,
+          updatedAt: ms,
+        })
+      )
+    const young = await at(Date.now() - 60_000)
+    expect((await offer(t)).mode).toBe('grant')
+    await t.run((ctx) => ctx.db.delete(young))
+    const old = await at(Date.now() - 31 * 60_000)
+    expect(await offer(t)).toEqual(NONE)
+    await t.run((ctx) => ctx.db.patch(old, { alertAcknowledgedAt: Date.now() }))
+    expect((await offer(t)).mode).toBe('grant')
+  })
+
+  it('a signed-in reader who has had the first grant: none; signed out, or after a failed first grant: grant', async () => {
+    const { t, as } = await ready()
+    expect((await as.query(api.practiceOffer.offer, {})).mode).toBe('grant')
+    expect((await first(as)).code).toBe('ALLOWED')
+    expect(await as.query(api.practiceOffer.offer, {})).toEqual(NONE)
+    expect((await offer(t)).mode).toBe('grant')
+    await t.run(async (ctx) => {
+      for (const g of await ctx.db.query('practiceGrants').collect()) {
+        await ctx.db.patch(g._id, { status: 'failed' })
+      }
+    })
+    expect((await as.query(api.practiceOffer.offer, {})).mode).toBe('grant')
+  })
+
+  // The offer and the first grant read the same state the same way: a
+  // grant offered is a grant given, and a refused grant is never offered.
+  it.each([
+    ['everything ready', async () => {}],
+    [
+      'the practice readiness not ready',
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        node.grantor = false
+        await s.t.action(internal.practice.checkReadiness, {})
+      },
+    ],
+    [
+      "a gift below the Tab's minimum deposit",
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        node.minDeposit = BigInt(1_000_000_000_000)
+        await s.t.action(internal.practice.checkReadiness, {})
+      },
+    ],
+    [
+      'an open alert',
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        await s.t.run((ctx) =>
+          ctx.db.insert('practiceUnexplained', {
+            eventId: 'e1',
+            txHash: 'f'.repeat(64),
+            event: 'gift_granted',
+            funder: treasury.publicKey(),
+            reader: READER,
+            amount: '1',
+            ledger: 1,
+            reason: 'no_record',
+            seenAt: Date.now(),
+          })
+        )
+      },
+    ],
+    [
+      "today's budget used up",
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        await s.t.run((ctx) =>
+          ctx.db.insert('practiceDays', {
+            day: today(),
+            givenStroops: '5000000000',
+          })
+        )
+      },
+    ],
+    [
+      "today's fee budget used up",
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        await s.t.run((ctx) =>
+          ctx.db.insert('practiceDays', {
+            day: today(),
+            givenStroops: '0',
+            feeStroops: '100000000',
+          })
+        )
+      },
+    ],
+    [
+      "later grants' half of the fee budget used up",
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        await s.t.run((ctx) =>
+          ctx.db.insert('practiceDays', {
+            day: today(),
+            givenStroops: '0',
+            feeStroops: '50000000',
+            laterFeeStroops: '50000000',
+          })
+        )
+      },
+    ],
+    [
+      'no current price',
+      async (s: Awaited<ReturnType<typeof setup>>) => {
+        await s.t.run(async (ctx) => {
+          for (const r of await ctx.db.query('xlmPriceCache').collect()) {
+            await ctx.db.delete(r._id)
+          }
+        })
+      },
+    ],
+    [
+      'settlement off',
+      async () => {
+        vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+      },
+    ],
+    [
+      'grants off',
+      async () => {
+        vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'false')
+      },
+    ],
+  ])('the offer and the first grant agree: %s', async (_name, change) => {
+    const s = await ready()
+    await change(s)
+    const offered = (await offer(s.t)).mode === 'grant'
+    const given = (await first(s.as)).code === 'ALLOWED'
+    expect(offered).toBe(given)
+  })
+})
+
+describe('the switch and the limits come before the network', () => {
+  it('grants off: refused, with nothing read, simulated or sent', async () => {
+    const { t, as } = await setup({ PRACTICE_GRANTS_ENABLED: 'false' })
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_PAUSED')
+    expect(node.ledgerReads).toBe(0)
+    expect(node.simulated).toEqual([])
+    expect(node.sent).toEqual([])
+    expect(await grants(t)).toEqual([])
+  })
+
+  it('a refusal by the limits reads nothing from the network', async () => {
+    const { as } = await setup()
+    await first(as)
+    const reads = node.ledgerReads
+    const again = await outcome(
+      as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
+    )
+    expect(again.code).toBe('PRACTICE_TODAY_USED')
+    expect(node.ledgerReads).toBe(reads)
+  })
+})
+
+describe('a new granted key for the unspent gift', () => {
+  it('a key for a new phone records the session that consented, and is refused at the send once it is gone', async () => {
+    const s = await setup()
+    await first(s.as)
+    await withGift(s)
+    const ok = await outcome(
+      s.as.action(api.practice.grantKey, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
+    )
+    expect(ok.code).toBe('ALLOWED')
+    const keyRow = (await grants(s.t)).find((g) => g.kind === 'key')!
+    expect(keyRow.sessionId).toBe(s.sessionId)
+    const sent = node.sent.length
+    afterReserve.run = (ctx) => ctx.db.delete(s.sessionId as never)
+    try {
+      const gone = await outcome(
+        s.as.action(api.practice.grantKey, {
+          extractable: false,
+          devicePublicKey: 'ce'.repeat(32),
+        })
+      )
+      expect(gone.code).toBe('SIGN_IN_AGAIN')
+    } finally {
+      afterReserve.run = null
+    }
+    expect(node.sent.length).toBe(sent)
+  })
+
+  it('a caller with no session id: a key for a new phone is SIGN_IN_AGAIN, with nothing sent', async () => {
+    const s = await setup()
+    await first(s.as)
+    await withGift(s)
+    const sent = node.sent.length
+    const bare = s.t.withIdentity({ subject: `${s.id}` })
+    const key = await outcome(
+      bare.action(api.practice.grantKey, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
+    )
+    expect(key.code).toBe('SIGN_IN_AGAIN')
+    expect(node.sent.length).toBe(sent)
+  })
+
+  it("keys the signed-in reader's own account with the presented device key, moves no money, and answers again with the same grant", async () => {
+    const s = await setup()
+    await first(s.as)
+    await withGift(s)
+    const device = 'cd'.repeat(32)
+    const g = await outcome(
+      s.as.action(api.practice.grantKey, {
+        extractable: false,
+        devicePublicKey: device,
+      })
+    )
+    expect(g.code).toBe('ALLOWED')
+    const call = node.calls.find((c) => c.name === 'grant_gift')!
+    const [, reader, amount, key] = call.args.map((a) =>
+      scValToNative(a as xdr.ScVal)
+    )
+    expect(reader).toBe(READER)
+    expect(amount).toBe(BigInt(0))
+    expect(key[0]).toBe('New')
+    expect(Buffer.from(key[1]).toString('hex')).toBe(device)
+    expect(key[2]).toBe(1000 + 7 * 17_280)
+    const row = (await grants(s.t)).find((r) => r.kind === 'key')!
+    expect(row).toMatchObject({ status: 'sent', amount: '0', keyId: 0 })
+    // The same device key again: the same grant, nothing new sent.
+    const sent = node.sent.length
+    const again = await outcome(
+      s.as.action(api.practice.grantKey, {
+        extractable: false,
+        devicePublicKey: device,
+      })
+    )
+    expect(again.code).toBe('ALLOWED')
+    expect((again.value as { txHash: string }).txHash).toBe(
+      (g.value as { txHash: string }).txHash
+    )
+    expect(node.sent).toHaveLength(sent)
+  })
+
+  it.each([
+    ['2', undefined, false],
+    ['7', 0, false],
+    ['2', 'PRACTICE_NOT_RENEWABLE', true],
+    ['7', 0, true],
+  ] as const)(
+    'with PRACTICE_KEY_DAYS %s, a key that ended three days ago renews only within that many days (%s; renewOnly %s)',
+    async (days, replaces, renewOnly) => {
+      const s = await setup({ PRACTICE_KEY_DAYS: days })
+      expect((await first(s.as)).code).toBe('ALLOWED')
+      const chain = readChainEnv()
+      const old = Keypair.random()
+      const ended = 1000 - 3 * 17_280
+      await s.t.run(async (ctx) => {
+        const user = (await ctx.db.query('users').first())!
+        for (const g of await ctx.db.query('practiceGrants').collect()) {
+          await ctx.db.patch(g._id, {
+            day: '2000-01-01',
+            indexedAt: Date.now(),
+            keyId: 0,
+            validUntil: ended,
+          })
+        }
+        await ctx.db.insert('chainCursor', {
+          network: 'TESTNET',
+          chainEpoch: chain.chainEpoch,
+          lastLedger: 1000,
+          lastLedgerCloseTime: Math.floor(Date.now() / 1000),
+          latestLedger: 1000,
+          oldestLedger: 1,
+          lagLedgers: 0,
+          status: 'OK',
+          updatedAt: Date.now(),
+        } as never)
+        const account = await ctx.db.insert('tabAccounts', {
+          network: chain.network,
+          chainEpoch: chain.chainEpoch,
+          userId: user._id,
+          readerAddress: READER,
+          tabContractId: TAB,
+          settledSinceBalance: [],
+          confirmedBalance: '50000000',
+          gift: '50000000',
+          outstanding: '0',
+          acceptedToday: '0',
+          acceptedDay: '2026-11-27',
+          status: 'OPEN',
+          pendingKeys: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+        await ctx.db.insert('tabSessionKeys', {
+          network: chain.network,
+          chainEpoch: chain.chainEpoch,
+          tabAccountId: account,
+          keyId: 0,
+          publicKey: Buffer.from(old.rawPublicKey()).toString('hex'),
+          validUntilLedger: ended,
+          spendLimit: '50000000',
+          spentOnChain: '0',
+          acceptedTotal: '0',
+          revoked: false,
+          extractable: false,
+          granted: true,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+      })
+      const device = '9c'.repeat(32)
+      const { nonce } = await s.as.mutation(
+        api.practiceStore.renewalChallenge,
+        {}
+      )
+      const message = renewalMessage({
+        passphrase: chain.passphrase,
+        reader: READER,
+        replaces: 0,
+        newKey: device,
+        nonce,
+      })
+      const signature = Buffer.from(old.sign(Buffer.from(message))).toString(
+        'hex'
+      )
+      const r = await outcome(
+        s.as.action(api.practice.grantKey, {
+          extractable: false,
+          devicePublicKey: device,
+          renewal: { replaces: 0, nonce, signature },
+          ...(renewOnly ? { renewOnly: true } : {}),
+        })
+      )
+      if (replaces === 'PRACTICE_NOT_RENEWABLE') {
+        // Only a renewal: past the bound it is refused, and nothing is sent
+        // or recorded, though the passkey session is fresh.
+        expect(r.code).toBe('PRACTICE_NOT_RENEWABLE')
+        expect((await grants(s.t)).filter((g) => g.kind === 'key')).toEqual([])
+        return
+      }
+      // Past the bound it is a new phone, allowed here by the fresh passkey
+      // session; within it, a renewal of key 0.
+      expect(r.code).toBe('ALLOWED')
+      const row = (await grants(s.t)).find((g) => g.kind === 'key')!
+      expect(row.replaces).toBe(replaces)
+    }
+  )
+
+  it('refuses a stranger and a malformed device key', async () => {
+    const { t, as } = await setup()
+    expect(
+      (
+        await outcome(
+          t.action(api.practice.grantKey, {
+            extractable: false,
+            devicePublicKey: 'cd'.repeat(32),
+          })
+        )
+      ).code
+    ).toBe('NOT_SIGNED_IN')
+    expect(
+      (
+        await outcome(
+          as.action(api.practice.grantKey, {
+            extractable: false,
+            devicePublicKey: 'zz',
+          })
+        )
+      ).code
+    ).toBe('PRACTICE_INVALID')
+  })
+})
+
+describe('the same device key is replayed only for the same call', () => {
+  it("a daily grant with the first grant's device key is refused, not answered with the first grant", async () => {
+    const { t, as } = await setup()
+    await first(as)
+    await t.run(async (ctx) => {
+      const g = (await ctx.db.query('practiceGrants').first())!
+      await ctx.db.patch(g._id, { day: '2000-01-01' })
+    })
+    const sent = node.sent.length
+    const daily = await outcome(
+      as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: DEVICE,
+      })
+    )
+    expect(daily.code).toBe('PRACTICE_KEY_USED')
+    expect(node.sent).toHaveLength(sent)
+    const key = await outcome(
+      as.action(api.practice.grantKey, {
+        extractable: false,
+        devicePublicKey: DEVICE,
+      })
+    )
+    expect(key.code).toBe('PRACTICE_KEY_USED')
+  })
+
+  it('the first grant is replayed only for its own key, not for a key a later grant used', async () => {
+    const { t, as } = await setup()
+    await first(as)
+    // A later grant made with another device key.
+    await t.run(async (ctx) => {
+      const g = (await ctx.db.query('practiceGrants').first())!
+      await ctx.db.insert('practiceGrants', {
+        ...g,
+        _id: undefined,
+        _creationTime: undefined,
+        kind: 'key',
+        amount: '0',
+        devicePublicKey: 'ef'.repeat(32),
+        txHash: 'later',
+      } as never)
+    })
+    const other = await outcome(
+      as.action(api.practice.grantFirst, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
+    )
+    expect(other.code).toBe('PRACTICE_ALREADY_STARTED')
+  })
+
+  it('a key life above seven days is refused as a setting', async () => {
+    const { as } = await setup({ PRACTICE_KEY_DAYS: '8' })
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_CONFIG_INVALID')
+    expect(node.sent).toEqual([])
+  })
+})
+
+describe('a daily grant whose tokens are already there', () => {
+  it('sends nothing and counts its cents', async () => {
+    const s = await setup()
+    await first(s.as)
+    // The first grant's event was seen.
+    await s.t.run(async (ctx) => {
+      for (const g of await ctx.db.query('practiceGrants').collect()) {
+        await ctx.db.patch(g._id, { indexedAt: Date.now() })
+      }
+    })
+    const chain = readChainEnv()
+    await s.t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      const now = Date.now()
+      await ctx.db.insert('chainCursor', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        lastLedger: 1000,
+        lastLedgerCloseTime: Math.floor(now / 1000),
+        latestLedger: 1000,
+        oldestLedger: 1,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: now,
+      })
+      // Plenty of tokens: 1,000 XLM against $10 of cents.
+      const acct = await ctx.db.insert('tabAccounts', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        userId: user._id,
+        readerAddress: READER,
+        tabContractId: TAB,
+        settledSinceBalance: [],
+        confirmedBalance: '10000000000',
+        gift: '10000000000',
+        outstanding: '0',
+        acceptedToday: '0',
+        acceptedDay: '2026-11-27',
+        status: 'OPEN',
+        pendingKeys: [],
+        createdAt: now,
+        updatedAt: now,
+      })
+      await ctx.db.insert('tabSessionKeys', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        tabAccountId: acct,
+        keyId: 0,
+        publicKey: DEVICE,
+        validUntilLedger: 1000 + 7 * 17_280,
+        spendLimit: '10000000000',
+        spentOnChain: '0',
+        acceptedTotal: '0',
+        revoked: false,
+        extractable: false,
+        granted: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      // The next day.
+      const grant = (await ctx.db.query('practiceGrants').first())!
+      await ctx.db.patch(grant._id, { day: '2000-01-01' })
+    })
+    const sent = node.sent.length
+    const g = await outcome(s.as.action(api.practice.grantDaily, {}))
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ txHash: '', amount: '0', keyId: 0 })
+    expect(node.sent).toHaveLength(sent)
+    const cents = await s.t.run(async (ctx) =>
+      ctx.db.query('practiceCents').first()
+    )
+    expect(cents?.grantedCents).toBe(1000)
+  })
+})
+
+describe('the first minute: grantFirst resolves with its cents recorded', () => {
+  const cents = (t: T) =>
+    t.run(async (ctx) => (await ctx.db.query('practiceCents').first())!)
+
+  it('when it resolves, the cents are recorded; ready says whether the index has the grant', async () => {
+    const s = await setup()
+    const g = await first(s.as)
+    expect(g.code).toBe('ALLOWED')
+    expect((await cents(s.t)).grantedCents).toBe(500)
+    // No index ran here: the client is told to wait on the session.
+    expect((g.value as { ready: boolean }).ready).toBe(false)
+  })
+
+  it('ready is true once the index has applied the grant ledger', async () => {
+    const s = await setup()
+    const chain = readChainEnv()
+    await s.t.run(async (ctx) => {
+      const now = Date.now()
+      await ctx.db.insert('chainCursor', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        lastLedger: 1001,
+        lastLedgerCloseTime: Math.floor(now / 1000),
+        latestLedger: 1001,
+        oldestLedger: 1,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: now,
+      })
+    })
+    const g = await first(s.as)
+    expect(g.value).toMatchObject({ ready: true })
+  })
+
+  it('finished late by the reconciler: the sheet is told to wait, never refused, and then gets the grant with its cents', async () => {
+    const s = await setup()
+    node.send = 'throws'
+    const pending = await first(s.as)
+    expect(pending.code).toBe('PRACTICE_PENDING')
+    // Counted against no cents until confirmed: the figure reads $0.
+    expect((await cents(s.t)).grantedCents).toBe(0)
+    // Asking again while it is pending: wait, not a refusal.
+    expect((await first(s.as)).code).toBe('PRACTICE_PENDING')
+    const [row] = await grants(s.t)
+    await s.t.run(async (ctx) =>
+      ctx.db.patch(row!._id, { updatedAt: Date.now() - 200_000 })
+    )
+    node.get = 'success'
+    await s.t.action(internal.practice.reconcile, {})
+    expect((await cents(s.t)).grantedCents).toBe(500)
+    const again = await first(s.as)
+    expect(again.code).toBe('ALLOWED')
+    expect(again.value).toMatchObject({ txHash: row!.txHash, keyId: 0 })
+    // Counted once.
+    expect((await cents(s.t)).grantedCents).toBe(500)
+  })
+})
+
+describe("the balance session's practice fields", () => {
+  const yesterday = () =>
+    new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
+  type Row = {
+    kind: 'session' | 'gift' | 'key'
+    status: 'pending' | 'sent' | 'failed'
+    amount?: string
+    indexed?: boolean
+    acknowledged?: boolean
+    /** How long ago it was last updated; recent unless set. */
+    ageMs?: number
+  }
+  async function row(
+    t: T,
+    userId: Awaited<ReturnType<typeof setup>>['id'],
+    r: Row
+  ) {
+    // Yesterday's grant, last updated a minute ago unless set: inside the
+    // index wait, so no never-indexed alert stops every grant.
+    const at = Date.now() - (r.ageMs ?? 60_000)
+    await t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId,
+        reader: READER,
+        kind: r.kind,
+        amount: r.amount ?? (r.kind === 'key' ? '0' : '471327572'),
+        ...(r.kind !== 'key' ? { cents: 500 } : {}),
+        day: yesterday(),
+        status: r.status,
+        ...(r.status === 'sent' ? { txHash: `h-${Math.random()}` } : {}),
+        ...(r.indexed ? { indexedAt: at } : {}),
+        ...(r.acknowledged ? { alertAcknowledgedAt: at } : {}),
+        createdAt: at,
+        updatedAt: at,
+      })
+    )
+  }
+  const practiceOf = (as: ReturnType<T['withIdentity']>) =>
+    as.query(api.balance.session, {}).then((v) => v?.practice ?? null)
+
+  it("is only the signed-in reader's own: another reader's grants never show, and signed out there is none", async () => {
+    const { t, as } = await setup()
+    const other = await t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'reader2',
+        email: 'reader2@example.test',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    await row(t, other, { kind: 'session', status: 'sent' })
+    expect(await practiceOf(as)).toMatchObject({
+      started: false,
+      grantWaiting: false,
+    })
+    expect(
+      await practiceOf(t.withIdentity({ subject: `${other}|s9` }))
+    ).toMatchObject({
+      started: true,
+      grantWaiting: true,
+    })
+    expect(await t.query(api.balance.session, {})).toBeNull()
+  })
+
+  it.each([
+    ['everything on', {}],
+    ['grants off', { PRACTICE_GRANTS_ENABLED: 'false' }],
+    ['grants unset', { PRACTICE_GRANTS_ENABLED: undefined }],
+    ['settings that cannot hold', { PRACTICE_GIFT_CENTS: '5e2' }],
+    ['a margin out of range', { PRACTICE_PRICE_MARGIN_PCT: '101' }],
+  ])(
+    "grantsOn says only what the reader's own grant answers: %s",
+    async (_name, over) => {
+      const { as } = await setup(over)
+      const { grantsOn } = (await practiceOf(as))!
+      const code = (await first(as)).code
+      const refusedForSettings =
+        code === 'PRACTICE_PAUSED' || code === 'PRACTICE_CONFIG_INVALID'
+      expect(grantsOn).toBe(!refusedForSettings)
+    }
+  )
+
+  // The same predicate decides both: with no refusal checked before it,
+  // grantWaiting is true exactly when a daily grant answers
+  // PRACTICE_INDEX_WAITING.
+  it.each<[string, Row[]]>([
+    ['nothing waiting', []],
+    ['a gift still pending', [{ kind: 'gift', status: 'pending' }]],
+    ['a gift sent and not seen', [{ kind: 'gift', status: 'sent' }]],
+    ['a gift sent and seen', [{ kind: 'gift', status: 'sent', indexed: true }]],
+    [
+      'a gift sent, never seen, acknowledged',
+      [{ kind: 'gift', status: 'sent', acknowledged: true }],
+    ],
+    ['a gift that failed', [{ kind: 'gift', status: 'failed' }]],
+    ['a key grant sent and not seen', [{ kind: 'key', status: 'sent' }]],
+  ])('grantWaiting and the refusal agree: %s', async (_name, extra) => {
+    const { t, as, id } = await setup()
+    // The first grant, yesterday, seen.
+    await row(t, id, { kind: 'session', status: 'sent', indexed: true })
+    for (const r of extra) await row(t, id, r)
+    const { grantWaiting } = (await practiceOf(as))!
+    const g = await outcome(
+      as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
+    )
+    expect(grantWaiting).toBe(g.code === 'PRACTICE_INDEX_WAITING')
+  })
+
+  it('a refusal checked before the wait answers first: a grant past the index wait opens an alert, and grantWaiting still says it is not seen', async () => {
+    const { t, as, id } = await setup()
+    await row(t, id, { kind: 'session', status: 'sent', indexed: true })
+    await row(t, id, { kind: 'gift', status: 'sent', ageMs: 31 * 60_000 })
+    expect((await practiceOf(as))!.grantWaiting).toBe(true)
+    const g = await outcome(
+      as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
+    )
+    expect(g.code).toBe('PRACTICE_NOT_READY')
+  })
+
+  it('grantWaiting and the refusal agree for a first grant sent and not seen', async () => {
+    const { t, as, id } = await setup()
+    await row(t, id, { kind: 'session', status: 'sent' })
+    const { grantWaiting } = (await practiceOf(as))!
+    const g = await outcome(
+      as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'cd'.repeat(32),
+      })
+    )
+    expect(grantWaiting).toBe(true)
+    expect(g.code).toBe('PRACTICE_INDEX_WAITING')
+  })
+})
+
+describe('a first grant closed as unknown: the reader tries again, and the Tab decides', () => {
+  /** The reader's first grant, yesterday, closed by an operator as unknown. */
+  async function closedFirst(s: Awaited<ReturnType<typeof setup>>) {
+    const at = Date.now() - 86_400_000
+    return s.t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: s.id,
+        reader: READER,
+        kind: 'session',
+        amount: '471327572',
+        cents: 500,
+        devicePublicKey: 'ab'.repeat(32),
+        day: new Date(at).toISOString().slice(0, 10),
+        status: 'failed',
+        error: 'PRACTICE_CLOSED_UNKNOWN',
+        txHash: 'c'.repeat(64),
+        maxTime: Math.floor(at / 1000),
+        closedUnknownAt: at,
+        createdAt: at,
+        updatedAt: at,
+      })
+    )
+  }
+  const started = async (s: Awaited<ReturnType<typeof setup>>) =>
+    (await s.as.query(api.balance.session, {}))!.practice.started
+  const daily = (s: Awaited<ReturnType<typeof setup>>, device: string) =>
+    outcome(
+      s.as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: device,
+      })
+    )
+
+  it('before a retry: not started, and the daily grant says so', async () => {
+    const s = await setup()
+    await closedFirst(s)
+    expect(await started(s)).toBe(false)
+    expect((await daily(s, 'cd'.repeat(32))).code).toBe('PRACTICE_NOT_STARTED')
+  })
+
+  it('the Tab refuses the retry with GrantAccountInUse and its key 0 is a granted key: the start is proven, nothing is sent, and the daily grant then goes', async () => {
+    const s = await setup()
+    const closed = await closedFirst(s)
+    node.tabRefuses = { code: 49 }
+    node.grantedKeyZero = true
+    const g = await first(s.as)
+    expect(g.code).toBe('PRACTICE_ALREADY_STARTED')
+    // The question asked is key 0, the one a first grant registers.
+    expect(node.grantedKeyAsks).toEqual([0])
+    expect(node.sent).toEqual([])
+    const rows = await grants(s.t)
+    expect(rows.find((r) => r._id === closed)!.startProvenAt).toBeDefined()
+    // The retry's own reservation closed, its amount given back.
+    expect(rows.find((r) => r._id !== closed)).toMatchObject({
+      status: 'failed',
+    })
+    expect(await given(s.t)).toEqual(['0'])
+    expect(await started(s)).toBe(true)
+    node.tabRefuses = null
+    expect((await daily(s, 'ce'.repeat(32))).code).not.toBe(
+      'PRACTICE_NOT_STARTED'
+    )
+    // No first grant again.
+    expect(
+      (
+        await outcome(
+          s.as.action(api.practice.grantFirst, {
+            extractable: false,
+            devicePublicKey: 'cf'.repeat(32),
+          })
+        )
+      ).code
+    ).toBe('PRACTICE_ALREADY_STARTED')
+  })
+
+  it("GrantAccountInUse but key 0 is not a granted key (the reader's own money or key): not proven, PRACTICE_ACCOUNT_IN_USE, and still not started", async () => {
+    const s = await setup()
+    const closed = await closedFirst(s)
+    node.tabRefuses = { code: 49 }
+    node.grantedKeyZero = false
+    const g = await first(s.as)
+    expect(g).toEqual({
+      code: 'PRACTICE_ACCOUNT_IN_USE',
+      message: 'Practice money is not available for this account.',
+      value: null,
+    })
+    expect(node.sent).toEqual([])
+    expect(node.simulated).toContain('is_granted_key')
+    const rows = await grants(s.t)
+    expect(rows.find((r) => r._id === closed)!.startProvenAt).toBeUndefined()
+    expect(await started(s)).toBe(false)
+  })
+
+  it.each([
+    ['answers an error', 'error' as const],
+    ['cannot be reached', 'throw' as const],
+    ['answers something other than a boolean', 'nonbool' as const],
+  ])(
+    'GrantAccountInUse and the key read %s: nothing is marked, and the answer is to try again later',
+    async (_name, how) => {
+      const s = await setup()
+      const closed = await closedFirst(s)
+      node.tabRefuses = { code: 49 }
+      node.grantedKeyZero = how
+      const g = await first(s.as)
+      expect(g.code).toBe('PRACTICE_RETRY_LATER')
+      expect(node.sent).toEqual([])
+      expect(
+        (await grants(s.t)).find((r) => r._id === closed)!.startProvenAt
+      ).toBeUndefined()
+      expect(await started(s)).toBe(false)
+    }
+  )
+
+  it('the retry lands: the first grant goes through, and the reader is started', async () => {
+    const s = await setup()
+    await closedFirst(s)
+    expect((await first(s.as)).code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(1)
+    expect(await started(s)).toBe(true)
+  })
+
+  it('GrantAccountInUse with no closed first grant proves nothing: it is answered as before, nothing is read or marked', async () => {
+    const s = await setup()
+    node.tabRefuses = { code: 49 }
+    node.grantedKeyZero = true
+    const g = await first(s.as)
+    expect(g.code).not.toBe('PRACTICE_ALREADY_STARTED')
+    expect(node.sent).toEqual([])
+    expect((await grants(s.t)).some((r) => r.startProvenAt !== undefined)).toBe(
+      false
+    )
+    expect(node.simulated).not.toContain('is_granted_key')
+    expect(await started(s)).toBe(false)
+  })
+})

@@ -1,0 +1,481 @@
+'use client'
+
+import './signin.css'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { api } from '@/lib/convex/api'
+import { EMAIL_MAX_LENGTH, signUpAddress } from '@/convex/lib/email'
+import { useQueryState } from '@/lib/convex/useQueryState'
+import { Button } from '@/system/components/Button'
+import { Notice } from '@/system/components/Notice'
+import { TextField } from '@/system/components/TextField'
+import { TextLink } from '@/system/components/TextLink'
+import { focusDestination } from '@/system/inputModality'
+import { useEarlySubmit } from '@/components/auth/useEarlySubmit'
+import { showToast } from '@/system/toast'
+import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
+import { usePasswordAuth } from '@/hooks/auth/usePasswordAuth'
+import { runAfterSignIn } from '@/lib/auth/afterSignIn'
+import { afterSignInSheet } from './afterSignInSheet'
+import { PasskeyChoice } from './PasskeyChoice'
+import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
+import {
+  knownPasskeyRegistration,
+  rememberPasskeyRegistration,
+} from '@/lib/auth/passkeyRegistration'
+import { resetHref } from './resetHref'
+import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
+import { handOverIntent, markIntentSignedIn } from '@/lib/auth/intentStore'
+import { rememberResetEmail } from '@/lib/auth/passwordReset'
+import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
+import { isTokenKey, tokenPair } from '@/lib/payments/store'
+import {
+  PASSWORD_RULES_ATTRIBUTE,
+  passwordRuleMessage,
+} from '@/lib/validations/password-rules'
+
+type FieldErrors = { email?: string; password?: string }
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+/** The server's password rule, for password managers that generate one. */
+const PASSWORD_RULES: Record<string, string> = {
+  passwordrules: PASSWORD_RULES_ATTRIBUTE,
+}
+
+function check(mode: AuthMode, email: string, password: string): FieldErrors {
+  const errors: FieldErrors = {}
+  const address = email.trim()
+  if (!address) errors.email = 'Enter your email.'
+  else if (mode === 'create' && address.length > EMAIL_MAX_LENGTH)
+    errors.email = AUTH_MESSAGES.emailTooLong
+  else if (mode === 'create' && signUpAddress(address) === null)
+    errors.email = AUTH_MESSAGES.invalidEmail
+  else if (mode !== 'create' && !EMAIL.test(address))
+    errors.email = 'Enter an email like name@example.com.'
+  if (!password) errors.password = 'Enter your password.'
+  else if (mode === 'create')
+    errors.password = passwordRuleMessage(password) ?? undefined
+  return errors
+}
+
+/** The user the session stored here names now (Convex Auth's token). */
+const signedInUserNow = () => tokenPair()?.split('|')[0] ?? null
+
+/** Said when another tab ends this sign-in while it is confirmed. */
+const SIGNED_OUT_ELSEWHERE =
+  'This browser was signed out in another tab, so you are not signed in here.'
+const ANOTHER_ACCOUNT_HERE =
+  'Another account was signed in on this browser in another tab, so this sign-in stopped here.'
+
+/**
+ * Sign in, or create an account, with an email and a password: the form the
+ * sign-in sheet and the /signin page share. A real form with labelled
+ * fields, so password managers fill it. An error says what is wrong, once,
+ * with focus on the field it is about. After a sign-in succeeds the form
+ * waits until the backend confirms it, then calls `onSignedIn`. It never
+ * acts on what the person was doing; that stays theirs to press again.
+ */
+export function SignInForm({
+  initialMode = 'sign-in',
+  idPrefix = 'signin',
+  onModeChange,
+  onSignedIn,
+  returnTo,
+  passkeyRegistration,
+  createLabel = 'Create account',
+}: {
+  initialMode?: AuthMode
+  /** The create button's words, when creating does more than make the
+   * account (a newcomer's Publish: the draft is published). */
+  createLabel?: string
+  /**
+   * Whether passkeys can be made here, when the page knew it before this
+   * form's first paint (the /signin page reads it on the server). Without
+   * it the form takes what this page load already knows, else closed.
+   */
+  passkeyRegistration?: boolean
+  /**
+   * Starts the fields' ids. They are fixed, not generated: a press held
+   * before the page script runs is matched to the fields React draws by
+   * id, also when React draws the form anew. Unique per form on a page.
+   */
+  idPrefix?: string
+  /** Told when the person switches between signing in and creating. */
+  onModeChange?: (mode: AuthMode) => void
+  onSignedIn: () => void
+  /** Where the person goes back to; carried to the reset page. */
+  returnTo?: string
+}) {
+  const [mode, setMode] = useState<AuthMode>(initialMode)
+  const [errors, setErrors] = useState<FieldErrors>({})
+  const [formError, setFormError] = useState<string | null>(null)
+  const [showPassword, setShowPassword] = useState(false)
+  const [waiting, setWaiting] = useState(false)
+  // Signing in where passkeys work, the passkey leads only while passkeys
+  // can be made here: closed, a newcomer has none, so the email form leads
+  // and the passkey stays below it for people who already have one. The
+  // order is chosen once, at mount, from what is known by the first paint;
+  // an answer that arrives later never moves the fields or the passkey
+  // button (it would remount it mid-press). Not known counts as closed.
+  const [passkeyLeads] = useState(
+    () => (passkeyRegistration ?? knownPasskeyRegistration()) === true
+  )
+  const passkeyFirst =
+    usePasskeySupported() && mode === 'sign-in' && passkeyLeads
+  // Read for the next form this page load opens. The non-throwing read: a
+  // backend without the function (deployed apart from the site) or any
+  // error counts as closed, and never takes the screen down.
+  const registration = useQueryState(
+    api.passkeys.registrationIsOpen,
+    mode === 'sign-in' ? {} : 'skip'
+  )
+  const answered =
+    registration.status === 'success' ? registration.data === true : undefined
+  useEffect(() => {
+    if (passkeyRegistration !== undefined)
+      rememberPasskeyRegistration(passkeyRegistration)
+  }, [passkeyRegistration])
+  useEffect(() => {
+    if (answered !== undefined) rememberPasskeyRegistration(answered)
+  }, [answered])
+  const { submit, pending: emailPending } = usePasswordAuth()
+  // A passkey sign-in on its way: the email form and the mode switch wait
+  // for it, as the passkey waits for them.
+  const [passkeyPending, setPasskeyPending] = useState(false)
+  const pending = emailPending || passkeyPending
+  const passkeyChoice =
+    mode === 'sign-in' ? (
+      <PasskeyChoice
+        lead={passkeyFirst}
+        hidden={waiting}
+        // While an email sign-in or create is on its way, no other sign-in
+        // may start: its account would get what this one was for.
+        blocked={emailPending}
+        onPending={setPasskeyPending}
+        onSignedIn={() => {
+          // The intent kept in this tab is this sign-in's, as for a password.
+          markIntentSignedIn()
+          setFormError(null)
+          noteSignedIn()
+          setWaiting(true)
+        }}
+        onFailure={(failure) => setFormError(failure?.message ?? null)}
+      />
+    ) : null
+  const phase = useAuthPhase()
+  const email = useRef<HTMLInputElement>(null)
+  const password = useRef<HTMLInputElement>(null)
+  const notice = useRef<HTMLDivElement>(null)
+  const status = useRef<HTMLParagraphElement>(null)
+  // A press before the page script runs is held, then sent once from here.
+  const early = useEarlySubmit('signin')
+  // Signed in and handed over: the status stays (the page may still wait a
+  // moment before it leaves; the form never comes back idle).
+  const [handedOver, setHandedOver] = useState(false)
+  const done = useRef(onSignedIn)
+  // The user this form's own sign-in signed in, read when it finished: the
+  // after-sign-in steps act for that user, never for one another tab
+  // signs in before they run.
+  const signedInAs = useRef<string | null>(null)
+  const noteSignedIn = () => {
+    signedInAs.current = signedInUserNow()
+  }
+  useEffect(() => {
+    done.current = onSignedIn
+  })
+
+  // Signed in and confirmed by the backend: the after-sign-in steps run
+  // (each bounded in time, none able to hold the person), anything they say
+  // is shown, and the caller takes over.
+  useEffect(() => {
+    if (!waiting || handedOver || phase !== 'signed-in') return
+    let live = true
+    void runAfterSignIn(undefined, {
+      // Only the user read when this sign-in finished: never whoever is
+      // signed in by the time the steps run.
+      user: signedInAs.current,
+    }).then((notices) => {
+      if (!live) return
+      setHandedOver(true)
+      done.current()
+      // A notice never covers the sign-in sheet: it waits for it to close.
+      afterSignInSheet(() => {
+        for (const title of notices) showToast({ title, tone: 'done' })
+      })
+    })
+    return () => {
+      live = false
+    }
+  }, [waiting, handedOver, phase])
+  // Another tab signs out, or signs another account in, while this sign-in
+  // is confirmed or its steps run: said at once, never after the wait.
+  useEffect(() => {
+    if (!waiting || handedOver) return
+    const check = () => {
+      const was = signedInAs.current
+      const now = signedInUserNow()
+      if (!was || now === was) return
+      signInSession.settle()
+      setWaiting(false)
+      setFormError(now ? ANOTHER_ACCOUNT_HERE : SIGNED_OUT_ELSEWHERE)
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (isTokenKey(event.key)) check()
+    }
+    // Once now: a change between this sign-in's end and this watch is
+    // heard too.
+    check()
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [waiting, handedOver])
+  // Not confirmed in time: say so, and let them try again.
+  useEffect(() => {
+    if (!waiting || handedOver) return
+    const id = window.setTimeout(() => {
+      signInSession.settle()
+      setWaiting(false)
+      setFormError(
+        'Signing in is taking longer than usual. Check your connection and try again.'
+      )
+    }, CONFIRM_MS)
+    return () => window.clearTimeout(id)
+  }, [waiting, handedOver])
+  useEffect(() => {
+    if (formError) focusDestination(notice.current)
+  }, [formError])
+  useEffect(() => {
+    if (waiting) focusDestination(status.current)
+  }, [waiting])
+
+  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (pending || waiting) return
+    const values = {
+      email: email.current?.value ?? '',
+      password: password.current?.value ?? '',
+    }
+    const found = check(mode, values.email, values.password)
+    setErrors(found)
+    setFormError(null)
+    if (found.email || found.password) {
+      ;(found.email ? email : password).current?.focus()
+      return
+    }
+    const result = await submit(mode, values)
+    if (!result) return
+    if (result.ok) {
+      // The intent kept in this tab is this sign-in's; a create's success
+      // says this call made the account. The fallback below and a passkey
+      // sign-in never do: the account was already there.
+      markIntentSignedIn(undefined, { created: mode === 'create' })
+      noteSignedIn()
+      setWaiting(true)
+      return
+    }
+    // Creating an account with an email that has one (EMAIL_IN_USE): the
+    // form signs in with the password typed, for a returning reader who did
+    // not switch. If that does not sign in, the form becomes the sign-in
+    // form with the email kept, and says why.
+    if (result.failure.code === 'email-in-use') {
+      setMode('sign-in')
+      onModeChange?.('sign-in')
+      const again = await submit('sign-in', values)
+      if (!again) return
+      if (again.ok) {
+        markIntentSignedIn()
+        noteSignedIn()
+        setWaiting(true)
+        return
+      }
+      if (password.current) password.current.value = ''
+      // A sign-in that may not be tried now says so; otherwise the account
+      // exists and its password is what is asked for.
+      if (again.failure.field === 'password')
+        setErrors({ password: AUTH_MESSAGES.accountExists })
+      else setFormError(again.failure.message)
+      password.current?.focus()
+      return
+    }
+    const { field, message } = result.failure
+    if (field) {
+      setErrors({ [field]: message })
+      ;(field === 'email' ? email : password).current?.focus()
+    } else setFormError(message)
+  }
+
+  const switchMode = () => {
+    const next = mode === 'sign-in' ? 'create' : 'sign-in'
+    setMode(next)
+    onModeChange?.(next)
+    setErrors({})
+    setFormError(null)
+  }
+
+  return (
+    <div className="qt-signin">
+      {formError ? (
+        <div ref={notice} tabIndex={-1} className="qt-signin__notice">
+          <Notice tone="failure">{formError}</Notice>
+        </div>
+      ) : null}
+      {waiting ? (
+        <p
+          className="qt-signin__status"
+          ref={status}
+          tabIndex={-1}
+          role="status"
+        >
+          {handedOver
+            ? 'Signed in. Taking you back…'
+            : mode === 'create'
+              ? 'Account created. Signing you in…'
+              : 'Signing you in…'}
+        </p>
+      ) : null}
+      {/* Signing in with a passkey: one system prompt signs in. Its
+          success joins the same wait as a password's; its failure is the
+          form's one notice. Outside the kept block: the fields and the
+          submit stay above the keyboard, not this button. */}
+      {passkeyFirst ? passkeyChoice : null}
+      {/* method="post" keeps an email and password out of the address if
+          the form is sent before the page's script has loaded; on /signin
+          the early-submit script holds that press until the script runs. */}
+      <form
+        {...early}
+        className="qt-signin__form"
+        method="post"
+        noValidate
+        onSubmit={onSubmit}
+        aria-busy={emailPending || waiting || undefined}
+        hidden={waiting}
+      >
+        <TextField
+          ref={email}
+          id={`${idPrefix}-email`}
+          label="Email"
+          name="email"
+          type="email"
+          inputMode="email"
+          // "username" is the field password managers save and fill.
+          autoComplete="username"
+          autoCapitalize="none"
+          spellCheck={false}
+          // The keyboard's key moves on to the password; it never sends a
+          // form with the password still empty.
+          enterKeyHint="next"
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' || password.current?.value) return
+            event.preventDefault()
+            password.current?.focus()
+          }}
+          error={errors.email}
+          onChange={() =>
+            errors.email && setErrors((e) => ({ ...e, email: undefined }))
+          }
+        />
+        {/* The password, its button and the other way in stay in view
+            together above a keyboard: the shell's sheet keeps a
+            data-sheet-keep block visible while focus is inside it. */}
+        <div className="qt-signin__keep" data-sheet-keep="">
+          <div className="qt-signin__password">
+            <TextField
+              ref={password}
+              id={`${idPrefix}-password`}
+              label="Password"
+              name="password"
+              type={showPassword ? 'text' : 'password'}
+              autoComplete={
+                mode === 'create' ? 'new-password' : 'current-password'
+              }
+              enterKeyHint="go"
+              {...(mode === 'create' ? PASSWORD_RULES : null)}
+              // The rule shows once: an error about it takes the hint's place.
+              hint={
+                mode === 'create' && !errors.password
+                  ? 'At least 8 characters. A few words make a good one.'
+                  : undefined
+              }
+              error={errors.password}
+              onChange={() =>
+                errors.password &&
+                setErrors((e) => ({ ...e, password: undefined }))
+              }
+            />
+            <button
+              type="button"
+              className="qt-signin__text-button qt-signin__reveal"
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              aria-pressed={showPassword}
+              onClick={() => setShowPassword((on) => !on)}
+            >
+              {showPassword ? 'Hide' : 'Show'}
+            </button>
+          </div>
+          <Button
+            type="submit"
+            variant={passkeyFirst ? 'secondary' : 'primary'}
+            size="l"
+            block
+            loading={emailPending}
+            unavailable={passkeyPending || undefined}
+          >
+            {/* While a press made before the page script ran is held, CSS
+                shows "One moment…" in place of the label. */}
+            <span className="qt-signin__ready">
+              {mode === 'create' ? createLabel : 'Sign in'}
+            </span>
+            <span className="qt-signin__held" aria-hidden="true">
+              One moment…
+            </span>
+          </Button>
+          {/* The other way in is as easy to find as this one: most people
+              who meet the sheet from a first tip are new. */}
+          <div className="qt-signin__other" hidden={waiting}>
+            <Button
+              variant="secondary"
+              size="l"
+              block
+              // Not while a sign-in or create is on its way: an
+              // unavailable button ignores the press (see PasskeyChoice).
+              unavailable={pending || undefined}
+              onClick={switchMode}
+            >
+              {mode === 'sign-in' ? 'Create an account' : 'I have an account'}
+            </Button>
+          </div>
+        </div>
+      </form>
+      {waiting ? null : (
+        <>
+          {mode === 'sign-in' ? (
+            <div className="qt-signin__row">
+              {/* The email typed here fills the reset page (kept in this
+                  tab, never in an address), and the kept intent goes with
+                  the person to the sign-in pages. */}
+              <span
+                onClickCapture={() => {
+                  rememberResetEmail(email.current?.value ?? '')
+                  handOverIntent()
+                }}
+              >
+                <TextLink href={resetHref(returnTo)} variant="standalone">
+                  Forgot your password?
+                </TextLink>
+              </span>
+            </div>
+          ) : null}
+          {passkeyFirst ? null : passkeyChoice}
+          {mode === 'create' ? (
+            <p className="qt-signin__fine">
+              Creating an account sends no money.
+            </p>
+          ) : null}
+          <p className="qt-signin__terms">
+            By continuing you agree to the{' '}
+            <TextLink href="/terms">Terms</TextLink>.
+          </p>
+        </>
+      )}
+    </div>
+  )
+}

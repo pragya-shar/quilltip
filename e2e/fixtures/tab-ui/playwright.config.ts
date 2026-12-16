@@ -4,14 +4,9 @@ import { defineConfig, devices } from '@playwright/test'
 // (#546). Serve them first:
 //   bun e2e/fixtures/tab-ui/server.mjs
 // Chromium runs every state and flow; Firefox and WebKit run the session-key
-// and voucher paths, where the engines differ, and the writer's waiting tips
-// (#740), whose focus and scrolling differ. WebKit also runs the tab tip's
+// and voucher paths, where the engines differ. WebKit also runs the tab tip's
 // keyboard and focus tests, the refusal focus tests and the presses under
-// the amount field (#658), where Safari's focus differs, the tip dialog's
-// top from the loading bars to the result (#855), its title's lines when
-// the title font loads (#888), and the placeholder that holds the no-tab
-// line's height (#938), and the width of the title's fallback face (#888),
-// which Chromium on Linux cannot measure.
+// the amount field (#658), where Safari's focus differs.
 export default defineConfig({
   testDir: '../..',
   globalSetup: '../../global-setup.ts',
@@ -25,24 +20,23 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      testMatch:
-        /(tab-ui(-keys|-protected-keys|-waiting|-history)?|tab-tip-dialog)\.spec\.ts/,
+      testMatch: /(tab-ui(-keys|-protected-keys)?|tab-tip-dialog)\.spec\.ts/,
       use: { ...devices['Desktop Chrome'] },
     },
     {
       name: 'firefox',
-      testMatch: /tab-ui-(keys|waiting)\.spec\.ts/,
+      testMatch: /tab-ui-keys\.spec\.ts/,
       use: { ...devices['Desktop Firefox'] },
     },
     {
       name: 'webkit',
-      testMatch: /tab-ui-(keys|waiting|history)\.spec\.ts/,
+      testMatch: /tab-ui-keys\.spec\.ts/,
       use: { ...devices['Desktop Safari'] },
     },
     {
       name: 'webkit-focus',
       testMatch: /(tab-tip-dialog|tab-ui)\.spec\.ts/,
-      grep: /keyboard and screen readers|refusal focus|dialog at its full height|at 320 px without a tab|top holds from the loading bars|title keeps its lines|placeholder holds the height|fallback face matches the title font/,
+      grep: /keyboard and screen readers|refusal focus|dialog at its full height|at 320 px without a tab/,
       use: { ...devices['Desktop Safari'] },
     },
   ],

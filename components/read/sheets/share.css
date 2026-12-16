@@ -1,0 +1,26 @@
+@layer base, components, surfaces;
+/* The Share sheet of a line (ShareLine.tsx). Tokens only. */
+@layer surfaces {
+  .qt-share {
+    display: grid;
+    gap: var(--qt-space-4);
+  }
+  .qt-share__line {
+    display: grid;
+    gap: var(--qt-space-2);
+    margin: 0;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+  .qt-share__line blockquote {
+    margin: 0;
+  }
+  .qt-share__actions {
+    display: grid;
+    gap: var(--qt-space-3);
+  }
+  /* Two short labels: side by side, even at 320 px. */
+  .qt-share__actions[data-count='2'] {
+    grid-template-columns: 1fr 1fr;
+  }
+}

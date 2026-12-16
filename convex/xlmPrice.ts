@@ -1,5 +1,10 @@
 import { v } from 'convex/values'
-import { internalAction, internalMutation, query } from './_generated/server'
+import {
+  internalAction,
+  internalMutation,
+  query,
+  type QueryCtx,
+} from './_generated/server'
 import { internal } from './_generated/api'
 import { fetchXlmPriceUsd } from './lib/xlmPrice'
 
@@ -28,19 +33,24 @@ export type CachedXlmPrice = {
  */
 export const getCachedXlmPrice = query({
   args: {},
-  handler: async (ctx): Promise<CachedXlmPrice | null> => {
-    const row = await ctx.db.query('xlmPriceCache').first()
-    if (!row) return null
-    const ageMs = Date.now() - row.fetchedAt
-    if (ageMs > MAX_PRICE_AGE_MS) return null
-    return {
-      priceUsd: row.priceUsd,
-      source: row.source,
-      fetchedAt: row.fetchedAt,
-      ageMs,
-    }
-  },
+  handler: async (ctx): Promise<CachedXlmPrice | null> => cachedXlmPrice(ctx),
 })
+
+/** What `getCachedXlmPrice` answers, for other queries and mutations. */
+export async function cachedXlmPrice(
+  ctx: QueryCtx
+): Promise<CachedXlmPrice | null> {
+  const row = await ctx.db.query('xlmPriceCache').first()
+  if (!row) return null
+  const ageMs = Date.now() - row.fetchedAt
+  if (ageMs > MAX_PRICE_AGE_MS) return null
+  return {
+    priceUsd: row.priceUsd,
+    source: row.source,
+    fetchedAt: row.fetchedAt,
+    ageMs,
+  }
+}
 
 /**
  * Internal: write the latest fetched price to the singleton cache row.

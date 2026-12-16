@@ -94,8 +94,14 @@ export function TabTipOutcomeNotice({
           <PaymentNotice
             kind="refused"
             copy={{
-              title: TAB_KEY_PROTECTION.offTitle,
-              detail: TAB_KEY_PROTECTION.offDetail,
+              title:
+                refusal.source === 'server'
+                  ? TAB_KEY_PROTECTION.refusedTitle
+                  : TAB_KEY_PROTECTION.offTitle,
+              detail:
+                refusal.source === 'server'
+                  ? TAB_KEY_PROTECTION.refusedDetail
+                  : TAB_KEY_PROTECTION.offDetail,
             }}
             announce
             headingLevel={headingLevel}

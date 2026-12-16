@@ -1,0 +1,183 @@
+/**
+ * The signed-in writer's earnings. Three disjoint
+ * figures whose sum is the lifetime total of tips that did not fail:
+ *
+ * - `pending`: tab tips accepted by the server, not yet paid on chain
+ *   (`tabPendingCents`).
+ * - `available`: balance tips paid on chain and collectable now. Token
+ *   amount: settled tab base units minus collected ones
+ *   (`readyToCollectBaseUnits`). Cents: settled tab cents minus collected
+ *   ones (`tabEarnedCents - tabCollectedCents`). Cents are sums over every
+ *   token; the token amount is of `TOKEN_CONTRACT_ID`. They are the same
+ *   tips in both units unless `byToken` is given: the cents of that token
+ *   amount are then its own entry's, never these.
+ * - `collected`: already in the writer's wallet: collected tab tips plus
+ *   tips paid straight to the wallet (`v2EarnedCents`).
+ *
+ * A tip whose payout failed is in none of the three: it is on hold (the
+ * reader's balance ran short; it is paid if the reader adds funds) or not
+ * paid, each with its own figure and the reason in `activity.mine`.
+ *
+ * Every figure is a running total kept by the ledger in the mutation that
+ * changes a receipt or indexes a collect (`lib/chain/balanceFigures.ts`),
+ * never a scan, so it is exact at any history length. Cents carry
+ * 1/10,000 of a cent; the screens floor them to whole cents.
+ */
+import type { Doc } from './_generated/dataModel'
+import { query } from './_generated/server'
+import type { TokenNetwork } from '../lib/tokens/registry'
+import { roundCents } from './lib/authorEarnings'
+import { collectedCentsOf } from './lib/chain/balanceFigures'
+import {
+  primaryToken,
+  tokenCodeOf,
+  type TipTokenCode,
+} from './lib/chain/tokens'
+import {
+  settledCentsOf,
+  tabSettledOf,
+  tokenCents,
+} from './lib/lifetimeEarnings'
+import { caller, settlementExpectation } from './lib/moneyViews'
+
+const ZERO = BigInt(0)
+const big = (value: string | undefined) => (value ? BigInt(value) : ZERO)
+
+/**
+ * Ready to collect, in base units, from balance-tip figures only: the tab
+ * tips' net paid on chain (the lifetime totals' settled base units, #552)
+ * minus what indexed `Claimed` events collected (`collectedBaseUnits`).
+ * Wallet tips are never part of it (they were paid straight to the wallet),
+ * so it does not read `earnedBaseUnits`. Never below zero for display; a
+ * negative value is flagged.
+ */
+export function readyToCollectBaseUnits(
+  row: Doc<'authorEarnings'> | null | undefined,
+  token: string
+): bigint {
+  const left =
+    tabSettledOf(row, token).baseUnits - big(row?.collectedBaseUnits?.[token])
+  if (left < ZERO) {
+    console.warn(
+      JSON.stringify({
+        code: 'EARNINGS_READY_NEGATIVE',
+        userId: row?.userId ?? null,
+        token,
+        value: left.toString(),
+      })
+    )
+    return ZERO
+  }
+  return left
+}
+
+/**
+ * The settled, collected and available balance-tip cents of each token, the
+ * deployment's own first. Only for a row with cents of another token; the
+ * cents paid straight to the wallet are in none of them.
+ */
+function centsByTokenOf(
+  row: Doc<'authorEarnings'> | null,
+  network: TokenNetwork
+):
+  | {
+      token: TipTokenCode
+      settledCents: number
+      collectedCents: number
+      availableCents: number
+    }[]
+  | null {
+  const primary = primaryToken()
+  if (!row || !primary) return null
+  const settled = settledCentsOf(row)
+  const collected = collectedCentsOf(row)
+  const others = new Set([
+    ...Object.keys(settled.byToken ?? {}),
+    ...Object.keys(collected.byToken ?? {}),
+  ])
+  others.delete(primary)
+  if (others.size === 0) return null
+  return [primary, ...[...others].sort()].map((token) => {
+    const settledCents = tokenCents(settled, token, primary)
+    const collectedCents = tokenCents(collected, token, primary)
+    return {
+      token: tokenCodeOf(network, token),
+      settledCents,
+      collectedCents,
+      availableCents: Math.max(0, roundCents(settledCents - collectedCents)),
+    }
+  })
+}
+
+export const mine = query({
+  args: {},
+  handler: async (ctx) => {
+    const me = await caller(ctx)
+    if (!me) return null
+    const row = await ctx.db
+      .query('authorEarnings')
+      .withIndex('by_user', (q) => q.eq('userId', me.userId))
+      .first()
+    // A writer has published an article or received a tip; anyone else
+    // has no earnings to show (`isWriter` false), not earnings of zero.
+    const isWriter =
+      !!row ||
+      !!(await ctx.db
+        .query('articles')
+        .withIndex('by_author_published', (q) =>
+          q.eq('authorId', me.userId).eq('published', true)
+        )
+        .first())
+    const token = me.chain.tokenContractId ?? ''
+    const tab = tabSettledOf(row, token)
+    // The oldest tip still on its way, for the lag notice (no row scan).
+    const oldestPending = await ctx.db
+      .query('tabReceipts')
+      .withIndex('by_author_status_accepted', (q) =>
+        q.eq('authorId', me.userId).eq('status', 'ACCEPTED')
+      )
+      .order('asc')
+      .first()
+    const settled = tab.cents
+    const tabCollected = row?.tabCollectedCents ?? 0
+    // Running sums of grid values: kept on the grid as shown.
+    const pendingCents = roundCents(row?.tabPendingCents ?? 0)
+    const availableCents = Math.max(0, roundCents(settled - tabCollected))
+    const walletCents = row?.v2EarnedCents ?? 0
+    const collectedCents = roundCents(tabCollected + walletCents)
+    const byToken = centsByTokenOf(row, me.chain.network)
+    return {
+      isWriter,
+      writerAddress: me.address,
+      pendingCents,
+      availableCents,
+      collectedCents,
+      totalCents: roundCents(pendingCents + availableCents + collectedCents),
+      onHoldCents: roundCents(row?.tabOnHoldCents ?? 0),
+      notPaidCents: roundCents(row?.tabNotPaidCents ?? 0),
+      pendingCount: row?.tabPendingCount ?? 0,
+      /** When the oldest tip still on its way was accepted; null if none. */
+      oldestPendingAt: oldestPending?.acceptedAt ?? null,
+      settledCount: tab.tipCount,
+      onHoldCount: row?.tabOnHoldCount ?? 0,
+      notPaidCount: row?.tabNotPaidCount ?? 0,
+      baseUnits: {
+        token: 'XLM' as const,
+        /** Pairs' pending net; includes tips on hold for shortfall. */
+        pendingAndOnHold: row?.pendingBaseUnits?.[token] ?? '0',
+        /** Ready to collect now. */
+        available: readyToCollectBaseUnits(row, token).toString(),
+        collected: big(row?.collectedBaseUnits?.[token]).toString(),
+      },
+      /** The running figures behind the three, for reconciliation. */
+      figures: {
+        settledCents: settled,
+        tabCollectedCents: tabCollected,
+        walletCents,
+        settledBaseUnits: tab.baseUnits.toString(),
+      },
+      settlement: settlementExpectation(),
+      ...(byToken ? { byToken } : {}),
+    }
+  },
+})

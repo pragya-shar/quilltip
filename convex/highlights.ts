@@ -1,9 +1,14 @@
 import { syncReadingRoomEngagement } from './lib/readingRoomIndex'
+import {
+  copyLinkHandle,
+  presentationAvatar,
+  presentationName,
+} from './lib/profileCopies'
 import { v } from 'convex/values'
 import { query, mutation } from './_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
-import { getPublishedArticle } from './lib/publishedArticle'
 import { generateHighlightIdServer } from './lib/highlightHash'
+import { getPublishedArticle } from './lib/publishedArticle'
 import type { MutationCtx, QueryCtx } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { enrichWithUser } from './lib/enrich'
@@ -56,6 +61,53 @@ async function appreciationKey(highlight: Doc<'highlights'>) {
 }
 
 // Get highlights for an article
+/** At most this many of a reader's own lines in one article, each kind. */
+export const MY_KEPT_LINES_LIMIT = 500
+
+/**
+ * The caller's own kept lines in one article, for the reading view: the id,
+ * the offsets and the text only, never another reader's line, name or id.
+ * Signed out, or for an article the caller cannot read, there are none.
+ */
+export const getMyKeptLines = query({
+  args: { articleId: v.id('articles') },
+  returns: v.array(
+    v.object({
+      _id: v.id('highlights'),
+      startOffset: v.number(),
+      endOffset: v.number(),
+      text: v.string(),
+    })
+  ),
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx)
+    if (!userId) return []
+    const article = await ctx.db.get(args.articleId)
+    if (!article || (!article.published && article.authorId !== userId))
+      return []
+    const mine = async (isPublic: boolean) =>
+      ctx.db
+        .query('highlights')
+        .withIndex('by_article_user_public_removed', (q) =>
+          q
+            .eq('articleId', args.articleId)
+            .eq('userId', userId)
+            .eq('isPublic', isPublic)
+            .eq('removedAt', undefined)
+        )
+        .take(MY_KEPT_LINES_LIMIT)
+    const rows = [...(await mine(false)), ...(await mine(true))]
+    return rows
+      .map((row) => ({
+        _id: row._id,
+        startOffset: row.startOffset,
+        endOffset: row.endOffset,
+        text: row.text,
+      }))
+      .sort((a, b) => a.startOffset - b.startOffset)
+  },
+})
+
 export const getArticleHighlights = query({
   args: {
     articleId: v.id('articles'),
@@ -149,8 +201,7 @@ export const getUserHighlights = query({
             .order('desc')
             .collect()
 
-    // Enrich with the article while it is published; the row keeps the title,
-    // slug and author stored when it was made (#972).
+    // The saved passage keeps its snapshot even when the current article is private.
     const enrichedHighlights = await Promise.all(
       highlights.map(async (highlight) => {
         const article = await getPublishedArticle(ctx, highlight.articleId)
@@ -241,10 +292,10 @@ export const createHighlight = mutation({
       articleId: args.articleId,
       articleTitle: article.title,
       articleSlug: article.slug,
-      articleAuthor: article.authorUsername,
+      articleAuthor: copyLinkHandle(article.authorUsername),
       userId,
-      userName: user.name,
-      userAvatar: user.avatar,
+      userName: presentationName(user.name),
+      userAvatar: presentationAvatar(user.avatar),
       text: args.text,
       startOffset: args.startOffset,
       endOffset: args.endOffset,
@@ -304,7 +355,10 @@ export const updateHighlight = mutation({
     if (args.color !== undefined) updates.color = args.color
     if (args.isPublic !== undefined) updates.isPublic = args.isPublic
 
-    await ctx.db.patch(args.id, updates)
+    await ctx.db.patch(args.id, {
+      ...updates,
+      ...highlightPresentation(highlight),
+    })
     return args.id
   },
 })
@@ -328,6 +382,13 @@ export const deleteHighlight = mutation({
   },
 })
 
+function highlightPresentation(highlight: Doc<'highlights'>) {
+  return {
+    userName: presentationName(highlight.userName),
+    userAvatar: presentationAvatar(highlight.userAvatar),
+  }
+}
+
 // Keep the row (including notes, privacy and color) and never mutate tip records.
 async function setRemoved(
   ctx: MutationCtx,
@@ -346,6 +407,7 @@ async function setRemoved(
     }
   }
   await ctx.db.patch(highlight._id, {
+    ...(removed ? {} : highlightPresentation(highlight)),
     removedAt: removed ? Date.now() : undefined,
     updatedAt: Date.now(),
   })

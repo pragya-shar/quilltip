@@ -1,0 +1,174 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { Button } from '@/system/components/Button'
+import { Notice } from '@/system/components/Notice'
+import { loadSignOutFlow, warmSignOutFlowWhenIdle } from './loadSignOutFlow'
+import { endOnThisDevice, UNVERIFIED_SIGN_OUT } from './thisDevice'
+import type { SignOutWarning } from './types'
+import { useSignOutViewer } from './viewer'
+
+type Flow = Awaited<ReturnType<typeof loadSignOutFlow>>
+
+type SignOutControlProps = {
+  /** Convex Auth's `useAuthActions().signOut`. */
+  signOut: () => Promise<void>
+  /** After the sign-out, the address the full load goes to. */
+  signedOutTo?: string
+  /** The gallery only, whose sign-out signs nobody out: said instead of
+   * the load. */
+  demo?: () => void
+  /** The packages' warnings by default (shell/signOut/<package>.ts). */
+  warnings?: readonly SignOutWarning[]
+  limitMs?: number
+  /** The button's weight: secondary by default; quiet where another
+   * action on the screen must lead (the confirm sheet's "Not you?"). */
+  variant?: 'secondary' | 'quiet'
+}
+
+/**
+ * Sign out, asking first when a package says sign-out would strand
+ * something: the dialog shows each sentence once, with "Sign out anyway"
+ * and "Stay". With nothing to say it signs out at once. Each check gets
+ * the signed-in user's id from the shell (`SignOutViewerContext`). A
+ * warning check, or the id, that fails or runs late never blocks; the
+ * cleanups run after either way (`signOutHere`).
+ *
+ * Only the button is in a page's first load. The flow and the dialog are
+ * one chunk, warmed once the page is idle and loaded on press. If it does
+ * not load, the press says so, with Try again and a sign-out that needs
+ * none of that code (`endOnThisDevice`: the server is asked, bounded, and
+ * the sign-in ends on this device either way): Sign out never does
+ * nothing.
+ */
+export function SignOutControl({
+  signOut,
+  signedOutTo = '/',
+  demo,
+  warnings,
+  limitMs,
+  variant = 'secondary',
+}: SignOutControlProps) {
+  const viewer = useSignOutViewer()
+  // Who is signing out, asked when the sign-out starts, for the actions
+  // that run before it too.
+  const who = useRef<string | null>(null)
+  const flow = useRef<Flow | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [said, setSaid] = useState<string[] | null>(null)
+  const [leaving, setLeaving] = useState(false)
+  const [unverified, setUnverified] = useState(false)
+  const [unloaded, setUnloaded] = useState(false)
+
+  useEffect(() => warmSignOutFlowWhenIdle(), [])
+
+  const leave = async () => {
+    const loaded = flow.current
+    if (!loaded) return
+    setLeaving(true)
+    try {
+      const outcome = await loaded.leaveHere(signOut, who.current, !!demo)
+      if (outcome === 'unverified') {
+        setUnverified(true)
+        return
+      }
+      if (outcome === 'this-device') {
+        // Ended here only (noted by the sign-out): said on the sign-in
+        // page, reached with a full page load so no copy of the token
+        // stays in memory.
+        window.location.replace('/signin')
+        return
+      }
+      // The account's end is the page's end: a full load, so nothing of
+      // the session stays in this page's memory or connection.
+      if (demo) demo()
+      else window.location.assign(signedOutTo)
+    } finally {
+      setLeaving(false)
+      setSaid(null)
+    }
+  }
+
+  const start = async () => {
+    // A sign-out already under way (here, or on this device only) is not
+    // started twice.
+    if (leaving) return
+    setChecking(true)
+    setUnverified(false)
+    setUnloaded(false)
+    try {
+      try {
+        flow.current = await loadSignOutFlow()
+      } catch {
+        setUnloaded(true)
+        return
+      }
+      // Who is signing out, from the shell, for every check.
+      const { userId, sentences } = await flow.current.checkSignOut(
+        viewer,
+        warnings,
+        limitMs
+      )
+      who.current = userId
+      if (sentences.length > 0) setSaid(sentences)
+      else await leave()
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  const Dialog = flow.current?.SignOutDialog
+  return (
+    <>
+      <Button
+        variant={variant}
+        loading={checking || (leaving && !said)}
+        onClick={() => void start()}
+      >
+        Sign out
+      </Button>
+      {unverified ? (
+        <Notice tone="failure" live>
+          {UNVERIFIED_SIGN_OUT}
+        </Notice>
+      ) : null}
+      {unloaded ? (
+        <Notice
+          tone="failure"
+          live
+          title="Sign-out did not load."
+          action={
+            <Button
+              variant="secondary"
+              unavailable={leaving}
+              onClick={() => void start()}
+            >
+              Try again
+            </Button>
+          }
+        >
+          <Button
+            variant="quiet"
+            loading={leaving}
+            onClick={() => {
+              setLeaving(true)
+              void endOnThisDevice(signOut)
+                .then((ended) => setUnverified(!ended))
+                .finally(() => setLeaving(false))
+            }}
+          >
+            Sign out on this device
+          </Button>
+        </Notice>
+      ) : null}
+      {said !== null && Dialog ? (
+        <Dialog
+          said={said}
+          leaving={leaving}
+          onLeave={() => void leave()}
+          onStay={() => setSaid(null)}
+        />
+      ) : null}
+    </>
+  )
+}

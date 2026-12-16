@@ -453,6 +453,46 @@ describe('transaction lifecycle', () => {
     expect(out.status === 'sent' && out.hash).toBe(bytesToHex(tx.hash()))
   })
 
+  it('awaits the hook before the send, with the signed hash, and before the sending step', async () => {
+    const { server, sent } = fakeServer([{ status: 'PENDING' }])
+    const order: string[] = []
+    let hooked = ''
+    const out = await sendContractCall(
+      {
+        server,
+        sign,
+        sleep: noSleep,
+        onStep: (step) => order.push(step),
+        beforeSend: async (hash) => {
+          order.push(`hook, ${sent.length} sent`)
+          hooked = hash
+        },
+      },
+      call
+    )
+    expect(order).toEqual(['simulating', 'signing', 'hook, 0 sent', 'sending'])
+    expect(out.status === 'sent' && out.hash).toBe(hooked)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('sends nothing when the hook before the send throws', async () => {
+    const { server, sent } = fakeServer([{ status: 'PENDING' }])
+    await expect(
+      sendContractCall(
+        {
+          server,
+          sign,
+          sleep: noSleep,
+          beforeSend: async () => {
+            throw new Error('not noted')
+          },
+        },
+        call
+      )
+    ).rejects.toThrow('not noted')
+    expect(sent).toEqual([])
+  })
+
   it('stops at a simulation error and decodes the contract code', async () => {
     const { server, sent } = fakeServer([], {
       simulateError: 'HostError: Error(Contract, #19)',

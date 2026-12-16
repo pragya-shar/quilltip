@@ -94,6 +94,72 @@ function walletFor(
 }
 
 describe('proveWalletOwnership', () => {
+  test('an older session: SIGN_IN_AGAIN with its own words, and the wallet is never asked', async () => {
+    const key = Keypair.random()
+    const srv = server(key.publicKey())
+    const wallet = walletFor(key)
+    // Convex delivers a string-coded refusal as an error whose data is the code.
+    const refusal = Object.assign(new Error('SIGN_IN_AGAIN'), {
+      data: 'SIGN_IN_AGAIN',
+    })
+    const createChallenge = vi.fn(async () => {
+      throw refusal
+    })
+    const error = await proveWalletOwnership({
+      wallet,
+      origin: ORIGIN,
+      createChallenge,
+      verifyChallenge: srv.verifyChallenge,
+    }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(WalletOwnershipError)
+    expect((error as WalletOwnershipError).reason).toBe('SIGN_IN_AGAIN')
+    expect(createChallenge).toHaveBeenCalledTimes(1)
+    expect(wallet.signMessage).not.toHaveBeenCalled()
+    expect(wallet.signTransaction).not.toHaveBeenCalled()
+    expect(ownershipErrorMessage('SIGN_IN_AGAIN')).toEqual({
+      title: 'Sign in again first',
+      detail: expect.stringContaining('last ten minutes'),
+    })
+  })
+
+  test('a verify refused as SIGN_IN_AGAIN is not retried another way', async () => {
+    const key = Keypair.random()
+    const srv = server(key.publicKey())
+    const wallet = walletFor(key)
+    const verifyChallenge = vi.fn(
+      async (): Promise<VerifyResult> => ({
+        ok: false,
+        reason: 'SIGN_IN_AGAIN',
+      })
+    )
+    const error = await proveWalletOwnership({
+      wallet,
+      origin: ORIGIN,
+      createChallenge: srv.createChallenge,
+      verifyChallenge,
+    }).catch((e: unknown) => e)
+    expect((error as WalletOwnershipError).reason).toBe('SIGN_IN_AGAIN')
+    expect(verifyChallenge).toHaveBeenCalledTimes(1)
+    expect(wallet.signTransaction).not.toHaveBeenCalled()
+  })
+
+  test('any other challenge error passes through unchanged', async () => {
+    const key = Keypair.random()
+    const srv = server(key.publicKey())
+    const other = Object.assign(new Error('RATE_LIMITED'), {
+      data: 'RATE_LIMITED',
+    })
+    const error = await proveWalletOwnership({
+      wallet: walletFor(key),
+      origin: ORIGIN,
+      createChallenge: vi.fn(async () => {
+        throw other
+      }),
+      verifyChallenge: srv.verifyChallenge,
+    }).catch((e: unknown) => e)
+    expect(error).toBe(other)
+  })
+
   test('uses a SEP-53 message signature when the wallet supports it', async () => {
     const key = Keypair.random()
     const srv = server(key.publicKey())

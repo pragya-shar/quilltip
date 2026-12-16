@@ -1,21 +1,35 @@
 /**
- * Limits shared by the profile forms and the backend that enforces them.
- * The name limit holds at sign-up too, in the form and on the server.
+ * Characters that are not text: C0 controls (all but a line break) and DEL,
+ * and the marks and overrides that change the direction of the text after
+ * them. A name or line keeps none of them, so it cannot reverse what is
+ * written beside it.
  */
+const NOT_TEXT =
+  /[\u0000-\u0009\u000b-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
+/**
+ * A line kept from the older editor may span lines; the one-line field shows
+ * it joined with spaces, and nothing is stored until Save.
+ */
+export function oneLine(value: string): string {
+  return value.replace(/\s*[\r\n]+\s*/g, ' ').trim()
+}
+
+/** A name or line as it is stored, with non-text characters and padding removed. */
+export function cleanProfileText(value: string): string {
+  return value.replace(NOT_TEXT, '').trim()
+}
+
+/** Limits shared by the profile forms and the backend that enforces them. */
 export const PROFILE_NAME_MAX_LENGTH = 50
 export const PROFILE_BIO_MAX_LENGTH = 500
-/**
- * A profile photo is an address in the deployment's own storage
- * (`https://<deployment>.convex.cloud/api/storage/<id>`, about 100
- * characters). 512 leaves room for a longer self-hosted host name (#930).
- */
 export const PROFILE_AVATAR_MAX_LENGTH = 512
 
 /** Returns a message to show the writer, or null when the name is allowed. */
 export function profileNameError(name: string): string | null {
-  const trimmed = name.trim()
-  if (!trimmed) return 'Enter the name readers will see.'
-  if (trimmed.length > PROFILE_NAME_MAX_LENGTH) {
+  const cleaned = cleanProfileText(name)
+  if (!cleaned) return 'Enter the name readers will see.'
+  if (cleaned.length > PROFILE_NAME_MAX_LENGTH) {
     return `Display name can be up to ${PROFILE_NAME_MAX_LENGTH} characters.`
   }
   return null
@@ -23,16 +37,8 @@ export function profileNameError(name: string): string | null {
 
 /** Returns a message to show the writer, or null when the bio is allowed. */
 export function profileBioError(bio: string): string | null {
-  if (bio.trim().length > PROFILE_BIO_MAX_LENGTH) {
+  if (cleanProfileText(bio).length > PROFILE_BIO_MAX_LENGTH) {
     return `Bio can be up to ${PROFILE_BIO_MAX_LENGTH} characters.`
-  }
-  return null
-}
-
-/** Returns a message to show the writer, or null when the address fits. */
-export function profileAvatarError(avatar: string): string | null {
-  if (avatar.trim().length > PROFILE_AVATAR_MAX_LENGTH) {
-    return `Profile photo address can be up to ${PROFILE_AVATAR_MAX_LENGTH} characters.`
   }
   return null
 }

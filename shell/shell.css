@@ -1,0 +1,653 @@
+/*
+ * The application frame: phone bar, desktop rail, content area, skip link.
+ * Imported by app/(app)/layout.tsx after the design system.
+ */
+@layer base, components, surfaces;
+
+@layer components {
+  /* The page's own paper. While a modal is open the root takes the scrim
+   * over paper for the status bar's band (overlay.css); the page stays
+   * paper under the one scrim, so it does not change at open or close. */
+  .qt-shell {
+    min-height: 100dvh;
+    background: var(--qt-paper);
+  }
+  .qt-shell__main {
+    display: block;
+    min-width: 0;
+    min-height: 100dvh;
+    /* Room for the floating bar and its paper fade, the home indicator
+     * and a host toolbar: the last line clears the fade. Zoomed in, the
+     * bar's second and third rows add their measured height
+     * (`--qt-nav-room`, shell/NavBar.tsx). */
+    padding-block-end: calc(
+      var(--qt-nav-ground) + var(--qt-nav-room, var(--qt-nav-h)) -
+        var(--qt-nav-h) + var(--qt-safe-bottom)
+    );
+    /* Safe areas are physical (a notch is on a side of the glass). */
+    padding-left: max(var(--qt-gutter), var(--qt-safe-left));
+    padding-right: max(var(--qt-gutter), var(--qt-safe-right));
+    padding-block-start: max(var(--qt-space-4), var(--qt-safe-top));
+    /* Nothing widens the page sideways (a pushed screen's slide-in starts
+     * 24 px over). Clip, not hidden: no scroll container, so sticky
+     * headers still stick to the page. */
+    overflow-x: clip;
+  }
+  .qt-shell__main:focus-visible {
+    outline: none;
+  }
+
+  .qt-skip {
+    position: fixed;
+    inset-block-start: calc(var(--qt-safe-top) + var(--qt-space-2));
+    inset-inline-start: var(--qt-space-2);
+    z-index: var(--qt-z-skip);
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--qt-hit);
+    padding-inline: var(--qt-space-4);
+    border-radius: var(--qt-radius-pill);
+    background: var(--qt-action-bg);
+    color: var(--qt-action-ink);
+    font-weight: var(--qt-weight-ui-strong);
+    transform: translateY(calc(-100% - var(--qt-space-8) - var(--qt-safe-top)));
+  }
+  .qt-skip:focus-visible {
+    transform: none;
+  }
+
+  /* Phone bar: a floating pill in thumb reach. */
+  .qt-navbar {
+    position: fixed;
+    inset-inline: 0;
+    inset-block-end: 0;
+    z-index: var(--qt-z-nav);
+    display: flex;
+    justify-content: center;
+    min-height: calc(
+      var(--qt-nav-ground) + var(--qt-nav-room, var(--qt-nav-h)) -
+        var(--qt-nav-h) + var(--qt-safe-bottom)
+    );
+    align-items: flex-end;
+    /* The side room stays 16 px with large text, for the bar's sake. */
+    padding: var(--qt-space-8) min(var(--qt-gutter), 16px)
+      calc(var(--qt-safe-bottom) + var(--qt-space-3));
+    container: qt-navbar / inline-size;
+    /* A paper fade, 110 px: solid paper up to the bar's top edge, so no
+     * line shows beside the bar, then a short fade above it. */
+    background: linear-gradient(
+      to top,
+      var(--qt-paper) 72%,
+      color-mix(in oklch, var(--qt-paper) 0%, transparent)
+    );
+    pointer-events: none;
+  }
+  .qt-navbar__list {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-1);
+    height: var(--qt-nav-h);
+    padding: var(--qt-space-1);
+    border: 1px solid var(--qt-line);
+    border-radius: var(--qt-radius-pill);
+    background: var(--qt-surface);
+    box-shadow: var(--qt-shadow-float);
+    pointer-events: auto;
+  }
+  .qt-navbar__item {
+    position: relative;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.125rem;
+    min-width: 4rem;
+    max-width: 6.5rem;
+    height: var(--qt-nav-item-h);
+    padding-inline: var(--qt-space-2);
+    border-radius: var(--qt-radius-pill);
+    color: var(--qt-ink-2);
+    font-size: 0.6875rem;
+    font-weight: var(--qt-weight-ui-strong);
+    line-height: 1;
+    transition:
+      background-color var(--qt-dur-quick) var(--qt-ease-out),
+      transform var(--qt-dur-press) var(--qt-ease-out);
+  }
+  .qt-navbar__item[aria-current='page'] {
+    background: var(--qt-sunk);
+    color: var(--qt-ink);
+  }
+  /* Pressed from the touch on, and held while the next page loads (the
+   * link's pending mark, NavPending.tsx): the tap is answered at once. */
+  .qt-navbar__item:active,
+  .qt-navbar__item:has(.qt-nav__pending[data-pending]) {
+    background: var(--qt-sunk);
+    color: var(--qt-ink);
+  }
+  .qt-navbar__item:active {
+    transform: scale(0.95);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .qt-navbar__item:hover {
+      color: var(--qt-ink);
+    }
+  }
+  /* Signed out, the balance item is a dark "Sign in" pill, the same width
+   * as the balance it becomes, so nothing beside it moves. */
+  .qt-navbar__item[data-when='signed-out'],
+  .qt-navbar__item[data-when='signed-out']:hover {
+    flex-direction: row;
+    background: var(--qt-action-bg);
+    color: var(--qt-action-ink);
+    font-size: 0.875rem;
+  }
+  .qt-nav__label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* The balance item: one fixed slot (86 px) for "Sign in", "Balance",
+   * "$18.40" and "≈ $18.40" alike, so nothing beside it moves. */
+  .qt-balance-slot {
+    display: inline-block;
+    width: 5.375rem;
+    max-width: none;
+    text-align: center;
+  }
+  .qt-rail__item .qt-balance-slot {
+    text-align: start;
+  }
+  .qt-balance-slot .qt-money {
+    display: inline-flex;
+  }
+  .qt-navbar__item[data-balance] .qt-money__figure {
+    font-size: 0.75rem;
+  }
+  .qt-rail__item[data-balance] .qt-money__figure {
+    font-size: var(--qt-text-ui-l);
+  }
+  /* Before auth is known: the "Sign in" link, or the "Balance" link when a
+   * session token is held (set before paint by shell/prePaint.ts). */
+  .qt-balance-switch {
+    display: contents;
+  }
+  :root:not([data-session='held']) [data-session-switch] > [data-when='held'],
+  :root[data-session='held'] [data-session-switch] > [data-when='signed-out'] {
+    display: none;
+  }
+  /* While a first tip opens the account (shell/figureHold.ts): the slot
+     stays at its width, empty, and nothing in it is pressed or focused. */
+  :root[data-figure-held] [data-session-switch] > a {
+    visibility: hidden;
+  }
+  .qt-navbar__item[data-balance][aria-expanded='true'],
+  .qt-rail__item[data-balance][aria-expanded='true'] {
+    background: var(--qt-sunk);
+    color: var(--qt-ink);
+  }
+  .qt-nav__pending {
+    position: absolute;
+    inset-block-start: 0.375rem;
+    inset-inline-end: 0.625rem;
+    width: 0.375rem;
+    height: 0.375rem;
+    border-radius: 50%;
+    background: var(--qt-marker-ink);
+    opacity: 0;
+    transition: opacity var(--qt-dur-quick) var(--qt-ease-out);
+  }
+  .qt-nav__pending[data-pending] {
+    opacity: 1;
+    transition-delay: 120ms;
+  }
+
+  /* Large text (a raised root font): when the four items no longer fit at
+   * their size, the bar spans the width, Today, Shelf and Write drop to
+   * their icons (their names stay for assistive technology), and the
+   * balance keeps its word and may wrap. Nothing leaves the screen. The
+   * bar needs about 19.7rem; 18rem of room still fits it, with the side
+   * room. */
+  @container qt-navbar (width < 18rem) {
+    .qt-navbar__list {
+      width: 100%;
+      height: auto;
+      min-height: 64px;
+    }
+    .qt-navbar__list > li {
+      display: flex;
+      flex: 1 1 0;
+      /* Never below the item's own target: items never overlap. */
+      min-width: 44px;
+    }
+    .qt-navbar__list > li:last-child {
+      flex: 2 1 auto;
+    }
+    .qt-navbar__item {
+      flex: 1;
+      min-width: 44px;
+      max-width: none;
+      height: auto;
+      min-height: 54px;
+      padding: 6px 8px;
+    }
+    .qt-navbar__item:not([data-balance]) .qt-nav__label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .qt-navbar__item .qt-balance-slot {
+      width: auto;
+      min-width: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.1;
+    }
+  }
+  /* Narrower still (Safari's page zoom at 200%, a 390 pt screen is 195 px
+   * wide): three 44 px places and the balance do not fit in one row. The
+   * places keep a row and the balance or Sign in takes the row under them,
+   * each with its own target; both rows stay inside the paper ground. */
+  @container qt-navbar (width < 14rem) {
+    .qt-navbar__list {
+      flex-wrap: wrap;
+      gap: 2px;
+      padding: 2px;
+      border-radius: calc(var(--qt-hit) / 2 + 2px);
+    }
+    .qt-navbar__list > li {
+      flex: 1 1 44px;
+    }
+    .qt-navbar__list > li:last-child {
+      flex: 1 0 100%;
+    }
+    .qt-navbar__item {
+      flex-direction: row;
+      gap: var(--qt-space-2);
+      min-height: 44px;
+      padding-block: 0;
+    }
+  }
+
+  /* The bar steps aside for pushed screens and the on-screen keyboard. */
+  .qt-shell:has([data-shell-chrome='pushed']) .qt-navbar {
+    display: none;
+  }
+  .qt-shell:has([data-shell-chrome='pushed']) .qt-shell__main {
+    padding-block-end: calc(var(--qt-safe-bottom) + var(--qt-space-6));
+  }
+
+  /* The pushed header stays at the top over the page (sticky: its place in
+   * the page never changes, so the text never moves), on a band of paper as
+   * wide as the screen; it slides away on a scroll down and back on the
+   * reader's scroll up (shell/headerOnScroll.ts). */
+  /* The room the pushed header takes, from the first paint: an anchor the
+   * page opens on (Read more's #s-1-0) lands clear of it at once, and the
+   * header's watch later writes the same height (shell/headerOnScroll.ts),
+   * so nothing re-aims the landing and the words never move. */
+  :root:has(.qt-pushed__header) {
+    --qt-pushed-header-h: var(--qt-hit);
+  }
+  /* The sheet layer did not load (shell/SheetHost.tsx): a small notice
+   * above the bars, with Try again and Close. */
+  .qt-sheet-unloaded {
+    position: fixed;
+    inset-inline: var(--qt-gutter);
+    inset-block-end: calc(var(--qt-safe-bottom) + var(--qt-space-8));
+    z-index: var(--qt-z-sheet);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--qt-space-3);
+    padding: var(--qt-space-4);
+    border-radius: var(--qt-radius-toast);
+    background: var(--qt-paper);
+    box-shadow: var(--qt-shadow-float);
+  }
+  .qt-sheet-unloaded p {
+    flex: 1 1 100%;
+    margin: 0;
+  }
+  .qt-pushed__header {
+    min-block-size: var(--qt-hit);
+    position: sticky;
+    /* Below the status bar in a home-screen app; the band of paper reaches
+     * up over it (clip-path), so scrolled text never shows behind the
+     * clock. The header's own height, and so the page's scroll padding,
+     * does not change. */
+    inset-block-start: var(--qt-safe-top);
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--qt-space-2);
+    margin-inline-start: calc(-1 * var(--qt-space-3));
+    margin-block-end: var(--qt-space-4);
+    background: var(--qt-paper);
+    box-shadow: 0 0 0 100vmax var(--qt-paper);
+    clip-path: inset(calc(-1 * var(--qt-safe-top)) -100vmax 0);
+    transition: transform var(--qt-dur-quick) var(--qt-ease-out);
+  }
+  /* Hidden: out of sight and out of the way of the text's presses; focus
+   * brings it back. */
+  /* Focus on a control in the header (Shift+Tab from the page) needs no
+   * scroll: the header is at the top already, and shows on focus. Without
+   * this the page's scroll-padding-top (its own room and the header's
+   * height) would move the page by that much. */
+  .qt-pushed__header * {
+    scroll-margin-block-start: calc(
+      -1 *
+        (
+          var(--qt-safe-top) + var(--qt-space-4) +
+            var(--qt-pushed-header-h, 0px)
+        )
+    );
+  }
+  .qt-pushed__header[data-hidden] {
+    transform: translateY(calc(-100% - var(--qt-safe-top)));
+    transition-duration: 200ms;
+    pointer-events: none;
+  }
+  /* Focus came in while it was hidden: it is back at once, in the same step,
+   * so the control's box is where it is drawn and the browser has nothing
+   * to scroll into view. */
+  .qt-pushed__header[data-revealing] {
+    transition: none;
+  }
+  .qt-pushed__title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: var(--qt-weight-ui-strong);
+    /* Hidden, not only transparent, until it shows: no reader, finder or
+     * contrast audit meets an invisible title. */
+    visibility: hidden;
+    opacity: 0;
+    transition:
+      opacity var(--qt-dur-quick) var(--qt-ease-out),
+      visibility 0s linear var(--qt-dur-quick);
+  }
+  .qt-pushed__title[data-shown] {
+    visibility: visible;
+    opacity: 1;
+    transition: opacity var(--qt-dur-quick) var(--qt-ease-out);
+  }
+  .qt-pushed__progress {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .qt-pushed__header,
+    .qt-pushed__header[data-hidden] {
+      transition: opacity 120ms linear;
+    }
+    .qt-pushed__header[data-hidden] {
+      transform: none;
+      opacity: 0;
+    }
+  }
+  .qt-pushed__actions {
+    display: flex;
+    gap: var(--qt-space-1);
+  }
+  [dir='rtl'] .qt-pushed__header > a svg {
+    transform: scaleX(-1);
+  }
+
+  /* Where the layout viewport starts, for the dock's measure (Dock.tsx). */
+  .qt-dock__origin {
+    position: fixed;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    inline-size: 0;
+    block-size: 0;
+    pointer-events: none;
+  }
+  /* A pushed screen slides in when it was reached by navigation; never on
+   * a first load. The slide is a relative offset, not a transform: a
+   * transform would make the screen the containing block of its fixed
+   * bars (the editor's toolbar, the tip bar), which would then be drawn at
+   * the foot of the page box, not of the screen, until the slide ends. An
+   * offset moves the box without laying out its content again. The inline
+   * start offset slides from the reading side in either direction. The
+   * screen is positioned whether it slid in or not, so its absolutely
+   * positioned content resolves against the same box after a first load
+   * and after a navigation. */
+  .qt-pushed {
+    position: relative;
+    /* A length to slide to: from auto the offset would jump. */
+    inset-inline-start: 0;
+  }
+  .qt-pushed[data-arrived] {
+    animation: qt-push-in var(--qt-dur-sheet) var(--qt-ease-sheet);
+  }
+  @keyframes qt-push-in {
+    from {
+      opacity: 0.6;
+      inset-inline-start: 24px;
+    }
+  }
+  @media (pointer: coarse) {
+    .qt-shell:has(
+        :is(
+          input:not(
+            [type='checkbox'],
+            [type='radio'],
+            [type='range'],
+            [type='button'],
+            [type='submit'],
+            [type='color'],
+            [type='file']
+          ),
+          textarea,
+          [contenteditable]:not([contenteditable='false'])
+        ):focus
+      )
+      .qt-navbar {
+      display: none;
+    }
+  }
+
+  /* Desktop rail */
+  .qt-rail {
+    display: none;
+  }
+  @media (min-width: 64rem) {
+    .qt-navbar {
+      display: none;
+    }
+    .qt-shell__main {
+      margin-inline-start: var(--qt-rail-w);
+      padding-block-end: var(--qt-space-14);
+      padding-block-start: var(--qt-space-8);
+    }
+    .qt-rail {
+      position: fixed;
+      inset-block: 0;
+      inset-inline-start: 0;
+      z-index: var(--qt-z-nav);
+      display: flex;
+      flex-direction: column;
+      gap: var(--qt-space-6);
+      width: var(--qt-rail-w);
+      padding: var(--qt-space-6) var(--qt-space-4);
+      border-inline-end: 1px solid var(--qt-line);
+      background: var(--qt-paper);
+    }
+    .qt-rail__wordmark {
+      display: inline-flex;
+      align-items: center;
+      min-height: var(--qt-hit);
+      padding-inline: var(--qt-space-3);
+      font-family: var(--qt-font-read);
+      font-size: 1.5rem;
+      font-weight: var(--qt-weight-title);
+      letter-spacing: -0.02em;
+    }
+    .qt-rail__list {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      gap: var(--qt-space-1);
+    }
+    .qt-rail__item {
+      position: relative;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      display: flex;
+      align-items: center;
+      gap: var(--qt-space-3);
+      min-height: var(--qt-control-h);
+      padding-inline: var(--qt-space-3);
+      border-radius: var(--qt-radius-control);
+      color: var(--qt-ink-2);
+      font-size: var(--qt-text-ui-l);
+      font-weight: var(--qt-weight-ui-strong);
+      transition: background-color var(--qt-dur-quick) var(--qt-ease-out);
+    }
+    .qt-rail__item[aria-current='page'] {
+      background: var(--qt-sunk);
+      color: var(--qt-ink);
+    }
+    .qt-rail__item:hover {
+      background: var(--qt-hover);
+      color: var(--qt-ink);
+    }
+    .qt-rail__balance {
+      margin-block-start: auto;
+    }
+    .qt-rail__item[data-when='signed-out'],
+    .qt-rail__item[data-when='signed-out']:hover {
+      justify-content: center;
+      border-radius: var(--qt-radius-pill);
+      background: var(--qt-action-bg);
+      color: var(--qt-action-ink);
+    }
+    .qt-rail__item[data-when='signed-out'] .qt-balance-slot {
+      text-align: center;
+    }
+    .qt-rail__item .qt-nav__pending {
+      inset-block-start: 50%;
+      inset-inline-end: var(--qt-space-3);
+      transform: translateY(-50%);
+    }
+  }
+
+  /* The sign-out cover from AuthSessionProvider (shared with the legacy
+   * pages, where Tailwind styles it). */
+  .qt-shell ~ [role='status'][aria-label='Signing out'],
+  [role='status'][aria-label='Signing out'] {
+    position: fixed;
+    inset: 0;
+    z-index: var(--qt-z-skip);
+    background: var(--qt-paper);
+  }
+
+  /* The Pocket: its content, in the sheet, the panel and the /pocket page. */
+  .qt-pocket {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--qt-space-6);
+  }
+  .qt-pocket > .qt-empty {
+    align-self: stretch;
+    padding-block: var(--qt-space-6);
+  }
+  .qt-pocket > .qt-testnet {
+    align-self: center;
+    text-align: center;
+  }
+
+  /* The Pocket on a desktop: a panel on the right, beside the page. */
+  .qt-pocket-panel {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-end: 0;
+    z-index: var(--qt-z-nav);
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-6);
+    width: 24rem;
+    padding: var(--qt-space-6);
+    overflow-y: auto;
+    border-inline-start: 1px solid var(--qt-line);
+    background: var(--qt-surface);
+    box-shadow: var(--qt-shadow-float);
+    animation: qt-panel-in var(--qt-dur-sheet) var(--qt-ease-sheet);
+  }
+  .qt-pocket-panel[data-closing] {
+    opacity: 0;
+    transform: translateX(16px);
+    transition:
+      opacity var(--qt-dur-sheet-exit) var(--qt-ease-in),
+      transform var(--qt-dur-sheet-exit) var(--qt-ease-in);
+  }
+  .qt-pocket-panel__title {
+    padding-inline-end: var(--qt-hit);
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-text-title);
+    line-height: var(--qt-lh-title);
+    font-weight: var(--qt-weight-title);
+    border-radius: var(--qt-radius-tag);
+  }
+  .qt-pocket-panel .qt-modal__close {
+    inset-block-start: var(--qt-space-5);
+  }
+  .qt-shell:has(.qt-pocket-panel:not([data-closing])) .qt-shell__main {
+    margin-inline-end: 24rem;
+  }
+  @keyframes qt-panel-in {
+    from {
+      opacity: 0;
+      transform: translateX(16px);
+    }
+  }
+
+  /* A declared sheet while its body loads. */
+  .qt-sheet-loading {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-3);
+    padding-block: var(--qt-space-2) var(--qt-space-4);
+  }
+
+  /* A place a surface has not built yet. */
+  .qt-placeholder {
+    padding-block-start: var(--qt-space-10);
+  }
+
+  /* The payments shell renders nothing visible of its own. */
+  .qt-payments-slot {
+    display: contents;
+  }
+
+  /* A page column. Surfaces pick a width; the gutter comes from the shell. */
+  .qt-page {
+    width: 100%;
+    max-width: 40rem;
+    margin-inline: auto;
+  }
+  .qt-page[data-width='read'] {
+    max-width: calc(var(--qt-measure) + 2 * var(--qt-gutter-read));
+  }
+  .qt-page[data-width='wide'] {
+    max-width: 72rem;
+  }
+}
+
+/* No cross-document view transition: in WebKit it swallowed the first tap
+ * after a full load (reloads, and every crossing from the legacy pages),
+ * and in Chromium an aborted one threw. A first tap that does nothing costs
+ * more than a fade is worth. */

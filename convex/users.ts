@@ -6,15 +6,21 @@ import { syncReadingRoomWriter } from './lib/readingRoomIndex'
 import { isArticleListingReady } from './lib/articleListingReady'
 import { syncAvatarUploadReference } from './lib/uploadReferences'
 import { verifiedStellarAddress } from './lib/walletVerification'
+import { hasPasskeyAccount } from './lib/passkey/accountOf'
+import { SIGN_IN_AGAIN, hasFreshSession } from './lib/freshSession'
 import {
-  profileAvatarError,
   profileBioError,
   profileNameError,
+  cleanProfileText,
 } from '../lib/profile/profileRules'
-import { isOwnStorageAddress } from '../lib/security/imageSources'
-import { AVATAR_SOURCE_REFUSAL } from '../lib/security/imageSourceRefusal'
 
-// Get the current authenticated user
+/**
+ * The signed-in caller's own user row, without the password hash, and
+ * `passkeyAccount`: whether their address is, or is becoming, their passkey
+ * account (`hasPasskeyAccount`). Only this query, for the caller's own
+ * account, says it; no public read does. You uses it to say what losing
+ * every passkey means.
+ */
 export const getCurrentUser = query({
   args: {},
   handler: async (ctx) => {
@@ -24,7 +30,10 @@ export const getCurrentUser = query({
     const user = await ctx.db.get(userId)
     if (!user) return null
     const { hashedPassword: _, ...safeUser } = user
-    return safeUser
+    return {
+      ...safeUser,
+      passkeyAccount: await hasPasskeyAccount(ctx, userId),
+    }
   },
 })
 
@@ -61,7 +70,8 @@ export const updateProfile = mutation({
   args: {
     name: v.optional(v.string()),
     bio: v.optional(v.string()),
-    avatar: v.optional(v.string()),
+    // No avatar: a photo is set only through an upload the caller owns
+    // (uploads.updateUserAvatar), and removed with clearAvatar.
     stellarAddress: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
@@ -75,11 +85,28 @@ export const updateProfile = mutation({
         'Verify the wallet to link it: connect it and approve the request in your wallet.'
       )
     }
+    // A passkey account's address is the account, not a linked wallet.
+    if ('stellarAddress' in args && (await hasPasskeyAccount(ctx, userId))) {
+      throw new ConvexError(
+        'This address is your Quilltip account. It cannot be removed.'
+      )
+    }
+    // Any change of where tips go needs a fresh session (lib/freshSession.ts).
+    if ('stellarAddress' in args && !(await hasFreshSession(ctx, userId))) {
+      throw new ConvexError(SIGN_IN_AGAIN)
+    }
 
-    // The same rules as the profile forms, so a direct call cannot skip them.
-    const name = args.name === undefined ? undefined : args.name.trim()
-    const bio = args.bio === undefined ? undefined : args.bio.trim()
-    const avatar = args.avatar === undefined ? undefined : args.avatar.trim()
+    // Validate changed fields without reading a returned legacy value as an edit.
+    const previous = await ctx.db.get(userId)
+    if (!previous) throw new Error('User not found')
+    const name =
+      args.name === undefined || args.name === previous.name
+        ? undefined
+        : cleanProfileText(args.name)
+    const bio =
+      args.bio === undefined || args.bio === previous.bio
+        ? undefined
+        : cleanProfileText(args.bio)
     if (name !== undefined) {
       const message = profileNameError(name)
       if (message) throw new ConvexError(message)
@@ -88,22 +115,9 @@ export const updateProfile = mutation({
       const message = profileBioError(bio)
       if (message) throw new ConvexError(message)
     }
-    // The length first (#930), so an address of any size is refused at once.
-    if (avatar !== undefined) {
-      const message = profileAvatarError(avatar)
-      if (message) throw new ConvexError(message)
-    }
-    // A profile photo is an upload: only an address in this deployment's own
-    // storage (lib/security/imageSources.ts, #633). The mutation is public, so
-    // a direct call is held to the same rule. An empty address removes it.
-    if (avatar && !isOwnStorageAddress(avatar, process.env.CONVEX_CLOUD_URL)) {
-      throw new ConvexError(AVATAR_SOURCE_REFUSAL)
-    }
-
     const updates: {
       name?: string
       bio?: string
-      avatar?: string
       stellarAddress?: string | null
       stellarAddressVerifiedAt?: undefined
       stellarAddressVerifiedNetwork?: undefined
@@ -111,11 +125,10 @@ export const updateProfile = mutation({
     } = {}
     // Use 'in' operator to check if property exists in args
     // This allows setting fields to null (needed for wallet disconnect)
-    if ('name' in args) updates.name = name
+    if (name !== undefined && name !== previous.name) updates.name = name
     // An empty bio removes it (patching a field to undefined clears it).
-    if ('bio' in args) updates.bio = bio || undefined
-    // The trimmed address, as checked (#930).
-    if ('avatar' in args) updates.avatar = avatar
+    if (bio !== undefined && (bio || undefined) !== previous.bio)
+      updates.bio = bio || undefined
     if ('stellarAddress' in args) {
       updates.stellarAddress = null
       updates.stellarAddressVerifiedAt = undefined
@@ -124,20 +137,16 @@ export const updateProfile = mutation({
 
     updates.updatedAt = Date.now()
 
-    if ('avatar' in args) {
-      const user = await ctx.db.get(userId)
-      await syncAvatarUploadReference(ctx, userId, user?.avatar, avatar)
-    }
     await ctx.db.patch(userId, updates)
     const updated = await ctx.db.get(userId)
     if (!updated) return null
-    if ('name' in args) await syncReadingRoomWriter(ctx, updated)
+    if ('name' in updates) await syncReadingRoomWriter(ctx, updated)
     const { hashedPassword: _, ...safeUser } = updated
     return safeUser
   },
 })
 
-// Clear profile avatar (patch cannot remove optional fields; replace omits avatar)
+// Clear only the avatar, leaving any legacy fields untouched.
 export const clearAvatar = mutation({
   args: {},
   handler: async (ctx) => {
@@ -147,10 +156,8 @@ export const clearAvatar = mutation({
     const user = await ctx.db.get(userId)
     if (!user) throw new Error('User not found')
 
-    const next = { ...user }
     await syncAvatarUploadReference(ctx, userId, user.avatar, undefined)
-    delete next.avatar
-    await ctx.db.replace(userId, next)
+    await ctx.db.patch(userId, { avatar: undefined })
     const updated = await ctx.db.get(userId)
     if (!updated) return null
     const { hashedPassword: _, ...safeUser } = updated
@@ -172,22 +179,10 @@ export const completeOnboarding = mutation({
   },
 })
 
-// Check if username is available
-export const isUsernameAvailable = query({
-  args: { username: v.string() },
-  handler: async (ctx, args) => {
-    const existing = await ctx.db
-      .query('users')
-      .withIndex('by_username', (q) => q.eq('username', args.username))
-      .first()
-    return !existing
-  },
-})
-
 /**
- * A user's counts: listed articles and verified tips received. The tip total
- * in USD (`totalEarnings`) goes only to the user themself, by the server's
- * auth; anyone else, signed out too, gets the counts alone.
+ * A user's counts: published articles and verified tips received. The tip
+ * total in USD (`totalEarnings`) goes only to the user themselves, by the
+ * server's auth; anyone else, signed out too, gets the counts alone.
  */
 export const getUserStats = query({
   args: { userId: v.optional(v.id('users')) },

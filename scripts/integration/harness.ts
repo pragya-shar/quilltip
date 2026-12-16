@@ -67,6 +67,15 @@ export class Harness {
   readonly nativeSac = Asset.native().contractId(LOCAL_PASSPHRASE)
 
   /**
+   * The guarded LOCAL environment, pinned to the RPC this harness checked.
+   * A suite that later stubs `STELLAR_RPC_URL` (convex-test does) must not
+   * move the CLI to another local network.
+   */
+  cliEnv(): Record<string, string | undefined> {
+    return { ...localEnv(), STELLAR_RPC_URL: this.net.rpcUrl }
+  }
+
+  /**
    * Confirms that the RPC serves the local standalone network. The guard only
    * checks the URL; a process on localhost could serve another network.
    */
@@ -109,7 +118,7 @@ export class Harness {
 
   /** Runs the Stellar CLI through the guarded wrapper and returns stdout. */
   cli(operation: string, args: string[]): string {
-    const r = runStellarCli(operation, args, { env: localEnv() })
+    const r = runStellarCli(operation, args, { env: this.cliEnv() })
     if (r.status !== 0) {
       throw new Error(
         `stellar ${args.slice(0, 2).join(' ')} failed (${r.status}):\n${r.stderr}${r.stdout}`
@@ -131,7 +140,7 @@ export class Harness {
         '--source-account',
         source.secret(),
       ],
-      { env: localEnv() }
+      { env: this.cliEnv() }
     )
     if (
       r.status !== 0 &&
@@ -140,6 +149,95 @@ export class Harness {
       throw new Error(`asset deploy failed:\n${r.stderr}`)
     }
     return this.nativeSac
+  }
+
+  /**
+   * An issued asset on the local network and its asset contract: `issuer`
+   * issues `code` (no authorization flags), the contract is deployed if it
+   * does not exist yet, and each holder in `trust` gets a trustline. Other
+   * accounts hold no trustline until `changeTrust` adds one.
+   */
+  async ensureIssuedSac(
+    issuer: Keypair,
+    code: string,
+    trust: Keypair[] = []
+  ): Promise<{ asset: Asset; sac: string }> {
+    const asset = new Asset(code, issuer.publicKey())
+    const r = runStellarCli(
+      'deploy issued asset SAC',
+      [
+        'contract',
+        'asset',
+        'deploy',
+        '--asset',
+        `${code}:${issuer.publicKey()}`,
+        '--source-account',
+        issuer.secret(),
+      ],
+      { env: this.cliEnv() }
+    )
+    if (
+      r.status !== 0 &&
+      !/already exists|ExistingValue/i.test(r.stderr + r.stdout)
+    ) {
+      throw new Error(`asset deploy failed:\n${r.stderr}`)
+    }
+    for (const holder of trust) await this.changeTrust(holder, asset)
+    return { asset, sac: asset.contractId(LOCAL_PASSPHRASE) }
+  }
+
+  /** Adds a trustline for `asset` to a G account. */
+  async changeTrust(holder: Keypair, asset: Asset): Promise<void> {
+    await this.submitClassic(holder, [Operation.changeTrust({ asset })])
+  }
+
+  /** Classic payment of `amount` base units of `asset` to a G account. */
+  async pay(
+    from: Keypair,
+    to: string,
+    asset: Asset,
+    amount: bigint
+  ): Promise<void> {
+    const whole = amount / XLM
+    const frac = (amount % XLM).toString().padStart(7, '0')
+    await this.submitClassic(from, [
+      Operation.payment({ destination: to, asset, amount: `${whole}.${frac}` }),
+    ])
+  }
+
+  /** Balance of an asset contract for a G or C address, read through `balance`. */
+  async tokenBalance(sac: string, address: string, as: Keypair) {
+    return BigInt(
+      (await this.invokeRaw(sac, 'balance', [scAddress(address)], as)) as
+        | bigint
+        | number
+    )
+  }
+
+  /** Signs and sends classic operations, and waits for success. */
+  async submitClassic(
+    source: Keypair,
+    ops: xdr.Operation[]
+  ): Promise<rpc.Api.GetSuccessfulTransactionResponse> {
+    const account = await this.server.getAccount(source.publicKey())
+    const builder = new TransactionBuilder(account, {
+      fee: '1000',
+      networkPassphrase: LOCAL_PASSPHRASE,
+    })
+    for (const op of ops) builder.addOperation(op)
+    const tx = builder.setTimeout(60).build()
+    tx.sign(source)
+    const sent = await this.server.sendTransaction(tx)
+    if (sent.status !== 'PENDING' && sent.status !== 'DUPLICATE') {
+      throw new Error(
+        `classic transaction ${sent.status}: ${sent.errorResult?.toXDR('base64') ?? ''}`
+      )
+    }
+    const res = await this.server.pollTransaction(sent.hash, { attempts: 30 })
+    if (res.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+      throw new Error(`classic transaction ${sent.hash}: ${res.status}`)
+    }
+    return res
   }
 
   uploadWasm(path: string, source: Keypair): string {
@@ -173,6 +271,33 @@ export class Harness {
     ]
     for (const [k, v] of Object.entries(ctor)) args.push(`--${k}`, v)
     return this.cli('deploy contract', args).split('\n').pop()!.trim()
+  }
+
+  /**
+   * Deploys with a salt and constructor arguments already in the Stellar
+   * CLI's form (`--name value` pairs), as the deployment tools build them.
+   */
+  deployWithArgs(
+    wasmHash: string,
+    source: Keypair,
+    salt: string,
+    ctorArgs: string[]
+  ): string {
+    return this.cli('deploy contract', [
+      'contract',
+      'deploy',
+      '--wasm-hash',
+      wasmHash,
+      '--salt',
+      salt,
+      '--source-account',
+      source.secret(),
+      '--',
+      ...ctorArgs,
+    ])
+      .split('\n')
+      .pop()!
+      .trim()
   }
 
   /** Client options for a generated binding, signing as `kp`. */

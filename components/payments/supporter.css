@@ -1,0 +1,27 @@
+@layer base, components, surfaces;
+
+@layer surfaces {
+  .qt-supporter {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  /* The longest sentences take their space from the start, in the cell of
+   * the one that is said: never drawn, never read. */
+  .qt-supporter::before,
+  .qt-supporter::after,
+  .qt-supporter > p {
+    grid-area: 1 / 1;
+    margin: 0;
+  }
+  .qt-supporter::before {
+    content: attr(data-first);
+    visibility: hidden;
+  }
+  .qt-supporter::after {
+    content: attr(data-last);
+    visibility: hidden;
+  }
+}

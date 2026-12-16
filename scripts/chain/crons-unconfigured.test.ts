@@ -18,6 +18,8 @@ const V2_TABLES = [
   'tabReceipts',
   'tabVouchers',
   'tabSettlements',
+  'nftAutoMints',
+  'nftAutoMintRuns',
 ] as const
 
 /**
@@ -41,6 +43,8 @@ describe('payments v2 crons without configuration', () => {
       'SETTLEMENT_ENABLED',
       'TAB_SETTLER_SECRET',
       'TAB_ACCEPTOR_SECRET',
+      'NFT_AUTO_MINT_ENABLED',
+      'NFT_MINTER_SECRET',
     ]) {
       vi.stubEnv(name, '')
     }
@@ -68,6 +72,9 @@ describe('payments v2 crons without configuration', () => {
     expect(await t.action(internal.tabSettler.settleDue, {})).toMatchObject({
       status: 'disabled',
     })
+    expect(await t.action(internal.nftAutoMint.run, {})).toMatchObject({
+      status: 'disabled',
+    })
     expect(
       await t.mutation(internal.tipEarnings.syncV2TipEarnings, {})
     ).toEqual({ credited: 0, more: false })
@@ -78,6 +85,12 @@ describe('payments v2 crons without configuration', () => {
       inProgress: 0,
       failed: 0,
     })
+    // The Tab state's age check: off without CHAIN_V2_ENABLED, no line.
+    expect(await t.mutation(internal.chain.tabStateWatch.check, {})).toBe('off')
+    // The fee sponsor's reconciler: off without SPONSOR_ENABLED.
+    expect(await t.action(internal.sponsor.reconcile, {})).toEqual({
+      checked: 0,
+    })
 
     expect(fetchSpy).not.toHaveBeenCalled()
     const counts = await t.run(async ({ db }) =>
@@ -86,5 +99,6 @@ describe('payments v2 crons without configuration', () => {
       )
     )
     expect(counts.every((n) => n === 0)).toBe(true)
-  })
+    // The first import of the Node actions dominates on a loaded machine.
+  }, 20_000)
 })

@@ -22,6 +22,7 @@ import {
   createSessionKeyStore,
   receiptLeafHex,
   signTabTip,
+  supportsWebCryptoEd25519,
   voucherPayloadFor,
   type PreparedTabTip,
   type SessionKeyScope,
@@ -29,7 +30,6 @@ import {
   type StoredReceipt,
   type SubmittedTabTip,
 } from '../../../lib/stellar/v2/tab'
-import { supportsEd25519WithRetry } from '../key-support'
 
 const voucher = shared.vouchers[0]!
 const SCOPE: SessionKeyScope = {
@@ -150,7 +150,7 @@ async function plantVectorKey(
     unusable: null,
   }
   const record =
-    !forceFallback && (await supportsEd25519WithRetry())
+    !forceFallback && (await supportsWebCryptoEd25519())
       ? {
           ...base,
           backend: 'webcrypto',
@@ -191,7 +191,7 @@ async function signWith(keyId: number, forceFallback = false) {
 const api = {
   async support() {
     return {
-      webCryptoEd25519: await supportsEd25519WithRetry(),
+      webCryptoEd25519: await supportsWebCryptoEd25519(),
       violations: [...violations],
     }
   },

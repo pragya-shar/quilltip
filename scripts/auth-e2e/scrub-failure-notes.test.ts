@@ -8,12 +8,17 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'fs'
 import { tmpdir } from 'os'
 import { join, relative } from 'path'
-import { copyCleanNotes, type SuiteSecrets } from './scrub-failure-notes'
+import {
+  copyCleanNotes,
+  copyCleanTraces,
+  type SuiteSecrets,
+} from './scrub-failure-notes'
 
 // Each test runs the CI step in its own Bun process: at most 0.15 s at load
 // 19 (2026-11-28). The ceiling is for a busy machine; a hung step stops at
@@ -305,4 +310,153 @@ test('a killed step uploads nothing', async () => {
   expect(status).not.toBe(0)
   for (const file of filesUnder(clean))
     expectNoSecret(readFileSync(join(clean, file), 'utf8'), secrets)
+})
+
+test('a sheet failure written beside a note is kept in its copy, scrubbed', () => {
+  const { output, clean, testDir, secrets } = setup('- dialog "Publish"')
+  writeFileSync(
+    join(testDir, 'sheet-failures.md'),
+    `# Sheet failures\n\n- On screen: data-error="threw:Error"\n- Console: A sheet did not load (threw:Error, write-publish). ${JWT} ${secrets.password}\n`
+  )
+  expect(copyCleanNotes(output, clean, secrets)).toEqual({
+    copied: 1,
+    withheld: 0,
+  })
+  expect(filesUnder(clean)).toEqual([
+    'auth-return-signs-in-iphone-webkit/error-context.md',
+  ])
+  const copy = readFileSync(
+    join(clean, 'auth-return-signs-in-iphone-webkit/error-context.md'),
+    'utf8'
+  )
+  expect(copy).toContain('- dialog "Publish"')
+  expect(copy).toContain('data-error="threw:Error"')
+  expect(copy).toContain('A sheet did not load (threw:Error, write-publish).')
+  expectNoSecret(copy, secrets)
+})
+
+test('a linked sheet-failures.md is not followed', () => {
+  const { root, output, clean, testDir, secrets } = setup('- dialog "Publish"')
+  const elsewhere = join(root, 'elsewhere.md')
+  writeFileSync(elsewhere, 'outside the output folder')
+  symlinkSync(elsewhere, join(testDir, 'sheet-failures.md'))
+  copyCleanNotes(output, clean, secrets)
+  const copy = readFileSync(
+    join(clean, 'auth-return-signs-in-iphone-webkit/error-context.md'),
+    'utf8'
+  )
+  expect(copy).not.toContain('outside the output folder')
+})
+
+/** A zip of `entries` at `path`, made with the same zip the step uses;
+ * `links` are stored as symbolic links. */
+function zipOf(
+  path: string,
+  entries: Record<string, string | Buffer>,
+  links: Record<string, string> = {}
+) {
+  const dir = mkdtempSync(join(tmpdir(), 'auth-e2e-zip-'))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  for (const [name, content] of Object.entries(entries)) {
+    mkdirSync(join(dir, name, '..'), { recursive: true })
+    writeFileSync(join(dir, name), content)
+  }
+  for (const [name, to] of Object.entries(links)) {
+    mkdirSync(join(dir, name, '..'), { recursive: true })
+    symlinkSync(to, join(dir, name))
+  }
+  rmSync(path, { force: true })
+  const made = spawnSync('zip', ['-q', '-r', '-y', path, '.'], { cwd: dir })
+  if (made.status !== 0) throw new Error('zip failed')
+}
+
+/** The entries of a zip, by name. */
+function entriesOf(path: string): Record<string, Buffer> {
+  const dir = mkdtempSync(join(tmpdir(), 'auth-e2e-unzip-'))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  spawnSync('unzip', ['-qq', path, '-d', dir])
+  const entries: Record<string, Buffer> = {}
+  for (const file of filesUnder(dir))
+    entries[file] = readFileSync(join(dir, file))
+  return entries
+}
+
+/** Bytes that are not text, as a screenshot's are. */
+const PICTURE = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xc3, 0x28])
+
+test("a failed test's trace is copied beside its note's copy, scrubbed", () => {
+  const { output, clean, testDir, secretsFile, secrets } =
+    setup('- dialog "Publish"')
+  zipOf(join(testDir, 'trace.zip'), {
+    'trace.trace': `{"type":"action","params":{"value":"${secrets.password}"}}\n{"token":"${JWT}"}\n`,
+    'trace.network': `{"request":{"postData":"${secrets.privateKey}"}}\n`,
+    'resources/page.jpeg': PICTURE,
+  })
+  const run = step(output, clean, secretsFile)
+  expect(run.status).toBe(0)
+  expect(run.log).toContain('Traces: 1 copied clean, 0 withheld.')
+  expect(filesUnder(clean)).toEqual([
+    'auth-return-signs-in-iphone-webkit/error-context.md',
+    'auth-return-signs-in-iphone-webkit/trace.zip',
+  ])
+  const entries = entriesOf(
+    join(clean, 'auth-return-signs-in-iphone-webkit/trace.zip')
+  )
+  expect(Object.keys(entries).sort()).toEqual([
+    'resources/page.jpeg',
+    'trace.network',
+    'trace.trace',
+  ])
+  expect(entries['trace.trace']!.toString()).toContain('"type":"action"')
+  expect(entries['resources/page.jpeg']!.equals(PICTURE)).toBe(true)
+  for (const bytes of Object.values(entries))
+    expectNoSecret(bytes.toString('latin1'), secrets)
+})
+
+test('a trace with a secret it cannot remove is withheld; its note is still uploaded', () => {
+  const { output, clean, testDir, secretsFile, secrets } =
+    setup('- dialog "Publish"')
+  zipOf(join(testDir, 'trace.zip'), {
+    'trace.trace': '{"type":"action"}\n',
+    'resources/body.bin': Buffer.concat([
+      PICTURE,
+      Buffer.from(secrets.password),
+    ]),
+  })
+  const run = step(output, clean, secretsFile)
+  expect(run.status).toBe(0)
+  expect(run.log).toContain('Traces: 0 copied clean, 1 withheld.')
+  expect(run.uploaded).toHaveLength(1)
+  expect(filesUnder(clean)).toEqual([
+    'auth-return-signs-in-iphone-webkit/error-context.md',
+  ])
+})
+
+test('a trace holding a link, or one that is not a zip, is withheld', () => {
+  const { root, output, clean, testDir, secrets } = setup('- dialog "Publish"')
+  zipOf(
+    join(testDir, 'trace.zip'),
+    { 'trace.trace': '{"type":"action"}\n' },
+    { 'resources/outside': join(root, 'secrets.json') }
+  )
+  const other = join(output, 'other-test-iphone-webkit')
+  mkdirSync(other)
+  writeFileSync(join(other, 'error-context.md'), '- dialog "Publish"')
+  writeFileSync(join(other, 'trace.zip'), 'not a zip')
+  copyCleanNotes(output, clean, secrets)
+  expect(copyCleanTraces(output, clean, secrets)).toEqual({
+    copied: 0,
+    withheld: 2,
+  })
+  expect(filesUnder(clean).filter((file) => file.endsWith('.zip'))).toEqual([])
+})
+
+test("a withheld note's trace is not copied", () => {
+  const { output, clean, testDir, secrets } = setup('- dialog "Publish"')
+  zipOf(join(testDir, 'trace.zip'), { 'trace.trace': '{"type":"action"}\n' })
+  expect(copyCleanNotes(output, clean, null).copied).toBe(0)
+  expect(copyCleanTraces(output, clean, secrets)).toEqual({
+    copied: 0,
+    withheld: 0,
+  })
 })

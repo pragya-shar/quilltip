@@ -373,12 +373,14 @@ describe('paging and the cursor', () => {
       })
     )
     const first = await poll(t, { pageLimit: 3, maxPages: 2 })
-    expect(first).toMatchObject({ status: 'ok', pages: 2, stored: 6 })
-    // Two full pages: every event stored, but coverage is not claimed yet.
+    // Two full pages. Each holds back its last transaction (a full page may
+    // end inside one), so each stores two and ends its cursor before the
+    // event it held back. Coverage is not claimed yet.
+    expect(first).toMatchObject({ status: 'ok', pages: 2, stored: 4 })
     let c = await cursor(t)
     expect(c).toMatchObject({
       lastLedger: 0,
-      cursor: chain.state.events[5]!.id,
+      cursor: chain.state.events[3]!.id,
     })
 
     chain.state.events.push(
@@ -387,7 +389,7 @@ describe('paging and the cursor', () => {
     const second = await poll(t, { pageLimit: 3, maxPages: 5 })
     expect(second).toMatchObject({
       status: 'ok',
-      stored: 2,
+      stored: 4,
       lastLedger: START + 100,
     })
     c = await cursor(t)
@@ -403,9 +405,41 @@ describe('paging and the cursor', () => {
       (call) => call.method === 'getEvents'
     )
     expect(calls[2]!.params).toMatchObject({
-      pagination: { cursor: chain.state.events[5]!.id, limit: 3 },
+      pagination: { cursor: chain.state.events[3]!.id, limit: 3 },
     })
   })
+
+  it('one transaction of more than 250 events is ingested whole, in order, with the same cursor', async () => {
+    const page = (txHash: (i: number) => string) =>
+      Array.from({ length: 300 }, (_, i) =>
+        tippedEvent(START + 1, {
+          clientRef: (i + 1).toString(16).padStart(32, '0'),
+          index: i,
+          txHash: txHash(i),
+        })
+      )
+    const run = async (txHash: (i: number) => string) => {
+      const t = convexTest(schema, modules)
+      const chain = fakeChain()
+      chain.state.events = page(txHash)
+      const r = await poll(t, { pageLimit: 1000 })
+      const stored = (await events(t)).sort((a, b) =>
+        a.eventId < b.eventId ? -1 : 1
+      )
+      return { r, stored, c: await cursor(t), ids: chain.state.events }
+    }
+    // One transaction, then 300 transactions of one event each.
+    const one = await run(() => 'a'.repeat(64))
+    const many = await run((i) => i.toString(16).padStart(64, '0'))
+    expect(one.r).toMatchObject({ status: 'ok', stored: 300 })
+    expect(one.stored.map((e) => e.eventId)).toEqual(
+      [...one.ids].map((e) => e.id).sort()
+    )
+    expect(one.c).toMatchObject({
+      cursor: many.c!.cursor,
+      lastLedger: many.c!.lastLedger,
+    })
+  }, 30_000)
 
   it('stores a duplicate delivery once and dispatches it once', async () => {
     const t = convexTest(schema, modules)
@@ -500,10 +534,11 @@ describe('paging and the cursor', () => {
     chain.state.failGetEventsAfter = 1
     const crashed = await poll(t, { pageLimit: 2 })
     expect(crashed).toEqual({ status: 'skipped', reason: 'rpc_error' })
+    // The first full page held back its last transaction.
     let c = await cursor(t)
-    expect(c).toMatchObject({ cursor: chain.state.events[1]!.id })
+    expect(c).toMatchObject({ cursor: chain.state.events[0]!.id })
     expect(c!.lastError).toContain('HTTP 503')
-    expect(await events(t)).toHaveLength(2)
+    expect(await events(t)).toHaveLength(1)
 
     chain.state.failGetEventsAfter = Infinity
     await poll(t, { pageLimit: 2 })
@@ -577,6 +612,7 @@ describe('paging and the cursor', () => {
       tippedEvent(START + 2, { clientRef: 'a'.repeat(32) }),
     ]
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: [
         {
           ...tippedEvent(START + 3, { clientRef: 'b'.repeat(32) }),
@@ -648,6 +684,7 @@ describe('reconciliation from events', () => {
     ]
     await poll(t)
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: [
         tippedEvent(START + 1, {
           clientRef: '1'.repeat(32),
@@ -1086,6 +1123,7 @@ describe('configuration, guard and ops status', () => {
     const unknown = coreEventJson('treasury_set')
     setTopic(unknown, 0, { symbol: 'future_event' })
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: [coreRpcEvent(unknown, { ledger: START + 1 })],
     })
     expect((await events(t))[0]!.handled).toBe('pending')

@@ -417,6 +417,37 @@ describe('git and node from system folders only', () => {
     expect(systemBinary('missing-tool', [shadow])).toBeNull()
   })
 
+  it('returns the name it looked up, not another name of the same file', () => {
+    const bin = tempDir()
+    const [a, b] = [path.join(bin, 'a'), path.join(bin, 'b')]
+    fs.writeFileSync(a, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    fs.linkSync(a, b)
+    // As macOS can answer for two hard links of one file.
+    const realpath = vi.spyOn(fs, 'realpathSync').mockReturnValue(b)
+    try {
+      expect(systemBinary('a', [bin])).toBe(a)
+    } finally {
+      realpath.mockRestore()
+    }
+  })
+
+  it('finds an executable through a link and returns the link', () => {
+    const bin = tempDir()
+    const target = path.join(tempDir(), 'tool-1.2')
+    fs.writeFileSync(target, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    fs.symlinkSync(target, path.join(bin, 'tool'))
+    expect(systemBinary('tool', [bin])).toBe(path.join(bin, 'tool'))
+  })
+
+  it('finds no dangling link, folder or file that cannot be run', () => {
+    const bin = tempDir()
+    fs.symlinkSync(path.join(bin, 'absent'), path.join(bin, 'dangling'))
+    fs.mkdirSync(path.join(bin, 'folder'))
+    fs.writeFileSync(path.join(bin, 'plain'), '', { mode: 0o644 })
+    for (const name of ['dangling', 'folder', 'plain'])
+      expect(systemBinary(name, [bin]), name).toBeNull()
+  })
+
   it('the checkout check never runs a git that PATH shadows', () => {
     const { root } = repository()
     const shadow = tempDir()
@@ -528,7 +559,7 @@ describe('window build', () => {
     }
   }
 
-  it('runs the Convex CLI from the export with system Node and a clean environment', () => {
+  it('runs the Convex CLI from the export with system Node and a clean environment', async () => {
     const seen: Record<string, string>[] = []
     const node = fakeNode()
     process.env.NODE_OPTIONS = '--require /tmp/x.js'
@@ -536,7 +567,7 @@ describe('window build', () => {
     process.env.npm_config_registry = 'https://example.test'
     try {
       const b = build({ node, install: install(seen), term: 'xterm-256color' })
-      const result = b.run()
+      const result = await b.run()
       const command = result.command(['deploy', '--dry-run'])
       expect(command.file).toBe(node)
       expect(command.args).toEqual([
@@ -571,38 +602,46 @@ describe('window build', () => {
     }
   })
 
-  it('refuses another Bun version than the commit pins', () => {
-    expect(buildCode(() => build({ bunVersion: '1.3.14' }).run())).toEqual([
-      'LIVE_WINDOW_BUILD',
-    ])
-    expect(buildCode(() => build({ bunVersion: undefined }).run())).toEqual([
-      'LIVE_WINDOW_BUILD',
-    ])
+  it('puts the folder of Node itself on the PATH, not the folder of a link to it', async () => {
+    const node = fakeNode()
+    const link = path.join(tempDir(), 'node')
+    fs.symlinkSync(node, link)
+    const result = await build({ node: link }).run()
+    const command = result.command(['deploy'])
+    expect(command.file).toBe(link)
+    expect(command.env.PATH).toBe(`${path.dirname(node)}:/usr/bin:/bin`)
+    result.cleanup()
   })
 
-  it('refuses a Bun inside the checkout (node_modules/.bin under bun run)', () => {
+  it('refuses another Bun version than the commit pins', async () => {
+    for (const bunVersion of ['1.3.14', undefined]) {
+      await expect(build({ bunVersion }).run()).rejects.toMatchObject({
+        codes: ['LIVE_WINDOW_BUILD'],
+      })
+    }
+  })
+
+  it('refuses a Bun inside the checkout (node_modules/.bin under bun run)', async () => {
     const b = build()
     const inside = path.join(b.root, 'node_modules/.bin/bun')
     fs.mkdirSync(path.dirname(inside), { recursive: true })
     fs.writeFileSync(inside, '#!/bin/sh\n', { mode: 0o755 })
-    expect(
-      buildCode(() =>
-        prepareWindowBuild({
-          commit: b.commit,
-          repoRoot: b.root,
-          deployKey: 'k',
-          bun: inside,
-          bunVersion: BUN,
-          root: b.buildRoot,
-          node: fakeNode(),
-          install: install(),
-          log: () => {},
-        })
-      )
-    ).toEqual(['LIVE_WINDOW_BUILD'])
+    await expect(
+      prepareWindowBuild({
+        commit: b.commit,
+        repoRoot: b.root,
+        deployKey: 'k',
+        bun: inside,
+        bunVersion: BUN,
+        root: b.buildRoot,
+        node: fakeNode(),
+        install: install(),
+        log: () => {},
+      })
+    ).rejects.toMatchObject({ codes: ['LIVE_WINDOW_BUILD'] })
   })
 
-  it('refuses a failed install, an install that changes release files, no Node and an old Node, and leaves nothing behind', () => {
+  it('refuses a failed install, an install that changes release files, no Node and an old Node, and leaves nothing behind', async () => {
     const cases: Partial<Parameters<typeof prepareWindowBuild>[0]>[] = [
       { install: () => 1 },
       {
@@ -620,35 +659,35 @@ describe('window build', () => {
     ]
     for (const overrides of cases) {
       const b = build(overrides)
-      expect(buildCode(() => b.run())).toEqual(['LIVE_WINDOW_BUILD'])
+      await expect(b.run()).rejects.toMatchObject({
+        codes: ['LIVE_WINDOW_BUILD'],
+      })
       expect(
         fs.readdirSync(b.buildRoot).filter((n) => n.startsWith('run-'))
       ).toEqual([])
     }
   })
 
-  it('refuses a build folder that is a link or inside the checkout', () => {
+  it('refuses a build folder that is a link or inside the checkout', async () => {
     const b = build()
     const target = tempDir()
     const link = path.join(tempDir(), 'builds')
     fs.symlinkSync(target, link)
     const inside = path.join(b.root, '.builds')
     for (const root of [link, inside]) {
-      expect(
-        buildCode(() =>
-          prepareWindowBuild({
-            commit: b.commit,
-            repoRoot: b.root,
-            deployKey: 'k',
-            bun: fakeBun(),
-            bunVersion: BUN,
-            root,
-            node: fakeNode(),
-            install: install(),
-            log: () => {},
-          })
-        )
-      ).toEqual(['LIVE_WINDOW_BUILD'])
+      await expect(
+        prepareWindowBuild({
+          commit: b.commit,
+          repoRoot: b.root,
+          deployKey: 'k',
+          bun: fakeBun(),
+          bunVersion: BUN,
+          root,
+          node: fakeNode(),
+          install: install(),
+          log: () => {},
+        })
+      ).rejects.toMatchObject({ codes: ['LIVE_WINDOW_BUILD'] })
     }
     expect(fs.readdirSync(target)).toEqual([])
   })

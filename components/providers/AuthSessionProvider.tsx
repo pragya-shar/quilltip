@@ -1,0 +1,192 @@
+'use client'
+
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
+import { usePathname } from 'next/navigation'
+import { useAuthToken } from '@convex-dev/auth/react'
+import { ConvexReactClient, useConvexAuth } from 'convex/react'
+import {
+  TOKEN_CONFIRMATION_TIMEOUT_MS,
+  isTokenUnconfirmed,
+  nextAnsweredToken,
+  type ConvexAuthSnapshot,
+} from '@/lib/auth/sessionConfirmation'
+
+export type AuthConfig = Parameters<ConvexReactClient['setAuth']>
+
+/**
+ * The Convex client of every page. Each token it hands its connection is
+ * checked first (lib/auth/accountMove.ts, loaded through shell/signOut/session.ts): a page
+ * load acts as the first
+ * account it takes, then as nobody, never as another account.
+ *
+ * Why here. Convex Auth's provider hands its token fetcher to Convex's
+ * `ConvexProviderWithAuth`, which passes it to `client.setAuth`; every token
+ * the connection sends comes through that fetcher. A check in a page or a
+ * hook acts only after a render, while the connection may already send; a
+ * custom `storage` for Convex Auth would break its sync between tabs, which
+ * compares the storage object; and the library is used as published. The
+ * check loads with the first session, so a page with no session carries
+ * only these lines and the provider's state that can swap it.
+ */
+export class GatedConvexClient extends ConvexReactClient {
+  /** The account this page load took first. */
+  declare bound?: string
+  /** The token last handed to the connection. */
+  declare handed?: string
+  /** The page took a token for another account, or lost its own: this
+   * client is closed, or never takes a token. */
+  declare retired?: boolean
+  /** Answers once this client is closed. */
+  declare retiring?: Promise<null>
+  /** What the provider last gave `setAuth`, to fetch again with. */
+  declare config?: AuthConfig
+  /** Puts another client in this one's place: the provider's state
+   * (shell/AppProviders.tsx, components/providers/Providers.tsx). */
+  declare swap?: (client: GatedConvexClient) => void
+  /** The account check's storage listener, set with the first session.
+   * Listened for from the client's making, at module load, so it runs
+   * before any other storage listener of the page: one registered later
+   * (the auth library's) acts on the change at once, through React. */
+  declare storage?: (event: StorageEvent) => void
+
+  constructor(...args: ConstructorParameters<typeof ConvexReactClient>) {
+    super(...args)
+    if (typeof window !== 'undefined')
+      window.addEventListener('storage', (event) => this.storage?.(event))
+  }
+
+  override setAuth(...config: AuthConfig) {
+    super.setAuth(
+      (args) =>
+        import('@/shell/signOut/session').then((m) =>
+          m.checked(this, config, args)
+        ),
+      config[1],
+      config[2]
+    )
+  }
+}
+
+type AuthSessionContextValue = {
+  /**
+   * The path a sign-out started on, until the URL leaves it (#608). Its
+   * guard must not send the reader to /login with that path to return to.
+   */
+  signOutFrom: string | null
+  /** A held token waits for the backend's first answer, within the bound. */
+  awaitingConfirmation: boolean
+  beginSignOut: (from: string) => void
+  failSignOut: (notice: ReactNode) => void
+}
+
+const AuthSessionContext = createContext<AuthSessionContextValue | null>(null)
+
+/**
+ * True while Convex Auth holds a token that the backend has not answered in
+ * this page, for at most TOKEN_CONFIRMATION_TIMEOUT_MS. One state for the
+ * app, so every guard uses the same answer and deadline
+ * (lib/auth/sessionConfirmation.ts).
+ */
+function useAwaitingConfirmation(): boolean {
+  const token = useAuthToken()
+  const { isLoading, isAuthenticated } = useConvexAuth()
+  const [seen, setSeen] = useState<{
+    previous: ConvexAuthSnapshot
+    answered: string | null
+  }>({ previous: { isLoading, isAuthenticated }, answered: null })
+  let answered = seen.answered
+  if (
+    seen.previous.isLoading !== isLoading ||
+    seen.previous.isAuthenticated !== isAuthenticated
+  ) {
+    // Recorded during render, so no guard reads a stale answer first.
+    answered = nextAnsweredToken({
+      previous: seen.previous,
+      current: { isLoading, isAuthenticated },
+      token,
+      answered,
+    })
+    setSeen({ previous: { isLoading, isAuthenticated }, answered })
+  }
+  const unconfirmed = isTokenUnconfirmed({
+    convexLoading: isLoading,
+    convexAuthenticated: isAuthenticated,
+    token,
+    answeredToken: answered,
+  })
+
+  // The bound belongs to one token: a new sign-in after a timed-out token
+  // gets its own wait.
+  const [timedOutToken, setTimedOutToken] = useState<string | null>(null)
+  useEffect(() => {
+    if (!unconfirmed || token === null) return
+    const timeout = setTimeout(
+      () => setTimedOutToken(token),
+      TOKEN_CONFIRMATION_TIMEOUT_MS
+    )
+    return () => clearTimeout(timeout)
+  }, [unconfirmed, token])
+
+  return unconfirmed && timedOutToken !== token
+}
+
+export function AuthSessionProvider({ children }: { children: ReactNode }) {
+  const pathname = usePathname()
+  const [failure, setFailure] = useState<{
+    path: string
+    notice: ReactNode
+  } | null>(null)
+  const [signOutFrom, setSignOutFrom] = useState<string | null>(null)
+  // The sign-out's navigation has left the page: the guard may act again.
+  if (signOutFrom !== null && pathname !== signOutFrom) setSignOutFrom(null)
+  const awaitingConfirmation = useAwaitingConfirmation()
+
+  const value = useMemo(
+    () => ({
+      signOutFrom,
+      awaitingConfirmation,
+      beginSignOut: (from: string) => {
+        setFailure(null)
+        setSignOutFrom(from)
+      },
+      failSignOut: (notice: ReactNode) => {
+        setFailure({ path: pathname, notice })
+        setSignOutFrom(null)
+      },
+    }),
+    [signOutFrom, awaitingConfirmation, pathname]
+  )
+
+  return (
+    <AuthSessionContext.Provider value={value}>
+      {children}
+      {failure?.path === pathname ? failure.notice : null}
+      {signOutFrom !== null ? (
+        <div
+          className="fixed inset-0 z-[100] bg-background"
+          role="status"
+          aria-live="polite"
+          aria-label="Signing out"
+        />
+      ) : null}
+    </AuthSessionContext.Provider>
+  )
+}
+
+/** Inside AuthSessionProvider, which both root providers put around every
+ * page (shell/AppProviders.tsx, components/providers/Providers.tsx). */
+export function useAuthSession(): AuthSessionContextValue {
+  return useContext(AuthSessionContext)!
+}
+
+/** The path a sign-out started on, while the URL is still there (#608). */
+export function useSignOutFrom(): string | null {
+  return useAuthSession().signOutFrom
+}

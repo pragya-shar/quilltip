@@ -48,6 +48,11 @@ export type TxDeps = {
   /** Called as each step starts, for progress copy. */
   onStep?: (step: TxStep) => void
   /**
+   * Awaited after signing and before anything is sent, with the envelope's
+   * hash. A throw stops the call here: nothing leaves.
+   */
+  beforeSend?: (hash: string) => Promise<void>
+  /**
    * This deployment's contract IDs. A simulation error code is decoded only
    * when the contract that raised it is one of them (token codes overlap
    * Core codes); otherwise the failure is generic.
@@ -145,6 +150,7 @@ export async function sendContractCall(
     call.networkPassphrase
   ) as Transaction
   const hash = bytesToHex(signed.hash())
+  await deps.beforeSend?.(hash)
   deps.onStep?.('sending')
 
   for (let attempt = 0; ; attempt++) {

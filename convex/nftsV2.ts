@@ -430,9 +430,9 @@ export type MintProgress = {
   nftContractId: string | null
   thresholdToken: string | null
   threshold: string | null
-  /** The article's total: for its writer only, else null. */
+  /** The article's total: for its author only, else null. */
   total: string | null
-  /** What is left to the threshold: for its writer only, else null. */
+  /** What is left to the threshold: for the article's author only. */
   remaining: string | null
   /** `total >= threshold`, or null when the threshold is not known. */
   reached: boolean | null
@@ -546,17 +546,16 @@ export const getMintProgress = query({
       remaining = (gap > BigInt(0) ? gap : BigInt(0)).toString()
       reached = gap <= BigInt(0)
     }
-    // The total and the gap are amounts (with the public threshold, the gap
-    // gives the total): only the writer gets them. Everyone else gets
-    // whether the threshold is reached.
-    const isWriter = (await getAuthUserId(ctx)) === article.authorId
+    // The article's total and the gap are amounts: only its author gets
+    // them. Everyone else gets whether the threshold is reached.
+    const isAuthor = (await getAuthUserId(ctx)) === article.authorId
     return {
       ...out,
       state: 'NOT_MINTED',
       thresholdToken: token,
       threshold,
-      total: isWriter ? total : null,
-      remaining: isWriter ? remaining : null,
+      total: isAuthor ? total : null,
+      remaining: isAuthor ? remaining : null,
       reached,
       paused: current?.paused.nft ?? null,
       configRefreshedAt: current?.refreshedAt ?? null,

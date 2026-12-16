@@ -93,6 +93,66 @@ test('handles are unique ignoring letter case, including older accounts', async 
   })
 })
 
+test('a changed handle validates the original before saving its bounded lowercase key', async () => {
+  const { t, ids, writer } = await setup()
+  const source = 'K' + 'W'.repeat(29)
+  // One input folds to a valid ASCII key and the other expands past the limit.
+  for (const handle of [
+    'K' + source.slice(1),
+    'İ' + source.slice(1),
+    source + 'x',
+  ]) {
+    await expect(
+      writer.mutation(api.handles.changeHandle, { handle })
+    ).rejects.toThrow()
+  }
+  const before = await t.run(async (ctx) => ({
+    user: await ctx.db.get(ids.writer),
+    history: await ctx.db.query('usernameHistory').collect(),
+  }))
+  expect(before.user?.username).toBe('q6da1413b91a046bf95c')
+  expect(before.history).toEqual([])
+  expect(
+    await writer.mutation(api.handles.changeHandle, {
+      handle: ' ' + source + ' ',
+    })
+  ).toEqual({ username: source })
+  expect(await t.run((ctx) => ctx.db.get(ids.writer))).toMatchObject({
+    username: source,
+    usernameLower: 'k' + 'w'.repeat(29),
+  })
+})
+
+test.each([30, 31, 255])(
+  'retiring a %i-unit stored handle preserves its exact redirect',
+  async (length) => {
+    const { t, ids, writer } = await setup()
+    const handle = 'Legacy' + 'X'.repeat(length - 6)
+    const key = handle.toLowerCase()
+    await t.run((ctx) =>
+      ctx.db.patch(ids.writer, { username: handle, usernameLower: key })
+    )
+    await expect(
+      writer.mutation(api.handles.changeHandle, { handle: 'X'.repeat(255) })
+    ).rejects.toThrow('Use 3 to 30 characters.')
+    expect(
+      await t.run((ctx) => ctx.db.query('usernameHistory').collect())
+    ).toEqual([])
+    await writer.mutation(api.handles.changeHandle, { handle: 'CurrentWriter' })
+    expect(
+      await t.run((ctx) => ctx.db.query('usernameHistory').collect())
+    ).toMatchObject([
+      { userId: ids.writer, username: handle, usernameLower: key },
+    ])
+    expect(
+      await t.query(api.publicRoutes.resolvePublicRoute, {
+        username: handle,
+        slug: 'words-to-keep',
+      })
+    ).toEqual({ kind: 'moved', username: 'CurrentWriter' })
+  }
+)
+
 test('a change updates the account, its articles and keeps the old handle', async () => {
   const { t, ids, writer, other } = await setup()
   expect(
@@ -117,32 +177,48 @@ test('a change updates the account, its articles and keeps the old handle', asyn
     { userId: ids.writer, username: 'q6da1413b91a046bf95c' },
   ])
 
-  // The old handle stays with its writer and redirects.
+  // The old made-up handle has a shape no chosen handle takes.
   await expect(
     other.mutation(api.handles.changeHandle, { handle: 'q6da1413b91a046bf95c' })
-  ).rejects.toThrow('That handle is taken.')
+  ).rejects.toThrow('Choose a handle of your own.')
   expect(
     await t.query(api.publicRoutes.resolvePublicRoute, {
       username: 'q6da1413b91a046bf95c',
       slug: 'words-to-keep',
     })
   ).toEqual({ kind: 'moved', username: 'Pragya_S' })
+
+  // A chosen handle, once retired, stays with its writer.
+  await writer.mutation(api.handles.changeHandle, { handle: 'Pragya_T' })
+  await expect(
+    other.mutation(api.handles.changeHandle, { handle: 'pragya_s' })
+  ).rejects.toThrow('That handle is taken.')
+  await t.finishAllScheduledFunctions(vi.runAllTimers)
+  expect(
+    await t.query(api.publicRoutes.resolvePublicRoute, {
+      username: 'Pragya_S',
+      slug: 'words-to-keep',
+    })
+  ).toEqual({ kind: 'moved', username: 'Pragya_T' })
 })
 
 test('writers can switch back to an earlier handle or change only its case', async () => {
   const { t, ids, writer } = await setup()
   await writer.mutation(api.handles.changeHandle, { handle: 'Pragya' })
-  await writer.mutation(api.handles.changeHandle, {
-    handle: 'q6da1413b91a046bf95c',
-  })
+  await writer.mutation(api.handles.changeHandle, { handle: 'Pragya_two' })
+  await writer.mutation(api.handles.changeHandle, { handle: 'Pragya' })
   let history = await t.run((ctx) => ctx.db.query('usernameHistory').collect())
-  expect(history.map((row) => row.username)).toEqual(['Pragya'])
+  expect(history.map((row) => row.username).sort()).toEqual([
+    'Pragya_two',
+    'q6da1413b91a046bf95c',
+  ])
 
   await writer.mutation(api.handles.changeHandle, { handle: 'pragya' })
   await writer.mutation(api.handles.changeHandle, { handle: 'PRAGYA' })
   history = await t.run((ctx) => ctx.db.query('usernameHistory').collect())
   // Case-only changes do not add history.
   expect(history.map((row) => row.username).sort()).toEqual([
+    'Pragya_two',
     'q6da1413b91a046bf95c',
   ])
   expect(await t.run((ctx) => ctx.db.get(ids.writer))).toMatchObject({
@@ -174,22 +250,39 @@ test('backfill reports accounts missing the lowercase copy and case collisions',
       updatedAt: 1,
     })
   )
+  const overflow = await t.run((ctx) =>
+    ctx.db.insert('users', {
+      username: 'x'.repeat(29) + 'İ',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+  )
   const dry = await t.mutation(internal.handles.backfillUsernameLower, {
     dryRun: true,
   })
-  expect(dry).toEqual({ total: 4, toUpdate: 2, collisions: [['Anu', 'anu']] })
+  expect(dry).toEqual({
+    total: 5,
+    toUpdate: 2,
+    skipped: 1,
+    collisions: [['Anu', 'anu']],
+  })
   expect(
     await t.run(async (ctx) =>
       (await ctx.db.query('users').collect()).filter((u) => !u.usernameLower)
     )
-  ).toHaveLength(2)
+  ).toHaveLength(3)
 
-  await t.mutation(internal.handles.backfillUsernameLower, { dryRun: false })
+  expect(
+    await t.mutation(internal.handles.backfillUsernameLower, { dryRun: false })
+  ).toEqual(dry)
   expect(
     await t.run(async (ctx) =>
       (await ctx.db.query('users').collect()).filter((u) => !u.usernameLower)
     )
-  ).toHaveLength(0)
+  ).toHaveLength(1)
+  expect(
+    (await t.run((ctx) => ctx.db.get(overflow)))?.usernameLower
+  ).toBeUndefined()
 })
 
 test('article copies are updated in batches for large archives', async () => {

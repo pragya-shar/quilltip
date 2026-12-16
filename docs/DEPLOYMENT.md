@@ -16,71 +16,41 @@ connected deployment; inspect the resulting deployment and real app flow.
 network, and Convex reachability. It returns 200 when the backend answers and 503
 otherwise. Use it to confirm which commit a deployment serves.
 
+### Previews
+
+Set `NEXT_PUBLIC_CONVEX_URL` separately for Production and Preview. The public
+backend URL is fixed when Next.js builds the app. A preview must use a
+non-production backend and the matching testnet contract settings. For
+`overhaul/v3`, use the branch's v3 testnet backend and contract set in the
+[deployment record](contracts/v3-testnet-deployment.md).
+
+The Vercel build command sets a marker even when system variables are hidden,
+and `next.config.ts` requires a recognized `VERCEL_ENV` after trimming and
+ignoring case when the marker or Vercel deployment metadata is present.
+`preview` runs the backend guard, `production` and `development` skip it,
+and local or CI builds without a Vercel signal keep their existing behavior.
+
+Preview builds require the deployment's own HTTPS host, `<name>.convex.cloud`
+or `<name>.convex.site`, without credentials or a custom port. The data
+client normally uses the `.convex.cloud` URL. Custom aliases are refused
+because the check cannot identify their deployment.
+
+The shared production denylist blocks released names. To add entries, set
+`QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS` to a comma-separated list of bare
+deployment names. URLs, prefixed references and empty items make the build
+fail. Omit the variable when there are no extra names.
+
+Update the Preview settings before enabling the build guard. Verify a new
+preview with `GET /api/health`. Its `environment` should be `preview` and its
+`backendDeployment` should name the intended test backend. The field reports
+the configured name even when the backend is unreachable, and labels other
+targets `local`, `other`, or `unset`. Older previews retain their build-time
+URLs. Protect or remove older previews built with the released backend.
+
 `PERF_RUN_TOKEN` is test-only: never set it on a deployment. The read check
 `perf:prefetch-reads` sets it for its own local app, and the server then sends
 it on its public Convex reads (`lib/seo/publicQuery.ts`; see
 [page load](performance/page-load.md#link-prefetches-and-backend-reads-630)).
-
-### Previews
-
-A deployment uses the backend named by the `NEXT_PUBLIC_CONVEX_URL` it was
-built with: Next.js inlines the value into the bundles, so the backend is
-fixed at build time, and a changed setting takes effect only with a new
-build. The Vercel project sets the value per environment (Production,
-Preview, Development) and, where needed, per branch.
-
-A preview must not use the backend of the released site
-(`upbeat-mockingbird-579`). A sign-up, profile change or tip made on a branch
-preview is written to the backend it uses, so on the live backend it makes
-real accounts and rows next to the readers' own (#959). The setup:
-
-| Environment                   | `NEXT_PUBLIC_CONVEX_URL` names                                                                   |
-| ----------------------------- | ------------------------------------------------------------------------------------------------ |
-| Production                    | `upbeat-mockingbird-579`, the live backend                                                       |
-| Preview (every branch)        | a non-production backend: `efficient-tern-39`, the v2 integration backend ([setup](SETUP.md))    |
-| Preview, branch `overhaul/v3` | `tacit-salmon-216`, the v3 testnet backend, with the v3 contract ids in the same branch override |
-
-`next.config.ts` checks it (`lib/deploy/previewBackend.ts`): a build whose
-`VERCEL_ENV` is `preview` and whose backend is a live deployment stops with
-a message that names the branch and the backend. The live deployments are
-the list in `convex/lib/networkGuard.ts` plus
-`QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS`. Production, development, local and
-CI builds are not checked. The check reads `VERCEL_ENV`, which Vercel gives
-a build only while the project exposes its system environment variables;
-without them it cannot tell a preview. It also reads the backend by its
-deployment name, so a custom domain in front of a live backend is not
-refused. The rule that follows: the client's backend address is always the
-deployment's own address (`https://<name>.convex.cloud`), never a custom
-domain.
-
-The Preview values that go with the integration backend are the backend
-address and the four contract ids the client reads
-(`NEXT_PUBLIC_CORE_CONTRACT_ID`, `NEXT_PUBLIC_TAB_CONTRACT_ID`,
-`NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID`, `NEXT_PUBLIC_TOKEN_CONTRACT_ID`): the
-integration set in
-[the testnet deployment record](contracts/v2-testnet-deployment.md). Change
-them together; with only the backend changed, a preview sends to one
-contract set while its backend records another. The integration backend
-states its set in a public query, `chain/config:getChainConfig`. On
-`efficient-tern-39`, `SITE_URL` and `WALLET_LINK_ORIGINS` name the site
-addresses that may link a wallet; the `overhaul/v2` branch alias belongs
-there for previews.
-
-The order matters. The hosting setting changes first; the check merges after
-it. With the check merged while Preview still names the live backend, every
-preview build stops.
-
-To verify a preview, open `GET /api/health` on it. `backendDeployment` names
-the backend the build uses (the deployment name, `local`, `other` or
-`unset`): on a preview it must be `efficient-tern-39`, or `tacit-salmon-216`
-for `overhaul/v3`, with `environment: preview`.
-
-A preview built before the Preview setting named the integration backend
-keeps the earlier address, because a build is fixed when it is made: a
-sign-up or another write on it still reaches the released site's backend.
-Use only previews built after the change; the health page shows each
-preview's commit and backend. Remove or protect the older previews in the
-hosting project.
 
 For an authorized manual deployment, use the Vercel integration or current CLI
 and confirm whether the target is preview or production. Keep the CLI current
@@ -88,12 +58,23 @@ with `npm i -g vercel@latest` (or `pnpm add -g vercel@latest`). Never commit tok
 or `.vercel` account linkage. Check protected previews through an authorized
 session rather than weakening deployment protection.
 
+### The token a balance tip moves
+
+No setting is needed: the browser takes the network's native XLM asset
+contract, committed per network in `lib/payments/tokenSetting.ts`, and signs a
+balance tip only at the price the backend lists for that contract id.
+`NEXT_PUBLIC_TOKEN_CONTRACT_ID` is an override for a Tab that moves another
+token. Set, it must be a contract id (the build stops in `next.config.ts`
+otherwise) and equal the backend's `TOKEN_CONTRACT_ID`; a different id refuses
+every balance tip before it is signed.
+
 ## Convex
 
-`bunx convex deploy` targets production by default for a locally configured
-project; a deploy key can instead select production or preview. Inspect
-`bunx convex deploy --help` and the target before running it. It can typecheck,
-regenerate bindings, and push functions, schema, and indexes.
+The Convex CLI selects the project's production deployment by default.
+For the live Convex deployment, follow the
+[guarded backend push procedure](operations/payments-v2-cutover.md#502-backend-push-procedure).
+The live window wrapper checks the approved deployment and the release
+commit before pushing functions, schema and indexes.
 
 The reading-room writer/title index backfills automatically after the Convex
 functions are deployed. The internal `readingRoomIndex:backfill` job checkpoints
@@ -103,16 +84,24 @@ state and verify a narrow title search, a broad writer search, and pagination
 against the intended backend after deploy. The job reads existing articles and
 writes search metadata only.
 
+When a deploy changes what the index stores (for example, names without
+accents for Search), rebuild it once with one call to the internal
+`readingRoomIndex:restartBackfill`: it sets the state row back to
+`complete: false` with no cursor and schedules `readingRoomIndex:backfill`.
+Do not patch the state row by hand. Until the backfill finishes, every reader
+of the index sees it as incomplete: the Reading Room's writer and title search
+at `/articles` falls back to bounded scans (`scanRequired`), and Search finds
+writers by handle only and answers `incomplete: true` ("Search is not ready
+yet." when it finds nothing). Check that the state row is `complete: true`
+again, then that a name written with an accent is found by its plain spelling.
+
 The frontend and Convex code negotiate support for cursor scans. Existing
 frontend sessions continue to use the legacy search contract. New frontend
 sessions enable bounded search when the backend advertises support.
 
 Convex environment is separate from Vercel/local environment. For an authorized
-production auth-origin change:
-
-```bash
-bunx convex env set SITE_URL https://quilltip.me --prod
-```
+production auth-origin change, set `SITE_URL` to `https://quilltip.me` in the intended
+deployment's Convex dashboard because the window wrapper does not accept it.
 
 Use [setup](SETUP.md) for configuration responsibilities. Verify the frontend
 points to the intended backend; align contract IDs and Stellar networks.
@@ -121,12 +110,50 @@ Article images, uploads, avatars and covers load only from the backend's own
 file storage (`<CONVEX_CLOUD_URL>/api/storage/…`) and the listed hosts in
 `lib/security/imageSources.ts`. The frontend reads that origin from
 `NEXT_PUBLIC_CONVEX_URL`, so the two must name the same deployment origin; a
-custom domain on one side hides every uploaded image. For each release, run
-`bunx convex run articleImageHosts:countImageHosts` against the target backend
-and check that its `storageOrigin` equals the origin of the frontend's
-`NEXT_PUBLIC_CONVEX_URL`. The same report counts, per host, the images readers
-no longer see (`publishedRefused`) and the profile photos shown as initials
-(`avatars`, `refused`).
+custom domain on one side hides every uploaded image. Run the image-host check
+against the release's backend. For a live release, use the
+[approved read setup](operations/chain-runbook.md#read-only-operations-on-the-live-deployment)
+and save the report to a new private file:
+
+```bash
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  QUILLTIP_LIVE_OUTPUT=/absolute/private/release-image-hosts.json \
+  bun scripts/live-read.ts run articleImageHosts:countImageHosts
+```
+
+In the private report, check that `storageOrigin` equals the origin of the
+frontend's `NEXT_PUBLIC_CONVEX_URL`. The report also counts the images readers
+no longer see (`publishedRefused`) per host and the profile photos shown as
+initials (`avatars`, `refused`).
+
+### Balance tip limits
+
+A reader's balance tip limits are set in dollars and converted to XLM at the
+price each tip is quoted at:
+
+- `TAB_TIP_MAX_CENTS`: the most one tip may be. Default `500` ($5).
+- `TAB_DAILY_LIMIT_CENTS`: the most a reader's tips may add up to in a UTC
+  day, counted in the tips' own cents. Default `2000` ($20).
+
+Both take whole cents written as digits only, from `1` to `999999` (no
+leading zero, no decimal point: `500`, not `500.0` or `$5`). Any other value
+stops balance tips with `TAB_CONFIG_INVALID`.
+
+`TAB_TIP_MAX` and `TAB_DAILY_LIMIT` (XLM base units) are guards against a
+broken price. Their defaults are 100 XLM a tip and 400 XLM a day: $5 and $20
+at $0.05 a Lumen. The dollar limits hold at any price down to $0.05. Below
+it the guards bind, so a reader meets 100 XLM a tip and 400 XLM a day, and a
+price read far too low cannot make a $5 tip more than 100 XLM.
+
+A deployment that sets them to small values, such as the former 5 XLM and
+20 XLM, keeps those as the limits a reader meets: at $0.1235 a Lumen the
+largest tip is $0.61 and a day stops at $2.47, and the day's remainder shown
+to the reader is wrong after a price move. Unset them, or set them to guard
+values, when this version deploys.
+
+A tip is priced only with a price younger than 30 minutes; with none, no new
+tip is priced and the reads state no limits. A tip prepared before that is
+still accepted within 5 minutes, at the price it was quoted at.
 
 ## Soroban contracts
 

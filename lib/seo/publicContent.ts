@@ -210,17 +210,21 @@ export const getPublicProfileArticles = cache(
 )
 
 /**
- * The moved-handle lookup, once per request for each address: a writer
- * page's metadata and the page itself both ask it, and must get the same
- * answer (#793).
+ * The writer page's one read (`writerPage.page`): the writer and their
+ * newest `limit` published articles. Null for an unknown handle, undefined
+ * when the backend could not be reached in time.
  */
-const movedHandleLookup = cache(
-  async (username: string, slug: string | undefined) =>
-    publicQuery(await pageReadLimit(), api.publicRoutes.resolvePublicRoute, {
+export const getWriterPage = cache(async (username: string, limit: number) => {
+  try {
+    return await publicQuery(await pageReadLimit(), api.writerPage.page, {
       username,
-      slug,
+      limit,
     })
-)
+  } catch (error) {
+    console.error('Server writer page fetch failed', error)
+    return undefined
+  }
+})
 
 /**
  * When a writer page is missing, checks whether the handle moved (an earlier
@@ -235,7 +239,11 @@ export async function movedPublicPath(
   searchParams: Record<string, string | string[] | undefined>
 ): Promise<string | null | undefined> {
   try {
-    const route = await movedHandleLookup(username, slug)
+    const route = await publicQuery(
+      await pageReadLimit(),
+      api.publicRoutes.resolvePublicRoute,
+      { username, slug }
+    )
     if (route.kind !== 'moved') return null
     const base = `/${encodeURIComponent(route.username)}`
     const path =

@@ -32,18 +32,25 @@ vi.mock('../../lib/arweave/client', () => ({
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
-const content = {
-  type: 'doc',
-  content: [
-    {
-      type: 'paragraph',
-      content: [
-        { type: 'text', text: 'Ünïcödé ', marks: [{ type: 'bold' }] },
-        { type: 'text', text: 'and plain text, kept\r\nas typed.' },
-      ],
-    },
-  ],
+function exampleArticle(lineEnding: '\n' | '\r\n') {
+  return {
+    type: 'doc',
+    content: [
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'Ünïcödé ', marks: [{ type: 'bold' }] },
+          { type: 'text', text: `and plain text, kept${lineEnding}as typed.` },
+        ],
+      },
+    ],
+  }
 }
+
+const draftContent = exampleArticle('\r\n')
+// A newly published article stores the line endings readers see. The shared
+// canonical byte vectors above that layer still distinguish LF from CRLF.
+const content = exampleArticle('\n')
 
 async function setup() {
   const t = convexTest(schema, modules)
@@ -63,7 +70,7 @@ async function setup() {
   const author = t.withIdentity({ subject: `${authorId}|session` })
   const id = await author.mutation(api.articles.saveDraft, {
     title: 'Anchored words',
-    content,
+    content: draftContent,
   })
   await t.run((ctx) =>
     ctx.db.patch(id, { excerpt: 'A short piece about anchored words.' })
@@ -116,6 +123,7 @@ test('publish records content_hash over the canonical article bytes', async () =
   expect(result).toMatchObject({ contentHash: hash, contentVersion: 1 })
   const row = await t.run((ctx) => ctx.db.get(id))
   expect(row).toMatchObject({
+    content,
     contentHash: hash,
     contentVersion: 1,
     contentHashSchema: ARTICLE_SCHEMA,
@@ -191,6 +199,7 @@ test('an article published before keeps its stored hash and is not re-uploaded',
   expect(uploads).toHaveLength(0)
   const row = await t.run((ctx) => ctx.db.get(id))
   expect(row?.contentHash).toBe(legacyHash)
+  expect(row?.content).toEqual(draftContent)
   expect(row?.contentHashSchema).toBeUndefined()
   expect(row?.arweaveStatus).toBe('failed')
 })

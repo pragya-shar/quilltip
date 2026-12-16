@@ -130,16 +130,7 @@ export type NftPanel =
   | {
       kind: 'progress'
       v1Record: V1Record | null
-      /**
-       * The figures, for the article's writer. Readers get none: the server
-       * sends the total and the gap to the writer only (#1021).
-       */
       progress: ProgressFigures | null
-      /**
-       * Whether the article reached the threshold: from the figures when
-       * there are some, else the server's `reached`. Null when not known.
-       */
-      reached: boolean | null
       mint: MintArea
     }
   | {
@@ -335,19 +326,14 @@ export function deriveNftPanel(input: {
     }
   }
 
-  // NOT_MINTED. The author sees the indexed figures until the live read
-  // replaces them and decides the action. Readers get no figures from the
-  // server, only whether the threshold is reached.
-  const indexed = figures(progress, false)
-  const reachedOf = (shown: ProgressFigures | null) =>
-    shown ? shown.reached : progress.reached
+  // NOT_MINTED. Readers see the indexed figures; the author's live read
+  // replaces them and decides the action.
   const e = input.eligibility
   if (!viewer.isArticleAuthor || e === null) {
     return {
       kind: 'progress',
       v1Record,
-      progress: indexed,
-      reached: reachedOf(indexed),
+      progress: figures(progress, false),
       mint: { kind: 'none' },
     }
   }
@@ -355,8 +341,7 @@ export function deriveNftPanel(input: {
     return {
       kind: 'progress',
       v1Record,
-      progress: indexed,
-      reached: reachedOf(indexed),
+      progress: figures(progress, false),
       mint: { kind: 'indexing' },
     }
   }
@@ -364,12 +349,11 @@ export function deriveNftPanel(input: {
     return {
       kind: 'progress',
       v1Record,
-      progress: indexed,
-      reached: reachedOf(indexed),
+      progress: figures(progress, false),
       mint: { kind: 'checking' },
     }
   }
-  const live = figures(e, true) ?? indexed
+  const live = figures(e, true) ?? figures(progress, false)
   let mint: MintArea
   switch (e.state) {
     case 'ELIGIBLE':
@@ -404,13 +388,7 @@ export function deriveNftPanel(input: {
         ? { kind: 'message', state: e.state }
         : { kind: 'none' }
   }
-  return {
-    kind: 'progress',
-    v1Record,
-    progress: live,
-    reached: reachedOf(live),
-    mint,
-  }
+  return { kind: 'progress', v1Record, progress: live, mint }
 }
 
 // ---------------------------------------------------------------------------

@@ -6,7 +6,8 @@ export const PRIMARY_NAVIGATION_LINKS: SiteNavigationLink[] = [
   { href: '/write', label: 'Writing desk' },
 ]
 
-export const SETTINGS_PATH = '/settings'
+// The account's place: You (the old settings path redirects there).
+export const SETTINGS_PATH = '/you'
 export const WELCOME_PATH = '/welcome'
 export const SUPPORT_PATH = '/support'
 
@@ -21,6 +22,8 @@ export function getAccountNavigationLinks(
     },
     { href: SETTINGS_PATH, label: 'Settings' },
     { href: '/drafts', label: 'Drafts' },
+    // The balance sheet, in the application shell (a page change).
+    { href: '/pocket', label: 'Balance' },
     { href: '/dashboard/stats', label: 'Stats' },
     { href: '/dashboard/wallet', label: 'Wallet' },
     { href: SUPPORT_PATH, label: 'Help & support' },

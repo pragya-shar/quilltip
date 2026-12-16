@@ -97,7 +97,7 @@ test('reset requests answer the same for known and unknown emails', async () => 
   expect(lastCode()).toMatch(/^\d{8}$/)
   // The link carries the code, never the email address.
   expect(sent[0]?.text).toContain(
-    `https://app.example.test/reset-password#code=${lastCode()}`
+    `https://app.example.test/signin/reset#code=${lastCode()}`
   )
   expect(sent[0]?.text).not.toContain(encodeURIComponent(EMAIL))
 })
@@ -114,6 +114,13 @@ test('a valid code sets the new password once', async () => {
     flow: 'reset-verification',
   })
   expect(result.tokens).toBeTruthy()
+
+  const verifiedProfile = await t.run(async (ctx) => {
+    const account = (await ctx.db.query('authAccounts').first())!
+    return await ctx.db.get(account.userId)
+  })
+  expect(verifiedProfile?.email === EMAIL).toBe(true)
+  expect(verifiedProfile?.emailVerificationTime).toEqual(expect.any(Number))
 
   // New password works, old one does not.
   expect(
@@ -138,6 +145,67 @@ test('a valid code sets the new password once', async () => {
     )
   ).toBe('PASSWORD_RESET_INVALID_CODE')
 })
+
+test.each([undefined, 123])(
+  'reset preserves different stored profile metadata with verification time %s',
+  async (emailVerificationTime) => {
+    const t = newTest()
+    await signUp(t)
+    const accountId = 'x'.repeat(244) + '@example.test'
+    const verified = 'previous-fixture@example.test'
+    const profileEmail = 'X' + accountId.slice(1)
+    await t.run(async (ctx) => {
+      const account = (await ctx.db.query('authAccounts').first())!
+      await ctx.db.patch(account._id, {
+        providerAccountId: accountId,
+        emailKey: undefined,
+        emailVerified: verified,
+      })
+      await ctx.db.patch(account.userId, {
+        email: profileEmail,
+        emailVerificationTime,
+        name: 'x'.repeat(51),
+      })
+    })
+    const profile = () =>
+      t.run(async (ctx) => {
+        const account = (await ctx.db.query('authAccounts').first())!
+        const user = (await ctx.db.get(account.userId))!
+        return [
+          user.email,
+          user.emailVerificationTime ?? null,
+          user.name,
+          account.providerAccountId,
+          account.emailVerified,
+        ]
+      })
+    const before = await profile()
+    await signIn(t, { email: accountId, flow: 'reset' })
+    expect(sent[0]?.to[0] === accountId).toBe(true)
+    expect(JSON.stringify(await profile()) === JSON.stringify(before)).toBe(
+      true
+    )
+    const reset = await signIn(t, {
+      email: accountId,
+      flow: 'reset-verification',
+      code: lastCode()!,
+      newPassword: NEW_PASSWORD,
+    })
+    expect(reset.tokens).toBeTruthy()
+    expect(JSON.stringify(await profile()) === JSON.stringify(before)).toBe(
+      true
+    )
+    expect(
+      (
+        await signIn(t, {
+          email: accountId,
+          password: NEW_PASSWORD,
+          flow: 'signIn',
+        })
+      ).tokens
+    ).toBeTruthy()
+  }
+)
 
 test('wrong codes and unknown emails get the same error', async () => {
   const t = newTest()
@@ -178,7 +246,7 @@ test('an expired code is rejected', async () => {
   ).toBe('PASSWORD_RESET_INVALID_CODE')
 })
 
-test('a weak new password is rejected', async () => {
+test('a new password under 8 characters is rejected', async () => {
   const t = newTest()
   await signUp(t)
   await signIn(t, { email: EMAIL, flow: 'reset' })
@@ -186,7 +254,7 @@ test('a weak new password is rejected', async () => {
     signIn(t, {
       email: EMAIL,
       code: lastCode()!,
-      newPassword: 'short',
+      newPassword: 'seven77',
       flow: 'reset-verification',
     })
   )
@@ -279,7 +347,7 @@ test('the reset link always uses SITE_URL', async () => {
   await signIn(t, { email: EMAIL, flow: 'reset', redirectTo: '/elsewhere' })
   const text = sent.at(-1)?.text ?? ''
   expect(text).toContain(
-    `https://app.example.test/reset-password#code=${lastCode()}`
+    `https://app.example.test/signin/reset#code=${lastCode()}`
   )
   expect(text).not.toContain('elsewhere')
   expect(text).not.toContain('?code=')
@@ -444,4 +512,17 @@ test('codes and addresses never reach the logs', async () => {
   } finally {
     for (const spy of spies) spy.mockRestore()
   }
+})
+
+test('a new password of 8 lowercase letters is accepted', async () => {
+  const t = newTest()
+  await signUp(t)
+  await signIn(t, { email: EMAIL, flow: 'reset' })
+  const result = await signIn(t, {
+    email: EMAIL,
+    code: lastCode()!,
+    newPassword: 'lowercase',
+    flow: 'reset-verification',
+  })
+  expect(result.tokens).toBeTruthy()
 })

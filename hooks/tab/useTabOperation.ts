@@ -17,7 +17,22 @@
  *   the same public key). That key step has a time limit
  *   (`lib/tab-ui/key-step.ts`, #700).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  KeyReservationRefused,
+  keysNotToReuse,
+  openKeySetup,
+  setupHeldUntil,
+  requestFailed,
+  type KeySetup,
+} from '@/lib/addMoney/keyReservation'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import {
   refusalFromTabError,
   viewFromTxOutcome,
@@ -33,7 +48,8 @@ import {
   type TabSnapshot,
   type WalletGateState,
 } from '@/lib/payments/ui-state'
-import { FAILURE_COPY } from '@/lib/copy/payment-states'
+import { FAILURE_COPY, quickTipsHeldElsewhere } from '@/lib/copy/payment-states'
+import { heldElsewhereWords } from '@/lib/addMoney/words'
 import { POLL_GRACE_SECONDS } from '@/lib/stellar/v2/tx'
 import {
   readPendingOperation,
@@ -42,7 +58,12 @@ import {
 } from '@/lib/tab-ui/device-memory'
 import { keyPlan } from '@/lib/tab-ui/key-plan'
 import { isTabClientError } from '@/lib/stellar/v2/tab'
-import { KeyStepTimeout, deviceKeyWithinLimit } from '@/lib/tab-ui/key-step'
+import {
+  KEY_STEP_LIMIT_MS,
+  KeyStepTimeout,
+  deviceKeyWithinLimit,
+  localKeysWithinLimit,
+} from '@/lib/tab-ui/key-step'
 import { addUnits } from '@/lib/tab-ui/amounts'
 import { runTabOperation } from '@/lib/tab-ui/operation-flow'
 import type {
@@ -78,6 +99,12 @@ type Running = {
   declined: boolean
   /** Not sent: show `failed` with this copy (nothing moved). */
   failure: PaymentFailure | null
+  /** That failure cannot be tried again here (a key setup that waits on
+   * another tab, or a browser that cannot keep a key). */
+  final?: boolean
+  /** Another tab holds the setup until this time (device ms): Try again
+   * appears then, and the words say "now". */
+  heldUntil?: number
   /** Restored after a reload. */
   resumed: boolean
 }
@@ -96,6 +123,8 @@ export type OperationView =
       cancelledWithdrawal: boolean
       /** False after a reload resumed it: the view must leave focus alone. */
       startedByUser: boolean
+      /** False when trying again cannot help: no Try again. */
+      retryAllowed: boolean
     }
   /** Nothing was signed: a wallet gate state to resolve first. */
   | { kind: 'gate'; flow: TabFlow; gate: WalletGateState }
@@ -207,23 +236,68 @@ export type TabOperationContext = {
 
 export function useTabOperation(ctx: TabOperationContext) {
   const { services, address, tab, earnings } = ctx
-  const [running, setRunning] = useState<Running | null>(null)
-  const [stopped, setStopped] = useState<Stopped | null>(null)
-  const busy = useRef(false)
-  const abort = useRef<AbortController | null>(null)
+  const [running, setRunningState] = useState<Running | null>(null)
+  // Held by another tab until a time: at that time Try again appears, and
+  // the words say "now". No countdown in between.
+  const heldUntil = running?.heldUntil
+  useEffect(() => {
+    if (heldUntil === undefined) return
+    const open = () =>
+      setRunningState((r) =>
+        r && r.heldUntil === heldUntil
+          ? {
+              ...r,
+              final: false,
+              failure: quickTipsHeldElsewhere(
+                heldElsewhereWords(heldUntil, heldUntil)
+              ),
+            }
+          : r
+      )
+    const wait = heldUntil - Date.now()
+    if (wait <= 0) return open()
+    const timer = setTimeout(open, wait)
+    return () => clearTimeout(timer)
+  }, [heldUntil])
+  const [stopped, setStoppedState] = useState<Stopped | null>(null)
+  /** One hold per reader, cleared only by the run that set it: another
+   * reader's run never keeps this one waiting, and a reader's own run
+   * still running (hidden while another reader was signed in) holds it,
+   * whatever other readers did meanwhile. */
+  const busy = useRef(new Map<string, number>())
+  /** Each run's own poll: one run never stops another's. */
+  const aborts = useRef(new Map<number, AbortController>())
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
+  // Another reader signed in: nothing of the earlier reader's operation
+  // shows or can be tried again, and its later steps write nothing here.
+  // The run number changes with the committed state only; `run` follows it
+  // once committed. No reader for a moment (the sign-in lapsing) hides the
+  // operation and keeps it: the same reader sees it again.
+  const [owner, setOwner] = useState({ address, run: 0 })
+  if (address !== null && address !== owner.address) {
+    setOwner({ address, run: owner.run + 1 })
+    setRunningState(null)
+    setStoppedState(null)
+  }
+  const shown = address !== null && address === owner.address
+  const run = useRef(owner.run)
+  useLayoutEffect(() => {
+    run.current = owner.run
+  }, [owner.run])
 
   // Resume an operation noted before a reload.
   useEffect(() => {
     if (!address) return
+    // This reader's own run is still live: it shows its own result.
+    if (busy.current.has(address)) return
     const pending = readPendingOperation()
     if (!pending || pending.reader !== address) return
     const request = requestOf(pending)
     if (!request) return
     if ((request.flow === 'collect') !== (ctxRef.current.surface === 'writer'))
       return
-    setRunning({
+    setRunningState({
       request,
       before: pending.before,
       publicKey: pending.publicKey,
@@ -237,24 +311,32 @@ export function useTabOperation(ctx: TabOperationContext) {
       resumed: true,
     })
     const controller = new AbortController()
-    abort.current = controller
+    const key = run.current
+    const map = aborts.current
+    map.set(key, controller)
     const deadline = (pending.maxTime + POLL_GRACE_SECONDS) * 1000
     if (pending.hash) {
       void services
         .poll(pending.hash, pending.maxTime, controller.signal)
         .then((poll) => {
           if (!controller.signal.aborted)
-            setRunning((r) => (r ? { ...r, poll } : r))
+            setRunningState((r) => (r ? { ...r, poll } : r))
         })
         .catch(() => {})
     } else {
       const timer = setTimeout(
-        () => setRunning((r) => (r && !r.sent ? { ...r, poll: 'TIMEOUT' } : r)),
+        () =>
+          setRunningState((r) =>
+            r && !r.sent ? { ...r, poll: 'TIMEOUT' } : r
+          ),
         Math.max(0, deadline - services.now())
       )
       controller.signal.addEventListener('abort', () => clearTimeout(timer))
     }
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      if (map.get(key) === controller) map.delete(key)
+    }
   }, [address, services])
 
   const applied = useMemo(() => {
@@ -270,17 +352,28 @@ export function useTabOperation(ctx: TabOperationContext) {
 
   const start = useCallback(async (request: OperationRequest) => {
     const { services, address, gate, tab, earnings, device } = ctxRef.current
+    // This run writes only while its reader is the one signed in.
+    const mine = run.current
+    const live = () => run.current === mine
+    const setRunning: typeof setRunningState = (value) => {
+      if (live()) setRunningState(value)
+    }
+    const setStopped: typeof setStoppedState = (value) => {
+      if (live()) setStoppedState(value)
+    }
     const config = services.config()
-    if (busy.current) return
+    if (address && busy.current.has(address)) return
     if (!address || !config || gate.kind !== 'ready') {
       if (gate.kind !== 'ready') {
         setStopped({ kind: 'gate', flow: request.flow, gate })
       }
       return
     }
-    busy.current = true
+    busy.current.set(address, mine)
     setStopped(null)
-    abort.current?.abort()
+    aborts.current.get(mine)?.abort()
+    /** This run's own poll, gone from the map when the run ends. */
+    let polling: AbortController | null = null
     const base: Running = {
       request,
       step: 'simulating',
@@ -298,21 +391,68 @@ export function useTabOperation(ctx: TabOperationContext) {
       let call: TabCall
       let prepare: (() => ReturnType<TabServices['prepareDeposit']>) | null
       const note: Partial<PendingOperation> = {}
+      /** The device key this operation sends, reserved before the wallet. */
+      let sendsKey: string | null = null
+      /** This browser's keys that are bound to an id. */
+      let bound: ReadonlySet<string> = new Set()
+      /** Ledger time minus device time, ms, for a key setup. */
+      let ledgerOffset = 0
       switch (request.flow) {
         case 'tab-open':
         case 'tab-new-key': {
           const scope = device.scope
           if (!scope) throw new Error('No key scope')
+          // No key is made where it cannot be reserved for one page.
+          if (!services.locksSupported()) {
+            setRunning({
+              ...base,
+              step: null,
+              poll: 'FAILED',
+              failure: FAILURE_COPY.noQuickTipsHere,
+            })
+            return
+          }
+          // The setup itself opens at the send, before the wallet: one setup
+          // at a time per reader, shared with Add money.
+          const reservations = services.reservations()
+          // One time limit for the whole key step, this read included.
+          const limitMs = services.keyStepLimitMs ?? KEY_STEP_LIMIT_MS
+          const began = Date.now()
+          // Not read yet on this page: read now, so a pending key is
+          // reused rather than a second one made.
+          const localKeys =
+            device.localKeys === undefined
+              ? await localKeysWithinLimit({
+                  store: services.keyStore(),
+                  scope,
+                  limitMs,
+                })
+              : (device.localKeys ?? [])
+          bound = new Set(
+            localKeys
+              .filter((k) => k.keyIds.length > 0)
+              .map((k) => k.publicKey.toLowerCase())
+          )
+          // Never a key a request was sent for, from any path.
+          const avoid = keysNotToReuse(
+            reservations,
+            config.tabContractId,
+            address
+          )
           // At the limit this attempt stops here, before anything is
           // prepared or signed (#700).
           const key = await deviceKeyWithinLimit({
             store: services.keyStore(),
             scope,
-            localKeys: device.localKeys ?? [],
+            localKeys: localKeys.filter(
+              (k) => !avoid.has(k.publicKey.toLowerCase())
+            ),
             refresh: device.refresh,
-            limitMs: services.keyStepLimitMs,
+            limitMs: Math.max(0, limitMs - (Date.now() - began)),
           })
           const latest = await services.latestLedger()
+          // The time bound and the setup's deadline follow the ledger.
+          ledgerOffset = latest.closedAt - services.now()
           const balanceAfter =
             request.flow === 'tab-open'
               ? addUnits(tab?.confirmedBalance ?? '0', request.amount)
@@ -329,6 +469,7 @@ export function useTabOperation(ctx: TabOperationContext) {
           }
           note.publicKey = key.info.publicKey
           base.publicKey = key.info.publicKey
+          sendsKey = key.info.publicKey
           const { extractable: _extractable, ...onChainKey } = params
           if (request.flow === 'tab-open') {
             note.amount = request.amount
@@ -382,13 +523,81 @@ export function useTabOperation(ctx: TabOperationContext) {
           tabContractId: config.tabContractId,
           address,
         },
-        send: (req, onStep) => services.send(req, onStep),
-        poll: (hash, maxTime) => {
-          const controller = new AbortController()
-          abort.current = controller
-          return services.poll(hash, maxTime, controller.signal)
+        send: async (req, onStep) => {
+          if (!sendsKey) return services.send(req, onStep)
+          // The reader's key setup opens before the wallet, shared with Add
+          // money: one setup at a time per reader, in every tab.
+          const deps = services.reservations()
+          const opened = await openKeySetup(deps, {
+            tab: config.tabContractId,
+            reader: address,
+            maxTime: req.maxTime,
+            ledgerOffset,
+            bound: async () => bound,
+          })
+          if (typeof opened === 'string')
+            throw new KeyReservationRefused(
+              opened,
+              opened === 'in-progress'
+                ? setupHeldUntil(
+                    deps,
+                    config.tabContractId,
+                    address,
+                    ledgerOffset
+                  )
+                : null
+            )
+          const setup: KeySetup = opened
+          const key = sendsKey
+          if (
+            keysNotToReuse(deps, config.tabContractId, address).has(
+              key.toLowerCase()
+            )
+          ) {
+            setup.leave()
+            throw new KeyReservationRefused('sent-elsewhere')
+          }
+          let sent = false
+          try {
+            const outcome = await services.send(req, onStep, async (hash) => {
+              // One step before the send: the setup is still open, and the
+              // note is written. Nothing is sent otherwise.
+              const answer = await setup.sent({
+                publicKey: key,
+                hash,
+                maxTime: req.maxTime,
+              })
+              if (answer !== 'sent') throw new KeyReservationRefused(answer)
+              sent = true
+            })
+            if (outcome.status !== 'sent') {
+              // Refused before the network took it: definitely not sent.
+              if (sent) {
+                setup.notSent(key)
+                setup.end()
+              } else setup.leave()
+            }
+            return outcome
+          } catch (error) {
+            // Stopped before the send: this attempt leaves the setup. After
+            // the note it may have left: the setup stays until its key is
+            // bound, or its deadline.
+            if (!sent) setup.leave()
+            throw error
+          }
         },
-        nowSeconds: () => Math.floor(services.now() / 1000),
+        poll: async (hash, maxTime) => {
+          const controller = new AbortController()
+          polling = controller
+          aborts.current.set(mine, controller)
+          const result = await services.poll(hash, maxTime, controller.signal)
+          // Failed: never registered. Its note goes and the setup ends.
+          if (sendsKey && result === 'FAILED' && !controller.signal.aborted)
+            requestFailed(services.reservations(), config.tabContractId, hash)
+          return result
+        },
+        nowSeconds: () =>
+          Math.floor((services.now() + (sendsKey ? ledgerOffset : 0)) / 1000),
         onStep: (step) =>
           setRunning((r) =>
             r ? { ...r, step: step === 'preparing' ? 'simulating' : step } : r
@@ -472,6 +681,47 @@ export function useTabOperation(ctx: TabOperationContext) {
         }
       }
     } catch (error) {
+      // The key was not reserved: nothing was asked of the wallet or sent.
+      if (error instanceof KeyReservationRefused) {
+        if (error.result === 'in-progress' && error.until !== null) {
+          setRunning({
+            ...base,
+            step: null,
+            poll: 'FAILED',
+            failure: quickTipsHeldElsewhere(
+              heldElsewhereWords(error.until, services.now())
+            ),
+            final: services.now() < error.until,
+            heldUntil: error.until,
+          })
+          return
+        }
+        setRunning({
+          ...base,
+          step: null,
+          poll: 'FAILED',
+          failure:
+            error.result === 'cannot-keep'
+              ? FAILURE_COPY.noQuickTipsHere
+              : error.result === 'busy'
+                ? FAILURE_COPY.quickTipsBusy
+                : error.result === 'ended'
+                  ? FAILURE_COPY.quickTipsTooLate
+                  : error.result === 'not-noted'
+                    ? FAILURE_COPY.quickTipsNotSaved
+                    : error.result === 'confirming' ||
+                        error.result === 'this-page'
+                      ? FAILURE_COPY.quickTipsConfirming
+                      : FAILURE_COPY.quickTipsInProgress,
+          // A busy lock, a request out of time, or a note not saved may work
+          // on a second try.
+          final:
+            error.result !== 'busy' &&
+            error.result !== 'ended' &&
+            error.result !== 'not-noted',
+        })
+        return
+      }
       // This browser cannot hold a protected key: no key, and no retry
       // here (#764). Nothing was prepared or signed.
       if (
@@ -501,23 +751,26 @@ export function useTabOperation(ctx: TabOperationContext) {
             : FAILURE_COPY.notSent,
       })
     } finally {
-      busy.current = false
+      if (busy.current.get(address) === mine) busy.current.delete(address)
+      if (polling && aborts.current.get(mine) === polling)
+        aborts.current.delete(mine)
       void ctxRef.current.device.refresh()
     }
   }, [])
 
   const retry = useCallback(() => {
-    if (running) void start(running.request)
-  }, [running, start])
+    if (running && shown) void start(running.request)
+  }, [running, shown, start])
 
   const reset = useCallback(() => {
-    abort.current?.abort()
+    aborts.current.get(run.current)?.abort()
     writePendingOperation(null)
-    setRunning(null)
-    setStopped(null)
+    setRunningState(null)
+    setStoppedState(null)
   }, [])
 
   const view = useMemo<OperationView>(() => {
+    if (!shown) return { kind: 'idle' }
     if (stopped) return stopped
     if (!running) return { kind: 'idle' }
     const { operation, snapshot } = kitOperation(running, tab, earnings)
@@ -534,6 +787,7 @@ export function useTabOperation(ctx: TabOperationContext) {
         declined: running.declined,
       },
       failure: running.failure,
+      retryAllowed: !running.final,
       txHash: running.hash,
       amount:
         request.flow === 'tab-open' || request.flow === 'tab-top-up'
@@ -543,7 +797,7 @@ export function useTabOperation(ctx: TabOperationContext) {
         request.flow === 'tab-top-up' && running.wasClosing === true,
       startedByUser: !running.resumed,
     }
-  }, [running, stopped, tab, earnings])
+  }, [running, stopped, tab, earnings, shown])
 
   return {
     view,

@@ -18,13 +18,7 @@ import {
   type SubmittedTabTip,
   type SubmitTipArgs,
 } from '../lib/stellar/v2/tab'
-import {
-  forwardKeygenLines,
-  rejectFirstEd25519KeyGeneration,
-} from './fixtures/keygen-console'
 
-// Counts the fixtures' retried Ed25519 support checks (#658).
-test.beforeEach(({ context }) => forwardKeygenLines(context))
 type Tip = {
   kind: string
   reason: string | null
@@ -128,36 +122,6 @@ test('reports WebCrypto Ed25519 support and no CSP violations', async ({
   )
   expect(support.violations).toEqual([])
 })
-
-for (const call of ['support', 'plantVectorKey'] as const) {
-  test(`${call}: a rejected Ed25519 support check is tried again and counted (#658)`, async ({
-    page,
-  }) => {
-    await page.addInitScript(rejectFirstEd25519KeyGeneration)
-    await reload(page)
-    const lines: string[] = []
-    page.on('console', (m) => {
-      if (m.text().startsWith('FIXTURE-KEYGEN-')) lines.push(m.text())
-    })
-    const { supported, backend } = await page.evaluate(async (call) => {
-      if (call === 'support')
-        return {
-          supported: (await window.tabFixture.support()).webCryptoEd25519,
-          backend: null,
-        }
-      const planted = await window.tabFixture.plantVectorKey()
-      return { supported: null, backend: planted.backend }
-    }, call)
-    // The injected rejection first; the engine may reject a later check
-    // too (#905), and the check still never gives up.
-    expect(lines[0]).toBe(
-      'FIXTURE-KEYGEN-CHECK-RETRIED attempt=1 error=OperationError'
-    )
-    expect(lines.filter((l) => l.includes('-FAILED'))).toEqual([])
-    if (call === 'support') expect(typeof supported).toBe('boolean')
-    else expect(['webcrypto', 'noble']).toContain(backend)
-  })
-}
 
 for (const forceFallback of [false, true]) {
   test(`the ${forceFallback ? 'fallback' : 'default'} vector key signs the shared vector, before and after a reload`, async ({

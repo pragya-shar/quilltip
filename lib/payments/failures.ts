@@ -263,11 +263,10 @@ export type TabRefusal =
   /** A plain refusal: the server accepted nothing; the start form stays. */
   | { kind: 'refused'; copy: CopyBlock }
   /**
-   * This browser cannot make or keep a protected quick-tip key, so the key
-   * step made none (#764). Set by the tab operation, or by Convex's
-   * `TAB_KEY_UNPROTECTED` when a client declares an in-page key.
+   * The device could not keep a protected quick-tip key, or the server
+   * refused a new key declared extractable.
    */
-  | { kind: 'key-unprotected' }
+  | { kind: 'key-unprotected'; source?: 'server' }
 
 export type TabNotice =
   | { kind: 'insufficient-balance'; source: 'tab' }
@@ -284,6 +283,14 @@ const TAB_REFUSALS: Record<string, TabRefusal> = {
     notice: { kind: 'insufficient-balance', source: 'tab' },
   },
   TAB_OVER_KEY_LIMIT: { kind: 'notice', notice: { kind: 'key-limit' } },
+  // A granted (practice money) key reached the gift: the reader adds money.
+  TAB_OVER_GIFT: { kind: 'notice', notice: { kind: 'key-limit' } },
+  // Practice money's tokens fell below its cents after a price move; the
+  // next daily grant restores them.
+  TAB_GIFT_TOPPING_UP: {
+    kind: 'refused',
+    copy: TAB_REFUSAL_COPY.giftToppingUp,
+  },
   TAB_RECEIPT_CAP: { kind: 'notice', notice: { kind: 'key-limit' } },
   TAB_DAILY_LIMIT: { kind: 'notice', notice: { kind: 'daily-limit' } },
   TAB_KEY_EXPIRED: { kind: 'notice', notice: { kind: 'session-key-expired' } },
@@ -294,7 +301,7 @@ const TAB_REFUSALS: Record<string, TabRefusal> = {
   TAB_CLOSED: { kind: 'notice', notice: { kind: 'tab-none' } },
   TAB_CLOSING: { kind: 'notice', notice: { kind: 'tab-closing' } },
   TAB_READER_UNVERIFIED: { kind: 'gate', gate: { kind: 'unverified' } },
-  TAB_KEY_UNPROTECTED: { kind: 'key-unprotected' },
+  TAB_KEY_UNPROTECTED: { kind: 'key-unprotected', source: 'server' },
   TAB_ARTICLE_HAS_SPLITS: { kind: 'tips-unavailable', reason: 'splits' },
   TAB_ARTICLE_NOT_REGISTERED: {
     kind: 'tips-unavailable',
@@ -347,6 +354,11 @@ const TAB_REFUSALS: Record<string, TabRefusal> = {
     copy: TAB_REFUSAL_COPY.badVoucher,
   },
   TAB_RECEIPT_MISMATCH: { kind: 'refused', copy: TAB_REFUSAL_COPY.badVoucher },
+  // Add money registers device keys; a tip never meets it.
+  TAB_KEY_ALREADY_REGISTERED: {
+    kind: 'refused',
+    copy: TAB_REFUSAL_COPY.generic,
+  },
 }
 
 /** The Convex `TAB_*` codes the kit maps; a unit test compares it with convex/. */

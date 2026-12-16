@@ -1,0 +1,57 @@
+@layer base, components, surfaces;
+
+@layer surfaces {
+  .qt-modal:has(.qt-writer-share) .qt-modal__panel {
+    max-block-size: calc(
+      100% - var(--qt-safe-top) - min(var(--qt-space-8), 32px)
+    );
+  }
+
+  .qt-modal:has(.qt-writer-share) .qt-modal__head {
+    min-block-size: calc(var(--qt-hit) + min(var(--qt-space-6), 18px));
+  }
+
+  .qt-modal:has(.qt-writer-share) .qt-modal__close {
+    inset-block-start: min(var(--qt-space-5), 16px);
+  }
+
+  .qt-modal:has(.qt-writer-share) .qt-modal__body {
+    padding-block: min(var(--qt-space-2), 8px) min(var(--qt-space-4), 12px);
+  }
+
+  .qt-modal:has(.qt-writer-share) .qt-modal__actions {
+    padding-block: min(var(--qt-space-2), 8px) min(var(--qt-space-5), 16px);
+  }
+
+  .qt-writer-share {
+    display: grid;
+    justify-items: center;
+    gap: min(var(--qt-space-3), 12px);
+    max-inline-size: 21rem;
+    margin-inline: auto;
+    text-align: center;
+  }
+
+  .qt-writer-share .qt-qr-card {
+    inline-size: min(
+      100%,
+      calc(
+        2 * var(--qt-qr-card-pad) +
+          max(
+            176px,
+            100dvh - 16rem - var(--qt-safe-top) - var(--qt-safe-bottom)
+          )
+      )
+    );
+  }
+
+  .qt-writer-share__name,
+  .qt-writer-share__address {
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .qt-writer-share__address {
+    color: var(--qt-ink-2);
+  }
+}

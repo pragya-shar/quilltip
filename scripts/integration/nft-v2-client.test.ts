@@ -192,6 +192,7 @@ async function indexEvents() {
     pagination: { limit: 1000 },
   })
   const result = await t.mutation(internal.chain.indexer.ingestBackfill, {
+    inChainOrder: true,
     events: page.events,
   })
   expect(result.byResult.error ?? 0).toBe(0)
@@ -214,7 +215,7 @@ async function panelFor(
   userId: Id<'users'> | null,
   verifiedAddress: string | null
 ) {
-  // Each read as the viewer: the progress total goes to the writer only.
+  // Each read as the viewer: the progress figures go to the author only.
   const viewer = userId ? as(userId) : t
   const progress = await viewer.query(api.nftsV2.getMintProgress, {
     articleId: ids.articleId,

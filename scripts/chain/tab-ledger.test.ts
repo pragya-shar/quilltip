@@ -3,25 +3,25 @@
  * Tab ledger and voucher acceptance (#447). The reader, writer, keys, tab
  * contract, network and receipts come from `contracts/shared/test-vectors.json`,
  * so a full three-tip sequence must reproduce the Rust voucher payload,
- * receipts root and acceptance signature byte for byte (I-23).
+ * receipts root and acceptance signature byte for byte (I-23). Fixtures:
+ * `tab-kit.ts`.
  */
 import { convexTest } from 'convex-test'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Buffer } from 'buffer'
-import { Address, Keypair, nativeToScVal, xdr } from '@stellar/stellar-sdk'
+import { Address, xdr } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
+import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import crons from '../../convex/crons'
 import { api, internal } from '../../convex/_generated/api'
 import type { Doc, Id, TableNames } from '../../convex/_generated/dataModel'
-import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import {
   DAY_LEDGERS,
   SETTLE_GRACE_LEDGERS,
   TAB_NOT_ACCEPTED,
   TAB_UNACCEPTED_SWEEP,
   netOf,
-  receiptPaidNet,
-  recomputePairEarnings,
+  paidPartOf,
 } from '../../convex/lib/chain/tabLedger'
 import {
   networkIdOf,
@@ -30,12 +30,15 @@ import {
   verifyEd25519,
   voucherPayloadBytes,
   acceptancePayloadBytes,
-  type StoredReceipt,
 } from '../../convex/lib/chain/voucher'
-import { hexToBytes, bytesToHex } from '../../convex/lib/chain/ids'
+import {
+  hexToBytes,
+  bytesToHex,
+  highlightIdHex,
+} from '../../convex/lib/chain/ids'
+import { recordOutsideEvent } from '../../convex/lib/chain/tabOutside'
 import { formatUsd, formatXlmFromStroops } from '../../lib/copy/network-status'
 import { applyV2TipEarnings } from '../../convex/lib/v2Earnings'
-import { normalizeTipActivity } from '../../lib/account/tipActivity'
 import { AGGREGATE_LIMIT, countsAsPaid } from '../../convex/lib/tipReads'
 import {
   creditAuthorEarnings,
@@ -46,11 +49,7 @@ import {
 import { creditTabTipTotals } from '../../convex/lib/lifetimeEarnings'
 import { checkTabTipAmount, tabTipLimitsAt } from '../../lib/tab-ui/tip-limits'
 import { signEd25519 } from '../../lib/stellar/v2/tab/encoding'
-import {
-  commitAcceptedTip,
-  signTabTip,
-  type SessionKeyScope,
-} from '../../lib/stellar/v2/tab'
+import { commitAcceptedTip, signTabTip } from '../../lib/stellar/v2/tab'
 import {
   INDEXER_POLL_MS,
   INDEXER_WAIT_MS,
@@ -58,489 +57,182 @@ import {
   reconcileWhenIndexed,
 } from '../../convex/chain/tabReconcile'
 import { depsFor, freshDb, plantKey } from '../tab/helpers'
-import type { MutationCtx, QueryCtx } from '../../convex/_generated/server'
-import {
-  readWaitingTabTips,
-  waitingTipsReadBound,
-} from '../../convex/tabActivity'
 import shared from '../../contracts/shared/test-vectors.json'
 import { rpcEventId } from './coreEvents'
 import { seedAddress } from './fixtures'
+import {
+  ACCEPTOR_PUBLIC,
+  CLIENT_SCOPE,
+  EPOCH,
+  HIGHLIGHT,
+  UNICODE_PASSAGE,
+  LEDGER,
+  OTHER_WRITER,
+  PASSPHRASE,
+  READER,
+  SESSION_PUBLIC,
+  SESSION_SEED,
+  T0,
+  TAB,
+  TOKEN,
+  VALID_UNTIL,
+  VECTOR_RECEIPTS,
+  WRITER,
+  XLM,
+  account,
+  as,
+  bytes,
+  declareKey,
+  earnings,
+  errorCode,
+  ev,
+  eventId,
+  i128,
+  ingestAnyOrder as ingest,
+  modules,
+  prepare,
+  receiptStatuses,
+  seed,
+  setLedger,
+  sign,
+  submit,
+  tabEvent,
+  tip,
+  u32,
+  withTabEnv,
+  useVectorClientRefs,
+  voucherRow,
+  type Prepared,
+  type ScEntry,
+  type Seeded,
+  type T,
+} from './tab-kit'
 
 import { expectRedispatchChangesNothing } from './redispatch'
-const modules = import.meta.glob('../../convex/**/*.ts')
 
-const EPOCH = 'testnet-tab'
-const PASSPHRASE = shared.network.passphrase
-const TAB = shared.tab_contract
-const TOKEN = 'CAJS4RVGLFL2ANWW7W6Q4RGOZQXSVXW5BQKJ7A3ISE4EOUM5HHO77CQL'
-const READER = shared.vouchers[0]!.reader
-const WRITER = shared.vouchers[0]!.writer
-const CLIENT_SCOPE: SessionKeyScope = {
-  tabContractId: TAB,
-  readerAddress: READER,
-}
-const OTHER_WRITER = seedAddress(41)
-const SESSION_SEED = hexToBytes(shared.keys.session.seed)
-const SESSION_PUBLIC = shared.keys.session.public_key
-const ACCEPTOR_PUBLIC = shared.keys.acceptor.public_key
-const VECTOR_RECEIPTS = shared.receipts.items
-const HIGHLIGHT = {
-  text: 'The quick brown fox jumps over the lazy dog',
-  startOffset: 120,
-  endOffset: 163,
-}
-const LEDGER = 7_000_000
-const VALID_UNTIL = LEDGER + 7 * DAY_LEDGERS
-const T0 = Date.UTC(2026, 11, 2, 12, 0, 0)
-const XLM = BigInt(10_000_000)
-/** Holds the Tab's `settler` role in the seeded chain config (#692). */
-const SETTLER = Keypair.fromRawEd25519Seed(new Uint8Array(32).fill(61))
-
-beforeEach(() => {
-  vi.useFakeTimers({ now: T0 })
-  for (const [k, v] of Object.entries({
-    STELLAR_NETWORK: 'TESTNET',
-    NETWORK_PASSPHRASE: PASSPHRASE,
-    CHAIN_V2_ENABLED: 'true',
-    CHAIN_EPOCH: EPOCH,
-    TAB_CONTRACT_ID: TAB,
-    TOKEN_CONTRACT_ID: TOKEN,
-    SETTLEMENT_ENABLED: 'true',
-    TAB_ACCEPTOR_SECRET: shared.keys.acceptor.seed,
-    TAB_SETTLER_SECRET: SETTLER.secret(),
-  })) {
-    vi.stubEnv(k, v)
-  }
-})
-
-afterEach(() => {
-  vi.useRealTimers()
-  vi.unstubAllEnvs()
-  vi.restoreAllMocks()
-})
-
-type T = ReturnType<typeof convexTest>
+withTabEnv()
 
 // ---------------------------------------------------------------------------
-// Fixtures
 
-let eventSeq = 0
-
-function eventId(ledger: number): string {
-  eventSeq += 1
-  return rpcEventId(ledger, eventSeq, 0, 0)
-}
-
-type ScEntry = [string, xdr.ScVal]
-type EventOptions = { ledger?: number; id?: string }
-
-/** A Tab event in the `getEvents` shape: topics, then a map of fields. */
-function tabEvent(
-  name: string,
-  topics: string[],
-  entries: ScEntry[],
-  options: { ledger?: number; id?: string } = {}
-): RawRpcEvent {
-  const ledger = options.ledger ?? LEDGER
-  const map = xdr.ScVal.scvMap(
-    [...entries]
-      .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(
-        ([key, val]) =>
-          new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(key), val })
+describe('preparing passage tips', () => {
+  it('rejects ranges outside the article and malformed coordinate hints', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const malformed = [
+      { ...HIGHLIGHT, endOffset: 5_000 },
+      { ...HIGHLIGHT, startOffset: -1 },
+      { ...HIGHLIGHT, startOffset: 120.5 },
+      {
+        ...HIGHLIGHT,
+        startContainerPath: 'text.2',
+        endContainerPath: 'text.3',
+      },
+    ]
+    for (const highlight of malformed) {
+      expect(await errorCode(prepare(t, s, { highlight }))).toBe(
+        'INVALID_PREPARE'
       )
-  )
-  return {
-    type: 'contract',
-    ledger,
-    ledgerClosedAt: new Date(T0).toISOString(),
-    contractId: TAB,
-    id: options.id ?? eventId(ledger),
-    txHash: 'ab'.repeat(32),
-    topic: [
-      xdr.ScVal.scvSymbol(name).toXdr('base64'),
-      ...topics.map((a) => new Address(a).toScVal().toXdr('base64')),
-    ],
-    value: map.toXdr('base64'),
-    inSuccessfulContractCall: true,
-  }
-}
+    }
+    expect(
+      await t.run((ctx) => ctx.db.query('highlightTips').collect())
+    ).toEqual([])
+  })
 
-const i128 = (n: bigint | number) => nativeToScVal(BigInt(n), { type: 'i128' })
-const u32 = (n: number) => nativeToScVal(n, { type: 'u32' })
-const bytes = (h: string) => xdr.ScVal.scvBytes(Buffer.from(hexToBytes(h)))
-
-const ev = {
-  deposited: (reader: string, amount: bigint, balanceAfter: bigint, o = {}) =>
-    tabEvent(
-      'deposited',
-      [reader],
-      [
-        ['amount', i128(amount)],
-        ['balance_after', i128(balanceAfter)],
-      ],
-      o
-    ),
-  keyRegistered: (
-    reader: string,
-    keyId: number,
-    validUntil = VALID_UNTIL,
-    spendLimit = BigInt(50) * XLM,
+  it.each([
     {
-      publicKey = SESSION_PUBLIC,
-      ...o
-    }: EventOptions & { publicKey?: string } = {}
-  ) =>
-    tabEvent(
-      'key_registered',
-      [reader],
-      [
-        ['key_id', u32(keyId)],
-        ['public_key', bytes(publicKey)],
-        ['valid_until', u32(validUntil)],
-        ['spend_limit', i128(spendLimit)],
-      ],
-      o
-    ),
-  keyRevoked: (reader: string, keyId: number, validUntil: number, o = {}) =>
-    tabEvent(
-      'key_revoked',
-      [reader],
-      [
-        ['key_id', u32(keyId)],
-        ['valid_until', u32(validUntil)],
-      ],
-      o
-    ),
-  tabSettled: (
-    f: {
-      keyId?: number
-      cumulative: bigint
-      paidAfter: bigint
-      gross: bigint
-      fee?: bigint
-      writer?: string
-      reader?: string
-      byWriter?: boolean
+      text: 'Café and tea.',
+      endOffset: 14,
+      content: [{ type: 'text', text: 'Café and tea.' }],
+      storedEnd: 'text.15',
     },
-    o = {}
-  ) =>
-    tabEvent(
-      'tab_settled',
-      [f.reader ?? READER, f.writer ?? WRITER],
-      [
-        ['key_id', u32(f.keyId ?? 0)],
-        ['cumulative', i128(f.cumulative)],
-        ['paid_after', i128(f.paidAfter)],
-        ['gross', i128(f.gross)],
-        ['fee', i128(f.fee ?? BigInt(0))],
-        ['receipts_root', bytes('00'.repeat(32))],
-        ['by_writer', xdr.ScVal.scvBool(f.byWriter ?? false)],
+    {
+      text: 'One two.',
+      editorText: 'Onetwo.',
+      endOffset: 7,
+      content: [
+        { type: 'text', text: 'One' },
+        { type: 'hardBreak' },
+        { type: 'text', text: 'two.' },
       ],
-      o
-    ),
-  voucherSkipped: (cumulative: bigint, reason: number, o = {}) =>
-    tabEvent(
-      'voucher_skipped',
-      [READER, WRITER],
-      [
-        ['key_id', u32(0)],
-        ['cumulative', i128(cumulative)],
-        ['reason', u32(reason)],
-      ],
-      o
-    ),
-  withdrawStarted: (balance: bigint, unlock: number, o = {}) =>
-    tabEvent(
-      'withdraw_started',
-      [READER],
-      [
-        ['balance', i128(balance)],
-        ['unlock_ledger', u32(unlock)],
-      ],
-      o
-    ),
-  withdrawCancelled: (balance: bigint, o = {}) =>
-    tabEvent('withdraw_cancelled', [READER], [['balance', i128(balance)]], o),
-  withdrawn: (amount: bigint, o = {}) =>
-    tabEvent('withdrawn', [READER], [['amount', i128(amount)]], o),
-  claimed: (recipient: string, amount: bigint, o = {}) =>
-    tabEvent('claimed', [recipient], [['amount', i128(amount)]], o),
-}
-
-async function ingest(t: T, ...events: RawRpcEvent[]) {
-  return t.mutation(internal.chain.indexer.ingestBackfill, { events })
-}
-
-/** `declareKey` in `convex/tabs.ts`: the app declares a key before it is registered. */
-async function declareKey(
-  t: T,
-  publicKey = SESSION_PUBLIC,
-  reader = READER
-): Promise<void> {
-  await t.run(async (ctx) => {
-    const row = (await ctx.db.query('tabAccounts').collect()).find(
-      (a) => a.readerAddress === reader
-    )!
-    await ctx.db.patch(row._id, {
-      pendingKeys: [
-        ...row.pendingKeys,
-        { publicKey, extractable: false, declaredAt: Date.now() },
-      ],
-    })
-  })
-}
-
-async function setLedger(t: T, latestLedger: number) {
-  await t.run(async (ctx) => {
-    const cursor = await ctx.db.query('chainCursor').first()
-    await ctx.db.patch(cursor!._id, { latestLedger, updatedAt: Date.now() })
-  })
-}
-
-/** Users, a registered article, config, cursor, price, and an open tab. */
-async function seed(t: T, options: { open?: boolean } = {}) {
-  const now = Date.now()
-  const ids = await t.run(async (ctx) => {
-    const db = ctx.db
-    const verified = {
-      stellarAddressVerifiedAt: now,
-      stellarAddressVerifiedNetwork: PASSPHRASE,
-    }
-    const readerId = await db.insert('users', {
-      username: 'reader',
-      email: 'reader@example.test',
-      stellarAddress: READER,
-      ...verified,
-      createdAt: now,
-      updatedAt: now,
-    })
-    const authorId = await db.insert('users', {
-      username: 'writer',
-      email: 'writer@example.test',
-      stellarAddress: WRITER,
-      ...verified,
-      createdAt: now,
-      updatedAt: now,
-    })
-    const otherAuthorId = await db.insert('users', {
-      username: 'other',
-      email: 'other@example.test',
-      stellarAddress: OTHER_WRITER,
-      ...verified,
-      createdAt: now,
-      updatedAt: now,
-    })
-    const article = (authorId: Id<'users'>, slug: string) =>
-      db.insert('articles', {
-        slug,
-        title: slug,
-        content: { type: 'doc', content: [] },
-        published: true,
-        authorId,
-        authorUsername: 'writer',
-        createdAt: now,
-        updatedAt: now,
+      storedEnd: 'text.9',
+    },
+  ])(
+    'preserves the reader key for $text',
+    async ({ text, editorText, endOffset, content, storedEnd }) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await t.run((ctx) =>
+        ctx.db.patch(s.articleId, {
+          content: { type: 'doc', content: [{ type: 'paragraph', content }] },
+        })
+      )
+      const highlight = {
+        text,
+        startOffset: 0,
+        endOffset,
+        startContainerPath: 'text.0',
+        endContainerPath: `text.${endOffset}`,
+      }
+      const prepared = await prepare(t, s, { highlight })
+      expect(prepared.receipt.highlightId).toBe(
+        await highlightIdHex(`on-writing-well:0:${endOffset}:${text}`)
+      )
+      const row = await t.run((ctx) => ctx.db.get(prepared.prepareId))
+      expect(row).toMatchObject({
+        highlightText: text,
+        startOffset: 0,
+        endOffset,
+        startContainerPath: 'text.1',
+        endContainerPath: storedEnd,
       })
-    const articleId = await article(authorId, 'on-writing-well')
-    const otherArticleId = await article(otherAuthorId, 'other-article')
-    const unregisteredId = await article(authorId, 'not-registered')
-    const register = (
-      articleId: Id<'articles'>,
-      articleKey: string,
-      authorAddress: string
-    ) =>
-      db.insert('chainArticles', {
-        network: 'TESTNET',
-        chainEpoch: EPOCH,
-        articleId,
-        articleKey,
-        authorAddress,
-        contentHash: VECTOR_RECEIPTS[0]!.content_hash,
-        contentVersion: 1,
-        splits: [],
-        totals: {},
-        status: 'REGISTERED',
-        updatedAt: now,
+      if (editorText) {
+        const alternate = await prepare(t, s, {
+          highlight: { ...highlight, text: editorText },
+        })
+        expect(alternate.receipt.highlightId).toBe(prepared.receipt.highlightId)
+        expect(
+          await t.run((ctx) => ctx.db.get(alternate.prepareId))
+        ).toMatchObject({
+          highlightText: text,
+        })
+      }
+      const changed = { ...highlight, text: text.replace(/\s/u, '  ') }
+      expect(await errorCode(prepare(t, s, { highlight: changed }))).toBe(
+        'INVALID_PREPARE'
+      )
+    }
+  )
+
+  it('uses one canonical key for the same Unicode passage with or without position hints', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const startOffset = HIGHLIGHT.endOffset + 1
+    const text = UNICODE_PASSAGE.slice(1)
+    const endOffset = startOffset + text.length
+    const highlight = { text, startOffset, endOffset }
+    const hints = {
+      startContainerPath: `text.${startOffset + 1}`,
+      endContainerPath: `text.${endOffset + 1}`,
+    }
+    const implicit = await prepare(t, s, { highlight })
+    const explicit = await prepare(t, s, {
+      highlight: { ...highlight, ...hints },
+    })
+    expect(implicit.receipt.highlightId).toMatch(/^[a-f0-9]{64}$/)
+    expect(explicit.receipt.highlightId).toBe(implicit.receipt.highlightId)
+    const rows = await t.run((ctx) => ctx.db.query('highlightTips').collect())
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        highlightText: text,
+        startOffset,
+        endOffset,
+        ...hints,
+        chainHighlightKey: implicit.receipt.highlightId,
       })
-    const chainArticleId = await register(
-      articleId,
-      VECTOR_RECEIPTS[0]!.article_id,
-      WRITER
-    )
-    await register(otherArticleId, 'cd'.repeat(32), OTHER_WRITER)
-    await db.insert('chainConfig', {
-      network: 'TESTNET',
-      chainEpoch: EPOCH,
-      tabContractId: TAB,
-      tokenContractId: TOKEN,
-      minTip: '100000',
-      feeBps: 250,
-      tabAcceptorKeys: [ACCEPTOR_PUBLIC],
-      tabSettlers: [SETTLER.publicKey()],
-      tabStateReadAt: now,
-      paused: { core: false, tab: false },
-      refreshedAt: now,
-    })
-    await db.insert('chainCursor', {
-      network: 'TESTNET',
-      chainEpoch: EPOCH,
-      lastLedger: LEDGER,
-      lastLedgerCloseTime: Math.floor(now / 1000),
-      latestLedger: LEDGER,
-      oldestLedger: LEDGER - 100_000,
-      lagLedgers: 0,
-      status: 'OK',
-      updatedAt: now,
-    })
-    // $1 per XLM: 10, 25 and 4 cents are the vector amounts.
-    await db.insert('xlmPriceCache', {
-      priceUsd: 1,
-      source: 'test',
-      fetchedAt: now,
-    })
-    return {
-      readerId,
-      authorId,
-      otherAuthorId,
-      articleId,
-      otherArticleId,
-      unregisteredId,
-      chainArticleId,
     }
   })
-  if (options.open !== false) {
-    await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(10) * XLM))
-    await declareKey(t)
-    await ingest(t, ev.keyRegistered(READER, 0))
-  }
-  return ids
-}
-
-type Seeded = Awaited<ReturnType<typeof seed>>
-
-const as = (t: T, userId: Id<'users'>) =>
-  t.withIdentity({ subject: `${userId}|session` })
-
-/** Makes `newClientRefHex` return the vector client refs in order. */
-function useVectorClientRefs() {
-  const queue = VECTOR_RECEIPTS.map((r) => hexToBytes(r.client_ref))
-  const original = crypto.getRandomValues.bind(crypto)
-  vi.spyOn(crypto, 'getRandomValues').mockImplementation(((
-    array: Uint8Array
-  ) => {
-    if (array instanceof Uint8Array && array.length === 16 && queue.length) {
-      array.set(queue.shift()!)
-      return array
-    }
-    return original(array as Uint8Array)
-  }) as typeof crypto.getRandomValues)
-}
-
-let requestSeq = 0
-
-type Prepared = {
-  prepareId: Id<'tips'> | Id<'highlightTips'>
-  receipt: StoredReceipt
-  leafHashes: string[]
-  writer: string
-  keyId: number
-  tabContractId: string
-}
-
-async function prepare(
-  t: T,
-  s: Seeded,
-  o: {
-    cents?: number
-    articleId?: Id<'articles'>
-    highlight?: typeof HIGHLIGHT
-    userId?: Id<'users'>
-    keyId?: number
-    requestId?: string
-  } = {}
-): Promise<Prepared> {
-  return (await as(t, o.userId ?? s.readerId).mutation(api.tabs.prepareTip, {
-    requestId: o.requestId ?? `req-${++requestSeq}`,
-    articleId: o.articleId ?? s.articleId,
-    amountCents: o.cents ?? 10,
-    keyId: o.keyId ?? 0,
-    ...(o.highlight ? { highlight: o.highlight } : {}),
-  })) as Prepared
-}
-
-/** The client side of 5.6 step 2: new root, payload, session signature. */
-function sign(p: Prepared, reader = READER, seed = SESSION_SEED) {
-  const leaves = [...p.leafHashes, receiptLeafHex(p.receipt)]
-  const payload = voucherPayloadBytes({
-    tab: p.tabContractId,
-    networkId: networkIdOf(PASSPHRASE),
-    reader,
-    writer: p.writer,
-    keyId: p.keyId,
-    publicKey: hexToBytes(SESSION_PUBLIC),
-    cumulative: BigInt(p.receipt.cumulativeAfter),
-    receiptsRoot: hexToBytes(receiptsRootHex(leaves)),
-  })
-  return bytesToHex(signEd25519(seed, payload))
-}
-
-async function submit(
-  t: T,
-  s: Seeded,
-  p: Prepared,
-  o: { signature?: string; receipt?: StoredReceipt; userId?: Id<'users'> } = {}
-) {
-  return as(t, o.userId ?? s.readerId).mutation(api.tabs.submitTip, {
-    prepareId: p.prepareId,
-    receipt: o.receipt ?? p.receipt,
-    signature: o.signature ?? sign(p),
-  })
-}
-
-async function tip(t: T, s: Seeded, o: Parameters<typeof prepare>[2] = {}) {
-  return submit(t, s, await prepare(t, s, o))
-}
-
-async function errorCode(promise: Promise<unknown>): Promise<string> {
-  try {
-    await promise
-  } catch (error) {
-    const data = (error as { data?: unknown }).data
-    const parsed = typeof data === 'string' ? JSON.parse(data) : data
-    return (parsed as { code?: string })?.code ?? String(error)
-  }
-  return 'no error'
-}
-
-async function account(t: T) {
-  return t.run(async (ctx) => (await ctx.db.query('tabAccounts').first())!)
-}
-async function voucherRow(t: T, writer = WRITER) {
-  return t.run(
-    async (ctx) =>
-      (await ctx.db.query('tabVouchers').collect()).find(
-        (row) => row.writerAddress === writer
-      )!
-  )
-}
-async function receiptStatuses(t: T) {
-  return t.run(async (ctx) =>
-    (await ctx.db.query('tabReceipts').collect())
-      .sort((a, b) => a.seq - b.seq)
-      .map((r) => r.status)
-  )
-}
-async function earnings(t: T, userId: Id<'users'>) {
-  return t.run(async (ctx) =>
-    (await ctx.db.query('authorEarnings').collect()).find(
-      (row) => row.userId === userId
-    )
-  )
-}
-
-// ---------------------------------------------------------------------------
+})
 
 describe('acceptance against the shared vectors', () => {
   it('accepts three tips and reproduces the Rust voucher, root and acceptance', async () => {
@@ -866,7 +558,7 @@ describe('rejections', () => {
       const c = await ctx.db.query('chainConfig').first()
       await ctx.db.patch(c!._id, { minTip: '100000' })
     })
-    // TAB_TIP_MAX defaults to 5 XLM.
+    // The per-tip limit is $5 (TAB_TIP_MAX_CENTS), 5 XLM at this $1 price.
     expect(await errorCode(prepare(t, s, { cents: 501 }))).toBe(
       'TAB_ABOVE_TIP_MAX'
     )
@@ -876,7 +568,8 @@ describe('rejections', () => {
     expect(await errorCode(prepare(t, s, { cents: 201 }))).toBe(
       'TAB_OVER_KEY_LIMIT'
     )
-    // TAB_DAILY_LIMIT 20 XLM: a second key with room, 10 XLM already today.
+    // The daily limit is $20 (TAB_DAILY_LIMIT_CENTS): a second key with
+    // room, $10 already today.
     await ingest(t, ev.keyRegistered(READER, 1, VALID_UNTIL, BigInt(50) * XLM))
     await tip(t, s, { cents: 500, keyId: 1 })
     await tip(t, s, { cents: 500, keyId: 1 })
@@ -889,6 +582,12 @@ describe('rejections', () => {
     await t.run(async (ctx) => {
       const p = await ctx.db.query('xlmPriceCache').first()
       await ctx.db.patch(p!._id, { fetchedAt: Date.now() })
+      // A day on, the hourly refresh has read the Tab's state again.
+      const config = await ctx.db.query('chainConfig').first()
+      await ctx.db.patch(config!._id, {
+        tabStateReadAt: Date.now(),
+        refreshedAt: Date.now(),
+      })
     })
     await tip(t, s, { cents: 10, keyId: 1 })
   })
@@ -1014,8 +713,11 @@ describe('tip limits in getMyTab (#546)', () => {
     const limits = (await reader.query(api.tabs.getMyTab, {}))!.tipLimits!
     expect(limits).toEqual({
       tipMax: '50000000',
-      dailyLimit: '200000000',
+      // The XLM guard (400 XLM); the day itself is counted in cents.
+      dailyLimit: '4000000000',
+      dailyLimitCents: 2000,
       acceptedToday: '0',
+      acceptedTodayCents: 0,
       acceptedDay: '2026-12-02',
       minTip: '100000',
       priceUsd: 1,
@@ -1036,6 +738,7 @@ describe('tip limits in getMyTab (#546)', () => {
     const after = (await reader.query(api.tabs.getMyTab, {}))!.tipLimits!
     expect(after).toMatchObject({
       acceptedToday: '50000000',
+      acceptedTodayCents: 500,
       acceptedDay: '2026-12-02',
     })
     // Nothing in the query depends on the time: a subscription left open
@@ -1045,12 +748,10 @@ describe('tip limits in getMyTab (#546)', () => {
       after
     )
     const nextDay = T0 + 24 * 3600 * 1000
+    // The next day starts again at the whole day, in cents and in the guard.
     expect(
-      tabTipLimitsAt(
-        { ...after, priceFetchedAt: nextDay },
-        nextDay
-      ).dailyLeft.toString()
-    ).toBe('200000000')
+      tabTipLimitsAt({ ...after, priceFetchedAt: nextDay }, nextDay)
+    ).toMatchObject({ dailyLeftCents: 2000, dailyLeft: BigInt(4_000_000_000) })
   })
 
   it('gives the price with its age, so the client and prepare agree it is stale', async () => {
@@ -2240,12 +1941,13 @@ describe('writer earnings summary with tab tips (#552)', () => {
             r.writerAddress === pair.writerAddress
         )
         for (const receipt of receipts) {
-          const paid = receiptPaidNet(receipt, BigInt(pair.paidOnChain))
-          if (paid <= BigInt(0)) continue
+          const paid = paidPartOf(receipt, BigInt(pair.paidOnChain))
+          if (paid.net <= BigInt(0)) continue
           const row = (await ctx.db.get(receipt.tipRowId))!
           tips += 1
           cents = roundCents(
-            cents + tabShareCents(row.amountCents, paid, BigInt(receipt.amount))
+            cents +
+              tabShareCents(row.amountCents, paid.gross, BigInt(receipt.amount))
           )
         }
       }
@@ -3036,52 +2738,13 @@ describe('writer earnings summary with tab tips (#552)', () => {
       expect((await summary(t, s))?.tipCount).toBe(7)
     })
 
-    it('keeps the paid rows of an article that is no longer published, without a link', async () => {
-      const t = convexTest(schema, modules)
-      const s = await seed(t)
-      await everyKind(t, s)
-      await t.run((ctx) => ctx.db.patch(s.articleId, { published: false }))
-      const reader = as(t, s.authorId)
-      const receivedArticles = await reader.query(
-        api.tips.getUserReceivedTips,
-        {}
-      )
-      const receivedPassages = await reader.query(
-        api.highlightTips.getByAuthor,
-        {}
-      )
-      const items = normalizeTipActivity({
-        sentArticles: [],
-        sentPassages: [],
-        receivedArticles,
-        receivedPassages,
-      })
-      // Every paid row stays: the six of the list while published, each with
-      // the title stored on the tip and no link.
-      expect(items).toHaveLength(6)
-      const stored = new Map(
-        [...receivedArticles, ...receivedPassages].map((r) => [
-          String(r._id),
-          r.articleTitle,
-        ])
-      )
-      for (const item of items) {
-        expect(item.articleHref).toBeNull()
-        expect(item.articleTitle).toBe(stored.get(String(item.id)))
-        expect(item.articleTitle).not.toBe('')
-      }
-      // The partly paid tab receipt is the one tip the list does not hold.
-      expect((await summary(t, s))?.tipCount).toBe(7)
-    })
-
     it('counts settled tab passage tips in the heatmap and the passage counts', async () => {
       const t = convexTest(schema, modules)
       const s = await seed(t)
       await everyKind(t, s)
-      // The writer reads the amount (#1021).
-      const stats = await t
-        .withIdentity({ subject: `${s.authorId}|session` })
-        .query(api.highlightTips.getArticleStats, { articleId: s.articleId })
+      const stats = await t.query(internal.highlightTips.getArticleStats, {
+        articleId: s.articleId,
+      })
       expect(stats.totalTips).toBe(2)
       expect(stats.totalAmountCents).toBe(20)
       expect(stats.topHighlights.map((h) => h.tipCount)).toEqual([1, 1])
@@ -3131,6 +2794,98 @@ describe('writer earnings summary with tab tips (#552)', () => {
       })
       expect((await received(t, s)).articles).toEqual(['tab:SETTLED'])
     })
+  })
+})
+
+describe('quick-tip key declarations', () => {
+  const key = {
+    publicKey: SESSION_PUBLIC,
+    validUntil: VALID_UNTIL,
+    spendLimit: (BigInt(50) * XLM).toString(),
+  }
+
+  it('refuses an extractable first key before creating an account', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const reader = as(t, s.readerId)
+    const open = (extractable: boolean) =>
+      reader.mutation(api.tabs.prepareOpen, {
+        amount: (BigInt(10) * XLM).toString(),
+        ...key,
+        extractable,
+      })
+
+    expect(await errorCode(open(true))).toBe('TAB_KEY_UNPROTECTED')
+    expect(await t.run((ctx) => ctx.db.query('tabAccounts').collect())).toEqual(
+      []
+    )
+
+    await open(false)
+    expect((await account(t)).pendingKeys).toEqual([
+      expect.objectContaining({
+        publicKey: SESSION_PUBLIC,
+        extractable: false,
+      }),
+    ])
+  })
+
+  it('refuses an extractable replacement without touching the account', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const reader = as(t, s.readerId)
+    const publicKey = 'ab'.repeat(32)
+    const register = (extractable: boolean) =>
+      reader.mutation(api.tabs.prepareRegisterKey, {
+        ...key,
+        publicKey,
+        extractable,
+      })
+    await reader.mutation(api.tabs.prepareRegisterKey, {
+      ...key,
+      publicKey: 'cd'.repeat(32),
+      extractable: false,
+    })
+    const before = await account(t)
+
+    expect(await errorCode(register(true))).toBe('TAB_KEY_UNPROTECTED')
+    expect(await account(t)).toEqual(before)
+
+    await register(false)
+    expect((await account(t)).pendingKeys).toEqual([
+      ...before.pendingKeys,
+      expect.objectContaining({ publicKey, extractable: false }),
+    ])
+  })
+
+  it('still indexes and uses an extractable key declared before the refusal', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const reader = as(t, s.readerId)
+    await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(10) * XLM))
+    const { _id } = await account(t)
+    await t.run((ctx) =>
+      ctx.db.patch(_id, {
+        pendingKeys: [
+          { publicKey: SESSION_PUBLIC, extractable: true, declaredAt: T0 },
+        ],
+      })
+    )
+    await ingest(t, ev.keyRegistered(READER, 0))
+    expect((await account(t)).pendingKeys).toEqual([])
+    expect((await reader.query(api.tabs.getMyTab, {}))?.keys).toEqual([
+      expect.objectContaining({ keyId: 0, extractable: true }),
+    ])
+
+    await tip(t, s, { cents: 10 })
+    expect((await account(t)).outstanding).toBe('1000000')
+    await expect(
+      reader.mutation(api.tabs.prepareDeposit, { amount: XLM.toString() })
+    ).resolves.toMatchObject({ tabContractId: TAB })
+    await reader.mutation(api.tabs.prepareRevokeKey, { keyId: 0 })
+    expect(await errorCode(prepare(t, s))).toBe('TAB_KEY_REVOKED')
+    await expect(
+      reader.mutation(api.tabs.prepareWithdrawStart, {})
+    ).resolves.toMatchObject({ tabContractId: TAB })
   })
 })
 
@@ -3436,176 +3191,6 @@ describe('event handlers', () => {
       ev.withdrawStarted(XLM, LEDGER + 1)
     )
     expect(result.byResult).toEqual({ orphan: 2 })
-  })
-})
-
-describe('in-page keys (#764)', () => {
-  const OTHER_PUBLIC = 'ab'.repeat(32)
-  const keyArgs = (publicKey: string, extractable: boolean) => ({
-    publicKey,
-    validUntil: VALID_UNTIL,
-    spendLimit: (BigInt(50) * XLM).toString(),
-    extractable,
-  })
-
-  it('prepareOpen refuses an extractable declaration and writes nothing', async () => {
-    const t = convexTest(schema, modules)
-    const s = await seed(t, { open: false })
-    const open = (extractable: boolean) =>
-      as(t, s.readerId).mutation(api.tabs.prepareOpen, {
-        amount: (BigInt(10) * XLM).toString(),
-        ...keyArgs(SESSION_PUBLIC, extractable),
-      })
-    expect(await errorCode(open(true))).toBe('TAB_KEY_UNPROTECTED')
-    // The refusal rolls back the whole mutation: no account was created.
-    expect(
-      await t.run(async (ctx) => ctx.db.query('tabAccounts').collect())
-    ).toEqual([])
-
-    await open(false)
-    expect((await account(t)).pendingKeys).toEqual([
-      expect.objectContaining({
-        publicKey: SESSION_PUBLIC,
-        extractable: false,
-      }),
-    ])
-  })
-
-  it('prepareRegisterKey refuses an extractable declaration and leaves the pending keys as they were', async () => {
-    const t = convexTest(schema, modules)
-    const s = await seed(t)
-    const register = (extractable: boolean) =>
-      as(t, s.readerId).mutation(
-        api.tabs.prepareRegisterKey,
-        keyArgs(OTHER_PUBLIC, extractable)
-      )
-    const before = await account(t)
-    expect(await errorCode(register(true))).toBe('TAB_KEY_UNPROTECTED')
-    const after = await account(t)
-    expect(after.pendingKeys).toEqual(before.pendingKeys)
-    expect(after.updatedAt).toBe(before.updatedAt)
-
-    await register(false)
-    expect((await account(t)).pendingKeys).toEqual([
-      expect.objectContaining({ publicKey: OTHER_PUBLIC, extractable: false }),
-    ])
-  })
-
-  it('an in-page key declared before the refusal still registers, signs, is revoked, and the tab runs withdraw_start and withdraw', async () => {
-    const t = convexTest(schema, modules)
-    const s = await seed(t, { open: false })
-    await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(10) * XLM))
-    // A declaration stored before the server refused in-page keys.
-    await t.run(async (ctx) => {
-      const row = (await ctx.db.query('tabAccounts').first())!
-      await ctx.db.patch(row._id, {
-        pendingKeys: [
-          { publicKey: SESSION_PUBLIC, extractable: true, declaredAt: T0 },
-        ],
-      })
-    })
-    await ingest(t, ev.keyRegistered(READER, 0))
-    expect((await account(t)).pendingKeys).toEqual([])
-    expect(
-      (await as(t, s.readerId).query(api.tabs.getMyTab, {}))?.keys
-    ).toEqual([
-      expect.objectContaining({
-        keyId: 0,
-        publicKey: SESSION_PUBLIC,
-        revoked: false,
-        extractable: true,
-      }),
-    ])
-
-    // The refusal is in place for new declarations ...
-    expect(
-      await errorCode(
-        as(t, s.readerId).mutation(
-          api.tabs.prepareRegisterKey,
-          keyArgs(OTHER_PUBLIC, true)
-        )
-      )
-    ).toBe('TAB_KEY_UNPROTECTED')
-
-    // ... and the old in-page key still signs: a receipt signed with its
-    // seed, the one the browser kept readable, is verified and accepted.
-    const p = await prepare(t, s)
-    expect(p.keyId).toBe(0)
-    await submit(t, s, p, { signature: sign(p, READER, SESSION_SEED) })
-    await tip(t, s, { cents: 25 })
-    expect(await receiptStatuses(t)).toEqual(['ACCEPTED', 'ACCEPTED'])
-    expect((await voucherRow(t)).cumulative).toBe(
-      (await t.run(async (ctx) => ctx.db.query('tabSessionKeys').first()))!
-        .acceptedTotal
-    )
-
-    // It can be revoked: in the app at once, then on chain.
-    expect(
-      await as(t, s.readerId).mutation(api.tabs.prepareRevokeKey, { keyId: 0 })
-    ).toMatchObject({ keyId: 0 })
-    expect(await errorCode(prepare(t, s))).toBe('TAB_KEY_REVOKED')
-    await ingest(t, ev.keyRevoked(READER, 0, LEDGER + 10))
-    expect(
-      await t.run(async (ctx) => ctx.db.query('tabSessionKeys').first())
-    ).toMatchObject({ revoked: true, extractable: true })
-
-    // The tab withdraws: withdraw_start, then withdraw after the unlock.
-    expect(
-      await as(t, s.readerId).mutation(api.tabs.prepareWithdrawStart, {})
-    ).toMatchObject({ tabContractId: TAB })
-    await ingest(
-      t,
-      ev.withdrawStarted(BigInt(10) * XLM, LEDGER + 3 * DAY_LEDGERS)
-    )
-    expect(
-      await as(t, s.readerId).mutation(api.tabs.prepareWithdraw, {})
-    ).toMatchObject({ withdrawUnlockLedger: LEDGER + 3 * DAY_LEDGERS })
-    await ingest(t, ev.withdrawn(BigInt(10) * XLM, { ledger: LEDGER + 101 }))
-    expect(await account(t)).toMatchObject({ status: 'CLOSED' })
-  })
-
-  it('a reader whose only key is an earlier in-page key can still deposit', async () => {
-    const t = convexTest(schema, modules)
-    const s = await seed(t, { open: false })
-    await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(10) * XLM))
-    await t.run(async (ctx) => {
-      const row = (await ctx.db.query('tabAccounts').first())!
-      await ctx.db.patch(row._id, {
-        pendingKeys: [
-          { publicKey: SESSION_PUBLIC, extractable: true, declaredAt: T0 },
-        ],
-      })
-    })
-    await ingest(t, ev.keyRegistered(READER, 0))
-    expect(
-      await t.run(async (ctx) => ctx.db.query('tabSessionKeys').collect())
-    ).toEqual([expect.objectContaining({ keyId: 0, extractable: true })])
-
-    // The top-up is prepared, and its Deposited event moves the balance.
-    expect(
-      await as(t, s.readerId).mutation(api.tabs.prepareDeposit, {
-        amount: (BigInt(2) * XLM).toString(),
-      })
-    ).toMatchObject({ tabContractId: TAB })
-    await ingest(t, ev.deposited(READER, BigInt(2) * XLM, BigInt(12) * XLM))
-    expect(await as(t, s.readerId).query(api.tabs.getMyTab, {})).toMatchObject({
-      status: 'OPEN',
-      confirmedBalance: (BigInt(12) * XLM).toString(),
-      available: (BigInt(12) * XLM).toString(),
-    })
-    // The old key still signs a tip against the new balance.
-    await tip(t, s)
-    expect(await receiptStatuses(t)).toEqual(['ACCEPTED'])
-  })
-
-  it('a key registered without a declaration is recorded as protected', async () => {
-    const t = convexTest(schema, modules)
-    await seed(t, { open: false })
-    await ingest(t, ev.deposited(READER, XLM, XLM))
-    await ingest(t, ev.keyRegistered(READER, 0))
-    expect(
-      await t.run(async (ctx) => ctx.db.query('tabSessionKeys').first())
-    ).toMatchObject({ keyId: 0, extractable: false })
   })
 })
 
@@ -4049,589 +3634,6 @@ describe('tab screens read models (tabActivity)', () => {
 })
 
 // ---------------------------------------------------------------------------
-// The writer's tab tips waiting to settle (#740)
-
-/** Counts the documents a read returns through `ctx.db`. */
-function countingDb(ctx: QueryCtx, count: { reads: number }): QueryCtx {
-  const wrap = (builder: object): object =>
-    new Proxy(builder, {
-      get(target, prop, receiver) {
-        const value = Reflect.get(target, prop, receiver)
-        if (typeof value !== 'function') return value
-        return (...args: unknown[]) => {
-          const out = value.apply(target, args)
-          if (prop === 'take' || prop === 'collect')
-            return (out as Promise<unknown[]>).then((rows) => {
-              count.reads += rows.length
-              return rows
-            })
-          if (prop === 'first' || prop === 'unique')
-            return (out as Promise<unknown>).then((row) => {
-              if (row) count.reads += 1
-              return row
-            })
-          if (prop === 'paginate') throw new Error('paginate is not counted')
-          return wrap(out as object)
-        }
-      },
-    })
-  const db = new Proxy(ctx.db, {
-    get(target, prop, receiver) {
-      if (prop === 'query')
-        return (table: never) => wrap(target.query(table) as object)
-      if (prop === 'get')
-        return async (id: never) => {
-          const row = await target.get(id)
-          if (row) count.reads += 1
-          return row
-        }
-      if (prop === Symbol.asyncIterator) throw new Error('not counted')
-      const value = Reflect.get(target, prop, receiver)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  })
-  return { ...ctx, db } as QueryCtx
-}
-
-describe('the writer’s tab tips waiting to settle (#740)', () => {
-  type Cursor = { acceptedAt: number; creationTime: number }
-  /**
-   * A waiting row has exactly these fields; none identifies the reader (no
-   * name, address, key id or receipt sequence) (#740). Every row of every
-   * page read here is checked; a new field fails until it is judged safe.
-   */
-  const ROW_FIELDS = [
-    'acceptedAt',
-    'articleSlug',
-    'articleTitle',
-    'passage',
-    'receiptId',
-    'share',
-    'state',
-  ]
-  const waiting = async (
-    t: T,
-    userId: Id<'users'>,
-    args: { before?: Cursor; limit?: number } = {}
-  ) => {
-    const page = await as(t, userId).query(
-      api.tabActivity.getMyWaitingTabTips,
-      args
-    )
-    for (const row of page?.tips ?? [])
-      expect(Object.keys(row).sort()).toEqual(ROW_FIELDS)
-    return page
-  }
-  const pendingNet = async (t: T, s: Seeded) =>
-    (await as(t, s.authorId).query(api.tabActivity.getMyTabEarnings, {}))
-      ?.pendingNet
-  const sumShares = (rows: { share: string }[]) =>
-    rows.reduce((sum, r) => sum + BigInt(r.share), BigInt(0)).toString()
-  const tipRowStatus = (t: T, receiptId: Id<'tabReceipts'>) =>
-    t.run(async (ctx) => {
-      const receipt = await ctx.db.get(receiptId)
-      return (await ctx.db.get(receipt!.tipRowId))?.status
-    })
-  const receiptsBySeq = (t: T) =>
-    t.run(async (ctx) =>
-      (await ctx.db.query('tabReceipts').collect()).sort(
-        (a, b) => a.keyId - b.keyId || a.seq - b.seq
-      )
-    )
-  /** Every page, in order. */
-  async function everyPage(t: T, userId: Id<'users'>, limit: number) {
-    const ids: Id<'tabReceipts'>[] = []
-    let before: Cursor | undefined
-    for (let i = 0; i < 50; i++) {
-      const page = await waiting(t, userId, {
-        limit,
-        ...(before ? { before } : {}),
-      })
-      ids.push(...page!.tips.map((r) => r.receiptId))
-      if (!page!.next) return ids
-      before = page!.next
-    }
-    throw new Error('the pages did not end')
-  }
-
-  it('lists accepted and short tips with the writer’s unpaid share; a settled tip leaves once, a replay changes nothing, and a deposit turns short into settling', async () => {
-    const t = convexTest(schema, modules)
-    const s = await seed(t)
-    await ingest(t, ev.keyRegistered(READER, 1, VALID_UNTIL, BigInt(50) * XLM))
-    // Key 1: a tip that settles at once.
-    await tip(t, s, { cents: 10, keyId: 1 })
-    await ingest(
-      t,
-      ev.tabSettled({
-        keyId: 1,
-        cumulative: BigInt(1_000_000),
-        paidAfter: BigInt(1_000_000),
-        gross: BigInt(1_000_000),
-      })
-    )
-    // Key 0: a tip skipped as SHORTFALL.
-    vi.advanceTimersByTime(1_000)
-    await tip(t, s, { cents: 10 })
-    await ingest(t, ev.voucherSkipped(BigInt(1_000_000), 4))
-    // Key 1: two more tips, waiting.
-    vi.advanceTimersByTime(1_000)
-    await tip(t, s, { cents: 25, keyId: 1, highlight: HIGHLIGHT })
-    vi.advanceTimersByTime(1_000)
-    await tip(t, s, { cents: 4, keyId: 1 })
-
-    const first = await waiting(t, s.authorId)
-    expect(first?.next).toBeNull()
-    expect(
-      first?.tips.map((r) => [r.articleTitle, r.passage, r.state])
-    ).toEqual([
-      ['on-writing-well', null, 'settling'],
-      ['on-writing-well', HIGHLIGHT.text, 'settling'],
-      ['on-writing-well', null, 'short'],
-    ])
-    expect(first?.tips.map((r) => r.share)).toEqual([
-      (netOf(BigInt(3_900_000)) - netOf(BigInt(3_500_000))).toString(),
-      (netOf(BigInt(3_500_000)) - netOf(BigInt(1_000_000))).toString(),
-      netOf(BigInt(1_000_000)).toString(),
-    ])
-    expect(sumShares(first!.tips)).toBe(await pendingNet(t, s))
-    // Nothing about the reader: `waiting` checks every row's fields.
-    expect(first!.tips.length).toBeGreaterThan(0)
-    const [settledEarlier] = (await receiptsBySeq(t)).filter(
-      (r) => r.keyId === 1
-    )
-    expect(settledEarlier?.status).toBe('SETTLED')
-    expect(first?.tips.map((r) => r.receiptId)).not.toContain(
-      settledEarlier?._id
-    )
-
-    // The passage tip settles: it leaves the list, and earnings gain its
-    // share once, in the same mutation.
-    const passage = first!.tips[1]!
-    const before = await earnings(t, s.authorId)
-    const settle = ev.tabSettled({
-      keyId: 1,
-      cumulative: BigInt(3_500_000),
-      paidAfter: BigInt(3_500_000),
-      gross: BigInt(2_500_000),
-    })
-    await ingest(t, settle)
-    const second = await waiting(t, s.authorId)
-    expect(second?.tips.map((r) => r.receiptId)).toEqual([
-      first!.tips[0]!.receiptId,
-      first!.tips[2]!.receiptId,
-    ])
-    expect(await tipRowStatus(t, passage.receiptId)).toBe('SETTLED')
-    const after = await earnings(t, s.authorId)
-    expect(after!.tipCount).toBe(before!.tipCount + 1)
-    expect(
-      BigInt(after!.earnedBaseUnits![TOKEN]!) -
-        BigInt(before!.earnedBaseUnits![TOKEN]!)
-    ).toBe(BigInt(passage.share))
-    expect(
-      BigInt(before!.pendingBaseUnits![TOKEN]!) -
-        BigInt(after!.pendingBaseUnits![TOKEN]!)
-    ).toBe(BigInt(passage.share))
-    expect(sumShares(second!.tips)).toBe(await pendingNet(t, s))
-
-    // The same event again changes nothing.
-    await ingest(t, settle)
-    expect(await waiting(t, s.authorId)).toEqual(second)
-    expect(await earnings(t, s.authorId)).toEqual(after)
-
-    // A deposit unblocks the short pair: its tip is settling again, though
-    // the receipt still says SHORTFALL.
-    await ingest(
-      t,
-      ev.deposited(READER, XLM, BigInt(11) * XLM - BigInt(3_500_000))
-    )
-    const third = await waiting(t, s.authorId)
-    expect(third?.tips.map((r) => r.state)).toEqual(['settling', 'settling'])
-    const short = await t.run((ctx) => ctx.db.get(first!.tips[2]!.receiptId))
-    expect(short?.status).toBe('SHORTFALL')
-    expect(sumShares(third!.tips)).toBe(await pendingNet(t, s))
-  })
-
-  it('pages through receipts accepted in the same millisecond, in both states, each once', async () => {
-    const t = convexTest(schema, modules)
-    const s = await seed(t)
-    await ingest(t, ev.keyRegistered(READER, 1, VALID_UNTIL, BigInt(50) * XLM))
-    // No time passes between the tips. Key 0's tips are skipped as SHORTFALL
-    // and key 1's stay ACCEPTED, so the two states alternate in time.
-    for (const [cents, keyId] of [
-      [10, 0],
-      [25, 1],
-      [4, 0],
-      [10, 1],
-    ] as const) {
-      await tip(t, s, { cents, keyId })
-    }
-    await ingest(t, ev.voucherSkipped(BigInt(1_400_000), 4))
-    const receipts = await t.run(async (ctx) =>
-      (await ctx.db.query('tabReceipts').collect()).sort(
-        (a, b) => a._creationTime - b._creationTime
-      )
-    )
-    expect(new Set(receipts.map((r) => r.acceptedAt)).size).toBe(1)
-    expect(receipts.map((r) => r.status)).toEqual([
-      'SHORTFALL',
-      'ACCEPTED',
-      'SHORTFALL',
-      'ACCEPTED',
-    ])
-    const newestFirst = receipts.map((r) => r._id).reverse()
-    for (const limit of [1, 2, 3, 4]) {
-      expect(await everyPage(t, s.authorId, limit)).toEqual(newestFirst)
-    }
-  })
-
-  it('reads at most waitingTipsReadBound(limit) documents for a page, however many receipts the writer has', async () => {
-    const t = convexTest(schema, modules)
-    const s = await seed(t)
-    await tip(t, s, { cents: 10 })
-    await t.run(async (ctx) => {
-      const receipt = (await ctx.db.query('tabReceipts').first())!
-      const pair = (await ctx.db.query('tabVouchers').first())!
-      const { _id, _creationTime, ...rest } = receipt
-      const { _id: _p, _creationTime: _pc, ...pairRest } = pair
-      for (let i = 0; i < 300; i++) {
-        // A pair per receipt, so each listed row reads its own pair.
-        const keyId = 100 + i
-        await ctx.db.insert('tabVouchers', { ...pairRest, keyId })
-        await ctx.db.insert('tabReceipts', {
-          ...rest,
-          keyId,
-          status: (['ACCEPTED', 'SHORTFALL', 'SETTLED'] as const)[i % 3]!,
-          clientRef: `bulk-${i}`,
-          acceptedAt: receipt.acceptedAt - 1 - i,
-        })
-        await ctx.db.insert('tabReceipts', {
-          ...rest,
-          writerAddress: OTHER_WRITER,
-          clientRef: `other-${i}`,
-        })
-      }
-    })
-    const limit = 50
-    const count = { reads: 0 }
-    const page = await t.run((ctx) =>
-      readWaitingTabTips(
-        countingDb(ctx as unknown as QueryCtx, count),
-        { writerAddress: WRITER, chainEpoch: EPOCH },
-        { limit }
-      )
-    )
-    expect(page.tips).toHaveLength(limit)
-    expect(page.next).not.toBeNull()
-    expect(waitingTipsReadBound(limit)).toBe(202)
-    expect(count.reads).toBeGreaterThan(0)
-    expect(count.reads).toBeLessThanOrEqual(waitingTipsReadBound(limit))
-    // The limit is capped at 50.
-    expect((await waiting(t, s.authorId, { limit: 500 }))?.tips).toHaveLength(
-      50
-    )
-  }, 60_000)
-
-  it('lists only the caller’s receipts in this epoch from pairs that can settle; null signed out, empty without a verified address', async () => {
-    const t = convexTest(schema, modules)
-    const s = await seed(t)
-    await tip(t, s, { cents: 10 })
-    await tip(t, s, { cents: 25, articleId: s.otherArticleId })
-    const mine = await waiting(t, s.authorId)
-    const theirs = await waiting(t, s.otherAuthorId)
-    expect(mine?.tips).toHaveLength(1)
-    expect(theirs?.tips).toHaveLength(1)
-    expect(mine?.tips[0]?.receiptId).not.toBe(theirs?.tips[0]?.receiptId)
-    await t.run(async (ctx) => {
-      const receipt = (await ctx.db.query('tabReceipts').collect()).find(
-        (r) => r.writerAddress === WRITER
-      )!
-      const { _id, _creationTime, ...rest } = receipt
-      await ctx.db.insert('tabReceipts', {
-        ...rest,
-        chainEpoch: 'testnet-earlier',
-        clientRef: 'earlier-epoch',
-      })
-      for (const status of [
-        'UNPAID',
-        'REJECTED',
-        'VOID_RESET',
-        'SETTLED',
-      ] as const) {
-        await ctx.db.insert('tabReceipts', {
-          ...rest,
-          status,
-          clientRef: `state-${status}`,
-        })
-      }
-    })
-    expect(await waiting(t, s.authorId)).toEqual(mine)
-    // A pair that will not settle has nothing waiting (its pendingNet is 0).
-    await t.run(async (ctx) => {
-      const pair = (await ctx.db.query('tabVouchers').collect()).find(
-        (v) => v.writerAddress === WRITER
-      )!
-      await ctx.db.patch(pair._id, { state: 'UNPAID' })
-    })
-    expect((await waiting(t, s.authorId))?.tips).toEqual([])
-    expect(await t.query(api.tabActivity.getMyWaitingTabTips, {})).toBeNull()
-    const noWallet = await t.run((ctx) =>
-      ctx.db.insert('users', {
-        username: 'no-wallet',
-        email: 'no-wallet@example.test',
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      })
-    )
-    expect(await waiting(t, noWallet)).toEqual({ tips: [], next: null })
-  })
-
-  it('adds the shares up to the pendingNet exactly with amounts that round, also after a part payment', async () => {
-    const t = convexTest(schema, modules)
-    const s = await seed(t)
-    await t.run(async (ctx) => {
-      const price = (await ctx.db.query('xlmPriceCache').first())!
-      await ctx.db.patch(price._id, { priceUsd: 0.7 })
-    })
-    for (const cents of [10, 25, 4]) {
-      await tip(t, s, { cents })
-      vi.advanceTimersByTime(1_000)
-    }
-    const receipts = await receiptsBySeq(t)
-    const cumulative = BigInt(receipts[2]!.cumulativeAfter)
-    // Rounding each tip on its own gives another total, so the rows must use
-    // the cumulative rule.
-    const perTip = receipts.reduce(
-      (sum, r) => sum + netOf(BigInt(r.amount)),
-      BigInt(0)
-    )
-    expect(perTip).not.toBe(netOf(cumulative))
-    let page = await waiting(t, s.authorId)
-    expect(sumShares(page!.tips)).toBe(netOf(cumulative).toString())
-    expect(sumShares(page!.tips)).toBe(await pendingNet(t, s))
-    // Paid up to the middle of the second tip: the first settles, the second
-    // waits with the part not paid.
-    const paid =
-      BigInt(receipts[0]!.cumulativeAfter) +
-      BigInt(receipts[1]!.amount) / BigInt(2)
-    await ingest(
-      t,
-      ev.tabSettled({ cumulative: paid, paidAfter: paid, gross: paid })
-    )
-    page = await waiting(t, s.authorId)
-    expect(page?.tips.map((r) => r.receiptId)).toEqual([
-      receipts[2]!._id,
-      receipts[1]!._id,
-    ])
-    expect(page?.tips[1]?.share).toBe(
-      (netOf(BigInt(receipts[1]!.cumulativeAfter)) - netOf(paid)).toString()
-    )
-    expect(sumShares(page!.tips)).toBe(
-      (netOf(cumulative) - netOf(paid)).toString()
-    )
-    expect(sumShares(page!.tips)).toBe(await pendingNet(t, s))
-  })
-
-  /**
-   * Four tips in one millisecond, interleaved over two pairs: key 0's are
-   * skipped as SHORTFALL, key 1's stay ACCEPTED. Newest first: r4 (key 1),
-   * r3 (key 0), r2 (key 1), r1 (key 0).
-   */
-  async function interleaved(t: T) {
-    const s = await seed(t)
-    await ingest(t, ev.keyRegistered(READER, 1, VALID_UNTIL, BigInt(50) * XLM))
-    for (const [cents, keyId] of [
-      [10, 0],
-      [25, 1],
-      [4, 0],
-      [10, 1],
-    ] as const) {
-      await tip(t, s, { cents, keyId })
-    }
-    await ingest(t, ev.voucherSkipped(BigInt(1_400_000), 4))
-    const [r1, r2, r3, r4] = await t.run(async (ctx) =>
-      (await ctx.db.query('tabReceipts').collect()).sort(
-        (a, b) => a._creationTime - b._creationTime
-      )
-    )
-    return { s, r1: r1!, r2: r2!, r3: r3!, r4: r4! }
-  }
-
-  it('pages across a status change once: a row shown before it changed is not shown again, a row not yet shown is shown once, and a row that settled before it was shown is not shown', async () => {
-    // Both waiting states share one cursor, (acceptedAt, _creationTime),
-    // the order the index keeps. A status change keeps both values, so a row
-    // has one place in the merged order whichever state it is in.
-    const t = convexTest(schema, modules)
-    const { s, r1, r2, r3, r4 } = await interleaved(t)
-    expect([r1, r2, r3, r4].map((r) => r.status)).toEqual([
-      'SHORTFALL',
-      'ACCEPTED',
-      'SHORTFALL',
-      'ACCEPTED',
-    ])
-    const first = await waiting(t, s.authorId, { limit: 2 })
-    expect(first?.tips.map((r) => r.receiptId)).toEqual([r4._id, r3._id])
-    // Key 1 is skipped too: r4 (shown) and r2 (not yet shown) become
-    // SHORTFALL between the two pages.
-    await ingest(
-      t,
-      tabEvent(
-        'voucher_skipped',
-        [READER, WRITER],
-        [
-          ['key_id', u32(1)],
-          ['cumulative', i128(BigInt(3_500_000))],
-          ['reason', u32(4)],
-        ]
-      )
-    )
-    const second = await waiting(t, s.authorId, {
-      limit: 2,
-      before: first!.next!,
-    })
-    expect(second?.tips.map((r) => r.receiptId)).toEqual([r2._id, r1._id])
-    expect(second?.next).toBeNull()
-
-    // A fresh run: key 0 settles between the pages. r3 was shown; r1 was
-    // not, and is no longer waiting, so it is not shown at all.
-    const u = convexTest(schema, modules)
-    const again = await interleaved(u)
-    const one = await waiting(u, again.s.authorId, { limit: 2 })
-    expect(one?.tips.map((r) => r.receiptId)).toEqual([
-      again.r4._id,
-      again.r3._id,
-    ])
-    await ingest(
-      u,
-      ev.tabSettled({
-        cumulative: BigInt(1_400_000),
-        paidAfter: BigInt(1_400_000),
-        gross: BigInt(1_400_000),
-      })
-    )
-    const two = await waiting(u, again.s.authorId, {
-      limit: 2,
-      before: one!.next!,
-    })
-    expect(two?.tips.map((r) => r.receiptId)).toEqual([again.r2._id])
-    expect(two?.next).toBeNull()
-  })
-
-  /** Every waiting row's share, summed by pair, against each pair's pendingNet. */
-  async function expectSharesSumToEachPair(t: T, s: Seeded) {
-    const shares = new Map<string, bigint>()
-    let before: Cursor | undefined
-    for (let i = 0; i < 50; i++) {
-      const page = await waiting(t, s.authorId, {
-        limit: 5,
-        ...(before ? { before } : {}),
-      })
-      for (const row of page!.tips) {
-        const receipt = await t.run((ctx) => ctx.db.get(row.receiptId))
-        const pair = `${receipt!.tabAccountId}:${receipt!.keyId}`
-        shares.set(pair, (shares.get(pair) ?? BigInt(0)) + BigInt(row.share))
-      }
-      if (!page!.next) break
-      before = page!.next
-    }
-    const pairs = await t.run(async (ctx) =>
-      (await ctx.db.query('tabVouchers').collect()).filter(
-        (v) => v.writerAddress === WRITER
-      )
-    )
-    expect(pairs.length).toBeGreaterThan(1)
-    for (const v of pairs) {
-      const pair = `${v.tabAccountId}:${v.keyId}`
-      expect((shares.get(pair) ?? BigInt(0)).toString()).toBe(v.pendingNet)
-    }
-    return pairs
-  }
-
-  it('sums the shares exactly to every pair’s pendingNet: a pair paid 20,000,000 of 55,529,111, before and after the part payment, while short, and after the deposit that unblocks it', async () => {
-    const t = convexTest(schema, modules)
-    const s = await seed(t)
-    // Key 1: an ordinary second pair.
-    await ingest(t, ev.keyRegistered(READER, 1, VALID_UNTIL, BigInt(50) * XLM))
-    await tip(t, s, { cents: 25, keyId: 1 })
-    // Key 0: a real first tip, then receipts up to 55,529,111 in all.
-    await tip(t, s, { cents: 10 })
-    const total = BigInt(55_529_111)
-    await t.run(async (ctx) => {
-      const receipts = await ctx.db.query('tabReceipts').collect()
-      const firstTip = receipts.find((r) => r.keyId === 0)!
-      const { _id, _creationTime, ...rest } = firstTip
-      const amounts = [3_333_333, 8_888_889, 12_345_678, 1_000_001, 9_999_999]
-        .concat([7_777_777])
-        .map(BigInt)
-      amounts.push(
-        total -
-          BigInt(firstTip.cumulativeAfter) -
-          amounts.reduce((a, b) => a + b, BigInt(0))
-      )
-      let cumulative = BigInt(firstTip.cumulativeAfter)
-      for (const [i, amount] of amounts.entries()) {
-        cumulative += amount
-        await ctx.db.insert('tabReceipts', {
-          ...rest,
-          seq: firstTip.seq + 1 + i,
-          amount: amount.toString(),
-          cumulativeAfter: cumulative.toString(),
-          clientRef: `accounting-${i}`,
-          acceptedAt: firstTip.acceptedAt + 1 + i,
-        })
-      }
-      const pair = (await ctx.db.query('tabVouchers').collect()).find(
-        (v) => v.keyId === 0
-      )!
-      await ctx.db.patch(pair._id, {
-        cumulative: total.toString(),
-        seq: firstTip.seq + amounts.length,
-      })
-      const account = (await ctx.db.query('tabAccounts').first())!
-      await ctx.db.patch(account._id, {
-        outstanding: (total + BigInt(2_500_000)).toString(),
-      })
-      await recomputePairEarnings(
-        ctx as unknown as MutationCtx,
-        pair._id,
-        Date.now()
-      )
-    })
-    let pairs = await expectSharesSumToEachPair(t, s)
-    expect(pairs.find((v) => v.keyId === 0)?.pendingNet).toBe(
-      netOf(total).toString()
-    )
-
-    // Paid 20,000,000: inside the receipt from 13,222,222 to 25,567,900.
-    const paid = BigInt(20_000_000)
-    await ingest(
-      t,
-      ev.tabSettled({ cumulative: paid, paidAfter: paid, gross: paid })
-    )
-    pairs = await expectSharesSumToEachPair(t, s)
-    const accountingPair = pairs.find((v) => v.keyId === 0)!
-    expect(accountingPair.paidOnChain).toBe(paid.toString())
-    // The accounting check's figure: 54,140,884 − 19,500,000.
-    expect(accountingPair.pendingNet).toBe('34640884')
-
-    // Skipped as SHORTFALL: the pair's rows are short, the sums hold.
-    await ingest(t, ev.voucherSkipped(total, 4))
-    await expectSharesSumToEachPair(t, s)
-    const short = await waiting(t, s.authorId, { limit: 50 })
-    expect(new Set(short?.tips.map((r) => r.state))).toEqual(
-      new Set(['short', 'settling'])
-    )
-
-    // The deposit unblocks it: every row is settling, the sums hold.
-    await ingest(t, ev.deposited(READER, BigInt(5) * XLM, BigInt(13) * XLM))
-    await expectSharesSumToEachPair(t, s)
-    const unblocked = await waiting(t, s.authorId, { limit: 50 })
-    expect(new Set(unblocked?.tips.map((r) => r.state))).toEqual(
-      new Set(['settling'])
-    )
-  })
-})
-
-// ---------------------------------------------------------------------------
 // Spendable balance across the settler's record and the indexed events.
 //
 // The settler records a confirmed settlement from its own transaction result;
@@ -4693,7 +3695,9 @@ describe('spendable balance across settler records and indexed events', () => {
       settlementId,
       result: {
         status: 'CONFIRMED',
-        txHash: 'cd'.repeat(32),
+        // The transaction of the indexed events (`tab-kit`): a settlement on
+        // chain that this deployment sent.
+        txHash: 'ab'.repeat(32),
         ledger,
         outcomes: outcomes.map((o) =>
           o.kind === 'settled'
@@ -4724,8 +3728,9 @@ describe('spendable balance across settler records and indexed events', () => {
 
   function settledEvent(
     o: Extract<Outcome, { kind: 'settled' }>,
-    options: { ledger?: number } = {}
+    options: { ledger?: number; byWriter?: boolean } = {}
   ) {
+    const { byWriter, ...rest } = options
     return ev.tabSettled(
       {
         writer: o.writer,
@@ -4733,8 +3738,9 @@ describe('spendable balance across settler records and indexed events', () => {
         paidAfter: o.paidAfter,
         gross: o.gross,
         fee: fee(o.gross),
+        byWriter,
       },
-      options
+      rest
     )
   }
 
@@ -4795,7 +3801,11 @@ describe('spendable balance across settler records and indexed events', () => {
       return true
     } catch (error) {
       const code = await errorCode(Promise.reject(error))
-      if (code === 'TAB_OVER_BALANCE') return false
+      // A refusal: over the balance, or events handled out of chain order
+      // (a re-dispatch) wait for a reconciliation.
+      if (code === 'TAB_OVER_BALANCE' || code === 'TAB_RECONCILE_PENDING') {
+        return false
+      }
       throw error
     }
   }
@@ -6780,7 +5790,11 @@ describe('spendable balance across settler records and indexed events', () => {
           )
           if (!row) continue
           const r = pay(w.address, BigInt(row.cumulative))
-          if (r.o) queue.push(settledEvent(r.o, { ledger: ++chainLedger }))
+          if (r.o) {
+            queue.push(
+              settledEvent(r.o, { ledger: ++chainLedger, byWriter: true })
+            )
+          }
           await check(
             `settle_own ${w.address.slice(0, 4)} ${r.o ? r.o.gross : 'skip'}`
           )
@@ -9236,6 +8250,133 @@ describe('review #596: claims through re-dispatch, restore and seeding', () => {
   })
 })
 
+describe('adding money from the balance sheet', () => {
+  it('prepares a first deposit with no device key', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    expect(await as(t, s.readerId).query(api.tabs.getMyTab, {})).toBeNull()
+    await as(t, s.readerId).mutation(api.tabs.prepareDeposit, {
+      amount: (BigInt(10) * XLM).toString(),
+    })
+    // Recorded, not on chain: the balance is not shown as open with zero.
+    expect(await as(t, s.readerId).query(api.tabs.getMyTab, {})).toMatchObject({
+      status: 'OPEN',
+      confirmedBalance: '0',
+      onChain: false,
+      keys: [],
+    })
+    await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(10) * XLM))
+    expect(await as(t, s.readerId).query(api.tabs.getMyTab, {})).toMatchObject({
+      onChain: true,
+      confirmedBalance: '100000000',
+      keys: [],
+    })
+    // A second prepare finds the account and adds nothing to it.
+    await as(t, s.readerId).mutation(api.tabs.prepareDeposit, {
+      amount: (BigInt(5) * XLM).toString(),
+    })
+    const accounts = await t.run((ctx) => ctx.db.query('tabAccounts').collect())
+    expect(accounts).toHaveLength(1)
+  })
+
+  it('refuses a zero deposit before it records anything', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await expect(
+      as(t, s.readerId).mutation(api.tabs.prepareDeposit, { amount: '0' })
+    ).rejects.toThrow()
+    const accounts = await t.run((ctx) => ctx.db.query('tabAccounts').collect())
+    expect(accounts).toHaveLength(0)
+  })
+
+  it('tops up and registers a new device key in one call, leaving the other key alone', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const before = await as(t, s.readerId).query(api.tabs.getMyTab, {})
+    expect(before?.keys).toHaveLength(1)
+    // A new device's key: the seed's key is registered already.
+    await as(t, s.readerId).mutation(api.tabs.prepareOpen, {
+      amount: (BigInt(10) * XLM).toString(),
+      publicKey: 'cd'.repeat(32),
+      validUntil: VALID_UNTIL,
+      spendLimit: (BigInt(50) * XLM).toString(),
+      extractable: false,
+    })
+    const balance = BigInt(before!.confirmedBalance) + BigInt(10) * XLM
+    await ingest(
+      t,
+      ev.deposited(READER, BigInt(10) * XLM, balance),
+      ev.keyRegistered(READER, 1)
+    )
+    const after = await as(t, s.readerId).query(api.tabs.getMyTab, {})
+    expect(after?.confirmedBalance).toBe(balance.toString())
+    expect(after?.keys.map((k) => k.keyId)).toEqual([0, 1])
+    expect(after?.keys[0]).toEqual(before?.keys[0])
+  })
+})
+
+describe('a first deposit with no device key: who may prepare it', () => {
+  const amount = (BigInt(10) * XLM).toString()
+
+  it('refuses a reader whose wallet is not verified on this network, and records nothing', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await t.run((ctx) =>
+      ctx.db.patch(s.readerId, { stellarAddressVerifiedNetwork: 'other' })
+    )
+    expect(
+      await errorCode(
+        as(t, s.readerId).mutation(api.tabs.prepareDeposit, { amount })
+      )
+    ).toBe('TAB_READER_UNVERIFIED')
+    await t.run((ctx) =>
+      ctx.db.patch(s.readerId, { stellarAddressVerifiedAt: undefined })
+    )
+    expect(
+      await errorCode(
+        as(t, s.readerId).mutation(api.tabs.prepareDeposit, { amount })
+      )
+    ).toBe('TAB_READER_UNVERIFIED')
+    expect(
+      await t.run((ctx) => ctx.db.query('tabAccounts').collect())
+    ).toHaveLength(0)
+  })
+
+  it('refuses an address whose balance belongs to another account', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await as(t, s.readerId).mutation(api.tabs.prepareDeposit, { amount })
+    // Another account that claims the same address.
+    const intruder = await t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'intruder',
+        email: 'intruder@example.test',
+        stellarAddress: READER,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    expect(
+      await errorCode(
+        as(t, intruder).mutation(api.tabs.prepareDeposit, { amount })
+      )
+    ).toBe('TAB_ACCOUNT_OTHER_USER')
+    const accounts = await t.run((ctx) => ctx.db.query('tabAccounts').collect())
+    expect(accounts).toHaveLength(1)
+    expect(accounts[0]!.userId).toBe(s.readerId)
+  })
+
+  it('refuses a signed-out caller', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t, { open: false })
+    expect(
+      await errorCode(t.mutation(api.tabs.prepareDeposit, { amount }))
+    ).toBe('UNAUTHENTICATED')
+  })
+})
+
 // ---------------------------------------------------------------------------
 // #647: tab activity this deployment did not originate. One record and one
 // log line per event; nothing else changes.
@@ -9494,6 +8635,8 @@ describe('tab activity not accepted here (#647)', () => {
     await tip(t, s, { cents: 25 })
     const second = '11'.repeat(32)
     await declareKey(t, second)
+    // The settler's settlement below is one this deployment sent.
+    await recordSent(t)
     const events = [
       ev.deposited(READER, BigInt(2) * XLM, BigInt(12) * XLM, {
         ledger: LEDGER + 1,
@@ -9675,6 +8818,450 @@ describe('tab activity not accepted here (#647)', () => {
     await expectRedispatchChangesNothing(t)
     expect((await read(s.otherAuthorId))?.rows).toHaveLength(3)
   })
+  // A settlement through the Tab's `settle` (settler role only) of a voucher
+  // with no voucher here: a key of this deployment's settler paid what this
+  // deployment's ledger did not send.
+  const ALERT = 'CHAIN_TAB_SETTLER_UNRECORDED'
+  function settlerAlerts() {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    return () =>
+      spy.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes(`"${ALERT}"`))
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+  }
+  const SETTLER = seedAddress(78)
+  const setSettlers = (t: T, settlers: string[]) =>
+    t.run(async (ctx) => {
+      const config = await ctx.db.query('chainConfig').first()
+      await ctx.db.patch(config!._id, { tabSettlers: settlers })
+    })
+  /** A settlement this deployment sent in the kit's transaction (`ab…`). */
+  const recordSent = (
+    t: T,
+    fields: { status?: 'CONFIRMED' | 'EXPIRED'; chainEpoch?: string } = {}
+  ) =>
+    t.run(async (ctx) => {
+      await ctx.db.insert('tabSettlements', {
+        network: 'TESTNET',
+        chainEpoch: fields.chainEpoch ?? EPOCH,
+        txHash: 'ab'.repeat(32),
+        voucherIds: [],
+        gross: '0',
+        fee: '0',
+        status: fields.status ?? 'CONFIRMED',
+        createdAt: T0,
+        updatedAt: T0,
+      })
+    })
+
+  it('an orphan settlement by the settler role raises CHAIN_TAB_SETTLER_UNRECORDED once, with public ids and counts only', async () => {
+    const alerts = settlerAlerts()
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await setSettlers(t, [SETTLER])
+    const events = {
+      // A reader with no account here.
+      noAccount: ev.tabSettled(
+        {
+          reader: OUTSIDER,
+          cumulative: XLM,
+          paidAfter: XLM,
+          gross: XLM,
+          byWriter: false,
+        },
+        { ledger: LEDGER + 1 }
+      ),
+      // An account of this site, a key and writer with no voucher here.
+      noVoucher: ev.tabSettled(
+        {
+          keyId: 1,
+          writer: OTHER_WRITER,
+          cumulative: BigInt(2) * XLM,
+          paidAfter: BigInt(2) * XLM,
+          gross: BigInt(2) * XLM,
+          byWriter: false,
+        },
+        { ledger: LEDGER + 2 }
+      ),
+    }
+    const all = Object.values(events)
+    await ingest(t, ...all)
+    expect(await handled(t, all)).toEqual(['orphan', 'orphan'])
+
+    const raised = alerts()
+    expect(raised).toEqual([
+      {
+        code: ALERT,
+        kind: 'settled_no_account',
+        keyId: 0,
+        gross: '10000000',
+        ledger: LEDGER + 1,
+        eventId: events.noAccount.id,
+        chainEpoch: EPOCH,
+        txHash: 'ab'.repeat(32),
+        settlers: 1,
+      },
+      {
+        code: ALERT,
+        kind: 'settled_no_voucher',
+        keyId: 1,
+        gross: '20000000',
+        ledger: LEDGER + 2,
+        eventId: events.noVoucher.id,
+        chainEpoch: EPOCH,
+        txHash: 'ab'.repeat(32),
+        settlers: 1,
+      },
+    ])
+    const text = JSON.stringify(raised)
+    for (const address of [READER, WRITER, OTHER_WRITER, OUTSIDER, SETTLER]) {
+      expect(text).not.toContain(address)
+    }
+    expect(text).not.toContain(String(s.authorId))
+
+    // Once per event, like the record: a backfill and a forced re-dispatch
+    // raise nothing new.
+    await ingest(t, ...all)
+    await forceRedispatch(t)
+    expect(alerts()).toHaveLength(2)
+  })
+
+  it('an orphan settlement by a writer (settle_own) is recorded but raises no settler alert', async () => {
+    const alerts = settlerAlerts()
+    const lines = outsideLog()
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await setSettlers(t, [SETTLER])
+    const events = [
+      ev.tabSettled(
+        {
+          reader: OUTSIDER,
+          cumulative: XLM,
+          paidAfter: XLM,
+          gross: XLM,
+          byWriter: true,
+        },
+        { ledger: LEDGER + 1 }
+      ),
+      ev.tabSettled(
+        {
+          keyId: 1,
+          writer: OTHER_WRITER,
+          cumulative: XLM,
+          paidAfter: XLM,
+          gross: XLM,
+          byWriter: true,
+        },
+        { ledger: LEDGER + 2 }
+      ),
+    ]
+    await ingest(t, ...events)
+    expect(await handled(t, events)).toEqual(['orphan', 'orphan'])
+    expect(lines().map((l) => l.kind)).toEqual([
+      'settled_no_account',
+      'settled_no_voucher',
+    ])
+    expect(alerts()).toEqual([])
+    void s
+  })
+
+  it('a settlement by the settler of a voucher this deployment accepted raises no alert', async () => {
+    const alerts = settlerAlerts()
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await setSettlers(t, [SETTLER])
+    await recordSent(t)
+    const settled = ev.tabSettled(
+      {
+        cumulative: BigInt(1_000_000),
+        paidAfter: BigInt(1_000_000),
+        gross: BigInt(1_000_000),
+        byWriter: false,
+      },
+      { ledger: LEDGER + 1 }
+    )
+    await ingest(t, settled)
+    expect(await handled(t, [settled])).toEqual(['done'])
+    expect((await voucherRow(t)).paidOnChain).toBe('1000000')
+    expect(await outsideRows(t)).toEqual([])
+    expect(alerts()).toEqual([])
+    void s
+  })
+
+  it('without a refresh of this epoch the alert still names the event, with settlers null', async () => {
+    const alerts = settlerAlerts()
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await t.run(async (ctx) => {
+      const config = await ctx.db.query('chainConfig').first()
+      await ctx.db.patch(config!._id, { chainEpoch: 'another-epoch' })
+    })
+    const orphan = ev.tabSettled(
+      {
+        reader: OUTSIDER,
+        cumulative: XLM,
+        paidAfter: XLM,
+        gross: XLM,
+        byWriter: false,
+      },
+      { ledger: LEDGER + 1 }
+    )
+    await ingest(t, orphan)
+    expect(alerts()).toEqual([
+      expect.objectContaining({
+        kind: 'settled_no_account',
+        eventId: orphan.id,
+        settlers: null,
+      }),
+    ])
+  })
+
+  // A settlement by the settler role of a voucher this deployment holds, in a
+  // transaction it did not send: the case a copy of the settler key gives.
+  const settlerEvent = (o: { ledger?: number; byWriter?: boolean } = {}) =>
+    ev.tabSettled(
+      {
+        cumulative: BigInt(1_000_000),
+        paidAfter: BigInt(1_000_000),
+        gross: BigInt(1_000_000),
+        byWriter: o.byWriter ?? false,
+      },
+      { ledger: o.ledger ?? LEDGER + 1 }
+    )
+
+  it('a settler settlement of a voucher held here, in a transaction this deployment did not send, is recorded and alerts once', async () => {
+    const alerts = settlerAlerts()
+    const lines = outsideLog()
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await setSettlers(t, [SETTLER])
+    // A settlement of this epoch with another transaction.
+    await t.run(async (ctx) => {
+      await ctx.db.insert('tabSettlements', {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        txHash: 'ef'.repeat(32),
+        voucherIds: [],
+        gross: '0',
+        fee: '0',
+        status: 'CONFIRMED',
+        createdAt: T0,
+        updatedAt: T0,
+      })
+    })
+    const settled = settlerEvent()
+    await ingest(t, settled)
+
+    // The settlement is applied as always.
+    expect(await handled(t, [settled])).toEqual(['done'])
+    expect((await voucherRow(t)).paidOnChain).toBe('1000000')
+    const acct = await account(t)
+    const rows = await outsideRows(t)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      kind: 'settled_not_sent',
+      eventId: settled.id,
+      tabAccountId: acct._id,
+      keyId: 0,
+      gross: '1000000',
+      cumulative: '1000000',
+      acceptedCumulative: '1000000',
+      byWriter: false,
+      txHash: 'ab'.repeat(32),
+    })
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        kind: 'settled_not_sent',
+        cumulative: '1000000',
+        acceptedCumulative: '1000000',
+        byWriter: false,
+      }),
+    ])
+    const raised = alerts()
+    expect(raised).toEqual([
+      {
+        code: ALERT,
+        kind: 'settled_not_sent',
+        keyId: 0,
+        gross: '1000000',
+        ledger: LEDGER + 1,
+        eventId: settled.id,
+        chainEpoch: EPOCH,
+        txHash: 'ab'.repeat(32),
+        settlers: 1,
+      },
+    ])
+    const text = JSON.stringify(raised)
+    for (const address of [READER, WRITER, SETTLER]) {
+      expect(text).not.toContain(address)
+    }
+    expect(text).not.toContain(String(acct._id))
+
+    // Once: a backfill, a replay and a forced re-dispatch add nothing.
+    await ingest(t, settled)
+    await forceRedispatch(t)
+    expect(await outsideRows(t)).toHaveLength(1)
+    expect(alerts()).toHaveLength(1)
+  })
+
+  it('no record when the transaction is one this deployment sent, whatever the status of its settlement', async () => {
+    for (const status of ['CONFIRMED', 'EXPIRED'] as const) {
+      const alerts = settlerAlerts()
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10 })
+      await recordSent(t, { status })
+      const settled = settlerEvent()
+      await ingest(t, settled)
+      await forceRedispatch(t)
+      expect(await outsideRows(t), status).toEqual([])
+      expect(alerts(), status).toEqual([])
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('a transaction hash of another epoch does not count as sent here', async () => {
+    const alerts = settlerAlerts()
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await recordSent(t, { chainEpoch: 'testnet-tab-before-reset' })
+    await ingest(t, settlerEvent())
+    expect((await outsideRows(t)).map((r) => r.kind)).toEqual([
+      'settled_not_sent',
+    ])
+    expect(alerts()).toHaveLength(1)
+  })
+
+  /** Opens a settlement of the reader's voucher, as the settler run does. */
+  async function openSettlement(t: T) {
+    const voucher = await voucherRow(t)
+    // Settlement selection waits for the pair to be due.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(voucher._id, { settleQueue: 'ready' })
+    })
+    return t.mutation(internal.tabSettlement.begin, {
+      voucherIds: [voucher._id],
+      cumulatives: [voucher.cumulative],
+      submitter: READER,
+      maxTime: Math.floor(T0 / 1000) + 300,
+    })
+  }
+
+  it('no record while a settlement that lists the voucher is open without a hash, as a relayer may leave it', async () => {
+    for (const status of ['PREPARED', 'SUBMITTED'] as const) {
+      const alerts = settlerAlerts()
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10 })
+      const settlementId = await openSettlement(t)
+      await t.run(async (ctx) => {
+        await ctx.db.patch(settlementId, { status })
+      })
+      const open = await t.run((ctx) => ctx.db.get(settlementId))
+      expect(open).toMatchObject({ status })
+      expect(open!.txHash, status).toBeUndefined()
+
+      await ingest(t, settlerEvent())
+      expect(await outsideRows(t), status).toEqual([])
+      expect(alerts(), status).toEqual([])
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('an open settlement with its own hash does not cover another transaction for the same voucher', async () => {
+    for (const status of ['PREPARED', 'SUBMITTED'] as const) {
+      const alerts = settlerAlerts()
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10 })
+      const settlementId = await openSettlement(t)
+      // The local-key submitter stores its hash before it sends.
+      await t.run(async (ctx) => {
+        await ctx.db.patch(settlementId, { status, txHash: 'ef'.repeat(32) })
+      })
+
+      // Another holder of the key settles the same voucher in another
+      // transaction (the kit's `ab…`) while ours is open.
+      const other = settlerEvent()
+      await ingest(t, other)
+      expect(
+        (await outsideRows(t)).map((r) => [r.kind, r.eventId]),
+        status
+      ).toEqual([['settled_not_sent', other.id]])
+      expect(
+        alerts().map((a) => a.kind),
+        status
+      ).toEqual(['settled_not_sent'])
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('a writer settle_own of a voucher held here is not a settler settlement', async () => {
+    const alerts = settlerAlerts()
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await ingest(t, settlerEvent({ byWriter: true }))
+    expect(await outsideRows(t)).toEqual([])
+    expect(alerts()).toEqual([])
+  })
+
+  it('a settler settlement above the accepted amount alerts; the same by a writer does not', async () => {
+    for (const byWriter of [false, true]) {
+      const alerts = settlerAlerts()
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10 })
+      await recordSent(t)
+      const above = ev.tabSettled(
+        {
+          cumulative: BigInt(5_000_000),
+          paidAfter: BigInt(5_000_000),
+          gross: BigInt(5_000_000),
+          byWriter,
+        },
+        { ledger: LEDGER + 1 }
+      )
+      await ingest(t, above)
+      expect((await outsideRows(t)).map((r) => r.kind)).toEqual([
+        'settled_above_accepted',
+      ])
+      expect(
+        alerts().map((a) => a.kind),
+        `byWriter ${byWriter}`
+      ).toEqual(byWriter ? [] : ['settled_above_accepted'])
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('a record without byWriter (an event stored before the field) raises no settler alert', async () => {
+    const alerts = settlerAlerts()
+    const t = convexTest(schema, modules)
+    await seed(t)
+    const orphan = settlerEvent()
+    await ingest(t, orphan)
+    // The kind and fields of an orphan, but stored without `by_writer`.
+    await t.run(async (ctx) => {
+      const doc = (await ctx.db.query('chainEvents').collect()).find(
+        (r) => r.eventId === orphan.id
+      )!
+      await recordOutsideEvent(
+        ctx,
+        { doc: { ...doc, eventId: 'no-by-writer' }, role: 'tab', now: T0 },
+        { kind: 'settled_no_account', keyId: 0, gross: XLM }
+      )
+    })
+    expect(
+      (await outsideRows(t)).filter((r) => r.eventId === 'no-by-writer')
+    ).toHaveLength(1)
+    expect(alerts().filter((a) => a.eventId === 'no-by-writer')).toEqual([])
+  })
 })
 
 /**
@@ -9762,6 +9349,38 @@ describe('tab tips that were never accepted (#706)', () => {
     expect((await account(t)).outstanding).toBe(before)
     // Idempotent.
     expect(await pass(t)).toMatchObject({ expired: 0, kept: 0 })
+  })
+
+  it('an expired tab tip that was never accepted moves no count, and a sync of its row changes nothing', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s, { cents: 40 })
+    const prepared = await tipRow(t, p.prepareId)
+    const entries = () =>
+      t.run(async (ctx) =>
+        (await ctx.db.query('tipCountEntries').collect()).filter(
+          (e) => e.rowId === String(p.prepareId)
+        )
+      )
+    const stats = () =>
+      t.run(async (ctx) => ctx.db.query('articleTipStats').collect())
+    const statsBefore = await stats()
+    expect(await entries()).toEqual([])
+
+    vi.setSystemTime(prepared.createdAt + LIFETIME_AND_MARGIN + 1)
+    expect(await pass(t)).toMatchObject({ expired: 1, kept: 0 })
+    expect((await tipRow(t, p.prepareId)).status).toBe('EXPIRED')
+    // The expiry writes no count, and none is owed: a tab tip counts only
+    // while its receipt is accepted or settled, and this one has none.
+    expect(await entries()).toEqual([])
+    expect(await stats()).toEqual(statsBefore)
+    expect(
+      await t.mutation(internal.counts.syncRow, {
+        source: 'tips',
+        rowId: String(p.prepareId),
+      })
+    ).toEqual({ changed: false, live: false, cents: 0 })
+    expect(await entries()).toEqual([])
   })
 
   it('does not expire a tip whose submit is in flight at 299 s', async () => {

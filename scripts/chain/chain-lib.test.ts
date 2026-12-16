@@ -320,6 +320,27 @@ describe('RPC client', () => {
     expect(fetch.calls[0]!.params).toEqual({ hash: HASH })
   })
 
+  it('marks missing transaction events only when requested', async () => {
+    const { events: _events, ...response } = successResponse(HASH, [])
+    const rpc = createRpcClient({
+      url: 'https://rpc.example',
+      fetch: fakeRpcFetch(() => response),
+    })
+
+    const tolerant = await rpc.getTransaction(HASH, {
+      allowIncompleteEvents: true,
+    })
+    expect(tolerant).toMatchObject({
+      status: 'SUCCESS',
+      contractEventsXdr: [],
+      contractEventsIncomplete: true,
+    })
+
+    const strict = await rpc.getTransaction(HASH)
+    expect(strict).toMatchObject({ status: 'SUCCESS', contractEventsXdr: [] })
+    expect(strict).not.toHaveProperty('contractEventsIncomplete')
+  })
+
   it('classifies network, HTTP and JSON-RPC failures', async () => {
     const cases: Array<[unknown, string]> = [
       [new Error('socket hang up'), 'transient'],

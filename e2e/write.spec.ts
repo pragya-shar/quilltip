@@ -1,0 +1,6527 @@
+import {
+  expect,
+  test,
+  type BrowserContext,
+  type Locator,
+  type Page,
+} from '@playwright/test'
+import {
+  auditControlContrast,
+  auditHitAreas,
+  auditTextContrast,
+  horizontalOverflow,
+} from './helpers/systemAudit'
+import { passkeysOffered } from './helpers/webAuthn'
+import { WRITER } from './fixtures/write/fake-stellar'
+import { useWideType } from './fixtures/write/wide-type'
+import {
+  GOAL,
+  desk,
+  index,
+  record,
+  type DeskStatus,
+  type MintProgress,
+} from './fixtures/write/collectible'
+
+// Write on the fixture account (e2e/fixtures/write). The rule above every
+// other: a writer's words are never lost. Each fault journey ends with the
+// exact words typed, read back from where they must be.
+
+// The fixture's port: WRITE_FIXTURE_PORT, as the server reads it.
+const BASE = `http://127.0.0.1:${process.env.WRITE_FIXTURE_PORT ?? 4300}`
+
+type Node = { type?: string; text?: string; content?: Node[] }
+type Article = {
+  _id: string
+  title: string
+  content: Node
+  published: boolean
+  authorId: string
+  arweaveStatus?: string
+}
+
+/** The words of a stored document, one line per block. */
+function words(doc: Node | undefined): string {
+  if (!doc) return ''
+  const blocks: string[] = []
+  const inline = (n: Node): string =>
+    n.type === 'text' ? (n.text ?? '') : (n.content ?? []).map(inline).join('')
+  for (const block of doc.content ?? []) blocks.push(inline(block))
+  return blocks.join('\n').trim()
+}
+
+let run = ''
+test.beforeEach(async ({ context }, info) => {
+  run = `${info.project.name}-${info.testId}-${Date.now()}`
+  await context.addCookies([{ name: 'qt_run', value: run, url: BASE }])
+})
+
+const signIn = (context: BrowserContext, user: string) =>
+  context.addCookies([{ name: 'qt_user', value: user, url: BASE }])
+
+async function control(path: string) {
+  const join = path.includes('?') ? '&' : '?'
+  await fetch(`${BASE}${path}${join}run=${encodeURIComponent(run)}`)
+}
+
+async function account(): Promise<{
+  articles: Article[]
+  calls: { name: string; args: { id?: string } }[]
+}> {
+  return (await fetch(`${BASE}/__state?run=${encodeURIComponent(run)}`)).json()
+}
+
+const body = (page: Page) => page.getByRole('textbox', { name: 'Article' })
+
+/** A client navigation under the open sheets: the shell closes them. */
+const moveTo = (page: Page, path: string) =>
+  page.evaluate((to) => {
+    history.pushState({}, '', to)
+    dispatchEvent(new PopStateEvent('popstate'))
+  }, path)
+
+/** A control's box once it has held still for two frames in a row: a
+ * sheet that is still settling moves it by under a pixel. */
+async function settledBox(locator: Locator) {
+  let last = await locator.boundingBox()
+  for (let i = 0; i < 50; i++) {
+    await locator
+      .page()
+      .evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done))
+          )
+      )
+    const next = await locator.boundingBox()
+    if (
+      last &&
+      next &&
+      last.x === next.x &&
+      last.y === next.y &&
+      last.width === next.width &&
+      last.height === next.height
+    )
+      return next
+    last = next
+  }
+  return last
+}
+
+/** The middle of a control, where a finger taps it twice. */
+async function centre(locator: Locator) {
+  const box = (await locator.boundingBox())!
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+}
+
+/** From now on, counts the pointer presses that reach the page (one held
+ * by a press guard never does). */
+const countPresses = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as { __presses: number }
+    w.__presses = 0
+    document.addEventListener('click', (event) => {
+      if (event.detail !== 0) w.__presses += 1
+    })
+  })
+const presses = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __presses: number }).__presses)
+
+/** Resolves on the frame the page changes, so the next tap follows the
+ * change as a finger's second tap would. */
+const changed = (page: Page, test: string) =>
+  page.waitForFunction(test, null, { polling: 'raf' })
+
+/**
+ * Waits for a selector to have matched at some moment from now on, even
+ * briefly: the watch starts before the action that brings it, so a state
+ * that comes and goes (a closing sheet) is never missed on a slow machine.
+ */
+async function watchFor(page: Page, selector: string) {
+  await page.evaluate((selector) => {
+    const w = window as unknown as { __seenNow?: boolean }
+    w.__seenNow = !!document.querySelector(selector)
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(selector)) {
+        w.__seenNow = true
+        observer.disconnect()
+      }
+    })
+    observer.observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+    })
+  }, selector)
+  return () =>
+    page.waitForFunction(
+      () => (window as unknown as { __seenNow?: boolean }).__seenNow === true
+    )
+}
+
+/** Waits out Write's press guard: when a sheet opens or changes on the
+ * heels of a press, a pointer press on it does nothing until 400 ms after
+ * that press, and for at least 100 ms after the change (a finger's second
+ * tap). A deliberate tap comes later; so do the tests'. */
+const settle = (page: Page) => page.waitForTimeout(450)
+
+/** A deliberate tap on a sheet's control: once it is shown and the sheet
+ * has settled. */
+async function press(page: Page, target: Locator) {
+  await expect(target).toBeVisible()
+  await settle(page)
+  await target.click()
+}
+/**
+ * When the editor takes focus, ProseMirror checks 20 ms later whether the
+ * page's selection is the one it stored, and writes its own back if not
+ * (prosemirror-view, `handlers.focus`). A selection made by keys inside
+ * that window is undone: a probe that clicked, typed and selected at once
+ * lost the selection in 6 of 8 runs in Chromium at 768, and in 0 of 8 with
+ * this wait. A writer cannot click and select that fast; a test can. A
+ * page timer queued after the focus with a longer delay runs after that
+ * check, on any machine.
+ */
+const afterFocusCheck = (page: Page) =>
+  page.evaluate(() => new Promise<void>((done) => setTimeout(done, 25)))
+/**
+ * Presses a shortcut with the editor's Mod key: Meta where the page's
+ * platform is Apple's, Control elsewhere, as ProseMirror reads it
+ * (prosemirror-keymap). Playwright's ControlOrMeta follows the machine that
+ * runs the test instead, which differs from the browser's when the browser
+ * runs elsewhere.
+ */
+async function pressMod(page: Page, key: string) {
+  const apple = await page.evaluate(() =>
+    /Mac|iP(hone|[oa]d)/.test(navigator.platform)
+  )
+  await page.keyboard.press(`${apple ? 'Meta' : 'Control'}+${key}`)
+}
+/**
+ * Selects every word of the body as a pointer or the system's Select All
+ * does: a page selection the editor reads. Not by Mod-A, which WebKit on
+ * Linux (Safari's identity, Linux keys) takes as "to the line's start", a
+ * pairing no device has.
+ *
+ * It first waits out the check the editor makes 20 ms after it gains focus
+ * (prosemirror-view): a page selection the editor has not read by then is
+ * put back to the editor's own. A test clicks, types and selects by script
+ * within that time, and lost the selection to the caret; a person's
+ * selection comes later, and one made with a pointer the editor reads as
+ * it is made.
+ */
+async function selectAllWords(page: Page) {
+  await body(page).evaluate(() => new Promise((done) => setTimeout(done, 25)))
+  await body(page).selectText()
+}
+const title = (page: Page) => page.getByLabel('Title')
+const status = (page: Page) => page.locator('.qt-write__status-text')
+
+async function startDraft(page: Page) {
+  await page.goto('/write/new')
+  await expect(body(page)).toBeVisible()
+  await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/)
+}
+
+async function typeInBody(page: Page, text: string) {
+  await body(page).click()
+  await page.keyboard.type(text)
+}
+
+test.describe('fault journeys', () => {
+  test('1. type, reload within 100 ms: the words are back', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    const typed = 'The kettle knows before I do.'
+    await typeInBody(page, typed)
+    await page.waitForTimeout(50)
+    await page.reload()
+    await expect(body(page)).toHaveText(typed)
+  })
+
+  test('2. type, close the page without beforeunload, reopen: the words are back', async ({
+    context,
+  }) => {
+    const page = await context.newPage()
+    await startDraft(page)
+    const typed = 'Closed without asking.'
+    await typeInBody(page, typed)
+    // Past the device delay, as the rule promises.
+    await page.waitForTimeout(400)
+    const at = page.url()
+    await page.close({ runBeforeUnload: false })
+    const again = await context.newPage()
+    await again.goto(at)
+    await expect(body(again)).toHaveText(typed)
+  })
+
+  test('3. offline for 60 s while typing, then back: the account has the editor’s words', async ({
+    context,
+    page,
+  }) => {
+    test.setTimeout(150_000)
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('Offline')
+    await typeInBody(page, 'Before the train. ')
+    await expect(status(page)).toHaveText('Saved')
+    await context.setOffline(true)
+    await page.keyboard.type('In the tunnel. ')
+    await expect(status(page)).toHaveText('On this device')
+    await expect(
+      page
+        .locator('.qt-write__notices')
+        .getByText(/^Saved on this device\. Not yet saved to your account\./)
+    ).toBeVisible()
+    await page.waitForTimeout(30_000)
+    await page.keyboard.type('Still under.')
+    await page.waitForTimeout(30_000)
+    await context.setOffline(false)
+    await expect(status(page)).toHaveText('Saved', { timeout: 40_000 })
+    const typed = 'Before the train. In the tunnel. Still under.'
+    await expect(body(page)).toHaveText(typed)
+    const { articles } = await account()
+    expect(articles).toHaveLength(1)
+    expect(words(articles[0]!.content)).toBe(typed)
+  })
+
+  test('4. the account fails for 30 s: saved on this device, then saved', async ({
+    context,
+    page,
+  }) => {
+    test.setTimeout(120_000)
+    await signIn(context, 'u1')
+    await control('/__fail?name=write:saveDraft&on=1')
+    await startDraft(page)
+    const typed = 'Kept here while the account is down.'
+    await title(page).fill('Failing')
+    await typeInBody(page, typed)
+    await expect(status(page)).toHaveText('On this device')
+    await page.waitForTimeout(30_000)
+    await control('/__fail?name=write:saveDraft&on=0')
+    await expect(status(page)).toHaveText('Saved', { timeout: 40_000 })
+    const { articles } = await account()
+    expect(articles).toHaveLength(1)
+    expect(words(articles[0]!.content)).toBe(typed)
+  })
+
+  test('5. a save slower than the time limit, then answered: one article', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    // The suite's limit is 3 s; the account answers after 6 s.
+    await control('/__delay?name=write:saveDraft&ms=6000')
+    await startDraft(page)
+    await title(page).fill('Slow')
+    const typed = 'Slow but sure.'
+    await typeInBody(page, typed)
+    await expect(status(page)).toHaveText('On this device', { timeout: 10_000 })
+    await expect(status(page)).toHaveText('Saved', { timeout: 20_000 })
+    const { articles, calls } = await account()
+    expect(articles).toHaveLength(1)
+    const creates = calls.filter(
+      (c) => c.name === 'write:saveDraft' && !c.args.id
+    )
+    expect(creates).toHaveLength(1)
+    expect(words(articles[0]!.content)).toBe(typed)
+    await expect(page).toHaveURL(new RegExp(`/write/${articles[0]!._id}$`))
+  })
+
+  test('6. two devices typing in one draft: nothing overwritten, both on the desk', async ({
+    browser,
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('Shared')
+    await typeInBody(page, 'Start.')
+    await expect(status(page)).toHaveText('Saved')
+    const id = page.url().split('/').pop()!
+    const other = await browser.newContext()
+    await other.addCookies([
+      { name: 'qt_run', value: run, url: BASE },
+      { name: 'qt_user', value: 'u1', url: BASE },
+    ])
+    const second = await other.newPage()
+    await second.goto(`/write/${id}`)
+    await expect(body(second)).toHaveText('Start.')
+    await body(page).click()
+    await page.keyboard.press('End')
+    await page.keyboard.type(' From the phone.')
+    await body(second).click()
+    await second.keyboard.press('End')
+    await second.keyboard.type(' From the laptop.')
+    await expect
+      .poll(async () => (await account()).articles.length, { timeout: 15_000 })
+      .toBe(2)
+    // One of the two says what happened.
+    await expect
+      .poll(
+        async () =>
+          (await page.getByText('Both versions are kept').count()) +
+          (await second.getByText('Both versions are kept').count())
+      )
+      .toBe(1)
+    await expect
+      .poll(
+        async () =>
+          (await account()).articles.map((a) => words(a.content)).sort(),
+        { timeout: 15_000 }
+      )
+      .toEqual(['Start. From the laptop.', 'Start. From the phone.'])
+    await page.goto('/write')
+    await expect(page.getByText('Shared (this device)')).toBeVisible()
+    await other.close()
+  })
+
+  test('7. a 900 KB paste: kept on this device, not sent, and the reason said', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('Big')
+    await body(page).click()
+    const big = 'word '.repeat(180_000).trim()
+    await page.evaluate((text) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', text)
+      document.querySelector('.ProseMirror')!.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    }, big)
+    await expect(status(page)).toHaveText('On this device', { timeout: 15_000 })
+    await expect(
+      page.getByText(/too large to save to your account/)
+    ).toBeVisible()
+    const { calls } = await account()
+    expect(calls.filter((c) => c.name === 'write:saveDraft')).toHaveLength(0)
+    // Read it says why a reader could not be shown it. The paste left the
+    // page at the end of the words, the top bar slid away: a scroll up
+    // brings it back, as for a writer.
+    const readIt = page.getByRole('button', { name: 'Read it' })
+    await page.mouse.move(180, 400)
+    await page.mouse.wheel(0, -600)
+    await expect(readIt).toBeInViewport()
+    await readIt.click()
+    await expect(
+      page.getByText(/Readers could not be shown this draft/)
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Edit' }).click()
+    await page.reload()
+    // Opening 900 KB from this device takes 4 to 6 s on a busy machine
+    // (measured); the words must come back, all of them.
+    await expect(body(page)).toContainText('word word word', {
+      timeout: 15_000,
+    })
+    const length = await body(page).evaluate((el) => el.textContent!.length)
+    expect(length).toBe(big.length)
+  })
+
+  test('8. signed out: write, reload, sign in, add to the account; nothing published', async ({
+    context,
+    page,
+  }) => {
+    await startDraft(page)
+    await expect(status(page)).toHaveText('New draft')
+    await title(page).fill('Morning')
+    const typed = 'Written before signing in.'
+    await typeInBody(page, typed)
+    await expect(status(page)).toHaveText('On this device')
+    await page.reload()
+    await expect(body(page)).toHaveText(typed)
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await expect(page.getByText('1 draft on this device')).toBeVisible()
+    // Offered to whoever signs in next, labelled as written signed out.
+    await expect(page.getByText('Written signed out')).toBeVisible()
+    expect((await account()).articles).toHaveLength(0)
+    await page.getByRole('button', { name: 'Add to your account' }).click()
+    await expect.poll(async () => (await account()).articles.length).toBe(1)
+    const { articles, calls } = await account()
+    expect(words(articles[0]!.content)).toBe(typed)
+    expect(articles[0]!.published).toBe(false)
+    expect(calls.some((c) => c.name === 'write:publish')).toBe(false)
+  })
+
+  test('9. sign out with unsaved words; another writer does not see them; the first does', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__fail?name=write:saveDraft&on=1')
+    await startDraft(page)
+    await title(page).fill('Private words')
+    const typed = 'Not yet in the account.'
+    await typeInBody(page, typed)
+    await expect(status(page)).toHaveText('On this device')
+    await page.goto('/write')
+    await expect(page.getByText('Private words')).toBeVisible()
+    await page.evaluate(() =>
+      (
+        window as unknown as { __fixtureSignIn: (u: string | null) => void }
+      ).__fixtureSignIn(null)
+    )
+    await page.waitForTimeout(500)
+    await signIn(context, 'u2')
+    await page.goto('/write')
+    await expect(
+      page.getByText('Write something worth a dollar.')
+    ).toBeVisible()
+    await expect(page.getByText('Private words')).toHaveCount(0)
+    await control('/__fail?name=write:saveDraft&on=0')
+    await signIn(context, 'u1')
+    // While the desk sends it, the draft is on the desk once, at every
+    // moment: never as the account's row and this device's row at once.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __most: number }
+      w.__most = 0
+      new MutationObserver(() => {
+        const shown = [
+          ...document.querySelectorAll(
+            '.qt-write-desk__current-title, .qt-write-desk__row-title'
+          ),
+        ].filter((el) => el.textContent === 'Private words').length
+        w.__most = Math.max(w.__most, shown)
+      }).observe(document, { childList: true, subtree: true })
+    })
+    await page.goto('/write')
+    await expect(page.getByText('Private words')).toBeVisible()
+    // The desk sends what the closed editor could not.
+    await expect
+      .poll(async () => (await account()).articles.map((a) => words(a.content)))
+      .toEqual([typed])
+    await page.waitForTimeout(500)
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __most: number }).__most
+      )
+    ).toBe(1)
+  })
+
+  test('9c. the same, on a connection slower than the desk waits: the draft is still on the desk once', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__fail?name=write:saveDraft&on=1')
+    await startDraft(page)
+    await title(page).fill('Private words')
+    const typed = 'Not yet in the account.'
+    await typeInBody(page, typed)
+    await expect(status(page)).toHaveText('On this device')
+    await page.goto('/write')
+    await expect(page.getByText('Private words')).toBeVisible()
+    await page.evaluate(() =>
+      (
+        window as unknown as { __fixtureSignIn: (u: string | null) => void }
+      ).__fixtureSignIn(null)
+    )
+    await page.waitForTimeout(500)
+    await signIn(context, 'u2')
+    await page.goto('/write')
+    await expect(
+      page.getByText('Write something worth a dollar.')
+    ).toBeVisible()
+    await expect(page.getByText('Private words')).toHaveCount(0)
+    await control('/__fail?name=write:saveDraft&on=0')
+    // The desk's send takes longer than it holds the account's list, so
+    // the account's row arrives first: it is joined to this device's
+    // copy by the id this device gave the draft.
+    await control('/__delay?name=write:saveDraft&ms=3000')
+    await signIn(context, 'u1')
+    // While the desk sends it, the draft is on the desk once, at every
+    // moment: never as the account's row and this device's row at once.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __most: number }
+      w.__most = 0
+      new MutationObserver(() => {
+        const shown = [
+          ...document.querySelectorAll(
+            '.qt-write-desk__current-title, .qt-write-desk__row-title'
+          ),
+        ].filter((el) => el.textContent === 'Private words').length
+        w.__most = Math.max(w.__most, shown)
+      }).observe(document, { childList: true, subtree: true })
+    })
+    await page.goto('/write')
+    await expect(page.getByText('Private words')).toBeVisible()
+    // The desk sends what the closed editor could not.
+    await expect
+      .poll(async () => (await account()).articles.map((a) => words(a.content)))
+      .toEqual([typed])
+    await page.waitForTimeout(500)
+    await control('/__delay?name=write:saveDraft&ms=0')
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __most: number }).__most
+      )
+    ).toBe(1)
+  })
+
+  test('9b. signing out from another surface after a fresh load: told about the words kept here, never about another account', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__fail?name=write:saveDraft&on=1')
+    await startDraft(page)
+    await title(page).fill('Private words')
+    await typeInBody(page, 'Not yet in the account.')
+    await expect(status(page)).toHaveText('On this device')
+    // A fresh load on another surface: no Write code has run here.
+    await page.goto('/you')
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    const asked = page.getByRole('alertdialog', { name: 'Sign out?' })
+    await expect(asked).toContainText(
+      'One draft has words saved only on this device, not yet in your account.'
+    )
+    await asked.getByRole('button', { name: 'Stay' }).click()
+    await expect(asked).toHaveCount(0)
+    // Another writer on this browser: the first writer's words never count.
+    await signIn(context, 'u2')
+    await page.goto('/you')
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await expect
+      .poll(() =>
+        context
+          .cookies(BASE)
+          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
+      )
+      .toBe(false)
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  })
+
+  test('10. an old draft with a node outside the schema: notice, nothing changed', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const content = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Before.' }] },
+        { type: 'footnote', content: [{ type: 'text', text: 'A note.' }] },
+      ],
+    }
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'Old draft',
+          content,
+          authorId: 'u1',
+          authorUsername: 'kim',
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    await page.goto(`/write/${id}`)
+    await expect(
+      page.getByText(
+        'Part of this draft cannot be edited here. Nothing has been changed.'
+      )
+    ).toBeVisible()
+    // Text style does nothing here, and says why.
+    const style = page.getByRole('button', {
+      name: 'Text style. This draft cannot be edited here.',
+    })
+    await expect(style).toHaveAttribute('aria-disabled', 'true')
+    // Pressed anyway: nothing opens.
+    await style.click({ force: true })
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await page.waitForTimeout(3_000)
+    const { articles, calls } = await account()
+    expect(calls.filter((c) => c.name === 'write:saveDraft')).toHaveLength(0)
+    expect(articles[0]!.content).toEqual(content)
+  })
+})
+
+// A page left for the back-forward cache is frozen right after its
+// pagehide: it runs nothing until the writer comes back to it. Here the
+// page's own thread is held instead, which stops it the same way, while a
+// second page of the same browser opens drafts.
+test.describe('a page left for the back-forward cache', () => {
+  /**
+   * The writer types `last` and the page is left for the back-forward
+   * cache. As on a frozen page, a store transaction begun by the pagehide
+   * handlers or the microtasks they queue stays open, and no timer set from
+   * pagehide on runs, until `thaw`. The page's thread is not stopped, so
+   * two pages may share a process.
+   */
+  const leaveFrozen = (page: Page, last: string) =>
+    body(page).evaluate(async (node, last) => {
+      let frozen = false
+      let hiding = false
+      const queued = new Map<number, () => void>()
+      let nextId = 1e9
+      const setTimer = window.setTimeout
+      const clearTimer = window.clearTimeout
+      window.setTimeout = ((
+        run: TimerHandler,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        if (!frozen) return setTimer(run, ms, ...args)
+        const id = nextId++
+        queued.set(id, () => {
+          if (typeof run === 'function') run(...args)
+        })
+        return id
+      }) as typeof window.setTimeout
+      window.clearTimeout = ((id?: number) => {
+        if (id !== undefined && queued.delete(id)) return
+        clearTimer(id)
+      }) as typeof window.clearTimeout
+      const transaction = IDBDatabase.prototype.transaction
+      IDBDatabase.prototype.transaction = function (
+        this: IDBDatabase,
+        ...args: Parameters<IDBDatabase['transaction']>
+      ) {
+        const begun = transaction.apply(this, args)
+        if (hiding) {
+          const store = begun.objectStore(begun.objectStoreNames[0]!)
+          const keep = () => {
+            if (frozen) store.get('held').onsuccess = keep
+          }
+          keep()
+        }
+        return begun
+      }
+      ;(window as unknown as { __thaw: () => void }).__thaw = () => {
+        frozen = false
+        window.setTimeout = setTimer
+        window.clearTimeout = clearTimer
+        IDBDatabase.prototype.transaction = transaction
+        for (const run of queued.values()) run()
+        queued.clear()
+      }
+      ;(node as HTMLElement).focus()
+      document.execCommand('insertText', false, last)
+      // The editor reads the change in a microtask.
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+      frozen = true
+      hiding = true
+      window.dispatchEvent(
+        new PageTransitionEvent('pagehide', { persisted: true })
+      )
+      // The browser freezes the page once those microtasks have run.
+      for (let i = 0; i < 50; i++) await Promise.resolve()
+      hiding = false
+    }, last)
+
+  /** The left page runs again: what it queued while frozen runs now. */
+  const thaw = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __thaw: () => void }).__thaw())
+
+  /** The drafts this browser stores, read straight from IndexedDB. */
+  const storedDrafts = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<{ localId: string; title: string; doc: Node }[]>((done) => {
+          const open = indexedDB.open('quilltip-drafts')
+          open.onsuccess = () => {
+            const all = open.result
+              .transaction('drafts')
+              .objectStore('drafts')
+              .getAll()
+            all.onsuccess = () =>
+              done(
+                (
+                  all.result as { localId: string; title: string; doc: Node }[]
+                ).filter((r) => !r.localId.includes('#'))
+              )
+          }
+        })
+    )
+
+  test('another page opens a new draft at once, and the left page’s last words are on this device', async ({
+    context,
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Left')
+    await typeInBody(page, 'Typed before leaving.')
+    const left = new URL(page.url()).pathname
+    // Those words are stored; the last ones are typed as the page leaves.
+    await expect(status(page)).toHaveText('On this device')
+    await page.waitForTimeout(500)
+    await leaveFrozen(page, ' And at the last moment.')
+
+    const other = await context.newPage()
+    await other.goto('/write/new')
+    await expect(body(other)).toBeVisible({ timeout: 10_000 })
+    await typeInBody(other, 'A new start.')
+    await expect(status(other)).toHaveText('On this device')
+    // The left page's words, read back while it is still stopped.
+    await other.goto(left)
+    await expect(body(other)).toHaveText(
+      'Typed before leaving. And at the last moment.',
+      { timeout: 10_000 }
+    )
+
+    // The writer comes back to the left page: its words are as they were,
+    // and its own late write is not taken for another tab's.
+    await thaw(page)
+    await expect(body(page)).toHaveText(
+      'Typed before leaving. And at the last moment.'
+    )
+    await page.waitForTimeout(1_000)
+    await expect(page.getByText('Both versions are kept')).toHaveCount(0)
+    const drafts = await storedDrafts(other)
+    expect(
+      drafts.filter((d) => words(d.doc).includes('at the last moment'))
+    ).toHaveLength(1)
+    expect(drafts.filter((d) => words(d.doc) === 'A new start.')).toHaveLength(
+      1
+    )
+  })
+
+  test('a store another page still holds: a draft that must be read says why, and a new draft opens', async ({
+    context,
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Kept')
+    await typeInBody(page, 'Stored a while ago.')
+    await expect(status(page)).toHaveText('On this device')
+    const kept = new URL(page.url()).pathname
+    // A write the page had begun when it was frozen: it stays open until
+    // the page runs again.
+    await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((done) => {
+        const open = indexedDB.open('quilltip-drafts')
+        open.onsuccess = () => done(open.result)
+      })
+      const store = db.transaction('drafts', 'readwrite').objectStore('drafts')
+      let frozen = true
+      const keep = () => {
+        if (frozen) store.get('held').onsuccess = keep
+      }
+      keep()
+      ;(window as unknown as { __thaw: () => void }).__thaw = () => {
+        frozen = false
+      }
+    })
+
+    const other = await context.newPage()
+    await other.goto(kept)
+    const notice = other.getByText(
+      'Your drafts on this device are not answering.'
+    )
+    await expect(notice).toBeVisible({ timeout: 15_000 })
+    await expect(body(other)).toHaveCount(0)
+    await other.getByRole('link', { name: 'Start a new draft' }).click()
+    await expect(body(other)).toBeVisible({ timeout: 10_000 })
+    await typeInBody(other, 'Written while it waited.')
+    // Kept on this device all the same: in the emergency copy.
+    await expect(status(other)).toHaveText('On this device')
+
+    // The other page runs again: both drafts are stored.
+    await thaw(page)
+    await other.goto(kept)
+    await expect(body(other)).toHaveText('Stored a while ago.')
+    await expect
+      .poll(async () =>
+        (await storedDrafts(other)).some(
+          (d) => words(d.doc) === 'Written while it waited.'
+        )
+      )
+      .toBe(true)
+  })
+
+  test('the desk under a held store says why its drafts have not come, and offers a new draft', async ({
+    context,
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Kept')
+    await typeInBody(page, 'Stored a while ago.')
+    await expect(status(page)).toHaveText('On this device')
+    await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((done) => {
+        const open = indexedDB.open('quilltip-drafts')
+        open.onsuccess = () => done(open.result)
+      })
+      const store = db.transaction('drafts', 'readwrite').objectStore('drafts')
+      let frozen = true
+      const keep = () => {
+        if (frozen) store.get('held').onsuccess = keep
+      }
+      keep()
+      ;(window as unknown as { __thaw: () => void }).__thaw = () => {
+        frozen = false
+      }
+    })
+
+    const other = await context.newPage()
+    await other.goto('/write')
+    const notice = other.getByText(
+      'Your drafts on this device are not answering.'
+    )
+    await expect(notice).toBeVisible({ timeout: 15_000 })
+    await expect(
+      other.getByRole('link', { name: 'Start a new draft' })
+    ).toBeVisible()
+
+    // The page that held the store runs again: the drafts come, and the
+    // notice goes.
+    await thaw(page)
+    await expect(other.getByText('Kept', { exact: true })).toBeVisible({
+      timeout: 10_000,
+    })
+    await expect(notice).toHaveCount(0)
+  })
+
+  test('type, leave at once for a new draft, come back: every word is there', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Straight on')
+    await typeInBody(page, 'First words.')
+    const left = new URL(page.url()).pathname
+    await body(page).evaluate((node) => {
+      ;(node as HTMLElement).focus()
+      document.execCommand('insertText', false, ' Last words.')
+      window.location.assign('/write/new')
+    })
+    await page.waitForURL(
+      (url) => url.pathname !== left && /^\/write\/l-/.test(url.pathname)
+    )
+    await expect(body(page)).toHaveText('')
+    await page.goto(left)
+    await expect(body(page)).toHaveText('First words. Last words.')
+  })
+})
+
+test.describe('the account and the session', () => {
+  test('the session ends while the editor is open: says so, keeps the words, and Sign in comes back to this draft', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('Mine')
+    await typeInBody(page, 'Words before the session ended.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.evaluate(() =>
+      (
+        window as unknown as { __fixtureSignIn: (u: string | null) => void }
+      ).__fixtureSignIn(null)
+    )
+    await expect(page.getByText('You are signed out')).toBeVisible()
+    await expect(page.getByText('This draft is not here.')).toHaveCount(0)
+    await expect(body(page)).toHaveCount(0)
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await expect(
+      page.getByRole('button', { name: 'Sign in as Kim' })
+    ).toBeVisible()
+    // The sheet is told this is to save this draft (the sign-in package's
+    // `draft` intent).
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __signInProps: unknown }).__signInProps
+      )
+    ).toMatchObject({
+      intent: { kind: 'draft', path: new URL(page.url()).pathname },
+    })
+    await page.getByRole('button', { name: 'Sign in as Kim' }).click()
+    await expect(body(page)).toHaveText('Words before the session ended.')
+    await expect(status(page)).toHaveText('Saved')
+  })
+
+  test('the account says no one is signed in: said with Sign in, nothing tried again, and after signing in the words go', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('Late')
+    await typeInBody(page, 'First words.')
+    await expect(status(page)).toHaveText('Saved')
+    await control('/__refuse?name=write:saveDraft&code=not-signed-in')
+    await page.keyboard.type(' More words.')
+    await expect(page.getByText('You are signed out')).toBeVisible()
+    await expect(status(page)).toHaveText('On this device')
+    const saves = async () =>
+      (await account()).calls.filter((c) => c.name === 'write:saveDraft').length
+    const tried = await saves()
+    await page.keyboard.type(' And more.')
+    await page.waitForTimeout(6_000)
+    expect(await saves()).toBe(tried)
+    await control('/__refuse?name=write:saveDraft')
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await page.getByRole('button', { name: 'Sign in as Kim' }).click()
+    await expect(status(page)).toHaveText('Saved', { timeout: 10_000 })
+    expect(words((await account()).articles[0]!.content)).toBe(
+      'First words. More words. And more.'
+    )
+  })
+
+  for (const code of ['invalid-client-id', 'base-required'])
+    test(`the account refuses a save as malformed (${code}): stopped at once, the words kept here, said, one console line naming the code`, async ({
+      context,
+      page,
+    }) => {
+      const errors: string[] = []
+      page.on('console', (m) => {
+        if (m.type() === 'error') errors.push(m.text())
+      })
+      await signIn(context, 'u1')
+      await control(`/__refuse?name=write:saveDraft&code=${code}`)
+      await startDraft(page)
+      await title(page).fill('Secret title')
+      await typeInBody(page, 'Secret words.')
+      await expect(
+        page
+          .locator('.qt-write__notices')
+          .getByText(
+            'Saved on this device. It could not be saved to your account.'
+          )
+      ).toBeVisible()
+      await expect(status(page)).toHaveText('On this device')
+      await page.keyboard.type(' More secret words.')
+      await page.waitForTimeout(6_000)
+      const calls = (await account()).calls.filter(
+        (c) => c.name === 'write:saveDraft'
+      )
+      expect(calls).toHaveLength(1)
+      const lines = errors.filter((e) => e.includes(code))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).not.toMatch(/secret/i)
+      await control('/__refuse?name=write:saveDraft')
+      await page.reload()
+      await expect(body(page)).toHaveText('Secret words. More secret words.')
+    })
+
+  test('the account cannot give the draft: tried a few times, then said, with Try again; never “not here” and never for ever', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'Far away',
+          content: {
+            type: 'doc',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'Kept.' }] },
+            ],
+          },
+          authorId: 'u1',
+          authorUsername: 'kim',
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    await control('/__fail?name=articles:getArticleById&on=1')
+    await page.goto(`/write/${id}`)
+    await expect(page.getByText('Your draft could not be read.')).toBeVisible()
+    await expect(page.getByText('This draft could not be opened.')).toBeVisible(
+      { timeout: 30_000 }
+    )
+    await expect(page.getByText('This draft is not here.')).toHaveCount(0)
+    await control('/__fail?name=articles:getArticleById&on=0')
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(body(page)).toHaveText('Kept.', { timeout: 15_000 })
+  })
+
+  test('signed out, an article address with no copy on this device says so, with Sign in, never an empty page', async ({
+    page,
+  }) => {
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'Far away',
+          authorId: 'u1',
+          authorUsername: 'kim',
+          content: {
+            type: 'doc',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'Kept.' }] },
+            ],
+          },
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    await page.goto(`/write/${id}`)
+    await expect(page.getByText('You are signed out')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
+    await expect(body(page)).toHaveCount(0)
+    await expect(page.getByText('Kept.', { exact: true })).toHaveCount(0)
+  })
+
+  for (const width of [360, 390])
+    test(`at ${width} px a status that matters is read in full: short in the bar, the whole sentence under it`, async ({
+      context,
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 780 })
+      await signIn(context, 'u1')
+      await startDraft(page)
+      await title(page).fill('Narrow')
+      await typeInBody(page, 'Words.')
+      await expect(status(page)).toHaveText('Saved')
+      await control('/__fail?name=write:saveDraft&on=1')
+      await page.keyboard.type(' More.')
+      await expect(status(page)).toHaveText('On this device', {
+        timeout: 15_000,
+      })
+      const cut = await status(page).evaluate(
+        (el) => el.scrollWidth > el.clientWidth
+      )
+      expect(cut).toBe(false)
+      const line = page
+        .locator('.qt-write__notices')
+        .getByText(/^Saved on this device\. Not yet saved to your account\./)
+      await expect(line).toBeVisible()
+      const box = (await line.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(width)
+      const overflow = await horizontalOverflow(page)
+      expect(overflow.offenders).toEqual([])
+      expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+      await control('/__fail?name=write:saveDraft&on=0')
+    })
+})
+
+test.describe('the desk', () => {
+  test('empty, then a draft, then delete with Undo', async ({
+    context,
+    page,
+  }) => {
+    const body = page.locator('.qt-write-desk__empty-body')
+    // Signed out, the share is said only in a browser that can make
+    // passkeys. This one can (Playwright's WebKit on Linux has no WebAuthn).
+    await page.addInitScript(passkeysOffered)
+    // Signed out, the empty desk says sign-in waits until Publish. Where a
+    // passkey writer cannot turn tips on, it promises no share.
+    await page.goto('/write')
+    await expect(body).toHaveText(
+      'Readers tip the exact line that got them. No setup: you sign in when you publish.'
+    )
+    // Where passkey writers can turn tips on, the share is said.
+    await context.addCookies([
+      { name: 'qt_passkey_tips', value: 'on', url: BASE },
+    ])
+    await page.goto('/write')
+    await expect(body).toHaveText(
+      'Readers tip the exact line that got them. You keep 97.5% of every tip. No setup: you sign in when you publish.'
+    )
+    // A browser that cannot make passkeys: no share.
+    const bare = await context.newPage()
+    await bare.addInitScript(() =>
+      Object.defineProperty(window, 'PublicKeyCredential', {
+        value: undefined,
+        configurable: true,
+      })
+    )
+    await bare.goto('/write')
+    await expect(bare.locator('.qt-write-desk__empty-body')).toHaveText(
+      'Readers tip the exact line that got them. No setup: you sign in when you publish.'
+    )
+    await bare.close()
+    // A build that cannot sign for a passkey account: no share.
+    await context.addCookies([
+      { name: 'qt_passkey_closed', value: '1', url: BASE },
+    ])
+    await page.goto('/write')
+    await expect(body).toHaveText(
+      'Readers tip the exact line that got them. No setup: you sign in when you publish.'
+    )
+    await context.clearCookies({ name: 'qt_passkey_closed' })
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await expect(
+      page.getByText('Write something worth a dollar.')
+    ).toBeVisible()
+    // Signed in, it says nothing about signing in. A writer with no passkey
+    // account reads the share on the Publish sheet, for the article.
+    await expect(body).toHaveText('Readers tip the exact line that got them.')
+    // A passkey writer who can turn tips on reads it here.
+    await control('/__passkey?user=u1&stage=ready')
+    await page.goto('/write')
+    await expect(body).toHaveText(
+      'Readers tip the exact line that got them. You keep 97.5% of every tip.'
+    )
+    // Tips are testnet here, and the desk says so beside them.
+    await expect(
+      page.getByText(
+        'Quilltip runs on Stellar testnet. Tips have no cash value.'
+      )
+    ).toBeVisible()
+    await startDraft(page)
+    await title(page).fill('A small thing')
+    await typeInBody(page, 'The kettle knows before I do.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.goto('/write')
+    const card = page.getByRole('article', { name: 'A small thing' })
+    await expect(card).toContainText('6 words · Continue writing')
+    await card.getByRole('button', { name: 'More for A small thing' }).click()
+    await page.getByRole('menuitem', { name: 'Delete draft' }).click()
+    await expect(page.getByText('“A small thing” deleted.')).toBeVisible()
+    await page.getByRole('button', { name: 'Undo' }).click()
+    await expect(card).toBeVisible()
+    await page.waitForTimeout(5_500)
+    expect((await account()).articles).toHaveLength(1)
+    await card.getByRole('button', { name: 'More for A small thing' }).click()
+    await page.getByRole('menuitem', { name: 'Delete draft' }).click()
+    await expect
+      .poll(async () => (await account()).articles.length, {
+        timeout: 10_000,
+      })
+      .toBe(0)
+    await expect(
+      page.getByText('Write something worth a dollar.')
+    ).toBeVisible()
+  })
+
+  test('signed in, a list the account has not answered or could not read is never shown as an empty desk', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    // Not answered yet: the desk is loading.
+    await control('/__delay?name=write:deskDrafts&ms=4000')
+    await page.goto('/write')
+    await expect(page.getByLabel('Loading your drafts')).toBeVisible()
+    await expect(page.getByText('Write something worth a dollar.')).toHaveCount(
+      0
+    )
+    await control('/__delay?name=write:deskDrafts&ms=0')
+    // Could not be read: said, with Try again.
+    await control('/__fail?name=write:deskDrafts&on=1')
+    await page.goto('/write')
+    await expect(
+      page.getByText('Your writing could not be loaded.')
+    ).toBeVisible()
+    await expect(page.getByText('Write something worth a dollar.')).toHaveCount(
+      0
+    )
+    await expect(page.getByText(/sign in when you publish/)).toHaveCount(0)
+    await control('/__fail?name=write:deskDrafts&on=0')
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(
+      page.getByText('Write something worth a dollar.')
+    ).toBeVisible()
+  })
+
+  test('once a deletion has started, Undo is no longer offered', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('A small thing')
+    await typeInBody(page, 'The kettle knows before I do.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.goto('/write')
+    // The account takes a while to delete.
+    await control('/__delay?name=articles:deleteArticle&ms=4000')
+    const card = page.getByRole('article', { name: 'A small thing' })
+    await card.getByRole('button', { name: 'More for A small thing' }).click()
+    await page.getByRole('menuitem', { name: 'Delete draft' }).click()
+    await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible()
+    await expect(page.getByText('Deleting “A small thing”…')).toBeVisible({
+      timeout: 7_000,
+    })
+    await expect(page.getByRole('button', { name: 'Undo' })).toHaveCount(0)
+    await expect
+      .poll(async () => (await account()).articles.length, {
+        timeout: 10_000,
+      })
+      .toBe(0)
+    await expect(
+      page.getByText('Write something worth a dollar.')
+    ).toBeVisible()
+  })
+
+  test('drafts only on this device come first, marked', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('In the account')
+    await typeInBody(page, 'Saved there.')
+    await expect(status(page)).toHaveText('Saved')
+    await control('/__fail?name=write:saveDraft&on=1')
+    await startDraft(page)
+    await title(page).fill('Only here')
+    await typeInBody(page, 'Not there yet.')
+    await expect(status(page)).toHaveText('On this device')
+    await startDraft(page)
+    await title(page).fill('Newest')
+    await typeInBody(page, 'Last edited.')
+    await page.waitForTimeout(400)
+    await page.goto('/write')
+    const rows = page
+      .getByRole('list', { name: 'Other drafts' })
+      .getByRole('link')
+    await expect(rows.first()).toContainText('Only here')
+    await expect(rows.first()).toContainText('On this device')
+  })
+
+  test('a slow account while the desk sends a draft kept here: the desk shows at once, the draft once', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__fail?name=write:saveDraft&on=1')
+    await startDraft(page)
+    await title(page).fill('Kept here')
+    await typeInBody(page, 'Not yet in the account.')
+    await expect(status(page)).toHaveText('On this device')
+    await page.goto('/write/new')
+    await expect(body(page)).toBeVisible()
+    // The account answers again, slowly: each save takes 5 s, and the
+    // desk's first page arrives after the desk has begun sending.
+    await control('/__fail?name=write:saveDraft&on=0')
+    await control('/__delay?name=write:saveDraft&ms=5000')
+    await control('/__delay?name=write:deskDrafts&ms=800')
+    await page.goto('/write')
+    await expect(page.getByText('Kept here')).toHaveCount(1, { timeout: 3_000 })
+    await expect(page.locator('.qt-write-desk__loading')).toHaveCount(0)
+    await expect
+      .poll(
+        async () => (await account()).articles.map((a) => words(a.content)),
+        {
+          timeout: 15_000,
+        }
+      )
+      .toContain('Not yet in the account.')
+    await expect(page.getByText('Kept here')).toHaveCount(1)
+  })
+
+  test('every draft and every published article is in reach: Show more loads the next page', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const now = Date.now()
+    const seed = (article: object) =>
+      fetch(`${BASE}/__seed?run=${encodeURIComponent(run)}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          authorId: 'u1',
+          authorUsername: 'kim',
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'Words.' }],
+              },
+            ],
+          },
+          ...article,
+        }),
+      })
+    for (let i = 1; i <= 25; i++)
+      await seed({ title: `Draft ${i}`, updatedAt: now - i * 60_000 })
+    const tipReads: string[] = []
+    page.on('request', (request) => {
+      if (request.postData()?.includes('publishing:registrationState'))
+        tipReads.push(request.url())
+    })
+    for (let i = 1; i <= 23; i++)
+      await seed({
+        title: `Article ${i}`,
+        slug: `article-${i}`,
+        published: true,
+        publishedAt: now - i * 86_400_000,
+        updatedAt: now - 30 * 86_400_000 + i,
+      })
+    await page.goto('/write')
+    const drafts = page
+      .getByRole('list', { name: 'Other drafts' })
+      .getByRole('link')
+    const published = page
+      .getByRole('region', { name: 'Published' })
+      .getByRole('link')
+    // The first page: the newest draft large, then 19 more; 20 articles,
+    // the most recently published first.
+    await expect(page.locator('.qt-write-desk__current')).toContainText(
+      'Draft 1'
+    )
+    await expect(drafts).toHaveCount(19)
+    await expect(published).toHaveCount(20)
+    await expect(published.first()).toContainText('Article 1')
+    await expect(published.first()).toContainText('Tips not on yet')
+    await page.getByRole('button', { name: 'Show more drafts' }).click()
+    await expect(drafts).toHaveCount(24)
+    await expect(drafts.last()).toContainText('Draft 25')
+    await expect(
+      page.getByRole('button', { name: 'Show more drafts' })
+    ).toHaveCount(0)
+    await page.getByRole('button', { name: 'Show more articles' }).click()
+    await expect(published).toHaveCount(23)
+    await expect(published.last()).toContainText('Article 23')
+    await expect(
+      page.getByRole('button', { name: 'Show more articles' })
+    ).toHaveCount(0)
+    // Each row's tips come with the row: no read per article.
+    expect(tipReads).toEqual([])
+  })
+})
+
+test.describe('the editor', () => {
+  test('toolbar by touch and keyboard, Focus and the count', async ({
+    page,
+  }, info) => {
+    await startDraft(page)
+    await title(page).fill('Tools')
+    await typeInBody(page, 'One two three.')
+    await expect(page.locator('.qt-write__count')).toHaveText('3 words · 1 min')
+    const textStyle = page.getByRole('button', { name: 'Text style' })
+    if (info.project.use.hasTouch) await textStyle.tap()
+    else await textStyle.click()
+    // The menu opens toward the page: every item is on the screen.
+    const width = page.viewportSize()!.width
+    for (const item of await page.getByRole('menuitem').all()) {
+      const box = (await item.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(width)
+    }
+    await page.getByRole('menuitem', { name: 'Heading', exact: true }).click()
+    await expect(body(page).locator('h2')).toHaveText('One two three.')
+    // Choosing a style returns the caret to the text (on the next frame).
+    await expect(body(page)).toBeFocused()
+    // That frame has run, so the caret stays in the text until moved.
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        )
+    )
+    // By keyboard: the menu opens on Enter and moves with the arrows.
+    await textStyle.focus()
+    await page.keyboard.press('Enter')
+    await expect(
+      page.getByRole('menuitem', { name: 'Paragraph' })
+    ).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(
+      page.getByRole('menuitem', { name: 'Heading', exact: true })
+    ).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(body(page).locator('h2')).toHaveCount(0)
+    const focus = page.getByRole('button', { name: 'Focus' })
+    await focus.click()
+    await expect(focus).toHaveAttribute('aria-pressed', 'true')
+    await expect(body(page)).toHaveAttribute('data-focus-mode', 'on')
+  })
+
+  test('with words selected, Text style offers Bold, Italic and Remove link, as the shortcuts do', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'Styles',
+          authorId: 'u1',
+          authorUsername: 'kim',
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: 'Linked words',
+                    marks: [
+                      { type: 'link', attrs: { href: 'https://example.com' } },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    await page.goto(`/write/${id}`)
+    await expect(body(page)).toContainText('Linked words')
+    await body(page).click()
+    // Selected after the editor's own check on focus, which would put its
+    // stored caret back over a selection made sooner.
+    await afterFocusCheck(page)
+    await selectAllWords(page)
+    const style = page.getByRole('button', { name: 'Text style', exact: true })
+    await style.click()
+    const bold = page.getByRole('menuitem', { name: 'Bold', exact: true })
+    await expect(bold).toBeVisible()
+    // Its layout height (the menu scales in as it opens).
+    expect(
+      await bold.evaluate((el) => (el as HTMLElement).offsetHeight)
+    ).toBeGreaterThanOrEqual(44)
+    await expect(
+      page.getByRole('menuitem', { name: 'Italic', exact: true })
+    ).toBeVisible()
+    await bold.click()
+    await expect(body(page).locator('strong')).toHaveText('Linked words')
+    await style.click()
+    await expect(
+      page.getByRole('menuitem', { name: 'Not bold', exact: true })
+    ).toBeVisible()
+    await page.getByRole('menuitem', { name: 'Remove link' }).click()
+    await expect(body(page).locator('a')).toHaveCount(0)
+    await expect(body(page)).toContainText('Linked words')
+    // Nothing selected: the marks are not offered. The editor has just
+    // taken focus back from the menu: collapse the selection after its own
+    // focus check, which would put the stored selection back over it.
+    await expect(body(page)).toBeFocused()
+    await afterFocusCheck(page)
+    await page.keyboard.press('ArrowRight')
+    await style.click()
+    await expect(page.getByRole('menuitem', { name: 'Bold' })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+  })
+
+  test('pictures: a paste with words is words, signed out a picture is refused in words, one at a time, and it keeps its place', async ({
+    context,
+    page,
+  }) => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+      'base64'
+    ).toString('base64')
+    const paste = (html: string | null) =>
+      page.evaluate(
+        ({ b64, html }) => {
+          const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+          const data = new DataTransfer()
+          if (html !== null) {
+            data.setData('text/html', html)
+            data.setData('text/plain', 'Pasted words')
+          }
+          data.items.add(new File([bytes], 'p.png', { type: 'image/png' }))
+          document.querySelector('.ProseMirror')!.dispatchEvent(
+            new ClipboardEvent('paste', {
+              clipboardData: data,
+              bubbles: true,
+              cancelable: true,
+            })
+          )
+        },
+        { b64: png, html }
+      )
+    // Signed out: refused in words; the draft is as it was.
+    await startDraft(page)
+    await typeInBody(page, 'Signed out words.')
+    await paste(null)
+    await expect(
+      page.getByText('Sign in to add pictures to a draft.')
+    ).toBeVisible()
+    await expect(body(page)).toHaveText('Signed out words.')
+    expect(
+      (await account()).calls.some((c) => c.name.startsWith('uploadIngress'))
+    ).toBe(false)
+    // Signed in: copying from a page brings words and a picture of them.
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await typeInBody(page, 'A picture follows.')
+    await paste('<p>Pasted words</p>')
+    await expect(body(page)).toContainText('Pasted words')
+    await expect(body(page).locator('figure img')).toHaveCount(0)
+    expect(
+      (await account()).calls.some((c) => c.name.startsWith('uploadIngress'))
+    ).toBe(false)
+    // A picture alone, slow: a second is refused; typing before it moves it.
+    await control('/__delay?name=upload&ms=4000')
+    await paste(null)
+    await expect(page.getByText(/Adding the picture/)).toBeVisible()
+    await paste(null)
+    await expect(
+      page.getByText(
+        'One picture at a time. Add the next one when this one is in.'
+      )
+    ).toBeVisible()
+    // The caret to the start of the first line, and type there.
+    await body(page)
+      .locator('p')
+      .first()
+      .click({ position: { x: 1, y: 8 } })
+    await page.keyboard.type('Start. ')
+    await expect(body(page).locator('figure img')).toHaveCount(1, {
+      timeout: 10_000,
+    })
+    await control('/__delay?name=upload&ms=0')
+    const order = await body(page).evaluate((el) =>
+      [...el.children].map((c) =>
+        c.matches('figure') ? 'picture' : (c.textContent ?? '')
+      )
+    )
+    expect(order[0]).toBe('Start. A picture follows.Pasted words')
+    expect(order[1]).toBe('picture')
+  })
+
+  /** A paste, as the clipboard hands it to the page. */
+  const pasteData = (page: Page, data: Record<string, string>) =>
+    page.evaluate((entries) => {
+      const clip = new DataTransfer()
+      for (const [type, value] of Object.entries(entries))
+        clip.setData(type, value)
+      document.querySelector('.ProseMirror')!.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData: clip,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    }, data)
+
+  test('a pasted picture from another site: one line where it was, with Upload, and nothing of it saved', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('Pictures')
+    await typeInBody(page, 'Start.')
+    await pasteData(page, {
+      'text/html':
+        '<p>Before.</p><img src="https://example.com/cat.jpg" alt="A cat"><p>After.</p>',
+      'text/plain': 'Before. After.',
+    })
+    const line = body(page).getByRole('note')
+    await expect(line).toContainText(
+      'This image was not added. Upload it from your device.'
+    )
+    await expect(status(page)).toHaveText('Saved')
+    expect(JSON.stringify((await account()).articles[0]!.content)).not.toMatch(
+      /example\.com|This image/
+    )
+    const chooser = page.waitForEvent('filechooser')
+    await line.getByRole('button', { name: 'Upload' }).click()
+    await chooser
+    await expect(line).toHaveCount(0)
+  })
+
+  test('signed out, Upload on a picture that was not added says to sign in, and the line stays', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Pictures')
+    await typeInBody(page, 'Start.')
+    await pasteData(page, {
+      'text/html':
+        '<p>Before.</p><img src="https://example.com/cat.jpg" alt="A cat"><p>After.</p>',
+      'text/plain': 'Before. After.',
+    })
+    const line = body(page).getByRole('note')
+    await expect(line).toContainText(
+      'This image was not added. Upload it from your device.'
+    )
+    let chose = false
+    page.on('filechooser', () => {
+      chose = true
+    })
+    await line.getByRole('button', { name: 'Upload' }).click()
+    await expect(
+      page.getByText('Sign in to add pictures to a draft.')
+    ).toBeVisible()
+    await expect(line).toHaveCount(1)
+    expect(chose).toBe(false)
+  })
+
+  test('a pasted web address becomes a link; over selected words it links them', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Links')
+    await typeInBody(page, 'See ')
+    await pasteData(page, { 'text/plain': 'https://example.org/archive' })
+    await expect(body(page).locator('a')).toHaveAttribute(
+      'href',
+      'https://example.org/archive'
+    )
+    await expect(body(page).locator('a')).toHaveText(
+      'https://example.org/archive'
+    )
+    await page.keyboard.type(' now.')
+    await expect(body(page)).toHaveText('See https://example.org/archive now.')
+    await expect(body(page).locator('a')).toHaveText(
+      'https://example.org/archive'
+    )
+  })
+
+  test('Mod-K opens Add a link on the selected words', async ({ page }) => {
+    await startDraft(page)
+    await title(page).fill('Links')
+    await typeInBody(page, 'A word to link.')
+    await selectAllWords(page)
+    await pressMod(page, 'k')
+    const sheet = page.getByRole('dialog', { name: 'Add a link' })
+    await expect(sheet).toBeVisible()
+    await sheet.getByLabel('Link address').fill('example.com')
+    await sheet.getByRole('button', { name: 'Add link' }).click()
+    await expect(body(page).locator('a')).toHaveAttribute(
+      'href',
+      /^https:\/\/example\.com\/?$/
+    )
+    // The next key writes after the link, never over the linked words.
+    await expect(body(page)).toBeFocused()
+    await page.keyboard.type(' More.')
+    await expect(body(page)).toHaveText('A word to link. More.')
+    await expect(body(page).locator('a')).toHaveText('A word to link.')
+  })
+
+  // A browser runs waiting input before the page's selectionchange, so on a
+  // busy page a shortcut pressed just after a selection can reach the editor
+  // before the editor has read that selection. Here the selection and the
+  // key are in one task: the key always comes first.
+  const selectThenPress = (page: Page, key: string) =>
+    body(page).evaluate((node, pressed) => {
+      const range = document.createRange()
+      range.selectNodeContents(node.querySelector('p')!)
+      const selection = getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(range)
+      const apple = /Mac|iP(hone|[oa]d)/.test(navigator.platform)
+      node.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: pressed,
+          code: `Key${pressed.toUpperCase()}`,
+          metaKey: apple,
+          ctrlKey: !apple,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    }, key)
+
+  test('Mod-K before the editor has read the selection still links the selected words', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Links')
+    await typeInBody(page, 'A word to link.')
+    await selectThenPress(page, 'k')
+    const sheet = page.getByRole('dialog', { name: 'Add a link' })
+    await expect(sheet).toBeVisible()
+    await sheet.getByLabel('Link address').fill('example.com')
+    await sheet.getByRole('button', { name: 'Add link' }).click()
+    await expect(body(page)).toHaveText('A word to link.')
+    await expect(body(page).locator('a')).toHaveText('A word to link.')
+  })
+
+  test('Mod-B before the editor has read the selection bolds the selected words', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Bold')
+    await typeInBody(page, 'A word to bold.')
+    await selectThenPress(page, 'b')
+    await expect(body(page).locator('strong')).toHaveText('A word to bold.')
+  })
+
+  test('Mod-B pressed as focus comes back to the text bolds the words selected before', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Bold')
+    await typeInBody(page, 'A word to bold.')
+    // Select "word" and let the editor read it (after its check 20 ms after
+    // focus, as in selectAllWords).
+    await body(page).evaluate(() => new Promise((done) => setTimeout(done, 25)))
+    await body(page).evaluate((node) => {
+      const text = node.querySelector('p')!.firstChild!
+      const range = document.createRange()
+      range.setStart(text, 2)
+      range.setEnd(text, 6)
+      getSelection()!.removeAllRanges()
+      getSelection()!.addRange(range)
+    })
+    await body(page).evaluate(() => new Promise((done) => setTimeout(done, 50)))
+    await title(page).focus()
+    // Focus comes back by keys (as a Tab does): the browser puts the caret at
+    // the start of the text, and the key comes in the same task, before the
+    // editor puts its own selection back.
+    await body(page).evaluate((node) => {
+      node.focus()
+      const apple = /Mac|iP(hone|[oa]d)/.test(navigator.platform)
+      node.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'b',
+          code: 'KeyB',
+          metaKey: apple,
+          ctrlKey: !apple,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    })
+    await expect(body(page).locator('strong')).toHaveText('word')
+    await expect(body(page)).toHaveText('A word to bold.')
+  })
+
+  test('Change the link: the whole link changes from a caret inside it', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Links')
+    await typeInBody(page, 'Read the archive')
+    // The editor reads a selection made by keys from the page's
+    // `selectionchange`; a listener added after the editor's own hears each
+    // one after the editor has.
+    await page.evaluate(() => {
+      const w = window as unknown as { __selected: string | null }
+      w.__selected = null
+      document.addEventListener('selectionchange', () => {
+        const s = getSelection()
+        // Strictly inside the link's text: at its end the caret is after
+        // the link to the editor (a link does not grow at its end).
+        const node = s?.anchorNode
+        const inside =
+          !!node?.parentElement?.closest('a') &&
+          s!.anchorOffset > 0 &&
+          s!.anchorOffset < (node.textContent ?? '').length
+        w.__selected = s ? `${s.toString()}|${inside ? 'in a link' : ''}` : null
+      })
+    })
+    const heard = () =>
+      page.evaluate(
+        () => (window as unknown as { __selected: string | null }).__selected
+      )
+    await afterFocusCheck(page)
+    await page.keyboard.down('Shift')
+    for (let i = 0; i < 'archive'.length; i++)
+      await page.keyboard.press('ArrowLeft')
+    await page.keyboard.up('Shift')
+    await expect.poll(heard).toMatch(/^archive\|/)
+    await pressMod(page, 'k')
+    let sheet = page.getByRole('dialog', { name: 'Add a link' })
+    await sheet.getByLabel('Link address').fill('example.com/one')
+    await sheet.getByRole('button', { name: 'Add link' }).click()
+    await expect(sheet).toHaveCount(0)
+    // The caret back inside the linked word, with nothing selected.
+    await expect(body(page)).toBeFocused()
+    await afterFocusCheck(page)
+    // Three letters back: inside the word, whichever side of the link's end
+    // the caret came back on.
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft')
+    await expect.poll(heard).toBe('|in a link')
+    await pressMod(page, 'k')
+    sheet = page.getByRole('dialog', { name: 'Change the link' })
+    await sheet.getByLabel('Link address').fill('example.com/two')
+    await sheet.getByRole('button', { name: 'Change link' }).click()
+    await expect(body(page).locator('a')).toHaveCount(1)
+    await expect(body(page).locator('a')).toHaveText('archive')
+    await expect(body(page).locator('a')).toHaveAttribute(
+      'href',
+      'https://example.com/two'
+    )
+  })
+
+  test('a new draft starts at its title (on a touch screen, at the writer’s tap), says Start writing, and shows no count until there are words', async ({
+    page,
+  }, info) => {
+    await startDraft(page)
+    if (info.project.use.hasTouch) {
+      // No focus without a tap: a phone would hold it with no keyboard.
+      await afterFocusCheck(page)
+      await expect(title(page)).not.toBeFocused()
+      await expect(body(page)).not.toBeFocused()
+      await title(page).tap()
+    }
+    await expect(title(page)).toBeFocused()
+    const first = body(page).locator('p').first()
+    await expect(first).toHaveAttribute('data-placeholder', 'Start writing')
+    expect(
+      await first.evaluate((p) => getComputedStyle(p, '::before').content)
+    ).toBe('"Start writing"')
+    await expect(page.locator('.qt-write__count')).toHaveText('')
+    await typeInBody(page, 'One two.')
+    await expect(page.locator('.qt-write__count')).toHaveText('2 words · 1 min')
+    await expect(first).not.toHaveAttribute('data-placeholder', /./)
+  })
+
+  test('coming back to a draft: the caret is where the writer left it, and the page has not moved', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Fish')
+    await typeInBody(page, 'One fish. Two fish.')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('Red fish.')
+    // The caret goes to the start of the first line (a click at its left
+    // edge: Home does not move a caret on macOS), then four letters in.
+    await body(page)
+      .getByText('One fish. Two fish.')
+      .click({ position: { x: 1, y: 8 } })
+    for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight')
+    const stored = () =>
+      page.evaluate(
+        (localId) =>
+          new Promise<number | null>((done) => {
+            const open = indexedDB.open('quilltip-drafts')
+            open.onsuccess = () => {
+              const get = open.result
+                .transaction('drafts')
+                .objectStore('drafts')
+                .get(localId)
+              get.onsuccess = () => done(get.result?.caret?.pos ?? null)
+              get.onerror = () => done(null)
+            }
+            open.onerror = () => done(null)
+          }),
+        new URL(page.url()).pathname.split('/').pop()!
+      )
+    // Kept on this device once the caret rests (position 1 is the first
+    // line's start, so four characters in is 5).
+    await expect.poll(stored).toBe(5)
+    await page.reload()
+    await expect(body(page)).toBeVisible()
+    await expect(body(page)).toContainText('Red fish.')
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    // A phone opens no keyboard for it: the text takes focus only by the
+    // writer's own act, and the caret is there when it does.
+    if (!(await body(page).evaluate((el) => el === document.activeElement)))
+      await body(page).focus()
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const s = getSelection()!
+          return `${s.anchorNode?.textContent}|${s.anchorOffset}|${s.isCollapsed}`
+        })
+      )
+      .toBe('One fish. Two fish.|4|true')
+    await page.keyboard.type('big ')
+    await expect(body(page).locator('p').first()).toHaveText(
+      'One big fish. Two fish.'
+    )
+  })
+
+  test('five keystrokes: the editor’s options are never reset, and the count changes once, when typing pauses', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Count')
+    await typeInBody(page, 'Start.')
+    await expect(page.locator('.qt-write__count')).toHaveText('1 word · 1 min')
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __setOptions: number
+        __countChanges: number
+      }
+      const editor = (
+        document.querySelector('.ProseMirror') as unknown as {
+          editor: { setOptions: (...args: unknown[]) => unknown }
+        }
+      ).editor
+      w.__setOptions = 0
+      const original = editor.setOptions.bind(editor)
+      editor.setOptions = (...args: unknown[]) => {
+        w.__setOptions += 1
+        return original(...args)
+      }
+      w.__countChanges = 0
+      new MutationObserver(() => {
+        w.__countChanges += 1
+      }).observe(document.querySelector('.qt-write__count')!, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+      })
+    })
+    await page.keyboard.type(' abcd', { delay: 30 })
+    await expect(page.locator('.qt-write__count')).toHaveText('2 words · 1 min')
+    await page.waitForTimeout(500)
+    const seen = await page.evaluate(() => {
+      const w = window as unknown as {
+        __setOptions: number
+        __countChanges: number
+      }
+      return { setOptions: w.__setOptions, countChanges: w.__countChanges }
+    })
+    expect(seen.setOptions).toBe(0)
+    // One update after typing paused (its text and number may be two
+    // mutations), never one per keystroke.
+    expect(seen.countChanges).toBeLessThanOrEqual(2)
+  })
+
+  test('a picture uploads with progress, and can be stopped', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await typeInBody(page, 'A picture follows.')
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+      'base64'
+    )
+    const file = { name: 'shelf.png', mimeType: 'image/png', buffer: png }
+    await control('/__delay?name=upload&ms=4000')
+    await page.locator('input[type=file]').setInputFiles(file)
+    await expect(page.getByText(/Adding the picture/)).toBeVisible()
+    await page.getByRole('button', { name: 'Stop' }).click()
+    await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
+    await expect(body(page).locator('figure img')).toHaveCount(0)
+    await control('/__delay?name=upload&ms=0')
+    await page.locator('input[type=file]').setInputFiles(file)
+    await expect(body(page).locator('figure img')).toHaveCount(1)
+    const src = await body(page).locator('figure img').getAttribute('src')
+    expect(src?.startsWith(`${BASE}/api/storage/`)).toBe(true)
+    // Storage refuses: Write's own sentence, never the server's text.
+    await control('/__fail?name=upload&on=1')
+    await page.locator('input[type=file]').setInputFiles(file)
+    await expect(
+      page.getByText('The picture did not upload. Try again.')
+    ).toBeVisible()
+    await expect(page.getByText(/bucket|Internal/)).toHaveCount(0)
+    await control('/__fail?name=upload&on=0')
+  })
+
+  test('Read it on a draft with no words yet: Write’s own sentence, never the reader’s not-available state', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Only a title')
+    await page.getByRole('button', { name: 'Read it' }).click()
+    await expect(
+      page.getByText('Nothing to read yet. Write something first.')
+    ).toBeVisible()
+    await expect(
+      page.getByRole('document', { name: 'Your article as a reader sees it' })
+    ).toHaveCount(0)
+    await expect(page.getByText(/not available/i)).toHaveCount(0)
+  })
+
+  test('Read it: tap a sentence, the dashed line, kept after reload', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Shelf')
+    await typeInBody(
+      page,
+      'I stopped buying books. Most of them, it turned out, I had kept for one sentence.'
+    )
+    await page.getByRole('button', { name: 'Read it' }).click()
+    const reading = page.getByRole('document', {
+      name: 'Your article as a reader sees it',
+    })
+    await reading.getByText('Most of them').click()
+    await expect(page.getByText('Share line chosen')).toBeVisible()
+    const line = reading.locator('mark[data-state="share-line"]')
+    await expect(line).toHaveText(
+      'Most of them, it turned out, I had kept for one sentence.'
+    )
+    await page.waitForTimeout(400)
+    await page.reload()
+    await page.getByRole('button', { name: 'Read it' }).click()
+    await expect(
+      page
+        .getByRole('document', { name: 'Your article as a reader sees it' })
+        .locator('mark[data-state="share-line"]')
+    ).toHaveText('Most of them, it turned out, I had kept for one sentence.')
+  })
+
+  test('the earlier editor’s backup: shown only to the writer whose article it is; with no article, to nobody, and the old key keeps it', async ({
+    context,
+    page,
+  }) => {
+    const words = (text: string) => ({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+    })
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'Kettle',
+          content: words('Saved words.'),
+          authorId: 'u1',
+          authorUsername: 'kim',
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    const leave = (backup: object) =>
+      page.evaluate(
+        (value) => localStorage.setItem('quilltip_draft_backup', value),
+        JSON.stringify(backup)
+      )
+    const oldKey = () =>
+      page.evaluate(() => localStorage.getItem('quilltip_draft_backup'))
+    // Writer B (Ama) on this browser.
+    await signIn(context, 'u2')
+    await page.goto('/write')
+    // A backup with no article: whose it is cannot be known.
+    const noArticle = {
+      title: 'Nobody’s',
+      content: words('Words of no known writer.'),
+      savedAt: Date.now(),
+    }
+    await leave(noArticle)
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Write' })).toBeVisible()
+    await page.waitForTimeout(1_000)
+    await expect(page.getByText('Nobody’s')).toHaveCount(0)
+    expect(JSON.parse((await oldKey())!)).toEqual(noArticle)
+    // A backup of Kim's article: Ama never sees it.
+    await leave({
+      title: 'Kettle',
+      content: words('Saved words. And the unsaved end.'),
+      articleId: id,
+      savedAt: Date.now(),
+    })
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Write' })).toBeVisible()
+    await page.waitForTimeout(1_000)
+    await expect(page.getByText('Kettle')).toHaveCount(0)
+    await expect(page.getByText('drafts on this device')).toHaveCount(0)
+    await expect(page.getByText('draft on this device')).toHaveCount(0)
+    await page.goto(`/write/${id}`)
+    await expect(page.getByText('This draft is not here.')).toBeVisible()
+    await expect(page.getByText('the unsaved end')).toHaveCount(0)
+    // Signed out: nobody.
+    await context.clearCookies({ name: 'qt_user' })
+    await page.goto('/write')
+    await page.waitForTimeout(1_000)
+    await expect(page.getByText('Kettle')).toHaveCount(0)
+    // Kim signs in: hers, once her account lists the article.
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await expect(page.getByText('And the unsaved end.')).toBeVisible()
+  })
+})
+
+test.describe('publishing', () => {
+  async function readyDraft(
+    page: Page,
+    words = 'It was a good shelf. Oak, put up by someone who meant it.'
+  ) {
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, words)
+    await expect(status(page)).toHaveText('Saved')
+  }
+
+  test('a read of the sheet that fails: the writer is told, with Try again and Close, and Try again opens the sheet', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    // One of the sheet's own reads fails (as a backend that timed a query
+    // out): the sheet's body throws into its load boundary.
+    await control('/__fail?name=publishing:registrationState&on=1')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    const failed = sheet.locator('[data-error]')
+    await expect(failed).toHaveAttribute('data-error', /^threw:/)
+    await expect(failed).toContainText('This part stopped working')
+    await expect(
+      failed.getByRole('button', { name: 'Try again' })
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Close' })).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+    // The account answers again: Try again opens the sheet, ready to publish.
+    await control('/__fail?name=publishing:registrationState&on=0')
+    await failed.getByRole('button', { name: 'Try again' }).click()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
+    await expect(sheet.locator('[data-error]')).toHaveCount(0)
+    await expect(sheet.getByLabel('The line card')).toContainText(
+      'It was a good shelf.'
+    )
+  })
+
+  test('on a phone, a newcomer goes from the empty desk to a published article and never meets a wallet', async ({
+    context,
+    page,
+  }, testInfo) => {
+    test.skip(!testInfo.project.name.endsWith('-390'), 'A phone journey')
+    const walletCode: string[] = []
+    page.on('request', (request) => {
+      if (/wallet|walletconnect|freighter|albedo|xbull/i.test(request.url()))
+        walletCode.push(new URL(request.url()).pathname)
+    })
+    // Every step: no word of a wallet on the screen, and no wallet dialog.
+    const noWallet = async (step: string) => {
+      await expect(page.getByText(/wallet/i), step).toHaveCount(0)
+      await expect(
+        page.getByRole('dialog', { name: /wallet/i }),
+        step
+      ).toHaveCount(0)
+    }
+    await signIn(context, 'u5')
+    await page.goto('/write')
+    await noWallet('the empty desk')
+    await press(page, page.getByRole('link', { name: 'New article' }).first())
+    await expect(body(page)).toBeVisible()
+    await title(page).fill('The shelf')
+    await typeInBody(
+      page,
+      'It was a good shelf. Oak, put up by someone who meant it.'
+    )
+    await expect(status(page)).toHaveText('Saved')
+    await noWallet('the editor')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await noWallet('the Publish sheet')
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    await noWallet('published')
+    expect((await account()).articles[0]!.published).toBe(true)
+    expect(walletCode).toEqual([])
+  })
+
+  test('a first article asks for a name and a link, then goes live with the line card and Copy link', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    // WebKit lets a press write to the clipboard and knows no such grant.
+    if (browserName === 'chromium')
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await signIn(context, 'u3')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Read it' }).click()
+    await page
+      .getByRole('document', { name: 'Your article as a reader sees it' })
+      .getByText('Oak, put up')
+      .click()
+    await page.getByRole('button', { name: 'Edit' }).click()
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText('Your first article. Readers will see this name')
+    ).toBeVisible()
+    await expect(sheet.getByLabel('The line card')).toContainText(
+      'Oak, put up by someone who meant it.'
+    )
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    // The link follows the name until the writer types one, with the same
+    // check; nothing is taken before Publish.
+    await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    expect(
+      (await account()).calls.some((c) => c.name === 'handles:changeHandle')
+    ).toBe(false)
+    await sheet.getByLabel('Your link').fill('noor_writes')
+    await sheet.getByLabel('Name').fill('Noor A. Haddad')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('noor_writes')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    // Enter in a field never publishes: only the button does.
+    await sheet.getByLabel('Your link').press('Enter')
+    await sheet.getByLabel('Name').press('Enter')
+    await page.waitForTimeout(500)
+    expect((await account()).articles[0]!.published).toBe(false)
+    expect(
+      (await account()).calls.some((c) => c.name === 'write:publish')
+    ).toBe(false)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    // The article's address, the line card, Share the line (where the
+    // browser has a share sheet) and Copy link, the tips, and last the way
+    // to the article.
+    await expect(
+      sheet.getByText(`${new URL(BASE).host}/noor_writes/the-shelf`)
+    ).toBeVisible()
+    await expect(sheet.getByLabel('The line card')).toContainText(
+      'Oak, put up by someone who meant it.'
+    )
+    const order = await sheet
+      .getByRole('button')
+      .evaluateAll((buttons) =>
+        buttons.map((b) => (b.textContent ?? '').trim()).filter(Boolean)
+      )
+    const shares = await page.evaluate(() => typeof navigator.share)
+    expect(order.includes('Share the line')).toBe(shares === 'function')
+    if (shares === 'function')
+      expect(order.indexOf('Share the line')).toBeLessThan(
+        order.indexOf('Copy link')
+      )
+    expect(order.indexOf('Copy link')).toBeLessThan(
+      order.indexOf('Turn on tips')
+    )
+    expect(order.at(-1)).toBe('Go to your article')
+    await press(page, sheet.getByRole('button', { name: 'Copy link' }))
+    await expect(page.getByText('Link copied.')).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Go to your article' }))
+    await expect(page).toHaveURL(/\/noor_writes\/the-shelf$/)
+    await expect(page.getByText('It’s live')).toBeVisible()
+    // The article's own card and Copy link (the closing sheet has both).
+    const live = page.getByRole('region', { name: 'It’s live' })
+    const card = live.getByLabel('The line card')
+    await expect(card).toContainText('Oak, put up by someone who meant it.')
+    // Off the site, the writer's link names the host the page is on: the
+    // site's address would lead to another deployment.
+    await expect(card).toContainText(`${new URL(BASE).host}/noor_writes`)
+    await expect(card).not.toContainText('quilltip.me')
+    await live.getByRole('button', { name: 'Copy link' }).click()
+    // The sheet's own copy may still be saying so.
+    await expect(page.getByText('Link copied.').last()).toBeVisible()
+    await page.getByRole('button', { name: 'Done' }).click()
+    await expect(page.getByText('It’s live')).toHaveCount(0)
+    await page.reload()
+    await expect(page.getByText('It’s live')).toHaveCount(0)
+    const { articles, users } = (await account()) as unknown as {
+      articles: Article[]
+      users: { _id: string; name: string; username: string }[]
+    }
+    expect(articles[0]!.published).toBe(true)
+    // The name as typed last; the link as the writer typed it.
+    expect(users.find((u) => u._id === 'u3')).toMatchObject({
+      name: 'Noor A. Haddad',
+      username: 'noor_writes',
+    })
+  })
+
+  for (const remove of [false, true])
+    test(`a draft from the earlier editor: its cover and its tags are shown, and ${remove ? 'removed' : 'kept'}`, async ({
+      context,
+      page,
+    }) => {
+      await signIn(context, 'u1')
+      const seeded = await fetch(
+        `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            title: 'The shelf',
+            authorId: 'u1',
+            authorUsername: 'kim',
+            coverImage: '/images/shelf.png',
+            tags: ['Wood'],
+            content: {
+              type: 'doc',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [
+                    { type: 'text', text: 'It was a good shelf. Oak.' },
+                  ],
+                },
+              ],
+            },
+          }),
+        }
+      )
+      const { id } = (await seeded.json()) as { id: string }
+      await page.goto(`/write/${id}`)
+      await expect(body(page)).toContainText('It was a good shelf.')
+      await page.getByRole('button', { name: 'Publish' }).click()
+      const sheet = page.getByRole('dialog', { name: 'Publish' })
+      const cover = sheet.locator('.qt-write-publish__cover')
+      await expect(cover).toContainText('Cover image')
+      await expect(cover.locator('img')).toHaveAttribute(
+        'src',
+        '/images/shelf.png'
+      )
+      const tags = sheet.locator('.qt-write-publish__tags')
+      await expect(tags).toContainText('Tags')
+      await expect(tags).toContainText('Wood')
+      if (remove) {
+        await press(
+          page,
+          cover.getByRole('button', { name: 'Remove cover image' })
+        )
+        await expect(cover).toHaveCount(0)
+        await press(page, tags.getByRole('button', { name: 'Remove tags' }))
+        await expect(tags).toHaveCount(0)
+      }
+      await press(page, sheet.getByRole('button', { name: 'Publish' }))
+      await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+      const published = (await account()).articles.find((a) => a._id === id) as
+        | (Article & { coverImage?: string; tags?: string[] })
+        | undefined
+      expect(published?.tags).toEqual(remove ? [] : ['Wood'])
+      expect(published?.coverImage).toBe(
+        remove ? undefined : '/images/shelf.png'
+      )
+    })
+
+  test('many tags: the first six, the rest behind a count the writer opens, and only tags shown are published', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const many = Array.from({ length: 40 }, (_, i) => `Tag number ${i + 1}`)
+    // A blank tag is not a tag: not shown, not published.
+    const stored = [...many.slice(0, 3), '  ', ...many.slice(3)]
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'The shelf',
+          authorId: 'u1',
+          authorUsername: 'kim',
+          tags: stored,
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'It was a good shelf. Oak.' }],
+              },
+            ],
+          },
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    await page.goto(`/write/${id}`)
+    await expect(body(page)).toContainText('It was a good shelf.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const list = sheet.locator('.qt-write-publish__tags-list')
+    await expect(list).toBeVisible()
+    await expect(list).toHaveText(`${many.slice(0, 6).join(', ')} and 34 more`)
+    await press(page, sheet.getByRole('button', { name: 'Show all 40 tags' }))
+    // Every tag, whole: nothing is cut off.
+    await expect(list).toHaveText(many.join(', '))
+    expect(
+      await list.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)
+    ).toBe(true)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const published = (await account()).articles.find((a) => a._id === id) as
+      | (Article & { tags?: string[] })
+      | undefined
+    expect(published?.tags).toEqual(many)
+  })
+
+  test('a cover the article page would not draw: no picture, the line says so, no Publish until it is removed', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'The shelf',
+          authorId: 'u1',
+          authorUsername: 'kim',
+          coverImage: 'https://elsewhere.example/cover.png',
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'It was a good shelf. Oak.' }],
+              },
+            ],
+          },
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    await page.goto(`/write/${id}`)
+    await expect(body(page)).toContainText('It was a good shelf.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const cover = page
+      .getByRole('dialog', { name: 'Publish' })
+      .locator('.qt-write-publish__cover')
+    await expect(cover).toContainText('Cover image')
+    await expect(cover).toContainText('This image cannot be shown on Quilltip.')
+    await expect(cover.locator('img')).toHaveCount(0)
+    await expect(
+      cover.getByRole('button', { name: 'Remove cover image' })
+    ).toBeVisible()
+    // A cover that cannot be shown is never published: said, no button.
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText(
+        'The cover image cannot be shown on Quilltip. Remove it, then publish.'
+      )
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+    await press(page, cover.getByRole('button', { name: 'Remove cover image' }))
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const published = (await account()).articles.find((a) => a._id === id) as
+      | (Article & { coverImage?: string })
+      | undefined
+    expect(published?.published).toBe(true)
+    expect(published?.coverImage).toBeUndefined()
+  })
+
+  test('a draft whose time moved without an edit (a mint, a tip) still publishes: never “changed” for a change the writer did not make', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf. Oak.')
+    await expect(status(page)).toHaveText('Saved')
+    const id = (await account()).articles[0]!._id
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText('Off until you turn them on, right after publishing')
+    ).toBeVisible()
+    // The account's time moves just before the press, and the editor hears
+    // the account's copy late, so the first ask is refused as changed.
+    await control('/__delay?name=articles:getArticleById&ms=1500')
+    await control(`/__touch?id=${id}`)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const [article] = (await account()).articles
+    expect(article!.published).toBe(true)
+    expect(words(article!.content)).toBe('It was a good shelf. Oak.')
+    await expect(sheet.getByText(/changed somewhere else/)).toHaveCount(0)
+    // Asked twice: refused at the old time, published at the account's.
+    expect(
+      (await account()).calls.filter((c) => c.name === 'write:publish')
+    ).toHaveLength(2)
+  })
+
+  test('the link’s answer arrives as the writer reaches for Publish: nothing under it moves, and the press lands', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u3')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    const publish = sheet.getByRole('button', { name: 'Publish' })
+    await sheet.getByLabel('Your link').fill('noor_writes')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    const before = await settledBox(publish)
+    // A link already taken: its answer comes from the account a moment
+    // after typing, in the hint's place.
+    await control('/__delay?name=handles:checkHandle&ms=600')
+    await sheet.getByLabel('Your link').fill('kim')
+    await expect(sheet.getByText('Checking…')).toBeVisible()
+    expect(await publish.boundingBox()).toEqual(before)
+    await expect(
+      sheet.locator('.qt-field__error', {
+        hasText: 'That link is taken. Try another.',
+      })
+    ).toBeVisible()
+    expect(await publish.boundingBox()).toEqual(before)
+    // The press reaches the button it was aimed at.
+    await page.evaluate(() => {
+      const w = window as unknown as { __publishPresses: number }
+      w.__publishPresses = 0
+      const button = [...document.querySelectorAll('dialog button')].find(
+        (b) => b.textContent?.trim() === 'Publish'
+      )
+      button?.addEventListener('click', () => (w.__publishPresses += 1))
+    })
+    await settle(page)
+    await page.mouse.click(
+      before!.x + before!.width / 2,
+      before!.y + before!.height / 2
+    )
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __publishPresses: number }).__publishPresses
+      )
+    ).toBe(1)
+    // A taken link: Publish is not pressable, and says why under it.
+    await expect(publish).toHaveAttribute('aria-disabled', 'true')
+    await expect(publish).toHaveAccessibleDescription(
+      'That link is taken. Try another.'
+    )
+    expect((await account()).articles[0]!.published).toBe(false)
+    expect(
+      (await account()).calls.some((c) => c.name === 'write:publish')
+    ).toBe(false)
+    // A free link again: pressable once checked.
+    await control('/__delay?name=handles:checkHandle&ms=0')
+    await sheet.getByLabel('Your link').fill('noor_writes')
+    await expect(publish).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
+  test('an existing writer is never asked for a name or a link', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet.getByLabel('The line card')).toContainText(
+      'It was a good shelf.'
+    )
+    await expect(sheet.getByLabel('Name')).toHaveCount(0)
+    await expect(sheet.getByLabel('Your link')).toHaveCount(0)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await press(page, sheet.getByRole('button', { name: 'Go to your article' }))
+    await expect(page).toHaveURL(/\/kim\/the-shelf$/)
+    const { users } = (await account()) as unknown as {
+      users: { _id: string; username: string }[]
+    }
+    expect(users.find((u) => u._id === 'u1')!.username).toBe('kim')
+  })
+
+  test('a double tap on Publish publishes once, and its second tap presses nothing; a tap once the sheet settles works', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const publish = sheet.getByRole('button', { name: 'Publish' })
+    await expect(publish).toBeVisible()
+    await page.waitForTimeout(500)
+    await countPresses(page)
+    const at = await centre(publish)
+    await page.mouse.click(at.x, at.y)
+    await changed(
+      page,
+      `document.querySelector('dialog[open] .qt-write-live__title') !== null`
+    )
+    await page.mouse.click(at.x, at.y)
+    await page.waitForTimeout(600)
+    expect(await presses(page)).toBe(1)
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toHaveCount(0)
+    const { calls } = await account()
+    expect(calls.filter((c) => c.name === 'write:publish')).toHaveLength(1)
+    expect(
+      calls.some((c) => c.name === 'chain/articles:prepareRegistration')
+    ).toBe(false)
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toBeVisible()
+  })
+
+  for (const target of ['Turn on tips', 'Go to your article'] as const)
+    test(`after a slow publish, a tap on ${target} as soon as it shows works`, async ({
+      context,
+      page,
+    }) => {
+      await signIn(context, 'u1')
+      await readyDraft(page)
+      // The account answers the publish 900 ms after the press.
+      await control('/__delay?name=write:publish&ms=900')
+      await page.getByRole('button', { name: 'Publish' }).click()
+      const sheet = page.getByRole('dialog', { name: 'Publish' })
+      const publish = sheet.getByRole('button', { name: 'Publish' })
+      await expect(publish).toBeVisible()
+      await page.waitForTimeout(500)
+      await countPresses(page)
+      const at = await centre(publish)
+      await page.mouse.click(at.x, at.y)
+      await changed(
+        page,
+        `document.querySelector('dialog[open] .qt-write-live__title') !== null`
+      )
+      // A tap aimed at what the publish brought, as soon as a person can
+      // make it: no part of a double tap, so it is never held.
+      await page.waitForTimeout(150)
+      const there = await centre(sheet.getByRole('button', { name: target }))
+      await page.mouse.click(there.x, there.y)
+      if (target === 'Turn on tips')
+        await expect(
+          page.getByRole('dialog', { name: 'Choose your wallet' })
+        ).toBeVisible()
+      else await expect(page).toHaveURL(/\/kim\/the-shelf$/)
+      expect(await presses(page)).toBe(2)
+    })
+
+  test('a double tap on Close closes the sheet once, and its second tap never reaches the editor; a tap 500 ms on works', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
+    await page.waitForTimeout(500)
+    await countPresses(page)
+    const at = await centre(sheet.getByRole('button', { name: 'Close' }))
+    const closing = await watchFor(page, 'dialog[data-closing]')
+    await page.mouse.click(at.x, at.y)
+    await closing()
+    await page.mouse.click(at.x, at.y)
+    await expect(sheet).toHaveCount(0)
+    await page.waitForTimeout(500)
+    expect(await presses(page)).toBe(1)
+    expect(
+      (await account()).calls.some((c) => c.name === 'write:publish')
+    ).toBe(false)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
+  })
+
+  test('the place changes under Publish: the sheet closes, a tap right then is held; 500 ms on, taps work', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet.getByLabel('The line card')).toBeVisible()
+    await settle(page)
+    await countPresses(page)
+    const closing = await watchFor(page, 'dialog[data-closing]')
+    await moveTo(page, '/write')
+    await closing()
+    await page.mouse.click(195, 420)
+    await expect(sheet).toHaveCount(0)
+    expect(await presses(page)).toBe(0)
+    await page.waitForTimeout(500)
+    await page.mouse.click(195, 420)
+    expect(await presses(page)).toBe(1)
+  })
+
+  test('the route changes while Publish is saving the writer’s name: the sheet closes and nothing is published', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u3')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await sheet.getByLabel('Your link').fill('noor_writes')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await control('/__delay?name=users:updateProfile&ms=3000')
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await moveTo(page, '/write')
+    await expect(page.getByRole('dialog', { name: 'Publish' })).toHaveCount(0)
+    await page.waitForTimeout(5_000)
+    await control('/__delay?name=users:updateProfile&ms=0')
+    const { articles, calls } = await account()
+    expect(calls.some((c) => c.name === 'write:publish')).toBe(false)
+    expect(articles.every((a) => !a.published)).toBe(true)
+  })
+
+  test('publishing sends the saved revision and leaves the permanent copy off by default', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__permanent?on=1')
+    await readyDraft(page)
+    const saved = (await account()).articles[0] as unknown as Article & {
+      updatedAt: number
+    }
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByRole('switch', { name: 'Keep a permanent copy' })
+    ).toHaveAttribute('aria-checked', 'false')
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const { articles, calls } = await account()
+    const publish = calls.find((c) => c.name === 'write:publish')!
+    expect(publish.args).toMatchObject({
+      baseUpdatedAt: saved.updatedAt,
+      permanentCopy: false,
+    })
+    expect(articles[0]).toMatchObject({ published: true })
+    expect(articles[0]).not.toHaveProperty('arweaveStatus')
+  })
+
+  test('permanent copy is a choice for eligible editions and updates in Article details', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__permanent?on=1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const choice = sheet.getByRole('switch', { name: 'Keep a permanent copy' })
+    await expect(choice).toHaveAccessibleDescription(
+      'The copy is public, and nobody can remove it.'
+    )
+    await choice.focus()
+    await choice.press('Space')
+    await expect(choice).toHaveAttribute('aria-checked', 'true')
+    // A press can select the option, but only Publish commits it.
+    expect(
+      (await account()).calls.some((call) => call.name === 'write:publish')
+    ).toBe(false)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(
+      sheet.getByText('Your permanent copy is being stored.')
+    ).toBeVisible()
+    const { articles, calls } = await account()
+    expect(
+      calls.find((call) => call.name === 'write:publish')?.args
+    ).toMatchObject({
+      permanentCopy: true,
+    })
+    const article = articles[0]!
+    expect(article.arweaveStatus).toBe('pending')
+
+    await page.goto('/write')
+    await page.getByRole('button', { name: 'Details for The shelf' }).click()
+    const details = page.getByRole('dialog', { name: 'Article details' })
+    const status = details
+      .getByRole('status')
+      .filter({ hasText: 'permanent copy' })
+    await expect(status).toHaveText('Your permanent copy is being stored.')
+    await control(`/__permanent-status?id=${article._id}&status=uploaded`)
+    await expect(status).toHaveText('Your permanent copy is being stored.')
+    await control(`/__permanent-status?id=${article._id}&status=verified`)
+    await expect(status).toHaveText('Your permanent copy is stored.')
+    await expect(
+      details.getByRole('link', { name: 'Read more' })
+    ).toHaveAttribute('href', /\/kim\//)
+    await details.getByRole('button', { name: 'Close' }).click()
+    await expect(
+      page.getByRole('button', { name: 'Details for The shelf' })
+    ).toBeFocused()
+    await control(`/__permanent-status?id=${article._id}&status=failed`)
+    await page
+      .getByRole('button', { name: 'Details for The shelf' })
+      .press('Enter')
+    await expect(status).toHaveText('We couldn’t confirm your permanent copy.')
+  })
+
+  test('a disabled or unreadable storage gate never offers a permanent copy', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const choice = sheet.getByRole('switch', { name: 'Keep a permanent copy' })
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
+    await expect(choice).toHaveCount(0)
+    await control('/__permanent?on=1')
+    await expect(choice).toBeVisible()
+    await choice.press('Space')
+    await expect(choice).toHaveAttribute('aria-checked', 'true')
+    await control('/__fail?name=permanentStorage:isEnabled&on=1')
+    await expect(choice).toHaveCount(0)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const { articles, calls } = await account()
+    expect(
+      calls.find((call) => call.name === 'write:publish')?.args
+    ).toMatchObject({
+      permanentCopy: false,
+    })
+    expect(articles[0]).not.toHaveProperty('arweaveStatus')
+  })
+
+  const unknownHolder =
+    'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4'
+  const namedHolder = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
+
+  const ownHolder = WRITER.publicKey()
+
+  type CollectibleSeed = {
+    title?: string
+    /** What `nftAutoMintStore.deskStatus` answers. */
+    progress?: DeskStatus
+    /** What `nftsV2.getMintProgress` answers, if not what `holder` makes it. */
+    indexed?: MintProgress
+    /** Who holds it. An address of null: the record names nobody. */
+    holder?: {
+      address: string | null
+      name?: string
+      /** The address of the profile with that name, if another. */
+      profile?: string
+    }
+  }
+
+  /** The writer's published article, with its collectible where it is. */
+  async function putCollectible(
+    {
+      title = 'The shelf',
+      progress = desk.off(),
+      holder,
+      indexed = holder
+        ? index.minted(holder.address)
+        : index.notMinted(progress.coreTotal ?? '0'),
+    }: CollectibleSeed,
+    id?: string
+  ) {
+    const response = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          _id: id,
+          title,
+          authorId: 'u1',
+          authorUsername: 'kim',
+          slug: 'the-shelf',
+          published: true,
+          publishedAt: Date.now(),
+          content: { type: 'doc', content: [] },
+          mintProgress: indexed,
+          nftRecord: holder
+            ? record.minted(
+                holder.profile ?? holder.address,
+                holder.name ?? null
+              )
+            : record.notMinted(),
+          deskStatus: progress,
+        }),
+      }
+    )
+    expect(response.ok, await response.clone().text()).toBe(true)
+    return ((await response.json()) as { id: string }).id
+  }
+
+  test('a recorded collectible holder with your verified address says Held by you', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.setViewportSize({ width: 375, height: 812 })
+    const ownAddress = WRITER.publicKey()
+    const id = await putCollectible({})
+    const reads: unknown[] = []
+    page.on('request', (request) => {
+      if (!request.url().endsWith('/api/call')) return
+      const call = request.postDataJSON() as { name: string; args: unknown }
+      if (call.name === 'nftsV2:getMintProgress') reads.push(call.args)
+    })
+    await page.goto('/write')
+    const detailsButton = page.getByRole('button', {
+      name: 'Details for The shelf',
+    })
+    await expect(detailsButton).toBeVisible()
+    expect(reads).toEqual([])
+    await detailsButton.click()
+    const details = page.getByRole('dialog', { name: 'Article details' })
+    await expect(
+      details.getByText('No collectible yet.', { exact: true })
+    ).toBeVisible()
+    expect(reads[0]).toEqual({ articleId: id })
+    await putCollectible({ holder: { address: ownAddress } }, id)
+    const holder = details.getByText('Held by you', { exact: true })
+    await expect(holder).toBeVisible()
+    await expect(holder).toHaveAttribute('title', ownAddress)
+    await expect(holder).toHaveCSS('user-select', 'text')
+    await expect(
+      details.getByText('on Stellar testnet', { exact: true })
+    ).toBeVisible()
+    await expect(details.getByText(ownAddress, { exact: true })).toHaveCount(0)
+    await expect(
+      details.getByRole('button', { name: /mint|transfer|copy/i })
+    ).toHaveCount(0)
+  })
+
+  test('another recorded collectible holder uses the verified profile or exact address ends', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.setViewportSize({ width: 320, height: 812 })
+    const id = await putCollectible({
+      holder: { address: namedHolder, name: 'Ama Mensah' },
+    })
+    await page.goto('/write')
+    await page.getByRole('button', { name: 'Details for The shelf' }).click()
+    const details = page.getByRole('dialog', { name: 'Article details' })
+    const named = details.getByText('Held by Ama Mensah', { exact: true })
+    await expect(named).toHaveAttribute('title', namedHolder)
+    // The former holder's profile must never name the new address.
+    await putCollectible(
+      {
+        holder: {
+          address: unknownHolder,
+          name: 'Ama Mensah',
+          profile: namedHolder,
+        },
+      },
+      id
+    )
+    const shortened = details.getByText('Held by CAAA…BSC4', { exact: true })
+    await expect(shortened).toBeVisible()
+    await expect(shortened).toHaveAttribute('title', unknownHolder)
+    await expect(details.getByText('Held by you', { exact: true })).toHaveCount(
+      0
+    )
+    await expect(named).toHaveCount(0)
+    await expect(details.getByText(unknownHolder, { exact: true })).toHaveCount(
+      0
+    )
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+    expect(overflow.offenders).toEqual([])
+    await putCollectible({ holder: { address: null } }, id)
+    await expect(details.getByText('Created', { exact: true })).toBeVisible()
+  })
+
+  const DESK_STATUS = 'nftAutoMintStore:deskStatus'
+  const MINT_PROGRESS = 'nftsV2:getMintProgress'
+  const holdRead = (name: string, on: boolean) =>
+    control(`/__hold?name=${name}&on=${on ? 1 : 0}`)
+
+  // As long as a name may be.
+  const LONG_NAME = 'Wolfeschlegelsteinhausenbergerdorff von Hohenstauf'
+
+  /** The open sheet, and the collectible's row in it. */
+  async function openCollectible(page: Page, title = 'The shelf') {
+    await page.goto('/write')
+    await page.getByRole('button', { name: `Details for ${title}` }).click()
+    const details = page.getByRole('dialog', { name: 'Article details' })
+    const note = details
+      .locator('.qt-write-publish__row')
+      .filter({ hasText: 'Collectible' })
+      .locator('.qt-write-publish__note')
+      .filter({ visible: true })
+    return { details, note }
+  }
+
+  /** The sheet's height, and that of its content. */
+  const sheetSize = (details: Locator) =>
+    details.locator('.qt-modal__panel').evaluate((panel) => {
+      const body = panel.querySelector('.qt-modal__body')!
+      return {
+        height: Math.round(panel.getBoundingClientRect().height * 10) / 10,
+        content: body.scrollHeight,
+        scrolls: body.scrollHeight > body.clientHeight,
+      }
+    })
+
+  /** Each height the sheet takes from here on, between the checks too. */
+  const watchHeight = (details: Locator) =>
+    details.locator('.qt-modal__panel').evaluateHandle((panel) => {
+      const seen: number[] = []
+      new ResizeObserver(() => {
+        const height =
+          Math.round(panel.getBoundingClientRect().height * 10) / 10
+        if (height !== seen.at(-1)) seen.push(height)
+      }).observe(panel)
+      return seen
+    })
+
+  /** The row's words, line by line. */
+  const collectibleStates: readonly [string, CollectibleSeed, string[]][] = [
+    ['off', { progress: desk.off() }, ['No collectible yet.']],
+    [
+      'counting without totals',
+      { progress: desk.countingUnknown() },
+      ['No collectible yet.', 'It creates itself when tips reach its goal.'],
+    ],
+    [
+      'counting from zero',
+      { progress: desk.countingDirect('0') },
+      ['No collectible yet.', 'It creates itself when tips reach its goal.'],
+    ],
+    [
+      'counting under 1%',
+      { progress: desk.countingDirect('1') },
+      ['Less than 1% of the tips it needs', 'It creates itself at 100%.'],
+    ],
+    [
+      'counting',
+      { progress: desk.counting('429999999') },
+      ['42% of the tips it needs', 'It creates itself at 100%.'],
+    ],
+    [
+      'one unit short',
+      { progress: desk.counting('999999999') },
+      ['99% of the tips it needs', 'It creates itself at 100%.'],
+    ],
+    [
+      'at the threshold',
+      { progress: desk.counting(GOAL) },
+      ['100% of the tips it needs', 'It will be created soon.'],
+    ],
+    [
+      'creating',
+      { progress: desk.creating() },
+      [
+        'It is being created on Stellar testnet.',
+        'There is nothing for you to do.',
+      ],
+    ],
+    [
+      'held',
+      { progress: desk.held() },
+      ['Waiting on a check.', 'Your tips are not affected.'],
+    ],
+    [
+      'created, no holder named',
+      { progress: desk.created(), holder: { address: null } },
+      ['Created', 'on Stellar testnet'],
+    ],
+    [
+      'created, yours',
+      { progress: desk.created(), holder: { address: ownHolder } },
+      ['Held by you', 'on Stellar testnet'],
+    ],
+    [
+      'created, a named reader',
+      {
+        progress: desk.created(),
+        holder: { address: namedHolder, name: 'Ama Mensah' },
+      },
+      ['Held by Ama Mensah', 'on Stellar testnet'],
+    ],
+    [
+      'created, an address',
+      { progress: desk.created(), holder: { address: unknownHolder } },
+      ['Held by CAAA…BSC4', 'on Stellar testnet'],
+    ],
+    [
+      'created, the longest name',
+      {
+        progress: desk.created(),
+        holder: { address: namedHolder, name: LONG_NAME },
+      },
+      [`Held by ${LONG_NAME}`, 'on Stellar testnet'],
+    ],
+  ]
+
+  for (const [text, wide, width] of ['100%', '200%'].flatMap((text) =>
+    [false, true].flatMap((wide) =>
+      [320, 360].map((width) => [text, wide, width] as const)
+    )
+  ))
+    test(`the collectible says where it is, and no state moves the sheet, at ${text} text${wide ? ' in a wide font' : ''}, ${width} px wide`, async ({
+      context,
+      page,
+    }) => {
+      await signIn(context, 'u1')
+      await page.setViewportSize({ width, height: 568 })
+      await holdRead(DESK_STATUS, true)
+      await holdRead(MINT_PROGRESS, true)
+      const id = await putCollectible({})
+      const { details, note } = await openCollectible(page)
+      if (wide) await useWideType(page)
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = size
+      }, text)
+      // Nothing known yet: the room, and not a word that could be wrong.
+      await expect(note).toBeVisible()
+      await expect(note).toHaveText('')
+      const size = await sheetSize(details)
+      if (text === '100%') expect(size.scrolls).toBe(false)
+      const heights = await watchHeight(details)
+      await holdRead(DESK_STATUS, false)
+      await holdRead(MINT_PROGRESS, false)
+      for (const [state, seed, lines] of collectibleStates) {
+        await putCollectible(seed, id)
+        await expect(note.locator('p'), state).toHaveText(lines)
+        expect(await sheetSize(details), state).toEqual(size)
+        // Every line inside the sheet, and only the holder's cut short.
+        expect(
+          await note.evaluate((row) => {
+            const sheet = row
+              .closest('.qt-modal__panel')!
+              .getBoundingClientRect()
+            return [...row.querySelectorAll('p')]
+              .filter((line) => {
+                const box = line.getBoundingClientRect()
+                const cut =
+                  line.scrollWidth > line.clientWidth + 1 &&
+                  !line.classList.contains('qt-write-details__holder')
+                return cut || box.left < sheet.left || box.right > sheet.right
+              })
+              .map((line) => line.textContent)
+          }),
+          state
+        ).toEqual([])
+      }
+      const page320 = await horizontalOverflow(page)
+      expect(page320.scrollWidth).toBeLessThanOrEqual(page320.width)
+      expect(await heights.jsonValue()).toEqual([size.height])
+      // The longest name is cut on its one line; the address stays whole.
+      const holder = note.locator('p').first()
+      expect(LONG_NAME).toHaveLength(50)
+      expect(
+        await holder.evaluate((line) => ({
+          cut: line.scrollWidth > line.clientWidth,
+          ellipsis: getComputedStyle(line).textOverflow,
+        }))
+      ).toEqual({ cut: true, ellipsis: 'ellipsis' })
+      await expect(holder).toHaveAttribute('title', namedHolder)
+      // Nothing to press but the sheet's own way out and the article.
+      await expect(details.getByRole('button')).toHaveCount(1)
+      await expect(details.getByRole('link')).toHaveText(['Read more'])
+      // Off, and no collectibles here at all: nothing to say, and no row.
+      await putCollectible(
+        { progress: desk.off(), indexed: index.none('DISABLED') },
+        id
+      )
+      await expect(
+        details.getByText('Collectible', { exact: true })
+      ).toHaveCount(0)
+      await expect(note).toHaveCount(0)
+      expect((await sheetSize(details)).content).toBeLessThan(size.content)
+    })
+
+  // What the row says of the record alone, when the progress adds nothing.
+  for (const [name, alone, indexed, path] of [
+    ['not minted', ['No collectible yet.'], index.notMinted('420000000'), null],
+    [
+      'not registered',
+      ['No collectible yet.'],
+      index.none('NOT_REGISTERED'),
+      null,
+    ],
+    ['switched off', [], index.none('DISABLED'), null],
+    ['not found', [], index.none('NOT_FOUND'), null],
+    ['refused', [], undefined, `/__fail?name=${MINT_PROGRESS}&on=1`],
+    ['null', [], undefined, `/__null?name=${MINT_PROGRESS}&on=1`],
+  ] as const)
+    test(`the collectible row waits for its progress after a record that is ${name}`, async ({
+      context,
+      page,
+    }) => {
+      await signIn(context, 'u1')
+      await page.setViewportSize({ width: 320, height: 568 })
+      if (path) await control(path)
+      const id = await putCollectible({ indexed })
+      for (const [progress, lines] of [
+        [desk.created(), ['Created', 'on Stellar testnet']],
+        [
+          desk.counting('420000000'),
+          ['42% of the tips it needs', 'It creates itself at 100%.'],
+        ],
+        [desk.off(), alone],
+        ['refused', alone],
+      ] as const) {
+        await holdRead(DESK_STATUS, true)
+        await holdRead(MINT_PROGRESS, true)
+        if (progress === 'refused')
+          await control(`/__fail?name=${DESK_STATUS}&on=1`)
+        else await putCollectible({ progress, indexed }, id)
+        const { details, note } = await openCollectible(page)
+        const live = details.getByRole('status', { name: 'Collectible' })
+        await expect(live).toHaveText('')
+        const region = (await live.elementHandle())!
+        const size = await sheetSize(details)
+        const heights = await watchHeight(details)
+        const answered = page.waitForResponse(
+          (response) =>
+            response.url().endsWith('/api/call') &&
+            response.request().postDataJSON().name === MINT_PROGRESS
+        )
+        await holdRead(MINT_PROGRESS, false)
+        await answered
+        // Long enough for the row to speak or to leave, if it did.
+        await page.waitForTimeout(300)
+        expect(await region.evaluate((first) => first.isConnected)).toBe(true)
+        await expect(note).toHaveText('')
+        expect(await sheetSize(details)).toEqual(size)
+        await holdRead(DESK_STATUS, false)
+        if (lines.length === 0) {
+          await expect(note).toHaveCount(0)
+          const { height } = await sheetSize(details)
+          expect(height).toBeLessThan(size.height)
+          await expect
+            .poll(() => heights.jsonValue())
+            .toEqual([size.height, height])
+          continue
+        }
+        await expect(note.locator('p')).toHaveText([...lines])
+        expect(await live.evaluate((now, first) => now === first, region)).toBe(
+          true
+        )
+        expect(await sheetSize(details)).toEqual(size)
+        expect(await heights.jsonValue()).toEqual([size.height])
+      }
+    })
+
+  test('each state of the collectible is said once, in one live region, and a change of the count is not', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await holdRead(DESK_STATUS, true)
+    await holdRead(MINT_PROGRESS, true)
+    const id = await putCollectible({ progress: desk.countingDirect('0') })
+    const { details, note } = await openCollectible(page)
+    const live = details.getByRole('status', { name: 'Collectible' })
+    await expect(live).toHaveCount(1)
+    await expect(live).toHaveText('')
+    const region = (await live.elementHandle())!
+    // Everything the region says from before its first words on, one entry
+    // for each time it changes.
+    const said = await region.evaluateHandle((element) => {
+      const heard: string[] = []
+      new MutationObserver(() =>
+        heard.push(
+          [...element.children].map((line) => line.textContent).join(' ')
+        )
+      ).observe(element, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      })
+      return heard
+    })
+    const reach = async (seed: CollectibleSeed, shown: string) => {
+      await putCollectible(seed, id)
+      await expect(note.getByText(shown, { exact: true })).toBeVisible()
+      expect(
+        await live.evaluate((now, first) => now === first, region),
+        `${shown}: the same element`
+      ).toBe(true)
+    }
+    // The record stays unanswered until the collectible is created.
+    await holdRead(DESK_STATUS, false)
+    await reach(
+      { progress: desk.countingDirect('0') },
+      'It creates itself when tips reach its goal.'
+    )
+    for (const [counted, shown] of [
+      ['10000000', '1%'],
+      ['420000000', '42%'],
+      ['430000000', '43%'],
+      [GOAL, '100%'],
+    ] as const)
+      await reach(
+        { progress: desk.counting(counted) },
+        `${shown} of the tips it needs`
+      )
+    await reach({ progress: desk.held() }, 'Your tips are not affected.')
+    await reach(
+      { progress: desk.creating() },
+      'There is nothing for you to do.'
+    )
+    await reach({ progress: desk.created() }, 'Created')
+    const held = { address: namedHolder, name: 'Ama Mensah' }
+    await putCollectible({ progress: desk.created(), holder: held }, id)
+    await holdRead(MINT_PROGRESS, false)
+    await reach(
+      { progress: desk.created(), holder: held },
+      'Held by Ama Mensah'
+    )
+    expect(await said.jsonValue()).toEqual([
+      'No collectible yet. It creates itself when tips reach its goal.',
+      'It creates itself at 100%.',
+      'It will be created soon.',
+      'Waiting on a check. Your tips are not affected.',
+      'It is being created on Stellar testnet. There is nothing for you to do.',
+      'Created on Stellar testnet',
+      // The address at once, then the name, when the profile has answered.
+      'Held by GAAA…AWHF on Stellar testnet',
+      'Held by Ama Mensah on Stellar testnet',
+    ])
+  })
+
+  for (const [name, path, lines] of [
+    ['refused', `/__fail?name=${DESK_STATUS}&on=1`, ['No collectible yet.']],
+    // Nothing certain to say, and the sheet is whole around it.
+    ['never answered', `/__hold?name=${DESK_STATUS}&on=1`, []],
+  ] as const)
+    test(`collectible progress that is ${name} leaves the sheet and the holder as they are`, async ({
+      context,
+      page,
+    }) => {
+      await signIn(context, 'u1')
+      await control(path)
+      const id = await putCollectible({
+        progress: desk.counting('420000000'),
+      })
+      const asked = page.waitForRequest(
+        (request) =>
+          request.url().endsWith('/api/call') &&
+          request.postDataJSON().name === 'nftAutoMintStore:deskStatus'
+      )
+      const { details, note } = await openCollectible(page)
+      await asked
+      await expect(note).toBeVisible()
+      await expect(note.locator('p')).toHaveText([...lines])
+      // Long enough for a late answer or a second try to show.
+      await page.waitForTimeout(1500)
+      await expect(note).toBeVisible()
+      await expect(note.locator('p')).toHaveText([...lines])
+      await expect(details.getByRole('heading', { level: 3 })).toHaveText(
+        'The shelf'
+      )
+      await expect(
+        details.getByRole('link', { name: 'Read more' })
+      ).toBeVisible()
+      // The holder never depends on it.
+      await putCollectible({ holder: { address: ownHolder } }, id)
+      await expect(note.locator('p')).toHaveText([
+        'Held by you',
+        'on Stellar testnet',
+      ])
+    })
+
+  test('the collectible row holds long words at 320 px and at 200% text', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.setViewportSize({ width: 320, height: 568 })
+    const title = `${'Pneumonoultramicroscopicsilicovolcanoconiosis'.repeat(3)} and the shelf`
+    const name = 'Wolfeschlegelstein'.repeat(6)
+    const seeds: [CollectibleSeed, string][] = [
+      [
+        { progress: desk.countingDirect('1') },
+        'Less than 1% of the tips it needs',
+      ],
+      [{ progress: desk.creating() }, 'There is nothing for you to do.'],
+      [
+        {
+          progress: desk.created(),
+          holder: { address: namedHolder, name },
+        },
+        `Held by ${name}`,
+      ],
+    ]
+    const id = await putCollectible({ title })
+    const { details, note } = await openCollectible(page, title)
+    await expect(note.locator('p')).toHaveText(['No collectible yet.'])
+    for (const size of ['100%', '200%']) {
+      await page.evaluate((fontSize) => {
+        document.documentElement.style.fontSize = fontSize
+      }, size)
+      for (const [seed, shown] of seeds) {
+        await putCollectible({ ...seed, title }, id)
+        await expect(note.getByText(shown, { exact: true })).toBeVisible()
+        // The title above it and every part of the rows.
+        const wide = await details.evaluate((dialog) =>
+          [
+            ...dialog.querySelectorAll(
+              '.qt-write-publish, .qt-write-details__title, .qt-write-publish__row, .qt-write-publish__row *'
+            ),
+          ]
+            .filter((part) => part.scrollWidth > part.clientWidth + 1)
+            .filter((part) => getComputedStyle(part).display !== 'inline')
+            // The holder's line is cut at its end on purpose.
+            .filter((part) => getComputedStyle(part).textOverflow === 'clip')
+            .map((part) => part.className || part.tagName)
+        )
+        expect(wide, `${shown} at ${size}`).toEqual([])
+        const page320 = await horizontalOverflow(page)
+        expect(page320.scrollWidth).toBeLessThanOrEqual(page320.width)
+      }
+    }
+  })
+
+  test('published from another tab meanwhile: said so, with the way to the article', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    const other = await context.newPage()
+    await other.goto(new URL(page.url()).pathname)
+    await expect(status(other)).toHaveText('Saved')
+    // This tab opens the sheet; it has not heard yet when the other tab
+    // publishes (the account's copy takes a while to arrive).
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
+    await control('/__delay?name=articles:getArticleById&ms=3000')
+    await other.getByRole('button', { name: 'Publish' }).click()
+    const otherSheet = other.getByRole('dialog', { name: 'Publish' })
+    await press(other, otherSheet.getByRole('button', { name: 'Publish' }))
+    await expect(
+      otherSheet.getByText('Published', { exact: true })
+    ).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(
+      sheet.getByText('This article is already published.')
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('link', { name: 'Go to your article' })
+    ).toHaveAttribute('href', '/kim/the-shelf', { timeout: 10_000 })
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+    await control('/__delay?name=articles:getArticleById&ms=0')
+    const { articles } = await account()
+    expect(articles.filter((a) => a.published)).toHaveLength(1)
+  })
+
+  test('each reason the account would refuse is said before the tap, with no button', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    // No title.
+    await title(page).fill('')
+    await expect(title(page)).toHaveValue('')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText('Add a title.', { exact: false })
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+    const { calls } = await account()
+    expect(calls.some((c) => c.name === 'write:publish')).toBe(false)
+  })
+
+  test('signed out, Publish asks to sign in, then the sheet opens again; nothing is published by signing in', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'Written signed out. Then published.')
+    await expect(status(page)).toHaveText('On this device')
+    // Where the words are, and what Publish does with them.
+    await expect(
+      page.getByText(
+        'Saved on this device. Publishing signs you in and keeps it in your account.'
+      )
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Publish' }).click()
+    // Signed out, the Publish sheet comes first; an existing writer
+    // signs in from it.
+    await press(
+      page,
+      page
+        .getByRole('dialog', { name: 'Publish' })
+        .getByRole('button', { name: 'I have an account' })
+    )
+    // The sheet is told it is for publishing this draft, in the sign-in
+    // package's own shape.
+    await expect(
+      page.getByRole('button', { name: 'Sign in as Kim' })
+    ).toBeVisible()
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __signInProps: unknown }).__signInProps
+      )
+    ).toEqual({
+      intent: {
+        kind: 'publish',
+        path: new URL(page.url()).pathname,
+        draftId: new URL(page.url()).pathname.split('/').pop(),
+      },
+      // "I have an account" opens on signing in, not on a new account.
+      mode: 'sign-in',
+    })
+    await expect(
+      page.getByRole('button', { name: 'Create an account' })
+    ).toHaveCount(0)
+    await page.getByRole('button', { name: 'Sign in as Kim' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({
+      timeout: 10_000,
+    })
+    const before = await account()
+    expect(before.articles).toHaveLength(1)
+    expect(before.articles[0]!.published).toBe(false)
+    expect(before.calls.some((c) => c.name === 'write:publish')).toBe(false)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    expect((await account()).articles[0]!.published).toBe(true)
+  })
+
+  test('published from a device address: Back from the article and a reload show it published, never an empty draft', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'Written signed out. Then published.')
+    await expect(status(page)).toHaveText('On this device')
+    const draftAddress = new URL(page.url()).pathname
+    await page.getByRole('button', { name: 'Publish' }).click()
+    // Signed out, the Publish sheet comes first; an existing writer
+    // signs in from it.
+    await press(
+      page,
+      page
+        .getByRole('dialog', { name: 'Publish' })
+        .getByRole('button', { name: 'I have an account' })
+    )
+    await page.getByRole('button', { name: 'Sign in as Kim' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const { articles } = await account()
+    const id = articles[0]!._id
+    // The address followed the account under the sheet.
+    expect(new URL(page.url()).pathname).toBe(`/write/${id}`)
+    await press(page, sheet.getByRole('button', { name: 'Go to your article' }))
+    await expect(page).toHaveURL(/\/kim\/the-shelf/)
+    // Back reaches the article's own address, even where this browser
+    // keeps no note of the published draft.
+    const note = await page.evaluate(() => {
+      const value = localStorage.getItem('quilltip:published-drafts:v1')
+      localStorage.removeItem('quilltip:published-drafts:v1')
+      return value
+    })
+    expect(note).not.toBeNull()
+    await page.goBack()
+    await expect(page).toHaveURL(new RegExp(`/write/${id}$`))
+    await expect(page.getByText('This article is published.')).toBeVisible()
+    await expect(page.getByText('Untitled')).toHaveCount(0)
+    // The device address itself, as a reload or an old tab opens it.
+    await page.evaluate(
+      (value) => localStorage.setItem('quilltip:published-drafts:v1', value),
+      note!
+    )
+    await page.goto(draftAddress)
+    await expect(page.getByText('This article is published.')).toBeVisible()
+    await expect(page).toHaveURL(new RegExp(`/write/${id}$`))
+    await page.reload()
+    await expect(page.getByText('This article is published.')).toBeVisible()
+    expect((await account()).articles).toHaveLength(1)
+  })
+
+  test('the account takes the draft while Publish is open: the address follows at once, and the sheet stays', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'Written signed out. Then published.')
+    await expect(status(page)).toHaveText('On this device')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    // Signed out, the Publish sheet comes first; an existing writer
+    // signs in from it.
+    await press(
+      page,
+      page
+        .getByRole('dialog', { name: 'Publish' })
+        .getByRole('button', { name: 'I have an account' })
+    )
+    // The sheet is told it is for publishing this draft, in the sign-in
+    // package's own shape.
+    await expect(
+      page.getByRole('button', { name: 'Sign in as Kim' })
+    ).toBeVisible()
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __signInProps: unknown }).__signInProps
+      )
+    ).toEqual({
+      intent: {
+        kind: 'publish',
+        path: new URL(page.url()).pathname,
+        draftId: new URL(page.url()).pathname.split('/').pop(),
+      },
+      // "I have an account" opens on signing in, not on a new account.
+      mode: 'sign-in',
+    })
+    await expect(
+      page.getByRole('button', { name: 'Create an account' })
+    ).toHaveCount(0)
+    await page.getByRole('button', { name: 'Sign in as Kim' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({
+      timeout: 10_000,
+    })
+    await expect.poll(async () => (await account()).articles.length).toBe(1)
+    const { articles } = await account()
+    // The address is the article's now, as the same page view: the sheet
+    // stays open over it.
+    await expect(page).toHaveURL(new RegExp(`/write/${articles[0]!._id}$`))
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
+    expect((await account()).articles[0]!.published).toBe(false)
+  })
+
+  test('a late reading face: the editor keeps its face while the address changes, and a change of page upgrades it', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await context.addCookies([
+      { name: 'qt_faces', value: '1', url: BASE },
+      { name: 'qt_font_delay', value: '1500', url: BASE },
+    ])
+    const lead = () =>
+      page.evaluate(() =>
+        getComputedStyle(document.documentElement)
+          .getPropertyValue('--qt-face-read')
+          .split(',')[0]!
+          .trim()
+          .replace(/["']/g, '')
+      )
+    await startDraft(page)
+    // The page started before the face arrived; the face loads later under
+    // its second name, ready for the next change of page.
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-reading-faces-loaded',
+      /\blatin\b/,
+      { timeout: 15_000 }
+    )
+    expect(await lead()).toBe('Literata Fixture')
+    const face = () =>
+      body(page).evaluate((el) => getComputedStyle(el).fontFamily)
+    const before = await face()
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'Words while the face is late.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet).toBeVisible()
+    // The account takes the draft: the address changes in the same view.
+    await expect(page).toHaveURL(/\/write\/k[0-9a-z]+$/, { timeout: 10_000 })
+    await expect(sheet).toBeVisible()
+    expect(await lead()).toBe('Literata Fixture')
+    expect(await face()).toBe(before)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
+    // Faces switch only at a change of page with no sheet on screen, a
+    // closing one included (it stays drawn while it slides away).
+    await expect(
+      page.locator('dialog[open], dialog[data-closing]')
+    ).toHaveCount(0)
+    // A real change of page upgrades the face, as everywhere else.
+    await moveTo(page, '/write')
+    await expect.poll(lead).toBe('Literata Fixture Next')
+  })
+})
+
+test.describe('turning tips on after publishing', () => {
+  async function publishAs(
+    context: BrowserContext,
+    page: Page,
+    cookies: Record<string, string> = {}
+  ) {
+    await signIn(context, 'u1')
+    await context.addCookies(
+      Object.entries(cookies).map(([name, value]) => ({
+        name,
+        value,
+        url: BASE,
+      }))
+    )
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf. Oak.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText('Off until you turn them on, right after publishing')
+    ).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    await expect(
+      sheet.getByText('Tips are off for this article until you turn them on.')
+    ).toBeVisible()
+    // What the writer keeps, then the one testnet line, under the action.
+    await expect(
+      sheet.getByText(
+        'Tips are off for this article until you turn them on. You keep 97.5% of every tip.'
+      )
+    ).toBeVisible()
+    await expect(
+      sheet.getByText('Stellar testnet. No cash value.')
+    ).toBeVisible()
+    // The sheet holds the tips step: the page under it draws no second one.
+    await expect(
+      page.getByText('Tips are off for this article until you turn them on.')
+    ).toHaveCount(1)
+    await settle(page)
+    return sheet
+  }
+  const kitKeys = (page: Page) =>
+    page.evaluate(() =>
+      Object.keys(localStorage).filter((k) =>
+        k.startsWith('@StellarWalletsKit/')
+      )
+    )
+  const chainOf = async () =>
+    Object.values(
+      (
+        (await account()) as unknown as {
+          chain: Record<
+            string,
+            {
+              registration: { status: string } | null
+              submissions: { status: string }[]
+            }
+          >
+        }
+      ).chain
+    )[0]
+
+  test('with the wallet: chosen by keyboard, approved, checking, then on; nothing of the kit left after sign-out', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
+    // Opens on the first wallet usable here, never an install link.
+    await expect(
+      picker.getByRole('button', { name: /Freighter/ })
+    ).toBeFocused()
+    // A wallet to install opens its own site, where one can be installed:
+    // never on a phone.
+    if (
+      await page.evaluate(
+        () => !matchMedia('(hover: none) and (pointer: coarse)').matches
+      )
+    )
+      await expect(
+        picker.getByRole('link', { name: /Install LOBSTR.*Leaves Quilltip/ })
+      ).toHaveAttribute('target', '_blank')
+    else
+      await expect(
+        picker.getByRole('link', { name: /Install LOBSTR/ })
+      ).toHaveCount(0)
+    // A wallet that cannot work on this page is not offered.
+    await expect(picker.getByText('Hana')).toHaveCount(0)
+    await page.keyboard.press('Enter')
+    await expect(sheet.getByText('Checking that tips are on.')).toBeVisible()
+    await expect(
+      sheet.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({
+      timeout: 10_000,
+    })
+    expect((await chainOf())!.registration?.status).toBe('REGISTERED')
+    expect((await chainOf())!.submissions.map((x) => x.status)).toEqual([
+      'CONFIRMED',
+    ])
+    await page.evaluate(() =>
+      (
+        window as unknown as { __fixtureSignIn: (u: string | null) => void }
+      ).__fixtureSignIn(null)
+    )
+    await expect.poll(() => kitKeys(page)).toEqual([])
+  })
+
+  test('the wallet refuses: published, tips off, said so, and the action again', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_wallet: 'refuse' })
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    await chooseFreighter(page)
+    await expect(
+      sheet.getByText(/Your article is published; tips are off./)
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'Try again: turn on tips' })
+    ).toBeVisible()
+    expect((await chainOf())!.registration).toBeNull()
+    expect((await chainOf())!.submissions.map((x) => x.status)).toEqual([
+      'FAILED',
+    ])
+  })
+
+  test('the picker closed: nothing signed, focus back, nothing of the kit left', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    const turnOn = sheet.getByRole('button', { name: 'Turn on tips' })
+    await turnOn.focus()
+    await page.keyboard.press('Enter')
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(
+      sheet.getByText(
+        'Nothing was signed. Your article is published; tips are off.'
+      )
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: /turn on tips/ })
+    ).toBeFocused()
+    expect(await kitKeys(page)).toEqual([])
+  })
+
+  test('the sheet closed: the page offers the tips step, once', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    await press(page, sheet.getByRole('button', { name: 'Close' }))
+    await expect(sheet).toHaveCount(0)
+    await expect(
+      page.getByText('Tips are off for this article until you turn them on.')
+    ).toHaveCount(1)
+    await expect(
+      page.getByRole('button', { name: 'Turn on tips' })
+    ).toBeVisible()
+    // The desk says the same of the published article.
+    await page.goto('/write')
+    await expect(
+      page.getByText(/^Published .* · Tips not on yet$/)
+    ).toBeVisible()
+  })
+
+  test('a wallet on another account: a plain refusal, nothing sent', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_wallet: 'other-account' })
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    await chooseFreighter(page)
+    await expect(sheet.getByText(/Switch your wallet to/)).toBeVisible()
+    await expect(sheet.getByText(/Nothing was signed/)).toBeVisible()
+    expect((await chainOf())!.submissions.map((x) => x.status)).toEqual([
+      'FAILED',
+    ])
+  })
+
+  test('the network refuses: published, tips off, said so', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_rpc: 'refuse' })
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    await chooseFreighter(page)
+    await expect(
+      sheet.getByText(/did not accept the transaction/)
+    ).toBeVisible()
+    await expect(
+      sheet.getByText(/Your article is published; tips are off./)
+    ).toBeVisible()
+  })
+
+  test('a reload while checking: the account’s record says checking, then on; no second request', async ({
+    context,
+    page,
+  }) => {
+    await control('/__chain?confirmMs=5000')
+    const sheet = await publishAs(context, page)
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    await chooseFreighter(page)
+    await expect(sheet.getByText('Checking that tips are on.')).toBeVisible()
+    await page.reload()
+    await expect(page.getByText('This article is published.')).toBeVisible()
+    await expect(page.getByText('Checking that tips are on.')).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
+    await expect(
+      page.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({
+      timeout: 10_000,
+    })
+    expect((await chainOf())!.submissions).toHaveLength(1)
+  })
+
+  async function chooseFreighter(page: Page) {
+    const row = page
+      .getByRole('dialog', { name: 'Choose your wallet' })
+      .getByRole('button', { name: /Freighter/ })
+    await expect(row).toBeVisible()
+    await settle(page)
+    await row.click()
+  }
+
+  for (const outcome of ['failed', 'expired'] as const)
+    test(`sent, then the network ${outcome === 'failed' ? 'fails it' : 'lets it expire'}: tips off, said so, and the action again`, async ({
+      context,
+      page,
+    }) => {
+      await control(`/__chain?outcome=${outcome}&confirmMs=1500`)
+      const sheet = await publishAs(context, page)
+      await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+      await chooseFreighter(page)
+      await expect(sheet.getByText('Checking that tips are on.')).toBeVisible()
+      await expect(
+        sheet.getByText('Tips are off: the request was sent but not confirmed.')
+      ).toBeVisible({ timeout: 10_000 })
+      await expect(
+        sheet.getByRole('button', { name: 'Try again: turn on tips' })
+      ).toBeVisible()
+      await expect(sheet.getByText('On. You keep')).toHaveCount(0)
+    })
+
+  test('the wallet sheet closed before its body loads: nothing chosen, the article always reachable', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    // Every script loaded from here on is slow.
+    await page.route(/\.js(\?|$)/, async (route) => {
+      await new Promise((r) => setTimeout(r, 2_500))
+      await route.continue()
+    })
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    await expect(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    ).toBeEnabled()
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toBeVisible({ timeout: 10_000 })
+    await page.keyboard.press('Escape')
+    await expect(
+      sheet.getByText(
+        'Nothing was signed. Your article is published; tips are off.'
+      )
+    ).toBeVisible({ timeout: 10_000 })
+    await expect(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    ).toBeEnabled()
+    await page.unroute(/\.js(\?|$)/)
+  })
+
+  test('a wallet on another account, then Try again: the picker opens again, and the right wallet turns tips on', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_wallet: 'other-account' })
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    await chooseFreighter(page)
+    await expect(sheet.getByText(/Switch your wallet to/)).toBeVisible()
+    expect(await kitKeys(page)).toEqual([])
+    await context.addCookies([
+      { name: 'qt_wallet', value: 'approve', url: BASE },
+    ])
+    await press(
+      page,
+      sheet.getByRole('button', { name: 'Try again: turn on tips' })
+    )
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toBeVisible()
+    await chooseFreighter(page)
+    await expect(
+      sheet.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+  })
+
+  test('a wallet on another network: refused, nothing signed, and Try again asks for the wallet again', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_wallet: 'other-network' })
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    await chooseFreighter(page)
+    await expect(sheet.getByText(/Switch your wallet to/)).toBeVisible()
+    await expect(
+      sheet.getByText(/Your article is published; tips are off./)
+    ).toBeVisible()
+    expect((await chainOf())!.registration).toBeNull()
+    await press(
+      page,
+      sheet.getByRole('button', { name: 'Try again: turn on tips' })
+    )
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toBeVisible()
+    await page.keyboard.press('Escape')
+  })
+
+  test('the network fee is said before the wallet approves, and a fee past the ceiling is refused', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, {
+      qt_wallet: 'slow',
+      qt_fee: '120000',
+    })
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    await chooseFreighter(page)
+    await expect(
+      sheet.getByText(/Network fee: 0\.01201 XLM on Stellar testnet\./)
+    ).toBeVisible()
+    await expect(
+      sheet.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+    // Another article; the network asks too much.
+    await page.keyboard.press('Escape')
+    await context.addCookies([{ name: 'qt_fee', value: '20000000', url: BASE }])
+    const second = await publishAs(context, page)
+    await second.getByRole('button', { name: 'Turn on tips' }).click()
+    await chooseFreighter(page)
+    await expect(
+      second.getByText('The network asked for too high a fee')
+    ).toBeVisible()
+    await expect(
+      second.getByText(
+        /It asked for 2\.00001 XLM; this step allows up to 1 XLM\. Nothing was signed\./
+      )
+    ).toBeVisible()
+    await expect(
+      second.getByRole('button', { name: 'Try again: turn on tips' })
+    ).toBeVisible()
+  })
+
+  test('registered, but paying an address no longer confirmed: paused, with the way to confirm it', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    await chooseFreighter(page)
+    await expect(
+      sheet.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+    await control('/__chain?payoutOutdated=1')
+    await expect(
+      sheet.getByText(/^Tips for this article are paused\. They go to /)
+    ).toBeVisible({
+      timeout: 5_000,
+    })
+    await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
+  })
+
+  test('a reload before signing: the wallet step was not finished; pressing too soon says when to try', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toBeVisible()
+    await page.reload()
+    await expect(page.getByText('This article is published.')).toBeVisible()
+    await expect(
+      page.getByText(/^The wallet step was not finished/)
+    ).toBeVisible()
+    await expect(page.getByText('Checking that tips are on.')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Try again: turn on tips' }).click()
+    await expect(
+      page.getByText(
+        /The request from before is still open\. Try again after \d\d:\d\d\./
+      )
+    ).toBeVisible()
+  })
+
+  test('the route changes while the request is prepared: the sheet closes, no wallet is asked, nothing is sent', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    await control('/__delay?name=chain/articles:prepareRegistration&ms=2500')
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    await moveTo(page, '/write')
+    await expect(page.getByRole('dialog', { name: 'Publish' })).toHaveCount(0)
+    await page.waitForTimeout(4_000)
+    await control('/__delay?name=chain/articles:prepareRegistration&ms=0')
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toHaveCount(0)
+    const submissions = (await chainOf())?.submissions ?? []
+    expect(submissions.every((x) => x.status !== 'SUBMITTED')).toBe(true)
+    expect((await chainOf())?.registration ?? null).toBeNull()
+  })
+
+  test('a double tap on Turn on tips asks once, and its second tap never chooses a wallet; a tap once the picker settles works', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    await page.waitForTimeout(500)
+    await countPresses(page)
+    const at = await centre(sheet.getByRole('button', { name: 'Turn on tips' }))
+    await page.mouse.click(at.x, at.y)
+    await changed(
+      page,
+      `!!document.querySelector('[aria-label="Wallets you can use"] button')`
+    )
+    await page.mouse.click(at.x, at.y)
+    await page.waitForTimeout(600)
+    expect(await presses(page)).toBe(1)
+    const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
+    await expect(picker).toBeVisible()
+    const { calls } = await account()
+    expect(
+      calls.filter((c) => c.name === 'chain/articles:prepareRegistration')
+    ).toHaveLength(1)
+    // Prepared once; nothing signed or sent.
+    expect(((await chainOf())?.submissions ?? []).map((x) => x.status)).toEqual(
+      ['PREPARED']
+    )
+    await chooseFreighter(page)
+    await expect(
+      sheet.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+  })
+
+  test('a double tap on a wallet chooses it once, and its second tap never presses the sheet under the picker; a tap 500 ms on works', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    const row = page
+      .getByRole('dialog', { name: 'Choose your wallet' })
+      .getByRole('button', { name: /Freighter/ })
+    await expect(row).toBeVisible()
+    await page.waitForTimeout(500)
+    await countPresses(page)
+    const at = await centre(row)
+    const closing = await watchFor(page, 'dialog[data-closing]')
+    await page.mouse.click(at.x, at.y)
+    await closing()
+    await page.mouse.click(at.x, at.y)
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toHaveCount(0)
+    await page.waitForTimeout(500)
+    expect(await presses(page)).toBe(1)
+    await expect(page).toHaveURL(/\/write\//)
+    await expect(
+      sheet.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+    expect((await chainOf())!.submissions).toHaveLength(1)
+    await page.waitForTimeout(500)
+    await press(page, sheet.getByRole('button', { name: 'Go to your article' }))
+    await expect(page).toHaveURL(/\/kim\/the-shelf/)
+  })
+
+  test('a wallet that connects late: the picker closes itself on the result, and a tap under it right then is held; 500 ms on, it works', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_wallet: 'slow-connect' })
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    const row = page
+      .getByRole('dialog', { name: 'Choose your wallet' })
+      .getByRole('button', { name: /Freighter/ })
+    await expect(row).toBeVisible()
+    await settle(page)
+    const go = sheet.getByRole('button', { name: 'Go to your article' })
+    const at = await centre(go)
+    await row.click()
+    await countPresses(page)
+    // The picker has gone, closed by the wallet's late answer.
+    await changed(
+      page,
+      `![...document.querySelectorAll('dialog[open]')].some((d) => d.textContent?.includes('Choose your wallet'))`
+    )
+    await page.mouse.click(at.x, at.y)
+    await page.waitForTimeout(500)
+    expect(await presses(page)).toBe(0)
+    await expect(page).toHaveURL(/\/write\//)
+    await go.click()
+    await expect(page).toHaveURL(/\/kim\/the-shelf/)
+  })
+
+  test('a double tap on Go to your article goes once, and its second tap presses nothing on the article', async ({
+    context,
+    page,
+  }) => {
+    await page.clock.install()
+    const sheet = await publishAs(context, page)
+    // Let the Publish sheet settle, then keep the gap between the two
+    // presses at 150 ms on the page, even on a busy browser runner.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+    const at = await centre(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    )
+    await page.mouse.click(at.x, at.y)
+    await expect(page).toHaveURL(/\/kim\/the-shelf$/)
+    await page.clock.runFor(150)
+    await page.mouse.click(at.x, at.y)
+    await page.clock.resume()
+    await expect(page).toHaveURL(/\/kim\/the-shelf$/)
+    await expect(page.getByText('It’s live')).toBeVisible()
+    await page.waitForTimeout(800)
+    await expect(page.getByText('It’s live')).toBeVisible()
+    await expect(page.getByText('Link copied.')).toHaveCount(0)
+    const { calls } = await account()
+    expect(calls.filter((c) => c.name === 'write:publish')).toHaveLength(1)
+  })
+
+  test('a held Enter: Publish publishes once, and on Turn on tips it opens the picker and never chooses a wallet', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf. Oak.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const publish = sheet.getByRole('button', { name: 'Publish' })
+    await expect(publish).toBeVisible()
+    await publish.focus()
+    await page.keyboard.down('Enter')
+    for (let i = 0; i < 5; i++) await page.keyboard.down('Enter')
+    await page.keyboard.up('Enter')
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    expect(
+      (await account()).calls.filter((c) => c.name === 'write:publish')
+    ).toHaveLength(1)
+    const turnOn = sheet.getByRole('button', { name: 'Turn on tips' })
+    await turnOn.focus()
+    await page.keyboard.down('Enter')
+    const row = page
+      .getByRole('dialog', { name: 'Choose your wallet' })
+      .getByRole('button', { name: /Freighter/ })
+    await expect(row).toBeFocused()
+    for (let i = 0; i < 5; i++) await page.keyboard.down('Enter')
+    await page.keyboard.up('Enter')
+    await page.waitForTimeout(800)
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toBeVisible()
+    expect(((await chainOf())?.submissions ?? []).map((x) => x.status)).toEqual(
+      ['PREPARED']
+    )
+    // A fresh press chooses it.
+    await page.keyboard.press('Enter')
+    await expect(
+      sheet.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+  })
+
+  test('where tips cannot be turned on, the sheet says so and offers nothing', async ({
+    context,
+    page,
+  }) => {
+    await control('/__chain?v2=0')
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    // Before publishing: what is true, nothing promised.
+    await expect(sheet.getByText('Not available right now')).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    // After publishing: what readers can do, and no share promised for a
+    // tip that cannot happen.
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    await expect(
+      sheet.getByText(
+        'Readers can read this article and keep its lines. Tips are not available on Quilltip right now.'
+      )
+    ).toBeVisible()
+    await expect(sheet.getByText(/97\.5%|when they are/i)).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    ).toBeVisible()
+  })
+
+  test('an email writer with no wallet publishes, and is told plainly that tips are not available for email sign-in yet', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u4')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText('Need an address for your earnings')
+    ).toBeVisible()
+    await expect(sheet.getByText('Not ready to publish')).toHaveCount(0)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    await expect(
+      sheet.getByText(
+        'Tips are not available for email sign-in yet. Your article is published and reads as usual.'
+      )
+    ).toBeVisible()
+    await expect(sheet.getByText(/Stellar|address/)).toHaveCount(0)
+    // No way to the earlier pages: the new app has no address step yet.
+    await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
+    expect((await account()).articles[0]!.published).toBe(true)
+  })
+
+  test('no wallet works on this page: one sentence, Not now, and the step says so with only the way to the article; a wallet that cannot work is never listed', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_wallets: 'none' })
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
+    await expect(
+      picker.getByText(
+        /^No wallet that can turn tips on works in this browser\./
+      )
+    ).toBeVisible()
+    await expect(picker.getByText('Hana')).toHaveCount(0)
+    const touch = await page.evaluate(
+      () => matchMedia('(hover: none) and (pointer: coarse)').matches
+    )
+    // A browser extension cannot be installed on a phone.
+    await expect(
+      picker.getByRole('link', { name: /Install LOBSTR/ })
+    ).toHaveCount(touch ? 0 : 1)
+    await press(page, picker.getByRole('button', { name: 'Not now' }))
+    await expect(picker).toHaveCount(0)
+    await expect(
+      sheet.getByText(
+        'Tips are off. No wallet that can turn them on works in this browser.'
+      )
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    ).toBeVisible()
+  })
+})
+
+test.describe('the system rules', () => {
+  test('contrast, hit areas and no sideways scroll on the desk and the editor', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('Audit')
+    await typeInBody(page, 'Words to audit.')
+    await expect(status(page)).toHaveText('Saved')
+    for (const path of ['/write', page.url()]) {
+      await page.goto(path)
+      await page.waitForTimeout(800)
+      expect(await auditTextContrast(page), path).toEqual([])
+      expect(await auditControlContrast(page), path).toEqual([])
+      expect(await auditHitAreas(page), path).toEqual([])
+      const overflow = await horizontalOverflow(page)
+      expect(overflow.scrollWidth, path).toBeLessThanOrEqual(overflow.width)
+    }
+    // No sideways scroll on the narrowest phones either.
+    for (const width of [360, 375]) {
+      await page.setViewportSize({ width, height: 800 })
+      for (const path of ['/write', page.url()]) {
+        await page.goto(path)
+        await page.waitForTimeout(500)
+        const overflow = await horizontalOverflow(page)
+        expect(overflow.scrollWidth, `${path} at ${width}`).toBeLessThanOrEqual(
+          overflow.width
+        )
+      }
+    }
+  })
+
+  test('long words, a long title and a right-to-left title stay inside the page, whole', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const address =
+      'https://web.archive.org/web/20190301000000/northwind-industries-holdings.example.com/press/2019/annual-report-final-v12.pdf'
+    const paragraph = (text: string) => ({
+      type: 'paragraph',
+      content: [{ type: 'text', text }],
+    })
+    const seed = async (article: object) => {
+      const response = await fetch(
+        `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            authorId: 'u1',
+            authorUsername: 'kim',
+            ...article,
+          }),
+        }
+      )
+      return ((await response.json()) as { id: string }).id
+    }
+    const long = 'Notes from three winters by the river, '
+      .repeat(6)
+      .slice(0, 200)
+    const now = Date.now()
+    const addressed = await seed({
+      title: long,
+      updatedAt: now,
+      content: {
+        type: 'doc',
+        content: [
+          paragraph(`${address} was the only copy left.`),
+          ...Array.from({ length: 300 }, (_, i) =>
+            paragraph(
+              `${i + 1}. The river rose in the night and still she wrote.`
+            )
+          ),
+        ],
+      },
+    })
+    const rtl = await seed({
+      title: 'ملاحظات عن المد والجزر في الخليج',
+      updatedAt: now - 1000,
+      content: {
+        type: 'doc',
+        content: [paragraph('كتبت هذه الملاحظات في الصيف.')],
+      },
+    })
+    await seed({
+      title: long,
+      slug: 'notes',
+      published: true,
+      publishedAt: now - 86_400_000,
+      updatedAt: now - 86_400_000,
+      content: { type: 'doc', content: [paragraph('Published words.')] },
+    })
+    // The title field is as tall as its lines: none is cut off.
+    const titleCut = () =>
+      title(page).evaluate((el) => {
+        const field = el as HTMLElement
+        return Math.max(0, field.scrollHeight - field.clientHeight)
+      })
+    for (const width of [390, 360]) {
+      await page.setViewportSize({ width, height: 844 })
+      await page.goto('/write')
+      await expect(page.locator('.qt-write-desk__current')).toBeVisible()
+      await expect(page.getByText('Published', { exact: true })).toBeVisible()
+      let overflow = await horizontalOverflow(page)
+      expect(overflow.scrollWidth, `desk at ${width}`).toBeLessThanOrEqual(
+        overflow.width
+      )
+
+      await page.goto(`/write/${addressed}`)
+      await expect(body(page)).toContainText('was the only copy left')
+      overflow = await horizontalOverflow(page)
+      expect(overflow.scrollWidth, `editor at ${width}`).toBeLessThanOrEqual(
+        overflow.width
+      )
+      await expect.poll(titleCut).toBeLessThanOrEqual(1)
+      // The word count is whole; the minutes give way first.
+      const count = page.locator('.qt-write__count')
+      await expect(count).toContainText(/^[\d,]+ words/)
+      expect(
+        await count.evaluate((el) => el.scrollWidth <= el.clientWidth)
+      ).toBe(true)
+      await page.getByRole('button', { name: 'Read it' }).click()
+      overflow = await horizontalOverflow(page)
+      expect(overflow.scrollWidth, `Read it at ${width}`).toBeLessThanOrEqual(
+        overflow.width
+      )
+
+      // A right-to-left title and paragraph start at the right.
+      await page.goto(`/write/${rtl}`)
+      await expect(body(page)).toContainText('كتبت')
+      await expect.poll(titleCut).toBeLessThanOrEqual(1)
+      const gaps = await body(page)
+        .locator('p')
+        .first()
+        .evaluate((p) => {
+          const range = document.createRange()
+          range.selectNodeContents(p)
+          const text = range.getBoundingClientRect()
+          const box = p.getBoundingClientRect()
+          return { start: box.right - text.right, end: text.left - box.left }
+        })
+      expect(gaps.start).toBeLessThan(2)
+      expect(gaps.end).toBeGreaterThan(20)
+    }
+  })
+})
+
+test.describe('a newcomer publishes with one press', () => {
+  const users = async () =>
+    (
+      (await (
+        await fetch(`${BASE}/__state?run=${encodeURIComponent(run)}`)
+      ).json()) as { users: { _id: string; name: string; username: string }[] }
+    ).users
+  /** A signed-out draft and the Publish sheet over it. */
+  async function signedOutSheet(page: Page) {
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'Written signed out. Then published.')
+    await expect(status(page)).toHaveText('On this device')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    await expect(sheet.getByLabel('Name')).toBeVisible()
+    return sheet
+  }
+  const publishes = async () =>
+    (await account()).calls.filter((c) => c.name === 'write:publish').length
+  /** How often this page read a query from the fixture account, by name. */
+  function readsOf(page: Page) {
+    const reads: string[] = []
+    page.on('request', (request) => {
+      if (!request.url().endsWith('/api/call')) return
+      const sent = request.postDataJSON() as {
+        kind?: string
+        name?: string
+      } | null
+      if (sent?.kind === 'query' && sent.name) reads.push(sent.name)
+    })
+    return (name: string) => reads.filter((n) => n === name).length
+  }
+  /** The account's own queries: its user, its wallet link, its passkey. */
+  const OWN_READS = [
+    'users:getCurrentUser',
+    'walletLink:getMyWalletLink',
+    'passkeys:myPasskey',
+  ]
+
+  test('from signed out: name and link, one press, an account made, Published', async ({
+    page,
+  }) => {
+    const reads = readsOf(page)
+    const sheet = await signedOutSheet(page)
+    // Signed out, the link follows the name and the site checks it;
+    // Publish waits for a name.
+    await expect(
+      sheet.getByRole('button', { name: 'Publish' })
+    ).toHaveAttribute('aria-disabled', 'true')
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    // Signed out, the sheet reads nothing of an account: there is none to
+    // read, and a read that fails would stop the sheet.
+    expect(OWN_READS.map((name) => [name, reads(name)])).toEqual(
+      OWN_READS.map((name) => [name, 0])
+    )
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    // The press goes with the intent: the name and the link.
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __signInProps: { intent: unknown } })
+            .__signInProps.intent
+      )
+    ).toMatchObject({
+      kind: 'publish',
+      name: 'Noor Haddad',
+      handle: 'noor_haddad',
+    })
+    // A newcomer's Publish opens on making an account.
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __signInProps: { mode?: string } })
+            .__signInProps.mode
+      )
+    ).toBe('create')
+    await page.getByRole('button', { name: 'Create an account' }).click()
+    // No second press: Published.
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 15_000,
+    })
+    expect(await publishes()).toBe(1)
+    expect((await account()).articles[0]!.published).toBe(true)
+    // Signed up, the sheet reads the account it made.
+    for (const name of OWN_READS) expect(reads(name), name).toBeGreaterThan(0)
+    const me = (await users()).find((u) => u._id === 'u5')!
+    expect(me.name).toBe('Noor Haddad')
+    expect(me.username).toBe('noor_haddad')
+  })
+
+  test('first publish offers the permanent copy after sign-up and waits for a choice', async ({
+    page,
+  }) => {
+    await control('/__permanent?on=1')
+    const sheet = await signedOutSheet(page)
+    const choice = sheet.getByRole('switch', { name: 'Keep a permanent copy' })
+    await expect(choice).toHaveCount(0)
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await page.getByRole('button', { name: 'Create an account' }).click()
+    await expect(choice).toHaveAttribute('aria-checked', 'false', {
+      timeout: 15_000,
+    })
+    await expect(sheet.getByLabel('Name')).toHaveValue('Noor Haddad')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await choice.press('Space')
+    await expect(choice).toHaveAttribute('aria-checked', 'true')
+    expect(await publishes()).toBe(0)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    expect((await account()).articles[0]).toMatchObject({
+      published: true,
+      arweaveStatus: 'pending',
+    })
+  })
+
+  test('where passkeys can be made: the passkey leads, and Use email instead is the same email sign-up', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    // The page sees WebAuthn on every engine and host; no ceremony runs.
+    await page.addInitScript(passkeysOffered)
+    await control('/__passkey?registration=1')
+    // Passkey writers can turn tips on here.
+    await page
+      .context()
+      .addCookies([{ name: 'qt_passkey_tips', value: 'on', url: BASE }])
+    const sheet = await signedOutSheet(page)
+    const primary = sheet.getByRole('button', {
+      name: 'Create a passkey and publish',
+      exact: true,
+    })
+    await expect(primary).toHaveAttribute('data-variant', 'primary')
+    // One primary; Publish itself is not offered beside it.
+    await expect(sheet.locator('[data-variant="primary"]')).toHaveCount(1)
+    await expect(
+      sheet.getByRole('button', { name: 'Publish', exact: true })
+    ).toHaveCount(0)
+    await expect(
+      sheet.getByText(
+        'A passkey is your face, fingerprint or screen lock. No password.'
+      )
+    ).toBeVisible()
+    // Passkey writers can turn tips on here (the fixture's availability),
+    // and the sheet leads with the passkey: the share is true, so it is said.
+    await expect(
+      sheet.getByText(
+        'You keep 97.5% of every tip. Stellar testnet. No cash value.',
+        { exact: true }
+      )
+    ).toBeVisible()
+    // The passkey first, then I have an account, then email, quiet.
+    expect(
+      await sheet
+        .getByRole('button')
+        .evaluateAll((buttons) =>
+          buttons
+            .map((b) => b.textContent?.trim() ?? '')
+            .filter((t) =>
+              [
+                'Create a passkey and publish',
+                'I have an account',
+                'Use email instead',
+              ].includes(t)
+            )
+        )
+    ).toEqual([
+      'Create a passkey and publish',
+      'I have an account',
+      'Use email instead',
+    ])
+    // What email gives up, said next to it.
+    await expect(
+      sheet.getByText(
+        'With email, your article publishes without tips for now.',
+        { exact: true }
+      )
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'Use email instead', exact: true })
+    ).toHaveAttribute('data-variant', 'quiet')
+    // The line card carries no wordmark.
+    await expect(sheet.getByLabel('The line card')).not.toContainText(
+      'Quilltip'
+    )
+    // Both wait for a name.
+    const email = sheet.getByRole('button', {
+      name: 'Use email instead',
+      exact: true,
+    })
+    await expect(primary).toHaveAttribute('aria-disabled', 'true')
+    await expect(email).toHaveAttribute('aria-disabled', 'true')
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+    for (const button of [primary, email]) {
+      const box = (await button.boundingBox())!
+      expect(box.height).toBeGreaterThanOrEqual(44)
+    }
+    await press(page, email)
+    expect(
+      await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __signInProps: { intent: unknown; mode?: string }
+            }
+          ).__signInProps
+      )
+    ).toMatchObject({
+      intent: { kind: 'publish', name: 'Noor Haddad', handle: 'noor_haddad' },
+      mode: 'create',
+    })
+    await page.getByRole('button', { name: 'Create an account' }).click()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 15_000,
+    })
+    expect(await publishes()).toBe(1)
+  })
+
+  test('a build that cannot sign for a passkey account: the passkey leads, and no share is said', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    await page.addInitScript(passkeysOffered)
+    await control('/__passkey?registration=1')
+    // Passkey writers can turn tips on on this deployment, but this build
+    // names no verifier, or another than the account's own.
+    await page.context().addCookies([
+      { name: 'qt_passkey_tips', value: 'on', url: BASE },
+      { name: 'qt_passkey_closed', value: '1', url: BASE },
+    ])
+    const sheet = await signedOutSheet(page)
+    await expect(
+      sheet.getByRole('button', {
+        name: 'Create a passkey and publish',
+        exact: true,
+      })
+    ).toBeVisible()
+    await expect(sheet.getByText('Shown once you are signed in')).toBeVisible()
+    await expect(sheet).not.toContainText('97.5%')
+  })
+
+  test('after a reload with a passkey whose answer was lost: no tap here makes another, I have an account leads', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    await page.addInitScript(passkeysOffered)
+    // This tab kept a passkey whose answer was lost before the reload.
+    await page.addInitScript(() => {
+      const at = Date.now()
+      sessionStorage.setItem(
+        'quilltip:passkey:lost',
+        JSON.stringify({
+          id: 'a'.repeat(22),
+          until: at + 5 * 60_000,
+          at,
+          c: null,
+        })
+      )
+    })
+    await control('/__passkey?registration=1')
+    const sheet = await signedOutSheet(page)
+    await expect(
+      sheet.getByText(
+        'Your passkey was saved, but its answer did not arrive, so nothing was published. Tap I have an account and choose that passkey.'
+      )
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', {
+        name: 'Create a passkey and publish',
+        exact: true,
+      })
+    ).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', {
+        name: 'Try again with the same passkey',
+        exact: true,
+      })
+    ).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'I have an account', exact: true })
+    ).toHaveAttribute('data-variant', 'primary')
+    await expect(sheet.locator('[data-variant="primary"]')).toHaveCount(1)
+  })
+
+  test('until the switch answers open, the sheet is the email one with Publish ready', async ({
+    page,
+  }) => {
+    await page.addInitScript(passkeysOffered)
+    await control('/__passkey?registration=1')
+    await control('/__delay?name=passkeys:registrationIsOpen&ms=4000')
+    const sheet = await signedOutSheet(page)
+    const publish = sheet.getByRole('button', { name: 'Publish', exact: true })
+    await expect(publish).toBeVisible()
+    await expect(publish).not.toHaveAttribute('data-loading')
+    await expect(sheet.getByRole('button', { name: /passkey/i })).toHaveCount(0)
+    // The switch answers open: the passkey leads.
+    await expect(
+      sheet.getByRole('button', {
+        name: 'Create a passkey and publish',
+        exact: true,
+      })
+    ).toBeVisible({ timeout: 10_000 })
+    await expect(
+      sheet.getByRole('button', { name: 'Use email instead', exact: true })
+    ).toBeVisible()
+  })
+
+  test('in a browser that cannot make passkeys, the sheet is the email one, also with the switch open', async ({
+    page,
+  }) => {
+    await page.addInitScript(() =>
+      Object.defineProperty(window, 'PublicKeyCredential', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      })
+    )
+    await control('/__passkey?registration=1')
+    const sheet = await signedOutSheet(page)
+    await expect(
+      sheet.getByRole('button', { name: 'Publish', exact: true })
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: /passkey/i })).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Use email instead' })
+    ).toHaveCount(0)
+  })
+
+  test('where passkeys cannot be made, the sheet is the email one', async ({
+    page,
+  }) => {
+    const sheet = await signedOutSheet(page)
+    await expect(
+      sheet.getByRole('button', { name: 'Publish', exact: true })
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: /passkey/i })).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Use email instead' })
+    ).toHaveCount(0)
+  })
+
+  test('a link already taken: stops with the nearest free one filled in, and one press publishes', async ({
+    page,
+  }) => {
+    // The site's check has no answer, so the link is checked at publish:
+    // it is taken by the time there is an account.
+    await control('/__fail?name=handles:checkHandleSignedOut&on=1')
+    const sheet = await signedOutSheet(page)
+    await sheet.getByLabel('Name').fill('Kim Again')
+    await sheet.getByLabel('Your link').fill('kim')
+    await expect(sheet.getByText('Checked when you publish.')).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await page.getByRole('button', { name: 'Create an account' }).click()
+    await expect(
+      sheet.getByText(
+        'kim is taken. kim_2 is free and filled in; change it if you like, then publish.'
+      )
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(sheet.getByLabel('Your link')).toHaveValue('kim_2')
+    await expect(sheet.getByLabel('Your link')).toBeFocused()
+    // Nothing published under a link the writer did not choose.
+    expect(await publishes()).toBe(0)
+    expect((await account()).articles[0]!.published).toBe(false)
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    expect((await users()).find((u) => u._id === 'u5')!.username).toBe('kim_2')
+  })
+
+  test('signed out, a taken link is said before anything else, and Publish is held', async ({
+    page,
+  }) => {
+    const sheet = await signedOutSheet(page)
+    await sheet.getByLabel('Name').fill('Kim Again')
+    await sheet.getByLabel('Your link').fill('kim')
+    // Said by the field (the held button carries it too, unseen).
+    await expect(
+      sheet
+        .locator('.qt-field__error')
+        .getByText('That link is taken. Try another.')
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'Publish' })
+    ).toHaveAttribute('aria-disabled', 'true')
+    await sheet.getByLabel('Your link').fill('kim_writes')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'Publish' })
+    ).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
+  test('an existing account signing in takes none of the name and link typed before, and publishes only on its own press', async ({
+    page,
+  }) => {
+    const sheet = await signedOutSheet(page)
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await page.getByRole('button', { name: 'Sign in as Kim' }).click()
+    // Kim's account has a name and a link: no form, and nothing published
+    // until Kim presses.
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({
+      timeout: 15_000,
+    })
+    await expect(sheet.getByLabel('Name')).toHaveCount(0)
+    await page.waitForTimeout(1_000)
+    expect(await publishes()).toBe(0)
+    const kim = (await users()).find((u) => u._id === 'u1')!
+    expect(kim.name).toBe('Kim Moreau')
+    expect(kim.username).toBe('kim')
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    expect((await users()).find((u) => u._id === 'u1')!.username).toBe('kim')
+  })
+
+  test('an existing account with no link yet, signing in, takes none of the name and link typed before', async ({
+    page,
+  }) => {
+    const sheet = await signedOutSheet(page)
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    // Signing in, not making an account: the same account as a newcomer's
+    // (no name, no chosen link), but not made by this sign-in.
+    await page.getByRole('button', { name: 'Sign in with no link yet' }).click()
+    await expect(sheet.getByLabel('Name')).toBeVisible({ timeout: 15_000 })
+    await expect(sheet.getByLabel('Name')).toHaveValue('')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('')
+    await page.waitForTimeout(1_000)
+    const calls = (await account()).calls.map((c) => c.name)
+    expect(calls).not.toContain('write:publish')
+    expect(calls).not.toContain('users:updateProfile')
+    expect(calls).not.toContain('handles:changeHandle')
+    expect((await account()).articles[0]!.published).toBe(false)
+  })
+})
+
+test.describe('a refusal that names a part', () => {
+  test('at 360 px a long quoted word wraps, and nothing is wider than the screen', async ({
+    context,
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 780 })
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf. Oak.')
+    await expect(status(page)).toHaveText('Saved')
+    const word = 'Unbrokenwordwithnospacesatallanywhere12…'
+    const part = `the highlight on “${word}”`
+    await control(
+      `/__refuse?name=write:publish&code=document-not-readable&part=${encodeURIComponent(part)}`
+    )
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(
+      sheet.getByText(
+        `Readers would not see ${part}. Remove it, then publish. Open Read it to see what they would get. Nothing was published.`
+      )
+    ).toBeVisible()
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+    await control('/__refuse?name=write:publish')
+  })
+})
+
+test.describe('a passkey writer turns tips on', () => {
+  /** Publishes as Kim, whose account the fixture plays as a passkey
+   * account at `stage`; returns the Published sheet. */
+  async function publishWithPasskey(
+    context: BrowserContext,
+    page: Page,
+    stage: 'setting-up' | 'ready' | 'failed',
+    tips: 'on' | 'off' = 'on'
+  ) {
+    await signIn(context, 'u1')
+    await context.addCookies([
+      { name: 'qt_passkey_tips', value: tips, url: BASE },
+    ])
+    await control(`/__passkey?user=u1&stage=${stage}`)
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf. Oak.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    // Before publishing, the Tips row promises the share only where this
+    // passkey writer can turn tips on here.
+    const row = sheet.locator('.qt-write-publish__row-text')
+    if (tips === 'off') {
+      await expect(row).toHaveText('Not on for passkey accounts yet')
+      await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
+    } else
+      await expect(row).toHaveText(
+        'Off until you turn them on, right after publishing. You keep 97.5% of every tip. Stellar testnet. No cash value.'
+      )
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    return sheet
+  }
+  const turnOn = (sheet: Locator) =>
+    sheet.getByRole('button', {
+      name: /^(Turn on tips|Preparing…|Approve with passkey)$/,
+    })
+  const store = (page: Page) =>
+    page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __turnOnTips: { runs: number; retries: number; state: string }
+          }
+        ).__turnOnTips
+    )
+  const setTips = (page: Page, state: string) =>
+    page.evaluate(
+      (state) =>
+        (
+          window as unknown as { __setTurnOnTips: (s: string) => void }
+        ).__setTurnOnTips(state),
+      state
+    )
+
+  test('where passkey writers cannot turn tips on yet: one line, no button, no wallet', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'ready', 'off')
+    await expect(
+      sheet.getByText('Tips are not on for passkey accounts yet.', {
+        exact: true,
+      })
+    ).toBeVisible()
+    // No share is promised where tips cannot be turned on.
+    await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
+    await expect(turnOn(sheet)).toHaveCount(0)
+    await expect(sheet.getByText(/wallet|receiving address/i)).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    ).toBeVisible()
+  })
+
+  test('the account opening: the button waits and a tap opens nothing', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'setting-up')
+    await expect(
+      sheet.getByText(
+        'Your account is opening. Tips can be turned on in a moment.'
+      )
+    ).toBeVisible()
+    await expect(turnOn(sheet)).toHaveAttribute('aria-disabled', 'true')
+    await settle(page)
+    // A finger can still tap it: nothing opens.
+    const waiting = await centre(turnOn(sheet))
+    await page.mouse.click(waiting.x, waiting.y)
+    expect((await store(page)).runs).toBe(0)
+    // The account opens: the same button becomes usable.
+    await control('/__passkey?user=u1&stage=ready')
+    await expect(turnOn(sheet)).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
+  test('Turn on tips asks for the request; a tap while preparing opens nothing; then one approval, checking, On, with the network', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    // Showing the block asks for nothing: the first press does.
+    await expect(turnOn(sheet)).toHaveText('Turn on tips')
+    expect(await store(page)).toMatchObject({
+      state: 'idle',
+      runs: 0,
+      retries: 0,
+    })
+    // The offer says the network it is on.
+    await expect(
+      sheet.getByText('Stellar testnet. No cash value.', { exact: true })
+    ).toBeVisible()
+    await settle(page)
+    await turnOn(sheet).click()
+    expect((await store(page)).retries).toBe(1)
+    await expect(turnOn(sheet)).toHaveText('Preparing…')
+    await expect(
+      sheet.getByText('Preparing the request for your passkey.')
+    ).toBeVisible()
+    await settle(page)
+    const checking = await centre(turnOn(sheet))
+    await page.mouse.click(checking.x, checking.y)
+    expect((await store(page)).runs).toBe(0)
+    await setTips(page, 'ready')
+    await expect(
+      sheet.getByText(
+        'Ready. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.'
+      )
+    ).toBeVisible()
+    await expect(turnOn(sheet)).toHaveText('Approve with passkey')
+    await settle(page)
+    await turnOn(sheet).click()
+    expect((await store(page)).runs).toBe(1)
+    await expect(
+      sheet.getByText(
+        'Turning on tips. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.'
+      )
+    ).toBeVisible()
+    await setTips(page, 'confirming')
+    await expect(
+      sheet.getByText('Checking that tips are on. This can take a minute.')
+    ).toBeVisible()
+    await setTips(page, 'on')
+    await expect(
+      sheet.getByText('Tips: On. You keep 97.5% of every tip.')
+    ).toBeVisible()
+    // The share, with the network it is on.
+    await expect(
+      sheet.getByText('Stellar testnet. No cash value.', { exact: true })
+    ).toBeVisible()
+    await expect(turnOn(sheet)).toHaveCount(0)
+    await expect(sheet.getByText(/wallet/i)).toHaveCount(0)
+  })
+
+  test('no connection after the press: said plainly, no button; the block comes back by itself', async ({
+    context,
+    page,
+  }) => {
+    await context.addCookies([
+      { name: 'qt_passkey_offline', value: '1', url: BASE },
+    ])
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    // Reached without a press: nothing is said of a request.
+    await expect(
+      sheet.getByText('Tips are off for this article until you turn them on.')
+    ).toBeVisible()
+    await settle(page)
+    await turnOn(sheet).click()
+    await expect(turnOn(sheet)).toHaveText('Preparing…')
+    // No answer within the bound, and no connection.
+    await expect(
+      sheet.getByText(
+        'No connection right now. Tips can be turned on when it is back. Your article stays published.'
+      )
+    ).toBeVisible({ timeout: 12_000 })
+    await expect(turnOn(sheet)).toHaveCount(0)
+    expect((await store(page)).runs).toBe(0)
+    // The connection is back and the answer arrives: the block goes on.
+    await context.clearCookies({ name: 'qt_passkey_offline' })
+    await setTips(page, 'ready')
+    await expect(turnOn(sheet)).toHaveText('Approve with passkey')
+    await expect(sheet.getByText(/No connection/)).toHaveCount(0)
+  })
+
+  test('a reload while the network confirms: checking at once, never tips off or a usable button, then On', async ({
+    context,
+    page,
+  }) => {
+    await publishWithPasskey(context, page, 'ready')
+    const articleId = (await account()).articles[0]!._id
+    // Approved and sent before the reload; the network confirms 4 s later.
+    await control(`/__chain?confirmMs=4000&sent=${articleId}`)
+    // Everything the Tips row says, and whether a usable Turn on tips is
+    // there, from the first paint after the reload.
+    await page.addInitScript(() => {
+      const seen = { words: [] as string[], usable: false }
+      ;(window as unknown as { __tipsSeen: typeof seen }).__tipsSeen = seen
+      const look = () => {
+        for (const row of document.querySelectorAll(
+          '.qt-write-publish__row-text'
+        ))
+          if (row.textContent && !seen.words.includes(row.textContent))
+            seen.words.push(row.textContent)
+        for (const button of document.querySelectorAll('button'))
+          if (
+            button.textContent?.trim() === 'Turn on tips' &&
+            button.getAttribute('aria-disabled') !== 'true'
+          )
+            seen.usable = true
+      }
+      new MutationObserver(look).observe(document, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+      })
+    })
+    await page.reload()
+    await expect(page.getByText('This article is published.')).toBeVisible()
+    await expect(
+      page.getByText('Checking that tips are on. This can take a minute.')
+    ).toBeVisible()
+    await expect(
+      page.getByText('Tips: On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+    const seen = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __tipsSeen: { words: string[]; usable: boolean }
+          }
+        ).__tipsSeen
+    )
+    expect(seen.words).toEqual([
+      'Checking that tips are on. This can take a minute.',
+      'Tips: On. You keep 97.5% of every tip.',
+    ])
+    expect(seen.usable).toBe(false)
+    // Nothing was asked again.
+    expect(await store(page)).toMatchObject({ runs: 0, retries: 0 })
+  })
+
+  test('a passkey prompt that ended unused, opened by itself or by the writer: one line says so, and one press opens it again', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    const unused = sheet.getByText(
+      'The passkey was not used, so nothing was sent. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.'
+    )
+    await settle(page)
+    await turnOn(sheet).click()
+    // The request is prepared, and its prompt opens from the same press.
+    await setTips(page, 'approving')
+    // It ends unused: the request is held again.
+    await setTips(page, 'ready')
+    await expect(unused).toBeVisible()
+    await expect(turnOn(sheet)).toHaveText('Approve with passkey')
+    // The writer's own press opens it; it ends unused again: the same.
+    await settle(page)
+    await turnOn(sheet).click()
+    expect((await store(page)).runs).toBe(1)
+    await expect(
+      sheet.getByText(/^Turning on tips\. Your passkey approves one thing/)
+    ).toBeVisible()
+    await expect(unused).toHaveCount(0)
+    await setTips(page, 'ready')
+    await expect(unused).toBeVisible()
+    // One press opens it again; no new request is asked for.
+    await settle(page)
+    await turnOn(sheet).click()
+    expect(await store(page)).toMatchObject({ runs: 2, retries: 1 })
+    await expect(
+      sheet.getByText(/^Turning on tips\. Your passkey approves one thing/)
+    ).toBeVisible()
+    await expect(unused).toHaveCount(0)
+  })
+
+  test('no connection while the approval is being sent: never said to be sent; the block goes on when it is back', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    await settle(page)
+    await turnOn(sheet).click()
+    await setTips(page, 'ready')
+    await settle(page)
+    await turnOn(sheet).click()
+    await context.addCookies([
+      { name: 'qt_passkey_offline', value: '1', url: BASE },
+    ])
+    await setTips(page, 'sending')
+    await expect(
+      sheet.getByText(
+        'No connection right now. Whether tips are on shows when it is back. Your article stays published.'
+      )
+    ).toBeVisible({ timeout: 12_000 })
+    await expect(sheet.getByText(/was sent/)).toHaveCount(0)
+    await expect(turnOn(sheet)).toHaveAttribute('aria-disabled', 'true')
+    await context.clearCookies({ name: 'qt_passkey_offline' })
+    await setTips(page, 'confirming')
+    await expect(
+      sheet.getByText('Checking that tips are on. This can take a minute.')
+    ).toBeVisible()
+    await expect(sheet.getByText(/No connection/)).toHaveCount(0)
+  })
+
+  test('no connection while the network confirms: said plainly with the request still sent; On when it is back', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    await settle(page)
+    await turnOn(sheet).click()
+    await setTips(page, 'ready')
+    await settle(page)
+    await turnOn(sheet).click()
+    await context.addCookies([
+      { name: 'qt_passkey_offline', value: '1', url: BASE },
+    ])
+    await setTips(page, 'confirming')
+    await expect(
+      sheet.getByText('Checking that tips are on. This can take a minute.')
+    ).toBeVisible()
+    // No answer within the bound, and no connection.
+    await expect(
+      sheet.getByText(
+        'No connection right now. Your request was sent, and whether tips are on shows when it is back. Your article stays published.'
+      )
+    ).toBeVisible({ timeout: 12_000 })
+    // Nothing to press: the request is still with the network.
+    await expect(turnOn(sheet)).toHaveAttribute('aria-busy', 'true')
+    await expect(turnOn(sheet)).toHaveAttribute('aria-disabled', 'true')
+    await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(
+      0
+    )
+    expect((await store(page)).runs).toBe(1)
+    // The connection is back and the network answers.
+    await context.clearCookies({ name: 'qt_passkey_offline' })
+    await setTips(page, 'on')
+    await expect(
+      sheet.getByText('Tips: On. You keep 97.5% of every tip.')
+    ).toBeVisible()
+    await expect(sheet.getByText(/No connection/)).toHaveCount(0)
+  })
+
+  test('an answer for another article, author or title: nothing is asked, and no button', async ({
+    context,
+    page,
+  }) => {
+    await context.addCookies([
+      { name: 'qt_passkey_article', value: 'mismatch', url: BASE },
+    ])
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    await expect(
+      sheet.getByText(
+        'This article could not be checked, so nothing was approved. Your article stays published.'
+      )
+    ).toBeVisible()
+    await expect(turnOn(sheet)).toHaveCount(0)
+    expect(await store(page)).toMatchObject({ runs: 0, retries: 0 })
+    await context.clearCookies({ name: 'qt_passkey_article' })
+  })
+
+  test('the account did not open: Try again; refused, the line says later and the button goes', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'failed')
+    await expect(
+      sheet.getByText(
+        'Your account did not open. Your article is live; tips can wait.'
+      )
+    ).toBeVisible()
+    await control('/__passkey?retry=0')
+    await press(page, sheet.getByRole('button', { name: 'Try again' }))
+    await expect(
+      sheet.getByText('Try again later. Your article stays published.')
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(
+      0
+    )
+    expect((await account()).articles[0]!.published).toBe(true)
+  })
+})
+
+/**
+ * Stands in for a phone's on-screen keyboard, which a test browser does not
+ * have: the page's visual viewport as iOS Safari reports it, shorter than
+ * the layout viewport and moved down by `offsetTop`, with its `resize`
+ * event. `keyboard(page, null)` puts it away.
+ */
+async function fakeKeyboard(page: Page) {
+  await page.addInitScript(() => {
+    const viewport = new EventTarget()
+    const now = {
+      height: null as number | null,
+      offsetTop: 0,
+      scale: 1,
+    }
+    const height = () => now.height ?? window.innerHeight
+    Object.defineProperties(viewport, {
+      height: { get: height },
+      width: {
+        get: () => document.documentElement.clientWidth / now.scale,
+      },
+      offsetTop: { get: () => now.offsetTop },
+      offsetLeft: { get: () => 0 },
+      pageTop: { get: () => window.scrollY + now.offsetTop },
+      pageLeft: { get: () => window.scrollX },
+      scale: { get: () => now.scale },
+    })
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      get: () => viewport,
+    })
+    ;(window as unknown as { __keyboard: unknown }).__keyboard = (
+      covers: number | null,
+      offsetTop: number,
+      scale: number
+    ) => {
+      now.height = covers === null ? null : window.innerHeight - covers
+      now.offsetTop = offsetTop
+      now.scale = scale
+      viewport.dispatchEvent(new Event('resize'))
+    }
+  })
+}
+/** The fake visual viewport: `covers` px of the layout viewport's foot
+ * hidden (a keyboard), `offsetTop` its top, `scale` a pinch (the visible
+ * part narrower by the same factor). A browser test cannot set the
+ * browser's page zoom (a scale above 1 with both widths equal); the units
+ * in scripts/write/viewport-fit.test.ts stand in for it. */
+const keyboard = (
+  page: Page,
+  covers: number | null,
+  offsetTop = 0,
+  scale = 1
+) =>
+  page.evaluate(
+    ([c, o, z]) =>
+      (
+        window as unknown as {
+          __keyboard: (c: number | null, o: number, z: number) => void
+        }
+      ).__keyboard(c, o, z),
+    [covers, offsetTop, scale] as const
+  )
+/** A box's top and bottom on the screen. */
+const span = (target: Locator) =>
+  target.evaluate((node) => {
+    const { top, bottom } = node.getBoundingClientRect()
+    return { top, bottom }
+  })
+/** The caret's line on the screen. */
+const caretSpan = (page: Page) =>
+  page.evaluate(() => {
+    const range = window.getSelection()!.getRangeAt(0)
+    const { top, bottom } =
+      range.getClientRects()[0] ?? range.getBoundingClientRect()
+    return { top, bottom }
+  })
+const forty = Array.from({ length: 40 }, (_, i) => `Line ${i + 1}.`)
+
+test.describe('the editor with the on-screen keyboard up', () => {
+  test('the top bar and the toolbar stay in the visible part, the toolbar on the keyboard, the caret between them', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    const root = page.locator('.qt-write')
+    const bar = page.locator('.qt-write__top')
+    const toolbar = page.locator('.qt-write__toolbar')
+    await typeInBody(page, forty.join('\n'))
+    // Without the keyboard both bars are where the styles put them.
+    await expect(root).not.toHaveAttribute('data-keyboard')
+    const height = page.viewportSize()!.height
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBeLessThanOrEqual(height)
+    const covers = 300
+    // The caret near the top of the page, then the keyboard comes up.
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await body(page).locator('p').nth(2).click()
+    await keyboard(page, covers)
+    await expect(root).toHaveAttribute('data-keyboard', '')
+    // The toolbar sits on the keyboard's edge.
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(height - covers)
+    // Typing on: the caret stays between the bars.
+    for (let i = 0; i < 14; i++) await page.keyboard.press('Enter')
+    await page.keyboard.type('Below.')
+    const caret = await caretSpan(page)
+    expect(caret.bottom).toBeLessThanOrEqual((await span(toolbar)).top)
+    expect(caret.top).toBeGreaterThanOrEqual((await span(bar)).bottom)
+    // The page scrolled down: the top bar is still shown, and Close is
+    // what a press at its centre reaches.
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+    expect((await span(bar)).top).toBeGreaterThanOrEqual(0)
+    const at = (await page
+      .getByRole('link', { name: 'Close the editor' })
+      .boundingBox())!
+    expect(
+      await page.evaluate(
+        ([x, y]) =>
+          document
+            .elementFromPoint(x, y)
+            ?.closest('a')
+            ?.getAttribute('aria-label') ?? null,
+        [at.x + at.width / 2, at.y + at.height / 2] as const
+      )
+    ).toBe('Close the editor')
+    // The visible part moved down the page, as iOS does: both bars follow.
+    await keyboard(page, covers + 100, 100)
+    await expect
+      .poll(async () => Math.round((await span(bar)).top))
+      .toBeGreaterThanOrEqual(100)
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(height - covers)
+    // The keyboard goes: both bars go back.
+    await keyboard(page, null)
+    await expect(root).not.toHaveAttribute('data-keyboard')
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBeLessThanOrEqual(height)
+    await expect(toolbar).not.toHaveAttribute('style', /translate/)
+  })
+
+  test('under a status bar the top bar takes its inset once: its controls do not move when it sticks', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s status bar')
+    await startDraft(page)
+    // A phone's status bar, as the safe-area inset gives it.
+    await page.addStyleTag({
+      content: ':root { --qt-safe-top: 47px !important; }',
+    })
+    const close = page.getByRole('link', { name: 'Close the editor' })
+    const bar = page.locator('.qt-write__top')
+    // As loaded: the bar at the top, its controls below the status bar.
+    await expect.poll(async () => Math.round((await span(bar)).top)).toBe(0)
+    const atLoad = (await close.boundingBox())!.y
+    expect(atLoad).toBeGreaterThanOrEqual(47)
+    await typeInBody(page, forty.join('\n'))
+    // The caret's line follows the last key in a later frame: the scroll
+    // below is the writer's, after it.
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        )
+    )
+    // Down the page the bar sticks where it was loaded: its controls, which
+    // sit its own inset below its top, stay where they were.
+    await page.evaluate(() => window.scrollTo(0, 400))
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(400)
+    expect(Math.round((await span(bar)).top)).toBe(0)
+  })
+
+  /** A long draft kept on this device, then the desk, its screen's slide
+   * made long (a slow phone): the editor mounts while it slides in. */
+  async function openFromDesk(page: Page) {
+    await startDraft(page)
+    await title(page).fill('A long draft')
+    await typeInBody(page, forty.join('\n'))
+    await expect(status(page)).toHaveText('On this device')
+    await page.waitForTimeout(400)
+    await page.goto('/write')
+    await page.addStyleTag({
+      content:
+        '.qt-pushed[data-arrived] { animation-duration: 1500ms !important; }',
+    })
+    // The fixture's links load a whole page; the application's links move
+    // inside it, so the editor's screen slides in.
+    await page.evaluate(() =>
+      document.addEventListener(
+        'click',
+        (event) => {
+          const link = (event.target as Element).closest('a')
+          if (!link) return
+          event.preventDefault()
+          history.pushState({ __NA: true }, '', link.getAttribute('href'))
+          window.dispatchEvent(new Event('qt-fixture:arrived'))
+        },
+        { capture: true, once: true }
+      )
+    )
+    await page
+      .getByRole('link', { name: /A long draft/ })
+      .first()
+      .click()
+    await expect(page.locator('.qt-pushed[data-arrived]')).toHaveCount(1)
+    await expect(page.locator('.qt-write__toolbar')).toBeVisible()
+  }
+  const slideDone = (page: Page) =>
+    expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document
+              .querySelector('.qt-pushed')
+              ?.getAnimations()
+              .filter((a) => a.playState === 'running').length ?? 0
+        )
+      )
+      .toBe(0)
+
+  test('a long draft opened from the desk: once its screen has slid in, both bars are where the styles put them', async ({
+    page,
+  }) => {
+    await openFromDesk(page)
+    await slideDone(page)
+    // No input after the slide: nothing else would correct a stale fit.
+    await page.waitForTimeout(300)
+    await expect(page.locator('.qt-write')).not.toHaveAttribute('data-keyboard')
+    const toolbar = page.locator('.qt-write__toolbar')
+    const height = page.viewportSize()!.height
+    const box = await span(toolbar)
+    expect(Math.round(box.bottom)).toBeLessThanOrEqual(height)
+    expect(box.top).toBeGreaterThan(height / 2)
+    expect(
+      await toolbar.evaluate((node) => (node as HTMLElement).style.transform)
+    ).toBe('')
+    expect(
+      await page
+        .locator('.qt-write__top')
+        .evaluate((node) => (node as HTMLElement).style.transform)
+    ).toBe('')
+  })
+
+  test('a long draft opened from the desk, a tap into the text as it slides in, then the keyboard: the bars fit it', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await openFromDesk(page)
+    // During the slide: the tap, and the keyboard coming up.
+    await body(page).locator('p').nth(3).click()
+    const covers = 300
+    await keyboard(page, covers)
+    await slideDone(page)
+    const height = page.viewportSize()!.height
+    const toolbar = page.locator('.qt-write__toolbar')
+    const bar = page.locator('.qt-write__top')
+    await expect(page.locator('.qt-write')).toHaveAttribute('data-keyboard', '')
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(height - covers)
+    await expect
+      .poll(async () => Math.round((await span(bar)).top))
+      .toBeGreaterThanOrEqual(0)
+    const caret = await caretSpan(page)
+    expect(caret.bottom).toBeLessThanOrEqual((await span(toolbar)).top)
+    expect(caret.top).toBeGreaterThanOrEqual((await span(bar)).bottom)
+  })
+
+  test('320 px wide with the keyboard up: both bars fit the width, every control on the screen', async ({
+    browserName,
+    page,
+  }, info) => {
+    test.skip(
+      browserName !== 'webkit' || !info.project.use.hasTouch,
+      'the narrowest phone, in Safari’s engine'
+    )
+    await page.setViewportSize({ width: 320, height: 568 })
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, forty.slice(0, 12).join('\n'))
+    await keyboard(page, 260)
+    await expect(page.locator('.qt-write')).toHaveAttribute('data-keyboard', '')
+    const toolbar = page.locator('.qt-write__toolbar')
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(568 - 260)
+    const controls = [
+      page.getByRole('link', { name: 'Close the editor' }),
+      page.getByRole('button', { name: 'Read it' }),
+      page.getByRole('button', { name: 'Publish' }),
+      ...(await toolbar.getByRole('button').all()),
+    ]
+    // Each control inside the screen above the keyboard, once the top bar
+    // has slid back in.
+    const inside = async (control: Locator) => {
+      const box = (await control.boundingBox())!
+      return (
+        box.x >= 0 &&
+        box.x + box.width <= 320 &&
+        box.y >= 0 &&
+        box.y + box.height <= 568 - 260
+      )
+    }
+    for (const control of controls)
+      await expect.poll(() => inside(control)).toBe(true)
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+  })
+
+  test('a phone on its side with the keyboard up: the toolbar goes; the top bar stays pinned only while two lines fit under it; the caret’s line stays in view; both come back with the room', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    const root = page.locator('.qt-write')
+    const bar = page.locator('.qt-write__top')
+    const toolbar = page.locator('.qt-write__toolbar')
+    await typeInBody(page, forty.join('\n'))
+    await body(page).locator('p').nth(20).click()
+    // Upright, the keyboard up: both bars, the toolbar on the keyboard.
+    const upright = page.viewportSize()!
+    await keyboard(page, 336)
+    await expect(root).toHaveAttribute('data-keyboard', '')
+    await expect(root).not.toHaveAttribute('data-unpinned')
+    await expect(toolbar).toBeVisible()
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(upright.height - 336)
+    // Turned on its side.
+    await page.setViewportSize({
+      width: upright.height,
+      height: upright.width,
+    })
+    const side = upright.width
+    // The room the top bar and two lines of the text take, as drawn.
+    const least = await root.evaluate((node) => {
+      const top = node.querySelector<HTMLElement>('.qt-write__top')!
+      const line = parseFloat(
+        getComputedStyle(node.querySelector('.qt-write__body p')!).lineHeight
+      )
+      return Math.ceil(top.offsetHeight + 2 * line + 2 * 8)
+    })
+    // Room for the top bar and two lines, not for the toolbar too: the
+    // toolbar goes, the top bar stays pinned with its controls.
+    const roomy = least + 4
+    await keyboard(page, side - roomy)
+    await expect(root).toHaveAttribute('data-no-tools', '')
+    await expect(root).not.toHaveAttribute('data-unpinned')
+    await expect(toolbar).toBeHidden()
+    await expect
+      .poll(async () => Math.round((await span(bar)).top))
+      .toBeGreaterThanOrEqual(0)
+    await expect(page.getByRole('button', { name: 'Publish' })).toBeVisible()
+    for (let i = 0; i < 3; i++) await page.keyboard.press('Enter')
+    await page.keyboard.type('Pinned.')
+    await expect
+      .poll(async () => {
+        const caret = await caretSpan(page)
+        return caret.top >= (await span(bar)).bottom && caret.bottom <= roomy
+      })
+      .toBe(true)
+    // Safari's address, tab and form bars and the keyboard leave 65: the
+    // line the writer types comes first. The top bar is not pinned.
+    await keyboard(page, side - 65)
+    await expect(root).toHaveAttribute('data-unpinned', '')
+    await expect
+      .poll(() => bar.evaluate((node) => getComputedStyle(node).position))
+      .toBe('relative')
+    for (let line = 0; line < 4; line++) {
+      await page.keyboard.press('Enter')
+      await page.keyboard.type(`Short room ${line}.`)
+      // Every line typed is in the 65 that show, with nothing over it.
+      await expect
+        .poll(async () => {
+          const caret = await caretSpan(page)
+          const top = await span(bar)
+          return (
+            caret.top >= 0 &&
+            caret.bottom <= 65 &&
+            (top.bottom <= caret.top || top.top >= caret.bottom)
+          )
+        })
+        .toBe(true)
+    }
+    // The keyboard goes: the top bar is pinned again, the toolbar back
+    // where the styles put it.
+    await keyboard(page, null)
+    await expect(root).not.toHaveAttribute('data-keyboard')
+    await expect(root).not.toHaveAttribute('data-no-tools')
+    await expect(root).not.toHaveAttribute('data-unpinned')
+    await expect(toolbar).toBeVisible()
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBeLessThanOrEqual(side)
+    // Upright again with the keyboard: the toolbar is back on it.
+    await page.setViewportSize(upright)
+    await keyboard(page, 336)
+    await expect(root).not.toHaveAttribute('data-no-tools')
+    await expect(root).not.toHaveAttribute('data-unpinned')
+    await expect(toolbar).toBeVisible()
+    await expect
+      .poll(async () => Math.round((await span(toolbar)).bottom))
+      .toBe(upright.height - 336)
+  })
+
+  test('on its side with the keyboard down and the browser’s bars over the page’s top: the top bar is pinned below them', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s browser bars')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    const bar = page.locator('.qt-write__top')
+    await typeInBody(page, forty.join('\n'))
+    const upright = page.viewportSize()!
+    await page.setViewportSize({ width: upright.height, height: upright.width })
+    // The visible part starts 44 below the page's top (Safari's tab bar)
+    // and ends 30 above its foot: no keyboard.
+    await keyboard(page, 74, 44)
+    await page.evaluate(() => window.scrollTo(0, 600))
+    await expect.poll(async () => Math.round((await span(bar)).top)).toBe(44)
+    await expect(page.locator('.qt-write')).not.toHaveAttribute('data-keyboard')
+    // The browser's bars gone: the top bar is back at the top.
+    await keyboard(page, null)
+    await expect.poll(async () => Math.round((await span(bar)).top)).toBe(0)
+  })
+
+  test('the room for two lines is counted in the caret’s block: a heading’s taller lines take the toolbar away first', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    const root = page.locator('.qt-write')
+    await typeInBody(page, 'A paragraph.\nA heading')
+    await page.getByRole('button', { name: 'Text style' }).click()
+    await page.getByRole('menuitem', { name: 'Heading', exact: true }).click()
+    const heading = body(page).locator('h2')
+    await expect(heading).toHaveText('A heading')
+    // The design's heading lines are about a paragraph's; a taller one here
+    // shows which block the fit reads.
+    await page.addStyleTag({
+      content: '.qt-write__body h2 { line-height: 4rem; }',
+    })
+    const room = await root.evaluate((node) => {
+      const line = (selector: string) =>
+        parseFloat(getComputedStyle(node.querySelector(selector)!).lineHeight)
+      const tall = (selector: string) =>
+        node.querySelector<HTMLElement>(selector)!.offsetHeight
+      return {
+        bar: tall('.qt-write__top'),
+        toolbar: tall('.qt-write__toolbar'),
+        p: line('.qt-write__body p'),
+        h2: line('.qt-write__body h2'),
+      }
+    })
+    expect(room.h2).toBeGreaterThan(room.p + 2)
+    // Enough for two lines of a paragraph under both bars, not for two of
+    // the heading.
+    const visible = Math.ceil(room.bar + room.toolbar + 2 * room.p + 16) + 1
+    await heading.click()
+    await keyboard(page, page.viewportSize()!.height - visible)
+    await expect(root).toHaveAttribute('data-no-tools', '')
+    await body(page).locator('p').first().click()
+    await expect(root).not.toHaveAttribute('data-no-tools')
+    await heading.click()
+    await expect(root).toHaveAttribute('data-no-tools', '')
+  })
+
+  test('with the keyboard up, the first tap on Text style opens it upward and leaves the caret, the keyboard and the page where they are', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, forty.join('\n'))
+    // The caret in the middle of the text, the keyboard up.
+    await body(page).evaluate((node) => {
+      const line = node.querySelectorAll('p')[20]!.firstChild!
+      getSelection()!.collapse(line, 3)
+    })
+    await keyboard(page, 336)
+    await page.waitForTimeout(300)
+    const before = await page.evaluate(() => ({
+      y: window.scrollY,
+      caret: getSelection()!.focusOffset,
+      line: getSelection()!.focusNode!.textContent,
+    }))
+    const trigger = page.getByRole('button', { name: 'Text style' })
+    await trigger.tap()
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    await expect(menu).toBeVisible()
+    // Upward: the whole list above the button.
+    const [list, button] = await Promise.all([span(menu), span(trigger)])
+    expect(list.bottom).toBeLessThanOrEqual(button.top)
+    // The text keeps focus (a phone keeps its keyboard), the caret and the
+    // page stay.
+    expect(
+      await page.evaluate(() =>
+        document.activeElement?.classList.contains('ProseMirror')
+      )
+    ).toBe(true)
+    expect(
+      await page.evaluate(() => ({
+        y: window.scrollY,
+        caret: getSelection()!.focusOffset,
+        line: getSelection()!.focusNode!.textContent,
+      }))
+    ).toEqual(before)
+    // A style applies where the caret is, and focus stays in the text.
+    await page.getByRole('menuitem', { name: 'Heading', exact: true }).tap()
+    await expect(menu).toHaveCount(0)
+    await expect(body(page).locator('h2')).toHaveText(before.line!)
+    expect(
+      await page.evaluate(() =>
+        document.activeElement?.classList.contains('ProseMirror')
+      )
+    ).toBe(true)
+  })
+
+  test('with the keyboard up and large text, the Text style menu starts inside the visible part and scrolls to every item', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    // Items as tall as large text makes them: the list is taller than the
+    // room above the toolbar.
+    await page.addStyleTag({
+      content: '.qt-write__toolbar .qt-menu__item { min-height: 120px; }',
+    })
+    await keyboard(page, 336)
+    const trigger = page.getByRole('button', { name: 'Text style' })
+    await trigger.tap()
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    await expect(menu).toBeVisible()
+    const [list, button] = await Promise.all([span(menu), span(trigger)])
+    expect(list.top).toBeGreaterThanOrEqual(0)
+    expect(list.bottom).toBeLessThanOrEqual(button.top)
+    expect(
+      await menu.evaluate((node) => node.scrollHeight > node.clientHeight)
+    ).toBe(true)
+    // Each item can be brought inside the visible part, above the toolbar.
+    for (const name of ['Paragraph', 'Numbered list', 'Heading']) {
+      const item = menu.getByRole('menuitem', { name, exact: true })
+      await item.evaluate((node) => node.scrollIntoView({ block: 'nearest' }))
+      const box = await span(item)
+      expect(box.top).toBeGreaterThanOrEqual(0)
+      expect(box.bottom).toBeLessThanOrEqual(button.top)
+    }
+    // The text keeps focus, and a style still applies from the list.
+    expect(
+      await page.evaluate(() =>
+        document.activeElement?.classList.contains('ProseMirror')
+      )
+    ).toBe(true)
+    await menu.getByRole('menuitem', { name: 'Heading', exact: true }).tap()
+    await expect(menu).toHaveCount(0)
+    await expect(body(page).locator('h2')).toHaveText('Some words.')
+  })
+
+  test('with large text and the keyboard up, ArrowUp on Text style focuses the last item inside the list, and the page stays', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    await page.addStyleTag({
+      content: '.qt-write__toolbar .qt-menu__item { min-height: 120px; }',
+    })
+    await keyboard(page, 336)
+    await page.waitForTimeout(300)
+    const y = await page.evaluate(() => window.scrollY)
+    const trigger = page.getByRole('button', { name: 'Text style' })
+    await trigger.focus()
+    await page.keyboard.press('ArrowUp')
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    const last = menu.getByRole('menuitem', { name: 'Numbered list' })
+    await expect(last).toBeFocused()
+    const [list, item] = await Promise.all([span(menu), span(last)])
+    expect(item.top).toBeGreaterThanOrEqual(list.top)
+    expect(item.bottom).toBeLessThanOrEqual(list.bottom)
+    // A smaller visible part keeps the focused item inside the list.
+    await keyboard(page, 336, 80)
+    await page.waitForTimeout(100)
+    const [list2, item2] = await Promise.all([span(menu), span(last)])
+    expect(item2.top).toBeGreaterThanOrEqual(list2.top)
+    expect(item2.bottom).toBeLessThanOrEqual(list2.bottom)
+    // Arrows move inside the list the same way.
+    await page.keyboard.press('Home')
+    const first = menu.getByRole('menuitem', { name: 'Paragraph' })
+    await expect(first).toBeFocused()
+    const [list3, item3] = await Promise.all([span(menu), span(first)])
+    expect(item3.top).toBeGreaterThanOrEqual(list3.top)
+    expect(await page.evaluate(() => window.scrollY)).toBe(y)
+  })
+
+  test('the Text style menu starts at the visible part’s top where the layout viewport’s top is not at 0', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    // As iOS reports it with the keyboard up: the layout viewport's top
+    // 150 above the screen's, the visible part 150 below it.
+    await page.addStyleTag({
+      content:
+        '.qt-write__toolbar .qt-menu__item { min-height: 120px; } body { transform: translateY(-150px); }',
+    })
+    await keyboard(page, 336, 150)
+    await page.getByRole('button', { name: 'Text style' }).tap()
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    await expect(menu).toBeVisible()
+    const list = await span(menu)
+    expect(list.top).toBeGreaterThanOrEqual(0)
+    expect(list.top).toBeLessThan(40)
+  })
+
+  test('with no room for one item above the toolbar, Text style does not open and leaves nothing to focus', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    const trigger = page.getByRole('button', { name: 'Text style' })
+    const toolbarTop = (await span(page.locator('.qt-write__toolbar'))).top
+    // The visible part starts just above the toolbar.
+    await keyboard(page, null, Math.round(toolbarTop) - 20)
+    await trigger.tap()
+    await page.waitForTimeout(100)
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await expect(page.getByRole('menuitem')).toHaveCount(0)
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(100)
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  test('Text style from the keyboard wraps: up from the first item is the last, down from the last is the first', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    await page.getByRole('button', { name: 'Text style' }).focus()
+    await page.keyboard.press('Enter')
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    const first = menu.getByRole('menuitem', { name: 'Paragraph' })
+    const last = menu.getByRole('menuitem', { name: 'Numbered list' })
+    await expect(first).toBeFocused()
+    await page.keyboard.press('ArrowUp')
+    await expect(last).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(first).toBeFocused()
+  })
+
+  test('a pinch changes neither the bars nor the page’s scroll, and a spring back that leaves the height behind for a frame is no keyboard', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, forty.join('\n'))
+    const root = page.locator('.qt-write')
+    const state = () =>
+      page.evaluate(() => {
+        const node = document.querySelector('.qt-write')!
+        return {
+          y: window.scrollY,
+          keyboard: node.hasAttribute('data-keyboard'),
+          unpinned: node.hasAttribute('data-unpinned'),
+          tools: !node.hasAttribute('data-no-tools'),
+          bar: (document.querySelector('.qt-write__top') as HTMLElement).style
+            .transform,
+        }
+      })
+    await page.waitForTimeout(300)
+    const before = await state()
+    expect(before.keyboard).toBe(false)
+    // Pinched in to 3x: a visible part a third of the size, low on the page.
+    await keyboard(page, 560, 200, 3)
+    await page.waitForTimeout(100)
+    // The caret moves (keys or typing): the page does not follow it.
+    await body(page).evaluate((node) => {
+      const line = node.querySelectorAll('p')[35]!.firstChild!
+      getSelection()!.collapse(line, 2)
+    })
+    await page.waitForTimeout(200)
+    expect(await state()).toEqual(before)
+    // The spring back: scale 1 with the old height and offset for a frame.
+    await page.evaluate(() => {
+      const node = document.querySelector('.qt-write')!
+      const seen: string[] = []
+      new MutationObserver((records) => {
+        for (const r of records)
+          if (node.hasAttribute(r.attributeName!)) seen.push(r.attributeName!)
+      }).observe(node, { attributes: true })
+      ;(window as unknown as { __seen: string[] }).__seen = seen
+    })
+    await page.evaluate(() => {
+      const set = (
+        window as unknown as {
+          __keyboard: (c: number | null, o: number, z: number) => void
+        }
+      ).__keyboard
+      set(560, 200, 1)
+      return new Promise((done) =>
+        requestAnimationFrame(() => {
+          set(null, 0, 1)
+          done(null)
+        })
+      )
+    })
+    await page.waitForTimeout(300)
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __seen: string[] }).__seen
+      )
+    ).not.toContain('data-keyboard')
+    await expect(root).not.toHaveAttribute('data-keyboard')
+    await expect(root).not.toHaveAttribute('data-unpinned')
+  })
+
+  test('Text style from the keyboard opens on its first item, and Escape gives focus back to it', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    const trigger = page.getByRole('button', { name: 'Text style' })
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    await expect(menu).toBeVisible()
+    await expect(
+      menu.getByRole('menuitem', { name: 'Paragraph' })
+    ).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(
+      menu.getByRole('menuitem', { name: 'Heading', exact: true })
+    ).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+  })
+
+  test('a Publish press made as soon as Publish is drawn opens the sheet, with the page’s later code slow to come', async ({
+    page,
+  }) => {
+    let late = false
+    await page.route(/\.js(\?|$)/, async (route) => {
+      if (late) await new Promise((done) => setTimeout(done, 2_000))
+      await route.continue()
+    })
+    await page.goto('/write/new', { waitUntil: 'commit' })
+    const publish = page.getByRole('button', { name: 'Publish' })
+    await publish.waitFor({ state: 'visible' })
+    late = true
+    await publish.click()
+    await expect(page.getByRole('dialog')).toBeVisible({ timeout: 10_000 })
+  })
+
+  test('the toolbar goes with the Text style menu open: the menu closes with it', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    await typeInBody(page, 'Some words.')
+    const upright = page.viewportSize()!
+    await keyboard(page, 336)
+    await page.getByRole('button', { name: 'Text style' }).click()
+    const menu = page.getByRole('menu', { name: 'Text style' })
+    await expect(menu).toBeVisible()
+    await page.setViewportSize({ width: upright.height, height: upright.width })
+    await keyboard(page, upright.width - 65)
+    await expect(page.locator('.qt-write')).toHaveAttribute('data-no-tools', '')
+    // The toolbar comes back with the room: the menu did not stay open in
+    // the hidden toolbar, so it is not open now.
+    await page.setViewportSize(upright)
+    await keyboard(page, 336)
+    await expect(page.locator('.qt-write')).not.toHaveAttribute('data-no-tools')
+    await expect(
+      page.getByRole('button', { name: 'Text style' })
+    ).not.toHaveAttribute('aria-expanded', 'true')
+    await expect(menu).toHaveCount(0)
+  })
+
+  test('typing with a hardware keyboard: the page follows the caret and the top bar stays; away from the text it hides on a scroll down again', async ({
+    page,
+  }, info) => {
+    test.skip(!!info.project.use.hasTouch, 'a hardware keyboard')
+    await startDraft(page)
+    const header = page.locator('.qt-pushed__header')
+    await typeInBody(page, [...forty, ...forty].join('\n'))
+    // The caret's line follows the last key in a later frame: the moves
+    // below come after it.
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        )
+    )
+    // Back to the first line, then down by keys: the page follows the caret
+    // down, and stays far from its end (where the top bar shows anyway).
+    await body(page).evaluate((node) => {
+      const first = node.querySelector('p')!.firstChild!
+      getSelection()!.collapse(first, 0)
+    })
+    await page.evaluate(() => window.scrollTo(0, 0))
+    for (let i = 0; i < 40; i++) await page.keyboard.press('ArrowDown')
+    const place = await page.evaluate(() => ({
+      y: window.scrollY,
+      end: document.documentElement.scrollHeight - window.innerHeight,
+    }))
+    expect(place.y).toBeGreaterThan(200)
+    expect(place.y).toBeLessThan(place.end - 200)
+    const drawn = () =>
+      header.evaluate((node) => {
+        const { top } = node.getBoundingClientRect()
+        const style = getComputedStyle(node)
+        return top >= 0 && style.transform === 'none' && style.opacity === '1'
+      })
+    await expect.poll(drawn).toBe(true)
+    await expect(page.getByRole('button', { name: 'Publish' })).toBeVisible()
+    // Out of the text: a scroll down hides it, as on any page.
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+    await page.evaluate(() => window.scrollBy(0, -300))
+    await page.evaluate(() => window.scrollBy(0, 200))
+    await expect.poll(drawn).toBe(false)
+  })
+
+  test('after the Publish sheet, one tap on Close closes the editor, and a keyboard is still back on Publish', async ({
+    page,
+  }, info) => {
+    // From the desk, as a writer comes: Close goes back there.
+    await page.goto('/write')
+    await press(page, page.getByRole('link', { name: 'New article' }).first())
+    await expect(body(page)).toBeVisible()
+    await typeInBody(page, forty.join('\n'))
+    // Down the page: the top bar has slid away.
+    const header = page.locator('.qt-pushed__header')
+    await page.evaluate(() => window.scrollTo(0, 400))
+    await expect(header).toHaveAttribute('data-hidden', '')
+    // By keyboard: Publish opens the sheet, Escape closes it, and focus is
+    // back on Publish, which shows the top bar.
+    const publish = page.getByRole('button', { name: 'Publish' })
+    await publish.focus()
+    await page.keyboard.press('Enter')
+    const sheet = page.getByRole('dialog')
+    await expect(sheet).toBeVisible()
+    await settle(page)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
+    await expect(publish).toBeFocused()
+    await expect(header).not.toHaveAttribute('data-hidden')
+    // Write holds a press made on the heels of a sheet closing; a writer's
+    // next tap comes later.
+    await page.waitForTimeout(500)
+    // A tap on a link takes no focus in Safari: focus leaves Publish for
+    // the page as the finger lands. Here as there, that one tap closes.
+    await page.evaluate(() =>
+      window.addEventListener(
+        'pointerdown',
+        () => (document.activeElement as HTMLElement | null)?.blur(),
+        { capture: true, once: true }
+      )
+    )
+    const close = page.getByRole('link', { name: 'Close the editor' })
+    if (info.project.use.hasTouch) await close.tap()
+    else await close.click()
+    await expect(page).toHaveURL(/\/write$/)
+  })
+})
+
+test.describe('the desk and the Publish sheet, laid out', () => {
+  test('the empty desk keeps room for the share, so New article is where it was drawn whether or not the share is said', async ({
+    context,
+    page,
+  }) => {
+    await page.addInitScript(passkeysOffered)
+    const body = page.locator('.qt-write-desk__empty-body')
+    const newArticle = page.getByRole('link', { name: 'New article' })
+    const place = async () => ({
+      body: (await body.boundingBox())!.height,
+      button: (await newArticle.boundingBox())!.y,
+    })
+    // Said: passkey writers can turn tips on here.
+    await context.addCookies([
+      { name: 'qt_passkey_tips', value: 'on', url: BASE },
+    ])
+    await page.goto('/write')
+    await expect(body).toContainText('You keep 97.5% of every tip.')
+    const said = await place()
+    // Not said: the same room, nothing below moved.
+    await context.clearCookies({ name: 'qt_passkey_tips' })
+    await page.goto('/write')
+    await expect(body).toHaveText(
+      'Readers tip the exact line that got them. No setup: you sign in when you publish.'
+    )
+    expect(await place()).toEqual(said)
+    // The room holds no words: none to read or find.
+    await expect(page.getByText('You keep 97.5% of every tip.')).toHaveCount(0)
+  })
+
+  test('an empty draft’s Publish sheet: the reasons start at their title, and the card’s note keeps its own line height', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    // A title too short, and no words: two reasons, and no line to show.
+    await title(page).fill('Hi')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const notice = sheet
+      .locator('.qt-notice')
+      .filter({ hasText: 'Not ready to publish' })
+    const reasons = notice.getByRole('listitem')
+    await expect(reasons).toHaveCount(2)
+    // Read in one frame once the sheet has stopped moving in.
+    const edges = () =>
+      notice.evaluate(async (node) => {
+        await Promise.all(
+          document.getAnimations().map((animation) => animation.finished)
+        )
+        const left = (selector: string) =>
+          [...node.querySelectorAll(selector)].map(
+            (element) => element.getBoundingClientRect().left
+          )
+        return { title: left('.qt-notice__title')[0]!, reasons: left('li') }
+      })
+    const { title: titleLeft, reasons: reasonLefts } = await edges()
+    for (const left of reasonLefts)
+      expect(Math.abs(left - titleLeft)).toBeLessThan(0.5)
+    // The card's note in its own lines, not the quote's taller ones.
+    const note = sheet.getByText('No sentence yet.', { exact: false })
+    const lines = await note.evaluate((node) => ({
+      height: node.getBoundingClientRect().height,
+      quote: node.parentElement!.getBoundingClientRect().height,
+      line: parseFloat(getComputedStyle(node).lineHeight),
+    }))
+    expect(lines.line).toBeCloseTo(13 * 1.35, 0)
+    expect(lines.quote).toBeCloseTo(lines.height, 0)
+    expect(lines.height / lines.line).toBeCloseTo(
+      Math.round(lines.height / lines.line),
+      1
+    )
+  })
+
+  test('Publish shows its hover colour only to a pointer that hovers', async ({
+    context,
+    page,
+  }, info) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    const publish = page.locator('.qt-write__publish')
+    const background = () =>
+      publish.evaluate((node) => getComputedStyle(node).backgroundColor)
+    await page.mouse.move(0, 0)
+    const resting = await background()
+    await publish.hover()
+    if (info.project.use.hasTouch) expect(await background()).toBe(resting)
+    else await expect.poll(background).not.toBe(resting)
+  })
+
+  for (const width of [360, 390])
+    test(`at ${width} px Publish ends where the text does, and its slot in the bar keeps its width`, async ({
+      context,
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 780 })
+      await signIn(context, 'u1')
+      await startDraft(page)
+      await typeInBody(page, 'Words.')
+      const edges = await page.evaluate(() => {
+        const publish = document.querySelector('.qt-write__publish')!
+        const text = document.querySelector('.qt-write__body')!
+        const style = getComputedStyle(publish)
+        const pill = publish.getBoundingClientRect()
+        const box = text.getBoundingClientRect()
+        return {
+          pill: pill.right,
+          text: box.right - parseFloat(getComputedStyle(text).paddingRight),
+          pad: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight),
+          margin: parseFloat(style.marginRight),
+        }
+      })
+      expect(Math.abs(edges.pill - edges.text)).toBeLessThan(0.5)
+      // The margin comes out of the padding: the slot is the pill's text
+      // plus the padding it had before, so the status keeps its room.
+      expect(edges.pad + edges.margin).toBe(40)
+    })
+
+  for (const width of [360, 390, 768])
+    test(`at ${width} px a signed-in writer's empty desk draws New article once, where it stays`, async ({
+      context,
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 780 })
+      await signIn(context, 'u3')
+      // Every frame from the first one: where New article is, once drawn.
+      await page.addInitScript(() => {
+        const seen: number[] = []
+        ;(window as unknown as { __places: number[] }).__places = seen
+        const look = () => {
+          const button = [...document.querySelectorAll('a')].find(
+            (a) => a.textContent?.trim() === 'New article'
+          )
+          if (button) seen.push(button.getBoundingClientRect().top + scrollY)
+          requestAnimationFrame(look)
+        }
+        requestAnimationFrame(look)
+      })
+      await page.goto('/write')
+      const body = page.locator('.qt-write-desk__empty-body')
+      await expect(body).toBeVisible()
+      // Signed in: no promise about signing in, in the words or the room.
+      await expect(body).not.toContainText('No setup')
+      expect(await body.getAttribute('data-room')).not.toContain('No setup')
+      await page.waitForTimeout(1500)
+      const places = await page.evaluate(
+        () => (window as unknown as { __places: number[] }).__places
+      )
+      expect(places.length).toBeGreaterThan(10)
+      expect(new Set(places.map((y) => Math.round(y))).size).toBe(1)
+    })
+
+  // A preview's host, as long as they come today.
+  const LONG_HOST = 'quilltip-git-overhaul-v3-bhvn.vercel.app'
+  async function firstPublishSheet(page: Page, context: BrowserContext) {
+    await signIn(context, 'u3')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(
+      page,
+      'It was a good shelf. Oak, put up by someone who meant it.'
+    )
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
+    return sheet
+  }
+  // The field as drawn with `host` before the handle: the host is the page's
+  // own, so a test writes another in its place.
+  const linkField = (sheet: Locator, host: string) =>
+    sheet.locator('.qt-write-publish__link').evaluate((node, shown) => {
+      const prefix = node.querySelector<HTMLElement>('.qt-field__prefix')!
+      prefix.textContent = shown
+      const control = node.querySelector('.qt-field__control')!
+      const box = (el: Element) => el.getBoundingClientRect()
+      const end = document.createRange()
+      end.setStart(prefix.firstChild!, shown.length - 1)
+      end.setEnd(prefix.firstChild!, shown.length)
+      // The prefix and slash as one run of text would draw them.
+      const probe = document.createElement('span')
+      probe.textContent = `${shown}/`
+      probe.style.font = getComputedStyle(prefix).font
+      probe.style.position = 'absolute'
+      probe.style.whiteSpace = 'nowrap'
+      document.body.append(probe)
+      const run = box(probe).width
+      probe.remove()
+      return {
+        control: { width: box(control).width, height: box(control).height },
+        input: box(node.querySelector('.qt-field__input')!),
+        prefix: box(prefix),
+        cut: prefix.scrollWidth > prefix.clientWidth,
+        last: end.getBoundingClientRect(),
+        slash: getComputedStyle(control, '::after').content,
+        run,
+        gap: parseFloat(getComputedStyle(control, '::after').marginInlineEnd),
+      }
+    }, host)
+
+  for (const width of [360, 390])
+    test(`at ${width} px a preview's long host leaves the handle its room in Your link, on one line, and the site's host is drawn as before`, async ({
+      context,
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 780 })
+      const sheet = await firstPublishSheet(page, context)
+      const site = await linkField(sheet, 'quilltip.me')
+      // The site's host: whole, and the host and slash as wide as one run of
+      // `quilltip.me/` and the gap before the handle.
+      expect(site.cut).toBe(false)
+      expect(
+        Math.abs(site.input.left - site.prefix.left - (site.run + site.gap))
+      ).toBeLessThan(1)
+      const long = await linkField(sheet, LONG_HOST)
+      // One line: the field and the host keep their heights.
+      expect(long.control.height).toBe(site.control.height)
+      expect(long.prefix.height).toBe(site.prefix.height)
+      // The handle keeps more than half the field.
+      expect(long.input.width).toBeGreaterThanOrEqual(0.55 * long.control.width)
+      // The host's start is dropped, its end shown, then the slash, then the
+      // handle.
+      expect(long.cut).toBe(true)
+      expect(long.last.right).toBeLessThanOrEqual(long.prefix.right + 0.5)
+      expect(long.last.left).toBeGreaterThanOrEqual(long.prefix.left - 0.5)
+      expect(long.slash).toContain('/')
+      expect(long.input.left - long.prefix.right).toBeGreaterThan(0)
+      expect(long.input.left - long.prefix.right).toBeLessThan(16)
+    })
+
+  test("at 360 px the line card shows a preview's whole link inside the sheet, and Copy link is in reach", async ({
+    context,
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 780 })
+    const sheet = await firstPublishSheet(page, context)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const link = sheet.locator('.qt-write-card__link')
+    await link.evaluate(
+      (node, host) => (node.textContent = `${host}/noor_haddad`),
+      LONG_HOST
+    )
+    await expect(link).toHaveText(`${LONG_HOST}/noor_haddad`)
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+    const copy = sheet.getByRole('button', { name: 'Copy link' })
+    await copy.scrollIntoViewIfNeeded()
+    await expect(copy).toBeInViewport()
+    await copy.click({ trial: true })
+  })
+})

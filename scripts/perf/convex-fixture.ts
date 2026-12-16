@@ -2,6 +2,16 @@
 // of the public queries the measured pages read, so CI can render real pages
 // without a backend or secrets. All text here is written for the fixture.
 
+import {
+  fallbackOpeningOf,
+  firstSentence,
+  minutesLeft,
+  openingOf,
+  readAnchor,
+  shorterOpeningsOf,
+  windowOf,
+} from '../../convex/lib/todayOpening'
+
 export const FIXTURE_WRITER = 'fixture-writer'
 export const FIXTURE_SLUG = 'the-lamp-on-orchard-street'
 export const FIXTURE_ARTICLE_PATH = `/${FIXTURE_WRITER}/${FIXTURE_SLUG}`
@@ -35,6 +45,9 @@ const PARAGRAPHS = [
   'Nobody made a speech. Someone had brought biscuits from the bakery. The lamp hummed above them, and when the others came on a few minutes later, down the length of the street, it looked for all the world as if they were catching up.',
   'Noor still walks past it most days. She looks up now. Sometimes she thinks about writing to Ade again, just to say thank you properly, but she suspects he already knows.',
 ]
+
+export const FIXTURE_SHARE_CODE = 'k7m2p9qa'
+export const FIXTURE_SHARE_LINE = PARAGRAPHS[0]!
 
 const FIXTURE_AUTHOR = {
   id: 'fixtureauthor0000000000000000000',
@@ -110,8 +123,9 @@ function fixtureArticle(index: number, draft = false) {
  * queries below return published rows only, as the real Convex queries do.
  */
 const ROWS = [
-  ...Array.from({ length: 9 }, (_, index) => fixtureArticle(index)),
-  fixtureArticle(9, true),
+  // An opening and a full list: Today shows up to 12 after the opening.
+  ...Array.from({ length: 13 }, (_, index) => fixtureArticle(index)),
+  fixtureArticle(13, true),
 ]
 const publishedRows = () => ROWS.filter((row) => row.published)
 const ARTICLES = publishedRows()
@@ -169,13 +183,89 @@ function publishedBySlug(username: unknown, slug: unknown) {
 
 type QueryArgs = Record<string, unknown>
 
+/**
+ * Today's answer (`today.opening`): the articles in their fixed order, the
+ * skipped ones (`exclude`) moved to the back, as the query does. The first
+ * opens Today, up to 12 follow. Built with the query's own opening rule, so
+ * the page renders what the backend would send for these articles.
+ */
+function todayOpening(at: number, exclude: unknown) {
+  const skip = new Set(Array.isArray(exclude) ? exclude : [])
+  const articles = publishedRows()
+  const ordered = [
+    ...articles.filter((a) => !skip.has(a._id)),
+    ...articles.filter((a) => skip.has(a._id)),
+  ]
+  const card = (article: (typeof ARTICLES)[number]) => ({
+    articleId: article._id,
+    title: article.title,
+    href: `/${FIXTURE_WRITER}/${article.slug}`,
+    author: { name: FIXTURE_AUTHOR.name, username: FIXTURE_WRITER },
+    readMinutes: article.readTime,
+  })
+  const first = ordered[0]!
+  const opening = openingOf(first.content)!
+  return {
+    window: windowOf(at),
+    opening: {
+      ...card(first),
+      publishedAt: first.publishedAt,
+      paragraphs: opening.paragraphs,
+      continues: opening.continues,
+      readMoreHref: opening.continues
+        ? `/${FIXTURE_WRITER}/${first.slug}#${readAnchor(opening.nextParagraph)}`
+        : `/${FIXTURE_WRITER}/${first.slug}`,
+      minutesLeft: minutesLeft(opening.totalWords - opening.shownWords),
+      peek: opening.peek,
+      shorter: shorterOpeningsOf(first.content, opening).map((cut) => ({
+        words: cut.words,
+        ellipsis: cut.ellipsis,
+        readMoreHref: `/${FIXTURE_WRITER}/${first.slug}#${readAnchor(cut.nextParagraph)}`,
+        minutesLeft: minutesLeft(opening.totalWords - cut.words),
+        peek: cut.peek,
+      })),
+    },
+    more: ordered.slice(1, 13).map((article) => ({
+      ...card(article),
+      first: firstSentence(openingOf(article.content)!.paragraphs[0]!),
+    })),
+  }
+}
+
 /** Answers a public query by function path, or returns undefined if unknown. */
 export function answerFixtureQuery(
   path: string,
   args: QueryArgs
 ): { value: unknown } | undefined {
   switch (path) {
+    case 'shares:resolve': {
+      const article = publishedBySlug(writerHandle, FIXTURE_SLUG)
+      if (args.code !== FIXTURE_SHARE_CODE || !article) return { value: null }
+      return {
+        value: {
+          status: 'exact',
+          article: {
+            id: article._id,
+            slug: article.slug,
+            title: article.title,
+            writerName: article.author.name,
+            href: `/${writerHandle}/${article.slug}`,
+            contentVersion: article.contentVersion,
+          },
+          passage: {
+            passageId: 'fixture-share-line',
+            sentenceStart: 0,
+            sentenceEnd: 0,
+            startOffset: 0,
+            endOffset: FIXTURE_SHARE_LINE.length,
+            text: FIXTURE_SHARE_LINE,
+          },
+        },
+      }
+    }
     case 'publicRoutes:resolvePublicRoute': {
+      if (args.slug === undefined && writerNameSample(args.username))
+        return { value: { kind: 'found' } }
       if (args.username !== writerHandle) {
         // An earlier handle redirects to the current one.
         const moved =
@@ -200,14 +290,25 @@ export function answerFixtureQuery(
     case 'publicRoutes:publicRouteExists':
       return {
         value:
-          args.username === writerHandle &&
-          (args.slug === undefined ||
-            publishedBySlug(writerHandle, args.slug) !== null),
+          (args.slug === undefined &&
+            Boolean(writerNameSample(args.username))) ||
+          (args.username === writerHandle &&
+            (args.slug === undefined ||
+              publishedBySlug(writerHandle, args.slug) !== null)),
       }
     case 'articles:getArticleBySlug':
       return {
         value: publishedBySlug(args.username, args.slug),
       }
+    // The article view's live check: the id and text version only.
+    case 'articles:getArticleVersion': {
+      const row = publishedBySlug(args.username, args.slug)
+      return {
+        value: row
+          ? { _id: row._id, contentVersion: row.contentVersion ?? 0 }
+          : null,
+      }
+    }
     // The writer page (/fixture-writer): public fields only, as the real
     // query returns them.
     case 'users:getUserByUsername':
@@ -230,6 +331,48 @@ export function answerFixtureQuery(
               }
             : null,
       }
+    case 'today:opening':
+      return {
+        value: todayOpening(Number(args.at) || BASE_TIME, args.exclude),
+      }
+    case 'search:find': {
+      // The search page's read: the fixture writer when every word of the
+      // query is in their name or handle, and fixture articles whose title
+      // or text has every word.
+      const words = String(args.q ?? '')
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean)
+      if (words.length === 0)
+        return { value: { writers: [], articles: [], incomplete: false } }
+      const has = (text: string) =>
+        words.every((word) => text.toLowerCase().includes(word))
+      return {
+        value: {
+          writers: has(`${FIXTURE_AUTHOR.name} ${FIXTURE_WRITER}`)
+            ? [
+                {
+                  name: FIXTURE_AUTHOR.name,
+                  username: FIXTURE_WRITER,
+                  href: `/${FIXTURE_WRITER}`,
+                },
+              ]
+            : [],
+          articles: publishedRows()
+            .filter((a) => has(`${a.title} ${a.searchContent}`))
+            .slice(0, 20)
+            .map((article) => ({
+              articleId: article._id,
+              title: article.title,
+              href: `/${FIXTURE_WRITER}/${article.slug}`,
+              first: firstSentence(openingOf(article.content)!.paragraphs[0]!),
+              writer: { name: FIXTURE_AUTHOR.name, username: FIXTURE_WRITER },
+              readMinutes: article.readTime,
+            })),
+          incomplete: false,
+        },
+      }
+    }
     case 'articles:listArticles': {
       const articles = publishedRows()
       return {
@@ -243,7 +386,91 @@ export function answerFixtureQuery(
         },
       }
     }
+    case 'articles:getReadNextArticles':
+      return { value: readNextFixture(args) }
+    case 'writerPage:page':
+      return { value: writerPageFixture(args) }
+    // No line of the fixture articles has a public count.
+    case 'passages:byWriter':
+      return { value: [] }
     default:
       return undefined
   }
+}
+
+// --- The writer package's answers (writer page) ------------------------
+// `writerPage.page` for /fixture-writer: the writer's public fields and the
+// published fixture articles, newest first, in the query's shape.
+const writerNameSamples: Record<string, string> = {
+  'fixture-writer-long':
+    'Alexandria Montgomery Fitzwilliam de la Cruz Montgomery Hall',
+  'fixture-writer-hindi': 'अनुपमा श्रीवास्तव',
+  'fixture-writer-arabic': 'ليلى أحمد منصور',
+  'fixture-writer-with-long-handle': 'Fixture Writer',
+}
+
+function writerNameSample(handle: unknown) {
+  return typeof handle === 'string' && Object.hasOwn(writerNameSamples, handle)
+    ? writerNameSamples[handle]
+    : undefined
+}
+
+function writerPageFixture(args: QueryArgs) {
+  const handle = String(args.username)
+  const sample = writerNameSample(handle)
+  if (args.username !== writerHandle && !sample) return null
+  const limit = Math.max(1, Math.min(100, Number(args.limit) || 10))
+  const rows = [...publishedRows()].sort(
+    (a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0)
+  )
+  return {
+    writer: {
+      userId: FIXTURE_AUTHOR.id,
+      username: sample ? handle : FIXTURE_WRITER,
+      name: sample ?? FIXTURE_AUTHOR.name,
+      bio: 'Writes short stories about streets and the people on them.',
+      avatar: null,
+      // As its user read: no verified address.
+      payTo: null,
+    },
+    articles: rows.slice(0, limit).map((article) => {
+      // As the query: the opening, else the fallback, else no sentence.
+      const lead = (
+        openingOf(article.content) ?? fallbackOpeningOf(article.content)
+      )?.paragraphs[0]
+      return {
+        articleId: article._id,
+        slug: article.slug,
+        title: article.title,
+        href: `/${FIXTURE_WRITER}/${article.slug}`,
+        first: lead ? firstSentence(lead) : '',
+        readMinutes: article.readTime,
+        publishedAt: article.publishedAt ?? 0,
+        updatedAt: article.updatedAt,
+        ...(article.contentVersion !== undefined
+          ? { contentVersion: article.contentVersion }
+          : {}),
+      }
+    }),
+    more: rows.length > limit,
+  }
+}
+
+// --- The read package's answers (article view) -------------------------
+// Read next for the fixture article: the other fixture articles, in the
+// shape of `articles.getReadNextArticles`, so the article's server HTML
+// (and the no-script check) carries its Read more links.
+function readNextFixture(args: QueryArgs) {
+  return publishedRows()
+    .filter((article) => article._id !== args.articleId)
+    .slice(0, 2)
+    .map((article) => ({
+      id: article._id,
+      title: article.title,
+      slug: article.slug,
+      username: writerHandle,
+      opening: firstSentence(
+        openingOf(article.content)?.paragraphs[0] ?? article.excerpt
+      ),
+    }))
 }

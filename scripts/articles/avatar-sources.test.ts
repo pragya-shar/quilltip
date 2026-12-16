@@ -1,6 +1,5 @@
 /// <reference types="vite/client" />
 import { convexTest } from 'convex-test'
-import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
@@ -32,24 +31,22 @@ async function setup(avatar?: string) {
   return { t, id, writer: t.withIdentity({ subject: `${id}|session` }) }
 }
 
-test('updateProfile accepts only an upload and keeps the old photo otherwise (#633)', async () => {
+test('updateProfile takes no photo: every address is refused and the old photo stays (#633)', async () => {
   const { t, id, writer } = await setup(own)
   for (const src of [
+    own,
     otherConvex,
     `${OWN}/api/query`,
     'https://tracker.example/pixel.png',
     // A listed host is not an upload: photos are uploaded, never pasted.
     unsplash,
     'https://arweave.net/bNbA3TEQVL60xlgCcqdz4ZPHFZ711cZ3hmkpGttDt_U',
+    '',
   ]) {
-    const error = await writer
-      .mutation(api.users.updateProfile, { avatar: src })
-      .then(
-        () => null,
-        (e: unknown) => e
-      )
-    expect(error, src).toBeInstanceOf(ConvexError)
-    expect((error as ConvexError<string>).data).toBe(AVATAR_SOURCE_REFUSAL)
+    await expect(
+      writer.mutation(api.users.updateProfile, { avatar: src } as never),
+      src
+    ).rejects.toThrow(/extra field|validator/i)
   }
   expect((await t.run((ctx) => ctx.db.get(id)))?.avatar).toBe(own)
 })
@@ -58,14 +55,8 @@ test('the refusal names no address and says photos are uploaded (#633)', () => {
   expect(AVATAR_SOURCE_REFUSAL).toBe('Profile photos must be uploaded.')
 })
 
-test('updateProfile keeps an uploaded photo, and clearing still works (#633)', async () => {
-  const { t, id, writer } = await setup()
-  await writer.mutation(api.users.updateProfile, { avatar: own })
-  expect((await t.run((ctx) => ctx.db.get(id)))?.avatar).toBe(own)
-  // An empty address removes the photo, as before.
-  await writer.mutation(api.users.updateProfile, { avatar: '' })
-  expect((await t.run((ctx) => ctx.db.get(id)))?.avatar).toBe('')
-  await writer.mutation(api.users.updateProfile, { avatar: own })
+test('clearing a photo works, and a name change keeps the stored photo (#633)', async () => {
+  const { t, id, writer } = await setup(own)
   await writer.mutation(api.users.clearAvatar, {})
   expect((await t.run((ctx) => ctx.db.get(id)))?.avatar).toBeUndefined()
   // A name change alone is not checked against a stored photo, which stays.

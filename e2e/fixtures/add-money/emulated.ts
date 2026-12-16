@@ -1,0 +1,623 @@
+/**
+ * An emulated wallet and Stellar testnet for the Add money fixture: no
+ * network, no keys, no secrets. The address picks the starting state; the
+ * test steers the wallet's next answer through `window.__wallet`.
+ *
+ *   ?linked=no        no wallet linked to the account yet
+ *   ?balance=<xlm>    the balance on chain (default 4; 0 with status none)
+ *   ?device=<kind>    this device's quick tips (default none)
+ *   ?spendable=<xlm>  what the wallet can spend (default 500)
+ *   ?price=none       no dollar price
+ *   ?paused           Quilltip accepts no tips from balances
+ *   ?full             the balance is at its limit
+ *   ?connected        a wallet is already connected in the page
+ *   ?other-key        another device has quick tips
+ *   ?slow             the network takes 25 s to confirm
+ *   ?closing          a withdrawal of the balance is under way
+ *   ?passkey          a first tip with a passkey is available
+ *   ?many=<n>         n other devices have quick tips
+ *   ?floor=<xlm>      the contract's smallest deposit (default 1, as deployed)
+ *   ?stop-fails       Quilltip cannot be told to stop a key (it is behind)
+ *   ?two-here         this browser holds a second, older live approval
+ *
+ * `window.__wallet.next`: approve (default), slow, decline, close, blocked,
+ * wrong-network, wrong-account, offline, fail, locked, poll-fail (sent, then
+ * the network reports it failed: nothing is read back).
+ *
+ * `window.__chain` steers the index: `withhold` keeps the next confirmed
+ * request out of the balance until `release()`; `revokeSent` lists the next
+ * key the network confirms as already turned off; `holdPoll` keeps the next
+ * request's confirmation from the network until `release()`; `deviceLate`
+ * lists the next key before this device has read it (the device reads as
+ * not known yet) until `release()`; `keyLate` applies the next deposit but
+ * lists its new key only at `release()` (this device keeps what it had); `answerPoll()` lets held confirmations
+ * through and nothing else; `move(stroops, reader)` changes the
+ * balance by something that is not this sheet's request (a tip or another
+ * deposit, or another reader signing in here).
+ */
+import type { DeviceKind } from '../../../lib/addMoney/plan'
+import {
+  StepError,
+  type AddMoneyServices,
+  type DepositReceipt,
+  type DeviceKey,
+  type Operation,
+  type PreparedRequest,
+  type Reading,
+  type StepFailure,
+  type WalletConnection,
+  type WalletRow,
+} from '../../../lib/addMoney/services'
+import { useSyncExternalStore } from 'react'
+
+const XLM = BigInt(10_000_000)
+const DAY = 17_280
+export const ADDRESS =
+  'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSWXYZ'
+const OTHER = 'GDEFDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSSTUV'
+const params = new URLSearchParams(location.search)
+const xlm = (value: string | null, fallback: number) =>
+  BigInt(Math.round(Number(value ?? fallback) * 1e7)).toString()
+
+type Next =
+  | 'approve'
+  /** Approves after 3 s, as a reader slow to answer. */
+  | 'slow'
+  | 'decline'
+  | 'close'
+  | 'blocked'
+  | 'wrong-network'
+  | 'wrong-account'
+  | 'offline'
+  | 'fail'
+  | 'locked'
+  | 'poll-fail'
+  /** Another tab holds the quick tips setup for 2 s more. */
+  | 'held'
+
+type Log = {
+  /** Every request the wallet was asked to sign, by kind. */
+  signed: string[]
+  /** Every transaction sent to the network. */
+  sent: string[]
+  /** Tips sent (the article's tip button). Add money must never add one. */
+  tips: number
+  /** Keys stopped in Quilltip (turn off). */
+  stopped: number[]
+  /** Keys this browser replaced with a newer approval. */
+  retired: number[]
+  /** Keys this browser's copy was deleted of after a turn off on chain. */
+  forgotten: number[]
+}
+
+declare global {
+  interface Window {
+    __wallet: { next: Next; log: Log }
+    __chain: {
+      withhold: boolean
+      revokeSent: boolean
+      holdPoll: boolean
+      deviceLate: boolean
+      keyLate: boolean
+      /** The next new key is listed, and this device's read keeps what it
+       * had (it tips with its earlier approval). */
+      keepDevice: boolean
+      /** The next new key is listed, and this device's read fails. */
+      failRead: boolean
+      release: () => void
+      answerPoll: () => void
+      blinkDevice: (ms: number) => void
+      turnOffNewest: () => void
+      /** What the tip bar shows, lagging behind (the sheet reads its own
+       * balance, so this changes nothing there). */
+      tipBalance: (cents: number | null) => void
+      move: (stroops: number, reader?: 'same' | 'other') => void
+    }
+  }
+}
+window.__wallet = {
+  next: 'approve',
+  log: {
+    signed: [],
+    sent: [],
+    tips: 0,
+    stopped: [],
+    retired: [],
+    forgotten: [],
+  },
+}
+
+const now = () => Date.now()
+const ledger = { sequence: 1_000_000, closedAt: now() }
+const balance = xlm(params.get('balance'), params.has('linked') ? 0 : 4)
+const startKeys: DeviceKey[] = []
+const device = (params.get('device') ?? 'none') as DeviceKind
+if (device === 'ready' || device === 'expired' || device === 'unchecked')
+  startKeys.push({
+    keyId: 0,
+    publicKey: '11'.repeat(32),
+    validUntilLedger:
+      device === 'expired'
+        ? ledger.sequence + DAY / 2
+        : ledger.sequence + 5 * DAY,
+    revoked: false,
+    spendLimit: (BigInt(50) * XLM).toString(),
+    acceptedTotal: (BigInt(12) * XLM).toString(),
+    here: true,
+    retired: false,
+  })
+for (let i = 0; i < Number(params.get('many') ?? 0); i++)
+  startKeys.push({
+    keyId: 100 + i,
+    publicKey: (200 + i).toString(16).padStart(2, '0').repeat(32),
+    validUntilLedger: ledger.sequence + 6 * DAY,
+    revoked: false,
+    spendLimit: (BigInt(50) * XLM).toString(),
+    acceptedTotal: '0',
+    here: false,
+    retired: false,
+  })
+if (params.has('two-here'))
+  // An older approval this browser still holds (its retire did not reach
+  // Quilltip).
+  startKeys.push({
+    keyId: 3,
+    publicKey: '33'.repeat(32),
+    validUntilLedger: ledger.sequence + 4 * DAY,
+    revoked: false,
+    spendLimit: (BigInt(20) * XLM).toString(),
+    acceptedTotal: '0',
+    here: true,
+    retired: false,
+  })
+if (params.has('other-key'))
+  startKeys.push({
+    keyId: 1,
+    publicKey: '22'.repeat(32),
+    validUntilLedger: ledger.sequence + 6 * DAY,
+    revoked: false,
+    spendLimit: (BigInt(50) * XLM).toString(),
+    acceptedTotal: (BigInt(3) * XLM).toString(),
+    here: false,
+    retired: false,
+  })
+
+let reading: Reading = {
+  userId: 'reader',
+  address: params.get('linked') === 'no' ? null : ADDRESS,
+  status: params.has('closing')
+    ? 'closing'
+    : BigInt(balance) > BigInt(0)
+      ? 'open'
+      : 'none',
+  confirmed: balance,
+  available: balance,
+  priceUsd: params.get('price') === 'none' ? null : 0.1273,
+  priceAt: now(),
+  accepting: !params.has('paused'),
+  keys: startKeys,
+  device,
+  deviceKeyId: device === 'ready' ? 0 : null,
+  ledger,
+  passkeyTipAvailable: params.has('passkey'),
+  // `device=storage-unavailable&cause=no-lock`: a browser without Web Locks.
+  ...(device === 'storage-unavailable'
+    ? {
+        deviceCause:
+          params.get('cause') === 'no-lock'
+            ? ('no-lock' as const)
+            : ('no-storage' as const),
+      }
+    : {}),
+}
+const listeners = new Set<() => void>()
+function set(next: Partial<Reading>) {
+  reading = { ...reading, ...next }
+  listeners.forEach((l) => l())
+}
+export function readingNow(): Reading {
+  return reading
+}
+export function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+/** Deposits the index applied, by transaction (the reader's own only). */
+const receipts = new Map<string, DepositReceipt>()
+function useReceipt(txHash: string | null): DepositReceipt | null | undefined {
+  const r = useSyncExternalStore(subscribe, readingNow)
+  if (!txHash) return undefined
+  const receipt = receipts.get(txHash) ?? null
+  return receipt && receipt.address === r.address ? receipt : null
+}
+/** Confirmed requests the index has not applied yet (`withhold`). */
+const withheld: Array<() => void> = []
+/** Confirmations held back (`holdPoll`). */
+const heldPolls: Array<() => void> = []
+window.__chain = {
+  withhold: false,
+  revokeSent: false,
+  holdPoll: false,
+  deviceLate: false,
+  keyLate: false,
+  keepDevice: false,
+  failRead: false,
+  release() {
+    window.__chain.withhold = false
+    window.__chain.holdPoll = false
+    window.__chain.deviceLate = false
+    window.__chain.keyLate = false
+    window.__chain.keepDevice = false
+    window.__chain.failRead = false
+    withheld.splice(0).forEach((apply) => apply())
+    heldPolls.splice(0).forEach((answer) => answer())
+  },
+  /** The newest key this browser holds is turned off. */
+  turnOffNewest() {
+    const here = reading.keys.filter((k) => k.here && !k.revoked)
+    const newest = here.reduce<(typeof here)[number] | null>(
+      (a, k) => (!a || k.keyId > a.keyId ? k : a),
+      null
+    )
+    if (!newest) return
+    set({
+      keys: reading.keys.map((k) =>
+        k.keyId === newest.keyId ? { ...k, revoked: true } : k
+      ),
+      ...(reading.deviceKeyId === newest.keyId
+        ? { device: 'revoked' as const, deviceKeyId: null }
+        : {}),
+    })
+  },
+  // The sheet reads its own balance: what the bar shows changes nothing.
+  tipBalance() {
+    set({})
+  },
+  /** This device's read runs again (the index moved): not known for `ms`. */
+  blinkDevice(ms) {
+    const was = { device: reading.device, deviceKeyId: reading.deviceKeyId }
+    set({ device: null, deviceKeyId: null })
+    setTimeout(() => set(was), ms)
+  },
+  answerPoll() {
+    window.__chain.holdPoll = false
+    heldPolls.splice(0).forEach((answer) => answer())
+  },
+  move(stroops, reader = 'same') {
+    const by = BigInt(stroops)
+    set({
+      confirmed: (BigInt(reading.confirmed) + by).toString(),
+      available: (BigInt(reading.available) + by).toString(),
+      ...(reader === 'other'
+        ? { userId: 'another-reader', address: OTHER }
+        : {}),
+    })
+  },
+}
+
+/** The fixture's tip, for the article's button: counted, never sent. */
+export function recordTip() {
+  window.__wallet.log.tips += 1
+}
+
+let connection: WalletConnection | null = params.has('connected')
+  ? { address: ADDRESS, walletId: 'albedo', walletName: 'Albedo' }
+  : null
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+function walletAnswer(walletName: string): StepFailure | null {
+  switch (window.__wallet.next) {
+    case 'decline':
+    case 'close':
+      return { kind: 'cancelled' }
+    case 'blocked':
+      return { kind: 'popup-blocked', wallet: walletName }
+    case 'wrong-network':
+      return { kind: 'wrong-network', when: 'after', network: null }
+    case 'locked':
+      return { kind: 'locked', wallet: walletName }
+    default:
+      return null
+  }
+}
+
+let nextKey = 2
+/** The next poll reports a failure (`poll-fail`). */
+let failNextPoll = false
+const WALLETS: WalletRow[] = [
+  {
+    id: 'xbull',
+    name: 'xBull',
+    access: 'web',
+    howToUse: 'Opens wallet.xbull.app in a new window',
+  },
+  {
+    id: 'albedo',
+    name: 'Albedo',
+    access: 'web',
+    howToUse: 'Opens albedo.link in a new window',
+  },
+  {
+    id: 'varial',
+    name: 'Varial',
+    access: 'not-installed',
+    howToUse: 'Browser extension',
+    installUrl: 'https://example.invalid/varial',
+  },
+]
+
+export const emulatedServices: AddMoneyServices = {
+  signer: 'wallet',
+  useReading: () => useSyncExternalStore(subscribe, readingNow),
+  useDepositReceipt: useReceipt,
+  async facts() {
+    await pause(150)
+    // The deployed testnet contract's limits (config(), read 2026-11-28):
+    // min_deposit 1 XLM, max_balance 1000 XLM. `?floor=` sets another floor
+    // on purpose (in XLM); `?full` puts the balance at its ceiling.
+    const maxBalance = params.has('full')
+      ? reading.confirmed
+      : (BigInt(1000) * XLM).toString()
+    return {
+      spendable: xlm(params.get('spendable'), 500),
+      limits: {
+        minDeposit: xlm(params.get('floor'), 1),
+        maxBalance,
+      },
+    }
+  },
+  async wallets() {
+    await pause(100)
+    return WALLETS
+  },
+  connection: () => connection,
+  async connect(walletId) {
+    await pause(300)
+    const row = WALLETS.find((w) => w.id === walletId)!
+    const failure = walletAnswer(row.name)
+    if (failure) {
+      window.__wallet.next = 'approve'
+      throw new StepError(failure)
+    }
+    const address = window.__wallet.next === 'wrong-account' ? OTHER : ADDRESS
+    if (window.__wallet.next === 'wrong-account')
+      window.__wallet.next = 'approve'
+    connection = { address, walletId, walletName: row.name }
+    return connection
+  },
+  async disconnect() {
+    connection = null
+  },
+  async link() {
+    await pause(300)
+    const failure = walletAnswer(connection?.walletName ?? 'Your wallet')
+    if (failure) {
+      window.__wallet.next = 'approve'
+      throw new StepError(failure)
+    }
+    window.__wallet.log.signed.push('link')
+    set({ address: connection!.address })
+    return connection!.address
+  },
+  async prepare(op: Operation) {
+    await pause(200)
+    if (window.__wallet.next === 'offline') {
+      window.__wallet.next = 'approve'
+      throw new StepError({ kind: 'offline' })
+    }
+    const key =
+      op.kind === 'turn-off' || (op.kind === 'add' && !op.withQuickTips)
+        ? null
+        : {
+            publicKey: (nextKey++).toString(16).padStart(2, '0').repeat(32),
+            validUntil: ledger.sequence + 7 * DAY,
+            spendLimit: (() => {
+              const after = BigInt(
+                op.kind === 'add' ? op.balanceAfter : op.balance
+              )
+              // $50 at today's price, as the live key plan sets it.
+              const cap = BigInt(Math.floor((5000 * 1e7) / (0.1273 * 100)))
+              return (after > BigInt(0) && after < cap ? after : cap).toString()
+            })(),
+          }
+    const kind =
+      op.kind === 'add'
+        ? op.withQuickTips
+          ? 'open_session'
+          : 'deposit'
+        : op.kind === 'quick-tips'
+          ? 'register_key'
+          : `revoke_key:${op.keyId}`
+    return {
+      requestId: `request-${nextKey}`,
+      call: kind.split(':')[0] as PreparedRequest['call'],
+      contractId: 'CB2O'.padEnd(52, 'A') + 'TLFK',
+      amount: op.kind === 'add' ? op.amount : '0',
+      key,
+      clock: ledger,
+      // A first deposit with a key, as measured on Stellar testnet.
+      fee: {
+        stroops: op.kind === 'add' ? '953987' : '214213',
+        paidBy: 'wallet',
+      },
+      maxTime: Math.floor(now() / 1000) + 300,
+      payload: { kind: 'tx', xdr: kind, hash: `hash-${kind}` },
+    } satisfies PreparedRequest
+  },
+  async warm() {},
+  async approve(prepared) {
+    await pause(window.__wallet.next === 'slow' ? 3000 : 400)
+    const failure = walletAnswer(connection?.walletName ?? 'Your wallet')
+    if (failure) {
+      window.__wallet.next = 'approve'
+      throw new StepError(failure)
+    }
+    if (window.__wallet.next === 'held') {
+      window.__wallet.next = 'approve'
+      throw new StepError({ kind: 'held-elsewhere', until: Date.now() + 2_000 })
+    }
+    if (window.__wallet.next === 'wrong-account') {
+      window.__wallet.next = 'approve'
+      throw new StepError({
+        kind: 'wrong-account',
+        expected: ADDRESS,
+        actual: OTHER,
+      })
+    }
+    const xdr = prepared.payload.kind === 'tx' ? prepared.payload.xdr : ''
+    window.__wallet.log.signed.push(xdr)
+    return { requestId: prepared.requestId, kind: 'tx', signedXdr: xdr }
+  },
+  async submit(signed, prepared) {
+    const xdr = prepared.payload.kind === 'tx' ? prepared.payload.xdr : ''
+    if (window.__wallet.next === 'fail') {
+      window.__wallet.next = 'approve'
+      throw new StepError({ kind: 'failed' })
+    }
+    window.__wallet.log.sent.push(signed.kind === 'tx' ? signed.signedXdr : '')
+    if (window.__wallet.next === 'poll-fail') {
+      // Sent, then refused by the network: nothing is ever read back.
+      window.__wallet.next = 'approve'
+      failNextPoll = true
+      return `tx-${xdr}`
+    }
+    // A key made on a device with no working key reads as pending until the
+    // server lists it, as the live device read does.
+    // (A device not checked against the ledger stays unchecked.)
+    if (
+      prepared.key &&
+      reading.device !== 'ready' &&
+      reading.device !== 'unchecked'
+    )
+      set({ device: 'pending', deviceKeyId: null })
+    // The indexer reads it back a moment later (or much later with ?slow),
+    // unless the test withholds it.
+    const hash = `tx-${xdr}`
+    const apply = () => {
+      const amount = BigInt(prepared.amount)
+      const confirmed = (BigInt(reading.confirmed) + amount).toString()
+      const available = (BigInt(reading.available) + amount).toString()
+      let keys = reading.keys
+      let next: Partial<Reading> = {}
+      if (xdr.startsWith('revoke_key')) {
+        const id = Number(xdr.split(':')[1])
+        keys = keys.map((k) =>
+          k.keyId === id
+            ? { ...k, revoked: true, validUntilLedger: ledger.sequence }
+            : k
+        )
+        if (id === reading.deviceKeyId)
+          next = { device: 'revoked', deviceKeyId: null }
+      } else if (prepared.key) {
+        const keyId = keys.length + 10
+        const revoked = window.__chain.revokeSent
+        window.__chain.revokeSent = false
+        keys = [
+          ...keys,
+          {
+            keyId,
+            publicKey: prepared.key.publicKey,
+            validUntilLedger: prepared.key.validUntil,
+            revoked,
+            spendLimit: prepared.key.spendLimit,
+            acceptedTotal: '0',
+            here: true,
+            retired: false,
+          },
+        ]
+        next = revoked
+          ? { device: 'revoked', deviceKeyId: null }
+          : { device: 'ready', deviceKeyId: keyId }
+      }
+      if (amount > BigInt(0) && reading.address)
+        receipts.set(hash, {
+          txHash: hash,
+          address: reading.address,
+          amount: prepared.amount,
+        })
+      // A device that has not read the new key yet reads as not known,
+      // as the live reading does while the keys changed under it.
+      const late = window.__chain.deviceLate && !!prepared.key
+      const keyLate = window.__chain.keyLate && !!prepared.key
+      set({
+        confirmed,
+        available,
+        keys: keyLate ? reading.keys : keys,
+        // A deposit cancels a withdrawal under way (the contract).
+        status: BigInt(confirmed) > BigInt(0) ? 'open' : reading.status,
+        ...(keyLate || (window.__chain.keepDevice && !!prepared.key)
+          ? {}
+          : window.__chain.failRead && !!prepared.key
+            ? { device: 'storage-unavailable' as const, deviceKeyId: null }
+            : late
+              ? { device: null, deviceKeyId: null }
+              : next),
+      })
+      if (late) withheld.push(() => set(next))
+      if (keyLate) withheld.push(() => set({ keys, ...next }))
+      // The balance and the keys are two reads: the second lands a
+      // moment after the first, as the live queries do.
+      setTimeout(() => set({}), 80)
+    }
+    setTimeout(
+      () => (window.__chain.withhold ? withheld.push(apply) : apply()),
+      params.has('slow') ? 25_000 : 600
+    )
+    return hash
+  },
+  async poll() {
+    await pause(params.has('slow') ? 26_000 : 500)
+    if (window.__chain.holdPoll)
+      await new Promise<void>((done) => heldPolls.push(done))
+    if (failNextPoll) {
+      failNextPoll = false
+      return 'FAILED'
+    }
+    return 'SUCCESS'
+  },
+  drop() {},
+  async retireAfterBind() {
+    // Live, the older keys retire once the new one is bound here; while
+    // this device still tips with its earlier approval, none does yet.
+    if (window.__chain.keepDevice) return
+    // The newest key this browser holds is kept; the older ones retire.
+    const here = reading.keys.filter((k) => k.here && !k.revoked)
+    const newest = here.reduce<DeviceKey | null>(
+      (a, k) => (!a || k.keyId > a.keyId ? k : a),
+      null
+    )
+    const older = here.filter((k) => k !== newest)
+    window.__wallet.log.retired.push(...older.map((k) => k.keyId))
+    set({
+      keys: reading.keys.map((k) =>
+        older.includes(k)
+          ? { ...k, revoked: true, retired: true, here: false }
+          : k
+      ),
+    })
+  },
+  async forgetKey(keyId) {
+    window.__wallet.log.forgotten.push(keyId)
+  },
+  async stopKey(keyId) {
+    await pause(150)
+    if (params.has('stop-fails'))
+      throw new StepError({
+        kind: 'refused',
+        message:
+          'Quilltip is catching up with Stellar testnet. Try again in a minute.',
+      })
+    window.__wallet.log.stopped.push(keyId)
+    const keys = reading.keys.map((k) =>
+      k.keyId === keyId ? { ...k, revoked: true } : k
+    )
+    set({
+      keys,
+      ...(keyId === reading.deviceKeyId
+        ? { device: 'revoked' as const, deviceKeyId: null }
+        : {}),
+    })
+  },
+  now,
+}

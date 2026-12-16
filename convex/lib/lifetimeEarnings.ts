@@ -44,6 +44,7 @@ import type {
   lifetimeRebuildValidator,
   lifetimeTotalsValidator,
 } from './lifetimeTotalsFields'
+import { primaryToken } from './chain/tokens'
 import {
   AGGREGATE_LIMIT,
   contractVersionOf,
@@ -79,10 +80,155 @@ export function addUnits(
   return out
 }
 
+/**
+ * One cents total of `authorEarnings` and its split by token: earned
+ * (`tabEarnedCents`) or collected (`tabCollectedCents`).
+ *
+ * The total is of every token. `byToken` names the parts of the tokens other
+ * than the primary one, the token of the deployment's own balance contract
+ * (`primaryToken` in `lib/chain/tokens.ts`). Every cent no part names is the
+ * primary token's, also on a row whose units do not account for it. So a row
+ * of the primary token alone has no `byToken`, and a row written before the
+ * split existed reads whole, with no data step.
+ *
+ * `tokenCents` and `creditTokenCents` are the only code that reads or writes
+ * a part. With no primary token (null), every token is read and written as
+ * the primary one.
+ */
+export type CentsByToken = {
+  total: number
+  byToken?: Record<string, number>
+}
+
+/** The parts above zero of the tokens other than `primary`, on the grid. */
+function namedParts(
+  s: CentsByToken,
+  primary: string | null
+): Record<string, number> {
+  const parts: Record<string, number> = {}
+  for (const [token, cents] of Object.entries(s.byToken ?? {})) {
+    const part = roundCents(cents)
+    if (token !== primary && part > 0) parts[token] = part
+  }
+  return parts
+}
+
+const isNamed = (token: string, primary: string | null) =>
+  primary !== null && token !== primary
+
+/**
+ * The cents of `token` in the total, never below zero: the total less every
+ * named part for the primary token, and its named part, or nothing, for any
+ * other.
+ */
+export function tokenCents(
+  s: CentsByToken,
+  token: string,
+  primary: string | null
+): number {
+  const parts = namedParts(s, primary)
+  if (isNamed(token, primary)) return parts[token] ?? 0
+  const named = Object.values(parts).reduce((sum, cents) => sum + cents, 0)
+  return Math.max(0, roundCents(s.total - named))
+}
+
+/**
+ * Adds `cents` to the total and, for a token other than the primary one, to
+ * its part. A part at zero is dropped, and so is a split with no parts.
+ */
+export function creditTokenCents(
+  s: CentsByToken,
+  token: string,
+  primary: string | null,
+  cents: number
+): CentsByToken {
+  const parts = namedParts(s, primary)
+  if (isNamed(token, primary)) {
+    const part = roundCents((parts[token] ?? 0) + cents)
+    if (part > 0) parts[token] = part
+    else delete parts[token]
+  }
+  return {
+    total: roundCents(s.total + cents),
+    byToken: Object.keys(parts).length > 0 ? parts : undefined,
+  }
+}
+
+/** The settled tab cents of totals or of a row, by token. */
+export const settledCentsOf = (
+  t: Pick<
+    Partial<LifetimeTotals>,
+    'tabEarnedCents' | 'tabEarnedCentsByToken'
+  > | null
+): CentsByToken => ({
+  total: t?.tabEarnedCents ?? 0,
+  byToken: t?.tabEarnedCentsByToken,
+})
+
+/**
+ * True for a row with settled units of a token other than `primary` and no
+ * cents of it: written before the split, its cents are in the primary
+ * token's part. Only the rebuild from history can tell them apart.
+ */
+export function needsSplit(
+  row: Doc<'authorEarnings'>,
+  primary: string
+): boolean {
+  const settled = settledCentsOf(row)
+  return Object.entries(row.tabSettledBaseUnits ?? {}).some(
+    ([token, units]) =>
+      token !== primary &&
+      BigInt(units) > BigInt(0) &&
+      tokenCents(settled, token, primary) === 0
+  )
+}
+
+/**
+ * What a row holds of tokens other than `primary` in the unit maps that only
+ * balance tips write: units, keys at zero alone, or nothing. Wallet tips are
+ * in `earnedBaseUnits` and `walletEarnedBaseUnits`, which no split is made of,
+ * so those two are not read.
+ */
+export function otherTokenUnits(
+  row: Doc<'authorEarnings'>,
+  primary: string
+): 'units' | 'zeros' | 'none' {
+  const others = [
+    row.tabSettledBaseUnits,
+    row.tabMatchedBaseUnits,
+    row.tabAheadBaseUnits,
+    row.tabCollectedAppliedBaseUnits,
+    row.collectedBaseUnits,
+    row.pendingBaseUnits,
+  ]
+    .flatMap((units) => Object.entries(units ?? {}))
+    .filter(([token]) => token !== primary)
+  if (others.length === 0) return 'none'
+  return others.some(([, units]) => BigInt(units) !== BigInt(0))
+    ? 'units'
+    : 'zeros'
+}
+
+/**
+ * `a` plus `b`. A tab change is of one token, the one its units name
+ * (`tabPaidTotals`, `tabPaidDelta`), and `primary` says where its cents go;
+ * any other change has no tab cents.
+ */
 export function addLifetimeTotals(
   a: LifetimeTotals,
-  b: Partial<LifetimeTotals>
+  b: Partial<LifetimeTotals>,
+  primary: string | null
 ): LifetimeTotals {
+  const [token] = Object.keys(b.tabSettledBaseUnits ?? {})
+  const settled =
+    token === undefined
+      ? settledCentsOf(a)
+      : creditTokenCents(
+          settledCentsOf(a),
+          token,
+          primary,
+          b.tabEarnedCents ?? 0
+        )
   return {
     v1TipCount: a.v1TipCount + (b.v1TipCount ?? 0),
     v1EarnedCents: roundCents(a.v1EarnedCents + (b.v1EarnedCents ?? 0)),
@@ -91,7 +237,11 @@ export function addLifetimeTotals(
     ).toString(),
     v1UnpricedTipCount: a.v1UnpricedTipCount + (b.v1UnpricedTipCount ?? 0),
     tabTipCount: a.tabTipCount + (b.tabTipCount ?? 0),
-    tabEarnedCents: roundCents(a.tabEarnedCents + (b.tabEarnedCents ?? 0)),
+    tabEarnedCents: settled.total,
+    // Named whenever the row had one, so that a patch also clears it.
+    ...(settled.byToken || a.tabEarnedCentsByToken
+      ? { tabEarnedCentsByToken: settled.byToken }
+      : {}),
     tabSettledBaseUnits: addUnits(a.tabSettledBaseUnits, b.tabSettledBaseUnits),
     walletEarnedBaseUnits: addUnits(
       a.walletEarnedBaseUnits,
@@ -111,8 +261,28 @@ export function readLifetimeTotals(
     v1UnpricedTipCount: row?.v1UnpricedTipCount ?? 0,
     tabTipCount: row?.tabTipCount ?? 0,
     tabEarnedCents: row?.tabEarnedCents ?? 0,
+    ...(row?.tabEarnedCentsByToken
+      ? { tabEarnedCentsByToken: row.tabEarnedCentsByToken }
+      : {}),
     tabSettledBaseUnits: row?.tabSettledBaseUnits ?? {},
     walletEarnedBaseUnits: row?.walletEarnedBaseUnits ?? {},
+  }
+}
+
+/**
+ * The tab tips settled on chain as the totals keep them, for the writer's
+ * money views (`convex/earnings.ts`, `lib/chain/balanceFigures.ts`), which
+ * read them and never write them.
+ */
+export function tabSettledOf(
+  row: Doc<'authorEarnings'> | null | undefined,
+  token: string | null
+): { tipCount: number; cents: number; baseUnits: bigint } {
+  const t = readLifetimeTotals(row)
+  return {
+    tipCount: t.tabTipCount,
+    cents: t.tabEarnedCents,
+    baseUnits: token ? BigInt(t.tabSettledBaseUnits[token] ?? '0') : BigInt(0),
   }
 }
 
@@ -140,33 +310,36 @@ export function tipRowTotals(row: TipRow): Partial<LifetimeTotals> | null {
   return null
 }
 
+/** What of a receipt its pair has paid on chain: gross and the writer's net. */
+export type PaidOfReceipt = { gross: bigint; net: bigint }
+
 /**
- * What a tab tip adds once `paidNet` of its receipt is paid on chain: the
- * net itself, the tip's quoted cents in proportion to the paid share of the
- * receipt's gross (the same grid as `tabShareCents`), and the tip once, from
- * its first paid part. Nothing while nothing is paid.
+ * What a tab tip adds once `paid` of its receipt is paid on chain: the net
+ * itself, the writer's share of the paid gross in the tip's quoted cents
+ * (`tabShareCents`), and the tip once, from its first paid part. Nothing
+ * while nothing is paid.
  */
 export function tabPaidTotals(
-  paidNet: bigint,
+  paid: PaidOfReceipt,
   amountCents: number,
   gross: bigint,
   token: string
 ): Partial<LifetimeTotals> | null {
-  if (paidNet <= BigInt(0)) return null
+  if (paid.net <= BigInt(0)) return null
   return {
     tabTipCount: 1,
-    tabEarnedCents: tabShareCents(amountCents, paidNet, gross),
-    tabSettledBaseUnits: { [token]: paidNet.toString() },
+    tabEarnedCents: tabShareCents(amountCents, paid.gross, gross),
+    tabSettledBaseUnits: { [token]: paid.net.toString() },
   }
 }
 
-/** The change of a tab tip's totals when its paid net goes `before` → `after`. */
+/** The change of a tab tip's totals when its paid part goes `before` → `after`. */
 export function tabPaidDelta(
   amountCents: number,
   gross: bigint,
   token: string,
-  before: bigint,
-  after: bigint
+  before: PaidOfReceipt,
+  after: PaidOfReceipt
 ): Partial<LifetimeTotals> {
   const was = tabPaidTotals(before, amountCents, gross, token)
   const now = tabPaidTotals(after, amountCents, gross, token)
@@ -175,7 +348,7 @@ export function tabPaidDelta(
     tabEarnedCents: roundCents(
       (now?.tabEarnedCents ?? 0) - (was?.tabEarnedCents ?? 0)
     ),
-    tabSettledBaseUnits: { [token]: (after - before).toString() },
+    tabSettledBaseUnits: { [token]: (after.net - before.net).toString() },
   }
 }
 
@@ -237,11 +410,15 @@ async function creditRowTotals(
   const earnings = await earningsRow(ctx, userId)
   if (!earnings) return
   const r = earnings.lifetimeRebuild
+  const primary = primaryToken()
   await ctx.db.patch(earnings._id, {
-    ...addLifetimeTotals(readLifetimeTotals(earnings), delta),
+    ...addLifetimeTotals(readLifetimeTotals(earnings), delta, primary),
     ...(r && rebuildHasRead(r, table, row._creationTime)
       ? {
-          lifetimeRebuild: { ...r, totals: addLifetimeTotals(r.totals, delta) },
+          lifetimeRebuild: {
+            ...r,
+            totals: addLifetimeTotals(r.totals, delta, primary),
+          },
         }
       : {}),
   })
@@ -336,6 +513,8 @@ export function totalsFromHistory(
 ): LifetimeTotals {
   return {
     ...rows,
+    // Always named, so that writing the totals also clears an earlier split.
+    tabEarnedCentsByToken: rows.tabEarnedCentsByToken,
     walletEarnedBaseUnits: subtractUnits(earnedBaseUnits ?? {}, tabPairsNet),
   }
 }
@@ -349,12 +528,16 @@ export function clearedLifetimeTotals() {
     v1UnpricedTipCount: undefined,
     tabTipCount: undefined,
     tabEarnedCents: undefined,
+    tabEarnedCentsByToken: undefined,
     tabSettledBaseUnits: undefined,
     walletEarnedBaseUnits: undefined,
   }
 }
 
-/** The totals that differ between two sets, by field name. */
+/**
+ * The totals that differ between two sets, by field name. A token at zero
+ * and a token not named are the same.
+ */
 export function changedLifetimeFields(
   a: LifetimeTotals,
   b: LifetimeTotals
@@ -363,12 +546,15 @@ export function changedLifetimeFields(
     value && typeof value === 'object'
       ? JSON.stringify(
           Object.entries(value)
-            .filter(([, n]) => n !== '0')
+            .filter(([, n]) => n !== '0' && n !== 0)
             .sort()
         )
       : String(value)
-  return (Object.keys(a) as (keyof LifetimeTotals)[]).filter(
-    (field) => key(a[field]) !== key(b[field])
+  const fields = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<
+    keyof LifetimeTotals
+  >
+  return [...fields].filter(
+    (field) => key(a[field] ?? {}) !== key(b[field] ?? {})
   )
 }
 

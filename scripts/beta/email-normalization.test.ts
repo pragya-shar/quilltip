@@ -20,8 +20,17 @@ import {
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
-import { deliveryEmail, emailKey } from '../../convex/lib/email'
-import { EMAIL_KEY_PLAN_PAGE, UNKEYED_SCAN_CAP } from '../../convex/auth'
+import {
+  EMAIL_MAX_LENGTH,
+  deliveryEmail,
+  emailKey,
+  signUpAddress,
+} from '../../convex/lib/email'
+import {
+  EMAIL_KEY_PLAN_PAGE,
+  INVALID_EMAIL,
+  UNKEYED_SCAN_CAP,
+} from '../../convex/auth'
 import { authTables } from '@convex-dev/auth/server'
 import { Scrypt } from 'lucia'
 
@@ -33,18 +42,9 @@ const modules = import.meta.glob('../../convex/**/*.ts')
 const newTest = () => convexTest(schema, modules)
 type T = ReturnType<typeof newTest>
 
-// v2's rule: at least 8 characters, with upper case, lower case and a digit.
-const PASSWORD = 'RightPassword1'
-const OTHER_PASSWORD = 'AnotherPassword2'
-const NEW_PASSWORD = 'BrandNewPassword3'
-// v2 maps no sign-in failure to a code (the other line answers
-// INVALID_CREDENTIALS): a refused sign-in is the library's plain error, which
-// `code` reads as 'error'. So these checks show that no session is given and
-// how many hashes run; they do not show one answer for every kind of
-// address. The library's text differs for an unknown address and a wrong
-// password (production redacts both); mapping them to one code is a
-// separate change on this line.
-const SIGN_IN_REFUSED = 'error'
+const PASSWORD = 'the right passphrase'
+const OTHER_PASSWORD = 'another fine passphrase'
+const NEW_PASSWORD = 'a brand new passphrase'
 
 beforeAll(async () => {
   const keys = await generateKeyPair('RS256', { extractable: true })
@@ -177,6 +177,74 @@ describe('the lookup key and the delivery address', () => {
     expect(await stored(t)).toHaveLength(1)
   })
 
+  test('sign-up bounds the source first and derives the lookup key from its stored spelling', async () => {
+    const t = newTest()
+    const domain = '@example.test'
+    const size = EMAIL_MAX_LENGTH - domain.length
+    const accepted =
+      'Ab'.repeat(Math.floor(size / 2)) + (size % 2 ? 'C' : '') + domain
+    expect(accepted).toHaveLength(EMAIL_MAX_LENGTH)
+    expect(await code(signUp(t, 'X' + accepted))).toBe('SIGN_UP_EMAIL_TOO_LONG')
+    const expanding = 'İ' + accepted.slice(1)
+    expect(expanding).toHaveLength(EMAIL_MAX_LENGTH)
+    expect(await code(signUp(t, expanding))).toBe('INVALID_EMAIL')
+    expect(await stored(t)).toHaveLength(0)
+    const result = await signUp(t, ' ' + accepted + ' ')
+    expect(result.tokens).toBeTruthy()
+    const [row] = await stored(t)
+    expect(row?.id === accepted && row?.email === accepted).toBe(true)
+    expect(row?.key === accepted.toLowerCase()).toBe(true)
+    expect(row?.key).toHaveLength(EMAIL_MAX_LENGTH)
+  })
+
+  test.each([
+    ['backfill', EMAIL_MAX_LENGTH],
+    ['backfill', EMAIL_MAX_LENGTH + 1],
+    ['finish signup', EMAIL_MAX_LENGTH],
+    ['finish signup', EMAIL_MAX_LENGTH + 1],
+  ] as const)(
+    '%s derives the full key from a stored %i-unit identity',
+    async (path, size) => {
+      const t = newTest()
+      const old = await storedBeforeKeys(t, 'LegacyAccount@example.test')
+      const domain = '@example.test'
+      const legacy = 'Keep' + 'X'.repeat(size - 4 - domain.length) + domain
+      const key = legacy.toLowerCase()
+      const missing = 'Nope' + legacy.slice(4)
+      await t.mutation(internal.auth.endSignUp, { email: missing })
+      const input = { accountId: old.accountId, emailKey: missing }
+      await expect(
+        t.mutation(internal.auth.applyEmailKey, input)
+      ).rejects.toThrow()
+      expect((await stored(t))[0]?.key).toBeNull()
+      await t.run((ctx) =>
+        ctx.db.patch(old.accountId, { providerAccountId: legacy })
+      )
+      if (path === 'backfill') {
+        expect(
+          await t.mutation(internal.auth.applyEmailKey, {
+            accountId: old.accountId,
+          })
+        ).toBe('keyed')
+      } else {
+        await t.mutation(internal.auth.endSignUp, { email: legacy })
+      }
+      const [row] = await stored(t)
+      expect(row?.id === legacy && row?.key === key).toBe(true)
+      expect(row?.email === 'LegacyAccount@example.test').toBe(true)
+      expect(userOfAnswer(await signIn(t, key))).toBe(old.userId)
+      const audit = await t.action(
+        internal.userFieldLimits.countUserCopiesOverLimit,
+        {}
+      )
+      const count = Number(size > EMAIL_MAX_LENGTH)
+      expect(audit.tables.authAccounts?.over).toMatchObject({
+        providerAccountId: count,
+        emailKey: count,
+      })
+    }
+  )
+
   test('the key folds A to Z only: no Unicode folding, the address keeps its case', () => {
     expect(emailKey(' Old.Reader@Example.TEST ')).toBe(
       'old.reader@example.test'
@@ -225,10 +293,46 @@ describe('the lookup key and the delivery address', () => {
       flow: 'reset-verification',
     })
     expect(userOfAnswer(reset)).toBe(userOfAnswer(made))
-    expect(await code(signIn(t, 'mail.box@example.test'))).toBe(SIGN_IN_REFUSED)
+    expect(await code(signIn(t, 'mail.box@example.test'))).toBe(
+      'INVALID_CREDENTIALS'
+    )
     expect(
       userOfAnswer(await signIn(t, 'Mail.Box@Example.test', NEW_PASSWORD))
     ).toBe(userOfAnswer(made))
+  })
+
+  test('a reset for an account stored with spaces around its address mails the trimmed address', async () => {
+    const t = newTest()
+    const { made, accountId, userId } = await storedBeforeKeys(
+      t,
+      'Old.Box@Example.test'
+    )
+    // Stored as the code before trimmed ids stored it: spaces kept.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(accountId, {
+        providerAccountId: ' Old.Box@Example.test ',
+      })
+      await ctx.db.patch(userId as Id<'users'>, {
+        email: ' Old.Box@Example.test ',
+      })
+    })
+    await askReset(t, 'old.box@example.test')
+    expect(sent.map((m) => m.to)).toEqual([['Old.Box@Example.test']])
+    const reset = await auth(t, {
+      email: 'OLD.BOX@example.test',
+      code: lastCode()!,
+      newPassword: NEW_PASSWORD,
+      flow: 'reset-verification',
+    })
+    expect(userOfAnswer(reset)).toBe(userOfAnswer(made))
+    // Nothing stored changes: only the mail address is trimmed.
+    expect(await stored(t)).toEqual([
+      {
+        id: ' Old.Box@Example.test ',
+        key: null,
+        email: ' Old.Box@Example.test ',
+      },
+    ])
   })
 
   test('reset mail trims an older stored address and keeps its original case', async () => {
@@ -278,6 +382,38 @@ describe('the lookup key and the delivery address', () => {
     expect(after.id).toBe('Typed.Not@Example.test')
     expect(after.email).toBe('Typed.Not@Example.test')
     expect([null, 'Typed.Not@Example.test']).toContain(after.verified)
+  })
+
+  test('a reset uses the password account address and preserves a different profile email', async () => {
+    const t = newTest()
+    const { made, userId } = await storedBeforeKeys(t, 'Kim.Box@Example.test')
+    // The user's email no longer matches the account (a hand edit, an old
+    // record): the account id is the address that signs in.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(userId as Id<'users'>, {
+        email: 'kim.elsewhere@example.test',
+      })
+    })
+    await askReset(t, 'KIM.BOX@example.test')
+    // Mail goes to the account's own address only: never to the typed
+    // spelling, never to the address the user row held before.
+    expect(sent.map((m) => m.to)).toEqual([['Kim.Box@Example.test']])
+    const expected = [
+      {
+        id: 'Kim.Box@Example.test',
+        key: null,
+        email: 'kim.elsewhere@example.test',
+      },
+    ]
+    expect(await stored(t)).toEqual(expected)
+    const reset = await auth(t, {
+      email: 'kim.box@example.test',
+      code: lastCode()!,
+      newPassword: NEW_PASSWORD,
+      flow: 'reset-verification',
+    })
+    expect(userOfAnswer(reset)).toBe(userOfAnswer(made))
+    expect(await stored(t)).toEqual(expected)
   })
 
   test('a reset for an address with no account sends nothing', async () => {
@@ -420,7 +556,7 @@ describe('accounts stored before lookup keys', () => {
         ['TWICE@EXAMPLE.TEST', OTHER_PASSWORD],
       ] as const)
         expect(await code(signIn(t, email, password)), phase).toBe(
-          SIGN_IN_REFUSED
+          'INVALID_CREDENTIALS'
         )
       expect(await code(signUp(t, 'TWICE@EXAMPLE.TEST')), phase).toBe(
         'EMAIL_IN_USE'
@@ -549,10 +685,10 @@ describe('no new signal: every kind of address gets the base answer and work', (
     }
     verify.mockRestore()
     expect(seen).toEqual({
-      exact: [SIGN_IN_REFUSED, 1],
-      byKey: [SIGN_IN_REFUSED, 1],
-      group: [SIGN_IN_REFUSED, 0],
-      none: [SIGN_IN_REFUSED, 0],
+      exact: ['INVALID_CREDENTIALS', 1],
+      byKey: ['INVALID_CREDENTIALS', 1],
+      group: ['INVALID_CREDENTIALS', 0],
+      none: ['INVALID_CREDENTIALS', 0],
     })
   })
 
@@ -757,7 +893,7 @@ describe('the step', () => {
     ).toBe(old.userId)
     for (const password of [PASSWORD, OTHER_PASSWORD])
       expect(await code(signIn(t, 'SHARED@EXAMPLE.TEST', password))).toBe(
-        SIGN_IN_REFUSED
+        'INVALID_CREDENTIALS'
       )
   })
 
@@ -805,7 +941,7 @@ describe('the scan of accounts not yet keyed is capped', () => {
     expect(alert).not.toHaveBeenCalled()
     // Another spelling cannot be resolved without reading past the cap.
     expect(await code(signIn(t, 'exact.reader@example.test'))).toBe(
-      SIGN_IN_REFUSED
+      'INVALID_CREDENTIALS'
     )
     await askReset(t, 'exact.reader@example.test')
     expect(sent).toEqual([])
@@ -1073,5 +1209,58 @@ describe('a reset mail queued across a deploy or a rollback', () => {
     expect(lines.some((line) => line.includes('email not sent'))).toBe(true)
     expect(lines.filter((line) => line.includes(CODE))).toEqual([])
     expect(lines.filter((line) => /queue\.old/i.test(line))).toEqual([])
+  })
+})
+
+describe('sign-up takes one plain address', () => {
+  test('the rule: a comma, angle brackets or a control character anywhere refuses it', () => {
+    for (const bad of [
+      'a@example.test,b@example.test',
+      'Kim <kim@example.test>',
+      '<kim@example.test>',
+      'kim@example.test>',
+      'kim\u0000@example.test',
+      'kim@exa\nmple.test',
+      'kim\u0007@example.test',
+      'kim@example.test\u007f',
+      'kim @example.test',
+      'kim@example',
+      'not an address',
+      '',
+    ])
+      expect(signUpAddress(bad), JSON.stringify(bad)).toBeNull()
+    expect(signUpAddress(42)).toBeNull()
+    // Ends are trimmed, case and the rest are kept.
+    expect(signUpAddress('  Kim.Box+news@Example.test ')).toBe(
+      'Kim.Box+news@Example.test'
+    )
+    expect(signUpAddress("o'neil@example.test")).toBe("o'neil@example.test")
+  })
+
+  test('the server refuses them with one code, makes no account, counts nothing and sends nothing', async () => {
+    const t = newTest()
+    for (const bad of [
+      'a@example.test,b@example.test',
+      'Kim <kim@example.test>',
+      'kim@exa\nmple.test',
+      'kim\u0001@example.test',
+    ])
+      expect(await code(signUp(t, bad)), JSON.stringify(bad)).toBe(
+        INVALID_EMAIL
+      )
+    const counts = await t.run(async (ctx) => ({
+      accounts: (await ctx.db.query('authAccounts').collect()).length,
+      users: (await ctx.db.query('users').collect()).length,
+    }))
+    expect(counts).toEqual({ accounts: 0, users: 0 })
+    expect(sent).toEqual([])
+    // A plain address still makes its account.
+    expect(userOfAnswer(await signUp(t, 'kim@example.test'))).not.toBeNull()
+  })
+
+  test('an address already in use with a comma added is refused for its shape, not as in use', async () => {
+    const t = newTest()
+    await signUp(t, 'kim@example.test')
+    expect(await code(signUp(t, 'kim@example.test,'))).toBe(INVALID_EMAIL)
   })
 })

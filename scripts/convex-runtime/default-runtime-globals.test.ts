@@ -47,6 +47,20 @@ const REVIEWED: { module: string; name: string; why: string }[] = [
     name: 'globalThis.Buffer',
     why: 'feature check; only the unused buffer output format reads it',
   },
+  {
+    // From `@simplewebauthn/server` (its ASN.1 helpers), for passkeys. Base64
+    // uses `btoa`/`atob` when they exist, which they do in the default
+    // runtime; `Buffer` is only the branch for runtimes without them.
+    module: 'node_modules/pvtsutils/build/index.js',
+    name: 'Buffer',
+    why: 'fallback behind typeof btoa / atob checks; never reached here',
+  },
+  {
+    // Same chain. A feature check: with no Buffer it uses btoa/atob.
+    module: 'node_modules/@peculiar/utils/build/esm/encoding/base64.js',
+    name: 'globalThis.Buffer',
+    why: 'feature check; undefined here, so btoa/atob are used',
+  },
 ]
 
 const USE_NODE = /^\s*("|')use node("|');?\s*$/m

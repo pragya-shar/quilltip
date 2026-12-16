@@ -875,6 +875,14 @@
               "map": [
                 {
                   "key": {
+                    "symbol": "tab_total"
+                  },
+                  "val": {
+                    "i128": "0"
+                  }
+                },
+                {
+                  "key": {
                     "symbol": "token_id"
                   },
                   "val": {

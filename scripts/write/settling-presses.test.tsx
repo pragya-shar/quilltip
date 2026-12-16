@@ -1,0 +1,140 @@
+// @vitest-environment happy-dom
+/**
+ * Write's double-tap guard (`hooks/write/useSettlingPresses`): the second
+ * tap of a double tap never presses what the first one's result put in its
+ * place, and a tap aimed at that result works as soon as the writer can
+ * make it, even right after a slow answer.
+ */
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  AFTER_PRESS_MS,
+  REACT_MS,
+  SETTLE_MS,
+  holdAfterChange,
+  useSettlingPresses,
+} from '@/hooks/write/useSettlingPresses'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+describe('holdAfterChange', () => {
+  it('holds nothing after a change with no press before it', () => {
+    expect(holdAfterChange(5_000, 5_000 - AFTER_PRESS_MS - 1)).toBeNull()
+  })
+
+  it('holds until a double tap is over, counted from the press', () => {
+    expect(holdAfterChange(1_050, 1_000)).toBe(1_000 + SETTLE_MS)
+  })
+
+  it('after a slow change, holds only a tap that was already on its way', () => {
+    expect(holdAfterChange(1_800, 1_000)).toBe(1_800 + REACT_MS)
+  })
+})
+
+/** The page's clock, as the guard reads it. */
+let clock = 0
+let root: Root
+let host: HTMLDivElement
+let pressed = 0
+
+function Sheet({ step }: { step: string }) {
+  const ref = useSettlingPresses<HTMLDivElement>(step)
+  return createElement(
+    'div',
+    { ref },
+    createElement('button', { onClick: () => (pressed += 1) }, step)
+  )
+}
+
+const show = (step: string) =>
+  act(() => root.render(createElement(Sheet, { step })))
+
+/** A finger's press at `at`: down and up on the button, no click. */
+function press(at: number) {
+  clock = at
+  const button = host.querySelector('button')!
+  button.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  button.dispatchEvent(new Event('pointerup', { bubbles: true }))
+}
+
+/** A pointer click on the button at `at` (a click count: a pointer's). */
+function tap(at: number) {
+  clock = at
+  host
+    .querySelector('button')!
+    .dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+}
+
+beforeEach(() => {
+  vi.spyOn(performance, 'now').mockImplementation(() => clock)
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  pressed = 0
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.restoreAllMocks()
+})
+
+describe('useSettlingPresses', () => {
+  it('a tap aimed at what a slow publish brought works at once', async () => {
+    clock = 10_000
+    await show('Publish')
+    press(10_000)
+    // The account answers 800 ms on.
+    clock = 10_800
+    await show('Turn on tips')
+    tap(10_800 + REACT_MS + 50)
+    expect(pressed).toBe(1)
+  })
+
+  it('a tap that was on its way before the change showed does nothing', async () => {
+    clock = 20_000
+    await show('Publish')
+    press(20_000)
+    clock = 20_800
+    await show('Turn on tips')
+    tap(20_800 + REACT_MS - 50)
+    expect(pressed).toBe(0)
+  })
+
+  it("a double tap's second tap does nothing after a quick change; a later tap works", async () => {
+    clock = 30_000
+    await show('Publish')
+    press(30_000)
+    clock = 30_050
+    await show('Turn on tips')
+    tap(30_000 + SETTLE_MS - 50)
+    expect(pressed).toBe(0)
+    tap(30_000 + SETTLE_MS + 50)
+    expect(pressed).toBe(1)
+  })
+
+  it('a change with no press before it holds nothing', async () => {
+    clock = 40_000
+    await show('Publish')
+    press(40_000)
+    clock = 40_000 + AFTER_PRESS_MS + 500
+    await show('Turn on tips')
+    tap(clock + 10)
+    expect(pressed).toBe(1)
+  })
+
+  it('a keyboard click passes while pointer clicks are held', async () => {
+    clock = 50_000
+    await show('Publish')
+    press(50_000)
+    clock = 50_050
+    await show('Turn on tips')
+    clock = 50_100
+    host
+      .querySelector('button')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }))
+    expect(pressed).toBe(1)
+  })
+})

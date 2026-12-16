@@ -1,5 +1,6 @@
 import { publicContentPath } from '@/lib/routing/publicContentPath'
 import { legacyOutageBody } from '@/lib/outage/legacyOutageBody'
+import { shellOutageBody } from '@/lib/outage/shellOutageBody'
 import type { OutageBody, OutagePathKind } from '@/lib/outage/outageHtml'
 
 export type { OutageBody, OutagePathKind } from '@/lib/outage/outageHtml'
@@ -24,15 +25,33 @@ export function outagePathKind(pathname: string): OutagePathKind | null {
 }
 
 /**
+ * Whether a legacy page still serves a path kind, from the route tree at
+ * build (next.config.ts, lib/routing/legacyWriterPage.ts). Unset counts as
+ * served (tests and fixtures). The old article list (`/articles`) redirects
+ * before any check, so its kind never reaches an outage.
+ */
+function legacyServes(kind: OutagePathKind): boolean {
+  if (kind === 'writer') return process.env.QUILLTIP_LEGACY_WRITER_PAGE !== '0'
+  if (kind === 'article')
+    return process.env.QUILLTIP_LEGACY_ARTICLE_PAGE !== '0'
+  return true
+}
+
+/**
  * The seam between a path and its root layout's outage body. Null means no
  * outage response: the request goes on to the page, which shows its own
- * readable fallback (200, `noindex`). On v2 there is one root layout, so
- * every public reading path gets the legacy body; a later layout replaces
- * this mapping with its own route list.
+ * readable fallback (200, `noindex`). A path a legacy page serves gets the
+ * legacy body; a writer page or an article the shell's pages serve gets the
+ * shell's body (#609: 503, `Retry-After`, no script, as the legacy pages
+ * had).
  */
 export function outageBodyFor(
   pathname: string
 ): { kind: OutagePathKind; body: OutageBody } | null {
   const kind = outagePathKind(pathname)
-  return kind ? { kind, body: legacyOutageBody } : null
+  if (!kind) return null
+  if (legacyServes(kind)) return { kind, body: legacyOutageBody }
+  return kind === 'article' || kind === 'writer'
+    ? { kind, body: shellOutageBody }
+    : null
 }

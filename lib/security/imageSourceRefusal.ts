@@ -48,3 +48,7 @@ export function imageSourceRefusal(src: unknown): string {
 
 /** The refusal for a profile photo that is not an upload (#633). */
 export const AVATAR_SOURCE_REFUSAL = 'Profile photos must be uploaded.'
+
+/** A picture whose address is allowed but that the article reader cannot show. */
+export const UNREADABLE_PICTURE_REFUSAL =
+  'A picture cannot be shown in the published article. Remove it or upload it again. Nothing was published.'

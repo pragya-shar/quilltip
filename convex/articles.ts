@@ -1,5 +1,6 @@
 import { ConvexError, getConvexSize, v } from 'convex/values'
-import { AGGREGATE_LIMIT, countedTipStats } from './lib/tipReads'
+import { articleProfileCopies } from './lib/profileCopies'
+import { verifiedTipFilter } from './lib/verifiedTips'
 import {
   paginationOptsValidator,
   paginationResultValidator,
@@ -24,7 +25,10 @@ import {
   READING_ROOM_SCAN_SIZE,
 } from '../lib/articles/readingRoomSearchBatch'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
-import { articleCategory } from '../lib/articles/browseDiscovery'
+import {
+  articleCategory,
+  DEFAULT_BROWSE_SORT,
+} from '../lib/articles/browseDiscovery'
 import { enrichWithUser, type PublicUser } from './lib/enrich'
 import {
   getReadingRoomIndexState,
@@ -46,6 +50,7 @@ import {
   articleContentHashHex,
 } from './lib/chain/ids'
 import { CanonicalJsonError } from './lib/chain/canonicalJson'
+import { publishRefusalMessage, publishedDocument } from './lib/write/document'
 import {
   generateUniqueArticleSlugForAuthor,
   isPlaceholderArticleSlug,
@@ -71,46 +76,33 @@ import {
   normalizeBrowsePage,
   paginateBrowseArticles,
   paginateReadingRoomMatches,
-  rankWindowOrder,
-  readingRoomRankKey,
-  unrankedBrowse,
-  type BrowseRanking,
-  type BrowseSort,
-  type BrowseView,
 } from './lib/articleBrowseSort'
-import {
-  RANKING_WINDOW,
-  needsTipRanking,
-  rankingWindow,
-  type RankingKey,
-} from './lib/browseRanking'
-import { readRankingTallies } from './lib/rankingReads'
 import {
   extractTextFromTiptapJson,
   tiptapJsonHasNonEmptyText,
 } from './lib/tiptapContent'
+import { scheduleShareReconcile } from './shares'
+import { forgetDraftClientIds } from './lib/write/clientIds'
+import { nextUpdatedAt } from './lib/write/clock'
+import { syncDeskRow } from './lib/write/deskRow'
 
 const WRITER_NOTES_MAX_LENGTH = 5000
 const PUBLISH_RECEIVING_WALLET_ERROR =
   'Verify your receiving wallet before publishing so readers can tip this article'
 
-function stripWriterNotes<T extends { writerNotes?: string }>(
-  article: T
-): Omit<T, 'writerNotes'> {
-  const { writerNotes: _writerNotes, ...rest } = article
-  return rest
-}
-
 /**
- * The article reads by slug and by id without the stored tip total in USD.
- * Readers see that an article was tipped, never how much; no client reads the
- * stored total, so the writer's own reads drop it too (#1021). Listings drop
- * it with `withoutStoredTipFigures`.
+ * An article row without its private fields: the writer's notes, and the
+ * stored tip total in USD. Readers see that an article was tipped, never how
+ * much; no client reads the total, so the writer's own reads drop it too.
  */
-function withoutStoredTotal<T extends { totalTipsUsd?: number }>(
-  article: T
-): Omit<T, 'totalTipsUsd'> {
-  const { totalTipsUsd: _totalTipsUsd, ...rest } = article
+function withoutPrivateFields<
+  T extends { writerNotes?: string; totalTipsUsd?: number },
+>(article: T): Omit<T, 'writerNotes' | 'totalTipsUsd'> {
+  const {
+    writerNotes: _writerNotes,
+    totalTipsUsd: _totalTipsUsd,
+    ...rest
+  } = article
   return rest
 }
 
@@ -155,16 +147,26 @@ function assertAuthorCanReceiveTips(user: Doc<'users'>) {
   }
 }
 
-const browseViewValidator = v.union(
-  v.literal('latest'),
-  v.literal('trending'),
-  v.literal('featured')
-)
+function publishableReadingContent(content: unknown, coverImage?: string) {
+  const reading = publishedDocument(content)
+  // A refused source has a specific message that survives the Convex client.
+  // Read the original images, before the reader drops any it cannot display.
+  if (reading.ok || reading.code === 'image-not-allowed') {
+    assertPublishableImages({ content, coverImage })
+  }
+  if (!reading.ok)
+    throw new ConvexError(
+      publishRefusalMessage(reading.code, reading.part, reading.problem)
+    )
+  if (!tiptapJsonHasNonEmptyText(reading.content)) {
+    throw new ConvexError('Cannot publish: article body is empty')
+  }
+  return reading.content
+}
 
 const browseSortValidator = v.union(
   v.literal('newest'),
   v.literal('oldest'),
-  v.literal('most_tipped'),
   v.literal('title')
 )
 
@@ -184,51 +186,6 @@ async function findBrowseAuthor(ctx: QueryCtx, username: string) {
     .first()
 }
 
-/**
- * The tie key is the creation time, as in the reading-room index and the
- * scan (#923), not the stored `createdAt` field.
- */
-function articleRankingKey(article: Doc<'articles'>): RankingKey {
-  return {
-    id: article._id,
-    publishedAt: article.publishedAt,
-    createdAt: article._creationTime,
-  }
-}
-
-/**
- * A listing card never carries the stored tip figures: ranking and every
- * shown count use the paid rule (#818). The stored fields stay in place.
- */
-function withoutStoredTipFigures<
-  A extends { tipCount?: number; totalTipsUsd?: number },
->(article: A): Omit<A, 'tipCount' | 'totalTipsUsd'> {
-  const { tipCount: _tipCount, totalTipsUsd: _totalTipsUsd, ...card } = article
-  void _tipCount
-  void _totalTipsUsd
-  return card
-}
-
-/** The ranking of a listing's articles: counts for the window only. */
-async function rankArticles(
-  ctx: QueryCtx,
-  rows: Doc<'articles'>[],
-  view: BrowseView,
-  sort: BrowseSort
-): Promise<BrowseRanking<Doc<'articles'>>> {
-  if (!needsTipRanking(view, sort)) return unrankedBrowse(articleRankingKey)
-  const window = rankingWindow(rows, articleRankingKey)
-  const { tallies, meta } = await readRankingTallies(
-    ctx,
-    window.map((article) => ({ id: article._id, authorId: article.authorId }))
-  )
-  return {
-    keyOf: articleRankingKey,
-    tallyOf: (article) => tallies.get(article._id),
-    meta,
-  }
-}
-
 async function loadReadingRoomArticle(
   ctx: QueryCtx,
   id: Id<'articles'>,
@@ -240,7 +197,7 @@ async function loadReadingRoomArticle(
     authors.set(article.authorId, await enrichWithUser(ctx, article.authorId))
   }
   return {
-    ...withoutStoredTipFigures(withShownCover(stripWriterNotes(article))),
+    ...withShownCover(withoutPrivateFields(article)),
     // Cards are public: only a finished upload (#679).
     ...storageForViewer(article, false),
     readTime: estimateArticleReadingMinutes(article.content),
@@ -256,7 +213,8 @@ export const listArticles = query({
     limit: v.optional(v.number()),
     ...readingRoomFilters,
     search: v.optional(v.string()),
-    view: v.optional(browseViewValidator),
+    // Accept an explicit latest view from existing callers.
+    view: v.optional(v.literal('latest')),
     sort: v.optional(browseSortValidator),
     searchByWriterOrTitle: v.optional(v.boolean()),
     allowSearchScan: v.optional(v.boolean()),
@@ -264,8 +222,7 @@ export const listArticles = query({
   handler: async (ctx, args) => {
     const { page, limit } = normalizeBrowsePage(args)
     const offset = (page - 1) * limit
-    const view: BrowseView = args.view ?? 'latest'
-    const sort: BrowseSort = args.sort ?? 'newest'
+    const sort = args.sort ?? DEFAULT_BROWSE_SORT
 
     const tag = args.tag?.trim() || undefined
     const searchRaw = args.search?.trim()
@@ -296,14 +253,7 @@ export const listArticles = query({
         page,
         limit,
         totalPages: 0,
-        browseMeta: paginateBrowseArticles(
-          [],
-          view,
-          sort,
-          offset,
-          limit,
-          unrankedBrowse(articleRankingKey)
-        ).browseMeta,
+        browseMeta: {},
         supportsSearchScan: true as const,
       }
     }
@@ -344,23 +294,12 @@ export const listArticles = query({
       )
       if (!matches) return scan
 
-      let ranking: Parameters<typeof paginateReadingRoomMatches>[1] = {}
-      if (needsTipRanking(view, sort)) {
-        const window = rankingWindow(matches.rows, readingRoomRankKey).flatMap(
-          (row) =>
-            row.writerId ? [{ id: row.articleId, authorId: row.writerId }] : []
-        )
-        const { tallies, meta } = await readRankingTallies(ctx, window)
-        ranking = { tallies, rankingMeta: meta }
-      }
       const { slice, total, totalPages, browseMeta } =
         paginateReadingRoomMatches(matches.rows, {
           ...args,
           page,
           limit,
-          view,
           sort,
-          ...ranking,
         })
       const articles = []
       let responseBytes = 0
@@ -455,15 +394,13 @@ export const listArticles = query({
     }
     const { slice, total, totalPages, browseMeta } = paginateBrowseArticles(
       rows,
-      view,
       sort,
       offset,
-      limit,
-      await rankArticles(ctx, rows, view, sort)
+      limit
     )
     const enrichedArticles = await Promise.all(
       slice.map(async (article) => ({
-        ...withoutStoredTipFigures(withShownCover(stripWriterNotes(article))),
+        ...withShownCover(withoutPrivateFields(article)),
         // Cards are public: only a finished upload (#679).
         ...storageForViewer(article, false),
         readTime: estimateArticleReadingMinutes(article.content),
@@ -570,74 +507,23 @@ export const scanReadingRoomSearch = query({
   },
 })
 
-/**
- * The ranked order of a reading-room scan's window (#818). The client sends
- * the window's IDs (at most RANKING_WINDOW) and applies the answer with the
- * same function the listing uses (`applyBrowseOrder`). The answer holds
- * IDs only, never a count or a score. An ID that is not a listed article
- * (a draft, not ready, deleted) is left out; the writer of each article
- * comes from the article itself.
- */
-export const getRankingOrder = query({
-  args: {
-    articleIds: v.array(v.id('articles')),
-    view: browseViewValidator,
-    sort: browseSortValidator,
-  },
-  returns: v.object({
-    order: v.array(v.id('articles')),
-    featured: v.array(v.id('articles')),
-    rankingWindowShort: v.optional(v.boolean()),
-    rankingIncomplete: v.optional(v.boolean()),
-    testAccountsIncomplete: v.optional(v.boolean()),
-  }),
-  handler: async (ctx, { articleIds, view, sort }) => {
-    if (articleIds.length > RANKING_WINDOW) {
-      throw new Error('Too many article IDs')
-    }
-    const window: Doc<'articles'>[] = []
-    for (const id of new Set(articleIds)) {
-      const article = await ctx.db.get(id)
-      if (!article?.published || !isArticleListingReady(article)) continue
-      window.push(article)
-    }
-    if (!needsTipRanking(view, sort)) return { order: [], featured: [] }
-    const { tallies, meta } = await readRankingTallies(
-      ctx,
-      window.map((article) => ({ id: article._id, authorId: article.authorId }))
-    )
-    const ranked = rankWindowOrder(window, view, {
-      keyOf: articleRankingKey,
-      tallyOf: (article) => tallies.get(article._id),
-      meta,
-    })
-    return {
-      order: ranked.order as Id<'articles'>[],
-      featured: ranked.featured as Id<'articles'>[],
-      ...ranked.meta,
-    }
-  },
-})
-
 export const loadReadingRoomSearchPage = query({
   args: { ids: v.array(v.id('articles')) },
   returns: v.array(
-    schema.tables.articles.validator
-      .omit('writerNotes', 'tipCount', 'totalTipsUsd')
-      .extend({
-        _id: v.id('articles'),
-        _creationTime: v.number(),
-        readTime: v.number(),
-        author: v.union(
-          v.object({
-            id: v.id('users'),
-            username: v.string(),
-            name: v.optional(v.string()),
-            avatar: v.optional(v.string()),
-          }),
-          v.null()
-        ),
-      })
+    schema.tables.articles.validator.omit('writerNotes').extend({
+      _id: v.id('articles'),
+      _creationTime: v.number(),
+      readTime: v.number(),
+      author: v.union(
+        v.object({
+          id: v.id('users'),
+          username: v.string(),
+          name: v.optional(v.string()),
+          avatar: v.optional(v.string()),
+        }),
+        v.null()
+      ),
+    })
   ),
   handler: async (ctx, { ids }) => {
     if (ids.length > READING_ROOM_HYDRATION_SIZE)
@@ -811,6 +697,39 @@ export const getContinueReadingArticle = query({
   },
 })
 
+/**
+ * Whether a published article is still the one a page shows: its id and the
+ * version of its text, or null once it is unpublished, deleted or gone. The
+ * reading view's live check reads only this, so no tip figures, no body and
+ * no author fields reach every reader's page on each change.
+ */
+export const getArticleVersion = query({
+  args: { username: v.string(), slug: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({ _id: v.id('articles'), contentVersion: v.number() })
+  ),
+  handler: async (ctx, args) => {
+    const author = await ctx.db
+      .query('users')
+      .withIndex('by_username', (q) => q.eq('username', args.username))
+      .first()
+    if (!author) return null
+    const article = await ctx.db
+      .query('articles')
+      .withIndex('by_slug', (q) => q.eq('slug', args.slug))
+      .filter((q) =>
+        q.and(
+          q.eq(q.field('authorId'), author._id),
+          q.eq(q.field('published'), true)
+        )
+      )
+      .first()
+    if (!article) return null
+    return { _id: article._id, contentVersion: article.contentVersion ?? 0 }
+  },
+})
+
 // Get article by slug
 export const getArticleBySlug = query({
   args: {
@@ -847,25 +766,17 @@ export const getArticleBySlug = query({
     // Note: View count increment would need to be in a mutation
     // For now, we'll skip it in this query
 
-    // Article-level tips that count (`countsAsPaid`, #712): the same rows
-    // as `tips.getArticleTipStats` and the writer's lists. Passage tips are
-    // counted by the heatmap (`highlightTips.getArticleStats`). The total is
-    // an amount: only the writer gets it; readers get the count.
-    const counted = countedTipStats(
-      await ctx.db
-        .query('tips')
-        .withIndex('by_article', (q) => q.eq('articleId', article._id))
-        .take(AGGREGATE_LIMIT + 1)
-    )
-    const tipStats = {
-      count: counted.count,
-      ...(isOwner ? { total: counted.amountCents / 100 } : {}),
-      // False above `AGGREGATE_LIMIT` rows: the figures are a lower bound.
-      complete: counted.complete,
-    }
+    // The count of verified tips only: amounts stay private, to everyone.
+    const tips = await ctx.db
+      .query('tips')
+      .withIndex('by_article', (q) => q.eq('articleId', article._id))
+      .filter(verifiedTipFilter)
+      .collect()
+
+    const tipStats = { count: tips.length }
 
     return {
-      ...withShownCover(withoutStoredTotal(stripWriterNotes(article))),
+      ...withShownCover(withoutPrivateFields(article)),
       ...storageForViewer(article, isOwner),
       author: {
         id: author._id,
@@ -948,8 +859,8 @@ export const getArticleById = query({
       // The author's editor reads the cover as stored; readers do not get
       // one from another host (#633).
       ...(isAuthor
-        ? withoutStoredTotal(stripWriterNotes(article))
-        : withShownCover(withoutStoredTotal(stripWriterNotes(article)))),
+        ? withoutPrivateFields(article)
+        : withShownCover(withoutPrivateFields(article))),
       ...storageForViewer(article, isAuthor),
       ...(isAuthor ? { writerNotes: article.writerNotes } : {}),
       author: author
@@ -1054,17 +965,15 @@ export const createArticle = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new Error('Not authenticated')
-    const content = storedArticleContent(args.content)
-
     // Validate input
     validateArticleInput(args)
 
+    // Created published: stored in its reading form, as write.publish
+    // stores an article; a draft is stored as sent.
+    let content = storedArticleContent(args.content)
     if (args.published) {
       assertPublishableArticleTitle(args.title)
-      if (!tiptapJsonHasNonEmptyText(content)) {
-        throw new ConvexError('Cannot publish: article body is empty')
-      }
-      assertPublishableImages({ content, coverImage: args.coverImage })
+      content = publishableReadingContent(content, args.coverImage)
     }
 
     const user = await ctx.db.get(userId)
@@ -1095,9 +1004,7 @@ export const createArticle = mutation({
       published: args.published || false,
       publishedAt: args.published ? now : undefined,
       authorId: userId,
-      authorUsername: user.username,
-      authorName: user.name,
-      authorAvatar: user.avatar,
+      ...articleProfileCopies(user.username, user.name, user.avatar),
       tags: args.tags || [],
       searchContent: buildSearchContent(args.title, args.excerpt, {
         tags: args.tags,
@@ -1116,6 +1023,7 @@ export const createArticle = mutation({
       ...args,
       content,
     })
+    await syncDeskRow(ctx, articleId)
 
     if (args.published) {
       const row = await ctx.db.get(articleId)
@@ -1172,7 +1080,8 @@ export const updateArticle = mutation({
       tags?: string[]
       searchContent?: string
     } = {
-      updatedAt: Date.now(),
+      // Forward only, as `write.saveDraft` does, so a base never matches twice.
+      updatedAt: nextUpdatedAt(article.updatedAt),
     }
 
     if (args.title !== undefined && args.title !== article.title) {
@@ -1229,7 +1138,16 @@ export const updateArticle = mutation({
       }
     }
 
-    await ctx.db.patch(args.id, updates)
+    await ctx.db.patch(args.id, {
+      ...updates,
+      ...articleProfileCopies(
+        article.authorUsername,
+        article.authorName,
+        article.authorAvatar
+      ),
+    })
+    await syncDeskRow(ctx, args.id)
+    if (args.content !== undefined) await scheduleShareReconcile(ctx, args.id)
 
     const updated = await ctx.db.get(args.id)
     if (updated)
@@ -1249,7 +1167,7 @@ export const updateArticle = mutation({
  * canonical hash (published before, then returned to draft) keeps its version
  * when the bytes are unchanged and moves to the next version otherwise.
  */
-async function publishContentAnchor(article: Doc<'articles'>) {
+export async function publishContentAnchor(article: Doc<'articles'>) {
   const fields = {
     articleId: article._id,
     authorId: article.authorId,
@@ -1321,10 +1239,11 @@ export const publishArticle = mutation({
     if (!article.content) {
       throw new ConvexError('Cannot publish: content is required')
     }
-    if (!tiptapJsonHasNonEmptyText(article.content)) {
-      throw new ConvexError('Cannot publish: article body is empty')
-    }
-    assertPublishableImages(article)
+    // Published in its reading form, as write.publish stores it.
+    const content = publishableReadingContent(
+      article.content,
+      article.coverImage
+    )
 
     assertArticleListingReady({
       title: article.title,
@@ -1332,7 +1251,7 @@ export const publishArticle = mutation({
       authorUsername: article.authorUsername,
     })
 
-    const anchor = await publishContentAnchor(article)
+    const anchor = await publishContentAnchor({ ...article, content })
     const now = Date.now()
 
     let slug = article.slug
@@ -1354,12 +1273,18 @@ export const publishArticle = mutation({
       (!article.arweaveStatus || article.arweaveStatus === 'failed')
 
     await ctx.db.patch(args.id, {
+      ...articleProfileCopies(
+        article.authorUsername,
+        article.authorName,
+        article.authorAvatar
+      ),
       published: true,
       publishedAt: now,
-      readTime: estimateArticleReadingMinutes(article.content),
+      content,
+      readTime: estimateArticleReadingMinutes(content),
       searchContent: buildSearchContent(article.title, article.excerpt, {
         tags: article.tags,
-        content: article.content,
+        content,
       }),
       ...(slug !== article.slug ? { slug } : {}),
       ...(shouldUpload ? { arweaveStatus: 'pending' } : {}),
@@ -1368,12 +1293,14 @@ export const publishArticle = mutation({
       contentHashSchema: ARTICLE_SCHEMA,
       updatedAt: now,
     })
+    await syncDeskRow(ctx, args.id)
 
     const publishedRow = await ctx.db.get(args.id)
     if (publishedRow) {
       await replaceTagLinksForArticle(ctx, publishedRow)
       await syncReadingRoomArticle(ctx, publishedRow._id, publishedRow)
     }
+    await scheduleShareReconcile(ctx, args.id)
 
     if (shouldUpload) {
       // Schedule Arweave upload (runs in background)
@@ -1456,6 +1383,9 @@ export const deleteArticle = mutation({
 
     // Delete article
     await ctx.db.delete(args.id)
+    await syncDeskRow(ctx, args.id)
+    await forgetDraftClientIds(ctx, args.id)
+    await scheduleShareReconcile(ctx, args.id)
 
     return { success: true }
   },
@@ -1508,7 +1438,8 @@ export const saveDraft = mutation({
         coverImage: args.coverImage,
         tags: args.tags,
         writerNotes: args.writerNotes,
-        updatedAt: Date.now(),
+        // Forward only, as `write.saveDraft` does, so a base never matches twice.
+        updatedAt: nextUpdatedAt(article.updatedAt),
         searchContent: buildSearchContent(args.title, args.excerpt, {
           tags: args.tags,
           content,
@@ -1526,7 +1457,15 @@ export const saveDraft = mutation({
         }
       }
 
-      await ctx.db.patch(args.id, patch)
+      await ctx.db.patch(args.id, {
+        ...patch,
+        ...articleProfileCopies(
+          article.authorUsername,
+          article.authorName,
+          article.authorAvatar
+        ),
+      })
+      await syncDeskRow(ctx, args.id)
 
       const after = await ctx.db.get(args.id)
       if (after) await syncArticleUploadReferences(ctx, args.id, article, after)
@@ -1558,9 +1497,7 @@ export const saveDraft = mutation({
         writerNotes: args.writerNotes,
         published: false,
         authorId: userId,
-        authorUsername: user.username,
-        authorName: user.name,
-        authorAvatar: user.avatar,
+        ...articleProfileCopies(user.username, user.name, user.avatar),
         tags: args.tags || [],
         searchContent: buildSearchContent(args.title, args.excerpt, {
           tags: args.tags,
@@ -1578,6 +1515,7 @@ export const saveDraft = mutation({
         ...args,
         content,
       })
+      await syncDeskRow(ctx, articleId)
       return articleId
     }
   },
@@ -1624,6 +1562,8 @@ export const unpublishArticlesWithPlaceholderTitles = internalMutation({
         publishedAt: undefined,
         updatedAt: now,
       })
+      await syncDeskRow(ctx, article._id)
+      await scheduleShareReconcile(ctx, article._id)
 
       articleCountDeltaByAuthor.set(
         article.authorId,
@@ -1649,7 +1589,7 @@ export const unpublishArticlesWithPlaceholderTitles = internalMutation({
 // Repair derived discovery data without rewriting the article or uploading it.
 export const refreshArticleDiscovery = internalMutation({
   args: { ids: v.array(v.id('articles')) },
-  returns: v.object({ updated: v.number() }),
+  returns: v.object({ updated: v.number(), skipped: v.number() }),
   handler: async (ctx, args) => {
     if (
       args.ids.length === 0 ||
@@ -1659,13 +1599,19 @@ export const refreshArticleDiscovery = internalMutation({
       throw new Error('Choose 1 to 50 unique articles')
     }
     const articles = await Promise.all(args.ids.map((id) => ctx.db.get(id)))
+    let skipped = 0
     for (const article of articles) {
-      if (!article?.published || !isArticleListingReady(article)) {
-        throw new Error('Only public, readable articles can be indexed')
+      if (!article) throw new Error('Only existing articles can be refreshed')
+      if (!article.published || !isArticleListingReady(article)) {
+        await removeTagLinksForArticle(ctx, article._id)
+        await syncReadingRoomArticle(
+          ctx,
+          article._id,
+          article,
+          'skip-oversized'
+        )
+        continue
       }
-    }
-    for (const article of articles) {
-      if (!article) continue
       await ctx.db.patch(article._id, {
         searchContent: buildSearchContent(article.title, article.excerpt, {
           tags: article.tags,
@@ -1673,9 +1619,17 @@ export const refreshArticleDiscovery = internalMutation({
         }),
       })
       await replaceTagLinksForArticle(ctx, article)
-      await syncReadingRoomArticle(ctx, article._id, article)
+      const result = await syncReadingRoomArticle(
+        ctx,
+        article._id,
+        article,
+        'skip-oversized'
+      )
+      if (result === 'skipped') skipped++
     }
-    return { updated: articles.length }
+    if (skipped > 0)
+      console.info('articles.refreshArticleDiscovery', { skipped })
+    return { updated: articles.length, skipped }
   },
 })
 
@@ -1728,6 +1682,8 @@ export const hideReviewedArticles = internalMutation({
       await removeTagLinksForArticle(ctx, article._id)
       await syncReadingRoomArticle(ctx, article._id, null)
       await ctx.db.patch(article._id, { published: false, updatedAt: now })
+      await syncDeskRow(ctx, article._id)
+      await scheduleShareReconcile(ctx, article._id)
       deltas.set(article.authorId, (deltas.get(article.authorId) ?? 0) + 1)
     }
     for (const [authorId, delta] of deltas) {
@@ -1758,6 +1714,8 @@ export const setAllArticlesToDraft = internalMutation({
           published: false,
           updatedAt: now,
         })
+        await syncDeskRow(ctx, article._id)
+        await scheduleShareReconcile(ctx, article._id)
         updated += 1
       }
     }

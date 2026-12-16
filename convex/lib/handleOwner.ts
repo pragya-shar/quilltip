@@ -33,3 +33,32 @@ export async function findHandleOwner(
     .first()
   return retired ? { userId: retired.userId, current: false } : null
 }
+
+/**
+ * The same answer as `findHandleOwner`, reading all three indexes every
+ * time, so the work is the same whoever holds the handle, or no one (the
+ * signed-out check: its answer and its cost say nothing more).
+ */
+export async function findHandleOwnerEveryIndex(
+  ctx: QueryCtx,
+  handle: string
+): Promise<HandleOwner | null> {
+  const key = handleKey(handle)
+  const [byKey, exact, retired] = await Promise.all([
+    ctx.db
+      .query('users')
+      .withIndex('by_username_lower', (q) => q.eq('usernameLower', key))
+      .first(),
+    ctx.db
+      .query('users')
+      .withIndex('by_username', (q) => q.eq('username', handle))
+      .first(),
+    ctx.db
+      .query('usernameHistory')
+      .withIndex('by_username_lower', (q) => q.eq('usernameLower', key))
+      .first(),
+  ])
+  if (byKey) return { userId: byKey._id, current: true }
+  if (exact) return { userId: exact._id, current: true }
+  return retired ? { userId: retired.userId, current: false } : null
+}

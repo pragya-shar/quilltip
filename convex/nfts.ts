@@ -19,23 +19,10 @@ function shownCover(article: Doc<'articles'>): string | undefined {
 }
 
 /**
- * Version label for NFT rows. v2 rows come from the article NFT contract;
- * every other row is a database-only v1 record (docs/architecture/v2/
- * 06-app-integration.md, section 6.9).
- */
-function versionFields(nft: Doc<'articleNFTs'>) {
-  const v2 = nft.contractVersion === 'v2'
-  return {
-    contractVersion: v2 ? ('v2' as const) : ('v1' as const),
-    recordLabel: v2 ? null : ('v1 record' as const),
-  }
-}
-
-/**
  * An NFT row as the public reads return it: named fields, without the tip
- * amounts a row may carry (`totalTipsAtMint` on v1 rows, the article's tips
- * in cents at mint; `totalAtMintBaseUnits` on v2 rows). Readers see that an
- * article was tipped, never how much.
+ * amounts a row may carry (`totalTipsAtMint` on v1 rows, cents of the
+ * article's tips at mint; `totalAtMintBaseUnits` on v2 rows). Readers see
+ * that an article was tipped, never how much.
  */
 function publicNft(nft: Doc<'articleNFTs'>) {
   return {
@@ -61,6 +48,19 @@ function publicNft(nft: Doc<'articleNFTs'>) {
     mintedAt: nft.mintedAt,
     updatedAt: nft.updatedAt,
     ...versionFields(nft),
+  }
+}
+
+/**
+ * Version label for NFT rows. v2 rows come from the article NFT contract;
+ * every other row is a database-only v1 record (docs/architecture/v2/
+ * 06-app-integration.md, section 6.9).
+ */
+function versionFields(nft: Doc<'articleNFTs'>) {
+  const v2 = nft.contractVersion === 'v2'
+  return {
+    contractVersion: v2 ? ('v2' as const) : ('v1' as const),
+    recordLabel: v2 ? null : ('v1 record' as const),
   }
 }
 
@@ -113,8 +113,7 @@ export const getNFTsByOwner = query({
 
     const nfts = await rowsOwnedBy(ctx, targetOwnerId)
 
-    // Enrich with the article while it is published: an unpublished article
-    // gives no title, slug, excerpt, cover or handle (#972).
+    // The collectible remains visible when its article is no longer public.
     const enrichedNfts = await Promise.all(
       nfts.map(async (nft) => {
         const [article, minter] = await Promise.all([
@@ -215,8 +214,7 @@ export const getNFTByArticle = query({
       rows[0] ??
       null
 
-    // The article's verified v1 tips decide `isEligible` only: the total is
-    // an amount and is not returned.
+    // Get total tips for the article
     const tips = await ctx.db
       .query('tips')
       .withIndex('by_article', (q) => q.eq('articleId', args.articleId))
@@ -241,6 +239,21 @@ export const getNFTByArticle = query({
         .withIndex('by_nft', (q) => q.eq('nftId', nft._id))
         .collect()
 
+      // Calculate rarity based on total tips at mint. It places the
+      // article's tip total in a band ($15, $25, $50, $100), so only the
+      // article's author gets it; everyone else gets null.
+      const isAuthor = (await getAuthUserId(ctx)) === article.authorId
+      let rarity: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' =
+        'common'
+      const tipAmount = nft.totalTipsAtMint || totalTipsCents
+      if (tipAmount >= 10000)
+        rarity = 'legendary' // $100+
+      else if (tipAmount >= 5000)
+        rarity = 'epic' // $50+
+      else if (tipAmount >= 2500)
+        rarity = 'rare' // $25+
+      else if (tipAmount >= 1500) rarity = 'uncommon' // $15+
+
       return {
         ...publicNft(nft),
         // Add status fields
@@ -254,6 +267,7 @@ export const getNFTByArticle = query({
           'Unknown',
         mintedAt: new Date(nft.mintedAt).toISOString(),
         transferCount: transfers.length,
+        rarity: isAuthor ? rarity : null,
         ownerInfo: owner
           ? {
               id: owner._id,
@@ -281,6 +295,7 @@ export const getNFTByArticle = query({
         isEligible,
         tipThreshold: thresholdCents,
         transferCount: 0,
+        rarity: 'common' as const,
       }
     }
   },

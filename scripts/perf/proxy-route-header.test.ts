@@ -58,7 +58,7 @@ const load = (path: string, headers: Record<string, string> = {}) =>
     })
   )
 
-test.each(['/articles', '/login', '/dashboard/feedback', '/'])(
+test.each(['/signin', '/you', '/'])(
   'a full load of %s passes on no route header',
   async (path) => {
     const { names, route } = passed(await load(path))
@@ -68,6 +68,16 @@ test.each(['/articles', '/login', '/dashboard/feedback', '/'])(
     expect(route).toBeNull()
   }
 )
+
+test('a redirected path passes on no route header', async () => {
+  // The old article list is a permanent redirect to the home page.
+  const response = await load('/articles')
+  expect(response.status).toBe(308)
+  expect(new URL(response.headers.get('location')!).pathname).toBe('/')
+  const { route } = passed(response)
+  expect(response.headers.get('x-middleware-override-headers')).toBeNull()
+  expect(route).toBeNull()
+})
 
 test.each([
   ['an article', '/fixture-writer/an-article', 'found a1:1'],

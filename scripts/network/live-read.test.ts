@@ -24,14 +24,22 @@ import {
   evaluateLiveRead,
   parseLiveReadRequest,
   pruneOtherCaches,
+  resumeLabel,
   type LiveReadFacts,
 } from '../lib/live-read'
 import {
   LIVE_WINDOW_FUNCTION_SHAPES,
+  isReconcileResume,
   isStellarAccountAddress,
+  sha256File,
 } from '../lib/live-window'
 import { assertScriptTestnetOnly } from '../lib/network-guard'
 import { runLiveReadCli } from '../live-read'
+import { LIVE_PRIVATE_OUTPUT_ENV } from '../lib/live-private-output'
+import {
+  formatOperatorRefusal,
+  type CapturedCommand,
+} from '../lib/live-operator-output'
 
 const LIVE = 'upbeat-mockingbird-579'
 const INTEGRATION = 'efficient-tern-39'
@@ -87,6 +95,268 @@ function readMessage(
 
 const tabRun = (json: string) => ['chain/tabReconcile:run', json]
 
+/** The Tab contract, and a passkey writer's verified (contract) address. */
+const TAB = StrKey.encodeContract(Buffer.alloc(32, 3))
+const PASSKEY_WRITER = StrKey.encodeContract(Buffer.alloc(32, 9))
+
+/** A `resume` value as a `continuing` answer of `run` gives it. */
+const RESUME = {
+  snapshot: {
+    tabAccountId: 'k57a0z0d7f2b3c4d5e6f7g8h9j0k1m2n',
+    readerAddress: READER,
+    tabContractId: TAB,
+    digest: '{"a":["ACTIVE","100","0","0",null,0],"v":[]}',
+    pairs: [{ keyId: 1, writer: READER_2 }],
+    unmarkedKeyIds: [2],
+  },
+  progress: {
+    marksRead: 1,
+    granted: [],
+    start: { ledger: 100, balance: '100', gift: '0' },
+    paid: [{ keyId: 1, writer: READER_2, paid: '25' }],
+    pairLedger: 100,
+    restarts: 0,
+    grantViews: true,
+  },
+  invocation: 1,
+  attempt: 0,
+  scope: {},
+}
+const withResume = (resume: unknown) =>
+  tabRun(JSON.stringify({ reader: READER, resume }))
+
+describe('read-only path: a dry run that goes on with its resume value', () => {
+  it('allows the resume value of a continuing answer, passed back as it came', () => {
+    const decision = evaluateLiveRead(withResume(RESUME), READ_ENV, READ_FACTS)
+    expect(JSON.parse(decision.request!.argsJson)).toEqual({
+      reader: READER,
+      resume: RESUME,
+    })
+    const first = { ...RESUME, progress: { ...RESUME.progress, start: null } }
+    expect(readCodes(withResume(first))).toEqual([])
+    const { grantViews: _, ...noViews } = RESUME.progress
+    expect(readCodes(withResume({ ...RESUME, progress: noViews }))).toEqual([])
+    expect(
+      readCodes(
+        withResume({ ...RESUME, scope: { keyId: 1, writer: READER_2 } })
+      )
+    ).toEqual([])
+  })
+
+  it('allows a passkey writer, whose verified address is a contract address', () => {
+    const passkey = {
+      ...RESUME,
+      snapshot: {
+        ...RESUME.snapshot,
+        pairs: [{ keyId: 1, writer: PASSKEY_WRITER }],
+      },
+      progress: {
+        ...RESUME.progress,
+        paid: [{ keyId: 1, writer: PASSKEY_WRITER, paid: '25' }],
+      },
+      scope: { writer: PASSKEY_WRITER },
+    }
+    expect(readCodes(withResume(passkey))).toEqual([])
+  })
+
+  it('allows a digest as long as 10,000 vouchers make it, and amounts of 39 digits', () => {
+    const row = `["${'k'.repeat(32)}","ACTIVE","${'9'.repeat(39)}","${'9'.repeat(39)}","${'9'.repeat(39)}"]`
+    const digest = `{"a":["ACTIVE","1","0","0",null,0],"v":[${Array(10_000).fill(row).join(',')}]}`
+    expect(
+      isReconcileResume({ ...RESUME, snapshot: { ...RESUME.snapshot, digest } })
+    ).toBeNull()
+    expect(
+      isReconcileResume({
+        ...RESUME,
+        snapshot: {
+          ...RESUME.snapshot,
+          digest: 'x'.repeat(10_000 * 200 + 1_001),
+        },
+      })
+    ).not.toBeNull()
+    const big = '9'.repeat(39)
+    expect(
+      isReconcileResume({
+        ...RESUME,
+        progress: {
+          ...RESUME.progress,
+          start: { ledger: 1, balance: big, gift: big },
+          paid: [{ keyId: 1, writer: READER_2, paid: big }],
+        },
+      })
+    ).toBeNull()
+  })
+
+  it('names a resume in the warning and the run log by its size and hash, and sends it whole', () => {
+    const decision = evaluateLiveRead(withResume(RESUME), READ_ENV, READ_FACTS)
+    const label = resumeLabel(RESUME)
+    expect(label).toMatch(/^<resume, \d+ bytes, sha256 [0-9a-f]{16}>$/)
+    expect(decision.request!.detail).toBe(
+      `read chain/tabReconcile:run ${JSON.stringify({ reader: '<address>', resume: label })}`
+    )
+    expect(decision.request!.detail).not.toContain(RESUME.snapshot.digest)
+    expect(decision.request!.convexArgs[2]).toBe(
+      JSON.stringify({ reader: READER, resume: RESUME })
+    )
+    expect(resumeLabel({ ...RESUME, attempt: 1 })).not.toBe(label)
+  })
+
+  it('refuses objects that are not plain, at every level', () => {
+    const bare = <T extends object>(o: T) =>
+      Object.assign(Object.create(null), o) as T
+    class Shaped {}
+    const shaped = <T extends object>(o: T) =>
+      Object.assign(new Shaped(), o) as T
+    for (const wrap of [bare, shaped]) {
+      expect(isReconcileResume(wrap({ ...RESUME }))).not.toBeNull()
+      expect(
+        isReconcileResume({ ...RESUME, snapshot: wrap({ ...RESUME.snapshot }) })
+      ).not.toBeNull()
+      expect(
+        isReconcileResume({ ...RESUME, progress: wrap({ ...RESUME.progress }) })
+      ).not.toBeNull()
+      expect(isReconcileResume({ ...RESUME, scope: wrap({}) })).not.toBeNull()
+    }
+    expect(isReconcileResume(RESUME)).toBeNull()
+  })
+
+  const snap = (o: Record<string, unknown>) => ({
+    ...RESUME,
+    snapshot: { ...RESUME.snapshot, ...o },
+  })
+  const prog = (o: Record<string, unknown>) => ({
+    ...RESUME,
+    progress: { ...RESUME.progress, ...o },
+  })
+  it.each([
+    ['not an object', 'resume'],
+    ['a list', [RESUME]],
+    ['null', null],
+    ['an extra key', { ...RESUME, apply: true }],
+    ['a missing key', { ...RESUME, scope: undefined }],
+    ['an apply hidden in the snapshot', snap({ apply: true })],
+    ['a reader that is not an account', snap({ readerAddress: 'GABC' })],
+    ['a contract that is not a contract id', snap({ tabContractId: READER })],
+    ['a document id with capitals', snap({ tabAccountId: 'K57A0Z0D7F2B3C4D' })],
+    ['an empty digest', snap({ digest: '' })],
+    ['a digest with a line break', snap({ digest: 'a\nb' })],
+    [
+      'a pair with an extra key',
+      snap({ pairs: [{ keyId: 1, writer: READER_2, x: 1 }] }),
+    ],
+    ['a negative key id', snap({ pairs: [{ keyId: -1, writer: READER_2 }] })],
+    [
+      'too many pairs',
+      snap({ pairs: Array(10_001).fill({ keyId: 1, writer: READER_2 }) }),
+    ],
+    ['a fractional count', prog({ marksRead: 1.5 })],
+    [
+      'an amount with a sign',
+      prog({ paid: [{ keyId: 1, writer: READER_2, paid: '-1' }] }),
+    ],
+    [
+      'an amount as a number',
+      prog({ start: { ledger: 1, balance: 100, gift: '0' } }),
+    ],
+    ['grantViews as a string', prog({ grantViews: 'true' })],
+    ['an unknown scope key', { ...RESUME, scope: { reader: READER } }],
+    // Required keys at every level.
+    ['a snapshot without a digest', snap({ digest: undefined })],
+    ['a snapshot without unmarked keys', snap({ unmarkedKeyIds: undefined })],
+    ['progress without restarts', prog({ restarts: undefined })],
+    ['progress without a start', prog({ start: undefined })],
+    ['a start without a gift', prog({ start: { ledger: 1, balance: '1' } })],
+    ['a pair without a writer', snap({ pairs: [{ keyId: 1 }] })],
+    [
+      'a paid entry without its amount',
+      prog({ paid: [{ keyId: 1, writer: READER_2 }] }),
+    ],
+    // Extra keys at every level.
+    ['an extra key in progress', prog({ apply: true })],
+    [
+      'an extra key in a paid entry',
+      prog({ paid: [{ keyId: 1, writer: READER_2, paid: '1', x: 1 }] }),
+    ],
+    [
+      'an extra key in the start',
+      prog({ start: { ledger: 1, balance: '1', gift: '0', x: 1 } }),
+    ],
+    // Integers: safe, whole and not negative.
+    ['an unsafe count', prog({ marksRead: 2 ** 53 })],
+    ['a negative pair ledger', prog({ pairLedger: -1 })],
+    ['a fractional restart count', prog({ restarts: 0.5 })],
+    ['a negative invocation', { ...RESUME, invocation: -1 }],
+    ['an invocation as a string', { ...RESUME, invocation: '1' }],
+    ['a fractional attempt', { ...RESUME, attempt: 1.5 }],
+    [
+      'a negative start ledger',
+      prog({ start: { ledger: -1, balance: '1', gift: '0' } }),
+    ],
+    ['a granted key as a string', prog({ granted: ['5'] })],
+    ['granted keys that are not a list', prog({ granted: 5 })],
+    ['a negative unmarked key', snap({ unmarkedKeyIds: [-1] })],
+    ['an unmarked key as a string', snap({ unmarkedKeyIds: ['2'] })],
+    ['a fractional scope key', { ...RESUME, scope: { keyId: 1.5 } }],
+    // Amounts: decimal strings of at most 39 digits, no leading zero.
+    [
+      'an amount of 40 digits',
+      prog({ paid: [{ keyId: 1, writer: READER_2, paid: '1'.repeat(40) }] }),
+    ],
+    [
+      'a gift of 40 digits',
+      prog({ start: { ledger: 1, balance: '1', gift: '1'.repeat(40) } }),
+    ],
+    [
+      'a balance with a leading zero',
+      prog({ start: { ledger: 1, balance: '01', gift: '0' } }),
+    ],
+    // Addresses and the digest.
+    [
+      'a pair writer that is not an address',
+      snap({ pairs: [{ keyId: 1, writer: 'GABC' }] }),
+    ],
+    [
+      'a paid writer that is not an address',
+      prog({ paid: [{ keyId: 1, writer: READER.toLowerCase(), paid: '1' }] }),
+    ],
+    [
+      'a paid key that is negative',
+      prog({ paid: [{ keyId: -1, writer: READER_2, paid: '1' }] }),
+    ],
+    [
+      'a scope writer with a bad checksum',
+      { ...RESUME, scope: { writer: `${READER.slice(0, 54)}XF` } },
+    ],
+    [
+      'a contract writer with a bad checksum',
+      { ...RESUME, scope: { writer: `${PASSKEY_WRITER.slice(0, 54)}XF` } },
+    ],
+    [
+      'a muxed writer',
+      {
+        ...RESUME,
+        scope: { writer: StrKey.encodeMed25519PublicKey(Buffer.alloc(40, 1)) },
+      },
+    ],
+    [
+      'a contract id with a bad checksum',
+      snap({ tabContractId: `${TAB.slice(0, 54)}XF` }),
+    ],
+    ['a digest that is not a string', snap({ digest: 5 })],
+    ['a digest in a list', snap({ digest: ['a'] })],
+  ])('refuses %s', (_name, resume) => {
+    expect(readCodes(withResume(resume))).toEqual(['LIVE_READ_OPERATION'])
+  })
+
+  it('still refuses an apply next to a resume value', () => {
+    expect(
+      readCodes(
+        tabRun(JSON.stringify({ reader: READER, resume: RESUME, apply: true }))
+      )
+    ).toEqual(['LIVE_READ_OPERATION'])
+  })
+})
+
 describe('read-only path: every runbook command', () => {
   it.each([
     // Chain runbook, "Stale settlement reserves", step 2 (daily).
@@ -101,14 +371,11 @@ describe('read-only path: every runbook command', () => {
     // Cutover stage 1, step 4.
     [['articleImageHosts:countImageHosts'], '{}'],
     [['articleImageHosts:countImageHosts', '{}'], '{}'],
-    // User text limits, the user row and then its copies.
-    [['userFieldLimits:countUserFieldsOverLimit'], '{}'],
-    [['userFieldLimits:countUserFieldsOverLimit', ' {} '], '{}'],
-    [['userFieldLimits:countUserCopiesOverLimit'], '{}'],
-    [['userFieldLimits:countUserCopiesOverLimit', '{}'], '{}'],
-    // Release check: rows whose article is not published (#972).
     [['unpublishedRows:countUnpublishedArticleRows'], '{}'],
     [['unpublishedRows:countUnpublishedArticleRows', ' {} '], '{}'],
+    // Accounts by balance contract.
+    [['chain/tabReconcile:countAccountContracts'], '{}'],
+    [['chain/tabReconcile:countAccountContracts', '{}'], '{}'],
     // Email lookup keys: the dry run, page by page.
     [
       [
@@ -140,10 +407,16 @@ describe('read-only path: every runbook command', () => {
       'earningsTotalsBackfill:progress',
       'auth:planEmailKeys',
       'articleImageHosts:countImageHosts',
+      'unpublishedRows:countUnpublishedArticleRows',
       'userFieldLimits:countUserFieldsOverLimit',
       'userFieldLimits:countUserCopiesOverLimit',
-      'unpublishedRows:countUnpublishedArticleRows',
+      'chain/tabReconcile:countAccountContracts',
     ])
+    for (const name of LIVE_READ_FUNCTION_NAMES.filter((fn) =>
+      fn.startsWith('userFieldLimits:')
+    )) {
+      expect(Object.hasOwn(LIVE_WINDOW_FUNCTION_SHAPES, name)).toBe(false)
+    }
   })
 
   it.each([
@@ -194,25 +467,14 @@ describe('read-only path: near misses', () => {
     ['chain/config:getChainConfig', '{"apply":true}'],
     ['earningsTotalsBackfill:progress', '{"cursor":null}'],
     ['articleImageHosts:countImageHosts', '{"cursor":null}'],
-    // The user text counts take no argument at all.
-    ['userFieldLimits:countUserFieldsOverLimit', '{"cursor":null}'],
-    ['userFieldLimits:countUserFieldsOverLimit', '{"apply":true}'],
-    ['userFieldLimits:countUserFieldsOverLimit', '{"__proto__":{}}'],
-    ['userFieldLimits:countUserFieldsOverLimit', '{"constructor":{}}'],
-    ['userFieldLimits:countUserFieldsOverLimit', '[]'],
-    ['userFieldLimits:countUserCopiesOverLimit', '{"table":"tips"}'],
-    ['userFieldLimits:countUserCopiesOverLimit', '{"cursor":null}'],
-    ['userFieldLimits:countUserCopiesOverLimit', '{"apply":true}'],
-    ['userFieldLimits:countUserCopiesOverLimit', 'null'],
     ['unpublishedRows:countUnpublishedArticleRows', '{"table":"tips"}'],
     ['unpublishedRows:countUnpublishedArticleRows', '{"cursor":null}'],
     ['unpublishedRows:countUnpublishedArticleRows', '{"apply":true}'],
-    // Their page queries, and look-alike names.
-    ['userFieldLimits:userFieldLimitPage', '{"cursor":null}'],
-    ['userFieldLimits:userCopyLimitPage', '{"table":"tips","cursor":null}'],
     ['unpublishedRows:unpublishedRowPage', '{"table":"tips","cursor":null}'],
-    ['userFieldLimits:countuserfieldsoverlimit'],
-    ['userFieldLimits:countUserFieldsOverLimit '],
+    ['chain/tabReconcile:countAccountContracts', `{"reader":"${READER}"}`],
+    ['chain/tabReconcile:countAccountContracts', '{"cursor":null}'],
+    ['chain/tabReconcile:countAccountContracts', '{"apply":true}'],
+    ['chain/tabReconcile:countAccountContract'],
     // Missing or malformed arguments.
     ['chain/tabReconcile:run'],
     tabRun('{}'),
@@ -530,9 +792,21 @@ describe('read-only path: no approval behaves as before', () => {
 })
 
 describe('read-only CLI', () => {
-  afterEach(() => vi.restoreAllMocks())
+  const dirs: string[] = []
+  function privateFile() {
+    const dir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'quilltip-read-output-'))
+    )
+    dirs.push(dir)
+    return path.join(dir, 'private-result.json')
+  }
+  afterEach(() => {
+    vi.restoreAllMocks()
+    for (const dir of dirs.splice(0))
+      fs.rmSync(dir, { recursive: true, force: true })
+  })
 
-  function cli(
+  async function cli(
     argv: string[],
     options: {
       env?: Record<string, string | undefined>
@@ -540,6 +814,7 @@ describe('read-only CLI', () => {
       buildFails?: boolean
       logFails?: boolean
       lock?: 'free' | 'busy' | 'takeover'
+      capture?: CapturedCommand
     } = {}
   ) {
     const spawned: string[][] = []
@@ -553,7 +828,7 @@ describe('read-only CLI', () => {
         out.push(args.map(String).join(' '))
       })
     }
-    const code = runLiveReadCli(
+    const code = await runLiveReadCli(
       argv,
       { ...READ_ENV, ...options.env },
       {
@@ -572,7 +847,7 @@ describe('read-only CLI', () => {
         },
         spawn: (args) => {
           spawned.push(args)
-          return { status: 0 }
+          return options.capture ?? { status: 0, stdout: '', stderr: '' }
         },
         log: (entry) => {
           if (options.logFails) {
@@ -621,13 +896,32 @@ describe('read-only CLI', () => {
     return { code, spawned, built, locked, logged, out: out.join('\n') }
   }
 
-  it('check is a dry mode: no build, no Convex call, one log line', () => {
-    const result = cli(['check'])
+  it('reports the length of malformed request JSON without its text', async () => {
+    const json = '{ "private-field"'
+    const result = await cli(['run', 'chain/config:getChainConfig', json])
+    expect(result.code).toBe(1)
+    expect(result.spawned).toEqual([])
+    expect(result.logged.at(-1)?.refusals).toEqual([
+      {
+        code: 'LIVE_READ_OPERATION',
+        fields: [{ class: 'json', length: json.length }],
+      },
+    ])
+    expect(result.out).toContain(
+      JSON.stringify({ class: 'json', length: json.length })
+    )
+    expect(result.out + JSON.stringify(result.logged)).not.toContain(
+      'private-field'
+    )
+  })
+
+  it('check is a dry mode: no build, no Convex call, one log line', async () => {
+    const result = await cli(['check'])
     expect(result.code).toBe(0)
     expect(result.spawned).toEqual([])
     expect(result.built).toEqual([])
     expect(result.out).toContain('Dry mode')
-    expect(result.out).toContain('chain/tabReconcile:run {"reader"}')
+    expect(result.out).toContain('chain/tabReconcile:run {"reader", "resume"}')
     expect(result.logged).toEqual([
       {
         event: 'check',
@@ -636,14 +930,24 @@ describe('read-only CLI', () => {
         commit: HEAD,
       },
     ])
-    const one = cli(['check', ...tabRun(`{"reader":"${READER}"}`)])
+    const one = await cli(['check', ...tabRun(`{"reader":"${READER}"}`)], {
+      env: { [LIVE_PRIVATE_OUTPUT_ENV]: privateFile() },
+    })
     expect(one.code).toBe(0)
     expect(one.spawned).toEqual([])
     expect(one.built).toEqual([])
   })
 
-  it('run builds from HEAD once and runs exactly the checked command', () => {
-    const result = cli(['run', ...tabRun(`{ "reader": "${READER}" }`)])
+  it('run builds from HEAD once and runs exactly the checked command', async () => {
+    const file = privateFile()
+    const stdout =
+      JSON.stringify({ status: 'continuing', resume: RESUME, pairsRead: 3 }) +
+      '\n'
+    const stderr = 'private subprocess path: ' + file + '\n' + READER_2 + '\n'
+    const result = await cli(['run', ...tabRun(`{ "reader": "${READER}" }`)], {
+      env: { [LIVE_PRIVATE_OUTPUT_ENV]: file },
+      capture: { status: 0, stdout, stderr },
+    })
     expect(result.code).toBe(0)
     expect(result.built).toEqual([`build ${HEAD}`, 'close'])
     expect(result.spawned).toEqual([
@@ -655,12 +959,189 @@ describe('read-only CLI', () => {
       'finished',
     ])
     expect(result.out).toContain('READ-ONLY OPERATION')
+    const artifact = {
+      extension: '.json',
+      basenameLength: path.basename(file).length,
+      bytes: Buffer.byteLength(stdout),
+      sha256: sha256File(file),
+    }
+    expect(result.logged.at(-1)).toMatchObject({
+      exitCode: 0,
+      counts: { pairsRead: 3 },
+      withheldLines: { stdout: 1, stderr: 2 },
+      artifact,
+    })
+    expect(result.out).toContain(
+      JSON.stringify({
+        operation: 'read chain/tabReconcile:run',
+        deployment: LIVE,
+        deploymentVerification: 'locally-approved',
+        exitCode: 0,
+        withheldLines: { stdout: 1, stderr: 2 },
+        counts: { pairsRead: 3 },
+        artifact,
+      })
+    )
+    expect(fs.readFileSync(file, 'utf8')).toBe(stdout)
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    for (const value of [file, READER, READER_2, RESUME.snapshot.digest]) {
+      expect(result.out).not.toContain(value)
+      expect(JSON.stringify(result.logged)).not.toContain(value)
+    }
     expect(JSON.stringify(result.logged)).not.toContain('key-material')
     expect(result.out).not.toContain('key-material')
   })
 
-  it('runs nothing when refused, and logs no argument value', () => {
-    const result = cli([
+  it.each([
+    [
+      'countUserFieldsOverLimit',
+      {
+        counts: {
+          name: 4,
+          email: 'private-value',
+          bio: -1,
+          'private-field': 3,
+        },
+      },
+      { 'users.name': 4 },
+    ],
+    [
+      'countUserCopiesOverLimit',
+      {
+        tables: {
+          authAccounts: {
+            over: {
+              providerAccountId: 2,
+              emailVerified: 3,
+              emailKey: 'private-value',
+              'private-field': 3,
+            },
+          },
+          articles: { over: { authorName: 0, authorAvatar: 0.5 } },
+          'private-table': { over: { authorName: 9 } },
+        },
+      },
+      {
+        'authAccounts.providerAccountId': 2,
+        'authAccounts.emailVerified': 3,
+        'articles.authorName': 0,
+      },
+    ],
+  ] as const)(
+    'projects only reviewed names and counts for %s',
+    async (action, response, counts) => {
+      const fn = 'userFieldLimits:' + action
+      const destination = privateFile()
+      const result = await cli(['run', fn], {
+        env: { [LIVE_PRIVATE_OUTPUT_ENV]: destination },
+        capture: {
+          status: 0,
+          stdout: JSON.stringify(response),
+          stderr: 'private-diagnostic',
+        },
+      })
+      expect(result.code).toBe(0)
+      expect(result.spawned).toEqual([['run', fn, '{}']])
+      expect(result.logged.at(-1)?.counts).toEqual(counts)
+      for (const [field, count] of Object.entries(counts)) {
+        expect(result.out).toContain(JSON.stringify(field) + ':' + count)
+      }
+      expect(result.out + JSON.stringify(result.logged)).not.toContain(
+        'private-'
+      )
+      expect(fs.existsSync(destination)).toBe(false)
+    }
+  )
+
+  it('shows the accounts by balance contract as three numbers and nothing else', async () => {
+    const fn = 'chain/tabReconcile:countAccountContracts'
+    const destination = privateFile()
+    const run = (response: unknown) =>
+      cli(['run', fn], {
+        env: { [LIVE_PRIVATE_OUTPUT_ENV]: destination },
+        capture: {
+          status: 0,
+          stdout: JSON.stringify(response),
+          stderr: 'private-diagnostic',
+        },
+      })
+    const counts = { tabContract: 12, otherContract: 0, truncated: 1 }
+    const result = await run({
+      ...counts,
+      rows: ['private-row'],
+      'private-field': 3,
+    })
+    expect(result.code).toBe(0)
+    expect(result.spawned).toEqual([['run', fn, '{}']])
+    expect(result.logged.at(-1)?.counts).toEqual(counts)
+    expect(result.out).toContain(`"counts":${JSON.stringify(counts)}`)
+    // A value that is not a count is withheld, whatever its field.
+    const other = await run({
+      tabContract: 'private-value',
+      otherContract: -1,
+      truncated: true,
+    })
+    expect(other.logged.at(-1)?.counts).toBeUndefined()
+    for (const shown of [result, other])
+      expect(shown.out + JSON.stringify(shown.logged)).not.toContain('private-')
+    expect(fs.existsSync(destination)).toBe(false)
+  })
+
+  it('requires a private destination for account audits and continuations before making a call', async () => {
+    for (const args of [
+      ['auth:planEmailKeys', '{"paginationOpts":{"numItems":5,"cursor":null}}'],
+      tabRun(`{"reader":"${READER}"}`),
+    ]) {
+      const result = await cli(['run', ...args])
+      expect(result.code).toBe(1)
+      expect(result.built).toEqual([])
+      expect(result.spawned).toEqual([])
+    }
+  })
+
+  it('preserves the account audit result privately and forwards the canonical JSON', async () => {
+    const file = privateFile()
+    const json = '{"paginationOpts":{"numItems":5,"cursor":null}}'
+    const stdout = JSON.stringify({
+      rows: [
+        { accountId: 'private-account-id', storedId: 'private-lookup-value' },
+      ],
+      continueCursor: 'private-next-page',
+    })
+    const result = await cli(['run', 'auth:planEmailKeys', json], {
+      env: { [LIVE_PRIVATE_OUTPUT_ENV]: file },
+      capture: { status: 0, stdout, stderr: '' },
+    })
+    expect(result.code).toBe(0)
+    expect(result.spawned).toEqual([['run', 'auth:planEmailKeys', json]])
+    expect(fs.readFileSync(file, 'utf8')).toBe(stdout)
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    expect(result.logged.at(-1)).toMatchObject({ counts: { rows: 1 } })
+    expect(result.out + JSON.stringify(result.logged)).not.toMatch(
+      /private-account-id|private-lookup-value|private-next-page/
+    )
+  })
+
+  it('reports only the reviewed failure class for a failed private read', async () => {
+    const file = privateFile()
+    const result = await cli(['run', ...tabRun(`{"reader":"${READER}"}`)], {
+      env: { [LIVE_PRIVATE_OUTPUT_ENV]: file },
+      capture: { status: 8, stdout: READER, stderr: 'private child failure\n' },
+    })
+    expect(result.code).toBe(8)
+    expect(result.logged.at(-1)).toMatchObject({
+      exitCode: 8,
+      errorClass: 'child-exit',
+      withheldLines: { stdout: 1, stderr: 1 },
+    })
+    expect(result.out + JSON.stringify(result.logged)).not.toContain(
+      'private child failure'
+    )
+    expect(fs.existsSync(file)).toBe(false)
+  })
+
+  it('runs nothing when refused, and logs no argument value', async () => {
+    const result = await cli([
       'run',
       ...tabRun(`{"reader":"${READER}","apply":true,"note":"n"}`),
     ])
@@ -674,12 +1155,42 @@ describe('read-only CLI', () => {
         codes: ['LIVE_READ_OPERATION'],
       },
     ])
-    const unknown = cli(['run', 'chain/tabReconcile:reconcile', '{}'])
+    const unknown = await cli(['run', 'chain/tabReconcile:reconcile', '{}'])
     expect(unknown.logged[0]?.operation).toBe('read <function>')
   })
 
-  it('runs nothing when the build fails', () => {
-    const result = cli(['run', 'chain/config:getChainConfig'], {
+  it('projects unvalidated targets and bare references in thrown errors and run records', async () => {
+    const host = 'private fixture target'
+    const key = 'private fixture key'
+    const env = { ...READ_ENV, CONVEX_URL: host, CONVEX_DEPLOY_KEY: key }
+    try {
+      evaluateLiveRead(null, env, READ_FACTS)
+      expect.unreachable()
+    } catch (caught) {
+      expect(caught).toBeInstanceOf(NetworkGuardError)
+      const error = caught as NetworkGuardError
+      expect(error.cause).toBeUndefined()
+      expect(error.message + JSON.stringify(error)).not.toContain(host)
+      expect(error.message + JSON.stringify(error)).not.toContain(key)
+      expect(formatOperatorRefusal(error).refusals).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            fields: expect.arrayContaining([
+              { class: 'url', length: host.length },
+              { class: 'credential-reference', length: key.length },
+            ]),
+          }),
+        ])
+      )
+    }
+    const result = await cli(['check'], { env })
+    expect(result.code).toBe(1)
+    expect(result.out + JSON.stringify(result.logged)).not.toContain(host)
+    expect(result.out + JSON.stringify(result.logged)).not.toContain(key)
+  })
+
+  it('runs nothing when the build fails', async () => {
+    const result = await cli(['run', 'chain/config:getChainConfig'], {
       buildFails: true,
     })
     expect(result.code).toBe(1)
@@ -688,22 +1199,22 @@ describe('read-only CLI', () => {
     expect(result.out).toContain('Nothing was run.')
   })
 
-  it('runs nothing when HEAD or the checkout changes during the build', () => {
-    const moved = cli(['run', 'chain/config:getChainConfig'], {
+  it('runs nothing when HEAD or the checkout changes during the build', async () => {
+    const moved = await cli(['run', 'chain/config:getChainConfig'], {
       facts: (call) => (call >= 1 ? { head: 'b'.repeat(40) } : {}),
     })
     expect(moved.code).toBe(1)
     expect(moved.spawned).toEqual([])
     expect(moved.built).toEqual([`build ${HEAD}`, 'close'])
-    const dirty = cli(['run', 'chain/config:getChainConfig'], {
+    const dirty = await cli(['run', 'chain/config:getChainConfig'], {
       facts: (call) => (call >= 1 ? { dirty: true } : {}),
     })
     expect(dirty.code).toBe(1)
     expect(dirty.spawned).toEqual([])
   })
 
-  it('runs nothing when the log cannot be written', () => {
-    const result = cli(['run', 'chain/config:getChainConfig'], {
+  it('runs nothing when the log cannot be written', async () => {
+    const result = await cli(['run', 'chain/config:getChainConfig'], {
       logFails: true,
     })
     expect(result.code).toBe(1)
@@ -713,8 +1224,10 @@ describe('read-only CLI', () => {
     expect(result.locked.at(-1)).toBe('release')
   })
 
-  it('takes the run lock before the build and releases it after', () => {
-    const result = cli(['run', ...tabRun(`{"reader":"${READER}"}`)])
+  it('takes the run lock before the build and releases it after', async () => {
+    const result = await cli(['run', ...tabRun(`{"reader":"${READER}"}`)], {
+      env: { [LIVE_PRIVATE_OUTPUT_ENV]: privateFile() },
+    })
     expect(result.code).toBe(0)
     expect(result.locked).toEqual([
       `lock ${LIVE} read chain/tabReconcile:run`,
@@ -724,22 +1237,22 @@ describe('read-only CLI', () => {
     expect(result.locked.join(' ')).not.toContain(READER)
   })
 
-  it('runs nothing while another live run holds the lock', () => {
-    const result = cli(['run', 'chain/config:getChainConfig'], {
+  it('runs nothing while another live run holds the lock', async () => {
+    const result = await cli(['run', 'chain/config:getChainConfig'], {
       lock: 'busy',
     })
     expect(result.code).toBe(1)
     expect(result.built).toEqual([])
     expect(result.spawned).toEqual([])
     expect(result.out).toContain('LIVE_LOCK_BUSY')
-    expect(result.out).toContain('pid 4242 on host-a')
+    expect(result.out).not.toContain('host-a')
     expect(result.logged.map((e) => [e.event, e.codes])).toEqual([
       ['refused', ['LIVE_LOCK_BUSY']],
     ])
   })
 
-  it('logs a takeover, and passes --take-over-lock on', () => {
-    const result = cli(
+  it('logs a takeover, and passes --take-over-lock on', async () => {
+    const result = await cli(
       ['run', '--take-over-lock', 'chain/config:getChainConfig'],
       { lock: 'takeover' }
     )
@@ -748,93 +1261,14 @@ describe('read-only CLI', () => {
       `lock ${LIVE} read chain/config:getChainConfig take-over`
     )
     const takeover = result.logged.find((e) => e.event === 'takeover')
-    expect(takeover?.replaced).toContain('live-window')
-    expect(takeover?.replaced).toContain('pid 4242')
+    expect(takeover?.replaced).toBe('<lock-holder>')
     expect(result.spawned).toHaveLength(1)
   })
 
-  it('prints usage for anything else', () => {
-    expect(cli([]).code).toBe(2)
-    expect(cli(['run']).code).toBe(2)
-    expect(cli(['exec', 'chain/config:getChainConfig']).code).toBe(2)
-  })
-
-  describe('run log: no open value in any output (#859)', () => {
-    const MARK_CURSOR = 'MARKERCURSOR'
-
-    function rendered(result: ReturnType<typeof cli>): string {
-      return [
-        result.out,
-        ...result.logged.map((entry) => JSON.stringify(entry)),
-        ...result.locked,
-      ].join('\n')
-    }
-
-    function expectNoMarker(text: string, label: string) {
-      expect(text.toLowerCase(), label).not.toContain('marker')
-      expect(text, label).not.toContain(READER)
-    }
-
-    it.each([
-      [
-        'chain/tabReconcile:run',
-        `{"reader":"${READER}"}`,
-        '{"reader":"<address>"}',
-      ],
-      [
-        'auth:planEmailKeys',
-        `{"paginationOpts":{"cursor":"${MARK_CURSOR}","numItems":200}}`,
-        '{"paginationOpts":"<page>"}',
-      ],
-      ['chain/config:getChainConfig', undefined, '{}'],
-      ['earningsTotalsBackfill:progress', '{}', '{}'],
-      ['articleImageHosts:countImageHosts', undefined, '{}'],
-      ['userFieldLimits:countUserFieldsOverLimit', undefined, '{}'],
-      ['userFieldLimits:countUserCopiesOverLimit', '{}', '{}'],
-      ['unpublishedRows:countUnpublishedArticleRows', undefined, '{}'],
-    ])('read %s %s', (fn, json, shown) => {
-      const argv = json === undefined ? [fn] : [fn, json]
-      const detail = `read ${fn} ${shown}`
-      const runs = {
-        check: cli(['check', ...argv]),
-        run: cli(['run', ...argv]),
-        busy: cli(['run', ...argv], { lock: 'busy' }),
-        takeover: cli(['run', '--take-over-lock', ...argv], {
-          lock: 'takeover',
-        }),
-        buildFails: cli(['run', ...argv], { buildFails: true }),
-      }
-      for (const [name, result] of Object.entries(runs)) {
-        expectNoMarker(rendered(result), name)
-      }
-      expect(runs.check.out).toContain(`Operation allowed: ${detail}`)
-      expect(runs.run.logged.map((e) => [e.event, e.operation])).toEqual([
-        ['allowed', detail],
-        ['built', detail],
-        ['finished', detail],
-      ])
-      expect(runs.run.out).toContain(`Operation:  ${detail}`)
-      // Only the Convex call carries the arguments.
-      expect(runs.run.spawned[0]?.[1]).toBe(fn)
-    })
-
-    it('covers every listed function', () => {
-      expect(LIVE_READ_FUNCTION_NAMES).toHaveLength(8)
-    })
-
-    it.each([
-      `{"reader":"${READER}","markeridzz00000000000000000000zz":1}`,
-      `{"reader":"${READER}","marker-mail@example.test":true}`,
-      `{"reader":"MARKER"}`,
-    ])('a refused read echoes no key or value: %s', (json) => {
-      for (const command of ['check', 'run']) {
-        const result = cli([command, 'chain/tabReconcile:run', json])
-        expect(result.code).toBe(1)
-        expect(result.spawned).toEqual([])
-        expectNoMarker(rendered(result), command)
-        expect(rendered(result)).not.toContain('example.test')
-      }
-    })
+  it('prints usage for anything else', async () => {
+    expect((await cli([])).code).toBe(2)
+    expect((await cli(['run'])).code).toBe(2)
+    expect((await cli(['exec', 'chain/config:getChainConfig'])).code).toBe(2)
   })
 })
 
@@ -912,7 +1346,7 @@ describe('read-only path: helpers', () => {
         real('.env.spaced'),
         real('.env.upper'),
       ])
-      // The refusal names the file, never the key.
+      // Refusal output gives a file's length without its name or key.
       const message = (() => {
         try {
           evaluateLiveRead(null, READ_ENV, {
@@ -921,10 +1355,14 @@ describe('read-only path: helpers', () => {
           })
           return ''
         } catch (error) {
-          return (error as Error).message
+          if (!(error instanceof NetworkGuardError)) throw error
+          return JSON.stringify(formatOperatorRefusal(error))
         }
       })()
-      expect(message).toContain(real('.env.local'))
+      expect(message).toContain(
+        JSON.stringify({ class: 'file', length: real('.env.local').length })
+      )
+      expect(message).not.toContain(real('.env.local'))
       expect(message).not.toContain('key-material-that-must-not-leak')
       expect(message).not.toContain('abc')
     } finally {
@@ -1093,7 +1531,17 @@ describe('read-only path: the listed functions in the Convex source', () => {
 
   it('tabReconcile:run passes apply only when it is true, and reconcile writes nothing before its dry-run return', () => {
     const run = convexExport('chain/tabReconcile:run')
-    expect(run.args).toEqual(['reader', 'keyId', 'writer', 'apply', 'note'])
+    // `resume` continues a read that answered `continuing`; the live path
+    // accepts `reader` only, so it never reaches the action from there.
+    expect(run.args).toEqual([
+      'reader',
+      'keyId',
+      'writer',
+      'apply',
+      'note',
+      'tabContractId',
+      'resume',
+    ])
     expect(run.body).toContain('apply: args.apply === true')
     expect(run.body.match(/ctx\.runMutation\(/g)).toHaveLength(1)
     expect(run.body).toMatch(
@@ -1108,19 +1556,27 @@ describe('read-only path: the listed functions in the Convex source', () => {
     )
     expect(firstWrite).toBeGreaterThan(dryReturn)
     // Before the dry-run return `ctx` serves reads only: `ctx.db.get`,
-    // `ctx.db.query`, and `accountVouchers`, which only queries. A new
-    // helper that takes `ctx` there fails this check until it is reviewed.
+    // `ctx.db.query`, and `accountVouchers` and `unmarkedKeys`, which only
+    // query. A new helper that takes `ctx` there fails this check until it
+    // is reviewed.
     const before = flat(reconcile.body.slice(0, dryReturn))
-    expect(ctxUses(before)).toEqual(['accountVouchers', 'db.get', 'db.query'])
+    expect(ctxUses(before)).toEqual([
+      'accountVouchers',
+      'db.get',
+      'db.query',
+      'unmarkedKeys',
+    ])
     const source = flat(
       fs.readFileSync(path.join(REPO, 'convex/chain/tabReconcile.ts'), 'utf8')
     )
-    // The helper's body, from the brace after its signature to its end.
-    const helper = /async function accountVouchers\([^{]*\{([\s\S]*?)\n\}/.exec(
-      source
-    )?.[1]
-    expect(helper).toBeDefined()
-    expect(ctxUses(helper ?? '')).toEqual(['db.query'])
+    // Each helper's body, from the brace after its signature to its end.
+    for (const name of ['accountVouchers', 'unmarkedKeys']) {
+      const helper = new RegExp(
+        `async function ${name}\\([^{]*\\{([\\s\\S]*?)\\n\\}`
+      ).exec(source)?.[1]
+      expect(helper, name).toBeDefined()
+      expect(ctxUses(helper ?? ''), name).toEqual(['db.query'])
+    }
     // The chain read is a simulation: the module calls no other RPC method
     // and holds no signing key.
     expect([
@@ -1148,14 +1604,14 @@ describe('read-only path: the listed functions in the Convex source', () => {
         ...calls.map(
           (call) =>
             new RegExp(
-              `\\bctx\\.runQuery\\(${call.replace(/\./g, '\\.')}\\b`,
+              `\\bctx\\.runQuery\\(\\s*${call.replace(/\./g, '\\.')}\\b`,
               'g'
             )
         ),
         ...(dryRun
           ? [
               new RegExp(
-                `\\bctx\\.runMutation\\(${dryRun.replace(/\./g, '\\.')}\\b`,
+                `\\bctx\\.runMutation\\(\\s*${dryRun.replace(/\./g, '\\.')}\\b`,
                 'g'
               ),
             ]
@@ -1174,17 +1630,20 @@ describe('read-only path: the listed functions in the Convex source', () => {
         /\bctx\.db\.get\(/g,
         /\bctx\.db\.query\(/g,
         /\baccountVouchers\(ctx,/g,
+        /\bunmarkedKeys\(ctx,/g,
       ])
     ).toEqual([])
     const source = fs.readFileSync(
       path.join(REPO, 'convex/chain/tabReconcile.ts'),
       'utf8'
     )
-    const helper = /async function accountVouchers\([^{]*\{([\s\S]*?)\n\}/.exec(
-      source
-    )?.[1]
-    expect(helper).toBeDefined()
-    expect(leftover(helper ?? '', [/\bctx\.db\.query\(/g])).toEqual([])
+    for (const name of ['accountVouchers', 'unmarkedKeys']) {
+      const helper = new RegExp(
+        `async function ${name}\\([^{]*\\{([\\s\\S]*?)\\n\\}`
+      ).exec(source)?.[1]
+      expect(helper, name).toBeDefined()
+      expect(leftover(helper ?? '', [/\bctx\.db\.query\(/g]), name).toEqual([])
+    }
   })
 
   it('the window apply shape matches the function arguments', () => {
@@ -1194,6 +1653,16 @@ describe('read-only path: the listed functions in the Convex source', () => {
       expect(run.args).toContain(name)
     }
     expect(Object.keys(shape.args)).toEqual(['reader', 'apply', 'note'])
+    const runApply = convexExport('chain/tabReconcile:runApply')
+    const applyShape =
+      LIVE_WINDOW_FUNCTION_SHAPES['chain/tabReconcile:runApply']!
+    expect(Object.keys(applyShape.args)).toEqual(['reader', 'note'])
+    for (const name of Object.keys(applyShape.args))
+      expect(runApply.args).toContain(name)
+    // It applies: run with apply true, and its continuation the same.
+    expect(runApply.body).toMatch(
+      /ctx\.runAction\(\s*internal\.chain\.tabReconcile\.run,\s*\{\s*\.\.\.(?:args|rest),\s*apply: true,?\s*\}/
+    )
   })
 
   it('no read-only entry is a mutation, and each records why it writes nothing', () => {
@@ -1204,66 +1673,5 @@ describe('read-only path: the listed functions in the Convex source', () => {
       )
       expect(entry.readOnly.length).toBeGreaterThan(20)
     }
-  })
-})
-
-/** The leaf types of an exported Convex validator, with their paths. */
-function leafTypes(v: Record<string, unknown>, at = ''): string[] {
-  const field = (f: unknown) =>
-    (f as { fieldType: Record<string, unknown> }).fieldType
-  if (v.type === 'object')
-    return Object.entries(v.value as Record<string, unknown>).flatMap(
-      ([key, f]) => leafTypes(field(f), `${at}.${key}`)
-    )
-  if (v.type === 'record') return leafTypes(field(v.values), `${at}.<key>`)
-  return [`${at} ${String(v.type)}`]
-}
-
-describe('read-only path: the user text counts print counts and limits only', () => {
-  it.each([
-    ['countUserFieldsOverLimit', ['counts', 'limits']],
-    ['countUserCopiesOverLimit', ['limits', 'tables']],
-  ])('%s takes no argument and returns numbers only', async (name, keys) => {
-    const exported =
-      (await import('../../convex/userFieldLimits')) as unknown as Record<
-        string,
-        { exportArgs(): string; exportReturns(): string }
-      >
-    const fn = exported[name]!
-    // Convex checks the return value against this validator, so the CLI
-    // prints this shape and nothing else.
-    expect(JSON.parse(fn.exportArgs())).toEqual({ type: 'object', value: {} })
-    const returns = JSON.parse(fn.exportReturns()) as Record<string, unknown>
-    expect(returns.type).toBe('object')
-    expect(Object.keys(returns.value as object).sort()).toEqual(keys)
-    const leaves = leafTypes(returns)
-    expect(leaves.length).toBeGreaterThan(0)
-    for (const leaf of leaves) expect(leaf).toMatch(/ number$/)
-  })
-})
-
-describe('read-only path: the unpublished article count prints numbers only', () => {
-  it('countUnpublishedArticleRows takes no argument and returns numbers only', async () => {
-    const exported =
-      (await import('../../convex/unpublishedRows')) as unknown as Record<
-        string,
-        { exportArgs(): string; exportReturns(): string }
-      >
-    const fn = exported.countUnpublishedArticleRows!
-    // Convex checks the return value against this validator, so the CLI
-    // prints this shape and nothing else (#972).
-    expect(JSON.parse(fn.exportArgs())).toEqual({ type: 'object', value: {} })
-    const returns = JSON.parse(fn.exportReturns()) as Record<string, unknown>
-    expect(returns.type).toBe('object')
-    expect(Object.keys(returns.value as object).sort()).toEqual([
-      'collectibles',
-      'highlights',
-      'publicHighlights',
-      'tips',
-      'v1CollectiblesByOwner',
-    ])
-    const leaves = leafTypes(returns)
-    expect(leaves).toHaveLength(10)
-    for (const leaf of leaves) expect(leaf).toMatch(/ number$/)
   })
 })

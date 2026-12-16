@@ -10,26 +10,42 @@ import {
   tabTipLimitsAt,
   tabTipPresets,
   tabTipStroops,
-  tabMaxSentence,
-  tabTipMaxOf,
   type TabTipLimits,
 } from '../../lib/tab-ui/tip-limits'
 
 const XLM = BigInt(10_000_000)
 const NOW = Date.UTC(2026, 10, 27, 15, 0, 0)
 const MAX_AGE = 30 * 60 * 1000
-const limits = (o: Partial<TabTipLimits> = {}): TabTipLimits => ({
-  tipMax: (BigInt(5) * XLM).toString(),
-  dailyLimit: (BigInt(20) * XLM).toString(),
-  acceptedToday: '0',
-  acceptedDay: '2026-11-27',
-  minTip: '1000000',
-  priceUsd: 0.13,
-  priceFetchedAt: NOW,
-  priceMaxAgeMs: MAX_AGE,
-  tipMaxCents: maxCentsWithin(BigInt(5) * XLM, 0.13),
-  ...o,
-})
+/** US cents of base units at a price, floored, as the server counts them. */
+const centsOf = (base: string, priceUsd: number | null) =>
+  priceUsd === null
+    ? null
+    : Math.floor((Number(base) * priceUsd * 100) / Number(XLM))
+const limits = (o: Partial<TabTipLimits> = {}): TabTipLimits => {
+  const merged = {
+    tipMax: (BigInt(5) * XLM).toString(),
+    dailyLimit: (BigInt(20) * XLM).toString(),
+    acceptedToday: '0',
+    acceptedDay: '2026-11-27',
+    minTip: '1000000',
+    priceUsd: 0.13,
+    priceFetchedAt: NOW,
+    priceMaxAgeMs: MAX_AGE,
+    tipMaxCents: maxCentsWithin(BigInt(5) * XLM, 0.13),
+    ...o,
+  }
+  // Unless a case says otherwise, the day in cents equals the XLM figures
+  // at the case's price.
+  return {
+    ...merged,
+    dailyLimitCents:
+      o.dailyLimitCents ?? centsOf(merged.dailyLimit, merged.priceUsd) ?? 2000,
+    acceptedTodayCents:
+      o.acceptedTodayCents !== undefined
+        ? o.acceptedTodayCents
+        : centsOf(merged.acceptedToday, merged.priceUsd),
+  }
+}
 const free = (BigInt(20) * XLM).toString()
 
 describe('tab tip amounts (#546)', () => {
@@ -212,43 +228,47 @@ describe('presets', () => {
   })
 })
 
-describe('the tab maximum line (#701)', () => {
-  // The dialog reserves the line with the sentence for getMyTab's limits
-  // before the tab section loads; the section then reports its maximum from
-  // the same limits. Both go through tabTipMaxOf and tabMaxSentence, so the
-  // reserved text is the text shown.
-  it('is the sentence the tab section reports, for the same limits', () => {
-    const reserved = tabTipMaxOf(limits(), NOW)
-    expect(reserved).toEqual({
-      cents: maxCentsWithin(BigInt(5) * XLM, 0.13),
-      stroops: (BigInt(5) * XLM).toString(),
-    })
-    const shown = {
-      cents: tabTipLimitsAt(limits(), NOW).tipMaxCents!,
-      stroops: limits().tipMax,
-    }
-    expect(tabMaxSentence(reserved!)).toBe(tabMaxSentence(shown))
-    expect(tabMaxSentence(reserved!)).toBe(
-      'Tab tips go up to 5 XLM, worth about $0.65 if this were real XLM.'
-    )
-  })
+describe('the day in cents after a price move', () => {
+  // The server counts the day in the tips' own cents; base units are only
+  // the XLM guard (400 XLM a day).
+  const guard = (BigInt(400) * XLM).toString()
 
-  it('reserves nothing without a fresh price, as the section shows nothing', () => {
-    expect(tabTipMaxOf(limits({ priceUsd: null }), NOW)).toBeNull()
+  it('offers what is left in cents when the price rose since', () => {
+    // $10 accepted at $0.12 (83.3 XLM); the price is now $0.50.
+    const l = limits({
+      priceUsd: 0.5,
+      tipMaxCents: 500,
+      dailyLimit: guard,
+      dailyLimitCents: 2000,
+      acceptedToday: '833333332',
+      acceptedTodayCents: 1000,
+    })
     expect(
-      tabTipMaxOf(limits({ priceFetchedAt: NOW - MAX_AGE - 1 }), NOW)
-    ).toBeNull()
+      checkTabTipAmount({ cents: 500, limits: l, free, now: NOW })
+    ).toEqual({ ok: true, amount: '100000000' })
+    expect(tabTipLimitsAt(l, NOW).dailyLeftCents).toBe(1000)
   })
 
-  it('takes the limit as Convex sets it, at its largest', () => {
-    // TAB_TIP_MAX is a Convex setting: the line holds whatever it is. The
-    // dollar figure stops at MAX_TIP_CENTS ($10,000), as maxCentsWithin does.
-    const big = limits({
-      tipMax: (BigInt(1_000_000) * XLM).toString(),
-      tipMaxCents: maxCentsWithin(BigInt(1_000_000) * XLM, 0.13),
+  it('refuses in cents when the price fell since', () => {
+    // $20 accepted at $0.50 (40 XLM); the price is now $0.05.
+    const l = limits({
+      priceUsd: 0.05,
+      tipMaxCents: 500,
+      dailyLimit: guard,
+      dailyLimitCents: 2000,
+      acceptedToday: (BigInt(40) * XLM).toString(),
+      acceptedTodayCents: 2000,
     })
-    expect(tabMaxSentence(tabTipMaxOf(big, NOW)!)).toBe(
-      'Tab tips go up to 1,000,000 XLM, worth about $10,000 if this were real XLM.'
-    )
+    expect(
+      checkTabTipAmount({ cents: 5, limits: l, free, now: NOW })
+    ).toMatchObject({ ok: false, reason: 'daily-limit', left: '0' })
+  })
+
+  it('reads no remainder without a cents figure: no price', () => {
+    const l = limits({ acceptedToday: '1', acceptedTodayCents: null })
+    expect(checkTabTipAmount({ cents: 5, limits: l, free, now: NOW })).toEqual({
+      ok: false,
+      reason: 'no-price',
+    })
   })
 })

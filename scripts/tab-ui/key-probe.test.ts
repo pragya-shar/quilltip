@@ -22,16 +22,18 @@ it('a support probe that never settles stops the step at the limit; the retry ru
     indexedDB: new IDBFactory(),
     dbName: 'key-probe',
   })
-  const step = () =>
+  // The stalled probe never settles, so any limit stops it. The steps that
+  // must make a real key get a limit no busy machine reaches.
+  const step = (limitMs = 30_000) =>
     deviceKeyWithinLimit({
       store,
       scope: SCOPE,
       localKeys: [],
       refresh: async () => {},
-      limitMs: 150,
+      limitMs,
     })
 
-  await expect(step()).rejects.toBeInstanceOf(KeyStepTimeout)
+  await expect(step(150)).rejects.toBeInstanceOf(KeyStepTimeout)
   expect(generateKey).toHaveBeenCalledTimes(1)
 
   // The retry runs a new probe (one generateKey), then makes the key.
@@ -48,12 +50,16 @@ it('a support probe that never settles stops the step at the limit; the retry ru
   expect((await keys()).sort()).toEqual(
     [key.info.publicKey, next.info.publicKey].sort()
   )
-})
+  // Above the 30 s step limit, so that limit, not the test's, is the bound.
+}, 60_000)
 
 it('at the limit the key attempts stop: a check that fails after the limit starts no new attempt (#764)', async () => {
   let signs = 0
   let generateKeys = 0
-  // The first check's sign settles, as a failure, only after the limit.
+  // The first check's sign stays open until the test fails it, after the
+  // step has stopped at its limit, so the order does not depend on how long
+  // the machine takes to make the key before the check.
+  let failSign: () => void = () => {}
   const subtle = new Proxy(crypto.subtle, {
     get(target, prop) {
       const value = Reflect.get(target, prop)
@@ -62,12 +68,10 @@ it('at the limit the key attempts stop: a check that fails after the limit start
         return (...args: Parameters<SubtleCrypto['sign']>) => {
           signs += 1
           return signs === 1
-            ? new Promise((_, reject) =>
-                setTimeout(
-                  () => reject(new DOMException('late', 'OperationError')),
-                  300
-                )
-              )
+            ? new Promise((_, reject) => {
+                failSign = () =>
+                  reject(new DOMException('late', 'OperationError'))
+              })
             : target.sign(...args)
         }
       if (prop === 'generateKey')
@@ -93,11 +97,13 @@ it('at the limit the key attempts stop: a check that fails after the limit start
       scope: SCOPE,
       localKeys: [],
       refresh: async () => {},
-      limitMs: 100,
+      limitMs: 1_000,
     })
   ).rejects.toBeInstanceOf(KeyStepTimeout)
-  // Past the late failure: without the stop, attempt 2 would start here.
-  await new Promise((r) => setTimeout(r, 500))
+  // The check fails after the limit: without the stop, attempt 2 would
+  // start here.
+  failSign()
+  await new Promise((r) => setTimeout(r, 200))
   expect(signs).toBe(1)
   expect(generateKeys).toBe(1)
   expect(await store.list(SCOPE)).toEqual([])

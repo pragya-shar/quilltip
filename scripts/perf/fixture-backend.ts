@@ -2,7 +2,14 @@
 // convex-fixture.ts. Browser checks build the app with
 // NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:<port> and run against it, so they
 // need no backend and no secrets.
+//
+// Two controls for the checks of a public page's time limit (they exist only
+// in this stand-in, never in the app), each answering 204:
+// - `POST /__delay?ms=N`: hold every later query answer for N ms (0 stops);
+// - `POST /__fail?on=1|0`: fail every later query, or stop failing.
+// A check that sets one sets it back when it ends.
 
+import { spawnSync } from 'child_process'
 import { createHash } from 'crypto'
 import { createServer, type Server } from 'http'
 import { answerFixtureQuery } from './convex-fixture'
@@ -63,9 +70,25 @@ export function resetFixtureBackendReads() {
 }
 
 export function startFixtureBackend(port: number): Server {
+  let delayMs = 0
+  let failing = false
   const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    if (request.method === 'POST' && url.pathname === '/__delay') {
+      delayMs = Math.max(0, Number(url.searchParams.get('ms')) || 0)
+      response.writeHead(204).end()
+      return
+    }
+    if (request.method === 'POST' && url.pathname === '/__fail') {
+      failing = url.searchParams.get('on') === '1'
+      response.writeHead(204).end()
+      return
+    }
     if (request.method === 'POST' && request.url === '/api/query') {
-      const { mode, delayMs, slowPaths } = fixtureBackendBehaviour
+      // The in-process switch first, then the HTTP controls above (their
+      // `delayMs` is a different setting, so it is not shadowed here).
+      const { mode, slowPaths } = fixtureBackendBehaviour
+      const behaviourDelayMs = fixtureBackendBehaviour.delayMs
       fixtureBackendBehaviour.reads += 1
       fixtureBackendBehaviour.open += 1
       let counted = true
@@ -93,7 +116,7 @@ export function startFixtureBackend(port: number): Server {
       }
       if (mode === 'slow-once') {
         fixtureBackendBehaviour.mode = 'normal'
-        await new Promise((r) => setTimeout(r, delayMs))
+        await new Promise((r) => setTimeout(r, behaviourDelayMs))
       }
       if (mode === 'error') {
         response.writeHead(500, { 'content-type': 'text/plain' })
@@ -113,7 +136,7 @@ export function startFixtureBackend(port: number): Server {
           : fixtureBackendReads
       counter.set(body.path, (counter.get(body.path) ?? 0) + 1)
       if (mode === 'slow' && (!slowPaths || slowPaths.includes(body.path)))
-        await new Promise((r) => setTimeout(r, delayMs))
+        await new Promise((r) => setTimeout(r, behaviourDelayMs))
       if (
         mode === 'wrong' &&
         fixtureBackendBehaviour.wrongPaths?.includes(body.path)
@@ -128,7 +151,10 @@ export function startFixtureBackend(port: number): Server {
         return
       }
       const args = Array.isArray(body.args) ? (body.args[0] ?? {}) : body.args
-      const answer = answerFixtureQuery(body.path, args)
+      const answer = failing ? undefined : answerFixtureQuery(body.path, args)
+      if (delayMs > 0)
+        await new Promise((resolve) => setTimeout(resolve, delayMs))
+      if (response.destroyed) return
       response.writeHead(answer ? 200 : 560, {
         'content-type': 'application/json',
       })
@@ -160,8 +186,10 @@ export function startFixtureBackend(port: number): Server {
   })
   // A busy port means another server would answer the app's queries; stop
   // rather than measure against it.
-  server.on('error', (error) => {
-    console.error(`Fixture backend could not listen on ${port}:`, error)
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EADDRINUSE')
+      console.error(busyPortMessage(port, portHolders(port)))
+    else console.error(`Fixture backend could not listen on ${port}:`, error)
     process.exit(1)
   })
   server.on('listening', () =>
@@ -169,4 +197,46 @@ export function startFixtureBackend(port: number): Server {
   )
   server.listen(port, '127.0.0.1')
   return server
+}
+
+/** The processes listening on `port`, as `lsof` names them; none when
+ * `lsof` is missing or refuses. */
+export function portHolders(port: number): string[] {
+  try {
+    const run = spawnSync(
+      'lsof',
+      ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpc'],
+      { encoding: 'utf8', timeout: 2000 }
+    )
+    if (run.status !== 0 || !run.stdout) return []
+    return holdersFromLsof(run.stdout)
+  } catch {
+    return []
+  }
+}
+
+/** `lsof -Fpc` output as "name (pid n)", one per process. */
+export function holdersFromLsof(output: string): string[] {
+  const holders: string[] = []
+  let pid = ''
+  for (const line of output.split('\n')) {
+    if (line.startsWith('p')) pid = line.slice(1)
+    else if (line.startsWith('c') && pid) {
+      holders.push(`${line.slice(1)} (pid ${pid})`)
+      pid = ''
+    }
+  }
+  return holders
+}
+
+/** Why the check stopped when its backend port is taken, and what to do. */
+export function busyPortMessage(port: number, holders: readonly string[]) {
+  return [
+    `The fixture backend's port ${port} is in use` +
+      (holders.length ? ` by ${holders.join(', ')}.` : '.'),
+    'Another server would answer the app, so the check stops before it measures.',
+    'Use a free port of your own for both the build and the check:',
+    `  NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:<port> bun run build`,
+    `  PERF_CONVEX_PORT=<port> <the check>`,
+  ].join('\n')
 }

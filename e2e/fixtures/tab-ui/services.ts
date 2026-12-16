@@ -2,6 +2,7 @@
  * `TabServices` for the fixture page: the stand-in backend over HTTP, a
  * stand-in wallet, and the real browser tab library (IndexedDB, WebCrypto).
  */
+import { browserReservationDeps } from '../../../lib/addMoney/keyReservation'
 import { useSyncExternalStore } from 'react'
 
 import {
@@ -19,11 +20,9 @@ import type {
   TabServices,
   TabLimits,
   TabSettlementView,
-  WaitingTabTipsPage,
   WalletAccess,
   WalletFunds,
 } from '../../../lib/tab-ui/types'
-import type { FixtureWaitingTip } from './backend'
 import { FIXTURE_PASSPHRASE, FIXTURE_TAB } from './constants'
 import {
   countedKeyStore,
@@ -46,8 +45,6 @@ type Snapshot = {
   activity: MyTabTips | null
   settlement: TabSettlementView
   earnings: MyTabEarnings | null
-  waiting: FixtureWaitingTip[]
-  waitingFails?: boolean
   claimable: string
   clock: LedgerClock
   rpcDown: boolean
@@ -73,7 +70,7 @@ export function createFixtureServices(params: {
   snapshot(): Snapshot | null
   keyStepLog: KeyStepLog
   /** Makes the ready keys of a #700 state, during the page's setup. */
-  prepareKeyStep(note: (step: string) => void): Promise<void>
+  prepareKeyStep(): Promise<void>
   /** The key calls after setup in a #700 state (`traceKeyCalls`). */
   keyCalls: { step: string; ms: number }[]
   noteKeyCall(step: string): void
@@ -149,7 +146,6 @@ export function createFixtureServices(params: {
     ))
 
   const signer = { current: null as string | null }
-  let waitingFailed = false
 
   return {
     snapshot: () => snapshot,
@@ -158,10 +154,10 @@ export function createFixtureServices(params: {
     noteKeyCall: (step) => {
       keyCalls.push({ step, ms: Math.round(performance.now()) })
     },
-    prepareKeyStep: async (note) => {
+    prepareKeyStep: async () => {
       // Two keys: the retry's, and the late key of `late`.
       if (plan && plan.generate !== 'real')
-        readyKeys.push(...(await makeReadyKeys(2, note)))
+        readyKeys.push(...(await makeReadyKeys(2)))
     },
     keyStepLimitMs: plan?.limitMs,
     // The device key hook asks whether this browser can hold a protected key
@@ -188,47 +184,6 @@ export function createFixtureServices(params: {
     useMyTabEarnings: () => {
       const s = ready(useSnapshot())
       return s ? (s.address ? s.earnings : null) : undefined
-    },
-    useMyWaitingTabTips: (pages) => {
-      const s = ready(useSnapshot())
-      // As a Convex query: a read that failed keeps its error until the
-      // screen drops its reads (no pages asked) and asks again.
-      if (pages.length === 0) {
-        waitingFailed = false
-        return []
-      }
-      if (!s) return pages.map(() => undefined)
-      if (!s.address) return pages.map(() => null)
-      if (s.waitingFails) waitingFailed = true
-      if (waitingFailed)
-        return pages.map(() => new Error('The waiting tips read failed.'))
-      // `tabActivity.getMyWaitingTabTips` over the stand-in rows: newest
-      // first by (acceptedAt, creationTime), below the cursor.
-      const sorted = [...s.waiting].sort(
-        (a, b) => b.acceptedAt - a.acceptedAt || b.creationTime - a.creationTime
-      )
-      return pages.map(({ before, limit }): WaitingTabTipsPage => {
-        const below = before
-          ? sorted.filter(
-              (t) =>
-                t.acceptedAt < before.acceptedAt ||
-                (t.acceptedAt === before.acceptedAt &&
-                  t.creationTime < before.creationTime)
-            )
-          : sorted
-        const page = below.slice(0, limit)
-        const last = page[page.length - 1]
-        return {
-          // A pair that will not settle takes its place but lists no row.
-          tips: page
-            .filter((t) => !t.inactive)
-            .map(({ creationTime: _c, inactive: _i, ...tip }) => tip),
-          next:
-            below.length > limit && last
-              ? { acceptedAt: last.acceptedAt, creationTime: last.creationTime }
-              : null,
-        }
-      })
     },
     useChainConfig: () => ready(useSnapshot())?.chainConfig,
     useTabSettlement: () => ready(useSnapshot())?.settlement,
@@ -296,7 +251,7 @@ export function createFixtureServices(params: {
       await refresh()
       return snapshot?.claimable ?? '0'
     },
-    send: async (request, onStep) => {
+    send: async (request, onStep, beforeSend) => {
       onStep?.('simulating')
       await new Promise((r) => setTimeout(r, 120))
       const answer = await post<
@@ -307,11 +262,17 @@ export function createFixtureServices(params: {
       >('send', { call: request.call, signer: request.source })
       if (answer.hang) {
         if (answer.hang !== 'simulating') onStep?.('signing')
-        if (answer.hang === 'sending') onStep?.('sending')
+        if (answer.hang === 'sending') {
+          await beforeSend?.(String(answer.hash ?? request.call.method))
+          onStep?.('sending')
+        }
         return new Promise(() => {})
       }
       if (answer.status === 'sent' || answer.status === 'send_error') {
         onStep?.('signing')
+        // The stand-in network has answered already; the step before the
+        // send still runs here, as the real client runs it.
+        await beforeSend?.(String(answer.hash ?? request.call.method))
         onStep?.('sending')
       } else if (answer.status === 'wallet_failed') {
         onStep?.('signing')
@@ -328,6 +289,8 @@ export function createFixtureServices(params: {
     },
 
     keyStore,
+    locksSupported: () => true,
+    reservations: browserReservationDeps,
     signingDeps: (readerAddress) => ({
       keys: keyStore(),
       ledger: createLocalLedger(),

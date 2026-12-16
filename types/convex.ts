@@ -53,10 +53,6 @@ export type ArticleHighlights = FunctionReturnType<
   typeof api.highlights.getArticleHighlights
 >
 
-export type ArticleHighlightTipStats = FunctionReturnType<
-  typeof api.highlightTips.getArticleStats
->
-
 export type UserHighlightsResult = FunctionReturnType<
   typeof api.highlights.getUserHighlights
 >

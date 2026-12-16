@@ -4,16 +4,14 @@
  * browser key store put into the scenario's state with the real tab library
  * before anything renders.
  */
-import { useSyncExternalStore } from 'react'
 import {
   TAB_DB_NAME,
   closeTabDb,
   createSessionKeyStore,
+  supportsWebCryptoEd25519,
 } from '../../../lib/stellar/v2/tab'
 import { noteSeenKeyIds } from '../../../lib/tab-ui/device-memory'
-import { supportsEd25519WithRetry } from '../key-support'
 import { FIXTURE_READER, FIXTURE_TAB } from './constants'
-import { supportCheckFaults } from './key-store'
 import { traceKeyCalls } from './key-steps'
 import { SCENARIOS, type DeviceSetup } from './scenarios'
 import { createFixtureServices } from './services'
@@ -66,7 +64,7 @@ export async function seedDevice(kind: DeviceSetup) {
   try {
     await setUpDevice(kind)
     // A #700 state's ready keys, made here, before any timed step.
-    await services.prepareKeyStep(noteBoot)
+    await services.prepareKeyStep()
   } finally {
     untrace()
   }
@@ -116,9 +114,7 @@ async function setUpDevice(kind: DeviceSetup) {
   // The library checks Ed25519 support on its first key and keeps the
   // answer; checking first keeps that check apart in the steps (#658).
   noteBoot('key support check')
-  noteBoot(
-    `key support checked: ${await supportsEd25519WithRetry({ note: noteBoot })}`
-  )
+  noteBoot(`key support checked: ${await supportsWebCryptoEd25519()}`)
   const key = await store.generate(scope)
   noteBoot('key generated')
   if (kind === 'pending') return
@@ -141,50 +137,11 @@ export const services = createFixtureServices({
   keyStep: scenario?.keyStep,
   protectedKeys: scenario?.protectedKeys,
 })
-
-/**
- * `myTab=late`: `getMyTab` answers 1.5 s after it is first read, past the tip
- * dialog's wait (#701); `myTab=never`: it never answers. The dialog's own
- * read and the tab section's read are the same query, so both wait.
- */
-const myTabTiming = params.get('myTab')
-let myTabAnswered = myTabTiming !== 'late' && myTabTiming !== 'never'
-let myTabClock: ReturnType<typeof setTimeout> | null = null
-const myTabListeners = new Set<() => void>()
-function subscribeMyTab(listener: () => void) {
-  myTabListeners.add(listener)
-  if (myTabTiming === 'late' && !myTabClock) {
-    myTabClock = setTimeout(() => {
-      myTabAnswered = true
-      myTabListeners.forEach((l) => l())
-    }, 1500)
-  }
-  return () => {
-    myTabListeners.delete(listener)
-  }
-}
-const useMyTabAnswered = () =>
-  useSyncExternalStore(subscribeMyTab, () => myTabAnswered)
-const useBackendMyTab = services.useMyTab
-function useFixtureMyTab() {
-  const answered = useMyTabAnswered()
-  const tab = useBackendMyTab()
-  return answered ? tab : undefined
-}
-services.useMyTab = useFixtureMyTab
-// The tip dialog reads `getMyTab` through `convex/react` (the v2 tip
-// fixture's stand-in), before the tab code loads: the same answer.
-;(window as unknown as { __fixtureUseMyTab: () => unknown }).__fixtureUseMyTab =
-  () => services.useMyTab()
 ;(window as unknown as { tabFixture: unknown }).tabFixture = {
   snapshot: services.snapshot,
   /** The operations' key store calls, and the keys this browser holds (#700). */
   keyStepLog: () => services.keyStepLog,
   keyCalls: () => services.keyCalls,
-  /** The next `count` support checks after the stalled one reject (#905). */
-  rejectSupportChecks: (count: number) => {
-    supportCheckFaults.reject = count
-  },
   localKeys: async () =>
     (await services.keyStore().list(scope)).map((k) => k.info.publicKey),
   control: (patch: Record<string, unknown>) =>

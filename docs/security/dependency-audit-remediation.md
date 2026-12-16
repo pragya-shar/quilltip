@@ -88,7 +88,7 @@ as development dependencies, using their already locked versions instead of
 depending on transitive package hoisting.
 
 - Tiptap/Happy DOM: real server HTML generation and parse/serialize round-trip;
-  real `ArticleReadOnlyBody` and `WritingPreview` components. Checks exact
+  the reading renderer (`renderReadingHtml`). Checks exact
   passage text, escaping, headings, bold/link attributes, image captions and
   dimensions, code blocks, privacy-enhanced YouTube embeds and preview alignment.
 - Arweave: real Turbo factory, RSA signer and both app JSON upload adapters;

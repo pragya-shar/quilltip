@@ -5,6 +5,7 @@
  * suite passes stand-ins. Type-only imports, so this file adds no code to a
  * bundle.
  */
+import type { ReservationDeps } from '@/lib/addMoney/keyReservation'
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
 import type { WalletGateState } from '@/lib/payments/ui-state'
@@ -25,17 +26,6 @@ export type TabTipRow = MyTabTips['tips'][number]
 export type MyTabEarnings = NonNullable<
   FunctionReturnType<typeof api.tabActivity.getMyTabEarnings>
 >
-/** One page of the writer's tab tips waiting to settle (#740). */
-export type WaitingTabTipsPage = NonNullable<
-  FunctionReturnType<typeof api.tabActivity.getMyWaitingTabTips>
->
-export type WaitingTabTip = WaitingTabTipsPage['tips'][number]
-export type WaitingTabTipCursor = NonNullable<WaitingTabTipsPage['next']>
-/** Where a page of waiting tips starts (null: the newest) and its size. */
-export type WaitingTabTipsPageArgs = {
-  before: WaitingTabTipCursor | null
-  limit: number
-}
 export type ChainConfigView = FunctionReturnType<
   typeof api.chain.config.getChainConfig
 >
@@ -129,14 +119,6 @@ export type TabServices = {
   useMyTab(): MyTab | null | undefined
   useMyTabTips(): MyTabTips | null | undefined
   useMyTabEarnings(): MyTabEarnings | null | undefined
-  /**
-   * Each requested page of the writer's waiting tab tips, in order: a page,
-   * `undefined` while loading, `null` signed out, or the `Error` it failed
-   * with. No pages requested, no reads.
-   */
-  useMyWaitingTabTips(
-    pages: readonly WaitingTabTipsPageArgs[]
-  ): (WaitingTabTipsPage | null | undefined | Error)[]
   useChainConfig(): ChainConfigView | undefined
   /** Needs no tab: read before a reader opens or tops up one. */
   useTabSettlement(): TabSettlementView | undefined
@@ -168,13 +150,23 @@ export type TabServices = {
   /** Builds, simulates, has the wallet sign, and sends (spec 6.1). */
   send(
     request: TabCallRequest,
-    onStep?: (step: TxStep) => void
+    onStep?: (step: TxStep) => void,
+    /** Awaited after signing, before the send; a throw sends nothing. */
+    beforeSend?: (hash: string) => Promise<void>
   ): Promise<TxOutcome>
   /** UI-only polling until a result or `maxTime + 30 s`. */
   poll(hash: string, maxTime: number, signal?: AbortSignal): Promise<PollResult>
 
   // Session keys (the real library in the app and in the fixture).
   keyStore(): SessionKeyStore
+  /** Whether this browser has Web Locks; without them no key is made. */
+  locksSupported(): boolean
+  /**
+   * Where a sent device key is reserved and noted, shared with Add money
+   * (`lib/addMoney/keyReservation.ts`), so no path sends a key another
+   * path sent.
+   */
+  reservations(): ReservationDeps
   /**
    * The time limit of the device key step, in ms (`lib/tab-ui/key-step.ts`).
    * Unset in the app; tests and the fixture shorten it.

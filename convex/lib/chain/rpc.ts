@@ -52,8 +52,13 @@ export type GetTransactionResult = LedgerWindow & {
   feeBump: boolean
   /** Base64 `ContractEvent` XDR, one list per operation. */
   contractEventsXdr: string[][]
+  /** In a tolerant read, the list was missing or malformed. */
+  contractEventsIncomplete?: true
   resultXdr: string | null
 }
+
+/** Keep the transaction verdict when event data cannot be read. */
+export type TransactionReadOptions = { allowIncompleteEvents: true }
 
 export type RawRpcEvent = {
   type: string
@@ -96,6 +101,8 @@ export type GetLatestLedgerResult = {
   id: string
   sequence: number
   protocolVersion: number
+  /** Unix seconds: when `sequence` closed. Null when RPC does not name it. */
+  closeTime: number | null
 }
 
 export type SimulateTransactionResult = {
@@ -104,10 +111,20 @@ export type SimulateTransactionResult = {
   /** Base64 `ScVal` XDR of the return value, when simulation succeeded. */
   retvalXdr: string | null
   minResourceFee: string | null
+  /** The simulation's diagnostic events, base64 XDR (empty when none). */
+  events: string[]
+  /**
+   * Base64 `SorobanTransactionData` of a successful simulation (its
+   * footprint names the contract code it ran), or null.
+   */
+  transactionData: string | null
 }
 
 export type RpcClient = {
-  getTransaction(hash: string): Promise<GetTransactionResult>
+  getTransaction(
+    hash: string,
+    options?: TransactionReadOptions
+  ): Promise<GetTransactionResult>
   getEvents(params: GetEventsParams): Promise<GetEventsResult>
   getLatestLedger(): Promise<GetLatestLedgerResult>
   getHealth(): Promise<GetHealthResult>
@@ -162,28 +179,32 @@ function stringList(value: unknown, field: string): string[] {
   return value as string[]
 }
 
+function transactionEvents(value: unknown): string[][] | undefined {
+  if (value === undefined) return
+  const groups = record(value).contractEventsXdr
+  if (groups === undefined) return
+  if (!Array.isArray(groups)) {
+    throw new RpcError('permanent', 'contractEventsXdr is not a list')
+  }
+  return groups.map((op, i) => stringList(op, `contractEventsXdr[${i}]`))
+}
+
 export function parseGetTransaction(
   hash: string,
-  value: unknown
+  value: unknown,
+  options?: TransactionReadOptions
 ): GetTransactionResult {
   const r = record(value)
   const status = r.status
   if (status !== 'SUCCESS' && status !== 'FAILED' && status !== 'NOT_FOUND') {
     throw new RpcError('permanent', `Unknown transaction status ${status}`)
   }
-  const events =
-    r.events === undefined ? {} : (record(r.events) as Record<string, unknown>)
-  const contractEventsXdr =
-    events.contractEventsXdr === undefined
-      ? []
-      : (() => {
-          if (!Array.isArray(events.contractEventsXdr)) {
-            throw new RpcError('permanent', 'contractEventsXdr is not a list')
-          }
-          return events.contractEventsXdr.map((op, i) =>
-            stringList(op, `contractEventsXdr[${i}]`)
-          )
-        })()
+  let contractEventsXdr: string[][] | undefined
+  try {
+    contractEventsXdr = transactionEvents(r.events)
+  } catch (error) {
+    if (!options?.allowIncompleteEvents) throw error
+  }
   const found = status !== 'NOT_FOUND'
   return {
     ...ledgerWindow(r),
@@ -195,7 +216,10 @@ export function parseGetTransaction(
       ? optionalInt(r.applicationOrder, 'applicationOrder')
       : null,
     feeBump: r.feeBump === true,
-    contractEventsXdr,
+    contractEventsXdr: contractEventsXdr ?? [],
+    ...(options?.allowIncompleteEvents && contractEventsXdr === undefined
+      ? { contractEventsIncomplete: true }
+      : {}),
     resultXdr: typeof r.resultXdr === 'string' ? r.resultXdr : null,
   }
 }
@@ -276,14 +300,15 @@ export function createRpcClient(options: {
   }
 
   return {
-    async getTransaction(hash) {
+    async getTransaction(hash, options) {
       const normalized = hash.toLowerCase()
       if (!TRANSACTION_HASH.test(normalized)) {
         throw new RpcError('permanent', 'Invalid transaction hash')
       }
       return parseGetTransaction(
         normalized,
-        await call('getTransaction', { hash: normalized })
+        await call('getTransaction', { hash: normalized }),
+        options
       )
     },
     async getEvents(params) {
@@ -303,6 +328,7 @@ export function createRpcClient(options: {
         id: String(r.id ?? ''),
         sequence: int(r.sequence, 'sequence'),
         protocolVersion: int(r.protocolVersion ?? 0, 'protocolVersion'),
+        closeTime: optionalInt(r.closeTime, 'closeTime'),
       }
     },
     async getHealth() {
@@ -328,6 +354,11 @@ export function createRpcClient(options: {
         retvalXdr: first && typeof first.xdr === 'string' ? first.xdr : null,
         minResourceFee:
           typeof r.minResourceFee === 'string' ? r.minResourceFee : null,
+        events: Array.isArray(r.events)
+          ? r.events.filter((e): e is string => typeof e === 'string')
+          : [],
+        transactionData:
+          typeof r.transactionData === 'string' ? r.transactionData : null,
       }
     },
   }
@@ -339,4 +370,26 @@ export function createBackendRpcClient(
   env: Record<string, string | undefined> = process.env
 ): RpcClient {
   return createRpcClient({ url: backendRpcUrl(env), fetch: fetchImpl })
+}
+
+/**
+ * `call`, or a transient error after `ms`. The client's own limit ends with
+ * the response's headers; this one covers the whole answer.
+ */
+export function withinMs<V>(
+  call: Promise<V>,
+  ms: number,
+  name: string
+): Promise<V> {
+  let timer: ReturnType<typeof setTimeout>
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new RpcError('transient', `RPC ${name} took more than ${ms} ms`)
+        ),
+      ms
+    )
+  })
+  return Promise.race([call, limit]).finally(() => clearTimeout(timer))
 }

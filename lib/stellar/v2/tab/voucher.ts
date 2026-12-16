@@ -91,6 +91,9 @@ export type PrepareProblem =
   | 'inconsistent'
   | 'pair_full'
   | 'above_limit'
+  | 'wrong_writer'
+  | 'wrong_key'
+  | 'wrong_article'
 
 export class PrepareCheckError extends Error {
   readonly problem: PrepareProblem
@@ -107,6 +110,12 @@ export type PrepareExpectations = {
   readerAddress: string
   /** Refuse to sign a single tip above this many base units. */
   maxAmount?: bigint
+  /** Refuse to sign a tip to any writer but this address. */
+  writer?: string
+  /** Refuse to sign under any key but this one. */
+  keyId?: number
+  /** Refuse to sign a receipt for any article but this one (hex). */
+  articleId?: string
 }
 
 /**
@@ -129,6 +138,10 @@ export function buildReceipt<Id extends string>(
     fail('wrong_reader', 'The prepared tip names another reader.')
   if (!isAddress(prepared.writer))
     fail('malformed', 'The writer address is not valid.')
+  if (expect.writer !== undefined && prepared.writer !== expect.writer)
+    fail('wrong_writer', 'The prepared tip names another writer.')
+  if (expect.keyId !== undefined && prepared.keyId !== expect.keyId)
+    fail('wrong_key', 'The prepared tip names another key.')
   if (
     !Number.isInteger(prepared.keyId) ||
     prepared.keyId < 0 ||
@@ -179,6 +192,11 @@ export function buildReceipt<Id extends string>(
       throw error
     fail('malformed', 'The receipt fields are not valid.')
   }
+  if (
+    expect.articleId !== undefined &&
+    receipt.articleId.toLowerCase() !== expect.articleId.toLowerCase()
+  )
+    fail('wrong_article', 'The prepared tip names another article.')
   if (
     server.amount !== receipt.amount ||
     server.cumulativeAfter !== receipt.cumulativeAfter ||

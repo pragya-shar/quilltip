@@ -1,0 +1,364 @@
+// convex/react for the read suite: no backend. The live article answers as
+// `?doc=` says (current by default, changed, tipped, gone, or throw: the read
+// fails); mutations are
+// recorded by the fixture server, so the spec can see what was saved.
+import { useSyncExternalStore } from 'react'
+import { ConvexError } from 'convex/values'
+import {
+  getFunctionName,
+  type FunctionReference,
+  type FunctionReturnType,
+} from 'convex/server'
+import type { api } from '../../../convex/_generated/api'
+import { paymentsStore } from '../../../lib/payments/store'
+import { ARTICLE } from './article'
+
+const params = new URLSearchParams(location.search)
+const run = params.get('run') ?? 'default'
+const live = params.get('doc') ?? 'current'
+
+// `kept=1`: the reader kept the quote's last sentence. `kept=stale`: the
+// row's offsets fall on that sentence, but its text is from an older version.
+const kept = params.get('kept')
+const STALE_TEXT = 'It seldom remembers anyone.'
+
+/** The reader's kept line in the fixture: the quote's last sentence. */
+export const KEPT_LINE = {
+  _id: 'hk1',
+  userId: 'u1',
+  text: 'It rarely remembers anyone.',
+}
+
+// Answers are stable objects, as the live client's are between updates.
+const LIVE_ARTICLE =
+  live === 'gone'
+    ? null
+    : live === 'changed'
+      ? { ...ARTICLE, contentVersion: 2 }
+      : // A tip by another reader moves updatedAt, not the text.
+        live === 'tipped'
+        ? { ...ARTICLE, updatedAt: ARTICLE.updatedAt + 1 }
+        : ARTICLE
+// `acct=passkey`: a passkey account, which no wallet can fund; else a
+// wallet account. `acct=slow`: the profile has not answered yet.
+const acct = params.get('acct')
+const ME = {
+  _id: acct === 'writer' ? ARTICLE.author.id : 'u1',
+  username: acct === 'writer' ? ARTICLE.author.username : 'reader',
+  passkeyAccount: acct === 'passkey',
+}
+const NO_ROWS: unknown[] = []
+let keptRows: unknown[] | undefined
+
+const heat = params.get('heat')
+const heatHour = Math.floor(Date.now() / 3_600_000)
+const firstPassage = {
+  highlightId: 'reader-passage',
+  text: 'green cloth',
+  startOffset: 59,
+  endOffset: 70,
+  tipCount: 2,
+  totalAmountCents: 250,
+}
+const secondPassage = {
+  highlightId: 'other-passage',
+  text: 'A peso for the bus.',
+  startOffset: 202,
+  endOffset: 222,
+  tipCount: 1,
+  totalAmountCents: 75,
+}
+const emptyHeat = {
+  complete: true,
+  totalTips: 0,
+  uniqueTippers: 0,
+  totalAmountCents: 0,
+  topHighlights: [],
+}
+const monthHeat = {
+  complete: true,
+  totalTips: 2,
+  uniqueTippers: 1,
+  totalAmountCents: 250,
+  topHighlights: [firstPassage],
+}
+const allHeat = {
+  complete: heat !== 'partial',
+  totalTips: heat === 'partial' ? 2_000 : 3,
+  uniqueTippers: heat === 'partial' ? 1_681 : 2,
+  totalAmountCents: heat === 'partial' ? 138_325 : 325,
+  topHighlights: [
+    heat === 'partial'
+      ? {
+          ...firstPassage,
+          text: 'She never added the columns. When I asked her why, she said the totals were not the point, and went back to writing in her small upright hand. Five to Señora Ruiz, for the medicine. One to a singer on the 14 bus. Ten to the school, for the roof that leaked onto the third row of desks.',
+          tipCount: 1_124,
+          totalAmountCents: 80_000,
+        }
+      : firstPassage,
+    secondPassage,
+  ],
+}
+
+// `follow=`: what the reader's follow of the writer answers. `on`: already
+// following. `own`: the reader is the writer. `unread`: the read fails.
+// `silent`: the read never answers. `refused`: every change fails, with no
+// code. A code of `follows.set`: a change is refused with it. `slow`: a
+// change waits for `follow.answer()`. `follow.failRead()`: the read fails
+// from now on; `follow.signOut()`: the reader signed out elsewhere.
+type FollowSet = FunctionReturnType<typeof api.follows.set>
+type FollowState = FunctionReturnType<typeof api.follows.state>
+const follow = params.get('follow')
+const FOLLOWING: FollowState = { following: true }
+const NOT_FOLLOWING: FollowState = { following: false }
+let followed = follow === 'on' ? FOLLOWING : NOT_FOLLOWING
+let unread = follow === 'unread'
+const followListeners = new Set<() => void>()
+const tellFollow = () => followListeners.forEach((listener) => listener())
+const subscribeFollow = (listener: () => void) => {
+  followListeners.add(listener)
+  return () => {
+    followListeners.delete(listener)
+  }
+}
+const heldFollows: Array<() => void> = []
+Object.assign(window, {
+  follow: {
+    answer: () => heldFollows.shift()?.(),
+    failRead: () => {
+      unread = true
+      tellFollow()
+    },
+    signOut: () => {
+      session = null
+      settleStore()
+    },
+  },
+})
+/** Refused whether the reader starts to follow or stops; the others are
+ * refusals of a start (convex/follows.ts). */
+const REFUSED_BOTH_WAYS = ['NOT_SIGNED_IN', 'FOLLOW_SELF']
+/** What `follows.set` does: its answer, or a coded refusal. As the live
+ * client orders it, the mutation resolves and then the read changes, in one
+ * task. */
+async function setFollow(on: boolean): Promise<FollowSet> {
+  if (follow === 'slow')
+    await new Promise<void>((resolve) => heldFollows.push(resolve))
+  if (follow === 'refused') throw new Error('[CONVEX] Server Error')
+  if (
+    follow &&
+    /^[A-Z_]+$/.test(follow) &&
+    (on || REFUSED_BOTH_WAYS.includes(follow))
+  )
+    throw new ConvexError({ code: follow, message: `[fixture] ${follow}` })
+  return new Promise((resolve) => {
+    const answer = on ? FOLLOWING : NOT_FOLLOWING
+    resolve(answer)
+    followed = answer
+    tellFollow()
+  })
+}
+
+type QueryAnswer =
+  | { status: 'pending' }
+  | { status: 'success'; data: unknown }
+  | { status: 'error'; error: Error }
+
+/**
+ * As lib/convex/useQueryState reads it: the receipt's Follow. Sheets this
+ * page declares and never opens here (Write's Publish) ask through it too:
+ * never answered.
+ */
+export function useQuery_experimental({
+  query,
+  args,
+}: {
+  query: FunctionReference<'query'>
+  args: unknown
+  throwOnError?: boolean
+}): QueryAnswer {
+  const state = useSyncExternalStore(
+    subscribeFollow,
+    () => followed,
+    () => followed
+  )
+  const failed = useSyncExternalStore(
+    subscribeFollow,
+    () => unread,
+    () => unread
+  )
+  if (args === 'skip') return { status: 'pending' }
+  switch (getFunctionName(query)) {
+    case 'users:getCurrentUser':
+      return { status: 'success', data: ME }
+    case 'follows:state':
+      if (follow === 'silent') return { status: 'pending' }
+      if (failed)
+        return { status: 'error', error: new Error('[fixture] follows:state') }
+      return { status: 'success', data: state }
+    default:
+      return { status: 'pending' }
+  }
+}
+
+/** The balance's thanks for tips read this way: none is answered here. */
+const NO_ANSWERS: Record<string, undefined> = {}
+export const useQueries = () => NO_ANSWERS
+
+export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
+  if (args === 'skip') return undefined
+  switch (getFunctionName(ref)) {
+    // The live check reads the article's id and text version only.
+    // `doc=throw`: the read fails, as a query the server cannot run does.
+    case 'articles:getArticleVersion':
+      if (live === 'throw')
+        throw new Error('[fixture] getArticleVersion: Server Error')
+      return LIVE_ARTICLE
+        ? {
+            _id: LIVE_ARTICLE._id,
+            contentVersion: LIVE_ARTICLE.contentVersion ?? 0,
+          }
+        : null
+    case 'users:getCurrentUser':
+      return acct === 'slow' ? undefined : ME
+    case 'highlightTips:getOwnArticlePassageStats': {
+      if (!signedIn || acct !== 'writer' || live === 'gone') return null
+      if (heat === 'loading') return undefined
+      if (heat === 'unavailable') throw new Error('Passage tips unavailable')
+      const { window, asOfHour } = args as { window: string; asOfHour: number }
+      if (heat === 'rolling' && window !== 'all')
+        return asOfHour <= heatHour ? monthHeat : emptyHeat
+      if (window === '7d') return emptyHeat
+      if (window === '30d') return monthHeat
+      return allHeat
+    }
+    // The reader's own kept lines: the id, offsets and text only.
+    case 'highlights:getMyKeptLines':
+      if (kept === 'throw')
+        throw new Error('[fixture] getMyKeptLines: Server Error')
+      if (!kept) return NO_ROWS
+      // Found in the rendered text once it is on the page.
+      if (!keptRows && document.getElementById('read-body'))
+        keptRows = [
+          kept === 'stale' ? { ...keptRow(), text: STALE_TEXT } : keptRow(),
+        ]
+      return keptRows
+    default:
+      return undefined
+  }
+}
+
+/** The kept line's offsets, found in the rendered body's text. */
+function keptRow() {
+  const body = document.getElementById('read-body')
+  const walker = body && document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+  let seen = 0
+  for (let node = walker?.nextNode(); node; node = walker!.nextNode()) {
+    if (node.parentElement?.closest('figcaption, [data-read-skip]')) continue
+    const at = node.textContent!.indexOf(KEPT_LINE.text)
+    if (at >= 0)
+      return {
+        _id: KEPT_LINE._id,
+        text: KEPT_LINE.text,
+        startOffset: seen + at,
+        endOffset: seen + at + KEPT_LINE.text.length,
+      }
+    seen += node.textContent!.length
+  }
+  return { ...KEPT_LINE, startOffset: 0, endOffset: 0, removedAt: 1 }
+}
+
+export function useMutation(ref: FunctionReference<'mutation'>) {
+  const name = getFunctionName(ref)
+  return async (args: unknown) => {
+    const response = await fetch(`/api/mutations?run=${run}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name, args }),
+    })
+    if (!response.ok) throw new Error('Fixture mutation failed')
+    const answer = (await response.json()) as { id: string; code?: string }
+    if (name === 'follows:set') return setFollow((args as { on: boolean }).on)
+    // A share answers with its code; every other mutation with an id.
+    return name === 'shares:create' ? { code: answer.code } : answer.id
+  }
+}
+
+// Signed in, unless the payments scenario is a signed-out visitor; loading
+// until `?auth=delay-<ms>` has passed, as the payments fixture's reading.
+const signedIn = params.get('pay') !== 'signed-out'
+const AUTH = { isLoading: false, isAuthenticated: signedIn }
+// As the shell keeps it (components/payments/PaymentsShell): whose session
+// this browser holds. The fixture has no deployment, so no session token:
+// the store reads the reader's pair from here.
+let session: string | null = signedIn
+  ? `${follow === 'own' ? ARTICLE.author.id : ME._id}|fixture-session`
+  : null
+paymentsStore.readSession = () => paymentsStore.setSession(session)
+const settleStore = () =>
+  paymentsStore.set({ auth: session ? 'signed-in' : 'signed-out', session })
+const LOADING = { isLoading: true, isAuthenticated: false }
+const authDelay = Number(
+  /^delay-(\d+)$/.exec(params.get('auth') ?? '')?.[1] ?? 0
+)
+let authAnswered = authDelay === 0
+if (authAnswered) settleStore()
+const authListeners = new Set<() => void>()
+if (!authAnswered)
+  setTimeout(() => {
+    authAnswered = true
+    settleStore()
+    authListeners.forEach((listener) => listener())
+  }, authDelay)
+const subscribeAuth = (listener: () => void) => {
+  authListeners.add(listener)
+  return () => {
+    authListeners.delete(listener)
+  }
+}
+export const useConvexAuth = () =>
+  useSyncExternalStore(
+    subscribeAuth,
+    () => (authAnswered ? AUTH : LOADING),
+    () => LOADING
+  )
+
+/**
+ * The reader's supporter number, as the server answers it (or does not):
+ * `?supporter=<n>` that number (a whole one, 1 to 2,000), `none` no number, `error` a refusal, `throw`
+ * a client that throws at once, `slow` no answer until the spec calls
+ * `supporter.answer(n)`. `supporter.calls` is what was asked.
+ */
+const supporterMode = params.get('supporter')
+type Mine = FunctionReturnType<typeof api.supporters.mine>
+const mineOf = (number: number): Mine => {
+  if (!Number.isInteger(number) || number < 1 || number > 2_000)
+    throw new Error(`[fixture] no supporter has the number ${number}`)
+  return { number }
+}
+const supporter = {
+  calls: [] as Array<{ name: string; args: unknown }>,
+  answer: (_number: number) => {},
+}
+Object.assign(window, { supporter })
+const client = {
+  query: (ref: FunctionReference<'query'>, args: unknown): Promise<Mine> => {
+    supporter.calls.push({ name: getFunctionName(ref), args })
+    if (supporterMode === 'throw')
+      throw new Error('[fixture] the client is closed')
+    if (supporterMode === 'error')
+      return Promise.reject(new Error('[fixture] supporters.mine refused'))
+    if (supporterMode === 'slow')
+      return new Promise((resolve) => {
+        supporter.answer = (number) => resolve(mineOf(number))
+      })
+    return Promise.resolve(
+      supporterMode === 'none' ? null : mineOf(Number(supporterMode))
+    )
+  },
+}
+
+// No live Convex client in the read suite, unless a spec asks for supporter
+// numbers: the balance's live source reads this to tell whether one is
+// wired (lib/pocket/liveSource.ts).
+export const useConvex = () => (supporterMode ? client : null)

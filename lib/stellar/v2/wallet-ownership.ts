@@ -76,10 +76,14 @@ async function attempt(
   method: ProofMethod
 ): Promise<VerifyResult> {
   deps.onStep?.('challenge', method)
-  const challenge = await deps.createChallenge({
-    address,
-    origin: deps.origin,
-  })
+  let challenge: WalletChallenge
+  try {
+    challenge = await deps.createChallenge({ address, origin: deps.origin })
+  } catch (error) {
+    // An older session: a refusal with its own words, never a retry.
+    if (isSignInAgain(error)) throw new WalletOwnershipError('SIGN_IN_AGAIN')
+    throw error
+  }
   deps.onStep?.('sign', method)
   let proof: WalletProof
   if (method === 'message') {
@@ -133,6 +137,15 @@ export async function proveWalletOwnership(
   return { address: result.address, verifiedAt: result.verifiedAt, method }
 }
 
+/** The server's code for a session too old to change the address. */
+function isSignInAgain(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { data?: unknown }).data === 'SIGN_IN_AGAIN'
+  )
+}
+
 /** Copy for a refused proof. */
 export function ownershipErrorMessage(reason: string): {
   title: string
@@ -150,11 +163,23 @@ export function ownershipErrorMessage(reason: string): {
         detail:
           'Each Stellar address can be verified on one Quilltip account. Remove it there first, or use another wallet.',
       }
+    case 'ADDRESS_IS_ACCOUNT':
+      return {
+        title: 'Your account already has its address',
+        detail:
+          'Your passkey made a Stellar address for this account. Send money to that address from your wallet instead.',
+      }
     case 'ORIGIN_NOT_ALLOWED':
     case 'ORIGIN_MISMATCH':
       return {
         title: 'This page cannot verify wallets',
         detail: 'Open Quilltip at its usual address and try again.',
+      }
+    case 'SIGN_IN_AGAIN':
+      return {
+        title: 'Sign in again first',
+        detail:
+          'Linking or removing a wallet needs a sign-in from the last ten minutes. Sign out, sign in, then try again. Nothing was linked.',
       }
     case 'RATE_LIMITED':
       return {

@@ -8,15 +8,22 @@
 //   `next experimental-analyze --output`: which source modules each chunk
 //   holds. Used to refuse modules that must load only on demand.
 import { gzipSync } from 'zlib'
+import { FIRST_LOAD_ENTRIES, SURFACE_FIRST_LOAD } from './routes'
+import type { FirstLoadAccount } from './routes/types'
+import { LEGACY_FIRST_LOAD } from './routes/legacy'
 
-/** The routes whose first load is budgeted, as Next.js names them. */
-export const FIRST_LOAD_ROUTES = [
-  '/',
-  '/login',
-  '/articles',
-  '/[username]/[slug]',
-] as const
-export type FirstLoadRoute = (typeof FIRST_LOAD_ROUTES)[number]
+/** Legacy routes still measured: they load the legacy layout's payments
+ * shell, the shell's routes never do. */
+const LEGACY_ROUTES = LEGACY_FIRST_LOAD.filter((entry) =>
+  FIRST_LOAD_ENTRIES.includes(entry)
+).map((entry) => entry.route)
+
+/** The routes whose first load is budgeted, as Next.js names them: the
+ * legacy ones not yet replaced and every package's (scripts/perf/routes). */
+export const FIRST_LOAD_ROUTES: readonly string[] = FIRST_LOAD_ENTRIES.map(
+  (entry) => entry.route
+)
+export type FirstLoadRoute = string
 
 /**
  * Gzip budget for each route's first-load JavaScript, in KB (1024 bytes).
@@ -24,16 +31,18 @@ export type FirstLoadRoute = (typeof FIRST_LOAD_ROUTES)[number]
  * few KB of growth fails; raise a budget in the change that needs it. See
  * docs/performance/page-load.md.
  */
-export const FIRST_LOAD_BUDGET_KB: Record<FirstLoadRoute, number> = {
-  '/': 211, // measured 208.9
-  '/login': 202, // measured 199.4
-  // The two article routes allow one more shared chunk (#451): removing the
-  // v1 payment code made their module bytes smaller (333 B on the article
-  // page), but the bundler split the shared code into one more file, with the
-  // same chunk-group membership. The overage is that file's overhead.
-  '/articles': 217, // measured 216.4
-  '/[username]/[slug]': 220, // measured 219.4
-}
+export const FIRST_LOAD_BUDGET_KB: Record<FirstLoadRoute, number> =
+  Object.fromEntries(
+    FIRST_LOAD_ENTRIES.map((entry) => [entry.route, entry.budgetKb])
+  )
+
+/** The routes whose budget has an account (scripts/perf/routes/types.ts). */
+export const FIRST_LOAD_ACCOUNTS: Record<string, FirstLoadAccount> =
+  Object.fromEntries(
+    SURFACE_FIRST_LOAD.flatMap((entry) =>
+      entry.account ? [[entry.route, entry.account]] : []
+    )
+  )
 
 /**
  * Modules that must never be in the first load of these routes. Wallet, SDK
@@ -44,6 +53,8 @@ export const FIRST_LOAD_BUDGET_KB: Record<FirstLoadRoute, number> = {
 export const FORBIDDEN_FIRST_LOAD_MODULES: {
   label: string
   pattern: RegExp
+  /** Routes that may load these modules (their own page). */
+  allowedOn?: readonly string[]
 }[] = [
   { label: 'Stellar SDK (@stellar/*)', pattern: pkg('@stellar/[^/]+') },
   {
@@ -69,14 +80,68 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     pattern: pkg('(?:@tiptap/[^/]+|prosemirror-[^/]+)'),
   },
   {
+    // The balance's content loads when its sheet or panel opens
+    // (shell/pocket/loadPocket.ts), never with a page.
+    label: 'the balance sheet (components/pocket)',
+    pattern: /\[project\]\/components\/pocket\//,
+    // The balance's own page loads it; it is measured against the
+    // signed-in budget there (scripts/perf/routes/pocket.ts).
+    allowedOn: ['/pocket'],
+  },
+  {
+    // The shell reads the money layer's state (lib/payments/store, types
+    // only besides) and loads its payments shell after hydration
+    // (shell/DeferredPaymentsShell.tsx): no other payments code in a first
+    // load. The legacy layout mounts the payments shell directly.
+    label: 'payments code beyond its store (lib/payments, components/payments)',
+    pattern:
+      /\[project\]\/(?:components\/payments\/|lib\/payments\/(?!(?:store|types)\.ts\b))/,
+    allowedOn: LEGACY_ROUTES,
+  },
+  {
+    // Sheets declared in shell/sheets load when they open.
+    label: 'a lazily loaded sheet (components/<area>/sheets)',
+    pattern: /\[project\]\/components\/[^/]+\/sheets\//,
+  },
+  {
     label: 'v2 payment code (lib/stellar/v2: bindings, wallet kit)',
     pattern: /\[project\]\/lib\/stellar\/v2\//,
+  },
+  {
+    // A newcomer's first tip loads from its press: its sheet and flow, its
+    // store and the tip bar's parts of it, on no page's first load.
+    label: 'the first tip (components/newcomer, its store, the bar parts)',
+    pattern:
+      /\[project\]\/(?:components\/newcomer\/|shell\/(?:firstTip(?:Bar|State|Words)?\.ts|QuietRenewal\.tsx)\b|components\/read\/(?:FirstTip(?:Handoff|View)|firstTipParts)\.tsx\b)/,
+  },
+  {
+    // The tip bar's half of a first tip: the article page only (passed by
+    // components/read/ArticleIsland.tsx), never the writer page's dock.
+    label: "the first tip's kit (components/read/firstTipKit)",
+    pattern: /\[project\]\/components\/read\/firstTipKit\.tsx\b/,
+    allowedOn: ['/[username]/[slug]'],
+  },
+  {
+    // The pages take their function references from lib/convex/api:
+    // `convex/_generated/api` imports `anyApi` from the `convex/server`
+    // entry, which brings schemas, validators and server helpers with it.
+    // The client's own `server/api.js` and its two helpers stay.
+    label: "convex/server's entry (convex/_generated/api: use lib/convex/api)",
+    pattern:
+      /\[project\]\/convex\/_generated\/api\.js\b|node_modules\/(?:\.bun\/[^/]+\/node_modules\/)?convex\/dist\/esm\/server\/(?:index|schema)\.js\b/,
+    // No route is excepted.
   },
 ]
 
 /** Text that marks IndexedDB use in built code; a global name survives minification. */
 export const FORBIDDEN_FIRST_LOAD_TEXT: { label: string; text: string }[] = [
   { label: 'IndexedDB access', text: 'indexedDB' },
+  // Kept in the shared Convex chunk once imported anywhere: read the
+  // client's `connectionState()` instead (hooks/write/passkeyTips.ts).
+  {
+    label: "convex/react's useConvexConnectionState",
+    text: '`useConvexConnectionState`',
+  },
 ]
 
 function pkg(name: string): RegExp {
@@ -178,10 +243,14 @@ export function largestModules(
 }
 
 /** Forbidden modules found, as "label: module path" lines. */
-export function forbiddenModules(modules: Iterable<string>): string[] {
+export function forbiddenModules(
+  modules: Iterable<string>,
+  route?: string
+): string[] {
   const found: string[] = []
   for (const modulePath of modules) {
-    for (const { label, pattern } of FORBIDDEN_FIRST_LOAD_MODULES) {
+    for (const { label, pattern, allowedOn } of FORBIDDEN_FIRST_LOAD_MODULES) {
+      if (route !== undefined && allowedOn?.includes(route)) continue
       if (pattern.test(modulePath)) found.push(`${label}: ${modulePath}`)
     }
   }

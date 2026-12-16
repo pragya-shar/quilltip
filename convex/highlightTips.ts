@@ -7,13 +7,12 @@ import { roundCents } from './lib/authorEarnings'
 import {
   AGGREGATE_LIMIT,
   LIST_LIMIT,
-  SENT_READ_LIMIT,
   clampPageSize,
-  notUnacceptedTabRow,
-  sentPageOptions,
   contractVersionOf,
   countByVersion,
   countsAsPaid,
+  decodedCents,
+  isSettledTabTip,
   ownTipFields,
   paidToExpectedAuthor,
   sumBaseUnitsByToken,
@@ -24,9 +23,9 @@ import { verifiedStellarAddress } from './lib/walletVerification'
 
 /**
  * Aggregate stats for one highlight: paid v1 and v2 tips. Reads at most
- * `AGGREGATE_LIMIT` rows; `complete` is false beyond that. Internal, like
- * `getByArticle`: the totals are amounts, and no screen reads them. Readers
- * see passage counts through `getArticleStats`.
+ * `AGGREGATE_LIMIT` rows; `complete` is false beyond that. Internal, like the
+ * two below: the totals are amounts, which stay private. Readers see that a
+ * passage resonated through `passages` (counts only).
  */
 export const getByHighlight = internalQuery({
   args: {
@@ -53,9 +52,9 @@ export const getByHighlight = internalQuery({
 })
 
 /**
- * An article's paid v1 and v2 passage tips, grouped by highlight, with their
- * amounts. Reads at most `AGGREGATE_LIMIT` rows (newest first). Internal: no
- * screen reads it.
+ * Aggregate highlight groups for an article heatmap: paid v1 and v2 tips,
+ * grouped by highlight. Raw tipper or Stellar data is never returned. Reads at
+ * most `AGGREGATE_LIMIT` rows (newest first).
  */
 export const getByArticle = internalQuery({
   args: {
@@ -83,10 +82,8 @@ export const getByArticle = internalQuery({
  * The caller's highlight tipping history. Intentionally returns rows in every
  * status (v1 PENDING / CONFIRMED / FAILED, v2 PREPARED to EXPIRED) so the
  * tipper sees in-flight and rejected tips — do NOT add a status filter here.
- * The one exception is a tab tip that was never accepted
- * (`notUnacceptedTabRow`, #739), left out inside the indexed scan before the
- * limit: at most `LIST_LIMIT` rows to show and `SENT_READ_LIMIT` rows read.
- * Rows are labelled by `contractVersion`. Use `listMySent` to page.
+ * Rows are labelled by `contractVersion`. At most `LIST_LIMIT` rows; use
+ * `listMySent` to page.
  */
 export const getByTipper = query({
   args: {},
@@ -94,16 +91,11 @@ export const getByTipper = query({
     const tipperId = await getAuthUserId(ctx)
     if (!tipperId) return []
 
-    const { page: tips } = await ctx.db
+    const tips = await ctx.db
       .query('highlightTips')
       .withIndex('by_tipper', (q) => q.eq('tipperId', tipperId))
       .order('desc')
-      .filter(notUnacceptedTabRow)
-      .paginate({
-        cursor: null,
-        numItems: LIST_LIMIT,
-        maximumRowsRead: SENT_READ_LIMIT,
-      })
+      .take(LIST_LIMIT)
     return await Promise.all(
       tips.map(async (tip) => ({
         ...tip,
@@ -114,13 +106,7 @@ export const getByTipper = query({
   },
 })
 
-/**
- * Paginated highlight tipping history of the caller (every status but
- * unaccepted tab tips). A page reads at most `SENT_READ_LIMIT` rows, so it can
- * end at that cap with fewer than `numItems` rows, even none, and `isDone`
- * false. No client pages this list today; a caller that does must keep
- * offering more while `isDone` is false, whatever the length of the last page.
- */
+/** Paginated highlight tipping history of the caller (every status). */
 export const listMySent = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
@@ -130,8 +116,10 @@ export const listMySent = query({
       .query('highlightTips')
       .withIndex('by_tipper', (q) => q.eq('tipperId', tipperId))
       .order('desc')
-      .filter(notUnacceptedTabRow)
-      .paginate(sentPageOptions(args.paginationOpts))
+      .paginate({
+        ...args.paginationOpts,
+        numItems: clampPageSize(args.paginationOpts.numItems),
+      })
     const page = await Promise.all(
       result.page.map(async (tip) => ({
         ...ownTipFields(tip),
@@ -211,19 +199,13 @@ export const listMyReceived = query({
  * Aggregate stats for an article's highlight tips: paid v1 and v2 rows, so the
  * numbers match what the heatmap displays. Reads at most `AGGREGATE_LIMIT`
  * rows; `complete` is false beyond that.
- *
- * Amounts go only to the article's writer, by the server's auth: the totals,
- * `grossBaseUnits` and each top passage's `totalAmountCents`, with the top
- * passages ordered by amount. Everyone else, signed out too, gets counts
- * (`totalTips`, `uniqueTippers`, `byVersion`, each passage's `tipCount`), the
- * amount fields as null, and the top passages ordered by count.
  */
-export const getArticleStats = query({
+export const getArticleStats = internalQuery({
   args: {
     articleId: v.id('articles'),
     sinceMs: v.optional(v.number()),
   },
-  handler: async (ctx, args): Promise<ArticlePassageStats> => {
+  handler: async (ctx, args) => {
     const rows = await ctx.db
       .query('highlightTips')
       .withIndex('by_article', (q) => q.eq('articleId', args.articleId))
@@ -237,78 +219,118 @@ export const getArticleStats = query({
         (tip) => args.sinceMs === undefined || tip.createdAt >= args.sinceMs
       )
 
-    const counts = {
-      totalTips: tips.length,
-      uniqueTippers: new Set(tips.map((tip) => tip.tipperId)).size,
-      byVersion: countByVersion(tips),
-      complete,
-    }
-    const groups = groupByHighlight(tips)
-
-    const article = await ctx.db.get(args.articleId)
-    const isWriter =
-      !!article && (await getAuthUserId(ctx)) === article.authorId
-    if (!isWriter) {
-      // Ties keep the newest passage first (the rows are newest first).
-      const topHighlights = groups
-        .sort((a, b) => b.tipCount - a.tipCount)
-        .slice(0, 10)
-        .map((group) => ({
-          highlightId: group.highlightId,
-          text: group.text,
-          startOffset: group.startOffset,
-          endOffset: group.endOffset,
-          tipCount: group.tipCount,
-          totalAmountCents: null,
-          grossBaseUnits: null,
-        }))
-      return {
-        ...counts,
-        totalAmountCents: null,
-        totalAmountUsd: null,
-        grossBaseUnits: null,
-        topHighlights,
-      }
-    }
-
     const totalAmountCents = roundCents(
       tips.reduce((sum, tip) => sum + tip.amountCents, 0)
     )
-    const topHighlights = groups
+    const topHighlights = groupByHighlight(tips)
       .sort((a, b) => b.totalAmountCents - a.totalAmountCents)
       .slice(0, 10)
+
     return {
-      ...counts,
+      totalTips: tips.length,
       totalAmountCents,
       totalAmountUsd: totalAmountCents / 100,
-      grossBaseUnits: sumBaseUnitsByToken(tips),
+      uniqueTippers: new Set(tips.map((tip) => tip.tipperId)).size,
       topHighlights,
+      byVersion: countByVersion(tips),
+      grossBaseUnits: sumBaseUnitsByToken(tips),
+      complete,
     }
   },
 })
 
-/** One top passage of `getArticleStats`; amounts are null for readers. */
-export type PassageStats = {
-  highlightId: string
-  text: string
-  startOffset: number
-  endOffset: number
-  tipCount: number
-  totalAmountCents: number | null
-  grossBaseUnits: Record<string, string> | null
+const HOUR_MS = 60 * 60 * 1_000
+const HOURS_IN_DAY = 24
+// Keep room for the article, author and last row the pagination limit crosses.
+const PASSAGE_STATS_BYTES = 8 * 1024 * 1024
+
+function paidPassageMatches(tip: Doc<'highlightTips'>): boolean {
+  if (contractVersionOf(tip) === 'v1' || isSettledTabTip(tip)) return true
+  const paidKey = tip.onChainHighlightKey
+  if (paidKey === undefined) return tip.status === 'CONFIRMED'
+  return paidKey !== null && paidKey === tip.chainHighlightKey
 }
 
-/** `getArticleStats`: counts for everyone, amounts for the writer only. */
-export type ArticlePassageStats = {
-  totalTips: number
-  uniqueTippers: number
-  byVersion: { v1: number; v2: number }
-  complete: boolean
-  totalAmountCents: number | null
-  totalAmountUsd: number | null
-  grossBaseUnits: Record<string, string> | null
-  topHighlights: PassageStats[]
-}
+/** Ranked tips paid to the caller on one of their published articles. */
+export const getOwnArticlePassageStats = query({
+  args: {
+    articleId: v.id('articles'),
+    window: v.union(v.literal('all'), v.literal('7d'), v.literal('30d')),
+    asOfHour: v.number(),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({
+      complete: v.boolean(),
+      totalTips: v.number(),
+      uniqueTippers: v.number(),
+      totalAmountCents: v.number(),
+      topHighlights: v.array(
+        v.object({
+          highlightId: v.string(),
+          text: v.string(),
+          startOffset: v.number(),
+          endOffset: v.number(),
+          tipCount: v.number(),
+          totalAmountCents: v.number(),
+        })
+      ),
+    })
+  ),
+  handler: async (ctx, { articleId, window, asOfHour }) => {
+    const caller = await getAuthUserId(ctx)
+    if (!caller) return null
+    const article = await ctx.db.get(articleId)
+    if (!article?.published || article.authorId !== caller) return null
+    const author = await ctx.db.get(caller)
+    if (!author) return null
+    const address = verifiedStellarAddress(author)
+    if (!Number.isSafeInteger(asOfHour) || asOfHour < 0) return null
+    const batch = await ctx.db
+      .query('highlightTips')
+      .withIndex('by_article', (q) => q.eq('articleId', articleId))
+      .order('desc')
+      .paginate({
+        cursor: null,
+        numItems: AGGREGATE_LIMIT + 1,
+        maximumRowsRead: AGGREGATE_LIMIT + 1,
+        maximumBytesRead: PASSAGE_STATS_BYTES,
+      })
+    // The client hour refreshes the subscription. The date range is derived
+    // from the server clock so a caller cannot move the window.
+    const since =
+      window === 'all'
+        ? 0
+        : (Math.floor(Date.now() / HOUR_MS) -
+            (window === '7d' ? 7 : 30) * HOURS_IN_DAY) *
+          HOUR_MS
+    const tips = batch.page
+      .slice(0, AGGREGATE_LIMIT)
+      .filter(
+        (tip) =>
+          tip.authorId === caller &&
+          tip.createdAt >= since &&
+          paidToExpectedAuthor(tip, address) &&
+          paidPassageMatches(tip)
+      )
+    const topHighlights = groupByHighlight(tips, decodedCents)
+      .sort((a, b) => b.totalAmountCents - a.totalAmountCents)
+      .slice(0, 10)
+      .map(({ grossBaseUnits: _, ...passage }) => passage)
+    return {
+      complete:
+        batch.isDone &&
+        batch.page.length <= AGGREGATE_LIMIT &&
+        batch.pageStatus !== 'SplitRequired',
+      totalTips: tips.length,
+      uniqueTippers: new Set(tips.map((tip) => tip.tipperId)).size,
+      totalAmountCents: roundCents(
+        tips.reduce((sum, tip) => sum + decodedCents(tip), 0)
+      ),
+      topHighlights,
+    }
+  },
+})
 
 type HighlightGroup = {
   highlightId: string
@@ -320,7 +342,10 @@ type HighlightGroup = {
   grossBaseUnits: Record<string, string>
 }
 
-function groupByHighlight(tips: Doc<'highlightTips'>[]): HighlightGroup[] {
+function groupByHighlight(
+  tips: Doc<'highlightTips'>[],
+  cents: (tip: Doc<'highlightTips'>) => number = (tip) => tip.amountCents
+): HighlightGroup[] {
   const groups = new Map<
     string,
     { group: HighlightGroup; rows: Doc<'highlightTips'>[] }
@@ -343,7 +368,7 @@ function groupByHighlight(tips: Doc<'highlightTips'>[]): HighlightGroup[] {
       groups.set(tip.highlightId, entry)
     }
     entry.group.totalAmountCents = roundCents(
-      entry.group.totalAmountCents + tip.amountCents
+      entry.group.totalAmountCents + cents(tip)
     )
     entry.group.tipCount += 1
     entry.rows.push(tip)

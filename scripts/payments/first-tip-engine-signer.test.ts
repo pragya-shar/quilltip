@@ -1,0 +1,264 @@
+// @vitest-environment happy-dom
+/**
+ * A handed first tip through the real `PaymentsEngine` and the real balance
+ * signer together, with a stand-in tab server: the bar's controller sends
+ * the tip with the price its press was made at (`tip({ pressPriceUsd })`),
+ * the engine writes that price on the tip's entry, and the signer judges the
+ * signature against it. The price three times over since the press: refused
+ * before anything is signed, nothing moves. A small move inside the press's
+ * bounds: signed and accepted.
+ */
+import 'fake-indexeddb/auto'
+import { IDBFactory } from 'fake-indexeddb'
+import { act, createElement as h } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { getFunctionName } from 'convex/server'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Id } from '../../convex/_generated/dataModel'
+import {
+  PaymentsEngine,
+  forgetEngineMemory,
+} from '../../components/payments/PaymentsEngine'
+import { paymentsStore } from '../../lib/payments/store'
+import { centsToBaseUnits } from '../../lib/payments/money'
+import type { TipController, TipTarget } from '../../lib/payments/types'
+import { createSessionKeyStore } from '../../lib/stellar/v2/tab'
+import { articleId, articleRef } from '../../lib/stellar/v2/ids'
+import { bytesToHex } from '../../lib/stellar/v2/tab/bytes'
+import {
+  FakeTabServer,
+  PASSPHRASE,
+  READER,
+  SCOPE,
+  TAB,
+  WRITER_G,
+} from '../tab/helpers'
+import { tokenNames } from './sessionToken'
+import { installWebLocks } from '../browser/webLocks'
+import { freshWebLocks } from './freshLocks'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+installWebLocks()
+
+// The testnet native token: the build's token with no override.
+const TOKEN = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC'
+/** XLM's price in USD when the reader pressed. */
+const PRESSED = 0.121279
+const ARTICLE = 'jh7777s11fpgcd26ntb8fzy45s8k1jkb' as Id<'articles'>
+
+const world = vi.hoisted(() => ({
+  user: 'reader-1',
+  /** XLM's price in USD now: the session's, and the server's prepare. */
+  priceNow: 0,
+  publicKey: '',
+  server: null as unknown as {
+    prepare: (input: {
+      keyId: number
+      amount: bigint
+      writer: string
+      articleId: string
+    }) => unknown
+    submit: (args: unknown) => unknown
+  },
+  calls: { prepare: 0, submit: 0 },
+  /** The receipt's article, as Core derives it for the page's writer. */
+  article: '',
+  writer: '',
+}))
+
+const session = () => ({
+  userId: world.user,
+  sessionId: `session-${world.user}`,
+  accountAddress: READER,
+  network: 'testnet',
+  wallet: { address: READER, verifiedAt: 1 },
+  prices: [{ token: 'xlm', usd: world.priceNow, at: Date.now() }],
+  ledger: { sequence: 100, closedAt: Date.now() },
+  settlement: { enabled: true, expectedWithinMs: 75_000 },
+  status: 'open',
+  tokens: [
+    {
+      token: 'xlm',
+      contractId: TOKEN,
+      confirmed: '2000000000',
+      outstanding: '0',
+      available: '2000000000',
+      availableCents: 2500,
+    },
+  ],
+  availableCents: 2500,
+  pendingCents: 0,
+  limits: {
+    perTipCents: 500,
+    dailyCents: 500,
+    acceptedDay: '2026-12-01',
+    acceptedTodayCents: 0,
+    minTipCents: 10,
+    quickTipMaxCents: 500,
+    defaultTipCents: 100,
+  },
+  devices: [
+    {
+      keyId: 1,
+      publicKey: world.publicKey,
+      granted: true,
+      revoked: false,
+      validUntilLedger: 1_000_000,
+    },
+  ],
+  recentRequestIds: [],
+  onChain: true,
+})
+
+let cachedSession: unknown = null
+// Stable answers, as Convex gives: the same object until the data changes.
+const stable = vi.hoisted(() => ({
+  auth: { isAuthenticated: true, isLoading: false },
+  accepted: [] as string[],
+  context: { tippable: true, reason: null, ownArticle: false },
+  page: { results: [], status: 'Exhausted', loadMore: () => {} },
+}))
+vi.mock('convex/react', () => ({
+  useConvexAuth: () => stable.auth,
+  useQuery: (fn: unknown, args: unknown) => {
+    if (args === 'skip') return undefined
+    const name = getFunctionName(fn as never)
+    if (name === 'balance:session') return cachedSession
+    if (name === 'balance:acceptedRequests') return stable.accepted
+    if (name === 'balance:tipContext') return stable.context
+    return undefined
+  },
+  usePaginatedQuery: () => stable.page,
+  useMutation: (fn: unknown) => {
+    const name = getFunctionName(fn as never)
+    if (name === 'tabs:prepareTip')
+      return async (args: { amountCents: number; keyId: number }) => {
+        world.calls.prepare += 1
+        // The server prices the tip at its price now.
+        return world.server.prepare({
+          keyId: args.keyId,
+          amount: centsToBaseUnits(args.amountCents, world.priceNow),
+          writer: world.writer,
+          articleId: world.article,
+        })
+      }
+    if (name === 'tabs:submitTip')
+      return async (args: unknown) => {
+        world.calls.submit += 1
+        return world.server.submit(args)
+      }
+    return async () => {
+      throw new Error(`not used here: ${name}`)
+    }
+  },
+}))
+
+const line: TipTarget = {
+  kind: 'passage',
+  articleId: ARTICLE,
+  passage: { text: 'Line A', startOffset: 0, endOffset: 6 },
+}
+const meta = {
+  articleTitle: 'An article',
+  writerName: 'A writer',
+  href: null,
+  payTo: WRITER_G,
+}
+
+let root: Root | null = null
+let detach: (() => void) | null = null
+let users = 0
+
+beforeEach(async () => {
+  globalThis.indexedDB = new IDBFactory()
+  vi.stubEnv('NEXT_PUBLIC_TAB_CONTRACT_ID', TAB)
+  vi.stubEnv('NEXT_PUBLIC_NETWORK_PASSPHRASE', PASSPHRASE)
+  vi.stubEnv('NEXT_PUBLIC_TOKEN_CONTRACT_ID', '')
+  window.localStorage.clear()
+  world.user = `reader-${++users}`
+  world.calls = { prepare: 0, submit: 0 }
+  world.writer = WRITER_G
+  world.article = bytesToHex(articleId(WRITER_G, articleRef(ARTICLE)))
+  // This browser's practice key, which the server lists as key 1.
+  const key = await createSessionKeyStore().generate(SCOPE)
+  world.publicKey = key.info.publicKey
+  world.server = new FakeTabServer(
+    new Map([[1, key.info.publicKey]])
+  ) as unknown as typeof world.server
+})
+
+afterEach(async () => {
+  forgetEngineMemory()
+  freshWebLocks()
+  await act(async () => root?.unmount())
+  root = null
+  for (const id of Object.keys(paymentsStore.get().registrations))
+    paymentsStore.unregister(id)
+  paymentsStore.setAuth('loading')
+  paymentsStore.setSession(null)
+  detach?.()
+  detach = null
+  window.localStorage.clear()
+  vi.unstubAllEnvs()
+  document.body.innerHTML = ''
+})
+
+async function handFirstTip(priceNow: number): Promise<TipController> {
+  world.priceNow = priceNow
+  cachedSession = session()
+  detach = paymentsStore.attachShell()
+  tokenNames(`${world.user}|session-${world.user}`)
+  paymentsStore.setAuth('signed-in')
+  paymentsStore.register('control', { target: line, meta })
+  const el = document.createElement('div')
+  document.body.append(el)
+  root = createRoot(el)
+  await act(async () => root!.render(h(PaymentsEngine)))
+  await vi.waitFor(
+    () => {
+      const tip = paymentsStore.get().tips.control
+      expect({ ready: tip?.ready, unavailable: tip?.unavailable }).toEqual({
+        ready: true,
+        unavailable: null,
+      })
+    },
+    { timeout: 5000 }
+  )
+  const tip = paymentsStore.get().tips.control!
+  // The hand-off sends with the price of the press that started its run.
+  await act(async () => tip.tip({ pressPriceUsd: PRESSED }))
+  return tip
+}
+
+const phaseOf = () => paymentsStore.get().tips.control?.state
+
+describe('a handed first tip, through the engine and the real signer', () => {
+  it('the price three times over since the press: refused before signing, nothing submitted or moved', async () => {
+    await handFirstTip(PRESSED * 3)
+    await vi.waitFor(() => expect(phaseOf()?.phase).toBe('failed'), {
+      timeout: 5000,
+    })
+    const state = phaseOf() as { phase: 'failed'; code: string }
+    expect({
+      code: state.code,
+      submitted: world.calls.submit,
+    }).toMatchObject({
+      code: expect.stringMatching(
+        /^STOPPED_(price_out_of_bounds|below_limit)$/
+      ),
+      submitted: 0,
+    })
+  })
+
+  it('a small move inside the bounds: signed, submitted and accepted', async () => {
+    await handFirstTip(PRESSED * 1.05)
+    await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
+      timeout: 5000,
+    })
+    expect({
+      prepared: world.calls.prepare,
+      submitted: world.calls.submit,
+    }).toEqual({ prepared: 1, submitted: 1 })
+  })
+})
