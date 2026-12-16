@@ -133,6 +133,7 @@ export default function FirstTipHandoff({
       // False when the store let it go, or an earlier run took it.
       if (!firstTip.handed(id)) return
       sent.current = { id, note: note ?? null }
+      performance.mark('qt:first-tip:handed')
       onHanded()
       // At the press's price: a price that moved while the account opened
       // is refused by the signer, never signed at the new price.
@@ -157,6 +158,7 @@ export default function FirstTipHandoff({
     // account stays ready, and the next press is an ordinary one.
     if (refused && priceStopped) firstTip.notSigned(handed.id)
     else firstTip.settled(handed.id)
+    if (phase === 'sent') performance.mark('qt:first-tip:sent')
     if (phase === 'sent' && handed.note) onSaid(handed.note)
     sent.current = null
     // `onSaid` sets the bar's sentence.
