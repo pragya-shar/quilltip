@@ -121,5 +121,9 @@ export function usePasskeyAuth(
     return started.finally(() => setPending(false))
   }, [loader])
 
-  return { run, pending, state }
+  /** Closes the system sheet of the run under way, which then ends
+   * `cancelled`; false once the device has answered. */
+  const cancel = useCallback(() => loader?.cancel() ?? false, [loader])
+
+  return { run, cancel, pending, state }
 }

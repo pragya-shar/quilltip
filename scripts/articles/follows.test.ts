@@ -261,6 +261,7 @@ describe('followedNew', () => {
       title: 'Title second',
       href: '/tomas/second',
       publishedAt: 20,
+      newest: true,
       writer: { name: 'Tomás Reyes', username: 'tomas' },
     })
     await follow(w, reader, w.otherWriter)
@@ -275,10 +276,43 @@ describe('followedNew', () => {
     expect((await followedNew(w, reader, [w.otherArticle]))?.articleId).toBe(
       w.articles[1]
     )
-    // A writer's newest article opened: that writer has nothing new.
+    // That writer's newest article opened: their next one, said not newest.
     expect(
       await followedNew(w, reader, [w.otherArticle, w.articles[1]!])
-    ).toBeNull()
+    ).toMatchObject({ articleId: w.articles[0], newest: false })
+  })
+
+  test('everything opened: the last follow’s newest article, with the time of the follow', async () => {
+    const w = await loopWorld(1)
+    const reader = w.readers[0]!
+    await followAll(w, reader, [w.writer, w.otherWriter])
+    const all = [w.otherArticle, ...w.articles]
+    expect(await followedNew(w, reader, all)).toMatchObject({
+      articleId: w.articles[1],
+      newest: true,
+      followedAt: 1_000,
+    })
+    // An unopened article by anyone followed comes before it, with no time.
+    const answer = await followedNew(w, reader, w.articles)
+    expect(answer?.articleId).toBe(w.otherArticle)
+    expect(answer).not.toHaveProperty('followedAt')
+  })
+
+  test('looks at the 3 newest of a writer for one not opened', async () => {
+    const w = await loopWorld(1)
+    const reader = w.readers[0]!
+    await follow(w, reader, w.writer)
+    const newer = [
+      await article(w, w.writer, 'third', { published: true, publishedAt: 30 }),
+      await article(w, w.writer, 'fourth', {
+        published: true,
+        publishedAt: 40,
+      }),
+    ]
+    expect((await followedNew(w, reader, newer))?.articleId).toBe(w.articles[1])
+    expect(
+      await followedNew(w, reader, [...newer, w.articles[1]!])
+    ).toMatchObject({ articleId: newer[1], followedAt: expect.any(Number) })
   })
 
   test('never an unpublished article', async () => {

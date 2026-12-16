@@ -59,6 +59,11 @@ if (params.get('cold')) {
       }
     },
     notePress: async () => 0.1,
+    // Up until the spec answers it.
+    passkeyPrompt: {
+      open: () => answer !== null,
+      cancel: () => passkey.stop('cancelled'),
+    },
     createPasskey: () => {
       passkey.asked += 1
       passkey.inTap.push(tapping)

@@ -7,11 +7,14 @@ import { deskTipsWords } from '@/lib/drafts/deskTips'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
 
-function publishedOn(at: number): string {
+/** The day it went live, in UTC as the article itself says it
+ * (`publishedLabel`), so both name the same day in every time zone. */
+export function publishedOn(at: number): string {
   return new Date(at).toLocaleDateString('en-GB', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone: 'UTC',
   })
 }
 

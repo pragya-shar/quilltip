@@ -108,6 +108,9 @@ export function keepReady(
   }
 }
 
+/** A press here whose passkey is asked for now, until that ends. */
+let underWay = false
+
 /** The press on a chosen line whose passkey request is ready, from its tap:
  * the system's sheet at once (`FirstTipBar.now`). False: not ready. */
 export function pressReady(
@@ -120,16 +123,24 @@ export function pressReady(
   if (!passage || asked.unasked) return false
   const { tip } = prepareReadSignIn(asked)
   if (!tip) return false
+  // A double tap, or a held Enter: the same press. No sheet comes over the
+  // passkey, unless nobody answers it (`Flow.pressNow`).
+  if (underWay) {
+    ready.current?.press(tip, { done: () => {} })
+    return true
+  }
   let release = () => {}
   const taken = ready.current?.press(tip, {
     articleTitle: asked.article.title,
     ...(passage.anchor ? { anchor: passage.anchor } : {}),
     done: () => {
+      underWay = false
       release()
       setAsking(false)
     },
   })
   if (!taken) return false
+  underWay = true
   pressedOn(passage)
   release = hold()
   setAsking(true)

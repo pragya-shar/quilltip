@@ -43,6 +43,17 @@ const withBundleAnalyzer = bundleAnalyzer({
   openAnalyzer: false,
 })
 
+/** A link preview card loads Next's image renderer through Node. */
+const CARD_FILES = [
+  './node_modules/next/og.js',
+  './node_modules/next/dist/server/og/image-response.js',
+  './node_modules/next/dist/compiled/@vercel/og/index.node.js',
+  './node_modules/next/dist/compiled/@vercel/og/resvg.wasm',
+  './node_modules/next/dist/compiled/@vercel/og/yoga.wasm',
+  './node_modules/next/dist/compiled/@vercel/og/Geist-Regular.ttf',
+  './node_modules/next/dist/compiled/@vercel/og/package.json',
+]
+
 const nextConfig: NextConfig = {
   agentRules: false,
   // Two root layouts: the application shell, app/(app), and the pages it
@@ -96,16 +107,8 @@ const nextConfig: NextConfig = {
     '/shelf': [
       '.next/server/app/(app)/(public)/[[]username]/[[]slug]/page_client-reference-manifest.js',
     ],
-    // The card loads Next's image renderer through Node.
-    '/p/*/card': [
-      './node_modules/next/og.js',
-      './node_modules/next/dist/server/og/image-response.js',
-      './node_modules/next/dist/compiled/@vercel/og/index.node.js',
-      './node_modules/next/dist/compiled/@vercel/og/resvg.wasm',
-      './node_modules/next/dist/compiled/@vercel/og/yoga.wasm',
-      './node_modules/next/dist/compiled/@vercel/og/Geist-Regular.ttf',
-      './node_modules/next/dist/compiled/@vercel/og/package.json',
-    ],
+    '/p/*/card': CARD_FILES,
+    '/*/*/card': CARD_FILES,
   },
   htmlLimitedBots: /.*/,
   // Playwright's default base URL is http://127.0.0.1:3100. `next dev` serves

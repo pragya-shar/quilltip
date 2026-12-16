@@ -10,6 +10,7 @@ import {
   passkeyTipsView,
   type PasskeyStage,
 } from '@/lib/drafts/passkeyTips'
+import { PASSKEY_HINT_MS } from '@/lib/passkey/promptWait'
 import {
   useTurnOnTips,
   useWriterPasskeyAvailability,
@@ -91,6 +92,17 @@ export function PasskeyTips({
     const timer = setTimeout(() => setLate(true), OFFLINE_AFTER_MS)
     return () => clearTimeout(timer)
   }, [waiting])
+  // The passkey prompt, open past PASSKEY_HINT_MS with no answer.
+  const approving = tips.state === 'approving'
+  const [unanswered, setUnanswered] = useState(false)
+  useEffect(() => {
+    if (!approving) return
+    const timer = setTimeout(() => setUnanswered(true), PASSKEY_HINT_MS)
+    return () => {
+      clearTimeout(timer)
+      setUnanswered(false)
+    }
+  }, [approving])
   const [retryRefused, setRetryRefused] = useState(false)
   const [retrying, setRetrying] = useState(false)
 
@@ -107,6 +119,7 @@ export function PasskeyTips({
     offline: waiting && late && !tips.connected,
     recorded,
     cancelled,
+    unanswered,
   })
   if (!view || view.words === null) return null
   const foot = passkeyTipsFoot(view)
@@ -118,6 +131,9 @@ export function PasskeyTips({
       case 'turn-on':
         // From the tap, synchronously: the prompt needs nothing awaited.
         if (!action.waits) tips.run()
+        return
+      case 'cancel':
+        tips.cancel()
         return
       case 'retry':
         tips.retry()

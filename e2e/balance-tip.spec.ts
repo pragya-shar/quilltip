@@ -321,8 +321,10 @@ test.describe('passage tip from the balance', () => {
     await open(page, 'balance', 'reader-slow', run)
     const rows = page.getByTestId('activity-row')
     await expect(rows).toHaveCount(1)
-    await expect(rows.first()).toContainText(/Sending|Sent/)
-    await expect(rows.first()).toContainText('Sent', { timeout: 15_000 })
+    await expect(rows.first()).toContainText(/Sending|On its way/)
+    await expect(rows.first()).toContainText('On its way', {
+      timeout: 15_000,
+    })
     const state = await backend(page)
     expect(state.receipts).toHaveLength(1)
     // Reopen in a new page with the same storage: still once.
@@ -358,7 +360,7 @@ test.describe('passage tip from the balance', () => {
     await page.reload()
     await expect(page.getByTestId('activity-row')).toHaveCount(1)
     await expect(page.getByTestId('activity-row').first()).toContainText(
-      'Sent',
+      'On its way',
       {
         timeout: 15_000,
       }
@@ -413,9 +415,7 @@ test.describe('balance screen', () => {
           page.getByText('Did not complete', { exact: true })
         ).toBeVisible()
         await expect(page.getByText('Waiting for balance')).toBeVisible()
-        await expect(
-          page.getByText('Added to earnings', { exact: true })
-        ).toBeVisible()
+        await expect(page.getByText('Arrived', { exact: true })).toBeVisible()
         await page
           .getByTestId('activity-row')
           .nth(1)
@@ -586,9 +586,9 @@ test.describe('earnings rows and their total', () => {
       '$0.50',
     ])
     await expect(rows.locator('.qt-status')).toHaveText([
-      'Added to earnings',
-      'Added to earnings',
-      'Added to earnings',
+      'Arrived',
+      'Arrived',
+      'Arrived',
     ])
     for (let i = 0; i < 3; i++) await rows.nth(i).getByRole('button').click()
     await expect(rows.getByTestId('row-share')).toHaveText([
@@ -617,7 +617,7 @@ test.describe('earnings rows and their total', () => {
   test('the reader sees the same states in their words', async ({ page }) => {
     await open(page, 'balance', 'reader-history')
     const rows = page.getByTestId('activity-row')
-    await expect(rows.getByText('Added to earnings')).toHaveCount(1)
+    await expect(rows.getByText('Arrived')).toHaveCount(1)
     await expect(rows.getByText(/^Paid$/)).toHaveCount(0)
   })
 })

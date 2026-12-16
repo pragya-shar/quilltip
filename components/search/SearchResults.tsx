@@ -2,6 +2,7 @@ import { directionOf } from '@/lib/text/direction'
 import { AppLink } from '@/system/components/AppLink'
 import { Avatar } from '@/system/components/Avatar'
 import { Heading } from '@/system/components/Heading'
+import { MetaDot } from '@/system/components/MetaDot'
 import type { SearchFound } from './types'
 
 /**
@@ -110,8 +111,7 @@ export function SearchResults({ q, found }: { q: string; found: SearchFound }) {
                   <Avatar name={result.writer.name} size={24} decorative />
                   <span className="qt-search__by">
                     <bdi>{result.writer.name}</bdi>
-                    <span aria-hidden="true"> · </span>
-                    <span className="qt-visually-hidden">, </span>
+                    <MetaDot />
                     {result.readMinutes} min
                   </span>
                   {/* The article, as on Today: its box covers the row, so a

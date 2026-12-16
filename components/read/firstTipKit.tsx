@@ -229,9 +229,7 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
     giftUnasked,
     ...(parts ? parts.barParts(newcomer, setNewcomer, held, arming) : NONE),
     hold,
-    // Pressed again while the passkey is asked for: the same press.
     now: (asked, passage, opener) =>
-      asking ||
       !!parts?.pressReady(ready, asked, passage, () => hold(opener), setAsking),
     open(intent, passage, title, toSignIn, release, signedIn) {
       // Answered once: by the sheet, or by sign-in when the first tip's

@@ -200,6 +200,23 @@ test('a double tap is one press: no sheet comes over the passkey', async ({
   expect((await passkey(page)).asked).toBe(1)
 })
 
+test('a passkey nobody answers: the sheet comes with where to look and a way out', async ({
+  page,
+}, info) => {
+  await cold(page, info.testId)
+  await tip(page).tap()
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  const sheet = page.getByRole('dialog')
+  await expect(sheet).toContainText('Look for a passkey prompt', {
+    timeout: 10_000,
+  })
+  await sheet.getByRole('button', { name: 'Cancel' }).tap()
+  await expect(
+    sheet.getByRole('button', { name: 'Create a passkey and tip $1' })
+  ).toBeVisible()
+  await expect(tip(page)).not.toHaveAttribute('aria-busy')
+})
+
 test('after a double tap and a closed passkey, the next tip is the one its button names', async ({
   page,
 }, info) => {

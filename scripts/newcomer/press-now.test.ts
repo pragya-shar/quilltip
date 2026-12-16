@@ -11,6 +11,7 @@ import {
   PREPARED_MAX_MS,
   type TipIntent,
 } from '@/components/newcomer/flow'
+import { PASSKEY_HINT_MS } from '@/lib/passkey/promptWait'
 import {
   NewcomerError,
   type CreatedPasskey,
@@ -137,8 +138,62 @@ describe('a press that is ready', () => {
   it('a second press while the passkey sheet is up asks for no second one', async () => {
     const s = await armed()
     s.flow.pressNow(ONE)
-    expect(s.flow.pressNow(ONE)).toBe(false)
+    expect(s.flow.pressNow(tipOf(500))).toBe(true)
     expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+    expect(s.ui.open).not.toHaveBeenCalled()
+    s.passkey().made({ passkey: 'made' })
+    await tick()
+    expect(firstTip.get()).toMatchObject({ amount: { cents: 100 } })
+  })
+})
+
+describe('a passkey nobody answers', () => {
+  const unanswered = async () => {
+    let open = true
+    const s = await armed(
+      {},
+      { passkeyPrompt: { open: () => open, cancel: vi.fn() } }
+    )
+    s.flow.pressNow(ONE, { articleTitle: 'The Ledger' })
+    return { ...s, answered: () => void (open = false) }
+  }
+
+  it('opens the sheet for the same tip, with where to look and the way out', async () => {
+    const s = await unanswered()
+    expect(s.ui.open).not.toHaveBeenCalled()
+    s.runTimer(PASSKEY_HINT_MS)
+    expect(s.ui.open).toHaveBeenCalledExactlyOnceWith(ONE)
+    s.flow.open(ONE)
+    expect(s.flow.get()).toEqual({
+      name: 'prompting',
+      slow: 'device',
+      again: true,
+    })
+    // Closed by the reader while the passkey still waits: a press has it back.
+    s.ui.close()
+    s.flow.dismiss()
+    expect(s.flow.pressNow(ONE)).toBe(true)
+    expect(s.ui.open).toHaveBeenCalledTimes(2)
+    // "Cancel" there ends the passkey; the open sheet says so.
+    s.flow.cancelPrompt()
+    s.passkey().stopped(new NewcomerError('cancelled'))
+    await tick()
+    expect(s.ui.open).toHaveBeenCalledTimes(2)
+    expect(s.flow.get()).toEqual({ name: 'start', note: 'cancelled' })
+    s.flow.create()
+    s.passkey().made({ passkey: 'made' })
+    await tick()
+    expect(firstTip.get()).toMatchObject({
+      amount: { cents: 100 },
+      about: { title: 'The Ledger' },
+    })
+  })
+
+  it('answered, and only the server is slow: no sheet', async () => {
+    const s = await unanswered()
+    s.answered()
+    s.runTimer(PASSKEY_HINT_MS)
+    expect(s.ui.open).not.toHaveBeenCalled()
   })
 })
 

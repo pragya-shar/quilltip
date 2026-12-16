@@ -565,3 +565,33 @@ test('an unavailable encoder keeps Share usable and retries on the next open', a
   await expect(code(page)).toBeVisible()
   expect(encoderLoads).toBe(beforeReopen + 1)
 })
+
+for (const width of [390, 320])
+  test(`Follow has its place from the first paint at ${width}, and asks a signed-out reader to sign in`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto(path)
+    const slot = page.locator('.qt-writer__action')
+    const first = (await slot.boundingBox())!
+    const follow = page.getByRole('button', { name: `Follow ${name}` })
+    await expect(follow).toBeVisible()
+    // Same place and height, so nothing under it moves.
+    const { y, height } = (await slot.boundingBox())!
+    expect({ y, height }).toEqual({ y: first.y, height: first.height })
+    expect((await follow.boundingBox())!.height).toBeGreaterThanOrEqual(43.5)
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth
+      )
+    ).toBeLessThanOrEqual(0)
+    await follow.click()
+    await expect(page.getByRole('dialog')).toBeVisible()
+    // Nothing is followed by the press alone.
+    await expect(page).toHaveURL(new RegExp(`${path}$`))
+    await expect(
+      page.getByRole('button', { name: /^Following/, includeHidden: true })
+    ).toHaveCount(0)
+  })

@@ -2,8 +2,9 @@ import type { ActivityStatus } from '@/system/components/ActivityRow'
 import type { ActivityItem } from '@/lib/pocket/types'
 
 /**
- * The Pocket's words. Second person, plain, no jargon. A tip is final once
- * the server accepted it; "On its way" means accepted and not yet arrived.
+ * The Pocket's words. Second person, plain, no jargon. One word for one
+ * state: "On its way" means accepted and not yet arrived, "Arrived" means it
+ * reached the writer.
  * "You were not charged" is said only when nothing of the tip was paid.
  */
 
@@ -60,23 +61,21 @@ export function rowWords(item: ActivityItem): RowWords {
             status: 'pending',
             short: 'On its way, slower than usual',
             long: reader
-              ? 'Sent and final. It is taking longer than usual to reach the writer, and stays on its way until it does.'
-              : 'Accepted. It is taking longer than usual to arrive, and stays on its way until it does.',
+              ? 'It is taking longer than usual to reach the writer, and stays on its way until it does.'
+              : 'It is taking longer than usual to arrive, and stays on its way until it does.',
           }
         : {
             status: 'pending',
             short: 'On its way',
             long: reader
-              ? 'Sent and final. It is on its way to the writer.'
-              : 'Accepted and on its way to your earnings.',
+              ? 'It is on its way to the writer.'
+              : 'It is on its way to your earnings.',
           }
     case 'on-chain':
       return {
         status: 'done',
         short: '',
-        long: reader
-          ? 'Sent and final. It reached the writer.'
-          : 'Arrived in your earnings.',
+        long: reader ? 'It reached the writer.' : 'Arrived in your earnings.',
       }
     case 'not-paid': {
       const waiting = item.reason === 'shortfall'

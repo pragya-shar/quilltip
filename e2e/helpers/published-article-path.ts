@@ -23,7 +23,7 @@ export async function publishedArticlePath(page: Page): Promise<string | null> {
   if (await empty.isVisible()) return null
 
   await expect(articleLink).toBeVisible()
-  // Today's Read more carries the paragraph to continue at (`#s-7-0`).
+  // A link can name a place in the article.
   const href = (await articleLink.getAttribute('href'))?.split('#')[0] ?? null
   expect(href, 'Published article must link to a local reader route').toMatch(
     /^\/[^/?#]+\/[^/?#]+\/?$/

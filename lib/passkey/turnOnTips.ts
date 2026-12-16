@@ -145,6 +145,9 @@ export type TurnOnTips = {
   show(article: TipsArticle | null): void
   /** From the tap itself. Does nothing unless the state is 'ready'. */
   run(): void
+  /** Closes a passkey sheet nobody answered; the request stays held for one
+   * more press. Does nothing once the passkey answered. */
+  cancel(): void
   /** A press: prepares the article on screen, from 'idle' or after a
    * refusal, a failure, a change, a request that ran out of time or a
    * limit. Nothing else prepares. */
@@ -600,6 +603,8 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
       set('changed')
     },
     run: () => run(),
+    // The approval ends as one the person closed (PASSKEY_CANCELLED).
+    cancel: () => sheet?.abort(),
     retry() {
       if (disposed) return
       // 'changed': the page shows the article live, so a new check is

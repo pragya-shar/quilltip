@@ -294,6 +294,8 @@ describe('the tip bar with the first tip on', () => {
       arm.ready = ready
     })
     afterEach(() => {
+      // A passkey always ends, whichever way.
+      act(() => end())
       arm.ready = null
     })
     /** The page first, then the line, as a reader comes to it. */

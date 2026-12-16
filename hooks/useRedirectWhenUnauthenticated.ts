@@ -16,12 +16,11 @@ export function useRedirectWhenUnauthenticated(
 
   useEffect(() => {
     if (isLoading || isAuthenticated) return
-    // The reader signed out here: /login with no path to return to, or the
-    // next reader to sign in would be sent to this page (#608).
-    if (signOutFrom === pathname) {
-      router.replace('/login')
-      return
-    }
+    // The reader is signing out here: the sign-out moves the page itself,
+    // with one full load of /signin (components/providers/AuthContext.tsx).
+    // A second move from here raced that load, and the browser could stay
+    // on this page. No path to return to either (#608).
+    if (signOutFrom === pathname) return
     const returnPath = getCurrentReturnPath(pathname, searchParams)
     router.replace(buildLoginHref(returnPath))
   }, [isAuthenticated, isLoading, pathname, router, searchParams, signOutFrom])

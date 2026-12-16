@@ -12,6 +12,7 @@ import {
   articleWalletTippable,
   publicTipTerms,
 } from '@/components/read/tipState'
+import { PREVIEW_CARD_SIZE } from '@/components/read/shareCardSize'
 import { readCover, toReadArticle } from '@/components/read/readModel'
 import {
   getPublishedArticle,
@@ -69,7 +70,10 @@ export async function generateMetadata({
   const url = articlePath(article.author.username, article.slug)
   // The same cover as the page shows: one from another host counts as none.
   const cover = readCover(article.coverImage)
-  const images = cover ? [{ url: cover }] : undefined
+  // With no cover, the preview is the article's card: its title and writer.
+  const images = cover
+    ? [{ url: cover }]
+    : [{ url: `${url}/card`, ...PREVIEW_CARD_SIZE, alt: article.title }]
   return {
     title: article.title,
     // Images on this page (the writer's avatar among them) send no
@@ -91,10 +95,10 @@ export async function generateMetadata({
         : undefined,
     },
     twitter: {
-      card: images ? 'summary_large_image' : 'summary',
+      card: 'summary_large_image',
       title: article.title,
       description,
-      images: images?.map((image) => image.url),
+      images,
     },
   }
 }

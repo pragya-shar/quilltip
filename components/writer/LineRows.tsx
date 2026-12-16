@@ -1,4 +1,5 @@
 import { AppLink } from '@/system/components/AppLink'
+import { MetaDot } from '@/system/components/MetaDot'
 import type { WriterLine } from './lines'
 
 /** Tipped lines: the line, then its figure and its article. Each row opens
@@ -14,8 +15,7 @@ export function LineRows({ lines }: { lines: WriterLine[] }) {
             </span>
             <span className="qt-writer__fine">
               {line.figure}
-              <span aria-hidden="true"> · </span>
-              <span className="qt-visually-hidden">, </span>
+              <MetaDot />
               <bdi>{line.articleTitle}</bdi>
             </span>
           </AppLink>

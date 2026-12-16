@@ -13,6 +13,7 @@ import {
   HELD_PRESS_MS,
   PENDING_RETRY_MS,
   PREPARED_MAX_MS,
+  PROMPT_LOOK_MS,
   type TipIntent,
 } from '@/components/newcomer/flow'
 import {
@@ -23,6 +24,7 @@ import {
 } from '@/components/newcomer/services'
 import { tabLock, LOCK_KEY, LOCK_STALE_MS } from '@/components/newcomer/tabLock'
 import { words } from '@/components/newcomer/words'
+import { PASSKEY_HINT_MS } from '@/lib/passkey/promptWait'
 import { figureHold } from '@/shell/figureHold'
 
 const intent = tipIntent({
@@ -107,7 +109,7 @@ function setup(
 }
 
 /** Opens the sheet and waits for the prepared answer. */
-async function opened(s: ReturnType<typeof setup>) {
+async function opened<S extends ReturnType<typeof setup>>(s: S) {
   s.flow.open(intent)
   await tick()
   return s
@@ -300,7 +302,7 @@ describe('one prompt: the gift', () => {
     expect(firstTip.get().phase).toBe('idle')
   })
 
-  it('says it is still sending from 8 s, without moving anything else', async () => {
+  it('says it is still opening from 8 s, without moving anything else', async () => {
     const s = await opened(
       setup({ openAccount: vi.fn(() => new Promise<never>(() => {})) })
     )
@@ -311,11 +313,11 @@ describe('one prompt: the gift', () => {
     slow!.run()
     expect(firstTip.get()).toMatchObject({
       phase: 'opening',
-      detail: words.slow,
+      detail: words.openingSlow,
     })
   })
 
-  it('past "still sending", no later step says "opening" again', async () => {
+  it('past "still opening", no later step says "opening" again', async () => {
     const account = later<{ account: string }>()
     const gift = later<{ ok: true }>()
     const s = await opened(
@@ -339,9 +341,12 @@ describe('one prompt: the gift', () => {
     await tick()
     await tick()
     stop()
-    expect(firstTip.get()).toMatchObject({ phase: 'ready', detail: words.slow })
-    expect(heard).toContain(words.slow)
-    expect(heard.slice(heard.indexOf(words.slow))).not.toContain(words.opening)
+    expect(firstTip.get()).toMatchObject({
+      phase: 'ready',
+      detail: words.moneyReady,
+    })
+    const each = heard.filter((detail, i) => detail !== heard[i - 1])
+    expect(each).toEqual([words.opening, words.openingSlow, words.moneyReady])
   })
 
   it.each(['run-out', 'had-today', 'paused'] as const)(
@@ -678,12 +683,171 @@ describe('a grant sent and not yet confirmed', () => {
     for (let i = 0; i < 4; i++) await tick()
     expect(firstTip.get()).toMatchObject({
       phase: 'opening',
-      detail: words.slow,
+      detail: words.money,
     })
     s.timers.find((t) => t.ms === PENDING_RETRY_MS)!.run()
     for (let i = 0; i < 4; i++) await tick()
     expect(grantGift).toHaveBeenCalledTimes(2)
     expect(firstTip.get().phase).toBe('ready')
+  })
+})
+
+describe('the words on the bar only go forward', () => {
+  /** Every detail the bar was given, each change once. */
+  const said = () => {
+    const list: string[] = []
+    const stop = firstTip.subscribe(() => {
+      const state = firstTip.get()
+      const detail = 'detail' in state ? state.detail : undefined
+      if (detail && detail !== list.at(-1)) list.push(detail)
+    })
+    return { list, stop }
+  }
+
+  it('account not open, then open, then the money: each once, in order', async () => {
+    const grantGift = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: 'pending', account: 'not-open' })
+      .mockResolvedValueOnce({ ok: 'pending' })
+      // The server answers from an older read: the words stay.
+      .mockResolvedValueOnce({ ok: 'pending', account: 'not-open' })
+      .mockRejectedValueOnce(new NewcomerError('network'))
+      .mockResolvedValueOnce({ ok: true })
+    const s = await opened(setup({ grantGift }))
+    const words_ = said()
+    const run = async (ms: number) => {
+      s.timers.find((t) => t.ms === ms)!.run()
+      for (let i = 0; i < 4; i++) await tick()
+    }
+    s.flow.create()
+    for (let i = 0; i < 4; i++) await tick()
+    await run(SLOW_AFTER_MS)
+    await run(PENDING_RETRY_MS)
+    await run(SLOW_AFTER_MS)
+    for (let i = 0; i < 3; i++) await run(PENDING_RETRY_MS)
+    words_.stop()
+    expect(grantGift).toHaveBeenCalledTimes(5)
+    expect(words_.list).toEqual([
+      words.opening,
+      words.openingSlow,
+      words.money,
+      words.moneySlow,
+      words.moneyReady,
+    ])
+  })
+
+  it('with no answer about the account, it is not said to be open', async () => {
+    const s = await opened(
+      setup({
+        grantGift: vi.fn().mockRejectedValue(new NewcomerError('network')),
+      })
+    )
+    s.flow.create()
+    for (let i = 0; i < 4; i++) await tick()
+    expect(firstTip.get()).toMatchObject({ detail: words.opening })
+  })
+})
+
+describe('a passkey prompt nobody answers', () => {
+  /** A flow whose prompt stands open, as the browser's does, until the test
+   * or `cancel` ends it. */
+  function waiting(over: Partial<NewcomerServices> = {}) {
+    let reject: ((error: unknown) => void) | null = null
+    let resolve: ((made: { passkey: string }) => void) | null = null
+    const prompt = { up: false }
+    const createPasskey = vi.fn(() => {
+      prompt.up = true
+      return new Promise<{ passkey: string }>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+    })
+    const s = setup({
+      createPasskey,
+      passkeyPrompt: {
+        open: () => prompt.up,
+        cancel: () => {
+          if (!prompt.up) return
+          prompt.up = false
+          reject?.(new NewcomerError('cancelled'))
+        },
+      },
+      ...over,
+    })
+    const hint = () => s.timers.find((t) => t.ms === PASSKEY_HINT_MS)
+    return { ...s, prompt, createPasskey, hint, answer: () => resolve }
+  }
+
+  it('says so after a few seconds, with a way to try again', async () => {
+    const s = await opened(waiting())
+    s.flow.create()
+    expect(s.flow.get()).toEqual({ name: 'prompting' })
+    s.hint()!.run()
+    expect(s.flow.get()).toEqual({
+      name: 'prompting',
+      slow: 'device',
+      again: true,
+    })
+  })
+
+  it('Cancel closes it: no account, nothing sent, and a later press asks again', async () => {
+    const s = await opened(waiting())
+    s.flow.create()
+    s.hint()!.run()
+    s.flow.cancelPrompt()
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: 'cancelled' })
+    expect(firstTip.get().phase).toBe('idle')
+    s.flow.create()
+    expect(s.createPasskey).toHaveBeenCalledTimes(2)
+  })
+
+  it('Try again closes it and asks once more, with a new challenge', async () => {
+    const s = await opened(waiting())
+    s.flow.create()
+    s.hint()!.run()
+    s.flow.promptAgain()
+    await tick()
+    await tick()
+    expect(s.services.prepare).toHaveBeenCalledTimes(2)
+    expect(s.createPasskey).toHaveBeenCalledTimes(2)
+    expect(s.flow.get()).toEqual({ name: 'prompting' })
+  })
+
+  it('answered by the device and not by Quilltip: it says that, and offers no second prompt', async () => {
+    const s = await opened(waiting())
+    s.flow.create()
+    s.hint()!.run()
+    s.prompt.up = false
+    s.timers.find((t) => t.ms === PROMPT_LOOK_MS)!.run()
+    expect(s.flow.get()).toEqual({ name: 'prompting', slow: 'server' })
+    s.flow.promptAgain()
+    s.flow.cancelPrompt()
+    await tick()
+    expect(s.createPasskey).toHaveBeenCalledTimes(1)
+    expect(s.flow.get()).toEqual({ name: 'prompting', slow: 'server' })
+    s.answer()!({ passkey: 'pk' })
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'away' })
+  })
+})
+
+describe('the offer before its challenge', () => {
+  it('is known as soon as it is read, while the sheet still prepares', async () => {
+    const s = setup({
+      prepare: vi.fn((onOffer) => {
+        onOffer?.({ mode: 'grant', gift, perTip })
+        return new Promise<Prepared>(() => {})
+      }),
+    })
+    const drawn = vi.fn()
+    s.flow.subscribe(drawn)
+    s.flow.open(intent)
+    expect(s.flow.get().name).toBe('preparing')
+    expect(s.flow.offer()).toMatchObject({ gift })
+    expect(s.flow.firstTipLimit()).toEqual(gift)
+    expect(drawn).toHaveBeenCalled()
+    expect(s.flow.canCreate()).toBe(false)
   })
 })
 
@@ -753,17 +917,17 @@ describe('the bar waits from the press that makes a passkey', () => {
     expect(figureHold.held()).toBe(false)
   })
 
-  it("keeps the wait's words through the hand-off", async () => {
+  it('says the money is ready, through the hand-off', async () => {
     const s = await opened(setup())
     s.flow.create()
     for (let i = 0; i < 6 && firstTip.get().phase !== 'ready'; i++) await tick()
     const ready = firstTip.get()
-    expect(ready).toMatchObject({ phase: 'ready', detail: words.opening })
+    expect(ready).toMatchObject({ phase: 'ready', detail: words.moneyReady })
     if (ready.phase !== 'ready') return
     expect(firstTip.handed(ready.id)).toBe(true)
     expect(firstTip.get()).toMatchObject({
       phase: 'handed',
-      detail: words.opening,
+      detail: words.moneyReady,
     })
   })
 })

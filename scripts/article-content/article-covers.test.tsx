@@ -64,7 +64,7 @@ describe('article covers (#615)', () => {
     const page = read('app/(app)/(public)/[username]/[slug]/page.tsx')
     expect(page).toContain('const cover = readCover(article.coverImage)')
     expect(page).toContain(
-      'const images = cover ? [{ url: cover }] : undefined'
+      'const images = cover\n    ? [{ url: cover }]\n    : [{ url: `${url}/card`'
     )
     // The article sent to the page carries no outside cover either, by the
     // same rule (`readCover` starts with `shownCoverImage`).

@@ -1,6 +1,7 @@
 import { AppLink } from '@/system/components/AppLink'
 import { Avatar } from '@/system/components/Avatar'
 import { Heading } from '@/system/components/Heading'
+import { MetaDot } from '@/system/components/MetaDot'
 import type { TodayMoreItem } from './types'
 
 /** Letters of right-to-left scripts: Hebrew, Arabic, Syriac, Thaana, NKo
@@ -44,8 +45,7 @@ export function MoreToday({ items }: { items: TodayMoreItem[] }) {
               <Avatar name={item.author.name} size={24} decorative />
               <span className="qt-today__item-by">
                 <bdi>{item.author.name}</bdi>
-                <span aria-hidden="true"> · </span>
-                <span className="qt-visually-hidden">, </span>
+                <MetaDot />
                 {item.readMinutes} min
               </span>
               <AppLink

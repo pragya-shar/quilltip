@@ -91,6 +91,11 @@ export type PasskeyFlow = {
    */
   checkLost(): Promise<LostOutcome | null>
   run(): Promise<PasskeyResult> | null
+  /** Whether the system sheet is up (nothing answered or sent yet). */
+  atDevice(): boolean
+  /** Closes the system sheet: the run ends `cancelled`. False once the
+   * device has answered. */
+  cancel(): boolean
   dispose(): void
 }
 
@@ -180,6 +185,8 @@ export function createPasskeyFlow(
           : result
       })
     },
+    atDevice: () => ceremony.atDevice(),
+    cancel: () => ceremony.cancel(),
     dispose: () => ceremony.dispose(),
   }
 }

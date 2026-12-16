@@ -36,13 +36,22 @@ export type RowsMemory = {
   latest: string | null
   /** Tips the writer had not seen; cleared when Balance shows them. */
   tips: boolean
+  /** When the person last followed a writer in this browser. */
+  followed: number | null
 }
+
+/** How long a follow keeps a row on Today, whatever the reader opened. */
+export const FOLLOWED_MS = 24 * 60 * 60 * 1000
+
+export const justFollowed = (at: number | null, now: number) =>
+  at !== null && now - at < FOLLOWED_MS
 
 const NONE: RowsMemory = {
   account: null,
   draft: false,
   latest: null,
   tips: false,
+  followed: null,
 }
 
 export function readRowsMemory(storage: Storage): RowsMemory {
@@ -52,6 +61,7 @@ export function readRowsMemory(storage: Storage): RowsMemory {
       draft?: unknown
       latest?: unknown
       tips?: unknown
+      followed?: unknown
     } | null
     if (!value || typeof value !== 'object') return NONE
     return {
@@ -60,6 +70,7 @@ export function readRowsMemory(storage: Storage): RowsMemory {
       tips: value.tips === true,
       latest:
         typeof value.latest === 'string' && value.latest ? value.latest : null,
+      followed: typeof value.followed === 'number' ? value.followed : null,
     }
   } catch {
     return NONE
@@ -76,11 +87,31 @@ export function rowsMemoryOf(storage: Storage, account: string): RowsMemory {
 
 export function writeRowsMemory(storage: Storage, memory: RowsMemory) {
   try {
-    if (!memory.draft && !memory.latest && !memory.tips)
+    if (
+      !memory.draft &&
+      !memory.latest &&
+      !memory.tips &&
+      memory.followed === null
+    )
       storage.removeItem(ROWS_MEMORY_KEY)
     else storage.setItem(ROWS_MEMORY_KEY, JSON.stringify(memory))
   } catch {
     // Storage blocked: rows still show after navigation; nothing breaks.
+  }
+}
+
+/**
+ * A follow made here: Today holds the row's space from the next visit, the
+ * first one after it too. A stop gives up that promise.
+ */
+export function noteFollow(account: string, on: boolean, now = Date.now()) {
+  try {
+    writeRowsMemory(localStorage, {
+      ...rowsMemoryOf(localStorage, account),
+      followed: on ? now : null,
+    })
+  } catch {
+    // Storage blocked: the row shows from the visit after the next.
   }
 }
 
@@ -97,21 +128,26 @@ export function reserve(root: HTMLElement, kind: RowKind, on: boolean) {
  * comes from the server after the first paint: reserved when the shell's
  * pre-paint script marked a held session (`data-session="held"` on <html>)
  * and the last visit left something to show that this browser has not
- * opened since (`cookies`, where opened and finished articles are kept).
+ * opened since (`cookies`, where opened and finished articles are kept), or
+ * the person followed a writer today: that always gives a row.
  * One source for "signed in before paint".
  */
 export function reservation(
   sessionHeld: boolean,
   storage: Storage,
   hasPlace: boolean,
-  cookies: string
+  cookies: string,
+  now = Date.now()
 ): Reserved {
-  const { draft, latest, tips } = readRowsMemory(storage)
+  const { draft, latest, tips, followed } = readRowsMemory(storage)
   return {
     place: hasPlace,
     own:
       sessionHeld &&
-      (tips || draft || (!!latest && !skipListHere(cookies).includes(latest))),
+      (tips ||
+        draft ||
+        justFollowed(followed, now) ||
+        (!!latest && !skipListHere(cookies).includes(latest))),
   }
 }
 
@@ -138,6 +174,6 @@ export function reserveScript(readingKey: string): string {
     `if(p&&p.length)for(i=0,n=0;i<p.length&&n<20;i++){var e=p[i];if(!(e&&typeof e==='object'&&typeof e.articleId==='string'&&e.articleId&&o(e.href)&&typeof e.title==='string'&&typeof e.percent==='number'&&isFinite(e.percent)&&typeof e.updatedAt==='number'&&isFinite(e.updatedAt)))continue;n++;if(e.finished!==true&&e.percent>0&&e.title.replace(/\\s/g,'')){h=true;break}}` +
     `if(h)r.setAttribute(${j(RESERVE_ATTR.place)},'');` +
     `var m=JSON.parse(s.getItem(${j(ROWS_MEMORY_KEY)})||'null')||{},l=m.latest;` +
-    `if(r.getAttribute(${j(SESSION_ATTR)})==='held'&&(m.tips===true||m.draft===true||(typeof l==='string'&&l&&!k(l))))r.setAttribute(${j(RESERVE_ATTR.own)},'')}catch(e){}`
+    `if(r.getAttribute(${j(SESSION_ATTR)})==='held'&&(m.tips===true||m.draft===true||(typeof m.followed==='number'&&Date.now()-m.followed<${FOLLOWED_MS})||(typeof l==='string'&&l&&!k(l))))r.setAttribute(${j(RESERVE_ATTR.own)},'')}catch(e){}`
   )
 }

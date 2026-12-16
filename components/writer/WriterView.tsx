@@ -3,6 +3,7 @@ import './writer.css'
 import { AppLink } from '@/system/components/AppLink'
 import { Avatar } from '@/system/components/Avatar'
 import { Heading } from '@/system/components/Heading'
+import { MetaDot } from '@/system/components/MetaDot'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import type { PublicTerms } from '@/lib/payments/views'
@@ -16,8 +17,8 @@ import {
   type WriterPage,
 } from './writerModel'
 import { LineRows } from './LineRows'
+import { WriterAction } from './WriterAction'
 import { WriterShare } from './WriterShare'
-import { EditProfile } from './EditProfile'
 import { OwnLines } from './OwnLines'
 import { OwnNothingPublished } from './OwnNothingPublished'
 import { WriterDock } from './WriterDock'
@@ -43,8 +44,8 @@ type WriterViewProps = {
 /**
  * A writer's page, as a pushed screen: who they are, the lines readers
  * tipped and their articles, all in the server HTML with plain links. The
- * writer's own view (Edit profile, every tipped line, no dock) and the
- * dock are islands; with no script the page reads as a reader sees it.
+ * writer's own view (Edit profile, every tipped line, no dock), Follow and
+ * the dock are islands; with no script the page reads as a reader sees it.
  */
 export function WriterView({
   writer,
@@ -84,7 +85,9 @@ export function WriterView({
               {writer.bio}
             </p>
           ) : null}
-          <EditProfile userId={writer.userId} />
+          <div className="qt-writer__action">
+            <WriterAction writerId={writer.userId} name={writer.name} />
+          </div>
         </header>
         <OwnLines userId={writer.userId}>{publicLines}</OwnLines>
         <section
@@ -121,8 +124,7 @@ export function WriterView({
                     <p className="qt-writer__article-meta">
                       <span>
                         {article.minutes}
-                        <span aria-hidden="true"> · </span>
-                        <span className="qt-visually-hidden">, </span>
+                        <MetaDot />
                         <time dateTime={article.publishedIso}>
                           {article.published}
                         </time>

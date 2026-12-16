@@ -362,6 +362,31 @@ describe('turning tips on with a passkey', () => {
     expect(w.submit).not.toHaveBeenCalled()
   })
 
+  it('cancel closes a sheet nobody answered and keeps the request for one more press', async () => {
+    const w = await world()
+    w.a.get.mockImplementationOnce(
+      (options: CredentialRequestOptions) =>
+        new Promise<Credential>((_, reject) => {
+          options.signal?.addEventListener('abort', () =>
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          )
+        })
+    )
+    start(w)
+    await reach(w, 'ready')
+    // Nothing is open yet: nothing to cancel.
+    w.tips.cancel()
+    expect(w.tips.state()).toBe('ready')
+    w.tips.run()
+    expect(w.tips.state()).toBe('approving')
+    w.tips.cancel()
+    await reach(w, 'ready')
+    expect(w.submit).not.toHaveBeenCalled()
+    w.tips.run()
+    await vi.waitFor(() => expect(w.submit).toHaveBeenCalledTimes(1))
+    expect(w.prepare).toHaveBeenCalledTimes(1)
+  })
+
   it('holds a request built on the page’s own hash, and the press signs exactly it', async () => {
     const w = await world()
     start(w)
