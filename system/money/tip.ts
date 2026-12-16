@@ -11,10 +11,8 @@ import { firstName } from './firstName'
  * `failed` (the server said no) or `needs-funds` (checked before sending);
  * "unavailable" is the control's `unavailable` prop.
  *
- * `holding` is the hold before sending, between `idle` and `sending`: the
- * tip can still be cancelled; the control's `hold` prop carries Cancel and
- * +$1. `other` is the slot for one more phase the money layer adds, with
- * its own words.
+ * `other` is the slot for one more phase the money layer adds, with its own
+ * words.
  */
 /** A receipt's own facts, as the screen names them. */
 export type FoundReceipt = {
@@ -26,7 +24,6 @@ export type FoundReceipt = {
 
 export type TipControlPhase =
   | { phase: 'idle' }
-  | { phase: 'holding'; amount: MoneyValue }
   | { phase: 'sending'; amount: MoneyValue }
   /** Accepted: this tip, to this writer, for this article or line. */
   | {
@@ -85,16 +82,16 @@ export type TipControlPhase =
     }
 
 /** The amount as a label says it: the short text when the money layer
- * gives one ("$1"), else the display text ("$1.00"). */
+ * gives one ("$1"), else the display text without its empty cents. */
 export function labelAmount(value: MoneyValue): string {
-  return value.short ?? value.display
+  return value.short ?? value.display.replace(/\.00$/, '')
 }
 
 /**
  * The amount the tip button states and a press sends: one value for both.
  * Idle: the chosen amount. After a refusal or a short balance: the amount
  * chosen since, else the one that was tried. Every other phase: the
- * phase's own. Null when there is none (the press opens the amount tray).
+ * phase's own. Null when there is none (the press asks for an amount).
  */
 export function buttonAmount(
   state: TipControlPhase,
@@ -138,15 +135,14 @@ export function pressHoldAfter(
 /**
  * Whether the reader may choose the amount in this phase: only where the
  * button's amount is the chosen one (`buttonAmount` reads it). In every
- * other phase the amount is the phase's own, so the amount control is not
- * shown and the words and the press can never differ.
+ * other phase the amount is the phase's own, so the amounts take no press
+ * and the words and the press can never differ. After a refusal, or a tip that
+ * could not be confirmed, there is no choice of amount beside the way on.
  */
 export function amountChoosable(state: TipControlPhase): boolean {
   return (
     state.phase === 'idle' ||
     state.phase === 'found' ||
-    state.phase === 'unconfirmed' ||
-    (state.phase === 'failed' && !state.final) ||
     state.phase === 'needs-funds'
   )
 }
@@ -166,7 +162,6 @@ export function tipButtonParts(
   recipient = ''
 ): { words: string; amount: string | null; heard?: string } {
   switch (state.phase) {
-    case 'holding':
     case 'sending':
       return { words: 'Sending', amount: labelAmount(state.amount) }
     case 'sent':
@@ -226,6 +221,25 @@ export function tipButtonLabel(
   return parts.amount ? `${parts.words} ${parts.amount}` : parts.words
 }
 
+/**
+ * Why a tip was refused, in plain words, and what the button does about it:
+ * `leave` is its words when the same tip would be refused again, and
+ * pressing it sends nothing. Without it the button is Try again.
+ */
+export type TipRefusal = { words: string; leave?: string }
+
+/** The quick amounts, in cents. */
+const QUICK_CENTS = [100, 200, 500]
+
+/**
+ * The amounts in view beside the button: $1, $2 and $5, those that fit. A
+ * reader for whom only one of them fits gets the largest three that do.
+ */
+export function quickPicks<T extends MoneyValue>(amounts: readonly T[]): T[] {
+  const quick = amounts.filter((each) => QUICK_CENTS.includes(each.cents ?? -1))
+  return quick.length > 1 ? quick : amounts.slice(-3)
+}
+
 /** The line that explains a refusal (it takes focus), if any. */
 export function tipNote(state: TipControlPhase): string | null {
   if (state.phase === 'failed')
@@ -246,16 +260,15 @@ export const TIP_REFUSED_WORDS =
 
 /** A refusal no retry can change (`final`), in short: what a page shows
  * after the reader moved on (Keep reading), in its own place. */
-export const TIP_FINAL_REFUSAL_SHORT =
-  'Tips on this article are not working right now.'
+export const TIP_FINAL_REFUSAL_SHORT = 'Tips on this article are not working.'
 
 /** The note for a refusal no retry can change (`final`): true whether the
  * browser stopped it before signing or the server refused it after. */
-export const TIP_FINAL_REFUSAL_WORDS = `${TIP_FINAL_REFUSAL_SHORT} This tip did not go through, and you were not charged.`
+export const TIP_FINAL_REFUSAL_WORDS = `${TIP_FINAL_REFUSAL_SHORT} You were not charged.`
 
 /** The note for a tip whose outcome could not be confirmed here. */
 export const TIP_UNCONFIRMED_WORDS =
-  'This tip could not be confirmed here. It may have gone through. Balance lists every tip that went through.'
+  'This tip is not confirmed. If it went through, Balance lists it.'
 
 /**
  * The phase the control draws: a `failed` phase that carries a code is
@@ -282,6 +295,3 @@ export function phaseShown(
       ? { phase: 'sent', amount: state.amount }
       : { phase: 'checking', amount: state.amount }
 }
-
-/** Said once when the reader cancels a hold. */
-export const HOLD_CANCELLED = 'Cancelled. Nothing was sent.'
