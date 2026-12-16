@@ -1,0 +1,321 @@
+@layer base, components, surfaces;
+/* The receipt in the tip bar's dock (components/read/DockReceipt). */
+@layer surfaces {
+  /* Over the bar, from the same foot: the dock keeps its height, so the
+   * page never moves for it. The bar waits behind, out of reach. */
+  .qt-receipt {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: min(var(--qt-space-3), 14px) var(--qt-space-4);
+    box-sizing: border-box;
+    max-height: 50svh;
+    min-height: 100%;
+    align-content: start;
+    padding: min(var(--qt-space-5), 24px) var(--qt-dock-side)
+      calc(min(var(--qt-space-3), 14px) + var(--qt-safe-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--qt-radius-sheet) var(--qt-radius-sheet) 0 0;
+    background: var(--qt-surface);
+    box-shadow: var(--qt-shadow-sheet);
+    /* It says Sent in the bar's own place first, while the line floods,
+     * then the rest of it rises. */
+    animation: qt-receipt-rise var(--qt-dur-sheet) var(--qt-ease-sheet) 340ms
+      backwards;
+  }
+  .qt-read__dock:has(> .qt-receipt) > :not(.qt-receipt, .qt-read__said) {
+    visibility: hidden;
+  }
+  /* A dock the page carries in its flow (large text) grows instead. */
+  .qt-read__dock[data-in-flow]:has(> .qt-receipt) {
+    padding: 0;
+  }
+  .qt-read__dock[data-in-flow] > .qt-receipt {
+    position: static;
+    max-height: none;
+  }
+  .qt-read__dock[data-in-flow]:has(> .qt-receipt)
+    > :not(.qt-receipt, .qt-read__said) {
+    display: none;
+  }
+  .qt-receipt > :is(h2, blockquote, p, .qt-receipt__save) {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+  @keyframes qt-receipt-rise {
+    from {
+      transform: translateY(calc(100% - 7.75rem));
+    }
+  }
+  .qt-receipt h2 {
+    display: flex;
+    align-items: center;
+    gap: min(var(--qt-space-3), 14px);
+    margin: 0;
+    font-family: var(--qt-font-ui);
+    font-size: min(1.25rem, 30px);
+    font-weight: var(--qt-weight-ui-strong);
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    overflow-wrap: anywhere;
+  }
+  .qt-receipt h2:focus,
+  .qt-tipped > span:focus {
+    outline: none;
+  }
+  :is(.qt-receipt h2, .qt-tipped > span)[data-focus-ring='on']:focus {
+    outline: var(--qt-focus-width) solid var(--qt-focus);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  .qt-receipt__tick {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: min(2.25rem, 40px);
+    height: min(2.25rem, 40px);
+    border-radius: 50%;
+    background: var(--qt-marker);
+    color: var(--qt-on-marker);
+    animation: qt-receipt-tick 260ms var(--qt-ease-out) backwards;
+  }
+  @keyframes qt-receipt-tick {
+    from {
+      opacity: 0;
+      transform: scale(0.7);
+    }
+  }
+  .qt-receipt blockquote {
+    display: -webkit-box;
+    /* At twice the text size on a phone the line itself, above, is enough. */
+    max-height: max(0px, (100vw - 17rem) * 9999);
+    margin: 0 0 clamp(-14px, (100vw - 17rem) * 9999, 0px);
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    font-family: var(--qt-font-read);
+    font-size: 1.0625rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .qt-receipt__facts {
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .qt-receipt__small {
+    display: block;
+    color: var(--qt-ink-2);
+    font-size: var(--qt-text-ui-s);
+  }
+  .qt-receipt__facts strong {
+    white-space: nowrap;
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  /* Share leads and takes the room; Follow is beside it where its words
+   * fit, else on a row of its own. Share is in view at once, however tall
+   * the words over it are. */
+  .qt-receipt > .qt-button {
+    position: sticky;
+    inset-block-end: 0;
+    z-index: 1;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    gap: clamp(0px, (100vw - 17rem) * 9999, var(--qt-space-2));
+    padding-inline: min(var(--qt-space-4), 16px);
+    font-size: min(var(--qt-text-ui-l), 30px);
+    box-shadow: 0 0 0 8px var(--qt-surface);
+  }
+  .qt-receipt > .qt-button svg {
+    max-width: max(0px, (100vw - 17rem) * 9999);
+  }
+  /* At twice the text size the words wrap; they are never cut. */
+  .qt-receipt > .qt-button .qt-button__label {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  /* Follow: a quiet button, told by the mark before its words. Both labels
+   * share one cell, so the wider keeps the width and a tap moves nothing. */
+  .qt-receipt__follow {
+    display: inline-grid;
+    align-items: center;
+    max-width: 100%;
+    min-height: var(--qt-hit);
+    border-radius: 4px;
+    color: var(--qt-ink);
+    font-weight: var(--qt-weight-ui-strong);
+    text-align: start;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: transform var(--qt-dur-press) var(--qt-ease-out);
+  }
+  /* Its place stays; the control is out of sight, focus and reading. */
+  .qt-receipt__follow[data-hidden] {
+    visibility: hidden;
+  }
+  .qt-receipt__follow > span {
+    grid-area: 1 / 1;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--qt-space-1);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .qt-receipt__follow svg,
+  .qt-receipt__save svg {
+    flex: none;
+  }
+  .qt-receipt__follow > [data-off] {
+    visibility: hidden;
+  }
+  .qt-receipt__save {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-3);
+    min-height: min(3.5rem, 64px);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--qt-ink);
+    font: inherit;
+    font-family: var(--qt-font-ui);
+    text-align: start;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: transform var(--qt-dur-press) var(--qt-ease-out);
+  }
+  .qt-receipt__save > span:last-child {
+    display: grid;
+    min-width: 0;
+    color: var(--qt-ink-2);
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+  }
+  .qt-receipt__save strong {
+    color: var(--qt-ink);
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  .qt-receipt :is(.qt-receipt__follow, .qt-receipt__save):active {
+    transform: scale(0.98);
+  }
+
+  /* Put away: one row in the place of the bar's note. */
+  .qt-tipped {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-2);
+    min-height: var(--qt-hit);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+    animation: qt-receipt-in 160ms var(--qt-ease-out);
+  }
+  .qt-tipped svg {
+    flex: none;
+  }
+  .qt-tipped > svg {
+    color: var(--qt-marker-ink);
+  }
+  /* The whole row opens it. */
+  .qt-tipped > button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--qt-space-1);
+    min-height: var(--qt-hit);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--qt-ink-2);
+    font: inherit;
+    cursor: pointer;
+  }
+  .qt-tipped > button::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+  .qt-tipped > button > span {
+    max-width: max(0px, (100vw - 17rem) * 9999);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .qt-tipped > span {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .qt-read__dock:has(> .qt-tipped) > .qt-read__top {
+    display: none;
+  }
+  @keyframes qt-receipt-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  /* A short screen: one line of the sentence, so what was sent, what the
+   * writer gets and Share are in view without a scroll. */
+  @media (max-height: 620px) {
+    .qt-receipt {
+      row-gap: min(var(--qt-space-2), 10px);
+      padding-block-start: min(var(--qt-space-4), 16px);
+    }
+    .qt-receipt__facts {
+      font-size: min(var(--qt-text-ui-s), 26px);
+    }
+    .qt-receipt blockquote {
+      -webkit-line-clamp: 1;
+      line-clamp: 1;
+    }
+  }
+  /* A phone on its side: what was sent on the left, what to do with it on
+   * the right, in the bar's own two columns. */
+  @media (orientation: landscape) and (max-height: 32rem) and (min-width: 40rem) {
+    .qt-receipt {
+      display: grid;
+      grid-template-columns: minmax(13rem, 1fr) minmax(11rem, 14rem);
+      align-content: center;
+      column-gap: var(--qt-space-6);
+      padding-block: var(--qt-space-3)
+        max(var(--qt-space-2), var(--qt-safe-bottom));
+    }
+    .qt-receipt > * {
+      grid-column: 1;
+    }
+    .qt-receipt > :is(.qt-button, .qt-receipt__follow, .qt-receipt__save) {
+      grid-column: 2;
+      margin: 0;
+    }
+    .qt-receipt > .qt-button {
+      position: static;
+      grid-row: 1;
+      box-shadow: none;
+    }
+    .qt-receipt__follow {
+      grid-row: 2;
+    }
+    .qt-receipt__save {
+      grid-row: 3;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .qt-receipt {
+      animation: qt-receipt-in var(--qt-dur-crossfade) linear;
+    }
+    .qt-receipt__tick,
+    .qt-tipped {
+      animation: none;
+    }
+  }
+}

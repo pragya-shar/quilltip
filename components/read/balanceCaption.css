@@ -15,7 +15,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--qt-space-1);
-    min-block-size: var(--qt-hit);
+    position: relative;
     min-inline-size: var(--qt-hit);
     margin: 0;
     padding: 0;
@@ -26,6 +26,12 @@
     text-align: start;
     cursor: pointer;
   }
+  /* A finger's height, over the testnet line under it. */
+  .qt-balance-caption__open::before {
+    content: '';
+    position: absolute;
+    inset: -12px -8px;
+  }
   .qt-balance-caption__open:active {
     opacity: 0.7;
   }
@@ -35,12 +41,17 @@
     align-items: baseline;
     gap: var(--qt-space-1);
   }
+  /* At twice the text size on a phone the figure stands alone: its words
+   * stay in the button's name. The same 17rem rule as the amounts'
+   * (system/components/money.css). */
+  .qt-balance-caption__open .qt-money__label {
+    max-width: max(0px, (100vw - 17rem) * 9999);
+    overflow: hidden;
+    white-space: nowrap;
+  }
   .qt-balance-caption__more {
     display: inline-flex;
     color: var(--qt-ink-3);
-  }
-  .qt-balance-caption[data-compact] {
-    margin-inline-start: auto;
   }
   /* The rail shows the balance from 1024 px. */
   @media (min-width: 64rem) {

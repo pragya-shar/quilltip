@@ -118,9 +118,15 @@ function keepInView(span: PaintedSpan) {
   if (!rect.height) return
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
   const bar = document.querySelector('.qt-read__dock')?.getBoundingClientRect()
+  // The receipt stands on the bar's foot and may still be rising: its own
+  // height, not where it is drawn now.
+  const receipt = document.querySelector<HTMLElement>('.qt-receipt')
   const bottom =
     (bar && bar.height
-      ? Math.min(bar.top, window.innerHeight)
+      ? Math.min(
+          receipt ? bar.bottom - receipt.offsetHeight : bar.top,
+          window.innerHeight
+        )
       : window.innerHeight) - ABOVE_BAR_PX
   const top =
     parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0

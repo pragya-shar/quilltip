@@ -3,13 +3,13 @@ import type { LineBand } from '@/system/lineMotion'
 import type { PaintedSpan } from './paintPassages'
 
 /**
- * A held band under one line: the system's band (`lineBand`) growing in
- * reading order while a tip is on its way. One handle lasts from the first
+ * The ink held on one line: the system's pale ink and band (`lineBand`)
+ * from the press, while a tip is on its way. One handle lasts from the first
  * hold to the end, whatever happens in between (the account opening, the
  * hand-off, the send): the band never restarts.
  * - `flood()`: the tip was accepted. The band rises to full marker, then
  *   leaves to the line's own tipped fill.
- * - `release()`: refused, dropped or left. The band goes at once.
+ * - `release()`: refused, dropped or left. The ink lifts off the line.
  * Both are safe to call more than once, and after each other.
  */
 export type BandHold = {
@@ -71,6 +71,7 @@ export function holdBandIn(
       bleed: Number.isFinite(bleedEm)
         ? bleedEm * parseFloat(style.fontSize)
         : 0,
+      ink: true,
       // Redrawn after a repaint, the band picks up where it was.
       startedAt,
     })
@@ -92,11 +93,11 @@ export function holdBandIn(
   })
   observer.observe(root, { childList: true, subtree: true })
 
-  const end = () => {
+  const end = (how: 'remove' | 'lift' = 'remove') => {
     if (ended) return
     ended = true
     observer.disconnect()
-    band?.remove()
+    band?.[how]()
     band = null
   }
 
@@ -112,8 +113,11 @@ export function holdBandIn(
       flooding = true
       observer.disconnect()
       if (!band) return end()
-      void band.flood().then(end, end)
+      void band.flood().then(
+        () => end(),
+        () => end()
+      )
     },
-    release: end,
+    release: () => end('lift'),
   }
 }

@@ -14,6 +14,7 @@ import {
   type UnavailableReason,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
+import { labelAmount } from '@/system/money/tip'
 import { useProfile } from '@/hooks/profile/useProfile'
 import { dockAddMoney, type DockAddMoney } from '@/lib/pocket/addMoneyWay'
 import { devicePressOf, KIND_WAIT_MS } from './practicePress'
@@ -26,6 +27,7 @@ import {
   type KeyCause,
   type KeyHold,
 } from './protectedKey'
+import { refusalWords, type ReadRefusal } from './refusalWords'
 import { tipOutcome, type TipOutcome } from './tipOutcome'
 import {
   PRICE_PAUSE_AT_PRESS,
@@ -47,6 +49,9 @@ export type LiveTipValue = {
    * codes loads with this code, not with the page. Null when not failed.
    */
   outcome: TipOutcome | null
+  /** Why a refused tip was refused, and the one thing that helps
+   * (`refusalWords`). Null when not refused. */
+  refusal?: ReadRefusal | null
   /**
    * Whether this browser can hold a protected quick-tip key
    * (`protectedKey.ts`). `no` turns the set-up into the choices sheet: a
@@ -222,22 +227,42 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       ? checked.cause
       : null
   useEffect(() => {
+    const addMoney = dockAddMoney(balance, passkey)
     onLive({
       tip,
       balance,
       short,
       outcome,
+      refusal:
+        tip.state.phase === 'failed' && outcome === 'refused'
+          ? refusalWords(tip.state.code, {
+              amount: labelAmount(short(tip.state.amount)),
+              writer: article.writer.firstName,
+              canAdd: addMoney === 'add',
+              canSetUp: passkey === false,
+            })
+          : null,
       keyHold: shownHold,
       keyCause,
       pause: PAUSE,
       words: WORDS,
-      addMoney: dockAddMoney(balance, passkey),
+      addMoney,
       earlier: earlierWords,
       sent: (amount, writer) => sentWords(short(amount), writer),
       setUp: setUpOf(balance.deviceKind),
       devicePress: devicePressOf(balance, passkey, kindLate),
     })
-  }, [tip, balance, outcome, shownHold, keyCause, passkey, kindLate, onLive])
+  }, [
+    tip,
+    balance,
+    outcome,
+    shownHold,
+    keyCause,
+    passkey,
+    kindLate,
+    onLive,
+    article.writer.firstName,
+  ])
   useEffect(() => () => onLive(null), [onLive])
   return profile.status === 'ready' &&
     profile.saved.username === article.writer.username ? (

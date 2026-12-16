@@ -9,20 +9,17 @@ import type { MoneyValue } from '@/system/money/figure'
 
 /**
  * The balance in the dock, as the way to the balance sheet on a pushed
- * screen, where the bar is hidden: "≈ $18.40 ready to tip ›", or the
- * compact "≈ $18.40 ›" beside a chosen line's actions. Spoken "about 18
- * dollars 40 ready to tip. Open balance". Hidden from 1024 px, where the
+ * screen, where the bar is hidden: "≈ $18.40 ready to tip ›". Spoken "about
+ * 18 dollars 40 ready to tip. Open balance". Hidden from 1024 px, where the
  * rail shows the balance. The "≈" comes from the figure's `converted`.
  */
 export function BalanceCaption({
   available,
-  compact = false,
 }: {
   available: MoneyValue | null
-  compact?: boolean
 }) {
   return (
-    <div className="qt-balance-caption" data-compact={compact ? '' : undefined}>
+    <div className="qt-balance-caption">
       <button
         type="button"
         className="qt-balance-caption__open"
@@ -37,7 +34,7 @@ export function BalanceCaption({
           size="s"
           value={available}
           status={available ? 'ready' : 'unavailable'}
-          label={available && !compact ? 'ready to tip' : undefined}
+          label={available ? 'ready to tip' : undefined}
           unavailableText="Balance"
         />
         <span className="qt-balance-caption__more" aria-hidden="true">

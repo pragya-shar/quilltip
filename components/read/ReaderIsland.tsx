@@ -194,6 +194,12 @@ export function ReaderIsland({
     [clear]
   )
 
+  // The receipt covers more than the bar did: the line it is for comes up
+  // above it.
+  const onReceipt = useCallback((line: ChosenLine | null) => {
+    if (line) engine.current?.keepInView(line)
+  }, [])
+
   // Keep is a toggle on the chosen line (KeepButton). A kept line keeps
   // its highlight id, so letting it go removes that highlight.
   const [keepPending, setKeepPending] = useState(false)
@@ -326,6 +332,7 @@ export function ReaderIsland({
           onLockChange={setLocked}
           onHoldLine={onHoldLine}
           onSent={onSent}
+          onReceipt={onReceipt}
           arrivalArmed={arrivalArmed}
           onArrivalDone={arrivalDone}
           resumeCeiling={resumeCeiling}

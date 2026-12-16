@@ -173,9 +173,7 @@ export async function auditControlContrast(
           where: el.className.toString().slice(0, 60),
         })
     }
-    for (const el of document.querySelectorAll(
-      '.qt-field__control, .qt-tray__other'
-    )) {
+    for (const el of document.querySelectorAll('.qt-field__control')) {
       if (el.closest('.qt-field')?.querySelector(':disabled')) continue
       check(el, getComputedStyle(el).borderTopColor, 'field border')
     }
@@ -220,11 +218,6 @@ export async function auditHitAreas(page: Page): Promise<HitFailure[]> {
         const lr = label.getBoundingClientRect()
         width = Math.max(width, lr.width)
         height = Math.max(height, lr.height)
-      }
-      if (el.matches('.qt-tray__input')) {
-        const box = el.closest('.qt-tray__other')!.getBoundingClientRect()
-        width = Math.max(width, box.width)
-        height = Math.max(height, box.height)
       }
       if (el.matches('.qt-field__input')) {
         const box = el.closest('.qt-field__control')!.getBoundingClientRect()

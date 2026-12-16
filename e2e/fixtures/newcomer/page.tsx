@@ -326,9 +326,7 @@ function Article() {
           busy: true,
           detail: first.detail,
         }
-      : first.phase === 'handed' &&
-          first.detail &&
-          (phase.phase === 'holding' || phase.phase === 'sending')
+      : first.phase === 'handed' && first.detail && phase.phase === 'sending'
         ? // As the tip bar does: the wait keeps its words until Sent.
           {
             phase: 'other',
@@ -438,7 +436,6 @@ function Article() {
           }
           onTip={press}
           onAddMoney={() => sheetStack.open('add-money', { need: amount })}
-          onNotNow={() => setPhase({ phase: 'idle' })}
           recipient={WRITER}
           target={chosen === null ? 'article' : 'passage'}
         />

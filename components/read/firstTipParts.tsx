@@ -164,7 +164,7 @@ export function barParts(
       newcomer.phase === 'handed' &&
       newcomer.detail &&
       state.amount &&
-      (state.phase === 'holding' || state.phase === 'sending')
+      state.phase === 'sending'
         ? {
             phase: 'other',
             words: 'Sending',
