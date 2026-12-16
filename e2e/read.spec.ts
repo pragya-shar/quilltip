@@ -477,6 +477,9 @@ test('a tip on a line is sent once, keeps the line in view, and its receipt rise
   await tapLine(page, 'rarely remembers')
   await expect(tippedRow(page)).toHaveCount(0)
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  // Past the bar's double-press guard, so this press is a new tip: these
+  // steps can take less than its 400 ms, which no reader's do.
+  await page.waitForTimeout(500)
   await press(page, tipButton(page))
   await expect(receipt).toContainText(LINES.quote)
   const after = await server(page)
