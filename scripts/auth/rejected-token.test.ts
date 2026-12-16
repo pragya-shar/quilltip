@@ -1,13 +1,15 @@
 /**
  * A session token stored with no refresh token, on a page that reads
  * signed out, is one the server rejected (lib/auth/rejectedToken.ts): it
- * goes. A session with its refresh token stays.
+ * goes, if it is still the same token, alone. A session with its refresh
+ * token stays, and so does one another tab is storing.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   dropRejectedToken,
   refreshKey,
   refreshStored,
+  tokenAlone,
 } from '../../lib/auth/rejectedToken'
 import { tokenKey } from '../../lib/payments/store'
 
@@ -34,12 +36,14 @@ describe('the refresh token key', () => {
   })
 })
 
-describe('dropRejectedToken', () => {
-  it('removes a session token stored alone', () => {
+describe('tokenAlone, then dropRejectedToken', () => {
+  it('removes a session token stored alone, the same one read before', () => {
     const s = memory()
     s.setItem(tokenKey()!, 'rejected')
     expect(refreshStored(s)).toBe(false)
-    expect(dropRejectedToken(s)).toBe(true)
+    const seen = tokenAlone(s)
+    expect(seen).toBe('rejected')
+    expect(dropRejectedToken(seen!, s)).toBe(true)
     expect(s.map.size).toBe(0)
   })
 
@@ -48,16 +52,35 @@ describe('dropRejectedToken', () => {
     s.setItem(tokenKey()!, 'live')
     s.setItem(refreshKey()!, 'refresh|session')
     s.setItem('__convexAuthJWT_another', 'other deployment')
-    expect(dropRejectedToken(s)).toBe(false)
+    expect(tokenAlone(s)).toBeNull()
+    expect(dropRejectedToken('live', s)).toBe(false)
     expect(s.map.size).toBe(3)
   })
 
+  it('keeps a session another tab is storing, between its two writes', () => {
+    const s = memory()
+    // The page reads signed out with nothing stored: nothing to remove.
+    expect(tokenAlone(s)).toBeNull()
+    // The page reads signed out with a rejected token; another tab then
+    // stores its session token, and the removal comes before its refresh
+    // token.
+    s.setItem(tokenKey()!, 'rejected')
+    const seen = tokenAlone(s)!
+    s.setItem(tokenKey()!, 'live')
+    expect(dropRejectedToken(seen, s)).toBe(false)
+    s.setItem(refreshKey()!, 'refresh|session')
+    expect(s.getItem(tokenKey()!)).toBe('live')
+    expect(s.getItem(refreshKey()!)).toBe('refresh|session')
+  })
+
   it('does nothing with no token, no deployment, or no storage', () => {
-    expect(dropRejectedToken(memory())).toBe(false)
+    expect(tokenAlone(memory())).toBeNull()
+    expect(dropRejectedToken('x', memory())).toBe(false)
     vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', '')
     const s = memory()
     s.setItem('__convexAuthJWT_', 'x')
-    expect(dropRejectedToken(s)).toBe(false)
+    expect(tokenAlone(s)).toBeNull()
+    expect(dropRejectedToken('x', s)).toBe(false)
     expect(s.map.size).toBe(1)
     vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', URL)
     const broken = {
@@ -65,6 +88,7 @@ describe('dropRejectedToken', () => {
         throw new Error('denied')
       },
     } as unknown as Storage
-    expect(dropRejectedToken(broken)).toBe(false)
+    expect(tokenAlone(broken)).toBeNull()
+    expect(dropRejectedToken('x', broken)).toBe(false)
   })
 })

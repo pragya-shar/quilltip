@@ -21,25 +21,39 @@ export function refreshStored(storage?: Storage): boolean {
   }
 }
 
-/** How long a page stays signed out, with a token stored alone, before
- * that token goes: longer than another tab takes between storing its
- * session token and its refresh token. */
+/** How long a page stays signed out, with the same token stored alone,
+ * before that token goes. */
 export const REJECTED_TOKEN_WAIT_MS = 1_000
 
-/**
- * Removes this deployment's stored session token when no refresh token is
- * stored beside it. Called once the page has read signed out, which with a
- * token stored means the server rejected that token: the auth library
- * keeps a rejected token when it has no refresh token to replace it, and
- * every later load would start from it again (a sign-in here would load
- * the page afresh instead, lib/auth/accountMove.ts `enter`). A session
- * with its refresh token stays. Returns whether a token went.
- */
-export function dropRejectedToken(storage?: Storage): boolean {
+/** This deployment's stored session token while no refresh token is
+ * stored beside it, or null. */
+export function tokenAlone(storage?: Storage): string | null {
   try {
     const key = tokenKey()
     const store = storage ?? window.localStorage
-    if (!key || store.getItem(key) === null || refreshStored(store))
+    return key && !refreshStored(store) ? store.getItem(key) : null
+  } catch {
+    // No storage: nothing stored.
+    return null
+  }
+}
+
+/**
+ * Removes this deployment's stored session token `seen`, read alone when
+ * the page read signed out (`tokenAlone`), if it is still stored alone.
+ * With a token stored, reading signed out means the server rejected it:
+ * the auth library keeps a rejected token when it has no refresh token to
+ * replace it, and every later load would start from it again (a sign-in
+ * here would load the page afresh instead, lib/auth/accountMove.ts
+ * `enter`). Another tab stores a session as two writes, the token and then
+ * its refresh token: a token that arrived since `seen` was read, or that
+ * has its refresh token by now, stays. Returns whether a token went.
+ */
+export function dropRejectedToken(seen: string, storage?: Storage): boolean {
+  try {
+    const key = tokenKey()
+    const store = storage ?? window.localStorage
+    if (!key || store.getItem(key) !== seen || refreshStored(store))
       return false
     store.removeItem(key)
     return true

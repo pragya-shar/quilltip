@@ -39,6 +39,7 @@ import { useConvexAuth } from 'convex/react'
 import {
   dropRejectedToken,
   REJECTED_TOKEN_WAIT_MS,
+  tokenAlone,
 } from '@/lib/auth/rejectedToken'
 import { isTokenKey, paymentsStore } from '@/lib/payments/store'
 import { PaymentsBoundary } from './PaymentsBoundary'
@@ -112,9 +113,15 @@ export function PaymentsShell() {
       isLoading ? 'loading' : isAuthenticated ? 'signed-in' : 'signed-out'
     )
     if (isLoading || isAuthenticated) return
-    // Signed out by the server's answer: a token stored alone is one it
-    // rejected, and it goes, so the next load starts clean.
-    const id = window.setTimeout(dropRejectedToken, REJECTED_TOKEN_WAIT_MS)
+    // Signed out by the server's answer: the token stored alone now is one
+    // it rejected. It goes if it is still that token, alone, a moment
+    // later, so the next load starts clean.
+    const seen = tokenAlone()
+    if (seen === null) return
+    const id = window.setTimeout(
+      () => dropRejectedToken(seen),
+      REJECTED_TOKEN_WAIT_MS
+    )
     return () => window.clearTimeout(id)
   }, [isLoading, isAuthenticated])
 
