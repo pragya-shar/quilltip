@@ -13,10 +13,10 @@ Convex deployment `tacit-salmon-216` on Stellar testnet.
 1. Land each change on `main` by pull request. The checks `Required` and
    `PR Hygiene Required` must pass.
 2. Tag the tested commit.
-3. If the release changes Convex functions, schema or environment, push them
-   to `tacit-salmon-216` from a checkout at that tag before the frontend
-   needs them, through the [guarded backend push](#convex). Read only the
-   filtered summary of the push.
+3. If the release changes Convex functions or schema, push them to
+   `tacit-salmon-216` from a clean checkout at that commit before the frontend
+   needs them, with the [backend release push](#convex). Read only its
+   summary.
 4. Merge. Vercel builds production from `main`; do not redeploy it by hand.
 5. Check that `GET /api/health` on `https://www.quilltip.me` names the
    commit, `tacit-salmon-216` and `TESTNET`.
@@ -88,11 +88,25 @@ every balance tip before it is signed.
 
 The Convex CLI selects the project's production deployment by default.
 `tacit-salmon-216` and `upbeat-mockingbird-579` are live deployments
-(`LIVE_CONVEX_DEPLOYMENTS` in `convex/lib/networkGuard.ts`): the plain push,
-`bun run dev:backend --once`, refuses them. For a live deployment, follow the
-[guarded backend push procedure](operations/payments-v2-cutover.md#502-backend-push-procedure).
-The live window wrapper checks the approved deployment and the release
-commit before pushing functions, schema and indexes.
+(`LIVE_CONVEX_DEPLOYMENTS` in `convex/lib/networkGuard.ts`): guarded tools
+refuse them. The one way to push to the site's backend is the backend release
+push:
+
+```bash
+CONVEX_DEPLOYMENT=dev:tacit-salmon-216 QUILLTIP_NETWORK_GUARD_OPT_IN=testnet \
+  QUILLTIP_SITE_BACKEND_DEPLOY=tacit-salmon-216 \
+  bun run deploy:backend /absolute/private/push-summary.txt
+```
+
+It refuses a checkout with uncommitted changes or a `HEAD` that is not on
+`origin/main`, then runs the network guard. The guard accepts a live target
+only when `QUILLTIP_SITE_BACKEND_DEPLOY` names `tacit-salmon-216` and every
+Convex target is that deployment. It refuses `upbeat-mockingbird-579`, the
+record of the earlier site, for every push. The push output goes only
+through `scripts/deploy/filtered.sh`, which prints fixed labels and counts
+and stops on anything shaped like an address, a key or a row. Add `--check`
+to run every check without pushing. Set the variables per command, never in
+a file.
 
 The reading-room writer/title index backfills automatically after the Convex
 functions are deployed. The internal `readingRoomIndex:backfill` job checkpoints
@@ -122,9 +136,8 @@ Convex environment is separate from Vercel/local environment. On
 `quilltip.me`, and `PASSKEY_ORIGINS` lists `https://www.quilltip.me` and
 `https://quilltip.me`. A preview host that shares a backend with the site is
 listed in `PASSKEY_PREVIEW_ORIGINS`: it is its own relying party, so a passkey
-made there works only there. Change these only within an authorized release,
-with the Convex CLI or dashboard, because the window wrapper does not
-accept them.
+made there works only there. Change these only within an authorized release, with
+`bunx convex env set` run through `scripts/deploy/filtered.sh`.
 
 Use [setup](SETUP.md) for configuration responsibilities. Verify the frontend
 points to the intended backend; align contract IDs and Stellar networks.

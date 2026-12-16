@@ -379,6 +379,88 @@ describe('control 2: live backend approval', () => {
   })
 })
 
+describe("control 2: a deploy to the site's backend", () => {
+  const SITE = 'tacit-salmon-216'
+  const SITE_PUSH: Partial<NetworkGuardInput> = {
+    kind: 'deploy',
+    checkStellar: false,
+    convexUrls: [],
+    convexDeployment: `dev:${SITE}`,
+    siteDeploy: SITE,
+  }
+
+  it('passes only with the opt-in naming the site backend', () => {
+    expect(codesFor(SITE_PUSH)).toEqual([])
+    expect(assertTestnetOnly({ ...SAFE, ...SITE_PUSH })).toMatchObject({
+      convexDeployments: [SITE],
+      siteDeployApproved: true,
+    })
+    expect(codesFor({ ...SITE_PUSH, siteDeploy: undefined })).toEqual([
+      'LIVE_BACKEND_DEPLOY',
+    ])
+  })
+
+  it('never opens the earlier site backend', () => {
+    expect(
+      codesFor({
+        ...SITE_PUSH,
+        convexDeployment: `dev:${LIVE}`,
+        siteDeploy: LIVE,
+      })
+    ).toEqual(['SITE_DEPLOY_INVALID', 'LIVE_BACKEND_DEPLOY'])
+    expect(codesFor({ ...SITE_PUSH, convexDeployment: `dev:${LIVE}` })).toEqual(
+      ['SITE_DEPLOY_OTHER_TARGET']
+    )
+    expect(
+      codesFor({
+        ...SITE_PUSH,
+        convexDeployment: `dev:${LIVE}`,
+        siteDeploy: undefined,
+        extraProductionDeployments: LIVE,
+      })
+    ).toEqual(['LIVE_BACKEND_DEPLOY'])
+  })
+
+  it('refuses another target, a prod type, an operational run and no target', () => {
+    expect(
+      codesFor({
+        ...SITE_PUSH,
+        convexUrls: [`https://${ALLOWED}.convex.cloud`],
+      })
+    ).toEqual(['SITE_DEPLOY_OTHER_TARGET'])
+    expect(
+      codesFor({ ...SITE_PUSH, convexDeployment: `prod:${SITE}` })
+    ).toEqual(['LIVE_BACKEND_DEPLOY'])
+    expect(codesFor({ ...SITE_PUSH, kind: 'operational' })).toEqual([
+      'SITE_DEPLOY_NOT_FOR_TOOL',
+      'LIVE_BACKEND_NOT_APPROVED',
+    ])
+    expect(
+      codesFor({ ...SITE_PUSH, convexDeployment: undefined, convexUrls: [] })
+    ).toEqual(['UNKNOWN_CONVEX'])
+  })
+
+  it('reaches the guard through the push script and passes it', () => {
+    const env = {
+      QUILLTIP_NETWORK_GUARD_OPT_IN: 'testnet',
+      CONVEX_DEPLOYMENT: `dev:${SITE}`,
+      QUILLTIP_SITE_BACKEND_DEPLOY: SITE,
+    }
+    expect(checkConvexDev(['--once'], env)).toMatchObject({
+      convexDeployments: [SITE],
+      siteDeployApproved: true,
+    })
+    expect(
+      guardError(() =>
+        checkConvexDev(['--once'], {
+          ...env,
+          QUILLTIP_SITE_BACKEND_DEPLOY: undefined,
+        })
+      ).refusals.map((r) => r.code)
+    ).toEqual(['LIVE_BACKEND_DEPLOY'])
+  })
+})
+
 describe('Convex helpers', () => {
   it('reads deployment names from Convex URLs', () => {
     expect(convexDeploymentNameFromUrl(`https://${LIVE}.convex.cloud`)).toBe(
