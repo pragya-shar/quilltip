@@ -1096,7 +1096,8 @@ async function ensurePracticeCents(
 
 /**
  * Closes a grant as failed and returns its amount to the day's budget, and,
- * when nothing was signed, its fee commitment to the day's fee budget. A
+ * when nothing was signed or the node refused it for its sequence number
+ * (`noFee`), its fee commitment to the day's fee budget. A
  * grant with a hash may still land, so it stays pending unless `force` (the
  * network's answer is FAILED, or its time bound passed with no answer).
  */
@@ -1105,6 +1106,8 @@ export const fail = internalMutation({
     grantId: v.id('practiceGrants'),
     error: v.string(),
     force: v.optional(v.boolean()),
+    /** Signed, and known to charge no fee: the node did not take it. */
+    noFee: v.optional(v.boolean()),
     now: v.number(),
   },
   handler: async (ctx, args) => {
@@ -1127,12 +1130,17 @@ export const fail = internalMutation({
     }
     // Before the status changes, so a first seeding of the total counts it.
     await addGiven(ctx, row.day, -BigInt(row.amount))
-    // Nothing signed, so no fee can be charged: the commitment goes back.
-    // A signed grant closed by force keeps it (a failed transaction pays).
-    if (!row.txHash && row.feeStroops) {
+    // Nothing signed, or refused for its sequence number: no fee can be
+    // charged, so the commitment goes back. Any other signed grant closed by
+    // force keeps it (a failed transaction pays).
+    const feeBack = !row.txHash || args.noFee === true
+    if (feeBack && row.feeStroops) {
       await addDayFees(ctx, row.day, -BigInt(row.feeStroops), row.kind)
     }
     await ctx.db.patch(args.grantId, {
+      // With a hash, the row itself says whether it still holds a fee
+      // (`LATER_FEES_PER_DAY` counts those).
+      ...(row.txHash && feeBack ? { feeStroops: undefined } : {}),
       status: 'failed',
       error: args.error.slice(0, 200),
       updatedAt: args.now,
@@ -1207,15 +1215,18 @@ export const deviceReplay = internalQuery({
     const here = account?.contractId === row.reader ? account : null
     return {
       // A first grant can land before its account's deploy is recorded:
-      // until then no tip can be accepted from it.
+      // until then no tip can be accepted from it. An account that no longer
+      // names the grant's address never opens there.
       account:
-        row.kind !== 'session' || !here || here.deployed
+        row.kind !== 'session' || here?.deployed
           ? ('open' as const)
-          : here.feeOverCap
-            ? ('fee' as const)
-            : here.stage === 'failed' && !here.willRetry
-              ? ('failed' as const)
-              : ('opening' as const),
+          : !here
+            ? ('failed' as const)
+            : here.feeOverCap
+              ? ('fee' as const)
+              : here.stage === 'failed' && !here.willRetry
+                ? ('failed' as const)
+                : ('opening' as const),
       kind: row.kind,
       status: row.status,
       txHash: row.txHash ?? null,

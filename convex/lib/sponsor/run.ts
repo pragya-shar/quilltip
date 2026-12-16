@@ -19,6 +19,7 @@ import { Buffer } from 'buffer'
 import { requireProtectedKey } from '../chain/keyProtection'
 import {
   checkDeployPayload,
+  BadSequence,
   checkRecordedAuthFor,
   checkResourceFee,
   checkSignedMatchesPrepared,
@@ -64,7 +65,8 @@ export type SponsorDeps = {
  * - `onFee` reports the fee charged once the result is known (success or
  *   failure).
  * - `beforeSign` runs once the call is simulated within its cap and before
- *   anything is signed. If it throws, nothing was signed or sent.
+ *   anything is signed. If it throws, nothing was signed or sent. It may wait,
+ *   so the source's sequence number is read again after it.
  * - `onStage` is told each step as it ends, for timing only.
  */
 export type SendStage = 'simulated' | 'signed' | 'submitted' | 'confirmed'
@@ -201,27 +203,41 @@ function feeCharged(got: { resultXdr: unknown }): string {
  * cap, signs as source, records the hash, sends, then waits. A transaction
  * whose send outcome is unknown, or that is not confirmed in time, is
  * `SPONSOR_PENDING`: never failed, because it can still land until its time
- * bound. `SPONSOR_SEND_REFUSED` means the node did not take it.
+ * bound. `SPONSOR_SEND_REFUSED` means the node did not take it
+ * (`BadSequence` when that was for its sequence number).
+ *
+ * `rebuild` gives the same call with a sequence number and a time bound read
+ * now. It is used after `hooks.beforeSign`: another transaction of the same
+ * source can land during that wait. The simulation holds no sequence number,
+ * so it still fits.
  */
 async function signSendConfirm(
   d: SponsorDeps,
   tx: Transaction,
   sim: rpc.Api.SimulateTransactionSuccessResponse,
   resourceCap: bigint,
-  hooks: SendHooks
+  hooks: SendHooks,
+  rebuild?: () => Promise<Transaction>
 ): Promise<ConfirmedCall> {
-  const prepared = rpc.assembleTransaction(tx, sim).build()
   // The envelope's fee is what is paid: inclusion fee plus the resource fee
   // from the simulation's transaction data, which a wrong or hostile RPC
-  // could set apart from `minResourceFee`.
-  if (BigInt(prepared.fee) > resourceCap + BigInt(BASE_FEE)) {
-    refuse(
-      'SPONSOR_FEE_OVER_CAP',
-      `The envelope fee ${prepared.fee} is over the cap ${resourceCap + BigInt(BASE_FEE)}.`
-    )
+  // could set apart from `minResourceFee`. Checked on every envelope built.
+  const assemble = (from: Transaction) => {
+    const built = rpc.assembleTransaction(from, sim).build()
+    if (BigInt(built.fee) > resourceCap + BigInt(BASE_FEE)) {
+      refuse(
+        'SPONSOR_FEE_OVER_CAP',
+        `The envelope fee ${built.fee} is over the cap ${resourceCap + BigInt(BASE_FEE)}.`
+      )
+    }
+    return built
   }
+  let prepared = assemble(tx)
   hooks.onStage?.('simulated')
-  await hooks.beforeSign?.()
+  if (hooks.beforeSign) {
+    await hooks.beforeSign()
+    if (rebuild) prepared = assemble(await rebuild())
+  }
   prepared.sign(d.sponsor)
   const hash = Buffer.from(prepared.hash()).toString('hex')
   await hooks.onSigned?.(
@@ -240,7 +256,11 @@ async function signSendConfirm(
   }
   // Only these two answers say the node did not take the transaction.
   if (sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER') {
-    refuse('SPONSOR_SEND_REFUSED', `The network refused it (${sent.status}).`)
+    const why = `The network refused it (${sent.status}).`
+    if (sent.errorResult?.result.type === 'txBadSeq') {
+      throw new BadSequence('SPONSOR_SEND_REFUSED', why)
+    }
+    refuse('SPONSOR_SEND_REFUSED', why)
   }
   hooks.onStage?.('submitted')
   const sentAt = Date.now()
@@ -498,7 +518,8 @@ export async function runDeploy(
  * (an account that authorizes its own part, such as the practice treasury),
  * and waits for the result, with the same envelope fee check and the same
  * pending rule as the sponsor. No policy of its own: callers check first.
- * `account` is the source's account when the caller has read it already.
+ * `account` is the source's account when the caller has read it already; after
+ * `hooks.beforeSign` it is read again.
  */
 export async function sendAsSource(
   server: SponsorServer,
@@ -510,12 +531,9 @@ export async function sendAsSource(
   account?: Account
 ): Promise<ConfirmedCall> {
   const d = { server, passphrase, sponsor: source } as SponsorDeps
-  const tx = await buildTx(
-    d,
-    op,
-    Math.floor(Date.now() / 1000) + SUBMIT_TIME_BOUND_S,
-    account
-  )
+  const build = (read?: Account) =>
+    buildTx(d, op, Math.floor(Date.now() / 1000) + SUBMIT_TIME_BOUND_S, read)
+  const tx = await build(account)
   const sim = await simulate(d, tx)
   if (BigInt(sim.minResourceFee) > maxResourceFee) {
     refuse(
@@ -523,5 +541,5 @@ export async function sendAsSource(
       `The fee ${sim.minResourceFee} is over the cap ${maxResourceFee}.`
     )
   }
-  return signSendConfirm(d, tx, sim, maxResourceFee, hooks)
+  return signSendConfirm(d, tx, sim, maxResourceFee, hooks, () => build())
 }

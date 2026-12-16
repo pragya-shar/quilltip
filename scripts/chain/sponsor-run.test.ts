@@ -19,6 +19,7 @@ import {
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import {
+  BadSequence,
   RESOURCE_FEE_CAP,
   SponsorRefusal,
   balanceCallArgs,
@@ -670,6 +671,86 @@ describe('sendAsSource', () => {
     const beforeSign = vi.fn(async () => {})
     expect(await code(send(f, { beforeSign }))).toBe('SPONSOR_FEE_OVER_CAP')
     expect(beforeSign).not.toHaveBeenCalled()
+  })
+
+  /** A node that takes only the source's next sequence number. */
+  function chain() {
+    let seq = BigInt(100)
+    const refused: string[] = []
+    const server = {
+      getAccount: async (id: string) => new Account(id, seq.toString()),
+      simulateTransaction: async () => ({
+        _parsed: true,
+        id: '1',
+        latestLedger: 1000,
+        events: [],
+        minResourceFee: '100000',
+        transactionData: new SorobanDataBuilder().setResourceFee(
+          BigInt(100_000)
+        ),
+        result: { auth: [], retval: xdr.ScVal.scvVoid() },
+      }),
+      sendTransaction: async (tx: { hash(): Uint8Array; sequence: string }) => {
+        const hash = Buffer.from(tx.hash()).toString('hex')
+        if (BigInt(tx.sequence) !== seq + BigInt(1)) {
+          refused.push(tx.sequence)
+          return {
+            status: 'ERROR',
+            hash,
+            errorResult: { result: { type: 'txBadSeq' } },
+          }
+        }
+        seq += BigInt(1)
+        return { status: 'PENDING', hash }
+      },
+      getTransaction: async () => ({
+        status: 'SUCCESS',
+        ledger: 1001,
+        resultXdr: { feeCharged: 1 },
+        returnValue: null,
+      }),
+    } as unknown as SponsorServer
+    return { server, refused }
+  }
+
+  it('a grant that waits for its deploy still sends after another treasury grant lands meanwhile', async () => {
+    const c = chain()
+    const treasury = Keypair.random()
+    // Reader A's grant, as sendGrant does it: the account read first, then the
+    // wait for the deploy (`beforeSign`).
+    const sourceA = await c.server.getAccount(treasury.publicKey())
+    let release!: () => void
+    const deploySigned = new Promise<void>((r) => (release = r))
+    const a = sendAsSource(
+      c.server,
+      PASSPHRASE,
+      treasury,
+      op,
+      BigInt(1_000_000),
+      { beforeSign: () => deploySigned },
+      sourceA as Account
+    )
+    // Reader B's grant (account deployed, no wait) lands during A's wait.
+    await sendAsSource(c.server, PASSPHRASE, treasury, op, BigInt(1_000_000))
+    release()
+    const outcome = await a.then(
+      () => 'sent',
+      (e: { code?: string }) => e.code ?? String(e)
+    )
+    expect(c.refused).toEqual([])
+    expect(outcome).toBe('sent')
+  })
+
+  it('a stale sequence number is told apart from any other refusal', async () => {
+    const c = chain()
+    const source = Keypair.random()
+    const stale = new Account(source.publicKey(), '7')
+    await expect(
+      sendAsSource(c.server, PASSPHRASE, source, op, CAP, {}, stale)
+    ).rejects.toBeInstanceOf(BadSequence)
+    const refused = send(fake({ send: 'error' })).catch((e: unknown) => e)
+    expect(await refused).toBeInstanceOf(SponsorRefusal)
+    expect(await refused).not.toBeInstanceOf(BadSequence)
   })
 
   it('uses the account its caller has read', async () => {

@@ -40,7 +40,8 @@ its envelope may cost: the grant fee cap plus the inclusion fee, 15,000,100
 stroops. The default fits 50 first grants a day. A deployment that sets
 `PRACTICE_DAILY_FEE_BUDGET_STROOPS` keeps its own value: raise it with the
 cap. A cap is a ceiling, not the price paid: on 15 December 2026 a first grant
-simulated at about 0.53 XLM. A grant closed before it was signed gives its fee back. First
+simulated at about 0.53 XLM. A grant closed before it was signed gives its fee back,
+and so does one the node refused for its sequence number (`txBadSeq`). First
 grants may use the whole fee budget. Later grants (a daily gift, a new or
 renewed key) may together commit at most half of it, so an account renewing
 keys, or a few opened accounts, cannot leave the day's newcomers without a
@@ -63,7 +64,8 @@ that one ledger close can confirm both:
    grant, then waits up to 6 seconds (`PRACTICE_DEPLOY_SEND_WAIT_MS`, 0 to 15000) until the sponsor has signed the deploy of that address.
 2. It checks again what can change during the wait: the reservation, the
    account's address and stage, open alerts, and the session that consented.
-3. It signs and sends the grant. With no signed deploy within the wait it
+3. It reads the treasury's sequence number again, because another grant can
+   land during the wait, then signs and sends the grant. With no signed deploy within the wait it
    signs nothing, and the reservation stays open.
 
 Later checks come every 2 seconds (5 of them), then every 15 seconds: 41

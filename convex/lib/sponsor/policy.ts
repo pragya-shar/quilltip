@@ -156,6 +156,13 @@ export class SponsorRefusal extends Error {
   }
 }
 
+/**
+ * The node did not take the envelope because its sequence number was already
+ * used or is not the next one (`txBadSeq`): nothing landed, and no fee is
+ * charged.
+ */
+export class BadSequence extends SponsorRefusal {}
+
 export function refuse(code: string, message: string): never {
   throw new SponsorRefusal(code, message)
 }
