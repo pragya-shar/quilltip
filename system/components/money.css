@@ -294,8 +294,9 @@
    * button keeps its size and nothing around it moves. */
   .qt-tip__button:has(.qt-tip__detail) {
     display: inline-grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, max-content);
     align-content: center;
+    justify-items: center;
     padding-inline: min(var(--qt-space-4), 24px);
   }
   .qt-tip__button:has(.qt-tip__detail) .qt-tip__nib {
@@ -303,8 +304,8 @@
   }
   .qt-tip__detail {
     min-width: 0;
+    max-width: 100%;
     overflow: hidden;
-    text-align: start;
     text-overflow: ellipsis;
     font-size: var(--qt-text-ui-xs);
     line-height: var(--qt-lh-ui-xs);
