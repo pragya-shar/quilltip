@@ -9,12 +9,16 @@ import { setTimeout as nodeSetTimeout } from 'node:timers'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-type SendMode = 'pending' | 'error' | 'throws'
+type SendMode = 'pending' | 'error' | 'bad_seq' | 'try_again' | 'throws'
 type GetMode = 'not_found' | 'success' | 'failed'
 type Union = { type: string } & Record<string, unknown>
 
 const node = vi.hoisted(() => ({
   send: 'pending' as SendMode,
+  /** The last sequence number the treasury has used. */
+  sequence: '1',
+  /** The sequence number of each transaction sent. */
+  sequences: [] as string[],
   get: 'success' as GetMode,
   closeTime: 0,
   oldestCloseTime: 0,
@@ -46,6 +50,8 @@ const node = vi.hoisted(() => ({
   grantSimFee: 1_300_000,
   reset() {
     this.send = 'pending'
+    this.sequence = '1'
+    this.sequences = []
     this.get = 'success'
     this.closeTime = 0
     this.oldestCloseTime = 0
@@ -149,7 +155,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
   class Server {
     constructor(public url: string) {}
     async getAccount(id: string) {
-      return new m.Account(id, '1')
+      return new m.Account(id, node.sequence)
     }
     async getAccountEntry() {
       if (node.rpcThrows) throw new Error(node.rpcThrows)
@@ -296,10 +302,19 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
         result: { auth: [], retval },
       }
     }
-    async sendTransaction(tx: { hash(): Uint8Array }) {
+    async sendTransaction(tx: { hash(): Uint8Array; sequence: string }) {
       const hash = Buffer.from(tx.hash()).toString('hex')
       node.sent.push(hash)
+      node.sequences.push(tx.sequence)
       if (node.send === 'throws') throw new Error('socket hang up')
+      if (node.send === 'try_again') return { status: 'TRY_AGAIN_LATER', hash }
+      if (node.send === 'bad_seq') {
+        return {
+          status: 'ERROR',
+          hash,
+          errorResult: { result: { type: 'txBadSeq' } },
+        }
+      }
       return { status: node.send === 'error' ? 'ERROR' : 'PENDING', hash }
     }
     async getTransaction() {
@@ -922,6 +937,18 @@ describe('a grant before the passkey account is deployed', () => {
     ).toHaveLength(2) // the readiness check's probe, and the grant itself
     expect((await grants(t))[0]!.status).toBe('sent')
     expect(await continuations(t)).toHaveLength(1)
+  })
+
+  it('another gift lands during the wait: this one is signed with the next sequence number', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t, 'deploying')
+    await first(as)
+    await duringTheWait(t, 4_000, async () => {
+      node.sequence = '2'
+      await deployCall(t)
+    })
+    expect(node.sequences).toEqual(['3'])
+    expect((await grants(t))[0]!.status).toBe('sent')
   })
 
   it('a deploy not signed within the first check: nothing is signed, the reservation stays, one next check', async () => {
@@ -2372,6 +2399,58 @@ describe('a grant is recorded before it is sent', () => {
     expect(g.message).toBe('That did not go through. Nothing was sent.')
     expect((await grants(t))[0]!.status).toBe('failed')
     expect(await given(t)).toEqual(['0'])
+  })
+
+  it.each([
+    ['its sequence number: the fee commitment goes back too', 'bad_seq', '0'],
+    [
+      'a queue that takes no more now: the fee commitment goes back too',
+      'try_again',
+      '0',
+    ],
+    [
+      'another reason: the fee stays committed',
+      'error',
+      GRANT_FEE_COMMIT.toString(),
+    ],
+  ] as const)('refused for %s', async (_name, send, fee) => {
+    const { t, as } = await setup()
+    node.send = send
+    expect((await first(as)).code).toBe('SPONSOR_SEND_REFUSED')
+    const row = (await grants(t))[0]!
+    expect(row).toMatchObject({ status: 'failed', txHash: node.sent[0] })
+    expect(row.feeStroops ?? '0').toBe(fee)
+    const dayFees = async () =>
+      (await t.run((ctx) => ctx.db.query('practiceDays').collect())).map(
+        (d) => d.feeStroops
+      )
+    expect(await dayFees()).toEqual([fee])
+    expect(await given(t)).toEqual(['0'])
+    // Closing it again, and the reconciler, give nothing back twice.
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: row._id,
+      error: 'again',
+      force: true,
+      noFee: true,
+      now: Date.now(),
+    })
+    await t.action(internal.practice.reconcile, {})
+    expect(await dayFees()).toEqual([fee])
+    // Closed, so the same browser can ask: a new grant, with its own fee and
+    // amount, each counted once.
+    node.send = 'pending'
+    expect((await first(as)).code).toBe('ALLOWED')
+    const [closed, again] = await grants(t)
+    expect(await grants(t)).toHaveLength(2)
+    expect(closed).toMatchObject({ _id: row._id, status: 'failed' })
+    expect(again).toMatchObject({
+      status: 'sent',
+      feeStroops: GRANT_FEE_COMMIT.toString(),
+    })
+    expect(await dayFees()).toEqual([
+      (BigInt(fee) + GRANT_FEE_COMMIT).toString(),
+    ])
+    expect(await given(t)).toEqual([again!.amount])
   })
 })
 

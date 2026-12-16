@@ -2853,6 +2853,59 @@ describe('a daily fee budget counts every grant that signs', () => {
     expect(await dayFee(t)).toBe(FEE.toString())
   })
 
+  it.each(['session', 'key'] as const)(
+    'a %s grant the node did not queue gives its fee back once, and holds it again if it landed after all',
+    async (kind) => {
+      const t = convexTest(schema, modules)
+      const id = kind === 'session' ? await user(t) : await started(t)
+      const r = await reserve(t, args(id, { kind, devicePublicKey: device() }))
+      await t.mutation(internal.practiceStore.markSigned, {
+        grantId: r.grantId,
+        txHash: 'not-queued',
+        maxTime: 1,
+        now: NOW,
+      })
+      const later = kind === 'key' ? FEE.toString() : '0'
+      expect([await dayFee(t), await laterFee(t)]).toEqual([
+        FEE.toString(),
+        later,
+      ])
+      for (let i = 0; i < 2; i++) {
+        await t.mutation(internal.practiceStore.fail, {
+          grantId: r.grantId,
+          error: 'SPONSOR_SEND_REFUSED',
+          force: true,
+          noFee: true,
+          now: NOW,
+        })
+      }
+      expect([await dayFee(t), await laterFee(t)]).toEqual(['0', '0'])
+      for (const eventId of ['e-1', 'e-1']) {
+        await t.run((ctx) =>
+          matchPracticeGrant(ctx, {
+            event: 'session_granted',
+            eventId,
+            txHash: 'not-queued',
+            ledger: LEDGER,
+            funder: Keypair.random().publicKey(),
+            reader: r.reader,
+            amount: BigInt(r.amount),
+            keyId: 0,
+            now: NOW,
+          })
+        )
+      }
+      expect([await dayFee(t), await laterFee(t)]).toEqual([
+        FEE.toString(),
+        later,
+      ])
+      expect(await t.run((ctx) => ctx.db.get(r.grantId))).toMatchObject({
+        status: 'sent',
+        feeStroops: FEE.toString(),
+      })
+    }
+  )
+
   it('the third grant of the day under a two-grant fee budget is refused before any network call; the next UTC day is open', async () => {
     const t = convexTest(schema, modules)
     const id = await started(t)
@@ -3121,5 +3174,81 @@ describe('practiceStore.limits: the limits in force, for an operator', () => {
     expect(fn.isQuery).toBe(true)
     expect(fn.isInternal).toBe(true)
     expect(fn.isPublic).toBeFalsy()
+  })
+})
+
+describe('asking again for a sent first grant', () => {
+  const OLD = StrKey.encodeContract(Buffer.alloc(32, 7))
+  const NEW = StrKey.encodeContract(Buffer.alloc(32, 8))
+  const KEY = 'ab'.repeat(32)
+
+  it('a sent first grant whose account moved to another address is not answered as open', async () => {
+    const t = convexTest(schema, modules)
+    const userId = await t.run(async (ctx) => {
+      const userId = await ctx.db.insert('users', {
+        username: 'reader',
+        email: 'reader@example.test',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      await ctx.db.insert('passkeyCredentials', {
+        userId,
+        credentialId: 'cred-1',
+        publicKey: 'pk',
+        publicKeyRaw: '04'.padEnd(130, '0'),
+        userHandle: 'handle',
+        rpId: 'localhost',
+        counter: 0,
+        backupEligible: true,
+        backedUp: true,
+        aaguid: '00000000-0000-0000-0000-000000000000',
+        // `replace` gave the passkey a new address; the old one is retired.
+        account: {
+          contractId: NEW,
+          salt: '11'.repeat(32),
+          deployer: 'G',
+          network: PASSPHRASE,
+          stage: 'pending',
+          attempts: 0,
+          retired: [
+            {
+              contractId: OLD,
+              salt: '00'.repeat(32),
+              deployer: 'G',
+              reason: 'deployer_changed',
+              at: NOW,
+            },
+          ],
+          updatedAt: NOW,
+        },
+        createdAt: NOW,
+        lastUsedAt: NOW,
+      })
+      await ctx.db.insert('practiceGrants', {
+        userId,
+        reader: OLD,
+        kind: 'session',
+        amount: '1000000',
+        devicePublicKey: KEY,
+        beforeDeploy: true,
+        expectedEvent: 'session_granted',
+        day: '2026-11-28',
+        status: 'sent',
+        txHash: 'aa'.repeat(32),
+        ledger: 1000,
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      return userId
+    })
+    const replay = await t.query(internal.practiceStore.deviceReplay, {
+      userId,
+      devicePublicKey: KEY,
+      kind: 'session',
+      day: '2026-11-28',
+      passphrase: PASSPHRASE,
+    })
+    expect(replay?.status).toBe('sent')
+    expect(replay?.account).toBe('failed')
   })
 })
