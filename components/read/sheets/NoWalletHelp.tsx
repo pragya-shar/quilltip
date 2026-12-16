@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { Spinner } from '@/system/components/Spinner'
+import { passkeysSupported } from '@/lib/passkey/support'
 import type { WalletRow } from '@/lib/walletTip/services'
 import { WORDS } from '@/lib/walletTip/words'
 import type { WithoutWallet } from '../walletTip'
@@ -10,8 +11,8 @@ import type { WithoutWallet } from '../walletTip'
 /**
  * "No wallet on this phone?" in the wallet tip sheet: what a Stellar
  * wallet is, the wallets that open in this browser with nothing to install
- * (one Connect each), the tip without a wallet where the bar offers it (a
- * passkey), and Back to the full choice. Never a dead end.
+ * (one Connect each), the tip without a wallet where the bar offers it and
+ * this browser can make a passkey, and Back to the full choice. Never a dead end.
  */
 export function NoWalletHelp({
   load,
@@ -29,6 +30,11 @@ export function NoWalletHelp({
   close: () => void
 }) {
   const [rows, setRows] = useState<WalletRow[] | null>(null)
+  // A passkey only where this browser can make one: elsewhere the first
+  // tip could not start, so it is not offered here.
+  const [passkey] = useState(() =>
+    withoutWallet && passkeysSupported() ? withoutWallet : null
+  )
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     let alive = true
@@ -85,7 +91,7 @@ export function NoWalletHelp({
           </ul>
         </>
       )}
-      {withoutWallet ? (
+      {passkey ? (
         <>
           <Button
             variant="primary"
@@ -94,10 +100,10 @@ export function NoWalletHelp({
             disabled={pendingId !== null}
             onClick={() => {
               close()
-              withoutWallet.start()
+              passkey.start()
             }}
           >
-            {WORDS.withPasskey(withoutWallet.amountDisplay)}
+            {WORDS.withPasskey(passkey.amountDisplay)}
           </Button>
           <p className="qt-add__fine">{WORDS.withPasskeyFine}</p>
         </>

@@ -7,8 +7,10 @@ import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 
 /** The action on the tip bar, for the article. */
 export const ACTION = 'Tip $1 from wallet'
-/** The action with a line chosen, in the words of the button beside it. */
-export const ACTION_LINE = 'Tip this line $1 from wallet'
+/** The action with a line chosen, in the words of the button beside it
+ * ("Tip this line $1"), short enough to stay whole on a 320 wide phone in a
+ * wide font. */
+export const ACTION_LINE = 'Tip line $1 from wallet'
 /** The action while this browser has a wallet tip being checked. */
 export const ACTION_PENDING = 'Wallet tip: checking'
 

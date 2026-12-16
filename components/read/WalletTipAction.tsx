@@ -29,8 +29,8 @@ import type { WalletTipProps, WithoutWallet } from './walletTip'
 const AMOUNT = { cents: 100, display: '$1' }
 
 /**
- * "Tip $1 from wallet" ("Tip this line $1 from wallet" with a line
- * chosen), beside the balance tip: one press opens the wallet
+ * "Tip $1 from wallet" ("Tip line $1 from wallet" with a line chosen),
+ * beside the balance tip: one press opens the wallet
  * tip sheet, which asks the wallet at once when one is connected. It reads
  * only this tab's open wallet tip, so no wallet code loads before the
  * press. TipBar loads it after the page, in a row kept for it. While that
