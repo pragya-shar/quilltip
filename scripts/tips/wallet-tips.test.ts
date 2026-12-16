@@ -279,7 +279,7 @@ async function money(t: T, s: Seeded) {
 
 describe('intent binding', () => {
   it('binds network, Core, payee, token, units, article, expiry and one reference before signing, with no account', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId)
     expect(prepared).toMatchObject({
@@ -328,7 +328,7 @@ describe('intent binding', () => {
   })
 
   it('binds the canonical line', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId, { line: true })
     const expected = await highlightIdHex(
@@ -351,7 +351,7 @@ describe('intent binding', () => {
   })
 
   it('is off unless the backend switch is on', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     vi.stubEnv('WALLET_TIPS_ENABLED', '')
     expect(await code(prepare(t, s.articleId))).toBe('WALLET_TIPS_OFF')
@@ -361,7 +361,7 @@ describe('intent binding', () => {
   })
 
   it('makes a writer with a verified payout address eligible without the balance', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     expect(
       await t.query(api.walletTips.terms, { articleId: s.articleId })
@@ -385,10 +385,10 @@ describe('intent binding', () => {
   })
 
   it('applies the pause guard and the self-tip rules', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t, true)
     expect(await code(prepare(t, s.articleId))).toBe('PAUSED')
-    const t2 = convexTest(schema, modules)
+    const t2 = newWorld()
     const s2 = await seed(t2)
     // The payee's own wallet, a co-author's wallet, the owner signed in.
     expect(await code(prepare(t2, s2.articleId, { payer: AUTHOR }))).toBe(
@@ -403,7 +403,7 @@ describe('intent binding', () => {
   })
 
   it('refuses a malformed payer or observer', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     expect(
       await code(prepare(t, s.articleId, { payer: 'GNOTANADDRESS' }))
@@ -422,7 +422,7 @@ describe('intent binding', () => {
   })
 
   it('replays one request id only for the same payer, observer and request', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const first = await prepare(t, s.articleId, { requestId: 'wt-replay' })
     const again = await prepare(t, s.articleId, { requestId: 'wt-replay' })
@@ -446,7 +446,7 @@ describe('intent binding', () => {
   })
 
   it('rate-limits each paying address', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     for (let i = 0; i < WALLET_PREPARE_RATE_LIMIT; i++)
       await prepare(t, s.articleId)
@@ -456,7 +456,7 @@ describe('intent binding', () => {
   })
 
   it('reconciles a sent tip before the same wallet pays again', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId)
     vi.stubGlobal(
@@ -473,7 +473,7 @@ describe('intent binding', () => {
   })
 
   it('attaches a signed-in reader’s tip to them', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(as(t, s.readerId), s.articleId)
     const row = await t.run((ctx) =>
@@ -490,7 +490,7 @@ describe('intent binding', () => {
 
 describe('observer', () => {
   it('reads and records only with the key it started with', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId)
     expect(await receipt(t, prepared, KEY2)).toBeNull()
@@ -531,7 +531,7 @@ describe('observer', () => {
   })
 
   it('a cancelled approval spends nothing and says so', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId)
     await t.mutation(api.walletTips.recordSendFailed, {
@@ -556,7 +556,7 @@ describe('observer', () => {
 
 describe('reconciliation', () => {
   it('match: one successful transaction and its exact event confirm it, projected once as already paid', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId, { line: true })
     const done = await sendAndVerify(t, prepared, () =>
@@ -612,7 +612,7 @@ describe('reconciliation', () => {
   })
 
   it('replay: the indexer applying the same event again changes nothing', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId)
     await sendAndVerify(t, prepared, () =>
@@ -636,7 +636,7 @@ describe('reconciliation', () => {
   })
 
   it('mismatch: a different amount is held for review and credits nothing', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId)
     const done = await sendAndVerify(t, prepared, () =>
@@ -657,7 +657,7 @@ describe('reconciliation', () => {
   })
 
   it('mismatch: a transaction without the event is never Sent', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId)
     const done = await sendAndVerify(t, prepared, () =>
@@ -667,7 +667,7 @@ describe('reconciliation', () => {
   })
 
   it('duplicate: one hash belongs to one tip; the same hash again is a no-op', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const first = await prepare(t, s.articleId)
     const second = await prepare(t, s.articleId, { payer: GUEST2, key: KEY2 })
@@ -709,7 +709,7 @@ describe('reconciliation', () => {
   })
 
   it('orphan: an event whose hash the page never recorded links to its tip, once', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId)
     // The page went away after the wallet sent it: no hash recorded.
@@ -733,7 +733,7 @@ describe('reconciliation', () => {
   })
 
   it('orphan: an event for a tip recorded as cancelled is flagged, never dropped or credited', async () => {
-    const t = convexTest(schema, modules)
+    const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId)
     await t.mutation(api.walletTips.recordSendFailed, {
