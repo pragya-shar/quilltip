@@ -32,7 +32,11 @@ const reading = vi.hoisted(() => ({
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
-import { TipBar } from '@/components/read/TipBar'
+import {
+  PAUSE_MET_MS,
+  SENT_IN_PLACE_MS,
+  TipBar,
+} from '@/components/read/TipBar'
 import { paymentsStore } from '@/lib/payments/store'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
@@ -171,7 +175,7 @@ const FINAL = {
 } as const
 const ORDINARY = {
   phase: 'failed',
-  code: 'TAB_DAILY_LIMIT',
+  code: 'TAB_CLOSING',
   amount: money(100),
 } as const
 const button = (name: string) =>
@@ -295,7 +299,7 @@ describe('the price pause', () => {
   } as never
   const said = () => host.querySelector('.qt-read__said')!.textContent
 
-  it('before a press: why, in the first row, said once; the button keeps its words and takes no press; at its end it comes back with nothing said', () => {
+  it('before a press: why, in the first row, said once; the button says the pause, names no amount and takes no press; at its end it comes back with nothing said', () => {
     const paused = controller({
       target: ARTICLE_TARGET,
       unavailable: 'price-paused' as never,
@@ -304,7 +308,7 @@ describe('the price pause', () => {
     // The bar's figure is at the remembered price: said as Balance says it.
     expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_BALANCE_WORDS)
     expect(said()).toBe(PRICE_PAUSE_WORDS)
-    expect(tipButton().textContent).toContain('Tip Tomás')
+    expect(tipButton().textContent?.trim()).toBe('Tipping is paused')
     expect(tipButton().getAttribute('aria-disabled')).toBe('true')
     act(() => vi.advanceTimersByTime(2000))
     act(() => tipButton().click())
@@ -319,7 +323,7 @@ describe('the price pause', () => {
     expect(back.tip).toHaveBeenCalledTimes(1)
   })
 
-  it('met only at a press: the pause, not a refusal to try again; it goes with the next press', () => {
+  it('met only at a press: the pause, not a refusal to try again, with no press to make; both end together', () => {
     const refused = controller({
       target: ARTICLE_TARGET,
       state: {
@@ -338,10 +342,16 @@ describe('the price pause', () => {
     const idle = controller({ target: ARTICLE_TARGET })
     render({ live: live(idle) })
     expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_AT_PRESS)
+    expect(tipButton().textContent?.trim()).toBe('Tipping is paused')
+    expect(tipButton().getAttribute('aria-disabled')).toBe('true')
     act(() => vi.advanceTimersByTime(2000))
     act(() => tipButton().click())
-    expect(idle.tip).toHaveBeenCalledTimes(1)
+    expect(idle.tip).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(PAUSE_MET_MS))
     expect(stoppedLine()).toBeNull()
+    expect(said()).toBe('')
+    act(() => tipButton().click())
+    expect(idle.tip).toHaveBeenCalledTimes(1)
   })
 
   it('a pause met at a press goes when a pause that followed it ends', () => {
@@ -448,7 +458,7 @@ it('announces consecutive stops found only on pressing the button', () => {
   expect(region.textContent).toBe(PRICE_PAUSE_AT_PRESS)
   const retry = controller({ target: t })
   render({ live: live(retry) })
-  act(() => vi.advanceTimersByTime(2000))
+  act(() => vi.advanceTimersByTime(PAUSE_MET_MS))
   act(() => tipButton().click())
   expect(retry.tip).toHaveBeenCalledTimes(1)
   expect(stoppedLine()).toBeNull()
@@ -578,6 +588,7 @@ describe('a pause that comes after this view sent a tip', () => {
       state: { phase: 'sent', requestId: 'r1', amount: money(100) } as never,
     })
     render({ chosen: LINE, live: live(sent) })
+    act(() => vi.advanceTimersByTime(SENT_IN_PLACE_MS))
     act(() => vi.advanceTimersByTime(600))
     expect(host.querySelector('.qt-read__said')!.textContent).toContain(
       'Sent $1'

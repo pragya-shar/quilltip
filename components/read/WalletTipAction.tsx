@@ -15,7 +15,8 @@ import { Icon } from '@/system/components/Icon'
 import { Spinner } from '@/system/components/Spinner'
 import { TipButtonFace } from '@/system/components/TipButtonFace'
 import { focusDestination } from '@/system/inputModality'
-import { FailIcon } from '@/system/icons'
+import { DoneIcon, FailIcon } from '@/system/icons'
+import type { Money } from '@/hooks/read/payments'
 import { tipAmount } from '@/lib/payments/money'
 import {
   isFinal,
@@ -32,7 +33,8 @@ import {
 } from '@/lib/walletTip/pending'
 import { announceWalletTipSent, onWalletTipSent } from '@/lib/walletTip/sent'
 import type { WalletTipReceiptView } from '@/lib/walletTip/services'
-import { ACTION, WORDS, wayAfter } from '@/lib/walletTip/words'
+import { ACTION, QUIET, WORDS, wayAfter } from '@/lib/walletTip/words'
+import { labelAmount } from '@/system/money/tip'
 import { focusIsOurs } from './dockFocus'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
@@ -65,6 +67,8 @@ export function WalletTipAction({
   article,
   passage,
   off,
+  quiet = false,
+  sent = null,
   onHold,
   onSent,
 }: {
@@ -72,6 +76,11 @@ export function WalletTipAction({
   passage: ChosenLine | null
   /** Another tip is under way: no press, and no words left from before. */
   off: boolean
+  /** Beside a newcomer's one button: a text link, until it is pressed. */
+  quiet?: boolean
+  /** A tip from here just arrived: said in its place until the receipt has
+   * covered the bar. */
+  sent?: Money | null
   onHold: (hold: WalletHold) => void
   onSent: (sent: SentTip) => void
 }) {
@@ -265,6 +274,9 @@ export function WalletTipAction({
   // Safari does not focus a pressed button: focus is put on it, so the end
   // of the tip can be read from it.
   const button = useRef<HTMLButtonElement>(null)
+  // Still the second way in: before a press, and after one that came to
+  // nothing and can be made again (its reason is then the bar's first row).
+  const link = quiet && !sent && (phase === 'idle' || way === 'again')
   const press = () => {
     if (busy || off) return
     focusDestination(button.current)
@@ -284,10 +296,16 @@ export function WalletTipAction({
         endOffset: passage.endOffset,
       },
     }
-    void walletTip.press(asked, convex, { ask: way === 'another' })
+    void walletTip.press(asked, convex, {
+      // A link states no amount: it opens the choice of wallet, which does.
+      ask: link || way === 'another',
+    })
   }
   return (
-    <div className="qt-tip qt-read__wallet-tip">
+    <div
+      className="qt-tip qt-read__wallet-tip"
+      data-phase={sent ? 'sent' : undefined}
+    >
       {failure ? (
         <p className="qt-tip__note" ref={note} tabIndex={-1}>
           <Icon icon={FailIcon} size={20} />
@@ -298,17 +316,28 @@ export function WalletTipAction({
         ref={button}
         type="button"
         className="qt-tip__button"
-        data-wallet-tip-action={failure ? 'failed' : phase}
+        data-wallet-tip-action={sent ? 'sent' : failure ? 'failed' : phase}
+        data-quiet={link || undefined}
         data-status={busy ? '' : undefined}
         aria-busy={busy || undefined}
         aria-disabled={busy || off || undefined}
         onClick={press}
       >
-        <TipButtonFace
-          words={words}
-          amount={amount}
-          mark={busy ? sending ? undefined : <Spinner /> : null}
-        />
+        {link ? (
+          QUIET
+        ) : sent ? (
+          <TipButtonFace
+            words="Sent"
+            amount={labelAmount(sent)}
+            mark={<Icon icon={DoneIcon} size={20} />}
+          />
+        ) : (
+          <TipButtonFace
+            words={words}
+            amount={amount}
+            mark={busy ? sending ? undefined : <Spinner /> : null}
+          />
+        )}
       </button>
       <span className="qt-visually-hidden" role="status">
         {failure

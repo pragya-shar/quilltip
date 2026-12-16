@@ -32,7 +32,9 @@ import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
 import { paymentsStore } from '@/lib/payments/store'
 import { formatMoney } from '@/lib/payments/money'
+import { refusalWords } from '@/components/read/refusalWords'
 import { tipOutcome } from '@/components/read/tipOutcome'
+import { tipStops } from '@/components/read/tipStops'
 import { setUpOf } from '@/components/read/setUpWords'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
@@ -143,6 +145,9 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   vi.useRealTimers()
+  // Today's limit, met in one test, is not the next one's.
+  tipStops.follow('another reader')
+  tipStops.follow(null)
 })
 
 describe('rule 1: one press, one tip, for what the button shows', () => {
@@ -328,6 +333,15 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(sent).toHaveLength(0)
   })
 
+  /** As LiveTip words it. */
+  const refusal = (code: string) =>
+    refusalWords(code, {
+      amount: '$1',
+      writer: 'Tomás',
+      canAdd: true,
+      canSetUp: true,
+    })
+
   // A press, the tip in flight, then the failure its job reported.
   const failedAfter = (code: string, requestId = 'r9') => {
     render({
@@ -361,7 +375,7 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
       const failed = failedAfter(code)
       // Ten minutes on, the same: nothing promises money either way.
       act(() => vi.advanceTimersByTime(10 * 60 * 1000))
-      expect(text()).toContain('Checking your tip')
+      expect(text()).toContain('Checking this tip')
       expect(text()).not.toContain('not charged')
       expect(text()).not.toContain('Try again')
       expect(text()).not.toContain('Sending')
@@ -385,7 +399,7 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
 
   it('a tip being checked that is accepted later is Sent for its own line, after a press elsewhere', () => {
     failedAfter('UNCONFIRMED', 'r9')
-    expect(text()).toContain('Checking your tip')
+    expect(text()).toContain('Checking this tip')
     // The reader chooses another line and presses there.
     const other = { ...LINE, text: 'Another.', startOffset: 40, endOffset: 48 }
     const otherTip = controller({ target: lineTarget(other) })
@@ -416,7 +430,7 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     })
     // The lazy code did not say what the failure means.
     render({ live: { ...live(failed), outcome: null }, passage: LINE })
-    expect(text()).toContain('Checking your tip')
+    expect(text()).toContain('Checking this tip')
     expect(text()).not.toContain('not charged')
     expect(text()).not.toContain('Try again')
     // With the outcome given, the same code is a refusal.
@@ -454,14 +468,12 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
   })
 
   for (const code of [
-    'TAB_DAILY_LIMIT',
     'TAB_KEY_EXPIRED',
     'TAB_PRICE_UNAVAILABLE',
     'TAB_CLOSING',
     'STOPPED_key_missing',
     'UNREACHABLE',
     'NOT_SENT',
-    'EXPIRED_CONFIRMED',
   ])
     it(`${code} is a refusal: "not charged", and Try again is a new tip`, () => {
       const failed = failedAfter(code)
@@ -472,10 +484,46 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
       expect(failed.tip).toHaveBeenCalledTimes(1)
       expect(sent).toHaveLength(0)
     })
+
+  it('a tip that was checked and proved not sent: says so, and the button is a new tip', () => {
+    const failed = failedAfter('EXPIRED_CONFIRMED')
+    render({ live: { ...live(failed), refusal: refusal('EXPIRED_CONFIRMED') } })
+    expect(text()).toContain('Not sent. You were not charged.')
+    expect(button()!.textContent).toBe('Tip $1')
+    act(() => vi.advanceTimersByTime(500))
+    press()
+    expect(failed.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('today’s limit: said once, one way on, and the same refusal is not met again', () => {
+    const words = { daily: 'You have reached today’s tipping limit' }
+    const failed = failedAfter('TAB_DAILY_LIMIT')
+    render({ live: { ...live(failed), refusal: refusal('TAB_DAILY_LIMIT') } })
+    expect(text()).toContain(
+      'You have reached today’s tipping limit. You were not charged.'
+    )
+    expect(button()!.textContent).toContain('Keep reading')
+    act(() => vi.advanceTimersByTime(500))
+    press()
+    expect(failed.tip).not.toHaveBeenCalled()
+    expect(failed.reset).toHaveBeenCalled()
+    // Back at idle, and on another line: the words, and no press that sends.
+    const next = controller({
+      target: lineTarget({ ...LINE, startOffset: 40, endOffset: 50 }),
+    })
+    render({
+      live: { ...live(next), words: words as never },
+      passage: { ...LINE, startOffset: 40, endOffset: 50 },
+    })
+    act(() => vi.advanceTimersByTime(2000))
+    expect(text()).toContain('You have reached today’s tipping limit')
+    press()
+    expect(next.tip).not.toHaveBeenCalled()
+  })
 })
 
 describe('a throw in the lazy code while a tip is on its way', () => {
-  it('keeps "Checking your tip", takes no press, and Try again only reloads the code', () => {
+  it('keeps "Checking this tip", takes no press, and Try again only reloads the code', () => {
     const retries: number[] = []
     render({
       live: null,
@@ -483,7 +531,7 @@ describe('a throw in the lazy code while a tip is on its way', () => {
       heldPhase: { phase: 'sending', requestId: 'r1', amount: money(100) },
       onRetryLive: () => void retries.push(1),
     })
-    expect(text()).toContain('Checking your tip $1')
+    expect(text()).toContain('Checking this tip $1')
     expect(text()).not.toContain('did not load')
     expect(text()).not.toContain('not charged')
     expect(button()).toBeNull()
@@ -497,7 +545,7 @@ describe('a throw in the lazy code while a tip is on its way', () => {
     expect(retries).toEqual([1])
     // Reloaded, the control is drawn idle: still checking, still no press.
     render({ live: live(controller()), liveFailed: false })
-    expect(text()).toContain('Checking your tip $1')
+    expect(text()).toContain('Checking this tip $1')
     expect(button()).toBeNull()
   })
 })

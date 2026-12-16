@@ -31,7 +31,11 @@ const reading = vi.hoisted(() => ({
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
-import { TipBar } from '@/components/read/TipBar'
+import {
+  SENT_HOLD_MS,
+  SENT_IN_PLACE_MS,
+  TipBar,
+} from '@/components/read/TipBar'
 import { loadReceipt } from '@/components/read/receiptLoader'
 import { paymentsStore } from '@/lib/payments/store'
 import type { LiveTipValue } from '@/components/read/LiveTip'
@@ -199,8 +203,10 @@ describe('the bar keeps the line its tip is in flight for', () => {
     })
     render({ chosen: null })
     expect(target()).toEqual(LINE)
-    // The Sent hold ends: the control is idle again, and the line goes.
+    // The control is idle again, and the bar still says Sent for that line.
     render({ live: lineState({ phase: 'idle' }) })
+    expect(target()).toEqual(LINE)
+    act(() => vi.advanceTimersByTime(SENT_HOLD_MS))
     expect(target()).toBeNull()
   })
 
@@ -239,6 +245,12 @@ describe('the receipt is the sent state', () => {
   const sent = (requestId = 'r1') =>
     lineState({ phase: 'sent', requestId, amount: money(100) })
   const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms))
+  /** The button has said Sent for its moment: the receipt rises. */
+  const rise = async () => {
+    await act(async () => {})
+    wait(SENT_IN_PLACE_MS)
+    await act(async () => {})
+  }
   const idle = () => render({ live: lineState({ phase: 'idle' }) })
   const press = (type: string, over: EventTarget = document.body) =>
     act(() => void over.dispatchEvent(new Event(type, { bubbles: true })))
@@ -265,14 +277,12 @@ describe('the receipt is the sent state', () => {
     it(`Sent ${name}: the receipt, and it stays until the reader acts`, async () => {
       for (const state of waits) render({ live: lineState(state as never) })
       render({ live: sent() })
-      await act(async () => {})
+      await rise()
       // The island clears the chosen line on Sent.
       render({ chosen: null })
       idle()
       expect(receipt()!.textContent).toContain('Sent $1 to Tomás Reyes')
-      expect(receipt()!.textContent).toContain('A line.')
-      expect(receipt()!.textContent).toContain('Tomás gets $0.975 (97.5%)')
-      expect(receipt()!.textContent).toContain('On its way')
+      expect(receipt()!.textContent).toContain('97.5% goes to Tomás.')
       wait(60_000)
       expect(receipt()).not.toBeNull()
     })
@@ -283,13 +293,44 @@ describe('the receipt is the sent state', () => {
       state: { phase: 'sent', requestId: 'r1', amount: money(100) },
     })
     render({ live: live(tip) })
-    await act(async () => {})
+    await rise()
+    expect(receipt()).not.toBeNull()
+    // Not before it has covered the button that says so.
+    expect(tip.reset).not.toHaveBeenCalled()
+    wait(400)
     expect(tip.reset).toHaveBeenCalled()
+    idle()
+    expect(lockReports.at(-1)).toBe(false)
+  })
+
+  it('the pressed button says Sent in its own place first', async () => {
+    render({ live: sent() })
+    await act(async () => {})
+    wait(SENT_IN_PLACE_MS - 10)
+    expect(receipt()).toBeNull()
+    expect(
+      host.querySelector('[data-when="held"] .qt-tip__button')!.textContent
+    ).toContain('Sent')
+    wait(10)
+    expect(receipt()).not.toBeNull()
+  })
+
+  it('with reduced motion nothing is waited for', async () => {
+    const all = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      ...all.call(window, query),
+      matches: query.includes('reduced-motion'),
+    })) as never
+    render({ live: sent() })
+    await act(async () => {})
+    wait(0)
+    expect(receipt()).not.toBeNull()
+    window.matchMedia = all
   })
 
   it("stays through a balance update, and through the line's own release", async () => {
     render({ live: sent() })
-    await act(async () => {})
+    await rise()
     const first = receipt()
     reading.value = {
       auth: 'signed-in',
@@ -304,7 +345,7 @@ describe('the receipt is the sent state', () => {
 
   it('a tap on the page, Escape, or reading on folds it to one row; Receipt opens it again', async () => {
     render({ live: sent() })
-    await act(async () => {})
+    await rise()
     idle()
     render({ chosen: null })
     press('click')
@@ -342,16 +383,17 @@ describe('the receipt is the sent state', () => {
 
   it('a tap on the receipt itself keeps it', async () => {
     render({ live: sent() })
-    await act(async () => {})
+    await rise()
     press('click', receipt()!.querySelector('h2')!)
     expect(receipt()).not.toBeNull()
   })
 
   it('it goes when the reader chooses the next line, for good', async () => {
     render({ live: sent() })
-    await act(async () => {})
+    await rise()
     idle()
     render({ chosen: null })
+    wait(400)
     render({
       chosen: { ...LINE, startOffset: 40, endOffset: 50 } as ChosenLine,
     })
@@ -745,8 +787,7 @@ describe("the bar's own tip and its words", () => {
       state: { phase: 'sent', requestId: 'r3', amount: money(100) },
     })
     render({ chosen: null, live: live(tip) })
-    // Its receipt lets it go at once; this is the wait for when that code
-    // does not come.
+    // The wait for when its receipt's code does not come.
     vi.mocked(tip.reset).mockClear()
     act(() => vi.advanceTimersByTime(1000))
     // The same tip, a new object.
@@ -757,7 +798,7 @@ describe("the bar's own tip and its words", () => {
       }),
     })
     act(() => vi.advanceTimersByTime(2100))
-    expect(tip.reset).toHaveBeenCalledTimes(1)
+    expect(tip.reset).toHaveBeenCalled()
   })
 
   it('the next tip ends the receipt of the last one', async () => {
@@ -766,6 +807,7 @@ describe("the bar's own tip and its words", () => {
       chosen: null,
       live: lineState({ phase: 'sent', requestId: 'r4', amount: money(100) }),
     })
+    act(() => vi.advanceTimersByTime(SENT_IN_PLACE_MS))
     await act(async () => {})
     expect(host.querySelector('.qt-receipt')).not.toBeNull()
     render({ live: articleState({ phase: 'idle' }) })

@@ -62,7 +62,7 @@ describe("the money layer's failed phase, passed as is", () => {
       await render({ phase: 'failed', code, amount: three })
       expect(allText()).not.toContain(NOT_CHARGED)
       expect(allText()).not.toContain('Try again')
-      expect(allText()).toContain('Checking your tip')
+      expect(allText()).toContain('Checking this tip')
       expect(host.querySelector('.qt-tip')?.getAttribute('data-phase')).toBe(
         'checking'
       )

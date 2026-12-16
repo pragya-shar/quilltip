@@ -14,7 +14,8 @@
  *   band.lift()    // the ink fades off the page
  *   band.remove()  // or at once
  *
- * Every part is a transform or an opacity, on its own element:
+ * Every part is a transform or an opacity, on its own element (and, in the
+ * dark theme, the flood's colour, from the band's darker ink to the marker):
  * - the pale ink (`ink`) crosses each line box by `scaleX`, one after
  *   another, in about a quarter of a second for a short line;
  * - the band grows by `scaleX`, one line box after another, over `ms`,
@@ -29,8 +30,8 @@
  */
 
 export type LineBand = {
-  /** Raises every bar to full marker. Resolves when the last one is full. */
-  flood(): Promise<void>
+  /** Raises every bar to full marker. How long that takes, in ms. */
+  flood(): number
   /** Fades the ink off the line, then takes the bars away. */
   lift(): void
   /** Takes the bars away (a refusal, a cancel, the line left). */
@@ -174,19 +175,18 @@ export function lineBand(
       return bars
     },
     flood() {
-      if (flooded || !alive) return Promise.resolve()
+      if (flooded || !alive) return 0
       flooded = true
       // Bars made in this same task have no style yet, and a transition
       // needs one to start from: read it first.
       for (const bar of bars) void getComputedStyle(bar).transform
       layer.setAttribute('data-flood', '')
       const reduced = reducedMotion()
-      const ms = reduced
+      return reduced
         ? tokenMs(layer, '--qt-dur-crossfade', 200)
-        : tokenMs(layer, '--qt-flood-delay', 120) +
-          tokenMs(layer, '--qt-dur-stroke', 260) +
-          tokenMs(layer, '--qt-flood-step', 40) * Math.max(0, bars.length - 1)
-      return new Promise((resolve) => setTimeout(resolve, ms))
+        : tokenMs(layer, '--qt-flood-delay', 0) +
+            tokenMs(layer, '--qt-dur-stroke', 260) +
+            tokenMs(layer, '--qt-flood-step', 40) * Math.max(0, bars.length - 1)
     },
     lift() {
       if (!alive) return

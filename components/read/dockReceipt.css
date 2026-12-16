@@ -5,6 +5,7 @@
    * page never moves for it. The bar waits behind, out of reach. */
   .qt-receipt {
     position: absolute;
+    z-index: 1;
     inset-block-end: 0;
     inset-inline: 0;
     display: flex;
@@ -22,13 +23,22 @@
     border-radius: var(--qt-radius-sheet) var(--qt-radius-sheet) 0 0;
     background: var(--qt-surface);
     box-shadow: var(--qt-shadow-sheet);
-    /* It says Sent in the bar's own place first, while the line floods,
-     * then the rest of it rises. */
-    animation: qt-receipt-rise var(--qt-dur-sheet) var(--qt-ease-sheet) 340ms
-      backwards;
+    /* From the bar's foot, over the button that says Sent. */
+    animation: qt-receipt-rise var(--qt-dur-sheet) var(--qt-ease-sheet);
   }
   .qt-read__dock:has(> .qt-receipt) > :not(.qt-receipt, .qt-read__said) {
     visibility: hidden;
+    /* In sight until the receipt has covered it. */
+    animation: qt-receipt-under var(--qt-dur-sheet) linear;
+  }
+  @keyframes qt-receipt-under {
+    from {
+      visibility: visible;
+    }
+  }
+  /* No hairline past the receipt's corners. */
+  .qt-read__dock:has(> .qt-receipt) {
+    box-shadow: none;
   }
   /* A dock the page carries in its flow (large text) grows instead. */
   .qt-read__dock[data-in-flow]:has(> .qt-receipt) {
@@ -37,18 +47,19 @@
   .qt-read__dock[data-in-flow] > .qt-receipt {
     position: static;
     max-height: none;
+    animation: qt-receipt-in var(--qt-dur-crossfade) var(--qt-ease-out);
   }
   .qt-read__dock[data-in-flow]:has(> .qt-receipt)
     > :not(.qt-receipt, .qt-read__said) {
     display: none;
   }
-  .qt-receipt > :is(h2, blockquote, p, .qt-receipt__save) {
+  .qt-receipt > :is(h2, p, .qt-receipt__save) {
     flex: 1 0 100%;
     min-width: 0;
   }
   @keyframes qt-receipt-rise {
     from {
-      transform: translateY(calc(100% - 7.75rem));
+      transform: translateY(100%);
     }
   }
   .qt-receipt h2 {
@@ -81,27 +92,6 @@
     border-radius: 50%;
     background: var(--qt-marker);
     color: var(--qt-on-marker);
-    animation: qt-receipt-tick 260ms var(--qt-ease-out) backwards;
-  }
-  @keyframes qt-receipt-tick {
-    from {
-      opacity: 0;
-      transform: scale(0.7);
-    }
-  }
-  .qt-receipt blockquote {
-    display: -webkit-box;
-    /* At twice the text size on a phone the line itself, above, is enough. */
-    max-height: max(0px, (100vw - 17rem) * 9999);
-    margin: 0 0 clamp(-14px, (100vw - 17rem) * 9999, 0px);
-    overflow: hidden;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    font-family: var(--qt-font-read);
-    font-size: 1.0625rem;
-    line-height: 1.45;
-    overflow-wrap: anywhere;
   }
   .qt-receipt__facts {
     margin: 0;
@@ -285,8 +275,8 @@
     }
   }
 
-  /* A short screen: one line of the sentence, so what was sent, what the
-   * writer gets and Share are in view without a scroll. */
+  /* A short screen: what was sent, what the writer gets and Share are in
+   * view without a scroll. */
   @media (max-height: 620px) {
     .qt-receipt {
       row-gap: min(var(--qt-space-2), 10px);
@@ -294,10 +284,6 @@
     }
     .qt-receipt__facts {
       font-size: min(var(--qt-text-ui-s), 26px);
-    }
-    .qt-receipt blockquote {
-      -webkit-line-clamp: 1;
-      line-clamp: 1;
     }
   }
   /* A phone on its side: what was sent on the left, what to do with it on
@@ -343,7 +329,9 @@
     .qt-receipt {
       animation: qt-receipt-in var(--qt-dur-crossfade) linear;
     }
-    .qt-receipt__tick,
+    .qt-read__dock:has(> .qt-receipt) > :not(.qt-receipt, .qt-read__said) {
+      animation-duration: var(--qt-dur-crossfade);
+    }
     .qt-tipped {
       animation: none;
     }

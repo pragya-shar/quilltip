@@ -7,6 +7,7 @@ import {
   firstTipWriter,
 } from './firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
+import type { PressEnd } from '@/components/newcomer/flow'
 import { knownSheet, sheetStack } from './sheetStack'
 import { crossTabLockName, withCrossTabLock } from '@/lib/browser/crossTabLock'
 
@@ -92,10 +93,15 @@ export async function armFirstTip(): Promise<ArmedFirstTip | null> {
 
 export type ArmedFirstTip = {
   /** From the tap handler, directly. True: the passkey sheet is up, and
-   * `done` runs when it ends. False: the first-tip sheet answers. */
+   * `done` runs when it ends, with how. False: the first-tip sheet
+   * answers. */
   press(
     intent: SignInIntent,
-    options: { articleTitle?: string; anchor?: string; done: () => void }
+    options: {
+      articleTitle?: string
+      anchor?: string
+      done: (end: PressEnd) => void
+    }
   ): boolean
   disarm(): void
 }

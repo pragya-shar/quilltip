@@ -42,8 +42,7 @@ export type TipControlPhase =
   /**
    * It could not be confirmed here whether the tip went through (the money
    * layer cannot ask about every id it had). No promise either way: the
-   * main button opens Balance, and tipping again is a separate, smaller
-   * button ("Tip $1 again", `onTipAgain`).
+   * button opens Balance, and no second tip is offered beside it.
    */
   | { phase: 'unconfirmed'; amount: MoneyValue }
   /**
@@ -159,7 +158,9 @@ export function tipButtonParts(
   state: TipControlPhase,
   amount: MoneyValue | null,
   target: 'article' | 'passage',
-  recipient = ''
+  recipient = '',
+  /** A refusal's own words for the button (`TipRefusal`). */
+  retry = 'Try again'
 ): { words: string; amount: string | null; heard?: string } {
   switch (state.phase) {
     case 'sending':
@@ -168,7 +169,7 @@ export function tipButtonParts(
       return { words: 'Sent', amount: labelAmount(state.amount) }
     // Not known yet: no promise about money, and no new tip.
     case 'checking':
-      return { words: 'Checking your tip', amount: labelAmount(state.amount) }
+      return { words: 'Checking this tip', amount: labelAmount(state.amount) }
     // After a refusal the reader may choose another amount: the button
     // states the amount it will send now, as the amount control does.
     case 'failed': {
@@ -176,9 +177,11 @@ export function tipButtonParts(
       if (state.final) return { words: 'Keep reading', amount: null }
       const again = labelAmount(buttonAmount(state, amount)!)
       return {
-        words: 'Try again',
+        words: retry,
         amount: again,
-        heard: `Try again: tip ${again}`,
+        ...(retry === 'Try again'
+          ? { heard: `Try again: tip ${again}` }
+          : null),
       }
     }
     case 'offline':
@@ -192,8 +195,7 @@ export function tipButtonParts(
       return { words: state.words, amount: labelAmount(state.amount) }
     // A previous tip was found: the note says what it was; the button is
     // the usual one for this article or line.
-    // Could not be confirmed here: the main action opens Balance; tipping
-    // again is the control's separate, smaller button.
+    // Could not be confirmed here: the one action opens Balance.
     case 'unconfirmed':
       return { words: 'Open Balance', amount: null }
     case 'found':
@@ -226,7 +228,13 @@ export function tipButtonLabel(
  * `leave` is its words when the same tip would be refused again, and
  * pressing it sends nothing. Without it the button is Try again.
  */
-export type TipRefusal = { words: string; leave?: string }
+export type TipRefusal = {
+  words: string
+  leave?: string
+  /** The button's words where Try again would not be true: the last tip is
+   * known not to have been sent, and this is a new one. */
+  again?: string
+}
 
 /** The quick amounts, in cents. */
 const QUICK_CENTS = [100, 200, 500]

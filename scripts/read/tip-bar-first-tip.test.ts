@@ -59,9 +59,11 @@ const reading = vi.hoisted(() => ({
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
-import { TipBar } from '@/components/read/TipBar'
+import { SENT_IN_PLACE_MS, TipBar } from '@/components/read/TipBar'
+import { ColdFine } from '@/components/read/ColdFine'
 import { loadReceipt } from '@/components/read/receiptLoader'
 import { firstTipKit } from '@/components/read/firstTipKit'
+import type { PressEnd } from '@/components/newcomer/flow'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
@@ -192,6 +194,7 @@ beforeEach(() => {
     onSent: () => {},
     // As the article page passes it (components/read/ArticleIsland.tsx).
     newcomerKit: firstTipKit,
+    fine: createElement(ColdFine),
   }
 })
 afterEach(() => {
@@ -280,7 +283,7 @@ describe('the tip bar with the first tip on', () => {
 
   describe('a chosen line whose press is ready', () => {
     const ready = { press: vi.fn(), disarm: vi.fn() }
-    let end = () => {}
+    let end: (how?: PressEnd) => void = () => {}
     const link = () =>
       host.querySelector<HTMLElement>(
         '[data-when="signed-out"] .qt-read__signin'
@@ -288,7 +291,7 @@ describe('the tip bar with the first tip on', () => {
     beforeEach(() => {
       ready.disarm.mockClear()
       ready.press.mockReset().mockImplementation((_, { done }) => {
-        end = done
+        end = (how = 'cancelled') => done(how)
         return true
       })
       arm.ready = ready
@@ -331,7 +334,7 @@ describe('the tip bar with the first tip on', () => {
       expect(locks.at(-1)).toBe(false)
     })
 
-    it('sends the amount chosen in the bar', async () => {
+    it('has one amount, on its one button', async () => {
       const amounts = [100, 200, 300, 500].map(money)
       await choose({
         live: live(
@@ -339,13 +342,49 @@ describe('the tip bar with the first tip on', () => {
         ),
       })
       await wait()
-      const two = host.querySelector<HTMLElement>(
-        '[data-when="signed-out"] input[aria-label="2 dollars"]'
-      )!
-      act(() => two.click())
-      expect(link().textContent).toContain('$2')
+      expect(host.querySelectorAll('input')).toHaveLength(0)
+      expect(link().textContent).toBe('Tip Tomás $1')
       act(() => link().click())
-      expect(ready.press.mock.calls[0]![0].amount.cents).toBe(200)
+      expect(ready.press.mock.calls[0]![0].amount.cents).toBe(100)
+    })
+
+    it('a passkey closed: the bar says so for that line, with the same button and no sheet', async () => {
+      await choose()
+      await wait()
+      const who = () => host.querySelector('.qt-read__who')!.textContent
+      expect(who()).toBe('Tomás Reyes wrote this line.')
+      act(() => link().click())
+      act(() => end('cancelled'))
+      await flush()
+      const words = 'No passkey was made. Nothing was sent.'
+      expect(who()).toBe(words)
+      expect(host.querySelector('.qt-read__said')!.textContent).toBe(words)
+      expect(link().textContent).toBe('Tip Tomás $1')
+      expect(link().hasAttribute('aria-busy')).toBe(false)
+      expect(opened.calls).toBe(0)
+      // Those words are that line's.
+      render({ passage: { ...LINE, startOffset: 40, endOffset: 50 } })
+      expect(who()).toBe('Tomás Reyes wrote this line.')
+      expect(host.querySelector('.qt-read__said')!.textContent).toBe('')
+    })
+
+    it('a passkey made: the line keeps its one ink until the tip is the bar’s', async () => {
+      const holds: { release: ReturnType<typeof vi.fn> }[] = []
+      await choose({
+        holdBand: () => {
+          const hold = { flood: vi.fn(() => 0), release: vi.fn() }
+          holds.push(hold)
+          return hold
+        },
+      })
+      await wait()
+      act(() => link().click())
+      act(() => end('made'))
+      expect(locks.at(-1)).toBe(true)
+      await act(async () => firstTipWriter.set(opening))
+      await flush()
+      expect(holds).toHaveLength(1)
+      expect(holds[0]!.release).not.toHaveBeenCalled()
     })
 
     it('with no amount on it, opens the sheet that states one', async () => {
@@ -359,7 +398,7 @@ describe('the tip bar with the first tip on', () => {
         ),
       })
       await wait()
-      expect(link().textContent!.trim()).toBe('Tip this line')
+      expect(link().textContent!.trim()).toBe('Tip Tomás')
       act(() => link().click())
       await flush()
       expect(ready.press).not.toHaveBeenCalled()
@@ -385,13 +424,21 @@ describe('the tip bar with the first tip on', () => {
     it('says what the press agrees to before it, with the way in for an account', async () => {
       render()
       const note = host.querySelector('.qt-read__cold')!
-      expect(note.textContent).toContain('A passkey makes your account')
-      expect(note.textContent).toContain('practice money')
+      expect(note.textContent).toBe(
+        'Practice money on Stellar testnet, no cash value. A passkey makes your account, on these Terms.'
+      )
       expect(note.querySelector('a')!.getAttribute('href')).toBe('/terms')
-      expect(note.textContent).toContain('I have an account')
       expect(link().getAttribute('aria-describedby')).toBe(note.id)
+      const account = host.querySelector('.qt-read__cold-act')!
+      expect(account.textContent).toBe('I have an account')
+      expect(account.getAttribute('href')).toContain(
+        `returnTo=${encodeURIComponent('/tomas/ledger')}`
+      )
       render({ passage: null })
-      expect(host.querySelector('.qt-read__cold')).toBeNull()
+      expect(host.querySelector('.qt-read__who')!.textContent).toBe(
+        'Tomás Reyes wrote this article.'
+      )
+      expect(host.querySelector('.qt-read__cold')).not.toBeNull()
     })
 
     it('not ready, or refused: the first-tip sheet answers the same tap', async () => {
@@ -941,6 +988,7 @@ describe("a first tip's receipt stays until the reader acts", () => {
     await act(async () => {
       await loadReceipt()
     })
+    act(() => vi.advanceTimersByTime(SENT_IN_PLACE_MS))
     await flush()
     return target
   }

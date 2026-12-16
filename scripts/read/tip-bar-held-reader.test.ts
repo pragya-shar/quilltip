@@ -31,7 +31,7 @@ const reading = vi.hoisted(() => ({
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
-import { TipBar } from '@/components/read/TipBar'
+import { SENT_IN_PLACE_MS, TipBar } from '@/components/read/TipBar'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
@@ -194,7 +194,7 @@ describe('the held phase after a throw in the tip code', () => {
       // Exactly that amount, then the sentence's end: never "$1.00".
       expect(held()).toMatch(
         new RegExp(
-          `Checking your tip ${words.replace(/[$.]/g, '\\$&')}\\.(\\s|$)`
+          `Checking this tip ${words.replace(/[$.]/g, '\\$&')}\\.(\\s|$)`
         )
       )
       act(() => r.unmount())
@@ -207,7 +207,7 @@ describe('the held phase after a throw in the tip code', () => {
       amount: money(100),
     })
     render({ live: null, liveFailed: true, heldPhase: api.phase })
-    expect(held()).toContain('Checking your tip')
+    expect(held()).toContain('Checking this tip')
     expect(heldButtons()).toEqual(['Reload tip details'])
     act(() => r.unmount())
   })
@@ -231,7 +231,7 @@ describe('the held phase after a throw in the tip code', () => {
     // A known gap, closed by a quiet row for an earlier tip still being
     // checked: until then the first tip, still not known, is not on the
     // bar for line 2 (Balance lists it).
-    expect(held()).not.toContain('Checking your tip')
+    expect(held()).not.toContain('Checking this tip')
     act(() => r.unmount())
   })
 
@@ -264,7 +264,7 @@ describe('the held phase after a throw in the tip code', () => {
     const again = controller()
     act(() => api.onLive(live(again)))
     render({ live: live(again), liveFailed: false, heldPhase: api.phase })
-    expect(held()).toContain('Checking your tip')
+    expect(held()).toContain('Checking this tip')
     act(() => r.unmount())
     act(() => paymentsStore.setSession(null))
   })
@@ -295,14 +295,17 @@ describe('the Keep row and the held line', () => {
       liveFailed: true,
       heldPhase: { phase: 'sending', requestId: 'r1', amount: money(300) },
     })
-    expect(held()).toContain('Checking your tip $3.')
+    expect(held()).toContain('Checking this tip $3.')
     expect(held()).not.toContain('$3.00')
   })
 })
 
 describe('Sent is said', () => {
   /** The receipt's title says it first, when it comes. */
-  const wait = () => act(() => vi.advanceTimersByTime(600))
+  const wait = () => {
+    act(() => vi.advanceTimersByTime(SENT_IN_PLACE_MS))
+    act(() => vi.advanceTimersByTime(600))
+  }
   it('once, in the status region, with the amount and the writer', () => {
     render({
       live: live(
@@ -383,6 +386,7 @@ describe('Sent is said', () => {
     render({ live: live(controller()) })
     render({ live: sentAs('r2') })
     // The first tip's words go with its receipt, so the region changes.
+    act(() => vi.advanceTimersByTime(SENT_IN_PLACE_MS))
     expect(said()).toBe('')
     wait()
     expect(said()).toBe('Sent $1. You tipped Tomás.')

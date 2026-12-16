@@ -61,6 +61,7 @@ export function ReaderIsland({
   tip,
   lines = true,
   note,
+  fine,
   landing,
   newcomerKit,
 }: {
@@ -72,6 +73,8 @@ export function ReaderIsland({
   lines?: boolean
   /** One fine line under the tip bar's row. */
   note?: ReactNode
+  /** What a signed-out tip is and agrees to (`ColdFine`). */
+  fine?: ReactNode
   /** A shared line's page: the line to choose once the lines load, or
    * null to open at the top with nothing chosen. */
   landing?: SharedLine | null
@@ -338,6 +341,7 @@ export function ReaderIsland({
           resumeCeiling={resumeCeiling}
           holdBand={holdBand}
           note={note}
+          fine={fine}
           lineAction={
             lines && barLine ? (
               <ShareLinePart.Part article={article} line={barLine} />

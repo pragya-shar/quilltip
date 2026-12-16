@@ -16,9 +16,12 @@ import { useOnlyOne } from '@/system/onlyOne'
 export function Dock({
   children,
   className,
+  ...data
 }: {
   children: ReactNode
   className?: string
+  /** For the bar's own styles (the tip bar: a newcomer's layout). */
+  'data-cold'?: string
 }) {
   useOnlyOne('Dock')
   const ref = useRef<HTMLDivElement>(null)
@@ -41,7 +44,7 @@ export function Dock({
   }, [])
   return (
     <>
-      <div ref={ref} className={cx('qt-dock', className)}>
+      <div ref={ref} className={cx('qt-dock', className)} {...data}>
         {children}
       </div>
       <span ref={mark} className="qt-dock__origin" aria-hidden="true" />

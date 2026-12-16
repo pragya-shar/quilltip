@@ -30,6 +30,7 @@ const reading = vi.hoisted(() => ({
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
+import { ColdFine } from '@/components/read/ColdFine'
 import { TipBar } from '@/components/read/TipBar'
 import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 
@@ -107,6 +108,14 @@ describe("the stylesheet's rules for the dock's line", () => {
       body: body!.trim(),
     }))
     .filter((rule) => rule.selector.includes('.qt-read__testnet-first'))
+    // A newcomer's bar says it in the sentence under its button instead.
+    .filter((rule) => !rule.selector.includes('[data-cold'))
+
+  it("gives way only to the newcomer's sentence, which says the same", () => {
+    expect(renderToString(createElement(ColdFine))).toContain(
+      'Practice money on Stellar testnet, no cash value.'
+    )
+  })
 
   it('never hides it by the session mark, so it does not change under the reader', () => {
     expect(rules.length).toBeGreaterThan(0)

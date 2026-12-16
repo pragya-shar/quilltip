@@ -123,7 +123,7 @@ describe('a tip that is not known', () => {
   it('stays inert, says nothing about money, and a new tip takes a fresh press', () => {
     render({ phase: 'idle' })
     render(phaseAfterFailure('ERROR', three))
-    expect(allText()).toContain('Checking your tip')
+    expect(allText()).toContain('Checking this tip')
     expect(allText()).not.toMatch(/not charged|back in your balance/)
     const button = () =>
       [...host.querySelectorAll('button, [data-status]')].find((b) =>
@@ -153,9 +153,8 @@ describe('a tip that could not be confirmed here', () => {
     expect(pressHoldAfter('unconfirmed')).toBe(500)
   })
 
-  it('opens Balance from the main button, never a tip; "Tip $3 again" is the separate choice', () => {
+  it('opens Balance from the main button, and offers no second tip', () => {
     balanceOpened = 0
-    let again = 0
     act(() =>
       root.render(
         createElement(TipControl, {
@@ -168,9 +167,6 @@ describe('a tip that could not be confirmed here', () => {
           },
           onShowBalance: () => {
             balanceOpened++
-          },
-          onTipAgain: () => {
-            again++
           },
           recipient: 'Jo Bell',
         })
@@ -188,9 +184,6 @@ describe('a tip that could not be confirmed here', () => {
           },
           onShowBalance: () => {
             balanceOpened++
-          },
-          onTipAgain: () => {
-            again++
           },
           recipient: 'Jo Bell',
         })
@@ -211,8 +204,6 @@ describe('a tip that could not be confirmed here', () => {
     act(() => byText(/^Open Balance/).click())
     expect(balanceOpened).toBe(1)
     expect(sent).toBe(0)
-    act(() => byText(/^Tip \$3 again$/).click())
-    expect(again).toBe(1)
-    expect(sent).toBe(0)
+    expect(allText()).not.toMatch(/again/i)
   })
 })

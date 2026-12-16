@@ -103,7 +103,9 @@ function reasonFor(
     case 'NOT_SENT':
     case 'UNREACHABLE':
       return { words: 'Your tip did not reach Quilltip.' }
+    // A tip that was being checked, proved not sent by the server.
     case 'EXPIRED_CONFIRMED':
+      return { words: 'Not sent.', again: 'Tip' }
     case 'TAB_PREPARE_EXPIRED':
     case 'TAB_PREPARE_NOT_FOUND':
     case 'TAB_STALE_PREPARE':

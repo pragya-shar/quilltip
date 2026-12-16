@@ -8,7 +8,6 @@ import type { MoneyValue } from '../money/figure'
 import {
   amountChoosable,
   buttonAmount,
-  labelAmount,
   phaseShown,
   pressHoldAfter,
   quickPicks,
@@ -43,9 +42,6 @@ export type TipControlProps = {
    * button. Only for the first paint; the caller stops passing it once it
    * has taken any such press. */
   earlyPress?: number
-  /** After a tip that could not be confirmed here: the reader chose to
-   * tip again (a new tip). Without it, no "Tip again" is offered. */
-  onTipAgain?: () => void
   /** After a tip that could not be confirmed here: the main button opens
    * Balance with this. */
   onShowBalance?: () => void
@@ -103,7 +99,6 @@ export function TipControl({
   onAmountChange,
   onTip,
   earlyPress,
-  onTipAgain,
   onShowBalance,
   onAddMoney,
   refusal,
@@ -168,7 +163,13 @@ export function TipControl({
     ? { words: unavailable, amount: null }
     : refused && !state.final && refusal?.leave
       ? { words: refusal.leave, amount: null }
-      : tipButtonParts(state, amount, target, recipientFirstName ?? recipient)
+      : tipButtonParts(
+          state,
+          amount,
+          target,
+          recipientFirstName ?? recipient,
+          refused ? refusal?.again : undefined
+        )
   const noteText =
     refused && !state.final && refusal ? refusal.words : tipNote(state)
   const picks = quickPicks(amounts)
@@ -351,20 +352,6 @@ export function TipControl({
             <span className="qt-tip__detail">{state.detail}</span>
           ) : null}
         </button>
-        {state.phase === 'unconfirmed' && onTipAgain ? (
-          <button
-            type="button"
-            className="qt-tip__again"
-            onKeyDown={refuseRepeat}
-            onClick={() => {
-              if (latch.current !== null) return
-              latch.current = window.setTimeout(releaseLatch, PRESS_LATCH_MS)
-              onTipAgain()
-            }}
-          >
-            {`Tip ${labelAmount(stated ?? state.amount)} again`}
-          </button>
-        ) : null}
       </div>
       {/* The button's new words are not read by focus alone: it had it. */}
       <span className="qt-visually-hidden" role="status">

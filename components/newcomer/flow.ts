@@ -49,6 +49,17 @@ export type StartNote =
    * only a full load goes on. */
   | 'page-retired'
 
+/** The notes the bar says in its own place: no passkey was made, and the
+ * press beside them is the one way on. */
+const BAR_NOTES: ReadonlySet<StartNote> = new Set([
+  'cancelled',
+  'failed',
+  'offline',
+])
+
+/** How a press on the bar ended its passkey step (`pressNow`). */
+export type PressEnd = 'made' | StartNote | null
+
 /** What the sheet shows. */
 /** Why a sign-in is needed, besides the session's age. */
 export type SignInWhy = 'signed-out' | 'no-reader' | 'renewal' | 'back'
@@ -1398,7 +1409,9 @@ export function createFlow(deps: Deps) {
      * when anything the reader must read or choose comes first (not armed
      * yet, no practice money, an amount above a first tip, another tab):
      * the caller opens the sheet. `done` runs once when the passkey
-     * step ends, whichever way. A prompt nobody answers opens the sheet,
+     * step ends: 'made', the note a press that made none leaves for the bar
+     * to say (its press is ready again), or null when the sheet says the
+     * rest or the page let it go. A prompt nobody answers opens the sheet,
      * which says where to look and has the way out; a press meanwhile is
      * the same press, and runs no `done`.
      */
@@ -1407,7 +1420,7 @@ export function createFlow(deps: Deps) {
       options: {
         articleTitle?: string
         anchor?: string
-        done?: () => void
+        done?: (end: PressEnd) => void
       } = {}
     ): boolean {
       if (ui.shown?.()) return false
@@ -1441,11 +1454,24 @@ export function createFlow(deps: Deps) {
           if (view.slow === 'device' && intent) ui.open(intent)
           return
         }
+        // Try again there: the same press, asked once more.
+        if (view.name === 'preparing' && view.held) return
         stop()
-        options.done?.()
+        const note = view.name === 'start' ? view.note : null
+        const inBar = note && BAR_NOTES.has(note) && !closed && intent
+        options.done?.(view.name === 'away' ? 'made' : inBar ? note : null)
         // The passkey is made, and the bar carries the rest; or the page
         // let the flow go (a sign-out).
         if (view.name === 'away' || closed || !intent) return
+        // No passkey made, and the same press is good: back to the bar it
+        // was made on, ready again.
+        if (inBar) {
+          view = { name: 'start', note: null }
+          ui.close()
+          closed = false
+          api.arm()
+          return
+        }
         // A sheet already open says so itself, for the tip it names.
         if (ui.shown?.()) return
         resumed = intent
@@ -2014,6 +2040,8 @@ export function createFlow(deps: Deps) {
      * sheet keeps its lock, its view and its tip. */
     dismiss(sheet?: object) {
       if (sheet && shownSheet && sheet !== shownSheet) return
+      // Back on the bar already, its press ready again (`pressNow`).
+      if (armed) return
       // Nothing under way here (no prompt, no run): the lock goes, so
       // another tab is not told a first tip is being set up in this one.
       // Not at once: a remount opens the sheet again straight away.

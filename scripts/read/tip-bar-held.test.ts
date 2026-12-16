@@ -222,8 +222,8 @@ describe('a throw and a reload, wired as the island wires the bar', () => {
       // No press is offered for it: nothing to click, and nothing sent.
       expect(buttons).toHaveLength(0)
       act(() => vi.advanceTimersByTime(5000))
-      expect(afterThrow).toContain('Checking your tip')
-      expect(afterReload).toContain('Checking your tip')
+      expect(afterThrow).toContain('Checking this tip')
+      expect(afterReload).toContain('Checking this tip')
       expect(again.tip).not.toHaveBeenCalled()
       act(() => r.unmount())
     })

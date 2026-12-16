@@ -33,6 +33,7 @@ import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
 import { tipOutcome } from '@/components/read/tipOutcome'
+import { tipStops } from '@/components/read/tipStops'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -153,6 +154,9 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   vi.useRealTimers()
+  // Today's limit, met in one test, is not the next one's.
+  tipStops.follow('another reader')
+  tipStops.follow(null)
 })
 
 const sending = (requestId = 'r1') =>

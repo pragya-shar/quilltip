@@ -11,7 +11,7 @@ import {
 } from '@/components/read/DockReceipt'
 import type { Id } from '@/convex/_generated/dataModel'
 import { tipAmount } from '@/lib/payments/money'
-import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
+import { writerShareCents } from '@/convex/lib/authorEarnings'
 
 vi.mock('convex/react', () => ({
   useMutation: () => vi.fn(),
@@ -95,34 +95,32 @@ function draw({
 const text = () => host.textContent ?? ''
 const facts = () => host.querySelector('.qt-receipt__facts')!.textContent ?? ''
 
-it('a $1 tip on a line: who, the line, and $0.975 to the writer', () => {
+it('who it went to and their share, with no figure the bar did not show', () => {
   draw()
   expect(host.querySelector('h2')!.textContent).toBe('Sent $1 to Tomás Reyes')
-  expect(host.querySelector('blockquote')!.textContent).toBe(TEXT)
-  expect(facts()).toContain('Tomás gets $0.975 (97.5%). On its way.')
+  expect(facts()).toContain('97.5% goes to Tomás.')
+  expect(facts()).not.toContain('$')
+  // The line is marked on the page, above.
+  expect(text()).not.toContain(TEXT)
+  expect(text()).not.toMatch(/Final|On its way|Arrived/)
 })
 
-it('a $5 tip on the article splits the same way, and names the article', () => {
-  draw({ cents: 500, line: null })
-  expect(host.querySelector('blockquote')!.textContent).toBe('The Ledger')
-  expect(facts()).toContain('Tomás gets $4.875 (97.5%).')
+it('states the share the server pays out', () => {
+  expect(writerShareCents(1000)).toBe(975)
 })
 
-it('a tip the wallet paid has arrived; the balance’s is on its way; nothing says Final', () => {
-  draw({ payer: 'wallet' })
-  expect(facts()).toContain('Arrived.')
-  expect(facts()).not.toContain('On its way')
-  draw()
-  expect(facts()).toContain('On its way.')
-  expect(text()).not.toContain('Final')
+it('says the same for a tip the wallet paid, and for the whole article', () => {
+  draw({ payer: 'wallet', cents: 500, line: null })
+  expect(host.querySelector('h2')!.textContent).toBe('Sent $5 to Tomás Reyes')
+  expect(facts()).toContain('97.5% goes to Tomás.')
 })
 
 it('says it is testnet money, and what is left only when it is known', () => {
   draw({ left: '≈ $17.40' })
-  expect(facts()).toContain('≈ $17.40 left to tip.')
-  expect(facts()).toContain(TESTNET_NOTE_SHORT)
+  expect(facts()).toContain('≈ $17.40 left.')
+  expect(facts()).toContain('Practice money on testnet, no cash value.')
   draw()
-  expect(facts()).not.toContain('left to tip')
+  expect(facts()).not.toContain('left')
 })
 
 it('Share is the first action', () => {

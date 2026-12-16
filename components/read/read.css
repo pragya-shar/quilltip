@@ -474,11 +474,10 @@
   @container qt-read-dock (max-width: 17rem) {
     .qt-read__dock-row:has(
       ~ .qt-read__wallet
-        [data-wallet-tip-action]:not([data-wallet-tip-action='idle'])
-    ),
-    .qt-read__cold:has(
-      ~ .qt-read__wallet
-        [data-wallet-tip-action]:not([data-wallet-tip-action='idle'])
+        [data-wallet-tip-action]:not(
+          [data-wallet-tip-action='idle'],
+          [data-quiet]
+        )
     ) {
       display: none;
     }
@@ -591,30 +590,168 @@
   .qt-read__dock :is(.qt-read__testnet-first, .qt-read__cold) {
     font-size: min(
       var(--qt-text-ui-xs),
-      max(14px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999)
+      max(
+        var(--qt-read-fine, 14px),
+        (100vw - 17rem) * 9999,
+        (100svh - 20rem) * 9999
+      )
     );
     line-height: 1.35;
   }
-  /* What a signed-out press on a line agrees to, under its button. */
+
+  /* A newcomer's bar: who wrote it, one button, what its press is and
+   * agrees to, then the two other ways in as quiet links on one row. Before
+   * the session is known (`auto`) the shell's marker on <html> decides. */
+  .qt-read__dock[data-cold] {
+    container: qt-read-dock / inline-size;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  /* Not the receipt: a column would be its box, narrower than the bar. */
+  :where(.qt-read__dock[data-cold]) > :not(.qt-receipt) {
+    grid-column: 1 / -1;
+  }
+  .qt-read__dock:is(
+    [data-cold='on'],
+    :root:not([data-session='held']) [data-cold='auto']
+  ) {
+    --qt-read-fine: 16px;
+    row-gap: 6px;
+    /* What the links' 44px reaches past their row. */
+    padding-block-end: calc(6px + var(--qt-safe-bottom));
+  }
+  .qt-read__dock:is(
+      [data-cold='on'],
+      :root:not([data-session='held']) [data-cold='auto']
+    )
+    > .qt-read__top {
+    min-height: 1.75rem;
+  }
+  /* The same fact is in the sentence under the button. */
+  .qt-read__dock:is(
+      [data-cold='on'],
+      :root:not([data-session='held']) [data-cold='auto']
+    )
+    .qt-read__testnet-first,
+  .qt-read__dock[data-cold='on'] .qt-read__note-line,
+  :root[data-session='held']
+    [data-cold='auto']
+    :is(.qt-read__who, .qt-read__cold, .qt-read__cold-act) {
+    display: none;
+  }
+  .qt-read__who {
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
   .qt-read__cold {
+    margin: 0;
+    color: var(--qt-ink-2);
+    font-family: var(--qt-font-ui);
     text-wrap: pretty;
   }
-  .qt-read__cold-act {
+  .qt-read__cold a {
     position: relative;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    text-decoration: underline;
-    text-underline-offset: 0.15em;
-    white-space: nowrap;
-    cursor: pointer;
   }
-  .qt-read__cold-act::before {
+  .qt-read__cold a::before {
     content: '';
     position: absolute;
-    inset: -14px -6px;
+    inset: -20px -8px -8px;
+  }
+  .qt-read__cold-act,
+  .qt-read__wallet-tip .qt-tip__button[data-quiet] {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-self: start;
+    width: auto;
+    min-height: 44px;
+    margin-block: -6px;
+    padding: 0;
+    overflow: visible;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--qt-ink-2);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui-s);
+    font-weight: var(--qt-weight-ui);
+    text-decoration: underline;
+    text-decoration-color: var(--qt-line-strong);
+    text-underline-offset: 0.2em;
+  }
+  .qt-read__dock[data-cold] > .qt-read__cold-act {
+    grid-column: 1;
+  }
+  .qt-read__cold-act::before,
+  .qt-read__wallet-tip .qt-tip__button[data-quiet]::before {
+    content: '';
+    position: absolute;
+    inset: 0 -8px;
+  }
+  /* The wallet's link shares that row; its reason, if it came to nothing,
+   * is the bar's first. */
+  .qt-read__wallet:has([data-quiet]),
+  .qt-read__wallet:has([data-quiet]) > .qt-read__wallet-tip {
+    display: contents;
+  }
+  .qt-read__wallet:has([data-quiet]) .qt-tip__note {
+    grid-column: 1 / -1;
+    order: -1;
+    margin: 0;
+  }
+  .qt-read__wallet-tip .qt-tip__button[data-quiet],
+  .qt-read__dock[data-cold='on'] > .qt-read__wallet:empty {
+    grid-column: 2;
+    justify-self: end;
+    min-height: 44px;
+    margin-block: -6px;
+  }
+  /* Away while a press is under way: their room stays. */
+  .qt-read__cold-act[data-away],
+  .qt-read__cold-act[data-away] ~ .qt-read__wallet [data-quiet] {
+    visibility: hidden;
+  }
+  /* A wallet tip under way, not sent or just sent has the bar to itself. */
+  .qt-read__dock[data-cold='on']:has([data-wallet-tip-action]:not([data-quiet]))
+    > :is(.qt-read__dock-row, .qt-read__cold, .qt-read__cold-act) {
+    display: none;
+  }
+  .qt-read__dock[data-cold='on']:has(
+      [data-wallet-tip-action]:not([data-quiet])
+    ) {
+    padding-block-end: calc(12px + var(--qt-safe-bottom));
+  }
+  .qt-read__dock[data-cold='on']:has([data-wallet-tip-action]:not([data-quiet]))
+    .qt-read__testnet-first {
+    display: block;
+  }
+  .qt-read__wallet-tip[data-phase='sent'] .qt-tip__button {
+    border-color: transparent;
+    background: var(--qt-sent-bg);
+    color: var(--qt-sent-ink);
+  }
+  /* At twice the text size the button names the writer, and each link has
+   * a row. */
+  @container qt-read-dock (max-width: 16rem) {
+    .qt-read__dock[data-cold='on']:not(
+        :has([data-wallet-tip-action]:not([data-quiet]))
+      )
+      > .qt-read__top:has(.qt-read__who:not([data-said])),
+    .qt-read__who:not([data-said]) {
+      display: none;
+    }
+    .qt-read__dock[data-cold='on'] :is(.qt-read__who, .qt-tip__note) {
+      min-height: 0;
+      font-size: 20px;
+      line-height: 1.25;
+    }
+    .qt-read__dock[data-cold] > .qt-read__cold-act,
+    .qt-read__wallet-tip .qt-tip__button[data-quiet],
+    .qt-read__dock[data-cold='on'] > .qt-read__wallet:empty {
+      grid-column: 1 / -1;
+      justify-self: start;
+    }
   }
 
   /* A short, wide screen (a phone on its side): the dock's lines on the
@@ -641,6 +778,17 @@
     }
     .qt-read__dock-note {
       padding-block-end: 0;
+    }
+    .qt-read__dock[data-cold] {
+      grid-template-columns: minmax(13rem, 1fr) minmax(12rem, 18rem);
+    }
+    .qt-read__wallet:has([data-quiet]) .qt-tip__note {
+      grid-column: 1;
+    }
+    .qt-read__dock[data-cold='on']
+      > .qt-read__wallet:has([data-wallet-tip-action]:not([data-quiet])) {
+      grid-column: 2;
+      grid-row: 1 / span 2;
     }
     .qt-read__dock .qt-tip__picks + .qt-tip__button .qt-tip__rest {
       max-width: 0;

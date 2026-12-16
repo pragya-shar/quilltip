@@ -1099,6 +1099,7 @@ describe('the reader who pressed, and the words at the end', () => {
       }),
     })
     await flush()
+    await act(async () => void (await vi.advanceTimersByTimeAsync(450)))
     await flush()
     // Said by its receipt's title, which takes focus.
     const sent = document.activeElement?.textContent

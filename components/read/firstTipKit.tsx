@@ -25,6 +25,11 @@ export const FIRST_TIP_LOAD_LIMIT_MS = 10_000
 
 const IDLE: FirstTipState = { phase: 'idle' }
 
+/** This bar's press and its passkey: true while it is asked for; 'made'
+ * until the hand-off says the tip is opening; what to say, for the line it
+ * was made on, when none was made. */
+export type Asking = boolean | 'made' | { line: ChosenLine; words: string }
+
 /** The first tip's code: the sheet's opener, and the bar's parts of it
  * (components/read/firstTipParts.tsx). Loaded by the press or the preload. */
 const load = () =>
@@ -46,6 +51,8 @@ const NONE: Pick<FirstTipBar, 'line' | 'sending' | 'opening' | 'handoff'> = {
 export type FirstTipBar = {
   /** A first tip is under way here: the bar is busy, and holds its line. */
   held: boolean
+  /** The last press made no passkey: what to say, for its line. */
+  stopped: { line: ChosenLine; words: string } | null
   /** A first tip opening when the page was left (a reload): its practice
    * money may still land, so the bar offers no "Add money" yet. */
   giftOnWay: boolean
@@ -172,9 +179,12 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
   // system's passkey sheet is up for it.
   const ready = useRef<ArmedFirstTip | null>(null)
   const [arming, setArming] = useState(false)
-  const [asking, setAsking] = useState(false)
+  const [asking, setAsking] = useState<Asking>(false)
+  const stopped = typeof asking == 'object' ? asking : null
+  // The hand-off has said it: from here its state holds the line.
+  useEffect(() => setAsking((now) => now !== 'made' && now), [newcomer])
   const held =
-    asking ||
+    (!stopped && !!asking) ||
     newcomer.phase === 'opening' ||
     newcomer.phase === 'ready' ||
     newcomer.phase === 'handed'
@@ -225,6 +235,7 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
   }, [])
   return {
     held,
+    stopped,
     giftOnWay,
     giftUnasked,
     ...(parts ? parts.barParts(newcomer, setNewcomer, held, arming) : NONE),

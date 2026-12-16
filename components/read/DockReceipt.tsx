@@ -2,10 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import './dockReceipt.css'
-import { writerShareCents } from '@/convex/lib/authorEarnings'
-import { formatMoney } from '@/lib/payments/money'
 import { Icon } from '@/system/components/Icon'
-import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 import { focusDestination } from '@/system/inputModality'
 import { DoneIcon, ForwardIcon } from '@/system/icons'
 import { labelAmount } from '@/system/money/tip'
@@ -13,6 +10,7 @@ import { focusIsOurs } from './dockFocus'
 import type { SentReceipt } from './receipt'
 import { ReceiptShare } from './ReceiptShare'
 import { SaveAccount } from './SaveAccount'
+import { TESTNET_RECEIPT } from './testnet'
 import { FollowWriter } from './sheets/FollowWriter'
 
 /** How far the reader scrolls on before the receipt makes room. */
@@ -48,9 +46,9 @@ export type DockReceiptProps = {
 
 /**
  * The receipt, and the bar's sent state: it rises from the bar the tip was
- * sent with. What was sent and to whom, the line, what the writer gets
- * (97.5%, by the server's own rule), then Share, Follow and, for a reader
- * with no account, the way to have one. No scrim, no title bar, no close
+ * sent with. What was sent and to whom, the writer's share (the line is
+ * marked above it; the figure and where it is are in Balance), then Share,
+ * Follow and, for a reader with no account, the way to have one. No scrim, no title bar, no close
  * button: the article goes on behind it, and reading on (a scroll of
  * `FOLD_AFTER_PX`, Escape, a tap on the page) puts it away as one row over
  * the usual bar. Loaded after the page (`receiptLoader.ts`).
@@ -67,7 +65,7 @@ export function DockReceipt({
   const box = useRef<HTMLElement>(null)
   const title = useRef<HTMLHeadingElement>(null)
   const row = useRef<HTMLSpanElement>(null)
-  const { article, line, payer } = receipt
+  const { article, line } = receipt
   const { writer } = article
   const amount = labelAmount(receipt.amount)
 
@@ -173,14 +171,11 @@ export function DockReceipt({
           Sent {amount} to <bdi>{writer.name}</bdi>
         </span>
       </h2>
-      <blockquote>{line ? line.text : article.title}</blockquote>
       <p className="qt-receipt__facts">
-        <bdi>{writer.firstName}</bdi> gets{' '}
-        {formatMoney(writerShareCents(receipt.amount.cents))} (97.5%).{' '}
-        <strong>{payer === 'wallet' ? 'Arrived' : 'On its way'}</strong>.
+        97.5% goes to <bdi>{writer.firstName}</bdi>.
         <span className="qt-receipt__small">
-          {left ? `${left} left to tip. ` : null}
-          <span data-testnet="">{TESTNET_NOTE_SHORT}</span>
+          {left ? `${left} left. ` : null}
+          <span data-testnet="">{TESTNET_RECEIPT}</span>
         </span>
       </p>
       <ReceiptShare article={article} line={line} />

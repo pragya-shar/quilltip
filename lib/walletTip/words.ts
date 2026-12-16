@@ -7,6 +7,8 @@ import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 
 /** The action on the tip bar, for the article or a chosen line. */
 export const ACTION = 'Tip $1 from wallet'
+/** The same, as the second way in beside a newcomer's one button. */
+export const QUIET = 'Use a wallet'
 
 /** The figure, always with the network it is on. */
 export function amountLine(display: string): string {

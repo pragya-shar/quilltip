@@ -8,11 +8,13 @@ import { firstTip } from '@/shell/firstTip'
 import { paymentsStore } from '@/lib/payments/store'
 import { withCrossTabLock } from '@/lib/browser/crossTabLock'
 import { FLOW_LIMIT_MS } from '@/components/newcomer/flowLimit'
+import { words } from '@/components/newcomer/words'
+import type { StartNote } from '@/components/newcomer/flow'
 import type { ArmedFirstTip } from '@/shell/firstTipBar'
 import { practiceKeyLock, renewalHeldHere } from '@/shell/firstTipBar'
 import { showToast } from '@/system/toast'
 import type { ChosenLine } from './LineEngine'
-import type { FirstTipBar } from './firstTipKit'
+import type { Asking, FirstTipBar } from './firstTipKit'
 import FirstTipHandoff from './FirstTipHandoff'
 import FirstTipView from './FirstTipView'
 import { prepareReadSignIn } from './signInPress'
@@ -108,6 +110,12 @@ export function keepReady(
   }
 }
 
+/** What the bar says of a press that made no passkey. */
+const pressNotes: Partial<Record<StartNote, string>> = {
+  cancelled: words.cancelled,
+  offline: words.offline,
+}
+
 /** A press here whose passkey is asked for now, until that ends. */
 let underWay = false
 
@@ -118,7 +126,7 @@ export function pressReady(
   asked: Parameters<typeof prepareReadSignIn>[0],
   passage: ChosenLine | null,
   hold: () => () => void,
-  setAsking: (on: boolean) => void
+  setAsking: (asking: Asking) => void
 ): boolean {
   if (!passage || asked.unasked) return false
   const { tip } = prepareReadSignIn(asked)
@@ -133,10 +141,18 @@ export function pressReady(
   const taken = ready.current?.press(tip, {
     articleTitle: asked.article.title,
     ...(passage.anchor ? { anchor: passage.anchor } : {}),
-    done: () => {
+    done: (end) => {
       underWay = false
       release()
-      setAsking(false)
+      // Made: held until the hand-off says the tip is opening, so the line
+      // keeps the ink of this press.
+      setAsking(
+        end === 'made'
+          ? end
+          : end
+            ? { line: passage, words: pressNotes[end] ?? words.createFailed }
+            : false
+      )
     },
   })
   if (!taken) return false

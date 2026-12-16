@@ -88,7 +88,7 @@ export const words = {
   terms: 'Terms',
 
   // Back on the start sheet, under the primary.
-  cancelled: 'No account was made. Nothing was sent.',
+  cancelled: 'No passkey was made. Nothing was sent.',
   // Notes sit above the primary and take no space until they have words.
   createFailed: 'That did not work. Nothing was sent.',
   exists: 'This phone has a passkey. Nothing was sent.',

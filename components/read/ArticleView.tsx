@@ -8,6 +8,7 @@ import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { CoverImage } from './CoverImage'
 import { ArticleIsland } from './ArticleIsland'
+import { ColdFine } from './ColdFine'
 import { tipFirstPaint } from './tipFirstPaint'
 import type { PublicTerms } from '@/lib/payments/views'
 import { SHARE_CHANGED_NOTICE, type SharedLanding } from '@/lib/share/landing'
@@ -15,6 +16,7 @@ import { SHARED_LINE_PLACE_SCRIPT } from '@/lib/share/sharedLinePlace'
 import { ReadingProgress } from './ReadingProgress'
 import { READ_PASSAGE_TIPS_ID } from './readIds'
 import {
+  READ_ACTS_ID,
   READ_BODY_ID,
   READ_MARGIN_ID,
   READ_KEYS_ID,
@@ -23,6 +25,9 @@ import {
   type ReadArticle,
   type ReadNextItem,
 } from './readModel'
+
+/** A build with the first-tip path on: a signed-out press can be a tip. */
+const FIRST_TIP_ON = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
 
 type ArticleViewProps = {
   article: ReadArticle
@@ -61,7 +66,13 @@ export function ArticleView({
     <PushedScreen>
       <ReadingProgress />
       <div className="qt-page qt-read" data-width="read">
-        <PushedHeader fallbackHref="/" backLabel="Back to Today" />
+        <PushedHeader
+          fallbackHref="/"
+          backLabel="Back to Today"
+          // A signed-out reader's Keep and Share for a chosen line: the tip
+          // bar puts them here (`READ_ACTS_ID`).
+          actions={FIRST_TIP_ON ? <div id={READ_ACTS_ID} /> : undefined}
+        />
         <article className="qt-read__article" aria-labelledby={READ_TITLE_ID}>
           {shared?.kind === 'changed' ? (
             <Notice className="qt-read__shared-notice">
@@ -182,6 +193,7 @@ export function ArticleView({
         <ArticleIsland
           article={islandArticle(article)}
           tip={tipFirstPaint(article.id, tipTerms)}
+          fine={FIRST_TIP_ON ? <ColdFine /> : undefined}
           // A shared line's page: its line, or null to open at the top.
           landing={
             shared

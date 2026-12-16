@@ -125,7 +125,7 @@ describe('a press that is ready', () => {
     s.flow.pressNow(ONE, { done, articleTitle: 'The Ledger' })
     s.passkey().made({ passkey: 'made' })
     await tick()
-    expect(done).toHaveBeenCalledTimes(1)
+    expect(done).toHaveBeenCalledExactlyOnceWith('made')
     expect(s.ui.open).not.toHaveBeenCalled()
     expect(firstTip.get()).toMatchObject({
       phase: 'opening',
@@ -154,8 +154,9 @@ describe('a passkey nobody answers', () => {
       {},
       { passkeyPrompt: { open: () => open, cancel: vi.fn() } }
     )
-    s.flow.pressNow(ONE, { articleTitle: 'The Ledger' })
-    return { ...s, answered: () => void (open = false) }
+    const done = vi.fn()
+    s.flow.pressNow(ONE, { articleTitle: 'The Ledger', done })
+    return { ...s, done, answered: () => void (open = false) }
   }
 
   it('opens the sheet for the same tip, with where to look and the way out', async () => {
@@ -174,13 +175,16 @@ describe('a passkey nobody answers', () => {
     s.flow.dismiss()
     expect(s.flow.pressNow(ONE)).toBe(true)
     expect(s.ui.open).toHaveBeenCalledTimes(2)
-    // "Cancel" there ends the passkey; the open sheet says so.
+    // "Cancel" there ends the passkey: back to the bar, which says so and
+    // takes the next press.
     s.flow.cancelPrompt()
     s.passkey().stopped(new NewcomerError('cancelled'))
     await tick()
     expect(s.ui.open).toHaveBeenCalledTimes(2)
-    expect(s.flow.get()).toEqual({ name: 'start', note: 'cancelled' })
-    s.flow.create()
+    expect(s.ui.close).toHaveBeenCalledTimes(2)
+    expect(s.done).toHaveBeenCalledExactlyOnceWith('cancelled')
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+    expect(s.flow.pressNow(ONE, { articleTitle: 'The Ledger' })).toBe(true)
     s.passkey().made({ passkey: 'made' })
     await tick()
     expect(firstTip.get()).toMatchObject({
@@ -199,10 +203,34 @@ describe('a passkey nobody answers', () => {
 
 describe('a passkey that stops', () => {
   it.each([
-    ['cancelled', { name: 'start', note: 'cancelled' }],
-    ['failed', { name: 'start', note: 'failed' }],
+    ['cancelled', 'cancelled'],
+    ['failed', 'failed'],
+    ['network', 'offline'],
+  ] as const)(
+    '%s: back to the bar, with no sheet, ready for the same press',
+    async (why, end) => {
+      const s = await armed()
+      const done = vi.fn()
+      s.flow.pressNow(ONE, { done })
+      s.passkey().stopped(new NewcomerError(why))
+      await tick()
+      expect(done).toHaveBeenCalledExactlyOnceWith(end)
+      expect(s.ui.open).not.toHaveBeenCalled()
+      expect(s.flow.get()).toEqual({ name: 'start', note: null })
+      expect(firstTip.get().phase).toBe('idle')
+      const other = tipOf(100, 'a1', 200)
+      expect(s.flow.pressNow(other)).toBe(true)
+      s.passkey().made({ passkey: 'made' })
+      await tick()
+      expect(firstTip.get()).toMatchObject({
+        phase: 'opening',
+        passage: { startOffset: 200 },
+      })
+    }
+  )
+
+  it.each([
     ['exists', { name: 'start', note: 'exists' }],
-    ['network', { name: 'start', note: 'offline' }],
     ['network-full', { name: 'network-full' }],
     ['unsupported', { name: 'unsupported', why: 'no' }],
   ] as const)(
@@ -268,8 +296,7 @@ describe('a tip pressed after one whose passkey was closed', () => {
     s.flow.open(A)
     s.passkey().stopped(new NewcomerError('cancelled'))
     await tick()
-    expect(s.flow.get()).toEqual({ name: 'start', note: 'cancelled' })
-    s.ui.close()
+    expect(s.ui.shown()).toBeNull()
     s.flow.dismiss()
     s.open()
     s.flow.open(B, againIn)
