@@ -6,6 +6,7 @@
  */
 export const PASSKEY_MESSAGES = {
   ACCOUNTS_PAUSED: 'New accounts are paused. Try again later.',
+  ALREADY_SIGNED_IN: 'You are signed in already, so no new account was made.',
   CHALLENGE_EXPIRED: 'Start again: that request has ended.',
   CHALLENGE_NOT_FOUND: 'Start again: that request has ended.',
   CHALLENGE_USED: 'Start again: that request was already used.',
