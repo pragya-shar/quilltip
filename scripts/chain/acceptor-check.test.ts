@@ -1,5 +1,5 @@
 /**
- * The acceptor check before v2 is switched on (cutover runbook, stage 3):
+ * The acceptor check before v2 is switched on:
  * `chain/config:checkAcceptor` derives the public key of the saved
  * `TAB_ACCEPTOR_SECRET` as acceptance does and compares it with the Tab
  * contract's `acceptor_keys`, without returning the secret. The config

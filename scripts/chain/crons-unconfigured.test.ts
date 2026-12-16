@@ -24,7 +24,7 @@ const V2_TABLES = [
 
 /**
  * A deployment that has the v2 code but no v2 settings, as the live
- * deployment is between the code push and the contract set (cutover stage 1).
+ * deployment is between the code push and the contract set.
  * Every payments v2 cron must return without network calls or writes.
  */
 describe('payments v2 crons without configuration', () => {

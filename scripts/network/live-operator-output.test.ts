@@ -19,7 +19,6 @@ import { NetworkGuardError } from '../../convex/lib/networkGuard'
 import {
   privateDestination,
   reportPrivateGitCheck,
-  runWithPrivateArchive,
   runWithPrivateResult,
 } from '../lib/live-private-output'
 
@@ -46,16 +45,18 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-it('closes stdin and sets a wall-clock limit for a captured deploy', async () => {
+it('closes stdin and sets a wall-clock limit for a captured command', async () => {
   const timer = vi.spyOn(globalThis, 'setTimeout')
   try {
-    await captureConvex(
-      { file: '/usr/bin/true', args: ['deploy'], cwd: dir, env: {} },
-      false
-    )
+    await captureConvex({
+      file: '/usr/bin/true',
+      args: ['run'],
+      cwd: dir,
+      env: {},
+    })
     expect(spawn).toHaveBeenCalledWith(
       '/usr/bin/true',
-      ['deploy'],
+      ['run'],
       expect.objectContaining({
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -101,7 +102,7 @@ it(
         if (child.exitCode === null && child.signalCode === null)
           child.kill('SIGKILL')
       }
-      expect(summarizeConvex(await pending, undefined, true)).toEqual({
+      expect(summarizeConvex(await pending)).toEqual({
         exitCode: null,
         withheldLines: { stdout: 0, stderr: 1 },
         errorClass: 'CHILD_TIMEOUT',
@@ -118,20 +119,17 @@ it('captures both child streams and projects only known result counts', async ()
     privateCount: 12,
   })
   const stderr = 'private directory and continuation\n'
-  const result = await captureConvex(
-    {
-      file: process.execPath,
-      args: [
-        '-e',
-        'process.stdout.write(process.argv[1]); process.stderr.write(process.argv[2])',
-        stdout,
-        stderr,
-      ],
-      cwd: dir,
-      env: {},
-    },
-    false
-  )
+  const result = await captureConvex({
+    file: process.execPath,
+    args: [
+      '-e',
+      'process.stdout.write(process.argv[1]); process.stderr.write(process.argv[2])',
+      stdout,
+      stderr,
+    ],
+    cwd: dir,
+    env: {},
+  })
   expect(result).toEqual({ status: 0, stdout, stderr, captureFailed: false })
   expect(summarizeConvex(result, 'auth:planEmailKeys')).toEqual({
     exitCode: 0,
@@ -178,35 +176,22 @@ it('reserves a new private result before the child and will not overwrite a coll
   expect(fs.readFileSync(file, 'utf8')).toBe('previous result')
 })
 
-it('gives an exclusive archive-writing child an owner-only creation mask', async () => {
-  const file = path.join(dir, 'archive.zip')
-  const destination = privateDestination(file, checkout)
+it('publishes the result with an owner-only mode under an open mask', async () => {
+  const file = path.join(dir, 'result.json')
   const original = process.umask(0)
   try {
-    const result = await runWithPrivateArchive(destination, (staged) =>
-      captureConvex(
-        {
-          file: process.execPath,
-          args: [
-            '-e',
-            "require('node:fs').writeFileSync(process.argv[1], 'fixture archive', { flag: 'wx', mode: 0o644 })",
-            staged,
-          ],
-          cwd: dir,
-          env: {},
-        },
-        true
-      )
+    const result = await runWithPrivateResult(
+      privateDestination(file, checkout),
+      () => ({ status: 0, stdout: 'fixture result', stderr: '' })
     )
-    expect(result.command.status).toBe(0)
     expect(process.umask()).toBe(0)
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
     expect(result.artifact).toMatchObject({
-      extension: '.zip',
+      extension: '.json',
       basenameLength: 11,
-      bytes: 15,
+      bytes: 14,
     })
-    expect(fs.readFileSync(file, 'utf8')).toBe('fixture archive')
+    expect(fs.readFileSync(file, 'utf8')).toBe('fixture result')
   } finally {
     process.umask(original)
   }
@@ -231,16 +216,18 @@ it('refuses a bare Git directory among the destination ancestors', () => {
 })
 
 it.each([7, null])(
-  'removes a partial archive when the child exits %s',
+  'publishes nothing when the child exits %s',
   async (status) => {
-    const file = path.join(dir, 'snapshot.zip')
-    const destination = privateDestination(file, checkout)
-    const result = await runWithPrivateArchive(destination, (staged) => {
-      expect(staged).not.toBe(file)
-      expect(fs.existsSync(file)).toBe(false)
-      fs.writeFileSync(staged, 'partial')
-      return { status, stdout: '', stderr: '', timedOut: status === null }
-    })
+    const file = path.join(dir, 'result.json')
+    const result = await runWithPrivateResult(
+      privateDestination(file, checkout),
+      () => ({
+        status,
+        stdout: 'partial',
+        stderr: '',
+        timedOut: status === null,
+      })
+    )
     expect(result.command.status).toBe(status)
     expect(fs.readdirSync(dir)).toEqual([])
   }
@@ -250,57 +237,51 @@ it('checks the original destination identity and cleans up after a parent swap',
   const parent = path.join(dir, 'parent')
   const moved = path.join(dir, 'moved')
   fs.mkdirSync(parent, { mode: 0o700 })
-  const file = path.join(parent, 'snapshot.zip')
-  const result = await runWithPrivateArchive(
+  const file = path.join(parent, 'result.json')
+  const result = await runWithPrivateResult(
     privateDestination(file, checkout),
-    (staged) => {
-      fs.writeFileSync(staged, 'fixture bytes')
+    () => {
       fs.renameSync(parent, moved)
       fs.mkdirSync(parent, { mode: 0o700 })
-      return { status: 0, stdout: '', stderr: '' }
+      return { status: 0, stdout: 'fixture result', stderr: '' }
     }
   )
-  expect(result.outputError?.codes).toEqual(['LIVE_WINDOW_OPERATION'])
+  expect(result.outputError?.codes).toEqual(['LIVE_READ_OPERATION'])
   expect(fs.readdirSync(parent)).toEqual([])
   expect(fs.readdirSync(moved)).toEqual([])
 })
 
 it('leaves an existing final directory or file untouched', async () => {
-  const file = path.join(dir, 'snapshot.zip')
+  const file = path.join(dir, 'result.json')
   fs.mkdirSync(file, { mode: 0o700 })
   expect(() => privateDestination(file, checkout)).toThrow()
   fs.rmdirSync(file)
-  const result = await runWithPrivateArchive(
+  const result = await runWithPrivateResult(
     privateDestination(file, checkout),
-    (staged) => {
-      fs.writeFileSync(staged, 'fixture archive')
+    () => {
       fs.writeFileSync(file, 'prior artifact')
-      return { status: 0, stdout: '', stderr: '' }
+      return { status: 0, stdout: 'fixture result', stderr: '' }
     }
   )
-  expect(result.outputError?.codes).toEqual(['LIVE_WINDOW_OPERATION'])
+  expect(result.outputError?.codes).toEqual(['LIVE_READ_OPERATION'])
   expect(fs.readFileSync(file, 'utf8')).toBe('prior artifact')
-  expect(fs.readdirSync(dir)).toEqual(['snapshot.zip'])
+  expect(fs.readdirSync(dir)).toEqual(['result.json'])
 })
 
-it('publishes only one regular child file and applies the final private mode', async () => {
-  const file = path.join(dir, 'snapshot.zip')
-  const destination = privateDestination(file, checkout)
-  const extra = await runWithPrivateArchive(destination, (staged) => {
-    expect(fs.statSync(path.dirname(staged)).mode & 0o777).toBe(0o700)
-    fs.writeFileSync(staged, 'fixture archive', { mode: 0o644 })
-    fs.writeFileSync(path.join(path.dirname(staged), 'unexpected'), 'extra')
-    return { status: 0, stdout: '', stderr: '' }
-  })
-  expect(extra.outputError?.codes).toEqual(['LIVE_WINDOW_OPERATION'])
+it('publishes only when the staging folder holds nothing else', async () => {
+  const file = path.join(dir, 'result.json')
+  const extra = await runWithPrivateResult(
+    privateDestination(file, checkout),
+    () => {
+      const [stage] = fs.readdirSync(dir)
+      const folder = path.join(dir, stage!)
+      expect(fs.statSync(folder).mode & 0o777).toBe(0o700)
+      fs.writeFileSync(path.join(folder, 'unexpected'), 'extra')
+      return { status: 0, stdout: 'fixture result', stderr: '' }
+    }
+  )
+  expect(extra.outputError?.codes).toEqual(['LIVE_READ_OPERATION'])
   expect(fs.readdirSync(dir)).toEqual([])
-  const result = await runWithPrivateArchive(destination, (staged) => {
-    fs.writeFileSync(staged, 'fixture archive')
-    fs.chmodSync(staged, 0o644)
-    return { status: 0, stdout: '', stderr: '' }
-  })
-  expect(result.artifact?.bytes).toBe(15)
-  expect(fs.statSync(file).mode & 0o777).toBe(0o600)
 })
 
 it('drops filesystem text, causes and attached paths at the exception boundary', () => {
@@ -313,14 +294,14 @@ it('drops filesystem text, causes and attached paths at the exception boundary',
     { path: hiddenPath, detail: 'private attached detail' }
   )
   try {
-    operatorBoundary('LIVE_WINDOW_BUILD', () => {
+    operatorBoundary('LIVE_READ_BUILD', () => {
       throw error
     })
     expect.unreachable()
   } catch (caught) {
     expect(caught).toBeInstanceOf(NetworkGuardError)
     const reviewed = caught as NetworkGuardError
-    expect(reviewed.message).toContain('LIVE_WINDOW_BUILD')
+    expect(reviewed.message).toContain('LIVE_READ_BUILD')
     expect(reviewed.message).not.toContain(hiddenMessage)
     expect(reviewed.cause).toBeUndefined()
     expect(reviewed.stack).toBeUndefined()
@@ -328,10 +309,10 @@ it('drops filesystem text, causes and attached paths at the exception boundary',
       /private-storage|private nested|private attached/
     )
     expect(formatOperatorRefusal(reviewed)).toEqual({
-      codes: ['LIVE_WINDOW_BUILD'],
+      codes: ['LIVE_READ_BUILD'],
       refusals: [
         {
-          code: 'LIVE_WINDOW_BUILD',
+          code: 'LIVE_READ_BUILD',
           fields: [
             { class: 'diagnostic', length: hiddenMessage.length },
             { class: 'path', length: hiddenPath.length },
@@ -417,10 +398,10 @@ it('refuses to reuse a parent with leftover owned staging and reports only its c
   } catch (error) {
     const refusal = formatOperatorRefusal(error as NetworkGuardError)
     expect(refusal).toEqual({
-      codes: ['LIVE_WINDOW_OPERATION'],
+      codes: ['LIVE_READ_OPERATION'],
       refusals: [
         {
-          code: 'LIVE_WINDOW_OPERATION',
+          code: 'LIVE_READ_OPERATION',
           fields: [{ class: 'staging-directory', count: 1 }],
         },
       ],
@@ -431,15 +412,12 @@ it('refuses to reuse a parent with leftover owned staging and reports only its c
 })
 
 it('reports the on-disk digest before exposing the final name', async () => {
-  const file = path.join(dir, 'snapshot.zip')
-  const bytes = 'fixture archive'
+  const file = path.join(dir, 'result.json')
+  const bytes = 'fixture result'
   const reportReady = vi.fn(() => expect(fs.existsSync(file)).toBe(false))
-  const result = await runWithPrivateArchive(
+  const result = await runWithPrivateResult(
     privateDestination(file, checkout),
-    (staged) => {
-      fs.writeFileSync(staged, bytes)
-      return { status: 0, stdout: '', stderr: '' }
-    },
+    () => ({ status: 0, stdout: bytes, stderr: '' }),
     { reportReady }
   )
   expect(reportReady).toHaveBeenCalledOnce()
@@ -450,7 +428,7 @@ it('reports the on-disk digest before exposing the final name', async () => {
     })
   )
   expect(result.artifact?.bytes).toBe(bytes.length)
-  expect(fs.readdirSync(dir)).toEqual(['snapshot.zip'])
+  expect(fs.readdirSync(dir)).toEqual(['result.json'])
 })
 
 it('provides lengths for otherwise unreviewed network configuration values', () => {
@@ -501,13 +479,12 @@ it('evaluates the shared guard once for accepted input', () => {
 const interruptFixture = `
 import fs from 'node:fs'
 import { runLiveReadCli } from ${JSON.stringify(fileURLToPath(new URL('../live-read.ts', import.meta.url)))}
-import { runLiveWindowCli } from ${JSON.stringify(fileURLToPath(new URL('../live-window.ts', import.meta.url)))}
 import { captureConvex, runOperatorExecutable } from ${JSON.stringify(fileURLToPath(new URL('../lib/live-operator-output.ts', import.meta.url)))}
 import { LIVE_CONVEX_DEPLOYMENTS } from ${JSON.stringify(fileURLToPath(new URL('../../convex/lib/networkGuard.ts', import.meta.url)))}
 const [kind, destination, ready, inertRuntime] = process.argv.slice(1)
-const windowMode = kind !== 'read'
 const afterLink = kind === 'after-link' || kind === 'closed-publication-summary'
-const exportMode = afterLink || ['window', 'before-link', 'closed-digest'].includes(kind)
+// These publish a private file; the others run a read with no destination.
+const publishes = afterLink || ['read', 'before-link', 'closed-digest'].includes(kind)
 function pause() {
   fs.writeFileSync(ready, 'ready')
   const stop = Date.now() + 5000
@@ -538,14 +515,13 @@ const env = {
   QUILLTIP_NETWORK_GUARD_OPT_IN: 'testnet',
   NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET',
   CONVEX_DEPLOY_KEY: 'dev:' + live + '|fixture-only',
-  ...(windowMode
-    ? { QUILLTIP_LIVE_WINDOW_APPROVAL: live + '@' + commit + '@2026-12-15T02:00Z+3h' }
-    : { QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL: live, QUILLTIP_LIVE_OUTPUT: destination }),
+  QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL: live,
+  ...(publishes ? { QUILLTIP_LIVE_OUTPUT: destination } : {}),
 }
 const childSource = [
   "const fs = require('node:fs');",
-  "const [ready, staged] = process.argv.slice(1);",
-  "if (staged) fs.writeFileSync(staged, 'private partial file');",
+  "const [ready] = process.argv.slice(1);",
+  "process.stdout.write('private partial file');",
   "process.stderr.write('private child diagnostic');",
   "const descendant = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit', env: {} });",
   "fs.writeFileSync(ready + '.tmp', JSON.stringify([process.pid, descendant.pid]));",
@@ -558,7 +534,7 @@ const deps = {
     if ((kind === 'recheck' && checks === 2) || (kind === 'check' && checks === 1)) pause()
     return {
       now: new Date('2026-12-15T03:00:00Z'), head: commit, dirty: false,
-      checkoutRoot: checkout, cwdRoot: checkout, envFileHits: [], committedHits: [],
+      checkoutRoot: checkout, cwdRoot: checkout, envFileHits: [],
     }
   },
   build: () => ({ tree: 'b'.repeat(40) }),
@@ -566,33 +542,26 @@ const deps = {
   log: () => {},
   lock: () => ({ replaced: null, release: () => {} }),
   spawn: (argv, signal) => {
-    if (kind === 'read' || kind === 'window') {
+    if (kind === 'read') {
       return captureConvex({
         file: inertRuntime,
-        args: ['-e', childSource, ready, ...(exportMode ? [argv.at(-1)] : [])],
+        args: ['-e', childSource, ready],
         cwd: process.cwd(), env: {},
-      }, exportMode, signal)
+      }, signal)
     }
     fs.writeFileSync(ready + '.spawned', '')
-    if (exportMode) fs.writeFileSync(argv.at(-1), 'fixture archive')
     if (kind === 'closed-digest' || kind === 'closed-summary') pause()
-    return { status: 0, stdout: '', stderr: 'private child diagnostic' }
+    return { status: 0, stdout: 'fixture result', stderr: 'private child diagnostic' }
   },
 }
 process.exitCode = await runOperatorExecutable((signal) => {
-  if (!windowMode) {
-    return runLiveReadCli(
-      ['run', 'auth:planEmailKeys', '{"paginationOpts":{"numItems":1,"cursor":null}}'],
-      env, deps, signal
-    )
-  }
   if (kind === 'closed-stderr') pause()
-  const argv = exportMode ? ['run', 'export', destination]
-    : kind === 'recheck' ? ['run', 'deploy']
+  const argv = publishes
+    ? ['run', 'auth:planEmailKeys', '{"paginationOpts":{"numItems":1,"cursor":null}}']
     : kind === 'check' ? ['check']
     : kind === 'closed-stderr' ? ['unknown']
-    : ['run', 'env-set', 'CHAIN_V2_ENABLED', 'true']
-  return runLiveWindowCli(argv, env, deps, signal)
+    : ['run', 'chain/config:getChainConfig']
+  return runLiveReadCli(argv, env, deps, signal)
 })
 `
 
@@ -631,7 +600,7 @@ it(
 )
 
 it.each([
-  ['window', 'SIGTERM', 143],
+  ['read', 'SIGTERM', 143],
   ['read', 'SIGINT', 130],
 ] as const)(
   'stops the %s wrapper and clears staging on %s',
@@ -661,7 +630,7 @@ it.each([
     let childPids: number[] = []
     try {
       await waitForReady(ready, wrapper, () =>
-        (terminal.match(/(?:LIVE_WINDOW|OPERATOR|CHILD)_[A-Z_]+/g) ?? []).join(
+        (terminal.match(/(?:LIVE_READ|OPERATOR|CHILD)_[A-Z_]+/g) ?? []).join(
           ', '
         )
       )
@@ -787,13 +756,13 @@ it.each([
           expect.arrayContaining([
             expect.objectContaining({ phase: 'private-output-staged' }),
             expect.objectContaining({
-              operation: 'export',
+              operation: 'read auth:planEmailKeys',
               exitCode: 0,
               artifact: expect.any(Object),
             }),
           ])
         )
-        expect(fs.readFileSync(file, 'utf8')).toBe('fixture archive')
+        expect(fs.readFileSync(file, 'utf8')).toBe('fixture result')
       } else {
         expect(terminal).toContain(
           JSON.stringify({ errorClass: 'OPERATOR_INTERRUPTED', signal: action })
