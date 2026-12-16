@@ -15,8 +15,12 @@ function siteOf(url: string | undefined): string {
   }
 }
 
+/** How a web wallet opens: said once above the rows where room is short
+ * (`siteLineOf`). */
+const IN_A_WINDOW = ' in a new window'
+
 function howToUse(access: WalletRow['access'], url?: string): string {
-  if (access === 'web') return `Opens ${siteOf(url)} in a new window`
+  if (access === 'web') return `Opens ${siteOf(url)}${IN_A_WINDOW}`
   if (access === 'mobile') return 'Opens a wallet app on your phone'
   if (access === 'not-installed') return 'Browser extension'
   if (access === 'installed') return 'Installed'
@@ -36,6 +40,14 @@ export function walletRowsOf(options: readonly WalletOption[]): WalletRow[] {
     installUrl: o.url,
     unavailableReason: o.unavailableReason,
   }))
+}
+
+/** A web wallet's second line without "in a new window", for a list
+ * whose heading says it ("Opens albedo.link"). */
+export function siteLineOf(row: WalletRow): string {
+  return row.access === 'web' && row.howToUse.endsWith(IN_A_WINDOW)
+    ? row.howToUse.slice(0, -IN_A_WINDOW.length)
+    : row.howToUse
 }
 
 function listOf(names: readonly string[]): string {

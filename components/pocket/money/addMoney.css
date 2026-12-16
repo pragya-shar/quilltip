@@ -279,4 +279,62 @@
       transform: none;
     }
   }
+
+  /* The wallet tip sheet's own parts (components/read/sheets/WalletTip.tsx). */
+  /* Any line holds the sheet: three rows at most, then an ellipsis, as the
+   * first-tip sheet holds it. The whole line stays on the page behind. */
+  .qt-wallet-tip__line > p {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+  }
+  /* "No wallet yet": closer than the sheet's steps, so its actions fit a
+   * small phone. */
+  .qt-add__help,
+  .qt-add__passkey {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-3);
+    min-width: 0;
+  }
+  /* The first tip's sentence, its button and its fine print: one group. */
+  .qt-add__passkey {
+    gap: var(--qt-space-2);
+  }
+  .qt-add__help-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--qt-space-3);
+    margin-block: calc(-1 * var(--qt-space-2));
+  }
+  /* The first tip's button says all of "Create a passkey and tip $1": on
+   * a narrow phone or in a wide font it takes a second row, never an
+   * ellipsis. */
+  .qt-add__passkey > .qt-button {
+    padding-inline: var(--qt-space-4);
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .qt-add__passkey > .qt-button > .qt-button__label {
+    overflow: visible;
+  }
+  /* The offer's sentence, held unseen until it is read. */
+  .qt-add__passkey > [data-unread] {
+    visibility: hidden;
+  }
+  /* The first tip's own fine print names testnet under its button: the
+   * sheet's foot line would say it twice. */
+  .qt-add:has([data-wallet-help-start] > .qt-add__fine) > .qt-add__foot {
+    display: none;
+  }
+  /* Two wallet rows' place while they are read. */
+  .qt-add__rows-wait {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: calc(2 * 56px + var(--qt-space-2));
+  }
 }
