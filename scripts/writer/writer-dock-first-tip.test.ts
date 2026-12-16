@@ -133,6 +133,7 @@ vi.mock('@/components/read/liveTipLoader', async () => {
         outcome: null,
         keyHold: 'yes',
         keyCause: null,
+        ways: heldWays,
       })
       return () => onLive(null)
     }, [onLive])
@@ -143,6 +144,7 @@ vi.mock('@/components/read/liveTipLoader', async () => {
 
 import { WriterDock } from '@/components/writer/WriterDock'
 import { dockArticle, toWriterPage } from '@/components/writer/writerModel'
+import { heldWays } from '../../components/read/heldWays'
 
 const page = toWriterPage({
   userId: 'user-noor' as never,

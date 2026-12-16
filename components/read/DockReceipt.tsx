@@ -10,11 +10,13 @@ import { focusIsOurs } from './dockFocus'
 import type { SentReceipt } from './receipt'
 import { ReceiptShare } from './ReceiptShare'
 import { SaveAccount } from './SaveAccount'
-import { TESTNET_RECEIPT } from './testnet'
 import { FollowWriter } from './sheets/FollowWriter'
 
 /** How far the reader scrolls on before the receipt makes room. */
 export const FOLD_AFTER_PX = 96
+
+/** The dock's testnet claim on the receipt, where the money just moved. */
+const TESTNET_RECEIPT = 'Practice money on testnet, no cash value.'
 
 /** The keys that scroll a page: the reader reading on. */
 const SCROLL_KEYS = new Set([

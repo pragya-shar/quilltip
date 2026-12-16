@@ -33,6 +33,7 @@ import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
 import { tipOutcome } from '@/components/read/tipOutcome'
 import { targetKey } from '@/lib/payments/target'
+import { heldWays } from '@/components/read/heldWays'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -95,6 +96,7 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
   keyHold: 'unknown',
   keyCause: null,
+  ways: heldWays,
 })
 
 let root: Root

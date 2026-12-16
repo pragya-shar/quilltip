@@ -67,6 +67,7 @@ import { giftMark } from '@/components/newcomer/giftMark'
 import { sheetStack } from '@/shell/sheetStack'
 import { dismissToast, toastStore } from '@/system/toast'
 import { EARLY_PRESS_LIMIT_MS } from '@/hooks/read/useEarlyPress'
+import { heldWays } from '@/components/read/heldWays'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -165,6 +166,7 @@ function live(
     outcome: null,
     keyHold,
     keyCause: null,
+    ways: heldWays,
     setUp: setUpOf(balance.deviceKind),
     devicePress: devicePressOf(balance, account.passkey, account.kindLate),
   }

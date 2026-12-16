@@ -19,6 +19,8 @@ import { useProfile } from '@/hooks/profile/useProfile'
 import { dockAddMoney, type DockAddMoney } from '@/lib/pocket/addMoneyWay'
 import { devicePressOf, KIND_WAIT_MS } from './practicePress'
 import { earlierWords } from './earlierWords'
+import { useDayLimit } from './dayLimit'
+import { heldWays } from './heldWays'
 import { setUpOf } from './setUpWords'
 import { sentWords } from './sentWords'
 import {
@@ -92,6 +94,8 @@ export type LiveTipValue = {
   earlier?: (count: number) => string
   /** An accepted tip's sentence (`sentWords`), for its amount. */
   sent?: (amount: Money, writer: string) => string
+  /** What the bar offers a reader whose balance cannot pay here yet. */
+  ways: typeof heldWays
   /** The set-up button's words and its sheet's verb (`setUpOf`). */
   setUp?: ReturnType<typeof setUpOf>
 }
@@ -171,7 +175,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   )
   // One control id per target, kept across a remount of this code (after a
   // throw and Try again), so a tip on its way keeps its phase.
-  const tip = useTip(target, meta, `read:${targetKey(target)}`)
+  const tip = useDayLimit(useTip(target, meta, `read:${targetKey(target)}`))
   const outcome =
     tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null
   // Checked only where it decides something: a reader this device is not
@@ -249,6 +253,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       addMoney,
       earlier: earlierWords,
       sent: (amount, writer) => sentWords(short(amount), writer),
+      ways: heldWays,
       setUp: setUpOf(balance.deviceKind),
       devicePress: devicePressOf(balance, passkey, kindLate),
     })

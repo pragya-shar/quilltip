@@ -34,8 +34,10 @@ import { paymentsStore } from '@/lib/payments/store'
 import { formatMoney } from '@/lib/payments/money'
 import { refusalWords } from '@/components/read/refusalWords'
 import { tipOutcome } from '@/components/read/tipOutcome'
+import { useDayLimit } from '@/components/read/dayLimit'
 import { tipStops } from '@/components/read/tipStops'
 import { setUpOf } from '@/components/read/setUpWords'
+import { heldWays } from '@/components/read/heldWays'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -98,6 +100,7 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
   keyHold: 'unknown',
   keyCause: null,
+  ways: heldWays,
   setUp: setUpOf(null),
 })
 
@@ -110,6 +113,15 @@ const sent: SentTip[] = []
 function render(over: Partial<Props> = {}) {
   props = { ...props, ...over }
   act(() => root.render(createElement(TipBar, props)))
+}
+/** The bar with today's limit followed, as `LiveTip` does. */
+function Limited(shown: Props) {
+  const tip = useDayLimit(shown.live!.tip)
+  return createElement(TipBar, { ...shown, live: { ...shown.live!, tip } })
+}
+function renderLimited(over: Partial<Props>) {
+  props = { ...props, ...over }
+  act(() => root.render(createElement(Limited, props)))
 }
 const button = () =>
   host.querySelector<HTMLElement>(
@@ -498,7 +510,9 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
   it('today’s limit: said once, one way on, and the same refusal is not met again', () => {
     const words = { daily: 'You have reached today’s tipping limit' }
     const failed = failedAfter('TAB_DAILY_LIMIT')
-    render({ live: { ...live(failed), refusal: refusal('TAB_DAILY_LIMIT') } })
+    renderLimited({
+      live: { ...live(failed), refusal: refusal('TAB_DAILY_LIMIT') },
+    })
     expect(text()).toContain(
       'You have reached today’s tipping limit. You were not charged.'
     )
@@ -511,7 +525,7 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     const next = controller({
       target: lineTarget({ ...LINE, startOffset: 40, endOffset: 50 }),
     })
-    render({
+    renderLimited({
       live: { ...live(next), words: words as never },
       passage: { ...LINE, startOffset: 40, endOffset: 50 },
     })

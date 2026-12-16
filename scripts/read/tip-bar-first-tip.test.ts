@@ -71,6 +71,7 @@ import { formatMoney } from '@/lib/payments/money'
 import { paymentsStore } from '@/lib/payments/store'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { dismissToast, toastStore } from '@/system/toast'
+import { heldWays } from '@/components/read/heldWays'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -129,6 +130,7 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: null,
   keyHold: 'unknown',
   keyCause: null,
+  ways: heldWays,
 })
 
 const opening = {

@@ -1,5 +1,7 @@
 import { openSignIn } from '@/shell/signIn'
 import type { Money } from '@/hooks/read/payments'
+import type { FirstTipBar } from './firstTipKit'
+import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 import { saveReturnTop } from './returnLine'
 import {
@@ -62,4 +64,26 @@ export function prepareReadSignIn({
       next()
     },
   }
+}
+
+/**
+ * Answers a press that needs an account. A newcomer's tip (`newcomer`, with
+ * that path on) opens the first-tip sheet: a passkey, then this tip; also
+ * away from the article (the writer page's dock), where the sheet hands the
+ * tip to this bar, for the article it names, so nothing needs resuming. Else
+ * sign-in, as before. `release` lets the pressed look go.
+ */
+export function answerPress(
+  asked: Parameters<typeof prepareReadSignIn>[0],
+  newcomer: FirstTipBar | null,
+  passage: ChosenLine | null,
+  release: () => void,
+  signedIn: Parameters<FirstTipBar['open']>[5]
+) {
+  const { tip, toSignIn } = prepareReadSignIn(asked)
+  const title = asked.article.title
+  if (tip && newcomer?.open(tip, passage, title, toSignIn, release, signedIn))
+    return
+  release()
+  toSignIn()
 }

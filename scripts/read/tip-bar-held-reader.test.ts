@@ -42,6 +42,7 @@ import { sentWords } from '@/components/read/sentWords'
 import { useHeldTip } from '@/components/read/useHeldTip'
 import { paymentsStore } from '@/lib/payments/store'
 import { dockAddMoney } from '@/lib/pocket/addMoneyWay'
+import { heldWays } from '@/components/read/heldWays'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -112,6 +113,7 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
   keyHold: 'unknown',
   keyCause: null,
+  ways: heldWays,
   setUp: setUpOf(null),
   sent: (m, writer) =>
     sentWords({ ...m, display: formatMoney(m.cents, { short: true }) }, writer),

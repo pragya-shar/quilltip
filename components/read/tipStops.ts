@@ -6,7 +6,7 @@
  * never met again here. A second tab may meet it once. The stops belong to
  * one reader's session (`paymentsStore`'s `<userId>|<sessionId>` pair): a
  * sign-out or another reader clears them. A reader over today's limit is
- * stopped on every article until the day ends (`readToday`).
+ * stopped on every article until the day ends (`dayLimit.ts`).
  */
 let owner: string | null = null
 let stopped: ReadonlySet<string> = new Set()
@@ -41,7 +41,3 @@ export const tipStops = {
     emit()
   },
 }
-
-/** Today, as the server counts a day for its limit (UTC): what a reader
- * over that limit is stopped under, on every article, until it ends. */
-export const readToday = () => `day:${new Date().toISOString().slice(0, 10)}`

@@ -31,6 +31,7 @@ vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
 import { TipBar, type SentTip } from '@/components/read/TipBar'
 import { paymentsStore } from '@/lib/payments/store'
+import { heldWays } from '@/components/read/heldWays'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -259,6 +260,7 @@ describe('a press on the set-up before the first effects, while the key check ru
       outcome: null,
       keyHold,
       keyCause: null,
+      ways: heldWays,
     }) as never
 
   it("waits for the check as this reader's press, and opens the choices on its answer", async () => {
