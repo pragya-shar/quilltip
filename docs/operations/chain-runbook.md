@@ -184,19 +184,19 @@ lag alert.
 ## Read-only operations on the live deployment
 
 `bun scripts/live-read.ts` runs a short, fixed list of read-only Convex
-functions on the live deployment, outside a maintenance window. It replaces
+functions on the live deployment. It replaces
 the dashboard for the daily reconciliation dry run.
 
 | Function                                      | Arguments                                                  | Used in                                                                 |
 | --------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------- |
 | `chain/tabReconcile:run`                      | `{"reader":"G…"}`, or with the `"resume"` of its answer    | [Stale settlement reserves](#stale-settlement-reserves), step 2         |
-| `chain/config:getChainConfig`                 | none                                                       | Cutover stages 1 and 3                                                  |
-| `earningsTotalsBackfill:progress`             | none                                                       | Cutover stage 5A and section 9                                          |
-| `articleImageHosts:countImageHosts`           | none                                                       | Cutover stage 1, step 4                                                 |
+| `chain/config:getChainConfig`                 | none                                                       | After a change of the chain settings                                    |
+| `earningsTotalsBackfill:progress`             | none                                                       | [Maintenance schedule](#maintenance-schedule)                           |
+| `articleImageHosts:countImageHosts`           | none                                                       | [Deployment](../DEPLOYMENT.md#convex)                                   |
 | `unpublishedRows:countUnpublishedArticleRows` | none                                                       | Before and after a release                                              |
 | `auth:planEmailKeys`                          | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private) |
-| `userFieldLimits:countUserFieldsOverLimit`    | none                                                       | Restore source-field counts before pausing                              |
-| `userFieldLimits:countUserCopiesOverLimit`    | none                                                       | Restore copied-field counts before pausing                              |
+| `userFieldLimits:countUserFieldsOverLimit`    | none                                                       | Count stored user fields over the limit                                 |
+| `userFieldLimits:countUserCopiesOverLimit`    | none                                                       | Count copied user fields over the limit                                 |
 | `chain/tabReconcile:countAccountContracts`    | none                                                       | Before a change of the balance contracts                                |
 
 `unpublishedRows:countUnpublishedArticleRows` reports `rows` and `notPublished`
@@ -212,29 +212,25 @@ any other contract. It reads at most 2,000 accounts; `truncated` is 1 when
 there are more, and the two counts are then not complete. It needs no private
 output destination.
 
-Run the field audits before pausing, once the source backend has both
-actions and the revised copy-audit handler that counts verified email on
-every provider. The [restore count step](payments-v2-cutover.md#503-live-window-approval)
-shows the per-command credentials. These two actions emit field names and
+The two `userFieldLimits` audits emit field names and
 counts only, even if a private output destination is set.
 
 Every other function, argument or value is refused. The tool never sends
-`apply` or `note`: an apply is a [window operation](payments-v2-cutover.md#503-live-window-approval).
+`apply` or `note`: for an apply, see [One write on the live deployment](#one-write-on-the-live-deployment).
 It rebuilds the arguments it sends from the checked values.
 
 It runs only when all of these hold:
 
 - `QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL` is exactly
-  `upbeat-mockingbird-579`, given on the command line, never in a `.env`
+  `tacit-salmon-216`, given on the command line, never in a `.env`
   file;
 - `CONVEX_DEPLOY_KEY` is a development deploy key for that deployment, and
   no other Convex target is set (`CONVEX_DEPLOYMENT`, a URL for another
   deployment, `CONVEX_SELF_HOSTED_URL` and similar);
-- `QUILLTIP_LIVE_WINDOW_APPROVAL` is not set;
 - the checkout is clean and the command runs from it;
 - the Stellar settings are TESTNET. Mainnet is refused as always.
 
-Each `run` builds the Convex CLI as a window run does: it exports the
+Each `run` builds the Convex CLI itself: it exports the
 checkout's HEAD commit from git's objects into a private folder under
 `~/.quilltip/live-read/builds/`, checks it against the commit, installs the
 dependencies there with `bun install --frozen-lockfile --ignore-scripts`, and
@@ -242,7 +238,7 @@ runs `convex run` there with system Node and an environment that holds only
 `CONVEX_DEPLOY_KEY`. It never pushes code. The first run after HEAD changes
 downloads the packages (about 10 seconds); the package caches of other
 commits are removed. Every check and run appends a line to
-`~/.quilltip/live-window.log`.
+`~/.quilltip/live-read.log` (`QUILLTIP_LIVE_READ_LOG` changes the path).
 
 The terminal and run log show the approved deployment, operation, exit code,
 reviewed counts when available, and how many child-output lines were withheld.
@@ -251,9 +247,13 @@ result, email audit, or continuation. You can also set it to retain the full
 result of other function calls. Use a directory you own with mode `0700`
 outside all Git checkouts and bare repositories, without symlinks in the path.
 The file is created with mode `0600`. The terminal and log record only the
-file's extension, basename length, size in bytes, and SHA-256. The
-[live window runbook](payments-v2-cutover.md#503-live-window-approval) describes
-interruption, cleanup, and the owner-only directory checks for both tools.
+file's extension, basename length, size in bytes, and SHA-256.
+
+Ctrl-C before the file is published stops the child command, removes the
+staged copy and reports `OPERATOR_INTERRUPTED`. A killed run can leave its
+staging folder in the destination folder, named `.quilltip-output-` and 32
+hexadecimal digits. The next run is refused until you remove it. First check
+that the earlier run has stopped.
 
 The deploy key can run any function. The tool limits what it sends, not what
 the key allows. Use a development deploy key that the owner keeps for these
@@ -263,20 +263,20 @@ other command in the shell receives them. The tool refuses either one in a
 `.env` file in the checkout, because Bun loads those files on its own.
 
 ```bash
-unset CONVEX_DEPLOYMENT CONVEX_DEPLOYMENT_TOKEN CONVEX_SELF_HOSTED_URL CONVEX_SELF_HOSTED_ADMIN_KEY QUILLTIP_LIVE_WINDOW_APPROVAL QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL CONVEX_DEPLOY_KEY
+unset CONVEX_DEPLOYMENT CONVEX_DEPLOYMENT_TOKEN CONVEX_SELF_HOSTED_URL CONVEX_SELF_HOSTED_ADMIN_KEY QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL CONVEX_DEPLOY_KEY
 export QUILLTIP_NETWORK_GUARD_OPT_IN=testnet NEXT_PUBLIC_STELLAR_NETWORK=TESTNET
 read -rs LIVE_READ_KEY # a shell variable only: not exported
-CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=tacit-salmon-216 \
   npx bun@1.4.4 scripts/live-read.ts check
-CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=tacit-salmon-216 \
   QUILLTIP_LIVE_OUTPUT=/absolute/private/reconcile-0001.json \
   npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…"}'
 unset LIVE_READ_KEY
 ```
 
-A `run` takes the same per-deployment lock as the window tool
-([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
-while a window or another read run holds it, the run is refused.
+A `run` takes a lock for the deployment,
+`~/.quilltip/locks/live-<deployment>.lock`: while another read run holds it,
+the run is refused.
 Use `run --take-over-lock <function> …` only for a lock from another host
 whose run you know has ended. The lock cannot see a run on
 another machine.
@@ -288,6 +288,38 @@ directly, not with `bun run`. Node 20 or later and git must be in `/usr/bin`,
 
 There is no read-only function for the settler's last run yet. Check it in the
 dashboard's cron jobs list (`settle due tab vouchers`).
+
+## One write on the live deployment
+
+A correction in this runbook or in [practice money](practice-money.md)
+sometimes needs one internal function on `tacit-salmon-216`. Run it only
+within an authorized release or incident task, one call at a time, with the
+function and arguments the procedure names:
+
+```bash
+CONVEX_DEPLOYMENT=dev:tacit-salmon-216 \
+  scripts/deploy/filtered.sh /absolute/private/write-summary.txt -- \
+  bunx convex run <function> '<json>'
+```
+
+The network guard does not check this command, so check the deployment name
+yourself. `filtered.sh` withholds the function's answer and prints counts and
+the exit code only. It exits with 7 when the answer holds an address or a
+hash. The call has run by then: read the state before you run it again.
+
+## Maintenance schedule
+
+| Task                                 | When                                                                            | Command or place                                                                                                                             |
+| ------------------------------------ | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| TTL report and extension, `live` set | Twice a week, and within 3 days of any deploy or role change                    | `bun run contracts:extend-v2 --set live --keys-dir <dir> --submit`                                                                           |
+| TTL report, `integration` set        | Same                                                                            | `--set integration`                                                                                                                          |
+| Indexer status and flagged tips      | Daily                                                                           | `/ops/chain`: status, tabs under "Waiting for a reconciliation" and records under "Tab activity not accepted here"                           |
+| Settler runs, balance and lag alerts | Daily, and on every `TAB_SETTLER_*` log line                                    | `/ops/chain` "Last settler run" under 30 minutes ([settler not running](#settler-not-running)); fund the settler from Friendbot below 50 XLM |
+| Tab reconciliation                   | Daily                                                                           | A dry run for each tab listed ([stale settlement reserves](#stale-settlement-reserves))                                                      |
+| Roles report                         | Weekly, and after any role change                                               | `bun run contracts:roles-v2 --set live --keys-dir <dir>`                                                                                     |
+| Live deployment snapshot             | Weekly, and before a risky data change                                          | Convex dashboard snapshot export                                                                                                             |
+| Testnet reset check                  | After every announced testnet reset                                             | [Testnet reset](#testnet-reset)                                                                                                              |
+| Writers' lifetime totals             | After an `earningsTotalsBackfill:reset`, and when `progress.failed` lists a row | `scripts/live-read.ts run earningsTotalsBackfill:progress`                                                                                   |
 
 ## Email lookup key step
 
@@ -312,7 +344,7 @@ release).
    `continueCursor` back as `cursor` until `isDone`:
 
    ```bash
-   CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+   CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=tacit-salmon-216 \
      QUILLTIP_LIVE_OUTPUT=/absolute/private/email-keys-0001.json \
      npx bun@1.4.4 scripts/live-read.ts run auth:planEmailKeys '{"paginationOpts":{"numItems":200,"cursor":null}}'
    ```
@@ -337,13 +369,9 @@ release).
    cursor from the first page through the final page. If any page is missing
    or out of order, it exits with 1. Supply the complete set in order.
 
-4. For each listed id, a window operation with exactly that id
-   ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
-
-   ```bash
-   bun scripts/live-window.ts run convex-run auth:applyEmailKey '{"accountId":"<accountId>"}'
-   ```
-
+4. For each listed id, run `auth:applyEmailKey` with exactly
+   `{"accountId":"<accountId>"}`, as in
+   [One write on the live deployment](#one-write-on-the-live-deployment).
    It writes the key and nothing else, and answers `keyed`. `shared`
    should not occur for a listed id; if it does, stop and review.
    `already-keyed`, `not-password` and `missing` write nothing, and running
@@ -480,29 +508,18 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    never schedules: for a reader with more keys and pairs, call it again
    with each `resume`.
 
-   On the live deployment an apply is a window operation, with a new window
-   approval
-   ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
-   `QUILLTIP_LIVE_OUTPUT=/absolute/private/reconcile-apply.json bun scripts/live-window.ts run convex-run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'`.
-   The window accepts exactly these two arguments, and the note is
-   printable ASCII, up to 500 characters.
+   On the live deployment, run `chain/tabReconcile:runApply` with exactly
+   `reader` and `note`, as in [One write on the live deployment](#one-write-on-the-live-deployment).
+   The note is printable ASCII, up to 500 characters, with no personal data.
    - A `continuing` answer is expected for a large reader. Do not run the
      step again: a second chain for the same reader is safe but reads
      everything again.
-   - The private result file holds stdout from the first call. Later
-     scheduled results and errors can include a reader address and stay
-     in the hosted Convex function logs.
-   - Keep the window open until the result shows: the answer itself when it
-     is not `continuing`, else the `tabReconcile.run result` line in the
-     function logs.
-   - Before closing the window, look at the deployment's scheduled
+   - The summary does not show the answer. Read the `tabReconcile.run result`
+     line in the function logs when there is one, and confirm the result with
+     a new dry run (step 2).
+   - Before you finish, look at the deployment's scheduled
      functions, and cancel a pending `chain/tabReconcile:runApply` that you
      do not mean to leave running.
-
-   The window also accepts `chain/tabReconcile:run` with `"apply":true` and
-   a note, but for a reader past 50 contract reads that call answers
-   `continuing` and applies nothing, and the window takes no `resume`: use
-   `runApply`.
 
    It applies the contract's balance as the account's balance at the end of
    the ledger it read, and marks each pair's `[0, paid]` as indexed.

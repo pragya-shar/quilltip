@@ -17,7 +17,7 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 import { isDeepStrictEqual } from 'node:util'
 
-import { LIVE_WINDOW_FUNCTION_SHAPES } from './lib/live-window'
+import { isDocumentId } from './lib/live-args'
 
 export type PlanRow = {
   accountId: string
@@ -50,13 +50,10 @@ export type PlanSummary = {
 class PageError extends Error {}
 
 /**
- * The window tool's own check of `auth:applyEmailKey`'s `accountId`: the
- * helper lists only ids the step's command accepts, and refuses a page
- * whose rows hold anything else there (an address in the wrong field, an
- * edited file).
+ * The helper lists document IDs only, and refuses a page whose rows hold
+ * anything else there (an address in the wrong field, an edited file).
  */
-const accountIdCheck =
-  LIVE_WINDOW_FUNCTION_SHAPES['auth:applyEmailKey']!.args.accountId!
+const accountIdCheck = isDocumentId
 
 /**
  * The JSON object a page file holds. The file also holds the tool's own

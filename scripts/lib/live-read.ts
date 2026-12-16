@@ -1,6 +1,6 @@
 /**
- * Read-only operations on the live Convex deployment, outside a maintenance
- * window (docs/operations/chain-runbook.md, "Read-only operations on the live
+ * Read-only operations on the live Convex deployment
+ * (docs/operations/chain-runbook.md, "Read-only operations on the live
  * deployment").
  *
  * The network guard accepts an operational run on the live deployment when
@@ -15,7 +15,6 @@
  *   exactly a built-in live deployment name;
  * - that deployment is the only Convex target, selected by a development
  *   deploy key for it, and no other Convex CLI target variable is set;
- * - the maintenance-window approval is not set (the shared guard refuses it);
  * - the checkout is clean, and the command runs from it;
  * - the Stellar checks pass for TESTNET (mainnet is refused as always).
  *
@@ -26,7 +25,7 @@
  * entry names what it calls (`scripts/network/live-read.test.ts` checks the
  * source of each listed function against its entry).
  *
- * Every run is built like a window run (scripts/lib/live-window-build.ts):
+ * Every run has its own build (scripts/lib/live-build.ts):
  * the Convex CLI comes from a verified export of the checkout's HEAD commit
  * and a frozen install, runs with system Node and an environment that holds
  * only the deploy key, and receives arguments this module builds. The
@@ -50,12 +49,9 @@ import {
   logSafeArgs,
   pageOptions,
   type ArgCheck,
-} from './live-window'
-import {
-  convexInputs,
-  liveWindowApprovalRefusal,
-  stellarInputs,
-} from './network-guard'
+} from './live-args'
+import { realpath, type CheckoutFacts } from './live-checkout'
+import { convexInputs, stellarInputs } from './network-guard'
 import {
   checkOperatorNetwork,
   maskedField,
@@ -66,7 +62,7 @@ import {
 } from './live-operator-output'
 
 export { LIVE_BACKEND_APPROVAL_ENV }
-export { resumeLabel } from './live-window'
+export { resumeLabel } from './live-args'
 
 type EnvLike = Record<string, string | undefined>
 
@@ -115,16 +111,16 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
       'internal.chain.tabReconcile.reconcile',
     ],
     readOnly:
-      'Without `apply` the action passes `apply: false` to the reconcile mutation, which returns before any write. `apply` and `note` are not accepted here; an apply is a window operation. The chain read is an RPC simulation, never a submitted transaction.',
+      'Without `apply` the action passes `apply: false` to the reconcile mutation, which returns before any write. `apply` and `note` are not accepted here. The chain read is an RPC simulation, never a submitted transaction.',
   },
-  // Cutover stage 1 and stage 3 check.
+  // The chain configuration check.
   'chain/config:getChainConfig': {
     type: 'query',
     args: {},
     required: [],
     readOnly: 'A public query: Convex refuses writes in a query.',
   },
-  // Cutover stage 5A and section 9: writers' lifetime totals.
+  // Writers' lifetime totals.
   'earningsTotalsBackfill:progress': {
     type: 'internalQuery',
     args: {},
@@ -140,7 +136,7 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
     required: ['paginationOpts'],
     readOnly: 'An internal query: Convex refuses writes in a query.',
   },
-  // Cutover stage 1, step 4: article images by host.
+  // Article images by host (docs/DEPLOYMENT.md).
   'articleImageHosts:countImageHosts': {
     type: 'internalAction',
     args: {},
@@ -302,17 +298,7 @@ export function describeLiveReadArgs(args: readonly string[] | null): string {
 // Local facts
 // ---------------------------------------------------------------------------
 
-export type LiveReadFacts = {
-  now: Date
-  /** Full HEAD commit of the checkout: the commit each run is built from. */
-  head: string | null
-  /** True when the checkout has changes or untracked files; null if unknown. */
-  dirty: boolean | null
-  dirtyPaths?: string[]
-  /** The checkout that holds this tool. */
-  checkoutRoot: string
-  /** Top level of the checkout the command runs from, or null. */
-  cwdRoot: string | null
+export type LiveReadFacts = CheckoutFacts & {
   /**
    * `.env*` files (by path) that assign the operational approval or a deploy
    * key for a live deployment. Bun loads them on its own.
@@ -341,14 +327,6 @@ const LIVE_KEY_ASSIGNMENT = new RegExp(
   ).join('|')})\\|`,
   'm'
 )
-
-function realpath(dir: string): string {
-  try {
-    return fs.realpathSync(dir)
-  } catch {
-    return path.resolve(dir)
-  }
-}
 
 /**
  * `.env*` files in `dirs` that assign the operational approval or a deploy
@@ -499,21 +477,16 @@ function evaluateRead(
   const approval = env[LIVE_BACKEND_APPROVAL_ENV] ?? ''
 
   // The shared operational guard first: opt-in, TESTNET, no mainnet value,
-  // the live target only with the approval, and never with the window
-  // approval set. Without any approval it refuses the live target exactly as
+  // the live target only with the approval. Without it, this it refuses the live target exactly as
   // every other operational tool does.
   let guard: NetworkGuardResult | null = null
   try {
-    const window = liveWindowApprovalRefusal(env)
-    guard = checkOperatorNetwork(
-      {
-        operation,
-        kind: 'operational',
-        ...convexInputs(env),
-        ...stellarInputs(env),
-      },
-      window ? [refusal(window.code, window.message)] : []
-    )
+    guard = checkOperatorNetwork({
+      operation,
+      kind: 'operational',
+      ...convexInputs(env),
+      ...stellarInputs(env),
+    })
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
     refusals.push(...error.refusals)
@@ -547,7 +520,6 @@ function evaluateRead(
   if (
     guard &&
     (!guard.liveBackendApproved ||
-      guard.liveWindowApproved ||
       guard.convexDeployments.length !== 1 ||
       guard.convexDeployments[0] !== approval)
   ) {
@@ -572,7 +544,7 @@ function evaluateRead(
   return { deployment: approval, commit: facts.head, request, guard }
 }
 
-/** Where read-only builds and their package cache live (not the window's). */
+/** Where read-only builds and their package cache live. */
 export function liveReadBuildRoot(home = os.homedir()): string {
   return path.join(home, '.quilltip', 'live-read', 'builds')
 }

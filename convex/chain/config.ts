@@ -712,8 +712,7 @@ function acceptorErrorMessage(error: unknown): string {
 }
 
 /**
- * Check of the saved acceptor secret before v2 is switched on (cutover
- * runbook, stage 3). It derives the public key from `TAB_ACCEPTOR_SECRET`
+ * Check of the saved acceptor secret before v2 is switched on. It derives the public key from `TAB_ACCEPTOR_SECRET`
  * exactly as acceptance does (`acceptorPublicKeyHex`), reads the Tab contract's
  * `acceptor_keys` now, and compares them. It works with settlement on or
  * off. It returns the public key and the listed keys only, never the secret,

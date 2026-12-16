@@ -1,6 +1,6 @@
 /**
- * The window build (#588): the code a window run pushes is exported from the
- * approved commit's objects, checked against their ids, and run in a clean
+ * The live read build (#588): the code a run uses is exported from the
+ * commit's objects, checked against their ids, and run in a clean
  * environment. These tests use real git repositories in temporary folders and
  * never reach any network.
  */
@@ -21,12 +21,12 @@ import {
   gitObjectReader,
   installEnv,
   pinnedBunVersion,
-  prepareWindowBuild,
+  prepareLiveBuild,
   systemBinary,
   type GitObject,
   type ObjectReader,
-} from '../lib/live-window-build'
-import { checkoutChanges } from '../lib/live-window'
+} from '../lib/live-build'
+import { checkoutChanges } from '../lib/live-checkout'
 
 // Git repositories per test: up to 4.8 s at load 19 (2026-11-28).
 vi.setConfig({ testTimeout: 30_000 })
@@ -38,7 +38,7 @@ afterEach(() => {
   }
 })
 
-function tempDir(prefix = 'live-window-build-') {
+function tempDir(prefix = 'live-build-') {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)))
   dirs.push(dir)
   return dir
@@ -63,7 +63,7 @@ const FILES: Record<string, string> = {
 
 /** A repository with one commit of FILES (and an executable script). */
 function repository() {
-  const root = tempDir('live-window-repo-')
+  const root = tempDir('live-build-repo-')
   git(root, 'init', '-q')
   for (const [file, text] of Object.entries(FILES)) {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
@@ -79,7 +79,7 @@ function repository() {
 }
 
 function exportTo(root: string, commit: string, read?: ObjectReader) {
-  const dest = tempDir('live-window-export-')
+  const dest = tempDir('live-build-export-')
   return {
     dest,
     result: exportCommit(read ?? gitObjectReader(root), commit, dest),
@@ -196,9 +196,7 @@ describe('export of the approved commit', () => {
     fs.copyFileSync(path.join(objects, evil.slice(0, 2), evil.slice(2)), target)
     // git reads the tampered object without complaint.
     expect(git(root, 'show', 'HEAD:convex/a.ts')).toContain('666')
-    expect(buildCode(() => exportTo(root, commit))).toEqual([
-      'LIVE_WINDOW_BUILD',
-    ])
+    expect(buildCode(() => exportTo(root, commit))).toEqual(['LIVE_READ_BUILD'])
   })
 
   it('refuses a tampered commit object that points at another tree', () => {
@@ -216,18 +214,16 @@ describe('export of the approved commit', () => {
     )
     // git now shows the other code for the approved commit.
     expect(git(root, 'show', `${commit}:convex/a.ts`)).toContain('666')
-    expect(buildCode(() => exportTo(root, commit))).toEqual([
-      'LIVE_WINDOW_BUILD',
-    ])
+    expect(buildCode(() => exportTo(root, commit))).toEqual(['LIVE_READ_BUILD'])
   })
 
   it('refuses a commit that is not in the repository, or a short id', () => {
     const { root } = repository()
     expect(buildCode(() => exportTo(root, 'a'.repeat(40)))).toEqual([
-      'LIVE_WINDOW_BUILD',
+      'LIVE_READ_BUILD',
     ])
     expect(buildCode(() => exportTo(root, 'abc123'))).toEqual([
-      'LIVE_WINDOW_BUILD',
+      'LIVE_READ_BUILD',
     ])
   })
 
@@ -238,7 +234,7 @@ describe('export of the approved commit', () => {
     git(root, 'commit', '-q', '-m', 'link')
     expect(
       buildCode(() => exportTo(root, git(root, 'rev-parse', 'HEAD')))
-    ).toEqual(['LIVE_WINDOW_BUILD'])
+    ).toEqual(['LIVE_READ_BUILD'])
 
     const second = repository()
     git(
@@ -253,7 +249,7 @@ describe('export of the approved commit', () => {
       buildCode(() =>
         exportTo(second.root, git(second.root, 'rev-parse', 'HEAD'))
       )
-    ).toEqual(['LIVE_WINDOW_BUILD'])
+    ).toEqual(['LIVE_READ_BUILD'])
   })
 
   it('refuses a committed .env or .env.local, which the Convex CLI would load', () => {
@@ -263,7 +259,7 @@ describe('export of the approved commit', () => {
     git(root, 'commit', '-q', '-m', 'env')
     expect(
       buildCode(() => exportTo(root, git(root, 'rev-parse', 'HEAD')))
-    ).toEqual(['LIVE_WINDOW_BUILD'])
+    ).toEqual(['LIVE_READ_BUILD'])
   })
 })
 
@@ -310,9 +306,9 @@ describe('export from objects git would not check out', () => {
       const commit = s.commit(s.tree([{ mode: '100644', name, id: blob }]))
       expect(
         buildCode(() =>
-          exportCommit(s.read, commit, tempDir('live-window-export-'))
+          exportCommit(s.read, commit, tempDir('live-build-export-'))
         )
-      ).toEqual(['LIVE_WINDOW_BUILD'])
+      ).toEqual(['LIVE_READ_BUILD'])
     }
   })
 
@@ -331,9 +327,9 @@ describe('export from objects git would not check out', () => {
       const commit = s.commit(s.tree(entries))
       expect(
         buildCode(() =>
-          exportCommit(s.read, commit, tempDir('live-window-export-'))
+          exportCommit(s.read, commit, tempDir('live-build-export-'))
         )
-      ).toEqual(['LIVE_WINDOW_BUILD'])
+      ).toEqual(['LIVE_READ_BUILD'])
     }
   })
 
@@ -355,9 +351,9 @@ describe('export from objects git would not check out', () => {
     }
     expect(
       buildCode(() =>
-        exportCommit(lying, commit, tempDir('live-window-export-'))
+        exportCommit(lying, commit, tempDir('live-build-export-'))
       )
-    ).toEqual(['LIVE_WINDOW_BUILD'])
+    ).toEqual(['LIVE_READ_BUILD'])
   })
 
   it('refuses a name this file system cannot store as committed', () => {
@@ -376,9 +372,9 @@ describe('export from objects git would not check out', () => {
     const commit = s.commit(tree)
     expect(
       buildCode(() =>
-        exportCommit(s.read, commit, tempDir('live-window-export-'))
+        exportCommit(s.read, commit, tempDir('live-build-export-'))
       )
-    ).toEqual(['LIVE_WINDOW_BUILD'])
+    ).toEqual(['LIVE_READ_BUILD'])
   })
 
   it('refuses unknown modes', () => {
@@ -389,9 +385,9 @@ describe('export from objects git would not check out', () => {
     )
     expect(
       buildCode(() =>
-        exportCommit(s.read, commit, tempDir('live-window-export-'))
+        exportCommit(s.read, commit, tempDir('live-build-export-'))
       )
-    ).toEqual(['LIVE_WINDOW_BUILD'])
+    ).toEqual(['LIVE_READ_BUILD'])
   })
 })
 
@@ -535,16 +531,16 @@ describe('window build', () => {
     }
 
   function build(
-    overrides: Partial<Parameters<typeof prepareWindowBuild>[0]> = {}
+    overrides: Partial<Parameters<typeof prepareLiveBuild>[0]> = {}
   ) {
     const { root, commit } = repository()
-    const buildRoot = tempDir('live-window-builds-')
+    const buildRoot = tempDir('live-builds-')
     return {
       root,
       commit,
       buildRoot,
       run: () =>
-        prepareWindowBuild({
+        prepareLiveBuild({
           commit,
           repoRoot: root,
           deployKey: 'dev:upbeat-mockingbird-579|key-material',
@@ -616,7 +612,7 @@ describe('window build', () => {
   it('refuses another Bun version than the commit pins', async () => {
     for (const bunVersion of ['1.3.14', undefined]) {
       await expect(build({ bunVersion }).run()).rejects.toMatchObject({
-        codes: ['LIVE_WINDOW_BUILD'],
+        codes: ['LIVE_READ_BUILD'],
       })
     }
   })
@@ -627,7 +623,7 @@ describe('window build', () => {
     fs.mkdirSync(path.dirname(inside), { recursive: true })
     fs.writeFileSync(inside, '#!/bin/sh\n', { mode: 0o755 })
     await expect(
-      prepareWindowBuild({
+      prepareLiveBuild({
         commit: b.commit,
         repoRoot: b.root,
         deployKey: 'k',
@@ -638,11 +634,11 @@ describe('window build', () => {
         install: install(),
         log: () => {},
       })
-    ).rejects.toMatchObject({ codes: ['LIVE_WINDOW_BUILD'] })
+    ).rejects.toMatchObject({ codes: ['LIVE_READ_BUILD'] })
   })
 
   it('refuses a failed install, an install that changes release files, no Node and an old Node, and leaves nothing behind', async () => {
-    const cases: Partial<Parameters<typeof prepareWindowBuild>[0]>[] = [
+    const cases: Partial<Parameters<typeof prepareLiveBuild>[0]>[] = [
       { install: () => 1 },
       {
         install: install([], (dir) =>
@@ -660,7 +656,7 @@ describe('window build', () => {
     for (const overrides of cases) {
       const b = build(overrides)
       await expect(b.run()).rejects.toMatchObject({
-        codes: ['LIVE_WINDOW_BUILD'],
+        codes: ['LIVE_READ_BUILD'],
       })
       expect(
         fs.readdirSync(b.buildRoot).filter((n) => n.startsWith('run-'))
@@ -676,7 +672,7 @@ describe('window build', () => {
     const inside = path.join(b.root, '.builds')
     for (const root of [link, inside]) {
       await expect(
-        prepareWindowBuild({
+        prepareLiveBuild({
           commit: b.commit,
           repoRoot: b.root,
           deployKey: 'k',
@@ -687,7 +683,7 @@ describe('window build', () => {
           install: install(),
           log: () => {},
         })
-      ).rejects.toMatchObject({ codes: ['LIVE_WINDOW_BUILD'] })
+      ).rejects.toMatchObject({ codes: ['LIVE_READ_BUILD'] })
     }
     expect(fs.readdirSync(target)).toEqual([])
   })
