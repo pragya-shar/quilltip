@@ -346,8 +346,14 @@ export const tabTables = {
   })
     .index('by_user', ['userId'])
     .index('by_reader', ['readerAddress'])
-    // A reader has one account per balance contract, so one per token.
-    .index('by_reader_contract', ['readerAddress', 'tabContractId'])
+    // A reader has one account per balance contract, so one per token, in
+    // each chain epoch. The epoch is in the key: a lookup never reads past
+    // the rows of earlier epochs.
+    .index('by_reader_contract', [
+      'readerAddress',
+      'tabContractId',
+      'chainEpoch',
+    ])
     .index('by_status', ['status'])
     .index('by_unindexed_since', ['settledUnindexedSince'])
     .index('by_reconcile_required', ['reconcileRequired.since'])
@@ -355,6 +361,16 @@ export const tabTables = {
     .index('by_epoch_auto_due', [
       'network',
       'chainEpoch',
+      'orderFence.autoDue',
+      'orderFence.since',
+    ])
+    // One balance contract's rows in one epoch: rows of another contract
+    // never take a place in a bounded read of these.
+    .index('by_contract_status', ['tabContractId', 'chainEpoch', 'status'])
+    .index('by_contract_auto_due', [
+      'network',
+      'chainEpoch',
+      'tabContractId',
       'orderFence.autoDue',
       'orderFence.since',
     ]),
@@ -451,7 +467,23 @@ export const tabTables = {
     .index('by_status_created', ['status', 'createdAt'])
     .index('by_client_ref', ['clientRef'])
     .index('by_request', ['requestId'])
-    .index('by_author_status_accepted', ['authorId', 'status', 'acceptedAt']),
+    .index('by_author_status_accepted', ['authorId', 'status', 'acceptedAt'])
+    /**
+     * Receipts by status and last change: the automatic collectible's feed
+     * of settled receipts (`convex/nftAutoMintStore.ts`). Read only.
+     */
+    .index('by_status_updated', ['status', 'updatedAt'])
+    /**
+     * One article's receipts in one status and chain epoch, by last change:
+     * the automatic collectible's sum (`convex/lib/chain/mintTotals.ts`). Read
+     * only.
+     */
+    .index('by_epoch_article_status_updated', [
+      'chainEpoch',
+      'articleKey',
+      'status',
+      'updatedAt',
+    ]),
 
   tabVouchers: defineTable({
     network: chainNetworkValidator,
@@ -561,6 +593,25 @@ export const tabTables = {
     .index('by_due', ['unsettled', 'oldestUnsettledAt'])
     .index('by_queue_settle_by', ['settleQueue', 'settleBy'])
     .index('by_queue_age', ['settleQueue', 'oldestUnsettledAt'])
+    // One balance contract's queue in one epoch: rows of another contract
+    // never take a place in a bounded read of these.
+    .index('by_contract_settle_by', [
+      'tabContractId',
+      'chainEpoch',
+      'settleQueue',
+      'settleBy',
+    ])
+    .index('by_contract_age', [
+      'tabContractId',
+      'chainEpoch',
+      'settleQueue',
+      'oldestUnsettledAt',
+    ])
+    .index('by_contract_parked_retry', [
+      'tabContractId',
+      'chainEpoch',
+      'parked.retryAt',
+    ])
     .index('by_epoch_state', ['chainEpoch', 'state']),
 
   tabSettlements: defineTable({
@@ -577,6 +628,12 @@ export const tabTables = {
     envelopeXdr: v.optional(v.string()),
     /** Unix seconds; the transaction's upper time bound. */
     maxTime: v.optional(v.number()),
+    /**
+     * Unix seconds: the ledger close time with which a run of another
+     * balance contract proved that this open settlement's time had passed, so
+     * it keeps no other work from sending. Its result can still be unknown.
+     */
+    holdEndedAt: v.optional(v.number()),
     voucherIds: v.array(v.id('tabVouchers')),
     /** The cumulative amount submitted for each voucher, in order. */
     cumulatives: v.optional(v.array(v.string())),

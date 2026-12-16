@@ -439,13 +439,13 @@ describe('fee caps', () => {
         )
       )
     ).toBe('SPONSOR_FEE_OVER_CAP')
-    expect(code(() => checkResourceFee('deposit', BigInt(2_000_001)))).toBe(
+    expect(code(() => checkResourceFee('deposit', BigInt(7_000_001)))).toBe(
       'SPONSOR_FEE_OVER_CAP'
     )
-    expect(code(() => checkResourceFee('revoke_key', BigInt(600_001)))).toBe(
+    expect(code(() => checkResourceFee('revoke_key', BigInt(2_500_001)))).toBe(
       'SPONSOR_FEE_OVER_CAP'
     )
-    expect(code(() => checkResourceFee('deploy', BigInt(400_001)))).toBe(
+    expect(code(() => checkResourceFee('deploy', BigInt(1_500_001)))).toBe(
       'SPONSOR_FEE_OVER_CAP'
     )
   })
@@ -752,9 +752,9 @@ describe('configuration', () => {
   })
 
   it('commits the cap plus the inclusion fee, never the simulated fee', () => {
-    expect(commitStroops('open_session')).toBe(BigInt(2_000_100))
-    expect(commitStroops('revoke_key')).toBe(BigInt(600_100))
-    expect(commitStroops('deploy')).toBe(BigInt(400_100))
+    expect(commitStroops('open_session')).toBe(BigInt(7_000_100))
+    expect(commitStroops('revoke_key')).toBe(BigInt(2_500_100))
+    expect(commitStroops('deploy')).toBe(BigInt(1_500_100))
   })
 
   it('reads the guarded settings with defaults', () => {

@@ -18,6 +18,8 @@ const V2_TABLES = [
   'tabReceipts',
   'tabVouchers',
   'tabSettlements',
+  'nftAutoMints',
+  'nftAutoMintRuns',
 ] as const
 
 /**
@@ -41,6 +43,8 @@ describe('payments v2 crons without configuration', () => {
       'SETTLEMENT_ENABLED',
       'TAB_SETTLER_SECRET',
       'TAB_ACCEPTOR_SECRET',
+      'NFT_AUTO_MINT_ENABLED',
+      'NFT_MINTER_SECRET',
     ]) {
       vi.stubEnv(name, '')
     }
@@ -66,6 +70,9 @@ describe('payments v2 crons without configuration', () => {
       await t.action(internal.chain.config.refreshChainConfig, {})
     ).toEqual({ refreshed: false })
     expect(await t.action(internal.tabSettler.settleDue, {})).toMatchObject({
+      status: 'disabled',
+    })
+    expect(await t.action(internal.nftAutoMint.run, {})).toMatchObject({
       status: 'disabled',
     })
     expect(

@@ -85,6 +85,7 @@ import {
   isLocalDeployment,
   originAllowed,
   passkeyConfig,
+  rpIdFor,
   type PasskeyConfig,
 } from './lib/passkey/config'
 import {
@@ -236,10 +237,11 @@ async function issue(
     sessionId?: Id<'authSessions'>
   } = {}
 ) {
-  const cfg = config()
-  if (!originAllowed(cfg, origin)) {
+  const site = config()
+  if (!originAllowed(site, origin)) {
     fail('ORIGIN_NOT_ALLOWED', 'Passkeys are not allowed on this page.')
   }
+  const cfg = { ...site, rpId: rpIdFor(site, origin) }
   const limit =
     purpose === 'add' && extra.userId
       ? await consumeFixedWindow(
@@ -465,6 +467,7 @@ export const beginSignIn = mutation({
     if (!originAllowed(cfg, args.origin)) {
       fail('ORIGIN_NOT_ALLOWED', 'Passkeys are not allowed on this page.')
     }
+    const rpId = rpIdFor(cfg, args.origin)
     const only = args.credentialId ?? null
     if (only !== null && !isCredentialId(only)) {
       fail('PASSKEY_INVALID', 'Unknown passkey step.')
@@ -474,7 +477,7 @@ export const beginSignIn = mutation({
       issued = await issueSignInChallenge(
         process.env,
         new URL(args.origin).origin,
-        cfg.rpId,
+        rpId,
         Date.now(),
         only
       )
@@ -490,7 +493,7 @@ export const beginSignIn = mutation({
       expiresAt,
       options: {
         challenge,
-        rpId: cfg.rpId,
+        rpId,
         timeout: WEBAUTHN_TIMEOUT_MS,
         userVerification: 'required' as const,
         allowCredentials: only ? [{ id: only, type: 'public-key' }] : [],

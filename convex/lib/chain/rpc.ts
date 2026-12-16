@@ -101,6 +101,8 @@ export type GetLatestLedgerResult = {
   id: string
   sequence: number
   protocolVersion: number
+  /** Unix seconds: when `sequence` closed. Null when RPC does not name it. */
+  closeTime: number | null
 }
 
 export type SimulateTransactionResult = {
@@ -326,6 +328,7 @@ export function createRpcClient(options: {
         id: String(r.id ?? ''),
         sequence: int(r.sequence, 'sequence'),
         protocolVersion: int(r.protocolVersion ?? 0, 'protocolVersion'),
+        closeTime: optionalInt(r.closeTime, 'closeTime'),
       }
     },
     async getHealth() {
@@ -367,4 +370,26 @@ export function createBackendRpcClient(
   env: Record<string, string | undefined> = process.env
 ): RpcClient {
   return createRpcClient({ url: backendRpcUrl(env), fetch: fetchImpl })
+}
+
+/**
+ * `call`, or a transient error after `ms`. The client's own limit ends with
+ * the response's headers; this one covers the whole answer.
+ */
+export function withinMs<V>(
+  call: Promise<V>,
+  ms: number,
+  name: string
+): Promise<V> {
+  let timer: ReturnType<typeof setTimeout>
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new RpcError('transient', `RPC ${name} took more than ${ms} ms`)
+        ),
+      ms
+    )
+  })
+  return Promise.race([call, limit]).finally(() => clearTimeout(timer))
 }

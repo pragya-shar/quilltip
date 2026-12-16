@@ -1862,6 +1862,49 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     })
   })
 
+  it('the account still not open at the limit: ends as not open, though the last ask had no answer', async () => {
+    let asks = 0
+    const r = rig({
+      grantGift: vi.fn((): Promise<GiftResult> => {
+        asks += 1
+        return asks === 1
+          ? Promise.resolve({ ok: 'pending', account: 'not-open' })
+          : Promise.reject(new Error('fetch failed'))
+      }),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    await vi.advanceTimersByTimeAsync(
+      GRANT_ASK_LIMIT_MS + PENDING_SLOW_RETRY_MS
+    )
+    expect({ view: r.flow.get(), bar: firstTip.get().phase }).toEqual({
+      view: { name: 'refused', reason: 'not-open' },
+      bar: 'refused',
+    })
+  })
+
+  it('the account open and the grant still waiting at the limit: not called not open', async () => {
+    let asks = 0
+    const r = rig({
+      grantGift: vi.fn(async (): Promise<GiftResult> => {
+        asks += 1
+        return asks === 1
+          ? { ok: 'pending', account: 'not-open' }
+          : { ok: 'pending' }
+      }),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    await vi.advanceTimersByTimeAsync(
+      GRANT_ASK_LIMIT_MS + PENDING_SLOW_RETRY_MS
+    )
+    expect(r.flow.get()).toEqual({ name: 'refused', reason: 'unanswered' })
+  })
+
   it('a definite refusal thrown by the grant ends at once, not as a wait', async () => {
     const r = rig({
       grantGift: vi.fn(() =>

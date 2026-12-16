@@ -292,18 +292,17 @@ const DAY_MS = 24 * HOUR_MS
  */
 async function liveGrantedKey(
   ctx: MutationCtx,
-  reader: string,
-  chainEpoch: string,
+  of: { readerAddress: string; tabContractId: string; chainEpoch: string },
   now: number
 ): Promise<{ keyId: number } | null> {
-  const account = await tabAccountForReader(ctx, reader, chainEpoch)
+  const account = await tabAccountForReader(ctx, of)
   if (!account) return null
   let ledger: number
   try {
     // Practice money is testnet only (`practiceConfig`).
     ledger = await currentLedgerEstimate(
       ctx,
-      { network: 'TESTNET', chainEpoch },
+      { network: 'TESTNET', chainEpoch: of.chainEpoch },
       now
     )
   } catch {
@@ -383,6 +382,7 @@ async function grantTokens(
     kind: 'session' | 'gift'
     userId: Id<'users'>
     reader: string
+    tabContractId: string
     chainEpoch: string
     cents: number
     priceUsd: number
@@ -398,7 +398,11 @@ async function grantTokens(
   if (a.kind === 'session') return tokensFor(a.cents, a.priceUsd, a.marginPct)
   const left = (await practiceCentsLeft(ctx, a.userId)) ?? 0
   const target = tokensFor(left + a.cents, a.priceUsd, a.marginPct)
-  const account = await tabAccountForReader(ctx, a.reader, a.chainEpoch)
+  const account = await tabAccountForReader(ctx, {
+    readerAddress: a.reader,
+    tabContractId: a.tabContractId,
+    chainEpoch: a.chainEpoch,
+  })
   const mirrored = account ? (await potsOf(ctx, account)).gift : BigInt(0)
   const pot = (mirrored > BigInt(0) ? mirrored : BigInt(0)) + a.unseen
   const need = target - pot
@@ -527,6 +531,8 @@ export const reserve = internalMutation({
     /** The caller's session, for a new device key (`passkeySessionCredential`). */
     sessionId: v.optional(v.id('authSessions')),
     passphrase: v.string(),
+    /** The balance contract the treasury grants on (`TAB_CONTRACT_ID`). */
+    tabContractId: v.string(),
     chainEpoch: v.string(),
     dailyBudgetStroops: v.string(),
     totalBudgetStroops: v.string(),
@@ -584,6 +590,13 @@ export const reserve = internalMutation({
     // Before the deploy, only for an account whose deploy is under way and
     // was written minutes ago, and only while few such grants are held.
     if (!deployed) {
+      // The fee is over the cap: said now, though a retry is to come.
+      if (passkey!.feeOverCap) {
+        practiceError(
+          'PRACTICE_ACCOUNT_FEE',
+          'Stellar testnet fees are higher than Quilltip can pay right now, so your account did not open.'
+        )
+      }
       // A failure with an automatic retry to come is not the end yet.
       if (passkey!.stage === 'failed' && passkey!.willRetry) {
         practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
@@ -661,7 +674,11 @@ export const reserve = internalMutation({
     let renews: number | null = null
     let amount = BigInt(0)
     if (args.kind === 'key') {
-      const account = await tabAccountForReader(ctx, reader, args.chainEpoch)
+      const account = await tabAccountForReader(ctx, {
+        readerAddress: reader,
+        tabContractId: args.tabContractId,
+        chainEpoch: args.chainEpoch,
+      })
       if (!account || BigInt(account.gift ?? '0') <= BigInt(0)) {
         practiceError('PRACTICE_NO_GIFT', 'Your practice money is spent.')
       }
@@ -743,6 +760,7 @@ export const reserve = internalMutation({
         kind: args.kind,
         userId: args.userId,
         reader,
+        tabContractId: args.tabContractId,
         chainEpoch: args.chainEpoch,
         cents: args.cents,
         priceUsd: args.priceUsd,
@@ -821,7 +839,15 @@ export const reserve = internalMutation({
         )
         const live = keyCapped
           ? null
-          : await liveGrantedKey(ctx, reader, args.chainEpoch, args.now)
+          : await liveGrantedKey(
+              ctx,
+              {
+                readerAddress: reader,
+                tabContractId: args.tabContractId,
+                chainEpoch: args.chainEpoch,
+              },
+              args.now
+            )
         if (live) {
           raiseKeyId = live.keyId
         } else if (args.devicePublicKey) {
@@ -1212,12 +1238,14 @@ export const reservedGrant = internalQuery({
         account.contractId === row.reader &&
         account.deployed,
       gone: account === null || account.contractId !== row.reader,
-      // Failed with no retry left; a retry to come keeps the send waiting.
+      // Failed with no retry left; a retry to come keeps the send waiting,
+      // unless the deploy's fee is over its cap (`feeOverCap`).
       failed:
         account !== null &&
         account.contractId === row.reader &&
         account.stage === 'failed' &&
-        !account.willRetry,
+        (!account.willRetry || account.feeOverCap === true),
+      feeOverCap: account?.feeOverCap === true,
     }
   },
 })

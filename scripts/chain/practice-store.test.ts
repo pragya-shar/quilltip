@@ -148,6 +148,7 @@ const args = (
   minGrantStroops: '10000000',
   ...(o.devicePublicKey ? { devicePublicKey: o.devicePublicKey } : {}),
   passphrase: PASSPHRASE,
+  tabContractId: StrKey.encodeContract(Buffer.alloc(32, 7)),
   chainEpoch: EPOCH,
   dailyBudgetStroops: (o.budget ?? AMOUNT * BigInt(100)).toString(),
   totalBudgetStroops: (o.total ?? AMOUNT * BigInt(1000)).toString(),
@@ -779,6 +780,28 @@ describe('a daily grant whose tokens are already there sends nothing', () => {
         .unique()
     )
     expect(cents?.grantedCents).toBe(1000)
+  })
+
+  it('counts no tokens, and raises no key, of an account in another balance contract', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    await t.run(async (ctx) => {
+      const acct = (await ctx.db.query('tabAccounts').first())!
+      const ten = (AMOUNT * BigInt(10)).toString()
+      await ctx.db.patch(acct._id, {
+        tabContractId: StrKey.encodeContract(Buffer.alloc(32, 8)),
+        gift: ten,
+        confirmedBalance: ten,
+      })
+    })
+    const fresh = { devicePublicKey: device() }
+    expect(await code(reserve(t, args(id, { kind: 'key', ...fresh })))).toBe(
+      'PRACTICE_NO_GIFT'
+    )
+    const r = await reserve(t, args(id, fresh))
+    // The whole value of 1,000 cents, with a new key: no live one is there.
+    expect(r.amount).toBe((AMOUNT * BigInt(2)).toString())
+    expect(r.raiseKeyId).toBeNull()
   })
 
   it('a top-up below the minimum grant sends nothing; at the minimum it sends', async () => {
@@ -2823,7 +2846,7 @@ describe('a daily fee budget counts every grant that signs', () => {
       t,
       args(id, { kind: 'key', devicePublicKey: device() })
     )
-    expect(FEE).toBe(BigInt(5_000_100))
+    expect(FEE).toBe(BigInt(15_000_100))
     expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.feeStroops).toBe(
       FEE.toString()
     )

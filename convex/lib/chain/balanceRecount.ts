@@ -23,22 +23,45 @@
  * after that rebuild. Running either again is safe: this recount writes the
  * same values from the same receipts and totals.
  *
- * Collected: rebuilt from the settled totals and the indexed
- * `collectedBaseUnits` at the average cost of everything settled
+ * Collected: rebuilt from the settled cents of a token and its indexed
+ * `collectedBaseUnits`, at the average cost of everything settled in it
  * (`rebuiltCollected`), so an earlier collect is matched against settled
  * money instead of being held as "ahead" of it. Available plus collected
- * equals settled, exactly; a row whose collects were applied live may move
- * by a rounding step between the two, never in their sum.
+ * equals settled, exactly. A row whose collects were applied live may move
+ * between the two, never in their sum: by a rounding step per collect, and
+ * by more when tips at another price settled between its collects, because
+ * the live path knew only the tips settled before each one.
+ *
+ * With one balance contract, only its token is rebuilt. With none of the
+ * deployment's own, nothing is written. With more, every token of the row is
+ * rebuilt, from nothing. A row whose settled cents are not split yet
+ * (`needsSplit`) is then left as it is and reported: its lifetime totals must
+ * be rebuilt first.
+ *
+ * The unit maps written here name a token other than the own one only where
+ * the row has collected units of it. Without any, each of its figures is 0.
+ * Taking the key away changes no figure, but the row that
+ * `tips.getAuthorEarnings` returns to its owner no longer has it. No app code
+ * reads the three maps.
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
 import { roundCents, tabShareCents } from '../authorEarnings'
-import { tabSettledOf } from '../lifetimeEarnings'
+import {
+  creditTokenCents,
+  needsSplit,
+  settledCentsOf,
+  tabSettledOf,
+  tokenCents,
+  type CentsByToken,
+} from '../lifetimeEarnings'
 import {
   bucketCents,
   bucketOf,
   CENTS_FIELD,
+  collectedCentsOf,
   COUNT_FIELD,
+  creditCollected,
   earningsRow,
   reservedHeld,
   reserves,
@@ -46,6 +69,7 @@ import {
   type Bucket,
 } from './balanceFigures'
 import { paidPartOf, tabVoucher } from './tabLedger'
+import { holdsSeveralTokens, primaryToken } from './tokens'
 
 const ZERO = BigInt(0)
 type TipRow = Doc<'tips'> | Doc<'highlightTips'>
@@ -53,8 +77,17 @@ type TipRow = Doc<'tips'> | Doc<'highlightTips'>
 /** Receipts read in one mutation of a recount, at most. */
 export const RECOUNT_PAGE = 200
 
-/** `done`: recounted in one mutation; `paged`: too many, page instead. */
-export type RecountOutcome = 'none' | 'done' | 'paged'
+/**
+ * `done`: recounted in one mutation; `paged`: too many, page instead;
+ * `needs_rebuild`: nothing written, the lifetime totals come first;
+ * `NO_PRIMARY_TOKEN`: nothing written, the deployment has no token of its own.
+ */
+export type RecountOutcome =
+  | 'none'
+  | 'done'
+  | 'paged'
+  | 'needs_rebuild'
+  | 'NO_PRIMARY_TOKEN'
 
 async function centsOf(
   ctx: MutationCtx,
@@ -126,7 +159,24 @@ async function targetOf(
   }
 }
 
-/** Collected bookkeeping rebuilt from the settled totals (reads the row only). */
+/** One token's collected bookkeeping from the settled totals of a row. */
+function collectedOfToken(row: Doc<'authorEarnings'>, token: string) {
+  // Settled figures are the lifetime totals'; read, never written here.
+  const collected = BigInt(row.collectedBaseUnits?.[token] ?? '0')
+  return {
+    collected,
+    ...rebuiltCollected(
+      tokenCents(settledCentsOf(row), token, primaryToken()),
+      tabSettledOf(row, token).baseUnits,
+      collected
+    ),
+  }
+}
+
+/**
+ * Rebuilds the collected bookkeeping of one token from the settled totals
+ * (reads the row only). The cents and units of every other token stay.
+ */
 export async function rebuildCollected(
   ctx: MutationCtx,
   userId: Id<'users'>,
@@ -135,13 +185,15 @@ export async function rebuildCollected(
   figures: Partial<Doc<'authorEarnings'>> = {}
 ): Promise<void> {
   const row = await earningsRow(ctx, userId, now)
-  // Settled figures are the lifetime totals'; read, never written here.
-  const settled = tabSettledOf(row, token)
-  const collected = BigInt(row.collectedBaseUnits?.[token] ?? '0')
-  const rebuilt = rebuiltCollected(settled.cents, settled.baseUnits, collected)
+  const rebuilt = collectedOfToken(row, token)
+  const before = collectedCentsOf(row)
   await ctx.db.patch(row._id, {
     ...figures,
-    tabCollectedCents: rebuilt.collectedCents,
+    ...creditCollected(
+      before,
+      token,
+      rebuilt.collectedCents - tokenCents(before, token, primaryToken())
+    ),
     tabMatchedBaseUnits: {
       ...row.tabMatchedBaseUnits,
       [token]: rebuilt.matched.toString(),
@@ -152,28 +204,112 @@ export async function rebuildCollected(
     },
     tabCollectedAppliedBaseUnits: {
       ...row.tabCollectedAppliedBaseUnits,
-      [token]: collected.toString(),
+      [token]: rebuilt.collected.toString(),
     },
     updatedAt: now,
   })
 }
 
+/** The tokens a recount names: `primary`, and each one with collects. */
+function recountedTokens(
+  row: Doc<'authorEarnings'>,
+  primary: string
+): Set<string> {
+  const collected = Object.entries(row.collectedBaseUnits ?? {})
+    .filter(([, units]) => BigInt(units) > ZERO)
+    .map(([token]) => token)
+  return new Set([primary, ...collected])
+}
+
+/** True when a recount must leave the row: see the note at the top. */
+function awaitsRebuild(row: Doc<'authorEarnings'> | null): boolean {
+  const primary = holdsSeveralTokens() ? primaryToken() : null
+  return row !== null && primary !== null && needsSplit(row, primary)
+}
+
+/**
+ * Rebuilds the collected bookkeeping of a row, with the other `figures` of
+ * the recount. With one balance contract: of its token (`primaryToken`, also
+ * where no token setting names it). With more: of every token with collects,
+ * from nothing, so the total is again the sum of the tokens' parts, whatever
+ * the row held. Either way the key of any other token goes. With no contract
+ * of the deployment's own, it writes nothing.
+ */
+export async function recountCollected(
+  ctx: MutationCtx,
+  userId: Id<'users'>,
+  now: number,
+  figures: Partial<Doc<'authorEarnings'>> = {}
+): Promise<'done' | 'needs_rebuild' | 'NO_PRIMARY_TOKEN'> {
+  const primary = primaryToken()
+  if (primary === null) return 'NO_PRIMARY_TOKEN'
+  const row = await earningsRow(ctx, userId, now)
+  const tokens = recountedTokens(row, primary)
+  if (!holdsSeveralTokens()) {
+    const only = (units: Record<string, string> | undefined) =>
+      Object.fromEntries(
+        Object.entries(units ?? {}).filter(([token]) => tokens.has(token))
+      )
+    await ctx.db.patch(row._id, {
+      tabMatchedBaseUnits: only(row.tabMatchedBaseUnits),
+      tabAheadBaseUnits: only(row.tabAheadBaseUnits),
+      tabCollectedAppliedBaseUnits: only(row.tabCollectedAppliedBaseUnits),
+    })
+    await rebuildCollected(ctx, userId, primary, now, figures)
+    return 'done'
+  }
+  if (needsSplit(row, primary)) return 'needs_rebuild'
+  let cents: CentsByToken = { total: 0 }
+  const matched: Record<string, string> = {}
+  const ahead: Record<string, string> = {}
+  const applied: Record<string, string> = {}
+  for (const each of tokens) {
+    const rebuilt = collectedOfToken(row, each)
+    cents = creditTokenCents(cents, each, primary, rebuilt.collectedCents)
+    matched[each] = rebuilt.matched.toString()
+    ahead[each] = rebuilt.ahead.toString()
+    applied[each] = rebuilt.collected.toString()
+  }
+  await ctx.db.patch(row._id, {
+    ...figures,
+    tabCollectedCents: cents.total,
+    tabCollectedCentsByToken: cents.byToken,
+    tabMatchedBaseUnits: matched,
+    tabAheadBaseUnits: ahead,
+    tabCollectedAppliedBaseUnits: applied,
+    updatedAt: now,
+  })
+  return 'done'
+}
+
 /**
  * Recounts one writer's figures in this mutation when their receipts fit
  * in one page (`done`); `paged` when they do not (nothing written: page with
- * `resyncWriterPage`, then `rebuildCollected`); `none` without receipts.
+ * `resyncWriterPage`, then `recountCollected`); `needs_rebuild` when the
+ * row waits for its lifetime totals (nothing written); `NO_PRIMARY_TOKEN`
+ * with no contract of the deployment's own (nothing written); `none` without
+ * receipts.
  */
 export async function recountWriter(
   ctx: MutationCtx,
   userId: Id<'users'>,
-  token: string,
   now: number
 ): Promise<RecountOutcome> {
+  if (primaryToken() === null) return 'NO_PRIMARY_TOKEN'
   const receipts = await ctx.db
     .query('tabReceipts')
     .withIndex('by_author_accepted', (q) => q.eq('authorId', userId))
     .take(RECOUNT_PAGE + 1)
   if (receipts.length === 0) return 'none'
+  if (
+    awaitsRebuild(
+      await ctx.db
+        .query('authorEarnings')
+        .withIndex('by_user', (q) => q.eq('userId', userId))
+        .first()
+    )
+  )
+    return 'needs_rebuild'
   if (receipts.length > RECOUNT_PAGE) return 'paged'
   const paidOf = pairPaid(ctx)
   const cents = { pending: 0, onHold: 0, notPaid: 0 }
@@ -195,7 +331,7 @@ export async function recountWriter(
         moneyReservedCents: target.reserved,
       })
   }
-  await rebuildCollected(ctx, userId, token, now, {
+  return recountCollected(ctx, userId, now, {
     tabPendingCents: cents.pending,
     tabPendingCount: counts.pending,
     tabOnHoldCents: cents.onHold,
@@ -203,7 +339,6 @@ export async function recountWriter(
     tabNotPaidCents: cents.notPaid,
     tabNotPaidCount: counts.notPaid,
   })
-  return 'done'
 }
 
 /**

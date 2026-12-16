@@ -24,11 +24,13 @@
  * collect of `b` base units when `A` base units and `C` cents are available
  * moves `round(C * b / A)` cents (on the 1/10,000-cent grid) to collected,
  * and all of `C` when `b` empties `A`, where available is settled
- * (`tabEarnedCents`, `tabSettledBaseUnits`) minus collected. Collected cents
- * are only ever moved from settled cents, so `available + collected =
- * settled` holds exactly after any sequence of collects, with no drift. A
- * collect seen before the settlement that funded it (out-of-order indexing)
- * is held as "ahead" and matched against the next settled receipts.
+ * (`tabEarnedCents`, `tabSettledBaseUnits`) minus collected. All of it is of
+ * the collected token alone: a collect in one token never moves the cents of
+ * another (`tokenCents` in `lifetimeEarnings.ts`). Collected cents are only
+ * ever moved from settled cents, so `available + collected = settled` holds
+ * exactly after any sequence of collects, with no drift. A collect seen
+ * before the settlement that funded it (out-of-order indexing) is held as
+ * "ahead" and matched against the next settled receipts in its token.
  * `syncCollectedCents` applies the difference between the indexed
  * `collectedBaseUnits` and the part already applied, so a replayed event
  * changes nothing.
@@ -38,8 +40,9 @@
  *   of one not paid (`giftCentsApplied` on the receipt).
  *
  * Cents are on the 1/10,000-cent grid of `roundCents`, like
- * `totalEarnedCents`, and screens show them exactly. One token per row for
- * now: cents are not split by token.
+ * `totalEarnedCents`, and screens show them exactly. Settled and collected
+ * cents are kept by token beside their totals; the other figures are sums
+ * over tokens, and no collect moves them.
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
@@ -48,8 +51,15 @@ import {
   roundCents,
   tabShareCents,
 } from '../authorEarnings'
-import { tabSettledOf } from '../lifetimeEarnings'
+import {
+  creditTokenCents,
+  settledCentsOf,
+  tabSettledOf,
+  tokenCents,
+  type CentsByToken,
+} from '../lifetimeEarnings'
 import type { TabReceiptStatus } from './schema'
+import { primaryToken } from './tokens'
 
 const ZERO = BigInt(0)
 
@@ -96,6 +106,40 @@ function setBig(
   value: bigint
 ): Record<string, string> {
   return { ...record, [token]: value.toString() }
+}
+
+/** The collected tab cents of a row, by token. */
+export function collectedCentsOf(
+  row: Pick<
+    Doc<'authorEarnings'>,
+    'tabCollectedCents' | 'tabCollectedCentsByToken'
+  >
+): CentsByToken {
+  return {
+    total: row.tabCollectedCents ?? 0,
+    byToken: row.tabCollectedCentsByToken,
+  }
+}
+
+/**
+ * Adds cents of `token` to a row's collected cents, as the fields of a patch:
+ * an absent split is named, so the patch also clears one.
+ */
+export function creditCollected(
+  collected: CentsByToken,
+  token: string,
+  cents: number
+): Pick<
+  Doc<'authorEarnings'>,
+  'tabCollectedCents' | 'tabCollectedCentsByToken'
+> {
+  const { total, byToken } = creditTokenCents(
+    collected,
+    token,
+    primaryToken(),
+    cents
+  )
+  return { tabCollectedCents: total, tabCollectedCentsByToken: byToken }
 }
 
 /** The writer's `authorEarnings` row, created empty when missing. */
@@ -364,7 +408,8 @@ export async function syncPaidPart(
     patch[field] = Math.max(0, roundCents((row[field] ?? 0) - moved))
     receiptPatch.moneyAppliedCents = roundCents(held - moved)
   }
-  // Collects seen before this payment are matched against what it paid.
+  // Collects seen before this payment, in its token, are matched against
+  // what it paid.
   const ahead = getBig(row.tabAheadBaseUnits, token)
   if (ahead > ZERO && newlyNet > ZERO) {
     const covered = ahead < newlyNet ? ahead : newlyNet
@@ -372,7 +417,7 @@ export async function syncPaidPart(
       covered === newlyNet
         ? newlyShare
         : roundCents((newlyShare * Number(covered)) / Number(newlyNet))
-    patch.tabCollectedCents = roundCents((row.tabCollectedCents ?? 0) + moved)
+    Object.assign(patch, creditCollected(collectedCentsOf(row), token, moved))
     patch.tabMatchedBaseUnits = setBig(
       row.tabMatchedBaseUnits,
       token,
@@ -392,8 +437,8 @@ export async function syncPaidPart(
 
 /**
  * Applies newly indexed collected base units (`collectedBaseUnits[token]`
- * beyond `tabCollectedAppliedBaseUnits[token]`) to collected cents by the
- * average-cost rule above. Idempotent.
+ * beyond `tabCollectedAppliedBaseUnits[token]`) to the collected cents of
+ * that token by the average-cost rule above. Idempotent.
  */
 export async function syncCollectedCents(
   ctx: MutationCtx,
@@ -411,9 +456,12 @@ export async function syncCollectedCents(
   const x = target - applied
   if (x <= ZERO) return
   const settled = tabSettledOf(row, token)
-  const settledCents = settled.cents
-  const collectedCents = row.tabCollectedCents ?? 0
-  const availableCents = roundCents(settledCents - collectedCents)
+  const collected = collectedCentsOf(row)
+  const primary = primaryToken()
+  const availableCents = roundCents(
+    tokenCents(settledCentsOf(row), token, primary) -
+      tokenCents(collected, token, primary)
+  )
   const matched = getBig(row.tabMatchedBaseUnits, token)
   const availableBase = settled.baseUnits - matched
   let moved = 0
@@ -430,7 +478,7 @@ export async function syncCollectedCents(
     matchedAdd = x
   }
   await ctx.db.patch(row._id, {
-    tabCollectedCents: roundCents(collectedCents + moved),
+    ...creditCollected(collected, token, moved),
     tabMatchedBaseUnits: setBig(
       row.tabMatchedBaseUnits,
       token,

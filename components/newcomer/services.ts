@@ -74,6 +74,11 @@ export type GiftRefusal =
   | 'empty'
   /** The account's deploy failed with no retry left. */
   | 'account-failed'
+  /** The account's deploy costs more than Quilltip pays: it did not open. */
+  | 'account-fee'
+  /** The gift's transaction costs more than Quilltip pays; nothing was
+   * sent. */
+  | 'fee'
   | 'key-unprotected'
   /** Practice money does not go to this account (after a proven conflict
    * moved it, for an account the sheet made). Final. */
@@ -103,8 +108,9 @@ export type GiftRefusal =
 
 export type GiftResult =
   | { ok: true }
-  /** Sent and not yet confirmed: keep waiting, and ask again. */
-  | { ok: 'pending' }
+  /** Sent and not yet confirmed: keep waiting, and ask again.
+   * `account`: the server last said the account is not open yet. */
+  | { ok: 'pending'; account?: 'not-open' }
   | { ok: false; reason: GiftRefusal }
 
 /** The gift's key for this browser: 'none' when the account has no

@@ -98,6 +98,16 @@ crons.interval(
   {}
 )
 
+// Payments v2: mint the collectible of an article whose settled tips reach the
+// threshold (section 6.3), on testnet. Does nothing unless
+// NFT_AUTO_MINT_ENABLED=true and the contract IDs are set.
+crons.interval(
+  'mint eligible collectibles',
+  { minutes: 1 },
+  internal.nftAutoMint.run,
+  {}
+)
+
 // Payments v2: tab tips prepared but never accepted (a refused or abandoned
 // submit) move from PREPARED to EXPIRED 10 minutes after prepare (#706).
 // Bounded per run; does nothing while there are none.

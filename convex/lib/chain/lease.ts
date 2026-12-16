@@ -1,6 +1,6 @@
 /**
- * Single-flight leases on `chainLeases` for the indexer, settler and recheck
- * crons (docs/architecture/v2/06-app-integration.md, section 6.3).
+ * Single-flight leases on `chainLeases` for the indexer, settler, recheck and
+ * automatic collectible crons (docs/architecture/v2/06-app-integration.md, section 6.3).
  *
  * Convex mutations are serializable, so a lease taken in one mutation cannot
  * be taken by a concurrent one. A holder renews by acquiring again; an expired
@@ -8,7 +8,13 @@
  */
 import type { MutationCtx } from '../../_generated/server'
 
-export const LEASE_NAMES = ['indexer', 'settler', 'recheck', 'config'] as const
+export const LEASE_NAMES = [
+  'indexer',
+  'settler',
+  'recheck',
+  'config',
+  'minter',
+] as const
 export type LeaseName = (typeof LEASE_NAMES)[number]
 
 export async function acquireLease(

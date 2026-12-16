@@ -11,8 +11,9 @@
  *   open, the Tab's settlement on, and the Tab not read as the code from
  *   before grants;
  * - both readiness rows ready, the sponsor's and the practice treasury's
- *   (what `sponsorStore.passkeyTipAvailable` requires), and the gift not
- *   below the Tab's minimum deposit;
+ *   (what `sponsorStore.passkeyTipAvailable` requires), a new account's
+ *   deploy and a first grant within their fee caps at the last check, and
+ *   the gift not below the Tab's minimum deposit;
  * - no open practice alert;
  * - a current price, and room for one gift in today's budget, the total
  *   budget and one reader's caps, and for one first grant's fee in today's

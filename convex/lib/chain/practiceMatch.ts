@@ -3,13 +3,15 @@
  * (`practiceGrants`, by transaction hash). Every `SessionGranted` and
  * `GiftGranted` the indexer sees runs through it, also for a reader with no
  * tab account. A match marks the record as seen (`indexedAt`). An event with
- * no record, or with another reader, kind or amount than its record, is
- * stored in `practiceUnexplained` and logged as
- * `CHAIN_PRACTICE_GRANT_UNEXPLAINED`: it stops practice money until an
- * operator acknowledges it. Only public values are stored and logged.
+ * no record, or with another reader, kind or amount than its record, or of
+ * another balance contract than the treasury grants on, is stored in
+ * `practiceUnexplained` and logged as `CHAIN_PRACTICE_GRANT_UNEXPLAINED`: it
+ * stops practice money until an operator acknowledges it. Only public values
+ * are stored and logged.
  */
 import type { MutationCtx } from '../../_generated/server'
 import { addGiven as addGivenFor, addGrantedCents } from '../practiceTotals'
+import { readChainEnv } from './env'
 
 export type GrantEvent = {
   event: 'session_granted' | 'gift_granted'
@@ -21,17 +23,35 @@ export type GrantEvent = {
   amount: bigint
   /** The granted key's id, from `SessionGranted` (a key the grant made). */
   keyId?: number
+  /**
+   * The balance contract that emitted the event. When it holds no practice
+   * money (`holdsPracticeMoney`), no record explains the event, also not one
+   * that names the same transaction.
+   */
+  contractId?: string
   now: number
+}
+
+/**
+ * Whether a balance contract holds practice money: the treasury grants on
+ * `TAB_CONTRACT_ID` only (`practiceConfig`).
+ */
+export function holdsPracticeMoney(contractId: string): boolean {
+  return contractId === readChainEnv().tabContractId
 }
 
 export async function matchPracticeGrant(
   ctx: MutationCtx,
   e: GrantEvent
 ): Promise<'matched' | 'unexplained'> {
-  const row = await ctx.db
-    .query('practiceGrants')
-    .withIndex('by_tx_hash', (q) => q.eq('txHash', e.txHash))
-    .first()
+  const otherContract =
+    e.contractId !== undefined && !holdsPracticeMoney(e.contractId)
+  const row = otherContract
+    ? null
+    : await ctx.db
+        .query('practiceGrants')
+        .withIndex('by_tx_hash', (q) => q.eq('txHash', e.txHash))
+        .first()
   // The event the reservation expected. A record from before that field: a
   // gift with no device key of its own raised a live key (`GiftGranted`);
   // everything else made a key (`SessionGranted`). `keyId` cannot tell,
@@ -104,6 +124,7 @@ export async function matchPracticeGrant(
       code: 'CHAIN_PRACTICE_GRANT_UNEXPLAINED',
       eventId: e.eventId,
       txHash: e.txHash,
+      contractId: e.contractId,
       reason,
     })
   )

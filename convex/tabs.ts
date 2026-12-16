@@ -40,7 +40,6 @@ import {
   requireTabChain,
   reservedOf,
   readerSpendable,
-  sweepExpiredPairs,
   settlementVoucher,
   submitTabTip,
   tabAccountForReader,
@@ -51,6 +50,8 @@ import {
 } from './lib/chain/tabLedger'
 import { requireTabReady } from './lib/chain/tabReadiness'
 import { tipRequestStates } from './lib/chain/tipRequestState'
+import { namedExtraContract } from './lib/chain/tokens'
+import { sweepEndedPairs } from './lib/chain/settlementStore'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 const receiptValidator = v.object({
@@ -173,11 +174,11 @@ async function readerContext(
   if (!user || !readerAddress) {
     tabError('TAB_READER_UNVERIFIED', 'Verify your Stellar wallet first.')
   }
-  const account = await tabAccountForReader(
-    ctx,
+  const account = await tabAccountForReader(ctx, {
     readerAddress,
-    chain.chainEpoch
-  )
+    tabContractId: chain.tabContractId,
+    chainEpoch: chain.chainEpoch,
+  })
   if (account && account.userId !== user._id) {
     tabError(
       'TAB_ACCOUNT_OTHER_USER',
@@ -417,11 +418,11 @@ export const getMyTab = query({
     const me = await verifiedAddressOf(ctx)
     if (!me || !me.chain.tabContractId) return null
     const userId = await getAuthUserId(ctx)
-    const account = await tabAccountForReader(
-      ctx,
-      me.address,
-      me.chain.chainEpoch
-    )
+    const account = await tabAccountForReader(ctx, {
+      readerAddress: me.address,
+      tabContractId: me.chain.tabContractId,
+      chainEpoch: me.chain.chainEpoch,
+    })
     if (!account || account.userId !== userId) return null
     const keys = await listedKeys(
       ctx,
@@ -556,14 +557,23 @@ export const getLatestVouchersForWriter = query({
  * Marks receipts `UNPAID` for pairs whose key settle window
  * (`valid_until + SETTLE_GRACE`) has ended, whatever the account status. The
  * settler runs the same sweep each cycle. Bounded per call.
+ *
+ * It takes the ledger from the clock, so it can be ahead of the indexer.
+ * Pairs of a listed contract beside `TAB_CONTRACT_ID` close only when
+ * `tabContractId` names it, and then by that contract's own position
+ * (`sweepEndedPairs`).
  */
 export const sweepUnpaid = internalMutation({
-  args: { limit: v.optional(v.number()) },
+  args: {
+    limit: v.optional(v.number()),
+    tabContractId: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     const chain = readChainEnv()
     const now = Date.now()
     const ledger = await currentLedgerEstimate(ctx, chain, now)
-    return sweepExpiredPairs(ctx, {
+    return sweepEndedPairs(ctx, {
+      extra: namedExtraContract(args.tabContractId),
       ledger,
       limit: Math.min(Math.max(1, args.limit ?? 100), 500),
       now,

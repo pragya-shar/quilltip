@@ -177,6 +177,15 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
     readOnly:
       'Pages through an internal query and returns copied field counts.',
   },
+  // Accounts of the current epoch, by balance contract.
+  'chain/tabReconcile:countAccountContracts': {
+    type: 'internalQuery',
+    args: {},
+    required: [],
+    countOnly: true,
+    readOnly:
+      'An internal query: Convex refuses writes in a query. It returns three numbers.',
+  },
 }
 
 export const LIVE_READ_FUNCTION_NAMES: readonly string[] =

@@ -323,6 +323,47 @@ describe('true words on every view', () => {
     })
   })
 
+  it.each([
+    [
+      'fee',
+      'Your account is ready',
+      'Stellar testnet fees are higher than Quilltip can pay right now, so the tip was not sent.',
+      ['Try again: tip $1', 'Keep reading'],
+    ],
+    [
+      'account-fee',
+      'Your account did not open',
+      'Stellar testnet fees are higher than Quilltip can pay right now, so your account did not open and the tip was not sent. Your passkey is saved.',
+      ['Try again', 'Keep reading'],
+    ],
+    [
+      'not-open',
+      'Your account is not open yet',
+      'Stellar testnet has not opened your account yet, so the tip was not sent. Your passkey is saved.',
+      ['Try again: tip $1', 'Not now'],
+    ],
+    [
+      'unanswered',
+      'Your tip was not sent',
+      'There was no answer in time, so the tip was not sent.',
+      ['Try again: tip $1', 'Not now'],
+    ],
+  ] as const)(
+    'refused as %s: the account is called ready only where it is, the reason, and a way on',
+    async (reason, title, sentence, ways) => {
+      const el = await show(100)
+      await act(async () =>
+        pageFlow(services).refusedHere(intentOf(100), reason)
+      )
+      await settle()
+      expect({
+        title: el.querySelector('.qt-newcomer__title')?.textContent,
+        notice: notice(el),
+        buttons: buttons(el),
+      }).toEqual({ title, notice: sentence, buttons: [...ways] })
+    }
+  )
+
   it('practice money not for this account: one final sentence, Keep reading only', async () => {
     answer.grantGift = async () => ({ ok: false, reason: 'not-passkey' })
     const el = await show(100)

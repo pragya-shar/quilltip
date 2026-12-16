@@ -26,6 +26,7 @@ import {
   tabAccountForReader,
   tabVoucher,
 } from './lib/chain/tabLedger'
+import { tokenCodeOf, type TipTokenCode } from './lib/chain/tokens'
 import {
   caller,
   moneyStateOf,
@@ -77,10 +78,13 @@ export type ActivityEntry = {
   at: number
   txHash: string | null
   /** The exact token amounts, for the detail view. */
-  baseUnits: { token: 'XLM'; gross: string; net: string }
+  baseUnits: { token: TipTokenCode; gross: string; net: string }
 }
 
-/** What of this receipt its pair has paid on chain, gross and net. */
+/**
+ * What of this receipt its pair has paid on chain, gross and net, and the
+ * token the pair is in.
+ */
 async function paidOf(ctx: QueryCtx, receipt: Doc<'tabReceipts'>) {
   const pair = await tabVoucher(
     ctx,
@@ -88,7 +92,10 @@ async function paidOf(ctx: QueryCtx, receipt: Doc<'tabReceipts'>) {
     receipt.keyId,
     receipt.writerAddress
   )
-  return paidPartOf(receipt, BigInt(pair?.paidOnChain ?? '0'))
+  return {
+    ...paidPartOf(receipt, BigInt(pair?.paidOnChain ?? '0')),
+    token: tokenCodeOf(receipt.network, pair?.tokenContractId),
+  }
 }
 
 async function entryOf(
@@ -138,7 +145,11 @@ async function entryOf(
     notPaidReason: reason,
     at: receipt.acceptedAt,
     txHash: await settledTxHash(ctx, receipt),
-    baseUnits: { token: 'XLM', gross: receipt.amount, net: net.toString() },
+    baseUnits: {
+      token: paid.token,
+      gross: receipt.amount,
+      net: net.toString(),
+    },
   }
 }
 
@@ -347,11 +358,11 @@ export const mine = query({
     }
     if (args.role === 'reader') {
       if (!me.address || !me.chain.tabContractId) return empty
-      const account = await tabAccountForReader(
-        ctx,
-        me.address,
-        me.chain.chainEpoch
-      )
+      const account = await tabAccountForReader(ctx, {
+        readerAddress: me.address,
+        tabContractId: me.chain.tabContractId,
+        chainEpoch: me.chain.chainEpoch,
+      })
       if (!account || account.userId !== me.userId) return empty
       const result = await ctx.db
         .query('tabReceipts')
@@ -424,11 +435,11 @@ export const mineOnArticle = query({
     const none = { tips: [], complete: true }
     const me = await caller(ctx)
     if (!me || !me.address || !me.chain.tabContractId) return none
-    const account = await tabAccountForReader(
-      ctx,
-      me.address,
-      me.chain.chainEpoch
-    )
+    const account = await tabAccountForReader(ctx, {
+      readerAddress: me.address,
+      tabContractId: me.chain.tabContractId,
+      chainEpoch: me.chain.chainEpoch,
+    })
     if (!account || account.userId !== me.userId) return none
     // Newest first, reading past tips that are not shown (refused, not
     // paid) until the page is full, and never more than OWN_TIPS_SCAN rows.

@@ -20,7 +20,7 @@ import { practiceHereAfterSignIn } from '../practiceHere'
 import { InAppBrowser } from '../InAppBrowser'
 import { newcomerServices } from '../services'
 import { AccountWait } from './AccountWait'
-import { words } from '../words'
+import { words, type Refusal } from '../words'
 
 export type FirstTipProps =
   | {
@@ -264,6 +264,16 @@ export default function FirstTipBody({
       {words.wallet}
     </button>
   )
+
+  /** A refusal's title: the account is called ready only where it is. */
+  const refusedTitle = (reason: Refusal) =>
+    reason === 'account-failed' || reason === 'account-fee'
+      ? words.accountFailedTitle
+      : reason === 'not-open'
+        ? words.notOpenTitle
+        : reason === 'unanswered' || reason === 'network'
+          ? words.notSentTitle
+          : words.readyTitle
 
   /** A refusal's sentence: a sign-in's own cause when it has one, with
    * "Sign in to send it." only where the sheet offers the sign-in. */
@@ -538,15 +548,16 @@ export default function FirstTipBody({
       // On this article only (from another, the way back replaces Try
       // again). The account's deploy failed: one Try again (the server deploys it
       // once more), then only Keep reading.
-      if (!elsewhere && view.reason === 'account-failed')
+      if (
+        !elsewhere &&
+        (view.reason === 'account-failed' || view.reason === 'account-fee')
+      )
         return (
           <div className="qt-newcomer" data-view="refused">
             <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
               {words.accountFailedTitle}
             </h3>
-            <p className="qt-newcomer__notice">
-              {words.refused['account-failed']}
-            </p>
+            <p className="qt-newcomer__notice">{words.refused[view.reason]}</p>
             <div className="qt-newcomer__actions">
               {flow.accountRetried() ? null : (
                 <Button variant="primary" size="l" block onClick={flow.retry}>
@@ -678,16 +689,20 @@ export default function FirstTipBody({
           </div>
         )
       // Practice money could not be checked: asked again on Try again.
-      const later = view.reason === 'retry-later'
+      // So is a fee above what Quilltip pays.
+      const later = view.reason === 'retry-later' || view.reason === 'fee'
       const network =
-        view.reason === 'network' || view.reason === 'unanswered' || later
+        view.reason === 'network' ||
+        view.reason === 'unanswered' ||
+        view.reason === 'not-open' ||
+        later
       const phones = view.reason === 'phones-today'
       const tomorrow =
         view.reason === 'run-out' || view.reason === 'had-today' || phones
       return (
         <div className="qt-newcomer" data-view="refused">
           <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
-            {words.readyTitle}
+            {refusedTitle(view.reason)}
           </h3>
           {named}
           <p className="qt-newcomer__notice">

@@ -361,6 +361,31 @@ describe('the refresh with two balance contracts', () => {
     })
   })
 
+  it('a list with no contract of the own stores no contract state, as a malformed one', async () => {
+    const t = convexTest(schema, modules)
+    vi.stubEnv('BALANCE_CONTRACTS', `usdc:${TAB_USDC},xlm:${TAB_XLM}`)
+    vi.stubEnv('TAB_CONTRACT_ID', '')
+    vi.stubGlobal('fetch', chainFetch({}).fetch)
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await t.action(internal.chain.config.refreshChainConfig, {})
+    expect(await states(t)).toEqual([])
+    expect(
+      errors.mock.calls
+        .map((c) => JSON.parse(String(c[0])))
+        .filter((l) => l.code === 'CHAIN_BALANCE_CONTRACTS_INVALID')
+    ).toEqual([
+      {
+        code: 'CHAIN_BALANCE_CONTRACTS_INVALID',
+        message: 'The balance contract settings disagree; nothing stored.',
+        cause: 'BALANCE_CONTRACTS is set and TAB_CONTRACT_ID is not.',
+      },
+    ])
+    expect(await t.query(internal.chain.tokenReadiness.read, {})).toEqual({
+      tokens: [],
+      settingsValid: false,
+    })
+  })
+
   it('a paused contract after the first reads paused, and stays paused when its next pause read fails', async () => {
     const t = convexTest(schema, modules)
     const views: Record<string, ContractView> = {

@@ -102,7 +102,11 @@ export const seedTabEventOrder = internalMutation({
 
     let advancing = 0
     for (const [reader, latest] of latestByReader) {
-      const account = await tabAccountForReader(ctx, reader, chain.chainEpoch)
+      const account = await tabAccountForReader(ctx, {
+        readerAddress: reader,
+        tabContractId: chain.tabContractId,
+        chainEpoch: chain.chainEpoch,
+      })
       if (
         !account ||
         account.network !== chain.network ||

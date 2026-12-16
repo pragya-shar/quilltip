@@ -394,6 +394,64 @@ Operator functions: `tabs:sweepUnpaid` runs the `UNPAID` sweep on its own, and
 `tabs:voidResetEpoch` marks a closed epoch's unsettled receipts `VOID_RESET`
 after a testnet reset.
 
+**Automatic collectible.** The `mint eligible collectibles` cron runs
+`nftAutoMint:run` every minute. It mints an article's NFT on testnet when the
+article's direct tips plus its settled tab tips reach the NFT contract's
+threshold ([section 6.3](architecture/v2/06-app-integration.md#automatic-collectible)).
+Its Convex variables:
+
+- `NFT_AUTO_MINT_ENABLED`: only the exact text `true` turns it on, with no
+  spaces. Without it a run reads no other setting and writes nothing, and a
+  stored envelope is not sent. When it is removed during a run, an envelope that
+  was already sent can still land for up to 60 seconds.
+- `NFT_MINTER_SECRET`: the Stellar secret of the account that holds the NFT
+  contract's `attester` role. Read only after the switch, the testnet guard and
+  the contract IDs pass. It must have no other signing role: a run compares it
+  with the Tab's settler and acceptor lists and with `TAB_SETTLER_SECRET`,
+  `TAB_ACCEPTOR_SECRET`, `SPONSOR_SECRET`, `SPONSOR_PUBLIC_KEY`,
+  `PRACTICE_TREASURY_SECRET` and `PRACTICE_TREASURY_PUBLIC_KEY`, and refuses. A
+  value there that is no key stops the run too. Its balance is the cap on mint
+  fees. Never committed.
+
+Change a setting of the worker in this order. This includes the NFT contract's
+threshold and its token.
+
+1. Turn the switch off: remove `NFT_AUTO_MINT_ENABLED`. From then on no new run
+   takes the lease.
+2. Wait until no run is going. In the Convex dashboard, open the table
+   `chainLeases` and find the row whose `name` is `minter`. No run is going when
+   there is no such row, or when its `expiresAt` is in the past. `expiresAt` is a
+   time in milliseconds, and a run that ends sets it to `0`. To compare,
+   `node -p 'Date.now()'` prints the time now in the same unit. The wait is at
+   most 5 minutes.
+3. Before a change of `CHAIN_EPOCH`, a contract ID or the minter key, also wait
+   until every stored envelope is final or past its time bound (60 seconds). A
+   new Tab contract needs a new `CHAIN_EPOCH`.
+4. Change the setting. Then turn the switch on again.
+
+One minute, the interval of the cron, is not enough for step 2: a run may start
+checks of articles for up to 2 minutes, and its lease lasts 5 minutes. A run also
+reads every setting again before it signs, stores or sends, and stops the envelope
+when one has changed. That is a second line of defence and does not replace these
+steps.
+
+Log codes: `NFT_MINTER_LOW` (under 1.5 XLM: nothing is signed, tried again
+every 10 minutes), `NFT_MINTER_KEY_SHARED`, `NFT_AUTO_MINT_TOKEN_MISMATCH` (the
+Tab holds another token than the threshold counts; no article is checked),
+`NFT_AUTO_MINT_TRANSACTION_FAILED` with the hash (a ledger shows the mint as
+failed; the article is checked again after 10 minutes),
+`NFT_AUTO_MINT_CHECK_FAILED` (one article could not be summed; the others go on),
+`NFT_AUTO_MINT_EVENT_MISSING` (a mint of any chain epoch is on chain and its event
+has not arrived after one hour; written once, and nothing is signed again; look at
+the indexer)
+and `NFT_AUTO_MINT_HELD` with a `reason`. `NFT_MINTER_KEY_SHARED` and
+`NFT_AUTO_MINT_TOKEN_MISMATCH` are written once when the problem begins, not on
+each run. The reasons `restore_required` and
+`fee_ceiling` are tried again every 10 minutes. `attester_missing`,
+`wrong_token`, `invalid_tab_total`, `attempts_exhausted` (three authorized
+envelopes and no mint), `unconfirmed` and
+`sum_bound` stay until an operator looks; an indexed mint closes any of them.
+
 ## Checks and browser tests
 
 Run `bun run check` for the local code/tooling gate; `package.json` lists individual

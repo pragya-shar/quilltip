@@ -481,8 +481,14 @@ describe('sign-up only creates', () => {
     const before = await tableSizes(t)
     expect(await signUp(t, PASSWORD)).toEqual(EMAIL_IN_USE)
     expect(await signUp(t, WRONG(1))).toEqual(EMAIL_IN_USE)
-    // No second account, user or session.
-    expect(await tableSizes(t)).toEqual(before)
+    // No second account, user or session. The library counts its own refusals
+    // as failed attempts on the account: one row, and that account's.
+    expect(await tableSizes(t)).toEqual({ ...before, authRateLimits: 1 })
+    const [counted, accounts] = await t.run(async (ctx) => [
+      (await ctx.db.query('authRateLimits').collect()).map((r) => r.identifier),
+      (await ctx.db.query('authAccounts').collect()).map((a) => a._id),
+    ])
+    expect(counted).toEqual(accounts)
   })
 
   test('the library refuses the sign-up secret for an id that has an account', async () => {
@@ -502,11 +508,11 @@ describe('sign-up only creates', () => {
       account: { providerAccountId: string }
     }
     expect(plain.account.providerAccountId).toBe(EMAIL)
-    // The marked secret sign-up sends: refused, whatever the password.
+    // The marked secret sign-up sends: refused, whatever the password. The
+    // library's `createAccount` turns this answer into the error that
+    // convex/auth.ts matches (the test above runs that path).
     for (const password of [PASSWORD, WRONG(1)]) {
-      await expect(create(signUpSecret(password))).rejects.toThrow(
-        `Account ${EMAIL} already exists`
-      )
+      expect(await create(signUpSecret(password))).toBe('AccountAlreadyExists')
     }
   })
 

@@ -54,6 +54,7 @@ import {
 } from '../_generated/server'
 import { readChainEnv, type ChainEnv } from '../lib/chain/env'
 import { createBackendRpcClient, type RpcClient } from '../lib/chain/rpc'
+import { extraBalanceContracts } from '../lib/chain/tokens'
 import {
   applyPairSettlement,
   pairOutstanding,
@@ -140,16 +141,38 @@ function stateDigest(
 }
 
 /**
+ * The account `run` reconciles for a reader: the one in `TAB_CONTRACT_ID`,
+ * or the one in the balance contract `named`. None in a contract the
+ * deployment does not list, so such an account is never read or changed here.
+ */
+async function reconciledAccount(
+  ctx: QueryCtx,
+  readerAddress: string,
+  named: string | undefined
+): Promise<Doc<'tabAccounts'> | null> {
+  const { tabContractId: own, chainEpoch } = readChainEnv()
+  const tabContractId = named ?? own
+  if (!tabContractId) return null
+  if (
+    tabContractId !== own &&
+    !extraBalanceContracts().contracts.includes(tabContractId)
+  ) {
+    return null
+  }
+  return tabAccountForReader(ctx, { readerAddress, tabContractId, chainEpoch })
+}
+
+/**
  * The reader's account and its contract now: what a `resume` must name
  * before `run` goes on with it.
  */
 export const resumeAccountOf = internalQuery({
-  args: { reader: v.string() },
+  args: { reader: v.string(), tabContractId: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const account = await tabAccountForReader(
+    const account = await reconciledAccount(
       ctx,
       args.reader,
-      readChainEnv().chainEpoch
+      args.tabContractId
     )
     return account
       ? { tabAccountId: account._id, tabContractId: account.tabContractId }
@@ -163,13 +186,13 @@ export const snapshot = internalQuery({
     reader: v.string(),
     keyId: v.optional(v.number()),
     writer: v.optional(v.string()),
+    tabContractId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const chain = readChainEnv()
-    const account = await tabAccountForReader(
+    const account = await reconciledAccount(
       ctx,
       args.reader,
-      chain.chainEpoch
+      args.tabContractId
     )
     if (!account) return null
     const vouchers = await accountVouchers(ctx, account._id)
@@ -883,10 +906,23 @@ export const reconcile = internalMutation({
       }
     }
     const L = args.chain.ledger
-    const cursor = await ctx.db
-      .query('chainCursor')
-      .withIndex('by_network', (q) => q.eq('network', account.network))
-      .first()
+    // By the position of the account's own contract: what is applied of one
+    // contract says nothing of another.
+    const cursor =
+      account.tabContractId === readChainEnv().tabContractId
+        ? await ctx.db
+            .query('chainCursor')
+            .withIndex('by_network', (q) => q.eq('network', account.network))
+            .first()
+        : await ctx.db
+            .query('tabContractCursors')
+            .withIndex('by_contract', (q) =>
+              q
+                .eq('network', account.network)
+                .eq('chainEpoch', account.chainEpoch)
+                .eq('tabContractId', account.tabContractId)
+            )
+            .first()
     if (
       !cursor ||
       cursor.chainEpoch !== account.chainEpoch ||
@@ -1256,6 +1292,10 @@ const resumeValidator = v.object({
   }),
 })
 
+/** A call's contract as an argument of the next call; nothing without one. */
+const contractArg = (args: { tabContractId?: string }) =>
+  args.tabContractId ? { tabContractId: args.tabContractId } : {}
+
 export type ReconcileSteps = {
   snapshot: () => Promise<Snapshot | null>
   /**
@@ -1340,6 +1380,8 @@ export async function reconcileWhenIndexed(
  *   bunx convex run chain/tabReconcile:run '{"reader":"G…"}'
  *   bunx convex run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"…"}'
  *
+ * `tabContractId` names a listed balance contract; without it the account is
+ * the one in `TAB_CONTRACT_ID`.
  * `keyId` and `writer` limit it to one pair. Without `apply` it is a dry run
  * and writes nothing. One invocation makes at most `CALLS_PER_RUN` view
  * calls and never schedules anything. A reader with more keys and pairs
@@ -1356,11 +1398,13 @@ export const run = internalAction({
     writer: v.optional(v.string()),
     apply: v.optional(v.boolean()),
     note: v.optional(v.string()),
+    tabContractId: v.optional(v.string()),
     /** The `resume` of the previous invocation's `continuing` answer. */
     resume: v.optional(resumeValidator),
   },
   handler: async (ctx, args): Promise<ReconcileResult> => {
     const startedAt = Date.now()
+    const of = contractArg(args)
     const resume = args.resume
     // A refused resume ends a chain (runApply) in a later invocation, so it
     // writes the result line too: every result after the first invocation
@@ -1375,6 +1419,7 @@ export const run = internalAction({
         'tabReconcile.run result',
         JSON.stringify({
           reader: args.reader,
+          ...of,
           invocation: (resume?.invocation ?? 0) + 1,
           result,
         })
@@ -1403,6 +1448,7 @@ export const run = internalAction({
         'tabReconcile.run result',
         JSON.stringify({
           reader: args.reader,
+          ...of,
           invocation,
           error: error instanceof Error ? error.message : String(error),
         })
@@ -1414,7 +1460,7 @@ export const run = internalAction({
     if (resume) {
       const now = await ctx.runQuery(
         internal.chain.tabReconcile.resumeAccountOf,
-        { reader: args.reader }
+        { reader: args.reader, ...of }
       )
       if (
         !now ||
@@ -1464,6 +1510,7 @@ export const run = internalAction({
                 reader: args.reader,
                 ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
                 ...(args.writer !== undefined ? { writer: args.writer } : {}),
+                ...of,
               }
             )
             return snap
@@ -1503,7 +1550,7 @@ export const run = internalAction({
           },
           coveredLedger: async () =>
             coveredLedgerOf(
-              await ctx.runQuery(internal.chain.indexer.readCursor, {}),
+              await ctx.runQuery(internal.chain.indexer.readCursor, of),
               chain.chainEpoch
             ),
           reconcile: (snap, read) =>
@@ -1531,6 +1578,7 @@ export const run = internalAction({
         'tabReconcile.run result',
         JSON.stringify({
           reader: args.reader,
+          ...of,
           invocation,
           error: error instanceof Error ? error.message : String(error),
         })
@@ -1540,7 +1588,7 @@ export const run = internalAction({
     if (invocation > 1 && result.status !== 'continuing') {
       console.log(
         'tabReconcile.run result',
-        JSON.stringify({ reader: args.reader, invocation, result })
+        JSON.stringify({ reader: args.reader, ...of, invocation, result })
       )
     }
     return result
@@ -1553,6 +1601,11 @@ export const AUTO_TRIES = 6
 export const AUTO_BACKOFF_MS = 10 * 60 * 1000
 /** Readers one `reconcileFenced` call starts. */
 export const AUTO_PER_CALL = 5
+/**
+ * Readers it starts beside those for each listed contract other than
+ * `TAB_CONTRACT_ID`. Its readers take none of the places above.
+ */
+export const AUTO_PER_CALL_EXTRA = 2
 /**
  * How long an automatic try holds its fence from the next try
  * (`orderFence.autoRunUntil`). Each invocation of the try renews the hold;
@@ -1609,7 +1662,10 @@ export function autoReconcileDue(fence: OrderFence, now: number): boolean {
  * `chain/indexer:returnErrors` gives a fence its tries back. Accounts
  * marked `reconcileRequired` alone are left to an operator. A fence with
  * no due time (written before due times) is read in a second range and
- * gets one.
+ * gets one. This call reads the fences of `TAB_CONTRACT_ID` alone. It
+ * schedules one call of `reconcileFencedOf` for each other listed contract,
+ * so a fault there cannot undo this one's work. An account of a contract that
+ * is not listed keeps its fence, so it takes no tip.
  * It runs only while `TAB_FENCE_AUTO_RECONCILE` is exactly `on`; unset, it
  * starts nothing.
  */
@@ -1627,67 +1683,16 @@ export const reconcileFenced = internalMutation({
     if (!anyFenced) return { off: false, started }
     const chain = readChainEnv()
     const now = Date.now()
-    const due = await ctx.db
-      .query('tabAccounts')
-      .withIndex('by_epoch_auto_due', (q) =>
-        q
-          .eq('network', chain.network)
-          .eq('chainEpoch', chain.chainEpoch)
-          .gt('orderFence.autoDue', 0)
-          .lte('orderFence.autoDue', now)
+    if (chain.tabContractId) {
+      started.push(
+        ...(await startDueTries(ctx, chain, chain.tabContractId, now))
       )
-      .take(AUTO_SCAN)
-    const undated = await ctx.db
-      .query('tabAccounts')
-      .withIndex('by_epoch_auto_due', (q) =>
-        q
-          .eq('network', chain.network)
-          .eq('chainEpoch', chain.chainEpoch)
-          .eq('orderFence.autoDue', undefined)
-          .gt('orderFence.since', 0)
-      )
-      .take(AUTO_SCAN)
-    for (const account of [...due, ...undated]) {
-      const fence = account.orderFence
-      if (!fence) continue
-      if (started.length >= AUTO_PER_CALL || !autoReconcileDue(fence, now)) {
-        // Leave the due range until the try that runs ends; give a fence
-        // from before due times its due time.
-        const dueAt = autoDueOf(fence)
-        const held =
-          fence.autoRunUntil !== undefined && fence.autoRunUntil > now
-        const next =
-          held && dueAt !== 0 ? Math.max(dueAt, fence.autoRunUntil!) : dueAt
-        if (next !== fence.autoDue) {
-          await ctx.db.patch(account._id, {
-            orderFence: { ...fence, autoDue: next },
-          })
-        }
-        continue
-      }
-      const tries = (fence.autoTries ?? 0) + 1
-      await ctx.db.patch(account._id, {
-        orderFence: {
-          ...fence,
-          autoTries: tries,
-          autoAt: now,
-          autoDue: nextAutoDue(tries, now),
-          autoRunUntil: now + AUTO_HOLD_MS,
-          autoRunStart: now,
-        },
-      })
-      await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
-        reader: account.readerAddress,
-        automatic: true,
-        autoRunStart: now,
-        ...(tries === AUTO_TRIES ? { lastTry: true } : {}),
-        note: `automatic, order fence ${fence.reason}, try ${tries}`,
-      })
-      started.push(account.readerAddress)
     }
-    if (due.length === AUTO_SCAN) {
-      console.error(
-        JSON.stringify({ code: 'CHAIN_TAB_FENCE_AUTO_BACKLOG', AUTO_SCAN })
+    for (const tabContractId of extraBalanceContracts().contracts) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.chain.tabReconcile.reconcileFencedOf,
+        { tabContractId }
       )
     }
     return { off: false, started }
@@ -1695,22 +1700,130 @@ export const reconcileFenced = internalMutation({
 })
 
 /**
+ * `reconcileFenced` for one listed balance contract other than
+ * `TAB_CONTRACT_ID`, by its own ranges and with its own limit. A contract
+ * that left the list since the call was scheduled starts nothing.
+ */
+export const reconcileFencedOf = internalMutation({
+  args: { tabContractId: v.string() },
+  handler: async (ctx, { tabContractId }) => {
+    const listed = extraBalanceContracts().contracts.includes(tabContractId)
+    const started = listed
+      ? await startDueTries(ctx, readChainEnv(), tabContractId, Date.now(), {
+          perCall: AUTO_PER_CALL_EXTRA,
+          of: { tabContractId },
+        })
+      : []
+    return { started }
+  },
+})
+
+/**
+ * Starts the due tries of one contract's fences. `of` goes to the run and to
+ * the log; it is empty for `TAB_CONTRACT_ID`.
+ */
+async function startDueTries(
+  ctx: MutationCtx,
+  chain: ChainEnv,
+  tabContractId: string,
+  now: number,
+  { perCall, of }: { perCall: number; of: { tabContractId?: string } } = {
+    perCall: AUTO_PER_CALL,
+    of: {},
+  }
+): Promise<string[]> {
+  const started: string[] = []
+  const due = await ctx.db
+    .query('tabAccounts')
+    .withIndex('by_contract_auto_due', (q) =>
+      q
+        .eq('network', chain.network)
+        .eq('chainEpoch', chain.chainEpoch)
+        .eq('tabContractId', tabContractId)
+        .gt('orderFence.autoDue', 0)
+        .lte('orderFence.autoDue', now)
+    )
+    .take(AUTO_SCAN)
+  const undated = await ctx.db
+    .query('tabAccounts')
+    .withIndex('by_contract_auto_due', (q) =>
+      q
+        .eq('network', chain.network)
+        .eq('chainEpoch', chain.chainEpoch)
+        .eq('tabContractId', tabContractId)
+        .eq('orderFence.autoDue', undefined)
+        .gt('orderFence.since', 0)
+    )
+    .take(AUTO_SCAN)
+  for (const account of [...due, ...undated]) {
+    const fence = account.orderFence
+    if (!fence) continue
+    if (started.length >= perCall || !autoReconcileDue(fence, now)) {
+      // Leave the due range until the try that runs ends; give a fence
+      // from before due times its due time.
+      const dueAt = autoDueOf(fence)
+      const held = fence.autoRunUntil !== undefined && fence.autoRunUntil > now
+      const next =
+        held && dueAt !== 0 ? Math.max(dueAt, fence.autoRunUntil!) : dueAt
+      if (next !== fence.autoDue) {
+        await ctx.db.patch(account._id, {
+          orderFence: { ...fence, autoDue: next },
+        })
+      }
+      continue
+    }
+    const tries = (fence.autoTries ?? 0) + 1
+    await ctx.db.patch(account._id, {
+      orderFence: {
+        ...fence,
+        autoTries: tries,
+        autoAt: now,
+        autoDue: nextAutoDue(tries, now),
+        autoRunUntil: now + AUTO_HOLD_MS,
+        autoRunStart: now,
+      },
+    })
+    await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
+      reader: account.readerAddress,
+      ...of,
+      automatic: true,
+      autoRunStart: now,
+      ...(tries === AUTO_TRIES ? { lastTry: true } : {}),
+      note: `automatic, order fence ${fence.reason}, try ${tries}`,
+    })
+    started.push(account.readerAddress)
+  }
+  if (due.length === AUTO_SCAN) {
+    console.error(
+      JSON.stringify({ code: 'CHAIN_TAB_FENCE_AUTO_BACKLOG', AUTO_SCAN, ...of })
+    )
+  }
+  return started
+}
+
+/**
  * Renews (`until`) or releases (no `until`) the hold of the automatic try
- * that started at `autoRunStart` on the reader's fence (internal; `runApply`
- * calls it). A fence the try lifted, one with no hold, or one held by a try
- * that started at another time is left as it is.
+ * that started at `autoRunStart` on the fence of the reader's account in
+ * the try's contract (internal; `runApply` calls it). A fence the try lifted,
+ * one with no hold, or one held by a try that started at another time is
+ * left as it is.
  */
 export const holdAutoRun = internalMutation({
   args: {
     reader: v.string(),
     autoRunStart: v.number(),
     until: v.optional(v.number()),
+    tabContractId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const chain = readChainEnv()
+    const tabContractId = args.tabContractId ?? chain.tabContractId
+    if (!tabContractId) return
     const accounts = await ctx.db
       .query('tabAccounts')
-      .withIndex('by_reader', (q) => q.eq('readerAddress', args.reader))
+      .withIndex('by_reader_contract', (q) =>
+        q.eq('readerAddress', args.reader).eq('tabContractId', tabContractId)
+      )
       .collect()
     for (const account of accounts) {
       if (
@@ -1805,6 +1918,7 @@ export const runApply = internalAction({
     keyId: v.optional(v.number()),
     writer: v.optional(v.string()),
     note: v.optional(v.string()),
+    tabContractId: v.optional(v.string()),
     /**
      * Started by `reconcileFenced`: the first invocation's result goes to
      * the logs too (`run` logs the later ones), since nobody reads it.
@@ -1818,11 +1932,13 @@ export const runApply = internalAction({
   },
   handler: async (ctx, args): Promise<ReconcileResult> => {
     const { automatic, lastTry, autoRunStart, ...rest } = args
+    const of = contractArg(args)
     const lastTryFailed = () =>
       console.error(
         JSON.stringify({
           code: 'CHAIN_TAB_FENCE_AUTO_LAST_TRY',
           reader: args.reader,
+          ...of,
         })
       )
     // An automatic try releases its hold on the fence when it ends.
@@ -1830,6 +1946,7 @@ export const runApply = internalAction({
       if (automatic && autoRunStart !== undefined) {
         await ctx.runMutation(internal.chain.tabReconcile.holdAutoRun, {
           reader: args.reader,
+          ...of,
           autoRunStart,
         })
       }
@@ -1848,7 +1965,7 @@ export const runApply = internalAction({
     if (automatic && !args.resume && result.status !== 'continuing') {
       console.log(
         'tabReconcile.run result',
-        JSON.stringify({ reader: args.reader, invocation: 1, result })
+        JSON.stringify({ reader: args.reader, ...of, invocation: 1, result })
       )
     }
     if (lastTry && result.status === 'refused') lastTryFailed()
@@ -1858,12 +1975,14 @@ export const runApply = internalAction({
       if (automatic && autoRunStart !== undefined) {
         await ctx.runMutation(internal.chain.tabReconcile.holdAutoRun, {
           reader: args.reader,
+          ...of,
           autoRunStart,
           until: Date.now() + AUTO_HOLD_MS,
         })
       }
       await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
         reader: args.reader,
+        ...of,
         ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
         ...(args.writer !== undefined ? { writer: args.writer } : {}),
         ...(args.note ? { note: args.note } : {}),
@@ -1876,6 +1995,19 @@ export const runApply = internalAction({
     return result
   },
 })
+
+/**
+ * The contract of a listed row, where it is not `TAB_CONTRACT_ID`: `run` must
+ * be given it. A contract that left `BALANCE_CONTRACTS` is named too; `run`
+ * refuses it until it is listed again.
+ */
+function contractNote() {
+  const { tabContractId } = readChainEnv()
+  return (account: Doc<'tabAccounts'>) =>
+    account.tabContractId !== tabContractId
+      ? { tabContractId: account.tabContractId }
+      : {}
+}
 
 async function staleReserves(
   ctx: QueryCtx,
@@ -1890,6 +2022,7 @@ async function staleReserves(
     )
     .take(limit)
   const rows = []
+  const named = contractNote()
   for (const account of accounts) {
     const pairs = (await accountVouchers(ctx, account._id))
       .filter((row) => pairUnindexed(row) > ZERO)
@@ -1902,6 +2035,7 @@ async function staleReserves(
       }))
     rows.push({
       tabAccountId: account._id as string,
+      ...named(account),
       readerAddress: account.readerAddress,
       status: account.status,
       settledUnindexed: account.settledUnindexed ?? '0',
@@ -1931,12 +2065,14 @@ async function reconcileRequired(ctx: QueryCtx, limit: number) {
     .query('tabAccounts')
     .withIndex('by_order_fence', (q) => q.gt('orderFence.since', 0))
     .take(limit)
+  const named = contractNote()
   const byId = new Map(
     [...required, ...fenced].map((a) => [String(a._id), a] as const)
   )
   return [...byId.values()]
     .map((account) => ({
       tabAccountId: account._id as string,
+      ...named(account),
       readerAddress: account.readerAddress,
       status: account.status,
       eventId: account.reconcileRequired?.eventId ?? null,
@@ -1990,6 +2126,38 @@ export const getStaleReserves = query({
       olderThanMs: STALE_RESERVE_MS,
       rows: await staleReserves(ctx, STALE_RESERVE_MS, 50),
       required: await reconcileRequired(ctx, 50),
+    }
+  },
+})
+
+/** Accounts one `countAccountContracts` call reads at most. */
+export const CONTRACT_COUNT_SCAN = 2000
+
+/**
+ * How many accounts of the current network and chain epoch are in
+ * `TAB_CONTRACT_ID` and how many are in another contract (internal,
+ * read-only). Numbers only: no address and no row leaves it. `truncated` is
+ * 1 when more accounts exist than it read, else 0; it is a number because
+ * `scripts/live-read.ts` shows numbers and withholds everything else.
+ */
+export const countAccountContracts = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const chain = readChainEnv()
+    const rows = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_epoch_auto_due', (q) =>
+        q.eq('network', chain.network).eq('chainEpoch', chain.chainEpoch)
+      )
+      .take(CONTRACT_COUNT_SCAN + 1)
+    const read = rows.slice(0, CONTRACT_COUNT_SCAN)
+    const tabContract = read.filter(
+      (row) => row.tabContractId === chain.tabContractId
+    ).length
+    return {
+      tabContract,
+      otherContract: read.length - tabContract,
+      truncated: rows.length > CONTRACT_COUNT_SCAN ? 1 : 0,
     }
   },
 })

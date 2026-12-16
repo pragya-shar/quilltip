@@ -7,6 +7,7 @@ import { lifetimeTotalsFields } from './lib/lifetimeTotalsFields'
 import { confirmationTables } from './schema/confirmations'
 import { countsTables } from './schema/counts'
 import { loopTables } from './schema/loop'
+import { nftAutoMintTables } from './schema/nftAutoMints'
 import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
 import { practiceTables } from './schema/practice'
@@ -21,6 +22,7 @@ const tipXlmPresetValidator = v.union(v.literal(1), v.literal(2), v.literal(5))
 export default defineSchema({
   ...authTables,
   ...withdrawalTables,
+  ...nftAutoMintTables,
   // Convex Auth's accounts, with the lookup key of a password account
   // (`emailKey` in convex/lib/email.ts). The stored id stays the address as
   // entered; the key is written with the account, or by the data step
@@ -668,6 +670,11 @@ export default defineSchema({
      * this, not the v1 `availableBalanceCents` (earned minus withdrawn).
      */
     tabCollectedCents: v.optional(v.number()),
+    /**
+     * The parts of `tabCollectedCents` by token contract, as
+     * `tabEarnedCentsByToken` is of `tabEarnedCents`.
+     */
+    tabCollectedCentsByToken: v.optional(v.record(v.string(), v.number())),
     /** Collected base units matched against settled ones, per token. */
     tabMatchedBaseUnits: v.optional(v.record(v.string(), v.string())),
     /** Collected base units seen before the settlement that funded them. */

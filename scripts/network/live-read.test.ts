@@ -373,6 +373,9 @@ describe('read-only path: every runbook command', () => {
     [['articleImageHosts:countImageHosts', '{}'], '{}'],
     [['unpublishedRows:countUnpublishedArticleRows'], '{}'],
     [['unpublishedRows:countUnpublishedArticleRows', ' {} '], '{}'],
+    // Accounts by balance contract.
+    [['chain/tabReconcile:countAccountContracts'], '{}'],
+    [['chain/tabReconcile:countAccountContracts', '{}'], '{}'],
     // Email lookup keys: the dry run, page by page.
     [
       [
@@ -407,6 +410,7 @@ describe('read-only path: every runbook command', () => {
       'unpublishedRows:countUnpublishedArticleRows',
       'userFieldLimits:countUserFieldsOverLimit',
       'userFieldLimits:countUserCopiesOverLimit',
+      'chain/tabReconcile:countAccountContracts',
     ])
     for (const name of LIVE_READ_FUNCTION_NAMES.filter((fn) =>
       fn.startsWith('userFieldLimits:')
@@ -467,6 +471,10 @@ describe('read-only path: near misses', () => {
     ['unpublishedRows:countUnpublishedArticleRows', '{"cursor":null}'],
     ['unpublishedRows:countUnpublishedArticleRows', '{"apply":true}'],
     ['unpublishedRows:unpublishedRowPage', '{"table":"tips","cursor":null}'],
+    ['chain/tabReconcile:countAccountContracts', `{"reader":"${READER}"}`],
+    ['chain/tabReconcile:countAccountContracts', '{"cursor":null}'],
+    ['chain/tabReconcile:countAccountContracts', '{"apply":true}'],
+    ['chain/tabReconcile:countAccountContract'],
     // Missing or malformed arguments.
     ['chain/tabReconcile:run'],
     tabRun('{}'),
@@ -1045,6 +1053,40 @@ describe('read-only CLI', () => {
     }
   )
 
+  it('shows the accounts by balance contract as three numbers and nothing else', async () => {
+    const fn = 'chain/tabReconcile:countAccountContracts'
+    const destination = privateFile()
+    const run = (response: unknown) =>
+      cli(['run', fn], {
+        env: { [LIVE_PRIVATE_OUTPUT_ENV]: destination },
+        capture: {
+          status: 0,
+          stdout: JSON.stringify(response),
+          stderr: 'private-diagnostic',
+        },
+      })
+    const counts = { tabContract: 12, otherContract: 0, truncated: 1 }
+    const result = await run({
+      ...counts,
+      rows: ['private-row'],
+      'private-field': 3,
+    })
+    expect(result.code).toBe(0)
+    expect(result.spawned).toEqual([['run', fn, '{}']])
+    expect(result.logged.at(-1)?.counts).toEqual(counts)
+    expect(result.out).toContain(`"counts":${JSON.stringify(counts)}`)
+    // A value that is not a count is withheld, whatever its field.
+    const other = await run({
+      tabContract: 'private-value',
+      otherContract: -1,
+      truncated: true,
+    })
+    expect(other.logged.at(-1)?.counts).toBeUndefined()
+    for (const shown of [result, other])
+      expect(shown.out + JSON.stringify(shown.logged)).not.toContain('private-')
+    expect(fs.existsSync(destination)).toBe(false)
+  })
+
   it('requires a private destination for account audits and continuations before making a call', async () => {
     for (const args of [
       ['auth:planEmailKeys', '{"paginationOpts":{"numItems":5,"cursor":null}}'],
@@ -1497,6 +1539,7 @@ describe('read-only path: the listed functions in the Convex source', () => {
       'writer',
       'apply',
       'note',
+      'tabContractId',
       'resume',
     ])
     expect(run.body).toContain('apply: args.apply === true')

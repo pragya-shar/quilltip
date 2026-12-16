@@ -7,7 +7,10 @@
  * - `available`: balance tips paid on chain and collectable now. Token
  *   amount: settled tab base units minus collected ones
  *   (`readyToCollectBaseUnits`). Cents: settled tab cents minus collected
- *   ones (`tabEarnedCents - tabCollectedCents`). The same tips in both units.
+ *   ones (`tabEarnedCents - tabCollectedCents`). Cents are sums over every
+ *   token; the token amount is of `TOKEN_CONTRACT_ID`. They are the same
+ *   tips in both units unless `byToken` is given: the cents of that token
+ *   amount are then its own entry's, never these.
  * - `collected`: already in the writer's wallet: collected tab tips plus
  *   tips paid straight to the wallet (`v2EarnedCents`).
  *
@@ -22,8 +25,19 @@
  */
 import type { Doc } from './_generated/dataModel'
 import { query } from './_generated/server'
+import type { TokenNetwork } from '../lib/tokens/registry'
 import { roundCents } from './lib/authorEarnings'
-import { tabSettledOf } from './lib/lifetimeEarnings'
+import { collectedCentsOf } from './lib/chain/balanceFigures'
+import {
+  primaryToken,
+  tokenCodeOf,
+  type TipTokenCode,
+} from './lib/chain/tokens'
+import {
+  settledCentsOf,
+  tabSettledOf,
+  tokenCents,
+} from './lib/lifetimeEarnings'
 import { caller, settlementExpectation } from './lib/moneyViews'
 
 const ZERO = BigInt(0)
@@ -55,6 +69,44 @@ export function readyToCollectBaseUnits(
     return ZERO
   }
   return left
+}
+
+/**
+ * The settled, collected and available balance-tip cents of each token, the
+ * deployment's own first. Only for a row with cents of another token; the
+ * cents paid straight to the wallet are in none of them.
+ */
+function centsByTokenOf(
+  row: Doc<'authorEarnings'> | null,
+  network: TokenNetwork
+):
+  | {
+      token: TipTokenCode
+      settledCents: number
+      collectedCents: number
+      availableCents: number
+    }[]
+  | null {
+  const primary = primaryToken()
+  if (!row || !primary) return null
+  const settled = settledCentsOf(row)
+  const collected = collectedCentsOf(row)
+  const others = new Set([
+    ...Object.keys(settled.byToken ?? {}),
+    ...Object.keys(collected.byToken ?? {}),
+  ])
+  others.delete(primary)
+  if (others.size === 0) return null
+  return [primary, ...[...others].sort()].map((token) => {
+    const settledCents = tokenCents(settled, token, primary)
+    const collectedCents = tokenCents(collected, token, primary)
+    return {
+      token: tokenCodeOf(network, token),
+      settledCents,
+      collectedCents,
+      availableCents: Math.max(0, roundCents(settledCents - collectedCents)),
+    }
+  })
 }
 
 export const mine = query({
@@ -93,6 +145,7 @@ export const mine = query({
     const availableCents = Math.max(0, roundCents(settled - tabCollected))
     const walletCents = row?.v2EarnedCents ?? 0
     const collectedCents = roundCents(tabCollected + walletCents)
+    const byToken = centsByTokenOf(row, me.chain.network)
     return {
       isWriter,
       writerAddress: me.address,
@@ -124,6 +177,7 @@ export const mine = query({
         settledBaseUnits: tab.baseUnits.toString(),
       },
       settlement: settlementExpectation(),
+      ...(byToken ? { byToken } : {}),
     }
   },
 })
