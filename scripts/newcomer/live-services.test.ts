@@ -153,17 +153,26 @@ function convexWith(answers: { grantFirst: () => Promise<unknown> }) {
         ? { nonce: 'n1' }
         : {}
     ),
-    watchQuery: vi.fn(() => ({
+    watchQuery: vi.fn((fn: unknown) => ({
       onUpdate(cb: () => void) {
         watchers.add(cb)
         return () => watchers.delete(cb)
       },
-      localQueryResult: () => myPasskey(),
+      localQueryResult: () =>
+        getFunctionName(fn as never) === 'balance:session'
+          ? balanceSession
+          : myPasskey(),
     })),
   }
   current = convex
   return {
     convex,
+    watchers,
+    /** The server pushes the reader's balance. */
+    setSession(next: unknown) {
+      balanceSession = next
+      watchers.forEach((w) => w())
+    },
     setStage(next: Stage) {
       stage = next
       watchers.forEach((w) => w())
@@ -259,6 +268,94 @@ describe('the grant, when its answer is late', () => {
       sent: [KEY, KEY],
       left: 1,
       ended: 0,
+    })
+  })
+
+  describe('while the account is setting up, the server pushes the grant', () => {
+    afterEach(() => {
+      balanceSession = null
+    })
+    const device = (over: Record<string, unknown> = {}) => ({
+      keyId: 0,
+      publicKey: KEY.toUpperCase(),
+      granted: true,
+      revoked: false,
+      ...over,
+    })
+    const waiting = async () => {
+      const m = await load()
+      const c = convexWith({
+        grantFirst: async () => {
+          throw refusal('PRACTICE_PENDING')
+        },
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      vi.useFakeTimers()
+      let answer: unknown = null
+      void m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
+        .then((a) => (answer = a))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(c.watchers.size).toBeGreaterThan(0)
+      return { c, answered: () => answer }
+    }
+
+    it('granted and indexed: the answer is yes at once, with no second ask', async () => {
+      const { c, answered } = await waiting()
+      // The account opens a moment before its grant shows.
+      c.setStage('ready')
+      await vi.advanceTimersByTimeAsync(400)
+      expect(answered()).toBeNull()
+      c.setSession({ devices: [device()], practice: { grantWaiting: false } })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(answered()).toEqual({ ok: true })
+      expect(c.convex.action).toHaveBeenCalledTimes(1)
+      // Its setup is left (it ends when the key is bound), and nothing of
+      // the wait stays.
+      expect({ left: reservation.left, ended: reservation.ended }).toEqual({
+        left: 1,
+        ended: 0,
+      })
+      expect(c.watchers.size).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it.each([
+      ['still waiting for its event', [device()], true],
+      ['another key', [device({ publicKey: 'cd'.repeat(32) })], false],
+      ['a key no grant made', [device({ granted: false })], false],
+      ['a revoked key', [device({ revoked: true })], false],
+      ['no key yet', [], false],
+    ])(
+      '%s is not the grant: still waiting, then asked again',
+      async (_name, devices, grantWaiting) => {
+        const { c, answered } = await waiting()
+        c.setSession({ devices, practice: { grantWaiting } })
+        await vi.advanceTimersByTimeAsync(29_000)
+        expect(answered()).toBeNull()
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(answered()).toEqual({ ok: 'pending', account: 'not-open' })
+        expect(reservation.left).toBe(0)
+      }
+    )
+
+    it('the account does not open: said at once', async () => {
+      const { c, answered } = await waiting()
+      c.setStage('failed')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(answered()).toEqual({ ok: 'pending', account: 'not-open' })
+      expect(c.watchers.size).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('the account opens and the grant does not show: asked again after a moment', async () => {
+      const { c, answered } = await waiting()
+      c.setStage('ready')
+      await vi.advanceTimersByTimeAsync(2_499)
+      expect(answered()).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(answered()).toEqual({ ok: 'pending' })
     })
   })
 
