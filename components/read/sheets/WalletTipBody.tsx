@@ -7,6 +7,7 @@ import type { WalletRow } from '@/lib/walletTip/services'
 import { WORDS } from '@/lib/walletTip/words'
 import type { WithoutWallet } from '../walletTip'
 import { WalletChooseStep } from './WalletChooseStep'
+import type { Shown } from './PasskeyHere'
 
 /** Base units as testnet XLM, at most 7 decimals, without trailing zeros. */
 export function xlmOf(baseUnits: string): string {
@@ -50,6 +51,7 @@ export function WalletTipBody({
   load,
   onChoose,
   withoutWallet = null,
+  shown,
   close,
 }: {
   phase: WalletTipPhase
@@ -58,6 +60,8 @@ export function WalletTipBody({
   onChoose: (row: WalletRow) => void
   /** The tip without a wallet, where the bar offers it. */
   withoutWallet?: WithoutWallet | null
+  /** The tip this sheet shows: the tip without a wallet is bound to it. */
+  shown: Shown
   close: () => void
 }) {
   switch (phase.phase) {
@@ -72,6 +76,7 @@ export function WalletTipBody({
             onChoose={onChoose}
             pendingId={phase.connecting}
             withoutWallet={withoutWallet}
+            shown={shown}
             close={close}
           />
         </>

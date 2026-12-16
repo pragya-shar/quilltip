@@ -955,6 +955,60 @@ describe('the bar waits from the press that makes a passkey', () => {
   })
 })
 
+describe('a sheet opened while the passkey prompt is up', () => {
+  const other = tipIntent({
+    path: '/tomas/ledger',
+    articleId: 'a1',
+    passage: { text: 'It is the line.', startOffset: 300, endOffset: 315 },
+    amount: { cents: 100, display: '$1.00', short: '$1' },
+    writer: 'Tomás Reyes',
+  }) as TipIntent
+
+  it('keeps the prompting press while the prompt is up', async () => {
+    const made = later<{ id: string }>()
+    const s = await opened(
+      setup({ createPasskey: vi.fn(() => made.promise) as never })
+    )
+    s.flow.create()
+    s.flow.open(other, { articleTitle: 'Other' })
+    expect(s.flow.get()).toEqual({ name: 'prompting' })
+    expect(s.flow.intent()).toBe(intent)
+    expect(s.flow.shown(other)).toBe(intent)
+  })
+
+  it('takes the newer opening when the prompt ends with no passkey', async () => {
+    const made = later<{ id: string }>()
+    const s = await opened(
+      setup({ createPasskey: vi.fn(() => made.promise) as never })
+    )
+    s.flow.create()
+    s.flow.open(other, { articleTitle: 'Other', anchor: 'p-2' })
+    made.reject(new NewcomerError('cancelled'))
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: 'cancelled' })
+    // The sheet shows the newer press, and the next press sends it.
+    expect(s.flow.intent()).toBe(other)
+    expect(s.flow.intentTitle()).toBe('Other')
+    expect(s.flow.intentAnchor()).toBe('p-2')
+    expect(s.flow.shown(other)).toBe(other)
+  })
+
+  it('sends the prompting press when its passkey is made', async () => {
+    const made = later<{ id: string }>()
+    const s = await opened(
+      setup({ createPasskey: vi.fn(() => made.promise) as never })
+    )
+    s.flow.create()
+    s.flow.open(other)
+    made.resolve({ id: 'p' })
+    await tick()
+    expect(s.flow.intent()).toBe(intent)
+    // A later failure of that run never brings the other opening back.
+    s.flow.open(other)
+    expect(s.flow.intent()).toBe(intent)
+  })
+})
+
 describe('a press while the sheet prepares', () => {
   /** A flow whose prepared answer, clock and press permission the test
    * sets by hand. */

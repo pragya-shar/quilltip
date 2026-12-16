@@ -12,7 +12,7 @@ import {
   type KitBundle,
   type KitFacade,
 } from '../../lib/stellar/v2/wallet'
-import { phoneNoteOf, walletRowsOf } from '../../lib/walletTip/rows'
+import { phoneNoteOf, siteLineOf, walletRowsOf } from '../../lib/walletTip/rows'
 import type { WalletRow } from '../../lib/walletTip/services'
 
 type Supported = { id: string; name: string }
@@ -72,6 +72,11 @@ describe('wallet tip rows on a phone', () => {
     ])
     const note = phoneNoteOf(usable(rows))
     expect(note).toBe('On this phone, xBull and Albedo work in this browser.')
+    // Under a heading that says they open in a new window: the site alone.
+    expect(rows.map(siteLineOf)).toEqual([
+      'Opens wallet.xbull.app',
+      'Opens albedo.link',
+    ])
     expect(note).not.toMatch(/extension|app|desktop/i)
   })
 
@@ -90,6 +95,7 @@ describe('wallet tip rows on a phone', () => {
     expect(phoneNoteOf(usable(rows))).toBe(
       'A wallet app on this phone connects through Mobile wallet. xBull and Albedo also work in this browser.'
     )
+    expect(siteLineOf(rows.at(-1)!)).toBe('Opens a wallet app on your phone')
   })
 
   test('one wallet, or none', () => {
