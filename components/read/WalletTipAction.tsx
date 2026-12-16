@@ -21,7 +21,7 @@ const AMOUNT = { cents: 100, display: '$1' }
  * "Tip $1 from wallet", beside the balance tip: one press opens the wallet
  * tip sheet, which asks the wallet at once when one is connected. It reads
  * only this browser's open wallet tip, so no wallet code loads before the
- * press. While that tip is being checked the action says so and opens it
+ * press. TipBar loads it after the page, in a row kept for it. While that tip is being checked the action says so and opens it
  * again instead of starting another.
  */
 export function WalletTipAction({
@@ -54,15 +54,13 @@ export function WalletTipAction({
       : null,
   }
   return (
-    <div className="qt-read__wallet">
-      <Button
-        variant="secondary"
-        block
-        data-wallet-tip-action={checking ? 'checking' : 'idle'}
-        onClick={() => sheetStack.open(WALLET_TIP_SHEET, props)}
-      >
-        {checking ? ACTION_PENDING : ACTION}
-      </Button>
-    </div>
+    <Button
+      variant="secondary"
+      block
+      data-wallet-tip-action={checking ? 'checking' : 'idle'}
+      onClick={() => sheetStack.open(WALLET_TIP_SHEET, props)}
+    >
+      {checking ? ACTION_PENDING : ACTION}
+    </Button>
   )
 }

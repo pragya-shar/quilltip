@@ -433,10 +433,12 @@
     gap: var(--qt-space-3);
     min-width: 0;
   }
-  /* Tip from wallet, under the balance tip: one full-width button. */
+  /* Tip from wallet, under the balance tip: one full-width button. Its
+     row is kept while the action's code loads, so the dock keeps its size. */
   .qt-read__wallet {
     display: flex;
     min-width: 0;
+    min-height: var(--qt-control-h);
   }
   .qt-read__wallet > .qt-button {
     min-width: 0;

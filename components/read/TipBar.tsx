@@ -47,8 +47,6 @@ import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
 import { amountWithin } from './amountWithin'
 import { TESTNET_SENTENCE } from './testnet'
-import { WALLET_TIP_ON } from '@/lib/walletTip/flag'
-import { WalletTipAction } from './WalletTipAction'
 
 /** The arrival after a first publish: loaded only when it is armed. */
 const LiveArrivalSlot = lazyPart(() =>
@@ -57,6 +55,15 @@ const LiveArrivalSlot = lazyPart(() =>
 /** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey): a
  * build constant, so a build with it off drops every use of the kit below. */
 const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+/** A build with Tip from wallet on (NEXT_PUBLIC_WALLET_TIP=on): a build
+ * constant, so a build with it off drops the action and its code. With it
+ * on, the action loads after the page, in a row kept for it. */
+const WALLET_TIP = process.env.NEXT_PUBLIC_WALLET_TIP === 'on'
+const WalletTipSlot = WALLET_TIP
+  ? lazyPart(() =>
+      import('./WalletTipAction').then((module) => module.WalletTipAction)
+    ).Part
+  : null
 /** No first tip on this bar: every page but the article. */
 const useNoFirstTip = (_signedOut: boolean): FirstTipBar | null => null
 
@@ -809,7 +816,7 @@ export function TipBar({
   // verified payout address registered. Never on the reader's own article,
   // away from the article, or while the article's state is not known.
   const walletTip =
-    WALLET_TIP_ON &&
+    WALLET_TIP &&
     !away &&
     !closed &&
     article.walletTippable !== false &&
@@ -1602,8 +1609,10 @@ export function TipBar({
           {control}
         </div>
       </div>
-      {walletTip ? (
-        <WalletTipAction article={article} passage={passage} />
+      {walletTip && WalletTipSlot ? (
+        <div className="qt-read__wallet">
+          <WalletTipSlot article={article} passage={passage} />
+        </div>
       ) : null}
       {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
       <p className="qt-visually-hidden qt-read__said" role="status">
