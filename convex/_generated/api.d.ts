@@ -115,6 +115,7 @@ import type * as lib_imageUpload from "../lib/imageUpload.js";
 import type * as lib_internalAccounts from "../lib/internalAccounts.js";
 import type * as lib_lifetimeEarnings from "../lib/lifetimeEarnings.js";
 import type * as lib_lifetimeTotalsFields from "../lib/lifetimeTotalsFields.js";
+import type * as lib_liveSession from "../lib/liveSession.js";
 import type * as lib_moneyViews from "../lib/moneyViews.js";
 import type * as lib_networkGuard from "../lib/networkGuard.js";
 import type * as lib_passkey_account from "../lib/passkey/account.js";
@@ -332,6 +333,7 @@ declare const fullApi: ApiFromModules<{
   "lib/internalAccounts": typeof lib_internalAccounts;
   "lib/lifetimeEarnings": typeof lib_lifetimeEarnings;
   "lib/lifetimeTotalsFields": typeof lib_lifetimeTotalsFields;
+  "lib/liveSession": typeof lib_liveSession;
   "lib/moneyViews": typeof lib_moneyViews;
   "lib/networkGuard": typeof lib_networkGuard;
   "lib/passkey/account": typeof lib_passkey_account;
