@@ -224,9 +224,18 @@ test('with no account: a wallet chosen, one approval, and a way to save after it
   await expect(mine(page)).toHaveCount(1)
 })
 
-for (const [name, width, height, size] of [
-  ['a small phone', 360, 640, '100%'],
-  ['large text on the smallest phone', 320, 568, '200%'],
+// The button's sentences wrap alike in some fonts and not in others: in Arial's
+// widths (the Linux runner's font has them) one takes a row less.
+for (const [name, width, height, size, font] of [
+  ['a small phone', 360, 640, '100%', ''],
+  ['large text on the smallest phone', 320, 568, '200%', ''],
+  [
+    'large text on the smallest phone, in Arial',
+    320,
+    568,
+    '200%',
+    "Arial, 'Liberation Sans'",
+  ],
 ] as const)
   test(`${name}: the terms are in view with the button that makes an account, also after a try that failed`, async ({
     page,
@@ -235,6 +244,10 @@ for (const [name, width, height, size] of [
     await page.addInitScript(passkeysOffered)
     await page.setViewportSize({ width, height })
     await open(page, '&wallet=connected&pay=signed-out')
+    if (font)
+      await page.addStyleTag({
+        content: `:root { --qt-font-ui: ${font} !important; }`,
+      })
     await page.evaluate((size) => {
       document.documentElement.style.fontSize = size
     }, size)

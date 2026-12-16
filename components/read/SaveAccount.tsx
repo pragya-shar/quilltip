@@ -9,19 +9,28 @@ import { TextLink } from '@/system/components/TextLink'
 import { FingerprintIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
 
+const MAKES = 'Makes your account. No email, no password.'
+const READY = 'Getting ready. Press again in a moment.'
 const LATER = 'No new account right now. Try again later.'
+const CANCELLED = 'No account was made. Your tip was sent.'
+const OFFLINE = 'You are offline. No account was made.'
+const FAILED = 'That did not work. Try again.'
+
+/** What this line can say while the button makes an account: the room of the
+ * tallest is kept, in any font and text size, so the button and what is over
+ * it stay put when one takes another's place. */
+const LINES = [MAKES, READY, LATER, CANCELLED, OFFLINE, FAILED]
 
 /** Why no account was made, after a tip that was. Short: at twice the text
  * size the button and its terms still fit the receipt together. */
 function why(failure: PasskeyFailure): string {
-  if (failure.kind === 'cancelled')
-    return 'No account was made. Your tip was sent.'
-  if (failure.kind === 'offline') return 'You are offline. No account was made.'
+  if (failure.kind === 'cancelled') return CANCELLED
+  if (failure.kind === 'offline') return OFFLINE
   if (failure.kind === 'unknown')
     return 'Not confirmed. If your account was made, the passkey signs you in.'
   if (failure.kind === 'refused' && /BUSY|FULL|PAUSED/.test(failure.code))
     return LATER
-  return 'That did not work. Try again.'
+  return FAILED
 }
 
 /**
@@ -50,10 +59,7 @@ export function SaveAccount({
     if (pending) return
     // Nothing awaited first: the prompt opens inside this press.
     const started = run()
-    if (!started)
-      return setNote(
-        state === 'busy' ? LATER : 'Getting ready. Press again in a moment.'
-      )
+    if (!started) return setNote(state === 'busy' ? LATER : READY)
     setNote(null)
     started.then(
       (result) => {
@@ -96,11 +102,13 @@ export function SaveAccount({
           </strong>
           {/* Why it did not work takes this line's place: nothing moves
               under the finger. */}
-          <span data-why={note ? '' : undefined}>
-            {note ??
-              (email
-                ? 'With your email and a password.'
-                : 'Makes your account. No email, no password.')}
+          <span className="qt-receipt__line">
+            <span data-why={note ? '' : undefined}>
+              {note ?? (email ? 'With your email and a password.' : MAKES)}
+            </span>
+            {LINES.map((line) => (
+              <span key={line} data-room={line} />
+            ))}
           </span>
         </span>
       </button>

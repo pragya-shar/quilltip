@@ -195,6 +195,19 @@
     font-size: var(--qt-text-ui-s);
     line-height: var(--qt-lh-ui-s);
   }
+  /* Its sentences share one cell: the tallest keeps the height. Drawn from
+   * an attribute, unseen, so none is read or found as text. */
+  .qt-receipt__line {
+    display: grid;
+  }
+  .qt-receipt__line > span {
+    grid-area: 1 / 1;
+    min-width: 0;
+  }
+  .qt-receipt__line > [data-room]::before {
+    content: attr(data-room);
+    visibility: hidden;
+  }
   .qt-receipt__save strong {
     color: var(--qt-ink);
     font-size: var(--qt-text-ui);
