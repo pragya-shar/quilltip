@@ -501,7 +501,7 @@ describe('folder tree id', () => {
   })
 })
 
-describe('window build', () => {
+describe('live build', () => {
   const BUN = '1.4.4'
 
   function fakeNode(version = 'v24.0.0') {

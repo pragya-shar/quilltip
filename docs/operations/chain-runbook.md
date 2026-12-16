@@ -297,13 +297,17 @@ within an authorized release or incident task, one call at a time, with the
 function and arguments the procedure names:
 
 ```bash
+unset CONVEX_DEPLOYMENT CONVEX_DEPLOYMENT_TOKEN CONVEX_SELF_HOSTED_URL CONVEX_SELF_HOSTED_ADMIN_KEY CONVEX_DEPLOY_KEY
 CONVEX_DEPLOYMENT=dev:tacit-salmon-216 \
   scripts/deploy/filtered.sh /absolute/private/write-summary.txt -- \
   bunx convex run <function> '<json>'
 ```
 
-The network guard does not check this command, so check the deployment name
-yourself. `filtered.sh` withholds the function's answer and prints counts and
+The `unset` line is needed because a deploy key, in the shell or in
+`.env.local`, overrides the deployment that `CONVEX_DEPLOYMENT` names. `unset`
+does not reach `.env.local`, so make sure that file sets none of these
+variables. The network guard does not check this command, so check the
+deployment name yourself. `filtered.sh` withholds the function's answer and prints counts and
 the exit code only. It exits with 7 when the answer holds an address or a
 hash. The call has run by then: read the state before you run it again.
 

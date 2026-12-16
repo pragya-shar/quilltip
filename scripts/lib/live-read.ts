@@ -477,8 +477,8 @@ function evaluateRead(
   const approval = env[LIVE_BACKEND_APPROVAL_ENV] ?? ''
 
   // The shared operational guard first: opt-in, TESTNET, no mainnet value,
-  // the live target only with the approval. Without it, this it refuses the live target exactly as
-  // every other operational tool does.
+  // the live target only with the approval. Without it, it refuses the live
+  // target exactly as every other operational tool does.
   let guard: NetworkGuardResult | null = null
   try {
     guard = checkOperatorNetwork({
