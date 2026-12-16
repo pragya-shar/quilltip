@@ -196,6 +196,22 @@ export function publicHighlightTipFields(tip: Doc<'highlightTips'>) {
 }
 
 /**
+ * Who sent a tip, for counting distinct supporters: the account when there
+ * is one, else the paying wallet (a tip from a wallet with no account), so
+ * two wallets count as two readers and one wallet's tips as one.
+ */
+export function tipperKey(row: {
+  _id: string
+  tipperId?: Id<'users'>
+  onChainTipperAddress?: string
+  expectedTipperAddress?: string
+}): string {
+  if (row.tipperId) return row.tipperId
+  const wallet = row.onChainTipperAddress ?? row.expectedTipperAddress
+  return wallet ? `wallet:${wallet}` : `row:${row._id}`
+}
+
+/**
  * The fields the tipper or the author of a tip may see about their own tip:
  * the public fields plus the verification outcome.
  */
@@ -210,7 +226,7 @@ export function ownTipFields(tip: TipRow) {
   }
 }
 
-export async function withTipper<T extends { tipperId: Id<'users'> }>(
+export async function withTipper<T extends { tipperId?: Id<'users'> }>(
   db: DatabaseReader,
   tip: T
 ): Promise<PublicUser | null> {

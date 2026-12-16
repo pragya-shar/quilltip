@@ -85,7 +85,7 @@ export const FOLLOW_FIRST_MARGIN_LEDGERS = 120
 /** The `chainLeases` row that remembers the last list that was not valid. */
 export const BALANCE_LISTING_MARK = 'balance-contracts'
 
-const rawEventValidator = v.object({
+export const rawEventValidator = v.object({
   type: v.string(),
   ledger: v.number(),
   ledgerClosedAt: v.string(),
@@ -127,7 +127,7 @@ export function indexerStartLedger(
   return ledger
 }
 
-function trimEvent(event: RawRpcEvent): RawRpcEvent {
+export function trimEvent(event: RawRpcEvent): RawRpcEvent {
   return {
     type: event.type,
     ledger: event.ledger,

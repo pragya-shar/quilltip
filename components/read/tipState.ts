@@ -3,6 +3,7 @@ import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { PublicTerms } from '@/lib/payments/views'
 import { withinReadLimit } from '@/shell/public/boundedRead'
+import { WALLET_TIP_ON } from '@/lib/walletTip/flag'
 
 /**
  * Whether the article can take a tip at all, on the server, from the
@@ -25,6 +26,29 @@ export async function articleTippable(
       limitMs
     )
     return context.tippable
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whether the article takes a tip from a wallet now, for anyone
+ * (`walletTips.terms`): read only in a build with Tip from wallet on.
+ * True, false, or null when it is not known in time.
+ */
+export async function articleWalletTippable(
+  articleId: string,
+  limitMs: number
+): Promise<boolean | null> {
+  if (!WALLET_TIP_ON || limitMs <= 0) return null
+  try {
+    const terms = await withinReadLimit(
+      fetchQuery(api.walletTips.terms, {
+        articleId: articleId as Id<'articles'>,
+      }),
+      limitMs
+    )
+    return terms.eligible
   } catch {
     return null
   }

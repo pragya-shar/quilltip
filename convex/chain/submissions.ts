@@ -151,11 +151,24 @@ export async function markSubmitted(
     if (table === 'tips') await ctx.db.patch(row._id as Id<'tips'>, patch)
     else await ctx.db.patch(row._id as Id<'highlightTips'>, patch)
   }
+  // A wallet tip gets one RPC check, a ledger or two after the hash: the
+  // sweep finds it by its client_ref when that check is too early.
+  if (submission.payerKind === 'wallet') {
+    await ctx.scheduler.runAfter(
+      WALLET_VERIFY_DELAY_MS,
+      internal.chain.submissions.verifySubmission,
+      { submissionId: submission._id, attempt: 0, once: true }
+    )
+    return
+  }
   await ctx.scheduler.runAfter(0, internal.chain.submissions.verifySubmission, {
     submissionId: submission._id,
     attempt: 0,
   })
 }
+
+/** When the one RPC check of a wallet tip's hash runs. */
+export const WALLET_VERIFY_DELAY_MS = 12_000
 
 /**
  * Client step 5: `sendTransaction` returned `PENDING` or `DUPLICATE`. Stores
@@ -166,40 +179,56 @@ export const recordSubmitted = mutation({
   args: { submissionId: v.id('chainSubmissions'), txHash: v.string() },
   handler: async (ctx, args) => {
     await requireOwnSubmission(ctx, args.submissionId)
-    readChainEnv()
-    const txHash = args.txHash.trim().toLowerCase()
-    if (!TX_HASH.test(txHash)) {
-      throw new ConvexError({
-        code: 'INVALID_TX_HASH',
-        message: 'Invalid transaction hash.',
-      })
-    }
-    const submission = (await ctx.db.get(args.submissionId))!
-    if (submission.txHash === txHash) {
-      return { status: submission.status, duplicate: true }
-    }
-    if (submission.status !== 'PREPARED' || submission.txHash) {
-      throw new ConvexError({
-        code: 'INVALID_STATE',
-        message: `Submission is ${submission.status}.`,
-      })
-    }
-    // (txHash, clientRef) deduplication: a hash belongs to one submission.
-    const other = await ctx.db
-      .query('chainSubmissions')
-      .withIndex('by_tx', (q) => q.eq('txHash', txHash))
-      .first()
-    if (other && other._id !== submission._id) {
-      throw new ConvexError({
-        code: 'DUPLICATE_TX',
-        message: 'This transaction is already recorded.',
-      })
-    }
-
-    await markSubmitted(ctx, submission, txHash, Date.now())
-    return { status: 'SUBMITTED' as const, duplicate: false }
+    return recordSubmittedHash(ctx, args.submissionId, args.txHash)
   },
 })
+
+/**
+ * The body of `recordSubmitted` once the caller is allowed to record for
+ * the submission (its owner, or the observer of a wallet tip,
+ * `convex/walletTips.ts`): stores the hash once and schedules verification.
+ */
+export async function recordSubmittedHash(
+  ctx: MutationCtx,
+  submissionId: Id<'chainSubmissions'>,
+  rawHash: string
+): Promise<{
+  status: Doc<'chainSubmissions'>['status']
+  duplicate: boolean
+}> {
+  readChainEnv()
+  const txHash = rawHash.trim().toLowerCase()
+  if (!TX_HASH.test(txHash)) {
+    throw new ConvexError({
+      code: 'INVALID_TX_HASH',
+      message: 'Invalid transaction hash.',
+    })
+  }
+  const submission = (await ctx.db.get(submissionId))!
+  if (submission.txHash === txHash) {
+    return { status: submission.status, duplicate: true }
+  }
+  if (submission.status !== 'PREPARED' || submission.txHash) {
+    throw new ConvexError({
+      code: 'INVALID_STATE',
+      message: `Submission is ${submission.status}.`,
+    })
+  }
+  // (txHash, clientRef) deduplication: a hash belongs to one submission.
+  const other = await ctx.db
+    .query('chainSubmissions')
+    .withIndex('by_tx', (q) => q.eq('txHash', txHash))
+    .first()
+  if (other && other._id !== submission._id) {
+    throw new ConvexError({
+      code: 'DUPLICATE_TX',
+      message: 'This transaction is already recorded.',
+    })
+  }
+
+  await markSubmitted(ctx, submission, txHash, Date.now())
+  return { status: 'SUBMITTED' as const, duplicate: false }
+}
 
 /**
  * Client step 3 or 5: simulation failed, or `sendTransaction` returned
@@ -437,6 +466,17 @@ export async function checkSubmission(
     ledger: tx.ledger!,
     createdLedger: submission.createdLedger ?? null,
   }).map(storeVerification)
+  // A wallet tip's hash comes from a page anyone can call: a successful
+  // transaction with none of its events proves nothing about the tip, so
+  // it counts as not found. The sweep then finds the tip's event by its
+  // reference, or ends and deletes it at its expiry.
+  if (
+    submission.payerKind === 'wallet' &&
+    outcomes.length > 0 &&
+    outcomes.every((outcome) => outcome.mismatchReason === 'no_event')
+  ) {
+    return { result: 'not_found', maxTime }
+  }
   await ctx.runMutation(internal.chain.submissions.applyVerification, {
     submissionId,
     txHash: submission.txHash,
@@ -448,14 +488,21 @@ export async function checkSubmission(
 
 /**
  * Step 7: authoritative verification. Retries back off at 2, 4, 8 … 60 s
- * until `maxTime + 10 min`; after that `recheckPending` takes over.
+ * until `maxTime + 10 min`; after that `recheckPending` takes over. A wallet
+ * tip is checked once (`once`); the wallet tip sweep resolves the rest.
  */
 export const verifySubmission = internalAction({
-  args: { submissionId: v.id('chainSubmissions'), attempt: v.number() },
+  args: {
+    submissionId: v.id('chainSubmissions'),
+    attempt: v.number(),
+    /** One check, no retries (a wallet tip: the sweep does the rest). */
+    once: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     readChainEnv()
     const { result, maxTime } = await checkSubmission(ctx, args.submissionId)
     if (result !== 'not_found' && result !== 'rpc_error') return result
+    if (args.once) return result
     const delay = verifyRetryDelayMs(args.attempt)
     const deadline =
       ((maxTime ?? 0) + VERIFY_WINDOW_AFTER_MAX_TIME_SECONDS) * 1000
@@ -476,9 +523,13 @@ export const listRecheckCandidates = internalQuery({
     const nowSeconds = Math.floor(args.now / 1000)
     const out: Id<'chainSubmissions'>[] = []
     for (const status of ['SUBMITTED', 'PREPARED'] as const) {
+      // Wallet tips are the sweep's (convex/walletTipSweep.ts): however many
+      // there are, they never fill this batch.
       const rows = await ctx.db
         .query('chainSubmissions')
-        .withIndex('by_status_updated', (q) => q.eq('status', status))
+        .withIndex('by_payer_status_updated', (q) =>
+          q.eq('payerKind', undefined).eq('status', status)
+        )
         .order('asc')
         .take(RECHECK_BATCH * 4)
       for (const row of rows) {
