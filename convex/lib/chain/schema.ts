@@ -927,7 +927,11 @@ export const chainTables = {
     .index('by_request', ['requestId'])
     .index('by_tx', ['txHash'])
     .index('by_status_updated', ['status', 'updatedAt'])
-    .index('by_nft_key', ['nftKey']),
+    .index('by_nft_key', ['nftKey'])
+    // Every other submission (payerKind unset) for recheckPending, and the
+    // wallet tips for their sweep (convex/walletTipSweep.ts), apart.
+    .index('by_payer_status_updated', ['payerKind', 'status', 'updatedAt'])
+    .index('by_payer_status_max_time', ['payerKind', 'status', 'maxTime']),
 
   chainEvents: defineTable({
     network: chainNetworkValidator,
@@ -1009,4 +1013,51 @@ export const chainTables = {
      */
     lastOkAt: v.optional(v.number()),
   }).index('by_name', ['name']),
+
+  /**
+   * Where the wallet tip sweep (convex/walletTipSweep.ts) has read Core's
+   * events to, per network and epoch: one row.
+   */
+  walletTipSweep: defineTable({
+    network: chainNetworkValidator,
+    chainEpoch: v.string(),
+    /** The RPC cursor the next read continues from. */
+    cursor: v.optional(v.string()),
+    /** The first ledger to read when there is no cursor. */
+    startLedger: v.optional(v.number()),
+    /**
+     * Server time (ms): every wallet tip prepared at or after it is covered
+     * from its start by the reads since, so the sweep may expire it.
+     */
+    coveredSince: v.number(),
+    /** Close time (Unix seconds) of the last ledger read to the end. */
+    coveredThrough: v.optional(v.number()),
+    /** Runs that failed in a row, and when the next run may start (ms). */
+    failures: v.number(),
+    retryAt: v.number(),
+    lastError: v.optional(v.string()),
+    updatedAt: v.number(),
+  }).index('by_network_epoch', ['network', 'chainEpoch']),
+
+  /**
+   * One row per writer credited for a verified direct or batch v2 tip
+   * (lib/v2Earnings.ts), with that writer's share: the writer's list of
+   * direct tips reads these (`activity.mineDirect`), so a co-author sees
+   * their part of a split article's tip.
+   */
+  directTipCredits: defineTable({
+    userId: v.id('users'),
+    chainEpoch: v.string(),
+    /** When the reader tipped: the tip row's `createdAt`. */
+    at: v.number(),
+    table: v.union(v.literal('tips'), v.literal('highlightTips')),
+    tipId: v.union(v.id('tips'), v.id('highlightTips')),
+    /** This writer's share of the net, in base units of `token`. */
+    shareBaseUnits: v.string(),
+    token: v.string(),
+    /** This writer's share in US cents, as their earnings were credited. */
+    shareCents: v.number(),
+  })
+    .index('by_user_epoch_at', ['userId', 'chainEpoch', 'at'])
+    .index('by_tip', ['tipId']),
 }

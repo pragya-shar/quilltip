@@ -2,25 +2,19 @@
 // Tip from wallet (convex/walletTips.ts): the guest intent bound before
 // signing, the observer-only receipt, and verified reconciliation through
 // the shared v2 path (match, mismatch, replay, duplicate, orphan), projected
-// once into the counts, the writer's activity and earnings, never a balance.
-import { xdr } from '@stellar/stellar-sdk'
-import { convexTest } from 'convex-test'
-import { ConvexError } from 'convex/values'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import schema from '../../convex/schema'
+// once into the counts, the writer's direct tips and earnings, never a
+// balance. The sweep is in wallet-tip-sweep.test.ts, the writer's list in
+// wallet-tip-list.test.ts.
+import { describe, expect, it, vi } from 'vitest'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import {
-  TIP_V2_ERROR_CODES,
   WALLET_PREPARE_RATE_LIMIT,
   highlightSource,
-  prepareTips,
 } from '../../convex/lib/chain/tipPrepare'
-import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import { applyStoredTippedEvent } from '../../convex/lib/chain/submissionStore'
 import { highlightIdHex } from '../../convex/lib/chain/ids'
 import { observerKeyHash } from '../../convex/walletTips'
-import type { PreparedWalletTip } from '../../convex/walletTips'
 import {
   AUTHOR,
   CORE,
@@ -28,258 +22,40 @@ import {
   fakeRpcFetch,
   seedAddress,
   successResponse,
-  tippedEventXdr,
 } from '../chain/fixtures'
-import { rpcEventId } from '../chain/coreEvents'
+import {
+  COAUTHOR,
+  EPOCH,
+  GUEST,
+  GUEST2,
+  HASH,
+  HASH2,
+  HL_END,
+  HL_START,
+  HL_TEXT,
+  KEY,
+  KEY2,
+  PASSPHRASE,
+  T0,
+  ARTICLE_KEY,
+  as,
+  code,
+  eventFor,
+  freshPrice,
+  keyOf,
+  money,
+  newWorld,
+  outcome,
+  prepare,
+  receipt,
+  rid,
+  seed,
+  sendAndVerify,
+  storedEvent,
+  withWalletTipEnv,
+} from './wallet-tip-kit'
 
-const modules = import.meta.glob('../../convex/**/*.ts')
-
-const PASSPHRASE = 'Test SDF Network ; September 2015'
-const EPOCH = 'testnet-test'
-const T0 = Date.UTC(2026, 11, 16, 12, 0, 0)
-const PRICE = 0.25 // USD per XLM: 100 cents = 4 XLM.
-const ARTICLE_KEY = '81'.repeat(32)
-const SPLIT_KEY = '82'.repeat(32)
-const HASH = 'a1'.repeat(32)
-const HASH2 = 'b2'.repeat(32)
-const GUEST = seedAddress(51)
-const GUEST2 = seedAddress(52)
-const COAUTHOR = seedAddress(31)
-const KEY = 'c3'.repeat(32)
-const KEY2 = 'd4'.repeat(32)
-const VERIFIED = {
-  stellarAddressVerifiedAt: T0,
-  stellarAddressVerifiedNetwork: PASSPHRASE,
-}
-const HL_TEXT = 'The quick brown fox jumps over the lazy dog'
-const HL_START = 120
-const HL_END = HL_START + HL_TEXT.length
-const BODY = `${'x'.repeat(HL_START)}${HL_TEXT} and then some more words.`
-
-beforeEach(() => {
-  vi.useFakeTimers({ now: T0 })
-  for (const [k, v] of Object.entries({
-    STELLAR_NETWORK: 'TESTNET',
-    CHAIN_V2_ENABLED: 'true',
-    WALLET_TIPS_ENABLED: 'true',
-    CHAIN_EPOCH: EPOCH,
-    CORE_CONTRACT_ID: CORE,
-    TOKEN_CONTRACT_ID: TOKEN,
-  }))
-    vi.stubEnv(k, v)
-})
-
-afterEach(() => {
-  vi.useRealTimers()
-  vi.unstubAllEnvs()
-  vi.unstubAllGlobals()
-})
-
-const newWorld = () => convexTest(schema, modules)
-type T = ReturnType<typeof newWorld>
-
-async function seed(t: T, paused = false) {
-  return t.run(async ({ db }) => {
-    const now = Date.now()
-    const user = (username: string, address?: string) =>
-      db.insert('users', {
-        username,
-        name: username,
-        email: `${username}@example.test`,
-        ...(address ? { stellarAddress: address, ...VERIFIED } : {}),
-        createdAt: now,
-        updatedAt: now,
-      })
-    const authorId = await user('writer', AUTHOR)
-    const readerId = await user('reader')
-    const coauthorId = await user('coauthor', COAUTHOR)
-    const article = (slug: string) =>
-      db.insert('articles', {
-        slug,
-        title: slug,
-        content: {
-          type: 'doc',
-          content: [
-            { type: 'paragraph', content: [{ type: 'text', text: BODY }] },
-          ],
-        },
-        published: true,
-        authorId,
-        authorUsername: 'writer',
-        createdAt: now,
-        updatedAt: now,
-      })
-    const articleId = await article('on-writing-well')
-    const splitId = await article('split-two')
-    const register = (
-      id: Id<'articles'>,
-      articleKey: string,
-      splits: Array<{ recipient: string; bps: number }> = []
-    ) =>
-      db.insert('chainArticles', {
-        network: 'TESTNET',
-        chainEpoch: EPOCH,
-        articleId: id,
-        articleKey,
-        authorAddress: AUTHOR,
-        contentHash: 'ab'.repeat(32),
-        contentVersion: 3,
-        splits,
-        totals: {},
-        status: 'REGISTERED',
-        updatedAt: now,
-      })
-    await register(articleId, ARTICLE_KEY)
-    await register(splitId, SPLIT_KEY, [
-      { recipient: AUTHOR, bps: 5_000 },
-      { recipient: COAUTHOR, bps: 5_000 },
-    ])
-    // No TAB_CONTRACT_ID anywhere: the balance is not ready.
-    await db.insert('chainConfig', {
-      network: 'TESTNET',
-      chainEpoch: EPOCH,
-      coreContractId: CORE,
-      tokenContractId: TOKEN,
-      minTip: '10000000',
-      feeBps: 250,
-      paused: { core: paused },
-      refreshedAt: now,
-    })
-    await db.insert('xlmPriceCache', {
-      priceUsd: PRICE,
-      source: 'CoinGecko',
-      fetchedAt: now,
-    })
-    return { authorId, readerId, coauthorId, articleId, splitId }
-  })
-}
-
-type Seeded = Awaited<ReturnType<typeof seed>>
-
-let seq = 0
-const rid = () => `wt-${++seq}`
-
-function as(t: T, userId: Id<'users'>) {
-  return t.withIdentity({ subject: `${userId}|session` })
-}
-
-async function prepare(
-  t: T | ReturnType<T['withIdentity']>,
-  articleId: Id<'articles'>,
-  options: {
-    payer?: string
-    key?: string
-    requestId?: string
-    line?: boolean
-    amountCents?: number
-  } = {}
-): Promise<PreparedWalletTip> {
-  return t.mutation(api.walletTips.prepare, {
-    requestId: options.requestId ?? rid(),
-    articleId,
-    amountCents: options.amountCents ?? 100,
-    payerAddress: options.payer ?? GUEST,
-    observerKey: options.key ?? KEY,
-    highlight: options.line
-      ? { text: HL_TEXT, startOffset: HL_START, endOffset: HL_END }
-      : null,
-  })
-}
-
-async function code(promise: Promise<unknown>) {
-  const error = await promise.then(
-    () => null,
-    (e: unknown) => e
-  )
-  expect(error).toBeInstanceOf(ConvexError)
-  const data = (error as { data: { code: string } }).data
-  expect(TIP_V2_ERROR_CODES).toContain(data.code)
-  return data.code
-}
-
-function eventFor(
-  prepared: PreparedWalletTip,
-  overrides: Record<string, unknown> = {}
-) {
-  const input = prepared.items[0]!.tipInput
-  return tippedEventXdr({
-    articleId: input.article_id,
-    author: prepared.items[0]!.authorAddress,
-    tipper: prepared.tipperAddress,
-    token: prepared.tokenContractId,
-    gross: BigInt(input.amount),
-    highlightId: input.highlight_id,
-    clientRef: input.client_ref,
-    ...overrides,
-  })
-}
-
-/** The stored `Tipped` event, as the indexer hands it on. */
-function storedEvent(
-  prepared: PreparedWalletTip,
-  overrides: Partial<Record<string, string | number | null>> = {}
-) {
-  const input = prepared.items[0]!.tipInput
-  const gross = BigInt(input.amount)
-  const fee = (gross * BigInt(250)) / BigInt(10_000)
-  return {
-    article_id: input.article_id,
-    author: prepared.items[0]!.authorAddress,
-    tipper: prepared.tipperAddress,
-    token: prepared.tokenContractId,
-    gross: gross.toString(),
-    fee: fee.toString(),
-    net: (gross - fee).toString(),
-    highlight_id: input.highlight_id,
-    content_hash: 'ab'.repeat(32),
-    content_version: 3,
-    client_ref: input.client_ref,
-    total_after: gross.toString(),
-    split_count: 1,
-    ...overrides,
-  } as Parameters<typeof applyStoredTippedEvent>[1]['event']
-}
-
-async function sendAndVerify(
-  t: T,
-  prepared: PreparedWalletTip,
-  respond: () => unknown,
-  hash = HASH
-) {
-  vi.stubGlobal('fetch', fakeRpcFetch(respond))
-  const recorded = await t.mutation(api.walletTips.recordSubmitted, {
-    submissionId: prepared.submissionId,
-    observerKey: KEY,
-    txHash: hash,
-  })
-  expect(recorded).toMatchObject({ status: 'SUBMITTED', duplicate: false })
-  await t.finishAllScheduledFunctions(() => vi.runAllTimers())
-  return receipt(t, prepared)
-}
-
-async function receipt(t: T, prepared: PreparedWalletTip, key = KEY) {
-  return t.query(api.walletTips.receipt, {
-    submissionId: prepared.submissionId,
-    observerKey: key,
-  })
-}
-
-async function money(t: T, s: Seeded) {
-  return t.run(async (ctx) => ({
-    earnings: await ctx.db
-      .query('authorEarnings')
-      .withIndex('by_user', (q) => q.eq('userId', s.authorId))
-      .first(),
-    stats: await ctx.db
-      .query('articleTipStats')
-      .withIndex('by_article', (q) => q.eq('articleId', s.articleId))
-      .first(),
-    passages: await ctx.db.query('passageStats').collect(),
-    tabReceipts: (await ctx.db.query('tabReceipts').collect()).length,
-    tabClaims: (await ctx.db.query('tabClaims').collect()).length,
-    tabVouchers: (await ctx.db.query('tabVouchers').collect()).length,
-  }))
-}
+withWalletTipEnv()
 
 describe('intent binding', () => {
   it('binds network, Core, payee, token, units, article, expiry and one reference before signing, with no account', async () => {
@@ -607,9 +383,8 @@ describe('reconciliation', () => {
       availableCents: 0,
       pendingCents: 0,
     })
-    // The writer's activity lists it once, paid, with no reader named.
-    const activity = await as(t, s.authorId).query(api.activity.mine, {
-      role: 'writer',
+    // The writer's direct tips list it once, paid, with no reader named.
+    const activity = await as(t, s.authorId).query(api.activity.mineDirect, {
       paginationOpts: { cursor: null, numItems: 20 },
     })
     expect(activity.page).toHaveLength(1)
@@ -775,17 +550,6 @@ describe('reconciliation', () => {
   })
 })
 
-/** Returns the error code, or 'ok' when the call went through. */
-async function outcome(promise: Promise<unknown>) {
-  return promise.then(
-    () => 'ok',
-    (e: unknown) => (e as { data: { code: string } }).data.code
-  )
-}
-
-/** A 64-hex browser key from a number. */
-const keyOf = (n: number) => n.toString(16).padStart(4, '0').repeat(16)
-
 describe('one caller cannot hold up another', () => {
   it('many browsers preparing at once leave a new reader free to tip', async () => {
     const t = newWorld()
@@ -812,6 +576,9 @@ describe('one caller cannot hold up another', () => {
       observerKey: KEY2,
       txHash: 'ee'.repeat(32),
     })
+    // Its check runs (once) and finds nothing; the wallet is still free.
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    await freshPrice(t)
     expect(await outcome(prepare(t, s.articleId, { payer: GUEST }))).toBe('ok')
   })
 
@@ -872,218 +639,5 @@ describe('one caller cannot hold up another', () => {
           })
         )
       ).toBe('ok')
-  })
-})
-
-/** Ledgers close every 5 seconds; the latest ledger closes now. */
-const LATEST = 6_000_500
-const nowSeconds = () => Math.floor(Date.now() / 1000)
-
-/** The raw RPC form of a prepared tip's `Tipped` event. */
-function rawEvent(prepared: PreparedWalletTip, txHash: string): RawRpcEvent {
-  const event = xdr.ContractEvent.fromXdr(eventFor(prepared), 'base64')
-  if (event.body.type !== 'v0') throw new Error('unexpected event body')
-  const body = event.body.v0
-  return {
-    type: 'contract',
-    ledger: LATEST - 10,
-    ledgerClosedAt: new Date((nowSeconds() - 50) * 1000).toISOString(),
-    contractId: CORE,
-    id: rpcEventId(LATEST - 10, 1, 0, 0),
-    operationIndex: 0,
-    transactionIndex: 1,
-    txHash,
-    topic: body.topics.map((topic) => topic.toXdr('base64')),
-    value: body.data.toXdr('base64'),
-    inSuccessfulContractCall: true,
-  }
-}
-
-/** An RPC that answers health and one short events page up to now. */
-function chainWith(events: RawRpcEvent[]) {
-  return fakeRpcFetch((method) => {
-    const window = {
-      latestLedger: LATEST,
-      latestLedgerCloseTime: String(nowSeconds()),
-      oldestLedger: LATEST - 100_000,
-      oldestLedgerCloseTime: '1795000000',
-    }
-    if (method === 'getHealth')
-      return { ...window, status: 'healthy', ledgerRetentionWindow: 120960 }
-    if (method === 'getEvents')
-      return {
-        ...window,
-        events,
-        cursor: rpcEventId(LATEST, 0xfffff, 0xfff, 4294967295),
-      }
-    if (method === 'getTransaction') return { ...window, status: 'NOT_FOUND' }
-    throw new Error(`unexpected RPC ${method}`)
-  })
-}
-
-describe('the tip is found without the page', () => {
-  it('confirms a paid tip by its reference when no hash was recorded', async () => {
-    const t = newWorld()
-    const s = await seed(t)
-    const prepared = await prepare(t, s.articleId)
-    vi.stubGlobal('fetch', chainWith([rawEvent(prepared, HASH2)]))
-    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
-    expect(await receipt(t, prepared)).toMatchObject({
-      status: 'CONFIRMED',
-      uiState: 'confirmed',
-      txHash: HASH2,
-    })
-    expect((await money(t, s)).earnings).toMatchObject({ v2TipCount: 1 })
-  })
-
-  it('ends a tip never sent once every ledger past its expiry was read', async () => {
-    const t = newWorld()
-    const s = await seed(t)
-    const prepared = await prepare(t, s.articleId)
-    vi.stubGlobal('fetch', chainWith([]))
-    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
-    expect(await receipt(t, prepared)).toMatchObject({ status: 'EXPIRED' })
-    expect((await money(t, s)).earnings).toBeNull()
-  })
-
-  it('changes nothing while RPC cannot answer', async () => {
-    const t = newWorld()
-    const s = await seed(t)
-    const prepared = await prepare(t, s.articleId)
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.stubGlobal(
-      'fetch',
-      fakeRpcFetch(() => ({ httpStatus: 503 }))
-    )
-    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
-    expect(await receipt(t, prepared)).toMatchObject({ status: 'PREPARED' })
-  })
-})
-
-describe('the writer’s activity and supporters', () => {
-  const page = (t: T, s: Seeded, cursor: string | null, numItems = 20) =>
-    as(t, s.authorId).query(api.activity.mine, {
-      role: 'writer',
-      paginationOpts: { cursor, numItems },
-    })
-
-  it('unsent prepares never push a paid tip out of the list', async () => {
-    const t = newWorld()
-    const s = await seed(t)
-    const paid = await prepare(t, s.articleId)
-    await sendAndVerify(t, paid, () =>
-      successResponse(HASH, [[eventFor(paid)]])
-    )
-    for (let i = 0; i < 50; i++) {
-      vi.advanceTimersByTime(1_000)
-      await prepare(t, s.articleId, {
-        payer: seedAddress(200 + (i % 9)),
-        key: keyOf(i + 1),
-      })
-    }
-    const listed = await page(t, s, null)
-    expect(listed.page.map((e) => e.txHash)).toEqual([HASH])
-    expect(listed.isDone).toBe(true)
-  })
-
-  it('loads on past fifty paid tips, each once', async () => {
-    const t = newWorld()
-    const s = await seed(t)
-    const hashes = new Set<string>()
-    for (let i = 0; i < 51; i++) {
-      vi.advanceTimersByTime(1_000)
-      // Each verification runs the clock past the tip's expiry: keep the
-      // price fresh.
-      await t.run(async (ctx) => {
-        for (const row of await ctx.db.query('xlmPriceCache').collect())
-          await ctx.db.patch(row._id, { fetchedAt: Date.now() })
-      })
-      const key = keyOf(i + 1)
-      const p = await prepare(t, s.articleId, {
-        payer: seedAddress(100 + (i % 20)),
-        key,
-      })
-      const hash = keyOf(0xf000 + i)
-      hashes.add(hash)
-      vi.stubGlobal(
-        'fetch',
-        fakeRpcFetch(() => successResponse(hash, [[eventFor(p)]]))
-      )
-      await t.mutation(api.walletTips.recordSubmitted, {
-        submissionId: p.submissionId,
-        observerKey: key,
-        txHash: hash,
-      })
-      await t.finishAllScheduledFunctions(() => vi.runAllTimers())
-    }
-    const seen: string[] = []
-    let cursor: string | null = null
-    for (let n = 0; n < 10; n++) {
-      const next: Awaited<ReturnType<typeof page>> = await page(t, s, cursor)
-      seen.push(...next.page.map((e) => e.txHash ?? ''))
-      if (next.isDone) break
-      cursor = next.continueCursor
-    }
-    expect(seen).toHaveLength(51)
-    expect(new Set(seen)).toEqual(hashes)
-  })
-
-  it('counts two wallets on one line as two supporters', async () => {
-    const t = newWorld()
-    const s = await seed(t)
-    const a = await prepare(t, s.articleId, { line: true })
-    await sendAndVerify(t, a, () => successResponse(HASH, [[eventFor(a)]]))
-    const b = await prepare(t, s.articleId, {
-      line: true,
-      payer: GUEST2,
-      key: KEY2,
-    })
-    vi.stubGlobal(
-      'fetch',
-      fakeRpcFetch(() => successResponse(HASH2, [[eventFor(b)]]))
-    )
-    await t.mutation(api.walletTips.recordSubmitted, {
-      submissionId: b.submissionId,
-      observerKey: KEY2,
-      txHash: HASH2,
-    })
-    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
-    const stats = await as(t, s.authorId).query(
-      api.highlightTips.getOwnArticlePassageStats,
-      { articleId: s.articleId, window: 'all', asOfHour: 0 }
-    )
-    expect(stats!.totalTips).toBe(2)
-    expect(stats!.uniqueTippers).toBe(2)
-  })
-
-  it('lists a signed-in reader’s verified direct tip with both switches off', async () => {
-    const t = newWorld()
-    const s = await seed(t)
-    await t.run((ctx) =>
-      ctx.db.patch(s.readerId, { stellarAddress: GUEST2, ...VERIFIED })
-    )
-    vi.stubEnv('WALLET_TIPS_ENABLED', 'false')
-    const prepared = await t.run((ctx) =>
-      prepareTips(ctx, {
-        userId: s.readerId,
-        requestId: 'signed-in-direct',
-        mode: 'direct',
-        items: [{ articleId: s.articleId, amountCents: 100, highlight: null }],
-        now: Date.now(),
-      })
-    )
-    const linked = await t.run((ctx) =>
-      applyStoredTippedEvent(ctx, {
-        contractId: CORE,
-        txHash: HASH,
-        ledger: 6_000_000,
-        eventId: '0006000000-0000000001',
-        event: storedEvent(prepared as unknown as PreparedWalletTip),
-        now: Date.now(),
-      })
-    )
-    expect(linked).toBe('linked')
-    const listed = await page(t, s, null)
-    expect(listed.page.map((e) => e.txHash)).toEqual([HASH])
   })
 })

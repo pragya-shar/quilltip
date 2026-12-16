@@ -88,7 +88,7 @@ summary.unpricedTipCount = 0
 summary.updating = false
 summary.v2TipCount = 0
 summary.writerShareStroops = "0"
-writer.continueCursor = "w1:1796212800001:<tabReceipts>"
+writer.continueCursor = "_end_cursor"
 writer.isDone = true
 writer.page.0.amountCents = 20
 writer.page.0.article.authorUsername = "writer"
@@ -114,6 +114,8 @@ writer.page.0.state = "accepted"
 writer.page.0.txHash = null
 writer.page.0.unpaidCents = 20
 writer.page.0.unpaidNetCents = 19.5
+writer.pageStatus = null
+writer.splitCursor = null
 # half of it paid
 logged removed
 logged.0.0 = "error"

@@ -63,6 +63,16 @@ crons.interval(
   internal.chain.submissions.recheckPending
 )
 
+// Tip from wallet: one sweep a minute for every open wallet tip. It finds
+// paid ones by client_ref, ends unsent ones once the network's ledgers pass
+// their maxTime, and deletes them; it backs off while RPC fails.
+crons.interval(
+  'sweep wallet tips',
+  { minutes: 1 },
+  internal.walletTipSweep.run,
+  {}
+)
+
 // Payments v2: index contract events (section 6.5). Does nothing until the
 // contract IDs and INDEXER_START_LEDGER are set; runs under the indexer lease.
 crons.interval(

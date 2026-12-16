@@ -786,7 +786,7 @@ export async function resolveWithoutTransaction(
     /**
      * Close time (Unix seconds) of the last ledger a direct RPC read of the
      * record's Core events covered, with none of its client_refs found
-     * there (`walletTips.reconcile`). It proves expiry as the indexer's
+     * there (the wallet tip sweep). It proves expiry as the indexer's
      * coverage does.
      */
     scannedThrough?: number
