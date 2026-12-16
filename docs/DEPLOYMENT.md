@@ -12,14 +12,17 @@ Convex deployment `tacit-salmon-216` on Stellar testnet.
 
 1. Land each change on `main` by pull request. The checks `Required` and
    `PR Hygiene Required` must pass.
-2. Tag the tested commit.
+2. Merge. Vercel builds production from `main`; do not redeploy it by hand.
 3. If the release changes Convex functions or schema, push them to
-   `tacit-salmon-216` from a clean checkout at that commit before the frontend
-   needs them, with the [backend release push](#convex). Read only its
-   summary.
-4. Merge. Vercel builds production from `main`; do not redeploy it by hand.
-5. Check that `GET /api/health` on `https://www.quilltip.me` names the
+   `tacit-salmon-216` from a clean checkout of the merged commit with the
+   [backend release push](#convex). Read only its summary.
+4. Check that `GET /api/health` on `https://www.quilltip.me` names the
    commit, `tacit-salmon-216` and `TESTNET`.
+
+The site and the backend do not change at the same moment, and open tabs keep
+the earlier site for longer. Change a public function in two releases: add the
+new shape first, and remove the old one in a later release. To undo a release,
+revert the commit on `main` and release again.
 
 ## Frontend
 
@@ -31,6 +34,22 @@ connected deployment; inspect the resulting deployment and real app flow.
 `GET /api/health` reports the build commit, deployment environment, Stellar
 network, and Convex reachability. It returns 200 when the backend answers and 503
 otherwise. Use it to confirm which commit a deployment serves.
+
+### Daily production check
+
+[production-check.yml](../.github/workflows/production-check.yml) runs once a
+day and on demand from `main`. It reads public data only and needs no secret.
+It fails when:
+
+- `GET /api/health` is not production on testnet with the backend
+  `tacit-salmon-216`, or does not name the head of `main` more than 30 minutes
+  after that commit; or
+- the instance or code entry of the Core, Tab or NFT contract expires within 21
+  days. The routine extension acts below 30 days, so it comes first. The contract ids come from the
+  [deployment record](contracts/v3-testnet-deployment.md), so update that record
+  when the site moves to another contract.
+
+Run it locally with `bun --no-env-file scripts/production-check/run.ts`.
 
 ### Previews
 
@@ -147,12 +166,12 @@ file storage (`<CONVEX_CLOUD_URL>/api/storage/…`) and the listed hosts in
 `lib/security/imageSources.ts`. The frontend reads that origin from
 `NEXT_PUBLIC_CONVEX_URL`, so the two must name the same deployment origin; a
 custom domain on one side hides every uploaded image. Run the image-host check
-against the release's backend. For a live release, use the
+against the release's backend. Use the
 [approved read setup](operations/chain-runbook.md#read-only-operations-on-the-live-deployment)
 and save the report to a new private file:
 
 ```bash
-CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=tacit-salmon-216 \
   QUILLTIP_LIVE_OUTPUT=/absolute/private/release-image-hosts.json \
   bun scripts/live-read.ts run articleImageHosts:countImageHosts
 ```

@@ -114,7 +114,7 @@ A mainnet release needs no contract redesign. It does need the following:
 
 ## 8.6 Removal after cutover
 
-One release after cutover ([section 6.9](06-app-integration.md#69-migration-cutover-and-rollback)), once v2 is verified on testnet, remove the following. The cutover runbook (`docs/operations/payments-v2-cutover.md`, sections 5 stage 8 and 8) sets the order.
+One release after cutover ([section 6.9](06-app-integration.md#69-migration-cutover-and-rollback)), once v2 is verified on testnet, remove the following.
 
 - **Contracts:** `contracts/tipping/` (the whole crate), its CI step and its `test:contracts` part. The v1 `contracts/article-nft` code is already replaced in place.
 - **Convex:** the functions listed in [section 6.3](06-app-integration.md#63-convex-functions), after the client that calls them is removed and deployed.

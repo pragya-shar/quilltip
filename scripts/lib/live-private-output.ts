@@ -16,7 +16,7 @@ import {
   OperatorOutputFailure,
   type CapturedCommand,
 } from './live-operator-output'
-import { systemBinary } from './live-window-build'
+import { systemBinary } from './live-build'
 
 export const LIVE_PRIVATE_OUTPUT_ENV = 'QUILLTIP_LIVE_OUTPUT'
 
@@ -24,13 +24,6 @@ export const LIVE_PRIVATE_OUTPUT_ENV = 'QUILLTIP_LIVE_OUTPUT'
 const REQUIRES_DESTINATION = new Set([
   'auth:planEmailKeys',
   'chain/tabReconcile:run',
-  'chain/tabReconcile:runApply',
-  'legacyTipCleanup:run',
-  'chain/backfill:setContractVersionV1',
-  'chain/indexer:ingestBackfill',
-  'chain/tabClaims:seedClaimRecords',
-  'chain/tabClaims:recomputeCollected',
-  'earningsTotalsBackfill:dryRun',
 ])
 
 export type PrivateArtifact = {
@@ -50,7 +43,7 @@ type Destination = {
 function outputError(file: string | undefined) {
   return operatorError([
     operatorRefusal(
-      'LIVE_WINDOW_OPERATION',
+      'LIVE_READ_OPERATION',
       'A private output destination is required. Give an unused absolute path outside a Git checkout, in a folder you own with mode 0700.',
       ...(file === undefined ? [] : [maskedField('path', file)])
     ),
@@ -191,7 +184,7 @@ export function privateDestination(
   if (count) {
     throw operatorError([
       operatorRefusal(
-        'LIVE_WINDOW_OPERATION',
+        'LIVE_READ_OPERATION',
         'Remove the leftover private staging directories before running again.',
         { class: 'staging-directory', count }
       ),
@@ -294,8 +287,7 @@ export function reportPrivateArtifact(artifact: PrivateArtifact) {
 
 async function runPrivate(
   destination: Destination,
-  run: (stagedFile: string) => CapturedCommand | Promise<CapturedCommand>,
-  source: 'archive' | 'stdout',
+  run: () => CapturedCommand | Promise<CapturedCommand>,
   { signal, reportReady }: PrivateRun
 ): Promise<PrivateResult> {
   const { file } = destination
@@ -364,17 +356,15 @@ async function runPrivate(
     await checkOperatorInterrupt(signal)
     local('check')
     await checkOperatorInterrupt(signal)
-    const command = await run(path.join(directory, 'result.zip'))
+    const command = await run()
     await checkOperatorInterrupt(signal)
     if (command.status !== 0 || command.captureFailed) return { command }
     let artifact: PrivateArtifact | undefined
     try {
       verifyParent(destination, parentFd)
       await checkOperatorInterrupt(signal)
-      if (source === 'stdout') {
-        local('write', { input: command.stdout })
-        await checkOperatorInterrupt(signal)
-      }
+      local('write', { input: command.stdout })
+      await checkOperatorInterrupt(signal)
       const inspected = await captureOperatorChild(commandFor('inspect'), {
         signal,
         descriptors: descriptors(),
@@ -414,24 +404,14 @@ async function runPrivate(
   }
 }
 
-export function runWithPrivateArchive(
-  destination: Destination,
-  run: (file: string) => CapturedCommand | Promise<CapturedCommand>,
-  options: PrivateRun = {}
-) {
-  return operatorAsyncBoundary('LIVE_WINDOW_OPERATION', () =>
-    runPrivate(destination, run, 'archive', options)
-  )
-}
-
 /** Keep only a successful function's captured stdout, under a new name. */
 export function runWithPrivateResult(
   destination: Destination | null,
   run: () => CapturedCommand | Promise<CapturedCommand>,
   options: PrivateRun = {}
 ): Promise<PrivateResult> {
-  return operatorAsyncBoundary('LIVE_WINDOW_OPERATION', async () => {
-    if (destination) return runPrivate(destination, run, 'stdout', options)
+  return operatorAsyncBoundary('LIVE_READ_OPERATION', async () => {
+    if (destination) return runPrivate(destination, run, options)
     await checkOperatorInterrupt(options.signal)
     const command = await run()
     await checkOperatorInterrupt(options.signal)

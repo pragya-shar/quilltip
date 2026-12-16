@@ -124,8 +124,7 @@ controls:
    that name for the run and every Convex target is that deployment. No value
    opens another live deployment, and operational runs refuse the variable.
    Use it only through `bun run deploy:backend`
-   ([deployment](DEPLOYMENT.md#convex)). The maintenance-window tool,
-   `bun scripts/live-window.ts`, is retired.
+   ([deployment](DEPLOYMENT.md#convex)).
 
 The guard reads these Stellar variables:
 
@@ -280,8 +279,7 @@ moves: the network's native XLM asset contract, committed per network
 (`lib/payments/tokenSetting.ts`). `NEXT_PUBLIC_TOKEN_CONTRACT_ID` overrides
 it only for a Tab that moves another token; set, it must be a contract id
 (the build stops otherwise) and equal the backend's `TOKEN_CONTRACT_ID`, or
-every balance tip is refused before it is signed. The cutover order is in
-[payments-v2-cutover.md](operations/payments-v2-cutover.md).
+every balance tip is refused before it is signed.
 
 Every function that reads the chain calls `assertBackendTestnet()` first. The
 `recheck pending chain submissions` cron (2 minutes) and the

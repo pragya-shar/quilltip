@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -8,7 +9,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   EXTRA_PRODUCTION_DEPLOYMENTS_ENV,
   LIVE_BACKEND_APPROVAL_ENV,
-  LIVE_WINDOW_APPROVAL_ENV,
   NETWORK_GUARD_OPT_IN_ENV,
   NetworkGuardError,
 } from '../../convex/lib/networkGuard'
@@ -27,12 +27,7 @@ import {
   resumeLabel,
   type LiveReadFacts,
 } from '../lib/live-read'
-import {
-  LIVE_WINDOW_FUNCTION_SHAPES,
-  isReconcileResume,
-  isStellarAccountAddress,
-  sha256File,
-} from '../lib/live-window'
+import { isReconcileResume, isStellarAccountAddress } from '../lib/live-args'
 import { assertScriptTestnetOnly } from '../lib/network-guard'
 import { runLiveReadCli } from '../live-read'
 import { LIVE_PRIVATE_OUTPUT_ENV } from '../lib/live-private-output'
@@ -362,13 +357,13 @@ describe('read-only path: every runbook command', () => {
     // Chain runbook, "Stale settlement reserves", step 2 (daily).
     [tabRun(`{"reader":"${READER}"}`), `{"reader":"${READER}"}`],
     [tabRun(`{ "reader" : "${READER_2}" }`), `{"reader":"${READER_2}"}`],
-    // Cutover stage 1 and stage 3 check.
+    // The chain configuration check.
     [['chain/config:getChainConfig'], '{}'],
     [['chain/config:getChainConfig', '{}'], '{}'],
-    // Cutover stage 5A and section 9.
+    // Chain runbook, "Maintenance schedule".
     [['earningsTotalsBackfill:progress'], '{}'],
     [['earningsTotalsBackfill:progress', ' {} '], '{}'],
-    // Cutover stage 1, step 4.
+    // Deployment guide, "Convex".
     [['articleImageHosts:countImageHosts'], '{}'],
     [['articleImageHosts:countImageHosts', '{}'], '{}'],
     [['unpublishedRows:countUnpublishedArticleRows'], '{}'],
@@ -412,11 +407,6 @@ describe('read-only path: every runbook command', () => {
       'userFieldLimits:countUserCopiesOverLimit',
       'chain/tabReconcile:countAccountContracts',
     ])
-    for (const name of LIVE_READ_FUNCTION_NAMES.filter((fn) =>
-      fn.startsWith('userFieldLimits:')
-    )) {
-      expect(Object.hasOwn(LIVE_WINDOW_FUNCTION_SHAPES, name)).toBe(false)
-    }
   })
 
   it.each([
@@ -435,7 +425,7 @@ describe('read-only path: every runbook command', () => {
       'auth:planEmailKeys',
       '{"paginationOpts":{"numItems":10,"cursor":null},"apply":true}',
     ],
-    // The step is a window operation, and look-alike names.
+    // The step itself, and look-alike names.
     ['auth:applyEmailKey', '{"accountId":"k57a1b2c3d4e5f6g7h8j9k0m1n2p3q4r"}'],
     ['auth:planemailkeys', undefined],
     ['auth:planEmailNormalization', undefined],
@@ -593,25 +583,6 @@ describe('read-only path: approvals, targets and network', () => {
     ).toEqual(['LIVE_BACKEND_NOT_APPROVED', 'LIVE_READ_INVALID'])
     expect(readCodes(null, { [LIVE_BACKEND_APPROVAL_ENV]: '' })).toEqual([
       'LIVE_BACKEND_NOT_APPROVED',
-      'LIVE_READ_INVALID',
-    ])
-  })
-
-  it('refuses while the window approval is set, with or without the operational one', () => {
-    const window = `${LIVE}@${HEAD}@2026-12-20T08:00Z+3h`
-    expect(
-      readCodes(tabRun(`{"reader":"${READER}"}`), {
-        [LIVE_WINDOW_APPROVAL_ENV]: window,
-      })
-    ).toEqual(['LIVE_WINDOW_NOT_FOR_TOOL'])
-    expect(
-      readCodes(tabRun(`{"reader":"${READER}"}`), {
-        [LIVE_WINDOW_APPROVAL_ENV]: window,
-        [LIVE_BACKEND_APPROVAL_ENV]: undefined,
-      })
-    ).toEqual([
-      'LIVE_BACKEND_NOT_APPROVED',
-      'LIVE_WINDOW_NOT_FOR_TOOL',
       'LIVE_READ_INVALID',
     ])
   })
@@ -836,8 +807,8 @@ describe('read-only CLI', () => {
         build: (commit) => {
           built.push(`build ${commit}`)
           if (options.buildFails) {
-            throw new NetworkGuardError('live window build', [
-              { code: 'LIVE_WINDOW_BUILD', message: 'cannot build' },
+            throw new NetworkGuardError('live read build', [
+              { code: 'LIVE_READ_BUILD', message: 'cannot build' },
             ])
           }
           return { tree: 'f'.repeat(40) }
@@ -851,8 +822,8 @@ describe('read-only CLI', () => {
         },
         log: (entry) => {
           if (options.logFails) {
-            throw new NetworkGuardError('live window log', [
-              { code: 'LIVE_WINDOW_LOG', message: 'cannot write' },
+            throw new NetworkGuardError('live read log', [
+              { code: 'LIVE_READ_LOG', message: 'cannot write' },
             ])
           }
           logged.push(entry)
@@ -866,7 +837,7 @@ describe('read-only CLI', () => {
               {
                 code: 'LIVE_LOCK_BUSY',
                 message:
-                  'Another live run holds it: live-window convex-run chain/indexer:redispatch, pid 4242 on host-a (user op) since 2026-12-20T08:59:00.000Z.',
+                  'Another live run holds it: live-read chain/config:getChainConfig, pid 4242 on host-a (user op) since 2026-12-20T08:59:00.000Z.',
               },
             ])
           }
@@ -883,9 +854,7 @@ describe('read-only CLI', () => {
           return {
             holder,
             replaced:
-              options.lock === 'takeover'
-                ? { ...holder, tool: 'live-window' as const, pid: 4242 }
-                : null,
+              options.lock === 'takeover' ? { ...holder, pid: 4242 } : null,
             release: () => {
               locked.push('release')
             },
@@ -963,7 +932,7 @@ describe('read-only CLI', () => {
       extension: '.json',
       basenameLength: path.basename(file).length,
       bytes: Buffer.byteLength(stdout),
-      sha256: sha256File(file),
+      sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex'),
     }
     expect(result.logged.at(-1)).toMatchObject({
       exitCode: 0,
@@ -1644,25 +1613,6 @@ describe('read-only path: the listed functions in the Convex source', () => {
       expect(helper, name).toBeDefined()
       expect(leftover(helper ?? '', [/\bctx\.db\.query\(/g]), name).toEqual([])
     }
-  })
-
-  it('the window apply shape matches the function arguments', () => {
-    const run = convexExport('chain/tabReconcile:run')
-    const shape = LIVE_WINDOW_FUNCTION_SHAPES['chain/tabReconcile:run']!
-    for (const name of Object.keys(shape.args)) {
-      expect(run.args).toContain(name)
-    }
-    expect(Object.keys(shape.args)).toEqual(['reader', 'apply', 'note'])
-    const runApply = convexExport('chain/tabReconcile:runApply')
-    const applyShape =
-      LIVE_WINDOW_FUNCTION_SHAPES['chain/tabReconcile:runApply']!
-    expect(Object.keys(applyShape.args)).toEqual(['reader', 'note'])
-    for (const name of Object.keys(applyShape.args))
-      expect(runApply.args).toContain(name)
-    // It applies: run with apply true, and its continuation the same.
-    expect(runApply.body).toMatch(
-      /ctx\.runAction\(\s*internal\.chain\.tabReconcile\.run,\s*\{\s*\.\.\.(?:args|rest),\s*apply: true,?\s*\}/
-    )
   })
 
   it('no read-only entry is a mutation, and each records why it writes nothing', () => {

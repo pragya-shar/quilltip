@@ -25,7 +25,7 @@ const row = (
   sharesKey,
 })
 
-// Ids in the shape the window tool accepts for auth:applyEmailKey.
+// Ids in the shape of a Convex document id.
 const ID_A = 'k57a1b2c3d4e5f6g7h8j9k0m1n2p3q4r'
 const ID_B = 'j97b2c3d4e5f6g7h8j9k0m1n2p3q4r5s'
 
@@ -87,7 +87,7 @@ describe('email key dry run summary', () => {
   })
 
   it('lists generated account ids in the shape Convex gives them', () => {
-    // Ids of lower-case letters and digits, the window tool's rule for a
+    // Ids of lower-case letters and digits, the helper's rule for a
     // Convex document id. (convex-test ids end in the table name and are
     // not in this shape.)
     const alphabet = '0123456789abcdefghjkmnpqrstvwxyz'

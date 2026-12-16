@@ -1,9 +1,8 @@
 /**
  * Browser storage that the v1 tip dialogs wrote and nothing reads any more:
  * the sign-in tip intent, the signed v1 transactions kept for re-registration,
- * and the cached price hint. After the cutover drain none of these can create
- * a payment (docs/operations/payments-v2-cutover.md, stage 5), so they are
- * removed the next time a tip button renders.
+ * and the cached price hint. None of these can create a payment any
+ * more, so they are removed the next time a tip button renders.
  */
 const LEGACY_KEYS = [
   'quilltip:pendingTipIntent',
