@@ -12,7 +12,9 @@
  * The server's check of a sent tip is held until the spec verifies it:
  * `localStorage['fixture.walletTip.verified'] = '1'` (kept across a
  * reload, as the server's own record is). Until then the receipt reads
- * `checking`.
+ * `checking`. The emulated server keeps every tip, by id, in local
+ * storage, so tabs share it as they share the real server; the page keeps
+ * its own open tip in the tab's session storage, as the live page does.
  */
 import type { ConvexReactClient } from 'convex/react'
 import type {
@@ -36,7 +38,7 @@ declare global {
 
 const ADDRESS = 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSWXYZ'
 const VERIFIED = 'fixture.walletTip.verified'
-const SUBMISSION = 'fixture.walletTip.submission'
+const SUBMISSION = 'fixture.walletTip.submission.'
 const params = new URLSearchParams(location.search)
 let connected = params.get('wallet') === 'connected' ? ADDRESS : null
 
@@ -58,7 +60,7 @@ const hex = (bytes: number) =>
   ).join('')
 
 function receiptOf(submissionId: string): WalletTipReceiptView | null {
-  const sub = localStorage.getItem(SUBMISSION)
+  const sub = localStorage.getItem(SUBMISSION + submissionId)
   if (!sub) return null
   const { id, txHash, amountCents, line, declined } = JSON.parse(sub) as {
     id: string
@@ -114,7 +116,7 @@ const services: WalletTipServices = {
     const id = `sub-${input.requestId}`
     const keep = (txHash: string | null, declined = false) =>
       localStorage.setItem(
-        SUBMISSION,
+        SUBMISSION + id,
         JSON.stringify({
           id,
           txHash,
@@ -124,7 +126,7 @@ const services: WalletTipServices = {
         })
       )
     keep(null)
-    input.onPrepared(id, Math.floor(Date.now() / 1000) + 300)
+    input.onPrepared(id, Math.floor(Date.now() / 1000) + 300, Date.now())
     input.onSigning()
     window.__walletTip.approvals++
     await pause(400)
@@ -156,7 +158,7 @@ const services: WalletTipServices = {
   newObserverKey: () => hex(32),
   newRequestId: () => `r${hex(8)}`,
   now: () => Date.now(),
-  store: () => localStorage,
+  store: () => sessionStorage,
 }
 
 export async function loadWalletTipServices(

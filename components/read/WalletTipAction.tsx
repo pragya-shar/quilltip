@@ -31,7 +31,7 @@ const AMOUNT = { cents: 100, display: '$1' }
 /**
  * "Tip $1 from wallet", beside the balance tip: one press opens the wallet
  * tip sheet, which asks the wallet at once when one is connected. It reads
- * only this browser's open wallet tip, so no wallet code loads before the
+ * only this tab's open wallet tip, so no wallet code loads before the
  * press. TipBar loads it after the page, in a row kept for it. While that
  * tip is being checked the action says so and opens it again instead of
  * starting another.
@@ -54,7 +54,7 @@ export function WalletTipAction({
     () => pendingSnapshot(),
     () => ''
   )
-  // Redrawn when the kept tip lets the browser go.
+  // Redrawn when the kept tip lets the tab go.
   const [now, setNow] = useState(() => Date.now())
   const kept = useMemo(() => (stored ? readPending() : null), [stored])
   const open = holdsBrowser(kept, now) ? kept : null
@@ -68,7 +68,7 @@ export function WalletTipAction({
     return () => clearTimeout(timer)
   }, [kept])
 
-  // The open tip's receipt, read with this browser's observer key.
+  // The open tip's receipt, read with this tab's observer key.
   const receipt = useQuery(
     api.walletTips.receipt,
     open
@@ -79,7 +79,12 @@ export function WalletTipAction({
       : 'skip'
   ) as WalletTipReceiptView | null | undefined
   useEffect(() => {
-    if (!open || !receipt) return
+    if (!open || receipt === undefined) return
+    // Deleted by the server once no ledger could take it: nothing was sent.
+    if (receipt === null) {
+      clearPending(open.requestId)
+      return
+    }
     const phase = receiptPhase(receipt, open.txHash !== null)
     if (!isFinal(phase.phase)) return
     if (phase.phase === 'sent')

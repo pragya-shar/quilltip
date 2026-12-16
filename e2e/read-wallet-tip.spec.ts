@@ -170,7 +170,7 @@ test('a declined approval sends nothing and says so', async ({ page }) => {
   // Nothing is kept: the next press starts a new tip.
   await expect(action(page)).toHaveAttribute('data-wallet-tip-action', 'idle')
   expect(
-    await page.evaluate(() => localStorage.getItem('quilltip.walletTip.v1'))
+    await page.evaluate(() => sessionStorage.getItem('quilltip.walletTip.v1'))
   ).toBeNull()
 })
 
@@ -195,6 +195,27 @@ test('a reload before the check ends keeps the tip and never sends another', asy
   await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
   await tap(page, sheet(page).getByRole('button', { name: 'Done' }))
   await expect(action(page)).toHaveText('Tip $1 from wallet')
+})
+
+test('a second tab is not held by the first tab’s open tip', async ({
+  page,
+  context,
+}) => {
+  await open(page, '&wallet=connected')
+  await tap(page, action(page))
+  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
+
+  const second = await context.newPage()
+  await open(second, '&wallet=connected')
+  await expect(action(second)).toHaveText('Tip $1 from wallet')
+  await tap(second, action(second))
+  await expect(sheet(second)).toHaveAttribute('data-wallet-tip', 'sending')
+  expect((await wallet(second)).approvals).toBe(1)
+
+  // The first tab still follows its own tip to its end.
+  await verify(page)
+  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
+  await expect(sheet(second)).toHaveAttribute('data-wallet-tip', 'sent')
 })
 
 test('a chosen line: the sheet tips that line, and the line is marked once sent', async ({

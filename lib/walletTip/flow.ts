@@ -9,22 +9,26 @@
  *   wallet, and the tip follows the connection with no second press.
  * - "Sent" only from the server's verified receipt (`confirmed`). A hash
  *   from the network is Sending, never Sent.
- * - The tip is kept in local storage from before the server prepares it
- *   until its end is shown, so the wallet's return, a slow index and a
- *   reload all come back to the same tip. While it is open, a press shows
- *   it again instead of starting another.
+ * - The tip is kept in the tab's session storage from before the server
+ *   prepares it until its end is shown, so the wallet's return, a slow
+ *   index and a reload of the tab all come back to the same tip. While it
+ *   is open, a press in that tab shows it again instead of starting
+ *   another; another tab starts its own.
  * - A declined or closed wallet spends nothing and says so.
- * - The kept tip lets the browser go by itself once the tip can no longer
- *   land (`releaseAt`), so a reload during the wallet's prompt, or a server
- *   that never learns the outcome, cannot block it.
+ * - The kept tip lets the tab go by itself once the tip can no longer land
+ *   (`releaseAt`, the server's `maxTime` on the server's clock), so a
+ *   reload during the wallet's prompt, or a server that never learns the
+ *   outcome, cannot block it.
+ * - A receipt that goes away after it was read was deleted by the server
+ *   as unsent: nothing was sent.
  * - A sent hash the server has not got is recorded again.
  */
 import {
-  browserObserverKey,
   clearPending,
   holdsBrowser,
   readPending,
   releaseAt,
+  tabObserverKey,
   writePending,
   type PendingWalletTip,
 } from './pending'
@@ -150,8 +154,15 @@ export function walletTipRun(
     if (!submissionId) return
     unfollow()
     let recorded = false
+    let seen = false
     unwatch = services.watch(submissionId, pending.observerKey, (receipt) => {
-      if (stopped || !receipt) return
+      if (stopped) return
+      if (!receipt) {
+        // The server deletes a tip only once no ledger can take it.
+        if (seen) end(pending, { phase: 'not-sent', message: WORDS.notSent })
+        return
+      }
+      seen = true
       const kept = readPending(store())
       const hash = kept?.requestId === pending.requestId ? kept.txHash : null
       // Sent, but the server has no hash (its record call failed, or the
@@ -181,11 +192,12 @@ export function walletTipRun(
     busy = true
     let pending: PendingWalletTip = {
       requestId: services.newRequestId(),
-      observerKey: browserObserverKey(services.newObserverKey, store()),
+      observerKey: tabObserverKey(services.newObserverKey, store()),
       articleId: request.articleId,
       submissionId: null,
       txHash: null,
       maxTime: null,
+      clockOffsetMs: 0,
       line: request.line,
       amountCents: request.amountCents,
       startedAt: services.now(),
@@ -203,7 +215,12 @@ export function walletTipRun(
         requestId: pending.requestId,
         observerKey: pending.observerKey,
         address,
-        onPrepared: (submissionId, maxTime) => keep({ submissionId, maxTime }),
+        onPrepared: (submissionId, maxTime, serverNow) =>
+          keep({
+            submissionId,
+            maxTime,
+            clockOffsetMs: serverNow - services.now(),
+          }),
         onSigning: () => say({ phase: 'approve' }),
         onSent: (txHash) => {
           keep({ txHash })
