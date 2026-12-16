@@ -41,6 +41,7 @@ import { session, useSession } from './session'
 // the account opens, the bar shows "Sending $1" with the wait's words
 // and the line its band; on `ready` the bar sends the tip once through
 // its own controller and the line floods on acceptance.
+//   ?amount=most  the bar starts on the largest amount (with data=worst)
 //   ?acceptMs=  the fixture server's time to accept a tip (default 450)
 //   ?timing=1   shows the first tip's timing marks on the page (for a
 //               walk on a phone, where no script can read them)
@@ -136,7 +137,9 @@ function Article() {
   const [fresh, setFresh] = useState<number | null>(null)
   const [sending, setSending] = useState<number | null>(null)
   const [phase, setPhase] = useState<TipControlPhase>({ phase: 'idle' })
-  const [amount, setAmount] = useState<MoneyValue>(ONE)
+  const [amount, setAmount] = useState<MoneyValue>(
+    params.get('amount') === 'most' ? AMOUNTS[0]! : ONE
+  )
   const [peek, setPeek] = useState<Peek>(null)
   const [firstSending, setFirstSending] = useState<number | null>(null)
   /** "$1 was not sent.", said once in the alert region when a first tip
@@ -326,9 +329,7 @@ function Article() {
           busy: true,
           detail: first.detail,
         }
-      : first.phase === 'handed' &&
-          first.detail &&
-          (phase.phase === 'holding' || phase.phase === 'sending')
+      : first.phase === 'handed' && first.detail && phase.phase === 'sending'
         ? // As the tip bar does: the wait keeps its words until Sent.
           {
             phase: 'other',
@@ -438,7 +439,6 @@ function Article() {
           }
           onTip={press}
           onAddMoney={() => sheetStack.open('add-money', { need: amount })}
-          onNotNow={() => setPhase({ phase: 'idle' })}
           recipient={WRITER}
           target={chosen === null ? 'article' : 'passage'}
         />

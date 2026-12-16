@@ -39,6 +39,10 @@
     line-height: var(--qt-lh-ui);
     overflow-wrap: anywhere;
   }
+  /* A line mounted empty, to be said when it fills, takes no gap. */
+  .qt-add__body:empty {
+    position: absolute;
+  }
   .qt-add__consent {
     font-weight: var(--qt-weight-ui-strong);
   }

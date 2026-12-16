@@ -85,7 +85,12 @@ vi.mock('@/shell/firstTipBar', () => ({
   },
 }))
 vi.mock('@/components/read/firstTipParts', () => ({
-  pressedOn: () => {},
+  openPress: (
+    bar: typeof import('@/shell/firstTipBar'),
+    intent: Parameters<typeof bar.openFirstTip>[0],
+    _passage: unknown,
+    articleTitle: string
+  ) => bar.openFirstTip(intent, { anchor: null, articleTitle }),
   barParts: () => ({
     line: (shown: unknown) => shown,
     sending: () => null,
@@ -117,7 +122,7 @@ vi.mock('@/components/read/liveTipLoader', async () => {
           queued: false,
           missed: false,
           unavailable: null,
-          signedOut: { amount: money(100) },
+          signedOut: { amount: money(100), amounts: [money(100)] },
           target: null,
         } as never,
         balance: { status: 'ready', limits: null } as never,
@@ -128,6 +133,7 @@ vi.mock('@/components/read/liveTipLoader', async () => {
         outcome: null,
         keyHold: 'yes',
         keyCause: null,
+        ways: heldWays,
       })
       return () => onLive(null)
     }, [onLive])
@@ -138,6 +144,7 @@ vi.mock('@/components/read/liveTipLoader', async () => {
 
 import { WriterDock } from '@/components/writer/WriterDock'
 import { dockArticle, toWriterPage } from '@/components/writer/writerModel'
+import { heldWays } from '../../components/read/heldWays'
 
 const page = toWriterPage({
   userId: 'user-noor' as never,

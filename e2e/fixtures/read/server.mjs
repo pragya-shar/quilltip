@@ -37,7 +37,8 @@ const result = await Bun.build({
     'process.env.NEXT_PUBLIC_FIRST_TIP':
       process.env.READ_FIXTURE_FIRST_TIP === '1' ? '"passkey"' : '""',
     // READ_FIXTURE_WALLET_TIP=1: the article built with Tip from wallet on
-    // (the wallet tip suite); off for every other suite.
+    // (the wallet tip and newcomer-article suites); off for every other
+    // suite.
     'process.env.NEXT_PUBLIC_WALLET_TIP':
       process.env.READ_FIXTURE_WALLET_TIP === '1' ? '"on"' : '""',
     'process.env': '{}',

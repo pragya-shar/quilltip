@@ -12,7 +12,7 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
-vi.mock('@/components/read/sheets/receipt.css', () => ({}))
+vi.mock('@/components/read/dockReceipt.css', () => ({}))
 vi.mock('@/components/payments/supporter.css', () => ({}))
 vi.mock('convex/react', () => ({ useMutation: () => vi.fn() }))
 vi.mock('@/shell/Dock', async () => {
@@ -31,9 +31,12 @@ const reading = vi.hoisted(() => ({
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
-import { TipBar } from '@/components/read/TipBar'
-import { RECEIPT_SHEET } from '@/components/read/receipt'
-import { preloadSheet } from '@/shell/sheets/loadSheet'
+import {
+  SENT_HOLD_MS,
+  SENT_IN_PLACE_MS,
+  TipBar,
+} from '@/components/read/TipBar'
+import { loadReceipt } from '@/components/read/receiptLoader'
 import { paymentsStore } from '@/lib/payments/store'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
@@ -41,6 +44,7 @@ import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
 import { tipOutcome } from '@/components/read/tipOutcome'
 import { earlierWords } from '@/components/read/earlierWords'
+import { heldWays } from '@/components/read/heldWays'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -103,6 +107,7 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
   keyHold: 'unknown',
   keyCause: null,
+  ways: heldWays,
   earlier: earlierWords,
 })
 
@@ -200,8 +205,10 @@ describe('the bar keeps the line its tip is in flight for', () => {
     })
     render({ chosen: null })
     expect(target()).toEqual(LINE)
-    // The Sent hold ends: the control is idle again, and the line goes.
+    // The control is idle again, and the bar still says Sent for that line.
     render({ live: lineState({ phase: 'idle' }) })
+    expect(target()).toEqual(LINE)
+    act(() => vi.advanceTimersByTime(SENT_HOLD_MS))
     expect(target()).toBeNull()
   })
 
@@ -234,121 +241,174 @@ describe('the bar keeps the line its tip is in flight for', () => {
   })
 })
 
-describe('an end that followed a wait stays until the reader acts', () => {
-  const peek = () => host.querySelector('.qt-read__peek')
-  const sentLine = () =>
-    lineState({ phase: 'sent', requestId: 'r1', amount: money(100) })
-
-  it('sending, then checking, then Sent: the line stays the target, and the receipt stays past 10 s', () => {
-    render({
-      live: lineState({
-        phase: 'sending',
-        requestId: 'r1',
-        amount: money(100),
-      }),
-    })
-    render({
-      live: lineState({
-        phase: 'failed',
-        code: 'UNCONFIRMED',
-        amount: money(100),
-      }),
-    })
-    expect(target()).toEqual(LINE)
-    render({ live: sentLine() })
-    // The island clears the chosen line on Sent.
-    render({ chosen: null })
-    expect(target()).toEqual(LINE)
-    act(() => vi.advanceTimersByTime(10_000))
-    render({ live: lineState({ phase: 'idle' }) })
-    expect(peek()).not.toBeNull()
-    expect(peek()!.textContent).toContain('Receipt')
-  })
-
-  it('a tip that sent for longer than 15 s: its receipt stays too', () => {
-    render({
-      live: lineState({
-        phase: 'sending',
-        requestId: 'r1',
-        amount: money(100),
-      }),
-    })
-    act(() => vi.advanceTimersByTime(15_100))
-    render({ live: sentLine() })
-    render({ chosen: null })
-    act(() => vi.advanceTimersByTime(20_000))
-    render({ live: lineState({ phase: 'idle' }) })
-    expect(peek()).not.toBeNull()
-  })
-
-  it('the tab hidden when it ends and shown later: the receipt is still there', () => {
-    render({
-      live: lineState({
-        phase: 'failed',
-        code: 'UNCONFIRMED',
-        amount: money(100),
-      }),
-    })
-    Object.defineProperty(document, 'visibilityState', {
+describe('the receipt is the sent state', () => {
+  const receipt = () => host.querySelector('.qt-receipt')
+  const row = () => host.querySelector('.qt-tipped')
+  const sent = (requestId = 'r1') =>
+    lineState({ phase: 'sent', requestId, amount: money(100) })
+  const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms))
+  /** The button has said Sent for its moment: the receipt rises. */
+  const rise = async () => {
+    await act(async () => {})
+    wait(SENT_IN_PLACE_MS)
+    await act(async () => {})
+  }
+  const idle = () => render({ live: lineState({ phase: 'idle' }) })
+  const press = (type: string, over: EventTarget = document.body) =>
+    act(() => void over.dispatchEvent(new Event(type, { bubbles: true })))
+  beforeEach(async () => {
+    Object.defineProperty(window, 'scrollY', {
       configurable: true,
-      value: 'hidden',
+      writable: true,
+      value: 0,
     })
-    document.dispatchEvent(new Event('visibilitychange'))
-    render({ live: sentLine() })
-    render({ chosen: null })
-    act(() => vi.advanceTimersByTime(60_000))
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true,
-      value: 'visible',
-    })
-    document.dispatchEvent(new Event('visibilitychange'))
-    render({ live: lineState({ phase: 'idle' }) })
-    expect(peek()).not.toBeNull()
+    await act(async () => void (await loadReceipt()))
   })
 
-  it('it goes when the reader chooses another line', async () => {
-    render({
-      live: lineState({
-        phase: 'failed',
-        code: 'UNCONFIRMED',
-        amount: money(100),
-      }),
+  for (const [name, waits] of [
+    ['at once', []],
+    [
+      'after a check',
+      [{ phase: 'failed', code: 'UNCONFIRMED', amount: money(100) }],
+    ],
+    [
+      "after the money layer's check",
+      [{ phase: 'checking', requestId: 'r1', amount: money(100) }],
+    ],
+  ] as const)
+    it(`Sent ${name}: the receipt, and it stays until the reader acts`, async () => {
+      for (const state of waits) render({ live: lineState(state as never) })
+      render({ live: sent() })
+      await rise()
+      // The island clears the chosen line on Sent.
+      render({ chosen: null })
+      idle()
+      expect(receipt()!.textContent).toContain('Sent $1 to Tomás Reyes')
+      expect(receipt()!.textContent).toContain('97.5% goes to Tomás.')
+      wait(60_000)
+      expect(receipt()).not.toBeNull()
     })
-    render({ live: sentLine() })
+
+  it('lets the tip go once it is on screen, so the line is free', async () => {
+    const tip = controller({
+      target: lineTarget(LINE),
+      state: { phase: 'sent', requestId: 'r1', amount: money(100) },
+    })
+    render({ live: live(tip) })
+    await rise()
+    expect(receipt()).not.toBeNull()
+    // Not before it has covered the button that says so.
+    expect(tip.reset).not.toHaveBeenCalled()
+    wait(400)
+    expect(tip.reset).toHaveBeenCalled()
+    idle()
+    expect(lockReports.at(-1)).toBe(false)
+  })
+
+  it('the pressed button says Sent in its own place first', async () => {
+    render({ live: sent() })
+    await act(async () => {})
+    wait(SENT_IN_PLACE_MS - 10)
+    expect(receipt()).toBeNull()
+    expect(
+      host.querySelector('[data-when="held"] .qt-tip__button')!.textContent
+    ).toContain('Sent')
+    wait(10)
+    expect(receipt()).not.toBeNull()
+  })
+
+  it('with reduced motion nothing is waited for', async () => {
+    const all = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      ...all.call(window, query),
+      matches: query.includes('reduced-motion'),
+    })) as never
+    render({ live: sent() })
+    await act(async () => {})
+    wait(0)
+    expect(receipt()).not.toBeNull()
+    window.matchMedia = all
+  })
+
+  it("stays through a balance update, and through the line's own release", async () => {
+    render({ live: sent() })
+    await rise()
+    const first = receipt()
+    reading.value = {
+      auth: 'signed-in',
+      available: { cents: 401, display: '$4.01' } as never,
+      status: 'ready',
+    }
+    render({ live: sent() })
+    idle()
     render({ chosen: null })
-    act(() => vi.advanceTimersByTime(2000))
-    render({ live: lineState({ phase: 'idle' }) })
-    await act(async () => {
-      await preloadSheet(RECEIPT_SHEET)
-    })
-    expect(peek()).not.toBeNull()
+    expect(receipt()).toBe(first)
+  })
+
+  it('a tap on the page, Escape, or reading on folds it to one row; Receipt opens it again', async () => {
+    render({ live: sent() })
+    await rise()
+    idle()
+    render({ chosen: null })
+    press('click')
+    expect(receipt()).toBeNull()
+    expect(row()!.textContent).toContain('You tipped this line $1')
+    // The usual bar is back under it.
+    expect(
+      host.querySelector('[data-when="held"] .qt-tip__button')
+    ).not.toBeNull()
+    act(() => row()!.querySelector('button')!.click())
+    expect(receipt()).not.toBeNull()
+
+    act(
+      () =>
+        void window.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape' })
+        )
+    )
+    expect(receipt()).toBeNull()
+    act(() => row()!.querySelector('button')!.click())
+
+    // The page's own scroll is not the reader's.
+    window.scrollY = 300
+    press('scroll', window)
+    expect(receipt()).not.toBeNull()
+    press('touchmove')
+    window.scrollY = 350
+    press('scroll', window)
+    expect(receipt()).not.toBeNull()
+    window.scrollY = 420
+    press('scroll', window)
+    expect(receipt()).toBeNull()
+    expect(row()).not.toBeNull()
+  })
+
+  it('a tap on the receipt itself keeps it', async () => {
+    render({ live: sent() })
+    await rise()
+    press('click', receipt()!.querySelector('h2')!)
+    expect(receipt()).not.toBeNull()
+  })
+
+  it('it goes when the reader chooses the next line, for good', async () => {
+    render({ live: sent() })
+    await rise()
+    idle()
+    render({ chosen: null })
+    wait(400)
     render({
       chosen: { ...LINE, startOffset: 40, endOffset: 50 } as ChosenLine,
     })
+    expect(receipt()).toBeNull()
+    expect(row()).toBeNull()
     render({ chosen: null })
-    expect(peek()).toBeNull()
-  })
-
-  it('a quick Sent clears as today: the receipt goes after 6 s', () => {
-    render({
-      live: lineState({
-        phase: 'sending',
-        requestId: 'r1',
-        amount: money(100),
-      }),
-    })
-    render({ live: sentLine() })
-    render({ chosen: null })
-    act(() => vi.advanceTimersByTime(3100))
-    render({ live: lineState({ phase: 'idle' }) })
-    expect(peek()).not.toBeNull()
-    act(() => vi.advanceTimersByTime(6100))
-    expect(peek()).toBeNull()
+    expect(receipt()).toBeNull()
+    expect(row()).toBeNull()
   })
 })
 
 describe("the money layer's check of a late answer", () => {
-  it('locks the line like sending, keeps it the target, and a late Sent stays', () => {
+  it('locks the line like sending and keeps it the target', () => {
     render({
       live: lineState({
         phase: 'checking',
@@ -359,140 +419,6 @@ describe("the money layer's check of a late answer", () => {
     expect(lockReports.at(-1)).toBe(true)
     render({ chosen: null })
     expect(target()).toEqual(LINE)
-    render({
-      live: lineState({ phase: 'sent', requestId: 'r1', amount: money(100) }),
-    })
-    act(() => vi.advanceTimersByTime(3100))
-    render({ live: lineState({ phase: 'idle' }) })
-    expect(host.querySelector('.qt-read__peek')).not.toBeNull()
-  })
-
-  it('a tap anywhere but on the receipt lets a staying peek go; a scroll does not', async () => {
-    render({
-      live: lineState({
-        phase: 'checking',
-        requestId: 'r1',
-        amount: money(100),
-      } as never),
-    })
-    render({
-      live: lineState({ phase: 'sent', requestId: 'r1', amount: money(100) }),
-    })
-    render({ chosen: null })
-    act(() => vi.advanceTimersByTime(3100))
-    render({ live: lineState({ phase: 'idle' }) })
-    await act(async () => {
-      await preloadSheet(RECEIPT_SHEET)
-    })
-    act(() => void window.dispatchEvent(new Event('scroll')))
-    expect(host.querySelector('.qt-read__peek')).not.toBeNull()
-    act(
-      () =>
-        void document.body.dispatchEvent(
-          new PointerEvent('pointerdown', { bubbles: true })
-        )
-    )
-    expect(host.querySelector('.qt-read__peek')).toBeNull()
-  })
-})
-
-describe('the receipt peek holds the first row for its full time', () => {
-  const peek = () => host.querySelector('.qt-read__peek[data-row="peek"]')
-  const lineRow = () => host.querySelector('.qt-read__line-actions')
-  const sent = () =>
-    lineState({ phase: 'sent', requestId: 'r1', amount: money(100) })
-  const balanceUpdate = (cents: number) => {
-    reading.value = {
-      auth: 'signed-in',
-      available: { cents, display: formatMoney(cents) } as never,
-      status: 'ready',
-    }
-  }
-  /** Advances the fake clock to `ms` after Sent. */
-  let now = 0
-  const until = (ms: number) => {
-    act(() => vi.advanceTimersByTime(ms - now))
-    now = ms
-  }
-  /** The same peek, never taken out and put back, at each time. */
-  const holdsAt = (first: Element, ...times: number[]) => {
-    for (const time of times) {
-      until(time)
-      expect(peek(), `at ${time} ms`).toBe(first)
-      expect(lineRow(), `at ${time} ms`).toBeNull()
-    }
-  }
-
-  it('the line still chosen, a balance update at 1 s that ends Sent, the line let go later: one peek, 6 s, then gone for good', () => {
-    now = 0
-    // The line stays chosen through Sent, as on the phone.
-    render({ live: sent() })
-    const first = peek()!
-    expect(first).not.toBeNull()
-    expect(lineRow()).toBeNull()
-    until(1000)
-    // The tip is accepted: the balance changes and the control is idle
-    // again before its Sent hold is out, the line still chosen.
-    balanceUpdate(401)
-    render({ live: lineState({ phase: 'idle' }) })
-    holdsAt(first, 1000, 2000, 3100)
-    // The line is let go: the same peek, not a second one.
-    render({ chosen: null })
-    holdsAt(first, 3200, 5900)
-    until(6100)
-    expect(peek()).toBeNull()
-    // Gone: nothing that arrives brings it back.
-    balanceUpdate(301)
-    render({ live: lineState({ phase: 'idle' }) })
-    render({ chosen: LINE })
-    expect(peek()).toBeNull()
-    expect(lineRow()).not.toBeNull()
-    render({ chosen: null })
-    until(16_100)
-    expect(peek()).toBeNull()
-  })
-
-  it('a balance update at 1 s while Sent shows: the peek holds 6 s', () => {
-    render({ live: sent() })
-    render({ chosen: null })
-    const first = peek()
-    act(() => vi.advanceTimersByTime(1000))
-    balanceUpdate(401)
-    // A new state object for the same tip.
-    render({ live: sent() })
-    expect(peek()).toBe(first)
-    act(() => vi.advanceTimersByTime(2100))
-    render({ live: lineState({ phase: 'idle' }) })
-    act(() => vi.advanceTimersByTime(2800))
-    expect(peek()).toBe(first)
-    act(() => vi.advanceTimersByTime(200))
-    expect(peek()).toBeNull()
-  })
-
-  it("another line chosen: the peek goes and the row is that line's; let go, the peek does not come back", () => {
-    render({ live: sent() })
-    render({ chosen: null })
-    act(() => vi.advanceTimersByTime(3100))
-    render({ live: lineState({ phase: 'idle' }) })
-    expect(peek()).not.toBeNull()
-    render({
-      chosen: { ...LINE, startOffset: 40, endOffset: 50 } as ChosenLine,
-    })
-    expect(peek()).toBeNull()
-    expect(lineRow()).not.toBeNull()
-    render({ chosen: null })
-    expect(peek()).toBeNull()
-  })
-
-  it('the tipped line chosen again: the peek stays', () => {
-    render({ live: sent() })
-    render({ chosen: null })
-    const first = peek()
-    act(() => vi.advanceTimersByTime(3100))
-    render({ live: lineState({ phase: 'idle' }) })
-    render({ chosen: { ...LINE } as ChosenLine })
-    expect(peek()).toBe(first)
-    expect(lineRow()).toBeNull()
   })
 })
 
@@ -536,10 +462,10 @@ describe('while a tip is not known, Balance is one tap away', () => {
         amount: money(100),
       }),
     })
-    const before = host.querySelector('.qt-read__row-one')
+    const before = host.querySelector('.qt-read__note-line')
     expect(before).not.toBeNull()
     act(() => vi.advanceTimersByTime(4100))
-    expect(inBalance()!.closest('.qt-read__row-one')).toBe(before)
+    expect(inBalance()!.closest('.qt-read__note-line')).toBe(before)
     reading.value = { auth: 'signed-in', available: null, status: 'ready' }
   })
 
@@ -551,14 +477,12 @@ describe('while a tip is not known, Balance is one tap away', () => {
         amount: money(100),
       }),
     })
-    const rowOne = () => host.querySelector('.qt-read__row-one')
-    const before = rowOne()
+    const line = () => host.querySelector('.qt-read__note-line')
+    const before = line()
     act(() => vi.advanceTimersByTime(4100))
-    expect(inBalance()!.closest('.qt-read__row-one')).toBe(rowOne())
-    expect(rowOne()).toBe(before)
-    expect(rowOne()!.hasAttribute('data-peek')).toBe(true)
-    // Its cell is the peek's kind, which the row shows in the balance's place.
-    expect(inBalance()!.closest('.qt-read__peek')).not.toBeNull()
+    expect(inBalance()!.closest('.qt-read__note-line')).toBe(line())
+    expect(line()).toBe(before)
+    expect(line()!.getAttribute('data-row')).toBe('in-balance')
   })
 
   for (const [name, state] of [
@@ -574,8 +498,8 @@ describe('while a tip is not known, Balance is one tap away', () => {
     it(`${name}: offered, and it opens Balance`, () => {
       render({ live: lineState(state as never) })
       expect(inBalance()).toBeDefined()
-      // A tap target at least the size of the shared hit.
-      expect(inBalance()!.className).toContain('qt-read__chip')
+      // A finger's height, drawn over the line under it (read.css).
+      expect(inBalance()!.className).toContain('qt-read__note-act')
       act(() => inBalance()!.click())
       expect(opened).toEqual(['pocket'])
     })
@@ -586,8 +510,11 @@ describe('an earlier tip of this reader still being checked', () => {
   const token = (sub: string) =>
     `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`
   const row = () => host.querySelector('[data-row="earlier"]')
-  const pendingFor = (tips: string[][]) =>
+  const pendingFor = (tips: string[][]) => {
     act(() => paymentsStore.set({ pending: { [ARTICLE_ID as string]: tips } }))
+    // A tip is listed a moment before the bar shows it as its own.
+    act(() => vi.advanceTimersByTime(400))
+  }
   let opened: string[]
   beforeEach(async () => {
     opened = []
@@ -617,13 +544,11 @@ describe('an earlier tip of this reader still being checked', () => {
 
   it('after a line change, a tip not known yet is said quietly, with Balance one tap away', () => {
     pendingFor([['r1']])
-    expect(row()?.textContent).toContain(
-      'Your earlier tip is still being checked'
-    )
-    const inBalance = [...row()!.querySelectorAll('button')].find(
-      (b) => b.textContent === 'In Balance'
-    )!
-    act(() => inBalance.click())
+    expect(row()?.textContent).toContain('Checking 1 earlier tip')
+    // The whole row is the way there.
+    const toBalance = row()!.querySelector('button')!
+    expect(toBalance.textContent).toBe(row()!.textContent)
+    act(() => toBalance.click())
     expect(opened).toEqual(['pocket'])
     // Display only: no amount and no id in its words.
     expect(row()!.textContent).not.toMatch(/\$|r1/)
@@ -631,9 +556,7 @@ describe('an earlier tip of this reader still being checked', () => {
 
   it('two of them: the count', () => {
     pendingFor([['r1'], ['r2']])
-    expect(row()?.textContent).toContain(
-      '2 earlier tips are still being checked'
-    )
+    expect(row()?.textContent).toContain('Checking 2 earlier tips')
   })
 
   it("the bar's own tip is not an earlier one, by any of its ids", () => {
@@ -669,26 +592,27 @@ describe('an earlier tip of this reader still being checked', () => {
     expect(row()).toBeNull()
   })
 
-  it('not while a line is chosen: the slot holds Keep then', () => {
-    pendingFor([['r1']])
-    render({ chosen: LINE })
+  it('a press that lists its tip first never draws it, not for a frame', () => {
+    act(() =>
+      paymentsStore.set({ pending: { [ARTICLE_ID as string]: [['r1']] } })
+    )
     expect(row()).toBeNull()
-    render({ chosen: null })
-    expect(row()).not.toBeNull()
+    render({
+      live: lineState({
+        phase: 'sending',
+        requestId: 'r1',
+        amount: money(100),
+      }),
+    })
+    act(() => vi.advanceTimersByTime(1000))
+    expect(row()).toBeNull()
   })
 
-  it("a newer tip's receipt takes the slot first, then the earlier tip comes back", () => {
+  it('it stays while a line is chosen, beside Keep', () => {
     pendingFor([['r1']])
-    render({
-      live: lineState({ phase: 'sent', requestId: 'r5', amount: money(100) }),
-    })
-    expect(host.querySelector('[data-row="peek"]')).not.toBeNull()
-    expect(row()).toBeNull()
-    act(() => vi.advanceTimersByTime(3100))
-    render({ live: lineState({ phase: 'idle' }) })
-    act(() => vi.advanceTimersByTime(6100))
-    expect(host.querySelector('[data-row="peek"]')).toBeNull()
+    render({ chosen: LINE })
     expect(row()).not.toBeNull()
+    expect(host.querySelector('.qt-read__acts')).not.toBeNull()
   })
 })
 
@@ -697,10 +621,8 @@ describe("the bar's own tip and its words", () => {
   const token = (sub: string) =>
     `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`
   const row = () => host.querySelector('[data-row="earlier"]')
-  const inBalanceCount = () =>
-    [...host.querySelectorAll('button')].filter(
-      (b) => b.textContent === 'In Balance'
-    ).length
+  const toBalanceCount = () =>
+    host.querySelectorAll('button.qt-read__note-act').length
   const articleState = (state: TipController['state']) =>
     live(
       controller({
@@ -758,6 +680,7 @@ describe("the bar's own tip and its words", () => {
           pending: { [ARTICLE_ID as string]: [['a1']] },
         })
       )
+      act(() => vi.advanceTimersByTime(400))
       render({ live: articleState(end as never) })
       expect(row()).toBeNull()
       // A real earlier tip beside it is counted once, not twice.
@@ -766,9 +689,8 @@ describe("the bar's own tip and its words", () => {
           pending: { [ARTICLE_ID as string]: [['a1'], ['b1']] },
         })
       )
-      expect(row()?.textContent).toContain(
-        'Your earlier tip is still being checked'
-      )
+      act(() => vi.advanceTimersByTime(400))
+      expect(row()?.textContent).toContain('Checking 1 earlier tip')
     })
 
   for (const [name, end] of [
@@ -808,6 +730,7 @@ describe("the bar's own tip and its words", () => {
     act(() =>
       paymentsStore.set({ pending: { [ARTICLE_ID as string]: [['b1']] } })
     )
+    act(() => vi.advanceTimersByTime(400))
     // The bar moves on; a new tip is refused before it gets an id.
     render({ live: articleState({ phase: 'idle' }) })
     act(() => vi.advanceTimersByTime(2000))
@@ -819,9 +742,7 @@ describe("the bar's own tip and its words", () => {
         amount: money(100),
       }),
     })
-    expect(row()?.textContent).toContain(
-      'Your earlier tip is still being checked'
-    )
+    expect(row()?.textContent).toContain('Checking 1 earlier tip')
   })
 
   it("Sent's 3 s timer is cleared when the bar leaves", () => {
@@ -829,13 +750,14 @@ describe("the bar's own tip and its words", () => {
       state: { phase: 'sent', requestId: 'r6', amount: money(100) },
     })
     render({ chosen: null, live: live(tip) })
+    vi.mocked(tip.reset).mockClear()
     act(() => root.unmount())
     act(() => vi.advanceTimersByTime(4000))
     expect(tip.reset).not.toHaveBeenCalled()
     root = createRoot(host)
   })
 
-  it('one In Balance at a time, while the money layer checks and another tip is pending', () => {
+  it('one way to Balance at a time, while the money layer checks and another tip is pending', () => {
     render({
       chosen: null,
       live: articleState({
@@ -847,8 +769,9 @@ describe("the bar's own tip and its words", () => {
     act(() =>
       paymentsStore.set({ pending: { [ARTICLE_ID as string]: [['b2']] } })
     )
+    act(() => vi.advanceTimersByTime(400))
     expect(row()).not.toBeNull()
-    expect(inBalanceCount()).toBe(1)
+    expect(toBalanceCount()).toBe(1)
   })
 
   it('Sent holds 3 s for the tip, even when its state object is new', () => {
@@ -856,6 +779,8 @@ describe("the bar's own tip and its words", () => {
       state: { phase: 'sent', requestId: 'r3', amount: money(100) },
     })
     render({ chosen: null, live: live(tip) })
+    // The wait for when its receipt's code does not come.
+    vi.mocked(tip.reset).mockClear()
     act(() => vi.advanceTimersByTime(1000))
     // The same tip, a new object.
     render({
@@ -865,60 +790,21 @@ describe("the bar's own tip and its words", () => {
       }),
     })
     act(() => vi.advanceTimersByTime(2100))
-    expect(tip.reset).toHaveBeenCalledTimes(1)
+    expect(tip.reset).toHaveBeenCalled()
   })
 
-  describe('a staying peek', () => {
-    const peek = () => host.querySelector('[data-row="peek"]')
-    beforeEach(() => {
-      // A tip that waited, then Sent.
-      render({
-        chosen: null,
-        live: lineState({
-          phase: 'failed',
-          code: 'UNCONFIRMED',
-          amount: money(100),
-        }),
-      })
-      render({
-        live: lineState({ phase: 'sent', requestId: 'r4', amount: money(100) }),
-      })
-      act(() => vi.advanceTimersByTime(3100))
-      render({ live: lineState({ phase: 'idle' }) })
-      expect(peek()).not.toBeNull()
+  it('the next tip ends the receipt of the last one', async () => {
+    await act(async () => void (await loadReceipt()))
+    render({
+      chosen: null,
+      live: lineState({ phase: 'sent', requestId: 'r4', amount: money(100) }),
     })
-
-    it('a tap on the peek itself keeps it', () => {
-      act(
-        () =>
-          void peek()!.dispatchEvent(
-            new PointerEvent('pointerdown', { bubbles: true })
-          )
-      )
-      expect(peek()).not.toBeNull()
-    })
-
-    it('opening its receipt lets it go', () => {
-      const receipt = [...peek()!.querySelectorAll('button')].find(
-        (b) => b.textContent === 'Receipt'
-      )!
-      act(() => receipt.click())
-      expect(opened).toHaveLength(1)
-      expect(peek()).toBeNull()
-    })
-
-    it('a new tip lets it go', () => {
-      // A new tip on the article: the control for it is ready.
-      render({
-        live: live(
-          controller({
-            target: { kind: 'article', articleId: ARTICLE_ID } as never,
-          })
-        ),
-      })
-      act(() => vi.advanceTimersByTime(500))
-      press()
-      expect(peek()).toBeNull()
-    })
+    act(() => vi.advanceTimersByTime(SENT_IN_PLACE_MS))
+    await act(async () => {})
+    expect(host.querySelector('.qt-receipt')).not.toBeNull()
+    render({ live: articleState({ phase: 'idle' }) })
+    act(() => vi.advanceTimersByTime(2000))
+    press()
+    expect(host.querySelector('.qt-receipt, .qt-tipped')).toBeNull()
   })
 })

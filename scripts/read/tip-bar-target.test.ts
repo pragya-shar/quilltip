@@ -33,6 +33,7 @@ import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
 import { tipOutcome } from '@/components/read/tipOutcome'
 import { targetKey } from '@/lib/payments/target'
+import { heldWays } from '@/components/read/heldWays'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -95,6 +96,7 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
   keyHold: 'unknown',
   keyCause: null,
+  ways: heldWays,
 })
 
 let root: Root
@@ -235,24 +237,19 @@ describe('the target key', () => {
 })
 
 describe('a tip that could not be confirmed here', () => {
-  it('"Tip $1 again" sends exactly one tip, through the bar’s press; "Open Balance" sends none', () => {
-    const tipAgain = vi.fn(async () => {})
+  it('offers Balance alone: no second tip beside one that may have gone', () => {
     const c = controller({
       target: forArticle,
       state: { phase: 'unconfirmed', amount: money(100) },
-      tipAgain,
     })
     render({ live: live(c), passage: null })
     // The hold after the state came.
     act(() => vi.advanceTimersByTime(600))
-    const byText = (t: RegExp) =>
-      [...host.querySelectorAll<HTMLElement>('[data-when="held"] button')].find(
-        (b) => t.test(b.textContent ?? '')
-      )!
-    act(() => byText(/^Open Balance/).click())
+    const buttons = [
+      ...host.querySelectorAll<HTMLElement>('[data-when="held"] button'),
+    ]
+    expect(buttons.map((b) => b.textContent!.trim())).toEqual(['Open Balance'])
+    act(() => buttons[0]!.click())
     expect(c.tip).not.toHaveBeenCalled()
-    act(() => byText(/^Tip \$1 again$/).click())
-    expect(tipAgain).toHaveBeenCalledTimes(1)
-    expect(c.tip).toHaveBeenCalledTimes(1)
   })
 })

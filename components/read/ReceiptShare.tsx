@@ -3,31 +3,31 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { addressOnThisSite } from '@/lib/share/landing'
 import { Button } from '@/system/components/Button'
+import { ShareIcon } from '@/system/icons'
 import { shareAddress, shareDeadline } from '@/system/shareAttempt'
 import { showToast } from '@/system/toast'
-import type { ReceiptProps } from '../receipt'
+import type { SentReceipt } from './receipt'
 import {
   SHARE_LINE_NO_LINK,
   SHARE_LINE_TITLE,
   shareLineText,
-} from '../shareLine'
-import { useLineAddress } from '../useLineAddress'
+} from './shareLine'
+import { useLineAddress } from './useLineAddress'
 
 const SHARE_ARTICLE_TITLE = 'Share article'
 const SHARE_NOW = 'Share now'
 const SHARE_UNCONFIRMED = 'Sharing could not be confirmed'
-export type ShareState = 'pending' | 'shared' | 'released' | 'retry'
 type Attempt = ReturnType<typeof shareDeadline>
 
+/**
+ * Share, first among a receipt's actions: the line's own address (or the
+ * article's) in the system's share, or copied where there is none. A press
+ * whose address took too long to make shares on the next press.
+ */
 export function ReceiptShare({
   article,
   line,
-  peek,
-  open = true,
-}: Pick<ReceiptProps, 'article' | 'line'> & {
-  peek?: { signal: AbortSignal; onShareState: (state: ShareState) => void }
-  open?: boolean
-}) {
+}: Pick<SentReceipt, 'article' | 'line'>) {
   const { make } = useLineAddress(
     line
       ? {
@@ -48,22 +48,20 @@ export function ReceiptShare({
       pending.current?.end()
       pending.current = null
     },
-    [open]
+    []
   )
 
-  const isCurrent = (attempt: Attempt) =>
-    pending.current === attempt && !peek?.signal.aborted
+  const isCurrent = (attempt: Attempt) => pending.current === attempt
 
-  const finish = (attempt: Attempt, state: ShareState) => {
+  const finish = (attempt: Attempt) => {
     attempt.end()
     pending.current = null
     setMaking(false)
-    peek?.onShareState(state)
   }
 
   const expire = (attempt: Attempt) => {
     if (!isCurrent(attempt)) return
-    finish(attempt, 'released')
+    finish(attempt)
     showToast({ title: SHARE_UNCONFIRMED })
   }
 
@@ -82,22 +80,20 @@ export function ReceiptShare({
     if (!inTime(attempt)) return
     if (result === 'refused') {
       setAgain(true)
-      finish(attempt, 'retry')
+      finish(attempt)
       if (copyRefused) showToast({ title: url })
     } else {
-      finish(attempt, result === 'cancelled' ? 'released' : 'shared')
+      finish(attempt)
       if (result === 'copied') showToast({ tone: 'done', title: 'Link copied' })
     }
   }
 
   const onShare = () => {
     if (pending.current && inTime(pending.current)) return
-    if (!open || peek?.signal.aborted) return
     setAgain(false)
     const attempt: Attempt = shareDeadline(() => expire(attempt))
     pending.current = attempt
     setMaking(true)
-    peek?.onShareState('pending')
     // Ready: the native share or clipboard call runs within this press.
     const prepared = line
       ? ready.current
@@ -107,7 +103,7 @@ export function ReceiptShare({
     void address.then((url) => {
       if (!inTime(attempt)) return
       if (!url) {
-        finish(attempt, 'released')
+        finish(attempt)
         showToast({ title: SHARE_LINE_NO_LINK })
         return
       }
@@ -123,21 +119,15 @@ export function ReceiptShare({
       : SHARE_ARTICLE_TITLE
   return (
     <>
-      {peek ? (
-        <button
-          type="button"
-          className="qt-read__chip"
-          aria-busy={making || undefined}
-          aria-disabled={making || undefined}
-          onClick={onShare}
-        >
-          {label}
-        </button>
-      ) : (
-        <Button variant="secondary" block loading={making} onClick={onShare}>
-          {label}
-        </Button>
-      )}
+      <Button
+        variant="primary"
+        size="l"
+        icon={ShareIcon}
+        loading={making}
+        onClick={onShare}
+      >
+        {label}
+      </Button>
       <span className="qt-visually-hidden" role="status">
         {again ? SHARE_NOW : ''}
       </span>

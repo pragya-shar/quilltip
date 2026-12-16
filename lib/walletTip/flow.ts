@@ -1,5 +1,5 @@
 /**
- * One wallet tip, from the press to its verified end, as phases the sheet
+ * One wallet tip, from the press to its verified end, as phases the tip bar
  * draws. Pure orchestration over `WalletTipServices`: no React, no network
  * of its own, so tests drive every path.
  *
@@ -101,8 +101,9 @@ export function receiptPhase(
 }
 
 export type WalletTipRun = {
-  /** Resumes this browser's open tip, or starts this one. */
-  start(): Promise<void>
+  /** Resumes this browser's open tip, or starts this one. `ask`: the reader
+   * chooses a wallet first, with one connected or not. */
+  start(options?: { ask?: boolean }): Promise<void>
   /** The reader chose a wallet on the choice. */
   choose(row: Pick<WalletRow, 'id'>): Promise<void>
   /** Stops following; the tip itself goes on and stays kept. */
@@ -261,7 +262,7 @@ export function walletTipRun(
   }
 
   return {
-    async start() {
+    async start({ ask = false } = {}) {
       const open = readPending(store())
       if (open) {
         // Not prepared before the page went away (nothing could be signed),
@@ -277,7 +278,7 @@ export function walletTipRun(
       say({ phase: 'loading' })
       let address: string | null = null
       try {
-        address = await services.connection()
+        if (!ask) address = await services.connection()
       } catch {
         address = null
       }

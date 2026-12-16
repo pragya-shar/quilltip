@@ -19,6 +19,7 @@ import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
 import { firstTipWriter } from '../../../shell/firstTip'
 import './practiceKey'
+import './cold'
 import './firstTipServices'
 
 // The article view inside the real application shell, with no backend: the

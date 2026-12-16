@@ -26,9 +26,9 @@ async function open(page: Page, query: string) {
   await page.evaluate(() => document.fonts.ready)
 }
 
-/** A finger tap at the middle of `target`, once it is visible and laid
- * out (the dock may draw its button again as the money layer answers). */
-async function tap(page: Page, target: Locator) {
+/** The middle of `target`, once it is visible and laid out (the dock may
+ * draw its button again as the money layer answers). */
+async function middle(target: Locator) {
   let box: Awaited<ReturnType<Locator['boundingBox']>> = null
   await expect
     .poll(async () => {
@@ -37,7 +37,12 @@ async function tap(page: Page, target: Locator) {
     })
     .toBe(true)
   const { x, y, width, height } = box!
-  await page.touchscreen.tap(x + width / 2, y + height / 2)
+  return { x: x + width / 2, y: y + height / 2 }
+}
+
+async function tap(page: Page, target: Locator) {
+  const { x, y } = await middle(target)
+  await page.touchscreen.tap(x, y)
 }
 
 const dock = (page: Page) => page.locator('.qt-read__dock')
@@ -85,11 +90,7 @@ test('a double tap: one key request and one tip, and no word that it was not sen
   page,
 }) => {
   await open(page, `${RENEWING}&renew=ok&keyMs=1500`)
-  const button = dockButton(page, 'Tip Tomás $1')
-  await expect(button).toBeVisible()
-  const box = (await button.boundingBox())!
-  const x = box.x + box.width / 2
-  const y = box.y + box.height / 2
+  const { x, y } = await middle(dockButton(page, 'Tip Tomás $1'))
   await page.touchscreen.tap(x, y)
   await page.touchscreen.tap(x, y)
   await expect(dock(page)).toContainText('Sent', { timeout: 10_000 })

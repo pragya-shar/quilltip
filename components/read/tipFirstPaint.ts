@@ -1,4 +1,5 @@
 import { formatMoney, money } from '@/lib/payments/money'
+import { quickPicks } from '@/system/money/tip'
 import { articleIdOf } from '@/lib/payments/target'
 import type { Money } from '@/lib/payments/types'
 import {
@@ -26,6 +27,9 @@ export type TipFirstPaint = {
    * fits (no price), or when the terms were not read in time.
    */
   offer: { amount: Money; short: Money } | null
+  /** The amounts in view beside the button ("$1", "$2", "$5"), in their
+   * short form: those the terms allow. */
+  picks?: Money[]
 }
 
 /**
@@ -42,19 +46,17 @@ export function tipFirstPaint(
   articleId: string,
   terms: PublicTerms | undefined
 ): TipFirstPaint {
-  const cents = terms === undefined ? null : defaultChoice(publicChoices(terms))
+  const choices = terms === undefined ? [] : publicChoices(terms)
+  const cents = terms === undefined ? null : defaultChoice(choices)
+  const inShort = (each: number) => ({
+    ...money(each),
+    display: formatMoney(each, { short: true }),
+  })
   return {
     control: articleIdOf(articleId) !== null,
     known: terms !== undefined,
     offer:
-      cents === null
-        ? null
-        : {
-            amount: money(cents),
-            short: {
-              ...money(cents),
-              display: formatMoney(cents, { short: true }),
-            },
-          },
+      cents === null ? null : { amount: money(cents), short: inShort(cents) },
+    picks: quickPicks(choices.map(inShort)),
   }
 }

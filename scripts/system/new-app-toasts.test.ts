@@ -75,8 +75,9 @@ describe('toasts in the new app', () => {
     const reached = [...from.keys()].map((f) => path.relative(root, f))
     expect(reached).toContain('shell/AppShell.tsx')
     expect(reached).toContain('system/components/ToastRegion.tsx')
-    // A lazily loaded sheet body counts too.
-    expect(reached).toContain('components/read/sheets/Receipt.tsx')
+    // Parts and sheet bodies loaded later count too.
+    expect(reached).toContain('components/read/DockReceipt.tsx')
+    expect(reached).toContain('components/read/sheets/ShareLine.tsx')
   })
 
   it('never reach sonner, whose toaster only the legacy layout mounts', () => {

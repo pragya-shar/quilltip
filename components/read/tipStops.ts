@@ -5,7 +5,8 @@
  * again after moving between pages) stays stopped, and the same refusal is
  * never met again here. A second tab may meet it once. The stops belong to
  * one reader's session (`paymentsStore`'s `<userId>|<sessionId>` pair): a
- * sign-out or another reader clears them.
+ * sign-out or another reader clears them. A reader over today's limit is
+ * stopped on every article until the day ends (`dayLimit.ts`).
  */
 let owner: string | null = null
 let stopped: ReadonlySet<string> = new Set()

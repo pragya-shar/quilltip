@@ -1,18 +1,23 @@
 'use client'
 
 import dynamic from 'next/dynamic'
+import type { SignInIntent } from '@/lib/auth/intent'
 import type { FirstTipState } from '@/shell/firstTipState'
 import { servicesInstalled } from '@/components/newcomer/services'
 import { firstTip } from '@/shell/firstTip'
 import { paymentsStore } from '@/lib/payments/store'
 import { withCrossTabLock } from '@/lib/browser/crossTabLock'
 import { FLOW_LIMIT_MS } from '@/components/newcomer/flowLimit'
+import { words } from '@/components/newcomer/words'
+import type { StartNote } from '@/components/newcomer/flow'
+import type { ArmedFirstTip } from '@/shell/firstTipBar'
 import { practiceKeyLock, renewalHeldHere } from '@/shell/firstTipBar'
 import { showToast } from '@/system/toast'
 import type { ChosenLine } from './LineEngine'
-import type { FirstTipBar } from './firstTipKit'
+import type { Asking, FirstTipBar } from './firstTipKit'
 import FirstTipHandoff from './FirstTipHandoff'
 import FirstTipView from './FirstTipView'
+import { prepareReadSignIn } from './signInPress'
 
 /**
  * The tip bar's half of a first tip once a press opened the sheet: loaded
@@ -44,9 +49,165 @@ const lineOf = (state: FirstTipState) =>
     ? lines.get(placeOf(state.passage))
     : undefined
 
+export { prepareReadSignIn }
+
 /** A first-tip press on this line. */
 export function pressedOn(passage: ChosenLine | null) {
   if (passage) lines.set(placeOf(passage), passage)
+}
+
+/** How long a line stays chosen before its press is made ready: lines
+ * passed over on the way to another ask the server for nothing. */
+export const ARM_AFTER_MS = 400
+
+/** The press this reader can make now, once it is ready. */
+type Ready = { current: ArmedFirstTip | null }
+
+/**
+ * A signed-out reader chose a line: the first tip's offer is asked for now,
+ * so a press opens the sheet on its start, not on a wait. Once the line has
+ * stayed chosen, its press is made ready, only while the page is in sight:
+ * one tab of a browser at a time can. Returns the end of it.
+ */
+export function keepReady(
+  bar: Pick<
+    typeof import('@/shell/firstTipBar'),
+    'warmFirstTip' | 'armFirstTip'
+  >,
+  ready: Ready,
+  onArming: (on: boolean) => void
+): () => void {
+  bar.warmFirstTip()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let asked = 0
+  const letGo = () => {
+    asked += 1
+    clearTimeout(timer)
+    ready.current?.disarm()
+    ready.current = null
+  }
+  const follow = () => {
+    letGo()
+    if (document.visibilityState === 'hidden') return
+    const mine = asked
+    timer = setTimeout(() => {
+      onArming(true)
+      bar
+        .armFirstTip()
+        .then((armed) => {
+          if (mine === asked) ready.current = armed
+          else armed?.disarm()
+        })
+        .catch(() => {})
+    }, ARM_AFTER_MS)
+  }
+  follow()
+  document.addEventListener('visibilitychange', follow)
+  return () => {
+    document.removeEventListener('visibilitychange', follow)
+    letGo()
+    onArming(false)
+  }
+}
+
+/** What the bar says of a press that made no passkey. */
+const pressNotes: Partial<Record<StartNote, string>> = {
+  cancelled: words.cancelled,
+  offline: words.offline,
+}
+
+/** In the page's flow (large text) what the bar says, over its button, may be
+ * under the page's header: it comes out from it, once it is drawn. A pinned
+ * bar is in view already. */
+const wordsInView = () =>
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      const said = document.querySelector(
+        '.qt-read__dock[data-in-flow] .qt-read__who[data-said]'
+      )
+      const top = getComputedStyle(document.documentElement).scrollPaddingTop
+      if (said && said.getBoundingClientRect().top < parseFloat(top))
+        said.scrollIntoView()
+    })
+  )
+
+/** A press here whose passkey is asked for now, until that ends. */
+let underWay = false
+
+/** The press on a chosen line whose passkey request is ready, from its tap:
+ * the system's sheet at once (`FirstTipBar.now`). False: not ready. */
+export function pressReady(
+  ready: Ready,
+  asked: Parameters<typeof prepareReadSignIn>[0],
+  passage: ChosenLine | null,
+  hold: () => () => void,
+  setAsking: (asking: Asking) => void
+): boolean {
+  if (!passage || asked.unasked) return false
+  const { tip } = prepareReadSignIn(asked)
+  if (!tip) return false
+  // A double tap, or a held Enter: the same press. No sheet comes over the
+  // passkey, unless nobody answers it (`Flow.pressNow`).
+  if (underWay) {
+    ready.current?.press(tip, { done: () => {} })
+    return true
+  }
+  let release = () => {}
+  const taken = ready.current?.press(tip, {
+    articleTitle: asked.article.title,
+    ...(passage.anchor ? { anchor: passage.anchor } : {}),
+    done: (end) => {
+      underWay = false
+      release()
+      // Made: held until the hand-off says the tip is opening, so the line
+      // keeps the ink of this press.
+      setAsking(
+        end === 'made'
+          ? end
+          : end
+            ? { line: passage, words: pressNotes[end] ?? words.createFailed }
+            : false
+      )
+      if (end && end !== 'made') wordsInView()
+    },
+  })
+  if (!taken) return false
+  underWay = true
+  pressedOn(passage)
+  release = hold()
+  setAsking(true)
+  return true
+}
+
+/** The press its code has come for (`FirstTipBar.open`): the first-tip sheet,
+ * or, for practice money with no key here, the key step. False: sign-in
+ * answers the press. */
+export function openPress(
+  bar: Pick<
+    typeof import('@/shell/firstTipBar'),
+    'openFirstTip' | 'tipFromPracticeHere'
+  >,
+  intent: SignInIntent,
+  passage: ChosenLine | null,
+  title: string,
+  toSignIn: () => void,
+  signedIn: Parameters<FirstTipBar['open']>[5]
+): boolean {
+  pressedOn(passage)
+  // `pair`: taken, whatever the step answers (`pressHere`), and started only
+  // for the reader at the tap: another one signed in by then starts nothing,
+  // and the bar says nothing was sent.
+  return typeof signedIn == 'object'
+    ? pressHere(
+        signedIn.pair,
+        (reader) => bar.tipFromPracticeHere(intent, reader),
+        toSignIn
+      )
+    : bar.openFirstTip(intent, {
+        anchor: passage?.anchor ?? null,
+        articleTitle: title,
+        ...(signedIn ? { signedIn: true } : {}),
+      })
 }
 
 /** This tab's renewal press, from the press until its key step ends. */
@@ -154,7 +315,9 @@ export function pressHere(
 export function barParts(
   newcomer: FirstTipState,
   onState: (state: FirstTipState) => void,
-  held: boolean
+  held: boolean,
+  /** A press here is being made ready: the live services join now. */
+  arming: boolean
 ): Pick<FirstTipBar, 'line' | 'sending' | 'opening' | 'handoff'> {
   const tipLine = lineOf(newcomer)
   const own = (shown: ChosenLine | null) => (held && tipLine ? tipLine : shown)
@@ -164,7 +327,7 @@ export function barParts(
       newcomer.phase === 'handed' &&
       newcomer.detail &&
       state.amount &&
-      (state.phase === 'holding' || state.phase === 'sending')
+      state.phase === 'sending'
         ? {
             phase: 'other',
             words: 'Sending',
@@ -202,7 +365,7 @@ export function barParts(
       priceStopped
     ) => (
       <>
-        {held && !servicesInstalled() ? <LiveBridge /> : null}
+        {(held || arming) && !servicesInstalled() ? <LiveBridge /> : null}
         <FirstTipHandoff
           article={article}
           onState={onState}

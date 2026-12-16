@@ -887,9 +887,7 @@ test.describe('above what a first tip can be', () => {
     browserName,
   }) => {
     await authenticator(page, context, browserName)
-    await open(page, '?data=worst')
-    await page.getByRole('button', { name: /Change amount/ }).tap()
-    await page.getByRole('radio', { name: /\$50/ }).tap()
+    await open(page, '?data=worst&amount=most')
     await expect(tipButton(page)).toHaveText(/Tip this line\s*\$50/)
     await page.waitForTimeout(400)
     await tipButton(page).tap()
@@ -990,12 +988,7 @@ test.describe('after the first tip', () => {
     await authenticator(page, context, browserName)
     await open(page, '?openMs=600&giftMs=600&acceptMs=1500')
     // Choose $5 on the bar, then tip.
-    await page.getByRole('button', { name: /Change amount|Amount/ }).tap()
-    await page
-      .getByRole('radio', { name: /\$5/ })
-      .or(page.getByRole('button', { name: /^\$5/ }))
-      .first()
-      .tap()
+    await page.locator('.qt-tip label').filter({ hasText: '$5' }).tap()
     await expect(tipButton(page)).toHaveText(/Tip this line\s*\$5/)
     await tipButton(page).tap()
     // The tip is the whole gift: no remainder is promised.

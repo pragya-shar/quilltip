@@ -203,7 +203,7 @@ describe('the article route and an article that cannot take a tip', () => {
     // with no script, always the link), or the tip control.
     const bar = html.slice(html.indexOf('data-session-switch'))
     expect(bar).toMatch(
-      /data-when="signed-out"[^>]*><a class="qt-read__signin" href="\/login\?returnTo=/
+      /data-when="signed-out"[^>]*>(?:(?!<a).)*<a class="qt-tip__button qt-read__signin" href="\/login\?returnTo=/
     )
     expect(bar).toContain('data-when="held"')
     expect(bar).toMatch(/qt-tip\b/)

@@ -1,0 +1,122 @@
+import type { TipRefusal } from '@/system/money/tip'
+
+/** What the bar does when the reader leaves a refusal: nothing more (the
+ * usual bar returns), the add-money sheet, or this device's set-up. */
+export type RefusalWay = 'add-money' | 'set-up'
+
+export type ReadRefusal = TipRefusal & { way?: RefusalWay }
+
+type Facts = {
+  /** "$1": the amount that was refused. */
+  amount: string
+  /** The writer's first name, as the bar says it. */
+  writer: string
+  /** Whether this reader can add money. */
+  canAdd: boolean
+  /** Whether this device's set-up is a sheet (a wallet account). */
+  canSetUp: boolean
+}
+
+const KEEP_READING = 'Keep reading'
+const ANOTHER = 'Choose another amount'
+
+/**
+ * Why a tip was refused, by its code, and the one thing that helps. Only
+ * for a confirmed refusal (`tipOutcome` says 'refused'), so every reason can
+ * end "You were not charged.". A reason that the same press would meet
+ * again gives the button other words (`leave`); every other one keeps Try
+ * again. A code with no row here says the tip did not go through.
+ */
+export function refusalWords(code: string, facts: Facts): ReadRefusal {
+  const { words, ...rest } = reasonFor(code, facts)
+  return { words: `${words} You were not charged.`, ...rest }
+}
+
+function reasonFor(
+  code: string,
+  { amount, writer, canAdd, canSetUp }: Facts
+): ReadRefusal {
+  switch (code) {
+    case 'TAB_OVER_BALANCE':
+    case 'TAB_OVER_GIFT':
+      return {
+        words: `Your balance does not cover ${amount}.`,
+        ...(canAdd
+          ? { leave: 'Add money', way: 'add-money' as const }
+          : { leave: ANOTHER }),
+      }
+    case 'TAB_GIFT_TOPPING_UP':
+      return {
+        words: 'Your practice money is being topped up.',
+        leave: KEEP_READING,
+      }
+    case 'TAB_DAILY_LIMIT':
+      return {
+        words: 'You have reached today’s tipping limit.',
+        leave: KEEP_READING,
+      }
+    case 'TAB_ABOVE_TIP_MAX':
+    case 'TAB_OVER_KEY_LIMIT':
+      return { words: `${amount} is above your limit.`, leave: ANOTHER }
+    case 'TAB_BELOW_MINIMUM':
+    case 'TAB_INVALID_AMOUNT':
+      return { words: `${amount} is too small to send.`, leave: ANOTHER }
+    case 'TAB_RECEIPT_CAP':
+    case 'TAB_KEY_EXPIRED':
+    case 'TAB_KEY_UNKNOWN':
+    case 'TAB_KEY_REVOKED':
+    case 'TAB_KEY_UNPROTECTED':
+    case 'TAB_PAIR_CLOSED':
+    case 'STOPPED_key_missing':
+    case 'STOPPED_key_unusable':
+    case 'STOPPED_ledger_mismatch':
+      return {
+        words: 'This device needs to be set up to tip again.',
+        ...(canSetUp
+          ? { leave: 'Set it up', way: 'set-up' as const }
+          : { leave: KEEP_READING }),
+      }
+    case 'TAB_NO_ACCOUNT':
+    case 'TAB_CLOSED':
+    case 'TAB_CLOSING':
+      return { words: 'Your balance is closing.', leave: KEEP_READING }
+    case 'TAB_READER_UNVERIFIED':
+      return {
+        words: 'Your account is not ready to tip yet.',
+        leave: KEEP_READING,
+      }
+    case 'TAB_WRITER_UNVERIFIED':
+    case 'TAB_ARTICLE_HAS_SPLITS':
+    case 'TAB_ARTICLE_NOT_REGISTERED':
+    case 'TAB_ARTICLE_UNKNOWN':
+      return {
+        words: `${writer} cannot take tips here right now.`,
+        leave: KEEP_READING,
+      }
+    case 'TAB_SELF_TIP':
+      return { words: 'This is your own article.', leave: KEEP_READING }
+    case 'TAB_PRICE_UNAVAILABLE':
+      return { words: 'There is no dollar price right now.' }
+    case 'STOPPED_above_limit':
+    case 'STOPPED_below_limit':
+      return { words: 'The price moved before your tip was sent.' }
+    case 'NOT_SENT':
+    case 'UNREACHABLE':
+      return { words: 'Your tip did not reach Quilltip.' }
+    // A tip that was being checked, proved not sent by the server.
+    case 'EXPIRED_CONFIRMED':
+      return { words: 'Not sent.', again: 'Tip' }
+    case 'TAB_PREPARE_EXPIRED':
+    case 'TAB_PREPARE_NOT_FOUND':
+    case 'TAB_STALE_PREPARE':
+    case 'TAB_RETRY_EXHAUSTED':
+      return { words: 'Your tip took too long to send.' }
+    case 'TAB_RECONCILE_PENDING':
+    case 'TAB_ACCEPTOR_UNAVAILABLE':
+    case 'TAB_CHAIN_STATE_UNKNOWN':
+    case 'TAB_NOT_READY':
+      return { words: 'Tipping is busy right now.' }
+    default:
+      return { words: 'That tip did not go through.' }
+  }
+}

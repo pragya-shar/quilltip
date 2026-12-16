@@ -68,7 +68,7 @@ function pressShare(
     root.render(createElement(ShareLineButton, { article, line: chosen }))
   )
   const button = host.querySelector('button')!
-  expect(button.textContent).toBe('Share')
+  expect(button.getAttribute('aria-label')).toBe('Share')
   act(() => button.click())
 }
 

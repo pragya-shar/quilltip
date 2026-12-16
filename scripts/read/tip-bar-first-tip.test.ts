@@ -24,7 +24,7 @@ vi.mock('next/navigation', () => ({
 // with the press, by import(): the real ones.
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
-vi.mock('@/components/read/sheets/receipt.css', () => ({}))
+vi.mock('@/components/read/dockReceipt.css', () => ({}))
 vi.mock('@/components/payments/supporter.css', () => ({}))
 vi.mock('convex/react', () => ({ useMutation: () => vi.fn() }))
 vi.mock('@/components/read/firstTipNote.css', () => ({}))
@@ -39,7 +39,11 @@ const opened = vi.hoisted(() => ({
   calls: 0,
   options: null as unknown,
 }))
+/** The line's press, made ready (null: not ready). */
+const arm = vi.hoisted(() => ({ ready: null as unknown }))
 vi.mock('@/shell/firstTipBar', () => ({
+  warmFirstTip: () => {},
+  armFirstTip: async () => arm.ready,
   openFirstTip: (_intent: unknown, options: unknown) => {
     opened.calls += 1
     opened.options = options
@@ -55,10 +59,11 @@ const reading = vi.hoisted(() => ({
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
-import { TipBar } from '@/components/read/TipBar'
-import { RECEIPT_SHEET } from '@/components/read/receipt'
-import { preloadSheet } from '@/shell/sheets/loadSheet'
+import { SENT_IN_PLACE_MS, TipBar } from '@/components/read/TipBar'
+import { ColdFine } from '@/components/read/ColdFine'
+import { loadReceipt } from '@/components/read/receiptLoader'
 import { firstTipKit } from '@/components/read/firstTipKit'
+import type { PressEnd } from '@/components/newcomer/flow'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
@@ -66,6 +71,7 @@ import { formatMoney } from '@/lib/payments/money'
 import { paymentsStore } from '@/lib/payments/store'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { dismissToast, toastStore } from '@/system/toast'
+import { heldWays } from '@/components/read/heldWays'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -113,7 +119,7 @@ function controller(over: Partial<TipController> = {}): TipController {
     queued: false,
     missed: false,
     unavailable: null,
-    signedOut: { amount: money(100) } as never,
+    signedOut: { amount: money(100), amounts: [money(100)] } as never,
     ...over,
   }
 }
@@ -124,6 +130,7 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: null,
   keyHold: 'unknown',
   keyCause: null,
+  ways: heldWays,
 })
 
 const opening = {
@@ -189,6 +196,7 @@ beforeEach(() => {
     onSent: () => {},
     // As the article page passes it (components/read/ArticleIsland.tsx).
     newcomerKit: firstTipKit,
+    fine: createElement(ColdFine),
   }
 })
 afterEach(() => {
@@ -273,6 +281,204 @@ describe('the tip bar with the first tip on', () => {
     await flush()
     expect(locks.at(-1)).toBe(true)
     expect(dockText()).toContain('Opening your account')
+  })
+
+  describe('a chosen line whose press is ready', () => {
+    const ready = { press: vi.fn(), disarm: vi.fn() }
+    let end: (how?: PressEnd) => void = () => {}
+    const link = () =>
+      host.querySelector<HTMLElement>(
+        '[data-when="signed-out"] .qt-read__signin'
+      )!
+    beforeEach(() => {
+      ready.disarm.mockClear()
+      ready.press.mockReset().mockImplementation((_, { done }) => {
+        end = (how = 'cancelled') => done(how)
+        return true
+      })
+      arm.ready = ready
+    })
+    afterEach(() => {
+      // A passkey always ends, whichever way.
+      act(() => end())
+      arm.ready = null
+    })
+    /** The page first, then the line, as a reader comes to it. */
+    const choose = async (over: Partial<Props> = {}) => {
+      render({ ...over, passage: null })
+      await flush()
+      render({ passage: LINE })
+      await flush()
+    }
+    const wait = async () => {
+      await act(async () => void (await vi.advanceTimersByTimeAsync(400)))
+      await flush()
+    }
+
+    it('goes to the passkey inside the tap, with no sheet; the bar is busy and keeps its line', async () => {
+      await choose()
+      await wait()
+      act(() => link().click())
+      // Before anything awaited.
+      expect(ready.press).toHaveBeenCalledTimes(1)
+      expect(ready.press.mock.calls[0]![0]).toMatchObject({
+        kind: 'tip',
+        amount: { cents: 100, short: '$1' },
+        passage: { text: 'A line.' },
+      })
+      expect(link().getAttribute('aria-busy')).toBe('true')
+      expect(locks.at(-1)).toBe(true)
+      expect(heldLines.at(-1)).toBe(LINE)
+      await flush()
+      expect(opened.calls).toBe(0)
+      act(() => end())
+      expect(link().hasAttribute('aria-busy')).toBe(false)
+      expect(locks.at(-1)).toBe(false)
+    })
+
+    it('has one amount, on its one button', async () => {
+      const amounts = [100, 200, 300, 500].map(money)
+      await choose({
+        live: live(
+          controller({ signedOut: { amount: money(100), amounts } as never })
+        ),
+      })
+      await wait()
+      expect(host.querySelectorAll('input')).toHaveLength(0)
+      expect(link().textContent).toBe('Tip Tomás $1')
+      act(() => link().click())
+      expect(ready.press.mock.calls[0]![0].amount.cents).toBe(100)
+    })
+
+    it('a passkey closed: the bar says so for that line, with the same button and no sheet', async () => {
+      await choose()
+      await wait()
+      const who = () => host.querySelector('.qt-read__who')!.textContent
+      expect(who()).toBe('Tomás Reyes wrote this line.')
+      act(() => link().click())
+      act(() => end('cancelled'))
+      await flush()
+      const words = 'No account was made. Nothing was sent.'
+      expect(who()).toBe(words)
+      expect(host.querySelector('.qt-read__said')!.textContent).toBe(words)
+      expect(link().textContent).toBe('Tip Tomás $1')
+      expect(link().hasAttribute('aria-busy')).toBe(false)
+      expect(opened.calls).toBe(0)
+      // Those words are that line's.
+      render({ passage: { ...LINE, startOffset: 40, endOffset: 50 } })
+      expect(who()).toBe('Tomás Reyes wrote this line.')
+      expect(host.querySelector('.qt-read__said')!.textContent).toBe('')
+    })
+
+    it('a passkey made: the line keeps its one ink until the tip is the bar’s', async () => {
+      const holds: { release: ReturnType<typeof vi.fn> }[] = []
+      await choose({
+        holdBand: () => {
+          const hold = { flood: vi.fn(() => 0), release: vi.fn() }
+          holds.push(hold)
+          return hold
+        },
+      })
+      await wait()
+      act(() => link().click())
+      act(() => end('made'))
+      expect(locks.at(-1)).toBe(true)
+      await act(async () => firstTipWriter.set(opening))
+      await flush()
+      expect(holds).toHaveLength(1)
+      expect(holds[0]!.release).not.toHaveBeenCalled()
+    })
+
+    it('with no amount on it, opens the sheet that states one', async () => {
+      await choose({
+        live: live(
+          controller({
+            signedOut: null as never,
+            amount: null as never,
+            amounts: [],
+          })
+        ),
+      })
+      await wait()
+      expect(link().textContent!.trim()).toBe('Tip Tomás')
+      act(() => link().click())
+      await flush()
+      expect(ready.press).not.toHaveBeenCalled()
+      expect(opened.calls).toBe(1)
+    })
+
+    it('pressed again while the passkey is asked for: the same press, and no sheet over it', async () => {
+      await choose()
+      await wait()
+      act(() => link().click())
+      ready.press.mockReturnValue(false)
+      act(() => link().click())
+      await flush()
+      expect(opened.calls).toBe(0)
+      expect(link().getAttribute('aria-busy')).toBe('true')
+      act(() => end())
+      expect(link().hasAttribute('aria-busy')).toBe(false)
+      act(() => link().click())
+      await flush()
+      expect(opened.calls).toBe(1)
+    })
+
+    it('says what the press agrees to before it, with the way in for an account', async () => {
+      render()
+      const note = host.querySelector('.qt-read__cold')!
+      expect(note.textContent).toBe(
+        'Practice money on Stellar testnet, no cash value. A passkey makes your account, on these Terms.'
+      )
+      expect(note.querySelector('a')!.getAttribute('href')).toBe('/terms')
+      expect(link().getAttribute('aria-describedby')).toBe(note.id)
+      const account = host.querySelector('.qt-read__cold-act')!
+      expect(account.textContent).toBe('I have an account')
+      expect(account.getAttribute('href')).toContain(
+        `returnTo=${encodeURIComponent('/tomas/ledger')}`
+      )
+      render({ passage: null })
+      expect(host.querySelector('.qt-read__who')!.textContent).toBe(
+        'Tomás Reyes wrote this article.'
+      )
+      expect(host.querySelector('.qt-read__cold')).not.toBeNull()
+    })
+
+    it('not ready, or refused: the first-tip sheet answers the same tap', async () => {
+      await choose()
+      act(() => link().click())
+      await flush()
+      expect(ready.press).not.toHaveBeenCalled()
+      expect(opened.calls).toBe(1)
+      await wait()
+      ready.press.mockReturnValue(false)
+      act(() => link().click())
+      await flush()
+      expect(opened.calls).toBe(2)
+    })
+
+    it('lets go with the line, and while the page is out of sight', async () => {
+      await choose()
+      await wait()
+      const sight = vi.spyOn(document, 'visibilityState', 'get')
+      sight.mockReturnValue('hidden')
+      act(() => void document.dispatchEvent(new Event('visibilitychange')))
+      expect(ready.disarm).toHaveBeenCalledTimes(1)
+      sight.mockReturnValue('visible')
+      act(() => void document.dispatchEvent(new Event('visibilitychange')))
+      await wait()
+      render({ passage: null })
+      expect(ready.disarm).toHaveBeenCalledTimes(2)
+    })
+
+    it('a tip for the article, with no line, opens the sheet', async () => {
+      render({ passage: null })
+      await flush()
+      await wait()
+      act(() => link().click())
+      await flush()
+      expect(ready.press).not.toHaveBeenCalled()
+      expect(opened.calls).toBe(1)
+    })
   })
 
   it('the press is drawn as pressed from the tap until the sheet answers', async () => {
@@ -730,7 +936,7 @@ describe("a first tip is judged at its press's price", () => {
 })
 
 describe("a first tip's receipt stays until the reader acts", () => {
-  const peek = () => host.querySelector('.qt-read__peek')
+  const receipt = () => host.querySelector('.qt-receipt')
   /** A handed first tip, its bar sending it (quickly: no wait). */
   const firstTipSending = async () => {
     vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
@@ -782,113 +988,29 @@ describe("a first tip's receipt stays until the reader acts", () => {
       passage: null,
     })
     await act(async () => {
-      await preloadSheet(RECEIPT_SHEET)
+      await loadReceipt()
     })
+    act(() => vi.advanceTimersByTime(SENT_IN_PLACE_MS))
     await flush()
     return target
   }
   afterEach(() => paymentsStore.setSession(null))
 
-  it('a quick first tip: its Receipt is still there after 30 s, and goes at a tap elsewhere', async () => {
+  it('a first tip: its receipt is still there after 30 s, says what was sent, and offers no second account', async () => {
     await firstTipSent()
     act(() => vi.advanceTimersByTime(30_000))
-    const after30 = peek()?.textContent ?? null
-    act(() => {
-      document.body.dispatchEvent(
-        new Event('pointerdown', { bubbles: true, cancelable: true })
-      )
-    })
-    expect({ after30: after30?.includes('Receipt'), gone: peek() }).toEqual({
-      after30: true,
-      gone: null,
-    })
+    expect(receipt()?.textContent).toContain('Sent $1 to Tomás Reyes')
+    expect(receipt()?.textContent).not.toContain('Save with a passkey')
   })
 
-  it('another tab signs out, or signs another account in: the peek goes; a refresh of the same reader keeps it', async () => {
+  it('another tab signs out, or signs another account in: the receipt goes; a refresh of the same reader keeps it', async () => {
     await firstTipSent()
     // The same reader's session, written again (a token refresh).
     act(() => paymentsStore.setSession('user-new|s1'))
-    const refreshed = peek() !== null
+    const refreshed = receipt() !== null
     act(() => paymentsStore.setSession('user-other|s9'))
-    const another = peek()
+    const another = receipt()
     expect({ refreshed, another }).toEqual({ refreshed: true, another: null })
-  })
-
-  it('a first tip that never reached Sent: the next quick tip keeps the 6 s', async () => {
-    const target = await firstTipSending()
-    // The first tip is refused at its press's price: no Sent.
-    render({
-      live: live(
-        controller({
-          signedOut: null,
-          target,
-          state: { phase: 'idle' },
-        } as never)
-      ),
-      passage: LINE,
-    })
-    await flush()
-    await act(async () => firstTipWriter.set({ phase: 'idle' }))
-    await flush()
-    // The reader presses Tip: an ordinary tip, sent quickly.
-    const on = controller({ signedOut: null, target })
-    render({ live: live(on), passage: LINE })
-    await flush()
-    // Past the bar's press guard.
-    act(() => vi.advanceTimersByTime(1000))
-    const button = host.querySelector<HTMLElement>(
-      '[data-when="held"] .qt-tip__button'
-    )
-    act(() => button?.click())
-    await flush()
-    const asked = (on.tip as ReturnType<typeof vi.fn>).mock.calls.length
-    for (const phase of ['sending', 'sent'] as const) {
-      render({
-        live: live(
-          controller({
-            signedOut: null,
-            target,
-            state: { phase, requestId: 'r4', amount: money(100) },
-          } as never)
-        ),
-        passage: null,
-      })
-      await flush()
-    }
-    const shown = peek() !== null
-    act(() => vi.advanceTimersByTime(6100))
-    expect({ asked, shown, after6: peek() }).toEqual({
-      asked: 1,
-      shown: true,
-      after6: null,
-    })
-  })
-
-  it('the next tip, also quick, keeps the 6 s', async () => {
-    const target = await firstTipSent()
-    // The reader chooses the line again and tips once more.
-    act(() => {
-      document.body.dispatchEvent(
-        new Event('pointerdown', { bubbles: true, cancelable: true })
-      )
-    })
-    await act(async () => firstTipWriter.set({ phase: 'idle' }))
-    for (const phase of ['sending', 'sent'] as const) {
-      render({
-        live: live(
-          controller({
-            signedOut: null,
-            target,
-            state: { phase, requestId: 'r2', amount: money(100) },
-          } as never)
-        ),
-        passage: null,
-      })
-      await flush()
-    }
-    const shown = peek() !== null
-    act(() => vi.advanceTimersByTime(6100))
-    expect({ shown, after6: peek() }).toEqual({ shown: true, after6: null })
   })
 })
 

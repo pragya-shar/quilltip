@@ -1,6 +1,6 @@
 'use client'
 
-import { Button } from '@/system/components/Button'
+import { IconButton } from '@/system/components/IconButton'
 import { ShareIcon } from '@/system/icons'
 import { sheetStack } from '@/shell/sheetStack'
 import type { ChosenLine } from './LineEngine'
@@ -19,9 +19,9 @@ export function ShareLineButton({
   line: ChosenLine
 }) {
   return (
-    <Button
-      className="qt-read__share"
+    <IconButton
       icon={ShareIcon}
+      label="Share"
       onClick={() => {
         const props: ShareLineProps = {
           articleId: article.id,
@@ -38,8 +38,6 @@ export function ShareLineButton({
         }
         sheetStack.open(SHARE_SHEET, props)
       }}
-    >
-      Share
-    </Button>
+    />
   )
 }

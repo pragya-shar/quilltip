@@ -4,11 +4,12 @@ import { passkeysOffered } from './helpers/webAuthn'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 
 // Tip from wallet on the article's tip bar, built with it on
-// (e2e/fixtures/read, READ_FIXTURE_WALLET_TIP=1). An emulated wallet and
+// (e2e/fixtures/read, READ_FIXTURE_WALLET_TIP=1 and READ_FIXTURE_FIRST_TIP=1). An emulated wallet and
 // server (e2e/fixtures/read/walletTipLoader.ts) stand in for the wallet kit,
-// Quilltip's backend and Stellar testnet; the flow, the sheet and the kept
-// tip are the real ones. One press and one wallet approval; Sending until
-// the server has verified it, then Sent; a declined approval sends nothing.
+// Quilltip's backend and Stellar testnet; the flow, the bar and the kept tip
+// are the real ones. One press and one wallet approval, said on the button:
+// on its way until the server has verified it, then the receipt says it
+// arrived; a declined approval sends nothing. The sheet only chooses a wallet.
 // Real taps only, on what is visible, at phone widths.
 
 let run = ''
@@ -84,8 +85,26 @@ async function tapLine(page: Page, needle: string) {
 
 const action = (page: Page) =>
   page.locator('[data-wallet-tip-action]').filter({ visible: true }).first()
+const stands = (page: Page, phase: string) =>
+  expect(action(page)).toHaveAttribute('data-wallet-tip-action', phase)
+const dock = (page: Page) => page.locator('.qt-read__dock')
+const reason = (page: Page) => page.locator('.qt-read__wallet .qt-tip__note')
+const receipt = (page: Page) => page.locator('.qt-receipt')
 const sheet = (page: Page) => page.locator('[data-wallet-tip]')
-const phase = (page: Page) => sheet(page).getAttribute('data-wallet-tip')
+/** A newcomer's way in: a link, which opens the choice of wallet. */
+async function useAWallet(page: Page) {
+  await expect(action(page)).toHaveText('Use a wallet')
+  await tap(page, action(page))
+  const row = sheet(page).getByRole('button', { name: /Varial/ })
+  // At large text the rows are under the sheet's fold.
+  await row.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  await tap(page, row)
+}
+const ink = (page: Page) => page.locator('.qt-line-motion')
+const mine = (page: Page) =>
+  page
+    .locator('#read-body mark.qt-mark[data-state="mine"]')
+    .filter({ hasText: LINES.pesos })
 type Steer = { next: string; approvals: number; connects: number }
 const wallet = (page: Page) =>
   page.evaluate(() => {
@@ -95,95 +114,222 @@ const wallet = (page: Page) =>
       connects: steer?.connects ?? 0,
     }
   })
-/** The server verifies the sent payment on testnet. */
-const verify = (page: Page) =>
-  page.evaluate(() => localStorage.setItem('fixture.walletTip.verified', '1'))
-
-/** Nothing in the sheet runs off the screen sideways. */
-async function fitsWidth(page: Page) {
-  const overflow = await sheet(page).evaluate((el) => {
-    const width = document.documentElement.clientWidth
-    return [...el.querySelectorAll<HTMLElement>('*')]
-      .filter((child) => {
-        const r = child.getBoundingClientRect()
-        return r.width > 0 && (r.left < -0.5 || r.right > width + 0.5)
-      })
-      .map((child) => child.className || child.tagName)
-  })
-  expect(overflow).toEqual([])
-}
-
-test('no wallet yet: choose one, one approval, Sending, then Sent once verified', async ({
-  page,
-}) => {
-  await open(page)
-  await expect(action(page)).toHaveText('Tip $1 from wallet')
-  await expect(action(page)).toHaveAttribute('data-wallet-tip-action', 'idle')
-  // The testnet line shows beside the figures.
-  await expect(page.locator('.qt-read__dock')).toContainText('testnet')
-  await tap(page, action(page))
-
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'choose')
-  await expect(sheet(page)).toContainText('$1 in testnet XLM to Tomás')
-  await expect(sheet(page)).toContainText('Stellar testnet. No cash value.')
-  await fitsWidth(page)
-  await tap(page, sheet(page).getByRole('button', { name: /Varial/ }))
-
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
-  await expect(sheet(page)).toContainText('Sending')
-  await expect(sheet(page)).not.toContainText('Sent.')
-  expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
-  // Still Sending while the server has not verified it.
-  await page.waitForTimeout(500)
-  expect(await phase(page)).toBe('sending')
-
-  await verify(page)
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
-  await expect(sheet(page)).toContainText('Sent. Tomás received your tip.')
-  await expect(sheet(page)).toContainText(
-    '10 testnet XLM: 9.75 to the writer, 0.25 to Quilltip.'
-  )
-  await fitsWidth(page)
-  expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
-  await tap(page, sheet(page).getByRole('button', { name: 'Done' }))
-  await expect(sheet(page)).toHaveCount(0)
-  await expect(action(page)).toHaveAttribute('data-wallet-tip-action', 'idle')
-})
-
-test('a connected wallet: one press asks the wallet at once', async ({
-  page,
-}) => {
-  await open(page, '&wallet=connected')
-  await tap(page, action(page))
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
-  expect(await wallet(page)).toEqual({ approvals: 1, connects: 0 })
-  await verify(page)
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
-})
-
-test('a declined approval sends nothing and says so', async ({ page }) => {
-  await open(page, '&wallet=connected')
-  await page.evaluate(() => {
+const declineNext = (page: Page) =>
+  page.evaluate(() => {
     ;(window as unknown as { __walletTip: Steer }).__walletTip = {
       next: 'decline',
       approvals: 0,
       connects: 0,
     }
   })
+/** The server verifies the sent payment on testnet. */
+const verify = (page: Page) =>
+  page.evaluate(() => localStorage.setItem('fixture.walletTip.verified', '1'))
+
+/** Nothing in it (the page's wallet tip sheet, or a part named) runs off
+ * the screen sideways. */
+async function fitsWidth(target: Page | Locator) {
+  const part = 'goto' in target ? sheet(target) : target
+  const overflow = await part.evaluate((el) => {
+    const width = document.documentElement.clientWidth
+    return [...el.querySelectorAll<HTMLElement>('*')]
+      .filter((child) => {
+        const r = child.getBoundingClientRect()
+        return (
+          r.width > 1 &&
+          !child.closest('.qt-visually-hidden') &&
+          (r.left < -0.5 || r.right > width + 0.5)
+        )
+      })
+      .map((child) => child.className || child.tagName)
+  })
+  expect(overflow).toEqual([])
+}
+
+test('no wallet yet: choose one, one approval, on its way, then arrived once verified', async ({
+  page,
+}) => {
+  await open(page)
+  await expect(action(page)).toHaveText('Tip $1 from wallet')
+  await stands(page, 'idle')
+  // The testnet line shows beside the figures.
+  await expect(dock(page)).toContainText('testnet')
   await tap(page, action(page))
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'cancelled')
-  await expect(sheet(page)).toContainText(
+
+  await expect(sheet(page)).toContainText('$1 in testnet XLM to Tomás')
+  await expect(sheet(page)).toContainText('Stellar testnet. No cash value.')
+  await fitsWidth(sheet(page))
+  await tap(page, sheet(page).getByRole('button', { name: /Varial/ }))
+
+  // The sheet was only for the choice: the bar goes on.
+  await expect(sheet(page)).toHaveCount(0)
+  await stands(page, 'sending')
+  await expect(action(page)).toHaveText('On its way $1')
+  expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
+  // Never sent while the server has not verified it.
+  await page.waitForTimeout(500)
+  await stands(page, 'sending')
+  await expect(receipt(page)).toHaveCount(0)
+
+  await verify(page)
+  await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
+  await expect(receipt(page)).toContainText('testnet')
+  await fitsWidth(receipt(page))
+  expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
+  await page.keyboard.press('Escape')
+  await stands(page, 'idle')
+})
+
+test('the choice of a wallet closed: nothing is sent', async ({ page }) => {
+  await open(page)
+  await tap(page, action(page))
+  await expect(sheet(page)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(sheet(page)).toHaveCount(0)
+  await expect(action(page)).toHaveText('Tip $1 from wallet')
+  expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+})
+
+test('a connected wallet: one press asks it at once, with no sheet', async ({
+  page,
+}) => {
+  await open(page, '&wallet=connected')
+  await tap(page, action(page))
+  await expect(action(page)).toHaveText('Approve in your wallet')
+  await expect(action(page)).toHaveAttribute('aria-busy', 'true')
+  await stands(page, 'sending')
+  await expect(sheet(page)).toHaveCount(0)
+  expect(await wallet(page)).toEqual({ approvals: 1, connects: 0 })
+  await verify(page)
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
+  // The receipt's title has the focus, so it is read.
+  await expect(receipt(page).getByRole('heading')).toBeFocused()
+})
+
+test('with no account: a wallet chosen, one approval, and a way to save after it', async ({
+  page,
+}) => {
+  // WebKit on Linux offers no passkey by itself.
+  await page.addInitScript(passkeysOffered)
+  await open(page, '&wallet=connected&pay=signed-out')
+  await tapLine(page, LINES.pesos)
+  await useAWallet(page)
+  await stands(page, 'sending')
+  await verify(page)
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
+  await expect(
+    receipt(page).getByRole('button', { name: /Save with a passkey/ })
+  ).toBeVisible()
+  await expect(mine(page)).toHaveCount(1)
+})
+
+// The button's sentences wrap alike in some fonts and not in others: in Arial's
+// widths (the Linux runner's font has them) one takes a row less.
+for (const [name, width, height, size, font] of [
+  ['a small phone', 360, 640, '100%', ''],
+  ['large text on the smallest phone', 320, 568, '200%', ''],
+  [
+    'large text on the smallest phone, in Arial',
+    320,
+    568,
+    '200%',
+    "Arial, 'Liberation Sans'",
+  ],
+] as const)
+  test(`${name}: the terms are in view with the button that makes an account, also after a try that failed`, async ({
+    page,
+  }) => {
+    // WebKit on Linux offers no passkey by itself.
+    await page.addInitScript(passkeysOffered)
+    await page.setViewportSize({ width, height })
+    await open(page, '&wallet=connected&pay=signed-out')
+    if (font)
+      await page.addStyleTag({
+        content: `:root { --qt-font-ui: ${font} !important; }`,
+      })
+    await page.evaluate((size) => {
+      document.documentElement.style.fontSize = size
+    }, size)
+    await useAWallet(page)
+    await verify(page)
+    await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
+    await receipt(page).evaluate((el) =>
+      Promise.all(el.getAnimations().map((rise) => rise.finished))
+    )
+    const save = receipt(page).getByRole('button', {
+      name: /^Save with a pass/,
+    })
+    const terms = receipt(page).getByText('By saving you agree to the Terms.')
+    // As far as it must scroll for the button, and no further.
+    await save.evaluate((el) => el.scrollIntoView({ block: 'end' }))
+    const inView = async () => {
+      const box = (await receipt(page).boundingBox())!
+      const line = (await terms.boundingBox())!
+      expect(box.height).toBeLessThanOrEqual(height / 2 + 0.5)
+      expect(line.y).toBeGreaterThanOrEqual(box.y - 0.5)
+      expect(line.y + line.height).toBeLessThanOrEqual(box.y + box.height + 0.5)
+      return line.y
+    }
+    const before = await inView()
+    await tap(page, save)
+    await expect(save).toContainText('Getting ready. Press again in a moment.')
+    // And nothing moved under the finger.
+    expect(await inView()).toBeCloseTo(before, 0)
+  })
+
+test('where no passkey can be made, the receipt names the form it opens', async ({
+  page,
+}) => {
+  await page.route('**/api/passkey/registration', (route) =>
+    route.fulfill({
+      status: 503,
+      json: { ok: false, code: 'PASSKEY_UNAVAILABLE' },
+    })
+  )
+  await open(page, '&wallet=connected&pay=signed-out&signin=sheet')
+  await useAWallet(page)
+  await verify(page)
+  const save = receipt(page).getByRole('button', {
+    name: /Save with an account/,
+  })
+  await expect(save).toContainText('With your email and a password.')
+  // Once it has risen: before that, the button is under the screen's foot.
+  await receipt(page).evaluate((el) =>
+    Promise.all(el.getAnimations().map((rise) => rise.finished))
+  )
+  await tap(page, save)
+  await expect(page.getByRole('dialog')).toBeVisible()
+})
+
+test('a declined approval says why, keeps the line and tries again', async ({
+  page,
+}) => {
+  await open(page, '&wallet=connected')
+  await tapLine(page, LINES.pesos)
+  await declineNext(page)
+  const before = await dock(page).boundingBox()
+  await tap(page, action(page))
+  await stands(page, 'failed')
+  await expect(reason(page)).toHaveText(
     'You cancelled in your wallet. Nothing was sent.'
   )
-  await expect(sheet(page)).not.toContainText('Sent.')
-  await fitsWidth(page)
-  expect((await wallet(page)).approvals).toBe(1)
-  await tap(page, sheet(page).getByRole('button', { name: 'Done' }))
+  await expect(reason(page)).toBeFocused()
+  await expect(action(page)).toHaveText('Try again')
+  await expect(ink(page)).toHaveCount(0)
+  await expect(mine(page)).toHaveCount(0)
+  await fitsWidth(dock(page))
+  // The reason takes the note's place: the bar does not grow over the text.
+  expect((await dock(page).boundingBox())!.height).toBeLessThanOrEqual(
+    before!.height + 4
+  )
   // Nothing is kept: the next press starts a new tip.
-  await expect(action(page)).toHaveAttribute('data-wallet-tip-action', 'idle')
   expect(
     await page.evaluate(() => sessionStorage.getItem('quilltip.walletTip.v1'))
   ).toBeNull()
+  await tap(page, action(page))
+  await stands(page, 'sending')
+  expect((await wallet(page)).approvals).toBe(2)
 })
 
 test('a reload before the check ends keeps the tip and never sends another', async ({
@@ -191,21 +337,21 @@ test('a reload before the check ends keeps the tip and never sends another', asy
 }) => {
   await open(page, '&wallet=connected')
   await tap(page, action(page))
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
+  await stands(page, 'sending')
 
   await page.reload()
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
-  await expect(action(page)).toHaveText('Wallet tip: checking')
+  await expect(action(page)).toHaveText('On its way $1')
   await tap(page, action(page))
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
+  await stands(page, 'sending')
   // The reload's page asked the wallet nothing.
   expect((await wallet(page)).approvals).toBe(0)
 
   await verify(page)
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
-  await tap(page, sheet(page).getByRole('button', { name: 'Done' }))
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
+  await page.keyboard.press('Escape')
   await expect(action(page)).toHaveText('Tip $1 from wallet')
 })
 
@@ -215,40 +361,68 @@ test('a second tab is not held by the first tab’s open tip', async ({
 }) => {
   await open(page, '&wallet=connected')
   await tap(page, action(page))
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
+  await stands(page, 'sending')
 
   const second = await context.newPage()
   await open(second, '&wallet=connected')
   await expect(action(second)).toHaveText('Tip $1 from wallet')
   await tap(second, action(second))
-  await expect(sheet(second)).toHaveAttribute('data-wallet-tip', 'sending')
+  await stands(second, 'sending')
   expect((await wallet(second)).approvals).toBe(1)
 
   // The first tab still follows its own tip to its end.
   await verify(page)
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
-  await expect(sheet(second)).toHaveAttribute('data-wallet-tip', 'sent')
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
+  await expect(receipt(second)).toContainText('97.5% goes to Tomás.')
 })
 
-test('a chosen line: the sheet tips that line, and the line is marked once sent', async ({
+test('a chosen line: inked from the press, marked once it has arrived', async ({
   page,
 }) => {
   await open(page, '&wallet=connected')
-  const mine = page
-    .locator('#read-body mark.qt-mark[data-state="mine"]')
-    .filter({ hasText: LINES.pesos })
   await tapLine(page, LINES.pesos)
   await expect(action(page)).toHaveText('Tip line $1 from wallet')
   await tap(page, action(page))
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
-  await expect(sheet(page)).toContainText(LINES.pesos)
-  await fitsWidth(page)
+  await stands(page, 'sending')
+  await expect(ink(page)).toHaveCount(1)
+  // The wallet has this tip: the balance's button waits.
+  await expect(page.locator('.qt-read__dock-row')).toHaveAttribute('inert', '')
   // Not marked while the server still checks it.
-  await expect(mine).toHaveCount(0)
+  await expect(mine(page)).toHaveCount(0)
   await verify(page)
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
-  await tap(page, sheet(page).getByRole('button', { name: 'Done' }))
-  await expect(mine).toHaveCount(1)
+  await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
+  await expect(mine(page)).toHaveCount(1)
+  await expect(page.locator('.qt-read__dock-row')).not.toHaveAttribute(
+    'inert',
+    ''
+  )
+})
+
+test('large text on a small phone: the line stays in view in every state', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await open(page, '&wallet=connected')
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '200%'
+  })
+  await tapLine(page, LINES.pesos)
+  const low = async () => {
+    const box = (await dock(page).boundingBox())!
+    expect(box.height).toBeLessThanOrEqual(284)
+    expect(box.y + box.height).toBeLessThanOrEqual(568.5)
+  }
+  await stands(page, 'idle')
+  await low()
+  await declineNext(page)
+  await tap(page, action(page))
+  await stands(page, 'failed')
+  await low()
+  await tap(page, action(page))
+  await stands(page, 'sending')
+  await low()
+  const box = (await action(page).boundingBox())!
+  expect(box.height).toBeGreaterThanOrEqual(44)
 })
 
 /**
@@ -258,7 +432,7 @@ test('a chosen line: the sheet tips that line, and the line is marked once sent'
  */
 async function lineActionBox(page: Page) {
   return action(page).evaluate((el) => {
-    const label = el.querySelector<HTMLElement>('.qt-button__label') ?? el
+    const label = el.querySelector<HTMLElement>('.qt-tip__label') ?? el
     const dock = el.closest('.qt-read__dock')!
     const row = el.closest<HTMLElement>('.qt-read__wallet')!
     const barRight = () =>
@@ -286,14 +460,8 @@ async function lineActionBox(page: Page) {
 }
 
 // The line action on a 320 wide phone, in its usual font and in a wide one
-// (Linux, where CI runs, draws wider). At 100% text its label is whole and
-// on the screen. In every case the wallet row makes the bar no wider.
-//
-// At 200% text, today, the bar's own line row is wider than the screen, with
-// the wallet row or without it, so the action spans past the screen and no
-// label of it can be read whole there. That is the tip bar's layout: when
-// the bar fits the screen at 200% text, this case should assert the label
-// fits instead.
+// (Linux, where CI runs, draws wider): its label is whole and on the screen,
+// at 100% and at 200% text, and the wallet row makes the bar no wider.
 for (const [font, wide] of FONTS)
   for (const text of [100, 200])
     test(`the line action at 320 wide, ${text}% text (${font})`, async ({
@@ -310,13 +478,9 @@ for (const [font, wide] of FONTS)
       await stillBox(page, action(page))
       const box = await lineActionBox(page)
       expect(box.bar).toBe(box.barWithoutWallet)
-      if (text === 100) {
-        expect(box.cut).toBe(false)
-        expect(box.left).toBeGreaterThanOrEqual(0)
-        expect(box.right).toBeLessThanOrEqual(box.screen)
-      } else {
-        expect(box.barWithoutWallet).toBeGreaterThan(box.screen)
-      }
+      expect(box.cut).toBe(false)
+      expect(box.left).toBeGreaterThanOrEqual(0)
+      expect(box.right).toBeLessThanOrEqual(box.screen)
     })
 
 /** A stand-in WalletConnect project ID: 32 lowercase hexadecimal. */
@@ -356,7 +520,7 @@ test('on a phone with no WalletConnect: the sheet names only the wallets that wo
   await expect(
     sheet(page).getByRole('button', { name: 'No wallet on this phone?' })
   ).toBeVisible()
-  await fitsWidth(page)
+  await fitsWidth(sheet(page))
 })
 
 test('on a phone with a WalletConnect project ID: the mobile wallet row leads', async ({
@@ -376,7 +540,7 @@ test('on a phone with a WalletConnect project ID: the mobile wallet row leads', 
     'A wallet app on this phone connects through Mobile wallet. xBull and Albedo also work in this browser.'
   )
   await expect(sheet(page)).not.toContainText('extension')
-  await fitsWidth(page)
+  await fitsWidth(sheet(page))
 })
 
 test('"No wallet on this phone?" helps and never closes the sheet: a wallet that opens here, or Back', async ({
@@ -398,7 +562,7 @@ test('"No wallet on this phone?" helps and never closes the sheet: a wallet that
   await expect(walletRow(page, 'xBull')).toBeVisible()
   await expect(walletRow(page, 'Albedo')).toBeVisible()
   await expect(help(page).locator('[data-wallet-help-passkey]')).toHaveCount(0)
-  await fitsWidth(page)
+  await fitsWidth(sheet(page))
 
   await tap(page, help(page).getByRole('button', { name: 'Back' }))
   await expect(help(page)).toHaveCount(0)
@@ -409,7 +573,8 @@ test('"No wallet on this phone?" helps and never closes the sheet: a wallet that
     sheet(page).getByRole('button', { name: 'No wallet on this phone?' })
   )
   await tap(page, walletRow(page, 'Albedo'))
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
+  await expect(sheet(page)).toHaveCount(0)
+  await stands(page, 'sending')
   expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
 })
 
@@ -486,7 +651,7 @@ async function openHelp(
   await skipUnlessPhone(page)
   await first?.()
   await tapLine(page, line)
-  await expect(action(page)).toHaveText('Tip line $1 from wallet')
+  await expect(action(page)).toHaveText('Use a wallet')
   await tap(page, action(page))
   const ask = sheet(page).getByRole('button', {
     name: 'No wallet on this phone?',
@@ -599,7 +764,8 @@ test('a first tip at another amount than the sheet shows is not offered in the h
   await openHelp(page, '&pay=signed-out&wallets=phone&firstTip=fixture')
   await expect(help(page).locator('.qt-add__wallet')).toHaveCount(2)
   await expect(passkeyButton(page)).toHaveCount(0)
-  expect((await asks(page)).prepares).toBe(0)
+  // The bar made its own press ready on this line; the help asked for none.
+  expect((await asks(page)).prepares).toBe(1)
 })
 
 test('"No wallet yet" moves nothing while the wallets are read', async ({
@@ -722,7 +888,7 @@ const firstTipNow = (page: Page) =>
 /** The help again, on another line of the same page. */
 async function helpOnLine(page: Page, line: string) {
   await tapLine(page, line)
-  await expect(action(page)).toHaveText('Tip line $1 from wallet')
+  await expect(action(page)).toHaveText('Use a wallet')
   await tap(page, action(page))
   const ask = sheet(page).getByRole('button', {
     name: 'No wallet on this phone?',
@@ -780,7 +946,8 @@ test("the first-tip sheet: a prompt left up on one line, then the sheet on anoth
   page,
 }) => {
   await heldSystemSheet(page, false)
-  await open(page, NO_WALLET)
+  // A press before its passkey is ready opens the sheet, not the prompt.
+  await open(page, `${NO_WALLET}&prepareMs=2500`)
   await skipUnlessPhone(page)
   await firstTipOnLine(page, LINES.pesos)
   await expect(firstTipCreate(page)).toBeEnabled()

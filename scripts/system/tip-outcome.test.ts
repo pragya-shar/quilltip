@@ -124,11 +124,11 @@ describe('the control after a failure', () => {
     expect(tipButtonLabel(state, one, 'article')).toBe('Try again: tip $1')
   })
 
-  it('not known: "Checking your tip", no promise about money, no Try again', () => {
+  it('not known: "Checking this tip", no promise about money, no Try again', () => {
     const state = phaseAfterFailure('UNCONFIRMED', one)
     expect(state.phase).toBe('checking')
     expect(tipNote(state)).toBeNull()
-    expect(tipButtonLabel(state, one, 'article')).toBe('Checking your tip $1')
+    expect(tipButtonLabel(state, one, 'article')).toBe('Checking this tip $1')
   })
 
   const intent = { cents: 100, writer: 'w-mara', target: 'a-twenty-grams' }
