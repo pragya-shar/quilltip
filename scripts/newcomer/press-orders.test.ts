@@ -378,8 +378,9 @@ describe('a first tip is the one the pressed button named', () => {
             over = null
           }
           const tap = () => flow.pressNow(chosen)
-          // Its challenge and its place are here a moment after it is.
-          if (ready) {
+          // A line's challenge and its place are here a moment after it is
+          // chosen; a press with none waited for both.
+          if (ready && chosen.passage) {
             await settle()
             await settle()
           }
