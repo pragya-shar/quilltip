@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EMAIL_MAX_LENGTH } from '@/convex/lib/email'
 import { AUTH_MESSAGES } from '@/lib/auth/authErrors'
+import { PASSKEY_HINT_MS, PASSKEY_LOOK } from '@/lib/passkey/promptWait'
 
 const auth = vi.hoisted(() => ({
   submits: [] as string[],
@@ -70,6 +71,10 @@ vi.mock('@/hooks/auth/usePasskeyAuth', async () => {
       return {
         pending,
         state: 'ready',
+        cancel: () => {
+          passkey.release?.()
+          return true
+        },
         run: () => {
           passkey.runs += 1
           setPending(true)
@@ -222,5 +227,27 @@ describe('one sign-in at a time', () => {
     await act(async () => passkey.release!())
     await fillAndSend()
     expect(auth.submits).toEqual(['sign-in'])
+  })
+})
+
+describe('a passkey prompt nobody answers', () => {
+  it('says where to look after a few seconds, and Cancel gives the form back', async () => {
+    vi.useFakeTimers()
+    try {
+      draw('sign-in')
+      await act(async () => button('Sign in with a passkey')!.click())
+      expect(host.textContent).not.toContain(PASSKEY_LOOK)
+      await act(async () => vi.advanceTimersByTime(PASSKEY_HINT_MS))
+      expect(host.querySelector('[role="status"]')?.textContent).toContain(
+        PASSKEY_LOOK
+      )
+      await act(async () => button('Cancel')!.click())
+      expect(host.textContent).not.toContain(PASSKEY_LOOK)
+      expect(button('Cancel')).toBeUndefined()
+      await act(async () => button('Sign in with a passkey')!.click())
+      expect(passkey.runs).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

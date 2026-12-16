@@ -4,6 +4,7 @@ import {
   auditTextContrast,
   horizontalOverflow,
 } from './helpers/systemAudit'
+import { notWhole, setInAWideFont } from './helpers/wideFont'
 import { PRESS_HOLD_MS } from '../system/pressGuard'
 
 // Sign in on the application shell (e2e/fixtures/signin, Convex Auth
@@ -669,6 +670,35 @@ test.describe('the kept intent marks only an account this call made', () => {
     expect(await mark(page)).toBe('signed in')
   })
 })
+
+for (const width of [390, 320])
+  test(`a passkey prompt nobody answers says where to look, and Cancel gives the form back at ${width}`, async ({
+    page,
+  }) => {
+    await page.addInitScript(browserWithWebAuthn)
+    await page.setViewportSize({ width, height: 700 })
+    await page.goto('/signin?passkey-run=wait')
+    const passkey = page.getByRole('button', { name: 'Sign in with a passkey' })
+    await passkey.click()
+    const look = page.getByText(
+      'Still waiting. Look for a passkey prompt from your device or browser.'
+    )
+    await expect(look).toBeVisible({ timeout: 10_000 })
+    // It fits in the usual font, and in a wide one.
+    for (const wide of [false, true]) {
+      if (wide) await setInAWideFont(page)
+      const overflow = await horizontalOverflow(page)
+      expect(
+        overflow.scrollWidth,
+        String(overflow.offenders)
+      ).toBeLessThanOrEqual(overflow.width)
+      for (const part of [look, page.getByRole('button', { name: 'Cancel' })])
+        expect(await notWhole(part)).toEqual([])
+    }
+    await page.getByRole('button', { name: 'Cancel' }).click()
+    await expect(look).toHaveCount(0)
+    await expect(passkey).not.toHaveAttribute('aria-busy', 'true')
+  })
 
 test('an intent built by hand still signs in, on the same page', async ({
   page,

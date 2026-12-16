@@ -773,6 +773,7 @@ export default function FirstTipBody({
     case 'away':
     default: {
       const note = view.name === 'start' ? view.note : null
+      const slow = view.name === 'prompting' ? view.slow : undefined
       // The notice never states a sum that is not true for this tip, and
       // none at all until the figure is known. A signed-in start is known
       // from the sheet's props before the flow's open has run.
@@ -804,6 +805,13 @@ export default function FirstTipBody({
       // never a passkey's words, and nothing to press (no press is held
       // for it). Its group says it is busy.
       const giftLabelUnknown = asGift && !gift && view.name === 'preparing'
+      // Its place is held from the first paint: until the offer is read,
+      // bars stand where the usual sentence will, and nothing moves when it
+      // comes. They state nothing: the sentence only measures them.
+      const unread =
+        !offer && view.name === 'preparing'
+          ? (asGift ? words.noticeReady : words.notice)('$5', tip)
+          : null
       const notice =
         !offer || !gift
           ? null
@@ -821,6 +829,16 @@ export default function FirstTipBody({
               {notice[0]}
               <strong>{notice[1]}</strong>
               {notice[2]}
+            </p>
+          ) : unread ? (
+            <p
+              className="qt-newcomer__notice"
+              data-unread=""
+              aria-hidden="true"
+            >
+              <span data-words={unread[0]} />
+              <strong data-words={unread[1]} />
+              <span data-words={unread[2]} />
             </p>
           ) : null}
           <div
@@ -865,7 +883,11 @@ export default function FirstTipBody({
                                           ? 'timedOut'
                                           : 'offline'
                         ]
-                      : ''}
+                      : slow === 'device'
+                        ? words.passkeyLook
+                        : slow === 'server'
+                          ? words.passkeyAnswered
+                          : ''}
             </p>
             {giftLabelUnknown ? (
               <Skeleton shape="block" height="var(--qt-control-h-l)" />
@@ -908,7 +930,30 @@ export default function FirstTipBody({
               </Button>
             ) : null}
             {/* Signed in already: no sign-in, no other account to make. */}
-            {asGift ? null : haveAccount}
+            {slow === 'device' ? (
+              // In the place of "I have an account", so nothing moves.
+              <div className="qt-newcomer__ways">
+                {view.name === 'prompting' && view.again ? (
+                  <Button size="l" block onClick={flow.promptAgain}>
+                    {words.tryAgain}
+                  </Button>
+                ) : null}
+                <Button
+                  variant="quiet"
+                  size="l"
+                  block
+                  onClick={flow.cancelPrompt}
+                >
+                  {words.cancel}
+                </Button>
+              </div>
+            ) : slow === 'server' ? (
+              <Button variant="quiet" size="l" block onClick={close}>
+                {words.keepReading}
+              </Button>
+            ) : asGift ? null : (
+              haveAccount
+            )}
           </div>
           {asGift ? fine : finePasskey}
           {asGift ? null : wallet}

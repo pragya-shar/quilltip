@@ -35,10 +35,14 @@ test('the first response holds the writer and their articles', async ({
   expect(html).toContain(`<link rel="canonical" href="https://`)
   // The legacy page's words and blocks are gone, and nothing public shows
   // a count, a total, an address or an NFT.
+  // Follow comes with script alone, so it is in no markup (the scripts name
+  // its component).
+  const markup = body.replace(/<script\b[\s\S]*?<\/script>/g, '')
+  expect(markup).toContain(BIO)
+  expect(markup).not.toContain('Follow')
   for (const gone of [
     'WRITER',
     'NFT',
-    'Follow',
     'followers',
     'Tip link',
     'Stellar address',

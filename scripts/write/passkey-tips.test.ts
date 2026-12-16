@@ -209,6 +209,19 @@ describe('turning tips on', () => {
       expect(view({ tips, cancelled: true })).toEqual(view({ tips }))
   })
 
+  it('a passkey prompt nobody answers: says where to look, and Cancel', () => {
+    const asked = view({ tips: 'approving' })!
+    expect(asked).toMatchObject({ action: null, busy: true })
+    expect(view({ tips: 'approving', unanswered: true })).toEqual({
+      words: `${asked.words} Still waiting. Look for a passkey prompt from your device or browser.`,
+      action: { kind: 'cancel', label: 'Cancel' },
+      busy: false,
+    })
+    // Only while the prompt is open.
+    for (const tips of ['ready', 'sending', 'confirming'] as const)
+      expect(view({ tips, unanswered: true })).toEqual(view({ tips }))
+  })
+
   it('the network beside the share and the offer, as the wallet step says it, once per screen', () => {
     const foot = 'Stellar testnet. No cash value.'
     for (const tips of ['idle', 'loading', 'checking', 'on'] as const)

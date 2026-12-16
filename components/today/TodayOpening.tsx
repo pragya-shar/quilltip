@@ -3,6 +3,7 @@ import { Avatar } from '@/system/components/Avatar'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { Prose } from '@/system/components/Prose'
+import { MetaDot } from '@/system/components/MetaDot'
 import { OpeningFit } from './OpeningFit'
 import { FIT_SCRIPT } from './fitOpening'
 import type { TodayOpeningArticle } from './types'
@@ -96,10 +97,10 @@ function grouped<T>(items: T[], key: (item: T) => string) {
  * paragraphs in the reading face (the first line in small capitals), then,
  * when the article goes on, its next words in one line fading into Read
  * more, so the fade never covers text the reader was shown. Read more as
- * a plain link and the time left. Server HTML; nothing here needs a script,
+ * a plain link to the article's top, as every Read more, and the time left. Server HTML; nothing here needs a script,
  * and nothing moves or covers it. On a short phone a script before the
- * first paint shows a shorter opening with its own Read more, so Read more
- * is on the first screen and never skips a word that was hidden.
+ * first paint shows a shorter opening with its own time left, so Read more
+ * is on the first screen.
  */
 export function TodayOpening({
   article,
@@ -131,7 +132,6 @@ export function TodayOpening({
   )
   const levels = [
     {
-      readMoreHref: article.readMoreHref,
       minutesLeft: article.minutesLeft,
       peek: article.continues ? article.peek : '',
     },
@@ -140,10 +140,7 @@ export function TodayOpening({
   const peeks = grouped(levels, (level) => level.peek).filter(
     (group) => group.item.peek
   )
-  const onwards = grouped(
-    levels,
-    (level) => `${level.readMoreHref} ${level.minutesLeft}`
-  )
+  const onwards = grouped(levels, (level) => String(level.minutesLeft))
   return (
     <article
       className="qt-today__opening"
@@ -161,8 +158,7 @@ export function TodayOpening({
           </AppLink>
           <span className="qt-today__meta">
             {article.readMinutes} min
-            <span aria-hidden="true"> · </span>
-            <span className="qt-visually-hidden">, published </span>
+            <MetaDot said=", published " />
             <time dateTime={new Date(article.publishedAt).toISOString()}>
               {PUBLISHED.format(article.publishedAt)}
             </time>
@@ -176,8 +172,8 @@ export function TodayOpening({
         <Prose className="qt-today__prose" leadIn>
           <Paragraphs paragraphs={article.paragraphs} cuts={shorter} />
         </Prose>
-        {/* What comes next, faded: a sign the article goes on. Read more
-            continues where it starts, so it is not read here. */}
+        {/* What comes next, faded: a sign the article goes on. It is cut
+            at the line's end, so it is not read here. */}
         {peeks.map(({ item, levels }) => (
           <p
             key={levels[0]}
@@ -191,8 +187,8 @@ export function TodayOpening({
       </div>
       {onwards.map(({ item, levels }) => (
         <p key={levels[0]} className="qt-today__onward" data-fit={fits(levels)}>
-          {/* Continues at the start of the paragraph the opening ended in. */}
-          <Button href={item.readMoreHref} variant="primary" size="l">
+          {/* The article from its title: only a shared line opens lower. */}
+          <Button href={article.href} variant="primary" size="l">
             {/* Named like the list's links, "Read more: {title}", in one
                 hidden span: a hidden span beside visible text adds a space. */}
             <span aria-hidden="true">Read more</span>

@@ -157,7 +157,8 @@ describe('the sheet at its edges', () => {
     answer.prepare = () => Promise.reject(new NewcomerError('network'))
     const offline = await show(5000)
     const o = { notice: notice(offline), text: text(offline) }
-    expect({ p: p.notice, o: o.notice }).toEqual({ p: null, o: null })
+    // While it is read, only bars hold the sentence's place.
+    expect({ p: p.notice, o: o.notice }).toEqual({ p: '', o: null })
     expect(p.text).not.toMatch(/of practice money|comes out of it/)
     expect(o.text).not.toMatch(/of practice money|comes out of it/)
   })

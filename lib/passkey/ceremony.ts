@@ -31,6 +31,7 @@ import {
   browserSupportsWebAuthn,
   startAuthentication,
   startRegistration,
+  WebAuthnAbortService,
   WebAuthnError,
 } from '@simplewebauthn/browser'
 import type {
@@ -315,6 +316,9 @@ export function createCeremony(
     } else deps.lost?.clear()
   }
 
+  /** Ends the device's step of the run under way; null with none open. */
+  let endDevice: (() => void) | null = null
+
   // After dispose nothing more is fetched or scheduled: a fetch or a run
   // that ends later must not start renewals no screen is waiting for.
   let disposed = false
@@ -526,17 +530,29 @@ export function createCeremony(
     held = null
     // WebAuthn starts here, inside the tap.
     running = true
-    return start(ready).then(
-      (r) =>
-        send(
+    const ended = new Promise<never>((_, reject) => {
+      endDevice = () => {
+        endDevice = null
+        // The browser closes its sheet; the run ends here even where it
+        // does not answer. A later answer of the device is not sent.
+        WebAuthnAbortService.cancelCeremony()
+        reject(Object.assign(new Error('cancelled'), { name: 'AbortError' }))
+      }
+    })
+    return Promise.race([start(ready), ended]).then(
+      (r) => {
+        endDevice = null
+        return send(
           {
             p: ready,
             response: JSON.stringify(r),
             credentialId: typeof r.id === 'string' ? r.id : undefined,
           },
           false
-        ),
+        )
+      },
       (error: unknown): PasskeyResult => {
+        endDevice = null
         running = false
         fetchAhead()
         return {
@@ -558,6 +574,17 @@ export function createCeremony(
     run,
     dispose,
     isRunning: () => running,
+    /** Whether the system sheet is up: nothing was answered or sent yet. */
+    atDevice: () => endDevice !== null,
+    /**
+     * Closes the system sheet for the person: the run ends `cancelled`.
+     * False, with nothing done, once the device has answered.
+     */
+    cancel() {
+      if (!endDevice) return false
+      endDevice()
+      return true
+    },
     /**
      * Creating: the passkey whose answer was lost (the outcome is not known),
      * to sign in with; null otherwise. While set, no run makes a passkey.
@@ -611,6 +638,8 @@ export type Ceremony = {
   run(): Promise<PasskeyResult> | null
   dispose(): void
   isRunning(): boolean
+  atDevice(): boolean
+  cancel(): boolean
   lostCredential(): string | null
   lostPasskey(): KeptPasskey | null
   forgetLost(answer: PasskeyResult | LostOutcome): boolean

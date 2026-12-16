@@ -18,6 +18,8 @@ import { webAuthnAsFunction } from './helpers/webAuthn'
 
 type Authenticator = {
   cancelNext(): Promise<void>
+  /** The next prompt is one nobody sees: it ends only when the page ends it. */
+  ignoreNext(): Promise<void>
   /** The account's passkey, already on this phone (synced). */
   seed(): Promise<void>
 }
@@ -74,9 +76,11 @@ async function authenticator(
     const w = window as unknown as {
       __prompts: string[]
       __cancelNext: boolean
+      __ignoreNext: boolean
     }
     w.__prompts = []
     w.__cancelNext = false
+    w.__ignoreNext = false
     const credentials = navigator.credentials
     const wrap =
       (
@@ -91,6 +95,14 @@ async function authenticator(
             new DOMException('The operation was cancelled.', 'NotAllowedError')
           )
         }
+        if (w.__ignoreNext) {
+          w.__ignoreNext = false
+          return new Promise<never>((_, reject) =>
+            options?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted.', 'AbortError'))
+            )
+          )
+        }
         return real(options)
       }
     credentials.create = wrap('create', credentials.create.bind(credentials))
@@ -101,6 +113,11 @@ async function authenticator(
     async cancelNext() {
       await page.evaluate(() => {
         ;(window as unknown as { __cancelNext: boolean }).__cancelNext = true
+      })
+    },
+    async ignoreNext() {
+      await page.evaluate(() => {
+        ;(window as unknown as { __ignoreNext: boolean }).__ignoreNext = true
       })
     },
   }
@@ -151,6 +168,37 @@ async function createPasskey(
 /** The line as the article draws it. */
 const line = (page: Page, index = 4) =>
   page.locator(`[data-line="${index}"] .qt-mark`)
+
+/** The bar's words while a first tip is made, in the one order they take. */
+const WAIT_WORDS = [
+  'Opening your account',
+  'Still opening. You can keep reading.',
+  'Adding your practice money',
+  'Still adding money. You can keep reading.',
+  'Your practice money is ready',
+]
+/** Which of them the bar shows on each frame, until the tip is sent. */
+const waitWordsSeen = (page: Page) =>
+  page.evaluate(
+    (words) =>
+      new Promise<number[]>((resolve) => {
+        const seen: number[] = []
+        const t0 = performance.now()
+        const tick = () => {
+          const bar =
+            document.querySelector('.qt-tip__button')?.textContent ?? ''
+          const at = words.findIndex((w) => bar.includes(w))
+          if (at >= 0 && seen.at(-1) !== at) seen.push(at)
+          if (/Sent/.test(bar) || performance.now() - t0 > 20_000) resolve(seen)
+          else requestAnimationFrame(tick)
+        }
+        tick()
+      }),
+    WAIT_WORDS
+  )
+/** Forward only: no word comes back after a later one. */
+const forwardOnly = (seen: number[]) =>
+  expect(seen).toEqual([...new Set(seen)].sort((a, b) => a - b))
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(webAuthnAsFunction)
@@ -205,12 +253,12 @@ test.describe('the main path: one prompt', () => {
     await expect(line(page)).toHaveAttribute('data-state', /holding/)
     // No figure moves before acceptance, the balance in the bar included,
     // though the account and its practice money arrive first.
-    // One wait, one set of words: "Opening your account" stays under
-    // "Sending" until Sent, through the bar's own sending.
+    // Words of the wait stay under "Sending" until Sent, through the
+    // bar's own sending.
     for (let i = 0; i < 12; i++) {
       const shown = await tipButton(page).innerText()
       if (!/Sending/.test(shown)) break
-      expect(shown).toContain('Opening your account')
+      expect(WAIT_WORDS.some((w) => shown.includes(w))).toBe(true)
       await expect(page.locator('.qt-navbar')).not.toContainText('$')
       await page.waitForTimeout(200)
     }
@@ -328,8 +376,9 @@ test.describe('the main path: one prompt', () => {
     await pressTip(page)
     await createPasskey(page)
     await expect(tipButton(page)).toContainText('Opening your account')
+    const seen = waitWordsSeen(page)
     await expect(tipButton(page)).toContainText(
-      'Still sending. You can keep reading.',
+      'Still opening. You can keep reading.',
       { timeout: 12_000 }
     )
     // Another line is chosen for the next tip; the first stays taken.
@@ -337,6 +386,7 @@ test.describe('the main path: one prompt', () => {
     await expect(line(page, 1)).toHaveAttribute('data-state', /chosen/)
     await expect(line(page, 4)).toHaveAttribute('data-state', /holding/)
     await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    forwardOnly(await seen)
     await expect(line(page, 4)).toHaveAttribute('data-state', /mine/)
     expect(await prompts(page)).toEqual(['create'])
   })
@@ -349,7 +399,7 @@ test.describe('a slow start', () => {
     browserName,
   }) => {
     await authenticator(page, context, browserName)
-    await open(page, '?prepareMs=1800')
+    await open(page, '?offerMs=1000&prepareMs=800')
     await pressTip(page)
     const primary = sheet(page).getByRole('button', {
       name: /Create a passkey and tip \$1/,
@@ -412,6 +462,73 @@ test.describe('a slow start', () => {
     await expect(tipButton(page)).toContainText('Opening your account')
   })
 })
+
+for (const size of [
+  { width: 390, height: 844 },
+  { width: 320, height: 568 },
+])
+  test.describe(`the first seconds at ${size.width}`, () => {
+    test.use({ viewport: size })
+
+    test('the practice money sentence has its place from the start: nothing moves when it comes', async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await authenticator(page, context, browserName)
+      await open(page, '?offerMs=1500')
+      await pressTip(page)
+      const notice = sheet(page).locator('.qt-newcomer__notice')
+      const primary = sheet(page).getByRole('button', {
+        name: /Create a passkey and tip \$1/,
+      })
+      await expect(notice).toHaveAttribute('data-unread', '')
+      await expect(sheet(page)).not.toContainText('practice money')
+      const before = {
+        notice: await settledBox(notice),
+        primary: await settledBox(primary),
+      }
+      await expect(notice).toContainText('$5 of practice money')
+      expect({
+        notice: await settledBox(notice),
+        primary: await settledBox(primary),
+      }).toEqual(before)
+    })
+
+    test('a passkey prompt nobody answers: where to look, Cancel, and Try again', async ({
+      page,
+      context,
+      browserName,
+    }, info) => {
+      const auth = await authenticator(page, context, browserName)
+      await open(page)
+      await pressTip(page)
+      await auth.ignoreNext()
+      await createPasskey(page)
+      const look = sheet(page).getByText(
+        'Still waiting. Look for a passkey prompt from your device or browser. Nothing is sent until you confirm it.'
+      )
+      const cancel = sheet(page).getByRole('button', { name: 'Cancel' })
+      await expect(look).toBeVisible({ timeout: 10_000 })
+      await cancel.scrollIntoViewIfNeeded()
+      await expect(cancel).toBeInViewport({ ratio: 1 })
+      await layoutHolds(page, sheet(page))
+      await page.screenshot({ path: info.outputPath('unanswered.png') })
+      // Cancel: the start again, its words true.
+      await cancel.tap()
+      await expect(sheet(page)).toContainText(
+        'No account was made. Nothing was sent.'
+      )
+      expect(await prompts(page)).toEqual(['create'])
+      // Unanswered once more, then Try again: a new prompt, and the tip.
+      await auth.ignoreNext()
+      await createPasskey(page)
+      await expect(look).toBeVisible({ timeout: 10_000 })
+      await sheet(page).getByRole('button', { name: 'Try again' }).tap()
+      await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+      expect(await prompts(page)).toEqual(['create', 'create', 'create'])
+    })
+  })
 
 test.describe('when it stops', () => {
   test('cancelled at the system sheet: the same sentence, line still chosen, nothing sent', async ({
@@ -746,7 +863,7 @@ test.describe('when it stops', () => {
     expect(await prompts(page)).toEqual([])
   })
 
-  test('a grant sent and not yet confirmed: still sending, then Sent', async ({
+  test('a grant sent and not yet confirmed: adding the money, then Sent, never back', async ({
     page,
     context,
     browserName,
@@ -755,10 +872,10 @@ test.describe('when it stops', () => {
     await open(page, '?gift=pending-once&openMs=300&giftMs=300')
     await pressTip(page)
     await createPasskey(page)
-    await expect(tipButton(page)).toContainText(
-      'Still sending. You can keep reading.'
-    )
+    const seen = waitWordsSeen(page)
+    await expect(tipButton(page)).toContainText('Adding your practice money')
     await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    forwardOnly(await seen)
     expect(await prompts(page)).toEqual(['create'])
   })
 })

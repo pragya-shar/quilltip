@@ -49,6 +49,8 @@ export function useTurnOnTips(
   wired: boolean
   /** The second press: opens the passkey sheet for the held request. */
   run: () => void
+  /** Closes a passkey sheet nobody answered. */
+  cancel: () => void
   /** A press that prepares: the first "Turn on tips", and every Try again. */
   retry: () => void
 } {
@@ -87,6 +89,7 @@ export function useTurnOnTips(
   }, [box, registered])
 
   const run = useCallback(() => box.live?.controller.run(), [box])
+  const cancel = useCallback(() => box.live?.controller.cancel(), [box])
   const retry = useCallback(() => {
     const now = latest.current
     if (!now.wired) return
@@ -150,6 +153,7 @@ export function useTurnOnTips(
     state: registered ? 'on' : wired ? state : 'idle',
     wired,
     run,
+    cancel,
     retry,
   }
 }

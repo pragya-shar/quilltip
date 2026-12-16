@@ -116,7 +116,7 @@ export default function ReceiptBody({
         ) : null}
         <dl className="qt-pocket__facts">
           <Fact label="Status">
-            {words.status === 'done' && !rest ? 'Final' : words.short}
+            {words.status === 'done' && !rest ? 'Arrived' : words.short}
           </Fact>
           {rest ? (
             <Fact label={reader ? 'Paid so far' : 'Arrived so far'}>

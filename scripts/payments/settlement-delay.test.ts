@@ -426,15 +426,10 @@ describe('a delayed or checking state promises no outcome', () => {
     for (const [where, text] of Object.entries(delayed)) {
       expect(text, where).toBeTruthy()
     }
-    // These four presuppose that the tip arrives. Their new words are with
+    // These three presuppose that the tip arrives. Their new words are with
     // the owner of those screens; when one changes, it leaves this list.
     expect(promises(delayed).sort()).toEqual(
-      [
-        'Balance row, writer',
-        'earnings notice',
-        'pocket row, reader',
-        'pocket row, writer',
-      ].sort()
+      ['earnings notice', 'pocket row, reader', 'pocket row, writer'].sort()
     )
   })
 })

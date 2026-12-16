@@ -711,8 +711,8 @@ describe('the waits and their races', () => {
       opens: r.ui.open.mock.calls.length,
       lockHeld: r.storage.items.size > 0,
     }).toEqual({
-      at8: words.slow,
-      later: words.slow,
+      at8: words.openingSlow,
+      later: words.openingSlow,
       opens: 0,
       lockHeld: true,
     })

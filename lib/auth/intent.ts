@@ -25,7 +25,8 @@ export { INTENT_KEY, INTENT_TTL_MS, clearIntent, markIntentSignedIn }
  * publish that carries a name and link is published once the account is
  * created in this tab (the sign-in sheet says so before the press). After
  * any other sign-in the surface shows the intent ready, and a tip still
- * needs its own press. An intent's amount is a ceiling: a resumed tip may be
+ * needs its own press. A line to keep and a writer to follow, which one tap
+ * undoes and no one else sees, are kept and followed by their page then. An intent's amount is a ceiling: a resumed tip may be
  * smaller, never larger. Account creation never sends money.
  *
  * The contract:
