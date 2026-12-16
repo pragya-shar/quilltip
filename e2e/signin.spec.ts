@@ -670,6 +670,28 @@ test.describe('the kept intent marks only an account this call made', () => {
   })
 })
 
+for (const width of [390, 320])
+  test(`a passkey prompt nobody answers says where to look, and Cancel gives the form back at ${width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 700 })
+    await page.goto('/signin?passkey-run=wait')
+    const passkey = page.getByRole('button', { name: 'Sign in with a passkey' })
+    await passkey.click()
+    const look = page.getByText(
+      'Still waiting. Look for a passkey prompt from your device or browser.'
+    )
+    await expect(look).toBeVisible({ timeout: 10_000 })
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth
+      )
+    ).toBeLessThanOrEqual(0)
+    await page.getByRole('button', { name: 'Cancel' }).click()
+    await expect(look).toHaveCount(0)
+    await expect(passkey).not.toHaveAttribute('aria-busy', 'true')
+  })
+
 test('an intent built by hand still signs in, on the same page', async ({
   page,
 }) => {

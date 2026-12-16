@@ -331,6 +331,7 @@ export function useTurnOnTips(input: {
   article: TipsArticleCheck['kind']
   connected: boolean
   run: () => void
+  cancel: () => void
   retry: () => void
 } {
   const { articleId, title, enabled } = input
@@ -402,6 +403,7 @@ export function useTurnOnTips(input: {
     article: check.kind,
     connected,
     run: tips.run,
+    cancel: tips.cancel,
     retry,
   }
 }

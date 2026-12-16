@@ -6,6 +6,8 @@
 //   ?passkey-load=fail-once  the first load fails, the next succeeds
 //   ?passkey-challenge=gate  the challenge (prepare) waits until the test
 //                            calls window.passkeyFixture.releaseChallenge()
+//   ?passkey-run=wait        a run waits, as with a system sheet nobody
+//                            answers, until the page cancels it
 //   ?passkey-run=ok          a run signs in as the fixture's one account
 //                            (reader@example.com), as a passkey made
 //                            earlier would
@@ -24,6 +26,7 @@ type Fixture = {
 const query = new URLSearchParams(location.search)
 const mode = query.get('passkey-load')
 const challengeGated = query.get('passkey-challenge') === 'gate'
+const runWaits = query.get('passkey-run') === 'wait'
 const runSignsIn = query.get('passkey-run') === 'ok'
 let release = () => {}
 const gate = new Promise<void>((resolve) => {
@@ -43,6 +46,7 @@ const fixture: Fixture = {
 ;(window as unknown as { passkeyFixture: Fixture }).passkeyFixture = fixture
 
 let held = false
+let close: (() => void) | null = null
 const flow = {
   prepare() {
     fixture.challenges += 1
@@ -66,7 +70,17 @@ const flow = {
         password: 'Correct1horse',
         flow: 'signIn',
       }).then(() => ({ ok: true }))
-    return Promise.resolve({ ok: false, failure: { kind: 'cancelled' } })
+    const cancelled = { ok: false, failure: { kind: 'cancelled' } }
+    if (!runWaits) return Promise.resolve(cancelled)
+    return new Promise((resolve) => {
+      close = () => resolve(cancelled)
+    })
+  },
+  cancel() {
+    if (!close) return false
+    close()
+    close = null
+    return true
   },
   dispose() {},
 }
