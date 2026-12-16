@@ -64,6 +64,7 @@ import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv, requireChainV2Enabled } from './lib/chain/env'
 import { requireProtectedKey } from './lib/chain/keyProtection'
+import { noteStage } from './lib/firstTipStages'
 import {
   ARTICLE_STORE_CODES,
   codeOf,
@@ -866,7 +867,10 @@ export const deployAccount = internalAction({
         })
       ).requestId
       await requireReady(ctx, s)
-      const result = await runDeploy(deps(s), args, hooks)
+      const result = await runDeploy(deps(s), args, {
+        ...hooks,
+        onStage: (stage) => noteStage(`deploy_${stage}`),
+      })
       await ctx.runMutation(internal.sponsorStore.finish, {
         requestId,
         txHash: result.hash,

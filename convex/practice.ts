@@ -72,6 +72,7 @@ import {
   DEPLOY_WAIT_STEP_MS,
   deployWaitStep,
 } from './lib/practiceDeployWait'
+import { noteStage, type FirstTipStage } from './lib/firstTipStages'
 import { settlementOff } from './lib/chain/tabReadiness'
 import { acceptorPublicKeyHex } from './lib/chain/voucher'
 import {
@@ -880,6 +881,7 @@ async function grantSteps(
     })
   }
   const { grantId, reader, raiseKeyId, newKey, deployed } = reserved
+  if (g.kind === 'session') noteStage('grant_reserved')
   const amount = BigInt(reserved.amount)
   // A daily grant whose tokens are already there sends nothing: only its
   // cents count. It raises a live key, so its account is deployed.
@@ -949,7 +951,13 @@ async function sendGrant(
     devicePublicKey: string
   }
   const chain = readChainEnv()
+  // Timing lines for a first grant only (`lib/firstTipStages`).
+  const stage = (name: FirstTipStage) => {
+    if (r.kind === 'session') noteStage(name)
+  }
+  stage('grant_send_start')
   const hooks: SendHooks = {
+    onStage: (name) => stage(`grant_${name}`),
     onSigned: async (hash, _fee, maxTime) => {
       await ctx.runMutation(internal.practiceStore.markSigned, {
         grantId,
@@ -1016,6 +1024,7 @@ async function sendGrant(
         `Treasury balance ${balance} is below the floor ${cfg.minTreasury}.`
       )
     }
+    stage('grant_checked')
     const op =
       g.kind === 'session'
         ? firstGrantOp(cfg, {
@@ -1058,9 +1067,11 @@ async function sendGrant(
       ledger: result.ledger,
       now: Date.now(),
     })
+    stage('grant_recorded')
     // The next tip needs the index to have applied the grant: wait for it
     // here, so the first press after the grant is not refused.
     const ready = await waitForIndex(ctx, result.ledger)
+    if (ready) stage('grant_indexed')
     if (!ready) {
       await ctx.scheduler.runAfter(0, internal.chain.indexer.pollEvents, {})
     }
@@ -1341,6 +1352,7 @@ export const grantFirst = action({
   handler: async (ctx, args): Promise<GrantResult> => {
     const userId = await requireUser(ctx)
     requireProtectedKey(args.extractable)
+    noteStage('grant_asked')
     return grant(ctx, userId, {
       kind: 'session',
       devicePublicKey: args.devicePublicKey,

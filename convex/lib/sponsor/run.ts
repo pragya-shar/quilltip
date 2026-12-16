@@ -62,8 +62,11 @@ export type SponsorDeps = {
  *   nothing was sent.
  * - `onFee` reports the fee charged once the result is known (success or
  *   failure).
+ * - `onStage` is told each step as it ends, for timing only.
  */
+export type SendStage = 'simulated' | 'signed' | 'submitted' | 'confirmed'
 export type SendHooks = {
+  onStage?: (stage: SendStage) => void
   onSigned?: (
     hash: string,
     envelopeFee: string,
@@ -202,6 +205,7 @@ async function signSendConfirm(
       `The envelope fee ${prepared.fee} is over the cap ${resourceCap + BigInt(BASE_FEE)}.`
     )
   }
+  hooks.onStage?.('simulated')
   prepared.sign(d.sponsor)
   const hash = Buffer.from(prepared.hash()).toString('hex')
   await hooks.onSigned?.(
@@ -209,6 +213,7 @@ async function signSendConfirm(
     prepared.fee,
     Number(prepared.timeBounds?.maxTime ?? 0)
   )
+  hooks.onStage?.('signed')
   let sent: Awaited<ReturnType<SponsorServer['sendTransaction']>>
   try {
     sent = await d.server.sendTransaction(prepared)
@@ -221,6 +226,7 @@ async function signSendConfirm(
   if (sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER') {
     refuse('SPONSOR_SEND_REFUSED', `The network refused it (${sent.status}).`)
   }
+  hooks.onStage?.('submitted')
   const deadline = Date.now() + (d.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS)
   while (Date.now() < deadline) {
     let got: Awaited<ReturnType<SponsorServer['getTransaction']>> | null = null
@@ -235,6 +241,7 @@ async function signSendConfirm(
       if (got.status === 'FAILED') {
         refuse('SPONSOR_TX_FAILED', `The transaction failed: ${hash}`)
       }
+      hooks.onStage?.('confirmed')
       return { hash, ledger: got.ledger, fee }
     }
     await new Promise((r) => setTimeout(r, d.pollMs ?? CONFIRM_POLL_MS))

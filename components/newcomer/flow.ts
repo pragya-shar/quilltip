@@ -722,6 +722,7 @@ export function createFlow(deps: Deps) {
     try {
       const opened = await openTheAccount()
       if (id !== runId) return
+      mark('qt:first-tip:account')
       // Signed in here, by this flow's own passkey step or sign-in: a reload
       // from now speaks only to this run's own reader (never to a session
       // another tab made), and knows the account's passkey.
@@ -784,6 +785,7 @@ export function createFlow(deps: Deps) {
       }
       // A key that script can read is not offered for the gift.
       if (key.extractable) throw new NewcomerError('failed', 'device')
+      mark('qt:first-tip:key')
       // No answer is not a refusal: the grant may have landed. It is asked
       // again with the same key (the server answers the same grant).
       // What the server last said of the account, kept over an ask that had
