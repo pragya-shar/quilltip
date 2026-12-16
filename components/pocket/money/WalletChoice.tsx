@@ -34,6 +34,7 @@ export function WalletChoice({
   onNoWallet,
   pendingId,
   note = null,
+  phoneNote,
 }: {
   title: string
   load: () => Promise<WalletRow[]>
@@ -43,6 +44,9 @@ export function WalletChoice({
   pendingId: string | null
   /** One line under the rows for a reader who may have no wallet. */
   note?: string | null
+  /** On a phone, the line under the rows from the rows it can use; by
+   * default, that browser extensions work in a desktop browser. */
+  phoneNote?: (usable: WalletRow[]) => string | null
 }) {
   const [rows, setRows] = useState<WalletRow[] | null>(null)
   const [failed, setFailed] = useState(false)
@@ -77,6 +81,7 @@ export function WalletChoice({
     .filter((r) => ['installed', 'web', 'mobile'].includes(r.access))
     .sort((a, b) => ORDER[a.access] - ORDER[b.access])
   const install = phone ? [] : rows.filter((r) => r.access === 'not-installed')
+  const phoneLine = phone && phoneNote ? phoneNote(usable) : null
   return (
     <div className="qt-add__wallets">
       <h3 className="qt-add__heading">{title}</h3>
@@ -110,9 +115,17 @@ export function WalletChoice({
         </ul>
       )}
       {phone ? (
-        <p className="qt-add__fine">
-          Browser extensions such as Varial work in a desktop browser.
-        </p>
+        phoneNote ? (
+          phoneLine ? (
+            <p className="qt-add__fine" data-phone-note="">
+              {phoneLine}
+            </p>
+          ) : null
+        ) : (
+          <p className="qt-add__fine">
+            Browser extensions such as Varial work in a desktop browser.
+          </p>
+        )
       ) : install.length > 0 ? (
         <ul className="qt-add__installs">
           {install.map((row) => (

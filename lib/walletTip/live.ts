@@ -20,29 +20,13 @@ import { runTip } from '@/lib/stellar/v2/tip-actions'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
 import { tabStore } from './pending'
+import { walletRowsOf } from './rows'
 import type {
   PayResult,
-  WalletRow,
   WalletTipReceiptView,
   WalletTipServices,
 } from './services'
 import { WORDS } from './words'
-
-function siteOf(url: string | undefined): string {
-  try {
-    return url ? new URL(url).host : ''
-  } catch {
-    return ''
-  }
-}
-
-function howToUse(access: WalletRow['access'], url?: string): string {
-  if (access === 'web') return `Opens ${siteOf(url)} in a new window`
-  if (access === 'mobile') return 'Opens a wallet app on your phone'
-  if (access === 'not-installed') return 'Browser extension'
-  if (access === 'installed') return 'Installed'
-  return 'Cannot be used on this page'
-}
 
 export function createLiveWalletTipServices(
   convex: ConvexReactClient
@@ -55,19 +39,7 @@ export function createLiveWalletTipServices(
       return (await wallet.restore().catch(() => null))?.address ?? null
     },
     async wallets() {
-      const options = await wallet.listWallets()
-      return options.map((o) => ({
-        id: o.id,
-        name: o.name,
-        access: o.access,
-        howToUse:
-          o.access === 'unavailable'
-            ? (o.unavailableReason ?? howToUse(o.access))
-            : howToUse(o.access, o.webUrl ?? o.url),
-        icon: o.icon,
-        installUrl: o.url,
-        unavailableReason: o.unavailableReason,
-      }))
+      return walletRowsOf(await wallet.listWallets())
     },
     async connect(walletId) {
       return (await wallet.connect({ walletId })).address

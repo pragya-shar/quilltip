@@ -1,7 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 
-// The article built with Tip from wallet on (port 4223). Serve it first:
-//   READ_FIXTURE_PORT=4223 READ_FIXTURE_WALLET_TIP=1 bun e2e/fixtures/read/server.mjs
+// The article built with Tip from wallet and the first-tip path on (port
+// 4223). Serve it first:
+//   READ_FIXTURE_PORT=4223 READ_FIXTURE_WALLET_TIP=1 READ_FIXTURE_FIRST_TIP=1 bun e2e/fixtures/read/server.mjs
 // Phone widths with touch: 390 in Chromium and WebKit, 320 in Chromium.
 export default defineConfig({
   testDir: '../..',

@@ -19,17 +19,18 @@ import {
 } from '@/lib/walletTip/pending'
 import { announceWalletTipSent, onWalletTipSent } from '@/lib/walletTip/sent'
 import type { WalletTipReceiptView } from '@/lib/walletTip/services'
-import { ACTION, ACTION_PENDING } from '@/lib/walletTip/words'
+import { ACTION, ACTION_LINE, ACTION_PENDING } from '@/lib/walletTip/words'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 import type { SentTip } from './TipBar'
-import type { WalletTipProps } from './walletTip'
+import type { WalletTipProps, WithoutWallet } from './walletTip'
 
 /** The one amount a wallet tip sends, in cents and in the bar's words. */
 const AMOUNT = { cents: 100, display: '$1' }
 
 /**
- * "Tip $1 from wallet", beside the balance tip: one press opens the wallet
+ * "Tip $1 from wallet" ("Tip this line $1 from wallet" with a line
+ * chosen), beside the balance tip: one press opens the wallet
  * tip sheet, which asks the wallet at once when one is connected. It reads
  * only this tab's open wallet tip, so no wallet code loads before the
  * press. TipBar loads it after the page, in a row kept for it. While that
@@ -44,10 +45,14 @@ export function WalletTipAction({
   article,
   passage,
   onSent,
+  withoutWallet = null,
 }: {
   article: IslandArticle
   passage: ChosenLine | null
   onSent: (sent: SentTip) => void
+  /** The bar's tip without a wallet (a passkey), offered in the sheet to a
+   * reader who has none; null where the bar does not offer it. */
+  withoutWallet?: WithoutWallet | null
 }) {
   const stored = useSyncExternalStore(
     subscribePending,
@@ -133,6 +138,7 @@ export function WalletTipAction({
           endOffset: passage.endOffset,
         }
       : null,
+    withoutWallet,
   }
   return (
     <Button
@@ -141,7 +147,7 @@ export function WalletTipAction({
       data-wallet-tip-action={checking ? 'checking' : 'idle'}
       onClick={() => sheetStack.open(WALLET_TIP_SHEET, props)}
     >
-      {checking ? ACTION_PENDING : ACTION}
+      {checking ? ACTION_PENDING : passage ? ACTION_LINE : ACTION}
     </Button>
   )
 }

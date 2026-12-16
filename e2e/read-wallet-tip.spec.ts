@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
 
 // Tip from wallet on the article's tip bar, built with it on
 // (e2e/fixtures/read, READ_FIXTURE_WALLET_TIP=1). An emulated wallet and
@@ -22,8 +23,8 @@ async function open(page: Page, query = '') {
   await page.evaluate(() => document.fonts.ready)
 }
 
-/** A finger tap at the middle of `target`, once it is visible and still. */
-async function tap(page: Page, target: Locator) {
+/** The box of `target` once it is visible and still. */
+async function stillBox(page: Page, target: Locator) {
   let box: Awaited<ReturnType<Locator['boundingBox']>> = null
   await expect
     .poll(async () => {
@@ -32,11 +33,21 @@ async function tap(page: Page, target: Locator) {
       await page.waitForTimeout(80)
       box = await target.boundingBox()
       return (
-        first !== null && box !== null && first.x === box.x && first.y === box.y
+        first !== null &&
+        box !== null &&
+        first.x === box.x &&
+        first.y === box.y &&
+        first.width === box.width &&
+        first.height === box.height
       )
     })
     .toBe(true)
-  const { x, y, width, height } = box!
+  return box!
+}
+
+/** A finger tap at the middle of `target`, once it is visible and still. */
+async function tap(page: Page, target: Locator) {
+  const { x, y, width, height } = await stillBox(page, target)
   await page.touchscreen.tap(x + width / 2, y + height / 2)
 }
 
@@ -226,7 +237,7 @@ test('a chosen line: the sheet tips that line, and the line is marked once sent'
     .locator('#read-body mark.qt-mark[data-state="mine"]')
     .filter({ hasText: LINES.pesos })
   await tapLine(page, LINES.pesos)
-  await expect(action(page)).toBeVisible()
+  await expect(action(page)).toHaveText('Tip this line $1 from wallet')
   await tap(page, action(page))
   await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
   await expect(sheet(page)).toContainText(LINES.pesos)
@@ -237,4 +248,169 @@ test('a chosen line: the sheet tips that line, and the line is marked once sent'
   await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
   await tap(page, sheet(page).getByRole('button', { name: 'Done' }))
   await expect(mine).toHaveCount(1)
+})
+
+// The line action on a 320 wide phone. Its words stay whole in its
+// button, and the action makes the bar no wider: the bar's row is as wide
+// with the wallet row hidden. At 200% text in a wide font the bar's own
+// line row runs off the screen before this button does (the tip bar's
+// layout), so that case checks only the width.
+for (const [font, wide] of FONTS)
+  for (const text of [100, 200])
+    test(`the line action fits a 320 wide phone at ${text}% text (${font})`, async ({
+      page,
+    }) => {
+      await open(page, '&wallet=connected')
+      if (wide) await setInAWideFont(page)
+      await page.setViewportSize({ width: 320, height: 568 })
+      await tapLine(page, LINES.pesos)
+      await expect(action(page)).toHaveText('Tip this line $1 from wallet')
+      await page.evaluate((text) => {
+        document.documentElement.style.fontSize = `${text}%`
+      }, text)
+      await stillBox(page, action(page))
+      if (!(wide && text === 200))
+        expect(await notWhole(action(page))).toEqual([])
+      const widths = await action(page).evaluate((el) => {
+        const dock = el.closest('.qt-read__dock')!
+        const row = el.closest<HTMLElement>('.qt-read__wallet')!
+        const widest = () =>
+          Math.max(
+            ...[...dock.querySelectorAll('*')]
+              .filter((n) => !row.contains(n))
+              .map((n) => n.getBoundingClientRect().right)
+          )
+        const shown = widest()
+        row.style.display = 'none'
+        const hidden = widest()
+        row.style.display = ''
+        return { shown, hidden, button: el.getBoundingClientRect().right }
+      })
+      expect(widths.shown).toBe(widths.hidden)
+      expect(widths.button).toBeLessThanOrEqual(Math.max(320, widths.hidden))
+    })
+
+/** A stand-in WalletConnect project ID: 32 lowercase hexadecimal. */
+const STAND_IN_PROJECT_ID = '0123456789abcdef0123456789abcdef'
+
+const walletRow = (page: Page, name: string) =>
+  sheet(page).getByRole('button', { name: new RegExp(`^${name} `) })
+const help = (page: Page) => sheet(page).locator('[data-wallet-help]')
+const phoneNote = (page: Page) => sheet(page).locator('[data-phone-note]')
+
+/** The page reports a phone: no hover, a coarse pointer. */
+async function skipUnlessPhone(page: Page) {
+  const phone = await page.evaluate(
+    () => matchMedia('(hover: none) and (pointer: coarse)').matches
+  )
+  test.skip(!phone, 'The phone lines show only where the page reports a phone')
+}
+
+test('on a phone with no WalletConnect: the sheet names only the wallets that work here', async ({
+  page,
+}) => {
+  await open(page, '&wallets=phone')
+  await skipUnlessPhone(page)
+  await tap(page, action(page))
+  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'choose')
+  await expect(walletRow(page, 'xBull')).toContainText(
+    'Opens wallet.xbull.app in a new window'
+  )
+  await expect(walletRow(page, 'Albedo')).toContainText(
+    'Opens albedo.link in a new window'
+  )
+  await expect(walletRow(page, 'Mobile wallet')).toHaveCount(0)
+  await expect(phoneNote(page)).toHaveText(
+    'On this phone, xBull and Albedo work in this browser.'
+  )
+  await expect(sheet(page)).not.toContainText('extension')
+  await expect(
+    sheet(page).getByRole('button', { name: 'No wallet on this phone?' })
+  ).toBeVisible()
+  await fitsWidth(page)
+})
+
+test('on a phone with a WalletConnect project ID: the mobile wallet row leads', async ({
+  page,
+}) => {
+  await open(page, `&wallets=phone&walletconnect=${STAND_IN_PROJECT_ID}`)
+  await skipUnlessPhone(page)
+  await tap(page, action(page))
+  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'choose')
+  const first = sheet(page).locator('.qt-add__wallet').first()
+  await expect(first).toContainText('Mobile wallet')
+  await expect(first).toContainText('Opens a wallet app on your phone')
+  await expect(first).toBeFocused()
+  await expect(walletRow(page, 'xBull')).toBeVisible()
+  await expect(walletRow(page, 'Albedo')).toBeVisible()
+  await expect(phoneNote(page)).toHaveText(
+    'A wallet app on this phone connects through Mobile wallet. xBull and Albedo also work in this browser.'
+  )
+  await expect(sheet(page)).not.toContainText('extension')
+  await fitsWidth(page)
+})
+
+test('"No wallet on this phone?" helps and never closes the sheet: a wallet that opens here, or Back', async ({
+  page,
+}) => {
+  // Signed in: no first tip with a passkey to offer.
+  await open(page, '&wallets=phone')
+  await skipUnlessPhone(page)
+  await tap(page, action(page))
+  await tap(
+    page,
+    sheet(page).getByRole('button', { name: 'No wallet on this phone?' })
+  )
+  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'choose')
+  await expect(help(page)).toContainText(
+    'A Stellar wallet is an app or website that holds your XLM and approves each payment you make.'
+  )
+  await expect(help(page).locator('.qt-add__wallet')).toHaveCount(2)
+  await expect(walletRow(page, 'xBull')).toBeVisible()
+  await expect(walletRow(page, 'Albedo')).toBeVisible()
+  await expect(help(page).locator('[data-wallet-help-passkey]')).toHaveCount(0)
+  await fitsWidth(page)
+
+  await tap(page, help(page).getByRole('button', { name: 'Back' }))
+  await expect(help(page)).toHaveCount(0)
+  await expect(phoneNote(page)).toBeVisible()
+
+  await tap(
+    page,
+    sheet(page).getByRole('button', { name: 'No wallet on this phone?' })
+  )
+  await tap(page, walletRow(page, 'Albedo'))
+  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
+  expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
+})
+
+test('signed out, with no wallet: "Create a passkey and tip $1" starts the first tip the bar starts', async ({
+  page,
+}) => {
+  // A high cap: the signed-out offer is $1, as on the live site.
+  await open(page, '&pay=signed-out&offer=high&wallets=phone')
+  await skipUnlessPhone(page)
+  await tap(page, action(page))
+  await tap(
+    page,
+    sheet(page).getByRole('button', { name: 'No wallet on this phone?' })
+  )
+  const passkey = help(page).locator('[data-wallet-help-passkey]')
+  await expect(passkey).toHaveText('Create a passkey and tip $1')
+  await expect(help(page)).toContainText(
+    'No wallet needed: a passkey gives you a Quilltip account and practice money for this tip.'
+  )
+  await fitsWidth(page)
+  await tap(page, passkey)
+  // The wallet sheet gives way to the bar's own first-tip press: the
+  // newcomer's first tip sheet, with the passkey and "I have an account".
+  // (This fixture has no first-tip services, so the sheet cannot start the
+  // tip itself; e2e/newcomer.spec.ts covers that sheet.)
+  await expect(sheet(page)).toHaveCount(0)
+  const first = page.getByRole('dialog', { name: 'Tip Tomás' })
+  await expect(first).toBeVisible()
+  await expect(
+    first.getByRole('button', { name: 'I have an account' })
+  ).toBeVisible()
+  expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
 })

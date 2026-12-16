@@ -1611,7 +1611,21 @@ export function TipBar({
       </div>
       {walletTip && WalletTipSlot ? (
         <div className="qt-read__wallet">
-          <WalletTipSlot article={article} passage={passage} onSent={onSent} />
+          <WalletTipSlot
+            article={article}
+            passage={passage}
+            onSent={onSent}
+            // A newcomer with no wallet: the same first tip as the bar's
+            // own signed-out press, offered in the wallet sheet's help.
+            withoutWallet={
+              FIRST_TIP && signedOut && !notTippable && publicOffer
+                ? {
+                    amountDisplay: short(publicOffer).display,
+                    start: () => signInWith('tip', signInHref(returnTo)),
+                  }
+                : null
+            }
+          />
         </div>
       ) : null}
       {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
