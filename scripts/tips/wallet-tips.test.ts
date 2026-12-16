@@ -6,7 +6,7 @@
 // balance. The sweep is in wallet-tip-sweep.test.ts, the writer's list in
 // wallet-tip-list.test.ts.
 import { describe, expect, it, vi } from 'vitest'
-import { api } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import {
   WALLET_PREPARE_RATE_LIMIT,
@@ -51,6 +51,8 @@ import {
   rid,
   seed,
   sendAndVerify,
+  type Seeded,
+  type T,
   storedEvent,
   withWalletTipEnv,
 } from './wallet-tip-kit'
@@ -367,11 +369,12 @@ describe('reconciliation', () => {
       walletEarnedBaseUnits: { [TOKEN]: '39000000' },
     })
     expect(m.earnings!.collectedBaseUnits?.[TOKEN] ?? '0').toBe('0')
+    // The paying wallet is one reader, the same as one account.
     expect(m.stats).toMatchObject({
       tipCount: 1,
       tipCents: 100,
-      distinctTippers: 0,
-      unidentifiedTipCount: 1,
+      distinctTippers: 1,
+      unidentifiedTipCount: 0,
     })
     expect(m.passages).toHaveLength(1)
     // Never a balance: no receipt, voucher or claim anywhere.
@@ -643,5 +646,89 @@ describe('one caller cannot hold up another', () => {
           })
         )
       ).toBe('ok')
+  })
+})
+
+describe('supporters', () => {
+  /** One verified $1 wallet tip on the line, paid by `payer`. */
+  async function paid(t: T, s: Seeded, payer: string, hash: string) {
+    await freshPrice(t)
+    const prepared = await prepare(t, s.articleId, { payer, line: true })
+    const done = await sendAndVerify(
+      t,
+      prepared,
+      () => successResponse(hash, [[eventFor(prepared)]]),
+      hash
+    )
+    expect(done).toMatchObject({ status: 'CONFIRMED' })
+  }
+
+  /** Runs the daily copy, then reads what the public sees. */
+  async function publicView(t: T, s: Seeded) {
+    await t.mutation(internal.counts.startSnapshot, {})
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    return {
+      article: await t.query(api.counts.article, { articleId: s.articleId }),
+      lines: await t.query(api.passages.forArticle, {
+        articleId: s.articleId,
+      }),
+    }
+  }
+
+  it('two different wallets are two readers; no address is public', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await paid(t, s, GUEST, HASH)
+    await paid(t, s, GUEST2, HASH2)
+    const m = await money(t, s)
+    expect(m.stats).toMatchObject({
+      tipCount: 2,
+      tipCents: 200,
+      distinctTippers: 2,
+      unidentifiedTipCount: 0,
+    })
+    expect(m.passages[0]).toMatchObject({
+      tipCount: 2,
+      distinctTippers: 2,
+      unidentifiedTipCount: 0,
+    })
+    // Counts only: the credit is the same two tips, whoever paid them.
+    expect(m.earnings).toMatchObject({
+      v2TipCount: 2,
+      v2EarnedCents: 195,
+      walletEarnedBaseUnits: { [TOKEN]: '78000000' },
+    })
+    const view = await publicView(t, s)
+    expect(view.article).toEqual({ label: 'readers', count: 2 })
+    expect(view.lines.lines).toEqual([
+      expect.objectContaining({ label: 'readers', count: 2 }),
+    ])
+    // The stored reader key holds no address, and no public read shows one.
+    const keys = await t.run(async (ctx) =>
+      (await ctx.db.query('tipCountEntries').collect()).map((e) => e.readerKey)
+    )
+    expect(keys).toHaveLength(2)
+    for (const key of keys) expect(key).toMatch(/^w:[0-9a-f]{64}$/)
+    const shown = JSON.stringify(view)
+    for (const text of [GUEST, GUEST2, ...keys.map(String)])
+      expect(shown).not.toContain(text)
+  })
+
+  it('the same wallet tipping twice stays one reader, under the public floor', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await paid(t, s, GUEST, HASH)
+    await paid(t, s, GUEST, HASH2)
+    const m = await money(t, s)
+    expect(m.stats).toMatchObject({
+      tipCount: 2,
+      distinctTippers: 1,
+      unidentifiedTipCount: 0,
+    })
+    expect(m.earnings).toMatchObject({ v2TipCount: 2, v2EarnedCents: 195 })
+    // One contributor: below the two-contributor minimum, nothing public.
+    const view = await publicView(t, s)
+    expect(view.article).toBeNull()
+    expect(view.lines).toEqual({ lines: [] })
   })
 })
