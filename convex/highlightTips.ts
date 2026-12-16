@@ -16,6 +16,7 @@ import {
   ownTipFields,
   paidToExpectedAuthor,
   sumBaseUnitsByToken,
+  tipperKey,
 } from './lib/tipReads'
 import { v } from 'convex/values'
 import { getAuthUserId } from '@convex-dev/auth/server'
@@ -230,7 +231,7 @@ export const getArticleStats = internalQuery({
       totalTips: tips.length,
       totalAmountCents,
       totalAmountUsd: totalAmountCents / 100,
-      uniqueTippers: new Set(tips.map((tip) => tip.tipperId)).size,
+      uniqueTippers: new Set(tips.map(tipperKey)).size,
       topHighlights,
       byVersion: countByVersion(tips),
       grossBaseUnits: sumBaseUnitsByToken(tips),
@@ -323,7 +324,7 @@ export const getOwnArticlePassageStats = query({
         batch.page.length <= AGGREGATE_LIMIT &&
         batch.pageStatus !== 'SplitRequired',
       totalTips: tips.length,
-      uniqueTippers: new Set(tips.map((tip) => tip.tipperId)).size,
+      uniqueTippers: new Set(tips.map(tipperKey)).size,
       totalAmountCents: roundCents(
         tips.reduce((sum, tip) => sum + decodedCents(tip), 0)
       ),
