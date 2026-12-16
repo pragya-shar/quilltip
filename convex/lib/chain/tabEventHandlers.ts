@@ -27,9 +27,10 @@
  */
 import { holdsPracticeMoney, matchPracticeGrant } from './practiceMatch'
 import { StrKey } from '@stellar/stellar-sdk'
-import type { Doc } from '../../_generated/dataModel'
+import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
 import { syncCollectedCents } from './balanceFigures'
+import { passkeyAccountOf } from '../passkey/accountOf'
 import { readChainEnv } from './env'
 import { isHexOfLength } from './ids'
 import type { ChainEventHandler, IndexedEvent } from './indexerStore'
@@ -129,7 +130,9 @@ function accountOfEvent(
  * The reader's account in the event's own balance contract and epoch. An
  * event never reaches an account of another contract. `Deposited` and
  * `KeyRegistered` (the events of `open_session`) create it for a reader whose
- * address exactly one user verified; other events never create one.
+ * address exactly one user verified, or who is the reader of our own practice
+ * grant in the same transaction (`practiceReader`); other events never
+ * create one.
  */
 async function accountFor(
   ctx: MutationCtx,
@@ -139,16 +142,48 @@ async function accountFor(
 ): Promise<Doc<'tabAccounts'> | null> {
   const existing = await accountOfEvent(ctx, event.doc, reader)
   if (existing || !create) return existing
-  const user = await uniqueVerifiedUser(ctx, reader, passphrase())
-  if (!user) return null
+  const userId =
+    (await uniqueVerifiedUser(ctx, reader, passphrase()))?._id ??
+    (await practiceReader(ctx, event, reader))
+  if (!userId) return null
   return insertTabAccount(ctx, {
     network: event.doc.network,
     chainEpoch: event.doc.chainEpoch,
-    userId: user._id,
+    userId,
     readerAddress: reader,
     tabContractId: event.doc.contractId,
     now: event.now,
   })
+}
+
+/**
+ * The user of our own practice grant in this event's transaction. A first
+ * grant and its account's deploy can land in one ledger, so the grant's
+ * events can be read before the deploy is recorded and the address becomes
+ * the user's verified one. The grant's row names the user: the server chose
+ * the address, signed the transaction and stored its hash before the send.
+ * Null when the address is no longer that user's passkey account, or when
+ * any user has it as their address already. It gives the reader no verified
+ * address: no tip is accepted before the deploy is recorded.
+ */
+async function practiceReader(
+  ctx: MutationCtx,
+  event: IndexedEvent,
+  reader: string
+): Promise<Id<'users'> | null> {
+  if (!holdsPracticeMoney(event.doc.contractId)) return null
+  const grant = await ctx.db
+    .query('practiceGrants')
+    .withIndex('by_tx_hash', (q) => q.eq('txHash', event.doc.txHash))
+    .first()
+  if (!grant || grant.kind !== 'session' || grant.reader !== reader) return null
+  const taken = await ctx.db
+    .query('users')
+    .withIndex('by_stellar_address', (q) => q.eq('stellarAddress', reader))
+    .first()
+  if (taken && taken._id !== grant.userId) return null
+  const account = await passkeyAccountOf(ctx, grant.userId, passphrase())
+  return account?.contractId === reader ? grant.userId : null
 }
 
 /**
