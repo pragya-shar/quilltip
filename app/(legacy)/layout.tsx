@@ -8,11 +8,11 @@ import { AnalyticsConsent } from '@/components/analytics/AnalyticsConsent'
 import { analyticsServerKey } from '@/lib/analytics/config'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
 import { SITE_META_DESCRIPTION } from '@/lib/copy/landing-sections'
-import { SITE_NAME, SITE_ORIGIN } from '@/lib/seo/siteMetadata'
+import { pageOrigin, SITE_NAME } from '@/lib/seo/siteMetadata'
 import { EARLY_MENU_SCRIPT } from '@/lib/navigation/earlyMenuScript'
 
 export const metadata: Metadata = {
-  metadataBase: new URL(SITE_ORIGIN),
+  metadataBase: new URL(pageOrigin()),
   title: `${SITE_NAME} - Decentralized Publishing Platform`,
   description: SITE_META_DESCRIPTION,
 }

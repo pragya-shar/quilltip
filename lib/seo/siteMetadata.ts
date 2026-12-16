@@ -3,6 +3,24 @@ import { extractPlainTextFromTiptapJson } from '@/lib/tiptap/plainText'
 export const SITE_NAME = 'Quilltip'
 export const SITE_ORIGIN = 'https://www.quilltip.me'
 
+/**
+ * The origin a page's link tags point to: the site that serves the page. A
+ * preview deployment names its own address (its branch's, which stays the
+ * same from one deployment to the next), since its articles are not on the
+ * site. Everywhere else it is the site's. The sitemap and robots.txt always
+ * name the site.
+ */
+export function pageOrigin(
+  env: {
+    VERCEL_ENV?: string
+    VERCEL_BRANCH_URL?: string
+    VERCEL_URL?: string
+  } = process.env as Record<string, string | undefined>
+): string {
+  const host = env.VERCEL_BRANCH_URL || env.VERCEL_URL
+  return env.VERCEL_ENV === 'preview' && host ? `https://${host}` : SITE_ORIGIN
+}
+
 const DESCRIPTION_MAX = 160
 
 /** Collapses whitespace and trims to a search-friendly description length. */
