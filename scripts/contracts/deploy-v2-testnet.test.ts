@@ -606,14 +606,14 @@ describe('the entry point', () => {
   })
 
   it('takes the base branch from the set unless --base-ref is given', () => {
-    expect(parseArgs(args).baseRef).toBe('origin/overhaul/v2')
+    expect(parseArgs(args).baseRef).toBe('archive/overhaul-v2-final')
     const v3 = ['--set', 'v3', ...args.slice(2)]
     expect(parseArgs(v3)).toMatchObject({
       set: 'v3',
-      baseRef: 'origin/overhaul/v3',
+      baseRef: 'origin/main',
     })
-    expect(parseArgs([...v3, '--base-ref', 'origin/main']).baseRef).toBe(
-      'origin/main'
+    expect(parseArgs([...v3, '--base-ref', 'origin/other']).baseRef).toBe(
+      'origin/other'
     )
   })
 
@@ -770,26 +770,32 @@ describe('the Convex env step', () => {
   it('runs only on testnet, for a set with a Convex deployment', async () => {
     await expect(
       stepConvexEnv(ctx, { ...verified, set: 'live' }, () => {})
-    ).rejects.toThrow(/only on testnet, for the integration or v3 set/)
+    ).rejects.toThrow(/only on testnet, for the integration set/)
     await expect(
       stepConvexEnv(ctx, { ...verified, network: 'LOCAL' }, () => {})
-    ).rejects.toThrow(/only on testnet, for the integration or v3 set/)
+    ).rejects.toThrow(/only on testnet, for the integration set/)
+    // The v3 set's backend serves the live site: this step never writes it.
+    await expect(
+      stepConvexEnv(ctx, { ...verified, set: 'v3' }, () => {})
+    ).rejects.toThrow(/only on testnet, for the integration set/)
   })
 
   it('targets the deployment of each set', async () => {
     expect(convexDeploymentForSet('integration')).toBe(
       INTEGRATION_CONVEX_DEPLOYMENT
     )
-    expect(convexDeploymentForSet('v3')).toBe('tacit-salmon-216')
+    expect(convexDeploymentForSet('v3')).toBeUndefined()
     expect(convexDeploymentForSet('live')).toBeUndefined()
     const run = vi.fn((_args: string[], _env: Record<string, unknown>) => ({
       status: 0,
       stdout: 'MAINNET',
     }))
-    await expect(
-      stepConvexEnv(ctx, { ...verified, set: 'v3' }, () => {}, run)
-    ).rejects.toThrow(/tacit-salmon-216 does not report/)
-    expect(run.mock.calls[0]![1].CONVEX_DEPLOYMENT).toBe('dev:tacit-salmon-216')
+    await expect(stepConvexEnv(ctx, verified, () => {}, run)).rejects.toThrow(
+      /does not report/
+    )
+    expect(run.mock.calls[0]![1].CONVEX_DEPLOYMENT).toBe(
+      `dev:${INTEGRATION_CONVEX_DEPLOYMENT}`
+    )
   })
 
   it('sets nothing when the backend is not on testnet', async () => {

@@ -45,11 +45,11 @@ Avoid launching a duplicate backend or stopping another chat's server.
 
 ## Convex deployments
 
-| Deployment               | Type | Use                                                       |
-| ------------------------ | ---- | --------------------------------------------------------- |
-| `efficient-tern-39`      | dev  | v2 integration and operational testing on Stellar testnet |
-| `tacit-salmon-216`       | dev  | v3 integration on Stellar testnet (contract set `v3`)     |
-| `upbeat-mockingbird-579` | —    | Serves the live site. Guarded tools refuse it by default. |
+| Deployment               | Type | Use                                                                                           |
+| ------------------------ | ---- | --------------------------------------------------------------------------------------------- |
+| `efficient-tern-39`      | dev  | Integration and operational testing on Stellar testnet                                        |
+| `tacit-salmon-216`       | dev  | Serves quilltip.me (Stellar testnet, contract set `v3`). Guarded tools refuse it.             |
+| `upbeat-mockingbird-579` | —    | Served the site before the v3 cutover. Kept unchanged as the record. Guarded tools refuse it. |
 
 `efficient-tern-39` (`https://efficient-tern-39.convex.cloud`) is the shared
 non-production backend for v2 work. It is configured with `STELLAR_NETWORK=TESTNET`,
@@ -62,11 +62,13 @@ NEXT_PUBLIC_CONVEX_URL=https://efficient-tern-39.convex.cloud
 QUILLTIP_NETWORK_GUARD_OPT_IN=testnet
 ```
 
-`tacit-salmon-216` (`https://tacit-salmon-216.convex.cloud`) runs the `v3`
-contract set (`docs/contracts/v3-testnet-deployment.md`) for v3 work. Target it
-the same way, with its own name.
+`tacit-salmon-216` (`https://tacit-salmon-216.convex.cloud`) serves quilltip.me
+with the `v3` contract set (`docs/contracts/v3-testnet-deployment.md`). It is a
+live deployment: local builds, servers and tests never target it, and guarded
+tools refuse it. Only the [backend release push](DEPLOYMENT.md#convex) reaches
+it.
 
-Data on these deployments is disposable test data. Pushing functions to one with
+Data on `efficient-tern-39` is disposable test data. Pushing functions to it with
 `bun run dev:backend` (add `--once` for a single push) updates the shared
 shared backend, so coordinate before pushing schema changes.
 
@@ -117,25 +119,13 @@ controls:
    backend even with that variable, and deploy work refuses to run while the
    variable is set. Never put it in a shared `.env` file.
 
-   The one exception is an approved maintenance window, for the payments v2
-   cutover only. `bun scripts/live-window.ts` runs a fixed list of operations on the
-   live deployment when `QUILLTIP_LIVE_WINDOW_APPROVAL` is set in the shell to
-   `<deployment>@<release commit>@<YYYY-MM-DDTHH:MMZ>+<hours>h` (at most 4
-   hours). It refuses unless the checkout is clean and at that commit, the
-   window is open, the value is in no `.env` file and no committed file, a
-   development deploy key for that deployment is the only Convex target, and
-   the Stellar checks pass for TESTNET. Each use prints a warning and appends a
-   line to `~/.quilltip/live-window.log` (or `QUILLTIP_LIVE_WINDOW_LOG`, outside
-   the repository). Each run pushes code it builds from the approved commit's
-   git objects in a private folder, not the checkout.
-   `bun scripts/live-window.ts check` evaluates the approval without
-   any network call. Every other tool refuses to run while the variable is set,
-   and `guard:convex` still refuses every live deploy. A replace-all import
-   also needs `QUILLTIP_LIVE_WINDOW_RESTORE=<deployment>@sha256:<digest>` for
-   the reviewed restore file. The operations and the
-   procedure are in the
-   [cutover runbook](operations/payments-v2-cutover.md#503-live-window-approval);
-   the rules are in `scripts/lib/live-window.ts`.
+   The one exception is a deploy to the site's backend, `tacit-salmon-216`:
+   deploy work may target it when `QUILLTIP_SITE_BACKEND_DEPLOY` is set to
+   that name for the run and every Convex target is that deployment. No value
+   opens another live deployment, and operational runs refuse the variable.
+   Use it only through `bun run deploy:backend`
+   ([deployment](DEPLOYMENT.md#convex)). The maintenance-window tool,
+   `bun scripts/live-window.ts`, is retired.
 
 The guard reads these Stellar variables:
 

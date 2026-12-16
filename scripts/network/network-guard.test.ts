@@ -124,18 +124,21 @@ describe('guard defaults', () => {
     })
   })
 
-  it('allowlists the integration and v3 deployments and lists the live one', () => {
+  it('allowlists the integration deployment and lists the live ones', () => {
     expect(ALLOWED_CONVEX_DEPLOYMENTS).toContain(ALLOWED)
-    expect(ALLOWED_CONVEX_DEPLOYMENTS).toContain('tacit-salmon-216')
-    expect(
+    expect(LIVE_CONVEX_DEPLOYMENTS).toContain(LIVE)
+    // The site's backend since the v3 cutover; refused like any live one.
+    expect(LIVE_CONVEX_DEPLOYMENTS).toContain('tacit-salmon-216')
+    for (const live of LIVE_CONVEX_DEPLOYMENTS) {
+      expect(ALLOWED_CONVEX_DEPLOYMENTS).not.toContain(live)
+    }
+    expect(() =>
       assertTestnetOnly({
         ...SAFE,
         convexUrls: ['https://tacit-salmon-216.convex.cloud'],
         convexDeployment: 'dev:tacit-salmon-216',
-      }).convexDeployments
-    ).toEqual(['tacit-salmon-216'])
-    expect(LIVE_CONVEX_DEPLOYMENTS).toContain(LIVE)
-    expect(ALLOWED_CONVEX_DEPLOYMENTS).not.toContain(LIVE)
+      })
+    ).toThrow()
   })
 
   it('refuses without the explicit opt-in', () => {
@@ -373,6 +376,88 @@ describe('control 2: live backend approval', () => {
       'LIVE_BACKEND_DEPLOY',
     ])
     expect(error.message).toContain('Network guard refused "combined"')
+  })
+})
+
+describe("control 2: a deploy to the site's backend", () => {
+  const SITE = 'tacit-salmon-216'
+  const SITE_PUSH: Partial<NetworkGuardInput> = {
+    kind: 'deploy',
+    checkStellar: false,
+    convexUrls: [],
+    convexDeployment: `dev:${SITE}`,
+    siteDeploy: SITE,
+  }
+
+  it('passes only with the opt-in naming the site backend', () => {
+    expect(codesFor(SITE_PUSH)).toEqual([])
+    expect(assertTestnetOnly({ ...SAFE, ...SITE_PUSH })).toMatchObject({
+      convexDeployments: [SITE],
+      siteDeployApproved: true,
+    })
+    expect(codesFor({ ...SITE_PUSH, siteDeploy: undefined })).toEqual([
+      'LIVE_BACKEND_DEPLOY',
+    ])
+  })
+
+  it('never opens the earlier site backend', () => {
+    expect(
+      codesFor({
+        ...SITE_PUSH,
+        convexDeployment: `dev:${LIVE}`,
+        siteDeploy: LIVE,
+      })
+    ).toEqual(['SITE_DEPLOY_INVALID', 'LIVE_BACKEND_DEPLOY'])
+    expect(codesFor({ ...SITE_PUSH, convexDeployment: `dev:${LIVE}` })).toEqual(
+      ['SITE_DEPLOY_OTHER_TARGET']
+    )
+    expect(
+      codesFor({
+        ...SITE_PUSH,
+        convexDeployment: `dev:${LIVE}`,
+        siteDeploy: undefined,
+        extraProductionDeployments: LIVE,
+      })
+    ).toEqual(['LIVE_BACKEND_DEPLOY'])
+  })
+
+  it('refuses another target, a prod type, an operational run and no target', () => {
+    expect(
+      codesFor({
+        ...SITE_PUSH,
+        convexUrls: [`https://${ALLOWED}.convex.cloud`],
+      })
+    ).toEqual(['SITE_DEPLOY_OTHER_TARGET'])
+    expect(
+      codesFor({ ...SITE_PUSH, convexDeployment: `prod:${SITE}` })
+    ).toEqual(['LIVE_BACKEND_DEPLOY'])
+    expect(codesFor({ ...SITE_PUSH, kind: 'operational' })).toEqual([
+      'SITE_DEPLOY_NOT_FOR_TOOL',
+      'LIVE_BACKEND_NOT_APPROVED',
+    ])
+    expect(
+      codesFor({ ...SITE_PUSH, convexDeployment: undefined, convexUrls: [] })
+    ).toEqual(['UNKNOWN_CONVEX'])
+  })
+
+  it('reaches the guard through the push script and passes it', () => {
+    const env = {
+      QUILLTIP_NETWORK_GUARD_OPT_IN: 'testnet',
+      CONVEX_DEPLOYMENT: `dev:${SITE}`,
+      QUILLTIP_SITE_BACKEND_DEPLOY: SITE,
+    }
+    expect(checkConvexDev(['--once'], env)).toMatchObject({
+      convexDeployments: [SITE],
+      siteDeployApproved: true,
+    })
+    expect(
+      guardError(() =>
+        checkConvexDev(['--once'], {
+          ...env,
+          QUILLTIP_SITE_BACKEND_DEPLOY: undefined,
+        })
+      ).refusals.map((r) => r.code)
+    ).toEqual(['LIVE_BACKEND_DEPLOY'])
   })
 })
 
@@ -3648,7 +3733,7 @@ describe('window approval: the checkout is compared by content', () => {
 
 describe('window approval: review gaps', () => {
   it('does not open a deployment added to the extra production list', () => {
-    const other = 'tacit-salmon-216'
+    const other = 'quiet-heron-123'
     expect(
       windowCodes(['deploy'], {
         [LIVE_WINDOW_APPROVAL_ENV]: `${other}@${RELEASE}@2026-12-15T02:00Z+3h`,
