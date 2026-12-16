@@ -358,7 +358,7 @@ describe('the tip bar with the first tip on', () => {
       act(() => link().click())
       act(() => end('cancelled'))
       await flush()
-      const words = 'No passkey was made. Nothing was sent.'
+      const words = 'No account was made. Nothing was sent.'
       expect(who()).toBe(words)
       expect(host.querySelector('.qt-read__said')!.textContent).toBe(words)
       expect(link().textContent).toBe('Tip Tomás $1')

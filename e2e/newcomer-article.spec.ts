@@ -69,7 +69,7 @@ const tip = (page: Page) =>
 const who = (page: Page) => bar(page).locator('.qt-read__who')
 const LINE = 'Tomás Reyes wrote this line.'
 const WHOLE = 'Tomás Reyes wrote this article.'
-const NOT_MADE = 'No passkey was made. Nothing was sent.'
+const NOT_MADE = 'No account was made. Nothing was sent.'
 const receipt = (page: Page) => bar(page).locator('.qt-receipt')
 const answer = (page: Page, how: 'make' | 'cancelled') =>
   page.evaluate((how) => {

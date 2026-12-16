@@ -88,7 +88,9 @@ export const words = {
   terms: 'Terms',
 
   // Back on the start sheet, under the primary.
-  cancelled: 'No passkey was made. Nothing was sent.',
+  // Never "no passkey": a challenge that ended is said so too, and by then
+  // the device may have saved one.
+  cancelled: 'No account was made. Nothing was sent.',
   // Notes sit above the primary and take no space until they have words.
   createFailed: 'That did not work. Nothing was sent.',
   exists: 'This phone has a passkey. Nothing was sent.',
