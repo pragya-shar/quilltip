@@ -5,6 +5,11 @@
  * run on top of it.
  *
  *   ?wallet=connected   a wallet is already connected in the page
+ *   ?wallets=phone      the wallets the kit offers a phone browser with no
+ *                       extension: xBull's and Albedo's web wallets
+ *   ?walletconnect=<id> with ?wallets=phone, a site configured with this
+ *                       WalletConnect project ID (checked as the build
+ *                       checks it): the mobile wallet row is added
  *
  * `window.__walletTip.next`: approve (default) or decline, the wallet's
  * answer to the one approval it is asked for.
@@ -17,6 +22,9 @@
  * its own open tip in the tab's session storage, as the live page does.
  */
 import type { ConvexReactClient } from 'convex/react'
+import type { WalletOption } from '../../../lib/stellar/v2/wallet'
+import { walletConnectProjectId } from '../../../lib/stellar/v2/walletconnect-gate'
+import { walletRowsOf } from '../../../lib/walletTip/rows'
 import type {
   PayInput,
   PayResult,
@@ -44,14 +52,51 @@ let connected = params.get('wallet') === 'connected' ? ADDRESS : null
 
 window.__walletTip ??= { next: 'approve', approvals: 0, connects: 0 }
 
-const WALLETS: WalletRow[] = [
-  {
-    id: 'varial',
-    name: 'Varial',
-    access: 'web',
-    howToUse: 'Opens in a new window',
-  },
-]
+/** The kit's list on a phone browser with no extension, in its order
+ * (lib/stellar/v2/wallet-kit.ts), as the adapter reports it. */
+function phoneOptions(): WalletOption[] {
+  const options: WalletOption[] = [
+    {
+      id: 'xbull',
+      name: 'xBull',
+      isAvailable: true,
+      url: 'https://xbull.app',
+      webUrl: 'https://wallet.xbull.app',
+      access: 'web',
+      kind: 'extension-or-web',
+    },
+    {
+      id: 'albedo',
+      name: 'Albedo',
+      isAvailable: true,
+      url: 'https://albedo.link',
+      access: 'web',
+      kind: 'web',
+    },
+  ]
+  if (walletConnectProjectId(params.get('walletconnect') ?? undefined))
+    options.push({
+      id: 'wallet_connect',
+      name: 'Mobile wallet',
+      isAvailable: true,
+      url: 'https://walletconnect.network',
+      access: 'mobile',
+      kind: 'mobile',
+    })
+  return options
+}
+
+const WALLETS: WalletRow[] =
+  params.get('wallets') === 'phone'
+    ? walletRowsOf(phoneOptions())
+    : [
+        {
+          id: 'varial',
+          name: 'Varial',
+          access: 'web',
+          howToUse: 'Opens in a new window',
+        },
+      ]
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const hex = (bytes: number) =>

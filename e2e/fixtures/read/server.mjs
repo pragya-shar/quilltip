@@ -32,7 +32,8 @@ const result = await Bun.build({
   define: {
     'process.env.NODE_ENV': '"production"',
     // READ_FIXTURE_FIRST_TIP=1: the article built with the first-tip path
-    // on (the newcomer-article suite); off for every other suite.
+    // on (the newcomer-article, read-renew and wallet tip suites); off for
+    // every other suite.
     'process.env.NEXT_PUBLIC_FIRST_TIP':
       process.env.READ_FIXTURE_FIRST_TIP === '1' ? '"passkey"' : '""',
     // READ_FIXTURE_WALLET_TIP=1: the article built with Tip from wallet on

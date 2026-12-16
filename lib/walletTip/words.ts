@@ -5,8 +5,12 @@
  */
 import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 
-/** The action on the tip bar, for the article or a chosen line. */
+/** The action on the tip bar, for the article. */
 export const ACTION = 'Tip $1 from wallet'
+/** The action with a line chosen, in the words of the button beside it
+ * ("Tip this line $1"), short enough to stay whole on a 320 wide phone in a
+ * wide font. */
+export const ACTION_LINE = 'Tip line $1 from wallet'
 /** The action while this browser has a wallet tip being checked. */
 export const ACTION_PENDING = 'Wallet tip: checking'
 
@@ -48,6 +52,16 @@ export const WORDS = {
   done: 'Done',
   noWallet:
     'A Stellar wallet on testnet pays this tip. You need one to use it.',
+  noWalletAsk: 'No wallet on this phone?',
+  noWalletHeading: 'No wallet yet',
+  whatIsAWallet:
+    'A Stellar wallet is an app or website that holds your XLM and approves each payment you make.',
+  webWallets: 'These open in this browser, with nothing to install:',
+  noWebWallets: 'No wallet opens in this browser.',
+  withPasskey: (amount: string) => `Create a passkey and tip ${amount}`,
+  withPasskeyFine:
+    'No wallet needed: a passkey gives you a Quilltip account and practice money for this tip.',
+  back: 'Back',
   unavailable: 'Tips from a wallet are not available for this article now.',
   ownArticle: 'This is your article.',
   ownAddress:

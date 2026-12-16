@@ -119,6 +119,7 @@ export default function WalletTip({
           writerName={props.writerName}
           load={load}
           onChoose={(row) => void run.current?.choose(row)}
+          withoutWallet={props.withoutWallet ?? null}
           close={close}
         />
       </div>

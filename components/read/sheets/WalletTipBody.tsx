@@ -2,10 +2,11 @@
 
 import { Button } from '@/system/components/Button'
 import { Spinner } from '@/system/components/Spinner'
-import { WalletChoice } from '@/components/pocket/money/WalletChoice'
 import type { WalletTipPhase } from '@/lib/walletTip/flow'
 import type { WalletRow } from '@/lib/walletTip/services'
 import { WORDS } from '@/lib/walletTip/words'
+import type { WithoutWallet } from '../walletTip'
+import { WalletChooseStep } from './WalletChooseStep'
 
 /** Base units as testnet XLM, at most 7 decimals, without trailing zeros. */
 export function xlmOf(baseUnits: string): string {
@@ -48,12 +49,15 @@ export function WalletTipBody({
   writerName,
   load,
   onChoose,
+  withoutWallet = null,
   close,
 }: {
   phase: WalletTipPhase
   writerName: string
   load: () => Promise<WalletRow[]>
   onChoose: (row: WalletRow) => void
+  /** The tip without a wallet, where the bar offers it. */
+  withoutWallet?: WithoutWallet | null
   close: () => void
 }) {
   switch (phase.phase) {
@@ -63,13 +67,12 @@ export function WalletTipBody({
       return (
         <>
           {phase.note ? <p className="qt-add__body">{phase.note}</p> : null}
-          <WalletChoice
-            title={WORDS.choose}
+          <WalletChooseStep
             load={load}
             onChoose={onChoose}
-            onNoWallet={close}
             pendingId={phase.connecting}
-            note={WORDS.chooseNote}
+            withoutWallet={withoutWallet}
+            close={close}
           />
         </>
       )

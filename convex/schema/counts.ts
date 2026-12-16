@@ -48,7 +48,10 @@ export const countsTables = {
     rowId: v.string(),
     articleId: v.id('articles'),
     passageId: v.union(v.string(), v.null()),
-    /** `u:<userId>` for a signed-in tipper; null when not known. */
+    /**
+     * `u:<userId>` for a signed-in tipper; `w:<SHA-256 of the address>` for
+     * a wallet tip paid with no account; null when not known.
+     */
     readerKey: v.union(v.string(), v.null()),
     /**
      * The sharer whose personal link the tip came from, and the line that
