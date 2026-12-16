@@ -177,11 +177,6 @@ export async function findPasswordAccount(
   }
 }
 
-/**
- * The stored id of the one password account an email names
- * (`findPasswordAccount`), or null. Sign-in, reset and reset verification
- * run with this id, so any case variant opens the account it names.
- */
 /** Whether the caller is signed in now (`callerSignedIn`), for sign-up,
  * which runs in an action. */
 export const signedInCaller = internalQuery({
@@ -190,6 +185,11 @@ export const signedInCaller = internalQuery({
   handler: (ctx) => callerSignedIn(ctx),
 })
 
+/**
+ * The stored id of the one password account an email names
+ * (`findPasswordAccount`), or null. Sign-in, reset and reset verification
+ * run with this id, so any case variant opens the account it names.
+ */
 export const passwordAccountId = internalQuery({
   args: { email: v.string() },
   returns: v.union(v.string(), v.null()),

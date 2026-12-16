@@ -640,6 +640,14 @@ describe('errors are plain and specific', () => {
     )
   })
 
+  it('a sign-up refused as signed in says so', () => {
+    expect(authFailure({ data: 'ALREADY_SIGNED_IN' }, 'create')).toEqual({
+      field: null,
+      message:
+        'You are already signed in, so no new account was made. Load the page again to go on.',
+    })
+  })
+
   it('reads the code, never the text: a production deployment hides plain error text', () => {
     // What a production deployment sends for a plain error.
     const hidden = new Error(
