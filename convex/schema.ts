@@ -496,7 +496,12 @@ export default defineSchema({
     .index('by_stellar_tx', ['stellarTxId'])
     .index('by_client_ref', ['clientRef'])
     // A writer's direct and batch tips by time (activity.mine).
-    .index('by_author_channel_created', ['authorId', 'channel', 'createdAt'])
+    .index('by_author_channel_status_created', [
+      'authorId',
+      'channel',
+      'status',
+      'createdAt',
+    ])
     // Rows flagged for operator review (convex/chain/review.ts).
     .index('by_needs_review', ['needsReview', 'updatedAt'])
     .index('by_request', ['requestId']),
@@ -603,7 +608,12 @@ export default defineSchema({
     .index('by_stellar_tx', ['stellarTxId'])
     .index('by_client_ref', ['clientRef'])
     // A writer's direct and batch tips by time (activity.mine).
-    .index('by_author_channel_created', ['authorId', 'channel', 'createdAt'])
+    .index('by_author_channel_status_created', [
+      'authorId',
+      'channel',
+      'status',
+      'createdAt',
+    ])
     // Rows flagged for operator review (convex/chain/review.ts).
     .index('by_needs_review', ['needsReview', 'updatedAt'])
     .index('by_request', ['requestId']),

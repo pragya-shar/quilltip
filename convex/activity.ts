@@ -9,8 +9,8 @@
  * One entry per `tabReceipts` row (invariant M1 in `lib/moneyViews.ts`).
  * The writer's list also holds one entry per verified direct tip (a tip
  * paid straight to the writer's wallet, as from "Tip from wallet"), merged
- * by time into the balance tips' pages (`directEntries`). Those never have
- * a receipt and are paid when listed.
+ * with the balance tips by time under one cursor (`writerPage`). Those
+ * never have a receipt and are paid when listed.
  */
 import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
@@ -142,9 +142,6 @@ async function entryOf(
   }
 }
 
-/** Verified direct tips one writer page merges in, at most. */
-export const DIRECT_ENTRIES_PER_PAGE = 50
-
 type DirectRow = Doc<'tips'> | Doc<'highlightTips'>
 
 function directEntryOf(
@@ -187,45 +184,134 @@ function directEntryOf(
   }
 }
 
+/** A place in the writer's list, newest first: its time, then its id. */
+type ListKey = { at: number; id: string }
+
+const WRITER_CURSOR = /^w1:(\d+):([^:]+)$/
+
+function writerCursorOf(key: ListKey): string {
+  return `w1:${key.at}:${key.id}`
+}
+
+/** A writer cursor this query gave, or null (the list's start). */
+function readWriterCursor(cursor: string | null | undefined): ListKey | null {
+  const match = cursor ? WRITER_CURSOR.exec(cursor) : null
+  return match ? { at: Number(match[1]), id: match[2]! } : null
+}
+
+/** True when `a` comes after `b` in the list (older, or same time and id). */
+function after(a: ListKey, b: ListKey): boolean {
+  return a.at < b.at || (a.at === b.at && a.id < b.id)
+}
+
+/** Rows of one source past the page's same-time edge, read in one take. */
+const WRITER_SLACK = 10
+
+type Candidate =
+  | { key: ListKey; kind: 'receipt'; row: Doc<'tabReceipts'> }
+  | { key: ListKey; kind: 'direct'; row: DirectRow }
+
 /**
- * The writer's verified direct and batch tips of this epoch made in
- * `(after, upTo]`, newest first: paid to this writer's verified address,
- * as the earnings credit them (`countsAsPaid`, `paidToExpectedAuthor`).
+ * One page of the writer's list: the balance tips (`tabReceipts`) and the
+ * verified direct and batch tips of this epoch, newest first, after
+ * `cursor`. Direct tips are read from
+ * the paid rows only (`CONFIRMED`, `MISMATCH`), so unpaid wallet tips take
+ * no room. Every source reads at most `numItems` + a few rows; a source
+ * that filled its read limits the page to what it has covered, so no row
+ * is skipped, and the cursor moves on even when every row read was
+ * filtered out.
  */
-async function directEntries(
+async function writerPage(
   ctx: QueryCtx,
   me: { userId: Doc<'users'>['_id']; address: string | null; epoch: string },
-  authorUsername: string | null,
-  after: number,
-  upTo: number
-): Promise<ActivityEntry[]> {
-  const rows: DirectRow[] = []
+  numItems: number,
+  cursor: ListKey | null
+) {
+  const take = numItems + WRITER_SLACK
+  const sources: Candidate[][] = []
+  const edges: ListKey[] = []
+  const read = <T extends Candidate>(rows: T[], full: boolean) => {
+    sources.push(rows)
+    if (full && rows.length > 0) edges.push(rows[rows.length - 1]!.key)
+  }
+
+  const receipts = await ctx.db
+    .query('tabReceipts')
+    .withIndex('by_author_accepted', (q) => {
+      const base = q.eq('authorId', me.userId)
+      return cursor ? base.lte('acceptedAt', cursor.at) : base
+    })
+    .order('desc')
+    .filter((q) => q.eq(q.field('chainEpoch'), me.epoch))
+    .take(take)
+  read(
+    receipts.map((row) => ({
+      key: { at: row.acceptedAt, id: row._id },
+      kind: 'receipt' as const,
+      row,
+    })),
+    receipts.length === take
+  )
   for (const table of ['tips', 'highlightTips'] as const) {
     for (const channel of ['direct', 'batch'] as const) {
-      const found = await ctx.db
-        .query(table)
-        .withIndex('by_author_channel_created', (q) => {
-          const base = q.eq('authorId', me.userId).eq('channel', channel)
-          const lower = Number.isFinite(after)
-            ? base.gt('createdAt', after)
-            : base
-          return Number.isFinite(upTo) ? lower.lte('createdAt', upTo) : lower
-        })
-        .order('desc')
-        .take(DIRECT_ENTRIES_PER_PAGE)
-      rows.push(...found)
+      for (const status of ['CONFIRMED', 'MISMATCH'] as const) {
+        const rows: DirectRow[] = await ctx.db
+          .query(table)
+          .withIndex('by_author_channel_status_created', (q) => {
+            const base = q
+              .eq('authorId', me.userId)
+              .eq('channel', channel)
+              .eq('status', status)
+            return cursor ? base.lte('createdAt', cursor.at) : base
+          })
+          .order('desc')
+          .filter((q) => q.eq(q.field('chainEpoch'), me.epoch))
+          .take(take)
+        // Within one time, rows come in id order here too.
+        const keyed = rows
+          .map((row) => ({
+            key: { at: row.createdAt, id: row._id as string },
+            kind: 'direct' as const,
+            row,
+          }))
+          .sort((a, b) => (after(a.key, b.key) ? 1 : -1))
+        read(keyed, rows.length === take)
+      }
     }
   }
-  return rows
-    .filter(
-      (row) =>
-        row.chainEpoch === me.epoch &&
-        countsAsPaid(row) &&
-        paidToExpectedAuthor(row, me.address)
-    )
-    .sort((a, b) => b.createdAt - a.createdAt)
-    .slice(0, DIRECT_ENTRIES_PER_PAGE)
-    .map((row) => directEntryOf(row, authorUsername))
+
+  // Nothing past the newest edge of a source that filled its read.
+  const edge = edges.reduce<ListKey | null>(
+    (newest, key) => (newest === null || after(newest, key) ? key : newest),
+    null
+  )
+  const all = sources
+    .flat()
+    .filter((c) => !cursor || after(c.key, cursor))
+    .filter((c) => !edge || !after(c.key, edge))
+    .sort((a, b) => (after(a.key, b.key) ? 1 : -1))
+  const listed = all.slice(0, numItems)
+  const shown = listed.filter(
+    (c) =>
+      c.kind === 'receipt' ||
+      (countsAsPaid(c.row) && paidToExpectedAuthor(c.row, me.address))
+  )
+  // Where the next page starts: after the last row listed, or after the
+  // edge when every row this read could list was filtered out.
+  const last = listed[listed.length - 1]?.key ?? edge
+  const more =
+    listed.length === numItems
+      ? all.length > numItems || edges.length > 0
+      : edge !== null
+  return {
+    rows: shown,
+    isDone: !more,
+    continueCursor: last
+      ? writerCursorOf(last)
+      : cursor
+        ? writerCursorOf(cursor)
+        : '',
+  }
 }
 
 async function activityPage(
@@ -276,55 +362,27 @@ export const mine = query({
         .paginate(opts)
       return { ...result, page: await activityPage(ctx, result.page, 'reader') }
     }
-    const epoch = me.chain.chainEpoch
-    const result = await ctx.db
-      .query('tabReceipts')
-      .withIndex('by_author_accepted', (q) => q.eq('authorId', me.userId))
-      .order('desc')
-      .filter((q) => q.eq(q.field('chainEpoch'), epoch))
-      .paginate(opts)
-    const page = await activityPage(ctx, result.page, 'writer')
-    // Direct tips join the page whose time span holds them: from this
-    // page's oldest receipt (or the beginning, on the last page) up to the
-    // receipt just newer than this page (or now, on the first page).
-    const newest = result.page[0]?.acceptedAt
-    const newer =
-      args.paginationOpts.cursor === null
-        ? null
-        : await ctx.db
-            .query('tabReceipts')
-            .withIndex('by_author_accepted', (q) =>
-              newest === undefined
-                ? q.eq('authorId', me.userId)
-                : q.eq('authorId', me.userId).gt('acceptedAt', newest)
-            )
-            .order('asc')
-            .filter((q) => q.eq(q.field('chainEpoch'), epoch))
-            .first()
-    const upTo =
-      args.paginationOpts.cursor === null
-        ? Number.POSITIVE_INFINITY
-        : newer
-          ? newer.acceptedAt - 1
-          : Number.POSITIVE_INFINITY
-    const after = result.isDone
-      ? Number.NEGATIVE_INFINITY
-      : (result.page[result.page.length - 1]?.acceptedAt ?? 0) - 1
-    // On a page after the first, a span with no newer receipt was already
-    // listed by the first page.
-    const direct =
-      args.paginationOpts.cursor !== null && !newer
-        ? []
-        : await directEntries(
-            ctx,
-            { userId: me.userId, address: me.address, epoch },
-            me.user.username ?? null,
-            after,
-            upTo
-          )
-    if (direct.length === 0) return { ...result, page }
-    const merged = [...page, ...direct].sort((a, b) => b.at - a.at)
-    return { ...result, page: merged }
+    const page = await writerPage(
+      ctx,
+      { userId: me.userId, address: me.address, epoch: me.chain.chainEpoch },
+      opts.numItems,
+      readWriterCursor(args.paginationOpts.cursor)
+    )
+    const receiptsShown = page.rows.flatMap((c) =>
+      c.kind === 'receipt' ? [c.row] : []
+    )
+    const receiptEntries = await activityPage(ctx, receiptsShown, 'writer')
+    const byId = new Map(receiptEntries.map((e) => [e.id, e]))
+    const username = me.user.username ?? null
+    return {
+      page: page.rows.map((c) =>
+        c.kind === 'receipt'
+          ? byId.get(c.row._id)!
+          : directEntryOf(c.row, username)
+      ),
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    }
   },
 })
 
