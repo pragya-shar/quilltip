@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { refreshKey } from '../../../lib/auth/rejectedToken'
 import { tokenKey } from '../../../lib/payments/store'
 
 // The fixture's server, in memory: who is signed in, what they can tip,
@@ -90,14 +91,18 @@ let state: Session = SCENARIOS[scenario ?? ''] ?? {
 const listeners = new Set<() => void>()
 
 /** The session token Convex Auth keeps for the signed-in reader (`sub` is
- * "user|session"), which the payments store reads: written while signed
- * in, gone when signed out. */
-function writeToken(auth = state.auth) {
+ * "user|session"), which the payments store reads, with its refresh token
+ * ("token|session"): written while signed in, gone when signed out.
+ * 'rejected' stores the session token alone, as the auth library keeps a
+ * token the server rejected when it holds no refresh token. */
+function writeToken(auth: Session['auth'] | 'rejected' = state.auth) {
   const key = tokenKey()
-  if (!key) return
+  const refresh = refreshKey()
+  if (!key || !refresh) return
   try {
-    if (auth !== 'signed-in') {
+    if (auth === 'signed-out') {
       window.localStorage.removeItem(key)
+      window.localStorage.removeItem(refresh)
       return
     }
     const sub = `${ACCOUNT}|fixture-session`
@@ -106,6 +111,9 @@ function writeToken(auth = state.auth) {
       .replace(/\//g, '_')
       .replace(/=+$/, '')
     window.localStorage.setItem(key, `fixture.${payload}.token`)
+    if (auth === 'signed-in')
+      window.localStorage.setItem(refresh, 'fixture-refresh|fixture-session')
+    else window.localStorage.removeItem(refresh)
   } catch {
     // Memory only.
   }
@@ -146,10 +154,14 @@ export const session = {
 
 // A sign-in from another tab, read by this page (`__signInElsewhere`), or
 // only stored in this browser so far, as while Convex Auth loads it
-// (`__sessionStored`).
+// (`__sessionStored`), and gone again (`__sessionGone`, a sign-out in
+// another tab); or a token the server rejected, stored alone
+// (`__rejectedTokenStored`).
 Object.assign(window, {
   __signInElsewhere: () => session.signIn(),
   __sessionStored: () => writeToken('signed-in'),
+  __sessionGone: () => writeToken('signed-out'),
+  __rejectedTokenStored: () => writeToken('rejected'),
 })
 
 export const useSession = () =>

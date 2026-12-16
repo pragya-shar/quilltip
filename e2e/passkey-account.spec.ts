@@ -735,3 +735,78 @@ test.describe('a page another tab signed out, its reload refused', () => {
     ).toBe(true)
   })
 })
+
+/** Convex Auth's key for this backend's session token. */
+const tokenKeyHere = () =>
+  `__convexAuthJWT_${CONVEX_URL!.replace(/[^a-zA-Z0-9]/g, '')}`
+
+/** A session token this backend never issued, whose subject still reads as
+ * an account and a session: the server rejects it. */
+const REJECTED_TOKEN = `x.${Buffer.from(
+  JSON.stringify({ sub: 'rejected-account|rejected-session' })
+).toString('base64url')}.y`
+
+test.describe('a token the server rejected, stored with no refresh token', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  test('does not stop the writer: one passkey, and the article is published', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    const auth = await authenticatorFor(browserName, context, page)
+    const count = sentCalls(page)
+    const handle = `ines_${Date.now().toString(36)}`
+    const { sheet, primary } = await signedOutPublish(page, 'Kept', handle)
+    // Stored now, as the auth library keeps one it could not replace: the
+    // page reads signed out, and the token is still there at the press.
+    await page.evaluate(
+      ([key, token]) => localStorage.setItem(key, token),
+      [tokenKeyHere(), REJECTED_TOKEN]
+    )
+    await primary.click()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 20_000,
+    })
+    await expect(
+      sheet.getByText('You are already signed in. Nothing was published.')
+    ).toHaveCount(0)
+    expect(await auth.credentialIds(), 'exactly one passkey made').toHaveLength(
+      1
+    )
+    expect(count('write:publish')).toBe(1)
+    expect(await tokenOf(page)).not.toBe(REJECTED_TOKEN)
+  })
+
+  test('goes once the page reads signed out, and an email sign-in goes on', async ({
+    page,
+  }) => {
+    test.setTimeout(60_000)
+    const account = await newPasswordAccount()
+    await page.goto(onLocalhost('/robots.txt'))
+    await page.evaluate(
+      ([key, token]) => localStorage.setItem(key, token),
+      [tokenKeyHere(), REJECTED_TOKEN]
+    )
+    await page.goto(onLocalhost('/signin?returnTo=%2Fwrite'))
+    await expect
+      .poll(
+        () => page.evaluate((key) => localStorage.getItem(key), tokenKeyHere()),
+        { timeout: 15_000 }
+      )
+      .toBeNull()
+    await page.getByLabel('Email').fill(account.email)
+    await page.getByLabel('Password', { exact: true }).fill(account.password)
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await page.waitForURL((url) => url.pathname === '/write')
+    expect(await tokenOf(page)).not.toBe(REJECTED_TOKEN)
+    // Signed in: the empty desk drops its signed-out line.
+    await expect(
+      page.getByText('No setup: you sign in when you publish.')
+    ).toHaveCount(0, { timeout: 15_000 })
+    await expect(
+      page.getByText('Readers tip the exact line that got them.')
+    ).toBeVisible({ timeout: 15_000 })
+  })
+})

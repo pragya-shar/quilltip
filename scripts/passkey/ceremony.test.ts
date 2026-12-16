@@ -700,6 +700,7 @@ describe('creating on a page that holds a session', () => {
   it('the flow reads the session stored in this browser by default', async () => {
     const { createPasskeyFlow } = await import('../../lib/passkey/flow')
     const { tokenKey } = await import('../../lib/payments/store')
+    const { refreshKey } = await import('../../lib/auth/rejectedToken')
     const store = new Map<string, string>()
     vi.stubGlobal('window', {
       ...(globalThis.window as object),
@@ -709,6 +710,7 @@ describe('creating on a page that holds a session', () => {
     const key = tokenKey()!
     const payload = btoa(JSON.stringify({ sub: 'user|session' }))
     store.set(key, `x.${payload}.y`)
+    store.set(refreshKey()!, 'refresh|session')
     const flow = createPasskeyFlow('register', {
       convex: { mutation: vi.fn() },
       signIn,
@@ -719,6 +721,33 @@ describe('creating on a page that holds a session', () => {
     expect(startRegistration).not.toHaveBeenCalled()
     expect(signIn).not.toHaveBeenCalled()
     flow.dispose()
+    vi.unstubAllEnvs()
+  })
+
+  it('a session token stored with no refresh token, or a page read signed out, is no session', async () => {
+    const { signedInHere } = await import('../../lib/passkey/signedInHere')
+    const { refreshKey } = await import('../../lib/auth/rejectedToken')
+    const { paymentsStore, tokenKey } = await import('../../lib/payments/store')
+    const store = new Map<string, string>()
+    vi.stubGlobal('window', {
+      ...(globalThis.window as object),
+      localStorage: { getItem: (k: string) => store.get(k) ?? null },
+    })
+    vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://backend.example.test')
+    const payload = btoa(JSON.stringify({ sub: 'user|session' }))
+    // A token the server rejected: the auth library keeps it when it has
+    // no refresh token, and the page is signed out.
+    store.set(tokenKey()!, `x.${payload}.y`)
+    expect(signedInHere()).toBe(false)
+    store.set(refreshKey()!, 'refresh|session')
+    expect(signedInHere()).toBe(true)
+    // The page's sign-in state, once loaded, answers for it.
+    paymentsStore.setAuth('signed-out')
+    expect(signedInHere()).toBe(false)
+    paymentsStore.setAuth('signed-in')
+    expect(signedInHere()).toBe(true)
+    paymentsStore.setAuth('loading')
+    expect(signedInHere()).toBe(true)
     vi.unstubAllEnvs()
   })
 })

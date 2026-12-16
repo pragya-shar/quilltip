@@ -23,6 +23,9 @@
  * before every send. Figures held for another pair go at once, and none
  * show until the engine claims the store for the pair in the token
  * (`figuresShown`).
+ *
+ * A page that reads signed out, with a session token stored and no refresh
+ * token beside it, removes that token (lib/auth/rejectedToken.ts).
  */
 import {
   useCallback,
@@ -33,6 +36,10 @@ import {
 } from 'react'
 import { usePathname } from 'next/navigation'
 import { useConvexAuth } from 'convex/react'
+import {
+  dropRejectedToken,
+  REJECTED_TOKEN_WAIT_MS,
+} from '@/lib/auth/rejectedToken'
 import { isTokenKey, paymentsStore } from '@/lib/payments/store'
 import { PaymentsBoundary } from './PaymentsBoundary'
 
@@ -104,6 +111,11 @@ export function PaymentsShell() {
     paymentsStore.setAuth(
       isLoading ? 'loading' : isAuthenticated ? 'signed-in' : 'signed-out'
     )
+    if (isLoading || isAuthenticated) return
+    // Signed out by the server's answer: a token stored alone is one it
+    // rejected, and it goes, so the next load starts clean.
+    const id = window.setTimeout(dropRejectedToken, REJECTED_TOKEN_WAIT_MS)
+    return () => window.clearTimeout(id)
   }, [isLoading, isAuthenticated])
 
   const signedIn = isAuthenticated && !isLoading
