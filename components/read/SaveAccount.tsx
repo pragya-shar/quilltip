@@ -9,20 +9,19 @@ import { TextLink } from '@/system/components/TextLink'
 import { FingerprintIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
 
-const LATER =
-  'No new account can be made right now. Try again in a few minutes.'
+const LATER = 'No new account right now. Try again later.'
 
-/** Why no account was made, after a tip that was. */
+/** Why no account was made, after a tip that was. Short: at twice the text
+ * size the button and its terms still fit the receipt together. */
 function why(failure: PasskeyFailure): string {
   if (failure.kind === 'cancelled')
     return 'No account was made. Your tip was sent.'
-  if (failure.kind === 'offline')
-    return 'You are offline, so no account was made. Try again when you are back.'
+  if (failure.kind === 'offline') return 'You are offline. No account was made.'
   if (failure.kind === 'unknown')
     return 'Not confirmed. If your account was made, the passkey signs you in.'
   if (failure.kind === 'refused' && /BUSY|FULL|PAUSED/.test(failure.code))
     return LATER
-  return 'That did not work, so no account was made. Try again.'
+  return 'That did not work. Try again.'
 }
 
 /**
@@ -73,6 +72,13 @@ export function SaveAccount({
   }
   return (
     <>
+      {/* Over the button, so wherever the receipt is scrolled to, a press
+          that can make an account has it in view: a second press too. */}
+      {email ? null : (
+        <p className="qt-receipt__terms">
+          By saving you agree to the <TextLink href="/terms">Terms</TextLink>.
+        </p>
+      )}
       <button
         type="button"
         className="qt-receipt__save"
@@ -88,23 +94,19 @@ export function SaveAccount({
                 ? 'Save with an account'
                 : 'Save with a passkey'}
           </strong>
-          <span>
-            {unknown
-              ? 'Opens the sign-in.'
-              : email
+          {/* Why it did not work takes this line's place: nothing moves
+              under the finger. */}
+          <span data-why={note ? '' : undefined}>
+            {note ??
+              (email
                 ? 'With your email and a password.'
-                : 'Makes your account. No email, no password.'}
+                : 'Makes your account. No email, no password.')}
           </span>
         </span>
       </button>
-      <p className="qt-receipt__terms">
-        <span role="status">{note}</span>
-        {note || email ? null : (
-          <>
-            By saving you agree to the <TextLink href="/terms">Terms</TextLink>.
-          </>
-        )}
-      </p>
+      <span role="status" className="qt-visually-hidden">
+        {note}
+      </span>
     </>
   )
 }

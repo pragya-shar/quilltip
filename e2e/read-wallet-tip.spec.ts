@@ -200,6 +200,45 @@ test('with no account: the same one press, and a way to save after it', async ({
   await expect(mine(page)).toHaveCount(1)
 })
 
+for (const [name, width, height, size] of [
+  ['a small phone', 360, 640, '100%'],
+  ['large text on the smallest phone', 320, 568, '200%'],
+] as const)
+  test(`${name}: the terms are in view with the button that makes an account, also after a try that failed`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height })
+    await open(page, '&wallet=connected&pay=signed-out')
+    await page.evaluate((size) => {
+      document.documentElement.style.fontSize = size
+    }, size)
+    await tap(page, action(page))
+    await verify(page)
+    await expect(receipt(page)).toContainText('Arrived')
+    await receipt(page).evaluate((el) =>
+      Promise.all(el.getAnimations().map((rise) => rise.finished))
+    )
+    const save = receipt(page).getByRole('button', {
+      name: /^Save with a pass/,
+    })
+    const terms = receipt(page).getByText('By saving you agree to the Terms.')
+    // As far as it must scroll for the button, and no further.
+    await save.evaluate((el) => el.scrollIntoView({ block: 'end' }))
+    const inView = async () => {
+      const box = (await receipt(page).boundingBox())!
+      const line = (await terms.boundingBox())!
+      expect(box.height).toBeLessThanOrEqual(height / 2 + 0.5)
+      expect(line.y).toBeGreaterThanOrEqual(box.y - 0.5)
+      expect(line.y + line.height).toBeLessThanOrEqual(box.y + box.height + 0.5)
+      return line.y
+    }
+    const before = await inView()
+    await tap(page, save)
+    await expect(save).toContainText('Getting ready. Press again in a moment.')
+    // And nothing moved under the finger.
+    expect(await inView()).toBeCloseTo(before, 0)
+  })
+
 test('where no passkey can be made, the receipt names the form it opens', async ({
   page,
 }) => {

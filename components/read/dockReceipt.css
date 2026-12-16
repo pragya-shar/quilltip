@@ -223,7 +223,7 @@
     font-size: min(var(--qt-text-ui-s), 26px);
     line-height: var(--qt-lh-ui-s);
   }
-  .qt-receipt__terms:has([role='status']:not(:empty)) {
+  .qt-receipt__save [data-why] {
     color: var(--qt-ink);
   }
   .qt-receipt :is(.qt-receipt__follow, .qt-receipt__save):active {
@@ -332,10 +332,10 @@
     .qt-receipt__follow {
       grid-row: 2;
     }
-    .qt-receipt__save {
+    .qt-receipt__terms {
       grid-row: 3;
     }
-    .qt-receipt__terms {
+    .qt-receipt__save {
       grid-row: 4;
     }
   }

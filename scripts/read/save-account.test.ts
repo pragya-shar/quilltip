@@ -51,6 +51,9 @@ const draw = () =>
 const button = () => host.querySelector('button')!
 const press = () => act(async () => button().click())
 const status = () => host.querySelector('[role="status"]')!.textContent
+/** What a press agrees to, as it is on screen. */
+const terms = () =>
+  host.querySelector('a[href="/terms"]')?.parentElement?.textContent
 const answers = (result: PasskeyResult) =>
   passkey.run.mockReturnValue(Promise.resolve(result))
 
@@ -77,19 +80,26 @@ it.each<[string, PasskeyFailure, RegExp]>([
   [
     'a full network',
     { kind: 'refused', code: 'PASSKEY_NETWORK_FULL' },
-    /Try again in a few minutes/,
+    /No new account right now/,
   ],
   [
     'anything else',
     { kind: 'refused', code: 'PASSKEY_FAILED' },
-    /did not work, so no account was made/,
+    /did not work. Try again/,
   ],
 ])('%s: why, and the same press again', async (_name, failure, words) => {
   answers({ ok: false, failure })
   draw()
   await press()
   expect(status()).toMatch(words)
+  expect(button().textContent).toMatch(words)
+  // No longer than the line it replaces: the receipt keeps its size.
+  expect(status()!.length).toBeLessThanOrEqual(
+    'Makes your account. No email, no password.'.length
+  )
   expect(button().textContent).toContain('Save with a passkey')
+  // The same press makes an account: what it agrees to is still there.
+  expect(terms()).toBe('By saving you agree to the Terms.')
   await press()
   expect(passkey.run).toHaveBeenCalledTimes(2)
 })
@@ -100,6 +110,8 @@ it('an outcome nobody knows leads to the sign-in, never to a second passkey', as
   await press()
   expect(status()).toContain('Not confirmed')
   expect(button().textContent).toContain('Sign in with your passkey')
+  // No account is made by that press.
+  expect(terms()).toBeUndefined()
   await press()
   expect(passkey.run).toHaveBeenCalledTimes(1)
   expect(onForm).toHaveBeenCalledExactlyOnceWith('sign-in')
@@ -111,6 +123,7 @@ it('a press before the challenge is here says so', async () => {
   draw()
   await press()
   expect(status()).toBe('Getting ready. Press again in a moment.')
+  expect(terms()).toBe('By saving you agree to the Terms.')
 })
 
 it.each([
