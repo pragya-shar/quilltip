@@ -9,6 +9,7 @@ import { Heading } from '@/system/components/Heading'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { PassageMark } from '@/system/components/PassageMark'
 import { Skeleton } from '@/system/components/Skeleton'
+import { MetaDot } from '@/system/components/MetaDot'
 import { sheetStack } from '@/shell/sheetStack'
 import { SHELF_TIPS, type ShelfTipsView } from './types'
 import { dayLabel } from './when'
@@ -87,8 +88,7 @@ export function TipsSection({
                       tone={tip.status === 'not-paid' ? 'muted' : 'default'}
                     />{' '}
                     to <bdi>{tip.counterparty.name}</bdi>
-                    <span aria-hidden="true"> · </span>
-                    <span className="qt-visually-hidden">, </span>
+                    <MetaDot />
                     {dayLabel(tip.at, now)}
                   </span>
                   {tip.thankedBy ? (

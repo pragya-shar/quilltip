@@ -116,7 +116,7 @@ test.describe('with script', () => {
     await expect(item).toContainText('46% read')
     // The day the reader left it, as a day: "46% read · Yesterday".
     await expect(item.locator('.qt-shelf__meta')).toHaveText(
-      /^46% read · , Yesterday$/
+      /^46% read · Yesterday$/
     )
     // A tap on the row's text opens the article.
     const rowBox = await row.evaluate((a) => {

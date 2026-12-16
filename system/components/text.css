@@ -12,6 +12,10 @@
     white-space: nowrap;
     border: 0;
   }
+  /* Words only a screen reader gets (MetaDot): generated, so never copied. */
+  .qt-said::before {
+    content: attr(data-said);
+  }
 
   /* Interface text */
   .qt-text {
