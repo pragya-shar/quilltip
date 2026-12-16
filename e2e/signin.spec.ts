@@ -674,6 +674,7 @@ for (const width of [390, 320])
   test(`a passkey prompt nobody answers says where to look, and Cancel gives the form back at ${width}`, async ({
     page,
   }) => {
+    await page.addInitScript(browserWithWebAuthn)
     await page.setViewportSize({ width, height: 700 })
     await page.goto('/signin?passkey-run=wait')
     const passkey = page.getByRole('button', { name: 'Sign in with a passkey' })
