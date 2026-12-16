@@ -5,6 +5,7 @@
  * a grant's record before its send, what the client is told, and how the
  * reconciler closes grants. Each test names the rule it proves.
  */
+import { setTimeout as nodeSetTimeout } from 'node:timers'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -593,12 +594,56 @@ describe('a first or renewed key with no protection flag', () => {
 })
 
 describe('a grant before the passkey account is deployed', () => {
+  beforeEach(() => {
+    // Each test runs the checks itself. The test backend would otherwise run
+    // the first one too, at once, beside the test's own.
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      run: () => void,
+      ms?: number
+    ) =>
+      String(run).includes('scheduler.timerFired()')
+        ? undefined
+        : nodeSetTimeout(run, ms)) as never)
+  })
+  afterEach(() => {
+    vi.mocked(globalThis.setTimeout).mockRestore()
+  })
+  /** The sponsor's own record of this address's deploy. */
+  async function deployCall(
+    t: T,
+    status: 'submitting' | 'pending' | 'sent' | 'failed' = 'pending',
+    over: { reader?: string; call?: 'deploy' | 'open_session' } = {}
+  ) {
+    await t.run((ctx) =>
+      ctx.db.insert('sponsoredCalls', {
+        requestId: `r-${Math.random()}`,
+        reader: over.reader ?? READER,
+        call: over.call ?? 'deploy',
+        amount: '0',
+        key: null,
+        keyId: null,
+        status,
+        entries: [],
+        maxExpiration: 0,
+        feeStroops: '0',
+        // `submitting`: claimed, nothing signed yet, so no hash.
+        ...(status === 'submitting' ? {} : { txHash: 'd'.repeat(64) }),
+        day: new Date().toISOString().slice(0, 10),
+        expiresAt: Date.now() + 60_000,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+  }
   /** The user has a passkey account row at READER, not yet deployed. */
   async function notDeployed(
     t: T,
     stage: 'pending' | 'deploying' | 'failed' = 'pending',
     createdAt = Date.now()
   ) {
+    // The first check's own wait for the deploy's send: none, unless the
+    // test says so (`duringTheWait`).
+    vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '0')
     await t.run(async (ctx) => {
       const user = (await ctx.db.query('users').first())!
       await ctx.db.patch(user._id, {
@@ -697,7 +742,7 @@ describe('a grant before the passkey account is deployed', () => {
   const near = (ms: number, want: number) =>
     expect(Math.abs(ms - want)).toBeLessThan(500)
 
-  it('the first 6 checks come 2 s apart, from the reservation on, and every later one 15 s apart', async () => {
+  it('the first check comes at once, the next 5 are 2 s apart, and every later one 15 s apart', async () => {
     const { t, as } = await setup()
     await notDeployed(t)
     await first(as)
@@ -705,13 +750,13 @@ describe('a grant before the passkey account is deployed', () => {
     let s = await schedule(t)
     expect(s).toHaveLength(1)
     expect(s[0]!.attempt).toBe(1)
-    near(s[0]!.delay, 2_000)
+    near(s[0]!.delay, 0)
     for (let attempt = 1; attempt <= 7; attempt++) {
       await t.action(internal.practice.sendWhenDeployed, { grantId, attempt })
     }
     s = await schedule(t)
     expect(s.map((x) => x.attempt)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
-    for (const x of s.slice(0, 6)) near(x.delay, 2_000)
+    for (const x of s.slice(1, 6)) near(x.delay, 2_000)
     for (const x of s.slice(6)) near(x.delay, 15_000)
     expect(node.sent).toEqual([])
   })
@@ -740,11 +785,11 @@ describe('a grant before the passkey account is deployed', () => {
     }
     expect(node.sent).toHaveLength(1)
     expect((await grants(t))[0]!.status).toBe('sent')
-    expect(attempt).toBe(4)
+    expect(attempt).toBe(5)
     expect(clock - DEPLOYED_AT).toBeLessThanOrEqual(2_000)
   })
 
-  it('a deploy never recorded: one continuation at a time, 41 checks in 537 s, then closed as before', async () => {
+  it('a deploy never recorded: one continuation at a time, 41 checks in 535 s, then closed as before', async () => {
     const { t, as } = await setup()
     await notDeployed(t, 'deploying')
     await first(as)
@@ -770,7 +815,7 @@ describe('a grant before the passkey account is deployed', () => {
       expect(checks).toBeLessThanOrEqual(41)
     }
     expect(checks).toBe(41)
-    expect(Math.abs(waited - 537_000)).toBeLessThan(41 * 500)
+    expect(Math.abs(waited - 535_000)).toBeLessThan(41 * 500)
     expect((await grants(t))[0]).toMatchObject({
       status: 'failed',
       error: 'PRACTICE_DEPLOY_WAIT',
@@ -799,6 +844,190 @@ describe('a grant before the passkey account is deployed', () => {
     expect(again.code).toBe('ALLOWED')
     expect(node.sent).toHaveLength(1)
   })
+
+  it('a deploy signed for its send: the grant is sent before the deploy is recorded, and no tip can use it until then', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t, 'deploying')
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    await deployCall(t)
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 1 })
+    expect(node.sent).toHaveLength(1)
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'sent',
+      reader: READER,
+    })
+    // Sent once, with no check left to run after this one.
+    expect(await continuations(t)).toHaveLength(1)
+    // The account is still opening: the same browser waits, it is not told
+    // that its practice money is ready.
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    await deployed(t)
+    expect((await first(as)).code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(1)
+    expect(await grants(t)).toHaveLength(1)
+  })
+
+  it.each([
+    ['claimed and not signed', 'submitting', {}],
+    ['failed', 'failed', {}],
+    ['of another address', 'pending', { reader: TAB }],
+    ['another call of this account', 'pending', { call: 'open_session' }],
+  ] as const)(
+    'a deploy record %s does not let the grant go',
+    async (_name, status, over) => {
+      const { t, as } = await setup()
+      await notDeployed(t, 'deploying')
+      await first(as)
+      const grantId = (await grants(t))[0]!._id
+      await deployCall(t, status, over)
+      for (const attempt of [1, 2]) {
+        await t.action(internal.practice.sendWhenDeployed, { grantId, attempt })
+      }
+      expect(node.sent).toEqual([])
+      expect((await grants(t))[0]!.status).toBe('pending')
+    }
+  )
+
+  /** Runs the first check with a wait, and `then` once the grant is simulated. */
+  async function duringTheWait(
+    t: T,
+    waitMs: number,
+    then: () => Promise<unknown>
+  ) {
+    vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', String(waitMs))
+    const grantId = (await grants(t))[0]!._id
+    const run = t.action(internal.practice.sendWhenDeployed, {
+      grantId,
+      attempt: 1,
+    })
+    await vi.waitFor(() => expect(node.simulated).toContain('grant_session'), {
+      timeout: 3_000,
+    })
+    // Prepared, and neither signed nor sent.
+    expect(node.sent).toEqual([])
+    expect((await grants(t))[0]!.txHash).toBeUndefined()
+    await then()
+    await run
+  }
+
+  it('the first check prepares the grant during the deploy and signs it when the deploy is signed', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t, 'deploying')
+    await first(as)
+    await duringTheWait(t, 4_000, () => deployCall(t))
+    expect(node.sent).toHaveLength(1)
+    expect(
+      node.simulated.filter((name) => name === 'grant_session')
+    ).toHaveLength(2) // the readiness check's probe, and the grant itself
+    expect((await grants(t))[0]!.status).toBe('sent')
+    expect(await continuations(t)).toHaveLength(1)
+  })
+
+  it('a deploy not signed within the first check: nothing is signed, the reservation stays, one next check', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t, 'deploying')
+    await first(as)
+    await duringTheWait(t, 300, async () => {})
+    expect(node.sent).toEqual([])
+    const row = (await grants(t))[0]!
+    expect(row.status).toBe('pending')
+    expect(row.txHash).toBeUndefined()
+    const s = await schedule(t)
+    expect(s.map((x) => x.attempt)).toEqual([1, 2])
+    near(s[1]!.delay, 2_000)
+  })
+
+  it.each([
+    [
+      'the deploy fails for good',
+      'PRACTICE_ACCOUNT_FAILED',
+      (t: T) => notDeployed(t, 'failed'),
+    ],
+    [
+      'the account moves to another address',
+      'PRACTICE_NOT_PASSKEY',
+      (t: T) =>
+        t.run(async (ctx) => {
+          const row = (await ctx.db.query('passkeyCredentials').first())!
+          await ctx.db.patch(row._id, {
+            account: { ...row.account!, stage: 'conflict' },
+          })
+        }),
+    ],
+    [
+      'the reader signs out, then the deploy is signed',
+      'SIGN_IN_AGAIN',
+      async (t: T) => {
+        await t.run(async (ctx) => {
+          const row = (await ctx.db.query('practiceGrants').first())!
+          await ctx.db.delete(row.sessionId!)
+        })
+        await deployCall(t)
+      },
+    ],
+    [
+      'an alert opens, then the deploy is signed',
+      'PRACTICE_NOT_READY',
+      async (t: T) => {
+        alertAtSend.on = true
+        await deployCall(t)
+      },
+    ],
+  ])(
+    '%s during the wait: nothing is signed and the reservation closes with %s',
+    async (_name, code, change) => {
+      const { t, as } = await setup()
+      await notDeployed(t, 'deploying')
+      await first(as)
+      try {
+        await duringTheWait(t, 4_000, () => change(t))
+      } finally {
+        alertAtSend.on = false
+      }
+      expect(node.sent).toEqual([])
+      expect((await grants(t))[0]).toMatchObject({
+        status: 'failed',
+        error: code,
+      })
+      expect(await given(t)).toEqual(['0'])
+    }
+  )
+
+  it.each([
+    ['for good', {}, 'PRACTICE_ACCOUNT_FAILED'],
+    [
+      'because its fee is over the cap',
+      { error: 'SPONSOR_FEE_OVER_CAP', retrying: true },
+      'PRACTICE_ACCOUNT_FEE',
+    ],
+    ['with a retry to come', { retrying: true }, 'PRACTICE_PENDING'],
+  ])(
+    'the gift lands and the deploy fails %s: the reader is told so, and the retry opens the same address',
+    async (_name, over, code) => {
+      const { t, as } = await setup()
+      await notDeployed(t, 'deploying')
+      await first(as)
+      const grantId = (await grants(t))[0]!._id
+      await deployCall(t)
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId,
+        attempt: 1,
+      })
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query('passkeyCredentials').first())!
+        await ctx.db.patch(row._id, {
+          account: { ...row.account!, stage: 'failed', ...over },
+        })
+      })
+      expect((await first(as)).code).toBe(code)
+      await deployed(t)
+      expect((await first(as)).code).toBe('ALLOWED')
+      // One gift in all.
+      expect(node.sent).toHaveLength(1)
+      expect(await grants(t)).toHaveLength(1)
+    }
+  )
 
   it('a deploy that is not recorded by the 41st check closes the reservation and gives its amount back', async () => {
     const { t, as } = await setup()
@@ -1131,7 +1360,7 @@ describe('the send checks again, and closes the reservation when it refuses', ()
     expect(await given(t)).toEqual(['0'])
   })
 
-  it('the wait is pinned: 6 checks 2 s apart, then 15 s apart, 41 checks, 537 s, inside the 10 minutes after which an unsigned grant is failed', async () => {
+  it('the wait is pinned: a check at once, 5 checks 2 s apart, then 15 s apart, 41 checks, 541 s with the wait of the first check, inside the 10 minutes after which an unsigned grant is failed', async () => {
     const p = await import('../../convex/practice')
     expect(p.DEPLOY_WAIT_SHORT_STEP_MS).toBe(2_000)
     expect(p.DEPLOY_WAIT_SHORT_CHECKS).toBe(6)
@@ -1139,7 +1368,9 @@ describe('the send checks again, and closes the reservation when it refuses', ()
     expect(p.DEPLOY_WAIT_CHECKS).toBe(41)
     let total = 0
     for (let a = 1; a <= p.DEPLOY_WAIT_CHECKS; a++) total += p.deployWaitStep(a)
-    expect(total).toBe(537_000)
+    expect(p.DEPLOY_SEND_WAIT_MS).toBe(6_000)
+    total += p.DEPLOY_SEND_WAIT_MS
+    expect(total).toBe(541_000)
     // No shorter than the 36 checks of 15 s (540 s) by more than one step.
     expect(total).toBeGreaterThan(540_000 - p.DEPLOY_WAIT_STEP_MS)
     expect(total).toBeLessThan(p.NO_HASH_AFTER_MS)

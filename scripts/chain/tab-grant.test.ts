@@ -19,11 +19,13 @@ import {
 import {
   EPOCH,
   LEDGER,
+  PASSPHRASE,
   READER,
   SESSION_PUBLIC,
   as,
   type Seeded,
   VALID_UNTIL,
+  WRITER,
   XLM,
   account,
   errorCode,
@@ -1059,4 +1061,135 @@ describe("a practice grant's device key is declared by its grant row", () => {
       expect(await keyRow(t, 0)).toMatchObject({ granted: true })
     }
   )
+})
+
+describe('a first grant indexed before its account is recorded as deployed', () => {
+  const TX = 'c1'.repeat(32)
+  /** A newcomer whose deploy is not recorded: no verified address yet. */
+  async function opening(
+    t: ReturnType<typeof convexTest>,
+    over: {
+      grant?: Record<string, unknown>
+      stage?: 'deploying' | 'failed' | 'conflict'
+    } = {}
+  ) {
+    const s = await seed(t, { open: false })
+    await t.run(async (ctx) => {
+      await ctx.db.patch(s.readerId, {
+        stellarAddress: null,
+        stellarAddressVerifiedAt: undefined,
+        stellarAddressVerifiedNetwork: undefined,
+      })
+      await ctx.db.insert('passkeyCredentials', {
+        userId: s.readerId,
+        credentialId: 'cred',
+        publicKey: 'pk',
+        publicKeyRaw: '04',
+        userHandle: 'h',
+        rpId: 'localhost',
+        counter: 0,
+        backupEligible: true,
+        backedUp: true,
+        aaguid: 'a',
+        account: {
+          contractId: READER,
+          salt: '1'.repeat(64),
+          deployer: FUNDER,
+          network: PASSPHRASE,
+          stage: over.stage ?? 'deploying',
+          attempts: 1,
+          updatedAt: Date.now(),
+        },
+        createdAt: Date.now(),
+        lastUsedAt: Date.now(),
+      })
+      await ctx.db.insert('practiceGrants', {
+        userId: s.readerId,
+        reader: READER,
+        kind: 'session',
+        amount: GIFT.toString(),
+        devicePublicKey: SESSION_PUBLIC,
+        expectedEvent: 'session_granted',
+        day: new Date().toISOString().slice(0, 10),
+        status: 'pending',
+        txHash: TX,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        ...over.grant,
+      } as never)
+    })
+    return s
+  }
+  const land = (t: ReturnType<typeof convexTest>) =>
+    ingest(
+      t,
+      ev.deposited(READER, GIFT, GIFT, { txHash: TX }),
+      ev.keyRegistered(READER, 0, VALID_UNTIL, CAP, { txHash: TX }),
+      { ...sessionGranted(0, GIFT, GIFT), txHash: TX }
+    )
+  const accounts = (t: ReturnType<typeof convexTest>) =>
+    t.run((ctx) => ctx.db.query('tabAccounts').collect())
+  const recorded = (t: ReturnType<typeof convexTest>, s: Seeded) =>
+    t.run((ctx) =>
+      ctx.db.patch(s.readerId, {
+        stellarAddress: READER,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    )
+
+  it('gives the gift to the user of our own grant, and takes no tip until the deploy is recorded', async () => {
+    const t = convexTest(schema, modules)
+    const s = await opening(t)
+    await land(t)
+    const rows = await accounts(t)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      userId: s.readerId,
+      readerAddress: READER,
+      confirmedBalance: GIFT.toString(),
+      gift: GIFT.toString(),
+    })
+    expect((await keyRow(t, 0)).granted).toBe(true)
+    // It gives the reader no verified address, so nothing can be tipped.
+    const user = await t.run((ctx) => ctx.db.get(s.readerId))
+    expect(user!.stellarAddress).toBeNull()
+    expect(await errorCode(prepare(t, s))).toBe('TAB_READER_UNVERIFIED')
+    await recorded(t, s)
+    expect((await prepare(t, s)).keyId).toBe(0)
+  })
+
+  it.each([
+    ['no grant of ours in the transaction', { txHash: 'c2'.repeat(32) }],
+    ['a grant to another reader', { reader: WRITER }],
+    ['a later grant of the same reader', { kind: 'gift' }],
+  ])('%s makes no account', async (_name, grant) => {
+    const t = convexTest(schema, modules)
+    await opening(t, { grant })
+    await land(t)
+    expect(await accounts(t)).toEqual([])
+  })
+
+  it('an address that is no longer the passkey account makes no account', async () => {
+    const t = convexTest(schema, modules)
+    await opening(t, { stage: 'conflict' })
+    await land(t)
+    expect(await accounts(t)).toEqual([])
+  })
+
+  it('an address another user already has makes no account', async () => {
+    const t = convexTest(schema, modules)
+    await opening(t)
+    await t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'other',
+        email: 'other@example.test',
+        stellarAddress: READER,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    await land(t)
+    expect(await accounts(t)).toEqual([])
+  })
 })

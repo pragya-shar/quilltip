@@ -3102,7 +3102,8 @@ describe('practiceStore.limits: the limits in force, for an operator', () => {
     expect(l.deployWaitShortChecks).toBe(p.DEPLOY_WAIT_SHORT_CHECKS)
     expect(l.deployWaitChecks).toBe(p.DEPLOY_WAIT_CHECKS)
     // The steps the scheduler takes match what the query reports.
-    expect(p.deployWaitStep(1)).toBe(l.deployWaitShortStepMs)
+    expect(p.deployWaitStep(1)).toBe(0)
+    expect(p.deployWaitStep(2)).toBe(l.deployWaitShortStepMs)
     expect(p.deployWaitStep(l.deployWaitShortChecks)).toBe(
       l.deployWaitShortStepMs
     )

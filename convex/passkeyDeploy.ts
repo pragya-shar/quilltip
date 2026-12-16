@@ -24,6 +24,8 @@ import { v } from 'convex/values'
 import { internal } from './_generated/api'
 import { internalAction } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
+import { sponsorAccountDeploy } from './sponsor'
+import { noteStage } from './lib/firstTipStages'
 import {
   constructorArgsHash,
   newAccountSalt,
@@ -162,6 +164,7 @@ export const deploy = internalAction({
       { rowId: args.rowId }
     )
     if (!target) return
+    noteStage('deploy_start')
     let outcome: DeployOutcome
     let code: AccountCode | null = null
     try {
@@ -183,7 +186,7 @@ export const deploy = internalAction({
                 contractId,
               })
             ).map((d) => d.txHash),
-          (payload) => ctx.runAction(internal.sponsor.deployAccount, payload)
+          (payload) => sponsorAccountDeploy(ctx, payload)
         ),
         target,
         code
@@ -218,5 +221,6 @@ export const deploy = internalAction({
       salt: newAccountSalt(),
       deployer: code?.deployer ?? null,
     })
+    if (outcome.kind === 'deployed') noteStage('deploy_recorded')
   },
 })
