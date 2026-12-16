@@ -2,7 +2,7 @@
 // `?doc=` says (current by default, changed, tipped, gone, or throw: the read
 // fails); mutations are
 // recorded by the fixture server, so the spec can see what was saved.
-import { useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { ConvexError } from 'convex/values'
 import {
   getFunctionName,
@@ -12,6 +12,7 @@ import {
 import type { api } from '../../../convex/_generated/api'
 import { paymentsStore } from '../../../lib/payments/store'
 import { ARTICLE } from './article'
+import { receiptText } from './walletTipServer'
 
 const params = new URLSearchParams(location.search)
 const run = params.get('run') ?? 'default'
@@ -205,7 +206,28 @@ export function useQuery_experimental({
 const NO_ANSWERS: Record<string, undefined> = {}
 export const useQueries = () => NO_ANSWERS
 
+const everySoOften = (listener: () => void) => {
+  const timer = setInterval(listener, 100)
+  return () => clearInterval(timer)
+}
+const never = () => () => {}
+
 export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
+  // This browser's open wallet tip, as the server has it now.
+  const wallet =
+    args !== 'skip' && getFunctionName(ref) === 'walletTips:receipt'
+      ? (args as { submissionId: string }).submissionId
+      : null
+  const receipt = useSyncExternalStore(
+    wallet ? everySoOften : never,
+    () => (wallet ? receiptText(wallet) : ''),
+    () => ''
+  )
+  const answer = useMemo(
+    () => (receipt ? JSON.parse(receipt) : null),
+    [receipt]
+  )
+  if (wallet) return answer
   if (args === 'skip') return undefined
   switch (getFunctionName(ref)) {
     // The live check reads the article's id and text version only.

@@ -47,6 +47,7 @@ import { tipStops } from './tipStops'
 import type { SelectionActivation } from '@/hooks/read/usePassageSelection'
 import type { ChosenLine } from './LineEngine'
 import type { BandHold } from './bandHold'
+import type { WalletHold } from './WalletTipAction'
 import type { LiveTipValue } from './LiveTip'
 import { NO_KEY_TIP_SHEET, type NoKeyTipProps } from './noKeyTip'
 import type { IslandArticle } from './readModel'
@@ -435,6 +436,9 @@ export function TipBar({
   // With a line chosen, the kit asks for the first tip's offer early.
   const newcomer = useNewcomer(signedOut, !!passage)
   const newcomerHeld = FIRST_TIP && !!newcomer?.held
+  // A tip from the reader's wallet is under way, for this line: the line and
+  // the balance tip wait for it.
+  const [walletHeld, setWalletHeld] = useState<WalletHold>(null)
   // The amounts a first tip can be made of, in view as they are signed in;
   // the one chosen goes with the press.
   const coldPicks = !FIRST_TIP
@@ -466,7 +470,7 @@ export function TipBar({
   // Signed out, no tip of this reader is on its way: a phase left from an
   // account that signed out in another tab locks nothing.
   // A first tip opening for a signed-out reader keeps its line too.
-  const locks = busy && (!signedOut || newcomerHeld)
+  const locks = (busy && (!signedOut || newcomerHeld)) || !!walletHeld
   useEffect(() => onLockChange(locks), [locks, onLockChange])
 
   // The amount the first paint's button carries for the shell's hold of a
@@ -498,14 +502,17 @@ export function TipBar({
   // A signed-out reader's first tip holds its line too, while the account
   // opens: a redraw that unchooses the line never turns it into a tip for
   // the article.
-  const holdsTarget = (busy || checking) && (!signedOut || newcomerHeld)
+  const holdsTarget =
+    ((busy || checking) && (!signedOut || newcomerHeld)) || !!walletHeld
   // A first tip's own line, from its press, while it is under way.
   const firstTipShown = FIRST_TIP && newcomer ? newcomer.line(passage) : passage
-  const heldLine = holdsTarget
-    ? pressed.current
-      ? pressed.current.passage
-      : firstTipShown
-    : null
+  const heldLine = walletHeld
+    ? walletHeld.line
+    : holdsTarget
+      ? pressed.current
+        ? pressed.current.passage
+        : firstTipShown
+      : null
   useEffect(() => onHoldLine(heldLine), [heldLine, onHoldLine])
   // The bar's own tip, by its request id. A failed or unconfirmed phase
   // may carry none; the last id the bar saw then stands for it. A new
@@ -559,11 +566,13 @@ export function TipBar({
   // when it is not. Before the report below, so the flood starts on the
   // marks the reader saw, before the line is redrawn as tipped.
   const band = useRef<BandHold | null>(null)
-  const bandLine = holdsTarget
-    ? pressed.current
-      ? pressed.current.passage
-      : passage
-    : null
+  const bandLine = walletHeld
+    ? walletHeld.line
+    : holdsTarget
+      ? pressed.current
+        ? pressed.current.passage
+        : passage
+      : null
   useEffect(() => {
     if (state.phase === 'sent') {
       band.current?.flood()
@@ -589,19 +598,17 @@ export function TipBar({
   })
   const ink = (event: { target: EventTarget; button: number }) => {
     const line = passage
+    const button = (event.target as Element).closest(
+      '.qt-tip__button, .qt-read__signin'
+    )
     const sends =
+      (WALLET_TIP &&
+        button?.matches('[data-wallet-tip-action]:not([aria-disabled])')) ||
       sendable ||
       (signedOut
         ? FIRST_TIP
         : !live || (state.phase === 'failed' && !live.refusal?.leave))
-    if (
-      !line ||
-      !sends ||
-      event.button ||
-      band.current ||
-      !(event.target as Element).closest('.qt-tip__button, .qt-read__signin')
-    )
-      return
+    if (!line || !sends || event.button || band.current || !button) return
     const drawn = (band.current = holdBand(line))
     if (!drawn) return
     const lift = () => {
@@ -643,6 +650,10 @@ export function TipBar({
   const [folded, setFolded] = useState(false)
   /** Reports a tip that was sent, and shows its receipt. */
   const onReceived = (sent: SentTip, payer: SentReceipt['payer']) => {
+    // The marker floods on the marks the reader saw, before the line is
+    // redrawn as tipped.
+    band.current?.flood()
+    band.current = null
     onSent(sent)
     setFolded(false)
     setReceipt({
@@ -697,6 +708,20 @@ export function TipBar({
   }, [passage])
   // The chosen line's actions, and the balance beside them.
   const lineRow = !!passage && !locks
+  // The wallet's action calls these from its effects: the same two for the
+  // life of the bar.
+  const walletSent = useRef<(sent: SentTip) => void>(() => {})
+  walletSent.current = (sent) => onReceived(sent, 'wallet')
+  const [onWalletSent] = useState(
+    () => (sent: SentTip) => walletSent.current(sent)
+  )
+  const [onWalletHold] = useState(() => (hold: WalletHold) => {
+    setWalletHeld(hold)
+    if (!hold) return
+    // A new tip: the last one's receipt is over.
+    setReceipt(null)
+    Receipt.preload()
+  })
   // Where sign-in returns: the article, at the chosen line. A line is only
   // chosen in the browser, so this never differs from the server HTML.
   const returnTo = useMemo(
@@ -1699,6 +1724,8 @@ export function TipBar({
       {/* data-live: the money layer has reported (tests read it). */}
       <div
         className="qt-read__dock-row"
+        // One tip at a time: the wallet has this one.
+        inert={!!walletHeld}
         data-live={live ? '' : undefined}
         // The key check's answer, for tests: checking, yes, no or unknown.
         data-key-hold={live?.keyHold}
@@ -1719,16 +1746,25 @@ export function TipBar({
           {control}
         </div>
       </div>
+      {coldNote}
       {walletTip && WalletTipSlot ? (
-        <div className="qt-read__wallet">
+        <div
+          className="qt-read__wallet"
+          onPointerDownCapture={(event) => {
+            guardSelection(event)
+            if (!event.defaultPrevented) ink(event)
+          }}
+          onClickCapture={guardSelection}
+        >
           <WalletTipSlot
             article={article}
             passage={passage}
-            onSent={(sent) => onReceived(sent, 'wallet')}
+            off={locks && !walletHeld}
+            onHold={onWalletHold}
+            onSent={onWalletSent}
           />
         </div>
       ) : null}
-      {coldNote}
       {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
       <p className="qt-visually-hidden qt-read__said" role="status">
         {said}

@@ -9,6 +9,7 @@ import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 import { focusDestination } from '@/system/inputModality'
 import { DoneIcon, FingerprintIcon, ForwardIcon } from '@/system/icons'
 import { labelAmount } from '@/system/money/tip'
+import { focusIsOurs } from './dockFocus'
 import type { SentReceipt } from './receipt'
 import { ReceiptShare } from './ReceiptShare'
 import { FollowWriter } from './sheets/FollowWriter'
@@ -41,12 +42,6 @@ export type DockReceiptProps = {
   left: string | null
   /** Offered to a reader with no account: opens the sign-up. */
   onSave: (() => void) | null
-}
-
-/** Whether focus is the tip's to move: on the bar, or nowhere. */
-function focusIsOurs(dock: Element | null | undefined) {
-  const active = document.activeElement
-  return !active || active === document.body || Boolean(dock?.contains(active))
 }
 
 /**

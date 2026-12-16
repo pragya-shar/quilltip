@@ -4,9 +4,10 @@ import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 // Tip from wallet on the article's tip bar, built with it on
 // (e2e/fixtures/read, READ_FIXTURE_WALLET_TIP=1). An emulated wallet and
 // server (e2e/fixtures/read/walletTipLoader.ts) stand in for the wallet kit,
-// Quilltip's backend and Stellar testnet; the flow, the sheet and the kept
-// tip are the real ones. One press and one wallet approval; Sending until
-// the server has verified it, then Sent; a declined approval sends nothing.
+// Quilltip's backend and Stellar testnet; the flow, the bar and the kept tip
+// are the real ones. One press and one wallet approval, said on the button:
+// on its way until the server has verified it, then the receipt says it
+// arrived; a declined approval sends nothing. The sheet only chooses a wallet.
 // Real taps only, on what is visible, at phone widths.
 
 let run = ''
@@ -72,8 +73,17 @@ async function tapLine(page: Page, needle: string) {
 
 const action = (page: Page) =>
   page.locator('[data-wallet-tip-action]').filter({ visible: true }).first()
+const stands = (page: Page, phase: string) =>
+  expect(action(page)).toHaveAttribute('data-wallet-tip-action', phase)
+const dock = (page: Page) => page.locator('.qt-read__dock')
+const reason = (page: Page) => page.locator('.qt-read__wallet .qt-tip__note')
+const receipt = (page: Page) => page.locator('.qt-receipt')
 const sheet = (page: Page) => page.locator('[data-wallet-tip]')
-const phase = (page: Page) => sheet(page).getAttribute('data-wallet-tip')
+const ink = (page: Page) => page.locator('.qt-line-motion')
+const mine = (page: Page) =>
+  page
+    .locator('#read-body mark.qt-mark[data-state="mine"]')
+    .filter({ hasText: LINES.pesos })
 type Steer = { next: string; approvals: number; connects: number }
 const wallet = (page: Page) =>
   page.evaluate(() => {
@@ -83,95 +93,141 @@ const wallet = (page: Page) =>
       connects: steer?.connects ?? 0,
     }
   })
-/** The server verifies the sent payment on testnet. */
-const verify = (page: Page) =>
-  page.evaluate(() => localStorage.setItem('fixture.walletTip.verified', '1'))
-
-/** Nothing in the sheet runs off the screen sideways. */
-async function fitsWidth(page: Page) {
-  const overflow = await sheet(page).evaluate((el) => {
-    const width = document.documentElement.clientWidth
-    return [...el.querySelectorAll<HTMLElement>('*')]
-      .filter((child) => {
-        const r = child.getBoundingClientRect()
-        return r.width > 0 && (r.left < -0.5 || r.right > width + 0.5)
-      })
-      .map((child) => child.className || child.tagName)
-  })
-  expect(overflow).toEqual([])
-}
-
-test('no wallet yet: choose one, one approval, Sending, then Sent once verified', async ({
-  page,
-}) => {
-  await open(page)
-  await expect(action(page)).toHaveText('Tip $1 from wallet')
-  await expect(action(page)).toHaveAttribute('data-wallet-tip-action', 'idle')
-  // The testnet line shows beside the figures.
-  await expect(page.locator('.qt-read__dock')).toContainText('testnet')
-  await tap(page, action(page))
-
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'choose')
-  await expect(sheet(page)).toContainText('$1 in testnet XLM to Tomás')
-  await expect(sheet(page)).toContainText('Stellar testnet. No cash value.')
-  await fitsWidth(page)
-  await tap(page, sheet(page).getByRole('button', { name: /Varial/ }))
-
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
-  await expect(sheet(page)).toContainText('Sending')
-  await expect(sheet(page)).not.toContainText('Sent.')
-  expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
-  // Still Sending while the server has not verified it.
-  await page.waitForTimeout(500)
-  expect(await phase(page)).toBe('sending')
-
-  await verify(page)
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
-  await expect(sheet(page)).toContainText('Sent. Tomás received your tip.')
-  await expect(sheet(page)).toContainText(
-    '10 testnet XLM: 9.75 to the writer, 0.25 to Quilltip.'
-  )
-  await fitsWidth(page)
-  expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
-  await tap(page, sheet(page).getByRole('button', { name: 'Done' }))
-  await expect(sheet(page)).toHaveCount(0)
-  await expect(action(page)).toHaveAttribute('data-wallet-tip-action', 'idle')
-})
-
-test('a connected wallet: one press asks the wallet at once', async ({
-  page,
-}) => {
-  await open(page, '&wallet=connected')
-  await tap(page, action(page))
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
-  expect(await wallet(page)).toEqual({ approvals: 1, connects: 0 })
-  await verify(page)
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
-})
-
-test('a declined approval sends nothing and says so', async ({ page }) => {
-  await open(page, '&wallet=connected')
-  await page.evaluate(() => {
+const declineNext = (page: Page) =>
+  page.evaluate(() => {
     ;(window as unknown as { __walletTip: Steer }).__walletTip = {
       next: 'decline',
       approvals: 0,
       connects: 0,
     }
   })
+/** The server verifies the sent payment on testnet. */
+const verify = (page: Page) =>
+  page.evaluate(() => localStorage.setItem('fixture.walletTip.verified', '1'))
+
+/** Nothing in it runs off the screen sideways. */
+async function fitsWidth(target: Locator) {
+  const overflow = await target.evaluate((el) => {
+    const width = document.documentElement.clientWidth
+    return [...el.querySelectorAll<HTMLElement>('*')]
+      .filter((child) => {
+        const r = child.getBoundingClientRect()
+        return (
+          r.width > 1 &&
+          !child.closest('.qt-visually-hidden') &&
+          (r.left < -0.5 || r.right > width + 0.5)
+        )
+      })
+      .map((child) => child.className || child.tagName)
+  })
+  expect(overflow).toEqual([])
+}
+
+test('no wallet yet: choose one, one approval, on its way, then arrived once verified', async ({
+  page,
+}) => {
+  await open(page)
+  await expect(action(page)).toHaveText('Tip $1 from wallet')
+  await stands(page, 'idle')
+  // The testnet line shows beside the figures.
+  await expect(dock(page)).toContainText('testnet')
   await tap(page, action(page))
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'cancelled')
-  await expect(sheet(page)).toContainText(
+
+  await expect(sheet(page)).toContainText('$1 in testnet XLM to Tomás')
+  await expect(sheet(page)).toContainText('Stellar testnet. No cash value.')
+  await fitsWidth(sheet(page))
+  await tap(page, sheet(page).getByRole('button', { name: /Varial/ }))
+
+  // The sheet was only for the choice: the bar goes on.
+  await expect(sheet(page)).toHaveCount(0)
+  await stands(page, 'sending')
+  await expect(action(page)).toHaveText('On its way $1')
+  expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
+  // Never sent while the server has not verified it.
+  await page.waitForTimeout(500)
+  await stands(page, 'sending')
+  await expect(receipt(page)).toHaveCount(0)
+
+  await verify(page)
+  await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
+  await expect(receipt(page)).toContainText('97.5%')
+  await expect(receipt(page)).toContainText('Arrived')
+  await expect(receipt(page)).toContainText('testnet')
+  await fitsWidth(receipt(page))
+  expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
+  await page.keyboard.press('Escape')
+  await stands(page, 'idle')
+})
+
+test('the choice of a wallet closed: nothing is sent', async ({ page }) => {
+  await open(page)
+  await tap(page, action(page))
+  await expect(sheet(page)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(sheet(page)).toHaveCount(0)
+  await expect(action(page)).toHaveText('Tip $1 from wallet')
+  expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+})
+
+test('a connected wallet: one press asks it at once, with no sheet', async ({
+  page,
+}) => {
+  await open(page, '&wallet=connected')
+  await tap(page, action(page))
+  await expect(action(page)).toHaveText('Approve in your wallet')
+  await expect(action(page)).toHaveAttribute('aria-busy', 'true')
+  await stands(page, 'sending')
+  await expect(sheet(page)).toHaveCount(0)
+  expect(await wallet(page)).toEqual({ approvals: 1, connects: 0 })
+  await verify(page)
+  await expect(receipt(page)).toContainText('Arrived')
+  // The receipt's title has the focus, so it is read.
+  await expect(receipt(page).getByRole('heading')).toBeFocused()
+})
+
+test('with no account: the same one press, and a way to save after it', async ({
+  page,
+}) => {
+  await open(page, '&wallet=connected&pay=signed-out')
+  await tapLine(page, LINES.pesos)
+  await tap(page, action(page))
+  await stands(page, 'sending')
+  await verify(page)
+  await expect(receipt(page)).toContainText('Arrived')
+  await expect(
+    receipt(page).getByRole('button', { name: /Save with a passkey/ })
+  ).toBeVisible()
+  await expect(mine(page)).toHaveCount(1)
+})
+
+test('a declined approval says why, keeps the line and tries again', async ({
+  page,
+}) => {
+  await open(page, '&wallet=connected')
+  await tapLine(page, LINES.pesos)
+  await declineNext(page)
+  const before = await dock(page).boundingBox()
+  await tap(page, action(page))
+  await stands(page, 'failed')
+  await expect(reason(page)).toHaveText(
     'You cancelled in your wallet. Nothing was sent.'
   )
-  await expect(sheet(page)).not.toContainText('Sent.')
-  await fitsWidth(page)
-  expect((await wallet(page)).approvals).toBe(1)
-  await tap(page, sheet(page).getByRole('button', { name: 'Done' }))
+  await expect(reason(page)).toBeFocused()
+  await expect(action(page)).toHaveText('Try again')
+  await expect(ink(page)).toHaveCount(0)
+  await expect(mine(page)).toHaveCount(0)
+  await fitsWidth(dock(page))
+  // The reason takes the note's place: the bar does not grow over the text.
+  expect((await dock(page).boundingBox())!.height).toBeLessThanOrEqual(
+    before!.height + 4
+  )
   // Nothing is kept: the next press starts a new tip.
-  await expect(action(page)).toHaveAttribute('data-wallet-tip-action', 'idle')
   expect(
     await page.evaluate(() => localStorage.getItem('quilltip.walletTip.v1'))
   ).toBeNull()
+  await tap(page, action(page))
+  await stands(page, 'sending')
+  expect((await wallet(page)).approvals).toBe(2)
 })
 
 test('a reload before the check ends keeps the tip and never sends another', async ({
@@ -179,41 +235,68 @@ test('a reload before the check ends keeps the tip and never sends another', asy
 }) => {
   await open(page, '&wallet=connected')
   await tap(page, action(page))
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
+  await stands(page, 'sending')
 
   await page.reload()
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
-  await expect(action(page)).toHaveText('Wallet tip: checking')
+  await expect(action(page)).toHaveText('On its way $1')
   await tap(page, action(page))
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
+  await stands(page, 'sending')
   // The reload's page asked the wallet nothing.
   expect((await wallet(page)).approvals).toBe(0)
 
   await verify(page)
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
-  await tap(page, sheet(page).getByRole('button', { name: 'Done' }))
+  await expect(receipt(page)).toContainText('Arrived')
+  await page.keyboard.press('Escape')
   await expect(action(page)).toHaveText('Tip $1 from wallet')
 })
 
-test('a chosen line: the sheet tips that line, and the line is marked once sent', async ({
+test('a chosen line: inked from the press, marked once it has arrived', async ({
   page,
 }) => {
   await open(page, '&wallet=connected')
-  const mine = page
-    .locator('#read-body mark.qt-mark[data-state="mine"]')
-    .filter({ hasText: LINES.pesos })
   await tapLine(page, LINES.pesos)
-  await expect(action(page)).toBeVisible()
   await tap(page, action(page))
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
-  await expect(sheet(page)).toContainText(LINES.pesos)
-  await fitsWidth(page)
+  await stands(page, 'sending')
+  await expect(ink(page).first()).toBeVisible()
+  // The wallet has this tip: the balance's button waits.
+  await expect(page.locator('.qt-read__dock-row')).toHaveAttribute('inert', '')
   // Not marked while the server still checks it.
-  await expect(mine).toHaveCount(0)
+  await expect(mine(page)).toHaveCount(0)
   await verify(page)
-  await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
-  await tap(page, sheet(page).getByRole('button', { name: 'Done' }))
-  await expect(mine).toHaveCount(1)
+  await expect(receipt(page)).toContainText(LINES.pesos)
+  await expect(mine(page)).toHaveCount(1)
+  await expect(page.locator('.qt-read__dock-row')).not.toHaveAttribute(
+    'inert',
+    ''
+  )
+})
+
+test('large text on a small phone: the line stays in view in every state', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await open(page, '&wallet=connected')
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '200%'
+  })
+  await tapLine(page, LINES.pesos)
+  const low = async () => {
+    const box = (await dock(page).boundingBox())!
+    expect(box.height).toBeLessThanOrEqual(284)
+    expect(box.y + box.height).toBeLessThanOrEqual(568.5)
+  }
+  await stands(page, 'idle')
+  await low()
+  await declineNext(page)
+  await tap(page, action(page))
+  await stands(page, 'failed')
+  await low()
+  await tap(page, action(page))
+  await stands(page, 'sending')
+  await low()
+  const box = (await action(page).boundingBox())!
+  expect(box.height).toBeGreaterThanOrEqual(44)
 })

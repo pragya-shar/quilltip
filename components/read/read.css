@@ -389,7 +389,8 @@
       [data-when='held']
         .qt-tip:is([data-phase='failed'], [data-phase='unconfirmed'])
     )
-    > .qt-read__top {
+    > .qt-read__top,
+  .qt-read__dock:has([data-wallet-tip-action='failed']) > .qt-read__top {
     display: none;
   }
   /* Keep the whole payment outcome visible at narrow widths. */
@@ -426,15 +427,57 @@
     gap: var(--qt-space-3);
     min-width: 0;
   }
-  /* Tip from wallet, under the balance tip: one full-width button. Its
-     row is kept while the action's code loads, so the dock keeps its size. */
+  .qt-read__dock-row[inert] {
+    opacity: 0.45;
+  }
+  /* Tip from wallet, under the balance tip: the same button, quieter, and
+     its states in its place. Its row is kept while its code loads, so the
+     dock keeps its size. */
   .qt-read__wallet {
-    display: flex;
     min-width: 0;
     min-height: var(--qt-control-h);
   }
-  .qt-read__wallet > .qt-button {
-    min-width: 0;
+  .qt-read__wallet-tip .qt-tip__button {
+    min-height: var(--qt-control-h);
+    border-color: var(--qt-line);
+    background: var(--qt-sunk);
+    color: var(--qt-ink);
+    font-size: min(var(--qt-text-ui), max(20px, (100vw - 17rem) * 9999));
+  }
+  .qt-read__wallet-tip .qt-tip__button[aria-disabled]:not([aria-busy]) {
+    color: var(--qt-ink-3);
+    cursor: default;
+  }
+  /* A third control on a small phone at large text: each no taller than a
+     finger needs, so the bar stays under half of the screen. */
+  .qt-read__dock:has(> .qt-read__wallet) {
+    --qt-read-tight: max(44px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999);
+    --qt-control-h: min(3rem, 52px, var(--qt-read-tight));
+    --qt-control-h-l: min(3.25rem, 56px, var(--qt-read-tight));
+    --qt-hit: min(2.75rem, 48px, var(--qt-read-tight));
+    --qt-dock-gap: min(
+      var(--qt-space-2),
+      10px,
+      max(4px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999)
+    );
+    padding-block-end: calc(
+      min(var(--qt-space-3), 14px, 1.5 * var(--qt-dock-gap)) +
+        var(--qt-safe-bottom)
+    );
+    container: qt-read-dock / inline-size;
+  }
+  /* There, a wallet tip under way or not sent has the bar to itself. */
+  @container qt-read-dock (max-width: 17rem) {
+    .qt-read__dock-row:has(
+      ~ .qt-read__wallet
+        [data-wallet-tip-action]:not([data-wallet-tip-action='idle'])
+    ),
+    .qt-read__cold:has(
+      ~ .qt-read__wallet
+        [data-wallet-tip-action]:not([data-wallet-tip-action='idle'])
+    ) {
+      display: none;
+    }
   }
   /* A plain line where no control can help (no price known). */
   .qt-read__dock-line {

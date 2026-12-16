@@ -19,9 +19,9 @@ import type {
   PayInput,
   PayResult,
   WalletRow,
-  WalletTipReceiptView,
   WalletTipServices,
 } from '../../../lib/walletTip/services'
+import { SUBMISSION, receiptOf } from './walletTipServer'
 
 declare global {
   interface Window {
@@ -35,8 +35,6 @@ declare global {
 }
 
 const ADDRESS = 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSWXYZ'
-const VERIFIED = 'fixture.walletTip.verified'
-const SUBMISSION = 'fixture.walletTip.submission'
 const params = new URLSearchParams(location.search)
 let connected = params.get('wallet') === 'connected' ? ADDRESS : null
 
@@ -56,43 +54,6 @@ const hex = (bytes: number) =>
   Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) =>
     b.toString(16).padStart(2, '0')
   ).join('')
-
-function receiptOf(submissionId: string): WalletTipReceiptView | null {
-  const sub = localStorage.getItem(SUBMISSION)
-  if (!sub) return null
-  const { id, txHash, amountCents, line, declined } = JSON.parse(sub) as {
-    id: string
-    txHash: string | null
-    amountCents: number
-    line: string | null
-    declined: boolean
-  }
-  if (id !== submissionId) return null
-  const base = {
-    amountCents,
-    writerName: 'Tomás Reyes',
-    line,
-    txHash,
-    failureReason: null,
-    paid: null,
-  }
-  if (declined)
-    return {
-      ...base,
-      status: 'FAILED',
-      uiState: 'failed',
-      failureReason: 'wallet_rejected',
-    }
-  if (txHash && localStorage.getItem(VERIFIED) === '1')
-    // $1 at the fixture's 10¢ price: 10 XLM, 2.5% to Quilltip.
-    return {
-      ...base,
-      status: 'CONFIRMED',
-      uiState: 'confirmed',
-      paid: { gross: '100000000', fee: '2500000', net: '97500000' },
-    }
-  return { ...base, status: 'SUBMITTED', uiState: 'checking' }
-}
 
 const services: WalletTipServices = {
   async connection() {
