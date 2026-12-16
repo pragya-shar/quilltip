@@ -1,6 +1,7 @@
 'use client'
 
 import dynamic from 'next/dynamic'
+import type { SignInIntent } from '@/lib/auth/intent'
 import type { FirstTipState } from '@/shell/firstTipState'
 import { servicesInstalled } from '@/components/newcomer/services'
 import { firstTip } from '@/shell/firstTip'
@@ -133,6 +134,37 @@ export function pressReady(
   release = hold()
   setAsking(true)
   return true
+}
+
+/** The press its code has come for (`FirstTipBar.open`): the first-tip sheet,
+ * or, for practice money with no key here, the key step. False: sign-in
+ * answers the press. */
+export function openPress(
+  bar: Pick<
+    typeof import('@/shell/firstTipBar'),
+    'openFirstTip' | 'tipFromPracticeHere'
+  >,
+  intent: SignInIntent,
+  passage: ChosenLine | null,
+  title: string,
+  toSignIn: () => void,
+  signedIn: Parameters<FirstTipBar['open']>[5]
+): boolean {
+  pressedOn(passage)
+  // `pair`: taken, whatever the step answers (`pressHere`), and started only
+  // for the reader at the tap: another one signed in by then starts nothing,
+  // and the bar says nothing was sent.
+  return typeof signedIn == 'object'
+    ? pressHere(
+        signedIn.pair,
+        (reader) => bar.tipFromPracticeHere(intent, reader),
+        toSignIn
+      )
+    : bar.openFirstTip(intent, {
+        anchor: passage?.anchor ?? null,
+        articleTitle: title,
+        ...(signedIn ? { signedIn: true } : {}),
+      })
 }
 
 /** This tab's renewal press, from the press until its key step ends. */

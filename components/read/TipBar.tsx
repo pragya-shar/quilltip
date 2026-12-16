@@ -16,7 +16,6 @@ import { KeepButton } from '@/system/components/KeepButton'
 import { AmountPicks } from '@/system/components/AmountPicks'
 import { TipButtonFace } from '@/system/components/TipButtonFace'
 import { TipControl } from '@/system/components/TipControl'
-import { TextLink } from '@/system/components/TextLink'
 import { watchFocusSlot } from '@/system/focusSlot'
 import { TipIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
@@ -62,6 +61,10 @@ const LiveArrivalSlot = lazyPart(() =>
 /** The sent state: it rises from the bar (`DockReceipt`). Loaded once a line
  * is chosen or the tip is on its way, never with the page. */
 const Receipt = lazyPart(loadReceipt)
+/** What a signed-out press on a line agrees to: loaded after the page. */
+const ColdNote = lazyPart(() =>
+  import('./ColdNote').then((module) => module.ColdNote)
+)
 /** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey): a
  * build constant, so a build with it off drops every use of the kit below. */
 const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
@@ -740,8 +743,11 @@ export function TipBar({
   // A signed-out reader may press: the intent code loads now, after the
   // page, so a press never waits for it.
   useEffect(() => {
-    if (signedOut) void intents().catch(() => {})
+    if (!signedOut) return
+    void intents().catch(() => {})
+    if (FIRST_TIP) ColdNote.preload()
   }, [signedOut])
+  const coldId = useId()
   const linePassage = passage
     ? {
         text: passage.text,
@@ -787,7 +793,13 @@ export function TipBar({
     const asked = askedFor(kind, href, unasked, here)
     // A press that is ready goes straight to the system's passkey sheet,
     // with nothing awaited first.
-    if (FIRST_TIP && kind === 'tip' && newcomer?.now(asked, passage, opener))
+    if (
+      FIRST_TIP &&
+      kind === 'tip' &&
+      // Only once what it agrees to is on screen.
+      document.getElementById(coldId) &&
+      newcomer?.now(asked, passage, opener)
+    )
       return
     // A first tip's press: drawn as pressed from the tap until its sheet
     // (or, if its code does not load, sign-in) answers.
@@ -942,34 +954,10 @@ export function TipBar({
   )
   const label = passage ? 'Tip this line' : `Tip ${article.writer.firstName}`
   const shownCold = coldAmount && short(coldAmount)
-  // A chosen line's press may go straight to the system's passkey sheet,
-  // so what it agrees to is read here first, with the way in for a reader
-  // who has an account.
-  const coldId = useId()
+  // What a chosen line's press agrees to, and the way in for a reader who
+  // has an account.
   const coldNote =
-    FIRST_TIP && newcomer && signedOut && passage && !notTippable && !closed ? (
-      <p id={coldId} className="qt-read__dock-note qt-read__cold">
-        A passkey makes your account and pays this tip in practice money, on
-        these <TextLink href="/terms">Terms</TextLink>.{' '}
-        <button
-          type="button"
-          className="qt-read__cold-act"
-          // Away while the press is under way; its room stays.
-          style={newcomerHeld ? { visibility: 'hidden' } : undefined}
-          onClick={() =>
-            void intents().then(
-              (code) =>
-                code
-                  .prepareReadSignIn(askedFor('tip', signInHref(returnTo)))
-                  .toSignIn(),
-              () => router.push(signInHref(returnTo))
-            )
-          }
-        >
-          I have an account
-        </button>
-      </p>
-    ) : null
+    FIRST_TIP && newcomer && signedOut && passage && !notTippable && !closed
   const signInButton = (
     <a
       className="qt-tip__button qt-read__signin"
@@ -1755,7 +1743,13 @@ export function TipBar({
           {control}
         </div>
       </div>
-      {coldNote}
+      {coldNote ? (
+        <ColdNote.Part
+          id={coldId}
+          held={newcomerHeld}
+          asked={() => askedFor('tip', signInHref(returnTo))}
+        />
+      ) : null}
       {walletTip && WalletTipSlot ? (
         <div
           className="qt-read__wallet"

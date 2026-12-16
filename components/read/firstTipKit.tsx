@@ -246,22 +246,14 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
       load()
         .then(([bar, p]) => {
           if (answered) return
-          p.pressedOn(passage)
-          // `here`: taken, whatever the step answers (`pressHere`), and
-          // started only for the reader at the tap: another one signed in
-          // by then starts nothing, and the bar says nothing was sent.
-          const opened =
-            typeof signedIn == 'object'
-              ? p.pressHere(
-                  signedIn.pair,
-                  (reader) => bar.tipFromPracticeHere(intent, reader),
-                  toSignIn
-                )
-              : bar.openFirstTip(intent, {
-                  anchor: passage?.anchor ?? null,
-                  articleTitle: title,
-                  ...(signedIn ? { signedIn: true } : {}),
-                })
+          const opened = p.openPress(
+            bar,
+            intent,
+            passage,
+            title,
+            toSignIn,
+            signedIn
+          )
           if (opened) setParts(() => p)
           answer(opened)
         })
