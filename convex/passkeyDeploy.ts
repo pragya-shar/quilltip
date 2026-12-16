@@ -24,6 +24,7 @@ import { v } from 'convex/values'
 import { internal } from './_generated/api'
 import { internalAction } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
+import { sponsorAccountDeploy } from './sponsor'
 import { noteStage } from './lib/firstTipStages'
 import {
   constructorArgsHash,
@@ -185,7 +186,7 @@ export const deploy = internalAction({
                 contractId,
               })
             ).map((d) => d.txHash),
-          (payload) => ctx.runAction(internal.sponsor.deployAccount, payload)
+          (payload) => sponsorAccountDeploy(ctx, payload)
         ),
         target,
         code

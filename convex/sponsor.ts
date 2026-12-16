@@ -839,6 +839,14 @@ export const submitArticleRegistration = action({
   },
 })
 
+/** A new account's creation, as `deployAccount` takes it. */
+type AccountDeploy = {
+  func: string
+  auth: string[]
+  contractId: string
+  signerKey: string
+}
+
 /**
  * Deploys a passkey account from a `{ func, auth }` payload. Internal: the
  * caller has verified the passkey registration behind it and passes that
@@ -853,38 +861,48 @@ export const deployAccount = internalAction({
     contractId: v.string(),
     signerKey: v.string(),
   },
-  handler: async (ctx, args): Promise<{ txHash: string; ledger: number }> => {
-    let requestId: string | null = null
-    const { state, hooks } = hooksFor(ctx, () => requestId)
-    try {
-      const s = settings()
-      requestId = (
-        await ctx.runMutation(internal.sponsorStore.reserveDeploy, {
-          reader: args.contractId,
-          commitStroops: commitStroops('deploy').toString(),
-          dailyBudgetStroops: s.cfg.dailyBudgetStroops.toString(),
-          now: Date.now(),
-        })
-      ).requestId
-      await requireReady(ctx, s)
-      const result = await runDeploy(deps(s), args, {
-        ...hooks,
-        onStage: (stage) => noteStage(`deploy_${stage}`),
-      })
-      await ctx.runMutation(internal.sponsorStore.finish, {
-        requestId,
-        txHash: result.hash,
-        feeStroops: result.fee,
+  handler: (ctx, args): Promise<{ txHash: string; ledger: number }> =>
+    sponsorAccountDeploy(ctx, args),
+})
+
+/**
+ * `deployAccount` for an action that already runs in this runtime
+ * (`passkeyDeploy.deploy`): the same steps with no second action to start.
+ */
+export async function sponsorAccountDeploy(
+  ctx: ActionCtx,
+  args: AccountDeploy
+): Promise<{ txHash: string; ledger: number }> {
+  let requestId: string | null = null
+  const { state, hooks } = hooksFor(ctx, () => requestId)
+  try {
+    const s = settings()
+    requestId = (
+      await ctx.runMutation(internal.sponsorStore.reserveDeploy, {
+        reader: args.contractId,
+        commitStroops: commitStroops('deploy').toString(),
+        dailyBudgetStroops: s.cfg.dailyBudgetStroops.toString(),
         now: Date.now(),
       })
-      return { txHash: result.hash, ledger: result.ledger }
-    } catch (error) {
-      if (requestId)
-        await closeAfterError(ctx, requestId, error, state.signed, state.fee)
-      throw await report(ctx, error, state.signed)
-    }
-  },
-})
+    ).requestId
+    await requireReady(ctx, s)
+    const result = await runDeploy(deps(s), args, {
+      ...hooks,
+      onStage: (stage) => noteStage(`deploy_${stage}`),
+    })
+    await ctx.runMutation(internal.sponsorStore.finish, {
+      requestId,
+      txHash: result.hash,
+      feeStroops: result.fee,
+      now: Date.now(),
+    })
+    return { txHash: result.hash, ledger: result.ledger }
+  } catch (error) {
+    if (requestId)
+      await closeAfterError(ctx, requestId, error, state.signed, state.fee)
+    throw await report(ctx, error, state.signed)
+  }
+}
 
 /**
  * Closes open requests from the network's answer: SUCCESS books the fee
