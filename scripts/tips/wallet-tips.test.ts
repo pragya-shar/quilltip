@@ -445,14 +445,18 @@ describe('reconciliation', () => {
     expect(m.stats?.tipCount ?? 0).toBe(0)
   })
 
-  it('mismatch: a transaction without the event is never Sent', async () => {
+  it('a transaction without the tip’s event is never Sent, and is not held for review', async () => {
     const t = newWorld()
     const s = await seed(t)
     const prepared = await prepare(t, s.articleId)
     const done = await sendAndVerify(t, prepared, () =>
       successResponse(HASH, [[]])
     )
-    expect(done).toMatchObject({ uiState: 'mismatch_review', paid: null })
+    // Not found: the sweep finds the tip's event or ends the tip.
+    expect(done).toMatchObject({ status: 'SUBMITTED', paid: null })
+    expect(done?.uiState).not.toBe('confirmed')
+    expect(done?.needsReview).not.toBe(true)
+    expect((await money(t, s)).earnings).toBeNull()
   })
 
   it('duplicate: one hash belongs to one tip; the same hash again is a no-op', async () => {

@@ -466,6 +466,17 @@ export async function checkSubmission(
     ledger: tx.ledger!,
     createdLedger: submission.createdLedger ?? null,
   }).map(storeVerification)
+  // A wallet tip's hash comes from a page anyone can call: a successful
+  // transaction with none of its events proves nothing about the tip, so
+  // it counts as not found. The sweep then finds the tip's event by its
+  // reference, or ends and deletes it at its expiry.
+  if (
+    submission.payerKind === 'wallet' &&
+    outcomes.length > 0 &&
+    outcomes.every((outcome) => outcome.mismatchReason === 'no_event')
+  ) {
+    return { result: 'not_found', maxTime }
+  }
   await ctx.runMutation(internal.chain.submissions.applyVerification, {
     submissionId,
     txHash: submission.txHash,

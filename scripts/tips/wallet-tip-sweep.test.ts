@@ -224,6 +224,87 @@ describe('the sweep ends tips never sent', () => {
   })
 })
 
+describe('the sweep keeps what it cannot settle', () => {
+  it('ends and deletes tips that recorded someone else’s successful hash', async () => {
+    const { t, s, chain } = await world()
+    for (let i = 0; i < 5; i++) {
+      const key = keyOf(0x700 + i)
+      const p = await prepare(t, s.articleId, {
+        key,
+        payer: seedAddress(700 + i),
+      })
+      // A real, successful transaction that is not this tip.
+      const hash = keyOf(0xd000 + i)
+      chain.txs[hash] = successResponse(hash, [[]])
+      await t.mutation(api.walletTips.recordSubmitted, {
+        submissionId: p.submissionId,
+        observerKey: key,
+        txHash: hash,
+      })
+    }
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    await sweepFor(t, PAST_EXPIRY_MINUTES)
+    expect(await tableCounts(t)).toMatchObject({
+      chainSubmissions: 0,
+      tips: 0,
+      rateLimits: 0,
+    })
+    expect((await money(t, s)).earnings).toBeNull()
+  })
+
+  it('never deletes a paid tip from before a Core or epoch change', async () => {
+    const { t, s, chain } = await world()
+    const prepared = await prepare(t, s.articleId)
+    vi.advanceTimersByTime(20_000)
+    chain.land(prepared, HASH2)
+    vi.stubEnv('CHAIN_EPOCH', 'testnet-next')
+    vi.stubEnv(
+      'CORE_CONTRACT_ID',
+      'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM'
+    )
+    // The new Core has no events of the old one.
+    chain.events = []
+    await sweepFor(t, 10)
+    expect(await receipt(t, prepared)).not.toBeNull()
+    expect(await tableCounts(t)).toMatchObject({ chainSubmissions: 1, tips: 1 })
+  })
+
+  it('never deletes a paid tip from before a retention restart', async () => {
+    const { t, s, chain } = await world()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const prepared = await prepare(t, s.articleId)
+    vi.advanceTimersByTime(20_000)
+    chain.land(prepared, HASH2)
+    // Nine days with no run: RPC no longer serves the paying event.
+    vi.advanceTimersByTime(9 * 24 * 3600_000)
+    chain.events = []
+    expect(await sweepOnce(t)).toBe('covered')
+    expect(await receipt(t, prepared)).not.toBeNull()
+  })
+
+  it('finds a tip prepared and paid while an idle run waits for RPC', async () => {
+    const { t, s, chain } = await world()
+    const real = chain.fetch
+    let prepared: Awaited<ReturnType<typeof prepare>> | null = null
+    // The tip is prepared and lands while the run's health call is out.
+    vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
+      if (!prepared && JSON.parse(init.body).method === 'getHealth') {
+        prepared = await prepare(t, s.articleId)
+        chain.land(prepared, HASH2, { atMs: Date.now() })
+        vi.advanceTimersByTime(10_000)
+      }
+      return (real as unknown as (u: string, i: unknown) => Promise<unknown>)(
+        url,
+        init
+      )
+    })
+    vi.advanceTimersByTime(60_000)
+    await sweepOnce(t)
+    await sweepFor(t, 8)
+    expect(await receipt(t, prepared!)).toMatchObject({ status: 'CONFIRMED' })
+  })
+})
+
 describe('the sweep does not stop for good', () => {
   /** Runs the cron each minute; returns the minutes of each result. */
   async function runMinutes(t: T, minutes: number) {
