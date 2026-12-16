@@ -405,6 +405,18 @@
   }
 
   /* Where the layout viewport starts, for the dock's measure (Dock.tsx). */
+  /* Focus on a control in the pinned dock (a tap on an amount, an arrow key)
+   * needs no scroll, as in the header above: it is in view already. Without
+   * this the page's scroll-padding-bottom would move the text under it. */
+  :root[data-docked] .qt-dock * {
+    scroll-margin-block-end: calc(
+      -1 *
+        (
+          var(--qt-nav-room, var(--qt-nav-h)) + var(--qt-safe-bottom) +
+            var(--qt-space-8)
+        )
+    );
+  }
   .qt-dock__origin {
     position: fixed;
     inset-block-start: 0;

@@ -487,6 +487,10 @@ test('the amounts stand in the bar: one tap chooses, none sends, and the press s
     .locator('[data-when="held"]')
     .getByRole('group', { name: 'Amount' })
   await expect(amounts.getByRole('radio')).toHaveCount(3)
+  // Focus goes to the amount, and the text stays where it was.
+  await settled(page)
+  const at = () => page.evaluate(() => Math.round(scrollY))
+  const start = await at()
   for (const [amount, name] of [
     ['$5', 'Tip this line $5'],
     ['$2', 'Tip this line $2'],
@@ -497,6 +501,7 @@ test('the amounts stand in the bar: one tap chooses, none sends, and the press s
     expect(box.height).toBeGreaterThanOrEqual(44)
     await press(page, label)
     await expect(tipButton(page)).toHaveAccessibleName(name)
+    expect(await at()).toBe(start)
   }
   expect((await server(page)).requests).toBe(0)
   // Choosing one moves nothing.
