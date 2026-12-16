@@ -1512,7 +1512,7 @@ test("an article tip's receipt shares the article, within the press", async ({
   await open(page)
   await press(page, tipButton(page))
   const card = receiptIn(page)
-  await expect(card.locator('blockquote')).toHaveText(TITLE)
+  await expect(card).toContainText('Sent $1 to Tomás Reyes')
   await receiptAtRest(page)
   await press(page, card.getByRole('button', { name: 'Share article' }))
   await expect
@@ -1554,7 +1554,8 @@ test('a slow receipt: the button says Sent, the region says it, and the receipt 
   // The bar is ready for another tip even if it never comes.
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
   await releaseReceiptChunk(page)
-  await expect(receiptIn(page)).toContainText(LINES.gate)
+  // It is the line's: its Share shares the line.
+  await expect(shareLine(receiptIn(page))).toBeVisible()
   expect((await server(page)).accepted).toHaveLength(1)
 })
 
@@ -2710,7 +2711,7 @@ test('the line tipped is the line pressed, even if another is tapped while sendi
   await expect(receiptIn(page)).toBeVisible()
   const { accepted } = await server(page)
   expect(accepted.map((tip) => tip.target.passage?.text)).toEqual([LINES.gate])
-  // The mark and the receipt name the line the server booked. The mark is
+  // The mark is on the line the server booked, and the receipt shares it. The mark is
   // painted in the frame after "Sent".
   await expect
     .poll(() =>
@@ -2721,7 +2722,7 @@ test('the line tipped is the line pressed, even if another is tapped while sendi
       )
     )
     .toBe(LINES.gate)
-  await expect(receiptIn(page)).toContainText(LINES.gate)
+  await expect(shareLine(receiptIn(page))).toBeVisible()
 })
 
 test('a double press or a held Enter sends one tip', async ({ page }, info) => {
