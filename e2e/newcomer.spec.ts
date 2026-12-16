@@ -7,6 +7,7 @@ import {
   type Page,
 } from '@playwright/test'
 import { webAuthnAsFunction } from './helpers/webAuthn'
+import { notWhole, setInAWideFont } from './helpers/wideFont'
 
 // A newcomer's first tip on the fixture (e2e/fixtures/newcomer): from a
 // signed-out "Tip this line $1" to the tip sent and the line marked, with
@@ -931,6 +932,45 @@ test.describe('when it stops', () => {
     // The one passkey of the first press, and no other.
     expect(await prompts(page)).toEqual(['create'])
   })
+
+  for (const size of ['100%', '200%'] as const)
+    test(`"You are already signed in" at 320 wide in a wide font, ${size} text: the words are whole, with the button`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await page.setViewportSize({
+        width: 320,
+        height: size === '200%' ? 844 : 640,
+      })
+      await authenticator(page, context, browserName)
+      await open(page, '?giftMs=300')
+      await setInAWideFont(page)
+      if (size === '200%')
+        await page.addStyleTag({
+          content: 'html { font-size: 200% !important; }',
+        })
+      await pressTip(page)
+      const create = sheet(page).getByRole('button', {
+        name: /Create a passkey and tip \$1/,
+      })
+      await expect(create).not.toHaveAttribute('aria-busy', 'true')
+      await page.evaluate(() =>
+        (window as unknown as { __sessionStored: () => void }).__sessionStored()
+      )
+      await create.tap()
+      const note = sheet(page).locator('#qt-newcomer-note')
+      await expect(note).toHaveText(
+        'You are already signed in. Nothing was sent.'
+      )
+      expect(await notWhole(note)).toEqual([])
+      const primary = sheet(page).getByRole('button', {
+        name: 'Get $5 and tip $1',
+      })
+      await primary.scrollIntoViewIfNeeded()
+      await expect(primary).toBeInViewport({ ratio: 1 })
+      await expect(note).toBeInViewport({ ratio: 1 })
+    })
 
   test('a grant sent and not yet confirmed: adding the money, then Sent, never back', async ({
     page,

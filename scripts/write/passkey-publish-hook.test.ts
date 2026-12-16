@@ -163,6 +163,19 @@ describe('a press keeps, runs, then drops unless an account was made', () => {
     expect(last!.lost).toBe(false)
   })
 
+  it('refused as signed in: drops the press, says so, and nothing is lost', async () => {
+    h.run = () =>
+      Promise.resolve({
+        ok: false,
+        failure: { kind: 'refused', code: 'ALREADY_SIGNED_IN' },
+      })
+    await mount()
+    await press()
+    expect(calls).toEqual(['keep', 'drop'])
+    expect(last!.note).toBe('You are already signed in. Nothing was published.')
+    expect(last!.lost).toBe(false)
+  })
+
   it('after a lost answer, drops the press and marks it lost', async () => {
     h.run = () => Promise.resolve({ ok: false, failure: { kind: 'unknown' } })
     await mount()
