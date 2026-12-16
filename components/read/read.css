@@ -366,6 +366,9 @@
     text-underline-offset: 0.2em;
     cursor: pointer;
   }
+  .qt-read__note-act span {
+    font-size: clamp(0px, (100vw - 17rem) * 9999, 1em);
+  }
   /* A finger's height, over the line under it. */
   .qt-read__note-act::before {
     content: '';
@@ -758,10 +761,13 @@
    * left and the control on the right, so it keeps to about a third of the
    * height. The testnet line and the control stay in view. From 40rem wide,
    * with a phone's side insets taken off, both columns keep their floors;
-   * narrower (large text, page zoom) the dock stays in rows. */
+   * narrower (large text, page zoom) the dock stays in rows. Larger text on
+   * the same screen takes the floors down, never the button off the side. */
   @media (orientation: landscape) and (max-height: 32rem) and (min-width: 40rem) {
     .qt-read__dock {
-      grid-template-columns: minmax(13rem, 1fr) minmax(12rem, 18rem);
+      --qt-read-sides: minmax(min(13rem, 48%), 1fr)
+        minmax(min(12rem, 40%), 18rem);
+      grid-template-columns: var(--qt-read-sides);
       align-items: center;
       column-gap: var(--qt-space-4);
       row-gap: var(--qt-space-1);
@@ -780,7 +786,7 @@
       padding-block-end: 0;
     }
     .qt-read__dock[data-cold] {
-      grid-template-columns: minmax(13rem, 1fr) minmax(12rem, 18rem);
+      grid-template-columns: var(--qt-read-sides);
     }
     .qt-read__wallet:has([data-quiet]) .qt-tip__note {
       grid-column: 1;

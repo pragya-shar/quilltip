@@ -105,7 +105,9 @@ function anchorTop(block: Element): number {
  * Keeps a line in view above the tip bar and its confirmation: a tip never
  * hides its line. The page moves only when the line would be covered (by
  * the bar as it is now, its rows included) or is above the top of the
- * screen; a line already clear stays where the reader's eye is.
+ * screen; a line already clear stays where the reader's eye is. A bar in the
+ * page's flow (large text) covers no line: with it on screen the reader is at
+ * the bar, and the page stays there.
  */
 function keepInView(span: PaintedSpan) {
   const root = body()
@@ -117,7 +119,15 @@ function keepInView(span: PaintedSpan) {
   ).getBoundingClientRect()
   if (!rect.height) return
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
-  const bar = document.querySelector('.qt-read__dock')?.getBoundingClientRect()
+  const dock = document.querySelector('.qt-read__dock')
+  const bar = dock?.getBoundingClientRect()
+  if (
+    bar &&
+    dock!.hasAttribute('data-in-flow') &&
+    bar.top < window.innerHeight &&
+    bar.bottom > 0
+  )
+    return
   // The receipt stands on the bar's foot and may still be rising: its own
   // height, not where it is drawn now.
   const receipt = document.querySelector<HTMLElement>('.qt-receipt')

@@ -544,13 +544,11 @@ describe('an earlier tip of this reader still being checked', () => {
 
   it('after a line change, a tip not known yet is said quietly, with Balance one tap away', () => {
     pendingFor([['r1']])
-    expect(row()?.textContent).toContain(
-      'Your earlier tip is still being checked'
-    )
-    const inBalance = [...row()!.querySelectorAll('button')].find(
-      (b) => b.textContent === 'In Balance'
-    )!
-    act(() => inBalance.click())
+    expect(row()?.textContent).toContain('Checking 1 earlier tip')
+    // The whole row is the way there.
+    const toBalance = row()!.querySelector('button')!
+    expect(toBalance.textContent).toBe(row()!.textContent)
+    act(() => toBalance.click())
     expect(opened).toEqual(['pocket'])
     // Display only: no amount and no id in its words.
     expect(row()!.textContent).not.toMatch(/\$|r1/)
@@ -558,9 +556,7 @@ describe('an earlier tip of this reader still being checked', () => {
 
   it('two of them: the count', () => {
     pendingFor([['r1'], ['r2']])
-    expect(row()?.textContent).toContain(
-      '2 earlier tips are still being checked'
-    )
+    expect(row()?.textContent).toContain('Checking 2 earlier tips')
   })
 
   it("the bar's own tip is not an earlier one, by any of its ids", () => {
@@ -625,10 +621,8 @@ describe("the bar's own tip and its words", () => {
   const token = (sub: string) =>
     `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`
   const row = () => host.querySelector('[data-row="earlier"]')
-  const inBalanceCount = () =>
-    [...host.querySelectorAll('button')].filter(
-      (b) => b.textContent === 'In Balance'
-    ).length
+  const toBalanceCount = () =>
+    host.querySelectorAll('button.qt-read__note-act').length
   const articleState = (state: TipController['state']) =>
     live(
       controller({
@@ -696,9 +690,7 @@ describe("the bar's own tip and its words", () => {
         })
       )
       act(() => vi.advanceTimersByTime(400))
-      expect(row()?.textContent).toContain(
-        'Your earlier tip is still being checked'
-      )
+      expect(row()?.textContent).toContain('Checking 1 earlier tip')
     })
 
   for (const [name, end] of [
@@ -750,9 +742,7 @@ describe("the bar's own tip and its words", () => {
         amount: money(100),
       }),
     })
-    expect(row()?.textContent).toContain(
-      'Your earlier tip is still being checked'
-    )
+    expect(row()?.textContent).toContain('Checking 1 earlier tip')
   })
 
   it("Sent's 3 s timer is cleared when the bar leaves", () => {
@@ -767,7 +757,7 @@ describe("the bar's own tip and its words", () => {
     root = createRoot(host)
   })
 
-  it('one In Balance at a time, while the money layer checks and another tip is pending', () => {
+  it('one way to Balance at a time, while the money layer checks and another tip is pending', () => {
     render({
       chosen: null,
       live: articleState({
@@ -781,7 +771,7 @@ describe("the bar's own tip and its words", () => {
     )
     act(() => vi.advanceTimersByTime(400))
     expect(row()).not.toBeNull()
-    expect(inBalanceCount()).toBe(1)
+    expect(toBalanceCount()).toBe(1)
   })
 
   it('Sent holds 3 s for the tip, even when its state object is new', () => {

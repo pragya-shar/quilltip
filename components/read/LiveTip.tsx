@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   formatMoney,
   tipTargetOf,
@@ -91,7 +91,7 @@ export type LiveTipValue = {
    */
   devicePress?: (amount: Money | null) => true | string | null
   /** The words for this reader's earlier tips still being checked. */
-  earlier?: (count: number) => string
+  earlier?: (count: number) => ReactNode
   /** An accepted tip's sentence (`sentWords`), for its amount. */
   sent?: (amount: Money, writer: string) => string
   /** What the bar offers a reader whose balance cannot pay here yet. */

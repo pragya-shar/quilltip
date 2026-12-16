@@ -1472,17 +1472,23 @@ export function TipBar({
     setSaid(once)
     return () => setSaid((now) => (now === once ? '' : now))
   }, [once])
+  // In the page's flow (large text) the words over the button may be under
+  // the page's header: they come out from it. A pinned bar is in view.
+  useEffect(() => {
+    const words =
+      notMade &&
+      controlBox.current
+        ?.closest('[data-in-flow]')
+        ?.querySelector('.qt-read__who')
+    if (
+      words &&
+      words.getBoundingClientRect().top <
+        parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop)
+    )
+      words.scrollIntoView()
+  }, [notMade])
   const balanceOffered =
     (checking || state.phase === 'checking' || sendingLong) && !signedOut
-  const inBalance = (
-    <button
-      type="button"
-      className="qt-read__note-act"
-      onClick={() => sheetStack.open('pocket')}
-    >
-      In Balance
-    </button>
-  )
   // This reader's other tips on this article with no outcome yet (the
   // money layer's own list, one entry per tip with every id it has had),
   // less the tip the bar shows now.
@@ -1635,10 +1641,13 @@ export function TipBar({
               }
             >
               {earlier > 0 || balanceOffered ? (
-                <>
-                  {earlier > 0 ? <span>{live?.earlier?.(earlier)}</span> : null}
-                  {inBalance}
-                </>
+                <button
+                  type="button"
+                  className="qt-read__note-act"
+                  onClick={() => sheetStack.open('pocket')}
+                >
+                  {(earlier > 0 && live?.earlier?.(earlier)) || 'In Balance'}
+                </button>
               ) : showsMoney ? (
                 <BalanceCaption available={available} />
               ) : null}

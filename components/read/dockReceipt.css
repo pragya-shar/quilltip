@@ -169,7 +169,7 @@
   .qt-receipt__save {
     display: flex;
     align-items: center;
-    gap: var(--qt-space-3);
+    gap: clamp(0px, (100vw - 17rem) * 9999, var(--qt-space-3));
     min-height: min(3.5rem, 64px);
     padding: 0;
     border: 0;
@@ -182,6 +182,11 @@
     user-select: none;
     -webkit-user-select: none;
     transition: transform var(--qt-dur-press) var(--qt-ease-out);
+  }
+  /* At large text the mark gives its room to the words, as Share's does:
+   * the button and its terms then fit the receipt together. */
+  .qt-receipt__save svg {
+    max-width: max(0px, (100vw - 17rem) * 9999);
   }
   .qt-receipt__save > span:last-child {
     display: grid;
@@ -198,7 +203,7 @@
   /* The receipt scrolls in its own box: focus brings a control whole into it,
    * and never moves the page. The pinned dock's controls take the page's foot
    * room off (shell/shell.css); here it is put back. */
-  :root[data-docked] .qt-receipt {
+  :root[data-docked] .qt-read__dock:not([data-in-flow]) .qt-receipt {
     scroll-padding-block-end: calc(
       var(--qt-nav-room, var(--qt-nav-h)) + var(--qt-safe-bottom) +
         var(--qt-space-8)
