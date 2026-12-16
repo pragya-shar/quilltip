@@ -216,6 +216,10 @@ test('where no passkey can be made, the receipt names the form it opens', async 
     name: /Save with an account/,
   })
   await expect(save).toContainText('With your email and a password.')
+  // Once it has risen: before that, the button is under the screen's foot.
+  await receipt(page).evaluate((el) =>
+    Promise.all(el.getAnimations().map((rise) => rise.finished))
+  )
   await tap(page, save)
   await expect(page.getByRole('dialog')).toBeVisible()
 })

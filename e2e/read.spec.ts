@@ -453,6 +453,16 @@ test('a tip on a line is sent once, keeps the line in view, and its receipt rise
   // Settled: the view may scroll the line up smoothly.
   await expect.poll(measure).toEqual({ inView: true, half: true, tipped: true })
 
+  // Focus moves through it, and the page stays where it was.
+  await receiptAtRest(page)
+  const stood = await page.evaluate(() => Math.round(scrollY))
+  const next = test.info().project.name.startsWith('webkit') ? 'Alt+Tab' : 'Tab'
+  for (const name of [/Share this line/, /Follow Tomás/]) {
+    await page.keyboard.press(next)
+    await expect(receipt.getByRole('button', { name })).toBeFocused()
+  }
+  expect(await page.evaluate(() => Math.round(scrollY))).toBe(stood)
+
   // Put away, it is one row over the usual bar; the row brings it back.
   await page.keyboard.press('Escape')
   await expect(receipt).toHaveCount(0)

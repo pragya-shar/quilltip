@@ -205,6 +205,15 @@
     font-size: var(--qt-text-ui);
     font-weight: var(--qt-weight-ui-strong);
   }
+  /* The receipt scrolls in its own box: focus brings a control whole into it,
+   * and never moves the page. The pinned dock's controls take the page's foot
+   * room off (shell/shell.css); here it is put back. */
+  :root[data-docked] .qt-receipt {
+    scroll-padding-block-end: calc(
+      var(--qt-nav-room, var(--qt-nav-h)) + var(--qt-safe-bottom) +
+        var(--qt-space-8)
+    );
+  }
   .qt-receipt__save[aria-busy] {
     opacity: 0.6;
   }
