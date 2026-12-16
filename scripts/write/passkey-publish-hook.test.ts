@@ -174,6 +174,16 @@ describe('a press keeps, runs, then drops unless an account was made', () => {
     expect(calls).toEqual(['keep', 'drop'])
     expect(last!.note).toBe('You are already signed in. Nothing was published.')
     expect(last!.lost).toBe(false)
+    // No second passkey is offered on this page.
+    expect(last!.signedIn).toBe(true)
+  })
+
+  it('other refusals leave the passkey offered', async () => {
+    h.run = () =>
+      Promise.resolve({ ok: false, failure: { kind: 'refused', code: 'X' } })
+    await mount()
+    await press()
+    expect(last!.signedIn).toBe(false)
   })
 
   it('after a lost answer, drops the press and marks it lost', async () => {

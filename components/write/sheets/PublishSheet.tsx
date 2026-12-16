@@ -440,9 +440,10 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
                   {passkey.note ?? PASSKEY_PUBLISH_WORDS.busy}
                 </p>
               ) : null}
-              {/* Once the lost answer cannot be sent again, no tap here can
-                  publish: I have an account leads instead. */}
-              {passkey.spent ? null : (
+              {/* Once the lost answer cannot be sent again, or the press was
+                  refused as signed in, no tap here can publish: I have an
+                  account leads instead. */}
+              {passkey.spent || passkey.signedIn ? null : (
                 <Button
                   type="button"
                   variant="primary"
@@ -466,7 +467,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
           {publish.signIn ? (
             <Button
               type="button"
-              variant={passkey.spent ? 'primary' : 'quiet'}
+              variant={passkey.spent || passkey.signedIn ? 'primary' : 'quiet'}
               size="l"
               block
               onClick={() => publish.signIn?.(null)}
