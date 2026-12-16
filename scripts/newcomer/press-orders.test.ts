@@ -1,8 +1,11 @@
 // The first tip under many orders of presses, double presses, closed and late
-// passkeys, closed sheets, lines and articles chosen, and a sign-in in another
-// tab: every tip sent is the one that the last pressed button named, and one
-// press asks for one passkey, opens one account and sends one tip at most.
-// The orders are random and the same on every run.
+// passkeys, closed sheets, lines and articles chosen, a sign-in in another
+// tab, a session another tab stored that this page has not read, a sign-out
+// in another tab, and a rejected token left in this browser: every tip sent
+// is the one that the last pressed button named, one press asks for one
+// passkey, opens one account and sends one tip at most, and no passkey is
+// asked for over a session this browser stores. The orders are random and
+// the same on every run.
 import { beforeEach, describe, expect, it } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
@@ -66,8 +69,15 @@ function stage() {
     failed: (error: unknown) => void
   } | null = null
   const count = { passkeys: 0, accounts: 0 }
-  /** Who is signed in in this browser. */
+  /** Who is signed in in this browser, as this page has read it. */
   let session: string | null = null
+  /** A live session is stored in this browser (its token and its refresh
+   * token), read or not (lib/passkey/signedInHere.ts). */
+  let stored = false
+  /** A token the server rejected is stored alone: no session. */
+  let rejected = false
+  /** Passkey steps refused as signed in since the last sign-out. */
+  let refusals = 0
   /** The bodies of closed sheets, not taken down yet. */
   const leaving: object[] = []
   const stop = (why: NewcomerFailure) => {
@@ -89,11 +99,15 @@ function stage() {
       open: () => prompt !== null,
       cancel: () => stop('cancelled'),
     },
+    // As the passkey step: a stored live session refuses before any
+    // prompt, and one stored during the prompt is refused at the finish.
     createPasskey: () =>
-      new Promise<CreatedPasskey>((made, stopped) => {
-        count.passkeys++
-        prompt = { made, stopped }
-      }),
+      stored
+        ? (refusals++, Promise.reject(new NewcomerError('signed-in')))
+        : new Promise<CreatedPasskey>((made, stopped) => {
+            count.passkeys++
+            prompt = { made, stopped }
+          }),
     openAccount: () =>
       new Promise((opened, failed) => {
         count.accounts++
@@ -125,6 +139,7 @@ function stage() {
     now: () => clock,
     activation: () => true,
     sessionUser: () => session,
+    signedIn: () => stored,
     after: (ms, run) => {
       const timer = { at: clock + ms, run }
       timers.push(timer)
@@ -142,13 +157,31 @@ function stage() {
     up: () => prompt !== null,
     opening: () => account !== null,
     session: () => session,
-    signInElsewhere: () => void (session = 'someone else'),
+    signInElsewhere: () => {
+      session = 'someone else'
+      stored = true
+    },
+    /** Another tab stored its session; this page has not read it yet. */
+    storeElsewhere: () => void (stored = true),
+    /** Another tab signed out: nothing is stored, and the page reads it. */
+    signOutElsewhere: () => {
+      session = null
+      stored = false
+      refusals = 0
+      flow.sessionChanged()
+    },
+    /** A token the server rejected, stored alone. */
+    storeRejected: () => void (rejected = true),
+    stored: () => stored,
+    rejected: () => rejected,
+    refusals: () => refusals,
     async openAccount(well: boolean) {
       const asked = account!
       account = null
       if (well) {
         // The new account's own sign-in replaces any other here.
         session = 'reader'
+        stored = true
         asked.opened({ account: 'credential', user: 'reader' })
       } else asked.failed(new NewcomerError('network'))
       await settle()
@@ -165,7 +198,12 @@ function stage() {
     async make() {
       const asked = prompt!
       prompt = null
-      asked.made({ passkey: 'made' })
+      // A session stored while the prompt was up: the server refuses the
+      // finish, and no account is made.
+      if (stored) {
+        refusals++
+        asked.stopped(new NewcomerError('signed-in'))
+      } else asked.made({ passkey: 'made' })
       await settle()
     },
   }
@@ -262,7 +300,17 @@ describe('a first tip is the one the pressed button named', () => {
       tipOf(100, null, 'a2', 'Ana Silva'),
     ]
     const wrong: { what: string; order: string[] }[] = []
-    const seen = { sent: 0, late: 0, double: 0, elsewhere: 0, retried: 0 }
+    const seen = {
+      sent: 0,
+      late: 0,
+      double: 0,
+      elsewhere: 0,
+      retried: 0,
+      stored: 0,
+      left: 0,
+      rejected: 0,
+      refused: 0,
+    }
     for (let seed = 1; seed <= ORDERS; seed++) {
       firstTipWriter.set({ phase: 'idle' })
       firstTipWriter.pressing(false)
@@ -303,10 +351,11 @@ describe('a first tip is the one the pressed button named', () => {
         if (tips > 1) fault('two tips from one press')
       })
       for (let step = 0; step < STEPS && !sentIds.size; step++) {
-        const act = Math.floor(random() * 16)
+        const act = Math.floor(random() * 19)
         const double = random() < 0.3
         const sheet = s.sheet()
         const up = s.up()
+        // Signed out as this page reads it: the bar offers its press.
         const signedOut = s.session() === null
         if (!up) held = false
         if (act === 0 && !held && !sheet) {
@@ -378,15 +427,37 @@ describe('a first tip is the one the pressed button named', () => {
           order.push('let go')
         } else if ((act === 11 || act === 12) && up && step > 6) {
           if (late) seen.late++
-          order.push(`the passkey is made${late ? ', late' : ''}`)
+          // A session stored meanwhile: the server refuses the finish.
+          const refused = s.stored()
+          const accounts = s.count.accounts
+          order.push(
+            `the passkey is made${late ? ', late' : ''}${refused ? ', refused as signed in' : ''}`
+          )
           await s.make()
-          if (sentNow() !== press.named)
+          if (refused) {
+            seen.refused++
+            if (sentIds.size) fault('a tip sent from a refused passkey')
+            if (s.count.accounts !== accounts)
+              fault('an account opened from a refused passkey')
+          } else if (sentNow() !== press.named)
             fault(`sends ${sentNow()}, pressed ${press.named}`)
         } else if (act === 13 && signedOut && random() < 0.1) {
           seen.elsewhere++
           s.signInElsewhere()
           flow.disarm()
           order.push('signed in in another tab')
+        } else if (act === 16 && !s.stored() && random() < 0.3) {
+          seen.stored++
+          s.storeElsewhere()
+          order.push('another tab stores its session, not read here yet')
+        } else if (act === 17 && s.stored() && s.session() !== 'reader') {
+          seen.left++
+          s.signOutElsewhere()
+          order.push('signed out in another tab')
+        } else if (act === 18 && !s.rejected()) {
+          seen.rejected++
+          s.storeRejected()
+          order.push('a rejected token is stored alone')
         } else if (act === 14 && s.opening()) {
           const well = random() < 0.6
           order.push(well ? 'the account opens' : 'no answer on the account')
@@ -415,6 +486,20 @@ describe('a first tip is the one the pressed button named', () => {
         press.accounts += s.count.accounts - counted.accounts
         counted = { ...s.count }
         if (press.asks > 1) fault('two passkeys asked for by one press')
+        // Refused as signed in once: the sheet offers no passkey again
+        // until the session leaves.
+        if (s.refusals() > 1)
+          fault('a passkey asked for again over a stored session')
+        // The session left: a start its refusal made is gone from the
+        // sheet that shows it (a closed one resets at its next opening).
+        if (
+          !s.stored() &&
+          s.sheet() &&
+          flow.get().name === 'start' &&
+          flow.signedInStart() &&
+          !s.opening()
+        )
+          fault('the signed-in start outlived its session')
         if (press.accounts > 1) fault('two accounts from one press')
       }
       stopSend()
