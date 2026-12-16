@@ -4,12 +4,21 @@
  * (scripts/auth-e2e/run.ts), which starts the backend and the app.
  *
  * Convex Auth's `signIn` resolves before the backend confirms the new token.
- * A slow confirmation sent the reader back to /login. `slowAuthConfirmation`
+ * A slow confirmation sent the reader back to sign in. `slowAuthConfirmation`
  * holds the backend's messages after the client authenticates, so every run
  * meets that window instead of only some.
+ *
+ * Sign-in is /signin; the older pages' guards still link to /login, which
+ * redirects there with only a safe `returnTo`.
  */
 import { createSign } from 'crypto'
-import { test, expect, type BrowserContext, type Page } from '@playwright/test'
+import {
+  expect,
+  type BrowserContext,
+  type Locator,
+  type Page,
+} from '@playwright/test'
+import { test } from './auth/test'
 import {
   accountRow,
   addTwoSections,
@@ -19,7 +28,12 @@ import {
   pageOverflow,
 } from './helpers/accountRow'
 
+import { ConvexHttpClient } from 'convex/browser'
+
+import { api } from '../convex/_generated/api'
 import { TOKEN_CONFIRMATION_TIMEOUT_MS } from '../lib/auth/sessionConfirmation'
+import { CONFIRM_MS } from '../lib/auth/session'
+import { AUTH_MESSAGES } from '../lib/auth/authErrors'
 
 const CONVEX_URL = process.env.AUTH_E2E_CONVEX_URL
 /** How long the backend's answer is held after the client authenticates. */
@@ -95,10 +109,13 @@ async function watchProtectedContent(page: Page) {
 async function signIn(page: Page, password = account.password) {
   await page.getByLabel('Email').fill(account.email)
   await page.getByLabel('Password', { exact: true }).fill(password)
-  await page.getByRole('button', { name: 'Log in' }).click()
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
 }
 
-const loginUrl = (path: string) => `/login?returnTo=${encodeURIComponent(path)}`
+const loginUrl = (path: string) =>
+  `/signin?returnTo=${encodeURIComponent(path)}`
+const signInButton = (page: Page) =>
+  page.getByRole('button', { name: 'Sign in', exact: true })
 
 /** Stays on the path for the whole interval. */
 async function staysOn(page: Page, path: string, ms: number) {
@@ -123,15 +140,6 @@ const PROTECTED = [
         exact: true,
       }),
   },
-  {
-    path: '/settings',
-    signedIn: (page: Page) =>
-      page.getByRole('heading', { name: 'Profile', exact: true }),
-  },
-  {
-    path: '/write',
-    signedIn: (page: Page) => page.getByPlaceholder('Give it a title'),
-  },
 ]
 
 for (const route of PROTECTED) {
@@ -148,13 +156,49 @@ for (const route of PROTECTED) {
   })
 }
 
-test('a signed-out reader is sent to login and sees no dashboard', async ({
+/** The desk once its rows are read; signed out it names sign-in at Publish. */
+async function deskSettled(page: Page) {
+  await expect(
+    page.getByRole('heading', { name: 'Write', exact: true })
+  ).toBeVisible({
+    timeout: 15_000,
+  })
+  await expect(page.getByLabel('Loading your drafts')).toHaveCount(0, {
+    timeout: 15_000,
+  })
+  await expect(
+    page.getByRole('link', { name: 'New article' }).first()
+  ).toBeVisible()
+}
+
+test('a signed-out writer opens /write and stays on the desk', async ({
+  page,
+}) => {
+  await page.goto('/write')
+  await deskSettled(page)
+  await expect(page.getByText('you sign in when you publish')).toBeVisible()
+  await staysOn(page, '/write', 1_000)
+})
+
+test('a sign-in that returns to /write reaches the desk and stays', async ({
+  page,
+}) => {
+  await slowAuthConfirmation(page)
+  await page.goto(loginUrl('/write'))
+  await signIn(page)
+  await expect(page).toHaveURL('/write', { timeout: 15_000 })
+  await deskSettled(page)
+  await staysOn(page, '/write', CONFIRMATION_DELAY_MS + 1_000)
+  await expect(page.getByText('you sign in when you publish')).toHaveCount(0)
+})
+
+test('a signed-out reader is sent to sign in and sees no dashboard', async ({
   page,
 }) => {
   await watchProtectedContent(page)
   await page.goto('/dashboard/stats')
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
-  await expect(page.getByRole('button', { name: 'Log in' })).toBeVisible()
+  await expect(signInButton(page)).toBeVisible()
   expect(
     await page.evaluate(
       () => (window as unknown as { __sawProtected?: boolean }).__sawProtected
@@ -180,13 +224,8 @@ test('a stored token the backend rejects does not hold a signed-out reader', asy
     timeout: PROMPT_MS,
   })
 
-  await page.goto('/articles')
-  await page.getByRole('button', { name: 'Open navigation menu' }).click()
-  await expect(
-    page
-      .getByRole('dialog', { name: 'Find your way' })
-      .getByRole('link', { name: 'Log in', exact: true })
-  ).toBeVisible({ timeout: PROMPT_MS })
+  // The public pages show the shell's bar now; its version of this check
+  // is the next test, on Today.
   expect(
     await page.evaluate(
       () => (window as unknown as { __sawProtected?: boolean }).__sawProtected
@@ -194,34 +233,153 @@ test('a stored token the backend rejects does not hold a signed-out reader', asy
   ).toBe(false)
 })
 
-test('a sign-in the backend never answers ends on login at the bound', async ({
+test('on Today, a stored token the backend rejects ends as the sign-in link', async ({
   page,
 }) => {
-  test.setTimeout(TOKEN_CONFIRMATION_TIMEOUT_MS + 45_000)
+  // The application shell's version of the test above, on `/`: the bar's
+  // balance item reads Balance while a stored token is unconfirmed (the
+  // pre-paint marker), and becomes the link to sign in once the backend
+  // rejects it, with nothing of an account shown.
+  const namespace = CONVEX_URL!.replace(/[^a-zA-Z0-9]/g, '')
+  await page.addInitScript((key) => {
+    localStorage.setItem(key, 'not-a-token-this-backend-issued')
+  }, `__convexAuthJWT_${namespace}`)
+  await page.addInitScript(() => {
+    const w = window as unknown as { __sawAccount?: boolean }
+    w.__sawAccount = false
+    new MutationObserver(() => {
+      const bar = document.querySelector('.qt-navbar__item[data-balance]')
+      if (
+        document.querySelector('a[aria-label^="Your draft:"]') ||
+        (bar && /\$/.test(bar.textContent ?? ''))
+      )
+        w.__sawAccount = true
+    }).observe(document, { childList: true, subtree: true })
+  })
+
+  // Every value the session marker takes, from the document's creation. A
+  // local backend can reject the token before a read after the load runs,
+  // so the first value comes from this record, never from the page later.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __marker: (string | null)[] }
+    w.__marker = []
+    // The <html> element may not exist yet: watch the whole document.
+    new MutationObserver((records) => {
+      for (const record of records)
+        if (record.target === document.documentElement)
+          w.__marker.push(document.documentElement.getAttribute('data-session'))
+    }).observe(document, {
+      attributes: true,
+      subtree: true,
+      attributeFilter: ['data-session'],
+    })
+  })
+
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const nav = page.getByRole('navigation', { name: 'Main' })
+  await expect(nav.getByRole('link', { name: 'Sign in' })).toBeVisible({
+    timeout: PROMPT_MS,
+  })
+  const marker = await page.evaluate(
+    () => (window as unknown as { __marker: (string | null)[] }).__marker
+  )
+  test.info().annotations.push({
+    type: 'session marker',
+    description: JSON.stringify(marker),
+  })
+  // The token is held, so the item started as Balance, not Sign in (the
+  // pre-paint marker), and ended as Sign in once the backend rejected it.
+  expect(marker[0]).toBe('held')
+  expect(marker.at(-1)).toBeNull()
+  expect(
+    await page.evaluate(() =>
+      document.documentElement.getAttribute('data-session')
+    )
+  ).toBeNull()
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __sawAccount?: boolean }).__sawAccount
+    )
+  ).toBe(false)
+})
+
+test('a sign-in the backend never answers says so on the sign-in page', async ({
+  page,
+}) => {
+  test.setTimeout(CONFIRM_MS * 2 + 45_000)
   await slowAuthConfirmation(page, 'never')
   await watchProtectedContent(page)
   await page.goto(loginUrl('/dashboard/stats'))
   await signIn(page)
-  await expect(page).toHaveURL('/dashboard/stats')
-  const landed = Date.now()
-  // Waits for the answer: no redirect well before the bound.
-  await staysOn(page, '/dashboard/stats', TOKEN_CONFIRMATION_TIMEOUT_MS - 3_000)
-  // Then treats the reader as signed out.
-  await expect(page).toHaveURL(loginUrl('/dashboard/stats'), {
-    timeout: 10_000,
+  // Waits for the backend on the sign-in page, saying so, and never goes on
+  // to the protected page with a token nobody confirmed.
+  await expect(page.getByText('Signing you in…')).toBeVisible()
+  const started = Date.now()
+  await expect(
+    page.getByText('Signing in is taking longer than usual.', { exact: false })
+  ).toBeVisible({ timeout: CONFIRM_MS + 10_000 })
+  expect(Date.now() - started).toBeGreaterThan(CONFIRM_MS - 3_000)
+  await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
+  // A second sign-in, with the first one's session still stored here,
+  // signs nothing more in: the page loads its target afresh, once. With no
+  // one confirming the token there either, the protected page never shows.
+  await page.evaluate(() => {
+    ;(window as unknown as { __before?: boolean }).__before = true
   })
-  expect(Date.now() - landed).toBeLessThan(
-    TOKEN_CONFIRMATION_TIMEOUT_MS + 8_000
-  )
-  // A second sign-in stores a new token, which gets its own wait.
   await signIn(page)
-  await expect(page).toHaveURL('/dashboard/stats')
-  await staysOn(page, '/dashboard/stats', 5_000)
+  await expect
+    .poll(
+      () =>
+        page
+          .evaluate(
+            () => (window as unknown as { __before?: boolean }).__before
+          )
+          .catch(() => true),
+      { timeout: 15_000 }
+    )
+    .not.toBe(true)
+  await page.waitForTimeout(3_000)
   expect(
     await page.evaluate(
       () => (window as unknown as { __sawProtected?: boolean }).__sawProtected
     )
   ).toBe(false)
+})
+
+test('a signed-in reader’s token names the pair the server answers for, and the balance shows', async ({
+  page,
+}) => {
+  await page.goto(loginUrl('/pocket'))
+  await signIn(page)
+  await page.waitForURL((url) => url.pathname === '/pocket')
+
+  // The token Convex Auth issued, under this deployment's key.
+  const key = `__convexAuthJWT_${CONVEX_URL!.replace(/[^a-zA-Z0-9]/g, '')}`
+  const token = await page.evaluate((k) => localStorage.getItem(k), key)
+  expect(token, key).toBeTruthy()
+  const sub = (
+    JSON.parse(
+      Buffer.from(token!.split('.')[1]!, 'base64url').toString('utf8')
+    ) as { sub: unknown }
+  ).sub
+  // The pair the money layer binds figures to: the server's own answer.
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  client.setAuth(token!)
+  const session = await client.query(api.balance.session, {})
+  expect(session?.sessionId).toBeTruthy()
+  expect(sub).toBe(`${session!.userId}|${session!.sessionId}`)
+
+  // A new account holds no balance: an exact zero, shown on /pocket.
+  const main = page.getByRole('main')
+  await expect(main.getByText('Ready to tip')).toBeVisible()
+  await expect(main.getByText('$0.00').first()).toBeVisible()
+  // On a page with the bar (/pocket is a pushed screen, with none), its
+  // item opens the balance: it states a figure for an open balance only,
+  // and never says "Sign in" to a signed-in reader.
+  await page.goto('/shelf')
+  await expect(
+    page.locator('[data-balance]:visible').first()
+  ).toHaveAccessibleName(/^Balance/)
 })
 
 test('a wrong password shows the error on the form', async ({ page }) => {
@@ -229,56 +387,81 @@ test('a wrong password shows the error on the form', async ({ page }) => {
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
   await signIn(page, `${account.password}x`)
   await expect(
-    page.getByRole('alert').filter({ hasText: 'Invalid email or password' })
-  ).toHaveText('Invalid email or password. Please try again.')
+    page.getByText('That email and password do not match.')
+  ).toBeVisible()
+  await expect(page.getByLabel('Password', { exact: true })).toBeFocused()
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
 })
 
-/**
- * Records every request to `host` and stops it, so a return path that left
- * the site for it would show here, and nothing reaches the network.
- */
-async function requestsTo(page: Page, host: string): Promise<string[]> {
-  const seen: string[] = []
-  await page.context().route(
-    (url) => url.hostname === host || url.hostname.endsWith(`.${host}`),
-    async (route) => {
-      seen.push(route.request().url())
-      await route.abort()
-    }
-  )
-  return seen
-}
-
-// Return paths that resolve to two leading slashes, or whose shape one more
-// decode would change: each is refused, so the sign-in ends on the home page.
-for (const [label, query] of [
-  ['/.//example.com, not encoded', 'returnTo=/.//example.com'],
-  ['/..//example.com', `returnTo=${encodeURIComponent('/..//example.com')}`],
-  ['/%2e//example.com', `returnTo=${encodeURIComponent('/%2e//example.com')}`],
-  ['/%2F/example.com', `returnTo=${encodeURIComponent('/%2F/example.com')}`],
-] as const) {
-  test(`a sign-in with the return path ${label} ends on the home page (#814)`, async ({
-    page,
-  }) => {
-    const seen = await requestsTo(page, 'example.com')
-    await page.goto(`/login?${query}`)
-    await signIn(page)
-    await expect(page).toHaveURL('/', { timeout: 15_000 })
-    await staysOn(page, '/', 2_000)
-    expect(seen).toEqual([])
-  })
-}
-
-test('an ordinary return path still ends where the reader was going (#814)', async ({
+test('a wrong password while the browser says it is offline: the server answered, so the form says the password is wrong', async ({
   page,
 }) => {
-  const seen = await requestsTo(page, 'example.com')
-  await page.goto('/login?returnTo=/write')
-  await signIn(page)
-  await expect(page).toHaveURL('/write', { timeout: 15_000 })
-  await expect(PROTECTED[2]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  expect(seen).toEqual([])
+  // The browser's connection flag turns false only once the server's
+  // refusal has arrived, as when it goes stale with the network still up;
+  // the connection and the answer are untouched.
+  await page.addInitScript(() => {
+    const w = window as { __refusalSeen?: boolean }
+    const offline = (text: unknown) => {
+      if (typeof text !== 'string' || !text.includes('INVALID_CREDENTIALS'))
+        return
+      w.__refusalSeen = true
+      Object.defineProperty(navigator, 'onLine', {
+        configurable: true,
+        get: () => false,
+      })
+    }
+    // The Convex client hears its socket through `onmessage`.
+    const slot = Object.getOwnPropertyDescriptor(
+      WebSocket.prototype,
+      'onmessage'
+    )!
+    Object.defineProperty(WebSocket.prototype, 'onmessage', {
+      configurable: true,
+      get() {
+        return slot.get!.call(this)
+      },
+      set(handler: ((event: MessageEvent) => unknown) | null) {
+        slot.set!.call(
+          this,
+          handler
+            ? function (this: WebSocket, event: MessageEvent) {
+                offline(event.data)
+                return handler.call(this, event)
+              }
+            : null
+        )
+      },
+    })
+    // An action over HTTP, if the client sends it that way.
+    const fetched = window.fetch.bind(window)
+    window.fetch = async (...args: Parameters<typeof fetch>) => {
+      const response = await fetched(...args)
+      const url = String(args[0] instanceof Request ? args[0].url : args[0])
+      if (url.includes('/api/action'))
+        offline(
+          await response
+            .clone()
+            .text()
+            .catch(() => '')
+        )
+      return response
+    }
+  })
+  await page.goto('/dashboard/stats')
+  await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
+  await signIn(page, `${account.password}x`)
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as { __refusalSeen?: boolean }).__refusalSeen)
+    )
+    .toBe(true)
+  expect(await page.evaluate(() => navigator.onLine)).toBe(false)
+  await expect(
+    page.getByText('That email and password do not match.')
+  ).toBeVisible()
+  await expect(page.getByLabel('Password', { exact: true })).toBeFocused()
+  await expect(page.getByText(AUTH_MESSAGES.network)).toHaveCount(0)
+  await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
 })
 
 /** Wallet choices kept in this browser (#562), by storage key. */
@@ -344,7 +527,7 @@ for (const width of [375, 390, 412]) {
   })
 }
 
-test('signing out from the dashboard lands on login and stays', async ({
+test('signing out from the dashboard lands on sign in and stays', async ({
   page,
 }) => {
   await page.goto(loginUrl('/dashboard/stats'))
@@ -361,23 +544,270 @@ test('signing out from the dashboard lands on login and stays', async ({
     )
     localStorage.setItem('@StellarWalletsKit/selectedModuleId', 'freighter')
   })
-  // The wallet kit may add keys of its own once it loads.
-  expect(await walletKeys(page)).toEqual(
-    expect.arrayContaining([
-      '@StellarWalletsKit/selectedModuleId',
-      'quilltip:wallet:v1:k17returnpathreader',
-    ])
-  )
+  // The wallet kit may start at any moment: it adds keys of its own and
+  // drops a chosen wallet that is not installed (no wallet in CI). Only
+  // Quilltip's own record must be there before sign-out.
+  await expect
+    .poll(() => walletKeys(page))
+    .toEqual(expect.arrayContaining(['quilltip:wallet:v1:k17returnpathreader']))
   await page.getByRole('button', { name: 'Open navigation menu' }).click()
   await page
     .getByRole('dialog', { name: 'Find your way' })
     .getByRole('button', { name: 'Sign out', exact: true })
     .click()
-  await expect(page).toHaveURL('/login')
-  await staysOn(page, '/login', 2_000)
-  await expect(page.getByRole('button', { name: 'Log in' })).toBeVisible()
+  await expect(page).toHaveURL('/signin')
+  await staysOn(page, '/signin', 2_000)
+  await expect(signInButton(page)).toBeVisible()
   // Signed out, the browser keeps no wallet choice.
   await expect.poll(() => walletKeys(page)).toEqual([])
+})
+
+/**
+ * Holds this page's sign-out call (Convex Auth's `auth:signOut` action) on
+ * its way to the backend: for `ms`, or for good ('never', an unreachable
+ * server). A page that leaves in the meantime closes the socket, so a held
+ * call never arrives: the session it was to end stays on the server.
+ */
+async function holdSignOut(page: Page, hold: number | 'never') {
+  await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((message) => {
+      if (
+        typeof message === 'string' &&
+        message.includes('"udfPath":"auth:signOut"')
+      ) {
+        if (hold === 'never') return
+        setTimeout(() => {
+          try {
+            server.send(message)
+          } catch {
+            // The page left and the socket closed: the call never arrives.
+          }
+        }, hold)
+        return
+      }
+      server.send(message)
+    })
+    server.onMessage((message) => ws.send(message))
+  })
+}
+
+/** Convex Auth's stored sign-in keys in this browser. */
+const storedSession = (page: Page) =>
+  page.evaluate(() =>
+    Object.keys(localStorage).filter((key) => key.startsWith('__convexAuth'))
+  )
+
+async function signOutFromMenu(page: Page) {
+  await page.getByRole('button', { name: 'Open navigation menu' }).click()
+  await page
+    .getByRole('dialog', { name: 'Find your way' })
+    .getByRole('button', { name: 'Sign out', exact: true })
+    .click()
+}
+
+/**
+ * Watches the sign-out flow's chunk (shell/signOut/signOutFlow.tsx, the
+ * one that holds "Sign out anyway") and aborts it while `blocked()`.
+ * Returns whether it has arrived, and whether any chunk could not be
+ * inspected: the test's own fetch of a chunk can be cut (a reset under
+ * load), so it tries once more, and if that is cut too it lets the browser
+ * fetch the chunk itself so the next page still loads. A blocked test then
+ * fails on `uninspected`: the code it blocks may have slipped through.
+ */
+async function watchSignOutFlow(page: Page, blocked: () => boolean) {
+  const seen = { arrived: false, uninspected: false }
+  await page.route('**/_next/static/chunks/**', async (route) => {
+    let response: Awaited<ReturnType<typeof route.fetch>> | null = null
+    for (let attempt = 0; attempt < 2 && !response; attempt++) {
+      try {
+        response = await route.fetch()
+      } catch {
+        response = null
+      }
+    }
+    if (!response) {
+      seen.uninspected = true
+      await route.continue().catch(() => {})
+      return
+    }
+    const body = await response.text()
+    if (body.includes('Sign out anyway')) {
+      if (blocked()) return route.abort()
+      seen.arrived = true
+    }
+    await route.fulfill({ response, body })
+  })
+  return seen
+}
+
+test.describe('Sign out on You never does nothing', () => {
+  test('with its code blocked, the press says so, Try again asks again, and it still signs out with the server', async ({
+    page,
+  }) => {
+    const watch = await watchSignOutFlow(page, () => true)
+    // Whether the page asked the server to end the session.
+    let askedServer = false
+    page.on('websocket', (socket) =>
+      socket.on('framesent', ({ payload }) => {
+        if (
+          typeof payload === 'string' &&
+          payload.includes('"udfPath":"auth:signOut"')
+        )
+          askedServer = true
+      })
+    )
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await expect(page.getByText('Sign-out did not load.')).toBeVisible({
+      timeout: 5_000,
+    })
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByText('Sign-out did not load.')).toBeVisible({
+      timeout: 5_000,
+    })
+    await page.getByRole('button', { name: 'Sign out on this device' }).click()
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    // The server answered: signed out everywhere, so nothing says "here only".
+    expect(askedServer).toBe(true)
+    await expect(signInButton(page)).toBeVisible()
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+    expect(watch.uninspected, 'the watch could not inspect a chunk').toBe(false)
+  })
+
+  test('with its code blocked and the server held, it signs out on this device past the limit', async ({
+    page,
+  }) => {
+    const watch = await watchSignOutFlow(page, () => true)
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await expect(page.getByText('Sign-out did not load.')).toBeVisible({
+      timeout: 5_000,
+    })
+    await page.getByRole('button', { name: 'Sign out on this device' }).click()
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+    expect(watch.uninspected, 'the watch could not inspect a chunk').toBe(false)
+  })
+
+  test('offline, with its code warmed, the press signs out on this device', async ({
+    page,
+  }) => {
+    const flow = await watchSignOutFlow(page, () => false)
+    // Offline: no request reaches the server. WebKit's offline mode leaves
+    // an open socket up, so the sign-out call is dropped there as well.
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    // Warmed once the page is idle, before any press.
+    await expect.poll(() => flow.arrived, { timeout: 10_000 }).toBe(true)
+    await page.context().setOffline(true)
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    // Past the server's limit (4 s) the stored sign-in is erased and the
+    // page leaves for /signin, which cannot load while offline.
+    await page.waitForTimeout(7_000)
+    await page.context().setOffline(false)
+    await page.goto('/signin')
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    await expect(signInButton(page)).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+    await staysOn(page, '/signin', 2_000)
+  })
+})
+
+test.describe('signing out from a legacy page ends the session first', () => {
+  test('with the sign-out held 1 s on its way, lands on the sign-in form and a reload stays signed out', async ({
+    page,
+  }) => {
+    await holdSignOut(page, 1_000)
+    await page.goto(loginUrl('/dashboard/stats'))
+    await signIn(page)
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    await signOutFromMenu(page)
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+    // The server answered: no words about this device only.
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+  })
+
+  test('a failed local erase keeps the account visible and sign-out can be retried', async ({
+    page,
+  }) => {
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/dashboard/stats'))
+    await signIn(page)
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    const original = await page.evaluateHandle(() => {
+      const remove = Storage.prototype.removeItem
+      Storage.prototype.removeItem = function (key: string) {
+        if (key.startsWith('__convexAuth'))
+          throw new Error('Read-only sign-in storage')
+        return remove.call(this, key)
+      }
+      return remove
+    })
+    await signOutFromMenu(page)
+    await expect(
+      page
+        .getByRole('alert')
+        .filter({ hasText: 'Sign-out could not be confirmed on this device.' })
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(page).toHaveURL('/dashboard/stats')
+    expect((await storedSession(page)).length).toBeGreaterThan(0)
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+    await page.evaluate((remove) => {
+      Storage.prototype.removeItem = remove
+    }, original)
+    await signOutFromMenu(page)
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+  })
+
+  test('with the server unreachable, signs out on this device and says so', async ({
+    page,
+  }) => {
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/dashboard/stats'))
+    await signIn(page)
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    await signOutFromMenu(page)
+    // Past the server's limit (SIGN_OUT_SERVER_LIMIT_MS, 4 s), never stuck.
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    await expect(signInButton(page)).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+    // Said once.
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+  })
 })
 
 /*
@@ -570,43 +1000,66 @@ test.describe('a returning reader with an expired token', () => {
   })
 })
 
-/** How long the sign-out's own navigation to /login is held (#608). */
+/** How long the sign-out's own navigation to /login (which redirects to
+ * /signin) is held (#608). */
 const SIGN_OUT_NAVIGATION_HOLD_MS = 3_000
 
-test('a sign-out whose navigation is slow still lands on login without a return path', async ({
+test('a sign-out whose navigation is slow still lands on sign in without a return path', async ({
   page,
 }) => {
   await page.goto(loginUrl('/dashboard/stats'))
   await signIn(page)
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // A full load of the dashboard, so the client router has no /login route
-  // cached and its navigation must wait for the server.
+  // A full load of the dashboard, so nothing of /login is cached and the
+  // guard's navigation there must wait for the server. No route of the
+  // older tree matches /login, so that navigation is a full page load.
   await page.goto('/dashboard/stats')
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // Hold that navigation to plain /login, so the sign-out completes and the
-  // dashboard's guard runs while the navigation is pending.
+  // The page leaves by one of two ways, whichever comes first: the
+  // dashboard's guard sends it to plain /login once auth reads signed out,
+  // or the sign-out, once its own steps end, loads /signin. Hold the first
+  // such navigation (a document load, or a router fetch were a route of the
+  // tree to match it), so the guard can run while it is pending.
   let held = 0
   await page.route(
-    (url) => url.pathname === '/login' && !url.searchParams.has('returnTo'),
+    (url) =>
+      (url.pathname === '/login' || url.pathname === '/signin') &&
+      !url.searchParams.has('returnTo'),
     async (route) => {
-      if (route.request().headers()['rsc'] === '1') {
+      const request = route.request()
+      const navigation =
+        request.headers()['rsc'] === '1' || request.isNavigationRequest()
+      if (navigation && held === 0) {
         held++
         await new Promise((r) => setTimeout(r, SIGN_OUT_NAVIGATION_HOLD_MS))
       }
       await route.continue()
     }
   )
+  // Every navigation the sign-out makes: none may carry a return path.
+  const returns: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (
+      (request.isNavigationRequest() || request.headers()['rsc'] === '1') &&
+      url.searchParams.has('returnTo')
+    )
+      returns.push(`${url.pathname}${url.search}`)
+  })
   await page.getByRole('button', { name: 'Open navigation menu' }).click()
   await page
     .getByRole('dialog', { name: 'Find your way' })
     .getByRole('button', { name: 'Sign out', exact: true })
     .click()
-  await expect(page).toHaveURL('/login', {
+  // Until sign in loads, the page is covered: nothing signed in shows.
+  await expect(page.getByRole('status', { name: 'Signing out' })).toBeVisible()
+  await expect(page).toHaveURL('/signin', {
     timeout: SIGN_OUT_NAVIGATION_HOLD_MS + 10_000,
   })
-  await staysOn(page, '/login', 2_000)
-  expect(held).toBeGreaterThan(0)
-  await expect(page.getByRole('button', { name: 'Log in' })).toBeVisible()
+  await staysOn(page, '/signin', 2_000)
+  expect(held).toBe(1)
+  expect(returns).toEqual([])
+  await expect(signInButton(page)).toBeVisible()
 })
 
 test('a session ended in another tab keeps the return path', async ({
@@ -618,164 +1071,397 @@ test('a session ended in another tab keeps the return path', async ({
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
   // This tab did not sign out: its guard keeps the reader's place.
   const other = await context.newPage()
-  await other.goto('/articles')
+  // Sign out in the dashboard's account menu, leaving the first tab open.
+  await other.goto('/dashboard/stats')
+  await expect(PROTECTED[0]!.signedIn(other)).toBeVisible()
   await other.getByRole('button', { name: 'Open navigation menu' }).click()
   await other
     .getByRole('dialog', { name: 'Find your way' })
     .getByRole('button', { name: 'Sign out', exact: true })
     .click()
-  await expect(other).toHaveURL('/login')
+  await expect(other).toHaveURL('/signin')
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'), {
     timeout: PROMPT_MS,
   })
 })
 
-// The toaster loads after the page (components/providers/Providers.tsx) and
-// holds each toast until its empty live region has existed for two frames
-// (components/ui/sonner.tsx). The worst case: a toast raised while the
-// toaster's own code has not arrived. Its chunk is held back here; the
-// profile save raises "Profile saved" in that time (the form imports sonner
-// itself). Once the chunk arrives, the region must be added empty first and
-// the toast added into it at least two frames later. In Chromium the
-// accessibility tree, which screen readers read, must show the live region
-// before the message. It cannot show what a screen reader speaks, and
-// Playwright cannot read WebKit's accessibility tree.
-test('a save with nothing changed says so in the notifications region', async ({
+test('someone signed in who opens sign-in goes straight back', async ({
   page,
 }) => {
-  await page.goto(loginUrl('/settings'))
+  await page.goto(loginUrl('/shelf'))
   await signIn(page)
-  await expect(page).toHaveURL('/settings', { timeout: PROMPT_MS })
-  await expect(page.getByLabel('Display name', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Save profile', exact: true }).click()
-  const region = page.getByRole('region', { name: /Notifications/ })
-  await expect(
-    region.getByText('No changes to save', { exact: true })
-  ).toBeVisible()
-  await expect(region).toHaveAttribute('aria-live', 'polite')
-  await expect(region.getByText('Profile saved', { exact: true })).toHaveCount(
-    0
-  )
-})
-
-test('a toast raised before the toaster loads goes into a live region that already exists', async ({
-  page,
-  browserName,
-}) => {
-  let release!: () => void
-  const released = new Promise<void>((resolve) => (release = resolve))
-  let held = 0
-  await page.route('**/_next/static/chunks/*.js', async (route) => {
-    const response = await route.fetch()
-    const body = await response.text()
-    // The toaster's chunk is the one that carries its holding id.
-    if (body.includes('quilltip-region-not-ready')) {
-      held += 1
-      await released
-    }
-    await route.fulfill({ response, body })
-  })
-  await page.addInitScript(() => {
-    const log: { what: string; frame: number }[] = []
-    ;(window as unknown as { __toastLog: typeof log }).__toastLog = log
-    let frame = 0
-    const tick = () => {
-      frame += 1
-      requestAnimationFrame(tick)
-    }
-    requestAnimationFrame(tick)
-    const counted = new WeakSet<Element>()
-    new MutationObserver((records) => {
-      for (const record of records)
-        for (const node of record.addedNodes) {
-          if (!(node instanceof Element)) continue
-          for (const element of [
-            node,
-            ...node.querySelectorAll('section[aria-live], [data-sonner-toast]'),
-          ]) {
-            if (counted.has(element)) continue
-            if (element.matches('section[aria-live]')) {
-              counted.add(element)
-              log.push({ what: 'region', frame })
-            } else if (element.matches('[data-sonner-toast]')) {
-              counted.add(element)
-              log.push({ what: `toast: ${element.textContent}`, frame })
-            }
-          }
-        }
-    }).observe(document, { childList: true, subtree: true })
-  })
-
-  // `/settings/profile` is an alias: it replaces itself with `/settings` once
-  // the reader is signed in, so only `/settings` is a settled URL to assert.
-  await page.goto(loginUrl('/settings'))
-  await signIn(page)
-  await expect(page).toHaveURL('/settings', { timeout: PROMPT_MS })
-  await expect(page.getByLabel('Display name', { exact: true })).toBeVisible()
-  expect(held, 'the toaster chunk was requested and held').toBeGreaterThan(0)
-  const region = page.getByRole('region', { name: /Notifications/ })
-  await expect(region).toHaveCount(0)
-
-  // Save a new bio: the form sends only a changed field, and says "Profile
-  // saved" only when it sent one. It calls toast.success before its button
-  // reads "Save profile" again.
-  await page.getByLabel(/^Bio/).fill(`Notes from a sign-in run, ${Date.now()}.`)
-  const save = page.getByRole('button', { name: 'Save profile', exact: true })
-  await save.click()
-  await expect(page.getByRole('button', { name: 'Saving…' })).toBeHidden({
+  await page.waitForURL((url) => url.pathname === '/shelf')
+  await page.goto(loginUrl('/pocket'))
+  await page.waitForURL((url) => url.pathname === '/pocket', {
     timeout: PROMPT_MS,
   })
-  await expect(save).toBeEnabled()
-  await expect(region).toHaveCount(0)
+  // Replaced: Back goes to the page before, not to the sign-in page.
+  await page.goBack()
+  await expect(page).toHaveURL('/shelf')
+})
 
-  // Chromium: watch the accessibility tree while the toaster arrives.
-  const cdp =
-    browserName === 'chromium' ? await page.context().newCDPSession(page) : null
-  const tree: string[] = []
-  const watchTree = async () => {
-    if (!cdp) return
-    await cdp.send('Accessibility.enable')
-    for (let i = 0; i < 400; i++) {
-      const { nodes } = (await cdp.send('Accessibility.getFullAXTree')) as {
-        nodes: { role?: { value?: string }; name?: { value?: string } }[]
+test('a return path that resolves to another site goes home instead', async ({
+  page,
+}) => {
+  await page.goto(loginUrl('/shelf'))
+  await signIn(page)
+  await page.waitForURL((url) => url.pathname === '/shelf')
+  const origin = new URL(page.url()).origin
+  // Each resolves, once the browser removes its dot segments, to
+  // "//evil.example": signed in, /signin would leave at once.
+  for (const returnTo of [
+    '/..//evil.example/x',
+    '/%2e%2e//evil.example/x',
+    '/a/..//evil.example',
+  ]) {
+    await page.goto(loginUrl(returnTo))
+    await page.waitForURL((url) => url.pathname === '/', {
+      timeout: PROMPT_MS,
+    })
+    expect(new URL(page.url()).origin, returnTo).toBe(origin)
+  }
+})
+
+test('a sign-in in another tab is picked up without a reload', async ({
+  context,
+}) => {
+  const page = await context.newPage()
+  await page.goto('/shelf')
+  const item = page.locator('[data-balance]:visible').first()
+  await expect(item).toHaveAccessibleName(/Sign in/)
+  const other = await context.newPage()
+  await other.goto(loginUrl('/shelf'))
+  await signIn(other)
+  await other.waitForURL((url) => url.pathname === '/shelf')
+  await expect(item).toHaveAccessibleName(/^Balance/, { timeout: PROMPT_MS })
+})
+
+test('on the sign-in page, a stored token the backend rejects shows the form', async ({
+  page,
+}) => {
+  const namespace = CONVEX_URL!.replace(/[^a-zA-Z0-9]/g, '')
+  await page.addInitScript((key) => {
+    localStorage.setItem(key, 'not-a-token-this-backend-issued')
+  }, `__convexAuthJWT_${namespace}`)
+  await page.goto(loginUrl('/pocket'))
+  await expect(page.getByLabel('Email')).toBeVisible({ timeout: PROMPT_MS })
+  await expect(page).toHaveURL(loginUrl('/pocket'))
+})
+
+test('You, signed out, signs in over the page and shows the account', async ({
+  page,
+}) => {
+  await slowAuthConfirmation(page)
+  // The older settings page redirects to You.
+  await page.goto('/settings')
+  await expect(page).toHaveURL('/you')
+  await expect(page.getByText('Sign in to see your account.')).toBeVisible()
+  await page.getByRole('link', { name: 'Sign in' }).click()
+  const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
+  await sheet.getByLabel('Email').fill(account.email)
+  await sheet.getByLabel('Password', { exact: true }).fill(account.password)
+  await sheet.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(sheet).toBeHidden({ timeout: 15_000 })
+  await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible()
+  await staysOn(page, '/you', CONFIRMATION_DELAY_MS + 1_000)
+})
+
+test.describe('no page ever asks "Leave page?"', () => {
+  /** Fails the test on any dialog: "Leave page?" is a dialog too. */
+  const noDialogs = (page: Page) => {
+    const seen: string[] = []
+    page.on('dialog', (dialog) => {
+      seen.push(`${dialog.type()}: ${dialog.message()}`)
+      void dialog.dismiss().catch(() => {})
+    })
+    return seen
+  }
+
+  // After the sign-in's answer the auth library refreshes the new token
+  // once, and asks "Leave page?" while that runs. A page of the shell is
+  // reached inside the app, with no unload at all; a legacy page is a full
+  // page load, which must start only once the refresh has ended.
+  for (const { back, legacy } of [
+    { back: '/pocket', legacy: false },
+    { back: '/dashboard/stats', legacy: true },
+  ])
+    test(`signing in on /signin and going back to ${back}, five times`, async ({
+      browser,
+    }) => {
+      // Also measures how long /signin waits between the sign-in's answer
+      // reaching the page and a full page load (a bound of 2 s; logged).
+      const waits: number[] = []
+      for (let run = 0; run < 5; run++) {
+        const context = await browser.newContext()
+        const page = await context.newPage()
+        const seen = noDialogs(page)
+        let answered = 0
+        // What the page asks of the backend after the sign-in's answer, by
+        // name: writes over the socket, and the auth library's token
+        // refresh (an HTTP action), with its start and end; and when the
+        // page itself unloads.
+        const after: string[] = []
+        const at = () => (answered ? `${Date.now() - answered} ms` : 'before')
+        page.on('websocket', (socket) => {
+          socket.on('framereceived', ({ payload }) => {
+            if (
+              !answered &&
+              typeof payload === 'string' &&
+              payload.includes('"ActionResponse"') &&
+              payload.includes('"success":true')
+            )
+              answered = Date.now()
+          })
+          socket.on('framesent', ({ payload }) => {
+            if (!answered || typeof payload !== 'string') return
+            const write =
+              /"type":"(Mutation|Action)".*?"udfPath":"([^"]+)"/.exec(payload)
+            if (write) after.push(`${write[1]} ${write[2]} at ${at()}`)
+          })
+        })
+        const isRefresh = (request: {
+          url(): string
+          postData(): string | null
+        }) =>
+          request.url().includes('/api/action') &&
+          (request.postData() ?? '').includes('refreshToken')
+        // Refreshes on the sign-in page itself (before it unloads), and
+        // whether one was running when the full page load began.
+        let unloaded = 0
+        let running = 0
+        let runningAtUnload = false
+        page.on('request', (request) => {
+          if (answered && !unloaded && isRefresh(request)) {
+            running += 1
+            after.push(`token refresh started at ${at()}`)
+          }
+          if (
+            !unloaded &&
+            request.isNavigationRequest() &&
+            new URL(request.url()).pathname === back
+          ) {
+            unloaded = Date.now()
+            runningAtUnload = running > 0
+            after.push(`full page load at ${at()}`)
+          }
+        })
+        page.on('requestfinished', (request) => {
+          if (answered && !unloaded && isRefresh(request)) {
+            running -= 1
+            after.push(`token refresh ended at ${at()}`)
+          }
+        })
+        await page.goto(loginUrl(back))
+        await signIn(page)
+        await page.waitForURL((url) => url.pathname === back)
+        await page.waitForTimeout(1_000)
+        console.log(
+          `${test.info().project.name} ${back} run ${run + 1}: ${after.join('; ')}`
+        )
+        expect(seen).toEqual([])
+        if (legacy) {
+          expect(unloaded, 'a full page load').toBeGreaterThan(0)
+          expect(runningAtUnload, 'a refresh running at the unload').toBe(false)
+          if (answered) waits.push(unloaded - answered)
+        } else {
+          expect(unloaded, 'no full page load').toBe(0)
+        }
+        await context.close()
       }
-      const hasRegion = nodes.some(
-        (node) =>
-          node.role?.value === 'region' &&
-          /Notifications/.test(node.name?.value ?? '')
-      )
-      const hasMessage = nodes.some((node) =>
-        (node.name?.value ?? '').includes('Profile saved')
-      )
-      const state = hasMessage
-        ? 'message'
-        : hasRegion
-          ? 'region only'
-          : 'no region'
-      if (tree[tree.length - 1] !== state) tree.push(state)
-      if (hasMessage) return
-    }
-  }
-  const watching = watchTree()
-  release()
-  await expect(region.getByText('Profile saved', { exact: true })).toBeVisible()
-  await watching
-  await expect(region).toHaveAttribute('aria-live', 'polite')
+      if (legacy) {
+        const sorted = [...waits].sort((a, b) => a - b)
+        console.log(
+          `sign-in answer to full page load (ms), ${test.info().project.name}: ${sorted.join(', ')}; median ${sorted[Math.floor(sorted.length / 2)]}, worst ${sorted.at(-1)}`
+        )
+        expect(waits.length).toBe(5)
+      }
+    })
 
-  const log = await page.evaluate(
-    () =>
-      (window as unknown as { __toastLog: { what: string; frame: number }[] })
-        .__toastLog
+  test('creating an account on /signin and going back', async ({ page }) => {
+    const seen = noDialogs(page)
+    await page.goto(
+      `/signin?mode=create&returnTo=${encodeURIComponent('/pocket')}`
+    )
+    await page
+      .getByLabel('Email')
+      .fill(`new-${Date.now().toString(36)}@example.test`)
+    await page
+      .getByLabel('Password', { exact: true })
+      .fill('a new passphrase for this run')
+    await page.getByRole('button', { name: 'Create account' }).click()
+    await page.waitForURL((url) => url.pathname === '/pocket')
+    await page.waitForTimeout(1_000)
+    expect(seen).toEqual([])
+  })
+
+  test('asking for a reset code and leaving the reset page', async ({
+    page,
+  }) => {
+    const seen = noDialogs(page)
+    await page.goto('/signin/reset')
+    await page.getByLabel('Email', { exact: true }).fill(account.email)
+    await page.getByRole('button', { name: 'Send a code' }).click()
+    await page.waitForTimeout(500)
+    await page.goto('/signin')
+    await page.waitForTimeout(500)
+    expect(seen).toEqual([])
+  })
+})
+
+/**
+ * Waits until nothing on the page is moving. The Publish sheet slides in
+ * and moves again as its content changes, and a press made while it moves
+ * can land beside the button, where it does nothing.
+ */
+const stillPage = (page: Page) =>
+  page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter(
+          (animation) => animation.effect?.getTiming().iterations !== Infinity
+        )
+        .map((animation) => animation.finished.catch(() => undefined))
+    )
   )
-  console.log(`${browserName} additions: ${JSON.stringify(log)}`)
-  if (cdp)
-    console.log(`${browserName} accessibility tree: ${tree.join(' -> ')}`)
-  expect(log).toHaveLength(2)
-  expect(log[0]!.what).toBe('region')
-  expect(log[1]!.what).toContain('Profile saved')
-  expect(log[1]!.frame - log[0]!.frame).toBeGreaterThanOrEqual(2)
-  if (cdp) {
-    expect(tree).toContain('region only')
-    expect(tree.indexOf('region only')).toBeLessThan(tree.indexOf('message'))
-  }
+
+/**
+ * The sheet's way to the email sign-up: where passkeys can be made here
+ * (this backend opens them), the passkey leads and email is "Use email
+ * instead"; elsewhere it is Publish itself.
+ */
+async function emailPublish(sheet: Locator) {
+  const email = sheet
+    .getByRole('button', { name: 'Use email instead', exact: true })
+    .or(sheet.getByRole('button', { name: 'Publish', exact: true }))
+  await expect(email).toBeVisible()
+  return email
+}
+
+test.describe('a newcomer publishes with one press, with real sign-up', () => {
+  test('signed out: a name and a link, Publish, a new account: Published, with no second press', async ({
+    page,
+  }) => {
+    const stamp = Date.now().toString(36)
+    const handle = `noor_${stamp}`
+    // The account's calls this page sends, by name (Convex's socket).
+    const sent: string[] = []
+    page.on('websocket', (socket) =>
+      socket.on('framesent', ({ payload }) => {
+        const text = typeof payload === 'string' ? payload : payload.toString()
+        const name = /"udfPath":"([^"]+)"/.exec(text)?.[1]
+        if (name) sent.push(name)
+      })
+    )
+    // Write opens at /write/new and gives the draft its own address in
+    // place; the press is kept with that address.
+    await page.goto('/write/new')
+    const body = page.locator('.ProseMirror')
+    await expect(body).toBeVisible()
+    await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/)
+    await page.getByLabel('Title').fill('The shelf')
+    await body.click()
+    await page.keyboard.type('Written signed out. Then published.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await sheet.getByLabel('Your link').fill(handle)
+    // Publish waits for the link's check, as the person does, and for the
+    // sheet to stop moving.
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await stillPage(page)
+    await (await emailPublish(sheet)).click()
+    // The sign-in sheet, on making an account: the real form.
+    const signIn = page.getByRole('dialog').filter({
+      has: page.getByRole('button', { name: 'Create account' }),
+    })
+    // The sheet says what creating the account does, with the name and the
+    // link, before the press.
+    await expect(
+      signIn.getByText(
+        new RegExp(
+          `^Creating your account publishes this draft as Noor Haddad, at \\S+/${handle}\\.$`
+        )
+      )
+    ).toBeVisible()
+    await expect(
+      signIn.getByRole('button', {
+        name: 'Create account and publish',
+        exact: true,
+      })
+    ).toBeVisible()
+    await signIn.getByLabel('Email').fill(`new-${stamp}@example.test`)
+    await signIn
+      .getByLabel('Password', { exact: true })
+      .fill('a new passphrase for this run')
+    await signIn.getByRole('button', { name: 'Create account' }).click()
+    // No second press: the Publish sheet comes back with the name and the
+    // link, saves them and publishes.
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 20_000,
+    })
+    // The name and link went through the account's own check, once, and
+    // the article was published once.
+    const count = (name: string) => sent.filter((n) => n === name).length
+    expect(count('handles:keepFirstProfile')).toBe(1)
+    expect(count('write:publish')).toBe(1)
+    expect(count('users:updateProfile')).toBe(0)
+    // A tap on what took the place of Publish waits for the sheet to
+    // settle, as every such tap does.
+    await page.waitForTimeout(600)
+    await sheet.getByRole('button', { name: 'Go to your article' }).click()
+    await expect(page).toHaveURL(new RegExp(`/${handle}/`))
+    await expect(page.getByText('Noor Haddad').first()).toBeVisible()
+    // One article, under the link chosen.
+    await page.goto(`/${handle}`)
+    await expect(page.getByRole('link', { name: /The shelf/ })).toHaveCount(1)
+  })
+  test('signed out: a name and a link, Publish, then an existing account signs in: nothing is saved or published until a press', async ({
+    page,
+  }) => {
+    const stamp = Date.now().toString(36)
+    const sent: string[] = []
+    page.on('websocket', (socket) =>
+      socket.on('framesent', ({ payload }) => {
+        const text = typeof payload === 'string' ? payload : payload.toString()
+        const name = /"udfPath":"([^"]+)"/.exec(text)?.[1]
+        if (name) sent.push(name)
+      })
+    )
+    await page.goto('/write/new')
+    const body = page.locator('.ProseMirror')
+    await expect(body).toBeVisible()
+    await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/)
+    await page.getByLabel('Title').fill('Not yet')
+    await body.click()
+    await page.keyboard.type('Written signed out. Kept for a press.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await sheet.getByLabel('Your link').fill(`noor_${stamp}`)
+    // Publish waits for the link's check, as the person does, and for the
+    // sheet to stop moving.
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await stillPage(page)
+    await (await emailPublish(sheet)).click()
+    const signIn = page.getByRole('dialog').filter({
+      has: page.getByLabel('Email'),
+    })
+    await signIn.getByRole('button', { name: 'I have an account' }).click()
+    // Signing in says only that it leads to Publish.
+    await expect(
+      signIn.getByText('Sign in to publish. Your draft stays where it is.')
+    ).toBeVisible()
+    await signIn.getByLabel('Email').fill(account.email)
+    await signIn.getByLabel('Password', { exact: true }).fill(account.password)
+    await signIn.getByRole('button', { name: 'Sign in', exact: true }).click()
+    // The Publish sheet comes back over the draft, and waits for a press.
+    await expect(sheet).toBeVisible({ timeout: 20_000 })
+    await expect(signIn).toHaveCount(0)
+    await page.waitForTimeout(3_000)
+    const count = (name: string) => sent.filter((n) => n === name).length
+    expect(count('handles:keepFirstProfile')).toBe(0)
+    expect(count('write:publish')).toBe(0)
+    await expect(sheet.getByText('Published', { exact: true })).toHaveCount(0)
+  })
 })

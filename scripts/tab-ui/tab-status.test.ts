@@ -201,18 +201,34 @@ describe('tabShortBy (#617)', () => {
 describe('settlementHealth', () => {
   const now = Date.UTC(2026, 10, 27, 12)
   const hour = 3_600_000
-  it('is ok during normal settlement and delayed past 8 hours', () => {
+  it('is ok during normal settlement and delayed past 5 minutes', () => {
+    const minute = 60_000
     expect(settlementHealth(null, now)).toEqual({ kind: 'ok' })
     const base = { settlementEnabled: true, settleWindowEndsSoon: false }
     expect(
-      settlementHealth({ ...base, oldestUnsettledAt: now - 7 * hour }, now)
+      settlementHealth({ ...base, oldestUnsettledAt: now - 2 * minute }, now)
     ).toEqual({ kind: 'ok' })
     expect(
-      settlementHealth({ ...base, oldestUnsettledAt: now - 9 * hour }, now)
+      settlementHealth({ ...base, oldestUnsettledAt: now - 5 * minute }, now)
+    ).toEqual({ kind: 'ok' })
+    expect(
+      settlementHealth({ ...base, oldestUnsettledAt: now - 6 * minute }, now)
+    ).toEqual({ kind: 'delayed' })
+    // Where the server states a slower settlement, only past that.
+    const slow = { ...base, settlementExpectedWithinMs: 11 * minute }
+    expect(
+      settlementHealth({ ...slow, oldestUnsettledAt: now - 6 * minute }, now)
+    ).toEqual({ kind: 'ok' })
+    expect(
+      settlementHealth({ ...slow, oldestUnsettledAt: now - 12 * minute }, now)
     ).toEqual({ kind: 'delayed' })
     expect(
       settlementHealth(
-        { ...base, oldestUnsettledAt: now - hour, settleWindowEndsSoon: true },
+        {
+          ...base,
+          oldestUnsettledAt: now - 2 * minute,
+          settleWindowEndsSoon: true,
+        },
         now
       )
     ).toEqual({ kind: 'delayed' })

@@ -7,6 +7,7 @@ import { enrichWithUser } from './lib/enrich'
 import { getStellarNetwork } from './lib/constants'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { readChainEnv } from './lib/chain/env'
+import { roundCents } from './lib/authorEarnings'
 import {
   lifetimeFigures,
   previousFigures,
@@ -16,12 +17,8 @@ import {
   AGGREGATE_LIMIT,
   LIST_LIMIT,
   chainArticleFor,
-  SENT_READ_LIMIT,
   clampPageSize,
-  notUnacceptedTabRow,
-  sentPageOptions,
   contractVersionOf,
-  countedTipStats,
   countsAsPaid,
   ownTipFields,
   paidToExpectedAuthor,
@@ -33,8 +30,8 @@ import {
 /**
  * An article's paid tips, newest first: v1 and v2 rows, labelled by
  * `contractVersion`. Reads at most `LIST_LIMIT` rows; use `listArticleTips`
- * to page. Internal: each row carries its amount, and amounts stay with the
- * tipper's history and the writer's own reads. No screen reads it.
+ * to page. Internal: it carries each tip's amount, and amounts stay private
+ * to the tipper's receipts and the writer's own desk. No screen reads it.
  */
 export const getArticleTips = internalQuery({
   args: {
@@ -83,7 +80,8 @@ export const listArticleTips = internalQuery({
 
 /**
  * Tip statistics for an article. Internal: the totals are amounts, which stay
- * with the writer's own reads (`getMyEarningsSummary`). No screen reads it.
+ * private to the writer's own desk (`getMyEarningsSummary`). No screen reads
+ * it.
  *
  * - `totalsBaseUnits`: gross per token from `chainArticles.totals`, which
  *   includes v2 tips made outside the app but never a tab tip (tab tips are
@@ -105,13 +103,18 @@ export const getArticleTipStats = internalQuery({
         .take(AGGREGATE_LIMIT + 1),
       chainArticleFor(ctx.db, args.articleId),
     ])
-    const { tips, count, amountCents, complete } = countedTipStats(rows)
+    const complete = rows.length <= AGGREGATE_LIMIT
+    const tips = rows.slice(0, AGGREGATE_LIMIT).filter(countsAsPaid)
 
     const byVersion = { v1: 0, v2: 0 }
-    for (const tip of tips) byVersion[contractVersionOf(tip)] += 1
+    let totalAmountCents = 0
+    for (const tip of tips) {
+      byVersion[contractVersionOf(tip)] += 1
+      totalAmountCents += tip.amountCents
+    }
     return {
-      totalTips: count,
-      totalAmountUsd: amountCents / 100,
+      totalTips: tips.length,
+      totalAmountUsd: roundCents(totalAmountCents) / 100,
       uniqueTippers: new Set(tips.map((tip) => tip.tipperId)).size,
       byVersion,
       totalsBaseUnits: registeredTotals(chainArticle),
@@ -126,29 +129,19 @@ export const getArticleTipStats = internalQuery({
 // (PREPARED / SUBMITTED / CONFIRMED / MISMATCH / FAILED / EXPIRED for v2, and
 // PENDING / CONFIRMED / FAILED / FRAUDULENT for v1) so the tipper sees
 // in-flight and rejected tips in their own history — do NOT add a status
-// filter here. The one exception is a tab tip that was never accepted
-// (`notUnacceptedTabRow`, #739): it moved no value, so it is not a sent tip.
-// That filter runs inside the indexed scan before the limit, which stops at
-// `LIST_LIMIT` rows to show or `SENT_READ_LIMIT` rows read. Every row is
-// labelled by `contractVersion`. Use `listMySentTips` to page. The article is
-// named only through `sourceArticle`, which is empty once the article is not
-// published; no current article field is returned beside it (#969).
+// filter here. Every row is labelled by `contractVersion`. At most
+// `LIST_LIMIT` rows; use `listMySentTips` to page.
 export const getUserSentTips = query({
   args: {},
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return []
 
-    const { page: tips } = await ctx.db
+    const tips = await ctx.db
       .query('tips')
       .withIndex('by_tipper', (q) => q.eq('tipperId', userId))
       .order('desc')
-      .filter(notUnacceptedTabRow)
-      .paginate({
-        cursor: null,
-        numItems: LIST_LIMIT,
-        maximumRowsRead: SENT_READ_LIMIT,
-      })
+      .take(LIST_LIMIT)
 
     return await Promise.all(
       tips.map(async (tip) => ({
@@ -160,13 +153,7 @@ export const getUserSentTips = query({
   },
 })
 
-/**
- * Paginated tip history of the caller (every status but unaccepted tab tips),
- * newest first. A page reads at most `SENT_READ_LIMIT` rows, so a page can end
- * at that cap with fewer than `numItems` rows, even none, and `isDone` false.
- * No client pages this list today; a caller that does must keep offering more
- * while `isDone` is false, whatever the length of the last page.
- */
+/** Paginated tip history of the caller (every status), newest first. */
 export const listMySentTips = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
@@ -176,8 +163,10 @@ export const listMySentTips = query({
       .query('tips')
       .withIndex('by_tipper', (q) => q.eq('tipperId', userId))
       .order('desc')
-      .filter(notUnacceptedTabRow)
-      .paginate(sentPageOptions(args.paginationOpts))
+      .paginate({
+        ...args.paginationOpts,
+        numItems: clampPageSize(args.paginationOpts.numItems),
+      })
     const page = await Promise.all(
       result.page.map(async (tip) => ({
         ...ownTipFields(tip),
@@ -191,8 +180,7 @@ export const listMySentTips = query({
 /**
  * The caller's received tips, newest first: paid v1 and v2 rows whose payment
  * reached the caller. A v2 `MISMATCH` row counts only when the on-chain author
- * address is the caller's linked address. At most `LIST_LIMIT` rows. As in
- * the sent read, the article is named only through `sourceArticle` (#969).
+ * address is the caller's linked address. At most `LIST_LIMIT` rows.
  */
 export const getUserReceivedTips = query({
   args: {},
@@ -211,12 +199,18 @@ export const getUserReceivedTips = query({
       .slice(0, LIST_LIMIT)
 
     return await Promise.all(
-      tips.map(async (tip) => ({
-        ...tip,
-        contractVersion: contractVersionOf(tip),
-        sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
-        tipper: await enrichWithUser(ctx, tip.tipperId),
-      }))
+      tips.map(async (tip) => {
+        const [tipper, sourceArticle] = await Promise.all([
+          enrichWithUser(ctx, tip.tipperId),
+          getTipArticleSummary(ctx, tip.articleId),
+        ])
+        return {
+          ...tip,
+          contractVersion: contractVersionOf(tip),
+          sourceArticle,
+          tipper,
+        }
+      })
     )
   },
 })

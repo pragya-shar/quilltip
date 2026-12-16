@@ -1,0 +1,346 @@
+'use client'
+
+import type { UseFirstTipBar } from './firstTipKit'
+import type { Id } from '@/convex/_generated/dataModel'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from 'react'
+import { Button } from '@/system/components/Button'
+import { useBalanceReading } from '@/shell/balance'
+import type { KeptLine } from '@/hooks/read/useKeptLines'
+import { EmptyState } from '@/system/components/EmptyState'
+import { showToast } from '@/system/toast'
+import { lazyPart, preloadWhenIdle } from '@/system/lazyPart'
+import { usePassageActions } from '@/hooks/passages/usePassageActions'
+import { useTippedLines } from '@/hooks/read/tippedLines'
+import type { ArticleViewStatus } from '@/hooks/read/useArticleView'
+import type { ChosenLine, LineEngineApi, SharedLine } from './LineEngine'
+import { LiveBoundary } from './LiveBoundary'
+import { ArticleViewRead, KeptLinesRead } from './LiveReads'
+import type { LiveTipProps, LiveTipValue } from './LiveTip'
+import { loadLiveTip } from './liveTipLoader'
+import type { PaintedSpan } from './paintPassages'
+import { READ_BODY_ID } from './readIds'
+import type { IslandArticle } from './readModel'
+import { TipBar, type SentTip } from './TipBar'
+import type { TipFirstPaint } from './tipFirstPaint'
+import { useBarLine } from './useBarLine'
+import { useHeldTip } from './useHeldTip'
+
+/**
+ * The lines (choosing, marks, the tick, anchors, the place, resumed
+ * intents): loaded after the page is interactive, never before the text.
+ */
+const LineEngine = lazyPart(() =>
+  import('./LineEngine').then((module) => module.LineEngine)
+).Part
+
+const body = () => document.getElementById(READ_BODY_ID)
+
+/** Share beside Keep, kept out of the page's first load: loaded once the
+ * article page is idle, or when a line is first chosen. The writer page's
+ * dock (no lines) never loads it. */
+const ShareLinePart = lazyPart(() =>
+  import('./ShareLineButton').then((module) => module.ShareLineButton)
+)
+
+/**
+ * Everything on the article that needs a script, attached beside the
+ * server text: the tip bar and the receipt, the kept lines, and a quiet
+ * note if the article changed since the page was rendered. The lines
+ * themselves (`LineEngine`) load after the page is interactive.
+ */
+export function ReaderIsland({
+  article,
+  tip,
+  lines = true,
+  note,
+  landing,
+  newcomerKit,
+}: {
+  article: IslandArticle
+  /** The tip bar's first paint, from the server. */
+  tip: TipFirstPaint
+  /** False on a page without the article's text (the writer page): no
+   * lines to choose, keep or mark, so the bar tips the whole article. */
+  lines?: boolean
+  /** One fine line under the tip bar's row. */
+  note?: ReactNode
+  /** A shared line's page: the line to choose once the lines load, or
+   * null to open at the top with nothing chosen. */
+  landing?: SharedLine | null
+  /** A newcomer's first tip for the tip bar: the article view passes it;
+   * no other page imports it. */
+  newcomerKit?: { useBar: UseFirstTipBar } | null
+}) {
+  // Lines tipped on this visit, marked from the press, and the reader's
+  // earlier tips on this article, from the money layer's read.
+  const [tippedHere, setTipped] = useState<PaintedSpan[]>([])
+  const tippedBefore = useTippedLines(article.id)
+  const signedIn = useBalanceReading().auth === 'signed-in'
+  // The reader's kept lines, read live; a failed read keeps none marked.
+  const [keptOnServer, setKeptOnServer] = useState<KeptLine[] | undefined>()
+  const [kept, setKept] = useState<
+    (PaintedSpan & { id: Id<'highlights'>; text: string })[]
+  >([])
+  // Kept lines come back from the server on every open; a Keep or a
+  // removal here shows at once and is confirmed when the server answers.
+  useEffect(() => {
+    if (keptOnServer) setKept(keptOnServer)
+  }, [keptOnServer])
+
+  // The chosen line, as the engine reports it.
+  const [passage, setPassage] = useState<ChosenLine | null>(null)
+  // The bar's target: the chosen line, or the line a tip is in flight for.
+  const { barLine, onHoldLine } = useBarLine(passage)
+  // Share is there by the time a reader chooses a line.
+  useEffect(() => (lines ? preloadWhenIdle(ShareLinePart) : undefined), [lines])
+  const engine = useRef<LineEngineApi>(null)
+  const clear = useCallback(() => engine.current?.clear(), [])
+  const holdBand = useCallback(
+    (span: PaintedSpan, options?: { ms?: number }) =>
+      engine.current?.holdBand(span, options) ?? null,
+    []
+  )
+  // While a tip is held, queued or sending, no line can be chosen or let go.
+  const [locked, setLocked] = useState(false)
+  // Keep is a toggle: its pressed state confirms; only failures are said.
+  const actions = usePassageActions({ quiet: true })
+
+  // The text never waits for this: a note only if the article moved on.
+  // A failed read is `unknown`: the text stays, tipping closes.
+  const [status, setStatus] = useState<ArticleViewStatus>('server')
+  const serverVersion = useMemo(
+    () => ({ _id: article.id, ...article.version }),
+    [article.id, article.version]
+  )
+  const statusUnknown = useCallback(() => setStatus('unknown'), [])
+  const keptUnread = useCallback(() => setKeptOnServer(undefined), [])
+  const said = useRef(false)
+  useEffect(() => {
+    // Away from the article (the writer page), its edits are not news.
+    if (said.current || status !== 'changed' || !lines) return
+    said.current = true
+    showToast({
+      title: 'This article was updated.',
+      tone: 'info',
+      action: { label: 'Reload', onAction: () => window.location.reload() },
+    })
+  }, [status, lines])
+  // Unpublished or deleted since the page was rendered: its text leaves the
+  // page at once (a cached server copy can be up to a minute old).
+  const gone = status === 'gone'
+  useEffect(() => {
+    if (!gone || !lines) return
+    body()?.replaceChildren()
+    for (const node of document.querySelectorAll<HTMLElement>(
+      '.qt-read__article, .qt-read__next'
+    ))
+      node.hidden = true
+  }, [gone, lines])
+
+  // The tip bar's money layer loads after the page (never in its first
+  // load); until it reports, the bar draws the server's first paint and
+  // takes a press to hand over once it is ready.
+  const [Live, setLive] = useState<ComponentType<LiveTipProps> | null>(null)
+  const [live, setLiveValue] = useState<LiveTipValue | null>(null)
+  const [liveFailed, setLiveFailed] = useState(false)
+  // A new boundary for each load, so Try again draws the code afresh.
+  const [liveRun, setLiveRun] = useState(0)
+  // A tip on its way when the code throws stays "checking" (useHeldTip).
+  const held = useHeldTip(setLiveValue)
+  const onLive = held.onLive
+  const heldPhase = held.phase
+  const liveThrew = useCallback(() => {
+    held.threw()
+    setLiveValue(null)
+    setLive(null)
+    setLiveFailed(true)
+  }, [held])
+  const loadLive = useCallback(() => {
+    setLiveFailed(false)
+    setLiveRun((run) => run + 1)
+    loadLiveTip().then(
+      (module) => setLive(() => module.LiveTip),
+      () => setLiveFailed(true)
+    )
+  }, [])
+  useEffect(() => {
+    if (tip.control) loadLive()
+  }, [tip.control, loadLive])
+
+  const [arrivalArmed, setArrivalArmed] = useState(false)
+  const arrivalDone = useCallback(() => setArrivalArmed(false), [])
+  const [resumeCeiling, setResumeCeiling] = useState<number | null>(null)
+
+  const onSent = useCallback(
+    (sent: SentTip) => {
+      const span = sent.passage
+      if (span) {
+        setTipped((list) => [
+          ...list,
+          { startOffset: span.startOffset, endOffset: span.endOffset },
+        ])
+        requestAnimationFrame(() => engine.current?.keepInView(span))
+      }
+      clear()
+    },
+    [clear]
+  )
+
+  // Keep is a toggle on the chosen line (KeepButton). A kept line keeps
+  // its highlight id, so letting it go removes that highlight.
+  const [keepPending, setKeepPending] = useState(false)
+  // Kept only where the kept text is the chosen line's: after an edit, a
+  // kept row at these offsets may name another sentence.
+  const keptHere = passage
+    ? kept.find(
+        (k) =>
+          k.startOffset === passage.startOffset &&
+          k.endOffset === passage.endOffset &&
+          k.text === passage.text
+      )
+    : undefined
+  const keepLine = useCallback(
+    async (line: ChosenLine) => {
+      const id = await actions.keep(article.id, line)
+      if (id !== null)
+        setKept((list) => [
+          ...list,
+          {
+            startOffset: line.startOffset,
+            endOffset: line.endOffset,
+            text: line.text,
+            id,
+          },
+        ])
+    },
+    [actions, article.id]
+  )
+  const onKeepChange = useCallback(
+    async (next: boolean) => {
+      setKeepPending(true)
+      try {
+        if (next && passage) await keepLine(passage)
+        else if (!next && keptHere) {
+          if (await actions.remove(keptHere.id))
+            setKept((list) => list.filter((k) => k !== keptHere))
+        }
+      } finally {
+        setKeepPending(false)
+      }
+    },
+    [actions, keepLine, keptHere, passage]
+  )
+  // A keep resumed after sign-in: kept for the line the engine chose again.
+  const onResumedKeep = useCallback(
+    (line: ChosenLine) => {
+      setKeepPending(true)
+      void keepLine(line).finally(() => setKeepPending(false))
+    },
+    [keepLine]
+  )
+
+  // Gone from the writer page's dock: no bar, and no message about an
+  // article the reader is not on.
+  if (gone && !lines) return null
+  if (gone)
+    return (
+      <EmptyState
+        title="This article is not here"
+        body="It may have been unpublished or moved."
+        action={
+          <Button variant="primary" href="/">
+            Go to Today
+          </Button>
+        }
+      />
+    )
+
+  const liveReads = (
+    <>
+      <LiveBoundary onError={statusUnknown}>
+        <ArticleViewRead
+          username={article.writer.username}
+          slug={article.slug}
+          server={serverVersion}
+          onStatus={setStatus}
+        />
+      </LiveBoundary>
+      <LiveBoundary onError={keptUnread}>
+        <KeptLinesRead
+          articleId={article.id}
+          signedIn={signedIn && lines}
+          onLines={setKeptOnServer}
+        />
+      </LiveBoundary>
+    </>
+  )
+
+  return (
+    <>
+      {liveReads}
+      {lines ? (
+        <LineEngine
+          article={article}
+          locked={locked}
+          kept={kept}
+          keptOnServer={keptOnServer}
+          tippedHere={tippedHere}
+          tippedBefore={tippedBefore.lines}
+          onPassage={setPassage}
+          onKeep={onResumedKeep}
+          onResumeCeiling={setResumeCeiling}
+          onArrival={setArrivalArmed}
+          landing={landing}
+          api={engine}
+        />
+      ) : null}
+      {/* An id that is not a document id gets no tip control. */}
+      {tip.control && Live ? (
+        <LiveBoundary key={liveRun} onError={liveThrew}>
+          <Live article={article} passage={barLine} onLive={onLive} />
+        </LiveBoundary>
+      ) : null}
+      {tip.control ? (
+        <TipBar
+          article={article}
+          firstPaint={tip}
+          live={live}
+          liveFailed={liveFailed}
+          heldPhase={heldPhase}
+          onRetryLive={loadLive}
+          passage={barLine}
+          selectionMatches={(line, press) =>
+            engine.current?.selectionMatches(line, press) ?? true
+          }
+          kept={Boolean(keptHere)}
+          keepPending={keepPending}
+          onKeepChange={(next) => void onKeepChange(next)}
+          onLockChange={setLocked}
+          onHoldLine={onHoldLine}
+          onSent={onSent}
+          arrivalArmed={arrivalArmed}
+          onArrivalDone={arrivalDone}
+          resumeCeiling={resumeCeiling}
+          holdBand={holdBand}
+          note={note}
+          lineAction={
+            lines && barLine ? (
+              <ShareLinePart.Part article={article} line={barLine} />
+            ) : undefined
+          }
+          away={!lines}
+          newcomerKit={newcomerKit}
+          closed={status === 'unknown'}
+        />
+      ) : null}
+    </>
+  )
+}

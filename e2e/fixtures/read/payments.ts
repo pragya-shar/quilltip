@@ -1,0 +1,474 @@
+// The money layer for the read suite: the layer's own types and fake
+// (lib/payments/fake.ts) for every view, with the behaviour the suite
+// checks on top: a tap sends once; "Sent" only after the fixture server
+// accepted; a tip not yet answered is kept in an outbox and resent
+// unchanged after a reload, and the server accepts a request id once; the
+// connection is the browser's, and the control comes back with it (as the
+// layer resets on `online`). The writer's page uses it too.
+//
+// `?pay=` picks a scenario (`device`: a balance, and this device not set up
+// to tip from it). `needs-funds` and `no-price` are blocked before
+// any press, as the layer answers (`blocked: 'balance' | 'price'`, no
+// amount). `not-tippable` answers that the article is not registered.
+import { useSyncExternalStore } from 'react'
+import { fakePayments } from '../../../lib/payments/fake'
+import { convertedMoney, money } from '../../../lib/payments/money'
+import { paymentsStore } from '../../../lib/payments/store'
+import { targetKey } from '../../../lib/payments/target'
+import type {
+  BalanceView,
+  Money,
+  OwnTipsView,
+  PaymentsRuntime,
+  TipController,
+  TipPhase,
+  TipTarget,
+  UnavailableReason,
+} from '../../../lib/payments/types'
+import type { BalanceReading } from '../../../shell/balance'
+import type {
+  TipController as HoldingController,
+  TipPhase as HoldingPhase,
+} from '../../../hooks/read/payments'
+
+export type Scenario =
+  | 'ready'
+  | 'signed-out'
+  | 'no-balance'
+  | 'unavailable'
+  | 'failed'
+  /** A refusal no retry can change (the signer's stop: wrong Tab). */
+  | 'failed-final'
+  /** Tips from the balance paused on this device (the price moved). */
+  | 'price-paused'
+  /** The price pause met only at a press: the signer's stop for it. */
+  | 'price-at-press'
+  | 'failed-unknown'
+  /** An answer that is late: after 6 s of Sending, the money layer checks
+   * the tip ('checking') until the answer comes. */
+  | 'late'
+  /** A press holds the tip before it is sent, until Cancel. */
+  | 'hold'
+  /** Sent, and no answer says whether the tip went through. */
+  | 'unconfirmed'
+  /** An accepted tip whose "Sent" stays: the bar's return to idle is off. */
+  | 'sent-stays'
+  | 'needs-funds'
+  | 'no-price'
+  | 'own-article'
+  | 'not-tippable'
+  | 'loading'
+  | 'device'
+  /** Tips paused: the backend's state is too old to accept a tip. */
+  | 'paused'
+  /** A balance, on a browser whose key storage cannot open. */
+  | 'no-key'
+
+const params = new URLSearchParams(location.search)
+export const scenario = (params.get('pay') ?? 'ready') as Scenario
+const run = params.get('run') ?? 'default'
+const OUTBOX = `read-fixture:outbox:${run}`
+
+/**
+ * The layer's base views: its signed-out offers (`offer=low`, today's cap
+ * of about 64¢: 10¢, 25¢, 50¢; `offer=high`: $1 and up), loading and
+ * unavailable; otherwise ready.
+ */
+const base = fakePayments(
+  scenario === 'signed-out'
+    ? params.get('offer') === 'high'
+      ? 'signed-out-dollar'
+      : 'signed-out'
+    : scenario === 'loading'
+      ? 'loading'
+      : scenario === 'unavailable'
+        ? 'unavailable'
+        : 'ready'
+)
+
+type Sent = { requestId: string; cents: number; target: TipTarget }
+
+let state = {
+  cents: 100,
+  // Short of the $1 default when blocked on the balance.
+  available: scenario === 'needs-funds' ? 40 : 1840,
+  online: navigator.onLine,
+  phase: { phase: 'idle' } as HoldingPhase,
+  /** `device`: quick tips were set up here (the quick-tips stand-in). */
+  setUp: false,
+  /** `failed-final`: the target whose controller holds the refusal; the
+   * engine keeps one controller per target, so every other is idle. */
+  finalFor: null as string | null,
+}
+const listeners = new Set<() => void>()
+const emit = () => listeners.forEach((listener) => listener())
+const set = (next: Partial<typeof state>) => {
+  state = { ...state, ...next }
+  emit()
+}
+/** The quick-tips stand-in finished: this device can tip now. */
+export const setUpQuickTipsHere = () => set({ setUp: true })
+const subscribe = (listener: () => void) => {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+// The connection is the browser's. Back online, an offline tip control
+// returns to idle, as the layer's controller does.
+window.addEventListener('offline', () => set({ online: false }))
+window.addEventListener('online', () =>
+  set({
+    online: true,
+    ...(state.phase.phase === 'offline'
+      ? { phase: { phase: 'idle' } as TipPhase }
+      : {}),
+  })
+)
+
+function readOutbox(): Sent[] {
+  try {
+    return JSON.parse(localStorage.getItem(OUTBOX) ?? '[]') as Sent[]
+  } catch {
+    return []
+  }
+}
+function writeOutbox(entries: Sent[]) {
+  localStorage.setItem(OUTBOX, JSON.stringify(entries))
+  publishPending()
+}
+/** The store's list of this reader's tips with no answer yet, per article,
+ * as the engine publishes it from its outbox: one entry per tip. */
+function publishPending() {
+  const pending: Record<string, string[][]> = {}
+  for (const entry of readOutbox()) {
+    const article = (entry.target as { articleId: string }).articleId
+    ;(pending[article] ??= []).push([entry.requestId])
+  }
+  if (JSON.stringify(paymentsStore.get().pending) !== JSON.stringify(pending))
+    paymentsStore.set({ pending })
+}
+// Kept as the engine keeps it: a change elsewhere (a session read, say)
+// that clears the list is followed by the outbox's own again.
+paymentsStore.subscribe(publishPending)
+publishPending()
+
+async function post(entry: Sent): Promise<boolean> {
+  const response = await fetch(`/api/tips?run=${run}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(entry),
+  })
+  return response.ok
+}
+
+/** Sends what a reload interrupted, unchanged; the server dedupes. */
+async function flushOutbox() {
+  for (const entry of readOutbox()) {
+    // Removed once the server answered, whatever it said.
+    if (
+      await post(entry).then(
+        () => true,
+        () => false
+      )
+    )
+      writeOutbox(readOutbox().filter((e) => e.requestId !== entry.requestId))
+  }
+}
+void flushOutbox()
+
+const AMOUNTS = [100, 200, 300, 500, 1000].map(money)
+const LIMITS = {
+  perTip: money(1000),
+  dailyLeft: money(5000),
+  minTip: money(10),
+  defaultTip: money(100),
+}
+
+function unavailable(): UnavailableReason | null {
+  switch (scenario) {
+    case 'signed-out':
+      return 'signed-out'
+    case 'no-balance':
+      return 'no-balance'
+    case 'unavailable':
+      return 'not-loaded'
+    case 'own-article':
+      return 'own-article'
+    case 'device':
+      return state.setUp ? null : 'device'
+    case 'paused':
+      return 'settlement-off'
+    case 'price-paused':
+      return 'price-paused'
+    case 'no-key':
+      return 'device'
+    case 'not-tippable':
+      return 'not-tippable'
+    default:
+      return null
+  }
+}
+
+const blocked: TipController['blocked'] =
+  scenario === 'needs-funds'
+    ? 'balance'
+    : scenario === 'no-price'
+      ? 'price'
+      : null
+/** No amount fits: loading, signed out, unavailable or blocked. */
+// No balance: the layer has no amounts and no limits to offer, as live.
+const noAmount =
+  blocked !== null ||
+  scenario === 'no-balance' ||
+  scenario === 'loading' ||
+  scenario === 'signed-out' ||
+  scenario === 'unavailable'
+
+async function tip(target: TipTarget) {
+  if (state.phase.phase === 'sending' || noAmount) return
+  const amount = money(state.cents)
+  if (!state.online) return set({ phase: { phase: 'offline', amount } })
+  if (state.cents > state.available)
+    return set({
+      phase: {
+        phase: 'needs-funds',
+        amount,
+        available: convertedMoney(state.available),
+      },
+    })
+  if (scenario === 'hold') return set({ phase: { phase: 'holding', amount } })
+  const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const entry: Sent = { requestId, cents: state.cents, target }
+  writeOutbox([...readOutbox(), entry])
+  set({ phase: { phase: 'sending', requestId, amount } })
+  // A late answer: the money layer checks the tip while it waits.
+  const late =
+    scenario === 'late'
+      ? setTimeout(() => {
+          if (state.phase.phase === 'sending')
+            set({ phase: { phase: 'checking', requestId, amount } })
+        }, 6000)
+      : undefined
+  let ok: boolean
+  try {
+    // A refusal comes back from the server too: one round trip (held by
+    // `/api/hold` like an answer), so "Sending" shows first, as it does.
+    ok =
+      scenario === 'failed' ||
+      scenario === 'failed-final' ||
+      scenario === 'price-at-press' ||
+      scenario === 'failed-unknown' ||
+      scenario === 'unconfirmed'
+        ? await fetch(`/api/wait?run=${run}`).then(() => false)
+        : await post(entry)
+  } catch {
+    // No answer (a reload, a lost connection): the outcome is unknown, so
+    // the tip stays in the outbox and stays "Sending".
+    return
+  } finally {
+    clearTimeout(late)
+  }
+  writeOutbox(readOutbox().filter((e) => e.requestId !== requestId))
+  // `failed`: a confirmed refusal (nothing was charged). `failed-unknown`:
+  // a code the table has no row for, which proves nothing either way.
+  // `failed-final`: a refusal no retry can change, as the engine marks it.
+  if (!ok)
+    return set({
+      finalFor: scenario === 'failed-final' ? targetKey(target) : null,
+      phase:
+        scenario === 'unconfirmed'
+          ? { phase: 'unconfirmed', amount, requestId }
+          : scenario === 'price-at-press'
+            ? { phase: 'failed', code: 'STOPPED_price_out_of_bounds', amount }
+            : scenario === 'failed-final'
+              ? {
+                  phase: 'failed',
+                  code: 'STOPPED_wrong_tab',
+                  amount,
+                  final: 'mismatch',
+                }
+              : {
+                  phase: 'failed',
+                  code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'FIXTURE',
+                  amount,
+                },
+    })
+  set({
+    available: state.available - entry.cents,
+    phase: { phase: 'sent', requestId, amount },
+  })
+}
+
+function controller(target: TipTarget): TipController {
+  const shown: HoldingController = {
+    // As the engine's: the target this controller sends for.
+    target,
+    state:
+      state.finalFor !== null && state.finalFor !== targetKey(target)
+        ? { phase: 'idle' }
+        : state.phase,
+    amount: noAmount ? null : money(state.cents),
+    blocked,
+    amounts: noAmount ? [] : AMOUNTS,
+    setAmount: (cents) => set({ cents }),
+    tip: () => tip(target),
+    reset: () => {
+      if (scenario === 'sent-stays' && state.phase.phase === 'sent') return
+      set({ phase: { phase: 'idle' }, finalFor: null })
+    },
+    ready: scenario !== 'loading',
+    warming: false,
+    queued: false,
+    missed: false,
+    unavailable: unavailable(),
+    // Always present: the layer's public offer while signed out, else null.
+    signedOut: scenario === 'signed-out' ? base.tip.signedOut : null,
+    hold:
+      state.phase.phase === 'holding'
+        ? {
+            projected: {
+              before: convertedMoney(state.available),
+              after: convertedMoney(state.available - state.cents),
+            },
+            onCancel: () => set({ phase: { phase: 'idle' } }),
+            onAddOne: () => {},
+          }
+        : null,
+  }
+  // The layer's type has no hold yet (hooks/read/payments.ts).
+  return shown as TipController
+}
+
+/** The device as the layer reads it: `device` is not set up (`?key=` picks
+ * why: `none` by default); `no-key` cannot open key storage. */
+function deviceOf(): Partial<
+  Pick<BalanceView, 'device' | 'deviceReady' | 'deviceKind'>
+> {
+  if (scenario === 'no-key')
+    return {
+      device: 'unavailable',
+      deviceReady: false,
+      deviceKind: 'storage-unavailable',
+      // `?cause=no-lock`: the layer's reason (a newer field of the view).
+      ...((params.get('cause') === 'no-lock'
+        ? { deviceCause: 'no-lock' }
+        : {}) as object),
+    }
+  if (scenario === 'device')
+    return {
+      device: 'needs-setup',
+      deviceReady: false,
+      deviceKind: (params.get('key') ?? 'none') as BalanceView['deviceKind'],
+    }
+  return {}
+}
+
+/** `holds=practice`: only practice money: all of it tipped, or (with
+ * `pay=needs-funds`) a few cents of it left. `practiceKey=none`: this phone
+ * holds no live key for it; `practiceLeft=<cents>`: what is left of it. */
+const holds = params.get('holds') === 'practice' ? 'practice' : null
+const practiceLeft = params.get('practiceLeft')
+const practiceOf = (left: Money = money(0)): Partial<BalanceView> =>
+  holds
+    ? {
+        holds,
+        practiceLeft:
+          practiceLeft === null ? left : money(Number(practiceLeft)),
+        practice: {
+          started: true,
+          keyHere: params.get('practiceKey') !== 'none',
+          grantsOn: true,
+          grantWaiting: false,
+        },
+      }
+    : {}
+
+function balanceView(s: typeof state): BalanceView {
+  if (scenario === 'signed-out' || scenario === 'loading') return base.balance
+  if (scenario === 'unavailable') return base.balance
+  if (scenario === 'no-balance')
+    return {
+      ...base.balance,
+      status: 'none',
+      available: money(0),
+      amounts: [],
+      limits: null,
+      ...deviceOf(),
+      ...practiceOf(),
+    }
+  return {
+    ...base.balance,
+    ...deviceOf(),
+    available: scenario === 'no-price' ? null : convertedMoney(s.available),
+    ...practiceOf(convertedMoney(s.available)),
+    price: scenario === 'no-price' ? null : base.balance.price,
+    noAmountReason:
+      scenario === 'no-price'
+        ? 'price'
+        : scenario === 'needs-funds'
+          ? 'balance'
+          : null,
+    limits: LIMITS,
+    amounts: noAmount ? [] : AMOUNTS,
+    online: s.online,
+  }
+}
+
+let cached: { key: unknown; target: TipTarget; value: TipController } | null =
+  null
+let cachedBalance: { key: unknown; value: BalanceView } | null = null
+
+/** The reader's own tips on an article: none here, so a tipped line is
+ * marked on the visit it was tipped. */
+const NO_OWN_TIPS: OwnTipsView = { status: 'ready', tips: [], complete: true }
+
+/** The layer's runtime (`PaymentsRuntime`), for `PaymentsRuntimeContext`. */
+export const fakeRuntime: PaymentsRuntime = {
+  useOwnTips: () => NO_OWN_TIPS,
+  useActivity: (role) =>
+    role === 'reader' ? base.readerActivity : base.writerActivity,
+  useEarnings: () => base.earnings,
+  useBalance() {
+    const s = useSyncExternalStore(subscribe, () => state)
+    if (cachedBalance?.key !== s)
+      cachedBalance = { key: s, value: balanceView(s) }
+    return cachedBalance.value
+  },
+  useTip(target) {
+    const s = useSyncExternalStore(subscribe, () => state)
+    if (!cached || cached.key !== s || cached.target !== target)
+      cached = { key: s, target, value: controller(target) }
+    return cached.value
+  },
+}
+
+/**
+ * When the session answers: at once, or after `?auth=delay-<ms>` (the
+ * reading is `loading` until then, as before Convex auth answers).
+ */
+const authDelay = Number(
+  /^delay-(\d+)$/.exec(params.get('auth') ?? '')?.[1] ?? 0
+)
+let authAnswered = authDelay === 0
+if (!authAnswered)
+  setTimeout(() => {
+    authAnswered = true
+    emit()
+  }, authDelay)
+
+/** The shell's balance item reads this. */
+export function useFakeBalanceReading(): BalanceReading {
+  const s = useSyncExternalStore(subscribe, () => state)
+  useSyncExternalStore(subscribe, () => authAnswered)
+  if (!authAnswered)
+    return { auth: 'loading', available: null, status: 'loading' }
+  if (scenario === 'signed-out')
+    return { auth: 'signed-out', available: null, status: 'unavailable' }
+  if (scenario === 'unavailable' || scenario === 'no-price')
+    return { auth: 'signed-in', available: null, status: 'unavailable' }
+  return {
+    auth: 'signed-in',
+    available: convertedMoney(s.available),
+    status: 'ready',
+  }
+}

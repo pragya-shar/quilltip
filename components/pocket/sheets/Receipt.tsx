@@ -1,0 +1,226 @@
+'use client'
+
+import { useMemo, useState } from 'react'
+import '../pocket.css'
+import { Button } from '@/system/components/Button'
+import { MoneyFigure } from '@/system/components/MoneyFigure'
+import { TestnetNote } from '@/system/components/TestnetNote'
+import { TextLink } from '@/system/components/TextLink'
+import { sheetStack } from '@/shell/sheetStack'
+import type { SheetBodyProps } from '@/shell/sheets/types'
+import { usePocketSource } from '@/lib/pocket/source'
+import type { ActivityItem } from '@/lib/pocket/types'
+import {
+  KEPT_TITLE,
+  recordHref,
+  rowWords,
+  SHORT_WHEN_PAID,
+  whenLong,
+} from '../copy'
+import { ReceiptFact as Fact } from '../ReceiptFact'
+import { rowAmount } from '../rowAmount'
+import { paymentsStore } from '@/lib/payments/store'
+import { NO_THANKS, thankedBy } from '@/lib/payments/thanks'
+import { tipCounts } from '@/lib/payments/tipCounts'
+import { SupporterLine } from '@/components/payments/SupporterLine'
+import { ThankedYou } from '@/components/payments/ThankedYou'
+import { ThanksNews } from '@/components/thanks/ThanksNews'
+import { ThankAction } from '../ThankAction'
+import { AddMoneyLink } from '../money/AddMoneyLink'
+import {
+  ADD_MONEY_LATER,
+  addMoneyWay,
+  PRACTICE_ON_ITS_WAY,
+} from '@/lib/pocket/addMoneyWay'
+
+export type ReceiptProps = { item: ActivityItem }
+
+/**
+ * One tip's receipt, over the balance (declared in shell/sheets/pocket.ts,
+ * loaded when it first opens). The figure is what the row showed. The
+ * exact share and Quilltip's fee are stated once, below, and only once the
+ * tip is accepted. A tip received never names the reader.
+ */
+export default function ReceiptBody({
+  props,
+  close,
+}: SheetBodyProps<ReceiptProps>) {
+  const source = usePocketSource()
+  const { format } = source
+  const balance = source.useBalance()
+  const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
+  const passkey = usePasskeyAccount()
+  // How this account can add money (`addMoneyWay`): the wallet's page only
+  // for an account a wallet funds.
+  const way = addMoneyWay(balance, passkey)
+  const item = props.item
+  const reader = item.role === 'reader'
+  const words = rowWords(item)
+  // What arrived and what did not, in this side's terms: the tip for the
+  // reader, the share for the writer. Written by the money layer.
+  const paid = reader ? item.paid : item.paidNet
+  const unpaid = reader ? item.unpaid : item.unpaidNet
+  const rest =
+    item.status === 'not-paid' && paid.cents > 0 && unpaid ? unpaid : null
+  // A tip the server has not accepted has no share or fee yet.
+  const accepted = item.status !== 'sending'
+  // Only a reader's tip that counts has a supporter number.
+  const supporterOf = reader && tipCounts(item) ? item.requestId : null
+  const useSupporterNumber = source.useSupporterNumber ?? noSupporterNumber
+  const supporter = useSupporterNumber(supporterOf)
+  const useThanks = source.useThanks ?? noThanks
+  const read = useThanks(tipCounts(item) ? [item.id] : [])
+  const thanks = read.of(item.id)
+  const thanker = reader ? thankedBy(read, item.id) : null
+  // A thanks not known when the receipt opens has one line held for it, for
+  // as long as the receipt is open. The list under it usually knows.
+  const [thanksHeld] = useState(reader && !read.settled)
+  const thankers = useMemo(
+    () => [{ id: item.id, by: thanker, writer: item.counterparty.name }],
+    [item.id, item.counterparty.name, thanker]
+  )
+  const token = item.exact ? (reader ? item.exact.gross : item.exact.net) : null
+  return (
+    <div className="qt-pocket__receipt">
+      <div className="qt-pocket__slip">
+        <MoneyFigure
+          value={rowAmount(item)}
+          size="l"
+          tone={words.status === 'failed' ? 'muted' : 'default'}
+          label={
+            item.kept ? (
+              KEPT_TITLE
+            ) : reader ? (
+              <>
+                to <bdi>{item.counterparty.name}</bdi> for{' '}
+                {item.passage ? 'this line' : 'the article'}
+              </>
+            ) : (
+              `your share of a ${item.amount.display} tip from a reader, for ${item.passage ? 'this line' : 'your article'}`
+            )
+          }
+        />
+        {supporterOf ? <SupporterLine number={supporter} /> : null}
+        {thanksHeld || thanker ? (
+          <p className="qt-pocket__thanker">
+            {thanker ? (
+              <>
+                <ThankedYou writerName={thanks!.writerName} />.
+              </>
+            ) : null}
+          </p>
+        ) : null}
+        {reader ? <ThanksNews tips={thankers} /> : null}
+        {item.passage && !item.kept ? (
+          <blockquote className="qt-pocket__quote">{item.passage}</blockquote>
+        ) : null}
+        <dl className="qt-pocket__facts">
+          <Fact label="Status">
+            {words.status === 'done' && !rest ? 'Final' : words.short}
+          </Fact>
+          {rest ? (
+            <Fact label={reader ? 'Paid so far' : 'Arrived so far'}>
+              {format.money(paid.cents)}{' '}
+              {reader ? 'reached the writer' : 'arrived'};{' '}
+              {format.money(rest.cents)}{' '}
+              {item.reason === 'shortfall'
+                ? 'is waiting'
+                : reader
+                  ? 'is back in your balance'
+                  : 'did not complete'}
+            </Fact>
+          ) : null}
+          {rest ? <Fact label="Tip as sent">{item.amount.display}</Fact> : null}
+          <Fact label="When">{whenLong(item.at)}</Fact>
+          <Fact label={reader ? 'From' : 'To'}>
+            {reader ? 'Your balance' : 'Your earnings'}
+          </Fact>
+          {accepted && words.status !== 'failed' ? (
+            <Fact label={reader ? 'Writer’s share' : 'Your share'}>
+              {item.fee && item.net
+                ? `${format.money(item.net.cents)}, after Quilltip’s ${format.money(item.fee.cents)}`
+                : '97.5%, after Quilltip’s 2.5%'}
+            </Fact>
+          ) : null}
+          {token ? (
+            <Fact label="Exact amount">
+              <span className="qt-pocket__token">{format.token(token)}</span>
+            </Fact>
+          ) : null}
+          {item.txHash ? (
+            <Fact label="Public record">
+              <TextLink href={recordHref(item.txHash)} external>
+                View
+              </TextLink>
+            </Fact>
+          ) : null}
+        </dl>
+      </div>
+      {/* The receipt shows dollars over the screen under it: it says the
+          testnet line itself, once. The exact amount and the public record
+          stay: they are the tip's true record. */}
+      <TestnetNote />
+      {reader && item.waiting && item.requestId ? (
+        // Sent only by this press, once, for the reader it belongs to.
+        <div className="qt-pocket__add">
+          <p className="qt-pocket__fine">{words.long}</p>
+          <Button
+            variant="primary"
+            onClick={() => {
+              paymentsStore.sendWaiting(item.requestId!)
+              close()
+            }}
+          >
+            {`Send ${item.amount.display}`}
+          </Button>
+        </div>
+      ) : reader && words.waitingForBalance && way === 'add' ? (
+        // What to do, with the action beside it.
+        <div className="qt-pocket__add">
+          <p className="qt-pocket__fine">{words.long}</p>
+          <AddMoneyLink>Add testnet money</AddMoneyLink>
+        </div>
+      ) : reader && words.waitingForBalance ? (
+        // An account that cannot add money (or not known yet): what
+        // happened, and no way to add money that would lead nowhere.
+        <p className="qt-pocket__fine">
+          {SHORT_WHEN_PAID}
+          {way === 'later'
+            ? ` ${ADD_MONEY_LATER}`
+            : way === 'on-its-way'
+              ? ` ${PRACTICE_ON_ITS_WAY}`
+              : null}
+        </p>
+      ) : (
+        <p className="qt-pocket__fine">{words.long}</p>
+      )}
+      {item.article.href ? (
+        // Leaving for the article closes this receipt and the balance under
+        // it, so nothing stays open over the next page.
+
+        <p
+          className="qt-pocket__article"
+          onClickCapture={(event) => {
+            if ((event.target as HTMLElement).closest('a')) {
+              close()
+              sheetStack.close('pocket')
+            }
+          }}
+        >
+          {item.article.title}{' '}
+          <TextLink href={item.article.href} variant="standalone">
+            Read more
+          </TextLink>
+        </p>
+      ) : null}
+      {reader ? null : <ThankAction item={item} thanks={thanks} block />}
+    </div>
+  )
+}
+
+/** A source that does not say: a wallet account. */
+const walletAccount = () => false
+/** A source with no supporter numbers. */
+const noSupporterNumber = () => null
+/** A source that reads no thanks. */
+const noThanks = () => NO_THANKS

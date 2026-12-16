@@ -1,7 +1,7 @@
 // @vitest-environment node
 /**
  * Page kinds for every page in app/: a page with a fixed path is never
- * counted as an article, so a new two-segment page (like /settings/profile)
+ * counted as an article, so a new two-segment page (like /ops/chain)
  * needs its first segment in the reserved list.
  */
 import { readdirSync, statSync } from 'fs'
@@ -30,7 +30,7 @@ function pages(dir = APP, segments: string[] = []): string[][] {
 test('the app has the pages this test expects', () => {
   const paths = pages().map((segments) => `/${segments.join('/')}`)
   expect(paths).toContain('/[username]/[slug]')
-  expect(paths).toContain('/settings/profile')
+  expect(paths).toContain('/ops/chain')
 })
 
 test('every page with a fixed first segment is not an article', () => {

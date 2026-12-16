@@ -1,0 +1,737 @@
+/**
+ * A passkey account, end to end, against a local Convex backend with real
+ * Convex Auth (`bun run test:e2e:auth`, scripts/auth-e2e/run.ts). The
+ * authenticator is virtual: Chrome DevTools' in Chromium, Playwright's
+ * `credentials` in WebKit. Neither shows the platform's own sheet, so the
+ * system prompts themselves are checked on a phone, not here.
+ *
+ * WebAuthn needs a relying party name, so the pages are opened on
+ * `localhost` (an IP address cannot be one).
+ */
+import { randomBytes } from 'crypto'
+import { expect, type BrowserContext, type Page } from '@playwright/test'
+import { test } from './auth/test'
+import { ConvexHttpClient } from 'convex/browser'
+import { api } from '../convex/_generated/api'
+
+const CONVEX_URL = process.env.AUTH_E2E_CONVEX_URL
+
+test.skip(!CONVEX_URL, 'Needs the local backend: bun run test:e2e:auth')
+
+/** The suite's base URL with `localhost` for its host. */
+function onLocalhost(path: string): string {
+  const base = new URL(test.info().project.use.baseURL ?? 'http://127.0.0.1')
+  base.hostname = 'localhost'
+  return new URL(path, base).toString()
+}
+
+type Authenticator = {
+  credentialIds(): Promise<string[]>
+  /** Every credential with its private key (a synced passkey). */
+  exportAll(): Promise<unknown[]>
+  importAll(credentials: unknown[]): Promise<void>
+  /** The next ceremony fails (the person cancels the system sheet). */
+  refuseNext(): Promise<void>
+}
+
+async function cdpAuthenticator(
+  context: BrowserContext,
+  page: Page
+): Promise<Authenticator> {
+  const cdp = await context.newCDPSession(page)
+  await cdp.send('WebAuthn.enable')
+  const { authenticatorId } = await cdp.send(
+    'WebAuthn.addVirtualAuthenticator',
+    {
+      options: {
+        protocol: 'ctap2',
+        transport: 'internal',
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    }
+  )
+  const list = async () =>
+    (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials
+  return {
+    async credentialIds() {
+      return (await list()).map((c) =>
+        Buffer.from(c.credentialId, 'base64').toString('base64url')
+      )
+    },
+    exportAll: list,
+    async importAll(credentials) {
+      for (const credential of credentials) {
+        await cdp.send('WebAuthn.addCredential', {
+          authenticatorId,
+          credential: credential as never,
+        })
+      }
+    },
+    async refuseNext() {
+      await cdp.send('WebAuthn.setUserVerified', {
+        authenticatorId,
+        isUserVerified: false,
+      })
+    },
+  }
+}
+
+async function playwrightAuthenticator(
+  context: BrowserContext
+): Promise<Authenticator> {
+  await context.credentials.install()
+  return {
+    async credentialIds() {
+      return (await context.credentials.get()).map((c) => c.id)
+    },
+    exportAll: () => context.credentials.get(),
+    async importAll(credentials) {
+      for (const c of credentials as Awaited<
+        ReturnType<BrowserContext['credentials']['get']>
+      >) {
+        await context.credentials.create(c.rpId, {
+          id: c.id,
+          userHandle: c.userHandle,
+          privateKey: c.privateKey,
+          publicKey: c.publicKey,
+          signCount: c.signCount,
+        })
+      }
+    },
+    async refuseNext() {
+      // No verification switch here: with no credential to use, the page
+      // meets the same NotAllowedError as a dismissed sheet.
+      for (const c of await context.credentials.get()) {
+        await context.credentials.delete(c.id)
+      }
+    },
+  }
+}
+
+function authenticatorFor(
+  browserName: string,
+  context: BrowserContext,
+  page: Page
+) {
+  return browserName === 'chromium'
+    ? cdpAuthenticator(context, page)
+    : playwrightAuthenticator(context)
+}
+
+/** The session token Convex Auth keeps for this page. */
+async function tokenOf(page: Page): Promise<string> {
+  const token = await page.evaluate(() => {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)!
+      if (key.startsWith('__convexAuthJWT')) return localStorage.getItem(key)
+    }
+    return null
+  })
+  expect(token, 'a session token after sign-in').toBeTruthy()
+  return token!
+}
+
+async function myPasskey(page: Page) {
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  client.setAuth(await tokenOf(page))
+  return client.query(api.passkeys.myPasskey, {})
+}
+
+async function openSignIn(page: Page, mode: 'create' | 'sign-in') {
+  await page.goto(
+    onLocalhost(
+      `/signin?returnTo=${encodeURIComponent('/terms')}${mode === 'create' ? '&mode=create' : ''}`
+    )
+  )
+  await expect(page.getByLabel('Email')).toBeVisible()
+  // The passkey code and its challenge load once the page is signed out;
+  // the button is busy until then. A ready press opens the sheet at once.
+  await page.waitForLoadState('networkidle')
+  const button = page.getByRole('button', { name: 'Sign in with a passkey' })
+  if (mode === 'sign-in') {
+    await expect(button).not.toHaveAttribute('data-loading')
+  }
+  return button
+}
+
+/**
+ * Creates a passkey account the way the newcomer's start sheet does: a
+ * registration challenge, `navigator.credentials.create` on the page (the
+ * virtual authenticator answers), then Convex Auth's `signIn('passkey')`
+ * with flow `register`. Returns the new session's token.
+ */
+async function createAccountOnPage(page: Page): Promise<string> {
+  await page.goto(onLocalhost('/terms'))
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  const begun = await client.mutation(api.passkeys.beginRegistration, {
+    origin: new URL(page.url()).origin,
+  })
+  const response = await page.evaluate(async (options) => {
+    const bytes = (s: string) =>
+      Uint8Array.from(
+        atob(
+          s.replace(/-/g, '+').replace(/_/g, '/') +
+            '==='.slice((s.length + 3) % 4)
+        ),
+        (c) => c.charCodeAt(0)
+      )
+    const text = (b: ArrayBuffer) =>
+      btoa(String.fromCharCode(...new Uint8Array(b)))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')
+    const credential = (await navigator.credentials.create({
+      publicKey: {
+        ...options,
+        challenge: bytes(options.challenge),
+        user: { ...options.user, id: bytes(options.user.id) },
+        excludeCredentials: [],
+      },
+    })) as PublicKeyCredential
+    const r = credential.response as AuthenticatorAttestationResponse
+    return {
+      id: credential.id,
+      rawId: text(credential.rawId),
+      type: credential.type,
+      clientExtensionResults: {},
+      response: {
+        clientDataJSON: text(r.clientDataJSON),
+        attestationObject: text(r.attestationObject),
+        transports: r.getTransports?.() ?? [],
+      },
+    }
+  }, begun.options)
+  const result = (await client.action(api.auth.signIn, {
+    provider: 'passkey',
+    params: {
+      flow: 'register',
+      challengeId: begun.challengeId,
+      response: JSON.stringify(response),
+    },
+  })) as { tokens?: { token: string } | null }
+  expect(result.tokens?.token, 'a session for the new account').toBeTruthy()
+  return result.tokens!.token
+}
+
+async function userIdWith(token: string) {
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  client.setAuth(token)
+  return (await client.query(api.users.getCurrentUser, {}))?._id ?? null
+}
+
+/** Who this page is signed in as. */
+async function userIdOn(page: Page) {
+  return userIdWith(await tokenOf(page))
+}
+
+/**
+ * Playwright's WebKit on Linux has no WebAuthn: it defines
+ * `PublicKeyCredential` as a plain object, not a constructor. The page then
+ * offers the email form alone (`lib/passkey/support.ts`), and the WebAuthn
+ * library would refuse to start. So on Linux, WebKit checks that fallback,
+ * and CI runs these passkey tests in WebKit on macOS, which has WebAuthn
+ * (job "Playwright (local auth, WebKit passkeys)").
+ */
+function noWebAuthnHere(browserName: string): boolean {
+  return browserName === 'webkit' && process.platform === 'linux'
+}
+/**
+ * Counts the page's requests for a passkey challenge (`beginSignIn` or
+ * `beginRegistration`, posted over plain HTTP by lib/passkey/flow.ts).
+ */
+function countChallengeRequests(page: Page): () => number {
+  let count = 0
+  page.on('request', (request) => {
+    if (/passkeys:begin(SignIn|Registration)/.test(request.postData() ?? ''))
+      count += 1
+  })
+  return () => count
+}
+
+const NO_WEBAUTHN =
+  "Playwright's WebKit on Linux has no WebAuthn; CI runs this in WebKit on macOS"
+
+test.describe('passkey account', () => {
+  test.use({ viewport: { width: 390, height: 844 } })
+
+  test('an account made with one passkey signs in with it here and on another device', async ({
+    browser,
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    const auth = await authenticatorFor(browserName, context, page)
+    const token = await createAccountOnPage(page)
+    const ids = await auth.credentialIds()
+    expect(ids, 'exactly one passkey made').toHaveLength(1)
+    const account = await userIdWith(token)
+    expect(account, 'the new account').toBeTruthy()
+    // The address itself is shown only once its deploy is confirmed (the
+    // unit tests cover the salt and the address).
+
+    // This device, through the form.
+    const here = await openSignIn(page, 'sign-in')
+    await here.click()
+    await page.waitForURL(/\/terms$/, { timeout: 20_000 })
+    expect(await userIdOn(page)).toBe(account)
+    expect((await myPasskey(page))?.account).not.toBeNull()
+
+    // Another device with the same (synced) passkey.
+    const other = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+    })
+    try {
+      const page2 = await other.newPage()
+      const auth2 = await authenticatorFor(browserName, other, page2)
+      await auth2.importAll(await auth.exportAll())
+      const signIn = await openSignIn(page2, 'sign-in')
+      await signIn.click()
+      await page2.waitForURL(/\/terms$/, { timeout: 20_000 })
+      expect(await userIdOn(page2)).toBe(account)
+    } finally {
+      await other.close()
+    }
+  })
+
+  test('a passkey sign-in marks the kept intent as its own, as a password does', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    await authenticatorFor(browserName, context, page)
+    await createAccountOnPage(page)
+    const signIn = await openSignIn(page, 'sign-in')
+    // An intent the page kept (the sheet handed it over), still unmarked.
+    await page.evaluate(() =>
+      sessionStorage.setItem(
+        'quilltip:sign-in-intent',
+        JSON.stringify({ v: 1, savedAt: Date.now() })
+      )
+    )
+    await signIn.click()
+    await page.waitForURL(/\/terms$/, { timeout: 20_000 })
+    const kept = await page.evaluate(() =>
+      sessionStorage.getItem('quilltip:sign-in-intent')
+    )
+    expect(kept && JSON.parse(kept).signedIn).toBe(true)
+  })
+
+  test('the create form offers no passkey: the start sheet does', async ({
+    page,
+  }) => {
+    await openSignIn(page, 'create')
+    await expect(page.getByRole('button', { name: /passkey/i })).toHaveCount(0)
+    await expect(
+      page.getByRole('button', { name: 'Create account' })
+    ).toHaveAttribute('data-variant', 'primary')
+  })
+
+  test('a cancelled sign-in says nothing and leaves the email form', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    const auth = await authenticatorFor(browserName, context, page)
+    const signIn = await openSignIn(page, 'sign-in')
+    await auth.refuseNext()
+    await signIn.click()
+    await expect(signIn).toBeEnabled()
+    await expect(page).toHaveURL(/\/signin/)
+    // No notice: the person closed the sheet and knows it. (The page's
+    // empty live regions are always there.)
+    await expect(page.locator('.qt-signin__notice')).toHaveCount(0)
+    // The email form is still there, untouched.
+    await expect(page.getByLabel('Email')).toBeVisible()
+  })
+
+  test('the passkey button and the email fields fit a phone', async ({
+    browserName,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    const challenges = countChallengeRequests(page)
+    const passkey = await openSignIn(page, 'sign-in')
+    // The counter sees the challenge a browser with WebAuthn asks for.
+    expect(challenges()).toBeGreaterThanOrEqual(1)
+    // The passkey is the one primary button; the email submit is secondary.
+    await expect(passkey).toHaveAttribute('data-variant', 'primary')
+    await expect(
+      page.locator('.qt-signin [data-variant="primary"]')
+    ).toHaveCount(1)
+    await expect(page.getByText('Or with your email')).toBeVisible()
+    const box = await passkey.boundingBox()
+    expect(box!.height).toBeGreaterThanOrEqual(44)
+    expect(box!.x).toBeGreaterThanOrEqual(0)
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390)
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    )
+    expect(overflow).toBeLessThanOrEqual(0)
+    const inputSize = await page
+      .getByLabel('Email')
+      .evaluate((el) => parseFloat(getComputedStyle(el).fontSize))
+    expect(inputSize).toBeGreaterThanOrEqual(16)
+  })
+
+  test('a browser without WebAuthn gets the email form alone', async ({
+    browserName,
+    page,
+  }) => {
+    test.skip(
+      !noWebAuthnHere(browserName),
+      'This browser has WebAuthn; the tests above sign in with a passkey'
+    )
+    const challenges = countChallengeRequests(page)
+    await page.goto(
+      onLocalhost(`/signin?returnTo=${encodeURIComponent('/terms')}`)
+    )
+    expect(
+      await page.evaluate(() => typeof window.PublicKeyCredential)
+    ).not.toBe('function')
+    await expect(page.getByLabel('Email')).toBeEditable()
+    await expect(page.getByLabel('Password', { exact: true })).toBeEditable()
+    await expect(
+      page.getByRole('button', { name: 'Sign in', exact: true })
+    ).toBeVisible()
+    await expect(page.getByRole('button', { name: /passkey/i })).toHaveCount(0)
+    // Signed out and settled: a browser with WebAuthn would have asked by now
+    // (the test above). This one asks for no challenge it cannot use.
+    await page.waitForLoadState('networkidle')
+    expect(challenges()).toBe(0)
+  })
+})
+
+/** Waits until nothing on the page is moving: a press on the Publish sheet
+ * while it slides in can land beside the button. */
+const stillPage = (page: Page) =>
+  page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter(
+          (animation) => animation.effect?.getTiming().iterations !== Infinity
+        )
+        .map((animation) => animation.finished.catch(() => undefined))
+    )
+  )
+
+/** The account's calls this page sends over Convex's socket, by name. */
+function sentCalls(page: Page): (name: string) => number {
+  const sent: string[] = []
+  page.on('websocket', (socket) =>
+    socket.on('framesent', ({ payload }) => {
+      const text = typeof payload === 'string' ? payload : payload.toString()
+      const name = /"udfPath":"([^"]+)"/.exec(text)?.[1]
+      if (name) sent.push(name)
+    })
+  )
+  return (name) => sent.filter((n) => n === name).length
+}
+
+/** A signed-out draft on localhost and its Publish sheet, name and link
+ * filled in and checked free; returns the sheet and its passkey primary. */
+async function signedOutPublish(page: Page, title: string, handle: string) {
+  await page.goto(onLocalhost('/write/new'))
+  const body = page.locator('.ProseMirror')
+  await expect(body).toBeVisible()
+  await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/)
+  await page.getByLabel('Title').fill(title)
+  await body.click()
+  await page.keyboard.type('Written signed out. Published with a passkey.')
+  await page.getByRole('button', { name: 'Publish' }).click()
+  const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+  // The sheet opens on its form, or its load boundary says it did not (a
+  // read that failed, as a backend that timed a query out): that fails
+  // here, with its kind, and not as a wait on a field that never comes.
+  const name = sheet.getByLabel('Name')
+  const failed = sheet.locator('[data-error]')
+  await expect(name.or(failed).first()).toBeVisible()
+  expect(
+    await failed.evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute('data-error'))
+    ),
+    'the Publish sheet did not load'
+  ).toEqual([])
+  await name.fill('Ines Duarte')
+  await sheet.getByLabel('Your link').fill(handle)
+  await expect(sheet.getByText('That link is free.')).toBeVisible()
+  const primary = sheet.getByRole('button', {
+    name: 'Create a passkey and publish',
+    exact: true,
+  })
+  // Busy until the passkey code and its challenge are here; a ready press
+  // opens the system sheet at once.
+  await expect(primary).not.toHaveAttribute('data-loading')
+  await stillPage(page)
+  return { sheet, primary }
+}
+
+test.describe('a writer publishes with a passkey, with real sign-up', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  test('signed out: a name, a link, Create a passkey and publish: one passkey, Published, tips say passkeys are not on yet', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    const auth = await authenticatorFor(browserName, context, page)
+    const count = sentCalls(page)
+    const handle = `ines_${Date.now().toString(36)}`
+    const { sheet, primary } = await signedOutPublish(page, 'The shelf', handle)
+    // Email is the second way; "I have an account" stays.
+    await expect(primary).toHaveAttribute('data-variant', 'primary')
+    await expect(
+      sheet.getByRole('button', { name: 'Use email instead', exact: true })
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'I have an account', exact: true })
+    ).toBeVisible()
+    // This backend runs no sponsor, so a passkey writer cannot turn tips on
+    // here: the sheet promises no share.
+    await expect(sheet.locator('.qt-write-publish__row-text')).toHaveText(
+      'Shown once you are signed in'
+    )
+    await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
+    await primary.click()
+    // No second press: the passkey made the account, the name and the link
+    // were kept by it, and the article was published once.
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 20_000,
+    })
+    expect(await auth.credentialIds(), 'exactly one passkey made').toHaveLength(
+      1
+    )
+    expect(count('handles:keepFirstProfile')).toBe(1)
+    expect(count('write:publish')).toBe(1)
+    // A passkey writer is not sent to a wallet: until passkey accounts can
+    // turn tips on here, the block says so, offers no button and promises
+    // no share. Where tips are off on this backend, that line wins.
+    await expect(
+      sheet
+        .getByText('Tips are not on for passkey accounts yet.', { exact: true })
+        .or(
+          sheet.getByText(
+            'Readers can read this article and keep its lines. Tips are not available on Quilltip right now.',
+            { exact: true }
+          )
+        )
+    ).toBeVisible()
+    await expect(sheet.getByText(/97\.5%/)).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
+    // The Published card: the address and the share actions first, then
+    // tips, then the way to the article.
+    const text = await sheet.innerText()
+    const at = (words: string) => {
+      const i = text.indexOf(words)
+      expect(i, words).toBeGreaterThanOrEqual(0)
+      return i
+    }
+    const tipsLine = [
+      'Tips are not on for passkey accounts yet.',
+      'Tips are not available on Quilltip right now.',
+    ].find((words) => text.includes(words))
+    expect(tipsLine, 'a tips line').toBeDefined()
+    const order = [
+      at(`/${handle}/`),
+      at('Copy link'),
+      at(tipsLine!),
+      at('Go to your article'),
+    ]
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+    expect((await myPasskey(page))?.account).not.toBeNull()
+    await page.waitForTimeout(600)
+    await sheet.getByRole('button', { name: 'Go to your article' }).click()
+    await expect(page).toHaveURL(new RegExp(`/${handle}/`))
+    await expect(page.getByText('Ines Duarte').first()).toBeVisible()
+  })
+
+  test('a cancelled passkey publishes nothing, says so, and keeps the name and link', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    // Only Chromium's virtual authenticator can refuse a create (no user
+    // verification); WebKit's refuses only a sign-in, by having no passkey.
+    test.skip(
+      browserName !== 'chromium',
+      'Only the DevTools authenticator can refuse making a passkey'
+    )
+    const auth = await authenticatorFor(browserName, context, page)
+    const count = sentCalls(page)
+    const handle = `ines_${Date.now().toString(36)}`
+    const { sheet, primary } = await signedOutPublish(page, 'Not yet', handle)
+    await auth.refuseNext()
+    await primary.click()
+    await expect(
+      sheet.getByText(
+        'No account was made. Nothing was published. Your draft is still here.'
+      )
+    ).toBeVisible()
+    await expect(sheet.getByLabel('Name')).toHaveValue('Ines Duarte')
+    await expect(sheet.getByLabel('Your link')).toHaveValue(handle)
+    expect(await auth.credentialIds()).toHaveLength(0)
+    expect(count('write:publish')).toBe(0)
+    // Nothing kept for a later sign-in to publish.
+    expect(
+      await page.evaluate(() =>
+        sessionStorage.getItem('quilltip:sign-in-intent')
+      )
+    ).toBeNull()
+  })
+})
+
+/** A new password account on the local backend, with a throwaway password. */
+async function newPasswordAccount(): Promise<{
+  email: string
+  password: string
+}> {
+  const account = {
+    email: `writer-${randomBytes(6).toString('hex')}@example.test`,
+    password: `Aa1${randomBytes(12).toString('hex')}`,
+  }
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  await client.action(api.auth.signIn, {
+    provider: 'password',
+    params: { ...account, flow: 'signUp', name: 'Retired page' },
+  })
+  return account
+}
+
+test.describe('a page another tab signed out, its reload refused', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  test('makes no passkey: the Publish sheet says it is signed out, asks for no challenge and opens no system sheet', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    test.setTimeout(90_000)
+    const auth = await authenticatorFor(browserName, context, page)
+    const count = sentCalls(page)
+    // Registration challenges asked for once the page is retired (the
+    // sign-in page asks for its own sign-in challenge before that).
+    let counting = false
+    let begins = 0
+    page.on('request', (request) => {
+      if (!counting) return
+      const url = new URL(request.url())
+      if (
+        url.pathname === '/api/passkey/registration' ||
+        /passkeys:beginRegistration/.test(request.postData() ?? '')
+      )
+        begins += 1
+    })
+    // Every call that would open the system sheet, counted in the page.
+    await page.addInitScript(() => {
+      const box = window as { passkeyCreates?: number }
+      box.passkeyCreates = 0
+      const credentials = navigator.credentials
+      if (!credentials?.create) return
+      const create = credentials.create.bind(credentials)
+      Object.defineProperty(credentials, 'create', {
+        configurable: true,
+        value: (options?: CredentialCreationOptions) => {
+          box.passkeyCreates = (box.passkeyCreates ?? 0) + 1
+          return create(options)
+        },
+      })
+    })
+    const creates = () =>
+      page.evaluate(
+        () => (window as { passkeyCreates?: number }).passkeyCreates ?? -1
+      )
+    const account = await newPasswordAccount()
+    await page.goto(onLocalhost('/signin?returnTo=%2Fwrite'))
+    await page.getByLabel('Email').fill(account.email)
+    await page.getByLabel('Password', { exact: true }).fill(account.password)
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await page.waitForURL((url) => url.pathname === '/write')
+    await tokenOf(page)
+    // The server confirmed the writer: the empty desk drops its signed-out
+    // line only once the account has answered, so the page holds it.
+    await expect(
+      page.getByText('Readers tip the exact line that got them.')
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(
+      page.getByText('No setup: you sign in when you publish.')
+    ).toHaveCount(0, { timeout: 15_000 })
+    // The reader stays when the page asks to load again.
+    await page.evaluate(() => {
+      ;(window as { sameLoad?: boolean }).sameLoad = true
+      window.addEventListener('beforeunload', (event) => {
+        event.preventDefault()
+        event.returnValue = ''
+      })
+    })
+    let asked = 0
+    page.on('dialog', (dialog) => {
+      if (dialog.type() === 'beforeunload') asked += 1
+      void dialog.dismiss()
+    })
+
+    // Another tab of this browser signs the account out.
+    const other = await context.newPage()
+    await other.goto(onLocalhost('/robots.txt'))
+    await other.evaluate(() => {
+      for (const key of Object.keys(localStorage))
+        if (key.startsWith('__convexAuth')) localStorage.removeItem(key)
+    })
+    await other.close()
+    await expect
+      .poll(() => asked, { timeout: 15_000 })
+      .toBeGreaterThanOrEqual(1)
+    counting = true
+
+    // Still the same load, now signed out: a new draft on this device.
+    await page.getByRole('link', { name: 'New article' }).first().click()
+    await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/, {
+      timeout: 15_000,
+    })
+    expect(
+      await page.evaluate(() => (window as { sameLoad?: boolean }).sameLoad)
+    ).toBe(true)
+    const body = page.locator('.ProseMirror')
+    await expect(body).toBeVisible()
+    await page.getByLabel('Title').fill('After the sign-out')
+    await body.click()
+    await page.keyboard.type('Written on a page that was signed out.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    const note = sheet.getByText(
+      'This page is signed out. Load it again to go on.',
+      { exact: true }
+    )
+    await expect(note).toBeVisible({ timeout: 15_000 })
+    // A name and a link, so a press reaches the passkey step.
+    await sheet.getByLabel('Name').fill('Ines Duarte')
+    await sheet.getByLabel('Your link').fill(`ines_${Date.now().toString(36)}`)
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    const primary = sheet.getByRole('button', {
+      name: 'Create a passkey and publish',
+      exact: true,
+    })
+    await expect(primary).toBeVisible()
+    await stillPage(page)
+    await primary.click()
+    await page.waitForTimeout(1_500)
+
+    await expect(note).toBeVisible()
+    expect(begins, 'no passkey challenge was asked for').toBe(0)
+    expect(await creates(), 'no system sheet was asked for').toBe(0)
+    expect(await auth.credentialIds(), 'no passkey was made').toHaveLength(0)
+    expect(count('write:publish')).toBe(0)
+    expect(
+      await page.evaluate(() => (window as { sameLoad?: boolean }).sameLoad)
+    ).toBe(true)
+  })
+})

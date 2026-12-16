@@ -31,7 +31,6 @@ import {
   LIVE_CONVEX_DEPLOYMENTS,
   LIVE_WINDOW_APPROVAL_ENV,
   NetworkGuardError,
-  assertTestnetOnly,
   parseConvexDeploymentRef,
   type NetworkGuardRefusal,
   type NetworkGuardResult,
@@ -39,10 +38,24 @@ import {
 import { TESTNET_PASSPHRASE } from '../../convex/lib/stellarNetwork'
 import { SYSTEM_BIN_DIRS, systemBinary } from './live-window-build'
 import {
-  assertScriptConvexDeployAllowed,
-  convexInputs,
-  stellarInputs,
-} from './network-guard'
+  checkOperatorNetwork,
+  maskedField,
+  maskedTarget,
+  operatorBoundary,
+  operatorError,
+  operatorRefusal as refusal,
+  type ConvexSummary,
+  type DeploymentVerification,
+  type RefusalDetails,
+} from './live-operator-output'
+import type { PrivateArtifact } from './live-private-output'
+import { convexInputs, stellarInputs } from './network-guard'
+import {
+  approvedRestoreCounts,
+  assertRestoreArchiveSize,
+  type RestoreCounts,
+  type RestoreFieldCount,
+} from './live-restore-fields'
 
 export { LIVE_WINDOW_APPROVAL_ENV }
 
@@ -59,10 +72,15 @@ export const LIVE_WINDOW_DEFAULT_LOG = path.join('.quilltip', 'live-window.log')
  * its digest is recorded after review, not taken from either export.
  */
 export const LIVE_WINDOW_RESTORE_ENV = 'QUILLTIP_LIVE_WINDOW_RESTORE'
-export const LIVE_WINDOW_RESTORE_FORMAT = '<deployment>@sha256:<64 hex digits>'
-const RESTORE_PATTERN = /^([a-z0-9]+(?:-[a-z0-9]+)*)@sha256:([0-9a-f]{64})$/
+export const LIVE_WINDOW_RESTORE_FORMAT =
+  '<deployment>@sha256:<64 hex digits>[@legacy:<table.field=count,...>]'
+const RESTORE_PATTERN =
+  /^([a-z0-9]+(?:-[a-z0-9]+)*)@sha256:([0-9a-f]{64})(?:@legacy:([^\r\n]+))?$/
 
-/** SHA-256 of a file, read in chunks. */
+/**
+ * Internal helper. Wrapper diagnostics are reviewed at the executables and evaluator entry points.
+ * SHA-256 of a file, read in chunks.
+ */
 export function sha256File(file: string): string {
   const hash = createHash('sha256')
   const fd = fs.openSync(file, 'r')
@@ -78,7 +96,14 @@ export function sha256File(file: string): string {
   return hash.digest('hex')
 }
 
+/** Internal helper. Wrapper diagnostics are reviewed at the executable and evaluator boundaries. */
+export function restoreArchiveDigest(file: string): string {
+  assertRestoreArchiveSize(file)
+  return sha256File(file)
+}
+
 /**
+ * Internal helper. Wrapper diagnostics are reviewed at the executables and evaluator entry points.
  * Copy a restore archive into a new private directory, so the file that is
  * hashed is the file that is imported. `cleanup` removes the copy.
  */
@@ -115,13 +140,6 @@ export type LiveWindowApproval = {
   hours: number
 }
 
-function refusal(
-  code: NetworkGuardRefusal['code'],
-  message: string
-): NetworkGuardRefusal {
-  return { code, message }
-}
-
 /**
  * Parse the approval value. The value is matched exactly: no trimming, no
  * upper case, no short commit, a real UTC date and 1 to LIVE_WINDOW_MAX_HOURS
@@ -132,7 +150,8 @@ export function parseLiveWindowApproval(
 ): { approval: LiveWindowApproval } | { refusal: NetworkGuardRefusal } {
   const malformed = refusal(
     'LIVE_WINDOW_INVALID',
-    `${LIVE_WINDOW_APPROVAL_ENV} is not in the format ${LIVE_WINDOW_FORMAT} (at most ${LIVE_WINDOW_MAX_HOURS} hours).`
+    `${LIVE_WINDOW_APPROVAL_ENV} is not in the format ${LIVE_WINDOW_FORMAT} (at most ${LIVE_WINDOW_MAX_HOURS} hours).`,
+    ...(value ? [maskedField('credential-reference', value)] : [])
   )
   const match = value ? APPROVAL_PATTERN.exec(value) : null
   if (!match) return { refusal: malformed }
@@ -192,56 +211,25 @@ export const LIVE_WINDOW_OPERATIONS = [
 
 export type LiveWindowOperation = (typeof LIVE_WINDOW_OPERATIONS)[number]
 
-/** One argument check: null when the value is allowed, else the reason. */
-/**
- * The text a log line shows in place of an open value. Fixed words: no
- * length, shape or part of the value.
- */
-export type Placeholder =
-  | '<id>'
+type HiddenArgument =
   | '<address>'
-  | '<note>'
   | '<cursor>'
-  | '<page>'
   | '<events>'
+  | '<hash>'
+  | '<id>'
+  | '<note>'
   | '<number>'
+  | '<page>'
 
-/**
- * How an argument appears in the request detail (run log, warning, check
- * output). `value` only for a closed check: true or false, a fixed choice
- * list, or an integer with a small range. `chain-number` for a public chain
- * number (ledgerNumber); it is logged too. Every other check is open and
- * shows its placeholder.
- */
-export type LogForm =
-  | { readonly kind: 'value' }
-  | { readonly kind: 'chain-number' }
-  | { readonly kind: 'placeholder'; readonly text: Placeholder }
-
-/**
- * One argument check: null when the value is allowed, else the reason. The
- * log form is part of the type, so a check without one does not compile.
- */
-export type ArgCheck = ((value: unknown) => string | null) & {
-  readonly logForm: LogForm
-}
-
+type ArgumentForm = 'value' | 'ledger' | 'resume' | HiddenArgument
 type Check = (value: unknown) => string | null
 
-/** Only the closed constructors below call this. */
-function closed(check: Check): ArgCheck {
-  return Object.assign(check, { logForm: { kind: 'value' } as const })
-}
+/** A validator and its explicit representation in operator logs. */
+export type ArgCheck = Check & { readonly logForm: ArgumentForm }
 
-function open(check: Check, text: Placeholder): ArgCheck {
-  return Object.assign(check, {
-    logForm: { kind: 'placeholder', text } as const,
-  })
+function argument(check: Check, logForm: ArgumentForm): ArgCheck {
+  return Object.assign(check, { logForm })
 }
-
-/** Largest choice list and integer range a log line may show as a value. */
-const MAX_LOGGED_CHOICES = 16
-const MAX_LOGGED_RANGE = 1000
 
 type FunctionShape = {
   /** Arguments the function may take, each with a value check. */
@@ -252,11 +240,12 @@ type FunctionShape = {
   rule?: (args: Readonly<Record<string, unknown>>) => string | null
 }
 
-const isBoolean: ArgCheck = closed((v) =>
-  typeof v === 'boolean' ? null : 'must be true or false'
+const isBoolean = argument(
+  (v) => (typeof v === 'boolean' ? null : 'must be true or false'),
+  'value'
 )
 
-const isCursor: ArgCheck = open(
+const isCursor = argument(
   (v) =>
     v === null || (typeof v === 'string' && /^[\x21-\x7e]{1,2048}$/.test(v))
       ? null
@@ -264,71 +253,36 @@ const isCursor: ArgCheck = open(
   '<cursor>'
 )
 
-/** A fixed choice list: closed, so the chosen value is logged. */
-export function oneOf(...values: readonly string[]): ArgCheck {
-  if (values.length < 1 || values.length > MAX_LOGGED_CHOICES) {
-    throw new Error(`oneOf takes 1 to ${MAX_LOGGED_CHOICES} values.`)
+function oneOf(...values: readonly string[]): ArgCheck {
+  if (values.length < 1 || values.length > 16) {
+    throw new Error('A logged choice list must have 1 to 16 values.')
   }
-  return closed((v) =>
-    typeof v === 'string' && values.includes(v)
-      ? null
-      : `must be one of ${values.join(', ')}`
+  return argument(
+    (v) =>
+      typeof v === 'string' && values.includes(v)
+        ? null
+        : `must be one of ${values.join(', ')}`,
+    'value'
   )
 }
 
-/**
- * An integer. Logged as a value only when its range is at most
- * MAX_LOGGED_RANGE wide, too small to carry an identifier. The integer
- * arguments today: `limit` of chain/indexer:redispatch (1 to 500) and of
- * earningsTotalsBackfill:dryRun (1 to 50), logged. `fromLedger` of
- * chain/indexer:replayFrom is a ledger number (ledgerNumber), not this rule.
- */
-export function integer(min: number, max: number): ArgCheck {
-  const check: Check = (v) =>
-    typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max
-      ? null
-      : `must be an integer from ${min} to ${max}`
-  return max - min < MAX_LOGGED_RANGE ? closed(check) : open(check, '<number>')
-}
-
-/**
- * A Stellar ledger sequence number (1 to 2^32 - 1), logged as is. A ledger
- * number is public chain data: it names a point in the chain's history, not
- * a person, and the log must say where a replay started. Used only by
- * `fromLedger` of chain/indexer:replayFrom; a test pins that list. Other
- * integers keep the range rule of integer().
- */
-function ledgerNumber(): ArgCheck {
-  const check = integer(1, 2 ** 32 - 1)
-  return Object.assign((v: unknown) => check(v), {
-    logForm: { kind: 'chain-number' } as const,
-  })
+function integer(min: number, max: number): ArgCheck {
+  return argument(
+    (v) =>
+      typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max
+        ? null
+        : `must be an integer from ${min} to ${max}`,
+    max - min < 1000 ? 'value' : '<number>'
+  )
 }
 
 /** A Convex document ID (lower-case letters and digits). */
-const isDocumentId: ArgCheck = open(
+const isDocumentId = argument(
   (v) =>
     typeof v === 'string' && /^[a-z0-9]{16,64}$/.test(v)
       ? null
       : 'must be a document ID',
   '<id>'
-)
-
-/**
- * An email address: printable ASCII without spaces, one "@" between a
- * local part and a domain with a dot, at most 254 characters. Only
- * testAccounts:setTestAccount takes one; the refusal never echoes it.
- */
-const isEmailAddress: ArgCheck = open(
-  (v) =>
-    typeof v === 'string' &&
-    v.length <= 254 &&
-    /^[\x21-\x3f\x41-\x7e]+@[\x21-\x2d\x2f-\x3f\x41-\x7e]+(\.[\x21-\x2d\x2f-\x3f\x41-\x7e]+)+$/.test(
-      v
-    )
-      ? null
-      : 'must be an email address',
-  '<address>'
 )
 
 /**
@@ -338,7 +292,7 @@ const isEmailAddress: ArgCheck = open(
  */
 export function pageOptions(max: number): ArgCheck {
   const count = integer(1, max)
-  return open((v) => {
+  return argument((v) => {
     if (
       !v ||
       typeof v !== 'object' ||
@@ -356,11 +310,34 @@ export function pageOptions(max: number): ArgCheck {
   }, '<page>')
 }
 
-export const isNote: ArgCheck = open(
+export const isNote = argument(
   (v) =>
     typeof v === 'string' && /^[\x20-\x7e]{1,500}$/.test(v)
       ? null
       : 'must be a printable note of up to 500 characters',
+  '<note>'
+)
+
+/** A Stellar transaction hash: 64 lower-case hex characters. */
+const isTxHash = argument(
+  (v) =>
+    typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
+      ? null
+      : 'must be a transaction hash (64 lower-case hex characters)',
+  '<hash>'
+)
+
+/** Reject empty notes and obvious personal data or key material. */
+const isPracticeNote = argument(
+  (v) =>
+    isNote(v) ??
+    ((v as string).trim() === ''
+      ? 'must not be only spaces'
+      : (v as string).includes('@')
+        ? 'must not contain an email address'
+        : /[GCMS][A-Z2-7]{55}/.test(v as string)
+          ? 'must not contain an account or key'
+          : null),
   '<note>'
 )
 
@@ -379,16 +356,12 @@ function crc16Xmodem(bytes: Uint8Array): number {
 }
 
 /**
- * True for a Stellar strkey of one kind: 56 base32 characters that decode
- * to that kind's version byte, 32 key bytes and a matching CRC16 checksum
- * (SEP-23). Decoded here, so the guard loads no package code.
+ * True for a 56-character strkey of one kind (SEP-23): base32 that decodes
+ * to `version`, 32 key bytes and a matching CRC16 checksum. Decoded here,
+ * so the guard loads no package code.
  */
-function isStellarStrkey(
-  value: string,
-  prefix: 'G' | 'C',
-  versionByte: number
-): boolean {
-  if (value[0] !== prefix || !/^[A-Z2-7]{56}$/.test(value)) return false
+function isStrkey(value: string, prefix: 'G' | 'C', version: number) {
+  if (!new RegExp(`^${prefix}[A-Z2-7]{55}$`).test(value)) return false
   const bytes: number[] = []
   let buffer = 0
   let bits = 0
@@ -402,27 +375,27 @@ function isStellarStrkey(
   }
   // 56 characters are 280 bits: 35 bytes and no bits left over.
   if (bytes.length !== 35 || (buffer & ((1 << bits) - 1)) !== 0) return false
-  if (bytes[0] !== versionByte) return false
+  if (bytes[0] !== version) return false
   const body = Uint8Array.from(bytes.slice(0, 33))
   const checksum = (bytes[33] as number) | ((bytes[34] as number) << 8)
   return crc16Xmodem(body) === checksum
 }
 
-/** A Stellar account address (`G…`, version byte 6 << 3). */
+/** True for a Stellar account address (`G…`), checksum included. */
 export function isStellarAccountAddress(value: string): boolean {
-  return isStellarStrkey(value, 'G', 6 << 3)
+  return isStrkey(value, 'G', 6 << 3)
 }
 
-/** A Stellar contract address (`C…`, version byte 2 << 3). */
-export function isStellarContractId(value: string): boolean {
-  return isStellarStrkey(value, 'C', 2 << 3)
+/** True for a Stellar contract address (`C…`), checksum included. */
+export function isStellarContractAddress(value: string): boolean {
+  return isStrkey(value, 'C', 2 << 3)
 }
 
 /**
  * A Stellar account address. Muxed (`M…`), contract (`C…`) and secret
  * (`S…`) keys, lower case and a wrong checksum are refused.
  */
-export const isAccountAddress: ArgCheck = open(
+export const isAccountAddress = argument(
   (v) =>
     typeof v === 'string' && isStellarAccountAddress(v)
       ? null
@@ -430,10 +403,113 @@ export const isAccountAddress: ArgCheck = open(
   '<address>'
 )
 
-/** Exactly `true`: an apply that must be asked for in so many words. */
-const isTrue: ArgCheck = closed((v) => (v === true ? null : 'must be true'))
+/** Exactly true, for an apply that must be explicitly requested. */
+const isTrue = argument((v) => (v === true ? null : 'must be true'), 'value')
 
-const isEventList: ArgCheck = open(
+/** A plain JSON object with exactly the `required` keys and some `optional`. */
+function plainObject(
+  v: unknown,
+  required: readonly string[],
+  optional: readonly string[] = []
+): v is Record<string, unknown> {
+  if (
+    !v ||
+    typeof v !== 'object' ||
+    Array.isArray(v) ||
+    Object.getPrototypeOf(v) !== Object.prototype
+  )
+    return false
+  const keys = Object.keys(v)
+  return (
+    required.every((k) => keys.includes(k)) &&
+    keys.every((k) => required.includes(k) || optional.includes(k))
+  )
+}
+
+const MAX_RESUME_PAIRS = 10_000
+/**
+ * The digest holds the account's figures and one row per voucher (id, state
+ * and three amounts of up to 39 digits): under 200 characters a row.
+ */
+const MAX_RESUME_DIGEST = MAX_RESUME_PAIRS * 200 + 1_000
+const isCount = (v: unknown) =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+const isAmount = (v: unknown) =>
+  typeof v === 'string' && /^(0|[1-9][0-9]{0,38})$/.test(v)
+const isContractId = (v: unknown) =>
+  typeof v === 'string' && isStellarContractAddress(v)
+/**
+ * A writer's receiving address: an account (`G…`), or the contract address
+ * a passkey account verifies.
+ */
+const isWriter = (v: unknown) =>
+  typeof v === 'string' &&
+  (isStellarAccountAddress(v) || isStellarContractAddress(v))
+const isPair = (v: unknown) =>
+  plainObject(v, ['keyId', 'writer']) && isCount(v.keyId) && isWriter(v.writer)
+const listOf = (v: unknown, item: (x: unknown) => boolean) =>
+  Array.isArray(v) && v.length <= MAX_RESUME_PAIRS && v.every(item)
+
+/**
+ * The `resume` value a `chain/tabReconcile:run` answer of `continuing`
+ * carries (`resumeValidator` in convex/chain/tabReconcile.ts), passed back
+ * unchanged: exact keys, bounded lists, integers, amounts and addresses.
+ * The function checks that it belongs to the same reader and pair limit.
+ */
+export const isReconcileResume = argument((v) => {
+  if (
+    !plainObject(v, ['snapshot', 'progress', 'invocation', 'attempt', 'scope'])
+  )
+    return 'must be the resume value of a continuing answer'
+  const { snapshot: snap, progress: p, scope } = v
+  const ok =
+    plainObject(snap, [
+      'tabAccountId',
+      'readerAddress',
+      'tabContractId',
+      'digest',
+      'pairs',
+      'unmarkedKeyIds',
+    ]) &&
+    isDocumentId(snap.tabAccountId) === null &&
+    isAccountAddress(snap.readerAddress) === null &&
+    isContractId(snap.tabContractId) &&
+    typeof snap.digest === 'string' &&
+    snap.digest.length <= MAX_RESUME_DIGEST &&
+    /^[\x20-\x7e]+$/.test(snap.digest) &&
+    listOf(snap.pairs, isPair) &&
+    listOf(snap.unmarkedKeyIds, isCount) &&
+    plainObject(
+      p,
+      ['marksRead', 'granted', 'start', 'paid', 'pairLedger', 'restarts'],
+      ['grantViews']
+    ) &&
+    isCount(p.marksRead) &&
+    listOf(p.granted, isCount) &&
+    (p.start === null ||
+      (plainObject(p.start, ['ledger', 'balance', 'gift']) &&
+        isCount(p.start.ledger) &&
+        isAmount(p.start.balance) &&
+        isAmount(p.start.gift))) &&
+    listOf(
+      p.paid,
+      (x) =>
+        plainObject(x, ['keyId', 'writer', 'paid']) &&
+        isPair({ keyId: x.keyId, writer: x.writer }) &&
+        isAmount(x.paid)
+    ) &&
+    isCount(p.pairLedger) &&
+    isCount(p.restarts) &&
+    (p.grantViews === undefined || typeof p.grantViews === 'boolean') &&
+    isCount(v.invocation) &&
+    isCount(v.attempt) &&
+    plainObject(scope, [], ['keyId', 'writer']) &&
+    (scope.keyId === undefined || isCount(scope.keyId)) &&
+    (scope.writer === undefined || isWriter(scope.writer))
+  return ok ? null : 'must be the resume value of a continuing answer'
+}, 'resume')
+
+const isEventList = argument(
   (v) =>
     Array.isArray(v) &&
     v.length >= 1 &&
@@ -455,6 +531,19 @@ const NO_ARGS: FunctionShape = { args: {} }
 export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
   Record<string, FunctionShape>
 > = {
+  // Stage 1: v1 maintenance jobs.
+  'legacyTipCleanup:run': {
+    args: {
+      table: oneOf('tips', 'highlightTips'),
+      apply: isBoolean,
+      cursor: isCursor,
+    },
+    required: ['table'],
+  },
+  'authorEarningsBackfill:run': {
+    args: { dryRun: isBoolean },
+    required: ['dryRun'],
+  },
   // Stage 1 check and stage 3.
   'chain/config:getChainConfig': NO_ARGS,
   // Stage 1, step 4: read-only count of article images by host (#615).
@@ -497,6 +586,15 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
     args: { reader: isAccountAddress, apply: isTrue, note: isNote },
     required: ['reader', 'apply', 'note'],
   },
+  // The same apply for a reader of any size: `runApply` goes on through the
+  // scheduler while the read answers `continuing` (50 contract reads per
+  // call), so one window step finishes it. Its last result is in the
+  // function logs (`tabReconcile.run result`). No `resume` here: the
+  // function passes it on itself.
+  'chain/tabReconcile:runApply': {
+    args: { reader: isAccountAddress, note: isNote },
+    required: ['reader', 'note'],
+  },
   // Stage 5A: writers' lifetime totals.
   'earningsTotalsBackfill:dryRun': {
     args: { cursor: isCursor, limit: integer(1, 50) },
@@ -509,7 +607,10 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
   },
   // Section 6.2 rebuild of chain events.
   'chain/indexer:replayFrom': {
-    args: { fromLedger: ledgerNumber(), gapBackfilled: isBoolean },
+    args: {
+      fromLedger: argument(integer(1, 2 ** 32 - 1), 'ledger'),
+      gapBackfilled: isBoolean,
+    },
     required: ['fromLedger'],
   },
   'chain/indexer:ingestBackfill': {
@@ -522,20 +623,12 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
     args: { accountId: isDocumentId },
     required: ['accountId'],
   },
-  // QA: set the server-side test flag on one account, by user ID or by
-  // address. Setting only: the flag must be literally true, so this tool
-  // cannot clear it.
-  'testAccounts:setTestAccount': {
-    args: {
-      userId: isDocumentId,
-      email: isEmailAddress,
-      isTestAccount: isTrue,
-    },
-    required: ['isTestAccount'],
-    rule: (a) =>
-      (a.userId === undefined) === (a.email === undefined)
-        ? 'needs exactly one of userId and email'
-        : null,
+  // Practice money, "A grant stuck pending": closes one pending grant past
+  // its signed time bound that the reconciler could not resolve. The note
+  // says what was found, with no address or other personal data.
+  'practiceStore:closeStuckGrant': {
+    args: { txHash: isTxHash, note: isPracticeNote },
+    required: ['txHash', 'note'],
   },
 }
 
@@ -545,81 +638,6 @@ export const LIVE_WINDOW_FUNCTIONS: readonly string[] = Object.keys(
 )
 
 /**
- * Log-safe form of checked arguments: the keys in the order of the shape,
- * with the value of a closed check and the placeholder of an open one.
- * Call it only after the arguments passed their checks.
- */
-export function logSafeArgs(
-  shape: Readonly<Record<string, ArgCheck>>,
-  args: Readonly<Record<string, unknown>>
-): string {
-  const shown: Record<string, unknown> = {}
-  for (const [name, check] of Object.entries(shape)) {
-    if (!Object.hasOwn(args, name)) continue
-    shown[name] = loggedArg(check.logForm, args[name])
-  }
-  return JSON.stringify(shown)
-}
-
-/** What a log line shows for a form unknown at run time: never the value. */
-export const UNKNOWN_FORM_PLACEHOLDER = '<hidden>'
-
-/**
- * One argument as a log line shows it. Every form is listed; a new form
- * fails to compile here until it is added, and at run time an unknown form
- * shows UNKNOWN_FORM_PLACEHOLDER, never the value.
- */
-function loggedArg(form: LogForm, value: unknown): unknown {
-  switch (form.kind) {
-    case 'value':
-    case 'chain-number':
-      return value
-    case 'placeholder':
-      return form.text
-    default: {
-      const unknownForm: never = form
-      void unknownForm
-      return UNKNOWN_FORM_PLACEHOLDER
-    }
-  }
-}
-
-/**
- * The request detail of env-set: the value for `value`, the value in its
- * strict shape for a public kind (else the name), the name for `name`.
- * Every env log form is listed; a new form fails to compile here, and at
- * run time an unknown form logs the name only, never the value.
- */
-export function envSetDetail(
-  variable: string,
-  value: string,
-  form: EnvCheck['logForm']
-): string {
-  const withValue = `env-set ${variable}=${value}`
-  const nameOnly = `env-set ${variable}`
-  // The kinds below log the value only in its strict shape, exactly as
-  // checked; anything else the check accepts logs the name only.
-  switch (form) {
-    case 'value':
-      return withValue
-    case 'ledger-number':
-    case 'amount-limit':
-      return CANONICAL_INTEGER.test(value) ? withValue : nameOnly
-    case 'contract-id':
-      return isStellarContractId(value) ? withValue : nameOnly
-    case 'epoch':
-      return EPOCH.test(value) ? withValue : nameOnly
-    case 'name':
-      return nameOnly
-    default: {
-      const unknownForm: never = form
-      void unknownForm
-      return `env-set ${variable}`
-    }
-  }
-}
-
-/**
  * Check JSON arguments against a function's shape. Returns the reason for a
  * refusal, without echoing any value.
  */
@@ -627,7 +645,6 @@ export function functionArgsRefusal(
   fn: string,
   args: Readonly<Record<string, unknown>>
 ): string | null {
-  // Own keys only, as for env-set (#928).
   const shape = Object.hasOwn(LIVE_WINDOW_FUNCTION_SHAPES, fn)
     ? LIVE_WINDOW_FUNCTION_SHAPES[fn]
     : undefined
@@ -635,7 +652,6 @@ export function functionArgsRefusal(
   for (const name of Object.keys(args)) {
     const check = Object.hasOwn(shape.args, name) ? shape.args[name] : undefined
     if (!check) {
-      // The name is not echoed: an unknown key can itself be a value.
       const allowed = Object.keys(shape.args)
       return `argument <name> is not allowed for ${fn} (allowed: ${allowed.length ? allowed.join(', ') : 'none'})`
     }
@@ -662,7 +678,7 @@ function httpsTestnetUrl(value: string): string | null {
   }
   if (url.protocol !== 'https:') return 'must be an https URL'
   try {
-    assertTestnetOnly({
+    checkOperatorNetwork({
       operation: 'live window env value',
       requireOptIn: false,
       checkConvex: false,
@@ -682,111 +698,85 @@ function matches(pattern: RegExp, description: string) {
   return (value: string) => (pattern.test(value) ? null : description)
 }
 
-/**
- * A Stellar contract address with a matching strkey checksum
- * (`isStellarContractId`). The reason never contains the value (#877).
- */
-function contractId(value: string): string | null {
-  return isStellarContractId(value)
-    ? null
-    : 'must be a contract address (C…) with a valid checksum'
+type EnvLogForm =
+  | 'boolean'
+  | 'number'
+  | 'contract'
+  | 'epoch'
+  | 'passphrase'
+  | 'url'
+  | 'identifiers'
+  | 'domains'
+type EnvCheck = ((value: string) => string | null) & {
+  readonly logForm: EnvLogForm
 }
-
-/**
- * A variable check and how its value appears in the request detail. The
- * type requires the form, so a new variable cannot be listed without one.
- * - `value`: the check accepts a fixed set (a switch, one exact value).
- * - `ledger-number`, `amount-limit`, `contract-id`, `epoch`: public chain
- *   data or a money limit, logged only in its strict shape (envSetDetail).
- * - `name`: everything else, including anything personal or secret.
- */
-export type EnvCheck = ((value: string) => string | null) & {
-  readonly logForm:
-    | 'value'
-    | 'ledger-number'
-    | 'amount-limit'
-    | 'contract-id'
-    | 'epoch'
-    | 'name'
-}
-
-/** Canonical decimal: no sign, no leading zero, no space, no exponent. */
-const CANONICAL_INTEGER = /^[1-9]\d{0,18}$/
 const EPOCH = /^testnet-[a-z0-9-]{1,40}$/
 
-/** A public value of one kind; the check that accepts it is unchanged. */
-function envPublic(
+function setting(
   check: (value: string) => string | null,
-  logForm: 'ledger-number' | 'amount-limit' | 'contract-id' | 'epoch'
+  logForm: EnvLogForm
 ): EnvCheck {
-  return Object.assign((v: string) => check(v), { logForm })
+  return Object.assign(check, { logForm })
 }
 
-/** true or false: the value is logged (`env-set SETTLEMENT_ENABLED=true`). */
-function envSwitch(): EnvCheck {
-  return Object.assign(matches(BOOLEAN, 'must be true or false'), {
-    logForm: 'value' as const,
-  })
-}
-
-/** Exactly one accepted value, which is public: logged. */
-function envExactly(expected: string): EnvCheck {
-  return Object.assign(
-    (v: string) => (v === expected ? null : `must be "${expected}"`),
-    { logForm: 'value' as const }
+const switchSetting = () =>
+  setting(matches(BOOLEAN, 'must be true or false'), 'boolean')
+const contractSetting = () =>
+  setting(
+    (value) =>
+      isStellarContractAddress(value)
+        ? null
+        : 'must be a contract address (C…) with a valid checksum',
+    'contract'
   )
-}
 
-/** Any other accepted value: the name only. */
-function envOpen(check: (value: string) => string | null): EnvCheck {
-  return Object.assign((v: string) => check(v), { logForm: 'name' as const })
-}
-
-/**
- * Non-secret variables of runbook section 3.1 that the window may set, with a
- * check of each value. Secrets (TAB_ACCEPTOR_SECRET, TAB_SETTLER_SECRET,
- * ARWEAVE_WALLET_KEY) stay in the dashboard, and ARWEAVE_ENABLED is not
- * changed in the window. STELLAR_NETWORK (already TESTNET, checked only) and
- * HORIZON_URL (unchanged) are not set by the runbook, so they are not listed.
- */
+/** Allowlisted settings and the fields their operator logs can reveal. */
 export const LIVE_WINDOW_ENV_SET: Readonly<Record<string, EnvCheck>> = {
-  NETWORK_PASSPHRASE: envExactly(TESTNET_PASSPHRASE),
-  STELLAR_RPC_URL: envOpen(httpsTestnetUrl),
-  CHAIN_V2_ENABLED: envSwitch(),
-  CHAIN_V1_PREPARES_ENABLED: envSwitch(),
-  SETTLEMENT_ENABLED: envSwitch(),
-  CHAIN_EPOCH: envPublic(matches(EPOCH, 'must start with "testnet-"'), 'epoch'),
-  // The full strkey check, checksum included (#877): a one-character paste
-  // error is refused before anything is set or logged.
-  CORE_CONTRACT_ID: envPublic(contractId, 'contract-id'),
-  TAB_CONTRACT_ID: envPublic(contractId, 'contract-id'),
-  NFT_CONTRACT_ID: envPublic(contractId, 'contract-id'),
-  TOKEN_CONTRACT_ID: envPublic(contractId, 'contract-id'),
-  INDEXER_START_LEDGER: envPublic(
+  NETWORK_PASSPHRASE: setting(
+    (v) =>
+      v === TESTNET_PASSPHRASE ? null : `must be "${TESTNET_PASSPHRASE}"`,
+    'passphrase'
+  ),
+  STELLAR_RPC_URL: setting(httpsTestnetUrl, 'url'),
+  CHAIN_V2_ENABLED: switchSetting(),
+  CHAIN_V1_PREPARES_ENABLED: switchSetting(),
+  SETTLEMENT_ENABLED: switchSetting(),
+  CHAIN_EPOCH: setting(matches(EPOCH, 'must start with "testnet-"'), 'epoch'),
+  CORE_CONTRACT_ID: contractSetting(),
+  TAB_CONTRACT_ID: contractSetting(),
+  NFT_CONTRACT_ID: contractSetting(),
+  TOKEN_CONTRACT_ID: contractSetting(),
+  INDEXER_START_LEDGER: setting(
     matches(POSITIVE_INTEGER, 'must be a ledger number'),
-    'ledger-number'
+    'number'
   ),
-  TAB_DAILY_LIMIT: envPublic(
+  TAB_DAILY_LIMIT: setting(
     matches(POSITIVE_INTEGER, 'must be a positive integer'),
-    'amount-limit'
+    'number'
   ),
-  TAB_TIP_MAX: envPublic(
+  TAB_TIP_MAX: setting(
     matches(POSITIVE_INTEGER, 'must be a positive integer'),
-    'amount-limit'
+    'number'
   ),
-  OPS_USER_IDS: envOpen(
+  OPS_USER_IDS: setting(
     matches(
       /^[a-z0-9]{1,64}(,[a-z0-9]{1,64}){0,49}$/,
       'must be comma-separated Convex user IDs'
-    )
+    ),
+    'identifiers'
   ),
-  EARNINGS_TOTALS_REBUILD_ENABLED: envSwitch(),
-  INTERNAL_ACCOUNT_EMAIL_DOMAINS: envOpen(
+  EARNINGS_TOTALS_REBUILD_ENABLED: switchSetting(),
+  INTERNAL_ACCOUNT_EMAIL_DOMAINS: setting(
     matches(
       /^[a-z0-9.-]{1,253}(,[a-z0-9.-]{1,253}){0,49}$/,
       'must be comma-separated lower-case domains'
-    )
+    ),
+    'domains'
   ),
+}
+
+function envSetDetail(variable: string, value: string, form: EnvLogForm) {
+  return `env-set ${variable} <${form} length=${value.length}>`
 }
 
 /** Variables the window may remove (runbook stage 3 rollback). */
@@ -798,20 +788,61 @@ export const LIVE_WINDOW_ENV_REMOVE: readonly string[] = [
   'INDEXER_START_LEDGER',
 ]
 
+/**
+ * Project checked arguments into the log. Open inputs remain intact in CLI
+ * arguments. Future or unknown log forms default to a fixed placeholder.
+ */
+export function logSafeArgs(
+  shape: Readonly<Record<string, ArgCheck>>,
+  args: Readonly<Record<string, unknown>>
+): string {
+  const entries = Object.entries(shape)
+    .filter(([name]) => Object.hasOwn(args, name))
+    .map(([name, check]) => [name, logSafeArg(check.logForm, args[name])])
+  return JSON.stringify(Object.fromEntries(entries))
+}
+
+function logSafeArg(form: ArgumentForm, value: unknown): unknown {
+  switch (form) {
+    case 'value':
+    case 'ledger':
+      return value
+    case 'resume':
+      return resumeLabel(value)
+    case '<address>':
+    case '<cursor>':
+    case '<events>':
+    case '<hash>':
+    case '<id>':
+    case '<note>':
+    case '<number>':
+    case '<page>':
+      return form
+    default:
+      void (form satisfies never)
+      return '<hidden>'
+  }
+}
+
+/** A resume value's JSON size and SHA-256 prefix. */
+export function resumeLabel(resume: unknown): string {
+  const json = JSON.stringify(resume)
+  const hash = createHash('sha256').update(json).digest('hex').slice(0, 16)
+  return `<resume, ${Buffer.byteLength(json)} bytes, sha256 ${hash}>`
+}
+
 export type LiveWindowRequest = {
   operation: LiveWindowOperation
   /** Convex CLI arguments, or null for a dashboard step (pause, resume). */
   convexArgs: string[] | null
-  /**
-   * Log-safe description: the operation, a variable name or file base name,
-   * and for convex-run the argument keys with closed values only
-   * (logSafeArgs). No credential, path or open value.
-   */
+  /** Log detail with only allowlisted values and archive extension and basename length. */
   detail: string
   /** export and import: the archive path. */
   file?: string
   /** import: the approved SHA-256 the archive matched. */
   sha256?: string
+  /** import: the approved per-field counts, with omitted counts treated as zero. */
+  restoreCounts?: RestoreCounts
 }
 
 function isInside(root: string, target: string): boolean {
@@ -833,8 +864,20 @@ export function parseLiveWindowRequest(
   fileExists: (file: string) => boolean = fs.existsSync
 ): { request: LiveWindowRequest } | { refusals: NetworkGuardRefusal[] } {
   const [name, ...rest] = args
-  const refuse = (message: string) => ({
-    refusals: [refusal('LIVE_WINDOW_OPERATION', message)],
+  const refuse = (
+    message: string,
+    ...fields: ReturnType<typeof maskedField>[]
+  ) => ({
+    refusals: [
+      refusal(
+        'LIVE_WINDOW_OPERATION',
+        message,
+        ...fields,
+        ...((name === 'export' || name === 'import') && rest[0] !== undefined
+          ? [maskedField('path', rest[0])]
+          : [])
+      ),
+    ],
   })
   if (!name || !(LIVE_WINDOW_OPERATIONS as readonly string[]).includes(name)) {
     return refuse(
@@ -897,8 +940,7 @@ export function parseLiveWindowRequest(
         request: {
           operation,
           convexArgs,
-          // The base name only: the folder can name a person.
-          detail: `${operation} ${path.basename(file)}`,
+          detail: `${operation} <archive .zip length=${path.basename(file).length}>`,
           file,
         },
       }
@@ -907,23 +949,25 @@ export function parseLiveWindowRequest(
       const bad = arity(2)
       if (bad) return bad
       const [variable, value] = rest as [string, string]
-      // Own keys only: a name inherited from Object.prototype is not a
-      // listed variable (#928).
       const check = Object.hasOwn(LIVE_WINDOW_ENV_SET, variable)
         ? LIVE_WINDOW_ENV_SET[variable]
         : undefined
       if (!check) {
         return refuse(
-          `env-set is not allowed for "${listedVariableName('env-set', variable)}". Allowed: ${Object.keys(LIVE_WINDOW_ENV_SET).join(', ')}. Set secrets in the Convex dashboard.`
+          `env-set is not allowed for "<variable>". Allowed: ${Object.keys(LIVE_WINDOW_ENV_SET).join(', ')}. Set secrets in the Convex dashboard.`
         )
       }
       const problem = check(value)
-      if (problem) return refuse(`${variable} ${problem}.`)
+      if (problem) {
+        return refuse(
+          `${variable} ${problem}.`,
+          maskedField(check.logForm === 'url' ? 'url' : 'setting', value)
+        )
+      }
       return {
         request: {
           operation,
           convexArgs: ['env', 'set', variable, value],
-          // The value only for a closed check (a switch, one exact value).
           detail: envSetDetail(variable, value, check.logForm),
         },
       }
@@ -934,7 +978,7 @@ export function parseLiveWindowRequest(
       const variable = rest[0] as string
       if (!LIVE_WINDOW_ENV_REMOVE.includes(variable)) {
         return refuse(
-          `env-remove is not allowed for "${listedVariableName('env-remove', variable)}". Allowed: ${LIVE_WINDOW_ENV_REMOVE.join(', ')}.`
+          `env-remove is not allowed for "<variable>". Allowed: ${LIVE_WINDOW_ENV_REMOVE.join(', ')}.`
         )
       }
       return {
@@ -963,37 +1007,30 @@ export function parseLiveWindowRequest(
         try {
           parsed = JSON.parse(json)
         } catch {
-          return refuse('convex-run args are not valid JSON.')
+          return refuse(
+            'convex-run args are not valid JSON.',
+            maskedField('json', json)
+          )
         }
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           return refuse('convex-run args must be a JSON object.')
         }
         argsJson = JSON.stringify(parsed)
       }
-      const shapeRefusal = functionArgsRefusal(
-        fn,
-        JSON.parse(argsJson) as Record<string, unknown>
-      )
+      const values = JSON.parse(argsJson) as Record<string, unknown>
+      const shapeRefusal = functionArgsRefusal(fn, values)
       if (shapeRefusal) return refuse(`convex-run: ${shapeRefusal}.`)
       return {
         request: {
           operation,
           convexArgs: ['run', fn, argsJson],
-          detail: `convex-run ${fn} ${logSafeArgs(
-            LIVE_WINDOW_FUNCTION_SHAPES[fn]?.args ?? {},
-            JSON.parse(argsJson) as Record<string, unknown>
-          )}`,
+          detail: `convex-run ${fn} ${logSafeArgs(LIVE_WINDOW_FUNCTION_SHAPES[fn]!.args, values)}`,
         },
       }
     }
   }
 }
 
-/**
- * The variable name when it is one the operation lists, else `<variable>`:
- * text typed in the name position by mistake can be a value (#931), so it is
- * never shown, in a refusal or in the run log.
- */
 function listedVariableName(
   operation: 'env-set' | 'env-remove',
   name: string | undefined
@@ -1015,6 +1052,14 @@ export function describeLiveWindowArgs(args: readonly string[] | null): string {
   const [name, target] = args
   if (!(LIVE_WINDOW_OPERATIONS as readonly string[]).includes(name ?? '')) {
     return '<unknown operation>'
+  }
+  if (
+    name === 'env-set' &&
+    target &&
+    Object.hasOwn(LIVE_WINDOW_ENV_SET, target) &&
+    args[2] !== undefined
+  ) {
+    return envSetDetail(target, args[2], LIVE_WINDOW_ENV_SET[target]!.logForm)
   }
   if (name === 'env-set' || name === 'env-remove') {
     return `${name} ${listedVariableName(name, target)}`
@@ -1043,16 +1088,20 @@ export type LiveWindowFacts = {
   cwdRoot: string | null
   /** `.env*` files (by name) that assign the approval variable. */
   envFileHits: string[]
+  /** Bun was launched with an explicit dotenv source. */
+  explicitEnvFile?: boolean
   /** Tracked files that contain the approval value or assign one. */
   committedHits: string[]
 }
 
 const ASSIGNMENT = new RegExp(
-  `^\\s*(export\\s+)?${LIVE_WINDOW_APPROVAL_ENV}\\s*[=:]`,
+  `^\\s*(export\\s+)?(${LIVE_WINDOW_APPROVAL_ENV}|${LIVE_WINDOW_RESTORE_ENV})\\s*[=:]`,
   'm'
 )
 /** A committed assignment with a real-looking value (not a placeholder). */
-const COMMITTED_ASSIGNMENT = `${LIVE_WINDOW_APPROVAL_ENV}=["']?[a-z0-9-]+@[0-9a-f]{40}`
+const COMMITTED_ASSIGNMENT =
+  `(${LIVE_WINDOW_APPROVAL_ENV}[[:space:]]*=[[:space:]]*["']?[a-z0-9-]+@[0-9a-f]{40}|` +
+  `${LIVE_WINDOW_RESTORE_ENV}[[:space:]]*=[[:space:]]*["']?[a-z0-9-]+@sha256:[0-9a-f]{64})`
 
 /**
  * The environment for git: none of the caller's variables (no GIT_* that
@@ -1245,7 +1294,7 @@ function realpath(dir: string): string {
   }
 }
 
-/** `.env*` files in `dirs` that assign the approval variable. */
+/** `.env*` files in `dirs` that assign either approval variable. */
 export function envFilesAssigningApproval(dirs: readonly string[]): string[] {
   const hits: string[] = []
   for (const dir of new Set(dirs.map(realpath))) {
@@ -1255,7 +1304,9 @@ export function envFilesAssigningApproval(dirs: readonly string[]): string[] {
     } catch {
       continue
     }
-    for (const name of names.filter((n) => n.startsWith('.env')).sort()) {
+    for (const name of names
+      .filter((n) => n.toLowerCase().startsWith('.env'))
+      .sort()) {
       const file = path.join(dir, name)
       try {
         if (!fs.statSync(file).isFile()) continue
@@ -1283,13 +1334,15 @@ export function readLiveWindowFacts(
   const head = git(checkoutRoot, ['rev-parse', 'HEAD'])?.trim() || null
   const changes = checkoutChanges(checkoutRoot)
   const cwdTop = git(cwd, ['rev-parse', '--show-toplevel'])?.trim()
-  const value = env[LIVE_WINDOW_APPROVAL_ENV]
   const committedHits = new Set<string>()
   const grep = (args: string[]) =>
     (git(checkoutRoot, ['grep', '-l', '-I', ...args]) ?? '')
       .split('\n')
       .filter(Boolean)
-  if (value) grep(['-F', '-e', value]).forEach((f) => committedHits.add(f))
+  for (const name of [LIVE_WINDOW_APPROVAL_ENV, LIVE_WINDOW_RESTORE_ENV]) {
+    const value = env[name]
+    if (value) grep(['-F', '-e', value]).forEach((f) => committedHits.add(f))
+  }
   grep(['-E', '-e', COMMITTED_ASSIGNMENT]).forEach((f) => committedHits.add(f))
   return {
     now: options.now ?? new Date(),
@@ -1301,6 +1354,9 @@ export function readLiveWindowFacts(
     checkoutRoot,
     cwdRoot: cwdTop ? realpath(cwdTop) : null,
     envFileHits: envFilesAssigningApproval([checkoutRoot, cwd]),
+    explicitEnvFile: process.execArgv.some(
+      (arg) => arg === '--env-file' || arg.startsWith('--env-file=')
+    ),
     committedHits: [...committedHits].sort(),
   }
 }
@@ -1328,6 +1384,30 @@ const OTHER_CLI_TARGETS = [
  */
 const CODE_LOADING_ENV = ['NODE_OPTIONS', 'NODE_PATH', 'BUN_OPTIONS'] as const
 
+export function approvalTimeRefusals(
+  approval: LiveWindowApproval,
+  now: Date
+): NetworkGuardRefusal[] {
+  const refusals: NetworkGuardRefusal[] = []
+  if (now.getTime() < approval.start.getTime()) {
+    refusals.push(
+      refusal(
+        'LIVE_WINDOW_NOT_STARTED',
+        `The window starts at ${approval.start.toISOString()}.`
+      )
+    )
+  }
+  if (now.getTime() >= approval.end.getTime()) {
+    refusals.push(
+      refusal(
+        'LIVE_WINDOW_EXPIRED',
+        `The window ended at ${approval.end.toISOString()}.`
+      )
+    )
+  }
+  return refusals
+}
+
 function approvalRefusals(
   approval: LiveWindowApproval,
   facts: LiveWindowFacts
@@ -1339,32 +1419,18 @@ function approvalRefusals(
     refusals.push(
       refusal(
         'LIVE_WINDOW_INVALID',
-        `The approval names "${approval.deployment}", which is not a live deployment.`
+        'The approval does not name a live deployment.',
+        maskedField('deployment', approval.deployment)
       )
     )
   }
-  const now = facts.now.getTime()
-  if (now < approval.start.getTime()) {
-    refusals.push(
-      refusal(
-        'LIVE_WINDOW_NOT_STARTED',
-        `The window starts at ${approval.start.toISOString()}.`
-      )
-    )
-  }
-  if (now >= approval.end.getTime()) {
-    refusals.push(
-      refusal(
-        'LIVE_WINDOW_EXPIRED',
-        `The window ended at ${approval.end.toISOString()}.`
-      )
-    )
-  }
+  refusals.push(...approvalTimeRefusals(approval, facts.now))
   if (facts.head !== approval.commit) {
     refusals.push(
       refusal(
         'LIVE_WINDOW_COMMIT',
-        `The checkout is at ${facts.head ?? 'an unknown commit'}, not the approved release commit ${approval.commit}.`
+        'The checkout is not at the approved release commit.',
+        ...(facts.head ? [maskedField('diagnostic', facts.head)] : [])
       )
     )
   }
@@ -1374,7 +1440,8 @@ function approvalRefusals(
         'LIVE_WINDOW_DIRTY',
         facts.dirty === null
           ? 'The checkout state cannot be read.'
-          : `The checkout has changes or untracked files${facts.dirtyPaths?.length ? ` (${facts.dirtyPaths.join(', ')})` : ''}. Use a clean checkout of the release commit.`
+          : 'The checkout has changes or untracked files. Use a clean checkout of the release commit.',
+        ...(facts.dirtyPaths ?? []).map((file) => maskedField('file', file))
       )
     )
   }
@@ -1382,7 +1449,8 @@ function approvalRefusals(
     refusals.push(
       refusal(
         'LIVE_WINDOW_DIRTY',
-        `Run the command from the release checkout (${facts.checkoutRoot}).`
+        'Run the command from the release checkout.',
+        maskedField('path', facts.checkoutRoot)
       )
     )
   }
@@ -1395,11 +1463,13 @@ function credentialRefusals(
 ): NetworkGuardRefusal[] {
   const refusals: NetworkGuardRefusal[] = []
   for (const name of OTHER_CLI_TARGETS) {
-    if (env[name]?.trim()) {
+    const value = env[name]?.trim()
+    if (value) {
       refusals.push(
         refusal(
           'LIVE_WINDOW_OTHER_TARGET',
-          `${name} is set. A window run selects the deployment with CONVEX_DEPLOY_KEY only; unset ${name}.`
+          `${name} is set. A window run selects the deployment with CONVEX_DEPLOY_KEY only; unset ${name}.`,
+          maskedTarget(name, value)
         )
       )
     }
@@ -1419,17 +1489,17 @@ function credentialRefusals(
     refusals.push(
       refusal(
         'LIVE_WINDOW_CREDENTIAL',
-        `CONVEX_DEPLOY_KEY is not set. Use a development deploy key for ${approval.deployment}.`
+        'CONVEX_DEPLOY_KEY is not set. Use a development deploy key for the approved deployment.'
       )
     )
   } else if (key.includes('|')) {
     const ref = parseConvexDeploymentRef(key)
     if (ref.type !== 'dev' || ref.name !== approval.deployment) {
-      // Print the type and name only, never the key.
       refusals.push(
         refusal(
           'LIVE_WINDOW_CREDENTIAL',
-          `CONVEX_DEPLOY_KEY is a "${ref.type ?? 'unknown'}" key for "${ref.name}". The window needs a development deploy key for ${approval.deployment}.`
+          'CONVEX_DEPLOY_KEY must be a development deploy key for the approved deployment.',
+          maskedField('credential-reference', key.slice(0, key.indexOf('|')))
         )
       )
     }
@@ -1459,10 +1529,17 @@ function restoreRefusals(
   approval: LiveWindowApproval,
   env: EnvLike,
   digestOf: (file: string) => string
-): { refusals: NetworkGuardRefusal[]; sha256?: string } {
+): {
+  refusals: NetworkGuardRefusal[]
+  sha256?: string
+  counts?: RestoreCounts
+} {
   const value = env[LIVE_WINDOW_RESTORE_ENV]
-  const refuse = (message: string) => ({
-    refusals: [refusal('LIVE_WINDOW_RESTORE', message)],
+  const refuse = (
+    message: string,
+    ...fields: ReturnType<typeof maskedField>[]
+  ) => ({
+    refusals: [refusal('LIVE_WINDOW_RESTORE', message, ...fields)],
   })
   if (!value) {
     return refuse(
@@ -1472,27 +1549,45 @@ function restoreRefusals(
   const match = RESTORE_PATTERN.exec(value)
   if (!match) {
     return refuse(
-      `${LIVE_WINDOW_RESTORE_ENV} is not in the format ${LIVE_WINDOW_RESTORE_FORMAT}.`
+      `${LIVE_WINDOW_RESTORE_ENV} is not in the format ${LIVE_WINDOW_RESTORE_FORMAT}.`,
+      maskedField('credential-reference', value)
     )
   }
-  const [, deployment, expected] = match as unknown as [string, string, string]
+  const [, deployment, expected, declared] = match as unknown as [
+    string,
+    string,
+    string,
+    string?,
+  ]
+  const counts = approvedRestoreCounts(declared)
+  if (!counts) {
+    return refuse(
+      'The restore approval has invalid field counts.',
+      maskedField('credential-reference', declared ?? '')
+    )
+  }
   if (deployment !== approval.deployment) {
     return refuse(
-      `${LIVE_WINDOW_RESTORE_ENV} names "${deployment}", not the window deployment ${approval.deployment}.`
+      `${LIVE_WINDOW_RESTORE_ENV} does not name the approved deployment.`,
+      maskedField('deployment', deployment)
     )
   }
   let actual: string
   try {
     actual = digestOf(file)
   } catch {
-    return refuse('The restore archive cannot be read.')
+    return refuse(
+      'The restore archive cannot be read.',
+      maskedField('path', file)
+    )
   }
   if (actual !== expected) {
     return refuse(
-      `The restore archive has SHA-256 ${actual}, not the approved ${expected}. Check that this is the reviewed file.`
+      'The restore archive digest does not match the approved digest.',
+      maskedField('diagnostic', actual)
     )
   }
-  return { refusals: [], sha256: actual }
+  return { refusals: [], sha256: actual, counts }
 }
 
 export function evaluateLiveWindow(
@@ -1501,12 +1596,41 @@ export function evaluateLiveWindow(
   facts: LiveWindowFacts,
   files: LiveWindowFiles = {}
 ): LiveWindowDecision {
+  return operatorBoundary('LIVE_WINDOW_OPERATION', () =>
+    evaluateWindow(args, env, facts, files)
+  )
+}
+
+function evaluateWindow(
+  args: readonly string[] | null,
+  env: EnvLike,
+  facts: LiveWindowFacts,
+  files: LiveWindowFiles
+): LiveWindowDecision {
   const operation = `live window: ${describeLiveWindowArgs(args)}`
   const value = env[LIVE_WINDOW_APPROVAL_ENV]
   if (!value) {
     // No approval: the deploy guard refuses a live target exactly as before.
-    assertScriptConvexDeployAllowed(operation, env)
-    throw new NetworkGuardError(operation, [
+    const inputs = convexInputs(env)
+    if (
+      ![
+        inputs.convexDeployment,
+        inputs.convexDeployKey,
+        inputs.convexDeploymentToken,
+        env.CONVEX_SELF_HOSTED_URL,
+      ].some((candidate) => candidate?.trim())
+    ) {
+      throw operatorError([
+        refusal('UNKNOWN_CONVEX', 'No Convex CLI target is set.'),
+      ])
+    }
+    checkOperatorNetwork({
+      operation,
+      kind: 'deploy',
+      checkStellar: false,
+      ...inputs,
+    })
+    throw operatorError([
       refusal(
         'LIVE_WINDOW_INVALID',
         `${LIVE_WINDOW_APPROVAL_ENV} is not set. This tool runs only in an approved maintenance window.`
@@ -1519,7 +1643,19 @@ export function evaluateLiveWindow(
     refusals.push(
       refusal(
         'LIVE_WINDOW_IN_FILE',
-        `${LIVE_WINDOW_APPROVAL_ENV} is assigned in ${facts.envFileHits.join(', ')}. Set it in the shell only and remove it from the file.`
+        'A live window or restore approval is assigned in a dotenv file. Set approvals in the shell only.',
+        ...facts.envFileHits.map((file) => maskedField('file', file))
+      )
+    )
+  }
+  if (
+    facts.explicitEnvFile &&
+    (args?.[0] === 'import' || env[LIVE_WINDOW_RESTORE_ENV])
+  ) {
+    refusals.push(
+      refusal(
+        'LIVE_WINDOW_IN_FILE',
+        'Restore approval requires a shell without an explicit dotenv file.'
       )
     )
   }
@@ -1527,14 +1663,15 @@ export function evaluateLiveWindow(
     refusals.push(
       refusal(
         'LIVE_WINDOW_IN_FILE',
-        `A committed file holds an approval value: ${facts.committedHits.join(', ')}.`
+        'A committed file holds an approval value.',
+        ...facts.committedHits.map((file) => maskedField('file', file))
       )
     )
   }
 
   const parsed = parseLiveWindowApproval(value)
   if ('refusal' in parsed) {
-    throw new NetworkGuardError(operation, [...refusals, parsed.refusal])
+    throw operatorError([...refusals, parsed.refusal])
   }
   const { approval } = parsed
   refusals.push(...approvalRefusals(approval, facts))
@@ -1555,13 +1692,14 @@ export function evaluateLiveWindow(
       request.file,
       approval,
       env,
-      files.sha256 ?? sha256File
+      files.sha256 ?? restoreArchiveDigest
     )
     refusals.push(...restore.refusals)
     if (restore.sha256) {
       request = {
         ...request,
         sha256: restore.sha256,
+        restoreCounts: restore.counts,
         detail: `${request.detail} sha256:${restore.sha256}`,
       }
     }
@@ -1571,7 +1709,7 @@ export function evaluateLiveWindow(
   // checks on, so mainnet values in the shell are refused here too.
   let guard: NetworkGuardResult | null = null
   try {
-    guard = assertTestnetOnly({
+    guard = checkOperatorNetwork({
       operation,
       kind: 'deploy',
       ...convexInputs(env),
@@ -1590,12 +1728,12 @@ export function evaluateLiveWindow(
     refusals.push(
       refusal(
         'LIVE_WINDOW_OTHER_TARGET',
-        `The only Convex target must be ${approval.deployment}.`
+        'The only Convex target must be the approved deployment.'
       )
     )
   }
   if (refusals.length > 0 || !guard) {
-    throw new NetworkGuardError(operation, refusals)
+    throw operatorError(refusals)
   }
   return { approval, request, guard }
 }
@@ -1634,15 +1772,25 @@ export type LiveWindowLogEntry = {
     | 'allowed'
     | 'refused'
     | 'built'
+    | 'restore-scan'
     | 'finished'
     | 'dashboard'
     | 'takeover'
   operation: string
   deployment?: string
+  deploymentVerification?: DeploymentVerification
+  destinationCheck?: 'GIT_UNAVAILABLE'
   commit?: string
   windowEnd?: string
   codes?: string[]
+  refusals?: RefusalDetails[]
   exitCode?: number | null
+  withheldLines?: ConvexSummary['withheldLines']
+  counts?: ConvexSummary['counts']
+  restoreFields?: RestoreFieldCount[]
+  errorClass?: ConvexSummary['errorClass']
+  confirmationKind?: ConvexSummary['confirmationKind']
+  artifact?: PrivateArtifact
   /** SHA-256 of the archive an export wrote or an import read. */
   sha256?: string
   /** The git tree the run's build was exported from and checked against. */
@@ -1666,10 +1814,25 @@ export function formatLiveWindowLogLine(
     event: entry.event,
     operation: entry.operation,
     deployment: entry.deployment ?? null,
+    ...(entry.deploymentVerification
+      ? { deploymentVerification: entry.deploymentVerification }
+      : {}),
+    ...(entry.destinationCheck
+      ? { destinationCheck: entry.destinationCheck }
+      : {}),
     commit: entry.commit ?? null,
     windowEnd: entry.windowEnd ?? null,
     codes: entry.codes ?? [],
+    ...(entry.refusals ? { refusals: entry.refusals } : {}),
     exitCode: entry.exitCode ?? null,
+    ...(entry.withheldLines ? { withheldLines: entry.withheldLines } : {}),
+    ...(entry.counts ? { counts: entry.counts } : {}),
+    ...(entry.restoreFields ? { restoreFields: entry.restoreFields } : {}),
+    ...(entry.errorClass ? { errorClass: entry.errorClass } : {}),
+    ...(entry.confirmationKind
+      ? { confirmationKind: entry.confirmationKind }
+      : {}),
+    ...(entry.artifact ? { artifact: entry.artifact } : {}),
     sha256: entry.sha256 ?? null,
     tree: entry.tree ?? null,
     replaced: entry.replaced ?? null,
@@ -1690,10 +1853,11 @@ export function appendLiveWindowLog(
   const resolvedRoot = realpath(checkoutRoot)
   const resolvedDir = realpath(path.dirname(file))
   if (isInside(resolvedRoot, path.join(resolvedDir, path.basename(file)))) {
-    throw new NetworkGuardError('live window log', [
+    throw operatorError([
       refusal(
         'LIVE_WINDOW_LOG',
-        `${LIVE_WINDOW_LOG_ENV} points inside the repository. Use a path outside it.`
+        `${LIVE_WINDOW_LOG_ENV} points inside the repository. Use a path outside it.`,
+        maskedField('path', file)
       ),
     ])
   }
@@ -1703,8 +1867,12 @@ export function appendLiveWindowLog(
       mode: 0o600,
     })
   } catch {
-    throw new NetworkGuardError('live window log', [
-      refusal('LIVE_WINDOW_LOG', `Cannot write the window log at ${file}.`),
+    throw operatorError([
+      refusal(
+        'LIVE_WINDOW_LOG',
+        'Cannot write the window log.',
+        maskedField('path', file)
+      ),
     ])
   }
   return file

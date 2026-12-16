@@ -8,12 +8,13 @@
  */
 import { useMemo } from 'react'
 import { useRouter } from 'next/navigation'
-import { useMutation, useQueries, useQuery } from 'convex/react'
+import { useMutation, useQuery } from 'convex/react'
 import { rpc } from '@stellar/stellar-sdk'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useAuth } from '@/components/providers/AuthContext'
 import { useWallet } from '@/components/providers/WalletProvider'
+import { liveKeyGuards } from '@/lib/tab-ui/liveKeyGuards'
 import { tabWalletGate } from '@/lib/tab-ui/wallet-gate'
 import { v2Config } from '@/lib/stellar/v2/config'
 import {
@@ -21,19 +22,19 @@ import {
   defaultTabSigningDeps,
   type SessionKeyStore,
 } from '@/lib/stellar/v2/tab'
-import { pollTransaction, sendContractCall } from '@/lib/stellar/v2/tx'
-import { wallet } from '@/lib/stellar/v2/wallet-kit'
+import { pollTransaction } from '@/lib/stellar/v2/tx'
+import { liveTabSend } from '@/lib/tab-ui/liveSend'
 import {
   readClaimable,
   readTabLimits,
   readWalletFunds,
-  tabContractCall,
 } from '@/lib/tab-ui/tab-calls'
 import type {
   TabClientConfig,
   TabServices,
   WalletAccess,
 } from '@/lib/tab-ui/types'
+import { noteLeaving } from '@/shell/address'
 
 let server: rpc.Server | null = null
 function rpcServer(): rpc.Server {
@@ -80,11 +81,17 @@ function useLiveWalletAccess(): WalletAccess {
     return {
       gate,
       address: verified,
-      onSignIn: () =>
-        router.push(
-          `/login?next=${encodeURIComponent(window.location.pathname)}`
-        ),
-      onInstall: () => router.push(INSTALL_HREF),
+      // The panel can open over any page, Write's editor included: a
+      // rename there waits while these load (shell/address.ts).
+      onSignIn: () => {
+        const href = `/login?next=${encodeURIComponent(window.location.pathname)}`
+        noteLeaving(href)
+        router.push(href)
+      },
+      onInstall: () => {
+        noteLeaving(INSTALL_HREF)
+        router.push(INSTALL_HREF)
+      },
       onConnect: () => {
         void walletState.connect().catch(() => {})
       },
@@ -113,23 +120,6 @@ export function useLiveTabServices(): TabServices {
       useMyTab: () => useQuery(api.tabs.getMyTab, {}),
       useMyTabTips: () => useQuery(api.tabActivity.getMyTabTips, {}),
       useMyTabEarnings: () => useQuery(api.tabActivity.getMyTabEarnings, {}),
-      useMyWaitingTabTips: (pages) => {
-        const results = useQueries(
-          Object.fromEntries(
-            pages.map((page, i) => [
-              String(i),
-              {
-                query: api.tabActivity.getMyWaitingTabTips,
-                args: {
-                  limit: page.limit,
-                  ...(page.before ? { before: page.before } : {}),
-                },
-              },
-            ])
-          )
-        )
-        return pages.map((_, i) => results[String(i)])
-      },
       useChainConfig: () => useQuery(api.chain.config.getChainConfig, {}),
       useTabSettlement: () => useQuery(api.tabActivity.getTabSettlement, {}),
       useWalletAccess: useLiveWalletAccess,
@@ -185,27 +175,13 @@ export function useLiveTabServices(): TabServices {
           owner: address,
         })
       },
-      send: (request, onStep) =>
-        sendContractCall(
-          {
-            server: rpcServer(),
-            sign: async (xdr) =>
-              (await wallet.signTransaction(xdr, { address: request.source }))
-                .signedTxXdr,
-            onStep,
-            // Decode an error code only when it was raised by the Tab
-            // contract the call names, or by the token it moves.
-            contracts: {
-              tab: request.tabContractId,
-              token: v2Config().tokenContractId,
-            },
-          },
-          tabContractCall(request)
-        ),
+      send: (request, onStep, beforeSend) =>
+        liveTabSend(rpcServer, request, onStep, beforeSend),
       poll: (hash, maxTime, signal) =>
         pollTransaction({ server: rpcServer() }, hash, maxTime, signal),
 
       keyStore: sharedKeyStore,
+      ...liveKeyGuards,
       signingDeps: (readerAddress) => ({
         ...defaultTabSigningDeps({ readerAddress }),
         keys: sharedKeyStore(),

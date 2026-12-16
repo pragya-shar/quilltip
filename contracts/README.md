@@ -70,6 +70,10 @@ npx prettier --write contracts/shared/test-vectors.json
 | `tab/testdata/upgrade_probe.wasm` | Upgrade test fixture: this crate built with `--features upgrade-probe` (`src/probe.rs`)      |
 | `tab/fuzz/`                       | cargo-fuzz targets `settle_vouchers` and `voucher_decode` (own workspace, nightly toolchain) |
 
+`tab/testdata/tab_v3_2773ff1e.wasm` is the old-state upgrade fixture: the
+Tab code deployed on testnet before grants, read from the network (SHA-256
+`2773ff1e…`).
+
 The resource figures at the maximum batch print with:
 
 ```bash
@@ -113,6 +117,19 @@ to its own flags.
 On macOS, the OpenZeppelin dependencies fail to link with the coverage symbols.
 Run with `--sanitizer none` and
 `RUSTFLAGS='-C link-arg=-Wl,-undefined,dynamic_lookup --cfg curve25519_dalek_backend="serial"'`.
+
+## Article NFT contract
+
+`article-nft/` implements `docs/architecture/v2/04-nft-contract.md`: `mint`
+by the article's author on the Core total, and `mint_eligible` by an
+`attester` on the Core total plus an attested Tab total. Tests live in
+`article-nft/src/test/`.
+
+`article-nft/testdata/nft_v3_8dd9df14.wasm` is the old-state upgrade fixture:
+the NFT code deployed on testnet before `mint_eligible`, read from the network
+(SHA-256 `8dd9df14…`). The upgrade tests write state with it, upgrade in place
+to this crate's code and roll back. The local-network NFT suite deploys it,
+upgrades it to the built Wasm and grants `attester`.
 
 ## Commands
 
@@ -158,15 +175,9 @@ It passes `--meta source_repo` and `--meta commit_sha`, writes `SHA256SUMS` and
 `sizes.tsv`, and fails when a Wasm exceeds 120,000 bytes. CI runs it twice and
 compares the hashes.
 
-Sizes from the reproducible build (Stellar CLI 30.0.1, `--optimize`,
-including the `source_repo` and `commit_sha` metadata). Core and Tab are still
-skeletons. CI builds each commit twice and compares the hashes.
-
-| Wasm                        | Bytes |
-| --------------------------- | ----: |
-| `quilltip_core.wasm`        |   576 |
-| `quilltip_tab.wasm`         |   572 |
-| `quilltip_article_nft.wasm` | 33853 |
+The Wasm embeds the commit, so its hash and size belong to one commit. The
+sizes and hashes of a commit are in the build's `sizes.tsv` and `SHA256SUMS`:
+CI writes both to the job summary and uploads them as an artifact.
 
 ## TypeScript bindings
 
@@ -196,7 +207,8 @@ The suite in `scripts/integration` deploys Core, Tab and the article NFT to a
 local Stellar Quickstart network and runs every flow through the generated
 bindings: registration, direct, highlight, split and batch tips, tab deposits,
 session keys, vouchers, `settle`, `settle_own`, claims, the withdrawal lock,
-NFT mint and transfer, pause, and an upgrade with `migrate`. It asserts events
+NFT mint and transfer, pause, an upgrade with `migrate`, and the NFT's
+`mint_eligible` after an in-place upgrade from the deployed code. It asserts events
 and balances to the stroop and records fees and resource use. It needs Docker
 and the Stellar CLI 30.x.
 
@@ -214,9 +226,95 @@ to the directory given with `--out <dir>`.
 `scripts/chain/fixtures/v2-local-events.json` is a copy of
 `event-fixtures.json` for the Convex tests.
 
-A local network cannot reach the 120-day TTL or the three-day withdrawal
-delay, so archived-entry restores and completed withdrawals stay covered by
-the contract unit tests.
+This suite cannot reach the 120-day TTL or the three-day withdrawal delay, so
+completed withdrawals stay covered by the contract unit tests.
+
+### Archived entries and the NFT upgrade
+
+`scripts/contracts/upgrade-v2/rehearsal/run.ts` starts another network, on which a new
+persistent entry is archived after 120 ledgers and evicted soon after. On it
+the suite takes the NFT from the code deployed on testnet to the built code
+with `scripts/contracts/upgrade-v2`, back, and forward again. It shows that a
+transaction restores the archived code and role entries it needs: the upload,
+the upgrade, `revoke_role` and `mint_eligible`.
+
+```bash
+bun run test:local-network:nft-upgrade --wasm-dir <dir with the contract Wasm files>
+```
+
+It binds port 8012 (`--port`), refuses a port in use, and removes only the
+container it started. It takes about ten minutes and CI does not run it.
+
+## NFT upgrade tool
+
+`scripts/contracts/upgrade-v2` upgrades the deployed NFT in place and
+authorizes the account that calls `mint_eligible`. Each step reads the chain,
+is skipped when it is done, and is proven by a read:
+
+| Step            | Signer   | Effect                                             |
+| --------------- | -------- | -------------------------------------------------- |
+| `upload`        | deployer | The new code is on the ledger, or restored         |
+| `extend`        | deployer | The new code lives for 120 days                    |
+| `upgrade`       | upgrader | The contract runs the new code; its state is equal |
+| `account`       | deployer | The minter account exists with its funding         |
+| `grant`         | admin    | The minter is the one `attester`                   |
+| `extend-role`   | deployer | The minter's role entry lives for 120 days         |
+| `rollback-code` | upgrader | The contract runs the old code again               |
+| `revoke`        | admin    | Nobody is `attester`                               |
+
+```bash
+bun run contracts:upgrade-v2 --expect <file> --wasm <file>
+```
+
+The command only reads and simulates. It prints the state of every step, each
+call with its fee and its ledger keys beside the keys it may have, the lifetimes,
+the budgets, and under `blockers` everything that stands in the way; the exit
+code is then 3. Without a blocker, a dry run of the step under `next` would
+plan: both ask the same function. With `--step <name>` it prints the plan of
+that step and its confirmation value. A send needs a signer, which only a caller
+of `runStep` can give.
+
+- **One pair of codes.** The hash of the deployed code and of the new one are
+  constants of the tool (`CODE_PINS`).
+- **One file, one log.** The expectation file names its step log, outside the
+  repository. The first line of the log holds the digest of that file, so a
+  changed file refuses the old log (`LOG_ANCHOR`).
+- **Order.** A step refuses until the steps before it are on the chain. A step
+  that landed without a proof is never sent again: its rerun only reads. Until
+  that proves it, the other steps forward refuse. `rollback-code` and `revoke`
+  never wait for it.
+- **The log accounts for every send.** The expectation file holds the sequence
+  number of each signing account before the first step. When an account has sent
+  more than the log knows, every step refuses (`UNKNOWN_SEND`).
+- **A new run after a lost log.** Nothing imports or repairs a log. After a lost
+  log, a send from outside the tool, or a proof that cannot pass, write a new
+  expectation file: another `stepLog`, the sequence numbers of now, and under
+  `chargedBefore` the stroops that the window was charged so far for each way,
+  read from the chain. First wait until the last envelope can no longer land.
+  The new file also keeps the way back open. The tool does not detect a log that
+  a person edited so that it still agrees with itself and the chain.
+- **The minter has its planned balance.** After the minter has paid a fee,
+  `account`, `grant` and `extend-role` refuse; a new run states the new balance.
+  `revoke` does not look at it.
+- **One attester, and no role above it.** When a second account holds `attester`,
+  `revoke` sends nothing (`OTHER_ATTESTER`). When a role administers `attester`,
+  the report has a blocker (`ROLE_ADMIN_SET`). `rollback-code` runs in both.
+- **The signer sees the planned envelope only.** `envelope.ts` lists for each
+  step the ledger keys it reads and those it writes. Another key, a missing one,
+  another permission, a restore of what is not archived, or any authorization but
+  the one of the call itself refuses before the signature.
+- **Two budgets.** `fees.forward` and `fees.back` each count their own steps. A
+  step forward also leaves its signer what its step of the way back may cost. The
+  confirmation value approves a step up to its ceiling; the printed fee is an
+  estimate.
+- **Time.** An envelope can land for 120 seconds. No signature starts with under
+  45 of them left, and nothing is sent with under 10.
+- **Requests.** Every request to the server counts. The command stops before it
+  makes more than `--max-requests` (30 when not given), and its last line is the
+  count.
+- **Files.** No part of the path of an input file or of the log may be a symbolic
+  link, and no JSON object may name a field twice. A `.lock` file beside the log
+  is never removed by another run.
 
 ## Testnet deployment
 

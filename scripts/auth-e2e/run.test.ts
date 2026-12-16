@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { spawn } from 'child_process'
+import { spawn, type ChildProcess } from 'child_process'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { createServer, type Server } from 'http'
 import { createServer as createTcpServer } from 'net'
@@ -7,7 +7,14 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { listenOnFreePort } from '../perf/listen-on-free-port'
 import { waitUntilGone } from '../perf/port-state'
-import { runSuite, startApp } from './run'
+import {
+  DASHBOARD_DOWNLOAD_FAILED,
+  runSuite,
+  startApp,
+  startBackendWithRetry,
+  startUntil,
+  StartExitError,
+} from './run'
 
 // Most tests here start the next-start stand-in. The slowest without a
 // timeout of its own took 1.3 s at load 19 (2026-11-28), against vitest's
@@ -169,4 +176,126 @@ test('the run writes its secrets for CI before the suite starts', () => {
     expect.arrayContaining(['--output', '/runner/temp/auth-e2e-output'])
   )
   expect(seen.args?.slice(-2)).toEqual(['--grep', 'sign'])
+})
+
+/**
+ * `convex dev` stops when its dashboard download gets any answer but 200,
+ * although the file exists. The backend start tries again only for that.
+ */
+const DASHBOARD_LINES = [
+  'Downloading Convex dashboard',
+  '\u2716 File not found at https://github.com/convex/convex-backend/releases/download/precompiled-2026-11-21-cf39368/dashboard.zip.',
+]
+const fakeChild = { pid: undefined } as unknown as ChildProcess
+const exitWith = (output: string) =>
+  new StartExitError('convex exited with 1', fakeChild, output)
+
+function retryHarness(results: Array<ChildProcess | Error>) {
+  const log: string[] = []
+  const stopped: ChildProcess[] = []
+  let calls = 0
+  const run = () =>
+    startBackendWithRetry(
+      async () => {
+        const next = results[calls++]!
+        if (next instanceof Error) throw next
+        return next
+      },
+      {
+        pauseMs: 1,
+        log: (line) => log.push(line),
+        stopTry: (child) => {
+          stopped.push(child)
+        },
+      }
+    )
+  return { run, log, stopped, calls: () => calls }
+}
+
+test('a start that ends on the dashboard download prints the line the retry looks for', async () => {
+  const script = join(dir, 'dashboard-fails.mjs')
+  writeFileSync(
+    script,
+    `for (const line of ${JSON.stringify(DASHBOARD_LINES)}) console.error(line)\nprocess.exit(1)\n`
+  )
+  const error = await startUntil(
+    [script],
+    process.env,
+    /Convex functions ready/,
+    'convex'
+  ).catch((e: unknown) => e)
+  expect(error).toBeInstanceOf(StartExitError)
+  expect((error as StartExitError).message).toBe('convex exited with 1')
+  expect(DASHBOARD_DOWNLOAD_FAILED.test((error as StartExitError).output)).toBe(
+    true
+  )
+})
+
+test('the backend starts again after a failed dashboard download', async () => {
+  const ready = { pid: 42 } as unknown as ChildProcess
+  const h = retryHarness([exitWith(DASHBOARD_LINES.join('\n')), ready])
+  await expect(h.run()).resolves.toBe(ready)
+  expect(h.calls()).toBe(2)
+  expect(h.stopped).toEqual([fakeChild])
+  expect(h.log).toEqual([
+    expect.stringContaining('dashboard download failed (try 1 of 3)'),
+    'auth e2e: the backend started on try 2 of 3',
+  ])
+})
+
+test('the dashboard retry stops after three tries with the last error', async () => {
+  const errors = [1, 2, 3].map(() => exitWith(DASHBOARD_LINES.join('\n')))
+  const h = retryHarness([...errors, { pid: 42 } as unknown as ChildProcess])
+  await expect(h.run()).rejects.toBe(errors[2])
+  expect(h.calls()).toBe(3)
+  expect(h.stopped).toHaveLength(2)
+  expect(h.log).toEqual([
+    expect.stringContaining('dashboard download failed (try 1 of 3)'),
+    expect.stringContaining('dashboard download failed (try 2 of 3)'),
+    'auth e2e: the Convex dashboard download failed on all 3 tries; the backend did not start',
+  ])
+})
+
+test('any other backend start failure stops at once with its own error', async () => {
+  for (const error of [
+    exitWith('\u2716 Port 3210 is already in use.'),
+    exitWith('File not found at https://example.test/dashboard.zip.'),
+    new Error('convex did not start'),
+  ]) {
+    const h = retryHarness([error, { pid: 42 } as unknown as ChildProcess])
+    await expect(h.run()).rejects.toBe(error)
+    expect(h.calls()).toBe(1)
+    expect(h.log).toEqual([])
+    expect(h.stopped).toEqual([])
+  }
+})
+
+test('a start that needs no retry logs nothing', async () => {
+  const ready = { pid: 42 } as unknown as ChildProcess
+  const h = retryHarness([ready])
+  await expect(h.run()).resolves.toBe(ready)
+  expect(h.log).toEqual([])
+})
+
+test('a failed try is stopped with its own kill by default', async () => {
+  let killed = 0
+  const failed = { pid: undefined, kill: () => (killed++, true) }
+  const ready = { pid: 42 } as unknown as ChildProcess
+  let calls = 0
+  await expect(
+    startBackendWithRetry(
+      async () => {
+        if (calls++ === 0) {
+          throw new StartExitError(
+            'convex exited with 1',
+            failed as unknown as ChildProcess,
+            DASHBOARD_LINES.join('\n')
+          )
+        }
+        return ready
+      },
+      { pauseMs: 1, log: () => {} }
+    )
+  ).resolves.toBe(ready)
+  expect(killed).toBe(1)
 })

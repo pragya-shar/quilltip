@@ -1,0 +1,997 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Button } from '@/system/components/Button'
+import { Icon } from '@/system/components/Icon'
+import { MoneyFigure } from '@/system/components/MoneyFigure'
+import { Spinner } from '@/system/components/Spinner'
+import { DoneIcon } from '@/system/icons'
+import { showToast } from '@/system/toast'
+import {
+  baseUnitsToCents,
+  convertedMoney,
+  formatMoney,
+  formatTokenAmount,
+} from '@/lib/payments/money'
+import type { Money } from '@/lib/payments/types'
+import { shortAddress } from '@/lib/payments/format'
+import { amountOffer, type AmountOffer } from '@/lib/addMoney/amounts'
+import { consentFigures, keyUntilDate } from '@/lib/addMoney/consent'
+import { addOperation } from '@/lib/addMoney/operation'
+import { isSender, readerChanged, type Sender } from '@/lib/addMoney/devices'
+import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
+import { needsNewRequest } from '@/lib/addMoney/freshness'
+import { failureView, type FailureView } from '@/lib/addMoney/failures'
+import {
+  addMoneyPlan,
+  addQuickTipsAgainLabel,
+  primaryLabel,
+} from '@/lib/addMoney/plan'
+import {
+  StepError,
+  type AddMoneyServices,
+  type ChainFacts,
+  type PreparedRequest,
+  type StepFailure,
+  type WalletConnection,
+  type WalletRow,
+} from '@/lib/addMoney/services'
+import {
+  NOTHING_ADDED,
+  TESTNET_FOOT,
+  noWalletLine,
+  replacesLine,
+  feeRow,
+  feeSpoken,
+  formatUntil,
+  fromRow,
+  networkName,
+  noKeyReviewLine,
+  signingLine,
+  smallestUnitLine,
+} from '@/lib/addMoney/words'
+import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
+import {
+  ADDED_WAIT_MS,
+  addedInput,
+  addedOutcome,
+} from '@/lib/addMoney/addedOutcome'
+import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
+import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
+import { AmountStep } from './AmountStep'
+import { ReviewStep } from './ReviewStep'
+import { WalletChoice } from './WalletChoice'
+import { HeldProblem } from './HeldProblem'
+import { SaidOnChange } from './SaidOnChange'
+
+/** After this long, the adding state says the network is slow. */
+const SLOW_MS = 20_000
+
+type Request = {
+  cents: number
+  withQuickTips: boolean
+}
+
+/** The reader and the wallet a deposit was sent for. */
+
+type Step =
+  | { at: 'checking' }
+  | {
+      at: 'stop'
+      why:
+        | 'price'
+        | 'paused'
+        | 'full'
+        | 'wallet-short'
+        | 'no-wallet'
+        | 'unavailable'
+    }
+  | { at: 'wallets'; purpose: 'link' | 'sign'; pendingId: string | null }
+  | { at: 'link'; connection: WalletConnection; busy: boolean }
+  | { at: 'amount'; note: string | null }
+  | { at: 'preparing'; request: Request }
+  | {
+      at: 'review'
+      request: Request
+      prepared: PreparedRequest
+      preparedAt: number
+      busy: boolean
+    }
+  | { at: 'signing'; request: Request; prepared: PreparedRequest }
+  | {
+      at: 'adding'
+      request: Request
+      prepared: PreparedRequest
+      hash: string | null
+      /** This request's own confirmation; Added waits for it. */
+      polled: 'SUCCESS' | null
+      before: string
+      slow: boolean
+      /** Who sent it, from which wallet: the return to the tip is theirs. */
+      sender: Sender
+    }
+  | {
+      at: 'added'
+      request: Request
+      until: string | null
+      /** The device key it registered, if any: "on" once it is listed. */
+      publicKey: string | null
+      /** What the balance could tip with before: the figure waits for it. */
+      before: string
+      /** The deposit's transaction: the return to a tip waits for its
+       * receipt. */
+      hash: string | null
+      /** Stroops deposited. */
+      amount: string
+      /** Still confirming after a while (from a tip, the receipt waits). */
+      slow: boolean
+      /** This device has not read the new key after a while: "on" is no
+       * longer said to be a moment away. */
+      keyLate: boolean
+      sender: Sender
+    }
+  | { at: 'problem'; view: FailureView; request: Request | null }
+
+/**
+ * Add money, inside one sheet: amount, review with the fee, one wallet
+ * approval, back to the tip. Every state changes in place. A top-up never
+ * sends a tip. Cancelling in the wallet is the reader's choice: from a tip
+ * the sheet closes over the same line with one neutral sentence; from the
+ * balance it returns to the amount with that sentence.
+ */
+export function AddMoneyFlow({
+  services,
+  need,
+  close,
+}: {
+  services: AddMoneyServices
+  /** The tip the balance could not cover, when a tip opened the sheet. */
+  need: Money | null
+  close: () => void
+}) {
+  const reading = services.useReading()
+  // This device's quick tips as last read (`settleReading`).
+  const known = useSettledReading(reading)
+  const entry = need ? 'tip' : 'balance'
+  const [step, setStep] = useState<Step>({ at: 'checking' })
+  const [facts, setFacts] = useState<ChainFacts | null>(null)
+  const [linkedHere, setLinkedHere] = useState(false)
+  const [connection, setConnection] = useState<WalletConnection | null>(() =>
+    services.connection()
+  )
+  const madeConnection = useRef(false)
+  // Leaving the sheet ends every step; a Cancel ends the current request
+  // only (`attempt`), so the sheet works again at once.
+  const left = useRef(false)
+  const attempt = useRef(0)
+  const isCurrent = (n: number) => !left.current && attempt.current === n
+  const message = useRef<HTMLDivElement>(null)
+  const settle = useSettlingPresses<HTMLDivElement>(
+    entry === 'tip' && step.at === 'added' ? 'adding' : step.at
+  )
+
+  // While the review is read, load what the approval needs, so the press
+  // opens the wallet's window with no network wait in between.
+  useEffect(() => {
+    if (step.at === 'review') void services.warm()
+  }, [step.at, services])
+
+  // Focus follows a change of state; on opening it stays on the title.
+  // From a tip, a confirmed deposit keeps the confirming view (and focus)
+  // until the sheet closes on its receipt.
+  const shown = entry === 'tip' && step.at === 'added' ? 'adding' : step.at
+  useStepFocus(shown, message)
+
+  // Leaving the sheet: no further step starts, the wallet is never asked
+  // after it, and a connection this sheet made and did not use goes.
+  useEffect(
+    () => () => {
+      // A poll under way runs on: a failure it finds ends the confirming
+      // state at once (its note goes), even with the sheet closed.
+      left.current = true
+      if (madeConnection.current) void services.disconnect()
+    },
+    [services]
+  )
+
+  const leaveForTip = useCallback(
+    (sentence: string | null) => {
+      close()
+      if (sentence) showToast({ title: sentence })
+    },
+    [close]
+  )
+
+  /** The reader's choice not to go on: never an error. */
+  const choseNotTo = useCallback(() => {
+    if (entry === 'tip') leaveForTip(NOTHING_ADDED)
+    else setStep({ at: 'amount', note: NOTHING_ADDED })
+  }, [entry, leaveForTip])
+
+  const fail = useCallback(
+    (failure: StepFailure, request: Request | null) => {
+      if (left.current) return
+      if (failure.kind === 'cancelled') {
+        choseNotTo()
+        return
+      }
+      const balance = reading?.priceUsd
+        ? formatMoney(
+            baseUnitsToCents(BigInt(reading.available), reading.priceUsd),
+            { converted: true }
+          )
+        : null
+      const view = failureView(failure, { balance, verb: 'add' })
+      if (view) setStep({ at: 'problem', view, request })
+    },
+    [choseNotTo, reading]
+  )
+
+  // Checking: the reading, then what the wallet and the contract allow.
+  useEffect(() => {
+    if (step.at !== 'checking' || reading === undefined) return
+    if (!reading.userId) {
+      setStep({ at: 'stop', why: 'unavailable' })
+      return
+    }
+    if (!reading.address) {
+      setStep({ at: 'wallets', purpose: 'link', pendingId: null })
+      return
+    }
+    let alive = true
+    services
+      .facts(reading.address)
+      .then((f) => {
+        if (!alive) return
+        setFacts(f)
+        setStep({ at: 'amount', note: null })
+      })
+      .catch(() => alive && setStep({ at: 'stop', why: 'unavailable' }))
+    return () => {
+      alive = false
+    }
+  }, [step.at, reading, services])
+
+  const offer: AmountOffer | null =
+    reading && facts
+      ? amountOffer({
+          priceUsd: reading.priceUsd,
+          balance: reading.confirmed,
+          limits: facts.limits,
+          spendable: facts.spendable,
+          needCents: need?.cents ?? null,
+        })
+      : null
+
+  // While a withdrawal is under way tipping is paused, and adding money
+  // cancels the withdrawal: money only, said on the button itself.
+  const plan =
+    reading?.status === 'closing'
+      ? ({ quickTipsByDefault: false, verb: 'set-up', choice: 'none' } as const)
+      : addMoneyPlan({ entry, device: reading?.device ?? null })
+
+  const prepare = useCallback(
+    (request: Request) => {
+      if (!reading?.address) return
+      const op = addOperation(reading, request.cents, request.withQuickTips)
+      if (!op) return
+      const n = ++attempt.current
+      setStep({ at: 'preparing', request })
+      services
+        .prepare(op, reading.address)
+        .then((prepared) => {
+          if (!isCurrent(n)) return
+          setStep({
+            at: 'review',
+            request,
+            prepared,
+            preparedAt: services.now(),
+            busy: false,
+          })
+        })
+        .catch(
+          (error) =>
+            isCurrent(n) &&
+            fail(
+              error instanceof StepError
+                ? error.failure
+                : {
+                    kind: 'refused',
+                    message: 'Quilltip could not prepare this.',
+                  },
+              request
+            )
+        )
+    },
+    [reading, services, fail]
+  )
+
+  const sign = useCallback(
+    (request: Request, prepared: PreparedRequest) => {
+      if (!reading?.address) return
+      const n = ++attempt.current
+      setStep({ at: 'signing', request, prepared })
+      services
+        .approve(prepared, reading.address)
+        .then(async (signed) => {
+          // Cancelled while the wallet was open: never sent, and its
+          // reservation goes.
+          if (!isCurrent(n)) return services.drop(signed)
+          setStep({
+            at: 'adding',
+            request,
+            prepared,
+            hash: null,
+            polled: null,
+            before: reading.available,
+            slow: false,
+            sender: { userId: reading.userId, address: reading.address! },
+          })
+          const hash = await services.submit(signed, prepared)
+          // The poll starts even when the sheet closed during the send: a
+          // failure it finds ends the confirming state at once.
+          setStep((s) => (s.at === 'adding' ? { ...s, hash } : s))
+          const result = await services.poll(
+            hash,
+            prepared.maxTime,
+            new AbortController().signal
+          )
+          if (left.current) return
+          if (result === 'FAILED') fail({ kind: 'failed' }, request)
+          else if (result === 'TIMEOUT') fail({ kind: 'expired' }, request)
+          else
+            setStep((s) => (s.at === 'adding' ? { ...s, polled: result } : s))
+        })
+        .catch(
+          (error) =>
+            isCurrent(n) &&
+            fail(
+              error instanceof StepError
+                ? error.failure
+                : {
+                    kind: 'wallet-failed',
+                    message: 'Your wallet reported a problem.',
+                  },
+              request
+            )
+        )
+    },
+    [reading, services, fail]
+  )
+
+  // A withdrawal that starts while a review with quick tips is open: the
+  // request is prepared again, money only, before anything is signed.
+  useEffect(() => {
+    if (
+      step.at === 'review' &&
+      reading?.status === 'closing' &&
+      step.prepared.key
+    )
+      prepare({ ...step.request, withQuickTips: false })
+  }, [step, reading?.status, prepare])
+
+  // Added follows this request's own confirmation, by its own hash, and
+  // nothing else: another deposit raising the balance is not this one.
+  // The figure is the balance read back.
+  useEffect(() => {
+    if (step.at !== 'adding' || step.polled !== 'SUCCESS' || !reading) return
+    if (!isSender(reading, step.sender)) return
+    {
+      // The older approvals go once a sent key is bound, the newest kept
+      // (by the order sent, as the payments engine does).
+      if (step.prepared.key) void services.retireAfterBind(step.sender.address)
+      const until = step.prepared.key
+        ? consentFigures(
+            step.prepared.key,
+            step.prepared.clock,
+            reading.priceUsd
+          ).until
+        : null
+      setStep({
+        at: 'added',
+        request: step.request,
+        until,
+        publicKey: step.prepared.key?.publicKey ?? null,
+        before: step.before,
+        hash: step.hash,
+        amount: step.prepared.amount,
+        sender: step.sender,
+        slow: step.slow,
+        keyLate: false,
+      })
+    }
+  }, [step, reading, services])
+  // Another reader, or nobody, signed in while a request is confirmed: the
+  // request ends here with nothing said; it was not theirs.
+  useEffect(() => {
+    if (step.at !== 'adding' && step.at !== 'added') return
+    if (!reading || left.current || !readerChanged(reading, step.sender)) return
+    left.current = true
+    close()
+  }, [step, reading, close])
+  // From a tip, the sheet closes over the same line (still chosen, nothing
+  // sent, focus back on the tip button) once, and only on this deposit:
+  // its own transaction, applied by the index to the balance of the reader
+  // who sent it, from the wallet that approved it. A balance that moves for
+  // any other reason (another deposit, a tip, another reader) is not it.
+  // With quick tips, it also waits for this device to read the new key, and
+  // says quick tips are on only when it is this device's working key.
+  const receipt = services.useDepositReceipt(
+    entry === 'tip' && step.at === 'added' ? step.hash : null
+  )
+  const finished = useRef(false)
+  // This deposit's own receipt, for the reader and wallet that sent it.
+  const receiptIn =
+    entry === 'tip' &&
+    step.at === 'added' &&
+    !!reading &&
+    !!receipt &&
+    receipt.txHash === step.hash &&
+    receipt.address === step.sender.address &&
+    receipt.amount === step.amount &&
+    isSender(reading, step.sender)
+  // What the sheet says once added, from one place (`addedOutcome`): the
+  // line, the toast, the close and the wait.
+  const outcome =
+    step.at === 'added'
+      ? addedOutcome(
+          addedInput({
+            path: entry,
+            publicKey: step.publicKey,
+            known,
+            needCents: need?.cents ?? null,
+            receipt: receiptIn,
+            late: step.keyLate,
+          }),
+          {
+            amount: formatMoney(step.request.cents),
+            until: step.until,
+            tip: need ? formatMoney(need.cents, { short: true }) : null,
+          }
+        )
+      : null
+  useEffect(() => {
+    if (!outcome?.closes || finished.current || left.current) return
+    finished.current = true
+    left.current = true
+    holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
+    close()
+    if (outcome.toast) showToast({ ...outcome.toast, tone: 'done' })
+  }, [outcome, close])
+  // Slow once, for the whole wait: from a tip the confirming line stays
+  // through the receipt, so it is said once and never said again.
+  const confirming =
+    step.at === 'adding' || (step.at === 'added' && entry === 'tip')
+  const slow = confirming && step.slow
+  useEffect(() => {
+    if (!confirming || slow) return
+    const timer = setTimeout(
+      () =>
+        setStep((s) =>
+          s.at === 'adding' || s.at === 'added' ? { ...s, slow: true } : s
+        ),
+      SLOW_MS
+    )
+    return () => clearTimeout(timer)
+  }, [confirming, slow])
+  // The wait, while the outcome can still change by itself: the same
+  // function decides (`addedOutcome`).
+  const waiting = !!outcome?.waiting
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setTimeout(
+      () => setStep((s) => (s.at === 'added' ? { ...s, keyLate: true } : s)),
+      ADDED_WAIT_MS
+    )
+    return () => clearTimeout(timer)
+  }, [waiting])
+
+  // The review to return to after a wallet is connected for it.
+  const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
+  if (step.at === 'review') lastReview.current = step
+  const backToReview = useCallback(() => {
+    const r = lastReview.current
+    if (r) setStep({ ...r, busy: false })
+    else setStep({ at: 'amount', note: null })
+  }, [])
+
+  const choose = useCallback(
+    (row: WalletRow, purpose: 'link' | 'sign') => {
+      setStep({ at: 'wallets', purpose, pendingId: row.id })
+      const n = attempt.current
+      services
+        .connect(row.id)
+        .then((c) => {
+          if (!isCurrent(n)) return
+          madeConnection.current = true
+          setConnection(c)
+          if (purpose === 'link') {
+            setStep({ at: 'link', connection: c, busy: false })
+            return
+          }
+          if (reading?.address && c.address !== reading.address) {
+            fail(
+              {
+                kind: 'wrong-account',
+                expected: reading.address,
+                actual: c.address,
+              },
+              null
+            )
+            return
+          }
+          // An extension answers in this page: the press that chose it
+          // asks it to sign. A web wallet opens a window, which needs a
+          // fresh press: back to the review with the wallet named.
+          const review = lastReview.current
+          if (row.access === 'installed' && review) {
+            // The same rule as the button: an old request is prepared again.
+            if (
+              needsNewRequest(
+                review.prepared,
+                review.preparedAt,
+                services.now()
+              )
+            )
+              prepare(review.request)
+            else sign(review.request, review.prepared)
+          } else backToReview()
+        })
+        .catch((error) => {
+          const failure =
+            error instanceof StepError
+              ? error.failure
+              : ({ kind: 'cancelled' } as const)
+          if (failure.kind === 'cancelled')
+            setStep({ at: 'wallets', purpose, pendingId: null })
+          else fail(failure, null)
+        })
+    },
+    [services, reading, fail, backToReview, sign, prepare]
+  )
+
+  const link = useCallback(() => {
+    if (step.at !== 'link') return
+    setStep({ ...step, busy: true })
+    services
+      .link()
+      .then(() => {
+        if (left.current) return
+        setLinkedHere(true)
+        setStep({ at: 'checking' })
+      })
+      .catch((error) =>
+        fail(
+          error instanceof StepError
+            ? error.failure
+            : { kind: 'refused', message: 'Your wallet was not linked.' },
+          null
+        )
+      )
+  }, [step, services, fail])
+
+  const onPrimary = useCallback(() => {
+    if (step.at !== 'review' || step.busy) return
+    // Old, or near its time bound: prepared again and shown again first.
+    if (needsNewRequest(step.prepared, step.preparedAt, services.now())) {
+      prepare(step.request)
+      return
+    }
+    const current = services.connection()
+    if (!current || current.address !== reading?.address) {
+      setStep({ at: 'wallets', purpose: 'sign', pendingId: null })
+      return
+    }
+    sign(step.request, step.prepared)
+  }, [step, services, reading, prepare, sign])
+
+  const retry = useCallback(() => {
+    if (step.at !== 'problem') return
+    switch (step.view.action) {
+      case 'connect-again':
+      case 'choose-another':
+        void services.disconnect()
+        setConnection(null)
+        setStep({
+          at: 'wallets',
+          purpose: reading?.address ? 'sign' : 'link',
+          pendingId: null,
+        })
+        return
+      default:
+        if (step.request) prepare(step.request)
+        else setStep({ at: 'checking' })
+    }
+  }, [step, services, reading, prepare])
+
+  // ---------------------------------------------------------------------
+  const price = reading?.priceUsd ?? null
+  const availableMoney =
+    reading && price
+      ? convertedMoney(baseUnitsToCents(BigInt(reading.available), price))
+      : null
+  const keepReading = (
+    <Button variant="primary" size="l" block onClick={close}>
+      {entry === 'tip' ? 'Keep reading' : 'Done'}
+    </Button>
+  )
+  const network = networkName()
+  const priceAt = reading?.priceAt
+    ? formatUntil(new Date(reading.priceAt))
+    : null
+
+  const quickTipsText = entry === 'balance' ? (outcome?.line ?? null) : null
+  let body: ReactNode = null
+  if (step.at === 'checking' || (step.at === 'amount' && !offer)) {
+    body = (
+      <p className="qt-add__body qt-add__status" role="status">
+        <Spinner /> Checking your wallet.
+      </p>
+    )
+  } else if (step.at === 'stop') {
+    body = (
+      <>
+        <p className="qt-add__body">
+          {step.why === 'unavailable'
+            ? 'Adding money is not available right now. Your balance is safe.'
+            : 'No wallet can be used on this page.'}
+        </p>
+        {keepReading}
+      </>
+    )
+  } else if (step.at === 'wallets') {
+    body = (
+      <WalletChoice
+        title={`Add from a ${network} wallet`}
+        load={services.wallets}
+        pendingId={step.pendingId}
+        onChoose={(row) => choose(row, step.purpose)}
+        onNoWallet={() => setStep({ at: 'stop', why: 'no-wallet' })}
+        note={noWalletLine(reading?.passkeyTipAvailable === true)}
+      />
+    )
+  } else if (step.at === 'link') {
+    body = (
+      <div className="qt-add__step">
+        <p className="qt-add__step-label">Step 1 of 2</p>
+        <p className="qt-add__body">
+          This confirms the wallet is yours. No money moves. Your wallet asks
+          you to sign a short message that links{' '}
+          <span className="qt-add__address">
+            {fromRow(null, step.connection.address)}
+          </span>{' '}
+          to your Quilltip account.
+        </p>
+        <Button
+          variant="primary"
+          size="l"
+          block
+          loading={step.busy}
+          onClick={link}
+        >
+          Confirm wallet
+        </Button>
+        <Button variant="quiet" block disabled={step.busy} onClick={choseNotTo}>
+          Cancel
+        </Button>
+      </div>
+    )
+  } else if (step.at === 'amount' && offer) {
+    if (offer.kind === 'price-unknown')
+      body = (
+        <>
+          <p className="qt-add__body">
+            Dollar amounts are not available right now, so adding money is
+            paused. Your balance is safe.
+          </p>
+          {keepReading}
+        </>
+      )
+    else if (reading && !reading.accepting)
+      body = (
+        <>
+          <p className="qt-add__body">
+            Adding money is paused on {network} right now. Your balance is safe.
+          </p>
+          {keepReading}
+        </>
+      )
+    else if (offer.kind === 'full')
+      body = (
+        <>
+          <p className="qt-add__body">
+            Your balance is at its limit of{' '}
+            {formatMoney(offer.maxBalanceCents, { converted: true })}, so it
+            cannot take more right now.
+          </p>
+          {keepReading}
+        </>
+      )
+    else if (offer.kind === 'wallet-short')
+      body = (
+        <>
+          <p className="qt-add__body">
+            Your wallet can spend{' '}
+            {formatMoney(offer.spendableCents, { converted: true })} (
+            {formatTokenAmount(offer.spendable)} after Stellar’s reserve). Add
+            test XLM to your wallet, then try again.
+          </p>
+          <Button
+            variant="quiet"
+            block
+            onClick={() => setStep({ at: 'checking' })}
+          >
+            Check again
+          </Button>
+          {keepReading}
+        </>
+      )
+    else if (offer.kind === 'limits-unknown')
+      body = (
+        <>
+          <p className="qt-add__body">
+            Stellar testnet could not be read right now. Your balance is safe.
+          </p>
+          <Button
+            variant="quiet"
+            block
+            onClick={() => setStep({ at: 'checking' })}
+          >
+            Check again
+          </Button>
+          {keepReading}
+        </>
+      )
+    else if (price)
+      body = (
+        <AmountStep
+          offer={offer}
+          priceUsd={price}
+          priceAt={priceAt}
+          note={step.note}
+          lead={
+            reading?.status === 'closing'
+              ? 'A withdrawal of your balance is under way. Adding money cancels it.'
+              : availableMoney
+                ? need
+                  ? `You have ${availableMoney.display}. Nothing is sent until you tap Tip again.`
+                  : `You have ${availableMoney.display} ready to tip.`
+                : need
+                  ? 'Nothing is sent until you tap Tip again.'
+                  : ''
+          }
+          walletLine={
+            offer.walletLimited && facts?.spendable
+              ? `Your wallet can spend ${formatMoney(baseUnitsToCents(BigInt(facts.spendable), price), { converted: true })} right now.`
+              : null
+          }
+          onReview={(cents) =>
+            prepare({ cents, withQuickTips: plan.quickTipsByDefault })
+          }
+        />
+      )
+  } else if (step.at === 'preparing') {
+    body = (
+      <p className="qt-add__body qt-add__status" role="status">
+        <Spinner /> Getting the request ready.
+      </p>
+    )
+  } else if (step.at === 'review' && reading && price) {
+    const { request, prepared } = step
+    const after = convertedMoney(
+      baseUnitsToCents(
+        BigInt(reading.available) + BigInt(prepared.amount),
+        price
+      )
+    )
+    const consent = prepared.key
+      ? consentFigures(prepared.key, prepared.clock, price)
+      : null
+    // A device that can quick tip already: say what its approval allows,
+    // since this one replaces it (a small first approval, for example).
+    const current = reading.keys.find((k) => k.keyId === reading.deviceKeyId)
+    const replaces =
+      prepared.key && current?.spendLimit
+        ? replacesLine({
+            signer: services.signer,
+            spendLimit: current.spendLimit,
+            capCents: baseUnitsToCents(BigInt(current.spendLimit), price),
+            until: keyUntilDate(current.validUntilLedger, reading.ledger),
+          })
+        : null
+    const feeCents = (Number(prepared.fee.stroops) / 1e7) * price * 100
+    body = (
+      <ReviewStep
+        title={`Add ${formatMoney(request.cents)} to your balance.`}
+        stepLabel={linkedHere ? 'Step 2 of 2' : null}
+        rows={[
+          {
+            label: 'Amount',
+            // Dollars lead; a wallet reader's wallet shows XLM, so it is here.
+            value:
+              services.signer === 'wallet'
+                ? `${formatMoney(request.cents)} (${formatTokenAmount(prepared.amount)})`
+                : formatMoney(request.cents),
+          },
+          {
+            label: 'From',
+            value: fromRow(
+              connection?.address === reading.address
+                ? connection.walletName
+                : null,
+              reading.address!
+            ),
+          },
+          {
+            label: 'To',
+            value: `Your Quilltip balance · ${shortAddress(prepared.contractId)}`,
+          },
+          {
+            label: 'Network fee',
+            // Only a wallet reader pays it, and only a wallet's prompt shows it.
+            show: prepared.fee.paidBy === 'wallet',
+            value: feeRow(prepared.fee.stroops, feeCents, prepared.fee.paidBy),
+            spoken: feeSpoken(prepared.fee.stroops, prepared.fee.paidBy),
+          },
+          {
+            label: 'Your balance after',
+            value: after.display,
+            spoken: after.spoken,
+          },
+        ]}
+        choice={plan.choice}
+        withQuickTips={request.withQuickTips}
+        consent={consent}
+        replaces={replaces}
+        unavailableLine={
+          reading.status !== 'closing' &&
+          reading.device === 'storage-unavailable'
+            ? noKeyReviewLine(reading.deviceCause ?? 'no-storage')
+            : null
+        }
+        timeNote={services.signer === 'wallet'}
+        cancelsWithdrawal={reading.status === 'closing'}
+        primary={primaryLabel(
+          formatMoney(request.cents, { short: true }),
+          request.withQuickTips,
+          plan.verb
+        )}
+        againLabel={addQuickTipsAgainLabel(plan.verb)}
+        busy={step.busy}
+        onPrimary={onPrimary}
+        onChoice={(withQuickTips) => prepare({ ...request, withQuickTips })}
+        onNotNow={() =>
+          entry === 'tip' ? leaveForTip(NOTHING_ADDED) : close()
+        }
+      />
+    )
+  } else if (step.at === 'signing' && price) {
+    const { request, prepared } = step
+    const consent = prepared.key
+      ? consentFigures(prepared.key, prepared.clock, price)
+      : null
+    body = (
+      <>
+        <p className="qt-add__body" role="status">
+          {signingLine({
+            xlm: formatTokenAmount(prepared.amount),
+            dollars: formatMoney(request.cents),
+            fee: formatTokenAmount(prepared.fee.stroops),
+            network,
+            quickTips: request.withQuickTips ? consent : null,
+          })}
+        </p>
+        <p className="qt-add__fine">{smallestUnitLine(prepared.amount)}</p>
+        <p className="qt-add__fine">Don’t see the request? Open your wallet.</p>
+        <Button
+          variant="quiet"
+          block
+          onClick={() => {
+            // This request ends; the sheet does not.
+            attempt.current++
+            choseNotTo()
+          }}
+        >
+          Cancel
+        </Button>
+      </>
+    )
+  } else if (step.at === 'adding' || (step.at === 'added' && entry === 'tip')) {
+    // From a tip, the deposit is said once: the toast when the sheet closes
+    // on its receipt. Until then the sheet keeps confirming.
+    body = (
+      <>
+        <p className="qt-add__body qt-add__status" role="status">
+          <Spinner />
+          {/* Once this deposit's receipt is in, what it waits for. */}
+          {outcome?.line
+            ? ` ${outcome.line}`
+            : step.slow
+              ? ' Still checking. Stellar testnet is slow right now. If it went through, your balance shows it.'
+              : ` Adding ${formatMoney(step.request.cents)}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
+        </p>
+        <Button variant="secondary" block onClick={close}>
+          Close
+        </Button>
+      </>
+    )
+  } else if (step.at === 'added') {
+    body = (
+      <div className="qt-add__step">
+        <p className="qt-add__done">
+          <Icon icon={DoneIcon} size={20} /> Added{' '}
+          {formatMoney(step.request.cents)}.
+        </p>
+        {/* The figure once the balance read back shows this deposit. */}
+        {availableMoney && reading?.available !== step.before ? (
+          <div className="qt-add__figure">
+            <MoneyFigure value={availableMoney} size="m" />
+            <span className="qt-add__fine">ready to tip</span>
+          </div>
+        ) : (
+          <p className="qt-add__fine">Your balance shows it in a moment.</p>
+        )}
+        {quickTipsText !== null ? (
+          <>
+            <p className="qt-add__body">{quickTipsText}</p>
+            {/* Its changes, said once each; the first is read with the step. */}
+            <SaidOnChange text={quickTipsText} />
+          </>
+        ) : null}
+        <Button variant="primary" size="l" block onClick={close}>
+          {entry === 'tip' ? 'Back to your tip' : 'Done'}
+        </Button>
+      </div>
+    )
+  } else if (step.at === 'problem' && step.view.action === 'none') {
+    // Nothing to try again: the sheet's own Close is the one way out.
+    body = (
+      <>
+        <p className="qt-add__body">{step.view.body}</p>
+      </>
+    )
+  } else if (step.at === 'problem' && step.view.retryAt !== undefined) {
+    body = (
+      <HeldProblem until={step.view.retryAt} onRetry={retry} onCancel={close} />
+    )
+  } else if (step.at === 'problem') {
+    const label = {
+      'try-again': 'Try again',
+      'connect-again': 'Connect again',
+      'check-again': 'Check again',
+      'choose-another': 'Choose another wallet',
+      none: 'Close',
+    }[step.view.action]
+    body = (
+      <>
+        <p className="qt-add__body">{step.view.body}</p>
+        <Button variant="primary" size="l" block onClick={retry}>
+          {label}
+        </Button>
+        <Button variant="quiet" block onClick={close}>
+          Cancel
+        </Button>
+      </>
+    )
+  }
+  if (step.at === 'stop' && step.why === 'no-wallet')
+    body = (
+      <>
+        <p className="qt-add__body">
+          You can add money on a computer with your wallet there. Your balance
+          shows on every device you sign in on. To tip from this phone, your
+          wallet approves this phone once, here.
+        </p>
+        {keepReading}
+      </>
+    )
+
+  return (
+    <div className="qt-add" ref={settle} data-step={step.at}>
+      <div ref={message} tabIndex={-1} className="qt-add__content">
+        {body}
+      </div>
+      <p className="qt-add__foot">{TESTNET_FOOT}</p>
+    </div>
+  )
+}

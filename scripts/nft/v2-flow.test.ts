@@ -144,33 +144,13 @@ describe('deriveNftPanel', () => {
     ).toEqual({ kind: 'unavailable' })
   })
 
-  it('shows readers whether the threshold is reached, no figures and no action (#1021)', () => {
-    // The server sends the total and the gap to the writer only.
-    for (const reached of [false, true]) {
-      const panel = deriveNftPanel({
-        v2Enabled: true,
-        progress: progress({ total: null, remaining: null, reached }),
-        record: { isMinted: false },
-        viewer: reader,
-        eligibility: null,
-      })
-      expect(panel).toEqual({
-        kind: 'progress',
-        v1Record: null,
-        progress: null,
-        reached,
-        mint: { kind: 'none' },
-      })
-    }
-  })
-
-  it('shows the writer the indexed figures while the live read runs', () => {
+  it('shows readers the indexed progress and no action', () => {
     const panel = deriveNftPanel({
       v2Enabled: true,
       progress: progress(),
       record: { isMinted: false },
-      viewer: author,
-      eligibility: undefined,
+      viewer: reader,
+      eligibility: null,
     })
     expect(panel).toEqual({
       kind: 'progress',
@@ -182,8 +162,7 @@ describe('deriveNftPanel', () => {
         reached: false,
         live: false,
       },
-      reached: false,
-      mint: { kind: 'checking' },
+      mint: { kind: 'none' },
     })
   })
 

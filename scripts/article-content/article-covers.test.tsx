@@ -2,20 +2,20 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ArticleListingThumbnail } from '../../components/articles/ArticleListingThumbnail'
-import { ReadingRoomCard } from '../../components/articles/ReadingRoomCard'
-import { LandingProofArticleCard } from '../../components/landing/LandingProofArticleCard'
 import { NftCard } from '../../components/nft/NftCard'
+import { readCover } from '../../components/read/readModel'
+import { CoverThumb } from '../../components/write/sheets/CoverThumb'
+import { shownExtras } from '../../lib/drafts/publishExtras'
 import { shownCoverImage } from '../../lib/tiptap/articleImage'
-import type { ArticleForDisplay } from '../../types/index'
+import {
+  deploymentSources,
+  safeImageSrc,
+} from '../../lib/tiptap/sanitizeReadingDoc'
 
 // Cards render outside a Next app here: the fixtures' link, a signed-out reader.
 vi.mock('next/link', () => import('../../e2e/fixtures/nft/link'))
 // Styles play no part here; the unit config has no CSS pipeline.
 vi.mock('../../components/nft/nft-card.css', () => ({}))
-vi.mock('@/components/providers/AuthContext', () => ({
-  useAuth: () => ({ user: null, isLoading: false }),
-}))
 
 const OWN = 'https://own-deployment-123.convex.cloud'
 const own = `${OWN}/api/storage/5c1e2f0a-cover`
@@ -24,53 +24,7 @@ const otherConvex = 'https://someone-else-456.convex.cloud/api/storage/cover'
 beforeEach(() => vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', OWN))
 afterEach(() => vi.unstubAllEnvs())
 
-const article = (coverImage: string): ArticleForDisplay => ({
-  id: 'a1',
-  slug: 'covers',
-  title: 'Covers of words',
-  excerpt: 'A short piece about covers.',
-  coverImage,
-  publishedAt: '2026-11-28T00:00:00.000Z',
-  author: { id: 'u1', name: 'Cover Writer', username: 'cover-writer' },
-  tags: [],
-})
-
 const cards: [string, (cover: string) => ReturnType<typeof createElement>][] = [
-  [
-    'ReadingRoomCard',
-    (cover) =>
-      createElement(ReadingRoomCard, {
-        article: article(cover),
-        index: 0,
-        onNavigate: () => {},
-        onAuthor: () => {},
-      }),
-  ],
-  [
-    'ArticleListingThumbnail (feed)',
-    (cover) =>
-      createElement(ArticleListingThumbnail, {
-        title: 'Covers of words',
-        coverImage: cover,
-        href: '/cover-writer/covers',
-        variant: 'feed',
-      }),
-  ],
-  [
-    'ArticleListingThumbnail (card)',
-    (cover) =>
-      createElement(ArticleListingThumbnail, {
-        title: 'Covers of words',
-        coverImage: cover,
-        href: '/cover-writer/covers',
-        variant: 'card',
-      }),
-  ],
-  [
-    'LandingProofArticleCard',
-    (cover) =>
-      createElement(LandingProofArticleCard, { article: article(cover) }),
-  ],
   [
     'NftCard',
     (cover) =>
@@ -105,28 +59,62 @@ describe('article covers (#615)', () => {
   it('the article page metadata names no cover from another host', async () => {
     const { readFileSync } = await import('node:fs')
     const { join } = await import('node:path')
-    const page = readFileSync(
-      join(__dirname, '../../app/[username]/[slug]/page.tsx'),
-      'utf8'
-    )
-    expect(page).toContain('const cover = shownCoverImage(article.coverImage)')
+    const read = (path: string) =>
+      readFileSync(join(__dirname, '../..', path), 'utf8')
+    const page = read('app/(app)/(public)/[username]/[slug]/page.tsx')
+    expect(page).toContain('const cover = readCover(article.coverImage)')
     expect(page).toContain(
       'const images = cover ? [{ url: cover }] : undefined'
     )
-    // The article sent to the page carries no outside cover either.
-    expect(page).toContain(
-      'coverImage: shownCoverImage(initialArticle.coverImage),'
+    // The article sent to the page carries no outside cover either, by the
+    // same rule (`readCover` starts with `shownCoverImage`).
+    const model = read('components/read/readModel.ts')
+    expect(model).toContain(
+      'coverImage: readCover(article.coverImage, sources),'
     )
+    expect(model).toContain('safeImageSrc(shownCoverImage(cover), sources)')
   })
 
-  it('the writing workspace uses the same check', async () => {
+  it.each([
+    own,
+    `${OWN}/api/storage/a?w=200`,
+    otherConvex,
+    'https://someone-else-456.convex.site/cover.png',
+    'https://images.unsplash.com/photo-1?w=800',
+    'https://tracker.example/cover.png',
+    'data:image/png;base64,AAAA',
+    '',
+    '   ',
+  ])(
+    'the Publish sheet shows the cover %j exactly as the article page would',
+    (cover) => {
+      // The sheet's rule (components/write/sheets/PublishSheet): the shown
+      // cover (`shownExtras`), then the reading image rule.
+      const shown = shownExtras({ coverImage: cover }).cover
+      const sheet = shown ? safeImageSrc(shown, deploymentSources()) : null
+      expect(sheet).toBe(readCover(cover))
+      const html = renderToStaticMarkup(
+        createElement(CoverThumb, { src: sheet })
+      )
+      if (sheet) expect(html).toContain(`src="${sheet.replace(/&/g, '&amp;')}"`)
+      else expect(html).not.toContain('<img')
+      expect(html).not.toContain('someone-else-456')
+    }
+  )
+
+  it('the Publish sheet takes its cover through that rule', async () => {
     const { readFileSync } = await import('node:fs')
     const { join } = await import('node:path')
-    const workspace = readFileSync(
-      join(__dirname, '../../components/editor/WritingWorkspaceView.tsx'),
+    const sheet = readFileSync(
+      join(__dirname, '../../components/write/sheets/PublishSheet.tsx'),
       'utf8'
     )
-    expect(workspace).toContain('if (shownCoverImage(w.coverImage)) {')
-    expect(workspace).toContain('{shownCoverImage(w.coverImage) ? (')
+    expect(sheet).toContain('safeImageSrc(publish.cover, deploymentSources())')
+    expect(sheet).toContain('<CoverThumb src={coverShown} />')
+    const hook = readFileSync(
+      join(__dirname, '../../hooks/write/usePublish.ts'),
+      'utf8'
+    )
+    expect(hook).toContain('shownExtras(')
   })
 })

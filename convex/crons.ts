@@ -1,6 +1,9 @@
 import { cronJobs } from 'convex/server'
 import { internal } from './_generated/api'
+import { SETTLE_CRON_MINUTES } from './lib/chain/settleSchedule'
+import { SWEEP_RUNS_PER_DAY } from './shares'
 import { TAB_UNACCEPTED_SWEEP } from './lib/chain/tabLedger'
+import { TAB_STATE_WATCH_MINUTES } from './chain/tabStateWatch'
 
 const crons = cronJobs()
 
@@ -9,6 +12,29 @@ crons.interval(
   'prune wallet link challenges',
   { hours: 6 },
   internal.walletLink.pruneWalletChallenges
+)
+
+crons.interval(
+  'prune passkey challenges',
+  { hours: 6 },
+  internal.passkeys.pruneChallenges,
+  {}
+)
+
+// Forget per-caller and per-person passkey limits a day after their window.
+crons.interval(
+  'prune passkey limits',
+  { hours: 6 },
+  internal.passkeys.pruneLimits,
+  {}
+)
+
+// Restart passkey account deploys whose attempt died while it held the row.
+crons.interval(
+  'sweep stuck passkey deploys',
+  { minutes: 10 },
+  internal.passkeyAccountStore.sweepStuckDeploys,
+  {}
 )
 
 // Refresh the XLM/USD price cache. The browser reads the cached value via
@@ -54,12 +80,32 @@ crons.interval(
   internal.chain.config.refreshChainConfig
 )
 
+// Logs an alert while tab tips are stopped because the Tab state above has
+// not been read for too long, and a warning before that (writes nothing).
+crons.interval(
+  'watch tab state age',
+  { minutes: TAB_STATE_WATCH_MINUTES },
+  internal.chain.tabStateWatch.check
+)
+
 // Payments v2: settle due tab vouchers (section 3.8) under the settler lease.
-// Does nothing unless SETTLEMENT_ENABLED=true and TAB_CONTRACT_ID is set.
+// The fallback for the run an acceptance schedules. Does nothing unless
+// SETTLEMENT_ENABLED=true and TAB_CONTRACT_ID is set.
 crons.interval(
   'settle due tab vouchers',
-  { minutes: 10 },
-  internal.tabSettler.settleDue
+  { minutes: SETTLE_CRON_MINUTES },
+  internal.tabSettler.settleDue,
+  {}
+)
+
+// Payments v2: mint the collectible of an article whose settled tips reach the
+// threshold (section 6.3), on testnet. Does nothing unless
+// NFT_AUTO_MINT_ENABLED=true and the contract IDs are set.
+crons.interval(
+  'mint eligible collectibles',
+  { minutes: 1 },
+  internal.nftAutoMint.run,
+  {}
 )
 
 // Payments v2: tab tips prepared but never accepted (a refused or abandoned
@@ -97,6 +143,73 @@ crons.interval(
   'rebuild lifetime earnings totals',
   { minutes: 1 },
   internal.earningsTotalsBackfill.run
+)
+
+// Re-check passage share quotes whose article changed without its reconcile
+// call, and delete rows cleared long ago (convex/shares.ts sweep). Hourly, so
+// it walks SWEEP_ROWS_PER_DAY (60,000) rows a day. Bounded per step; each step
+// that reads a share also writes the sweep's position.
+crons.interval(
+  'sweep passage share quotes',
+  { hours: 24 / SWEEP_RUNS_PER_DAY },
+  internal.shares.sweep,
+  {}
+)
+
+// Fee sponsor: close requests from the network's answer (convex/sponsor.ts
+// reconcile). It runs while the sponsor is off too, so no request stays open.
+crons.interval(
+  'reconcile sponsored calls',
+  { minutes: 2 },
+  internal.sponsor.reconcile,
+  {}
+)
+
+// Fee sponsor readiness (convex/sponsor.ts checkReadiness): the secret, the
+// floor, the account code and a signed simulation, recorded with a time.
+// Entries also run it when the record is stale or the settings changed.
+crons.interval(
+  'check sponsor readiness',
+  { minutes: 10 },
+  internal.sponsor.checkReadiness,
+  {}
+)
+
+// Fenced tab accounts (events possibly handled out of chain order):
+// reconcile them against the contract (convex/chain/tabReconcile.ts
+// reconcileFenced), a few a call, each fence a bounded number of times.
+crons.interval(
+  'reconcile fenced tab accounts',
+  { minutes: 5 },
+  internal.chain.tabReconcile.reconcileFenced,
+  {}
+)
+
+// Practice money: close grants from the network's answer (convex/practice.ts
+// reconcile). It runs while grants are off too, so no grant stays open.
+crons.interval(
+  'reconcile practice grants',
+  { minutes: 2 },
+  internal.practice.reconcile,
+  {}
+)
+
+// Practice treasury readiness (convex/practice.ts checkReadiness): the key,
+// the grantor role, the floor plus one gift, recorded with a time.
+crons.interval(
+  'check practice treasury readiness',
+  { minutes: 10 },
+  internal.practice.checkReadiness,
+  {}
+)
+
+// Tip counts: public figures are a daily copy of the running ones
+// (convex/counts.ts), so nothing public moves at the moment a tip is made.
+crons.daily(
+  'publish tip counts',
+  { hourUTC: 0, minuteUTC: 15 },
+  internal.counts.startSnapshot,
+  {}
 )
 
 export default crons

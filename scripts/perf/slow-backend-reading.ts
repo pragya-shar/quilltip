@@ -7,20 +7,24 @@
 //
 // A reader sees one of three states: the page, the in-page readable fallback
 // (200, `noindex`), or the outage response (503, `Retry-After: 30`,
-// `no-store`). `/` stays 200 in all of them. With the backend:
+// `no-store`). The outage response is the legacy pages' (a writer page and
+// an article); Today (`/`, the article list) stays 200 in every state and
+// shows its own readable fallback. With the backend:
 // - silent, slower than the limit, failing (5xx), or paused (HTTP 200 with
-//   the paused error body): `/articles`, a writer
-//   page and an article answer 503 within two read limits plus a margin, and
-//   at once while the outage is remembered; with JavaScript off, in Chromium
-//   and WebKit, the 503 shows a heading, "Try again" and the way home; a HEAD
-//   request gets the same status; no request to the backend stays open;
+//   the paused error body): a writer page and an article answer 503 within
+//   two read limits plus a margin, and at once while the outage is
+//   remembered; with JavaScript off, in Chromium and WebKit, the 503 shows a
+//   heading, "Try again" and the way home; a HEAD request gets the same
+//   status; no request to the backend stays open;
+// - silent: Today answers 200 with its fallback, a heading, "Try again" and
+//   the way home its package declares (`wayHome` in scripts/perf/routes);
 // - a writer page inside its 60 s "found" window answers its 200 fallback
 //   until a checked path has declared the outage, then 503;
-// - a link pressed on `/articles` during an outage ends, by a document load,
-//   on the readable 503, with no page error;
-// - with `/articles` open during an outage, prefetches cost at most one
-//   check (two reads) per 5 s;
-// - answering wrongly (a function that threw): no outage; the page renders
+// - an article link pressed on Today during an outage ends, by a document
+//   load, on the readable 503, with no page error;
+// - with Today open during an outage, prefetches cost at most one check (two
+//   reads) per 5 s;
+// - answering wrongly (a function that threw): no outage; every page renders
 //   and shows its readable 200 fallback;
 // - slow once (the first attempt runs out, the retry answers): the page;
 // - answering again: every page shows its content (nothing was cached from
@@ -32,7 +36,9 @@ import { join } from 'path'
 import { PUBLIC_READ_TIMEOUT_MS } from '../../lib/seo/publicReadTimeout'
 import { fixtureBackendBehaviour, startFixtureBackend } from './fixture-backend'
 import { fixtureBackendPort, startProductionApp } from './production-app'
-import { READING, wayHomeOn } from './no-script-reading'
+import { READING, wayHomeOn, type WayHome } from './no-script-reading'
+import { SURFACE_WAY_HOME } from './routes'
+import { OPENED_COOKIE } from '../../components/today/finished'
 
 /** Rendering and CI noise on top of the read limits. */
 const MARGIN_MS = 1000
@@ -41,13 +47,36 @@ const OUTAGE_BOUND_MS = 2 * PUBLIC_READ_TIMEOUT_MS + MARGIN_MS
 /** proxy.ts: how long one instance remembers a declared outage. */
 const OUTAGE_MEMORY_MS = 5000
 
-/** The checked pages and what each shows when it reads. */
-const PAGES = [
-  { path: READING.list, content: READING.articleTitle },
+/** Today (`/`, the article list): 200 in every state. */
+const TODAY = { path: READING.list, content: READING.articleTitle }
+/** The legacy pages, whose outage the proxy answers (503). */
+const OUTAGE_PAGES = [
   { path: READING.writer, content: READING.writerName },
   { path: READING.article, content: READING.prose },
 ]
+/** The checked pages and what each shows when it reads. */
+const PAGES = [TODAY, ...OUTAGE_PAGES]
 const FALLBACK_TEXT = 'could not be loaded right now'
+
+/** The way home a package declares for a page, else the legacy header's. */
+const wayHomeFor = (path: string): WayHome =>
+  SURFACE_WAY_HOME.find((entry) => entry.path === path)?.wayHome ??
+  READING.wayHome
+
+/**
+ * Today keys its cache by the minute, not the address, so a load that must
+ * read the backend is a reader with a skip list (the opened cookie): Today
+ * reads that one directly and never caches it. A Convex-id-shaped value per
+ * load; null for the other pages.
+ */
+let coldRun = 0
+function coldCookie(path: string) {
+  if (path !== TODAY.path) return null
+  return {
+    name: OPENED_COOKIE,
+    value: `coldreadrun${String(coldRun++).padStart(8, '0')}`,
+  }
+}
 const RETRY_LINK = 'Try again'
 
 const CONVEX_PORT = fixtureBackendPort()
@@ -70,10 +99,12 @@ async function timedFetch(
   path: string,
   init: { method?: string; limitMs?: number } = {}
 ) {
+  const cookie = coldCookie(path.split('?')[0]!)
   const started = performance.now()
   const response = await fetch(BASE_URL + path, {
     method: init.method ?? 'GET',
     redirect: 'manual',
+    headers: cookie ? { cookie: `${cookie.name}=${cookie.value}` } : {},
     signal: AbortSignal.timeout((init.limitMs ?? OUTAGE_BOUND_MS) + 5000),
   })
   const firstByte = performance.now() - started
@@ -85,9 +116,49 @@ async function timedFetch(
 async function recover() {
   fixtureBackendBehaviour.mode = 'normal'
   await sleep(OUTAGE_MEMORY_MS + 200)
-  const { response } = await timedFetch(READING.list)
+  const { response } = await timedFetch(READING.article)
   if (response.status !== 200)
-    fail(`recovery: /articles answered ${response.status} after the memory`)
+    fail(`recovery: the article answered ${response.status} after the memory`)
+}
+
+/**
+ * Checks Today's answer while the backend cannot answer: a shell route keeps
+ * its plain unreachable page, with 200, `noindex` and `no-store`, within one
+ * read limit (it reads once, and the proxy never checks it).
+ */
+function expectTodayFallback(
+  label: string,
+  result: Awaited<ReturnType<typeof timedFetch>>
+) {
+  const { response, body, whole } = result
+  const bound = PUBLIC_READ_TIMEOUT_MS + MARGIN_MS
+  log(
+    label,
+    `${response.status}  whole ${Math.round(whole)} ms  (bound ${bound} ms)`
+  )
+  if (response.status !== 200)
+    fail(`${label}: status ${response.status}, expected 200`)
+  if (!body.includes(FALLBACK_TEXT)) fail(`${label}: no fallback message`)
+  if (!/<meta name="robots" content="noindex"/.test(body))
+    fail(`${label}: the fallback is not marked noindex`)
+  if (!(response.headers.get('cache-control') ?? '').includes('no-store'))
+    fail(
+      `${label}: Cache-Control is "${response.headers.get('cache-control')}"`
+    )
+  if (whole > bound) fail(`${label}: whole page after ${Math.round(whole)} ms`)
+}
+
+/**
+ * Declares the outage afresh, so a full 5 s memory starts now. An answer from
+ * the memory does not lengthen it, so while one comes back (within the
+ * margin), this waits for the memory to end and asks again.
+ */
+async function declareOutage() {
+  for (let tries = 0; tries < 10; tries++) {
+    if ((await timedFetch(READING.article)).whole > MARGIN_MS) return
+    await sleep(1000)
+  }
+  fail('the outage could not be declared afresh in 10 tries')
 }
 
 /** Checks a 503 outage response: status, headers, body, and its timing. */
@@ -117,7 +188,7 @@ function expectOutage(
   if (/<script\b/i.test(body)) fail(`${label}: the outage body has a script`)
 }
 
-async function readable(page: Page): Promise<string[]> {
+async function readable(page: Page, wayHome: WayHome): Promise<string[]> {
   const visible = (locator: ReturnType<Page['locator']>) =>
     locator
       .first()
@@ -129,8 +200,8 @@ async function readable(page: Page): Promise<string[]> {
     missing.push(`no heading "… ${FALLBACK_TEXT}."`)
   if (!(await visible(page.getByRole('link', { name: RETRY_LINK }))))
     missing.push(`no "${RETRY_LINK}" link`)
-  if (!(await visible(wayHomeOn(page, READING.wayHome))))
-    missing.push(`no way home (${READING.wayHome.name})`)
+  if (!(await visible(wayHomeOn(page, wayHome))))
+    missing.push(`no way home (${wayHome.name})`)
   return missing
 }
 
@@ -139,15 +210,20 @@ async function readableWithoutScripts(
   browser: Browser,
   engine: string,
   state: string,
-  expectedStatus: number,
+  expectedStatus: (path: string) => number,
   /** A URL of the same page, for a cache key of its own. */
-  urlFor: (path: string) => string = (path) => path
+  urlFor: (path: string) => string = (path) => path,
+  /** Runs before each page loads. */
+  before: (path: string) => Promise<unknown> = async () => {}
 ) {
   for (const { path } of PAGES) {
+    await before(path)
     const context = await browser.newContext({
       viewport: { width: 375, height: 812 },
       javaScriptEnabled: false,
     })
+    const cookie = coldCookie(path)
+    if (cookie) await context.addCookies([{ ...cookie, url: BASE_URL }])
     const page = await context.newPage()
     const label = `${state}, ${engine}, javascript off, ${path}`
     const response = await page
@@ -156,9 +232,12 @@ async function readableWithoutScripts(
         timeout: OUTAGE_BOUND_MS + 5000,
       })
       .catch(() => null)
-    const missing = response ? await readable(page) : ['the page did not load']
-    if (response && response.status() !== expectedStatus)
-      missing.push(`status ${response.status()}, expected ${expectedStatus}`)
+    const missing = response
+      ? await readable(page, wayHomeFor(path))
+      : ['the page did not load']
+    const expected = expectedStatus(path)
+    if (response && response.status() !== expected)
+      missing.push(`status ${response.status()}, expected ${expected}`)
     log(label, missing.length ? 'FAILS' : 'reads')
     for (const what of missing) fail(`${label}: ${what}`)
     await context.close()
@@ -199,11 +278,11 @@ async function main() {
     if (gap.response.status !== 200 || !gap.body.includes(FALLBACK_TEXT))
       fail('writer page inside its found window: expected its 200 fallback')
     expectOutage(
-      'silent backend, /articles (declares the outage)',
-      await timedFetch(READING.list),
+      'silent backend, an article (declares the outage)',
+      await timedFetch(READING.article),
       OUTAGE_BOUND_MS
     )
-    for (const { path } of PAGES)
+    for (const { path } of OUTAGE_PAGES)
       expectOutage(
         `silent backend, ${path} (remembered)`,
         await timedFetch(path),
@@ -215,12 +294,19 @@ async function main() {
       fail(
         `HEAD during an outage: ${head.response.status}, body "${head.body}"`
       )
-    const home = await timedFetch(READING.home)
-    log('silent backend, /', `${home.response.status}`)
-    if (home.response.status !== 200 || !home.body.includes('href="/articles"'))
-      fail(`/ during an outage: status ${home.response.status}`)
+    expectTodayFallback('silent backend, Today', await timedFetch(TODAY.path))
+    // The outage is declared again right before each page the proxy checks:
+    // the writer page's 60 s "found" window outlasts the 5 s memory, and a
+    // browser start or Today's read under load can use up those 5 s.
     for (const [engine, browser] of browsers)
-      await readableWithoutScripts(browser, engine, 'silent backend', 503)
+      await readableWithoutScripts(
+        browser,
+        engine,
+        'silent backend',
+        (path) => (path === TODAY.path ? 200 : 503),
+        undefined,
+        (path) => (path === TODAY.path ? Promise.resolve() : declareOutage())
+      )
     await sleep(500)
     log(
       'silent backend, backend requests still open',
@@ -232,7 +318,7 @@ async function main() {
       )
     await recover()
 
-    // 3. A link pressed on /articles during an outage, and prefetches.
+    // 3. An article link pressed on Today during an outage, and prefetches.
     for (const [engine, browser] of browsers) {
       const context = await browser.newContext({
         viewport: { width: 1280, height: 900 },
@@ -285,7 +371,7 @@ async function main() {
           timeout: OUTAGE_BOUND_MS + 5000,
         })
         .catch(() => {})
-      const missing = await readable(page)
+      const missing = await readable(page, wayHomeFor(READING.article))
       if (documentStatus !== 503)
         missing.push(`document status ${documentStatus}, expected 503`)
       if (pageErrors.length)
@@ -300,7 +386,7 @@ async function main() {
           `${unloadErrors.length} (cancelled prefetches)`
         )
       log(
-        `outage, ${engine}, link pressed on /articles`,
+        `outage, ${engine}, link pressed on Today`,
         missing.length ? `FAILS (${missing.join('; ')})` : 'readable 503'
       )
       for (const what of missing) fail(`${engine}, link pressed: ${what}`)
@@ -316,20 +402,24 @@ async function main() {
       fixtureBackendBehaviour.slowPaths = undefined
       const name = { error: 'failing', slow: 'slow', paused: 'paused' }[mode]
       expectOutage(
-        `${name} backend, /articles`,
-        await timedFetch(READING.list),
+        `${name} backend, an article`,
+        await timedFetch(READING.article),
         mode === 'slow' ? OUTAGE_BOUND_MS : MARGIN_MS
       )
+      if (mode !== 'paused')
+        expectTodayFallback(
+          `${name} backend, Today`,
+          await timedFetch(TODAY.path)
+        )
       await recover()
     }
 
-    // 5. Answering wrongly: no outage, the page's readable 200 fallback. The
-    //    list uses a key of its own: recovery above cached the plain list.
+    // 5. Answering wrongly: no outage, the page's readable 200 fallback.
+    //    Today reads for a reader with a skip list (`coldCookie`): its plain
+    //    load is cached from the recovery above.
     fixtureBackendBehaviour.mode = 'wrong'
     for (const { path } of PAGES) {
-      const { response, body } = await timedFetch(
-        path === READING.list ? `${path}?tag=wrong-answers` : path
-      )
+      const { response, body } = await timedFetch(path)
       const ok =
         response.status === 200 &&
         body.includes(FALLBACK_TEXT) &&
@@ -342,14 +432,7 @@ async function main() {
         fail(`wrong answers, ${path}: expected the readable 200 fallback`)
     }
     for (const [engine, browser] of browsers)
-      await readableWithoutScripts(
-        browser,
-        engine,
-        'wrong answers',
-        200,
-        (path) =>
-          path === READING.list ? `${path}?tag=wrong-answers-${engine}` : path
-      )
+      await readableWithoutScripts(browser, engine, 'wrong answers', () => 200)
     fixtureBackendBehaviour.mode = 'normal'
 
     // 6. Slow once: the first attempt runs out, the retry answers.

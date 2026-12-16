@@ -14,9 +14,6 @@ import {
   recomputeTab,
   serverKey,
   tipRow,
-  waitingNet,
-  waitingTip,
-  type FixtureWaitingTip,
 } from './backend'
 import { FIXTURE_WRITER } from './constants'
 
@@ -99,7 +96,7 @@ function open(s: FixtureState, xlm = 20) {
 
 function history(s: FixtureState) {
   s.tips = [
-    tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 20 * 60_000 }),
+    tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 2 * 60_000 }),
     tipRow(1, 'SETTLED'),
     tipRow(2, 'SHORTFALL'),
     tipRow(3, 'UNPAID'),
@@ -111,7 +108,7 @@ function history(s: FixtureState) {
       BigInt(s.tab.confirmedBalance) + BigInt(0)
     ).toString()
   recomputeTab(s)
-  s.oldestUnsettledAt = NOW - 20 * 60_000
+  s.oldestUnsettledAt = NOW - 2 * 60_000
 }
 
 /**
@@ -124,7 +121,7 @@ function short(s: FixtureState) {
   s.tips = [
     tipRow(0, 'ACCEPTED', {
       amount: ((BigInt(8) * XLM) / BigInt(10)).toString(),
-      acceptedAt: NOW - 30 * 60_000,
+      acceptedAt: NOW - 3 * 60_000,
     }),
     tipRow(1, 'SHORTFALL', {
       amount: ((BigInt(5) * XLM) / BigInt(10)).toString(),
@@ -152,40 +149,17 @@ function writer(
     unpaidPairs: 0,
     shortfallPairs: 0,
     shortfallNet: '0',
+    parkedPairs: 0,
+    parkedNet: '0',
+    oldestParkedAt: null,
     settlementEnabled: true,
-    oldestUnsettledAt: NOW - 2 * 3_600_000,
+    settlementExpectedWithinMs: 75_000,
+    // Younger than the 5 minutes after which the screens call settlement late.
+    oldestUnsettledAt: NOW - 2 * 60_000,
     settleWindowEndsSoon: false,
     ...o,
   }
   s.claimable = '39000000'
-}
-
-/**
- * The writer's waiting tab tips (#740) and the figures that agree with them:
- * the pending net is their sum, the shortfall line their short part.
- */
-function waiting(s: FixtureState, tips: FixtureWaitingTip[]) {
-  const short = tips.filter((t) => t.state === 'short' && !t.inactive)
-  writer(s, {
-    pendingNet: waitingNet(tips),
-    shortfallPairs: short.length > 0 ? 1 : 0,
-    shortfallNet: waitingNet(short),
-  })
-  s.waiting = tips
-}
-
-/** 45 waiting tips: three pages, with two tips accepted in one millisecond at the first page's end. */
-function longWaiting(): FixtureWaitingTip[] {
-  const tips = Array.from({ length: 45 }, (_, i) =>
-    waitingTip(i, { state: i % 9 === 4 ? 'short' : 'settling' })
-  )
-  const tied = tips[19]!.acceptedAt
-  tips[20] = {
-    ...tips[20]!,
-    acceptedAt: tied,
-    creationTime: tips[19]!.creationTime - 1,
-  }
-  return tips
 }
 
 const S: Scenario[] = [
@@ -249,7 +223,7 @@ const S: Scenario[] = [
       s.tips = [
         tipRow(0, 'ACCEPTED', {
           amount: ((BigInt(8) * XLM) / BigInt(10)).toString(),
-          acceptedAt: NOW - 30 * 60_000,
+          acceptedAt: NOW - 3 * 60_000,
         }),
         tipRow(2, 'SETTLED'),
       ]
@@ -264,7 +238,7 @@ const S: Scenario[] = [
     seed: (s) => {
       open(s, 10)
       s.tips = [
-        tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 30 * 60_000 }),
+        tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 3 * 60_000 }),
         tipRow(2, 'SETTLED'),
       ]
       recomputeTab(s)
@@ -376,7 +350,7 @@ const S: Scenario[] = [
     device: 'ready',
     seed: (s) => {
       open(s)
-      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 9 * 3_600_000 })]
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 20 * 60_000 })]
       recomputeTab(s)
     },
   },
@@ -387,7 +361,7 @@ const S: Scenario[] = [
     device: 'ready',
     seed: (s) => {
       open(s)
-      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 30 * 60_000 })]
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 3 * 60_000 })]
       recomputeTab(s)
       s.settleWindowEndsSoon = true
     },
@@ -400,7 +374,7 @@ const S: Scenario[] = [
     seed: (s) => {
       open(s)
       s.settlementEnabled = false
-      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 30 * 60_000 })]
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 3 * 60_000 })]
       recomputeTab(s)
     },
   },
@@ -412,7 +386,7 @@ const S: Scenario[] = [
     seed: (s) => {
       open(s)
       s.tabReady = false
-      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 30 * 60_000 })]
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 3 * 60_000 })]
       recomputeTab(s)
     },
   },
@@ -1358,82 +1332,6 @@ const S: Scenario[] = [
     seed: (s) => writer(s),
   },
   {
-    id: 'collect-waiting',
-    title: 'Collect: tips waiting to settle, settling and short',
-    view: 'collect',
-    device: 'none',
-    seed: (s) =>
-      waiting(s, [
-        waitingTip(0),
-        waitingTip(1),
-        waitingTip(2, { state: 'short' }),
-        waitingTip(3),
-        waitingTip(4, { state: 'short' }),
-        waitingTip(5, { articleTitle: null }),
-      ]),
-  },
-  {
-    id: 'collect-waiting-one',
-    title: 'Collect: one tip waiting to settle',
-    view: 'collect',
-    device: 'none',
-    seed: (s) => waiting(s, [waitingTip(0)]),
-  },
-  {
-    id: 'collect-waiting-long',
-    title: 'Collect: 45 tips waiting to settle',
-    view: 'collect',
-    device: 'none',
-    seed: (s) => waiting(s, longWaiting()),
-  },
-  {
-    id: 'collect-waiting-gaps',
-    title: 'Collect: tips waiting after two pages of tips that will not settle',
-    view: 'collect',
-    device: 'none',
-    seed: (s) =>
-      waiting(
-        s,
-        Array.from({ length: 45 }, (_, i) =>
-          waitingTip(i, i < 40 ? { inactive: true } : {})
-        )
-      ),
-  },
-  {
-    id: 'collect-waiting-error',
-    title: 'Collect: the waiting tips could not be read',
-    view: 'collect',
-    device: 'none',
-    seed: (s) => {
-      waiting(
-        s,
-        Array.from({ length: 6 }, (_, i) => waitingTip(i))
-      )
-      s.waitingFails = true
-    },
-  },
-  {
-    id: 'collect-waiting-far',
-    title:
-      'Collect: waiting tips behind more empty pages than the list reads at once',
-    view: 'collect',
-    device: 'none',
-    seed: (s) =>
-      waiting(
-        s,
-        Array.from({ length: 143 }, (_, i) =>
-          waitingTip(i, i < 140 ? { inactive: true } : {})
-        )
-      ),
-  },
-  {
-    id: 'collect-waiting-none',
-    title: 'Collect: earnings, nothing waiting to settle',
-    view: 'collect',
-    device: 'none',
-    seed: (s) => waiting(s, []),
-  },
-  {
     id: 'collect-ready',
     title: 'Collect: earnings ready',
     view: 'collect',
@@ -1473,7 +1371,7 @@ const S: Scenario[] = [
     title: 'Collect: settlement delayed',
     view: 'collect',
     device: 'none',
-    seed: (s) => writer(s, { oldestUnsettledAt: NOW - 10 * 3_600_000 }),
+    seed: (s) => writer(s, { oldestUnsettledAt: NOW - 20 * 60_000 }),
   },
   {
     id: 'collect-settlement-off',

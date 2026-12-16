@@ -1,12 +1,7 @@
 'use client'
 import { useState } from 'react'
-import Link from 'next/link'
 import { ArrowRight } from 'lucide-react'
-import {
-  RECEIVED_READ_LIMIT,
-  type TipActivityItem,
-} from '@/lib/account/tipActivity'
-import { receivedLimitNote, TIP_HISTORY } from '@/lib/copy/tip-history'
+import type { TipActivityItem } from '@/lib/account/tipActivity'
 import { TIP_HISTORY_USD_NOTE } from '@/lib/copy/network-status'
 import {
   historyStatusLabel,
@@ -20,13 +15,10 @@ type Filter = 'all' | 'received' | 'sent'
 export function WalletTipHistory({
   items,
   readerTabShort = false,
-  receivedAtLimit = { articles: false, passages: false },
 }: {
   items: TipActivityItem[]
   /** The reader's open tab is short: their accepted tab tips wait (#643). */
   readerTabShort?: boolean
-  /** Received reads that returned their limit (#707). */
-  receivedAtLimit?: { articles: boolean; passages: boolean }
 }) {
   const [filter, setFilter] = useState<Filter>('all')
   const [limit, setLimit] = useState(20)
@@ -45,14 +37,12 @@ export function WalletTipHistory({
         )
       : items.filter((item) => item.direction === filter)
   const selected = items.find((item) => item.key === selectedKey) ?? null
-  const limitNote =
-    filter === 'sent'
-      ? null
-      : receivedLimitNote(RECEIVED_READ_LIMIT, receivedAtLimit)
-  // Inside the "Tip history" section (`ActivityBoundary`), whose heading
-  // stays in every state.
   return (
-    <>
+    <section
+      className="account-tip-history"
+      aria-labelledby="tip-history-title"
+    >
+      <h2 id="tip-history-title">Tip history</h2>
       <div
         className="account-history-filters"
         role="group"
@@ -80,9 +70,6 @@ export function WalletTipHistory({
                   {item.direction === 'sent' ? 'To' : 'From'} {item.counterpart}
                 </h3>
                 <p>{item.articleTitle}</p>
-                {item.articleHref === null && (
-                  <p className="account-tip-kind">{TIP_HISTORY.unpublished}</p>
-                )}
                 <p className="account-tip-kind">{tipKindLabel(item)}</p>
                 {item.amountUsdSuspicious && (
                   <p className="account-amount-notice">
@@ -108,7 +95,7 @@ export function WalletTipHistory({
               </div>
               <button
                 className="account-text-link"
-                aria-label={`Receipt for ${item.articleTitle}, ${item.direction === 'sent' ? 'to' : 'from'} ${item.counterpart}${item.articleHref === null ? `. ${TIP_HISTORY.unpublished}` : ''}`}
+                aria-label={`Receipt for ${item.articleTitle}, ${item.direction === 'sent' ? 'to' : 'from'} ${item.counterpart}`}
                 onClick={(event) => {
                   setReturnFocusTo(event.currentTarget)
                   setSelectedKey(item.key)
@@ -147,20 +134,12 @@ export function WalletTipHistory({
           )}
         </div>
       )}
-      {rows.length > 0 && limitNote && (
-        <p className="account-history-limit">
-          {limitNote}{' '}
-          <Link className="account-text-link" href="/dashboard/stats">
-            {TIP_HISTORY.earningsLink}
-          </Link>
-        </p>
-      )}
       <TipReceiptDialog
         item={selected}
         onClose={() => setSelectedKey(null)}
         returnFocusTo={returnFocusTo}
         readerTabShort={readerTabShort}
       />
-    </>
+    </section>
   )
 }

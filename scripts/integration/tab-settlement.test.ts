@@ -178,6 +178,7 @@ describe('settleDue end to end', () => {
         pagination: { limit: 1000 },
       })
       return t.mutation(internal.chain.indexer.ingestBackfill, {
+        inChainOrder: true,
         events: page.events,
       })
     }
@@ -325,7 +326,7 @@ describe('settleDue end to end', () => {
           seq: receipts.length,
           paidOnChain: '0',
           unsettled: true,
-          // Older than 6 hours: every pair is due.
+          // Hours past the due age: every pair is due.
           oldestUnsettledAt: now - 7 * 3600 * 1000,
           settleBy: key.validUntilLedger + 7 * 17_280,
           settleQueue: 'ready',

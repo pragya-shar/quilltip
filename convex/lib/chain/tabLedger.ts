@@ -14,14 +14,16 @@
  *   (I-31): `earned = netOf(paidOnChain)`, `pending = netOf(cumulative) −
  *   netOf(paidOnChain)` while the pair can settle, else 0.
  */
+import { tipPresentationCopies } from '../profileCopies'
 import { ConvexError } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
-import { evaluateTabReadiness } from './tabReadiness'
+import { tabReadyForOperation } from './tabReadiness'
 import {
   creditAuthorEarnings,
   newRowTotalsFields,
+  roundCents,
   tabShareCents,
 } from '../authorEarnings'
 import {
@@ -33,9 +35,16 @@ import {
   isStellarAddressVerified,
   verifiedStellarAddress,
 } from '../walletVerification'
-import { requireChainV2Enabled, type ChainEnv } from './env'
+import { syncPaidPart, syncReceiptMoney, type PaidPart } from './balanceFigures'
+import { syncTipCountsForReceipt } from '../counts/sync'
+import { readChainEnv, requireChainV2Enabled, type ChainEnv } from './env'
 import { BPS_DENOMINATOR, FEE_BPS } from './fees'
 import { highlightIdHex, isHexOfLength, newClientRefHex } from './ids'
+import {
+  canonicalPassage,
+  highlightSource,
+  type HighlightInput,
+} from './tipPrepare'
 import type { TabReceiptStatus } from './schema'
 import {
   MAX_RECEIPTS_PER_PAIR,
@@ -64,8 +73,27 @@ export const MAX_KEY_LIFETIME_LEDGERS = 30 * DAY_LEDGERS
 export const TAB_PREPARE_TTL_MS = 300_000
 /** A cached XLM price older than this is not used to price a tab tip. */
 export const TAB_PRICE_MAX_AGE_MS = 30 * 60 * 1000
-export const DEFAULT_TAB_DAILY_LIMIT = BigInt(200_000_000)
-export const DEFAULT_TAB_TIP_MAX = BigInt(50_000_000)
+/**
+ * How far ahead of the server's clock a price's time may be: the price is
+ * stamped by the action that read it, whose clock can run a little ahead.
+ */
+export const TAB_PRICE_CLOCK_SKEW_MS = 5_000
+/**
+ * A reader's limits are set in dollars: the most one tip may be, and the
+ * most a day's tips may add up to, converted to XLM at the price the tip is
+ * quoted at. `TAB_TIP_MAX_CENTS` and `TAB_DAILY_LIMIT_CENTS` change them.
+ */
+export const DEFAULT_TAB_TIP_MAX_CENTS = 500
+export const DEFAULT_TAB_DAILY_LIMIT_CENTS = 2000
+/**
+ * Bounds in XLM against a broken price (`TAB_TIP_MAX`, `TAB_DAILY_LIMIT`,
+ * base units): 100 XLM a tip and 400 XLM a day, which are $5 and $20 at
+ * $0.05 a Lumen. Above that price the dollar limits bind; below it these
+ * do, so a price read far too low cannot turn a $5 tip into more than
+ * 100 XLM.
+ */
+export const DEFAULT_TAB_DAILY_LIMIT = BigInt(4_000_000_000)
+export const DEFAULT_TAB_TIP_MAX = BigInt(1_000_000_000)
 /**
  * Most debit rows one absolute balance may read (`debitsAfter`). Far below
  * Convex's per-transaction read limit, which also has to cover the rest of
@@ -143,8 +171,34 @@ function positiveSetting(env: EnvLike, name: string, fallback: bigint) {
 
 export type TabLimits = { dailyLimit: bigint; tipMax: bigint }
 
-export function tabLimits(env: EnvLike = process.env): TabLimits {
-  return {
+function positiveCents(env: EnvLike, name: string, fallback: number): number {
+  const raw = env[name]?.trim()
+  if (!raw) return fallback
+  if (!/^[1-9][0-9]{0,5}$/.test(raw)) {
+    tabError('TAB_CONFIG_INVALID', `${name} must be a positive whole cents.`)
+  }
+  return Number(raw)
+}
+
+/** The daily limit in US cents (`TAB_DAILY_LIMIT_CENTS`). */
+export function tabDailyLimitCents(env: EnvLike = process.env): number {
+  return positiveCents(
+    env,
+    'TAB_DAILY_LIMIT_CENTS',
+    DEFAULT_TAB_DAILY_LIMIT_CENTS
+  )
+}
+
+/**
+ * The limits in base units: the dollar limits at `priceUsd`, never above
+ * the XLM guards. With no price only the guards apply (and no tip is priced
+ * without one).
+ */
+export function tabLimits(
+  env: EnvLike = process.env,
+  priceUsd: number | null = null
+): TabLimits {
+  const guards = {
     dailyLimit: positiveSetting(
       env,
       'TAB_DAILY_LIMIT',
@@ -152,6 +206,105 @@ export function tabLimits(env: EnvLike = process.env): TabLimits {
     ),
     tipMax: positiveSetting(env, 'TAB_TIP_MAX', DEFAULT_TAB_TIP_MAX),
   }
+  const tipCents = positiveCents(
+    env,
+    'TAB_TIP_MAX_CENTS',
+    DEFAULT_TAB_TIP_MAX_CENTS
+  )
+  const dailyCents = positiveCents(
+    env,
+    'TAB_DAILY_LIMIT_CENTS',
+    DEFAULT_TAB_DAILY_LIMIT_CENTS
+  )
+  if (priceUsd === null || !(priceUsd > 0) || !Number.isFinite(priceUsd))
+    return guards
+  const min = (a: bigint, b: bigint) => (a < b ? a : b)
+  return {
+    tipMax: min(guards.tipMax, centsToStroops(tipCents, priceUsd)),
+    dailyLimit: min(guards.dailyLimit, centsToStroops(dailyCents, priceUsd)),
+  }
+}
+
+/**
+ * The keys a reader's lists show, in key id order: the newest 200 (each
+ * renewal adds one, for the list's history), and the live keys beyond
+ * them: not turned off and not ended at the indexer's latest ledger, read
+ * through their own index so turned-off or ended keys never fill the
+ * slots. Each read is at most 200 rows. Past 200 live keys at once (about
+ * 200 devices, since a renewal retires a device's older key) the live keys
+ * that end soonest are left out, and show once a newer one is turned off.
+ * `ledger` is null when the indexer has no ledger: then no key counts as
+ * ended.
+ */
+export async function listedKeys(
+  ctx: QueryCtx,
+  accountId: Id<'tabAccounts'>,
+  ledger: number | null
+): Promise<Doc<'tabSessionKeys'>[]> {
+  const newest = await ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', accountId))
+    .order('desc')
+    .take(200)
+  const live = await ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_live', (q) =>
+      q
+        .eq('tabAccountId', accountId)
+        .eq('revoked', false)
+        .gt('validUntilLedger', ledger ?? 0)
+    )
+    .order('desc')
+    .take(200)
+  const byId = new Map<number, Doc<'tabSessionKeys'>>()
+  for (const key of [...newest, ...live]) byId.set(key.keyId, key)
+  return [...byId.values()].sort((a, b) => a.keyId - b.keyId)
+}
+
+/** The indexer's latest ledger for this chain, or null (no time read). */
+export async function indexedLedger(
+  ctx: QueryCtx,
+  chain: Pick<ChainEnv, 'network' | 'chainEpoch'>
+): Promise<number | null> {
+  const cursor = await ctx.db
+    .query('chainCursor')
+    .withIndex('by_network', (q) => q.eq('network', chain.network))
+    .first()
+  if (!cursor || cursor.chainEpoch !== chain.chainEpoch) return null
+  return cursor.latestLedger > 0 ? cursor.latestLedger : null
+}
+
+/**
+ * A request priced in dollars (adding money, a device approval's cap) is
+ * prepared only while the cached price is younger than a tip's, by this
+ * server's clock: the client converts with that price, so a wrong browser
+ * clock cannot make an old price convert.
+ */
+/**
+ * A price a tab request may use: a positive finite figure, read at most
+ * `TAB_PRICE_MAX_AGE_MS` ago. A time further ahead than the clock skew, or
+ * not a number, is no usable price either.
+ */
+export function tabPriceIsFresh(
+  price: { priceUsd: number; fetchedAt: number },
+  now: number
+): boolean {
+  return (
+    price.priceUsd > 0 &&
+    Number.isFinite(price.priceUsd) &&
+    Number.isFinite(price.fetchedAt) &&
+    price.fetchedAt - now <= TAB_PRICE_CLOCK_SKEW_MS &&
+    now - price.fetchedAt <= TAB_PRICE_MAX_AGE_MS
+  )
+}
+
+export async function requireFreshPrice(
+  ctx: QueryCtx,
+  now: number
+): Promise<void> {
+  const price = await ctx.db.query('xlmPriceCache').first()
+  if (!price || !tabPriceIsFresh(price, now))
+    tabError('TAB_PRICE_UNAVAILABLE', 'No current XLM price is available.')
 }
 
 /** The UTC day `YYYY-MM-DD` of a timestamp. */
@@ -205,16 +358,43 @@ export async function currentLedgerEstimate(
 // ---------------------------------------------------------------------------
 // Lookups
 
+/**
+ * The balance contract of a settlement. A row recorded before it named its
+ * contract takes it from its own vouchers, which always name theirs: the
+ * setting may name another contract since. The setting counts only when none
+ * of them exists any more.
+ */
+export async function contractOfSettlement(
+  ctx: QueryCtx,
+  settlement: Pick<Doc<'tabSettlements'>, 'tabContractId' | 'voucherIds'>
+): Promise<string | null> {
+  if (settlement.tabContractId) return settlement.tabContractId
+  for (const id of settlement.voucherIds) {
+    const voucher = await ctx.db.get(id)
+    if (voucher) return voucher.tabContractId
+  }
+  return readChainEnv().tabContractId
+}
+
+/**
+ * A reader's account in one balance contract and chain epoch, by that exact
+ * key. A reader can hold an account in each, so the caller always names the
+ * contract, from the event, the settlement or the request it works for. There
+ * is no default here: a caller that forgets the contract does not compile.
+ */
 export async function tabAccountForReader(
   ctx: QueryCtx,
-  readerAddress: string,
-  chainEpoch: string
+  of: { readerAddress: string; tabContractId: string; chainEpoch: string }
 ): Promise<Doc<'tabAccounts'> | null> {
-  const rows = await ctx.db
+  return ctx.db
     .query('tabAccounts')
-    .withIndex('by_reader', (q) => q.eq('readerAddress', readerAddress))
-    .take(20)
-  return rows.find((row) => row.chainEpoch === chainEpoch) ?? null
+    .withIndex('by_reader_contract', (q) =>
+      q
+        .eq('readerAddress', of.readerAddress)
+        .eq('tabContractId', of.tabContractId)
+        .eq('chainEpoch', of.chainEpoch)
+    )
+    .first()
 }
 
 export async function tabKey(
@@ -315,6 +495,11 @@ type TipCheckArgs = {
   articleId: Id<'articles'>
   keyId: number
   amount: bigint
+  /** The tip in US cents, as the reader chose it. */
+  amountCents: number
+  /** The price the tip was quoted at (the server's cached price at
+   * prepare, stored on the tip): the dollar limits use it. */
+  priceUsd: number | null
   now: number
   env?: EnvLike
 }
@@ -334,6 +519,8 @@ export type TipCheck = {
   cumulativeBefore: bigint
   minTip: bigint
   acceptedToday: bigint
+  /** Accepted today in cents, before this tip. */
+  acceptedTodayCents: number
   /** Tab `acceptor_keys` from the last config refresh, if read. */
   acceptorKeys: string[] | undefined
 }
@@ -354,13 +541,24 @@ export async function checkTabTip(
   if (!config || config.chainEpoch !== chain.chainEpoch || !config.minTip) {
     tabError('CHAIN_CONFIG_MISSING', 'The chain configuration is not loaded.')
   }
-  // Keys, settlement and the Tab's state: the same check the screens read
+  // Keys, settlement and the Tab's state: the check the screens read
   // (`tabReady`), so a tip is not prepared or accepted that cannot settle.
-  if (!evaluateTabReadiness(args.env ?? process.env, config).ready) {
+  // With the clock too: a state that is no longer refreshed stops counting
+  // here as it does for a top-up, since the Tab may have been paused since.
+  if (!tabReadyForOperation(args.env ?? process.env, config, args.now)) {
     tabError('TAB_NOT_READY', 'Quick tips are unavailable right now.')
   }
   const minTip = BigInt(config.minTip)
-  const limits = tabLimits(args.env)
+  // No limit is ever computed without the tip's price.
+  if (
+    args.priceUsd === null ||
+    !(args.priceUsd > 0) ||
+    !Number.isFinite(args.priceUsd)
+  ) {
+    tabError('TAB_PRICE_UNAVAILABLE', 'No current XLM price is available.')
+  }
+  const limits = tabLimits(args.env, args.priceUsd)
+  const dailyCents = tabDailyLimitCents(args.env)
 
   const user = await ctx.db.get(args.userId)
   const readerAddress = verifiedStellarAddress(user, chain.passphrase)
@@ -368,11 +566,11 @@ export async function checkTabTip(
     tabError('TAB_READER_UNVERIFIED', 'Verify your Stellar wallet first.')
   }
 
-  const account = await tabAccountForReader(
-    ctx,
+  const account = await tabAccountForReader(ctx, {
     readerAddress,
-    chain.chainEpoch
-  )
+    tabContractId: chain.tabContractId,
+    chainEpoch: chain.chainEpoch,
+  })
   if (!account || account.userId !== user._id) {
     tabError('TAB_NO_ACCOUNT', 'Open a tab first.')
   }
@@ -382,7 +580,7 @@ export async function checkTabTip(
       'This tab is closing and accepts no new tips.'
     )
   }
-  if (account.reconcileRequired) {
+  if (account.reconcileRequired || account.orderFence) {
     tabError(
       'TAB_RECONCILE_PENDING',
       'The tab balance is being checked against Stellar. Tip from your wallet for now.'
@@ -458,9 +656,19 @@ export async function checkTabTip(
   if (args.amount > limits.tipMax) {
     tabError('TAB_ABOVE_TIP_MAX', 'The tip is above the tab tip maximum.')
   }
-  const acceptedToday =
-    account.acceptedDay === utcDay(args.now) ? big(account.acceptedToday) : ZERO
-  if (acceptedToday + args.amount > limits.dailyLimit) {
+  const sameDay = account.acceptedDay === utcDay(args.now)
+  const acceptedToday = sameDay ? big(account.acceptedToday) : ZERO
+  // The day's total in the tips' own cents; an account from before the
+  // field reads its base units at this tip's price.
+  const acceptedTodayCents = !sameDay
+    ? 0
+    : (account.acceptedTodayCents ??
+      centsFromBaseUnits(acceptedToday, args.priceUsd))
+  if (
+    acceptedTodayCents + args.amountCents > dailyCents ||
+    // The XLM guard only: the dollar limit is the line above.
+    acceptedToday + args.amount > tabLimits(args.env, null).dailyLimit
+  ) {
     tabError('TAB_DAILY_LIMIT', 'The daily tab limit is reached.')
   }
 
@@ -472,11 +680,52 @@ export async function checkTabTip(
   if (seq > MAX_RECEIPTS_PER_PAIR) {
     tabError('TAB_RECEIPT_CAP', 'Register a new session key to keep tipping.')
   }
+  // Two pots, as the contract settles them: a granted key spends the gift
+  // only, any other key the reader's own money only. Each tip is held to its
+  // own pot less what that pot already owes, so every accepted tip settles in
+  // full in any order.
+  const pots = await potsOf(ctx, account)
+  const overKey = big(key.acceptedTotal) + args.amount > big(key.spendLimit)
+  // Practice money counted in cents (the figure the reader sees): the cents
+  // decide, and the tokens, which carry a margin for the price, must still
+  // fit the gift, the key's cap and the balance. A tip within the cents
+  // whose tokens no longer fit waits for the next grant, which restores them.
+  if (key.granted && args.amountCents !== undefined) {
+    const cents = await practiceCentsLeft(ctx, user._id)
+    if (cents !== null) {
+      if (args.amountCents > cents) {
+        tabError(
+          'TAB_OVER_GIFT',
+          'Your practice money is spent. Add money to keep tipping.'
+        )
+      }
+      if (
+        args.amount > pots.gift ||
+        overKey ||
+        args.amount > readerSpendable(account)
+      ) {
+        tabError(
+          'TAB_GIFT_TOPPING_UP',
+          'Practice money is topping up. Try again tomorrow.'
+        )
+      }
+    }
+  }
   if (args.amount > readerSpendable(account)) {
     tabError('TAB_OVER_BALANCE', 'The tab balance is too low. Top up first.')
   }
-  if (big(key.acceptedTotal) + args.amount > big(key.spendLimit)) {
+  if (overKey) {
     tabError('TAB_OVER_KEY_LIMIT', "The session key's spend limit is reached.")
+  }
+  if (key.granted) {
+    if (args.amount > pots.gift) {
+      tabError(
+        'TAB_OVER_GIFT',
+        'Your practice money is spent. Add money to keep tipping.'
+      )
+    }
+  } else if (args.amount > pots.own) {
+    tabError('TAB_OVER_BALANCE', 'The tab balance is too low. Top up first.')
   }
 
   return {
@@ -494,20 +743,13 @@ export async function checkTabTip(
     cumulativeBefore: voucher ? big(voucher.cumulative) : ZERO,
     minTip,
     acceptedToday,
+    acceptedTodayCents,
     acceptorKeys: config.tabAcceptorKeys,
   }
 }
 
 // ---------------------------------------------------------------------------
 // Prepare (5.6 step 1)
-
-export type HighlightInput = {
-  text: string
-  startOffset: number
-  endOffset: number
-  startContainerPath?: string
-  endContainerPath?: string
-}
 
 export type PreparedTabTip = {
   prepareId: Id<'tips'> | Id<'highlightTips'>
@@ -534,6 +776,12 @@ function validRequestId(requestId: string): boolean {
   )
 }
 
+/** US cents a base-unit amount is worth at `priceUsd` per XLM, floored. */
+export function centsFromBaseUnits(base: bigint, priceUsd: number): number {
+  if (base <= ZERO || !(priceUsd > 0) || !Number.isFinite(priceUsd)) return 0
+  return Math.floor((Number(base) * priceUsd * 100) / STROOPS_PER_XLM)
+}
+
 /** Base units for a USD cent amount at `priceUsd` per XLM (rounded down). */
 export function centsToStroops(amountCents: number, priceUsd: number): bigint {
   if (
@@ -543,10 +791,16 @@ export function centsToStroops(amountCents: number, priceUsd: number): bigint {
   ) {
     tabError('TAB_INVALID_AMOUNT', 'Invalid tip amount.')
   }
-  if (!(priceUsd > 0) || !Number.isFinite(priceUsd)) {
+  const stroops = Math.floor((amountCents * STROOPS_PER_XLM) / (priceUsd * 100))
+  // A price so small that the amount overflows is no usable price either.
+  if (
+    !(priceUsd > 0) ||
+    !Number.isFinite(priceUsd) ||
+    !Number.isFinite(stroops)
+  ) {
     tabError('TAB_PRICE_UNAVAILABLE', 'No XLM price is available.')
   }
-  return BigInt(Math.floor((amountCents * STROOPS_PER_XLM) / (priceUsd * 100)))
+  return BigInt(stroops)
 }
 
 /** The largest US cent amount `centsToStroops` accepts at this price. */
@@ -559,8 +813,10 @@ const MAX_TIP_CENTS = 1_000_000
  */
 export function maxCentsWithin(maxBaseUnits: bigint, priceUsd: number): number {
   if (!(priceUsd > 0) || !Number.isFinite(priceUsd)) return 0
-  const fits = (c: number) =>
-    BigInt(Math.floor((c * STROOPS_PER_XLM) / (priceUsd * 100))) <= maxBaseUnits
+  const fits = (c: number) => {
+    const stroops = Math.floor((c * STROOPS_PER_XLM) / (priceUsd * 100))
+    return Number.isFinite(stroops) && BigInt(stroops) <= maxBaseUnits
+  }
   if (!fits(1)) return 0
   if (fits(MAX_TIP_CENTS)) return MAX_TIP_CENTS
   // `centsToStroops` never decreases as cents grow: search the boundary.
@@ -582,12 +838,20 @@ export function maxCentsWithin(maxBaseUnits: bigint, priceUsd: number): number {
  * above a limit before it prepares anything.
  */
 export type TabTipLimitsView = {
-  /** Base units; `TAB_TIP_MAX`. */
+  /** Base units: the per-tip dollar cap at `priceUsd`, within `TAB_TIP_MAX`. */
   tipMax: string
-  /** Base units; `TAB_DAILY_LIMIT`. */
+  /** Base units; the XLM guard `TAB_DAILY_LIMIT` alone. */
   dailyLimit: string
+  /** The daily limit in US cents (`TAB_DAILY_LIMIT_CENTS`). */
+  dailyLimitCents: number
   /** Base units accepted on `acceptedDay` (UTC `YYYY-MM-DD`). */
   acceptedToday: string
+  /**
+   * US cents accepted on `acceptedDay`, as the server counts them. An
+   * account from before the cents total reads its base units at `priceUsd`;
+   * null then when there is no price.
+   */
+  acceptedTodayCents: number | null
   acceptedDay: string
   /** Base units; the chain minimum, or null before the config is loaded. */
   minTip: string | null
@@ -605,13 +869,23 @@ export async function tabTipLimitsView(
   args: {
     network: ChainEnv['network']
     chainEpoch: string
-    account: Pick<Doc<'tabAccounts'>, 'acceptedDay' | 'acceptedToday'>
+    account: Pick<
+      Doc<'tabAccounts'>,
+      'acceptedDay' | 'acceptedToday' | 'acceptedTodayCents'
+    >
     env?: EnvLike
   }
 ): Promise<TabTipLimitsView | null> {
+  const price = await ctx.db.query('xlmPriceCache').first()
+  const usable =
+    !!price && price.priceUsd > 0 && Number.isFinite(price.priceUsd)
   let limits: TabLimits
+  let guards: TabLimits
+  let dailyLimitCents: number
   try {
-    limits = tabLimits(args.env)
+    limits = tabLimits(args.env, usable ? price.priceUsd : null)
+    guards = tabLimits(args.env, null)
+    dailyLimitCents = tabDailyLimitCents(args.env)
   } catch {
     return null
   }
@@ -623,13 +897,16 @@ export async function tabTipLimitsView(
     config && config.chainEpoch === args.chainEpoch && config.minTip
       ? config.minTip
       : null
-  const price = await ctx.db.query('xlmPriceCache').first()
-  const usable =
-    !!price && price.priceUsd > 0 && Number.isFinite(price.priceUsd)
   return {
     tipMax: limits.tipMax.toString(),
-    dailyLimit: limits.dailyLimit.toString(),
+    dailyLimit: guards.dailyLimit.toString(),
+    dailyLimitCents,
     acceptedToday: args.account.acceptedToday,
+    acceptedTodayCents:
+      args.account.acceptedTodayCents ??
+      (usable
+        ? centsFromBaseUnits(BigInt(args.account.acceptedToday), price.priceUsd)
+        : null),
     acceptedDay: args.account.acceptedDay,
     minTip,
     priceUsd: usable ? price.priceUsd : null,
@@ -683,7 +960,7 @@ async function prepareResponse(
   }
 }
 
-async function tipRowByRequest(
+export async function tipRowByRequest(
   ctx: QueryCtx,
   requestId: string
 ): Promise<TipRow | null> {
@@ -746,6 +1023,8 @@ export async function prepareTabTip(
     articleId: args.articleId,
     keyId: args.keyId,
     amount,
+    amountCents: args.amountCents,
+    priceUsd: price.priceUsd,
     now: args.now,
     env: args.env,
   })
@@ -764,10 +1043,12 @@ export async function prepareTabTip(
     authorId: check.article.authorId,
     articleTitle: check.article.title,
     articleSlug: check.article.slug,
-    tipperName: check.user.name || check.user.username,
-    tipperAvatar: check.user.avatar,
-    authorName: check.author.name || check.author.username,
-    authorAvatar: check.author.avatar,
+    ...tipPresentationCopies({
+      tipperName: check.user.name || check.user.username,
+      tipperAvatar: check.user.avatar,
+      authorName: check.author.name || check.author.username,
+      authorAvatar: check.author.avatar,
+    }),
     amountUsd: args.amountCents / 100,
     amountCents: args.amountCents,
     quotePriceUsd: price.priceUsd,
@@ -792,31 +1073,31 @@ export async function prepareTabTip(
   }
 
   let rowId: Id<'tips'> | Id<'highlightTips'>
-  if (args.highlight) {
-    const h = args.highlight
-    if (
-      !Number.isSafeInteger(h.startOffset) ||
-      !Number.isSafeInteger(h.endOffset) ||
-      h.startOffset < 0 ||
-      h.endOffset <= h.startOffset ||
-      h.text.length === 0 ||
-      h.text.length > 5000
-    ) {
-      tabError('INVALID_PREPARE', 'Invalid highlight.')
+  const highlight = args.highlight
+  if (highlight) {
+    let passage: ReturnType<typeof canonicalPassage>
+    try {
+      passage = canonicalPassage(check.article, highlight, undefined, 'reader')
+    } catch (error) {
+      if (
+        error instanceof ConvexError &&
+        error.data.code === 'HIGHLIGHT_INVALID'
+      )
+        tabError('INVALID_PREPARE', 'Invalid highlight.')
+      throw error
     }
     const highlightKey = await highlightIdHex(
-      `${check.article.slug}:${h.startOffset}:${h.endOffset}:${h.text.slice(0, 50)}`
+      highlightSource(
+        check.article.slug,
+        passage.startOffset,
+        passage.endOffset,
+        passage.highlightText
+      )
     )
     rowId = await ctx.db.insert('highlightTips', {
       ...common,
       highlightId: highlightKey.slice(0, 28),
-      highlightText: h.text,
-      startOffset: h.startOffset,
-      endOffset: h.endOffset,
-      ...(h.startContainerPath
-        ? { startContainerPath: h.startContainerPath }
-        : {}),
-      ...(h.endContainerPath ? { endContainerPath: h.endContainerPath } : {}),
+      ...passage,
       chainHighlightKey: highlightKey,
     })
   } else {
@@ -985,6 +1266,8 @@ export async function submitTabTip(
     articleId: row.articleId,
     keyId: prep.keyId,
     amount,
+    amountCents: row.amountCents,
+    priceUsd: row.quotePriceUsd ?? null,
     now: args.now,
     env: args.env,
   })
@@ -1055,6 +1338,9 @@ export async function submitTabTip(
     acceptorPublicKey: acceptor.publicKey,
     acceptanceSignature,
     acceptedAt: now,
+    amountCents: row.amountCents,
+    ...(check.key.granted ? { granted: true } : {}),
+    ...(row.requestId ? { requestId: row.requestId } : {}),
     createdAt: now,
     updatedAt: now,
   })
@@ -1112,6 +1398,7 @@ export async function submitTabTip(
   await ctx.db.patch(check.account._id, {
     outstanding: (big(check.account.outstanding) + amount).toString(),
     acceptedToday: (check.acceptedToday + amount).toString(),
+    acceptedTodayCents: check.acceptedTodayCents + row.amountCents,
     acceptedDay: utcDay(now),
     updatedAt: now,
   })
@@ -1121,6 +1408,7 @@ export async function submitTabTip(
     updatedAt: now,
   })
   await recomputePairEarnings(ctx, voucherId, now)
+  await syncReceiptMoneyFor(ctx, receiptId, now)
 
   return {
     status: 'ACCEPTED',
@@ -1501,10 +1789,20 @@ async function creditTabPaidRange(
   newPaid: bigint
 ): Promise<void> {
   for (const receipt of await pairReceipts(ctx, voucher)) {
-    const before = receiptPaidNet(receipt, oldPaid)
-    const after = receiptPaidNet(receipt, newPaid)
-    if (after === before) continue
+    const before = paidPartOf(receipt, oldPaid)
+    const after = paidPartOf(receipt, newPaid)
+    if (after.net === before.net && after.gross === before.gross) continue
     const row = (await ctx.db.get(receipt.tipRowId)) as TipRow | null
+    // The running figures: on hold, reserved, and collects held ahead.
+    await syncPaidPart(ctx, receipt, {
+      amountCents: receipt.amountCents ?? row?.amountCents ?? 0,
+      before,
+      after,
+      token: voucher.tokenContractId,
+      now: Date.now(),
+    })
+    // The paid part counts even if the rest of the tip is never paid.
+    await syncTipCountsForReceipt(ctx, receipt._id)
     if (!row) continue
     await creditTabTipTotals(
       ctx,
@@ -1522,12 +1820,63 @@ async function creditTabPaidRange(
   }
 }
 
+/** What of a receipt a pair's paid amount covers, gross and net. */
+export function paidPartOf(
+  r: Pick<Doc<'tabReceipts'>, 'amount' | 'cumulativeAfter'>,
+  paid: bigint
+): PaidPart {
+  const after = big(r.cumulativeAfter)
+  const before = after - big(r.amount)
+  const gross =
+    paid <= before ? ZERO : paid < after ? paid - before : big(r.amount)
+  return { gross, net: receiptPaidNet(r, paid) }
+}
+
 /** The writer's net for one receipt under the cumulative fee rule. */
 export function receiptNet(
   r: Pick<Doc<'tabReceipts'>, 'amount' | 'cumulativeAfter'>
 ) {
   const after = big(r.cumulativeAfter)
   return netOf(after) - netOf(after - big(r.amount))
+}
+
+/**
+ * Brings the running money figures (`balanceFigures.ts`) and the tip counts
+ * (`convex/lib/counts/sync.ts`) in step with the receipt's current status.
+ * Acceptance and every status change call it.
+ */
+export async function syncReceiptMoneyFor(
+  ctx: MutationCtx,
+  receiptId: Id<'tabReceipts'>,
+  now: number
+): Promise<void> {
+  await syncReceiptMoneyOnly(ctx, receiptId, now)
+  await syncTipCountsForReceipt(ctx, receiptId, now)
+}
+
+async function syncReceiptMoneyOnly(
+  ctx: MutationCtx,
+  receiptId: Id<'tabReceipts'>,
+  now: number
+): Promise<void> {
+  const receipt = await ctx.db.get(receiptId)
+  if (!receipt || receipt.moneyAppliedStatus === receipt.status) return
+  const amountCents =
+    receipt.amountCents ??
+    ((await ctx.db.get(receipt.tipRowId)) as TipRow | null)?.amountCents ??
+    0
+  const pair = await tabVoucher(
+    ctx,
+    receipt.tabAccountId,
+    receipt.keyId,
+    receipt.writerAddress
+  )
+  await syncReceiptMoney(ctx, receipt, {
+    amountCents,
+    paid: paidPartOf(receipt, big(pair?.paidOnChain ?? '0')),
+    token: pair?.tokenContractId ?? '',
+    now,
+  })
 }
 
 async function setReceiptStatus(
@@ -1539,13 +1888,14 @@ async function setReceiptStatus(
 ): Promise<void> {
   if (receipt.status === status) return
   await ctx.db.patch(receipt._id, { status, updatedAt: now, ...extra })
+  await syncReceiptMoneyFor(ctx, receipt._id, now)
   const row = (await ctx.db.get(receipt.tipRowId)) as TipRow | null
   if (!row) return
   if (status === 'SETTLED' && row.earningsAppliedAt === undefined) {
     // Display figures only; base-unit earnings come from the pair formulas.
     const net = receiptNet(receipt)
     const gross = big(receipt.amount)
-    const cents = tabShareCents(row.amountCents, net, gross)
+    const cents = tabShareCents(row.amountCents, gross, gross)
     await creditAuthorEarnings(ctx, {
       authorId: receipt.authorId,
       articleId: receipt.articleId,
@@ -1724,6 +2074,82 @@ function unindexedOf(
   return flagNegative(paid - rangesTotal(ranges), 'pair.unindexed', {
     voucherId,
   })
+}
+
+/**
+ * The reader's practice money left in US cents (`practiceCents`): confirmed
+ * grants less granted-key tips accepted or paid. Null when the reader has
+ * never had a grant counted in cents.
+ */
+export async function practiceCentsLeft(
+  ctx: QueryCtx,
+  userId: Id<'users'>
+): Promise<number | null> {
+  const row = await ctx.db
+    .query('practiceCents')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .unique()
+  if (!row) return null
+  return Math.max(0, roundCents(row.grantedCents - row.spentCents))
+}
+
+/**
+ * What the account's granted keys (`grant_session`, `grant_gift` with a new
+ * key) still draw on the gift: accepted and unsettled on pairs that can
+ * still settle, plus settled amounts whose event is not indexed yet (the
+ * contract has already lowered its gift; the mirror has not).
+ */
+export async function grantedReserved(
+  ctx: QueryCtx,
+  tabAccountId: Id<'tabAccounts'>
+): Promise<bigint> {
+  let owed = ZERO
+  const keys = ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', tabAccountId))
+  for await (const key of keys) {
+    if (!key.granted) continue
+    const pairs = ctx.db
+      .query('tabVouchers')
+      .withIndex('by_pair', (q) =>
+        q.eq('tabAccountId', tabAccountId).eq('keyId', key.keyId)
+      )
+    for await (const pair of pairs) {
+      if (pair.state === 'ACTIVE') owed += pairOutstanding(pair)
+      owed += pairUnindexed(pair)
+    }
+  }
+  return owed
+}
+
+export type Pots = {
+  /** What a granted key may still take: the gift less what it owes. */
+  gift: bigint
+  /** What any other key may still take: own money less what it owes. */
+  own: bigint
+}
+
+/**
+ * The account's two pots, each less what is reserved against it. The gift
+ * is never counted above the balance. Not clamped: a negative pot accepts
+ * no tip.
+ */
+export async function potsOf(
+  ctx: QueryCtx,
+  account: Pick<
+    Doc<'tabAccounts'>,
+    '_id' | 'gift' | 'confirmedBalance' | 'outstanding' | 'settledUnindexed'
+  >
+): Promise<Pots> {
+  const balance = big(account.confirmedBalance)
+  const stored = big(account.gift ?? '0')
+  const gift = stored < balance ? stored : balance
+  const granted = gift > ZERO ? await grantedReserved(ctx, account._id) : ZERO
+  const reserved = reservedOf(account)
+  return {
+    gift: gift - granted,
+    own: balance - gift - (reserved - granted),
+  }
 }
 
 /**
@@ -1956,6 +2382,10 @@ export async function releaseIncludedReserves(
   for (const voucher of vouchers) {
     if (voucher.paidLedger === undefined) continue
     if (voucher.paidLedger >= balanceLedger) continue
+    // A granted key's settled reserve holds the gift down until its
+    // `TabSettled` is indexed (its gift debit) or a reconciliation reads the
+    // contract's gift: a balance includes the debit, the gift mirror does not.
+    if ((await tabKey(ctx, tabAccountId, voucher.keyId))?.granted) continue
     const amount = await releasePairReserve(ctx, voucher._id, args.now)
     if (amount === ZERO) continue
     released.push({
@@ -2299,17 +2729,43 @@ export async function resolveUnpaidPairs(
  */
 export async function sweepExpiredPairs(
   ctx: MutationCtx,
-  args: { ledger: number; limit: number; now: number }
+  args: {
+    ledger: number
+    limit: number
+    now: number
+    /** Only the pairs of one contract and epoch; every pair without it. */
+    of?: {
+      tabContractId: string
+      chainEpoch: string
+      /** Only pairs with no unsettled receipt accepted before this (ms). */
+      acceptedFrom?: number
+    }
+  }
 ): Promise<{ closed: number; more: boolean }> {
   let closed = 0
   let more = false
+  const { of } = args
   for (const queue of ['ready', 'blocked'] as const) {
-    const rows = await ctx.db
-      .query('tabVouchers')
-      .withIndex('by_queue_settle_by', (q) =>
-        q.eq('settleQueue', queue).lt('settleBy', args.ledger)
-      )
-      .take(args.limit)
+    const pairs = ctx.db.query('tabVouchers')
+    const rows = await (
+      of
+        ? pairs
+            .withIndex('by_contract_settle_by', (q) =>
+              q
+                .eq('tabContractId', of.tabContractId)
+                .eq('chainEpoch', of.chainEpoch)
+                .eq('settleQueue', queue)
+                .lt('settleBy', args.ledger)
+            )
+            .filter((q) =>
+              of.acceptedFrom === undefined
+                ? true
+                : q.gte(q.field('oldestUnsettledAt'), of.acceptedFrom)
+            )
+        : pairs.withIndex('by_queue_settle_by', (q) =>
+            q.eq('settleQueue', queue).lt('settleBy', args.ledger)
+          )
+    ).take(args.limit)
     if (rows.length === args.limit) more = true
     for (const voucher of rows) {
       await closePair(ctx, voucher, 'UNPAID', args.now)

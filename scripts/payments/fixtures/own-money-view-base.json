@@ -1,0 +1,380 @@
+{
+  "base": "08a6fa2f",
+  "about": "balanceViewOf at the base for a reader with own money only; see scripts/payments/balance-practice-money.test.ts",
+  "views": {
+    "plain": {
+      "status": "ready",
+      "available": {
+        "cents": 500,
+        "display": "≈ $5.00",
+        "converted": true,
+        "spoken": "about 5 dollars"
+      },
+      "pending": {
+        "cents": 100,
+        "display": "$1.00",
+        "converted": false,
+        "spoken": "1 dollar"
+      },
+      "deviceReady": true,
+      "device": "ready",
+      "deviceKind": null,
+      "deviceCause": null,
+      "limits": {
+        "perTip": {
+          "cents": 500,
+          "display": "$5.00",
+          "converted": false,
+          "spoken": "5 dollars"
+        },
+        "dailyLeft": {
+          "cents": 1900,
+          "display": "$19.00",
+          "converted": false,
+          "spoken": "19 dollars"
+        },
+        "minTip": {
+          "cents": 1,
+          "display": "$0.01",
+          "converted": false,
+          "spoken": "1 cent"
+        },
+        "defaultTip": {
+          "cents": 100,
+          "display": "$1.00",
+          "converted": false,
+          "spoken": "1 dollar"
+        }
+      },
+      "amounts": [
+        {
+          "cents": 100,
+          "display": "$1.00",
+          "converted": false,
+          "spoken": "1 dollar",
+          "short": "$1"
+        },
+        {
+          "cents": 200,
+          "display": "$2.00",
+          "converted": false,
+          "spoken": "2 dollars",
+          "short": "$2"
+        },
+        {
+          "cents": 300,
+          "display": "$3.00",
+          "converted": false,
+          "spoken": "3 dollars",
+          "short": "$3"
+        },
+        {
+          "cents": 500,
+          "display": "$5.00",
+          "converted": false,
+          "spoken": "5 dollars",
+          "short": "$5"
+        }
+      ],
+      "noAmountReason": null,
+      "settlement": {
+        "enabled": true,
+        "expectedWithinMs": 75000,
+        "accepting": true
+      },
+      "online": true,
+      "network": "testnet",
+      "exact": {
+        "token": "XLM",
+        "available": "408020042"
+      },
+      "asOf": null,
+      "price": {
+        "perToken": {
+          "cents": 12.25,
+          "display": "$0.1225",
+          "converted": false,
+          "spoken": "12.25 cents"
+        },
+        "asOf": 1796236200000
+      },
+      "practice": {
+        "started": false,
+        "keyHere": false,
+        "grantsOn": true,
+        "grantWaiting": false
+      },
+      "pricePausedUntil": null
+    },
+    "sending": {
+      "status": "ready",
+      "available": {
+        "cents": 400,
+        "display": "≈ $4.00",
+        "converted": true,
+        "spoken": "about 4 dollars"
+      },
+      "pending": {
+        "cents": 200,
+        "display": "$2.00",
+        "converted": false,
+        "spoken": "2 dollars"
+      },
+      "deviceReady": true,
+      "device": "ready",
+      "deviceKind": null,
+      "deviceCause": null,
+      "limits": {
+        "perTip": {
+          "cents": 500,
+          "display": "$5.00",
+          "converted": false,
+          "spoken": "5 dollars"
+        },
+        "dailyLeft": {
+          "cents": 1800,
+          "display": "$18.00",
+          "converted": false,
+          "spoken": "18 dollars"
+        },
+        "minTip": {
+          "cents": 1,
+          "display": "$0.01",
+          "converted": false,
+          "spoken": "1 cent"
+        },
+        "defaultTip": {
+          "cents": 100,
+          "display": "$1.00",
+          "converted": false,
+          "spoken": "1 dollar"
+        }
+      },
+      "amounts": [
+        {
+          "cents": 50,
+          "display": "$0.50",
+          "converted": false,
+          "spoken": "50 cents",
+          "short": "$0.50"
+        },
+        {
+          "cents": 100,
+          "display": "$1.00",
+          "converted": false,
+          "spoken": "1 dollar",
+          "short": "$1"
+        },
+        {
+          "cents": 200,
+          "display": "$2.00",
+          "converted": false,
+          "spoken": "2 dollars",
+          "short": "$2"
+        },
+        {
+          "cents": 300,
+          "display": "$3.00",
+          "converted": false,
+          "spoken": "3 dollars",
+          "short": "$3"
+        }
+      ],
+      "noAmountReason": null,
+      "settlement": {
+        "enabled": true,
+        "expectedWithinMs": 75000,
+        "accepting": true
+      },
+      "online": true,
+      "network": "testnet",
+      "exact": {
+        "token": "XLM",
+        "available": "326416034"
+      },
+      "asOf": null,
+      "price": {
+        "perToken": {
+          "cents": 12.25,
+          "display": "$0.1225",
+          "converted": false,
+          "spoken": "12.25 cents"
+        },
+        "asOf": 1796236200000
+      },
+      "practice": {
+        "started": false,
+        "keyHere": false,
+        "grantsOn": true,
+        "grantWaiting": false
+      },
+      "pricePausedUntil": null
+    },
+    "noPrice": {
+      "status": "ready",
+      "available": null,
+      "pending": {
+        "cents": 100,
+        "display": "$1.00",
+        "converted": false,
+        "spoken": "1 dollar"
+      },
+      "deviceReady": true,
+      "device": "ready",
+      "deviceKind": null,
+      "deviceCause": null,
+      "limits": {
+        "perTip": {
+          "cents": 500,
+          "display": "$5.00",
+          "converted": false,
+          "spoken": "5 dollars"
+        },
+        "dailyLeft": {
+          "cents": 1900,
+          "display": "$19.00",
+          "converted": false,
+          "spoken": "19 dollars"
+        },
+        "minTip": {
+          "cents": 1,
+          "display": "$0.01",
+          "converted": false,
+          "spoken": "1 cent"
+        },
+        "defaultTip": {
+          "cents": 100,
+          "display": "$1.00",
+          "converted": false,
+          "spoken": "1 dollar"
+        }
+      },
+      "amounts": [],
+      "noAmountReason": "price",
+      "settlement": {
+        "enabled": true,
+        "expectedWithinMs": 75000,
+        "accepting": true
+      },
+      "online": true,
+      "network": "testnet",
+      "exact": {
+        "token": "XLM",
+        "available": "408020042"
+      },
+      "asOf": null,
+      "price": null,
+      "practice": {
+        "started": false,
+        "keyHere": false,
+        "grantsOn": true,
+        "grantWaiting": false
+      },
+      "pricePausedUntil": null
+    },
+    "paused": {
+      "status": "ready",
+      "available": {
+        "cents": 489,
+        "display": "≈ $4.89",
+        "converted": true,
+        "spoken": "about 4 dollars 89"
+      },
+      "pending": {
+        "cents": 100,
+        "display": "$1.00",
+        "converted": false,
+        "spoken": "1 dollar"
+      },
+      "deviceReady": true,
+      "device": "ready",
+      "deviceKind": null,
+      "deviceCause": null,
+      "limits": {
+        "perTip": {
+          "cents": 500,
+          "display": "$5.00",
+          "converted": false,
+          "spoken": "5 dollars"
+        },
+        "dailyLeft": {
+          "cents": 1900,
+          "display": "$19.00",
+          "converted": false,
+          "spoken": "19 dollars"
+        },
+        "minTip": {
+          "cents": 1,
+          "display": "$0.01",
+          "converted": false,
+          "spoken": "1 cent"
+        },
+        "defaultTip": {
+          "cents": 100,
+          "display": "$1.00",
+          "converted": false,
+          "spoken": "1 dollar"
+        }
+      },
+      "amounts": [
+        {
+          "cents": 50,
+          "display": "$0.50",
+          "converted": false,
+          "spoken": "50 cents",
+          "short": "$0.50"
+        },
+        {
+          "cents": 100,
+          "display": "$1.00",
+          "converted": false,
+          "spoken": "1 dollar",
+          "short": "$1"
+        },
+        {
+          "cents": 200,
+          "display": "$2.00",
+          "converted": false,
+          "spoken": "2 dollars",
+          "short": "$2"
+        },
+        {
+          "cents": 300,
+          "display": "$3.00",
+          "converted": false,
+          "spoken": "3 dollars",
+          "short": "$3"
+        }
+      ],
+      "noAmountReason": null,
+      "settlement": {
+        "enabled": true,
+        "expectedWithinMs": 75000,
+        "accepting": true
+      },
+      "online": true,
+      "network": "testnet",
+      "exact": {
+        "token": "XLM",
+        "available": "408020042"
+      },
+      "asOf": null,
+      "price": {
+        "perToken": {
+          "cents": 12,
+          "display": "$0.12",
+          "converted": false,
+          "spoken": "12 cents"
+        },
+        "asOf": 1796236200000
+      },
+      "practice": {
+        "started": false,
+        "keyHere": false,
+        "grantsOn": true,
+        "grantWaiting": false
+      },
+      "pricePausedUntil": 1796236260000
+    }
+  }
+}

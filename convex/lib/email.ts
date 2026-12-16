@@ -20,14 +20,45 @@ export function emailKey(value: string): string {
   return value.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase())
 }
 
-/** The longest address SMTP allows (RFC 5321); sign-up refuses a longer one (#930). */
 export const EMAIL_MAX_LENGTH = 254
+const emailSyntax = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 // Normalizes an email for storage and lookup. Returns null when the value is
 // not a plausible address. Kept deliberately simple; delivery proves it.
 export function normalizeEmail(value: string): string | null {
   const email = value.trim().toLowerCase()
   if (email.length < 3 || email.length > EMAIL_MAX_LENGTH) return null
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null
+  if (!emailSyntax.test(email)) return null
   return email
+}
+
+/** What an address given at sign-up may not hold, wherever it is: a comma
+ * or angle brackets (more than one address, or a name with an address) and
+ * control characters (code points below 32, and 127). */
+function holdsForbidden(value: string): boolean {
+  for (const char of value) {
+    const point = char.codePointAt(0) ?? 0
+    if (point < 32 || point === 127) return true
+    if (char === ',' || char === '<' || char === '>') return true
+  }
+  return false
+}
+
+/** A stored address has the signup syntax independently of its length. */
+export function hasStoredEmailShape(value: string): boolean {
+  return !holdsForbidden(value) && emailSyntax.test(value)
+}
+
+/**
+ * The address a new password account is made with: `deliveryEmail` of what
+ * was typed, or null when it cannot be one address. Null for anything that
+ * is not a string, holds a comma, angle brackets or a control character, or
+ * that `normalizeEmail` refuses (spaces inside, no "@", no dot in the
+ * domain, longer than 254).
+ */
+export function signUpAddress(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const address = deliveryEmail(value)
+  if (holdsForbidden(address)) return null
+  return normalizeEmail(address) === null ? null : address
 }

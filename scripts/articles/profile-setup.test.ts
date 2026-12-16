@@ -44,6 +44,11 @@ test('generated handles are recognised, chosen ones are not', () => {
   expect(isGeneratedHandle('q6da1413b91a046bf95c')).toBe(true)
   expect(isGeneratedHandle('Pragya')).toBe(false)
   expect(isGeneratedHandle('q6da1413b91a046bf95')).toBe(false)
+  // A passkey account's handle (also its passkey's saved name).
+  expect(isGeneratedHandle('reader_k7m2p')).toBe(true)
+  expect(isGeneratedHandle('reader_k7m2')).toBe(false)
+  expect(isGeneratedHandle('reader_k7m0p')).toBe(false)
+  expect(isGeneratedHandle('reader_anna')).toBe(false)
 })
 
 test.each([

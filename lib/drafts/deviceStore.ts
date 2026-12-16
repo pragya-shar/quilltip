@@ -1,0 +1,786 @@
+/**
+ * Drafts kept on this device: IndexedDB `quilltip-drafts`, store `drafts`,
+ * keyed by `localId`, with one emergency copy of the open draft in
+ * localStorage. Loaded after first paint only; nothing here runs on the
+ * server.
+ *
+ * Writes compare revisions: a writer says which revision it last saw, and a
+ * write over a newer revision (another tab, or a late write) is refused
+ * and reported, never applied. A known article id is never dropped by a
+ * write, so a retry can never create a second article.
+ */
+import {
+  DRAFTS_DB,
+  DRAFTS_DB_VERSION,
+  DRAFTS_STORE,
+  EMERGENCY_KEY,
+  extendLineage,
+  fingerprint,
+  forkTitle,
+  hasUnsyncedWords,
+  holdsVersion,
+  keptCopyId,
+  newLocalId,
+  parseRecord,
+  revEntry,
+  unownedAccountCopy,
+  type DraftRecord,
+} from './record'
+import { documentSignature } from './documentText'
+
+export type WriteResult =
+  | { ok: true; record: DraftRecord }
+  | { ok: false; reason: 'conflict'; stored: DraftRecord }
+  | { ok: false; reason: 'failed'; error: unknown }
+
+export type DeviceStore = {
+  /** 'indexeddb', or 'emergency' when IndexedDB cannot be used and the
+   * localStorage slot holds the open draft alone. */
+  readonly kind: 'indexeddb' | 'emergency'
+  get(localId: string): Promise<DraftRecord | null>
+  /** The record holding an article, newest revision first if several. */
+  findByServerId(serverId: string): Promise<DraftRecord | null>
+  /** Every readable record; damaged ones are skipped, never deleted. */
+  list(): Promise<DraftRecord[]>
+  /**
+   * Writes `record` if the stored revision is `expectedRev` (null: the
+   * writer has seen none). A missing record is written whatever was
+   * expected. Never lowers a revision, never drops a known article id,
+   * keeps the highest confirmed revision.
+   */
+  write(record: DraftRecord, expectedRev: number | null): Promise<WriteResult>
+  /** Read, change and write one record in one transaction. */
+  update(
+    localId: string,
+    change: (stored: DraftRecord) => DraftRecord | null
+  ): Promise<DraftRecord | null>
+  /** Puts and removes several records in one transaction (all or none).
+   * A removal with `ifRev` happens only while the stored revision is it. */
+  commit(ops: {
+    put?: DraftRecord[]
+    remove?: { localId: string; ifRev?: number }[]
+  }): Promise<boolean>
+  /** Removes a record (`ifRev`: only at that revision). */
+  remove(localId: string, ifRev?: number): Promise<boolean>
+  /**
+   * Keeps `copy`, a draft's words beside another version of that draft, in
+   * one transaction, and returns the record that holds them (null: not
+   * stored):
+   * - nothing is kept when `how.wanted`, asked inside the transaction, says
+   *   the copy is no longer wanted;
+   * - a copy that holds the same words already (same owner, same title,
+   *   whether or not the account has it) is returned, and nothing is
+   *   written;
+   * - else a record `how.onto` picks (a kept copy of a version these words
+   *   were built on, unchanged since) takes them as its next revision;
+   * - else `copy` is stored under its own id if that id is free, and under a
+   *   new id if a record holds it (a copy the writer has changed since).
+   * `from`: the draft the copy is made from, never taken for it (a copy of
+   * a kept copy has the same title).
+   */
+  keep(
+    copy: DraftRecord,
+    from?: string,
+    how?: KeepHow
+  ): Promise<DraftRecord | null>
+}
+
+export type KeepHow = {
+  onto?: (record: DraftRecord) => boolean
+  wanted?: () => boolean
+}
+
+/** Whether `record` holds the same words as `copy`, as its kept copy. A
+ * copy the account has (sent from the desk) is the same copy: a published
+ * one is no longer on this device. */
+function sameKept(record: DraftRecord, copy: DraftRecord): boolean {
+  return (
+    record.ownerId === copy.ownerId &&
+    record.title === copy.title &&
+    fingerprint(record.title, record.doc) === fingerprint(copy.title, copy.doc)
+  )
+}
+
+/** Whether a record holds anything a writer would miss: a title, words or
+ * media, or an original the editor could not open. */
+export function hasWords(record: DraftRecord): boolean {
+  return (
+    record.title.trim() !== '' ||
+    documentSignature(record.doc) !== '' ||
+    record.original !== undefined
+  )
+}
+
+/**
+ * A copy of an account's draft that no account made (`unownedAccountCopy`:
+ * earlier versions stored one when the draft's address opened signed out,
+ * and let the person write in it), as a draft of this device: a new id, no
+ * account draft, and its words, title, time and unsaved state as they
+ * were. It reaches an account only as a new draft ("Add to your account"),
+ * never as the draft whose id it carried. The same copy always gets the
+ * same id, so two pages moving it make one draft.
+ */
+export function asDeviceDraft(record: DraftRecord): DraftRecord {
+  const { sentFingerprints: _sent, lineage: _lineage, ...rest } = record
+  return {
+    ...rest,
+    localId: keptCopyId(record.localId, fingerprint(record.title, record.doc)),
+    serverId: null,
+    baseUpdatedAt: null,
+    baseFingerprint: null,
+    syncedRev: null,
+  }
+}
+
+export type StoreEnv = {
+  indexedDB?: IDBFactory | null
+  storage?: Storage | null
+  /** How long to wait for IndexedDB to open before using the emergency slot. */
+  openTimeoutMs?: number
+}
+
+/** Merges what a writer wants with what is stored, keeping facts only the
+ * stored copy may know (the article id, the confirmed revision). */
+function merged(stored: DraftRecord | null, next: DraftRecord): DraftRecord {
+  if (!stored) return next
+  const out: DraftRecord = {
+    ...next,
+    // A new revision is built on the stored one (the write named it), and
+    // on the versions its writer put in the emergency slot since.
+    lineage:
+      next.rev > stored.rev
+        ? extendLineage(stored.lineage, [
+            revEntry(stored),
+            ...(next.lineage ?? []).filter((entry) => {
+              const rev = Number(entry.slice(0, entry.indexOf(':')))
+              return rev > stored.rev && rev < next.rev
+            }),
+          ])
+        : stored.lineage,
+    serverId: next.serverId ?? stored.serverId,
+    syncedRev:
+      stored.syncedRev === null
+        ? next.syncedRev
+        : next.syncedRev === null
+          ? stored.syncedRev
+          : Math.max(stored.syncedRev, next.syncedRev),
+  }
+  if (out.syncedRev !== null && out.syncedRev > out.rev) out.syncedRev = out.rev
+  if (stored.original && !next.original) out.original = stored.original
+  if (
+    next.sentFingerprints === undefined &&
+    stored.sentFingerprints !== undefined
+  )
+    out.sentFingerprints = stored.sentFingerprints
+  return out
+}
+
+/** The decision for one write against the stored value. */
+function decide(
+  storedRaw: unknown,
+  record: DraftRecord,
+  expectedRev: number | null
+): { put: DraftRecord; keepDamaged?: unknown } | { conflict: DraftRecord } {
+  if (storedRaw === undefined || storedRaw === null) return { put: record }
+  const stored = parseRecord(storedRaw)
+  if (!stored) return { put: record, keepDamaged: storedRaw }
+  if (stored.rev !== expectedRev || record.rev < stored.rev)
+    return { conflict: stored }
+  return { put: merged(stored, record) }
+}
+
+// ---------------------------------------------------------------------------
+// IndexedDB
+
+function request<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error)
+  })
+}
+
+function done(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve()
+    tx.onabort = () => reject(tx.error ?? new Error('Transaction aborted'))
+    tx.onerror = () => reject(tx.error ?? new Error('Transaction failed'))
+  })
+}
+
+function openDatabase(
+  factory: IDBFactory,
+  timeoutMs: number
+): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      settled = true
+      reject(new Error('IndexedDB did not open'))
+    }, timeoutMs)
+    let req: IDBOpenDBRequest
+    try {
+      req = factory.open(DRAFTS_DB, DRAFTS_DB_VERSION)
+    } catch (error) {
+      clearTimeout(timer)
+      reject(error)
+      return
+    }
+    req.onupgradeneeded = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains(DRAFTS_STORE)) {
+        const store = db.createObjectStore(DRAFTS_STORE, {
+          keyPath: 'localId',
+        })
+        store.createIndex('serverId', 'serverId', { unique: false })
+      }
+    }
+    req.onsuccess = () => {
+      clearTimeout(timer)
+      if (settled) {
+        req.result.close()
+        return
+      }
+      settled = true
+      resolve(req.result)
+    }
+    req.onerror = () => {
+      clearTimeout(timer)
+      if (!settled) {
+        settled = true
+        reject(req.error)
+      }
+    }
+    req.onblocked = () => {
+      // Another tab holds an older version open; wait for the timeout.
+    }
+  })
+}
+
+function damagedKey(localId: string) {
+  return `${localId}#damaged-${Date.now()}`
+}
+
+function indexedDbStore(db: IDBDatabase): DeviceStore {
+  const tx = (mode: IDBTransactionMode) => {
+    const t = db.transaction(DRAFTS_STORE, mode)
+    return { t, store: t.objectStore(DRAFTS_STORE) }
+  }
+  const all = async (): Promise<DraftRecord[]> => {
+    const { store } = tx('readonly')
+    const values = await request(store.getAll())
+    return values.map(parseRecord).filter((r): r is DraftRecord => r !== null)
+  }
+  return {
+    kind: 'indexeddb',
+    async get(localId) {
+      const { store } = tx('readonly')
+      return parseRecord(await request(store.get(localId)))
+    },
+    async findByServerId(serverId) {
+      const { store } = tx('readonly')
+      const values = await request(store.index('serverId').getAll(serverId))
+      const records = values
+        .map(parseRecord)
+        .filter((r): r is DraftRecord => r !== null && !unownedAccountCopy(r))
+        .sort((a, b) => b.savedAt - a.savedAt || b.rev - a.rev)
+      return records[0] ?? null
+    },
+    list: all,
+    async write(record, expectedRev) {
+      // An account's draft is stored only as a copy that account made.
+      if (unownedAccountCopy(record))
+        return { ok: false, reason: 'failed', error: new Error('unowned') }
+      try {
+        const { t, store } = tx('readwrite')
+        const finished = done(t)
+        let result: WriteResult | null = null
+        const stored = await request(store.get(record.localId))
+        const decision = decide(stored, record, expectedRev)
+        if ('conflict' in decision) {
+          result = { ok: false, reason: 'conflict', stored: decision.conflict }
+        } else {
+          if (decision.keepDamaged !== undefined)
+            store.put({
+              ...(decision.keepDamaged as object),
+              localId: damagedKey(record.localId),
+            })
+          store.put(decision.put)
+          result = { ok: true, record: decision.put }
+        }
+        await finished
+        return result
+      } catch (error) {
+        return { ok: false, reason: 'failed', error }
+      }
+    },
+    async update(localId, change) {
+      try {
+        const { t, store } = tx('readwrite')
+        const finished = done(t)
+        const stored = parseRecord(await request(store.get(localId)))
+        let next: DraftRecord | null = null
+        if (stored) {
+          next = change(stored)
+          if (next) store.put(merged(stored, next))
+        }
+        await finished
+        return next
+      } catch {
+        return null
+      }
+    },
+    async commit({ put = [], remove = [] }) {
+      try {
+        const { t, store } = tx('readwrite')
+        const finished = done(t)
+        for (const r of remove) {
+          const stored = parseRecord(await request(store.get(r.localId)))
+          if (!stored) continue
+          if (r.ifRev !== undefined && stored.rev !== r.ifRev) {
+            t.abort()
+            await finished.catch(() => {})
+            return false
+          }
+          store.delete(r.localId)
+        }
+        for (const record of put) store.put(record)
+        await finished
+        return true
+      } catch {
+        return false
+      }
+    },
+    async remove(localId, ifRev) {
+      try {
+        const { t, store } = tx('readwrite')
+        const finished = done(t)
+        const stored = parseRecord(await request(store.get(localId)))
+        let removed = false
+        if (stored && (ifRev === undefined || stored.rev === ifRev)) {
+          store.delete(localId)
+          removed = true
+        }
+        await finished
+        return removed
+      } catch {
+        return false
+      }
+    },
+    async keep(copy, from, how) {
+      try {
+        const { t, store } = tx('readwrite')
+        const finished = done(t)
+        const values = await request(store.getAll())
+        if (how?.wanted && !how.wanted()) {
+          await finished
+          return null
+        }
+        const records = values
+          .map(parseRecord)
+          .filter((r): r is DraftRecord => r !== null)
+        let kept =
+          records.find((r) => r.localId !== from && sameKept(r, copy)) ?? null
+        const onto = how?.onto
+        const base =
+          kept || !onto
+            ? null
+            : (records.find((r) => r.localId !== from && onto(r)) ?? null)
+        if (base) {
+          // Built on that copy's words: its next revision, which names it.
+          kept = {
+            ...base,
+            title: copy.title,
+            doc: copy.doc,
+            rev: base.rev + 1,
+            savedAt: copy.savedAt,
+            lineage: extendLineage(base.lineage, [revEntry(base)]),
+          }
+          store.put(kept)
+        }
+        if (!kept) {
+          const taken = records.some((r) => r.localId === copy.localId)
+          kept = taken ? { ...copy, localId: newLocalId() } : copy
+          store.put(kept)
+        }
+        await finished
+        return kept
+      } catch {
+        return null
+      }
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The emergency slot
+
+export type SlotWrite =
+  | 'written'
+  /** The slot holds another draft's unsaved words (or a later revision of
+   * this one), which are never replaced. */
+  | 'taken'
+  /** Storage is blocked or full. */
+  | 'refused'
+
+/**
+ * Writes a draft to the one emergency slot, synchronously. The slot holds
+ * one draft: another draft's words the account lacks are never replaced,
+ * nor a later revision of the same draft.
+ */
+export function emergencyWrite(
+  record: DraftRecord,
+  storage: Storage | null | undefined = safeLocalStorage()
+): SlotWrite {
+  if (!storage || unownedAccountCopy(record)) return 'refused'
+  const held = readEmergency(storage)
+  if (held) {
+    if (held.localId !== record.localId && hasUnsyncedWords(held))
+      return 'taken'
+    // The same draft: only words built on the slot's replace them. Another
+    // tab's version of it (each tab counts its own revisions) stays.
+    if (
+      held.localId === record.localId &&
+      (held.rev > record.rev || !holdsVersion(record, held))
+    )
+      return 'taken'
+  }
+  try {
+    storage.setItem(EMERGENCY_KEY, JSON.stringify(record))
+    return 'written'
+  } catch {
+    return 'refused'
+  }
+}
+
+/** `emergencyWrite`, as whether the slot now holds the draft. */
+export function writeEmergency(
+  record: DraftRecord,
+  storage: Storage | null | undefined = safeLocalStorage()
+): boolean {
+  return emergencyWrite(record, storage) === 'written'
+}
+
+export function readEmergency(
+  storage: Storage | null | undefined = safeLocalStorage()
+): DraftRecord | null {
+  if (!storage) return null
+  try {
+    const raw = storage.getItem(EMERGENCY_KEY)
+    return raw ? parseRecord(JSON.parse(raw)) : null
+  } catch {
+    return null
+  }
+}
+
+/** Removes the slot (only when it holds `localId`, if given). */
+export function clearEmergency(
+  localId?: string,
+  storage: Storage | null | undefined = safeLocalStorage()
+): void {
+  if (!storage) return
+  try {
+    if (localId !== undefined) {
+      const held = readEmergency(storage)
+      if (held && held.localId !== localId) return
+    }
+    storage.removeItem(EMERGENCY_KEY)
+  } catch {
+    // Storage blocked: nothing to clear.
+  }
+}
+
+export function safeLocalStorage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage
+  } catch {
+    return null
+  }
+}
+
+/** The store when IndexedDB cannot be used: the slot holds one draft. */
+function emergencyStore(storage: Storage | null): DeviceStore {
+  const read = async () => readEmergency(storage)
+  return {
+    kind: 'emergency',
+    async get(localId) {
+      const held = await read()
+      return held?.localId === localId ? held : null
+    },
+    async findByServerId(serverId) {
+      const held = await read()
+      return held?.serverId === serverId && !unownedAccountCopy(held)
+        ? held
+        : null
+    },
+    async list() {
+      const held = await read()
+      return held ? [held] : []
+    },
+    async write(record, expectedRev) {
+      // An account's draft is stored only as a copy that account made.
+      if (unownedAccountCopy(record))
+        return { ok: false, reason: 'failed', error: new Error('unowned') }
+      const held = await read()
+      const stored = held?.localId === record.localId ? held : null
+      const decision = decide(stored, record, expectedRev)
+      if ('conflict' in decision)
+        return { ok: false, reason: 'conflict', stored: decision.conflict }
+      // One slot: another draft's unsaved words are never replaced.
+      const slot = emergencyWrite(decision.put, storage)
+      return slot === 'written'
+        ? { ok: true, record: decision.put }
+        : {
+            ok: false,
+            reason: 'failed',
+            error: new Error(
+              slot === 'taken'
+                ? 'The emergency copy holds another draft'
+                : 'Storage refused'
+            ),
+          }
+    },
+    async update(localId, change) {
+      const held = await read()
+      if (!held || held.localId !== localId) return null
+      const next = change(held)
+      if (next) writeEmergency(merged(held, next), storage)
+      return next
+    },
+    async commit({ put = [], remove = [] }) {
+      const held = await read()
+      for (const r of remove)
+        if (held?.localId === r.localId) {
+          if (r.ifRev !== undefined && held.rev !== r.ifRev) return false
+        }
+      if (put.length > 1) return false
+      if (remove.some((r) => r.localId === held?.localId))
+        clearEmergency(undefined, storage)
+      if (put[0]) return writeEmergency(put[0], storage)
+      return true
+    },
+    async remove(localId, ifRev) {
+      const held = await read()
+      if (!held || held.localId !== localId) return false
+      if (ifRev !== undefined && held.rev !== ifRev) return false
+      clearEmergency(undefined, storage)
+      return true
+    },
+    async keep(copy, from, how) {
+      // One slot, and it is never written over: the copy goes in only when
+      // the slot is empty.
+      if (how?.wanted && !how.wanted()) return null
+      const held = await read()
+      if (held)
+        return held.localId !== from && sameKept(held, copy) ? held : null
+      return writeEmergency(copy, storage) ? copy : null
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+function defaultIndexedDb(): IDBFactory | null {
+  try {
+    return typeof indexedDB === 'undefined' ? null : indexedDB
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Opens the device store: IndexedDB when it works, else the emergency slot
+ * alone. Then moves a newer emergency copy (left by a page that closed
+ * before IndexedDB finished) into IndexedDB.
+ */
+export async function openDeviceStore(
+  env: StoreEnv = {}
+): Promise<DeviceStore> {
+  const { store, recovered } = await openDeviceStoreFirst(env)
+  await recovered
+  return store
+}
+
+/**
+ * `openDeviceStore`, resolved as soon as the store is open: `recovered`
+ * settles once the emergency copy is moved in. A page that reads nothing
+ * stored (a new draft) starts at once; one that reads waits for it.
+ */
+export async function openDeviceStoreFirst(
+  env: StoreEnv = {}
+): Promise<{ store: DeviceStore; recovered: Promise<void> }> {
+  const storage = env.storage === undefined ? safeLocalStorage() : env.storage
+  const factory =
+    env.indexedDB === undefined ? defaultIndexedDb() : env.indexedDB
+  const none = Promise.resolve()
+  settleSlot(storage)
+  if (!factory) return { store: emergencyStore(storage), recovered: none }
+  let db: IDBDatabase
+  try {
+    db = await openDatabase(factory, env.openTimeoutMs ?? 4000)
+  } catch {
+    return { store: emergencyStore(storage), recovered: none }
+  }
+  const store = indexedDbStore(db)
+  return {
+    store,
+    recovered: settleStored(db)
+      .catch(() => {})
+      .then(() => recoverEmergency(store, storage)),
+  }
+}
+
+/*
+ * No record keeps an account draft's id without an owner
+ * (`unownedAccountCopy`). As the store opens, before anything reads it, a
+ * copy of that shape with no words is removed, and one with words becomes
+ * a draft of this device (`asDeviceDraft`): in the emergency slot first,
+ * then in IndexedDB in one transaction. Run again, or by two tabs at
+ * once, it changes nothing more. A copy it cannot move (storage blocked)
+ * stays hidden, as every reader skips it.
+ */
+
+function settleSlot(storage: Storage | null): void {
+  const held = readEmergency(storage)
+  if (!storage || !held || !unownedAccountCopy(held)) return
+  try {
+    if (hasWords(held))
+      storage.setItem(EMERGENCY_KEY, JSON.stringify(asDeviceDraft(held)))
+    else storage.removeItem(EMERGENCY_KEY)
+  } catch {
+    // Storage blocked: nothing moves.
+  }
+}
+
+async function settleStored(db: IDBDatabase): Promise<void> {
+  const t = db.transaction(DRAFTS_STORE, 'readwrite')
+  const store = t.objectStore(DRAFTS_STORE)
+  const finished = done(t)
+  for (const record of (await request(store.getAll())).map(parseRecord)) {
+    if (!record || !unownedAccountCopy(record)) continue
+    store.delete(record.localId)
+    if (!hasWords(record)) continue
+    const moved = asDeviceDraft(record)
+    // Moved already by another page: its words are there, maybe changed
+    // since.
+    if ((await request(store.getKey(moved.localId))) === undefined)
+      store.put(moved)
+  }
+  await finished
+}
+
+/**
+ * Moves the emergency copy into the store. The slot is dropped only when
+ * the store already holds its words: the same words, or an earlier version
+ * the stored record names (`holdsVersion`). It is written over the stored
+ * record only when it was built on that record. Anything else is another
+ * tab's version of the draft, and is kept as a copy beside it. The slot is
+ * then cleared only while it still holds the version read here.
+ */
+export async function recoverEmergency(
+  store: DeviceStore,
+  storage: Storage | null
+): Promise<void> {
+  if (store.kind !== 'indexeddb') return
+  const held = readEmergency(storage)
+  if (!held) return
+  const words = fingerprint(held.title, held.doc)
+  // A write that meets a newer revision looks again (another page wrote).
+  // Recovery acts on the version it read only while the slot still holds
+  // it: gone or replaced, the page that put it there has stored or kept
+  // these words, or words built on them, since.
+  for (let round = 0; round < 3; round++) {
+    const stored = await store.get(held.localId)
+    if (!slotHolds(held, storage)) return
+    if (!stored) {
+      const result = await store.write(held, null)
+      if (result.ok) return clearEmergencyIf(held, storage)
+      if (result.reason === 'failed') return
+      continue
+    }
+    const same = fingerprint(stored.title, stored.doc) === words
+    // The store has the slot's words: the stored record is the slot's
+    // version, has its words, or was built on it (it names it: newer words
+    // of the same editor). The slot goes.
+    if (holdsVersion(stored, held) || (same && held.rev <= stored.rev))
+      return clearEmergencyIf(held, storage)
+    // The slot was built on the stored version (it names it, sent or
+    // stored): those words are older, and the slot's go in the draft.
+    if (held.rev > stored.rev && holdsVersion(held, stored)) {
+      const result = await store.write(held, stored.rev)
+      if (result.ok) return clearEmergencyIf(held, storage)
+      if (result.reason === 'failed') return
+      continue
+    }
+    if (same) return clearEmergencyIf(held, storage)
+    break
+  }
+  // Another tab's version: both are kept, the slot's words as a copy,
+  // once (the editor that left them, or another page, may have kept them
+  // already). A copy the writer deletes later stays deleted.
+  const kept = await store.keep(keptCopy(held), undefined, {
+    wanted: () => slotHolds(held, storage),
+  })
+  if (kept) clearEmergencyIf(held, storage)
+}
+
+/** Whether the slot holds this very version of the draft (its revision
+ * and words). */
+function slotHolds(
+  version: DraftRecord,
+  storage: Storage | null | undefined
+): boolean {
+  const held = readEmergency(storage)
+  return (
+    !!held &&
+    held.localId === version.localId &&
+    held.rev === version.rev &&
+    revEntry(held) === revEntry(version)
+  )
+}
+
+/** Clears the slot while it holds this very version of the draft (its
+ * revision and words): a version written there since stays. */
+export function clearEmergencyIf(
+  version: DraftRecord,
+  storage: Storage | null | undefined = safeLocalStorage()
+): void {
+  if (slotHolds(version, storage)) clearEmergency(version.localId, storage)
+}
+
+/** Clears the slot when it holds draft `localId` with these words
+ * (`words`, their fingerprint): they are kept as a copy now. */
+export function clearEmergencyOf(
+  localId: string,
+  words: string,
+  storage: Storage | null | undefined = safeLocalStorage()
+): void {
+  const held = readEmergency(storage)
+  if (
+    held &&
+    held.localId === localId &&
+    fingerprint(held.title, held.doc) === words
+  )
+    clearEmergency(localId, storage)
+}
+
+/** A draft's words kept as a draft of their own, beside the stored
+ * version: the editor's own fork, as the store makes it. Its id follows
+ * from the draft and the words. */
+export function keptCopy(held: DraftRecord): DraftRecord {
+  const copy: DraftRecord = {
+    localId: keptCopyId(held.localId, fingerprint(held.title, held.doc)),
+    serverId: null,
+    ownerId: held.ownerId,
+    title: forkTitle(held.title),
+    doc: held.doc,
+    rev: 1,
+    baseUpdatedAt: null,
+    baseFingerprint: null,
+    shareLine: held.shareLine,
+    savedAt: held.savedAt,
+    syncedRev: null,
+  }
+  if (held.kept) copy.kept = held.kept
+  if (held.original) copy.original = held.original
+  return copy
+}

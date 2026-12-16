@@ -46,13 +46,27 @@ import {
 } from '../../convex/lib/networkGuard'
 import {
   isAccountAddress,
+  isReconcileResume,
   logSafeArgs,
   pageOptions,
   type ArgCheck,
 } from './live-window'
-import { assertScriptTestnetOnly } from './network-guard'
+import {
+  convexInputs,
+  liveWindowApprovalRefusal,
+  stellarInputs,
+} from './network-guard'
+import {
+  checkOperatorNetwork,
+  maskedField,
+  maskedTarget,
+  operatorBoundary,
+  operatorError,
+  operatorRefusal as refusal,
+} from './live-operator-output'
 
 export { LIVE_BACKEND_APPROVAL_ENV }
+export { resumeLabel } from './live-window'
 
 type EnvLike = Record<string, string | undefined>
 
@@ -77,6 +91,8 @@ export type ReadOnlyFunction = {
   calls?: readonly string[]
   /** Why the function writes nothing with these arguments. */
   readOnly: string
+  /** Display reviewed counts without retaining the captured result. */
+  countOnly?: true
 }
 
 /**
@@ -88,9 +104,12 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
   // Chain runbook, "Stale settlement reserves", step 2: the daily dry run.
   'chain/tabReconcile:run': {
     type: 'internalAction',
-    args: { reader: isAccountAddress },
+    // `resume` goes on with a read that answered `continuing`, passed back
+    // as it came; the function refuses one of another reader.
+    args: { reader: isAccountAddress, resume: isReconcileResume },
     required: ['reader'],
     calls: [
+      'internal.chain.tabReconcile.resumeAccountOf',
       'internal.chain.tabReconcile.snapshot',
       'internal.chain.indexer.readCursor',
       'internal.chain.tabReconcile.reconcile',
@@ -133,34 +152,39 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
     readOnly:
       'The action only pages through two internal queries and counts; it calls no mutation, action or scheduler.',
   },
-  // User text limits: rows above each limit on the user row, then in the
-  // tables that copy it (docs/security/user-field-limits.md). Counts and
-  // limits only.
-  'userFieldLimits:countUserFieldsOverLimit': {
-    type: 'internalAction',
-    args: {},
-    required: [],
-    calls: ['internal.userFieldLimits.userFieldLimitPage'],
-    readOnly:
-      'The action only pages through one internal query and counts; it calls no mutation, action or scheduler.',
-  },
-  'userFieldLimits:countUserCopiesOverLimit': {
-    type: 'internalAction',
-    args: {},
-    required: [],
-    calls: ['internal.userFieldLimits.userCopyLimitPage'],
-    readOnly:
-      'The action only pages through one internal query and counts; it calls no mutation, action or scheduler.',
-  },
-  // Release check before and after a deploy: highlight, collectible and tip
-  // rows whose article is not published or missing (#972). Counts only.
   'unpublishedRows:countUnpublishedArticleRows': {
     type: 'internalAction',
     args: {},
     required: [],
     calls: ['internal.unpublishedRows.unpublishedRowPage'],
     readOnly:
-      'The action only pages through one internal query and counts; it calls no mutation, action or scheduler.',
+      'The action pages through one internal query and returns counts only.',
+  },
+  'userFieldLimits:countUserFieldsOverLimit': {
+    type: 'internalAction',
+    args: {},
+    required: [],
+    calls: ['internal.userFieldLimits.userFieldLimitPage'],
+    countOnly: true,
+    readOnly: 'Pages through an internal query and returns field counts.',
+  },
+  'userFieldLimits:countUserCopiesOverLimit': {
+    type: 'internalAction',
+    args: {},
+    required: [],
+    calls: ['internal.userFieldLimits.userCopyLimitPage'],
+    countOnly: true,
+    readOnly:
+      'Pages through an internal query and returns copied field counts.',
+  },
+  // Accounts of the current epoch, by balance contract.
+  'chain/tabReconcile:countAccountContracts': {
+    type: 'internalQuery',
+    args: {},
+    required: [],
+    countOnly: true,
+    readOnly:
+      'An internal query: Convex refuses writes in a query. It returns three numbers.',
   },
 }
 
@@ -186,15 +210,8 @@ export type LiveReadRequest = {
   argsJson: string
   /** Convex CLI arguments. `run` without `--push`: nothing is deployed. */
   convexArgs: string[]
-  /** Log-safe description: function, argument keys and closed values. */
+  /** Log-safe description: function and arguments, no credential. */
   detail: string
-}
-
-function refusal(
-  code: NetworkGuardRefusal['code'],
-  message: string
-): NetworkGuardRefusal {
-  return { code, message }
 }
 
 /**
@@ -205,8 +222,11 @@ function refusal(
 export function parseLiveReadRequest(
   args: readonly string[]
 ): { request: LiveReadRequest } | { refusals: NetworkGuardRefusal[] } {
-  const refuse = (message: string) => ({
-    refusals: [refusal('LIVE_READ_OPERATION', message)],
+  const refuse = (
+    message: string,
+    ...fields: ReturnType<typeof maskedField>[]
+  ) => ({
+    refusals: [refusal('LIVE_READ_OPERATION', message, ...fields)],
   })
   if (args.length < 1 || args.length > 2) {
     return refuse('Give a function name and optional JSON args.')
@@ -225,7 +245,7 @@ export function parseLiveReadRequest(
     try {
       parsed = JSON.parse(json)
     } catch {
-      return refuse('The args are not valid JSON.')
+      return refuse('The args are not valid JSON.', maskedField('json', json))
     }
   }
   if (
@@ -241,7 +261,6 @@ export function parseLiveReadRequest(
   for (const name of Object.keys(given)) {
     const check = Object.hasOwn(entry.args, name) ? entry.args[name] : undefined
     if (!check) {
-      // The name is not echoed: an unknown key can itself be a value.
       return refuse(
         `Argument <name> is not allowed for ${fn} (allowed: ${allowed.length ? allowed.join(', ') : 'none'}).`
       )
@@ -387,7 +406,8 @@ function checkoutRefusals(facts: LiveReadFacts): NetworkGuardRefusal[] {
         'LIVE_READ_CHECKOUT',
         facts.dirty === null
           ? 'The checkout state cannot be read.'
-          : `The checkout has changes or untracked files${facts.dirtyPaths?.length ? ` (${facts.dirtyPaths.join(', ')})` : ''}. Use a clean checkout.`
+          : 'The checkout has changes or untracked files. Use a clean checkout.',
+        ...(facts.dirtyPaths ?? []).map((file) => maskedField('file', file))
       )
     )
   }
@@ -395,7 +415,8 @@ function checkoutRefusals(facts: LiveReadFacts): NetworkGuardRefusal[] {
     refusals.push(
       refusal(
         'LIVE_READ_CHECKOUT',
-        `Run the command from the checkout that holds the tool (${facts.checkoutRoot}).`
+        'Run the command from the checkout that holds the tool.',
+        maskedField('path', facts.checkoutRoot)
       )
     )
   }
@@ -405,11 +426,13 @@ function checkoutRefusals(facts: LiveReadFacts): NetworkGuardRefusal[] {
 function targetRefusals(env: EnvLike, approval: string): NetworkGuardRefusal[] {
   const refusals: NetworkGuardRefusal[] = []
   for (const name of LIVE_READ_OTHER_TARGETS) {
-    if (env[name]?.trim()) {
+    const value = env[name]?.trim()
+    if (value) {
       refusals.push(
         refusal(
           'LIVE_READ_OTHER_TARGET',
-          `${name} is set. A read-only run selects the deployment with CONVEX_DEPLOY_KEY only; unset ${name}.`
+          `${name} is set. A read-only run selects the deployment with CONVEX_DEPLOY_KEY only; unset ${name}.`,
+          maskedTarget(name, value)
         )
       )
     }
@@ -429,7 +452,7 @@ function targetRefusals(env: EnvLike, approval: string): NetworkGuardRefusal[] {
     refusals.push(
       refusal(
         'LIVE_READ_CREDENTIAL',
-        `CONVEX_DEPLOY_KEY is not set. Use a development deploy key for ${approval || 'the live deployment'}.`
+        'CONVEX_DEPLOY_KEY is not set. Use a development deploy key for the approved deployment.'
       )
     )
   } else if (key.includes('|')) {
@@ -438,11 +461,11 @@ function targetRefusals(env: EnvLike, approval: string): NetworkGuardRefusal[] {
     // approval is refused on its own.
     const validApproval = LIVE_CONVEX_DEPLOYMENTS.includes(approval)
     if (ref.type !== 'dev' || (validApproval && ref.name !== approval)) {
-      // Print the type and name only, never the key.
       refusals.push(
         refusal(
           'LIVE_READ_CREDENTIAL',
-          `CONVEX_DEPLOY_KEY is a "${ref.type ?? 'unknown'}" key for "${ref.name}". A read-only run needs a development deploy key for ${approval || 'the live deployment'}.`
+          'CONVEX_DEPLOY_KEY must be a development deploy key for the approved deployment.',
+          maskedField('credential-reference', key.slice(0, key.indexOf('|')))
         )
       )
     }
@@ -461,6 +484,16 @@ export function evaluateLiveRead(
   env: EnvLike,
   facts: LiveReadFacts
 ): LiveReadDecision {
+  return operatorBoundary('LIVE_READ_OPERATION', () =>
+    evaluateRead(args, env, facts)
+  )
+}
+
+function evaluateRead(
+  args: readonly string[] | null,
+  env: EnvLike,
+  facts: LiveReadFacts
+): LiveReadDecision {
   const operation = `live ${describeLiveReadArgs(args)}`
   const refusals: NetworkGuardRefusal[] = []
   const approval = env[LIVE_BACKEND_APPROVAL_ENV] ?? ''
@@ -471,7 +504,16 @@ export function evaluateLiveRead(
   // every other operational tool does.
   let guard: NetworkGuardResult | null = null
   try {
-    guard = assertScriptTestnetOnly(operation, env)
+    const window = liveWindowApprovalRefusal(env)
+    guard = checkOperatorNetwork(
+      {
+        operation,
+        kind: 'operational',
+        ...convexInputs(env),
+        ...stellarInputs(env),
+      },
+      window ? [refusal(window.code, window.message)] : []
+    )
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
     refusals.push(...error.refusals)
@@ -485,7 +527,8 @@ export function evaluateLiveRead(
         'LIVE_READ_INVALID',
         approval
           ? `${LIVE_BACKEND_APPROVAL_ENV} must be exactly a live deployment name (${LIVE_CONVEX_DEPLOYMENTS.join(', ')}).`
-          : `${LIVE_BACKEND_APPROVAL_ENV} is not set. This tool runs read-only operations on the live deployment only, with the owner's approval.`
+          : `${LIVE_BACKEND_APPROVAL_ENV} is not set. This tool runs read-only operations on the approved deployment.`,
+        ...(approval ? [maskedField('deployment', approval)] : [])
       )
     )
   }
@@ -493,7 +536,8 @@ export function evaluateLiveRead(
     refusals.push(
       refusal(
         'LIVE_READ_IN_FILE',
-        `${LIVE_BACKEND_APPROVAL_ENV} or a deploy key for the live deployment is assigned in ${facts.envFileHits.join(', ')}. Remove it from the file, and give both on the command line for the run only.`
+        `${LIVE_BACKEND_APPROVAL_ENV} or a live deploy key is assigned in a file. Set both for the run only.`,
+        ...facts.envFileHits.map((file) => maskedField('file', file))
       )
     )
   }
@@ -510,7 +554,7 @@ export function evaluateLiveRead(
     refusals.push(
       refusal(
         'LIVE_READ_OTHER_TARGET',
-        `The only Convex target must be the approved live deployment${approval ? ` ${approval}` : ''}.`
+        'The only Convex target must be the approved live deployment.'
       )
     )
   }
@@ -523,7 +567,7 @@ export function evaluateLiveRead(
   }
 
   if (refusals.length > 0 || !guard || !facts.head) {
-    throw new NetworkGuardError(operation, refusals)
+    throw operatorError(refusals)
   }
   return { deployment: approval, commit: facts.head, request, guard }
 }

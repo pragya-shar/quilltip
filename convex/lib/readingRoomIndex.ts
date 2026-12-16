@@ -4,12 +4,17 @@ import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { isArticleListingReady } from './articleListingReady'
 import { articleCategory } from '../../lib/articles/browseDiscovery'
 import { enrichWithUser } from './enrich'
+import {
+  copyLinkHandle,
+  isCopyableLinkHandle,
+  presentationName,
+} from './profileCopies'
 
 type ArticleRow = Doc<'readingRoomArticles'>
 
 // Encode substrings as plain alphanumeric tokens, so punctuation, case and
 // scripts without word breaks keep the same matching rules as String.includes.
-function token(chars: string[]) {
+export function token(chars: string[]) {
   return (
     chars
       .map((char) => char.charCodeAt(0).toString(16).padStart(4, '0'))
@@ -22,17 +27,23 @@ function indexText(text: string) {
   // Existing profile fields aren't size-limited. Keep index writes bounded;
   // exceptional rows remain searchable via the oversized index.
   if (normalized.length > 1024) return { grams: '', oversized: true }
-  const chars = normalized.split('')
   const tokens = new Set<string>()
-  for (let start = 0; start < chars.length; start++) {
-    for (
-      let length = 1;
-      length <= 3 && start + length <= chars.length;
-      length++
-    ) {
-      tokens.add(token(chars.slice(start, start + length)))
+  const add = (text: string) => {
+    const chars = text.split('')
+    for (let start = 0; start < chars.length; start++) {
+      for (
+        let length = 1;
+        length <= 3 && start + length <= chars.length;
+        length++
+      ) {
+        tokens.add(token(chars.slice(start, start + length)))
+      }
     }
   }
+  add(normalized)
+  // The same text without accents too, so "cafe" finds "Café".
+  const plain = normalized.normalize('NFD').replace(/\p{M}/gu, '')
+  if (plain !== normalized) add(plain)
   return { grams: [...tokens].join(' '), oversized: undefined }
 }
 
@@ -73,8 +84,9 @@ async function articleIndexRow(ctx: QueryCtx, articleId: Id<'articles'>) {
 export async function syncReadingRoomArticle(
   ctx: MutationCtx,
   articleId: Id<'articles'>,
-  article: Doc<'articles'> | null
-) {
+  article: Doc<'articles'> | null,
+  linkMode: 'strict' | 'skip-oversized' | 'skip-upsert' = 'strict'
+): Promise<'synced' | 'skipped'> {
   const row = await articleIndexRow(ctx, articleId)
   if (!article?.published || !isArticleListingReady(article)) {
     if (row) {
@@ -91,16 +103,23 @@ export async function syncReadingRoomArticle(
         if (writer) await ctx.db.delete(writer._id)
       }
     }
-    return
+    return 'synced'
   }
 
   const user = await ctx.db.get(article.authorId)
   if (user) await syncReadingRoomWriter(ctx, user, true)
+  if (
+    linkMode === 'skip-upsert' ||
+    (linkMode === 'skip-oversized' &&
+      !isCopyableLinkHandle(article.authorUsername))
+  ) {
+    return 'skipped'
+  }
   const next = {
     articleId,
     authorId: article.authorId,
-    authorName: article.authorName,
-    authorUsername: article.authorUsername,
+    authorName: presentationName(article.authorName),
+    authorUsername: copyLinkHandle(article.authorUsername),
     title: article.title,
     ...indexText(
       [article.title, article.authorName, article.authorUsername].join(' ')
@@ -113,6 +132,7 @@ export async function syncReadingRoomArticle(
   }
   if (row) await ctx.db.patch(row._id, next)
   else await ctx.db.insert('readingRoomArticles', next)
+  return 'synced'
 }
 
 export async function syncReadingRoomEngagement(
@@ -388,9 +408,7 @@ export async function matchReadingRoomRows(
       title: row.title,
       publishedAt: row.publishedAt,
       createdAt: row.createdAt,
-      // The writer, for the ranking window; the stored tip count is not
-      // passed on: ranking counts tips by the paid rule (#818).
-      writerId: row.authorId,
+      tipCount: row.tipCount,
       highlightCount: row.highlightCount,
       tagOrder,
     })

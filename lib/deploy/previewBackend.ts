@@ -1,89 +1,89 @@
-// Loaded by next.config.ts (before every build, `next dev` and `next start`)
-// and by the health report: keep it free of browser, Next and Node-only
-// imports.
 import { productionDeploymentDenylist } from '../../convex/lib/networkGuard'
 
-/**
- * The backend a build uses is the `NEXT_PUBLIC_CONVEX_URL` it is built with
- * (Next.js inlines it), and the hosting project sets that value per
- * environment. A preview deployment that names the live backend writes to
- * it: a sign-up on a branch preview made a real account (#959). So a preview
- * build must name a non-production backend (docs/DEPLOYMENT.md, "Previews").
- */
-export type PreviewBackendEnv = {
-  /** Any other variable of the build environment (`process.env`). */
-  [name: string]: string | undefined
-  /** The hosting environment of this build: production, preview or development. */
-  VERCEL_ENV?: string
-  /** The branch the hosting provider builds; named in the refusal only. */
-  VERCEL_GIT_COMMIT_REF?: string
-  NEXT_PUBLIC_CONVEX_URL?: string
-  /** Extra live deployment names (convex/lib/networkGuard.ts). */
-  QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS?: string
-}
+type PreviewEnv = Record<string, string | undefined>
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1'])
-const CONVEX_SUFFIXES = ['.convex.cloud', '.convex.site']
+const CONVEX_HOST = /^([a-z0-9-]+)(?:\.[a-z0-9-]+)*\.convex\.(?:cloud|site)$/
+const DEPLOYMENT_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const PREVIEW_BACKEND =
+  /^https:\/\/([a-z0-9-]+)\.convex\.(?:cloud|site)\.?(?::443)?(?:[/?#]|$)/i
+const DENYLIST_ENV = 'QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS'
+const VERCEL_BUILD_SIGNALS = [
+  'VERCEL_TARGET_ENV',
+  'VERCEL_URL',
+  'VERCEL_BRANCH_URL',
+  'VERCEL_PROJECT_PRODUCTION_URL',
+  'VERCEL_DEPLOYMENT_ID',
+  'VERCEL_PROJECT_NAME',
+  'VERCEL_HASH_SALT',
+  'VERCEL_GIT_PROVIDER',
+  'VERCEL_GIT_COMMIT_REF',
+  'VERCEL_GIT_COMMIT_SHA',
+]
 
-/**
- * The Convex deployment a backend URL names: `name` for
- * `https://name.convex.cloud`, `local` for a backend on this machine, and
- * null for anything else (unset, malformed, or another host). Deployment
- * names are public.
- */
-export function convexDeploymentName(
-  url: string | null | undefined
-): string | null {
-  if (!url?.trim()) return null
-  let host: string
+/** The public deployment name, or a coarse label for any other URL. */
+export function backendDeployment(url: string | undefined): string {
+  const address = url?.trim()
+  if (!address) return 'unset'
   try {
-    // As convex/lib/networkGuard.ts normalises a host: lower case, no IPv6
-    // brackets, no trailing dots (`name.convex.cloud.` is the same host, and
-    // the Convex client accepts it).
-    host = new URL(url.trim()).hostname
+    const host = new URL(address).hostname
       .toLowerCase()
       .replace(/^\[(.*)\]$/, '$1')
       .replace(/\.+$/, '')
+    if (LOCAL_HOSTS.has(host)) return 'local'
+    return CONVEX_HOST.exec(host)?.[1] ?? 'other'
   } catch {
-    return null
+    return 'other'
   }
-  if (LOCAL_HOSTS.has(host)) return 'local'
-  for (const suffix of CONVEX_SUFFIXES) {
-    if (host.endsWith(suffix)) {
-      const name = host.slice(0, -suffix.length).split('.')[0]
-      return name || null
+}
+
+/** Refuse hosted previews that could write to a released backend. */
+export function assertPreviewBackend(env: PreviewEnv): void {
+  const environment = env.VERCEL_ENV?.trim().toLowerCase()
+  const vercelBuild =
+    // The Vercel build command sets this even when system variables are hidden.
+    env.QUILLTIP_VERCEL_BUILD === '1' ||
+    env.VERCEL?.trim() === '1' ||
+    VERCEL_BUILD_SIGNALS.some(
+      (name) => env[name]?.trim() || env[`NEXT_PUBLIC_${name}`]?.trim()
+    )
+  if (environment !== 'preview') {
+    if (
+      vercelBuild &&
+      environment !== 'production' &&
+      environment !== 'development'
+    ) {
+      throw new Error(
+        'Vercel builds require a recognized VERCEL_ENV. Enable access to System Environment Variables in the Vercel project settings.'
+      )
     }
+    return
   }
-  return null
-}
-
-/**
- * Why this build must stop, or null: a preview build whose backend is a live
- * deployment. Production, development and builds outside the hosting
- * provider (local, CI) are not checked here.
- */
-export function previewBackendProblem(env: PreviewBackendEnv): string | null {
-  if (env.VERCEL_ENV?.trim() !== 'preview') return null
-  const name = convexDeploymentName(env.NEXT_PUBLIC_CONVEX_URL)
-  if (!name) return null
+  const extra = env[DENYLIST_ENV]
   if (
-    !productionDeploymentDenylist(
-      env.QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS
-    ).has(name)
-  )
-    return null
+    extra !== undefined &&
+    !extra
+      .split(',')
+      .every((name) => DEPLOYMENT_NAME.test(name.trim().toLowerCase()))
+  ) {
+    throw new Error(
+      `${DENYLIST_ENV} must contain a comma-separated list of bare Convex deployment names. Omit the variable if there are no extra names.`
+    )
+  }
+  const deployment = PREVIEW_BACKEND.exec(
+    env.NEXT_PUBLIC_CONVEX_URL?.trim() ?? ''
+  )?.[1]?.toLowerCase()
+  if (!deployment || !DEPLOYMENT_NAME.test(deployment)) {
+    throw new Error(
+      'This preview build requires NEXT_PUBLIC_CONVEX_URL to be a non-production deployment’s own HTTPS Convex URL ' +
+        '(https://<name>.convex.cloud or https://<name>.convex.site, without credentials or a custom port).'
+    )
+  }
+  const live = productionDeploymentDenylist(extra)
+  if (!live.has(deployment)) return
   const branch = env.VERCEL_GIT_COMMIT_REF?.trim()
-  return (
-    `This preview build${branch ? ` of ${branch}` : ''} would use ${name}, ` +
-    'the backend of the released site, so a sign-up on the preview would make ' +
-    'a real account there. Set NEXT_PUBLIC_CONVEX_URL for the Preview ' +
-    'environment to a non-production backend in the hosting settings ' +
-    '(docs/DEPLOYMENT.md, "Previews").'
+  throw new Error(
+    `This preview build${branch ? ` of ${branch}` : ''} would use the live Convex backend ${deployment}. ` +
+      'Set NEXT_PUBLIC_CONVEX_URL for Preview to a non-production backend (docs/DEPLOYMENT.md, "Previews").'
   )
-}
-
-/** Stops the build, the dev server or `next start` on `previewBackendProblem`. */
-export function assertPreviewBackend(env: PreviewBackendEnv): void {
-  const problem = previewBackendProblem(env)
-  if (problem) throw new Error(problem)
 }

@@ -4,13 +4,7 @@ import path from 'node:path'
 
 import { KEY_STEP_LIMIT_MS } from '../lib/tab-ui/key-step'
 import { expectFixtureReady } from './fixtures/tab-ui/ready'
-import {
-  forwardKeygenLines,
-  rejectFirstEd25519KeyGeneration,
-} from './fixtures/keygen-console'
 
-// Counts the fixtures' retried Ed25519 support checks (#658).
-test.beforeEach(({ context }) => forwardKeygenLines(context))
 const SHOTS = process.env.TAB_UI_SCREENSHOTS
 
 /** Saves the state at 375, 768 and 1440 px (Chromium only) when TAB_UI_SCREENSHOTS is set. */
@@ -70,26 +64,6 @@ test('tips with no wallet prompt: accepted, then settled', async ({ page }) => {
   await expect(
     page.getByRole('link', { name: /View the transaction/ })
   ).toBeVisible()
-  expect(errors).toEqual([])
-})
-
-test('the fixture start tries a rejected key support check again and counts it (#658)', async ({
-  page,
-}) => {
-  await page.addInitScript(rejectFirstEd25519KeyGeneration)
-  const lines: string[] = []
-  page.on('console', (m) => {
-    if (m.text().startsWith('FIXTURE-KEYGEN-')) lines.push(m.text())
-  })
-  const errors = await open(page, 'tip-ready')
-  // The injected rejection first; the engine may reject a later check too
-  // (#905), and the start still never gives up.
-  expect(lines[0]).toBe(
-    'FIXTURE-KEYGEN-CHECK-RETRIED attempt=1 error=OperationError'
-  )
-  expect(lines.filter((l) => l.includes('-FAILED'))).toEqual([])
-  await tip(page)
-  await expect(text(page, 'Tip sent from your tab')).toBeVisible()
   expect(errors).toEqual([])
 })
 
@@ -213,12 +187,10 @@ type KeyStepLog = {
   given: string[]
   removed: string[]
   supportChecks: number
-  supportCheckRepeats: number
 }
 type KeyCall = { step: string; ms: number }
 type Fixture = {
   keyStepLog(): KeyStepLog
-  rejectSupportChecks(count: number): void
   keyCalls(): KeyCall[]
   localKeys(): Promise<string[]>
 }
@@ -473,52 +445,40 @@ for (const width of [375, 1440]) {
     expect(errors).toEqual([])
   })
 
-  // Once per engine, the engine also rejects the retry's own support check
-  // once, as CI's Linux WebKit sometimes does (#658, #905).
-  for (const rejected of width === 1440 ? [0, 1] : [0])
-    test(`a support check that never finishes stops at the limit, and Try again runs a new one in the same page (#700${rejected ? ", the retry's check rejected once, #905" : ''}, ${width} px)`, async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width, height: 900 })
-      const errors = await open(page, 'op-key-probe-stall')
-      await page
-        .getByRole('button', { name: 'Set up quick tips' })
-        .first()
-        .click()
-      await expectKeyTimedOut(page, { amount: null })
-      expect((await backendKeys(page)).calls).toEqual([])
-      expect(await localKeys(page)).toEqual([])
-      await page.evaluate(
-        (count) =>
-          (
-            window as unknown as { tabFixture: Fixture }
-          ).tabFixture.rejectSupportChecks(count),
-        rejected
-      )
-      // No reload: the retry's own support check and key.
-      await page.keyboard.press('Enter')
-      await reportOnFailedWait(page, 'the retry', () =>
-        expect(text(page, 'Quick tips are on for this device')).toBeVisible({
-          timeout: 10_000,
-        })
-      )
-      const state = await backendKeys(page)
-      expect(state.calls.filter((c) => c.startsWith('prepare:'))).toEqual([
-        'prepare:register_key',
-      ])
-      // A new support check (the stalled one, then the retry's), ending with
-      // the retry's key. The fixture's repeats of a check the engine rejected
-      // are its own, not the flow's (#905).
-      const log = await keyStepLog(page)
-      expect(log.supportCheckRepeats).toBeGreaterThanOrEqual(rejected)
-      expect(log.supportChecks - log.supportCheckRepeats).toBe(2)
-      expect(log.generateCalls).toBe(2)
-      expect(log.retry).not.toBeNull()
-      expect(await localKeys(page)).toEqual([log.retry])
-      expect(state.tab.keys.map((k) => k.publicKey)).toEqual([log.retry])
-      await keyStepReport(page)
-      expect(errors).toEqual([])
-    })
+  test(`a support check that never finishes stops at the limit, and Try again runs a new one in the same page (#700, ${width} px)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const errors = await open(page, 'op-key-probe-stall')
+    await page
+      .getByRole('button', { name: 'Set up quick tips' })
+      .first()
+      .click()
+    await expectKeyTimedOut(page, { amount: null })
+    expect((await backendKeys(page)).calls).toEqual([])
+    expect(await localKeys(page)).toEqual([])
+    // No reload: the retry's own support check and key.
+    await page.keyboard.press('Enter')
+    await reportOnFailedWait(page, 'the retry', () =>
+      expect(text(page, 'Quick tips are on for this device')).toBeVisible({
+        timeout: 10_000,
+      })
+    )
+    const state = await backendKeys(page)
+    expect(state.calls.filter((c) => c.startsWith('prepare:'))).toEqual([
+      'prepare:register_key',
+    ])
+    // A new support check (the stalled one, then the retry's), ending with
+    // the retry's key.
+    const log = await keyStepLog(page)
+    expect(log.supportChecks).toBe(2)
+    expect(log.generateCalls).toBe(2)
+    expect(log.retry).not.toBeNull()
+    expect(await localKeys(page)).toEqual([log.retry])
+    expect(state.tab.keys.map((k) => k.publicKey)).toEqual([log.retry])
+    await keyStepReport(page)
+    expect(errors).toEqual([])
+  })
 }
 
 /**

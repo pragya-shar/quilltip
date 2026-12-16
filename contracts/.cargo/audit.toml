@@ -51,13 +51,24 @@ ignore = [
   # ed25519-dalek dev-dependencies (contracts/Cargo.toml, tab/fuzz) move to
   # curve25519-dalek 5.1 or later, or when a fixed 4.x release exists.
   "RUSTSEC-2026-0620",
-  # serde_json 1.0.154 is host-only. The normal wasm32v1-none dependency
-  # graph has no serde_json entry. Our uses in shared/tests/test_vectors.rs
-  # and tab/src/test/vectors.rs deserialize committed test vectors into
-  # Value. They use neither RawValue nor maps with bool keys.
-  # Remove these exceptions when both lockfiles move to serde_json 1.0.157
-  # or later. 1.0.157 was published on 2026-12-07 and is under the 14-day
-  # minimum age through 2026-12-20.
+  # serde_json 1.0.154: a crafted "$serde_json::private::RawValue" key can
+  # overflow the stack while parsing a Value (0650) or yield a RawValue that
+  # is not one valid JSON value (0649). Both need untrusted JSON.
+  # 0659: deserializing JSON text straight into a map with bool keys (such as
+  # HashMap<bool, _>) is undefined behaviour when a key starts with a
+  # non-ASCII character; patched in 1.0.156. Going through Value is not
+  # affected. Our code has no map with bool keys and parses JSON only into
+  # Value.
+  # Not in any contract Wasm: `cargo tree --target wasm32v1-none
+  # -e normal,no-proc-macro -i serde_json` prints nothing. The crate is
+  # compiled for the host only, through proc-macros, build scripts and the
+  # soroban-sdk test utilities. Our own uses are the test-vector tests in
+  # shared/tests/test_vectors.rs and tab/src/test/vectors.rs, which read the
+  # committed test-vectors.json. No RawValue is used.
+  # The fixed release 1.0.157 was published on 2026-12-07, less than 14 days
+  # ago, so it is not taken here. Remove all three entries when
+  # contracts/Cargo.lock and tab/fuzz/Cargo.lock move to 1.0.157 or later,
+  # after 21 December 2026.
   "RUSTSEC-2026-0649",
   "RUSTSEC-2026-0650",
   "RUSTSEC-2026-0659",

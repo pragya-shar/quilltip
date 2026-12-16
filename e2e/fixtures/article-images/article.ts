@@ -1,5 +1,6 @@
 // The article the image fixture renders (#615): an own-storage image, an
-// Unsplash image and an image from an unlisted Convex deployment.
+// Unsplash image and an image from an unlisted Convex deployment, as the
+// reading page, Write's Read it and Write's editor show it.
 import type { JSONContent } from '@tiptap/core'
 
 export const PAGE_PORT = 4186
@@ -19,12 +20,13 @@ export const AVATARS = {
     'https://someone-else-456.convex.cloud/api/storage/fixture-other-photo',
 } as const
 
-/** Video embeds (#633): a stored embed address with author parameters, and a playlist. */
+/** Video embeds (#633): a stored embed address with author parameters, and a
+ * playlist's embed address (not a video). */
 export const VIDEO_ID = 'dQw4w9WgXcQ'
 export const STORED_EMBED = `https://www.youtube.com/embed/${VIDEO_ID}?autoplay=1&mute=1&loop=1`
 export const PLAYLIST = `https://www.youtube.com/embed/videoseries?list=PL${VIDEO_ID}`
-/** The only frame address the renderers build. */
-export const REBUILT_EMBED = `https://www.youtube-nocookie.com/embed/${VIDEO_ID}?rel=1`
+/** The only frame address the reader builds: the id, nothing else. */
+export const REBUILT_EMBED = `https://www.youtube-nocookie.com/embed/${VIDEO_ID}`
 
 const paragraph = (text: string): JSONContent => ({
   type: 'paragraph',

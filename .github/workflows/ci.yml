@@ -2,21 +2,119 @@ name: CI
 
 on:
   push:
-    branches: [main, overhaul/v2]
+    branches: [main, overhaul/v2, overhaul/v3]
   pull_request:
-    branches: [main, overhaul/v2]
+    branches: [main, overhaul/v2, overhaul/v3]
+    # The default three, and a draft marked ready: that run plans from the
+    # changes on the same head, and is the one Required can pass.
+    types: [opened, synchronize, reopened, ready_for_review]
 
+# A new push to a pull request stops its older run. A push to a branch never
+# stops a run in progress, and at most one more waits behind it; a newer push
+# replaces the one waiting. With three merges close together, the first and
+# the last get a full run and the middle one does not; the last covers it.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
 
 jobs:
+  # Which jobs this change can affect (scripts/ci/plan.ts,
+  # docs/workflow/ci-pipeline.md). Pull requests run what their changed files
+  # reach, drafts only the jobs no plan turns off; pushes to main and the
+  # overhaul branches run everything. Required fails when this job does not
+  # succeed.
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The pull request's draft state, read in the first step.
+      pull-requests: read
+    # The filtered plan when it succeeded; otherwise the full plan, written
+    # first, before anything is installed. `draft` is the draft state the
+    # plan used (set on pull requests only); Required reads the same value.
+    outputs:
+      draft: ${{ steps.plan.outputs.draft }}
+      app: ${{ steps.plan.outputs.app || steps.full.outputs.app }}
+      contracts: ${{ steps.plan.outputs.contracts || steps.full.outputs.contracts }}
+      contracts_integration: ${{ steps.plan.outputs.contracts_integration || steps.full.outputs.contracts_integration }}
+      fixtures: ${{ steps.plan.outputs.fixtures || steps.full.outputs.fixtures }}
+
+    steps:
+      # Whether the pull request is a draft now, from the API, not from the
+      # event: a push and a "ready" mark seconds apart start two runs, and
+      # the one that survives may carry the older state. Read with the
+      # runner's gh before any of the pull request's code is checked out or
+      # run, so only this step sees the token. It writes `draft` only for an
+      # answer of true or false; on any failure or a hang the plan takes the
+      # event's flag (scripts/ci/plan.ts, draftState).
+      - name: Read the pull request's draft state
+        id: draft
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PULL: ${{ github.event.pull_request.number }}
+        run: |
+          answer=$(gh api "repos/$REPO/pulls/$PULL" --jq .draft) || answer=''
+          case "$answer" in
+            true | false) echo "draft=$answer" >>"$GITHUB_OUTPUT" ;;
+            *) echo 'No draft state from the API: the event decides' ;;
+          esac
+
+      # Two commits: the pull request's merge commit and its first parent,
+      # the base branch it merges into.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.4'
+
+      - name: Plan everything
+        id: full
+        run: bun scripts/ci/plan.ts --github --outputs-only --full
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Everything runs for a push, for a pull request with the "ci-full"
+      # label, and when every job is re-run (attempt 2 and later). A draft
+      # pull request runs only the jobs no plan turns off. Otherwise the
+      # changed files decide (scripts/ci/plan.ts, modeFor). A planning
+      # failure or timeout leaves the full plan in place.
+      # The draft state is the API's answer from the first step, or the
+      # event's flag when it gave none.
+      - name: Plan the jobs this change reaches
+        id: plan
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
+          DRAFT_NOW: ${{ steps.draft.outputs.draft }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          bun scripts/ci/plan.ts --github \
+            --event "$EVENT_NAME" --draft "$DRAFT" --full-label "$FULL_LABEL" \
+            --attempt "$RUN_ATTEMPT" --draft-now "$DRAFT_NOW" --base HEAD^1 --head HEAD
+
+      - name: Report a failed plan
+        if: steps.plan.outcome == 'failure'
+        run: echo '### Planning failed, so every job runs' >>"$GITHUB_STEP_SUMMARY"
+
   quality:
     name: Lint & Typecheck
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
 
@@ -41,6 +139,11 @@ jobs:
       - name: Lint
         run: bun run lint
 
+      # Right after Lint, so a type fault fails in the first minutes and is
+      # never the step the job's time limit cuts.
+      - name: Typecheck
+        run: bun run typecheck
+
       - name: Bun version guard
         run: bun scripts/check-bun-version.ts
 
@@ -62,22 +165,31 @@ jobs:
       - name: Payments v2 chain layer regressions
         run: bun run test:chain
 
+      - name: Passkey accounts and sign-in regressions
+        run: bun run test:passkey
+
       - name: Tip read queries and earnings regressions
         run: bun run test:tips
 
       - name: Dependency compatibility regressions
         run: bun run test:dependency-compatibility
 
-      - name: Typecheck
-        run: bun run typecheck
-
-  build:
-    name: Build
+  # Checks that need a production build, on one runner: the build with
+  # placeholder settings, then against the local fixture backend
+  # (scripts/perf/fixture-backend.ts; no backend or secrets): no CSP
+  # violations, public reading with JavaScript off, crossing into the shell,
+  # each package's own checks (one file per package in scripts/app-checks),
+  # and presses made before the page scripts run, in Chromium and WebKit.
+  # Each check runs when its build succeeded, whatever an earlier check did.
+  production:
+    name: Production build checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 30 for the checks, plus up to 28 for the browser install.
+    timeout-minutes: 58
     permissions:
       contents: read
-    needs: quality
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -91,6 +203,13 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Install Chromium and WebKit
+        id: browsers
+        timeout-minutes: 28
+        uses: ./.github/actions/playwright-browsers
+        with:
+          browsers: chromium webkit
+
       - name: Build
         run: bun run build
         env:
@@ -101,13 +220,79 @@ jobs:
           NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org'
           NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
 
+      - name: Build against the fixture backend
+        id: fixture-build
+        if: ${{ !cancelled() }}
+        run: bun run build
+        env:
+          SKIP_ENV_VALIDATION: '1'
+          NEXT_PUBLIC_CONVEX_URL: 'http://127.0.0.1:3299'
+          NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET'
+          NEXT_PUBLIC_HORIZON_URL: 'https://horizon-testnet.stellar.org'
+          NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org'
+          NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
+
+      - name: Load the main routes with no CSP violations
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' && steps.fixture-build.outcome == 'success' }}
+        run: bun run test:e2e:csp
+        env:
+          NEXT_PUBLIC_HORIZON_URL: 'https://horizon-testnet.stellar.org'
+          NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org'
+          NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
+
+      - name: Run every production-build check
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' && steps.fixture-build.outcome == 'success' }}
+        run: bun scripts/app-checks/run.ts
+
+      # Vercel's chunk paths (/_next/static/immutable/), so the first-flush
+      # check in e2e/server-forms.spec.ts counts the bytes the site sends.
+      - name: Build against the fixture backend with immutable asset paths
+        id: immutable-build
+        if: ${{ !cancelled() }}
+        run: bun run build
+        env:
+          QUILLTIP_IMMUTABLE_ASSETS: '1'
+          SKIP_ENV_VALIDATION: '1'
+          NEXT_PUBLIC_CONVEX_URL: 'http://127.0.0.1:3299'
+          NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET'
+          NEXT_PUBLIC_HORIZON_URL: 'https://horizon-testnet.stellar.org'
+          NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org'
+          NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
+
+      # Presses made before the page scripts run: a held sign-in submit and
+      # the mobile menu opened from the first paint (#554).
+      - name: Answer presses made before the page scripts run
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' && steps.immutable-build.outcome == 'success' }}
+        run: bun run test:e2e:early-taps
+        env:
+          NEXT_PUBLIC_HORIZON_URL: 'https://horizon-testnet.stellar.org'
+          NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org'
+          NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
+
+      # A failed test's error, page snapshot and retry trace, without a re-run.
+      - name: Summarize failed tests
+        if: failure()
+        run: bun scripts/ci/failure-summary.ts >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: production-check-failures
+          path: |
+            test-results/
+            e2e/**/test-results/
+          if-no-files-found: ignore
+          retention-days: 3
+
   perf-budget:
     name: Page-load Budget
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 20 for the checks, plus up to 28 for the browser install.
+    timeout-minutes: 48
     permissions:
       contents: read
-    needs: quality
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -123,7 +308,10 @@ jobs:
 
       # WebKit for the no-script reading check.
       - name: Install Chromium and WebKit
-        run: bunx playwright install --with-deps chromium webkit
+        timeout-minutes: 28
+        uses: ./.github/actions/playwright-browsers
+        with:
+          browsers: chromium webkit
 
       # Fixture data from a local stand-in (scripts/perf/convex-fixture.ts);
       # no backend or secrets.
@@ -170,6 +358,38 @@ jobs:
       - name: Check that an unpublished article leaves the page
         run: bun run perf:unpublish-refresh
 
+      # The same first-load budgets with the first-tip path switched on, as
+      # a release that turns it on would build. It replaces .next, so it runs
+      # after every step that reads the first build. No tracked config sets
+      # the switch (scripts/newcomer/switch.test.ts).
+      - name: First-load JavaScript, first tip on
+        run: |
+          bun run build
+          bun run perf:first-load
+        env:
+          NEXT_PUBLIC_FIRST_TIP: 'passkey'
+          SKIP_ENV_VALIDATION: '1'
+          NEXT_PUBLIC_CONVEX_URL: 'http://127.0.0.1:3299'
+          NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET'
+          NEXT_PUBLIC_HORIZON_URL: 'https://horizon-testnet.stellar.org'
+          NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org'
+          NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
+
+      # A failed test's error, page snapshot and retry trace, without a re-run.
+      - name: Summarize failed tests
+        if: failure()
+        run: bun scripts/ci/failure-summary.ts >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: page-load-failures
+          path: |
+            test-results/
+            e2e/**/test-results/
+          if-no-files-found: ignore
+          retention-days: 3
+
   # Text keeps its lines when the web fonts replace the metric-matched
   # fallback faces (app/font-fallbacks.css), in Chromium and WebKit. It runs
   # on macOS, which has Arial and Times New Roman, as Safari readers do. On
@@ -177,12 +397,19 @@ jobs:
   # wrapped two blocks differently, so the result there says little about the
   # browsers readers use (docs/performance/page-load.md).
   font-fallbacks:
-    name: Font Fallbacks
+    name: Font Fallbacks (${{ matrix.engine }})
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
       contents: read
-    needs: quality
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
+    # One job per engine; the check runs each engine on its own
+    # (PERF_FONT_ENGINES), so the two halves are the whole check.
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -196,12 +423,17 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Install Chromium and WebKit
-        run: bunx playwright install chromium webkit
+      - name: Install ${{ matrix.engine }}
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: bunx playwright install "$ENGINE"
 
       - name: Build against the fixture backend
         run: bun run build
         env:
+          # The build's type check needs about 2.3 GB of heap; Node's default
+          # on this 7 GB runner stops near 2 GB. 4 GB leaves 3 GB for the rest.
+          NODE_OPTIONS: '--max-old-space-size=4096'
           SKIP_ENV_VALIDATION: '1'
           NEXT_PUBLIC_CONVEX_URL: 'http://127.0.0.1:3299'
           NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET'
@@ -211,95 +443,22 @@ jobs:
 
       - name: Check font fallbacks
         run: bun run perf:font-fallbacks
-
-  csp:
-    name: Content Security Policy
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    needs: quality
-
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: '1.4.4'
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Install Chromium
-        run: bunx playwright install --with-deps chromium
-
-      # Production build against the local fixture backend
-      # (scripts/perf/fixture-backend.ts); no backend or secrets.
-      - name: Build against the fixture backend
-        run: bun run build
         env:
-          SKIP_ENV_VALIDATION: '1'
-          NEXT_PUBLIC_CONVEX_URL: 'http://127.0.0.1:3299'
-          NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET'
-          NEXT_PUBLIC_HORIZON_URL: 'https://horizon-testnet.stellar.org'
-          NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org'
-          NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
+          PERF_FONT_ENGINES: ${{ matrix.engine }}
+      # A failed test's error, page snapshot and retry trace, without a re-run.
+      - name: Summarize failed tests
+        if: failure()
+        run: bun scripts/ci/failure-summary.ts >>"$GITHUB_STEP_SUMMARY"
 
-      - name: Load the main routes with no CSP violations
-        run: bun run test:e2e:csp
-        env:
-          NEXT_PUBLIC_HORIZON_URL: 'https://horizon-testnet.stellar.org'
-          NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org'
-          NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
-
-  # Presses made before the page scripts run: a held sign-in submit and the
-  # mobile menu opened from the first paint (#554), and the password reset
-  # pages (#658), in Chromium and WebKit, against a production build and the
-  # fixture backend; no secrets.
-  early-taps:
-    name: Early Taps
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
-    needs: quality
-
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
         with:
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: '1.4.4'
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Install Chromium and WebKit
-        run: bunx playwright install --with-deps chromium webkit
-
-      # Vercel's chunk paths (/_next/static/immutable/), so the first-flush
-      # check in e2e/server-forms.spec.ts counts the bytes the site sends.
-      - name: Build against the fixture backend
-        run: bun run build
-        env:
-          QUILLTIP_IMMUTABLE_ASSETS: '1'
-          SKIP_ENV_VALIDATION: '1'
-          NEXT_PUBLIC_CONVEX_URL: 'http://127.0.0.1:3299'
-          NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET'
-          NEXT_PUBLIC_HORIZON_URL: 'https://horizon-testnet.stellar.org'
-          NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org'
-          NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
-
-      - name: Answer presses made before the page scripts run, and on the reset pages
-        run: bun run test:e2e:early-taps
-        env:
-          NEXT_PUBLIC_HORIZON_URL: 'https://horizon-testnet.stellar.org'
-          NEXT_PUBLIC_SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org'
-          NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
+          name: font-fallback-${{ matrix.engine }}-failures
+          path: |
+            test-results/
+            e2e/**/test-results/
+          if-no-files-found: ignore
+          retention-days: 3
 
   audit:
     name: Dependency Audit
@@ -324,6 +483,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.contracts == 'true') }}
     env:
       CARGO_TERM_COLOR: always
     defaults:
@@ -430,50 +591,25 @@ jobs:
             ${{ runner.temp }}/wasm/sizes.tsv
           if-no-files-found: error
 
-  # One shard per fixture suite, in parallel. Required reads the combined
-  # result: it fails when any shard fails or is cancelled. Every suite in
-  # scripts/fixture-suites.ts must appear in exactly one shard
-  # (scripts/ci/fixture-shards.test.ts).
+  # One job per fixture shard (scripts/ci/shards.ts) that this change can
+  # affect; What changed lists them, and each shard runs only the suites whose
+  # inputs changed. Required fails when any shard fails or is cancelled.
   e2e-fixtures:
     name: Playwright (fixtures, ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # Per shard; the longest shard took about 6 minutes on 8f7cc45.
-    timeout-minutes: 15
+    # Per shard; the longest shard took about 9 minutes on 0472be1a. The
+    # one job that runs every suite when there is no plan takes about 45.
+    # Each limit includes up to 28 minutes for the browser install.
+    timeout-minutes: ${{ matrix.shard == 'all' && 103 || 43 }}
     permissions:
       contents: read
-    needs: quality
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.fixtures != '[]') }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - shard: presentation
-            suites: nft,recovery,avatar
-            browsers: chromium
-          - shard: payments
-            suites: payments
-            browsers: chromium
-          - shard: wallet
-            suites: wallet
-            browsers: chromium
-          - shard: article-tips
-            suites: article-tips
-            browsers: chromium
-          # Every state in Chromium; keyboard, focus and results in WebKit.
-          - shard: tips-v2
-            suites: tips-v2,article-images
-            browsers: chromium webkit
-          # Every state in Chromium; the transfer footer's layout in WebKit.
-          - shard: nft-v2
-            suites: nft-v2,tip-code-split
-            browsers: chromium webkit
-          # The tab session-key suite runs in all three engines.
-          - shard: tab
-            suites: tab
-            browsers: chromium firefox webkit
-          # The tab screens: every state in Chromium, key paths in all three.
-          - shard: tab-ui
-            suites: tab-ui
-            browsers: chromium firefox webkit
+        # Every suite in one job when What changed wrote no plan.
+        include: ${{ fromJSON(needs.changes.outputs.fixtures || '[{"shard":"all","suites":"","browsers":"chromium firefox webkit"}]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -487,16 +623,35 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install Playwright browsers
-        env:
-          SHARD_BROWSERS: ${{ matrix.browsers }}
-        run: |
-          read -r -a engines <<<"$SHARD_BROWSERS"
-          bunx playwright install --with-deps "${engines[@]}"
+        timeout-minutes: 28
+        uses: ./.github/actions/playwright-browsers
+        with:
+          browsers: ${{ matrix.browsers }}
 
       - name: Run fixture suites (no secrets, no backend)
         env:
           SUITES: ${{ matrix.suites }}
-        run: bun run test:e2e:fixtures --suite "$SUITES"
+        run: |
+          if [ -n "$SUITES" ]; then
+            bun run test:e2e:fixtures --suite "$SUITES"
+          else
+            bun run test:e2e:fixtures
+          fi
+
+      # A failed test's error, page snapshot and retry trace, without a re-run.
+      - name: Summarize failed tests
+        if: failure()
+        run: bun scripts/ci/failure-summary.ts >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fixtures-${{ matrix.shard }}-failures
+          path: |
+            test-results/
+            e2e/**/test-results/
+          if-no-files-found: ignore
+          retention-days: 3
 
   contracts-integration:
     name: Contracts (local network)
@@ -504,6 +659,8 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.contracts_integration == 'true') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -566,14 +723,19 @@ jobs:
 
   # Sign-in from protected routes (issue #575) with real Convex Auth on a
   # local anonymous Convex backend. No secrets: the run makes its own key and
-  # account.
+  # account. This job and the WebKit one upload a failed test's trace, which
+  # is safe only while both read no repository secret and use a backend that
+  # exists only inside the job (docs/workflow-security.md;
+  # scripts/ci/auth-jobs.test.ts fails otherwise).
   e2e-auth:
     name: Playwright (local auth)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 20 for the suite, plus up to 28 for the browser install.
+    timeout-minutes: 48
     permissions:
       contents: read
-    needs: quality
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -587,7 +749,10 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install Playwright browsers
-        run: bunx playwright install --with-deps chromium webkit
+        timeout-minutes: 28
+        uses: ./.github/actions/playwright-browsers
+        with:
+          browsers: chromium webkit
 
       - name: Sign in from protected routes (WebKit and Chromium, phone)
         run: bun run test:e2e:auth
@@ -598,10 +763,14 @@ jobs:
           # Outside the workspace; nothing uploads from here.
           AUTH_E2E_OUTPUT_DIR: ${{ runner.temp }}/auth-e2e-output
 
-      # Copies each failure note it proves free of the run's password, key and
-      # tokens to its own folder. The upload reads only that folder, and only
-      # when this step succeeds: a note written later, or left by an error
-      # here, is not uploaded. Prints counts.
+      # Copies each failure note, and its trace, to its own folder once it
+      # finds in them none of the run's password, its signing key and
+      # JWT-shaped values. Other credentials of this run (a refresh token, a
+      # passkey key, an encoded form, pixels) are not looked for: they are
+      # harmless only because the backend is local and gone after the job.
+      # The upload reads only that folder, and only when this step succeeds:
+      # a note written later, or left by an error here, is not uploaded.
+      # Prints counts.
       - name: Copy the failure notes without secrets
         id: scrub
         if: always()
@@ -611,71 +780,179 @@ jobs:
           "$RUNNER_TEMP/auth-e2e-failure-notes"
           "$RUNNER_TEMP/auth-e2e-secrets.json"
 
-      # The page as each failed test left it (a text snapshot, no trace).
+      # The page as each failed test left it (a text snapshot), and its
+      # trace, both as the step above copied them.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && steps.scrub.outcome == 'success'
         with:
           name: local-auth-failures
-          path: ${{ runner.temp }}/auth-e2e-failure-notes/**/error-context.md
+          path: |
+            ${{ runner.temp }}/auth-e2e-failure-notes/**/error-context.md
+            ${{ runner.temp }}/auth-e2e-failure-notes/**/trace.zip
           if-no-files-found: ignore
           retention-days: 3
 
+  # Passkey accounts in WebKit, with real Convex Auth and a virtual
+  # authenticator (e2e/passkey-account.spec.ts). Playwright's WebKit on Linux
+  # has no WebAuthn, so there the page offers email only and the Linux job
+  # checks that fallback; WebKit on macOS has WebAuthn, as Safari does.
+  e2e-auth-webkit:
+    name: Playwright (local auth, WebKit passkeys)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install WebKit
+        run: bunx playwright install webkit
+
+      - name: Passkey accounts (WebKit, phone)
+        # --project takes several names, so it comes after the file.
+        run: bun run test:e2e:auth passkey-account.spec.ts --project=iphone-webkit
+        env:
+          # This step builds the app first (scripts/auth-e2e/run.ts); its type
+          # check needs more heap than Node's default on this runner, as above.
+          NODE_OPTIONS: '--max-old-space-size=4096'
+          AUTH_E2E_SECRETS_FILE: ${{ runner.temp }}/auth-e2e-secrets.json
+          AUTH_E2E_OUTPUT_DIR: ${{ runner.temp }}/auth-e2e-output
+
+      # As in the Linux job: only failure notes and traces in which the step
+      # finds none of the run's password, its signing key and JWT-shaped
+      # values are uploaded, on the same condition.
+      - name: Copy the failure notes without secrets
+        id: scrub
+        if: always()
+        run: >-
+          bun scripts/auth-e2e/scrub-failure-notes.ts
+          "$RUNNER_TEMP/auth-e2e-output"
+          "$RUNNER_TEMP/auth-e2e-failure-notes"
+          "$RUNNER_TEMP/auth-e2e-secrets.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.scrub.outcome == 'success'
+        with:
+          name: local-auth-webkit-failures
+          path: |
+            ${{ runner.temp }}/auth-e2e-failure-notes/**/error-context.md
+            ${{ runner.temp }}/auth-e2e-failure-notes/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # Passes when every job passed, or was skipped because What changed found
+  # nothing it could affect. Fails when What changed itself did not pass, and
+  # on every draft pull request.
   required:
     name: Required
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs:
       [
+        changes,
         quality,
-        build,
+        production,
         perf-budget,
         font-fallbacks,
-        csp,
-        early-taps,
         audit,
         contracts,
         contracts-integration,
         e2e-fixtures,
         e2e-auth,
+        e2e-auth-webkit,
       ]
     if: always()
     steps:
       - name: Check required CI jobs
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PLAN_APP: ${{ needs.changes.outputs.app }}
+          PLAN_CONTRACTS: ${{ needs.changes.outputs.contracts }}
+          PLAN_CONTRACTS_INTEGRATION: ${{ needs.changes.outputs.contracts_integration }}
+          PLAN_FIXTURES: ${{ needs.changes.outputs.fixtures }}
           QUALITY_RESULT: ${{ needs.quality.result }}
-          BUILD_RESULT: ${{ needs.build.result }}
+          PRODUCTION_RESULT: ${{ needs.production.result }}
           PERF_BUDGET_RESULT: ${{ needs.perf-budget.result }}
           FONT_FALLBACKS_RESULT: ${{ needs.font-fallbacks.result }}
-          CSP_RESULT: ${{ needs.csp.result }}
-          EARLY_TAPS_RESULT: ${{ needs.early-taps.result }}
           AUDIT_RESULT: ${{ needs.audit.result }}
           CONTRACTS_RESULT: ${{ needs.contracts.result }}
           CONTRACTS_INTEGRATION_RESULT: ${{ needs.contracts-integration.result }}
           E2E_FIXTURES_RESULT: ${{ needs.e2e-fixtures.result }}
           E2E_AUTH_RESULT: ${{ needs.e2e-auth.result }}
+          E2E_AUTH_WEBKIT_RESULT: ${{ needs.e2e-auth-webkit.result }}
+          # The draft state the plan used, and the event's flag for when the
+          # plan wrote none (it failed). The script decides, failing closed.
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+          PLAN_DRAFT: ${{ needs.changes.outputs.draft }}
+          EVENT_DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
           failed=0
 
+          # A draft runs only some jobs, and a job skipped by its condition
+          # reports success to GitHub, so Required is what refuses a draft.
+          # Marking it ready runs the planned jobs on the same head. Only the
+          # plan's "false" counts as ready; with no plan value, only the
+          # event's "false"; anything else is a draft.
+          draft=false
+          if [ "$IS_PR" = "true" ]; then
+            case "$PLAN_DRAFT" in
+              false) ;;
+              '') [ "$EVENT_DRAFT" = "false" ] || draft=true ;;
+              *) draft=true ;;
+            esac
+          fi
+          if [ "$draft" = "true" ]; then
+            echo "A draft pull request: Required passes only on a run after it is marked ready"
+            failed=1
+          fi
+
+          # check_result <job> <result> [<planned>]: a job must pass; it may
+          # be skipped only when What changed planned it off ("false").
           check_result() {
             name="$1"
             result="$2"
+            planned="${3:-true}"
 
-            if [ "$result" != "success" ]; then
-              echo "$name did not pass: $result"
-              failed=1
+            if [ "$result" = "success" ]; then
+              return
             fi
+            if [ "$result" = "skipped" ] && [ "$planned" = "false" ]; then
+              echo "$name skipped: no input changed"
+              return
+            fi
+            echo "$name did not pass: $result"
+            failed=1
           }
 
+          # Without a plan, every job had to run and pass, and Required
+          # fails anyway.
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "What changed did not pass: $CHANGES_RESULT"
+            failed=1
+          fi
+
+          if [ "$PLAN_FIXTURES" = "[]" ]; then fixtures=false; else fixtures=true; fi
+
           check_result "Lint & Typecheck" "$QUALITY_RESULT"
-          check_result "Build" "$BUILD_RESULT"
-          check_result "Page-load Budget" "$PERF_BUDGET_RESULT"
-          check_result "Font Fallbacks" "$FONT_FALLBACKS_RESULT"
-          check_result "Content Security Policy" "$CSP_RESULT"
-          check_result "Early Taps" "$EARLY_TAPS_RESULT"
           check_result "Dependency Audit" "$AUDIT_RESULT"
-          check_result "Contracts" "$CONTRACTS_RESULT"
-          check_result "Contracts (local network)" "$CONTRACTS_INTEGRATION_RESULT"
-          check_result "Playwright (fixtures)" "$E2E_FIXTURES_RESULT"
-          check_result "Playwright (local auth)" "$E2E_AUTH_RESULT"
+          check_result "Production build checks" "$PRODUCTION_RESULT" "$PLAN_APP"
+          check_result "Page-load Budget" "$PERF_BUDGET_RESULT" "$PLAN_APP"
+          check_result "Font Fallbacks" "$FONT_FALLBACKS_RESULT" "$PLAN_APP"
+          check_result "Playwright (local auth)" "$E2E_AUTH_RESULT" "$PLAN_APP"
+          check_result "Playwright (local auth, WebKit passkeys)" "$E2E_AUTH_WEBKIT_RESULT" "$PLAN_APP"
+          check_result "Contracts" "$CONTRACTS_RESULT" "$PLAN_CONTRACTS"
+          check_result "Contracts (local network)" "$CONTRACTS_INTEGRATION_RESULT" "$PLAN_CONTRACTS_INTEGRATION"
+          check_result "Playwright (fixtures)" "$E2E_FIXTURES_RESULT" "$fixtures"
 
           exit "$failed"

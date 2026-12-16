@@ -13,10 +13,12 @@ import type { LedgerClock, MyTab } from '@/lib/tab-ui/types'
 type TabDeviceKeysProps = {
   tab: MyTab
   device: DeviceKeyView | undefined
-  /** On-chain key ids this browser holds, in any state ("This device"). */
-  localKeyIds: readonly number[]
+  /** On-chain key ids this browser holds, in any state ("This device").
+   * Undefined while this browser's keys are read: no key gets a device
+   * label, nor a Renew, until they are known. */
+  localKeyIds: readonly number[] | undefined
   /** The ones it holds as in-page (readable) keys, made before #764. */
-  inPageKeyIds: readonly number[]
+  inPageKeyIds: readonly number[] | undefined
   /**
    * Whether this browser can hold a protected key (#764), undefined while it
    * is not known. A browser that cannot gets no new or renewed key.
@@ -116,7 +118,7 @@ function deviceNotice(
           kind="refused"
           copy={{
             title: TAB_KEYS.pendingTitle,
-            detail: TAB_KEYS.pendingDetail,
+            detail: device.sent ? TAB_KEYS.sentDetail : TAB_KEYS.pendingDetail,
           }}
         />
       )
@@ -156,6 +158,7 @@ export function TabDeviceKeys({
   const canAdd = !paused && !quickTipsOff && !busy && tab.status === 'OPEN'
   // A new key here must be a protected one (#764): none where it cannot be.
   const canAddKey = canAdd && protection !== 'unsupported'
+  const known = localKeyIds !== undefined
   const here = new Set(localKeyIds)
   const inPage = new Set(inPageKeyIds)
   const thisKeyId = device?.kind === 'ready' ? device.keyId : null
@@ -172,7 +175,7 @@ export function TabDeviceKeys({
     (device.kind === 'revoked' ||
       device.kind === 'other-device' ||
       device.kind === 'stopped' ||
-      device.kind === 'pending')
+      (device.kind === 'pending' && !device.sent))
   const renewSoon =
     device?.kind === 'ready' &&
     device.renewSoon &&
@@ -241,7 +244,11 @@ export function TabDeviceKeys({
               <li key={key.keyId} className="tab-key-item">
                 <SessionKeyRow
                   label={
-                    onThisDevice ? TAB_KEYS.thisDevice : TAB_KEYS.otherDevice
+                    !known
+                      ? null
+                      : onThisDevice
+                        ? TAB_KEYS.thisDevice
+                        : TAB_KEYS.otherDevice
                   }
                   expiresAround={dayOf(stopsAt, clock)}
                   expired={expired}

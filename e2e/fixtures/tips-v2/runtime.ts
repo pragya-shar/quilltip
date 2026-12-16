@@ -370,25 +370,6 @@ function tipStatus(id: string) {
   }
 }
 
-/**
- * `useQueries` from convex/react: the tab services read the writer's waiting
- * tab tips with it (#740). Nothing on these pages lists them, so each page
- * asked for answers as an empty page and any other read as loading, the way
- * `useQuery` answers a read it does not stand in for. It never throws.
- */
-export function useQueries(
-  queries: Record<string, { query: unknown; args: unknown }>
-): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(queries).map(([key, { query }]) => [
-      key,
-      String(query) === 'tabActivity.getMyWaitingTabTips'
-        ? { tips: [], next: null }
-        : undefined,
-    ])
-  )
-}
-
 export function useQuery(ref: unknown, args?: unknown) {
   const name = String(ref)
   const current = useSyncExternalStore(subscribe, () => store)
@@ -422,16 +403,6 @@ export function useQuery(ref: unknown, args?: unknown) {
       return eligibility(a.articleId!)
     case 'tipsV2.getTipStatus':
       return tipStatus(a.submissionId!)
-    case 'tabs.getMyTab': {
-      // The tab fixture's backend when the page has one (#701); else no tab.
-      const useMyTab = (
-        window as unknown as { __fixtureUseMyTab?: () => unknown }
-      ).__fixtureUseMyTab
-      // A call site reads one query name, and the page has the backend or
-      // not from the start, so this runs on every render of that call site.
-      // eslint-disable-next-line react-hooks/rules-of-hooks
-      return useMyTab ? useMyTab() : null
-    }
     case 'walletLink.getMyWalletLink':
       return current.link === 'verified'
         ? {

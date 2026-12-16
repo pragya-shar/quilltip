@@ -175,6 +175,7 @@ fn mint_events() {
                 author: s.author.clone(),
                 token_id,
                 total_at_mint: THRESHOLD + 5,
+                tab_total: 0,
             }
             .to_xdr(&s.e, id),
         ]
@@ -261,6 +262,8 @@ fn error_codes_match_the_specification() {
         (NftError::UnknownToken, 74),
         (NftError::RoyaltyImmutable, 75),
         (NftError::AdminRenounceDisabled, 76),
+        (NftError::WrongToken, 77),
+        (NftError::InvalidTabTotal, 78),
     ];
     for (error, code) in codes {
         assert_eq!(error as u32, code);

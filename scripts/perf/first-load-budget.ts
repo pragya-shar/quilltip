@@ -9,7 +9,9 @@
 // first load. See docs/performance/page-load.md, "First-load JavaScript".
 import { existsSync, readFileSync } from 'fs'
 import path from 'path'
+import { accountText } from './routes/types'
 import {
+  FIRST_LOAD_ACCOUNTS,
   FIRST_LOAD_BUDGET_KB,
   FIRST_LOAD_ROUTES,
   analyzeDataPath,
@@ -43,6 +45,10 @@ function main(): number {
     const kb =
       chunks.reduce((sum, chunk) => sum + gzipBytes(chunk.contents), 0) / 1024
     const budget = FIRST_LOAD_BUDGET_KB[route]
+    if (budget === undefined) {
+      failures.push(`${route}: no first-load budget`)
+      continue
+    }
 
     const dataFile = analyzeDataPath(route)
     if (!existsSync(dataFile)) {
@@ -54,7 +60,11 @@ function main(): number {
     const { modules, sizes, jsFiles } = firstLoadModules(readFileSync(dataFile))
     if (kb > budget)
       failures.push(
-        `${route}: first-load JavaScript ${kb.toFixed(1)} KB gzip > ${budget} KB budget. Largest modules (analyzer sizes):\n    ${largestModules(sizes).join('\n    ')}`
+        `${route}: first-load JavaScript ${kb.toFixed(1)} KB gzip > ${budget} KB budget.` +
+          (FIRST_LOAD_ACCOUNTS[route]
+            ? ` The budget's account:\n      ${accountText(FIRST_LOAD_ACCOUNTS[route])}\n    Add a line for the new bytes (at most 0.5 KB), or take a new base from this job's output.`
+            : '') +
+          ` Largest modules (analyzer sizes):\n    ${largestModules(sizes).join('\n    ')}`
       )
     // The analyzer compiles the app again; its first load must have the same
     // number of files as the build's, or the module list is not trustworthy.
@@ -63,7 +73,7 @@ function main(): number {
         `${route}: the analyzer found ${jsFiles} first-load files, the build ${chunks.length}. Re-run the analyzer on this build.`
       )
     const found = [
-      ...forbiddenModules(modules),
+      ...forbiddenModules(modules, route),
       ...forbiddenText(
         chunks.map((chunk) => ({
           file: chunk.file,

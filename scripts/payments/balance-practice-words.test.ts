@@ -1,0 +1,183 @@
+// @vitest-environment happy-dom
+/**
+ * Balance's words for each kind of money a reader holds
+ * (components/pocket/SpendableSection.tsx), from the money layer's own
+ * view of the server's session: practice money only,
+ * practice money spent, both pots, and own money only. Every
+ * sentence must be true for that reader.
+ */
+import { act, createElement as h } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+vi.mock('@/components/pocket/money/QuickTipsSection', () => ({
+  QuickTipsSection: () => h('p', { 'data-quick-tips': '' }, 'Quick tips'),
+}))
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/pocket',
+  useRouter: () => ({ push: () => {} }),
+}))
+
+import { SpendableSection } from '@/components/pocket/SpendableSection'
+import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
+import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
+import type { BalanceView } from '@/lib/payments/types'
+import type { SessionRead } from '@/lib/payments/views'
+import {
+  practiceAndOwnSession,
+  practiceSession,
+  practiceSpentSession,
+  practiceView,
+} from '../../e2e/fixtures/pocket/practiceSessions'
+
+const NOW = Date.UTC(2026, 11, 2, 18, 30, 0)
+
+let root: Root | null = null
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  root = null
+  document.body.innerHTML = ''
+})
+
+async function words(balance: BalanceView): Promise<HTMLElement> {
+  const el = document.createElement('div')
+  document.body.append(el)
+  root = createRoot(el)
+  await act(async () =>
+    root!.render(
+      h(
+        PocketSourceContext.Provider,
+        {
+          value: {
+            ...unwiredSource,
+            useWired: () => true,
+            format: { money: formatMoney, token: formatTokenAmount },
+            useBalance: () => balance,
+          },
+        },
+        h(SpendableSection, { balance, compact: false })
+      )
+    )
+  )
+  return el
+}
+
+const text = (el: HTMLElement) => (el.textContent ?? '').replace(/\s+/g, ' ')
+
+/** Nothing a practice reader should meet: a conversion, tokens, wallets. */
+const NEVER_FOR_PRACTICE = [
+  /≈/,
+  /Lumens/,
+  /XLM/,
+  /Exact amount/,
+  /Stellar testnet wallet/,
+  /Add testnet money/,
+  /Quick tips/,
+]
+
+describe('practice money only', () => {
+  it('says what it is, exactly, on the phone that holds its key', async () => {
+    const el = await words(practiceView(practiceSession(NOW), NOW))
+    const t = text(el)
+    expect(t).toContain('$4.00')
+    expect(t).toContain(
+      'Practice money from Quilltip. On this phone, tips from it need no approval. It can only be tipped.'
+    )
+    expect(t).toContain('Adding your own money comes later.')
+    expect(t).toMatch(/\$1\.00.* in tips on its way to writers\./)
+    for (const never of NEVER_FOR_PRACTICE) expect(t).not.toMatch(never)
+    expect(el.querySelector('[data-quick-tips]')).toBeNull()
+    // The figure is not a button: there is no other amount to show.
+    expect(el.querySelector('button')).toBeNull()
+  })
+
+  it('promises nothing about this phone when it holds no practice key', async () => {
+    const el = await words(practiceView(practiceSession(NOW), NOW, false))
+    const t = text(el)
+    expect(t).toContain('Practice money from Quilltip. It can only be tipped.')
+    expect(t).not.toMatch(/On this phone/)
+  })
+
+  it('once spent, shows $0.00 and no line about practice money left', async () => {
+    const el = await words(practiceView(practiceSpentSession(NOW), NOW))
+    const t = text(el)
+    expect(t).toContain('$0.00')
+    expect(t).not.toMatch(/Practice money from Quilltip/)
+    expect(t).toContain('Adding your own money comes later.')
+    for (const never of NEVER_FOR_PRACTICE) expect(t).not.toMatch(never)
+    expect(el.querySelector('[data-quick-tips]')).toBeNull()
+  })
+
+  it('while the practice money waits for the index, says it is on its way', async () => {
+    const s = {
+      ...practiceSession(NOW),
+      status: 'none',
+      tokens: [],
+      practice: {
+        started: true,
+        keyHere: false,
+        grantsOn: true,
+        grantWaiting: true,
+      },
+    } as unknown as NonNullable<SessionRead>
+    const el = await words(practiceView(s, NOW))
+    const t = text(el)
+    expect(t).toContain('$0.00')
+    expect(t).toContain('Your practice money is on its way.')
+    expect(t).toContain('Adding your own money comes later.')
+    for (const never of NEVER_FOR_PRACTICE) expect(t).not.toMatch(never)
+  })
+})
+
+describe('both pots', () => {
+  it('shows one converted figure and the practice money in it', async () => {
+    const el = await words(practiceView(practiceAndOwnSession(NOW), NOW))
+    const t = text(el)
+    expect(t).toMatch(/≈/)
+    expect(t).toContain(
+      'Includes $2.00 of practice money. It can only be tipped.'
+    )
+    expect(t).toContain(
+      'Held in Lumens. The dollar figure moves with the price.'
+    )
+    expect(t).not.toMatch(/Practice money from Quilltip/)
+    expect(t).not.toMatch(/Adding your own money/)
+    expect(el.querySelector('[data-quick-tips]')).not.toBeNull()
+  })
+})
+
+describe('own money only', () => {
+  it('is unchanged: converted, held in Lumens, money from a wallet', async () => {
+    const s = practiceSession(NOW)
+    const own = {
+      ...s,
+      practice: { ...s.practice!, started: false },
+      tokens: [
+        {
+          ...s.tokens[0]!,
+          gift: '0',
+          pots: {
+            gift: { available: '0', availableCents: 0, converted: true },
+            own: {
+              available: s.tokens[0]!.available,
+              availableCents: 500,
+              converted: true,
+            },
+          },
+        },
+      ],
+    } as NonNullable<SessionRead>
+    const el = await words(practiceView(own, NOW))
+    const t = text(el)
+    expect(t).toMatch(/≈/)
+    expect(t).toContain(
+      'Held in Lumens. The dollar figure moves with the price.'
+    )
+    expect(t).toContain('Money comes from a Stellar testnet wallet.')
+    expect(t).not.toMatch(/practice money/i)
+    expect(el.querySelector('[data-quick-tips]')).not.toBeNull()
+  })
+})

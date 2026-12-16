@@ -17,13 +17,15 @@ use quilltip_shared::ttl;
 
 use crate::errors::TabError;
 use crate::events::{
-    AcceptorSet, Claimed, Deposited, KeyRegistered, KeyRevoked, LimitsSet, Migrated, TabSettled,
-    TreasurySet, VoucherSkipped, WithdrawCancelled, WithdrawStarted, Withdrawn,
+    AcceptorSet, Claimed, Deposited, GiftGranted, GrantKeyRaised, GrantLimitsSet, KeyRegistered,
+    KeyRevoked, LimitsSet, Migrated, SessionGranted, TabSettled, TreasurySet, VoucherSkipped,
+    WithdrawCancelled, WithdrawStarted, Withdrawn,
 };
 use crate::storage::{
-    self, ReaderAccount, SessionKey, SettleSummary, TabConfig, Voucher, MAX_ACCEPTOR_KEYS,
-    MAX_KEY_LIFETIME, MAX_SETTLE_BATCH, SCHEMA_VERSION, SKIP_KEY_EXPIRED, SKIP_KEY_UNKNOWN,
-    SKIP_NOT_ACCEPTED, SKIP_SHORTFALL, SKIP_STALE, WITHDRAW_DELAY,
+    self, GiftKey, GrantDay, GrantLimits, ReaderAccount, SessionKey, SettleSummary, TabConfig,
+    Voucher, MAX_ACCEPTOR_KEYS, MAX_GRANT_KEY_LIFETIME, MAX_KEY_LIFETIME, MAX_SETTLE_BATCH,
+    SCHEMA_VERSION, SKIP_KEY_EXPIRED, SKIP_KEY_UNKNOWN, SKIP_NOT_ACCEPTED, SKIP_SHORTFALL,
+    SKIP_STALE, WITHDRAW_DELAY,
 };
 
 /// Role that may pause.
@@ -32,6 +34,9 @@ pub const ROLE_PAUSER: Symbol = symbol_short!("pauser");
 pub const ROLE_UPGRADER: Symbol = symbol_short!("upgrader");
 /// Role that may call `settle`.
 pub const ROLE_SETTLER: Symbol = symbol_short!("settler");
+/// Role that may give readers a balance (`grant_session`, `grant_gift`): the
+/// practice-money treasury only.
+pub const ROLE_GRANTOR: Symbol = symbol_short!("grantor");
 
 #[contract]
 pub struct QuillTipTab;
@@ -88,16 +93,54 @@ fn payload_bytes(
     .to_bytes(e)
 }
 
+/// The admin's grant limits; with none set, every grant is refused.
+fn grant_limits(e: &Env) -> GrantLimits {
+    storage::grant_limits(e).unwrap_or_else(|| err(e, TabError::GrantLimitsUnset))
+}
+
+/// Counts `amount` against the day's budget and the reader's total, or
+/// refuses. A grant of no money counts nothing.
+fn count_grant(e: &Env, limits: &GrantLimits, reader: &Address, amount: i128) {
+    if amount == 0 {
+        return;
+    }
+    let mut day = storage::grant_day(e);
+    day.given = checked_add(e, day.given, amount);
+    if day.given > limits.daily_cap {
+        err(e, TabError::GrantDailyCapReached);
+    }
+    let total = checked_add(e, storage::granted_total(e, reader), amount);
+    if total > limits.reader_cap {
+        err(e, TabError::GrantReaderCapReached);
+    }
+    storage::set_grant_day(e, &day);
+    storage::set_granted_total(e, reader, total);
+}
+
+/// Refuses a granted key's `spend_limit` above `key_cap`.
+fn check_key_cap(e: &Env, limits: &GrantLimits, spend_limit: i128) {
+    if spend_limit > limits.key_cap {
+        err(e, TabError::GrantKeyCapExceeded);
+    }
+}
+
 fn do_deposit(e: &Env, cfg: &TabConfig, reader: &Address, amount: i128) {
+    do_deposit_from(e, cfg, reader, reader, amount);
+}
+
+/// Moves `amount` from `from` into `reader`'s balance. `from` is the reader
+/// for a deposit and the grantor for a gift.
+fn do_deposit_from(e: &Env, cfg: &TabConfig, from: &Address, reader: &Address, amount: i128) {
     if amount < cfg.min_deposit {
         err(e, TabError::BelowMinimumDeposit);
     }
     let mut acct = storage::account(e, reader).unwrap_or_else(empty_account);
+    storage::gift_within(e, reader, acct.balance);
     let balance_after = checked_add(e, acct.balance, amount);
     if balance_after > cfg.max_balance {
         err(e, TabError::BalanceCapExceeded);
     }
-    TokenClient::new(e, &cfg.token).transfer(reader, e.current_contract_address(), &amount);
+    TokenClient::new(e, &cfg.token).transfer(from, e.current_contract_address(), &amount);
     acct.balance = balance_after;
     let cancelled = acct.withdraw_unlock != 0;
     acct.withdraw_unlock = 0;
@@ -124,6 +167,13 @@ fn check_key_args(e: &Env, public_key: &BytesN<32>, valid_until: u32, spend_limi
     }
     if is_zero(public_key) || spend_limit <= 0 {
         err(e, TabError::InvalidKey);
+    }
+}
+
+/// A key a grantor registers lives at most `MAX_GRANT_KEY_LIFETIME`.
+fn check_grant_life(e: &Env, valid_until: u32) {
+    if valid_until > e.ledger().sequence().saturating_add(MAX_GRANT_KEY_LIFETIME) {
+        err(e, TabError::InvalidKeyExpiry);
     }
 }
 
@@ -254,10 +304,16 @@ fn settle_batch(e: &Env, vouchers: &Vec<Voucher>, writer: Option<&Address>) -> S
         // 5. Account (I-28).
         let mut acct =
             storage::account(e, &v.reader).unwrap_or_else(|| err(e, TabError::AccountMissing));
-        // 6. Payable amount (I-12).
+        // 6. Payable amount (I-12). Two pots: a granted key spends the gift
+        // only, any other key the reader's own money only (G-2). A tip is
+        // paid from one pot, so the order of settlements never decides
+        // whether another accepted tip is paid.
         let delta = checked_sub(e, v.cumulative, paid);
         let headroom = checked_sub(e, key.spend_limit, key.spent);
-        let gross = delta.min(acct.balance).min(headroom);
+        let gift = storage::gift_within(e, &v.reader, acct.balance);
+        let granted = storage::is_granted(e, &v.reader, v.key_id);
+        let available = if granted { gift } else { acct.balance - gift };
+        let gross = delta.min(available).min(headroom);
         if gross <= 0 {
             skip(e, &v, SKIP_SHORTFALL, &mut summary);
             continue;
@@ -277,6 +333,10 @@ fn settle_batch(e: &Env, vouchers: &Vec<Voucher>, writer: Option<&Address>) -> S
         );
         acct.balance = checked_sub(e, acct.balance, gross);
         storage::set_account(e, &v.reader, &acct);
+        // Only a granted key's tip spends the gift (G-1).
+        if granted {
+            storage::set_gift(e, &v.reader, gift - gross);
+        }
         key.spent = checked_add(e, key.spent, gross);
         storage::set_session(e, &v.reader, v.key_id, &key);
         storage::add_claimable(e, &v.writer, net);
@@ -392,6 +452,181 @@ impl QuillTipTab {
         key_id
     }
 
+    /// Gives a new reader a balance and a device key in one call, authorised by
+    /// a grantor instead of the reader: a newcomer's first tip needs no
+    /// signature of the reader's own.
+    ///
+    /// - Only a `grantor` may call it, with its own authorisation; the gift
+    ///   moves from `funder`.
+    /// - Only for a reader with no balance, no key and no withdrawal: it never
+    ///   touches an account the reader already uses.
+    /// - `0 < spend_limit <= amount`. The key spends gift only (see `settle`),
+    ///   so it can never spend money the reader adds later.
+    /// - The gift can be tipped and is never withdrawn (`withdraw` pays the
+    ///   balance less the unspent gift).
+    #[when_not_paused]
+    pub fn grant_session(
+        e: &Env,
+        funder: Address,
+        reader: Address,
+        amount: i128,
+        public_key: BytesN<32>,
+        valid_until: u32,
+        spend_limit: i128,
+    ) -> u32 {
+        funder.require_auth();
+        access_control::ensure_role(e, &ROLE_GRANTOR, &funder);
+        let limits = grant_limits(e);
+        if spend_limit > amount {
+            err(e, TabError::GrantCapAboveAmount);
+        }
+        // A first grant above `key_cap` is refused: its key would be capped
+        // below the gift it was granted to spend.
+        check_key_cap(e, &limits, amount);
+        check_key_cap(e, &limits, spend_limit);
+        check_key_args(e, &public_key, valid_until, spend_limit);
+        check_grant_life(e, valid_until);
+        if let Some(acct) = storage::account(e, &reader) {
+            if acct.balance != 0 || acct.next_key_id != 0 || acct.withdraw_unlock != 0 {
+                err(e, TabError::GrantAccountInUse);
+            }
+        }
+        count_grant(e, &limits, &reader, amount);
+        let cfg = storage::config(e);
+        do_deposit_from(e, &cfg, &funder, &reader, amount);
+        let gift_after = checked_add(e, storage::gift(e, &reader), amount);
+        storage::set_gift(e, &reader, gift_after);
+        let key_id = do_register_key(e, &reader, public_key, valid_until, spend_limit);
+        storage::set_granted(e, &reader, key_id);
+        SessionGranted {
+            funder,
+            reader,
+            key_id,
+            amount,
+            spend_limit,
+            gift_after,
+        }
+        .publish(e);
+        ttl::extend_instance(e);
+        key_id
+    }
+
+    /// Adds to a reader's gift (practice money again), or gives an unspent
+    /// gift a new key. Only a `grantor`. Returns the granted key's id.
+    ///
+    /// - `GiftKey::Raise(id)`: the reader's live granted key (not revoked,
+    ///   not past its `valid_until`) gets its cap raised by `amount`, so the
+    ///   reader keeps tipping with no new approval.
+    /// - `GiftKey::New(public_key, valid_until)`: registers a new granted
+    ///   key, capped at the whole gift after the call and at `key_cap`, for a reader granted
+    ///   before (`grant_session`). `amount` may be 0 when a gift is unspent:
+    ///   a new phone, or a key that ended, with no transfer.
+    /// - With `amount > 0`, refused while a withdrawal is pending, so a gift
+    ///   never cancels or changes a reader's withdrawal.
+    ///
+    /// Every granted key spends gift only, so this never reaches money the
+    /// reader added.
+    #[when_not_paused]
+    pub fn grant_gift(
+        e: &Env,
+        funder: Address,
+        reader: Address,
+        amount: i128,
+        key: GiftKey,
+    ) -> u32 {
+        funder.require_auth();
+        access_control::ensure_role(e, &ROLE_GRANTOR, &funder);
+        let limits = grant_limits(e);
+        if amount != 0 {
+            if let Some(acct) = storage::account(e, &reader) {
+                if acct.withdraw_unlock != 0 {
+                    err(e, TabError::WithdrawPending);
+                }
+            }
+        }
+        let raised = match &key {
+            GiftKey::Raise(id) => {
+                if amount == 0 {
+                    err(e, TabError::GrantNothingToKey);
+                }
+                let k = storage::session(e, &reader, *id)
+                    .filter(|k| {
+                        !k.revoked
+                            && e.ledger().sequence() <= k.valid_until
+                            && storage::is_granted(e, &reader, *id)
+                    })
+                    .unwrap_or_else(|| err(e, TabError::GrantKeyNotLive));
+                check_key_cap(e, &limits, checked_add(e, k.spend_limit, amount));
+                Some((*id, k))
+            }
+            GiftKey::New(public_key, valid_until) => {
+                // The first grant's key is always id 0, and its mark is persistent.
+                if !storage::is_granted(e, &reader, 0) {
+                    err(e, TabError::GrantNotStarted);
+                }
+                check_key_args(e, public_key, *valid_until, 1);
+                check_grant_life(e, *valid_until);
+                None
+            }
+        };
+        let gift_after = if amount == 0 {
+            let acct =
+                storage::account(e, &reader).unwrap_or_else(|| err(e, TabError::GrantNotStarted));
+            let gift = storage::gift_within(e, &reader, acct.balance);
+            if gift <= 0 {
+                err(e, TabError::GrantNothingToKey);
+            }
+            gift
+        } else {
+            count_grant(e, &limits, &reader, amount);
+            let cfg = storage::config(e);
+            do_deposit_from(e, &cfg, &funder, &reader, amount);
+            let gift_after = checked_add(e, storage::gift(e, &reader), amount);
+            storage::set_gift(e, &reader, gift_after);
+            gift_after
+        };
+        let key_id = match (key, raised) {
+            (_, Some((id, mut k))) => {
+                k.spend_limit = checked_add(e, k.spend_limit, amount);
+                storage::set_session(e, &reader, id, &k);
+                GrantKeyRaised {
+                    reader: reader.clone(),
+                    key_id: id,
+                    spend_limit: k.spend_limit,
+                }
+                .publish(e);
+                GiftGranted {
+                    funder,
+                    reader,
+                    amount,
+                    gift_after,
+                }
+                .publish(e);
+                id
+            }
+            (GiftKey::New(public_key, valid_until), None) => {
+                // Capped at the whole gift and at `key_cap`, so a lowered
+                // `key_cap` never leaves a gift with no key that can spend it.
+                let spend_limit = gift_after.min(limits.key_cap);
+                let id = do_register_key(e, &reader, public_key, valid_until, spend_limit);
+                storage::set_granted(e, &reader, id);
+                SessionGranted {
+                    funder,
+                    reader,
+                    key_id: id,
+                    amount,
+                    spend_limit,
+                    gift_after,
+                }
+                .publish(e);
+                id
+            }
+            (GiftKey::Raise(_), None) => err(e, TabError::GrantKeyNotLive),
+        };
+        ttl::extend_instance(e);
+        key_id
+    }
+
     /// Revokes a key. Accepted vouchers can still settle within the grace period.
     pub fn revoke_key(e: &Env, reader: Address, key_id: u32) {
         reader.require_auth();
@@ -409,18 +644,23 @@ impl QuillTipTab {
         ttl::extend_instance(e);
     }
 
-    /// Starts the withdrawal waiting period.
+    /// Starts the withdrawal waiting period. Only the balance above the
+    /// unspent gift can be withdrawn.
     pub fn withdraw_start(e: &Env, reader: Address) {
         reader.require_auth();
-        let mut acct = storage::account(e, &reader)
-            .filter(|a| a.balance > 0)
-            .unwrap_or_else(|| err(e, TabError::NothingToWithdraw));
+        let mut acct =
+            storage::account(e, &reader).unwrap_or_else(|| err(e, TabError::NothingToWithdraw));
+        if acct.balance <= storage::gift_within(e, &reader, acct.balance) {
+            err(e, TabError::NothingToWithdraw);
+        }
         if acct.withdraw_unlock != 0 {
             err(e, TabError::WithdrawPending);
         }
         let unlock_ledger = e.ledger().sequence().saturating_add(WITHDRAW_DELAY);
         acct.withdraw_unlock = unlock_ledger;
         storage::set_account(e, &reader, &acct);
+        // `balance` stays the whole balance (the indexer applies it as the
+        // account's balance); `withdraw` pays it less the unspent gift.
         WithdrawStarted {
             reader,
             balance: acct.balance,
@@ -430,7 +670,8 @@ impl QuillTipTab {
         ttl::extend_instance(e);
     }
 
-    /// Pays the whole remaining balance to the reader after the waiting period.
+    /// Pays the remaining balance less the unspent gift to the reader after the
+    /// waiting period. The gift stays in the balance, still tippable.
     pub fn withdraw(e: &Env, reader: Address) -> i128 {
         reader.require_auth();
         let mut acct = storage::account(e, &reader)
@@ -439,8 +680,9 @@ impl QuillTipTab {
         if e.ledger().sequence() < acct.withdraw_unlock {
             err(e, TabError::WithdrawLocked);
         }
-        let amount = acct.balance;
-        acct.balance = 0;
+        let gift = storage::gift_within(e, &reader, acct.balance);
+        let amount = checked_sub(e, acct.balance, gift);
+        acct.balance = gift;
         acct.withdraw_unlock = 0;
         storage::set_account(e, &reader, &acct);
         if amount > 0 {
@@ -451,6 +693,8 @@ impl QuillTipTab {
                 &amount,
             );
         }
+        // The unspent gift stays in the balance: the indexer derives it as its
+        // confirmed balance less `amount`.
         Withdrawn { reader, amount }.publish(e);
         ttl::extend_instance(e);
         amount
@@ -502,8 +746,35 @@ impl QuillTipTab {
         storage::paid(e, &reader, key_id, &writer)
     }
 
+    /// The unspent gift in a reader's balance: tippable, never withdrawn.
+    /// Never above the balance (see `storage::gift_within`).
+    pub fn gift(e: &Env, reader: Address) -> i128 {
+        let balance = storage::account(e, &reader).map_or(0, |a| a.balance);
+        storage::gift(e, &reader).min(balance).max(0)
+    }
+
+    /// Whether a key was registered by a grantor (it spends gift only).
+    pub fn is_granted_key(e: &Env, reader: Address, key_id: u32) -> bool {
+        storage::is_granted(e, &reader, key_id)
+    }
+
     pub fn claimable(e: &Env, owner: Address) -> i128 {
         storage::claimable(e, &owner)
+    }
+
+    /// The admin's grant limits, or none (then every grant is refused).
+    pub fn grant_limits(e: &Env) -> Option<GrantLimits> {
+        storage::grant_limits(e)
+    }
+
+    /// The current grant day (`timestamp / 86_400`) and what grantors gave on it.
+    pub fn grant_day(e: &Env) -> GrantDay {
+        storage::grant_day(e)
+    }
+
+    /// What grantors gave a reader in all.
+    pub fn granted_total(e: &Env, reader: Address) -> i128 {
+        storage::granted_total(e, &reader)
     }
 
     /// The exact bytes a session key signs for these voucher fields.
@@ -548,6 +819,34 @@ impl QuillTipTab {
         LimitsSet {
             max_balance,
             min_deposit,
+        }
+        .publish(e);
+        ttl::extend_instance(e);
+    }
+
+    /// Sets the grant limits. Admin only: a grantor cannot raise them. Each
+    /// must be positive. The event is emitted on every call. The limits are
+    /// read only by `grant_session` and `grant_gift`: no setting can stop a
+    /// granted key's tips from settling, a withdrawal or a revocation, and a
+    /// new key for an existing gift is capped at `min(gift, key_cap)`, so a
+    /// lowered `key_cap` never strands a gift.
+    #[only_admin]
+    pub fn set_grant_limits(e: &Env, daily_cap: i128, reader_cap: i128, key_cap: i128) {
+        if daily_cap <= 0 || reader_cap <= 0 || key_cap <= 0 {
+            err(e, TabError::InvalidGrantLimits);
+        }
+        storage::set_grant_limits(
+            e,
+            &GrantLimits {
+                daily_cap,
+                reader_cap,
+                key_cap,
+            },
+        );
+        GrantLimitsSet {
+            daily_cap,
+            reader_cap,
+            key_cap,
         }
         .publish(e);
         ttl::extend_instance(e);

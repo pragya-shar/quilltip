@@ -1,0 +1,148 @@
+/*
+ * A newcomer's first tip: the sheet. One decision, with the chosen line as
+ * the hero. Tokens only; state in data-* attributes.
+ */
+@layer base, components, surfaces;
+
+@layer surfaces {
+  .qt-newcomer {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-4);
+    min-width: 0;
+  }
+  .qt-newcomer__to {
+    margin: calc(-1 * var(--qt-space-3)) 0 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+    /* A long name holds to two rows. */
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  /* The first tip named (writer and title): a whole sentence, never cut. */
+  .qt-newcomer__named {
+    margin: calc(-1 * var(--qt-space-3)) 0 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+  }
+  /* The amount on a button is the amount sent: never cut. On a narrow
+   * phone, or with large text, a button wraps to centred lines instead,
+   * every way out included ("I have an account" at 200%). */
+  .qt-newcomer .qt-button {
+    height: auto;
+    padding-block: var(--qt-space-2);
+  }
+  .qt-newcomer .qt-button .qt-button__label {
+    overflow: visible;
+    white-space: normal;
+    text-wrap: balance;
+  }
+  /* The line, as the reader chose it: the reading face and the ink
+   * underline of a chosen line. */
+  .qt-newcomer__line {
+    margin: 0;
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-text-line);
+    line-height: var(--qt-lh-line);
+    color: var(--qt-ink);
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+    /* Any line holds the sheet: three rows at most, then an ellipsis. The
+     * whole line stays underlined on the page behind. */
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+  }
+  .qt-newcomer__line > span {
+    text-decoration: underline;
+    text-decoration-color: var(--qt-ink);
+    text-decoration-thickness: var(--qt-underline);
+    text-underline-offset: var(--qt-underline-offset);
+  }
+  .qt-newcomer__title {
+    margin: 0;
+    font-family: var(--qt-font-display);
+    font-size: var(--qt-text-title);
+    line-height: var(--qt-lh-title);
+    font-weight: var(--qt-weight-title);
+    color: var(--qt-ink);
+    outline: none;
+  }
+  .qt-newcomer__notice {
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink-2);
+    text-wrap: pretty;
+  }
+  .qt-newcomer__notice strong {
+    color: var(--qt-ink);
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  .qt-newcomer__actions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-2);
+  }
+  /* What stopped the last try, and that nothing was sent: neutral, never
+   * the danger colour. It sits above the primary and takes no space until
+   * it has words, so nothing moves under the reader's finger. */
+  /* The link to copy by hand, when copying did not work. 16px: no zoom on
+     iOS when it takes focus. */
+  .qt-newcomer__link-field {
+    width: 100%;
+    min-height: var(--qt-hit);
+    padding: 0 var(--qt-space-3);
+    font-size: 16px;
+    color: var(--qt-ink);
+    background: var(--qt-sunk);
+    border: 1px solid var(--qt-line);
+    border-radius: var(--qt-radius-control);
+  }
+  .qt-newcomer__note {
+    margin: 0;
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    color: var(--qt-ink-2);
+    text-align: center;
+  }
+  .qt-newcomer__note:empty {
+    display: none;
+  }
+  .qt-newcomer__fine {
+    margin: 0;
+    font-size: var(--qt-text-ui-xs);
+    line-height: var(--qt-lh-ui-xs);
+    color: var(--qt-ink-3);
+  }
+  .qt-newcomer__fine a {
+    color: var(--qt-ink-2);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  .qt-newcomer__link {
+    align-self: center;
+    min-height: var(--qt-hit);
+    padding: 0 var(--qt-space-3);
+    border: 0;
+    background: none;
+    color: var(--qt-ink-2);
+    font: inherit;
+    font-size: var(--qt-text-ui-s);
+    font-weight: var(--qt-weight-ui-strong);
+    text-decoration: underline;
+    text-decoration-color: var(--qt-line-strong);
+    text-underline-offset: 0.2em;
+    border-radius: var(--qt-radius-tag);
+    cursor: pointer;
+  }
+}

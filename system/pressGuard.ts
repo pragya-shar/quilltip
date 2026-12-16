@@ -1,0 +1,176 @@
+/**
+ * Presses that land while a sheet or dialog goes away. A tap on a modal
+ * (its Close, an action, a Cancel, the scrim, a drag down) is often
+ * followed at once by a second tap, or by the rest of the same gesture, and
+ * it lands on whatever was under the modal: under a sheet sits the tip
+ * button. A lost press is safe; a doubled press can send money.
+ *
+ * The rule, with no conditions on why the modal closed:
+ * 1. When any modal closes or unmounts, for any reason, at time T, a hold
+ *    runs until T + PRESS_HOLD_MS.
+ * 2. During a hold, a pointer click does nothing, anywhere on the page,
+ *    unless its target is inside a modal that opened after T.
+ * 3. Keyboard and assistive-technology clicks always work. A click is a
+ *    pointer click when it has a pointer type, a click count (`detail`),
+ *    or a pointer went down on its target just before (an engine that
+ *    gives a tap no count), unless Enter or Space went down on that
+ *    target after the pointer did (a tap, then the keyboard on the same
+ *    control); with none of these it is the keyboard's or an assistive
+ *    technology's.
+ * 4. Holds extend: a second close at T2 moves the end to T2 +
+ *    PRESS_HOLD_MS, and the exception then needs a modal opened after T2.
+ * 5. The hold starts with the close itself (`useModal`'s layout-effect
+ *    cleanup), so there is no moment between the modal leaving the page and
+ *    the hold.
+ * 6. A sheet that closes by itself (its request confirmed) holds keyboard
+ *    and assistive clicks too, for its own time: the reader did not choose
+ *    that moment, and focus lands on the tip button under it, so an Enter
+ *    meant for the sheet must not tip.
+ */
+
+/** How long pointer clicks are held after a modal closes. */
+export const PRESS_HOLD_MS = 400
+
+/**
+ * How long pointer clicks are held when a sheet closes by itself (its
+ * request confirmed): a tap the reader aimed at the sheet can land after
+ * it is gone, on the control that was under it.
+ */
+export const SELF_CLOSE_HOLD_MS = 1000
+
+// Holds and opens in the order they happened (a counter, not a time: a
+// modal opened in the same commit as a close is after it).
+let order = 0
+let heldAt = 0
+let until = 0
+/** The end of a hold on keyboard and assistive clicks (rule 6). */
+let keysUntil = 0
+let installed = false
+const openedAt = new WeakMap<Element, number>()
+// The last pointer down and the last Enter or Space down, in the order they
+// happened (`step`, a counter: two events can share a time).
+let step = 0
+let pointerDown: {
+  target: EventTarget | null
+  at: number
+  step: number
+} | null = null
+let keyDown: { target: EventTarget | null; step: number } | null = null
+
+const related = (a: EventTarget | null, b: EventTarget | null) =>
+  a instanceof Node &&
+  b instanceof Node &&
+  (a === b || a.contains(b) || b.contains(a))
+
+/** How recent a pointer down on a click's target makes it a pointer click. */
+const POINTER_DOWN_MS = 1000
+
+function now() {
+  return performance.now()
+}
+
+/** Whether a click was made with a pointer (mouse, touch, pen). */
+export function isPointerClick(
+  event: {
+    target: EventTarget | null
+    detail: number
+    pointerType?: string
+  },
+  at: number
+): boolean {
+  if (event.pointerType) return true
+  if (event.detail > 0) return true
+  if (
+    pointerDown === null ||
+    at - pointerDown.at > POINTER_DOWN_MS ||
+    !related(pointerDown.target, event.target)
+  )
+    return false
+  // The keyboard on the same control after the pointer: its click.
+  return !(
+    keyDown !== null &&
+    keyDown.step > pointerDown.step &&
+    related(keyDown.target, event.target)
+  )
+}
+
+/** Whether a click on `target` at `at` passes: not a pointer click, no
+ * hold, or a target inside a modal opened after the hold began. */
+export function clickPasses(
+  target: EventTarget | null,
+  at: number,
+  pointer: boolean
+): boolean {
+  if (at >= (pointer ? until : keysUntil)) return true
+  const modal = target instanceof Element ? target.closest('dialog') : null
+  const opened = modal ? openedAt.get(modal) : undefined
+  return opened !== undefined && opened > heldAt
+}
+
+function swallow(event: MouseEvent) {
+  const at = now()
+  const pointer = isPointerClick(
+    {
+      target: event.target,
+      detail: event.detail,
+      pointerType: (event as Partial<PointerEvent>).pointerType,
+    },
+    at
+  )
+  if (clickPasses(event.target, at, pointer)) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+}
+
+function install() {
+  if (installed || typeof window === 'undefined') return
+  installed = true
+  window.addEventListener('click', swallow, true)
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      pointerDown = { target: event.target, at: now(), step: ++step }
+    },
+    true
+  )
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key === 'Enter' || event.key === ' ')
+        keyDown = { target: event.target, step: ++step }
+    },
+    true
+  )
+}
+
+/** A modal closed or unmounted: hold pointer clicks for `ms` from now.
+ * `keyboard`: hold keyboard and assistive clicks too (rule 6). */
+export function holdPresses(
+  ms = PRESS_HOLD_MS,
+  options: { keyboard?: boolean } = {}
+) {
+  install()
+  heldAt = ++order
+  until = Math.max(until, now() + ms)
+  if (options.keyboard) keysUntil = Math.max(keysUntil, now() + ms)
+}
+
+/** A modal opened: its own clicks pass during a hold that began before. */
+export function noteModalOpened(modal: Element) {
+  install()
+  openedAt.set(modal, ++order)
+}
+
+/** Whether a pointer click on the page now would be swallowed. */
+export function pressesHeld(): boolean {
+  return typeof performance !== 'undefined' && now() < until
+}
+
+/** For tests: no hold. */
+export function resetPresses() {
+  heldAt = ++order
+  until = 0
+  keysUntil = 0
+  pointerDown = null
+  keyDown = null
+}

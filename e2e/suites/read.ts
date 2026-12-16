@@ -1,0 +1,33 @@
+import type { FixtureSuite } from './types'
+
+/** The read package's fixture suites. Owned by that package. */
+export const suites: readonly FixtureSuite[] = [
+  {
+    // The article view on a fake payments runtime: choosing a line, the
+    // tip bar by touch and keyboard, the tip exactly once across a reload,
+    // the receipt sheet, the reader's place, and the shared sentence
+    // vectors in each engine. 390 with touch and 1440, in Chromium and
+    // WebKit (its own config).
+    name: 'read',
+    shard: 'read',
+    server: 'e2e/fixtures/read/server.mjs',
+    port: Number(process.env.READ_FIXTURE_PORT ?? 4220),
+    spec: 'e2e/read.spec.ts',
+    config: 'e2e/fixtures/read/playwright.config.ts',
+    env: { READ_FIXTURES: '1' },
+  },
+  {
+    // The article built with the first-tip path on: a passkey reader's
+    // press on a phone without a live key for their practice money (the key
+    // step, then that one tip), and every other account's own press, at a
+    // phone width in Chromium and WebKit. Under a minute: it runs in the
+    // surfaces shard.
+    name: 'read-renew',
+    server: 'e2e/fixtures/read/server.mjs',
+    port: 4222,
+    spec: 'e2e/read-renew.spec.ts',
+    config: 'e2e/fixtures/read/renew.config.ts',
+    env: {},
+    serverEnv: { READ_FIXTURE_PORT: '4222', READ_FIXTURE_FIRST_TIP: '1' },
+  },
+]

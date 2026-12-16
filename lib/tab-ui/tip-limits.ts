@@ -5,9 +5,6 @@
  * reader sends, so an expected refusal never reaches Convex. Convex still
  * decides on prepare.
  */
-import { TAB_TIP_DIALOG } from '@/lib/copy/tab'
-import { formatXlm } from '@/lib/payments/format'
-import { formatCents } from '@/lib/tip/v2/amount'
 import type { MyTab } from './types'
 
 export type TabTipLimits = NonNullable<MyTab['tipLimits']>
@@ -32,22 +29,34 @@ export function utcDay(now: number): string {
 /**
  * The limits as they stand at `now`: the price only while prepare would still
  * use it, and what is left of today's limit (a new UTC day starts at zero).
+ * The day is counted in cents, as Convex counts it (`dailyLeftCents`); the
+ * XLM guard is counted in base units beside it (`dailyLeft`).
  */
 export function tabTipLimitsAt(
   limits: TabTipLimits,
   now: number
-): { priceUsd: number | null; tipMaxCents: number | null; dailyLeft: bigint } {
+): {
+  priceUsd: number | null
+  tipMaxCents: number | null
+  dailyLeft: bigint
+  dailyLeftCents: number | null
+} {
   const fresh =
     limits.priceUsd !== null &&
     limits.priceFetchedAt !== null &&
     now - limits.priceFetchedAt <= limits.priceMaxAgeMs
-  const accepted =
-    limits.acceptedDay === utcDay(now) ? BigInt(limits.acceptedToday) : ZERO
+  const today = limits.acceptedDay === utcDay(now)
+  const accepted = today ? BigInt(limits.acceptedToday) : ZERO
   const left = BigInt(limits.dailyLimit) - accepted
+  const acceptedCents = today ? limits.acceptedTodayCents : 0
   return {
     priceUsd: fresh ? limits.priceUsd : null,
     tipMaxCents: fresh ? limits.tipMaxCents : null,
     dailyLeft: left > ZERO ? left : ZERO,
+    dailyLeftCents:
+      acceptedCents === null
+        ? null
+        : Math.max(0, limits.dailyLimitCents - acceptedCents),
   }
 }
 
@@ -75,24 +84,6 @@ export function nextLimitsChange(limits: TabTipLimits, now: number): number {
  */
 export type TabTipMax = { cents: number; stroops: string }
 
-/**
- * The tab tip maximum from `getMyTab`'s limits at `now`: what the tab section
- * reports while a quick tip is on offer, and what the dialog reserves room
- * for before the section loads (#701). Null without a fresh price.
- */
-export function tabTipMaxOf(
-  limits: TabTipLimits,
-  now: number
-): TabTipMax | null {
-  const cents = tabTipLimitsAt(limits, now).tipMaxCents
-  return cents === null ? null : { cents, stroops: limits.tipMax }
-}
-
-/** The sentence under the amount field that states the tab tip maximum. */
-export function tabMaxSentence(max: TabTipMax): string {
-  return TAB_TIP_DIALOG.maxHint(formatXlm(max.stroops), formatCents(max.cents))
-}
-
 export type TabTipAmountCheck =
   | { ok: true; amount: string }
   /** No fresh XLM price, so prepare would refuse every amount. */
@@ -119,7 +110,11 @@ export type TabTipAmountInput = {
 export function checkTabTipAmount(input: TabTipAmountInput): TabTipAmountCheck {
   const { cents, limits } = input
   const at = tabTipLimitsAt(limits, input.now)
-  if (at.priceUsd === null || at.tipMaxCents === null) {
+  if (
+    at.priceUsd === null ||
+    at.tipMaxCents === null ||
+    at.dailyLeftCents === null
+  ) {
     return { ok: false, reason: 'no-price' }
   }
   const stroops = tabTipStroops(cents, at.priceUsd)
@@ -130,13 +125,11 @@ export function checkTabTipAmount(input: TabTipAmountInput): TabTipAmountCheck {
   if (cents > at.tipMaxCents) {
     return { ok: false, reason: 'above-max', maxCents: at.tipMaxCents }
   }
-  if (stroops > at.dailyLeft) {
-    return {
-      ok: false,
-      reason: 'daily-limit',
-      amount,
-      left: at.dailyLeft.toString(),
-    }
+  if (cents > at.dailyLeftCents || stroops > at.dailyLeft) {
+    // What is left, in base units at this price, within the XLM guard.
+    const inCents = tabTipStroops(at.dailyLeftCents, at.priceUsd)
+    const left = inCents < at.dailyLeft ? inCents : at.dailyLeft
+    return { ok: false, reason: 'daily-limit', amount, left: left.toString() }
   }
   if (stroops > BigInt(input.free)) {
     return { ok: false, reason: 'balance', amount, free: input.free }

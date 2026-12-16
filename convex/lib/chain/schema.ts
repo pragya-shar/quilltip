@@ -143,6 +143,13 @@ export const tipChainFields = {
       contentHash: v.string(),
     })
   ),
+  /**
+   * The personal share link the tip was opened from, recorded by
+   * `tabs.submitTip` in the mutation that accepts the tip, after the server
+   * checked the code (`convex/lib/counts/shareSource.ts`). Counted for the
+   * sharer's lines only; never read for money.
+   */
+  sourceShareId: v.optional(v.id('shares')),
 }
 
 /** States of a tab receipt (06-app-integration.md, section 6.1). */
@@ -186,7 +193,8 @@ export const tabOutsideKindValidator = v.union(
   v.literal('settled_no_voucher'),
   v.literal('settled_above_accepted'),
   v.literal('settled_no_account'),
-  v.literal('key_undeclared')
+  v.literal('key_undeclared'),
+  v.literal('settled_not_sent')
 )
 export type TabOutsideKind = Infer<typeof tabOutsideKindValidator>
 
@@ -222,6 +230,39 @@ export const tabTables = {
     acceptedToday: v.string(),
     /** `YYYY-MM-DD` (UTC) that `acceptedToday` counts. */
     acceptedDay: v.string(),
+    /**
+     * Unspent gift in `confirmedBalance` (base units), from `SessionGranted`
+     * and `GiftGranted`, less what granted keys' settled tips spent of it.
+     * Two pots: only a granted key spends the gift, any other key only
+     * `confirmedBalance − gift`. Tippable, never withdrawn. Unset is zero.
+     */
+    gift: v.optional(v.string()),
+    /**
+     * RPC id of the newest gift event (or reconciliation) that set `gift`
+     * absolutely; `gift` is that value less the granted debits after it
+     * (`tabGiftDebits`).
+     */
+    giftEventId: v.optional(v.string()),
+    /**
+     * When a grant event (`SessionGranted`, `GiftGranted`, `GrantKeyRaised`)
+     * was first handled for this account. Only the grant handlers set it;
+     * a reconciliation never does. Unset on every account from before it:
+     * grants were never on.
+     */
+    grantSeenAt: v.optional(v.number()),
+    /**
+     * Set by `Withdrawn`, whose balance is the mirror's gift: while
+     * `balanceEventId` is still this event, a granted settlement older than it
+     * that arrives late was not in that gift, and lowers the balance too.
+     */
+    balanceFromGiftEventId: v.optional(v.string()),
+    /**
+     * Accepted on `acceptedDay`, in the tips' own US cents: the daily limit
+     * is in dollars, so a price move during the day does not change it.
+     * Unset on accounts from before it existed (read as the base units at
+     * the tip's price).
+     */
+    acceptedTodayCents: v.optional(v.number()),
     withdrawUnlockLedger: v.optional(v.number()),
     /** RPC id of the newest event that set the balance absolutely. */
     balanceEventId: v.optional(v.string()),
@@ -248,8 +289,50 @@ export const tabTables = {
     reconcileRequired: v.optional(
       v.object({ eventId: v.string(), ledger: v.number(), since: v.number() })
     ),
+    /**
+     * Set when events of this reader may have been handled out of chain
+     * order: an operator backfill (`backfill`), an event older than
+     * `lastEventId` (`out_of_order`), a handler that threw
+     * (`handler_error`), a grant event without its key
+     * (`grant_without_key`). The mirror is exact only in chain order, so the
+     * account accepts no tab tip until a reconciliation against the
+     * contract clears it.
+     */
+    orderFence: v.optional(
+      v.object({
+        since: v.number(),
+        reason: v.string(),
+        /**
+         * Automatic reconciliations started for this fence
+         * (`chain/tabReconcile:reconcileFenced`), and when the last began.
+         */
+        autoTries: v.optional(v.number()),
+        autoAt: v.optional(v.number()),
+        /**
+         * When the next automatic try is due; 0 when no try is left. Unset
+         * on a fence the cron has not seen yet, which is due at once.
+         */
+        autoDue: v.optional(v.number()),
+        /** An automatic try runs until this time unless it ends first. */
+        autoRunUntil: v.optional(v.number()),
+        /** When the try that holds `autoRunUntil` started (it names the hold). */
+        autoRunStart: v.optional(v.number()),
+      })
+    ),
+    /**
+     * The newest Tab event id handled for this account (its high-water
+     * mark). An older event handled after it is out of chain order and
+     * fences the account (`orderFence`, `out_of_order`).
+     */
+    lastEventId: v.optional(v.string()),
     /** RPC id of the newest event that set `status`. */
     statusEventId: v.optional(v.string()),
+    /**
+     * Running total, in US cents at tip time, of the reader's receipts that
+     * still reserve the balance (`ACCEPTED`, `SHORTFALL`). Kept by
+     * `syncReceiptMoney`; unset before it ran for this account.
+     */
+    reservedCents: v.optional(v.number()),
     /** Keys the client announced before registering them on chain. */
     pendingKeys: v.array(
       v.object({
@@ -263,9 +346,34 @@ export const tabTables = {
   })
     .index('by_user', ['userId'])
     .index('by_reader', ['readerAddress'])
+    // A reader has one account per balance contract, so one per token, in
+    // each chain epoch. The epoch is in the key: a lookup never reads past
+    // the rows of earlier epochs.
+    .index('by_reader_contract', [
+      'readerAddress',
+      'tabContractId',
+      'chainEpoch',
+    ])
     .index('by_status', ['status'])
     .index('by_unindexed_since', ['settledUnindexedSince'])
-    .index('by_reconcile_required', ['reconcileRequired.since']),
+    .index('by_reconcile_required', ['reconcileRequired.since'])
+    .index('by_order_fence', ['orderFence.since'])
+    .index('by_epoch_auto_due', [
+      'network',
+      'chainEpoch',
+      'orderFence.autoDue',
+      'orderFence.since',
+    ])
+    // One balance contract's rows in one epoch: rows of another contract
+    // never take a place in a bounded read of these.
+    .index('by_contract_status', ['tabContractId', 'chainEpoch', 'status'])
+    .index('by_contract_auto_due', [
+      'network',
+      'chainEpoch',
+      'tabContractId',
+      'orderFence.autoDue',
+      'orderFence.since',
+    ]),
 
   tabSessionKeys: defineTable({
     network: chainNetworkValidator,
@@ -284,10 +392,16 @@ export const tabTables = {
     revoked: v.boolean(),
     revokedInApp: v.optional(v.boolean()),
     extractable: v.boolean(),
+    /** Registered by `grant_session`: it spends gift only. */
+    granted: v.optional(v.boolean()),
     registeredEventId: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index('by_account_key', ['tabAccountId', 'keyId']),
+  })
+    .index('by_account_key', ['tabAccountId', 'keyId'])
+    // The keys not turned off, by their end: live keys without reading the
+    // turned-off or ended ones.
+    .index('by_account_live', ['tabAccountId', 'revoked', 'validUntilLedger']),
 
   tabReceipts: defineTable({
     network: chainNetworkValidator,
@@ -317,21 +431,59 @@ export const tabTables = {
     acceptanceSignature: v.string(),
     acceptedAt: v.number(),
     settledEventId: v.optional(v.string()),
+    /** Signed by a granted key: its cents are practice money. */
+    granted: v.optional(v.boolean()),
+    /** The practice cents this receipt last counted as spent. */
+    giftCentsApplied: v.optional(v.number()),
+    /**
+     * The tip's US cents as the reader chose them, copied from the tip row at
+     * acceptance so the money views read one table. Unset on receipts
+     * accepted before it existed; readers fall back to the tip row.
+     */
+    amountCents: v.optional(v.number()),
+    /** The client's `requestId` of the tip, copied from the tip row. */
+    requestId: v.optional(v.string()),
+    /**
+     * The status whose money the running figures (`tabAccounts.reservedCents`,
+     * the `authorEarnings.balance*` fields) include. `syncReceiptMoney` moves
+     * the receipt's money from this status to `status` once; unset means none.
+     */
+    moneyAppliedStatus: v.optional(tabReceiptStatusValidator),
+    /** The cents this receipt holds in its writer bucket (pending, on hold
+     * or not paid); unset on receipts applied before it existed. */
+    moneyAppliedCents: v.optional(v.number()),
+    /** The reader's cents it reserves (its unpaid part); unset as above. */
+    moneyReservedCents: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index('by_pair_seq', ['tabAccountId', 'keyId', 'writerAddress', 'seq'])
     /** A reader's receipts by time, for the tab screens' recent tips. */
     .index('by_account_accepted', ['tabAccountId', 'acceptedAt'])
-    /** A writer's receipts in one state by time: the tips waiting to settle (#740). */
-    .index('by_writer_epoch_status_accepted', [
-      'writerAddress',
-      'chainEpoch',
-      'status',
-      'acceptedAt',
-    ])
+    /** A reader's receipts on one article, for their own tipped lines. */
+    .index('by_account_article', ['tabAccountId', 'articleId', 'acceptedAt'])
+    /** A writer's receipts by time, for the writer's earnings list. */
+    .index('by_author_accepted', ['authorId', 'acceptedAt'])
     .index('by_status_created', ['status', 'createdAt'])
-    .index('by_client_ref', ['clientRef']),
+    .index('by_client_ref', ['clientRef'])
+    .index('by_request', ['requestId'])
+    .index('by_author_status_accepted', ['authorId', 'status', 'acceptedAt'])
+    /**
+     * Receipts by status and last change: the automatic collectible's feed
+     * of settled receipts (`convex/nftAutoMintStore.ts`). Read only.
+     */
+    .index('by_status_updated', ['status', 'updatedAt'])
+    /**
+     * One article's receipts in one status and chain epoch, by last change:
+     * the automatic collectible's sum (`convex/lib/chain/mintTotals.ts`). Read
+     * only.
+     */
+    .index('by_epoch_article_status_updated', [
+      'chainEpoch',
+      'articleKey',
+      'status',
+      'updatedAt',
+    ]),
 
   tabVouchers: defineTable({
     network: chainNetworkValidator,
@@ -406,16 +558,60 @@ export const tabTables = {
     pendingNet: v.string(),
     lastSkipReason: v.optional(voucherSkipReasonValidator),
     lastSkipEventId: v.optional(v.string()),
+    /**
+     * Set while the pair is parked because a confirmed settlement skipped it
+     * for a reason the settler does not handle, or did not answer for it
+     * (`settlementStore.ts`, `parkUnsettled`). `since`: when it was first
+     * parked (ms). `returns`: how often the fallback run has put it back in
+     * the queue. `retryAt`: when it may be put back next, or null when it is
+     * in the queue again or has used every return. Unset on a pair parked
+     * for a short payment, which waits for the reader's deposit.
+     */
+    parked: v.optional(
+      v.object({
+        since: v.number(),
+        returns: v.number(),
+        retryAt: v.union(v.number(), v.null()),
+        reason: voucherSkipReasonValidator,
+      })
+    ),
     /** RPC id of the newest `TabSettled` applied. */
     lastSettledEventId: v.optional(v.string()),
     acceptedAt: v.number(),
     updatedAt: v.number(),
   })
     .index('by_pair', ['tabAccountId', 'keyId', 'writerAddress'])
+    .index('by_parked_retry', ['parked.retryAt'])
+    .index('by_parked_since', ['parked.since'])
     .index('by_writer', ['writerAddress'])
+    .index('by_writer_chain', [
+      'writerAddress',
+      'chainEpoch',
+      'tabContractId',
+      'authorId',
+    ])
     .index('by_due', ['unsettled', 'oldestUnsettledAt'])
     .index('by_queue_settle_by', ['settleQueue', 'settleBy'])
     .index('by_queue_age', ['settleQueue', 'oldestUnsettledAt'])
+    // One balance contract's queue in one epoch: rows of another contract
+    // never take a place in a bounded read of these.
+    .index('by_contract_settle_by', [
+      'tabContractId',
+      'chainEpoch',
+      'settleQueue',
+      'settleBy',
+    ])
+    .index('by_contract_age', [
+      'tabContractId',
+      'chainEpoch',
+      'settleQueue',
+      'oldestUnsettledAt',
+    ])
+    .index('by_contract_parked_retry', [
+      'tabContractId',
+      'chainEpoch',
+      'parked.retryAt',
+    ])
     .index('by_epoch_state', ['chainEpoch', 'state']),
 
   tabSettlements: defineTable({
@@ -432,6 +628,12 @@ export const tabTables = {
     envelopeXdr: v.optional(v.string()),
     /** Unix seconds; the transaction's upper time bound. */
     maxTime: v.optional(v.number()),
+    /**
+     * Unix seconds: the ledger close time with which a run of another
+     * balance contract proved that this open settlement's time had passed, so
+     * it keeps no other work from sending. Its result can still be unknown.
+     */
+    holdEndedAt: v.optional(v.number()),
     voucherIds: v.array(v.id('tabVouchers')),
     /** The cumulative amount submitted for each voucher, in order. */
     cumulatives: v.optional(v.array(v.string())),
@@ -445,7 +647,10 @@ export const tabTables = {
     lastError: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index('by_status', ['status']),
+  })
+    .index('by_status', ['status'])
+    // Whether a settlement on chain is one this deployment sent.
+    .index('by_epoch_tx', ['chainEpoch', 'txHash']),
 
   /**
    * Each `Claimed` event applied to a writer's collected earnings
@@ -471,7 +676,9 @@ export const tabTables = {
     createdAt: v.number(),
   })
     .index('by_epoch_event', ['chainEpoch', 'eventId'])
-    .index('by_user_token', ['userId', 'token']),
+    .index('by_user_token', ['userId', 'token'])
+    .index('by_epoch_tx', ['chainEpoch', 'txHash'])
+    .index('by_epoch_recipient_ledger', ['chainEpoch', 'recipient', 'ledger']),
 
   /** Corrections of `collectedBaseUnits` from the `tabClaims` records. */
   tabClaimCorrections: defineTable({
@@ -498,6 +705,33 @@ export const tabTables = {
     gross: v.string(),
     createdAt: v.number(),
   }).index('by_account_event', ['tabAccountId', 'eventId']),
+
+  /**
+   * Every `TabSettled`, one row per event with its key: the gift's debits,
+   * kept as the balance keeps its own (`tabBalanceDebits`). A gift event sets
+   * the gift to its `gift_after` less the applied debits after it, so a
+   * settlement indexed late, twice, around a gift event or before its key's
+   * mark is counted once and in order. Rows at or before the account's
+   * `giftEventId` are deleted when a gift event or a reconciliation sets it
+   * (`pruneGiftDebits`).
+   */
+  tabGiftDebits: defineTable({
+    tabAccountId: v.id('tabAccounts'),
+    /** RPC id of the `TabSettled` event. */
+    eventId: v.string(),
+    gross: v.string(),
+    /** The settling key; unset on rows written before it. */
+    keyId: v.optional(v.number()),
+    /**
+     * True when it counts against the gift: its key was granted when it
+     * was recorded, or was marked later. False waits for a mark. Unset
+     * reads as true (rows written before it).
+     */
+    applied: v.optional(v.boolean()),
+    createdAt: v.number(),
+  })
+    .index('by_account_event', ['tabAccountId', 'eventId'])
+    .index('by_account_key', ['tabAccountId', 'keyId', 'applied']),
 
   /**
    * Settlement reserves released without their `TabSettled` event: by a
@@ -583,6 +817,13 @@ export const chainTables = {
     tabAcceptorKeys: v.optional(v.array(v.string())),
     /** Holders of the Tab's `settler` role (`get_role_member`), G addresses. */
     tabSettlers: v.optional(v.array(v.string())),
+    /**
+     * The token contract the Tab holds, as its own `config().token` reads:
+     * what the contract holds, not what the settings say
+     * (`tokenContractId`). The token check compares this
+     * (`stateFromChainConfig`); unset, the token counts as not checked.
+     */
+    tabTokenContractId: v.optional(v.string()),
     /**
      * When one refresh last read all of the Tab's state that tab readiness
      * uses: acceptor keys, settler role holders and pause. A failed read
@@ -690,11 +931,26 @@ export const chainTables = {
       v.literal('orphan'),
       v.literal('error')
     ),
+    /**
+     * When a handler first ran for this row (ms). A row dispatched again
+     * after that (forced back to `pending`, an `error` retried) is handled
+     * again idempotently and is not counted as out of chain order.
+     */
+    firstHandledAt: v.optional(v.number()),
   })
     .index('by_event_id', ['eventId'])
     .index('by_type_ledger', ['type', 'ledger'])
     .index('by_tx', ['txHash'])
-    .index('by_handled', ['handled'])
+    // Chain order within a state: a re-dispatch takes pending events oldest
+    // first.
+    .index('by_handled', ['handled', 'eventId'])
+    // A reconciliation's unhandled events: one epoch and contract.
+    .index('by_handled_contract', [
+      'handled',
+      'chainEpoch',
+      'contractId',
+      'eventId',
+    ])
     .index('by_client_ref', ['clientRef']),
 
   chainCursor: defineTable({

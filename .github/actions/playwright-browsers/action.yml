@@ -1,0 +1,58 @@
+name: Install Playwright browsers
+description: >-
+  Installs Playwright browsers and their system packages with
+  scripts/ci/install-playwright-browsers.sh. The system packages that apt
+  downloads are kept in the Actions cache, keyed on the runner image, the
+  Playwright version and the browsers, so a later run installs them without
+  a package mirror.
+inputs:
+  browsers:
+    description: Browser names, separated by spaces.
+    required: true
+runs:
+  using: composite
+  steps:
+    # ImageOS and ImageVersion are set by GitHub's runner images. A new
+    # image or Playwright version makes a new key; the prefix lets the run
+    # start from the packages of the last one. The script uses a cached
+    # package only when its SHA256 matches the signed package index, so apt
+    # downloads every package that changed or does not match.
+    - name: Name the package cache
+      id: key
+      shell: bash
+      env:
+        BROWSERS: ${{ inputs.browsers }}
+      run: |
+        version=$(node -p "require('playwright-core/package.json').version")
+        # "+" joins the browsers and "-img-" ends them, so the Chromium-only
+        # prefix does not also match the keys of Chromium and WebKit.
+        prefix="playwright-apt-${ImageOS:-unknown}-${RUNNER_ARCH}-${BROWSERS// /+}-img-"
+        echo "prefix=${prefix}" >>"$GITHUB_OUTPUT"
+        echo "key=${prefix}${ImageVersion:-unknown}-${version}" >>"$GITHUB_OUTPUT"
+
+    - name: Restore the system packages
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/playwright-apt
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+
+    - name: Install the browsers and their system packages
+      shell: bash
+      env:
+        BROWSERS: ${{ inputs.browsers }}
+        PLAYWRIGHT_APT_ARCHIVES: ${{ runner.temp }}/playwright-apt
+      run: |
+        read -r -a engines <<<"$BROWSERS"
+        bash scripts/ci/install-playwright-browsers.sh "${engines[@]}"
+
+    # Only after a passing install (no always()), only when the exact key
+    # missed, and only from a push run: pull request runs then neither fill
+    # the repository's cache limit nor write what other runs restore.
+    - name: Save the system packages
+      if: github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/playwright-apt
+        key: ${{ steps.key.outputs.key }}

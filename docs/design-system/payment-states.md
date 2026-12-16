@@ -61,7 +61,7 @@ shared components in `components/payments/` that render them.
 | --------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `WalletGate`          | Signed out, no wallet, not connected, locked, wrong network, unverified      | `state`, `onSignIn`, `onInstall`, `onConnect`, `onRecheck`, `onVerify` or `verifyHref`, `busy`, `help`                                                                                                                              |
 | `TransactionProgress` | Steps (prepare, approve, send, confirm), then the result panel               | `flow`, `source`, `audience`, `txHash`, `summary`, `onRetry`, `retryAllowed`, `startedByUser`, `onCancel`, `failure`, `slow`, `resultPlace`, `reference`, `helpHref`, `unlocksAround`, `doneAction`, `resultDetail`, `headingLevel` |
-| `AmountSummary`       | Total in XLM, testnet label, cents quote, breakdown and basket rows          | `total`, `breakdown`, `items` (each with optional `status` and `note`), `quoteCents`, `label`, `estimate`, `unavailable`, `reserve`                                                                                                 |
+| `AmountSummary`       | Total in XLM, testnet label, cents quote, breakdown and basket rows          | `total`, `breakdown`, `items` (each with optional `status` and `note`), `quoteCents`, `label`, `estimate`                                                                                                                           |
 | `PaymentNotice`       | Standing conditions and refusals (below)                                     | `kind` plus kind-specific fields; `action` (`onClick` or `href`, optional `label`, `emphasis`); `announce`                                                                                                                          |
 | `PaymentStatusLabel`  | One status in a history or basket row, for example "Settling"                | `phase`                                                                                                                                                                                                                             |
 | `SessionKeyRow`       | One quick-tip key on the tab page: device, expiry, spend used, revoke, renew | `label`, `expiresAround`, `expired`, `revoked`, `used`, `limit`, `onRevoke`, `onRenew`                                                                                                                                              |
@@ -223,6 +223,42 @@ the raising contract is not one of this deployment's, the failure is generic.
 | Tab `WithdrawLocked` (41)                                                          | Notice: withdrawal pending                                                        |
 | Anything else, or an unknown raising contract                                      | `failed`, titled "Not sent", the decoded message, ending "Nothing was sent." once |
 
+A browser without Web Locks cannot reserve a quick-tips key for one page, so
+no key is made there. A new-key operation stops before the wallet, as
+`failed`, titled "Not sent", with:
+
+> This browser cannot use quick tips. An updated browser can. Nothing was sent.
+
+A new key is reserved before the wallet opens, with the same note and locks
+as Add money (`lib/addMoney/keyReservation.ts`). While another open tab is
+setting up quick tips for the reader, the operation stops the same way, and
+says when this browser lets the reader set up here (the time of day, from the
+other setup's deadline, or 15 minutes after a tab this page cannot see was
+first found holding it):
+
+> Quick tips are being set up in another Quilltip tab. Finish there, or try again here after 10:42.
+
+Try again appears at that time, with no countdown, and the sentence then ends
+"try again here now". When the time is not known it stops with:
+
+> Quick tips are being set up in another Quilltip tab. Finish there, or close that tab. Nothing was sent.
+
+While a request of the reader's may still register its key, it stops with:
+
+> Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.
+
+These three offer no Try again. When the request's note could not be saved, it stops with Try again:
+
+> This browser could not save what quick tips need. Nothing was sent.
+
+When the wallet's approval came back after the request's time bound, it stops with Try again:
+
+> The approval came back too late, so nothing was sent.
+
+When the locks across pages were not had this time, it stops with:
+
+> Another Quilltip tab is busy with quick tips. Nothing was sent.
+
 ### Transaction outcomes (`viewFromTxOutcome`)
 
 One mapping for every `sendContractCall` outcome: what to show, and what to
@@ -344,7 +380,7 @@ Set `resultPlace` to where the result shows later, for example "your tab".
 | Failed                                | Not completed (or the client's failure title)       | Quilltip recorded no payment for this request. (or the client's failure detail)                                                                                          | Try again           | danger  | assertive |
 | Declined                              | Request declined in your wallet                     | Nothing was signed or sent.                                                                                                                                              | Try again           | warning | assertive |
 | Expired                               | This request timed out                              | Stellar testnet did not include it in time, so nothing was paid. Try again to start a new request.                                                                       | Try again           | warning | assertive |
-| Tab tip accepted                      | Tip sent from your tab                              | Quilltip settles it on Stellar testnet once your unsettled tips to this writer reach 5 XLM, or when the oldest is 6 hours old. Your tab balance already counts it.       | none                | info    | polite    |
+| Tab tip accepted                      | Tip sent from your tab                              | Quilltip settles it on Stellar testnet, usually within a minute. Your tab balance already counts it.                                                                     | none                | info    | polite    |
 | Tab tip shortfall                     | Waiting for the tab balance                         | This tip is recorded, but the tab ran short. It settles after the next top-up.                                                                                           | none                | warning | polite    |
 | Tab tip unpaid, reader                | Not paid                                            | This tip was not settled before its quick-tip key ran out, so it was not paid. The amount is back in your tab balance.                                                   | none                | danger  | polite    |
 | Tab tip unpaid, writer                | Not paid                                            | This tip was not settled in time, so it will not be paid.                                                                                                                | none                | danger  | polite    |
@@ -445,6 +481,7 @@ Convex tab refusals with no notice of their own (`kind="refused"`):
 | Own article            | You can’t tip your own article               | This tip was not accepted.                                                          |
 | No price               | No XLM price right now                       | Quilltip can’t convert this amount yet. Try again in a minute.                      |
 | Balance being checked  | Your tab balance is being checked            | Quick tips are paused until it matches Stellar again. Tip from your wallet for now. |
+| Practice money short   | Practice money is topping up                 | Try again tomorrow.                                                                 |
 | Took too long          | This tip took too long                       | This tip was not accepted. Send it again.                                           |
 | Already sent           | This tip was already sent                    | Your tab already counts it.                                                         |
 | No withdrawal          | No withdrawal is waiting                     | Close your tab first to start one.                                                  |
@@ -474,8 +511,8 @@ condition there when the page loads) it is not announced.
 | Daily limit                  | Daily quick-tip limit reached                                                             | Tip from your wallet, or try again tomorrow.                                                                                                                                                                                                                     | Tip from wallet                    | secondary | info    |
 | No open tab                  | You don’t have an open tab                                                                | Open a tab to tip without a wallet prompt, or tip from your wallet.                                                                                                                                                                                              | Open a tab                         | secondary | info    |
 | Tab closing                  | Your tab is closing                                                                       | Quick tips are off until you add funds or the withdrawal finishes. Tip from your wallet instead.                                                                                                                                                                 | Tip from wallet                    | secondary | info    |
-| Settlement delayed, reader   | Settlement is taking longer than usual                                                    | Your tips are recorded and will settle. Nothing is lost.                                                                                                                                                                                                         | none                               |           | info    |
-| Settlement delayed, writer   | Settlement is taking longer than usual                                                    | These tips are recorded and will settle. You can also settle them yourself with your saved voucher.                                                                                                                                                              | Settle it yourself                 | secondary | info    |
+| Settlement delayed, reader   | Taking longer than usual                                                                  | Tips you sent are recorded. If one cannot complete, what was not paid stays in your balance.                                                                                                                                                                     | none                               |           | info    |
+| Settlement delayed, writer   | Taking longer than usual                                                                  | Tips sent to you are recorded. You can settle them yourself with your saved voucher.                                                                                                                                                                             | Settle it yourself                 | secondary | info    |
 | Basket item unavailable      | An article in your basket can’t take tips right now                                       | Remove it to send the rest. Nothing was sent.                                                                                                                                                                                                                    | Remove it                          | secondary | warning |
 | Withdrawal pending           | Your balance unlocks around {date} (without a date: Your withdrawal is waiting to unlock) | Your tab is closing. Tips you already sent settle first, and quick tips are off. Adding funds before then cancels the withdrawal.                                                                                                                                | none                               |           | info    |
 | Withdrawal ready             | Your balance is ready to withdraw                                                         | The waiting period is over. Withdraw to move it to your wallet.                                                                                                                                                                                                  | Withdraw {amount}                  | primary   | success |
@@ -511,10 +548,15 @@ When to show:
   `TAB_KEY_REVOKED`. **Session key missing** is for a key this browser had
   and lost, or the Tab contract's `KeyNotFound`.
 - **Settlement delayed:** `isSettlementDelayed(oldestAcceptedAt, now)`, true
-  when the oldest accepted, unsettled tab tip is older than 8 hours. A small
-  pair is due at 6 hours and the settler runs every 10 minutes
-  ([section 3.8](../architecture/v2/03-tab-contract.md#38-settlement-policy-convex-settler)),
-  so 8 hours leaves room for two runs and the transaction.
+  when the oldest accepted, unsettled tab tip has waited more than 5 minutes
+  (the settler's first lag alert), or more than the server's own expected
+  time where that is longer. It is one rule for every screen
+  (`lib/payments/settlement-delay.ts`): Balance, a writer's earnings and the
+  tab screens give the same answer for the same tip. A tip settles about a
+  minute after it is accepted
+  ([section 3.8](../architecture/v2/03-tab-contract.md#38-settlement-policy-convex-settler)).
+  Settlement that is switched off is paused, a state of its own, and never
+  shows this notice.
 - **Withdrawal pending:** the date comes from
   `formatDay(estimateLedgerTime(withdrawUnlockLedger, latest))`; ledger times
   vary, so the copy says "around".
@@ -658,14 +700,6 @@ Notes:
   `estimateCaption={ESTIMATE.tabCaption}`:
   "The exact amount shows once you send." Once prepare returns, show its
   exact figures instead: never an estimate where an exact figure exists.
-  With no estimate to show (an amount out of range, or no XLM price), pass
-  `unavailable` with the reason instead of dropping the block: the rows keep
-  their labels, and each figure shows "–" and reads "Not available". The
-  caption is the reason:
-  "No estimate for this amount." or
-  "No estimate without an XLM price."
-  Pass `reserve` with every caption the place can show, so the caption keeps
-  its height when it changes (#701).
   `coreTipSplit` mirrors the Core rule for that preview only: the fee is
   `floor(gross × 250 / 10,000)` and the author side gets the remainder
   (I-1). A 40-stroop tip splits 39 and 1.

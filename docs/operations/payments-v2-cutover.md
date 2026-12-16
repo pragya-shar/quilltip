@@ -63,7 +63,7 @@ later work.
    load only from that origin (stage 1, step 4). The Vercel owner sets the
    site variable.
 8. Before the window closes, `SETTLEMENT_ENABLED` is `true` on the live
-   deployment and the `settle due tab vouchers` cron has run in the last 10
+   deployment and the `settle due tab vouchers` cron has run in the last 2
    minutes (Convex dashboard, **Schedules**, cron jobs). A healthy settler
    run is recorded (stage 3, **Check**: `nothing_due` with `rejected` 0, or a
    verified `confirmed` settlement), and the acceptor check returned
@@ -237,8 +237,8 @@ once, including the rollback in section 6:
   so `/ops/chain` shows the indexer status.
 - A snapshot of the live deployment exists from the day of the cutover
   (Convex dashboard, **Settings → Snapshot export**, or
-  `bunx convex export --include-file-storage --path <file>.zip` with the
-  credential from section 5.0.2). Keep it outside the repository. Stage 0
+  `bun scripts/live-window.ts run export /absolute/private/path/snapshot.zip`
+  under the approval in section 5.0.3). Keep it outside the repository. Stage 0
   takes the snapshot used for a restore (section 6.2).
 - No notice goes to authors. After stage 6, writers see the wallet
   verification and **Enable tips** prompts in the product (section 4.3).
@@ -255,10 +255,11 @@ Record each answer in the cutover tracking issue.
    `upbeat-mockingbird-579`, so it cannot run against a production-type
    deployment. If the live deployment is production-type, stop: the window
    needs a reviewed change to the tool before stage 0.
-2. **v1 maintenance jobs.** Retired with the browse ranking change (#818):
-   `legacyTipCleanup:run` and `authorEarningsBackfill:run` no longer exist,
-   and the window tool no longer lists them. Earlier tip rows, earnings and
-   the stored counters stay as they are.
+2. **v1 maintenance jobs.** Whether `legacyTipCleanup:run` and
+   `authorEarningsBackfill:run` were applied on the live deployment before is
+   not recorded. Do not assume either way. After stage 1, run both as dry runs
+   (stage 1, step 6). Their output shows what needs correcting on that day.
+   Apply them only if the operator decides to, and record the decision.
 3. **Release scope.** One combined release of `overhaul/v2`, with the v1
    client removal (#559), in one announced window: backend first, site
    within minutes (section 5.0). Decided: payments v2 goes live as soon as
@@ -373,14 +374,13 @@ internal `tips:confirmTip`. Return values only gain fields
 Exceptions. These are behaviour changes of the release backend that `main`'s
 frontend does not handle:
 
-| Function                                                             | Change                                                                                                           | Effect on `main`'s frontend                                                                                                                                                                           |
-| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `users:updateProfile` with `stellarAddress`                          | Refused. A wallet is linked only through `walletLink:createWalletChallenge` and `verifyWalletChallenge`.         | Linking a wallet in settings fails. Removing a wallet still works.                                                                                                                                    |
-| `tips:prepareArticleTip`, `highlightTips:prepareHighlightTip`        | Need a **verified** author wallet (`stellarAddressVerifiedAt` set). Wallets linked before #483 are not verified. | v1 tips fail with "Author has not verified a receiving wallet" until the author verifies, which needs the release frontend.                                                                           |
-| `users:getUserByUsername`                                            | Returns `stellarAddress` only when it is verified.                                                               | Profiles show no wallet for unverified authors.                                                                                                                                                       |
-| `articles:saveDraft` on a published article                          | Refused with the published-article lock (`articles:updateArticle` and `uploads:updateArticleCoverImage` too).    | Saving edits to a published article from `main`'s editor fails.                                                                                                                                       |
-| `tips:getArticleTips`, `getUserSentTips`, `getUserReceivedTips`      | Return at most 100 rows. `getArticleTips` is internal since #1021, so no client can call it.                     | No breakage found: `main`'s frontend does not call `getArticleTips`; the other two keep every field.                                                                                                  |
-| `articles:getArticleBySlug`, `highlightTips:getArticleStats` (#1021) | Tip amounts go to the article's writer only. Other callers get no `tipStats.total`, and null passage amounts.    | Readers see false figures: "Total tipped $0.00" in Article Stats and in the heatmap, "≈ $0.00" on every top passage with empty bars, and "N tips · $0.00" on notes. The writer sees the real figures. |
+| Function                                                        | Change                                                                                                           | Effect on `main`'s frontend                                                                                                 |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `users:updateProfile` with `stellarAddress`                     | Refused. A wallet is linked only through `walletLink:createWalletChallenge` and `verifyWalletChallenge`.         | Linking a wallet in settings fails. Removing a wallet still works.                                                          |
+| `tips:prepareArticleTip`, `highlightTips:prepareHighlightTip`   | Need a **verified** author wallet (`stellarAddressVerifiedAt` set). Wallets linked before #483 are not verified. | v1 tips fail with "Author has not verified a receiving wallet" until the author verifies, which needs the release frontend. |
+| `users:getUserByUsername`                                       | Returns `stellarAddress` only when it is verified.                                                               | Profiles show no wallet for unverified authors.                                                                             |
+| `articles:saveDraft` on a published article                     | Refused with the published-article lock (`articles:updateArticle` and `uploads:updateArticleCoverImage` too).    | Saving edits to a published article from `main`'s editor fails.                                                             |
+| `tips:getArticleTips`, `getUserSentTips`, `getUserReceivedTips` | Return at most 100 rows, and the public list returns a reduced set of fields.                                    | No breakage found: `main`'s frontend does not call `getArticleTips`; the other two keep every field.                        |
 
 Consequence: deploy the release frontend (stage 2) right after the release
 backend (stage 1). Keep the gap to minutes, and do not leave `main`'s frontend
@@ -391,14 +391,6 @@ promote before the backend push starts.
 The backend is not changed to accept unverified wallets during this gap. That
 would undo the wallet ownership check, and it would stay in effect until v2 is
 switched on, not only for the gap.
-
-For the #1021 row the order is the other way round: deploy the frontend that
-contains #1021 first, then push the backend functions. That frontend shows the
-amounts an earlier backend still sends (as before) and the reduced figures
-once the new functions are live; it is tested against both shapes
-(`scripts/article-content/old-backend-shapes.test.tsx`). The earlier frontend
-against the new functions shows readers the false "$0.00" figures in the
-table.
 
 After stage 2, `main`'s frontend is not a rollback target (section 6). It
 stays relevant only in browsers that still have the previous site open: their
@@ -604,59 +596,28 @@ backend from stage 1.
 
 #### 5.0.2 Backend push procedure
 
-The live deployment's type (development or production) and the operator's
-credential for it are an owner decision (section 1.6, item 1). The procedure
-below is the same for both types. It uses a deploy key because only
-`convex deploy` has a `--dry-run`, and the dry run prints the target before
-anything is pushed.
+Use the development deploy key and shell approval in section 5.0.3
+from the clean checkout of the tagged release. Check the Convex types
+and the target before the push:
 
-1. Get a deploy key for the live deployment itself:
-   - production-type deployment: a production deploy key (dashboard,
-     **Settings → Deploy keys**). The window tool refuses it (section 1.6,
-     item 1);
-   - development-type deployment: a development deploy key for that
-     deployment (dashboard, **Settings → Deploy keys**, or, with a Convex
-     login that has access to the deployment,
-     `npx convex deployment token create <key name> --deployment upbeat-mockingbird-579`,
-     which prints the key).
-2. In a clean checkout of the tagged release commit, after
-   `bun install --frozen-lockfile`, put the key in the environment without
-   writing it to the shell history, and clear any other target:
+```bash
+bun run typecheck
+bun scripts/live-window.ts run deploy-dry-run
+```
 
-   ```bash
-   unset CONVEX_DEPLOYMENT CONVEX_SELF_HOSTED_URL CONVEX_SELF_HOSTED_ADMIN_KEY
-   read -rs CONVEX_DEPLOY_KEY && export CONVEX_DEPLOY_KEY
-   npx tsc -p convex/tsconfig.json --noEmit
-   bunx convex deploy --dry-run
-   ```
-
-   The `tsc` command must exit 0 before the dry run.
-
-3. Read the dry-run output. It starts with `Deploying code to deployment:`,
-   then a line with the deployment type and name, then the deployment URL.
-   Continue only if the URL is
-   `https://upbeat-mockingbird-579.convex.cloud`. If it names any other
-   deployment, stop and get the right key. For the release commit the dry run
-   also lists new indexes, ends with `Would have deployed Convex functions`
-   and prints `Change the server's version for Node.js actions:`; that line
-   is expected. The dry run output is the final check that the functions
-   build for the target: the dry run type-checks the functions with
-   `convex/tsconfig.json` and, on an error, prints the file, line and error
-   (for example `convex/earningsTotalsBackfill.ts:67:24 - error TS2550`),
-   then the line ``TypeScript typecheck via `tsc` failed.``, and exits 1
-   with nothing pushed. Do not push with `--typecheck=disable`.
-4. Push with the same shell: `bunx convex deploy`.
-
-Do not push with only a CLI login and `CONVEX_DEPLOYMENT` set:
-`convex deploy` then targets the project's **production** deployment, which
-may not be the live deployment. `convex dev --once` pushes to the deployment
-in `CONVEX_DEPLOYMENT` but has no dry run.
+Continue when both exit 0 and the dry-run summary marks the approved
+deployment as `dry-run-verified`. Push through
+`bun scripts/live-window.ts run deploy`. The wrapper runs and verifies
+its own dry run before it starts the push. Resolve any refused
+confirmation through the maintenance-window procedure below.
 
 Once the `live` contract set is configured (stage 3), push backend code only
 while the indexer is caught up and no tab settlement is in flight:
 `/ops/chain` shows a `lastRunAt` within the last 2 minutes and `lagLedgers`
 under 720, and no `tabSettlements` row has status `PREPARED` or `SUBMITTED`.
-Push between two settler runs (every 10 minutes). A settlement that the
+A settler run starts 15 seconds after an accepted tab tip and every minute, so
+hold settlement for the push (`TAB_SETTLE_AFTER_ACCEPT_MS=off`) or push while no
+settlement is open. A settlement that the
 earlier code records just before the push is not held back from the reader's
 free balance until its `TabSettled` event is indexed. At stage 1 no tab exists
 yet, so the condition holds.
@@ -733,27 +694,114 @@ development deploy key for that deployment. Mainnet is refused as always.
    `~/.quilltip/live-window.log` (`QUILLTIP_LIVE_WINDOW_LOG` to change it; it
    must be outside the repository). The log holds no key or secret.
 
-   | Runbook command                                      | Window operation                                                                                |
-   | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-   | `convex deploy --dry-run`                            | `deploy-dry-run`                                                                                |
-   | `convex deploy`                                      | `deploy` (runs the dry run first; pushes only if it names the approved deployment and no other) |
-   | `convex export --include-file-storage --path <file>` | `export <file>.zip` (outside the repository, new file)                                          |
-   | `convex import --replace-all -y <file>`              | `import <file>.zip` (section 6.2 only; needs the restore binding below)                         |
-   | `convex env set <NAME> <value>`                      | `env-set <NAME> <value>` (non-secret variables of section 3.1; values checked)                  |
-   | `convex env remove <NAME>`                           | `env-remove <NAME>` (contract IDs, `INDEXER_START_LEDGER`)                                      |
-   | `convex run <function> '<json>'`                     | `convex-run <function> '<json>'` (functions named in this runbook, with their argument names)   |
-   | Dashboard pause or resume (section 6.2)              | `pause`, `resume` (recorded only; do it in the dashboard)                                       |
+   For export, give the archive path as the positional argument. For function
+   results with continuations or reconciliation data, set `QUILLTIP_LIVE_OUTPUT`
+   to a new file. The same variable can retain detailed results for other function
+   calls, such as configuration reads and backfill progress. Use an absolute path
+   outside all Git checkouts and bare repositories, with no symlinks and a
+   directory you own with mode `0700`. The tools check for Git ancestors and
+   ask system Git to classify the directory. Git's canonical no-repository
+   response passes this check. Other probe errors refuse the operation.
+   `GIT_UNAVAILABLE` means the ancestor check ran on its own.
+
+   Both tools use system Python 3 to validate the staged file and directory
+   identities. The terminal's `private-output-staged` digest record describes
+   the staged bytes. The exclusive hard link publishes the final file with
+   mode `0600`. The finished operation summary with an `artifact` field is
+   the publication receipt. The run log records the resulting file metadata
+   and deployment verification. An environment setting shows its name,
+   value class and length.
+
+   SIGINT and SIGTERM before the link stop the active child, remove staging,
+   and report `OPERATOR_INTERRUPTED`. The link commits publication. A
+   signal after it succeeds is deferred through cleanup and the run reports
+   ordinary success. A terminal write failure reports
+   `OPERATOR_OUTPUT_FAILED` on the remaining open stream. If it happens
+   before publication, cleanup removes staging and the final name stays
+   absent.
+
+   A killed run or failed cleanup can leave staging in the destination
+   parent. The check counts directories you own named
+   `.quilltip-output-` followed by exactly 32 lowercase hexadecimal digits.
+   Confirm the prior run has stopped and identify its directory by checking
+   its name, owner and creation time in that parent before removing it.
+   Retry only after the reported staging count is clear.
+
+   These rules prevent accidental disclosure through terminal output, logs,
+   errors, and shared or checkout destinations. They also protect against
+   mistaking a partial result for a completed file. Processes running as the
+   operator already have access to owner-only files and credentials. The
+   wrappers trust those processes to leave the operator's private files alone.
+
+   The Convex child runs with stdin closed. Deploys that require confirmation
+   for large-index deletion, large-index backfill, or discarding staged schema
+   validation exit before the push starts. The summary shows
+   `CONFIRMATION_REQUIRED` and the kind of confirmation. The wrapper has no
+   confirmation override.
+
+   Child commands have a four-hour limit and report `CHILD_TIMEOUT` if it
+   expires. The server can have accepted work from any mutating command before
+   the local process exited. Check the deployment state before retrying.
+
+   | Runbook command                         | Window operation                                                                                |
+   | --------------------------------------- | ----------------------------------------------------------------------------------------------- |
+   | Verify a deployment without pushing     | `deploy-dry-run`                                                                                |
+   | Push approved backend code              | `deploy` (runs the dry run first; pushes only if it names the approved deployment and no other) |
+   | Export a snapshot with file storage     | `export <file>.zip` (outside the repository, new file)                                          |
+   | Replace all tables from a snapshot      | `import <file>.zip` (section 6.2 only; needs the restore binding below)                         |
+   | `convex env set <NAME> <value>`         | `env-set <NAME> <value>` (non-secret variables of section 3.1; values checked)                  |
+   | `convex env remove <NAME>`              | `env-remove <NAME>` (contract IDs, `INDEXER_START_LEDGER`)                                      |
+   | `convex run <function> '<json>'`        | `convex-run <function> '<json>'` (functions named in this runbook, with their argument names)   |
+   | Dashboard pause or resume (section 6.2) | `pause`, `resume` (recorded only; do it in the dashboard)                                       |
 
    `export` prints the SHA-256 of the file it wrote and logs it.
 
    **Restore binding.** A section 6.2 import also needs
-   `QUILLTIP_LIVE_WINDOW_RESTORE=<deployment>@sha256:<64 hex digits>` for the
-   reviewed restore file. The restore file is rebuilt from the stage 0
-   snapshot and the second export, so its digest differs from both: take it
-   from the reviewed file (`shasum -a 256 <restore-file>.zip`), not from an
-   export line in the log. The tool refuses another file, another deployment
-   or a malformed value. It copies the file to a private directory, checks the
-   copy's digest again, imports the copy, and logs the digest.
+   `QUILLTIP_LIVE_WINDOW_RESTORE=<deployment>@sha256:<64 hex digits>[@legacy:<table.field=count,...>]`
+   for the reviewed restore file. Take its digest from the rebuilt archive
+   with `shasum -a 256 <restore-file>.zip`. The digest belongs to the restore
+   assembled from the stage 0 snapshot and second export.
+
+   Before pausing the deployment, confirm the source backend has both field
+   audits and the revised copy-audit handler that counts verified email on
+   every provider. Then follow the
+   [approved read setup](chain-runbook.md#read-only-operations-on-the-live-deployment)
+   in a clean release checkout with no window approval in that shell. Run the
+   count-only audits with the key and read approval scoped to each command:
+
+   ```bash
+   unset LIVE_READ_KEY
+   read -rs LIVE_READ_KEY
+   CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+     bun scripts/live-read.ts run userFieldLimits:countUserFieldsOverLimit
+   CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+     bun scripts/live-read.ts run userFieldLimits:countUserCopiesOverLimit
+   unset LIVE_READ_KEY
+   ```
+
+   Review which source rows went into the rebuilt archive. Copy the
+   reviewed exception counts into the restore binding in your shell.
+   Keep the binding and counts out of dotenv files. Each approved count
+   must equal the archive count for that field. Omit a field to approve zero. Include both
+   `authAccounts.providerAccountId` and `authAccounts.emailKey` when both
+   are over the limit. The stored key must be the fold of that account's
+   identifier. Shape rules apply to every row regardless of its counts.
+
+   The wrapper copies the archive to a private directory and checks the
+   copy's digest before scanning its document streams. Include both
+   `users/documents.jsonl` and `authAccounts/documents.jsonl`. A zero-byte
+   canonical member declares an intentionally empty table. Alternate, nested,
+   differently cased and duplicate identity streams are refused. The scanner accepts
+   a single-disk ZIP or ZIP64 archive up to 2 GiB with at most 16,384 members
+   and 8 MiB of central directory metadata. Expanded member declarations
+   are limited to 4 GiB. Document scanning is limited to 512 MiB, 2 million
+   rows, 8 MiB per line and ten minutes. The scanner uses system Python 3.9
+   or later.
+
+   The wrapper reports audited field names and counts, then rereads the
+   live approval and checks the clock immediately before import. An expired
+   window, malformed stream or count mismatch refuses the import. The
+   logs also record the approved digest and the import result.
 
 4. Clear it at the end of the window, and check that the tool now refuses:
 
@@ -800,8 +848,8 @@ and set it again for the next Convex step. Maintenance functions that call
 2. Tag the release commit: `git tag payments-v2-cutover.1 <sha>` and push the
    tag.
 3. Take the live deployment snapshot with file storage, outside the
-   repository: `bunx convex export --include-file-storage --path <file>.zip`
-   (section 5.0.2 for the credential), or a dashboard backup. Record the
+   repository: `bun scripts/live-window.ts run export /absolute/private/path/snapshot.zip`
+   under the window approval, or a dashboard backup. Record the
    live deployment's environment variable names and values in a password
    store outside the repository: a snapshot does not contain them. Record the latest testnet
    ledger just before you start the export (RPC `getLatestLedger`); a restore
@@ -848,10 +896,7 @@ the snapshot file opens (`unzip -l <file>.zip` lists one folder per table and
      deployment's own storage are allowed. A photo on any other host,
      listed stock image hosts included, shows the account's initials.
 
-   It returns no address, article text, title, author, name or ID. If it
-   prints "A page was not read in full, so the count stops without a
-   result." instead, it gave no result, as for the user text counts: treat
-   it as not zero and report it. The
+   It returns no address, article text, title, author, name or ID. The
    function exists only in the release code, so it runs after the push and
    before the merge in step 5.
    - `storageOrigin` must equal the origin of the site's
@@ -886,8 +931,19 @@ the snapshot file opens (`unzip -l <file>.zip` lists one folder per table and
    `main` on merge, so the site follows within minutes. Never merge before
    the push: the release frontend fails against `main`'s backend
    (section 2.4).
-6. No step: the v1 maintenance jobs are retired (#818; section 1.6,
-   item 2).
+6. Run the v1 maintenance jobs as dry runs (section 1.6, item 2):
+
+   ```bash
+   bunx convex run legacyTipCleanup:run '{"table":"tips"}'
+   bunx convex run legacyTipCleanup:run '{"table":"highlightTips"}'
+   bunx convex run authorEarningsBackfill:run '{"dryRun":true}'
+   ```
+
+   `legacyTipCleanup:run` exists only in the release code, so it runs after
+   the push. Both are dry runs with these arguments. Record the output.
+   Apply them (`"apply": true` for `legacyTipCleanup:run`, page by page with
+   `cursor`; `"dryRun": false` for `authorEarningsBackfill:run`) only if the
+   operator decides to, before stage 4.
 
 **Check:**
 
@@ -895,10 +951,11 @@ the snapshot file opens (`unzip -l <file>.zip` lists one folder per table and
 - Convex dashboard, **Functions**: `chain/indexer:pollEvents`,
   `tabSettler:settleDue` and `tipEarnings:syncV2TipEarnings` exist. Their
   cron logs show that they return without work (no contract configured).
-  Without v2 settings the five v2 crons make no RPC call and write no row
+  Without v2 settings the six v2 crons make no RPC call and write no row
   (`scripts/chain/crons-unconfigured.test.ts`). Together they add about
-  3,800 short function calls a day (indexer and earnings sync every minute,
-  recheck every 2 minutes, settler every 10 minutes, config refresh hourly).
+  5,200 short function calls a day (indexer, earnings sync and settler every
+  minute, recheck every 2 minutes, the Tab state's age check every 15
+  minutes, config refresh hourly).
 - A release-only public query answers:
   `bunx convex run chain/config:getChainConfig` returns `"v2Enabled": false`
   and no contract IDs. (`/api/health` ships with the release frontend, so it is checked in
@@ -1076,7 +1133,7 @@ payments off if needed (section 6).
   of section 7.1 (section 7.3).
 
   `"busy"` or `"pending"` proves nothing: run it again after the open
-  settlement resolves (within 10 minutes). Stop on `"failed"`, `"expired"`,
+  settlement resolves (within about 6 minutes). Stop on `"failed"`, `"expired"`,
   `"rejected"` above 0, `"status": "disabled"`, or an error. Record the time
   and the result of the healthy run. A missing or malformed settler secret
   fails the run with `TAB_SETTLER_UNAVAILABLE` before the settlement cycle
@@ -1234,7 +1291,11 @@ the net its receipt has been paid on chain. The rebuild writes only
 `authorEarnings` (`convex/earningsTotalsBackfill.ts`).
 
 Run this stage after the stage 5 drain, so that every v1 tip has its final
-state. Finish it before stage 6.
+state, and after any `authorEarningsBackfill:run` apply from stage 1, step 6
+has completed. Finish it before stage 6. The two jobs write different fields:
+`authorEarningsBackfill:run` rewrites the earlier cent totals, which the
+rebuild does not read, so the code itself does not need this order; it keeps
+both sets of figures from the same final rows.
 
 1. Dry run, page by page, with no writes:
 
@@ -1466,9 +1527,9 @@ an error may need a reload. Crons are skipped. Scheduled
 functions wait and run at resume. A maintenance page on the site alone is not
 enough: an open tab calls Convex directly.
 
-What still works while paused: `convex export`, `convex env set` and
-`env remove`, `convex import`, `convex deploy`, `convex data` (also for
-`_scheduled_functions`), and **Cancel all** in the Schedules view.
+The guarded snapshot export, environment changes, import and backend push
+still work while paused. The dashboard **Data** view and **Cancel all** in
+Schedules also remain available.
 
 **Check:** a query from outside is refused:
 
@@ -1482,7 +1543,7 @@ The answer contains `Cannot run functions while this deployment is paused.`
 #### Step 2. Second export
 
 ```bash
-bunx convex export --include-file-storage --path <after-incident>.zip
+bun scripts/live-window.ts run export /absolute/private/path/after-incident.zip
 ```
 
 Keep it beside the stage 0 snapshot, outside the repository. It is the only
@@ -1538,11 +1599,14 @@ Rules for conflicts:
   `documents.jsonl` (and `generated_schema.jsonl`), `_storage` with its files,
   and `_tables`.
 
-Earnings are not rebuilt from the rows; the v1 earnings backfill is retired
-(#818). So:
+Earnings are not rebuilt from the rows. `authorEarningsBackfill:run`
+recomputes only the cent totals, and only from `CONFIRMED` verified tips: it
+leaves out settled tab tips and credited `MISMATCH` tips, and it does not
+touch the base-unit fields. Applied after stage 6, it lowers the totals of
+writers with such tips. So:
 
 - If `authorEarnings` is not damaged and no credited payment row is left out,
-  keep the second export's rows.
+  keep the second export's rows. Do not apply `authorEarningsBackfill:run`.
 - Otherwise correct the affected writers' rows by hand from their payment
   rows, and record each correction. A rebuild of the writer totals that
   covers v2 tips is tracked in #552. From the restored rows, per writer:
@@ -1564,7 +1628,9 @@ Earnings are not rebuilt from the rows; the v1 earnings backfill is retired
   them for every row with `earningsTotalsBackfill:reset` and the rebuild.
   The rebuild takes the wallet part of a writer's figures from
   `earnedBaseUnits` (less the `earnedNet` of the writer's tab pairs), so it
-  runs after the corrections above.
+  runs after the corrections above. It does not read the cent totals that
+  `authorEarningsBackfill:run` writes; run it after that job anyway, as in
+  stage 5A, so that both come from the same final rows.
 
 If `chainEvents` or `chainCursor` was damaged, leave both out and rebuild
 them with a replay in step 6. The replay applies every event again, and each
@@ -1581,16 +1647,24 @@ Do not go back to `main`'s code: its schema has no place for v2 rows
 
 #### Step 5. Import (still paused)
 
+With the deployment still paused, review the rebuilt archive and reconcile
+the [approved read counts](#503-live-window-approval) to the rows it contains.
+Compute the SHA-256 from that archive. Set the restore binding in your shell
+under the active window approval. Include the optional
+`@legacy:table.field=count,...` suffix only with the approved per-field
+counts. The scan must equal the approval exactly.
+
 ```bash
-bunx convex env set CHAIN_V1_PREPARES_ENABLED false
-bunx convex env set CHAIN_V2_ENABLED false
-bunx convex import --replace-all -y <restore-file>.zip
+export QUILLTIP_LIVE_WINDOW_RESTORE='<deployment>@sha256:<reviewed 64 hex digits>'
+bun scripts/live-window.ts run env-set CHAIN_V1_PREPARES_ENABLED false
+bun scripts/live-window.ts run env-set CHAIN_V2_ENABLED false
+bun scripts/live-window.ts run import /absolute/private/path/restore-file.zip
 ```
 
-`--replace-all` replaces every table in the file and clears tables in the
-schema that the file leaves out. Document IDs, creation times and files come
-back as written in the file. Push code now only if it changes
-(`bunx convex deploy --dry-run`, confirm, deploy).
+The import replaces every table in the file and clears tables in the
+schema that the file leaves out. Document IDs, creation times and files
+come back as written in the file. If the release code changes, use the
+[guarded push procedure](#502-backend-push-procedure).
 
 Before resuming, review the `pending` entries in the dashboard **Schedules**
 view and cancel those that must not run on the restored data. **Cancel all**
@@ -1599,22 +1673,26 @@ is untested. The crons repeat their periodic work after resume.
 
 #### Step 6. Resume with payments frozen
 
-Resume the deployment (dashboard, or `POST <deployment URL>/api/v1/unpause_deployment`).
-Reading, writing and publishing work again; payments stay off. Then rebuild:
+Record the resume with `bun scripts/live-window.ts run resume`. The wrapper
+records the step only, so resume the deployment in the Convex dashboard.
+Reading, writing and publishing work again while payments stay off. Rebuild
+under the active [window approval](#503-live-window-approval):
 
 ```bash
-bunx convex run chain/config:refreshChainConfig
-bunx convex run chain/backfill:setContractVersionV1 '{"table":"tips","apply":true}'
+bun scripts/live-window.ts run convex-run chain/config:refreshChainConfig
+QUILLTIP_LIVE_OUTPUT=/absolute/private/restore-tip-backfill-0001.json \
+  bun scripts/live-window.ts run convex-run chain/backfill:setContractVersionV1 '{"table":"tips","apply":true}'
 ```
 
 Run the contract version backfill for `highlightTips` and `articleNFTs` too,
-page by page as in stage 4. With `chainEvents` and `chainCursor` from the
-second export, the indexer continues from its cursor and reads the events
-that reached the chain while the deployment was paused. Only if step 4 left
-them out, rebuild them:
+page by page as in stage 4. Read each page's continuation from its private
+result and give the next page a new private destination. With `chainEvents`
+and `chainCursor` from the second export, the indexer continues from its
+cursor and reads the events that reached the chain while the deployment was
+paused. Only if step 4 left them out, rebuild them:
 
 ```bash
-bunx convex run chain/indexer:replayFrom '{"fromLedger": <INDEXER_START_LEDGER>}'
+bun scripts/live-window.ts run convex-run chain/indexer:replayFrom '{"fromLedger": <INDEXER_START_LEDGER>}'
 ```
 
 The replay links each event to the restored rows.
@@ -1629,7 +1707,8 @@ behind retention"). Keep the file outside the repository. Send it in pages
 of 100 events (`.[100:200]` for the second page, and so on):
 
 ```bash
-bun scripts/live-window.ts run convex-run chain/indexer:ingestBackfill "$(jq -c '{events: .[0:100]}' <events>.json)"
+QUILLTIP_LIVE_OUTPUT=/absolute/private/backfill-0001.json \
+  bun scripts/live-window.ts run convex-run chain/indexer:ingestBackfill "$(jq -c '{events: .[0:100]}' <events>.json)"
 ```
 
 Stored events are skipped, so a page sent twice changes nothing. If the
@@ -1717,7 +1796,7 @@ record the transaction hash and confirm the record in Convex and the event in
 | Batch tip             | One `chainSubmissions` row, several tip rows sharing the transaction hash                     |
 | Open tab and deposit  | `tabAccounts.status` is `OPEN`, balance matches the deposit                                   |
 | Tab tip               | `tabReceipts` row accepted, no wallet prompt                                                  |
-| Settlement            | Within 10 minutes of the receipt becoming due, a `tabSettlements` row with a transaction hash |
+| Settlement            | Usually within a minute of the tip, 10 minutes at most: a `tabSettlements` row with a tx hash |
 | Writer claim          | `authorEarnings.collectedBaseUnits` grows by the claimed amount                               |
 | Withdraw start        | `tabAccounts.status` is `CLOSING`                                                             |
 | NFT mint and transfer | `articleNFTs` row `contractVersion: 'v2'` with `ownerAddress`; an `nftTransfers` row          |
@@ -1759,8 +1838,9 @@ stay at the front. If `checked` equals the limit, run again with
 
 ### 7.3 Settler run
 
-After the tab tip in 7.1, the next `settle due tab vouchers` run (every 10
-minutes) submits a settlement. Check the Convex logs for the cron: no
+After the tab tip in 7.1, a settler run submits a settlement: the run that
+starts 15 seconds after the tip, or the next `settle due tab vouchers` cron
+run (every minute). Check the Convex logs for the cron: no
 `TAB_SETTLER_UNAVAILABLE`, `TAB_SETTLER_RUN_FAILED`, `TAB_SETTLER_REJECTED` or
 `TAB_SETTLER_BALANCE_LOW`.
 The settler account holds more than 50 testnet XLM.
@@ -1815,12 +1895,7 @@ passing `bun run check` and the Playwright fixture suites.
   profile NFT tab through `nfts:getNFTsByOwnerPaginated` and
   `nfts:getUserMintedNFTsPaginated`, and the "v1 record" line of the NFT
   section through `nfts:getNFTByArticle` (read only while v2 is on). They
-  stay; only unused ones are removed. Since #1021 these public reads give tip
-  amounts only to the tipper or the writer: `highlightTips:getArticleStats`
-  sends counts to everyone else, `nfts:getNFTByArticle` sends no total, and
-  `tips:getArticleTips` is internal
-  ([06-app-integration.md](../architecture/v2/06-app-integration.md), "Who
-  reads tip amounts").
+  stay; only unused ones are removed.
 - **Vercel variables.** The release site does not read
   `NEXT_PUBLIC_TIPPING_CONTRACT_ID`, `NEXT_PUBLIC_PLATFORM_ADDRESS`,
   `NEXT_PUBLIC_NFT_CONTRACT_ID` or `NEXT_PUBLIC_NFT_METADATA_URL`. Hand-off
@@ -1861,19 +1936,33 @@ the variables are gone.
 | Live deployment snapshot             | Weekly, and before the v1 backend removal PR is deployed                                       | Convex dashboard snapshot export                                                                                                                                                                                              |
 | Testnet reset check                  | After every announced testnet reset                                                            | [Chain runbook, testnet reset](chain-runbook.md#testnet-reset)                                                                                                                                                                |
 | v1 backend removal PR                | After the release site is live and the stage 5 drain is complete                               | Section 8                                                                                                                                                                                                                     |
-| Writers' lifetime totals             | After a restore or an `earningsTotalsBackfill:reset`, and when `progress.failed` lists a row   | `npx bun@1.4.4 scripts/live-read.ts run earningsTotalsBackfill:progress`; `retryFailed` for a failed row is a window operation (stage 5A)                                                                                     |
+| Writers' lifetime totals             | After a restore or an `earningsTotalsBackfill:reset`, and when `progress.failed` lists a row   | `QUILLTIP_LIVE_OUTPUT=/absolute/private/progress.json npx bun@1.4.4 scripts/live-read.ts run earningsTotalsBackfill:progress`; `retryFailed` for a failed row is a window operation (stage 5A)                                |
 
 **Tab reconciliation on the live deployment.** Run the daily dry run with the
 read-only tool
 ([chain runbook, read-only operations](chain-runbook.md#read-only-operations-on-the-live-deployment)):
 
 ```bash
+QUILLTIP_LIVE_OUTPUT=/absolute/private/reconcile-0001.json \
 npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…"}'
 ```
 
 It needs `QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579`
 and a development deploy key for the live deployment, both given on the
-command line of the run (never exported or in a file), and it
-refuses any argument other than `reader`, so it cannot apply. An apply is a
-window operation: a new window approval (section 5.0.3), then
-`bun scripts/live-window.ts run convex-run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"<ticket or reason>"}'`.
+command line of the run (never exported or in a file). It accepts only
+`reader` and, for a read that answered `continuing`, the `resume` value of
+that answer, so it cannot apply. An apply is a window operation: a new
+window approval (section 5.0.3), then
+`QUILLTIP_LIVE_OUTPUT=/absolute/private/reconcile-apply.json bun scripts/live-window.ts run convex-run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'`.
+The private file contains stdout from the first call. The apply goes on by
+itself through the scheduler until the read is done, so a `continuing` answer
+is expected: do not run the step again. Keep the window open until the
+result shows. That is the answer itself when it is not
+`continuing`, else the `tabReconcile.run result` line in the function logs.
+Before closing the window, check the scheduled functions and cancel a
+pending `runApply` you do not mean to leave running. The chain is bounded by
+count, not time, and the write happens in its last invocation, which
+re-checks everything
+([chain runbook](chain-runbook.md#stale-settlement-reserves), step 3). The
+dry run's resume value is one command-line argument, so on Linux it stops
+at about 450 vouchers (128 KB); the tool has no file or standard-input form.

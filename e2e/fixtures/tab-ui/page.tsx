@@ -14,7 +14,6 @@ import { CompactEarningsFigures } from '../../../components/dashboard/CompactEar
 import { TabHome } from '../../../components/tab/TabHome'
 import { TabTipAction } from '../../../components/tab/TabTipAction'
 import { WalletActivityView } from '../../../components/dashboard/WalletActivityView'
-import { ActivityBoundary } from '../../../components/account/ActivityBoundary'
 import { useTabServices } from '../../../hooks/tab/TabServicesContext'
 import type { TipActivityItem } from '../../../lib/account/tipActivity'
 import type { MyTabTips } from '../../../lib/tab-ui/types'
@@ -42,12 +41,7 @@ function walletItems(tips: MyTabTips['tips']): TipActivityItem[] {
     amountCents: Math.round((Number(tip.amount) / 10_000_000) * 12),
     counterpart: tip.authorName ?? 'Ada Lovelace',
     articleTitle: tip.articleTitle ?? 'Untitled',
-    // Published articles: a missing slug or username stands for one that
-    // is not, which the history marks "No longer published" (#707).
-    articleHref:
-      tip.articleSlug && tip.authorUsername
-        ? `/${tip.authorUsername}/${tip.articleSlug}`
-        : null,
+    articleHref: null,
     stellarNetwork: 'TESTNET',
     stellarAmountXlm: (Number(tip.amount) / 10_000_000).toString(),
     contractVersion: 'v2',
@@ -63,12 +57,7 @@ function WalletFixture() {
       activity={
         tips === undefined
           ? { status: 'loading' }
-          : {
-              status: 'ready',
-              items: walletItems(tips?.tips ?? []),
-              // A reader's own tab tips: no received read, so no limit.
-              receivedAtLimit: { articles: false, passages: false },
-            }
+          : { status: 'ready', items: walletItems(tips?.tips ?? []) }
       }
       tab={tab}
     />
@@ -108,10 +97,7 @@ function Fixture() {
             </div>
           ) : view === 'wallet' ? (
             <div className="tab-ui" style={{ paddingTop: 24 }}>
-              {/* The wallet page's "Tip history" section, as the app has it. */}
-              <ActivityBoundary resetKey="fixture">
-                <WalletFixture />
-              </ActivityBoundary>
+              <WalletFixture />
             </div>
           ) : view === 'stats' && scenario?.stats ? (
             <div className="tab-ui" style={{ paddingTop: 24 }}>

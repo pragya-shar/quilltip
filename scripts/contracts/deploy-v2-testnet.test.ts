@@ -9,8 +9,8 @@
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
-import { Keypair } from '@stellar/stellar-sdk'
-import { describe, expect, it, vi } from 'vitest'
+import { Keypair, xdr } from '@stellar/stellar-sdk'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NetworkGuardError } from '../lib/network-guard'
 import {
@@ -25,8 +25,11 @@ import {
   cliCommand,
   confirmNetwork,
   resolveDeployNetwork,
+  rpc,
+  transactionRecord,
   type DeployNetwork,
 } from './deploy-v2/network'
+import { RESULT_XDR, resultXdrOf } from './token-tab/fixtures'
 import { canonical, deploySalt } from './deploy-v2/steps'
 import type { DeployState } from './deploy-v2/state'
 import { main, parseArgs } from './deploy-v2-testnet'
@@ -34,6 +37,7 @@ import {
   CONVEX_ENV_NAMES,
   INTEGRATION_CONVEX_DEPLOYMENT,
   convexCliEnv,
+  convexDeploymentForSet,
   stepConvexEnv,
 } from './deploy-v2/convex-env'
 import * as keys from './deploy-v2/keys'
@@ -301,6 +305,274 @@ describe('the RPC passphrase check before each submission', () => {
   })
 })
 
+describe('a JSON-RPC reply', () => {
+  const net: DeployNetwork = {
+    network: 'TESTNET',
+    passphrase: TESTNET_PASSPHRASE,
+    rpcUrl: 'https://rpc.example.test',
+    explorer: null,
+  }
+  /** A server whose body is a good result, under any HTTP status. */
+  const answering = (status: number) => async () =>
+    new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { sequence: 7, passphrase: TESTNET_PASSPHRASE },
+      }),
+      { status }
+    )
+
+  it('is read when the HTTP status is 2xx', async () => {
+    for (const status of [200, 202]) {
+      expect(
+        await rpc(net, 'getLatestLedger', {}, answering(status))
+      ).toMatchObject({ sequence: 7 })
+    }
+  })
+
+  it('is refused under any other HTTP status, with a good result in the body', async () => {
+    for (const status of [302, 400, 404, 429, 500, 503]) {
+      await expect(
+        rpc(net, 'getLatestLedger', {}, answering(status)),
+        String(status)
+      ).rejects.toThrow(`getLatestLedger: http ${status}`)
+      await expect(confirmNetwork(net, answering(status))).rejects.toThrow(
+        `getNetwork: http ${status}`
+      )
+    }
+  })
+})
+
+describe('a failed JSON-RPC read', () => {
+  const net: DeployNetwork = {
+    network: 'TESTNET',
+    passphrase: TESTNET_PASSPHRASE,
+    rpcUrl: 'https://RPC.example.test/?key=MARKER',
+    explorer: null,
+  }
+  const normalized = 'https://rpc.example.test:443/?key=MARKER'
+  const body = (value: unknown) => async () =>
+    new Response(typeof value === 'string' ? value : JSON.stringify(value))
+
+  it('is the method and a fixed category, never the text of the client or the server', async () => {
+    const cases: Array<[() => Promise<Response>, string]> = [
+      ...[net.rpcUrl, normalized].map(
+        (url) =>
+          [
+            async () => {
+              throw new TypeError(`fetch failed for ${url}`)
+            },
+            'transport',
+          ] as [() => Promise<Response>, string]
+      ),
+      [body(`<html>${normalized}</html>`), 'malformed'],
+      [body({ jsonrpc: '2.0', id: 1 }), 'malformed'],
+      [body({ result: null }), 'malformed'],
+      [body('null'), 'malformed'],
+      [
+        body({ error: { code: -32600, message: `bad ${normalized}` } }),
+        'rpc error -32600',
+      ],
+      // Only a code that JSON-RPC reserves is shown.
+      ...[-32768, -32000].map(
+        (code) =>
+          [body({ error: { code } }), `rpc error ${code}`] as [
+            () => Promise<Response>,
+            string,
+          ]
+      ),
+      ...[normalized, -32769, -31999, 0, 647281, -32600.5, '-32600', null].map(
+        (code) =>
+          [body({ error: { code, message: 'bad' } }), 'rpc error'] as [
+            () => Promise<Response>,
+            string,
+          ]
+      ),
+    ]
+    for (const [fetcher, category] of cases) {
+      const error = await rpc(net, 'getHealth', {}, fetcher).catch(
+        (e: unknown) => e
+      )
+      expect(String(error)).toBe(`RpcError: getHealth: ${category}`)
+      expect((error as Error).cause).toBeUndefined()
+    }
+  })
+
+  it('names no server text or URL when the passphrase is wrong', async () => {
+    for (const passphrase of [MAINNET_PASSPHRASE, normalized, 7]) {
+      const error = await confirmNetwork(
+        net,
+        body({ result: { passphrase } })
+      ).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(Error)
+      expect(String(error)).not.toMatch(/MARKER|example/i)
+    }
+  })
+
+  it('refuses a redirect that leads to a good reply', async () => {
+    /** Follows a 307 to a good reply, as fetch does unless told not to. */
+    const redirecting = async (_url: string, init: RequestInit) => {
+      if (init.redirect === 'error') throw new TypeError('redirected')
+      if (init.redirect === 'manual') return new Response(null, { status: 307 })
+      return new Response(JSON.stringify({ result: { sequence: 7 } }))
+    }
+    await expect(rpc(net, 'getLatestLedger', {}, redirecting)).rejects.toThrow(
+      /^getLatestLedger: (transport|http 307)$/
+    )
+  })
+})
+
+describe('the receipt of a submitted transaction', () => {
+  const net: DeployNetwork = resolveDeployNetwork(TESTNET_ENV)
+  const HASH = 'ab'.repeat(32)
+  const resultXdr = RESULT_XDR
+  const good = () =>
+    new Response(
+      JSON.stringify({ result: { status: 'SUCCESS', ledger: 9, resultXdr } })
+    )
+  /** A failed status over a good body, a transport fault, a broken body. */
+  const refusals: Array<() => Response> = [
+    () => new Response(JSON.stringify({ result: {} }), { status: 503 }),
+    () => {
+      throw new TypeError('fetch failed')
+    },
+    () => new Response('<html>'),
+  ]
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  const settle = async (read: Promise<unknown>) => {
+    const outcome = read.catch((e: unknown) => e)
+    await vi.runAllTimersAsync()
+    return outcome
+  }
+
+  it('is polled on after a refused reply', async () => {
+    expect(
+      xdr.TransactionResult.fromXDR(resultXdr, 'base64').feeCharged
+    ).toBeTruthy()
+    const replies = [...refusals, good]
+    const fetch = vi.fn(async () => replies.shift()!())
+    vi.stubGlobal('fetch', fetch)
+    expect(await settle(transactionRecord(net, HASH))).toEqual({
+      hash: HASH,
+      ledger: 9,
+      feeCharged: '100',
+    })
+    expect(fetch).toHaveBeenCalledTimes(4)
+  })
+
+  /** A receipt with one field that is not what it must be. */
+  const malformed = [
+    ...[null, 0, -1, 1.5, 2 ** 32, '9', 'other', {}, undefined].map(
+      (ledger) => ({ ledger })
+    ),
+    ...[null, 7, '', 'not-XDR', 'AAAA', {}, undefined].map((resultXdr) => ({
+      resultXdr,
+    })),
+    { resultXdr: Buffer.alloc(20, 0xff).toString('base64') },
+    // The right bytes, but as a list and not as base64 text.
+    { resultXdr: [...Buffer.from(resultXdr, 'base64')] },
+    ...[null, 7, 'success', undefined].map((status) => ({ status })),
+  ].map(
+    (over) => () =>
+      new Response(
+        JSON.stringify({
+          result: { status: 'SUCCESS', ledger: 9, resultXdr, ...over },
+        })
+      )
+  )
+
+  const reply = (result: object) => () =>
+    new Response(JSON.stringify({ result }))
+  const success = { status: 'SUCCESS', ledger: 9, resultXdr }
+  const failure = { status: 'FAILED', ledger: 9, resultXdr: resultXdrOf(-1) }
+  /** A status that the result contradicts, or a failure that is malformed. */
+  const doubtful = [
+    ...[-1, -2, -16, -17].map((code) => ({
+      ...success,
+      resultXdr: resultXdrOf(code),
+    })),
+    { ...failure, resultXdr },
+    { ...failure, ledger: {} },
+    { ...failure, ledger: 0 },
+    { ...failure, resultXdr: 'not-XDR' },
+    { ...failure, resultXdr: undefined },
+    { status: 'FAILED' },
+  ].map(reply)
+
+  it('is polled on until its status and its result agree', async () => {
+    for (const first of doubtful) {
+      const replies = [first, good]
+      vi.stubGlobal('fetch', async () => replies.shift()!())
+      expect(await settle(transactionRecord(net, HASH))).toMatchObject({
+        ledger: 9,
+      })
+      expect(replies).toEqual([])
+    }
+  })
+
+  it('is a failure when the status and the result both say so', async () => {
+    for (const code of [-1, -2, -17]) {
+      const failed = reply({ ...failure, resultXdr: resultXdrOf(code) })
+      const fetch = vi.fn(async () => failed())
+      vi.stubGlobal('fetch', fetch)
+      expect(String(await settle(transactionRecord(net, HASH)))).toBe(
+        `TransactionError: Transaction ${HASH} failed`
+      )
+      expect(fetch).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('gives the decoder a result only as text', async () => {
+    const decode = vi.spyOn(xdr.TransactionResult, 'fromXDR')
+    try {
+      for (const value of [null, 7, true, {}, [resultXdr], undefined]) {
+        const replies = [reply({ ...success, resultXdr: value }), good]
+        vi.stubGlobal('fetch', async () => replies.shift()!())
+        await settle(transactionRecord(net, HASH))
+      }
+      expect(decode.mock.calls.map(([input]) => input)).toEqual(
+        Array(6).fill(resultXdr)
+      )
+    } finally {
+      decode.mockRestore()
+    }
+  })
+
+  it('is polled on after a receipt with a malformed field', async () => {
+    for (const reply of malformed) {
+      const replies = [reply, good]
+      const fetch = vi.fn(async () => replies.shift()!())
+      vi.stubGlobal('fetch', fetch)
+      expect(await settle(transactionRecord(net, HASH))).toEqual({
+        hash: HASH,
+        ledger: 9,
+        feeCharged: '100',
+      })
+      expect(fetch).toHaveBeenCalledTimes(2)
+    }
+  })
+
+  it('that never comes is reported as submitted with an unread outcome, and the hash', async () => {
+    const notFound = () =>
+      new Response(JSON.stringify({ result: { status: 'NOT_FOUND' } }))
+    for (const reply of [...refusals, ...malformed, ...doubtful, notFound]) {
+      const fetch = vi.fn(async () => reply())
+      vi.stubGlobal('fetch', fetch)
+      expect(String(await settle(transactionRecord(net, HASH)))).toBe(
+        `TransactionError: Transaction ${HASH} was submitted, but its outcome is unread: no receipt in 20 tries. Look it up by its hash before sending anything again.`
+      )
+      expect(fetch).toHaveBeenCalledTimes(20)
+    }
+  })
+})
+
 describe('the entry point', () => {
   const args = [
     '--set',
@@ -330,6 +602,18 @@ describe('the entry point', () => {
     ).toThrow(/--commit/)
     expect(() => parseArgs([...args, '--steps', 'deploy,launch'])).toThrow(
       /Unknown step/
+    )
+  })
+
+  it('takes the base branch from the set unless --base-ref is given', () => {
+    expect(parseArgs(args).baseRef).toBe('origin/overhaul/v2')
+    const v3 = ['--set', 'v3', ...args.slice(2)]
+    expect(parseArgs(v3)).toMatchObject({
+      set: 'v3',
+      baseRef: 'origin/overhaul/v3',
+    })
+    expect(parseArgs([...v3, '--base-ref', 'origin/main']).baseRef).toBe(
+      'origin/main'
     )
   })
 
@@ -448,7 +732,7 @@ describe('the evidence document', () => {
   })
 })
 
-describe('the integration Convex env step', () => {
+describe('the Convex env step', () => {
   const ctx = {
     net: resolveDeployNetwork(TESTNET_ENV),
     configDir: '/keys',
@@ -483,13 +767,29 @@ describe('the integration Convex env step', () => {
     ).toBe(`dev:${INTEGRATION_CONVEX_DEPLOYMENT}`)
   })
 
-  it('runs only for the integration set on testnet', async () => {
+  it('runs only on testnet, for a set with a Convex deployment', async () => {
     await expect(
       stepConvexEnv(ctx, { ...verified, set: 'live' }, () => {})
-    ).rejects.toThrow(/integration set on testnet/)
+    ).rejects.toThrow(/only on testnet, for the integration or v3 set/)
     await expect(
       stepConvexEnv(ctx, { ...verified, network: 'LOCAL' }, () => {})
-    ).rejects.toThrow(/integration set on testnet/)
+    ).rejects.toThrow(/only on testnet, for the integration or v3 set/)
+  })
+
+  it('targets the deployment of each set', async () => {
+    expect(convexDeploymentForSet('integration')).toBe(
+      INTEGRATION_CONVEX_DEPLOYMENT
+    )
+    expect(convexDeploymentForSet('v3')).toBe('tacit-salmon-216')
+    expect(convexDeploymentForSet('live')).toBeUndefined()
+    const run = vi.fn((_args: string[], _env: Record<string, unknown>) => ({
+      status: 0,
+      stdout: 'MAINNET',
+    }))
+    await expect(
+      stepConvexEnv(ctx, { ...verified, set: 'v3' }, () => {}, run)
+    ).rejects.toThrow(/tacit-salmon-216 does not report/)
+    expect(run.mock.calls[0]![1].CONVEX_DEPLOYMENT).toBe('dev:tacit-salmon-216')
   })
 
   it('sets nothing when the backend is not on testnet', async () => {

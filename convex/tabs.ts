@@ -7,7 +7,9 @@
  * (`convex/lib/chain/tabEventHandlers.ts`). Settlement is in the settler,
  * which reads `tabSettlement.selectCandidates`.
  */
+import { recordShareSource } from './lib/counts/shareSource'
 import { getAuthUserId } from '@convex-dev/auth/server'
+import { requireProtectedKey } from './lib/chain/keyProtection'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
@@ -19,22 +21,25 @@ import {
   type QueryCtx,
 } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
+import { requestSettlement } from './lib/chain/settleSchedule'
 import { isHexOfLength } from './lib/chain/ids'
 import {
   MAX_KEY_LIFETIME_LEDGERS,
   currentLedgerEstimate,
+  indexedLedger,
   TAB_UNACCEPTED_LOOKBACK_MS,
   TAB_UNACCEPTED_MAX_PAGES,
   TAB_UNACCEPTED_PAGE,
   expireUnacceptedTabTipsPage,
   unacceptedTabTipCutoff,
   insertTabAccount,
+  listedKeys,
   pairOutstanding,
   prepareTabTip,
+  requireFreshPrice,
   requireTabChain,
   reservedOf,
   readerSpendable,
-  sweepExpiredPairs,
   settlementVoucher,
   submitTabTip,
   tabAccountForReader,
@@ -44,6 +49,9 @@ import {
   voidEpochPairs,
 } from './lib/chain/tabLedger'
 import { requireTabReady } from './lib/chain/tabReadiness'
+import { tipRequestStates } from './lib/chain/tipRequestState'
+import { namedExtraContract } from './lib/chain/tokens'
+import { sweepEndedPairs } from './lib/chain/settlementStore'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 const receiptValidator = v.object({
@@ -104,16 +112,35 @@ export const prepareTip = mutation({
  * over the recomputed payload, re-checks I-22, countersigns, and stores the
  * receipt and the pair's latest voucher. Repeating an accepted submit returns
  * the same acceptance.
+ *
+ * `shareCode`: the share link the reader opened the article from, if any.
+ * Checked on the server and recorded only for another signed-in person's
+ * link to this article (`recordShareSource`); it never changes the tip and
+ * never refuses it.
  */
 export const submitTip = mutation({
   args: {
     prepareId: v.union(v.id('tips'), v.id('highlightTips')),
     receipt: receiptValidator,
     signature: v.string(),
+    shareCode: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx)
-    return submitTabTip(ctx, { ...args, userId, now: Date.now() })
+    const now = Date.now()
+    const { shareCode, ...tip } = args
+    // Before acceptance, so the counts see the source when they first count
+    // the tip; a refused tip rolls this back with everything else.
+    await recordShareSource(ctx, {
+      prepareId: args.prepareId,
+      userId,
+      shareCode,
+    })
+    const accepted = await submitTabTip(ctx, { ...tip, userId, now })
+    // Settle soon after acceptance when the deployment asks for it
+    // (`TAB_SETTLE_AFTER_ACCEPT_MS`); otherwise the cron's due rules apply.
+    if (!accepted.alreadyAccepted) await requestSettlement(ctx, now)
+    return accepted
   },
 })
 
@@ -130,9 +157,15 @@ type ReaderContext = {
   ledger: number
 }
 
+/**
+ * The verified reader, their account and the indexer's ledger. `ledger`
+ * false: a request that needs no ledger (stopping a key in Quilltip) works
+ * while the indexer is behind; its answer then carries ledger 0.
+ */
 async function readerContext(
   ctx: MutationCtx,
-  now: number
+  now: number,
+  options: { ledger: boolean } = { ledger: true }
 ): Promise<ReaderContext> {
   const userId = await requireUserId(ctx)
   const chain = requireTabChain()
@@ -141,18 +174,20 @@ async function readerContext(
   if (!user || !readerAddress) {
     tabError('TAB_READER_UNVERIFIED', 'Verify your Stellar wallet first.')
   }
-  const account = await tabAccountForReader(
-    ctx,
+  const account = await tabAccountForReader(ctx, {
     readerAddress,
-    chain.chainEpoch
-  )
+    tabContractId: chain.tabContractId,
+    chainEpoch: chain.chainEpoch,
+  })
   if (account && account.userId !== user._id) {
     tabError(
       'TAB_ACCOUNT_OTHER_USER',
       'This address has a tab under another account.'
     )
   }
-  const ledger = await currentLedgerEstimate(ctx, chain, now)
+  const ledger = options.ledger
+    ? await currentLedgerEstimate(ctx, chain, now)
+    : await currentLedgerEstimate(ctx, chain, now).catch(() => 0)
   return { chain, user, readerAddress, account, ledger }
 }
 
@@ -193,14 +228,9 @@ function checkKeyParams(
 }
 
 /**
- * Records a key the client will register, so `extractable` is known.
- *
- * Only protected (non-extractable) keys are accepted as new declarations
- * (#764). The server cannot verify the property: `extractable` is what the
- * client declares. The refusal keeps an honest or outdated client from
- * registering an in-page key; it is not a security control. Keys declared
- * or registered before this check stay valid until they expire: tips,
- * revocation and withdrawal never declare a key again.
+ * Records a new key only when the client declares it non-extractable.
+ * The flag is a client declaration. Earlier keys remain usable through
+ * their existing lifecycle, and already registered keys cannot be reused.
  */
 async function declareKey(
   ctx: MutationCtx,
@@ -208,11 +238,16 @@ async function declareKey(
   key: { publicKey: string; extractable: boolean },
   now: number
 ): Promise<void> {
-  if (key.extractable) {
-    tabError(
-      'TAB_KEY_UNPROTECTED',
-      'Quick tips need a protected key. Tip with your wallet instead.'
-    )
+  requireProtectedKey(key.extractable)
+  if (c.account) {
+    const publicKey = key.publicKey.toLowerCase()
+    const registered = await ctx.db
+      .query('tabSessionKeys')
+      .withIndex('by_account_key', (q) => q.eq('tabAccountId', c.account!._id))
+      .filter((q) => q.eq(q.field('publicKey'), publicKey))
+      .first()
+    if (registered)
+      tabError('TAB_KEY_ALREADY_REGISTERED', 'This key is already registered.')
   }
   const account =
     c.account ??
@@ -238,6 +273,29 @@ const keyArgs = {
   extractable: v.boolean(),
 }
 
+/**
+ * What the server knows about this reader's tips, by request id: accepted
+ * (with the receipt's own facts), still open, closed, or nothing prepared.
+ * A device asks it when it lost the answer to a submit, so a tip ends as
+ * sent or as a confirmed refusal, never on a guess. A mutation, so "closed"
+ * is decided at the server's current time, not a cached read. Reads only.
+ */
+export const checkTipRequests = mutation({
+  args: {
+    requestIds: v.array(v.string()),
+    prepareIds: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx)
+    return tipRequestStates(ctx, {
+      userId,
+      requestIds: args.requestIds,
+      prepareIds: args.prepareIds,
+      now: Date.now(),
+    })
+  },
+})
+
 /** `Tab.open_session`: deposit and first key in one call. */
 export const prepareOpen = mutation({
   args: { amount: v.string(), ...keyArgs },
@@ -245,6 +303,7 @@ export const prepareOpen = mutation({
     const now = Date.now()
     const c = await readerContext(ctx, now)
     await requireTabReady(ctx)
+    await requireFreshPrice(ctx, now)
     checkAmount(args.amount, true)
     checkKeyParams(c, args)
     await declareKey(ctx, c, args, now)
@@ -252,14 +311,29 @@ export const prepareOpen = mutation({
   },
 })
 
-/** `Tab.deposit` (top-up). */
+/**
+ * `Tab.deposit`: a top-up, or a first deposit with no device key. The
+ * contract creates the account on a first deposit, so the server records
+ * it here as `prepareOpen` does; the indexer applies the `Deposited` event
+ * to it.
+ */
 export const prepareDeposit = mutation({
   args: { amount: v.string() },
   handler: async (ctx, args) => {
-    const c = await readerContext(ctx, Date.now())
-    if (!c.account) tabError('TAB_NO_ACCOUNT', 'Open a tab first.')
+    const now = Date.now()
+    const c = await readerContext(ctx, now)
     await requireTabReady(ctx)
+    await requireFreshPrice(ctx, now)
     checkAmount(args.amount, false)
+    if (!c.account)
+      await insertTabAccount(ctx, {
+        network: c.chain.network,
+        chainEpoch: c.chain.chainEpoch,
+        userId: c.user._id,
+        readerAddress: c.readerAddress,
+        tabContractId: c.chain.tabContractId,
+        now,
+      })
     return operationResult(c)
   },
 })
@@ -270,6 +344,7 @@ export const prepareRegisterKey = mutation({
   handler: async (ctx, args) => {
     const now = Date.now()
     const c = await readerContext(ctx, now)
+    await requireFreshPrice(ctx, now)
     checkKeyParams(c, args)
     await declareKey(ctx, c, args, now)
     return operationResult(c)
@@ -284,7 +359,8 @@ export const prepareRevokeKey = mutation({
   args: { keyId: v.number() },
   handler: async (ctx, args) => {
     const now = Date.now()
-    const c = await readerContext(ctx, now)
+    // Stopping a key needs no ledger: it works while the indexer is behind.
+    const c = await readerContext(ctx, now, { ledger: false })
     const key = c.account ? await tabKey(ctx, c.account._id, args.keyId) : null
     if (!key) tabError('TAB_KEY_UNKNOWN', 'This session key is not registered.')
     await ctx.db.patch(key._id, {
@@ -342,16 +418,17 @@ export const getMyTab = query({
     const me = await verifiedAddressOf(ctx)
     if (!me || !me.chain.tabContractId) return null
     const userId = await getAuthUserId(ctx)
-    const account = await tabAccountForReader(
-      ctx,
-      me.address,
-      me.chain.chainEpoch
-    )
+    const account = await tabAccountForReader(ctx, {
+      readerAddress: me.address,
+      tabContractId: me.chain.tabContractId,
+      chainEpoch: me.chain.chainEpoch,
+    })
     if (!account || account.userId !== userId) return null
-    const keys = await ctx.db
-      .query('tabSessionKeys')
-      .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
-      .take(200)
+    const keys = await listedKeys(
+      ctx,
+      account._id,
+      await indexedLedger(ctx, me.chain)
+    )
     const pairs = await ctx.db
       .query('tabVouchers')
       .withIndex('by_pair', (q) => q.eq('tabAccountId', account._id))
@@ -480,14 +557,23 @@ export const getLatestVouchersForWriter = query({
  * Marks receipts `UNPAID` for pairs whose key settle window
  * (`valid_until + SETTLE_GRACE`) has ended, whatever the account status. The
  * settler runs the same sweep each cycle. Bounded per call.
+ *
+ * It takes the ledger from the clock, so it can be ahead of the indexer.
+ * Pairs of a listed contract beside `TAB_CONTRACT_ID` close only when
+ * `tabContractId` names it, and then by that contract's own position
+ * (`sweepEndedPairs`).
  */
 export const sweepUnpaid = internalMutation({
-  args: { limit: v.optional(v.number()) },
+  args: {
+    limit: v.optional(v.number()),
+    tabContractId: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     const chain = readChainEnv()
     const now = Date.now()
     const ledger = await currentLedgerEstimate(ctx, chain, now)
-    return sweepExpiredPairs(ctx, {
+    return sweepEndedPairs(ctx, {
+      extra: namedExtraContract(args.tabContractId),
       ledger,
       limit: Math.min(Math.max(1, args.limit ?? 100), 500),
       now,

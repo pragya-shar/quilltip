@@ -985,6 +985,13 @@ PERF_CONVEX_PORT=3301 bun run perf:unpublish-refresh
 
 A check whose `PERF_CONVEX_PORT` is not the backend port of its build stops
 with that reason before it measures.
+A check whose backend port is already taken stops too, and names the
+processes that hold it.
+
+`bun scripts/ci/local.ts --backend-port <port>` (or `PERF_CONVEX_PORT` set
+for the run) builds and checks on that port: each workflow address on CI's
+port 3299 becomes the given port, and every step gets `PERF_CONVEX_PORT`.
+Without it, a local run uses CI's port.
 
 ### Why LCP time is not gated
 
@@ -1012,25 +1019,37 @@ regressions, not as the measured result.
 ### Font fallback check
 
 `bun run perf:font-fallbacks` (`scripts/perf/font-fallback-check.ts`) uses the
-same build and fixture backend as `perf:budget`. For `/`, `/login`,
-`/articles`, the article page and `/guide`, in Chromium and WebKit, at 375 and
-1440 px, it loads the page twice: once with every font request blocked, so
-text stays in the fallback faces, and once with the web fonts loaded. It
-fails when:
+same build and fixture backend as `perf:budget`. For the legacy routes and
+every package's `fontFallback` route, in Chromium and WebKit, at 375 and
+1440 px, it loads each page three ways: with every font request blocked, so
+text stays in the fallback faces; with the web fonts in the cache, so the
+view paints in them; and with the font responses held back 5 s, past the
+block period, comparing the layout before and after they arrive in the same
+page view. It fails when:
 
 1. a text element names a fallback family (`... Fallback`) that has no font
    face for its weight;
 2. for a font (family, weight and style) set in a fallback stack, the page's
-   text in that font is more than 7% wider or narrower in the fallback face.
-   Each element's width is the sum of its line pieces, so it does not depend
-   on where lines break, and fonts with fewer than 30 characters on the page
-   are skipped;
-3. a heading (`h1` to `h3`) anywhere on the page changes its height, that is
-   its number of lines;
-4. on the first 1.5 screens, the 90th percentile of the text blocks' vertical
-   movement is over 4 px. Positions are layout positions (`offsetTop`), so
+   text in that font is more than 7% wider or narrower in the fallback face
+   (2.5% for the reading faces' fallbacks), blocked against cached. Each
+   element's width is the sum of its line pieces, so it does not depend on
+   where lines break, and fonts with fewer than 30 characters on the page
+   are skipped. It is a calibration figure for the face, not a rule for
+   any one line;
+3. a heading (`h1` to `h3`) changes its height, that is its number of lines,
+   when the late fonts arrive;
+4. on the first 1.5 screens, text blocks move when the late fonts arrive: by
+   more than 0 px on the shell's routes, whose reading faces use
+   `font-display: optional` (a view that started in the fallback stays in
+   it), and by more than 4 px at the 90th percentile on the legacy routes,
+   whose faces swap. Positions are layout positions (`offsetTop`), so
    transforms and animations do not count. One case is exempt, by name, with
-   its reason: `/guide` at 375 px (below).
+   its reason: `/guide` at 375 px (below). On the shell's routes the same
+   holds for a first view with the roman face on time and the italic faces
+   late (only the roman file is preloaded), reported on its own line;
+5. on the shell's routes, after the late first view and a client navigation
+   away and back, the reading text is not at its width in the web fonts
+   (within 0.2%): the next page view must read in Literata.
 
 Rule 2 is what the faces control. On the fixture build, over 13 routes in
 three engines, matched faces measured 0.985 to 1.051. A face matched to the
@@ -1109,7 +1128,12 @@ after the build. It runs `next experimental-analyze --output`, then for `/`,
    | `/`                  | 211 KB | 208.7 KB |
    | `/login`             | 202 KB | 199.2 KB |
    | `/articles`          | 217 KB | 216.4 KB |
-   | `/[username]/[slug]` | 220 KB | 219.4 KB |
+   | `/[username]/[slug]` | 195 KB |     (CI) |
+
+   The article page is the application shell's article view. Its budget is
+   the public ceiling (195 KB) until CI measures it, then that measurement
+   plus 2 KB; the target for public reading routes stays 150 KB, for when the
+   backend client leaves their first load.
 
    Each budget is the measured size plus about 2 KB (CI measures about
    0.2 KB more than a local build), so removing a lazy boundary (the mobile
@@ -1123,6 +1147,16 @@ after the build. It runs `next experimental-analyze --output`, then for `/`,
    same chunk-group membership; the overage is that file's overhead. CI on
    the base: 215.7 and 218.8 KB, 15 and 16 files. After the removal: 216.4
    and 219.4 KB, 16 and 17 files.
+
+   **A budget with an account.** A route entry in `scripts/perf/routes/` may
+   carry an `account` (`FirstLoadAccount`): the size CI measured at a named
+   commit, one line for each thing added since, and 1 KB of room. The budget
+   is their sum, rounded up to 0.1 KB, and a unit test holds the entry's
+   `budgetKb` to it. A change that adds bytes adds a line saying what they
+   are, at most 0.5 KB; a larger change takes a new base from the job's
+   output, which prints every route's size. When the size check fails on
+   such a route, it prints the account. The application shell's routes
+   (`scripts/perf/routes/foundation.ts`) have accounts.
 
 2. Lists the source modules in the route's first load from the analyzer's
    data (the bootstrap and render chunk groups; on-demand chunks are left

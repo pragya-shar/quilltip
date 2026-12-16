@@ -301,8 +301,16 @@ export function TabHome() {
         <TabDeviceKeys
           tab={tab}
           device={device.view}
-          localKeyIds={localKeyIds(device.localKeys)}
-          inPageKeyIds={inPageKeyIds(device.localKeys)}
+          localKeyIds={
+            device.localKeys === undefined
+              ? undefined
+              : localKeyIds(device.localKeys)
+          }
+          inPageKeyIds={
+            device.localKeys === undefined
+              ? undefined
+              : inPageKeyIds(device.localKeys)
+          }
           protection={device.protection}
           stopShown={unprotectedStop}
           clock={clock}

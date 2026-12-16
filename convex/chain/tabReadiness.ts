@@ -11,6 +11,7 @@ import { readChainEnv } from '../lib/chain/env'
 import {
   cachedChainConfig,
   evaluateTabReadiness,
+  TAB_STATE_MAX_SILENCE_MS,
 } from '../lib/chain/tabReadiness'
 import { opsUserIds } from './indexer'
 
@@ -20,6 +21,16 @@ async function detail(ctx: QueryCtx) {
     ...evaluateTabReadiness(process.env, config),
     v2Enabled: readChainEnv().v2Enabled,
     refreshedAt: config?.refreshedAt ?? null,
+    // When the Tab's state was last read whole: the clock limit on opening
+    // a tab, adding money and tab tips counts from here, not from
+    // `refreshedAt`. No clock here: the reader of this compares
+    // `tabStateStopsAt` with its own.
+    tabStateReadAt: config?.tabStateReadAt ?? null,
+    tabStateMaxSilenceMs: TAB_STATE_MAX_SILENCE_MS,
+    tabStateStopsAt:
+      config?.tabStateReadAt === undefined
+        ? null
+        : config.tabStateReadAt + TAB_STATE_MAX_SILENCE_MS,
   }
 }
 

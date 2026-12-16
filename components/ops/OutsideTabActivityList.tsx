@@ -13,6 +13,7 @@ const KIND_LABELS: Record<string, string> = {
   settled_above_accepted: 'Settled above the accepted amount',
   settled_no_account: 'Settled, no account here',
   key_undeclared: 'Key not declared in the app',
+  settled_not_sent: 'Settled by a settler key, not sent here',
 }
 
 function signer(byWriter: boolean | null): string {

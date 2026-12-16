@@ -18,7 +18,6 @@
  * checks again, and runs `convex run <function> <json>` there, with the
  * arguments rebuilt from the checked values. It never pushes code.
  */
-import { spawnSync } from 'child_process'
 import path from 'path'
 import { fileURLToPath } from 'url'
 
@@ -36,27 +35,50 @@ import {
 } from './lib/live-read'
 import {
   appendLiveWindowLog,
-  liveWindowLogPath,
   readLiveWindowFacts,
   type LiveWindowLogEntry,
 } from './lib/live-window'
 import {
   TAKE_OVER_LOCK_FLAG,
   acquireLiveLock,
-  describeHolder,
   type LiveLock,
 } from './lib/live-lock'
 import { prepareWindowBuild, type WindowBuild } from './lib/live-window-build'
 import { NetworkGuardError } from './lib/network-guard'
+import {
+  captureConvex,
+  checkOperatorInterrupt,
+  operatorAsyncBoundary,
+  operatorError,
+  operatorRefusal,
+  operatorTerminal,
+  reportConvex,
+  reportOperatorRefusal,
+  runOperatorExecutable,
+  summarizeConvex,
+  type CapturedCommand,
+} from './lib/live-operator-output'
+import {
+  LIVE_PRIVATE_OUTPUT_ENV,
+  privateFunctionDestination,
+  runWithPrivateResult,
+  samePrivateDestination,
+  reportPrivateArtifact,
+  reportPrivateGitCheck,
+} from './lib/live-private-output'
 
 type EnvLike = Record<string, string | undefined>
+type BuiltTree = { tree: string }
 
 export type LiveReadDeps = {
   facts: () => LiveReadFacts
   /** Build the CLI from `commit`. Throws NetworkGuardError when it cannot. */
-  build: (commit: string) => { tree: string }
+  build: (commit: string) => BuiltTree | Promise<BuiltTree>
   /** Run the Convex CLI in the build. */
-  spawn: (convexArgs: string[]) => { status: number | null }
+  spawn: (
+    convexArgs: string[],
+    signal?: AbortSignal
+  ) => CapturedCommand | Promise<CapturedCommand>
   /** Remove the build. */
   close: () => void
   /** Append one log line; throws NetworkGuardError when it cannot. */
@@ -86,14 +108,15 @@ export function readLiveReadFacts(env: EnvLike): LiveReadFacts {
   }
 }
 
-function defaultDeps(env: EnvLike): LiveReadDeps {
+function defaultDeps(env: EnvLike, signal?: AbortSignal): LiveReadDeps {
   let build: WindowBuild | null = null
   return {
     facts: () => readLiveReadFacts(env),
-    build: (commit) => {
+    build: async (commit) => {
       const root = liveReadBuildRoot()
       pruneOtherCaches(root, commit)
-      build = prepareWindowBuild({
+      build = await prepareWindowBuild({
+        signal,
         commit,
         repoRoot: readLiveWindowFacts(env).checkoutRoot,
         deployKey: env.CONVEX_DEPLOY_KEY?.trim() ?? '',
@@ -101,21 +124,14 @@ function defaultDeps(env: EnvLike): LiveReadDeps {
         bunVersion: process.versions.bun,
         term: env.TERM,
         root,
+        log: () => {},
       })
       return { tree: build.tree }
     },
-    spawn: (convexArgs) => {
-      if (!build) {
-        console.error('No build. Nothing was run.')
-        return { status: 1 }
-      }
-      const command = build.command(convexArgs)
-      const result = spawnSync(command.file, command.args, {
-        cwd: command.cwd,
-        env: command.env as NodeJS.ProcessEnv,
-        stdio: 'inherit',
-      })
-      return { status: result.status }
+    spawn: (convexArgs, signal) => {
+      if (!build)
+        return { status: null, stdout: '', stderr: '', captureFailed: true }
+      return captureConvex(build.command(convexArgs), false, signal)
     },
     close: () => {
       build?.cleanup()
@@ -135,7 +151,8 @@ function defaultDeps(env: EnvLike): LiveReadDeps {
 
 const USAGE = `Usage:
   bun scripts/live-read.ts check [<function> [json]]
-  bun scripts/live-read.ts run [--take-over-lock] <function> [json]`
+  bun scripts/live-read.ts run [--take-over-lock] <function> [json]
+  Set ${LIVE_PRIVATE_OUTPUT_ENV} to a new private output file for continuations and account audits.`
 
 function decisionFields(decision: LiveReadDecision) {
   return {
@@ -162,29 +179,48 @@ function log(deps: LiveReadDeps, entry: LiveWindowLogEntry, now: Date) {
     return true
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
-    console.error(error.message)
+    reportOperatorRefusal(error)
     return false
   }
 }
 
 /** Evaluate; on refusal print and log it. Returns null when refused. */
-function decide(
+async function decide(
   args: string[] | null,
   env: EnvLike,
-  deps: LiveReadDeps
-): { decision: LiveReadDecision; facts: LiveReadFacts } | null {
+  deps: LiveReadDeps,
+  signal?: AbortSignal
+): Promise<{
+  decision: LiveReadDecision
+  facts: LiveReadFacts
+  destination: ReturnType<typeof privateFunctionDestination>
+} | null> {
+  await checkOperatorInterrupt(signal)
   const facts = deps.facts()
+  await checkOperatorInterrupt(signal)
   try {
-    return { decision: evaluateLiveRead(args, env, facts), facts }
+    const decision = evaluateLiveRead(args, env, facts)
+    await checkOperatorInterrupt(signal)
+    const destination =
+      decision.request && !LIVE_READ_FUNCTIONS[decision.request.fn]?.countOnly
+        ? privateFunctionDestination(
+            decision.request.fn,
+            env[LIVE_PRIVATE_OUTPUT_ENV],
+            facts.checkoutRoot
+          )
+        : null
+    await checkOperatorInterrupt(signal)
+    return { decision, facts, destination }
   } catch (error) {
+    await checkOperatorInterrupt(signal)
     if (!(error instanceof NetworkGuardError)) throw error
-    console.error(error.message)
+    const refusal = reportOperatorRefusal(error)
     log(
       deps,
       {
         event: 'refused',
         operation: describeLiveReadArgs(args),
-        codes: error.codes,
+        ...refusal,
       },
       facts.now
     )
@@ -195,25 +231,48 @@ function decide(
 export function runLiveReadCli(
   argv: string[],
   env: EnvLike = process.env,
-  deps: LiveReadDeps = defaultDeps(env)
-): number {
+  deps?: LiveReadDeps,
+  signal?: AbortSignal
+): Promise<number> {
+  return operatorAsyncBoundary('LIVE_READ_OPERATION', () =>
+    executeRead(argv, env, deps ?? defaultDeps(env, signal), signal)
+  )
+}
+
+async function executeRead(
+  argv: string[],
+  env: EnvLike,
+  deps: LiveReadDeps,
+  signal?: AbortSignal
+): Promise<number> {
   const [command, ...rest] = argv
   // `run --take-over-lock …`: take over a lock held from another host.
   const takeOver = command === 'run' && rest[0] === TAKE_OVER_LOCK_FLAG
   const args = takeOver ? rest.slice(1) : rest
   if (command === 'check') {
-    const result = decide(args.length > 0 ? args : null, env, deps)
+    const result = await decide(
+      args.length > 0 ? args : null,
+      env,
+      deps,
+      signal
+    )
     if (!result) return 1
+    const destinationFields = reportPrivateGitCheck(result.destination)
     const { decision, facts } = result
-    if (!log(deps, { event: 'check', ...decisionFields(decision) }, facts.now))
+    if (
+      !log(
+        deps,
+        { event: 'check', ...decisionFields(decision), ...destinationFields },
+        facts.now
+      )
+    )
       return 1
-    console.log(
+    operatorTerminal.log(
       [
         `Read-only approval is valid for ${decision.deployment}; runs are built from ${decision.commit}.`,
         decision.request
           ? `Operation allowed: ${decision.request.detail}`
           : allowedSummary(),
-        `Log: ${liveWindowLogPath(env)}`,
         'Dry mode: nothing was sent to any network.',
       ].join('\n')
     )
@@ -221,12 +280,13 @@ export function runLiveReadCli(
   }
 
   if (command !== 'run' || args.length === 0) {
-    console.error(USAGE)
+    operatorTerminal.error(USAGE)
     return 2
   }
 
-  const result = decide(args, env, deps)
+  const result = await decide(args, env, deps, signal)
   if (!result?.decision.request) return 1
+  const destinationFields = reportPrivateGitCheck(result.destination)
   const { decision, facts } = result
   const request = decision.request
   if (!request) return 1
@@ -241,19 +301,20 @@ export function runLiveReadCli(
     })
   } catch (error) {
     if (!(error instanceof NetworkGuardError)) throw error
-    console.error(`${error.message}\nNothing was run.`)
+    const refusal = reportOperatorRefusal(error)
     log(
       deps,
-      { event: 'refused', ...decisionFields(decision), codes: error.codes },
+      { event: 'refused', ...decisionFields(decision), ...refusal },
       deps.facts().now
     )
     return 1
   }
 
   try {
+    await checkOperatorInterrupt(signal)
     if (lock.replaced) {
-      const replaced = describeHolder(lock.replaced)
-      console.warn(`Took over the run lock from ${replaced}.`)
+      const replaced = '<lock-holder>'
+      operatorTerminal.warn('Took over the previous run lock.')
       if (
         !log(
           deps,
@@ -265,23 +326,30 @@ export function runLiveReadCli(
       }
     }
     if (
-      !log(deps, { event: 'allowed', ...decisionFields(decision) }, facts.now)
+      !log(
+        deps,
+        { event: 'allowed', ...decisionFields(decision), ...destinationFields },
+        facts.now
+      )
     ) {
       return 1
     }
-    console.warn(liveReadWarning(decision))
+    operatorTerminal.warn(liveReadWarning(decision))
     let tree: string
     try {
-      tree = deps.build(decision.commit).tree
+      await checkOperatorInterrupt(signal)
+      tree = (await deps.build(decision.commit)).tree
+      await checkOperatorInterrupt(signal)
     } catch (error) {
       if (!(error instanceof NetworkGuardError)) throw error
-      console.error(`${error.message}\nNothing was run.`)
+      const refusal = reportOperatorRefusal(error)
+      operatorTerminal.error('Nothing was run.')
       log(
         deps,
         {
           event: 'finished',
           ...decisionFields(decision),
-          codes: error.codes,
+          ...refusal,
           exitCode: 1,
         },
         deps.facts().now
@@ -300,39 +368,86 @@ export function runLiveReadCli(
     // Check again after the build: the shell, the checkout or HEAD may have
     // changed meanwhile. The run uses the build of the first decision's
     // commit, so HEAD must still be that commit.
-    const again = decide(args, env, deps)
+    const again = await decide(args, env, deps, signal)
     if (!again) return 1
     if (
       again.decision.commit !== decision.commit ||
       again.decision.request?.argsJson !== request.argsJson
     ) {
-      console.error('HEAD changed during the build. Nothing was run.')
+      const refusal = reportOperatorRefusal(
+        operatorError([
+          operatorRefusal(
+            'LIVE_READ_CHECKOUT',
+            'The checked release changed during the build.'
+          ),
+        ])
+      )
       log(
         deps,
         {
           event: 'finished',
           ...decisionFields(decision),
-          codes: ['LIVE_READ_CHECKOUT'],
+          ...refusal,
           exitCode: 1,
         },
         deps.facts().now
       )
       return 1
     }
-    const run = deps.spawn(request.convexArgs)
+    let run: Awaited<ReturnType<typeof runWithPrivateResult>>
+    try {
+      run = await runWithPrivateResult(
+        samePrivateDestination(result.destination, again.destination),
+        () => deps.spawn(request.convexArgs, signal),
+        { signal, reportReady: reportPrivateArtifact }
+      )
+    } catch (error) {
+      if (!(error instanceof NetworkGuardError)) throw error
+      const refusal = reportOperatorRefusal(error)
+      log(
+        deps,
+        { event: 'refused', ...decisionFields(decision), ...refusal },
+        deps.facts().now
+      )
+      return 1
+    }
+    const summary = summarizeConvex(run.command, request.fn)
+    reportConvex(
+      `read ${request.fn}`,
+      decision.deployment,
+      summary,
+      run.artifact
+    )
+    const refusal = run.outputError && reportOperatorRefusal(run.outputError)
     log(
       deps,
-      { event: 'finished', ...decisionFields(decision), exitCode: run.status },
+      {
+        event: 'finished',
+        ...decisionFields(decision),
+        ...summary,
+        deploymentVerification: 'locally-approved',
+        ...(run.artifact ? { artifact: run.artifact } : {}),
+        ...refusal,
+      },
       deps.facts().now
     )
-    return run.status ?? 1
+    return run.outputError || run.command.captureFailed
+      ? 1
+      : (run.command.status ?? 1)
   } finally {
-    deps.close()
-    lock.release()
+    try {
+      deps.close()
+    } finally {
+      lock.release()
+    }
   }
 }
 
 const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : ''
 if (scriptPath === fileURLToPath(import.meta.url)) {
-  process.exitCode = runLiveReadCli(process.argv.slice(2))
+  void runOperatorExecutable((signal) =>
+    runLiveReadCli(process.argv.slice(2), process.env, undefined, signal)
+  ).then((code) => {
+    process.exitCode = code
+  })
 }

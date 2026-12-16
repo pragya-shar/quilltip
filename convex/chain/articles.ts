@@ -15,6 +15,7 @@
  * Nothing here signs or sends a transaction.
  */
 import { getAuthUserId } from '@convex-dev/auth/server'
+import { StrKey } from '@stellar/stellar-sdk'
 import { ConvexError, v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import {
@@ -29,7 +30,7 @@ import {
   articleContentHashHex,
   articleIdHex,
   articleRefHex,
-  bytesToHex,
+  arweaveIdHex,
 } from '../lib/chain/ids'
 import { MAX_TIME_WINDOW_SECONDS } from '../lib/chain/submissionStore'
 import { splitProblems, type Split } from '../lib/chain/splits'
@@ -51,23 +52,10 @@ function fail(code: string, message: string, extra?: object): never {
   throw new ConvexError({ code, message, ...extra })
 }
 
-/** A 43-character base64url Arweave transaction ID as 32 bytes of hex. */
-export function arweaveIdHex(txId: string | undefined | null): string | null {
-  if (!txId || !/^[A-Za-z0-9_-]{43}$/.test(txId)) return null
-  const base64 = txId.replace(/-/g, '+').replace(/_/g, '/') + '='
-  let binary: string
-  try {
-    binary = atob(base64)
-  } catch {
-    return null
-  }
-  if (binary.length !== 32) return null
-  const bytes = new Uint8Array(32)
-  for (let i = 0; i < 32; i++) bytes[i] = binary.charCodeAt(i)
-  return bytesToHex(bytes)
-}
+/** Shared with the page that turns tips on (`lib/passkey/turnOnTips.ts`). */
+export { arweaveIdHex }
 
-type Anchor = {
+export type Anchor = {
   contentHash: string
   /** Set only when the Arweave body reproduces `contentHash`. */
   arweaveId: string | null
@@ -115,7 +103,7 @@ export async function currentAnchor(article: Doc<'articles'>): Promise<Anchor> {
   }
 }
 
-async function chainArticleFor(
+export async function chainArticleFor(
   ctx: QueryCtx,
   articleId: Id<'articles'>,
   chainEpoch: string
@@ -126,6 +114,8 @@ async function chainArticleFor(
     .take(20)
   return rows.find((row) => row.chainEpoch === chainEpoch) ?? null
 }
+
+export type AuthorContext = Context
 
 type Context = {
   userId: Id<'users'>
@@ -168,6 +158,64 @@ async function authorContext(
     article,
     chain: chain as Context['chain'],
     verifiedAddress,
+  }
+}
+
+/**
+ * The same checks for a passkey writer whose registration the fee sponsor
+ * pays (`sponsorStore.reserveRegistration`): the v2 gate, the article is
+ * the caller's and published, and the caller's verified address is their
+ * own deployed passkey account (a contract address recorded as deployed on
+ * this network). A wallet writer, or a passkey account still setting up, is
+ * refused: it signs and pays for itself through `prepareRegistration`.
+ */
+export async function passkeyAuthorContext(
+  ctx: MutationCtx,
+  userId: Id<'users'>,
+  articleId: Id<'articles'>
+): Promise<Context> {
+  const chain = requireChainV2Enabled()
+  if (!chain.coreContractId) {
+    fail('CHAIN_CONFIG_MISSING', 'CORE_CONTRACT_ID must be set.')
+  }
+  const user = await ctx.db.get(userId)
+  if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
+  const address = verifiedStellarAddress(user, chain.passphrase)
+  const passkeys = address
+    ? await ctx.db
+        .query('passkeyCredentials')
+        .withIndex('by_user', (q) => q.eq('userId', userId))
+        .take(20)
+    : []
+  const deployed =
+    address !== null &&
+    StrKey.isValidContract(address) &&
+    passkeys.some(
+      (p) =>
+        p.account?.stage === 'deployed' &&
+        p.account.contractId === address &&
+        p.account.network === chain.passphrase
+    )
+  if (!address || !deployed) {
+    fail(
+      'SPONSOR_READER_NOT_PASSKEY',
+      'Only a verified passkey account is sponsored.'
+    )
+  }
+  const article = await ctx.db.get(articleId)
+  if (!article) fail('NOT_FOUND', 'Article not found.')
+  if (article.authorId !== userId) {
+    fail('NOT_AUTHOR', 'Only the author can change this article on Stellar.')
+  }
+  if (!article.published) {
+    fail('NOT_PUBLISHED', 'Publish the article first.')
+  }
+  return {
+    userId,
+    user,
+    article,
+    chain: chain as Context['chain'],
+    verifiedAddress: address,
   }
 }
 
@@ -285,6 +333,8 @@ async function insertArticleSubmission(
     chainArticleId: Id<'chainArticles'>
     expected: NonNullable<Doc<'chainSubmissions'>['expectedArticle']>
     now: number
+    /** Unix seconds; defaults to the client window (`MAX_TIME_WINDOW_SECONDS`). */
+    maxTime?: number
   }
 ): Promise<Doc<'chainSubmissions'>> {
   const createdLedger = await latestKnownLedger(ctx)
@@ -297,7 +347,8 @@ async function insertArticleSubmission(
     requestId: args.requestId,
     // Article calls carry no client_ref; the article ID identifies them.
     clientRefs: [],
-    maxTime: Math.floor(args.now / 1000) + MAX_TIME_WINDOW_SECONDS,
+    maxTime:
+      args.maxTime ?? Math.floor(args.now / 1000) + MAX_TIME_WINDOW_SECONDS,
     ...(createdLedger === undefined ? {} : { createdLedger }),
     status: 'PREPARED',
     attempts: 0,
@@ -311,6 +362,79 @@ async function insertArticleSubmission(
     updatedAt: args.now,
   })
   return (await ctx.db.get(id))!
+}
+
+/**
+ * Writes a registration's records: the article's `chainArticles` row
+ * (PREPARED, for `author` with `splits` and the anchor) and its
+ * `chainSubmissions` row with the values the event must carry. The caller
+ * has checked ownership, that the article is not registered and that no
+ * submission for it can still land.
+ */
+export async function recordRegistration(
+  ctx: MutationCtx,
+  c: Context,
+  args: {
+    row: Doc<'chainArticles'> | null
+    requestId: string
+    author: string
+    splits: Split[]
+    anchor: Anchor
+    now: number
+    maxTime?: number
+  }
+): Promise<Doc<'chainSubmissions'>> {
+  const { row, author, splits, anchor, now } = args
+  const articleRef = await articleRefHex(c.article._id)
+  const articleKey = await articleIdHex(author, articleRef)
+  const fields = {
+    network: c.chain.network,
+    chainEpoch: c.chain.chainEpoch,
+    articleKey,
+    articleRef,
+    authorAddress: author,
+    contentHash: anchor.contentHash,
+    ...(anchor.arweaveId ? { arweaveId: anchor.arweaveId } : {}),
+    contentVersion: 1,
+    splits,
+    status: 'PREPARED' as const,
+    updatedAt: now,
+  }
+  let chainArticleId: Id<'chainArticles'>
+  if (row) {
+    await ctx.db.patch(row._id, {
+      ...fields,
+      arweaveId: anchor.arweaveId ?? undefined,
+      pendingAuthor: undefined,
+      pendingAuthorLiveUntil: undefined,
+      txHash: undefined,
+    })
+    chainArticleId = row._id
+  } else {
+    chainArticleId = await ctx.db.insert('chainArticles', {
+      ...fields,
+      articleId: c.article._id,
+      totals: {},
+    })
+  }
+
+  const submission = await insertArticleSubmission(ctx, c, {
+    kind: 'register',
+    requestId: args.requestId,
+    chainArticleId,
+    ...(args.maxTime === undefined ? {} : { maxTime: args.maxTime }),
+    expected: {
+      articleKey,
+      signer: author,
+      author,
+      articleRef,
+      contentHash: anchor.contentHash,
+      arweaveId: anchor.arweaveId,
+      splits,
+    },
+    now,
+  })
+  return submission
 }
 
 const splitArg = v.object({ recipient: v.string(), bps: v.number() })
@@ -346,53 +470,12 @@ export const prepareRegistration = mutation({
       fail('INVALID_SPLITS', problems[0]!.message, { problems })
     }
     const anchor = await currentAnchor(c.article)
-    const articleRef = await articleRefHex(c.article._id)
-    const articleKey = await articleIdHex(author, articleRef)
-
-    const fields = {
-      network: c.chain.network,
-      chainEpoch: c.chain.chainEpoch,
-      articleKey,
-      articleRef,
-      authorAddress: author,
-      contentHash: anchor.contentHash,
-      ...(anchor.arweaveId ? { arweaveId: anchor.arweaveId } : {}),
-      contentVersion: 1,
-      splits,
-      status: 'PREPARED' as const,
-      updatedAt: now,
-    }
-    let chainArticleId: Id<'chainArticles'>
-    if (row) {
-      await ctx.db.patch(row._id, {
-        ...fields,
-        arweaveId: anchor.arweaveId ?? undefined,
-        pendingAuthor: undefined,
-        pendingAuthorLiveUntil: undefined,
-        txHash: undefined,
-      })
-      chainArticleId = row._id
-    } else {
-      chainArticleId = await ctx.db.insert('chainArticles', {
-        ...fields,
-        articleId: c.article._id,
-        totals: {},
-      })
-    }
-
-    const submission = await insertArticleSubmission(ctx, c, {
-      kind: 'register',
+    const submission = await recordRegistration(ctx, c, {
+      row,
       requestId: args.requestId,
-      chainArticleId,
-      expected: {
-        articleKey,
-        signer: author,
-        author,
-        articleRef,
-        contentHash: anchor.contentHash,
-        arweaveId: anchor.arweaveId,
-        splits,
-      },
+      author,
+      splits,
+      anchor,
       now,
     })
     return toPrepared(submission, c.chain.passphrase, false)

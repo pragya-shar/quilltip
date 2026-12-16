@@ -7,10 +7,7 @@ import { expectFixtureReady } from './fixtures/tab-ui/ready'
 import { SCENARIOS } from './fixtures/tab-ui/scenarios'
 import { contrastScan, surfaceColours } from './helpers/lightSurface'
 import { expectNoticeTookFocus } from './helpers/noticeFocus'
-import { forwardKeygenLines } from './fixtures/keygen-console'
 
-// Counts the fixtures' retried Ed25519 support checks (#658).
-test.beforeEach(({ context }) => forwardKeygenLines(context))
 /**
  * The tab screens (issue #449) in every state, against the fixture page on
  * port 4183: the real components, hooks and browser tab library, with a
@@ -50,8 +47,8 @@ const EXPECT: Record<string, string | RegExp> = {
   'home-other-account': 'Switch your wallet to',
   'home-v2-disabled': 'Tabs are not available on this site yet',
   'home-paused': 'Payments are paused',
-  'home-settlement-delayed': 'Settlement is taking longer than usual',
-  'home-settle-window': 'Settlement is taking longer than usual',
+  'home-settlement-delayed': 'Taking longer than usual',
+  'home-settle-window': 'Taking longer than usual',
   'home-settlement-off': 'Quick tips are paused on Stellar testnet',
   'home-settlement-off-none': 'Quick tips are paused on Stellar testnet',
   'home-settlement-off-open': 'Quick tips are paused on Stellar testnet',
@@ -94,17 +91,10 @@ const EXPECT: Record<string, string | RegExp> = {
   'tip-settlement-off-no-tab': 'Quick tips are unavailable right now',
   'tip-signed-out': 'Sign in to continue',
   'tip-v2-disabled': 'Quick tips are unavailable right now',
-  'collect-waiting': 'Tips waiting to settle',
-  'collect-waiting-one': 'Tips waiting to settle',
-  'collect-waiting-long': 'Tips waiting to settle',
-  'collect-waiting-gaps': 'Tips waiting to settle',
-  'collect-waiting-error': 'Tips waiting to settle',
-  'collect-waiting-far': 'Tips waiting to settle',
-  'collect-waiting-none': 'Ready to collect',
   'collect-ready': 'Ready to collect',
   'collect-nothing': 'Nothing to collect yet',
   'collect-none': 'No tab tips yet',
-  'collect-delayed': 'Settlement is taking longer than usual',
+  'collect-delayed': 'Taking longer than usual',
   'collect-settlement-off': 'Tab settlement is paused on Stellar testnet',
   'collect-shortfall': /from one reader whose tab ran short/,
   'collect-unpaid': /tips will not be paid/,
@@ -555,7 +545,7 @@ test('recent tab tips label every receipt status', async ({ page }) => {
 // (its name matches "keyboard and screen readers").
 
 const WAITING = 'Waiting for balance'
-const TIMED = 'Settles at 5 XLM to this writer, or after 6 hours'
+const TIMED = 'Settles on Stellar testnet, usually within a minute'
 const ACCEPTED_TITLE = 'The quiet economics of attention'
 const SETTLED_TITLE = 'Why marginalia matter'
 
@@ -654,10 +644,8 @@ for (const width of [375, 1440]) {
       // The tips are known; only the tab is not. Nothing renders early.
       await page.waitForTimeout(500)
       await expect(page.locator('.account-tip-row')).toHaveCount(0)
-      await expect(page.getByText(/Settles at 5 XLM/)).toHaveCount(0)
-      expect(await page.locator('.tab-ui').ariaSnapshot()).not.toContain(
-        'Settles at 5 XLM'
-      )
+      await expect(page.getByText(TIMED)).toHaveCount(0)
+      expect(await page.locator('.tab-ui').ariaSnapshot()).not.toContain(TIMED)
     })
   })
 }

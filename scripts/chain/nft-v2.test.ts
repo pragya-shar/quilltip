@@ -252,7 +252,10 @@ function eventXdr(spec: NftEventSpec, contractId = NFT): string {
 }
 
 async function ingest(t: T, events: RawRpcEvent[]) {
-  return t.mutation(internal.chain.indexer.ingestBackfill, { events })
+  return t.mutation(internal.chain.indexer.ingestBackfill, {
+    inChainOrder: true,
+    events,
+  })
 }
 
 async function v2Rows(t: T) {
@@ -895,6 +898,18 @@ describe('NFT event handlers', () => {
     const article = await t.run(({ db }) => db.get(s.articleId))
     expect(article).toMatchObject({ hasNft: true, nftId: rows[0]!._id })
     expect(await eventHandled(t, event.id)).toBe('done')
+  })
+
+  it('a mint on a draft leaves its updatedAt, which only the writer moves', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await t.run(({ db }) => db.patch(s.articleId, { published: false }))
+    const before = (await t.run(({ db }) => db.get(s.articleId)))!.updatedAt
+    vi.advanceTimersByTime(10)
+    await ingest(t, [rawEvent({ kind: 'minted' })])
+    const article = (await t.run(({ db }) => db.get(s.articleId)))!
+    expect(article.hasNft).toBe(true)
+    expect(article.updatedAt).toBe(before)
   })
 
   it('move ownership on transfer to an address outside Quilltip', async () => {
@@ -1795,7 +1810,7 @@ describe('getMintProgress', () => {
     await t.run(({ db }) =>
       db.patch(s.chainArticleId, { totals: { [TOKEN]: '120000000' } })
     )
-    // The writer reads the total and the gap.
+    // The article's author gets the figures.
     expect(await progress(t, s, s.authorId)).toEqual({
       state: 'NOT_MINTED',
       network: 'TESTNET',
@@ -1813,10 +1828,10 @@ describe('getMintProgress', () => {
       configRefreshedAt: T0 - 60_000,
       chainArticleUpdatedAt: T0,
     })
-    // Signed out and as someone else: whether it is reached, no amount
-    // (#1021). The threshold is the contract's, not a tip amount.
-    for (const userId of [null, s.collectorId]) {
-      expect(await progress(t, s, userId)).toMatchObject({
+    // Signed out, or signed in as someone else: whether it is reached, and
+    // no amount of the article's.
+    for (const viewer of [null, s.collectorId]) {
+      expect(await progress(t, s, viewer)).toMatchObject({
         state: 'NOT_MINTED',
         threshold: '500000000',
         total: null,
@@ -1827,15 +1842,14 @@ describe('getMintProgress', () => {
     await t.run(({ db }) =>
       db.patch(s.chainArticleId, { totals: { [TOKEN]: '500000000' } })
     )
-    expect(await progress(t, s, s.authorId)).toMatchObject({
-      state: 'NOT_MINTED',
-      remaining: '0',
-      reached: true,
-    })
     expect(await progress(t, s, s.collectorId)).toMatchObject({
       state: 'NOT_MINTED',
       total: null,
       remaining: null,
+      reached: true,
+    })
+    expect(await progress(t, s, s.authorId)).toMatchObject({
+      remaining: '0',
       reached: true,
     })
     expect(fetch.calls).toHaveLength(0)
@@ -1844,7 +1858,7 @@ describe('getMintProgress', () => {
   it('counts a missing total as zero, and leaves the threshold unknown without a current cache', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
-    expect(await progress(t, s, s.authorId)).toMatchObject({
+    expect(await progress(t, s)).toMatchObject({
       state: 'NOT_MINTED',
       threshold: null,
       total: null,
@@ -1852,11 +1866,11 @@ describe('getMintProgress', () => {
       paused: null,
     })
     const configId = await seedConfig(t, { nftContractId: OTHER_NFT })
-    expect((await progress(t, s, s.authorId)).threshold).toBeNull()
+    expect((await progress(t, s)).threshold).toBeNull()
     await t.run(({ db }) =>
       db.patch(configId, { nftContractId: NFT, chainEpoch: 'older' })
     )
-    expect((await progress(t, s, s.authorId)).threshold).toBeNull()
+    expect((await progress(t, s)).threshold).toBeNull()
     await t.run(({ db }) => db.patch(configId, { chainEpoch: EPOCH }))
     expect(await progress(t, s, s.authorId)).toMatchObject({
       threshold: '500000000',

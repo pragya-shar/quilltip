@@ -1,10 +1,12 @@
 import { ConvexError, v } from 'convex/values'
+import { syncDeskRow } from './lib/write/deskRow'
 import {
   PUBLISHED_ARTICLE_LOCKED_MESSAGE,
   isArticleLocked,
 } from '../lib/articles/publishedLock'
 import { mutation, query, type MutationCtx } from './_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
+import { PROFILE_AVATAR_MAX_LENGTH } from '../lib/profile/profileRules'
 
 import type { Id } from './_generated/dataModel'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES } from './lib/imageUpload'
@@ -199,7 +201,12 @@ export const updateUserAvatar = mutation({
     const image = await requireOwnedImage(ctx, args.storageId, userId)
 
     // Get the public URL for the avatar
-    const avatarUrl = await ctx.storage.getUrl(args.storageId)
+    const avatarUrl = (await ctx.storage.getUrl(args.storageId))?.trim() ?? null
+    if (avatarUrl && avatarUrl.length > PROFILE_AVATAR_MAX_LENGTH) {
+      throw new ConvexError(
+        `Profile photo address can be up to ${PROFILE_AVATAR_MAX_LENGTH} characters.`
+      )
+    }
     await syncAvatarUploadReference(
       ctx,
       userId,
@@ -276,6 +283,7 @@ export const updateArticleCoverImage = mutation({
       coverImage: imageUrl || undefined,
       updatedAt: now,
     })
+    await syncDeskRow(ctx, args.articleId)
 
     return {
       imageUrl,

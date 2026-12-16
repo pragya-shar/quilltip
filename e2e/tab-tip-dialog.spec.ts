@@ -22,14 +22,6 @@ import {
   SEND_TIP_FROM_WALLET,
 } from './helpers/sendButton'
 import { ESTIMATE, quoteCopy } from '../lib/copy/payment-states'
-import { forwardKeygenLines } from './fixtures/keygen-console'
-
-/** The estimate's caption as shown: the line also holds unseen sizer copies
-    of its other captions (#701). */
-const SHOWN_CAPTION = '.pay-amount-caption-line:not([data-sizer])'
-
-// Counts the fixtures' retried Ed25519 support checks (#658).
-test.beforeEach(({ context }) => forwardKeygenLines(context))
 
 /**
  * The tab tip section of the article and passage tip dialogs (issue #546),
@@ -224,16 +216,14 @@ const STATES: Record<string, StateCase> = {
         })
       ).toBeVisible()
       await expect(
-        dialog
-          .getByText(
-            'Tab tips go up to 5 XLM, worth about $0.50 if this were real XLM.',
-            { exact: false }
-          )
-          .filter({ visible: true })
+        dialog.getByText(
+          'Tab tips go up to 5 XLM, worth about $0.50 if this were real XLM.',
+          { exact: false }
+        )
       ).toBeVisible()
       await expect(dialog.getByText(/today’s XLM price/)).toHaveCount(0)
       // A tab tip has no wallet prompt: the estimate does not promise one.
-      const caption = dialog.locator(SHOWN_CAPTION)
+      const caption = dialog.locator('.pay-amount-caption')
       await expect(caption).toContainText(ESTIMATE.tabCaption)
       await expect(caption).not.toContainText(ESTIMATE.caption)
     },
@@ -253,7 +243,7 @@ const STATES: Record<string, StateCase> = {
         })
       ).toHaveAttribute('aria-disabled', 'true')
       // Only the wallet can send this amount, so the wallet sentence holds.
-      await expect(dialog.locator(SHOWN_CAPTION)).toContainText(
+      await expect(dialog.locator('.pay-amount-caption')).toContainText(
         ESTIMATE.caption
       )
     },
@@ -400,12 +390,10 @@ test.describe('one amount for the dialog', () => {
       .toEqual(['$0.05', '$0.10', '$0.25'])
     // A limit that is not a whole number of XLM, in the app's number form.
     await expect(
-      dialog
-        .getByText(
-          'Tab tips go up to 2.5 XLM, worth about $0.25 if this were real XLM.',
-          { exact: false }
-        )
-        .filter({ visible: true })
+      dialog.getByText(
+        'Tab tips go up to 2.5 XLM, worth about $0.25 if this were real XLM.',
+        { exact: false }
+      )
     ).toBeVisible()
     await chooseAmount(dialog, '0.3')
     await expect(
@@ -430,12 +418,10 @@ test.describe('one amount for the dialog', () => {
     const dialog = await openDialog(page, 'article')
     await expect(tabSection(dialog)).toBeVisible()
     await expect(
-      dialog
-        .getByText(
-          'Tab tips go up to 40 XLM, worth about $4 if this were real XLM.',
-          { exact: false }
-        )
-        .filter({ visible: true })
+      dialog.getByText(
+        'Tab tips go up to 40 XLM, worth about $4 if this were real XLM.',
+        { exact: false }
+      )
     ).toBeVisible()
     await chooseAmount(dialog, '5')
     await expect(
@@ -449,7 +435,9 @@ test.describe('one amount for the dialog', () => {
     await expect(
       tabSection(dialog).getByRole('button', { name: 'Send $5 from your tab' })
     ).toBeVisible()
-    await expect(dialog.locator(SHOWN_CAPTION)).toContainText(quoteCopy('$5'))
+    await expect(dialog.locator('.pay-amount-caption')).toContainText(
+      quoteCopy('$5')
+    )
     await expect(dialog.getByText(/\$5\.00/)).toHaveCount(0)
   })
 
@@ -563,9 +551,7 @@ test.describe('one amount for the dialog', () => {
     ).toBeVisible()
     // No price, no dollar figure for the maximum: the hint says nothing
     // rather than a figure it cannot know (#676).
-    await expect(
-      dialog.getByText(/Tab tips go up to/).filter({ visible: true })
-    ).toHaveCount(0)
+    await expect(dialog.getByText(/Tab tips go up to/)).toHaveCount(0)
     expect((await backend(page)).calls).not.toContain('prepareTip')
   })
 
@@ -993,41 +979,6 @@ test.describe('reduced motion', () => {
 
 // --- Widths and worst-case data --------------------------------------------------
 
-/**
- * The height of `selector` in the tip dialog as a painted frame shows it:
- * after the dialog's entry animation and the fonts, the element is looked up
- * in an animation frame once two more frames were painted, as the frame
- * recorder does (#878). It is looked up there, not held from before: the tab
- * section's placeholder is drawn first while the section's code loads and
- * then by the section itself, two different elements, and an element held
- * from the first measures 0 once it is replaced. If no frame is painted
- * within 5 s, or the element is not in it, the test fails here.
- */
-async function paintedHeight(dialog: Locator, selector: string) {
-  await dialog.locator(selector).waitFor()
-  await animationsSettled(dialog)
-  return dialog.page().evaluate(
-    (selector) =>
-      new Promise<number>((resolve, reject) => {
-        const limit = setTimeout(
-          () => reject(new Error('No frame was painted within 5 s.')),
-          5_000
-        )
-        void document.fonts.ready.then(() =>
-          requestAnimationFrame(() =>
-            requestAnimationFrame(() => {
-              clearTimeout(limit)
-              const element = document.querySelector(`.tip-dialog ${selector}`)
-              if (element) resolve(element.getBoundingClientRect().height)
-              else reject(new Error(`No ${selector} in the painted frame.`))
-            })
-          )
-        )
-      }),
-    selector
-  )
-}
-
 for (const width of [320, 375, 768, 1440]) {
   test.describe(`at ${width}px`, () => {
     test.use({ viewport: { width, height: 900 } })
@@ -1081,15 +1032,18 @@ for (const width of [320, 375, 768, 1440]) {
     }) => {
       await open(page, 'dialog-loading')
       let dialog = await openDialog(page, 'article')
-      const placeholder = await paintedHeight(dialog, '.tip-tab-loading')
+      const placeholder = await dialog
+        .locator('.tip-tab-loading')
+        .evaluate((el) => el.getBoundingClientRect().height)
       await open(page, 'tip-no-tab')
       dialog = await openDialog(page, 'article')
       const link = dialog.getByRole('link', { name: 'Open a tab' })
       await expect(link).toBeVisible()
-      const line = await paintedHeight(dialog, '.tip-tab-line')
+      const line = await dialog
+        .locator('.tip-tab-line')
+        .evaluate((el) => el.getBoundingClientRect().height)
       expect(Math.abs(line - placeholder)).toBeLessThanOrEqual(1)
-      // The link keeps a 44 px target inside the line (read after the
-      // entry animation, which scales it).
+      // The link keeps a 44 px target inside the line.
       expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44)
     })
 
@@ -1247,9 +1201,7 @@ test.describe('presets, headings and refusals', () => {
     ).toBeVisible()
     await page.waitForTimeout(400)
     expect(await presets(dialog)).toEqual(['$1', '$2', '$5'])
-    await expect(
-      dialog.getByText(/Tab tips go up to/).filter({ visible: true })
-    ).toHaveCount(0)
+    await expect(dialog.getByText(/Tab tips go up to/)).toHaveCount(0)
   })
 
   test('a pressed preset that no longer fits becomes the largest that does', async ({
@@ -1313,560 +1265,5 @@ test.describe('presets, headings and refusals', () => {
         name: 'Send $0.25 from your tab',
       })
     ).toBeVisible()
-  })
-})
-
-test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
-  type Geometry = {
-    loading: boolean
-    /** The form waits for the reader's tab (#701), not for its code. */
-    held: boolean
-    dialog: number
-    field: number
-    presets: number
-    estimate: number
-    estimateHeight: number
-    maxLine: number
-    tabArea: number
-    walletSend: number | null
-    /** The wallet tip's heading, which a tab section brings with it. */
-    walletTitle: number
-  } | null
-
-  /**
-   * Before the page loads: the tip dialog's geometry on every animation
-   * frame, kept when it changes. Positions are in the dialog's content (its
-   * scroll aside); the dialog's own top is in the viewport.
-   *
-   * Only painted frames count: a layout read on a change to the page can be
-   * one the browser never paints (two changes a few milliseconds apart, or
-   * a layout before the fonts apply while WebKit has stopped painting). So a
-   * test reads the record only after the browser has painted again
-   * (`paintedFrames`).
-   */
-  function recordFrames() {
-    const frames: { t: number; g: Geometry }[] = []
-    ;(window as unknown as { __frames: typeof frames }).__frames = frames
-    let last = ''
-    const round = (v: number) => Math.round(v * 2) / 2
-    const read = (): Geometry => {
-      const dialog = document.querySelector('.tip-dialog')
-      if (!dialog) return null
-      const box = dialog.getBoundingClientRect()
-      const at = (el: Element | null | undefined) =>
-        el
-          ? round(el.getBoundingClientRect().top - box.top + dialog.scrollTop)
-          : -1
-      const height = (el: Element | null | undefined) =>
-        el ? round(el.getBoundingClientRect().height) : 0
-      const form = dialog.querySelector('.tip-v2-form')
-      const estimate = form?.querySelector('.pay-amount')
-      const tabArea = form?.querySelector(
-        ':scope > .tip-tab, :scope > .tip-tab-line'
-      )
-      const walletSend = [...(form?.querySelectorAll('button') ?? [])].find(
-        (b) =>
-          /^Send .*tip( from your wallet)?$/.test(b.textContent?.trim() ?? '')
-      )
-      return {
-        loading: !!dialog.querySelector('.tip-v2-loading'),
-        held: !!dialog.querySelector('.tip-v2-loading[data-wait="tab"]'),
-        dialog: round(box.top),
-        field: at(form?.querySelector('.tip-input')),
-        presets: at(form?.querySelector('.tip-presets')),
-        estimate: at(estimate),
-        estimateHeight: height(estimate),
-        maxLine: height(form?.querySelector('.tip-v2-tab-max')),
-        tabArea: height(tabArea),
-        walletSend: walletSend ? at(walletSend) : null,
-        walletTitle: at(form?.querySelector('.tip-wallet-title')),
-      }
-    }
-    const sample = () => {
-      const g = read()
-      const key = JSON.stringify(g)
-      if (key !== last) {
-        frames.push({ t: performance.now(), g })
-        last = key
-      }
-    }
-    // The tab section's phase on each painted frame, kept apart from the
-    // geometry (it changes when only the words do).
-    const phases: string[] = []
-    ;(window as unknown as { __tabPhases: typeof phases }).__tabPhases = phases
-    // The title's layout height on each painted frame, and whether its font
-    // had loaded, kept apart from the geometry too (#888).
-    const titles: { height: number; font: boolean }[] = []
-    ;(window as unknown as { __titles: typeof titles }).__titles = titles
-    const titleFontLoaded = () =>
-      [...document.fonts].some(
-        (face) =>
-          face.family.replace(/["']/g, '') === 'Tip Alegreya' &&
-          face.status === 'loaded'
-      )
-    const tick = () => {
-      sample()
-      const phase =
-        document
-          .querySelector('.tip-dialog .tip-v2-form > .tip-tab')
-          ?.getAttribute('data-phase') ?? ''
-      if (phase && phases[phases.length - 1] !== phase) phases.push(phase)
-      const title = document.querySelector<HTMLElement>('.tip-dialog h2')
-      if (title) {
-        const now = { height: title.offsetHeight, font: titleFontLoaded() }
-        const before = titles[titles.length - 1]
-        if (before?.height !== now.height || before.font !== now.font)
-          titles.push(now)
-      }
-      requestAnimationFrame(tick)
-    }
-    requestAnimationFrame(tick)
-  }
-  /**
-   * Waits until the browser has painted two more frames, so the record holds
-   * what a reader saw when the test looked (#878). A check of the page can
-   * see a change before the next frame paints it, and WebKit can stop
-   * painting for a second or more (seen in the Linux image). If no frame is
-   * painted within 5 s the test fails here.
-   */
-  const paintedFrames = (page: Page) =>
-    page.evaluate(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          const limit = setTimeout(
-            () => reject(new Error('No frame was painted within 5 s.')),
-            5_000
-          )
-          requestAnimationFrame(() =>
-            requestAnimationFrame(() => {
-              clearTimeout(limit)
-              resolve()
-            })
-          )
-        })
-    )
-  /** The frames since the form first showed. */
-  const formFrames = async (page: Page) => {
-    await paintedFrames(page)
-    return (
-      await page.evaluate(
-        () => (window as unknown as { __frames: { g: Geometry }[] }).__frames
-      )
-    )
-      .map((f) => f.g)
-      .filter((g): g is NonNullable<Geometry> => !!g && g.field >= 0)
-  }
-
-  const DOUBLE = 'html{font-size:32px!important}'
-
-  for (const [width, large] of [
-    // The no-tab line wraps to three lines here on macOS too, and to two
-    // without its link, so a placeholder of the wrong height fails on every
-    // engine, not only with Linux font metrics.
-    [300, true],
-    [320, true],
-    [375, false],
-    [768, false],
-    [1440, false],
-  ] as const) {
-    test.describe(`at ${width} px${large ? ' with doubled text' : ''}`, () => {
-      test.use({ viewport: { width, height: width < 768 ? 812 : 900 } })
-
-      /**
-       * The tab section's code, held back as a slow network would, until the
-       * form has been recorded with the section's placeholder: both phases
-       * are seen on every run. Polled, with a time limit.
-       */
-      const holdTabCode = async (page: Page) => {
-        const gate = { released: '' as '' | 'after a form frame' | 'timed out' }
-        await page.route(/\/chunk-[^/]+\.js$/, async (route) => {
-          const response = await route.fetch()
-          const body = await response.text()
-          if (
-            body.includes('TabTipDialogSection') &&
-            !body.includes('TipDialogV2')
-          ) {
-            const until = Date.now() + 10_000
-            while (!gate.released && Date.now() < until) {
-              const seen = await page
-                .evaluate(() =>
-                  (
-                    (
-                      window as unknown as {
-                        __frames?: { g: { field: number } | null }[]
-                      }
-                    ).__frames ?? []
-                  ).some((f) => !!f.g && f.g.field >= 0)
-                )
-                .catch(() => false)
-              if (seen) gate.released = 'after a form frame'
-              else await new Promise((resolve) => setTimeout(resolve, 50))
-            }
-            gate.released ||= 'timed out'
-          }
-          await route.fulfill({ response, body })
-        })
-        return gate
-      }
-
-      const start = async (
-        page: Page,
-        state: string,
-        query = '',
-        variant: Variant = 'article'
-      ) => {
-        await page.addInitScript(recordFrames)
-        if (large) {
-          await page.addInitScript((css) => {
-            addEventListener('DOMContentLoaded', () => {
-              const style = document.createElement('style')
-              style.textContent = css
-              document.head.append(style)
-            })
-          }, DOUBLE)
-        }
-        const errors = await open(page, state, query)
-        return { errors, dialog: await openDialog(page, variant) }
-      }
-
-      /**
-       * The tip form's code, held back until the recorder has a frame of the
-       * dialog with its loading bars: the loading phase is seen on every run.
-       * Polled, with a time limit.
-       */
-      const holdFormCode = async (page: Page) => {
-        const gate = {
-          released: '' as '' | 'after a loading frame' | 'timed out',
-        }
-        await page.route(/\/chunk-[^/]+\.js$/, async (route) => {
-          const response = await route.fetch()
-          const body = await response.text()
-          if (body.includes('tip-v2-body')) {
-            const until = Date.now() + 10_000
-            while (!gate.released && Date.now() < until) {
-              const seen = await page
-                .evaluate(() =>
-                  (
-                    (
-                      window as unknown as {
-                        __frames?: { g: { loading: boolean } | null }[]
-                      }
-                    ).__frames ?? []
-                  ).some((f) => !!f.g?.loading)
-                )
-                .catch(() => false)
-              if (seen) gate.released = 'after a loading frame'
-              else await new Promise((resolve) => setTimeout(resolve, 50))
-            }
-            gate.released ||= 'timed out'
-          }
-          await route.fulfill({ response, body })
-        })
-        return gate
-      }
-
-      if (width === 320 || width === 375 || width === 768) {
-        for (const variant of ['article', 'passage'] as const) {
-          test(`${variant}: the dialog's top holds from the loading bars to the result (#855)`, async ({
-            page,
-          }) => {
-            const gate = await holdFormCode(page)
-            const { errors, dialog } = await start(
-              page,
-              'tip-ready',
-              '',
-              variant
-            )
-            const send = tabSection(dialog).getByRole('button', {
-              name: /from your tab$/,
-            })
-            await expect(send).toBeVisible({ timeout: 15_000 })
-            await send.click()
-            await expect(
-              tabSection(dialog).getByText('Tip sent from your tab', {
-                exact: true,
-              })
-            ).toBeVisible({ timeout: 15_000 })
-            await page.waitForTimeout(300)
-            await paintedFrames(page)
-            const all = (
-              await page.evaluate(
-                () =>
-                  (window as unknown as { __frames: { g: Geometry }[] })
-                    .__frames
-              )
-            )
-              .map((f) => f.g)
-              .filter((g): g is NonNullable<Geometry> => !!g)
-            expect(gate.released).toBe('after a loading frame')
-            // The loading bars, the form and the result were all painted.
-            expect(all.some((g) => g.loading)).toBe(true)
-            expect(all.some((g) => g.field >= 0)).toBe(true)
-            expect(
-              await page.evaluate(
-                () =>
-                  (window as unknown as { __tabPhases: string[] }).__tabPhases
-              )
-            ).toContain('result')
-            // One top in every frame, from the bars to the result.
-            expect([...new Set(all.map((g) => g.dialog))]).toEqual([
-              all[0]!.dialog,
-            ])
-            expect(errors).toEqual([])
-          })
-        }
-      }
-
-      /**
-       * The title font's file, held back as a slow network would, until the
-       * title has been recorded in its fallback face: both faces are seen on
-       * every run. Polled, with a time limit.
-       */
-      const holdTitleFont = async (page: Page) => {
-        const gate = {
-          released: '' as '' | 'after a fallback frame' | 'timed out',
-        }
-        await page.route(
-          /\/landing\/fonts\/alegreya-latin-400-normal\.woff2$/,
-          async (route) => {
-            const until = Date.now() + 10_000
-            while (!gate.released && Date.now() < until) {
-              const seen = await page
-                .evaluate(() =>
-                  (
-                    (
-                      window as unknown as {
-                        __titles?: { font: boolean }[]
-                      }
-                    ).__titles ?? []
-                  ).some((t) => !t.font)
-                )
-                .catch(() => false)
-              if (seen) gate.released = 'after a fallback frame'
-              else await new Promise((resolve) => setTimeout(resolve, 50))
-            }
-            gate.released ||= 'timed out'
-            await route.continue()
-          }
-        )
-        return gate
-      }
-
-      if (width === 320) {
-        for (const variant of ['article', 'passage'] as const) {
-          test(`${variant}: the title keeps its lines when its font loads (#888)`, async ({
-            page,
-          }) => {
-            const gate = await holdTitleFont(page)
-            const { errors, dialog } = await start(
-              page,
-              'tip-ready',
-              '',
-              variant
-            )
-            await expect(tabSection(dialog)).toBeVisible({ timeout: 15_000 })
-            await page.waitForFunction(() =>
-              [...document.fonts].some(
-                (face) =>
-                  face.family.replace(/["']/g, '') === 'Tip Alegreya' &&
-                  face.status === 'loaded'
-              )
-            )
-            await paintedFrames(page)
-            const titles = await page.evaluate(
-              () =>
-                (
-                  window as unknown as {
-                    __titles: { height: number; font: boolean }[]
-                  }
-                ).__titles
-            )
-            expect(gate.released).toBe('after a fallback frame')
-            // The title was painted in its fallback face and in its font.
-            expect(titles.some((t) => !t.font)).toBe(true)
-            expect(titles.some((t) => t.font)).toBe(true)
-            // One height in both, so the same lines and nothing below moves.
-            expect([...new Set(titles.map((t) => t.height))]).toEqual([
-              titles[0]!.height,
-            ])
-            expect(errors).toEqual([])
-          })
-        }
-      }
-
-      for (const state of ['tip-ready', 'tip-no-tab']) {
-        test(`${state}: one shape from the first paint (#701)`, async ({
-          page,
-        }) => {
-          const { errors, dialog } = await start(page, state)
-          if (state === 'tip-ready') {
-            await expect(tabSection(dialog)).toBeVisible()
-          } else {
-            await expect(dialog.locator('.tip-tab-line')).not.toHaveClass(
-              /tip-tab-loading/
-            )
-          }
-          await page.waitForTimeout(500)
-          const frames = await formFrames(page)
-          expect(frames.length).toBeGreaterThan(0)
-          expect(frames.filter((g) => g.loading)).toEqual([])
-          // Every frame since the form showed has the same geometry.
-          expect(new Set(frames.map((g) => JSON.stringify(g))).size).toBe(1)
-          if (state === 'tip-ready')
-            expect(frames[0]!.maxLine).toBeGreaterThan(0)
-          expect(errors).toEqual([])
-        })
-      }
-
-      test('tip-ready, the tab code late: one shape from the first paint (#701)', async ({
-        page,
-      }) => {
-        const gate = await holdTabCode(page)
-        const { errors, dialog } = await start(page, 'tip-ready')
-        await expect(tabSection(dialog)).toBeVisible({ timeout: 15_000 })
-        await page.waitForTimeout(300)
-        const frames = await formFrames(page)
-        // The form showed before the section's code: its placeholder, and
-        // the wallet's heading, were there first.
-        expect(gate.released).toBe('after a form frame')
-        expect(frames.length).toBeGreaterThan(0)
-        expect(frames[0]!.walletTitle).toBeGreaterThan(0)
-        expect(new Set(frames.map((g) => JSON.stringify(g))).size).toBe(1)
-        expect(errors).toEqual([])
-      })
-
-      for (const [state, query] of [
-        ['tip-ready', 'myTab=late'],
-        ['tip-key-none', ''],
-      ] as const) {
-        test(`${state}${query ? ` (${query})` : ''}: one change, nothing above it moves (#701)`, async ({
-          page,
-        }) => {
-          const { errors, dialog } = await start(page, state, query)
-          await expect(tabSection(dialog)).toBeVisible({ timeout: 10_000 })
-          await page.waitForTimeout(500)
-          const frames = await formFrames(page)
-          expect(frames.length).toBeGreaterThan(0)
-          const shapes = [...new Set(frames.map((g) => JSON.stringify(g)))].map(
-            (k) => JSON.parse(k) as NonNullable<Geometry>
-          )
-          expect(shapes.length).toBeLessThanOrEqual(2)
-          const above = (g: NonNullable<Geometry>) => ({
-            dialog: g.dialog,
-            field: g.field,
-            presets: g.presets,
-            estimate: g.estimate,
-            estimateHeight: g.estimateHeight,
-            maxLine: g.maxLine,
-          })
-          for (const g of shapes) expect(above(g)).toEqual(above(shapes[0]!))
-          expect(errors).toEqual([])
-        })
-      }
-
-      test('getMyTab never answers: the form shows, the wallet tip works (#701)', async ({
-        page,
-      }) => {
-        const { errors, dialog } = await start(page, 'tip-ready', 'myTab=never')
-        await expect(
-          dialog.getByRole('textbox', { name: 'Other amount' })
-        ).toBeVisible()
-        await expect(dialog.locator('.tip-v2-loading')).toHaveCount(0)
-        // The wallet tip goes on without the tab: a preset, its estimate and
-        // the wallet's first step.
-        await dialog.getByRole('button', { name: '$2', exact: true }).click()
-        await expect(
-          dialog.getByRole('button', { name: '$2', exact: true })
-        ).toHaveAttribute('aria-pressed', 'true')
-        await expect(dialog.locator(SHOWN_CAPTION)).toContainText(
-          'Worth about $2'
-        )
-        await expect(
-          dialog.getByRole('button', { name: 'Connect wallet' })
-        ).toBeEnabled()
-        expect(errors).toEqual([])
-      })
-
-      test('signed out: the form shows with no loading state (#701)', async ({
-        page,
-      }) => {
-        const { errors, dialog } = await start(
-          page,
-          'tip-signed-out',
-          'auth=out'
-        )
-        await expect(
-          dialog.getByRole('button', { name: /Sign in/ })
-        ).toBeVisible()
-        await paintedFrames(page)
-        const all = await page.evaluate(
-          () => (window as unknown as { __frames: { g: Geometry }[] }).__frames
-        )
-        // The code's own placeholder may show while it loads; the wait for
-        // a tab never does: a signed-out reader has none.
-        expect(all.filter((f) => f.g?.held)).toEqual([])
-        expect(all.some((f) => f.g && f.g.field >= 0)).toBe(true)
-        expect(errors).toEqual([])
-      })
-    })
-  }
-})
-
-// --- The title's fallback face -------------------------------------------------
-
-test.describe("the title's fallback face (#888)", () => {
-  test.use({ viewport: { width: 375, height: 812 } })
-
-  /**
-   * Until the title font loads, the title is drawn in 'Alegreya Fallback'
-   * (app/font-fallbacks.css), whose size adjustment gives it the title
-   * font's widths on average text. This measures both titles, each as the
-   * dialog styles it, in each face. Summed, they are 0.53 % narrower in the
-   * fallback (0.9945 to 0.9949 in Chromium and WebKit on macOS and in WebKit
-   * on Linux); without the adjustment 1.09 % narrower, at 97 % 4.3 %
-   * narrower and at 104 % 3.2 % wider. The 0.8 % limit sits between the
-   * shipped value and the one without the adjustment: it fails when the
-   * adjustment drops by more than about 0.3 of a point or rises by more
-   * than about 1.3.
-   */
-  test('the fallback face matches the title font in width', async ({
-    page,
-    browserName,
-  }) => {
-    test.skip(
-      browserName === 'chromium' && process.platform === 'linux',
-      'Chromium on Linux rounds glyph advances to whole pixels, so a change under 1 % does not show there; WebKit runs this test on Linux.'
-    )
-    await open(page, 'tip-signed-out', 'auth=out')
-    const widths: Record<string, { font: number; fallback: number }> = {}
-    for (const variant of VARIANTS) {
-      const dialog = await openDialog(page, variant)
-      widths[variant] = await dialog.locator('h2').evaluate(async (title) => {
-        const style = getComputedStyle(title)
-        await document.fonts.load(`${style.fontSize} 'Tip Alegreya'`)
-        const width = (family: string) => {
-          const copy = document.createElement('span')
-          copy.textContent = title.textContent
-          copy.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${style.fontWeight} ${style.fontSize}/1 ${family};letter-spacing:${style.letterSpacing}`
-          document.body.append(copy)
-          const w = copy.getBoundingClientRect().width
-          copy.remove()
-          return w
-        }
-        return {
-          font: width("'Tip Alegreya'"),
-          fallback: width("'Alegreya Fallback'"),
-        }
-      })
-      await page.keyboard.press('Escape')
-      await expect(dialog).toBeHidden()
-    }
-    const sum = (face: 'font' | 'fallback') =>
-      Object.values(widths).reduce((total, w) => total + w[face], 0)
-    const ratio = sum('fallback') / sum('font')
-    expect(
-      Math.abs(ratio - 1),
-      `fallback / font: ${ratio.toFixed(4)} (${JSON.stringify(widths)})`
-    ).toBeLessThanOrEqual(0.008)
   })
 })

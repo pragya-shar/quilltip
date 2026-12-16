@@ -119,23 +119,25 @@ the end of that window. The reader's reserved amount is released.
   ([section 7.4](07-security-and-recovery.md#74-failure-recovery)).
 - Amounts are decimal strings of base units.
 
-| Table                 | Key fields                                                                                                                                                                                                                                                                                                                                              | Indexes                                                                                               |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `chainConfig`         | `coreContractId`, `tabContractId`, `nftContractId`, `tokenContractId`, `minTip`, `feeBps`, `nftThreshold`, `paused` (per contract), `refreshedAt`                                                                                                                                                                                                       | `by_network`                                                                                          |
-| `chainArticles`       | `articleId`, `articleKey` (hex `article_id`, fixed at prepare; never recomputed from the current author), `authorAddress`, `pendingAuthor?`, `contentHash`, `arweaveId?`, `contentVersion`, `splits`, `totals` (per token, from `Tipped.total_after`), `status` (`PREPARED` \| `SUBMITTED` \| `REGISTERED` \| `FAILED`), `registeredLedger?`, `txHash?` | `by_article`, `by_article_key`, `by_author_address`                                                   |
-| `chainSubmissions`    | `kind`, `userId?`, `contractId`, `requestId`, `clientRefs`, `txHash?`, `maxTime`, `status`, `attempts`, `lastError?`, `related` (ids)                                                                                                                                                                                                                   | `by_request`, `by_tx`, `by_status_updated`                                                            |
-| `chainEvents`         | `eventId` (RPC id), `contractId`, `ledger`, `ledgerCloseTime`, `txHash`, `type`, `topics`, `data` (decoded JSON), `handled` (`pending` \| `done` \| `orphan` \| `error`)                                                                                                                                                                                | `by_event_id` (unique by use), `by_type_ledger`, `by_tx`, `by_handled`                                |
-| `chainCursor`         | `cursor`, `lastLedger`, `lastLedgerCloseTime`, `latestLedger`, `oldestLedger`, `lagLedgers`, `status` (`OK` \| `LAGGING` \| `BEHIND_RETENTION`), `updatedAt`                                                                                                                                                                                            | `by_network`                                                                                          |
-| `chainLeases`         | `name`, `holder`, `expiresAt`                                                                                                                                                                                                                                                                                                                           | `by_name`                                                                                             |
-| `tabAccounts`         | `userId`, `readerAddress`, `tabContractId`, `status` (`OPEN` \| `CLOSING` \| `CLOSED`), `confirmedBalance`, `outstanding`, `settledUnindexed?`, `settledUnindexedSince?`, `balanceLedger?`, `reconcileRequired?`, `acceptedToday`, `withdrawUnlockLedger?`                                                                                              | `by_user`, `by_reader`, `by_unindexed_since`, `by_reconcile_required`                                 |
-| `tabSessionKeys`      | `tabAccountId`, `keyId`, `publicKey`, `validUntilLedger`, `spendLimit`, `spentOnChain`, `revoked`, `extractable`                                                                                                                                                                                                                                        | `by_account_key`                                                                                      |
-| `tabReceipts`         | `tabAccountId`, `keyId`, `writerAddress`, `authorId`, `articleId`, `highlightId?`, `seq`, `amount`, `cumulativeAfter`, `clientRef`, `contentHash`, `leafHash`, `tipRowId`, `status`, `settlementId?`                                                                                                                                                    | `by_pair_seq` (`tabAccountId`, `keyId`, `writerAddress`, `seq`), `by_status_created`, `by_client_ref` |
-| `tabVouchers`         | `tabAccountId`, `keyId`, `writerAddress`, `cumulative`, `receiptsRoot`, `leafHashes` (at most 256), `signature`, `acceptance`, `seq`, `paidOnChain`, `indexedPaid?`, `paidLedger?`, `oldestUnsettledAt?`                                                                                                                                                | `by_pair`, `by_writer`, `by_due` (`paidOnChain < cumulative`, `oldestUnsettledAt`)                    |
-| `tabSettlements`      | `submissionId`, `txHash?`, `voucherIds`, `gross`, `fee`, `ledger?`, `status`                                                                                                                                                                                                                                                                            | `by_status`                                                                                           |
-| `tabBalanceDebits`    | `tabAccountId`, `eventId`, `gross`: one row per applied `TabSettled` debit until an absolute balance covers it                                                                                                                                                                                                                                          | `by_account_event`                                                                                    |
-| `tabReserveReleases`  | `tabAccountId`, `source` (`balance_event` \| `reconcile`), `ledger`, `pairs`, balance, reserve and spendable before and after                                                                                                                                                                                                                           | `by_account`                                                                                          |
-| `tabClaims`           | `chainEpoch`, `eventId`, `txHash`, `ledger`, `recipient`, `userId`, `token`, `amount`, `source` (`applied` \| `seeded`): one row per applied `Claimed` event                                                                                                                                                                                            | `by_epoch_event`, `by_user_token`                                                                     |
-| `tabClaimCorrections` | `userId`, `token`, `before`, `after`, `claims`, `note?`                                                                                                                                                                                                                                                                                                 | `by_user`                                                                                             |
+| Table                 | Key fields                                                                                                                                                                                                                                                                                                                                                                         | Indexes                                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `chainConfig`         | `coreContractId`, `tabContractId`, `nftContractId`, `tokenContractId`, `minTip`, `feeBps`, `nftThreshold`, `paused` (per contract), `refreshedAt`                                                                                                                                                                                                                                  | `by_network`                                                                                                             |
+| `chainArticles`       | `articleId`, `articleKey` (hex `article_id`, fixed at prepare; never recomputed from the current author), `authorAddress`, `pendingAuthor?`, `contentHash`, `arweaveId?`, `contentVersion`, `splits`, `totals` (per token, from `Tipped.total_after`), `status` (`PREPARED` \| `SUBMITTED` \| `REGISTERED` \| `FAILED`), `registeredLedger?`, `txHash?`                            | `by_article`, `by_article_key`, `by_author_address`                                                                      |
+| `chainSubmissions`    | `kind`, `userId?`, `contractId`, `requestId`, `clientRefs`, `txHash?`, `maxTime`, `status`, `attempts`, `lastError?`, `related` (ids)                                                                                                                                                                                                                                              | `by_request`, `by_tx`, `by_status_updated`                                                                               |
+| `chainEvents`         | `eventId` (RPC id), `contractId`, `ledger`, `ledgerCloseTime`, `txHash`, `type`, `topics`, `data` (decoded JSON), `handled` (`pending` \| `done` \| `orphan` \| `error`)                                                                                                                                                                                                           | `by_event_id` (unique by use), `by_type_ledger`, `by_tx`, `by_handled`                                                   |
+| `chainCursor`         | `cursor`, `lastLedger`, `lastLedgerCloseTime`, `latestLedger`, `oldestLedger`, `lagLedgers`, `status` (`OK` \| `LAGGING` \| `BEHIND_RETENTION`), `updatedAt`                                                                                                                                                                                                                       | `by_network`                                                                                                             |
+| `chainLeases`         | `name`, `holder`, `expiresAt`                                                                                                                                                                                                                                                                                                                                                      | `by_name`                                                                                                                |
+| `tabAccounts`         | `userId`, `readerAddress`, `tabContractId`, `status` (`OPEN` \| `CLOSING` \| `CLOSED`), `confirmedBalance`, `outstanding`, `settledUnindexed?`, `settledUnindexedSince?`, `balanceLedger?`, `reconcileRequired?`, `acceptedToday`, `withdrawUnlockLedger?`                                                                                                                         | `by_user`, `by_reader`, `by_unindexed_since`, `by_reconcile_required`                                                    |
+| `tabSessionKeys`      | `tabAccountId`, `keyId`, `publicKey`, `validUntilLedger`, `spendLimit`, `spentOnChain`, `revoked`, `extractable`                                                                                                                                                                                                                                                                   | `by_account_key`                                                                                                         |
+| `tabReceipts`         | `tabAccountId`, `keyId`, `writerAddress`, `authorId`, `articleId`, `highlightId?`, `seq`, `amount`, `cumulativeAfter`, `clientRef`, `contentHash`, `leafHash`, `tipRowId`, `status`, `settlementId?`                                                                                                                                                                               | `by_pair_seq` (`tabAccountId`, `keyId`, `writerAddress`, `seq`), `by_status_created`, `by_client_ref`                    |
+| `tabVouchers`         | `tabAccountId`, `keyId`, `writerAddress`, `cumulative`, `receiptsRoot`, `leafHashes` (at most 256), `signature`, `acceptance`, `seq`, `paidOnChain`, `indexedPaid?`, `paidLedger?`, `oldestUnsettledAt?`                                                                                                                                                                           | `by_pair`, `by_writer`, `by_due` (`paidOnChain < cumulative`, `oldestUnsettledAt`)                                       |
+| `tabSettlements`      | `submissionId`, `txHash?`, `voucherIds`, `gross`, `fee`, `ledger?`, `status`                                                                                                                                                                                                                                                                                                       | `by_status`                                                                                                              |
+| `tabBalanceDebits`    | `tabAccountId`, `eventId`, `gross`: one row per applied `TabSettled` debit until an absolute balance covers it                                                                                                                                                                                                                                                                     | `by_account_event`                                                                                                       |
+| `tabReserveReleases`  | `tabAccountId`, `source` (`balance_event` \| `reconcile`), `ledger`, `pairs`, balance, reserve and spendable before and after                                                                                                                                                                                                                                                      | `by_account`                                                                                                             |
+| `tabClaims`           | `chainEpoch`, `eventId`, `txHash`, `ledger`, `recipient`, `userId`, `token`, `amount`, `source` (`applied` \| `seeded`): one row per applied `Claimed` event                                                                                                                                                                                                                       | `by_epoch_event`, `by_user_token`                                                                                        |
+| `nftAutoMints`        | `articleKey`, `articleId`, `nftContractId`, `coreContractId`, `tabContractId`, `token`, `coreTotal`, `tabTotal`, `threshold`, `state`, `heldReason?`, `retryAt`, `failedUntil?`, `source?`, `sequenceOpen`, `dispatched`, `envelopeXdr?`, `txHash?`, `maxTime?`, `firstPossibleLedger?`, `tabTotalSent?`, `attempts`, `checkDue`, `checkedAt`: one row per article and chain epoch | `by_article`, `by_article_id`, `by_state_retry`, `by_network_state_retry`, `by_state_checked`, `by_check_due`, `by_open` |
+| `nftAutoMintRuns`     | `tab` (`head` and `sweep`: the two read positions of the settled receipts), `core` (the read position of the `tipped` events), `articles` (the place in the cycle of registered articles), `countFrom?`, `problem?` (the settings problem last logged): one row per chain epoch                                                                                                    | `by_chain`                                                                                                               |
+| `tabClaimCorrections` | `userId`, `token`, `before`, `after`, `claims`, `note?`                                                                                                                                                                                                                                                                                                                            | `by_user`                                                                                                                |
 
 **Changed tables:**
 
@@ -154,6 +156,9 @@ the end of that window. The reader's reserved amount is released.
      address is the source of truth.
    - `currentOwner` becomes optional. It is set only when `ownerAddress`
      resolves to a QuillTip user.
+   - `totalAtMintBaseUnits` is the event's `total_at_mint`, the Core total.
+     `tabTotalAtMintBaseUnits` is its `tab_total`, unset for an event without
+     the field.
 3. **`nftTransfers`.**
    - `toUserId` becomes optional. Add `toAddress` and `fromAddress`.
    - `transactionId` is required for v2 rows.
@@ -189,20 +194,22 @@ NFT row.
 
 New modules:
 
-| Module                                | Functions                                                                                                                                                                                                                                                    |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `convex/lib/chain/rpc.ts`             | Typed RPC client (`getTransaction`, `getEvents`, `getLatestLedger`, `getHealth`, `simulateTransaction` for views). XDR event decoding by contract spec. Endpoint selection goes through the network guard.                                                   |
-| `convex/lib/chain/ids.ts`             | Identifier and `canonicalArticleBytes` derivations ([section 1.4](01-architecture.md#14-identifiers)). They are checked against the shared test vectors.                                                                                                     |
-| `convex/lib/chain/voucher.ts`         | Payload bytes, receipt leaf, Merkle root, ed25519 verify and acceptance signing, using `@noble/curves` and `@noble/hashes` in the default Convex runtime                                                                                                     |
-| `convex/lib/chain/lease.ts`           | Single-flight leases on `chainLeases` for the indexer, settler and recheck crons                                                                                                                                                                             |
-| `convex/chain/config.ts`              | `getChainConfig` (public query: network, contract IDs, `minTip`, pause state); `refreshChainConfig` (internal action, hourly cron)                                                                                                                           |
-| `convex/chain/articles.ts`            | `prepareRegistration`, `prepareContentUpdate`, `prepareAuthorProposal`, `prepareAuthorAccept`, `getRegistration` (query)                                                                                                                                     |
-| `convex/chain/submissions.ts`         | `recordSubmitted`, `getSubmissionStatus` (query), internal `verifySubmission`, and the `recheckPending` cron with the expiry rule of [section 6.1](#61-transaction-lifecycle)                                                                                |
-| `convex/chain/indexer.ts`             | Internal `pollEvents` (cron, every minute, under a lease), `handleEvent` per type, `getIndexerStatus` (query, restricted to `OPS_USER_IDS`)                                                                                                                  |
-| `convex/tipsV2.ts`                    | `prepareDirectTip`, `prepareHighlightTip`, `prepareBatch`, `recordSubmitted`, `getTipStatus`                                                                                                                                                                 |
-| `convex/tabs.ts`                      | `getMyTab`, `prepareOpen`, `prepareDeposit`, `prepareRegisterKey`, `prepareRevokeKey`, `prepareWithdrawStart`, `prepareWithdraw`, `prepareTip`, `submitTip`, `getWriterPending`, `getLatestVouchersForWriter` (countersigned, for download and `settle_own`) |
-| `convex/tabSettler.ts` (`"use node"`) | Internal `settleDue` (cron, every 10 minutes, under a lease, only when `SETTLEMENT_ENABLED=true`), the settler balance alert, and `SettlementSubmitter` (`localKey`, `relayer`)                                                                              |
-| `convex/nftsV2.ts`                    | `getMintEligibility` (live from Core), `prepareMint`, `prepareTransfer`, and the metadata query for `/api/nft/[id]`                                                                                                                                          |
+| Module                                 | Functions                                                                                                                                                                                                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `convex/lib/chain/rpc.ts`              | Typed RPC client (`getTransaction`, `getEvents`, `getLatestLedger`, `getHealth`, `simulateTransaction` for views). XDR event decoding by contract spec. Endpoint selection goes through the network guard.                                                   |
+| `convex/lib/chain/ids.ts`              | Identifier and `canonicalArticleBytes` derivations ([section 1.4](01-architecture.md#14-identifiers)). They are checked against the shared test vectors.                                                                                                     |
+| `convex/lib/chain/voucher.ts`          | Payload bytes, receipt leaf, Merkle root, ed25519 verify and acceptance signing, using `@noble/curves` and `@noble/hashes` in the default Convex runtime                                                                                                     |
+| `convex/lib/chain/lease.ts`            | Single-flight leases on `chainLeases` for the indexer, settler and recheck crons                                                                                                                                                                             |
+| `convex/chain/config.ts`               | `getChainConfig` (public query: network, contract IDs, `minTip`, pause state); `refreshChainConfig` (internal action, hourly cron)                                                                                                                           |
+| `convex/chain/articles.ts`             | `prepareRegistration`, `prepareContentUpdate`, `prepareAuthorProposal`, `prepareAuthorAccept`, `getRegistration` (query)                                                                                                                                     |
+| `convex/chain/submissions.ts`          | `recordSubmitted`, `getSubmissionStatus` (query), internal `verifySubmission`, and the `recheckPending` cron with the expiry rule of [section 6.1](#61-transaction-lifecycle)                                                                                |
+| `convex/chain/indexer.ts`              | Internal `pollEvents` (cron, every minute, under a lease), `handleEvent` per type, `getIndexerStatus` (query, restricted to `OPS_USER_IDS`)                                                                                                                  |
+| `convex/tipsV2.ts`                     | `prepareDirectTip`, `prepareHighlightTip`, `prepareBatch`, `recordSubmitted`, `getTipStatus`                                                                                                                                                                 |
+| `convex/tabs.ts`                       | `getMyTab`, `prepareOpen`, `prepareDeposit`, `prepareRegisterKey`, `prepareRevokeKey`, `prepareWithdrawStart`, `prepareWithdraw`, `prepareTip`, `submitTip`, `getWriterPending`, `getLatestVouchersForWriter` (countersigned, for download and `settle_own`) |
+| `convex/tabSettler.ts` (`"use node"`)  | Internal `settleDue` (scheduled 15 s after an acceptance, and a cron every minute, under a lease, only when `SETTLEMENT_ENABLED=true`), the settler balance alert, and `SettlementSubmitter` (`localKey`, `relayer`)                                         |
+| `convex/nftAutoMint.ts` (`"use node"`) | Internal `run` (cron, every minute, under the `minter` lease, only when `NFT_AUTO_MINT_ENABLED=true`): the [automatic collectible](#automatic-collectible)                                                                                                   |
+| `convex/nftAutoMintStore.ts`           | Its feeds, its sum, the steps of a mint, and `deskStatus` (query, for the article's author only)                                                                                                                                                             |
+| `convex/nftsV2.ts`                     | `getMintEligibility` (live from Core), `prepareMint`, `prepareTransfer`, and the metadata query for `/api/nft/[id]`                                                                                                                                          |
 
 **Guard rules for server code:**
 
@@ -212,6 +219,115 @@ New modules:
 - They do **not** call `assertNonProductionBackend`. That function refuses the
   live deployment by design (`kind: 'deploy'`), and settlement must run where
   tab tips are accepted.
+- The automatic collectible reads its settings in this order:
+  1. `NFT_AUTO_MINT_ENABLED`. Anything but the exact text `true` ends the run
+     here, and no other setting is read.
+  2. The testnet guard and the contract IDs.
+  3. `NFT_MINTER_SECRET`, and every other signing key of the deployment only to
+     compare the public keys in memory: `TAB_SETTLER_SECRET`,
+     `TAB_ACCEPTOR_SECRET`, `SPONSOR_SECRET`, `SPONSOR_PUBLIC_KEY`,
+     `PRACTICE_TREASURY_SECRET` and `PRACTICE_TREASURY_PUBLIC_KEY`. The run stops
+     when one of them has the minter's key, or a value that is no key.
+
+### Automatic collectible
+
+An article's NFT mints itself when its settled tips reach the threshold. The
+worker attests the article's settled tab tips in `Nft.mint_eligible`
+([section 4.2](04-nft-contract.md#42-entry-points)); the contract adds the Core
+total that it reads itself.
+
+1. **What counts.** Receipts in status `SETTLED`, of the current `chainEpoch`,
+   on accounts of `TAB_CONTRACT_ID`. A partly paid receipt counts when it
+   settles in full. The account decides the contract, so a receipt on another
+   balance contract is never added. A run checks that the Tab's token is the
+   threshold token; if not, it checks no article.
+2. **Finding articles.** Three read-only feeds, at most 200 rows a page:
+   - Settled receipts by `updatedAt`, read twice from the first row on. The
+     first read takes the newest rows. The second one stays 15 minutes behind
+     the clock, so a row that was committed behind the first read is still found.
+   - Stored `tipped` events by ledger, so that a direct tip is found at once.
+   - The rows of `chainArticles` in a cycle, 200 a run. A registered article
+     whose Core total no check has counted yet is checked. That total is right in
+     any order of the events, so an article is found however late its tips were
+     stored. A whole cycle takes one minute for every 200 rows.
+
+   A run also checks the 20 `counting` articles checked longest ago. No tip,
+   settlement or withdrawal path calls the worker.
+
+3. **The sum** stops at the threshold, and at 2,000 receipts or 8 MiB. An
+   article that is still short then is held (`sum_bound`). The attested total
+   can be lower than what settled, never higher. Each article is checked in its
+   own transaction, which does not read the article itself. A check that fails
+   does not stop the next one. `nftAutoMintRuns.countFrom` is unset, so every
+   settled tip counts. A time stored there leaves out the balance tips settled
+   before it. They are outside the index range, so they use none of the limits.
+   The Core total is the contract's own and has no start time.
+4. **The mint.**
+   1. Simulate. The ledger sequence and its close time come from one
+      `getLatestLedger` answer. Without a close time the run stops.
+   2. Ask the store whether the envelope may go on, and sign at once.
+   3. Ask again, and store the envelope with its hash and totals.
+   4. Ask again, and authorize the send.
+   5. Ask again, and send. A repeated send of the same envelope goes through
+      steps 4 and 5 too.
+
+   One function of the store, `envelopeBlock`, gives every one of these answers,
+   and it reads each value again each time:
+   - The switch is exactly on, and this run still holds the lease.
+   - Every setting is present and valid, and `NFT_MINTER_SECRET` is the key that
+     signs the envelope. No other signing key of the deployment is that key.
+   - The contracts, the chain epoch and the token are the ones stored with the
+     job.
+   - The article's counted total is at or above the threshold, the NFT contract
+     is not paused, and the article is published.
+   - More than 5 seconds are left until the envelope's time bound, by this clock
+     and by a new reading of the ledger's clock.
+   - No other envelope is open, and the hash of the envelope is the stored one.
+
+   An article whose total is below a raised threshold, or whose Tab contract or
+   token changed, goes back to the count. When RPC is too far behind to send in
+   time, nothing is signed and the next run tries again.
+
+   Nothing is written from the reply to the send: the next run looks the hash
+   up. Before its time bound the same envelope is sent again. One stored
+   envelope is open at a time, also across a change of the chain epoch, the
+   contracts or the minter key. Until it is final or past its time bound, no
+   other one is signed.
+
+5. **Another envelope** is signed in three cases. At most three envelopes are
+   authorized for one article, so its fees stay below three times the fee
+   ceiling. An envelope that was never authorized cannot be sent and does not
+   count, and neither does a signature that was not stored.
+   - The last one is proved absent after its time bound.
+   - The last one was never authorized, and its time bound has passed.
+   - A ledger shows the last one as failed, which is final. The article then
+     waits 10 minutes, whatever happens to it in between, and goes through the
+     whole check again.
+6. **The last stop.** Removing the switch stops a run up to the read before the
+   send: from then on no envelope is stored and none is sent. An envelope that
+   was already sent can still land within its time bound, 60 seconds after the
+   ledger it was signed at.
+7. **The end.** The indexed `ArticleNftMinted` event closes the job, whoever
+   minted, with or without the switch. A `confirmed` job of any chain epoch whose
+   event has not arrived after one hour is logged once. Nothing is signed for it
+   again.
+8. **Changing a setting.** Every setting of the worker, the NFT contract's
+   threshold and its token included, changes only with the switch off and when no
+   run is going. The lease is the proof: the `minter` row in `chainLeases` is
+   absent, or its `expiresAt` is in the past. The interval of the cron (one
+   minute) proves nothing, because a run may start checks for up to 2 minutes and
+   its lease lasts 5 minutes. So the wait is at most 5 minutes. The chain epoch,
+   the contracts and the minter key also wait until every stored envelope is final
+   or past its time bound. A new Tab contract needs a new chain epoch. The checks
+   before a send are the second line of defence for a change during a run. The
+   steps for an operator: [setup](../../SETUP.md).
+
+| State                             | Meaning                                                                           |
+| --------------------------------- | --------------------------------------------------------------------------------- |
+| `counting`                        | Below the threshold by the last check, unpublished, or waiting after a failure    |
+| `queued`, `prepared`, `confirmed` | At the threshold; an envelope is stored; the mint is on chain and not yet indexed |
+| `created`                         | The NFT is indexed                                                                |
+| `held`                            | `heldReason` names why. Codes and what is tried again: [setup](../../SETUP.md)    |
 
 **Changed functions.** These have their own issue
 ([section 8.8](08-testing-and-deployment.md#88-issue-map)).
@@ -223,17 +339,17 @@ New modules:
   - Earnings follow the `authorEarnings` rules.
   - Article totals come from `chainArticles.totals`, which includes tips made
     outside the app.
+  - Since December 2026 the article and passage aggregates (`getArticleTips`,
+    `listArticleTips`, `getArticleTipStats`, and `highlightTips.getByHighlight`,
+    `getByArticle`, `getArticleStats`) are internal: they carry amounts, and
+    amounts stay private to the tipper's receipts and the writer's own reads.
   - `canTip` requires `chainArticles.REGISTERED`.
-  - Tip amounts go only to the tipper and the writer (#1021, below). The
-    article and passage aggregates that no screen reads (`getArticleTips`,
-    `listArticleTips`, `getArticleTipStats`, and `highlightTips.getByHighlight`
-    and `getByArticle`) are internal.
 - **`convex/articles.ts` `publishArticle`.** Computes `contentHash` from
   `canonicalArticleBytes`, and exposes the registration state.
 - **`convex/arweave.ts`.** Uploads `canonicalArticleBytes` as the body. The
   upload time moves to a tag.
 - **`convex/crons.ts`.** Adds `pollEvents` (1 min), `recheckPending` (2 min),
-  `settleDue` (10 min) and `refreshChainConfig` (1 h).
+  `settleDue` (1 min) and `refreshChainConfig` (1 h).
 
 **Removed after cutover** ([section 8.6](08-testing-and-deployment.md#86-removal-after-cutover)):
 
@@ -261,128 +377,9 @@ New modules:
 **Kept after cutover:** the reads behind v1 history, receipts, earnings and
 passage statistics (`tips:getUserSentTips`, `tips:getUserReceivedTips`,
 `tips:getMyEarningsSummary`, `highlightTips:getByTipper`,
-`highlightTips:getByAuthor`, `highlightTips:getArticleStats`, and the internal
-`highlightTips:getByArticle`), `nfts:getNFTByArticle` for the "v1 record"
+`highlightTips:getByAuthor`, `highlightTips:getByArticle`,
+`highlightTips:getArticleStats`), `nfts:getNFTByArticle` for the "v1 record"
 line, and the migration `chain/backfill:setContractVersionV1`.
-
-**Which tips count (#712).** One rule, `countsAsPaid` in
-`convex/lib/tipReads.ts`, decides whether a tip row counts in a figure:
-
-- a v1 row: `CONFIRMED` with `verifiedAt`;
-- a v2 wallet row: `CONFIRMED`, or `MISMATCH` without `needsReview` and not
-  resolved `no_credit`, with `verifiedAt`;
-- a tab row: `SETTLED` with `earningsAppliedAt`. An accepted, partly paid
-  (`SHORTFALL`), unpaid, voided, prepared or expired tab tip never counts.
-
-Article tips (`tips`) and passage tips (`highlightTips`) are separate figures,
-as the writer's lists are. The article panel's "Total Tips" counts article tips
-only: the passage tips on the same article are the heatmap's figure on the same
-page, and adding them would show them twice. Its count and its money line come
-from the same counted rows. Aggregates read at most `AGGREGATE_LIMIT` (2,000)
-rows; above that they return `complete: false` and the figures are a lower
-bound.
-
-| Figure                                                                      | Screen                                 | Source                                                                                                                               | Rule                                                                                                                                                                                                                                   |
-| --------------------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| "Total Tips" and "Total tipped" (gross USD)                                 | Article page, Article Stats            | `articles.getArticleBySlug` `tipStats`                                                                                               | `countsAsPaid`, article rows. "At least" when `complete` is false. "Total tipped" for the writer only.                                                                                                                                 |
-| Article tip stats and lists                                                 | None (internal)                        | `tips.getArticleTipStats`, `getArticleTips`, `listArticleTips`                                                                       | `countsAsPaid`, article rows; the stats use the same helper (`countedTipStats`) as `tipStats`.                                                                                                                                         |
-| Passage heatmap and top passages                                            | Article page                           | `highlightTips.getArticleStats`                                                                                                      | `countsAsPaid`, passage rows. Amounts for the writer only; readers see counts, ranked by count.                                                                                                                                        |
-| Passage stats                                                               | None (internal)                        | `highlightTips.getByHighlight`, `getByArticle`                                                                                       | `countsAsPaid`, passage rows.                                                                                                                                                                                                          |
-| Received tips                                                               | Account activity                       | `tips.getUserReceivedTips`, `highlightTips.getByAuthor`                                                                              | `countsAsPaid`, and the payment reached the writer (`paidToExpectedAuthor`).                                                                                                                                                           |
-| Beta metrics                                                                | Operators                              | `betaMetrics`                                                                                                                        | `countsAsPaid`.                                                                                                                                                                                                                        |
-| Featured, the "most tipped" order, the tip part of the trending score       | Reading room and browse views          | `articles.listArticles`, `articles.getRankingOrder` (it requires `view` and `sort`, as well as `articleIds`; `lib/browseRanking.ts`) | `countsAsPaid`, article and passage rows, test accounts left out; a window of the newest 20 articles (below). In "most tipped", an article with no counted tip, inside the window or not, sorts after every counted one, newest first. |
-| **Differs on purpose:** earnings summary                                    | Dashboard "Tips received" and "Earned" | `tips.getMyEarningsSummary` (`authorEarnings`, lifetime totals)                                                                      | The money paid on chain: a partly paid tab receipt counts from its first paid part (#707).                                                                                                                                             |
-| **Differs on purpose:** v1 collectible threshold                            | Article page, v1 record line           | `nfts.getNFTByArticle` `isEligible`                                                                                                  | `verifiedTipFilter` (v1 `CONFIRMED`). The v2 threshold is the contract's `Core.article_total`, which tab tips never reach.                                                                                                             |
-| **Differs on purpose:** `getUserStats` `tipsReceivedCount`, `totalEarnings` | Not shown on any screen                | `users.getUserStats`                                                                                                                 | `verifiedTipFilter`. Screens read only `articleCount`; `totalEarnings` goes to the user themself only.                                                                                                                                 |
-
-**Who reads tip amounts (#1021).** A public read gives a tip amount, a total,
-earnings, or a value from which one follows (the gap to a threshold) only to
-the tipper or the writer it belongs to. Everyone else, signed out too, gets
-counts and yes/no states. The chain records the amounts in its events in any
-case; the app does not add them to its public reads.
-
-| Read                                                                              | The writer (or the user)                      | Everyone else                                                |
-| --------------------------------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------ |
-| `articles.getArticleBySlug` `tipStats`                                            | `count`, `total`, `complete`                  | `count`, `complete`                                          |
-| `articles.getArticleBySlug`, `getArticleById`                                     | No stored `totalTipsUsd` (no client reads it) | No stored `totalTipsUsd`                                     |
-| `highlightTips.getArticleStats`                                                   | Amount fields set; top passages by amount     | Amount fields null; top passages by count                    |
-| `users.getUserStats`                                                              | `totalEarnings` with the counts               | The counts only                                              |
-| `nftsV2.getMintProgress` (not minted)                                             | `total`, `remaining`                          | `total` and `remaining` null; `threshold` and `reached` stay |
-| `nfts.getNFTByArticle` and the owner and minter lists                             | Named fields, no total at mint, no `rarity`   | The same                                                     |
-| Own history, receipts, earnings (`tips.getUserSentTips`, `getMyEarningsSummary`…) | Exact amounts, by the server's auth           | Nothing: these read the caller's own rows                    |
-
-The writer is the article's author (`articles.authorId`), by the server's
-auth. Operators' reads (`app/ops/chain`, `OPS_USER_IDS`) are not covered by
-this rule. Readers' top passages rank by tip count, ties newest first: an order
-by amount would show which passage earned more.
-
-`scripts/articles/private-tip-amounts.test.ts` calls every public query and
-action signed out, as a third user and as the writer of another article. It
-fails when a response holds, at any depth, a field whose name marks an amount
-with a non-zero value (a few count fields are exempt per read), or any value
-equal to a seeded tip amount or a sum of them (in cents, dollars or stroops,
-as a number or a string), whatever its key. Its list of public functions
-comes from the `export const <name> = query(` and `action(` lines under
-`convex/`: a new one of those fails the test until the table lists it. An
-`httpAction`, or a public function defined in another form, is not in that
-list; `convex/http.ts` routes only sign-in and image uploads.
-
-**Browse ranking (#818).** Featured, the "most tipped" order and the tip part
-of the trending score count tips by `countsAsPaid`, with these settings:
-
-- Passage tips count with article tips. A tip from a test account
-  (`users.isTestAccount`) does not count, and an article by a test account
-  has no tip count. A tip from a user who no longer exists counts.
-- Only the newest 20 articles of a listing, after its filters (author, tag,
-  search, category, saved), are counted and ranked (`RANKING_WINDOW`); the
-  rest follow. An article outside the window is never Featured and sorts by
-  date after the window in "most tipped".
-- Trending ranks the window by its score (3 per counted tip plus the
-  highlights), then every other article by its highlights, then newest. The
-  highlight signal counts in full inside the window and among the older
-  articles, but an article older than the newest 20 can no longer pass a
-  window article on highlights alone.
-- Each article reads at most 51 tip rows across article and passage tips
-  (`RANKING_ROWS_PER_ARTICLE` + 1), the newest first in each table. Above 50
-  the count is a lower bound over the most recent tips and sorts as its
-  value.
-- Equal counts sort newest first: published date, then creation time, then
-  ID.
-- The highlight count itself is the same as before.
-- With no counted article, Featured falls back to the newest articles with
-  the line "No reader-supported stories yet".
-
-The listing sets flags in `browseMeta` when a count is not exact: the read
-budget cut the window short (`rankingWindowShort`; the articles left out sort
-as outside the window), an article has more than 50 tip rows
-(`rankingIncomplete`). The
-flags reach the client; no screen shows them to the reader today (not built).
-Listing cards show no tip count.
-
-Test accounts are left out at any number of them. The ranking reads a user's
-flag by ID, once per request, and only for a tip that counts (its tipper, then
-the article's writer); a tip that does not count never causes a user read.
-Each user read is charged as the largest document Convex stores (1 MiB), so it
-always leaves the listing's half of the read budget whole. When no room is
-left for a user read, counting stops there without an error: that article and
-the rest sort as outside the window, and the listing sets both
-`rankingWindowShort` and `testAccountsIncomplete`. Because ranking ignores test accounts, an article's place in a ranked view can
-differ from what its own tip figure suggests. The reading-room scan gets the
-window's order from `articles.getRankingOrder`, which requires `view` and
-`sort` with the article IDs and returns article IDs only, never a count or a
-score, and applies it with the same function as the
-listing (`applyBrowseOrder`).
-
-Ranking reads tip rows only, by the rule above. It reads no stored earnings
-(`authorEarnings`) and treats no stored total as paid.
-
-Not a count by this rule: the stored `articles.tipCount` and `totalTipsUsd`.
-A new article starts them at 0 and no tip updates them; earlier articles keep
-their earlier values. The reading-room index copies `tipCount`, but no ranking
-or card reads it, and the listing leaves both out of its cards.
-
-The sender's own history (`getUserSentTips`, `getByTipper` and their pages) is
-not a count: it lists every status except an unaccepted tab tip (#739).
 
 ## 6.4 Server-side verification details
 
@@ -545,6 +542,8 @@ specification never need such an address, as step 4 of
 | `INDEXER_START_LEDGER`                                   | Convex         | Per deployment ([section 6.5](#65-event-indexer))                                                                                    |
 | `SETTLEMENT_ENABLED`                                     | Convex         | `true` on every deployment where `CHAIN_V2_ENABLED=true`                                                                             |
 | `TAB_SETTLER_SECRET`, `TAB_ACCEPTOR_SECRET`              | Convex         | Testnet keys. Read only after `assertBackendTestnet()`. Set on the live deployment by the owner at cutover. Never in `.env.example`. |
+| `NFT_AUTO_MINT_ENABLED`                                  | Convex         | Exactly `true` turns the automatic collectible on.                                                                                   |
+| `NFT_MINTER_SECRET`                                      | Convex         | Testnet key of the NFT `attester`. Read only after the switch, the testnet guard and the contract IDs. Never in `.env.example`.      |
 | `TAB_DAILY_LIMIT`, `TAB_TIP_MAX`                         | Convex         | `200000000`, `50000000`                                                                                                              |
 | `OPS_USER_IDS`                                           | Convex         | Comma-separated Convex user IDs that may read the ops status                                                                         |
 

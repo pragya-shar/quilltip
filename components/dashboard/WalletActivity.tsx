@@ -1,16 +1,13 @@
 'use client'
 
-import { useState } from 'react'
-import { TipHistoryReads } from './TipHistoryReads'
+import { useQuery } from 'convex/react'
+import { api } from '@/convex/_generated/api'
+import { useTipActivity } from '@/hooks/convex/useTipActivity'
+import { WalletActivityView } from './WalletActivityView'
 
-/**
- * The wallet page's tip history. "Try again" after a read that did not answer
- * in time starts a new attempt: the reads mount anew, so Convex drops each
- * query whose last subscriber went and asks the server again (#830).
- */
 export function WalletActivity() {
-  const [attempt, setAttempt] = useState(0)
-  return (
-    <TipHistoryReads key={attempt} onRetry={() => setAttempt((n) => n + 1)} />
-  )
+  const activity = useTipActivity()
+  // The tab page's query (`getMyTab`): null with no tab, so nothing waits.
+  const tab = useQuery(api.tabs.getMyTab, {})
+  return <WalletActivityView activity={activity} tab={tab} />
 }

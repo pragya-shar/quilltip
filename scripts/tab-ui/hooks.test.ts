@@ -8,8 +8,10 @@
 import 'fake-indexeddb/auto'
 import { IDBFactory } from 'fake-indexeddb'
 import {
+  Suspense,
   act,
   createElement,
+  startTransition,
   useEffect,
   useReducer,
   type ReactNode,
@@ -17,12 +19,23 @@ import {
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { TabHome } from '../../components/tab/TabHome'
 import { TabOperationProgress } from '../../components/tab/TabOperationProgress'
+import { browser } from '../add-money/stand-ins'
+import { deviceKeyFor } from '../../lib/addMoney/deviceKey'
+import {
+  SENT_KEYS_PREFIX,
+  noteSentKey,
+  sentKeyRequests,
+} from '../../lib/addMoney/keyRequests'
+import { keysNotToReuse, setupLock } from '../../lib/addMoney/keyReservation'
+import { holdCrossTabLock } from '../../lib/browser/crossTabLock'
 import { TabServicesContext } from '../../hooks/tab/TabServicesContext'
 import { useDeviceKey, type DeviceKey } from '../../hooks/tab/useDeviceKey'
 import { useTabOperation } from '../../hooks/tab/useTabOperation'
 import { useTabTip } from '../../hooks/tab/useTabTip'
 import { FAILURE_COPY } from '../../lib/copy/payment-states'
+import { TAB_KEYS } from '../../lib/copy/tab'
 import {
   createLocalLedger,
   createSessionKeyStore,
@@ -71,12 +84,29 @@ function openTab(balance = '200000000', keys: MyTab['keys'] = []): MyTab {
 type World = {
   tab: MyTab | null
   tips: MyTabTips
-  send: 'sent' | 'rejected' | 'balance'
+  /** 'refused': the network refuses the request after the note. */
+  /** 'late': the wallet answers after the request's time bound. */
+  send: 'sent' | 'rejected' | 'balance' | 'refused' | 'late'
   prepareCode: string | null
   listeners: Set<() => void>
   calls: string[]
+  /** false: a browser without Web Locks. */
+  locks?: boolean
+  /** Requests that reached the network (after the sending step). */
+  delivered: number
+  /** The sent-key notes as the wallet signed. */
+  atSigning?: unknown[]
+  /** The network's answer to a poll; SUCCESS by default. */
+  poll?: 'SUCCESS' | 'FAILED' | 'TIMEOUT'
+  /** The browser, and this page of it: its locks and its storage. */
+  browser: ReturnType<typeof browser>
+  page: ReturnType<ReturnType<typeof browser>['open']>
   /** The public key of each open or new-key prepare, in order. */
   prepared: string[]
+  /** Runs at each new-key prepare, after the key was chosen. */
+  onPrepare?: (publicKey: string) => void
+  /** The signed-in reader's verified address; READER by default. */
+  address?: string | null
 }
 
 function makeServices(world: World, store: SessionKeyStore): TabServices {
@@ -107,7 +137,6 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
     useMyTab: () => useWorld(() => world.tab),
     useMyTabTips: () => useWorld(() => (world.tab ? world.tips : null)),
     useMyTabEarnings: () => null,
-    useMyWaitingTabTips: () => [],
     useChainConfig: () =>
       useWorld(
         () =>
@@ -118,7 +147,11 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
           }) as never
       ),
     useTabSettlement: () => ({ settlementEnabled: true, tabReady: true }),
-    useWalletAccess: () => ({ gate: { kind: 'ready' }, address: READER }),
+    useWalletAccess: () =>
+      useWorld(() => ({
+        gate: { kind: 'ready' as const },
+        address: world.address === undefined ? READER : world.address,
+      })),
     prepareOpen: async (args) => (
       world.prepared.push(args.publicKey),
       refusal(),
@@ -127,6 +160,7 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
     prepareDeposit: async () => (refusal(), context),
     prepareRegisterKey: async (args) => (
       world.prepared.push(args.publicKey),
+      world.onPrepare?.(args.publicKey),
       refusal(),
       context
     ),
@@ -146,10 +180,11 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
     walletFunds: async () => null,
     tabLimits: async () => null,
     claimable: async () => '0',
-    send: async (request, onStep) => {
+    send: async (request, onStep, beforeSend) => {
       world.calls.push(request.call.method)
       onStep?.('simulating')
       onStep?.('signing')
+      world.atSigning = sentKeyRequests(TAB, READER, world.page.storage)
       if (world.send === 'rejected')
         return { status: 'wallet_failed', error: { kind: 'rejected' } } as never
       if (world.send === 'balance')
@@ -163,11 +198,38 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
           },
           detail: 'Error(Contract, #10)',
         } as never
+      // As the real send: the note is written with the signed hash, and a
+      // throw stops the call before anything leaves.
+      if (world.send === 'late') {
+        // The approval comes back after the request's time bound.
+        const at = vi
+          .spyOn(Date, 'now')
+          .mockReturnValue(request.maxTime * 1000 + 1)
+        try {
+          await beforeSend?.('aa'.repeat(32))
+        } finally {
+          at.mockRestore()
+        }
+      } else await beforeSend?.('aa'.repeat(32))
+      if (world.send === 'refused')
+        return {
+          status: 'send_error',
+          error: { code: 0, name: 'Refused', contract: 'tab', message: 'm' },
+          detail: 'refused',
+        } as never
       onStep?.('sending')
+      world.delivered++
       return { status: 'sent', hash: 'aa'.repeat(32) }
     },
-    poll: async () => 'SUCCESS',
+    poll: async () => world.poll ?? 'SUCCESS',
     keyStore: () => store,
+    locksSupported: () => world.locks !== false,
+    reservations: () => ({
+      locks: () => (world.locks === false ? null : world.page.locks),
+      storage: () => world.page.storage,
+      lockWait: () => new AbortController().signal,
+      now: () => Date.now(),
+    }),
     signingDeps: (readerAddress) => ({
       keys: store,
       ledger: createLocalLedger(db),
@@ -249,6 +311,7 @@ function newWorld(tab: MyTab | null): World {
     tab,
     tips: {
       settlementEnabled: true,
+      settlementExpectedWithinMs: 75_000,
       oldestUnsettledAt: null,
       settleWindowEndsSoon: false,
       tips: [],
@@ -258,6 +321,11 @@ function newWorld(tab: MyTab | null): World {
     listeners: new Set(),
     calls: [],
     prepared: [],
+    delivered: 0,
+    ...(() => {
+      const b = browser()
+      return { browser: b, page: b.open() }
+    })(),
   }
 }
 
@@ -309,6 +377,326 @@ describe('useTabOperation', () => {
     expect((await store.list(scope)).map((k) => k.info.publicKey)).toEqual(
       first
     )
+  })
+
+  it('without Web Locks, no key is made and nothing is asked of the wallet', async () => {
+    const world = newWorld(openTab())
+    world.locks = false
+    const store = createSessionKeyStore(db)
+    const services = makeServices(world, store)
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.op !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    expect(await store.list(scope)).toHaveLength(0)
+    expect(world.calls).toEqual([])
+    // The screen reads quick tips as off here: nothing to set up.
+    await until(() => out.device?.protection !== undefined)
+    expect(out.device!.protection).toBe('unsupported')
+    expect(out.op!.view).toMatchObject({
+      kind: 'progress',
+      flow: 'tab-new-key',
+    })
+    expect(JSON.stringify(out.op!.view)).toContain(
+      FAILURE_COPY.noQuickTipsHere.detail
+    )
+  })
+
+  describe('one device key, one request, on every path', () => {
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    async function newKey(world: World, store: SessionKeyStore) {
+      const services = makeServices(world, store)
+      const out: { op?: Op; device?: DeviceKey } = {}
+      render(services, createElement(OperationProbe, { services, world, out }))
+      await until(() => out.op !== undefined)
+      await act(async () => {
+        await out.op!.start({ flow: 'tab-new-key' })
+      })
+      return out
+    }
+
+    async function noted(
+      world: World,
+      store: SessionKeyStore,
+      maxTime: number
+    ) {
+      // Add money sent K1 from a page that has closed: its note stays.
+      const k1 = await store.generate(scope)
+      noteSentKey(
+        TAB,
+        READER,
+        { publicKey: k1.info.publicKey, hash: 'aa'.repeat(32), maxTime },
+        world.page.storage
+      )
+      return k1.info.publicKey
+    }
+
+    it('reads a key Add money sent as confirming, with nothing to finish, and sends no second key', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      await noted(world, store, Math.floor(Date.now() / 1000) + 300)
+      const out = await newKey(world, store)
+      await until(() => out.device?.view !== undefined)
+      expect(out.device!.view).toEqual({ kind: 'pending', sent: true })
+      // The new key is made at prepare; the wallet is never asked.
+      expect(world.calls).toEqual([])
+      expect(world.delivered).toBe(0)
+      expect(out.op!.view).toMatchObject({
+        kind: 'progress',
+        failure: FAILURE_COPY.quickTipsConfirming,
+        retryAllowed: false,
+      })
+    })
+
+    it('reads a key another tab is still approving as made here, not sent', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      const k1 = await store.generate(scope)
+      noteSentKey(
+        TAB,
+        READER,
+        {
+          publicKey: k1.info.publicKey,
+          hash: 'aa'.repeat(32),
+          maxTime: Math.floor(Date.now() / 1000) + 300,
+          approving: true,
+        },
+        world.page.storage
+      )
+      const services = makeServices(world, store)
+      const out: { op?: Op; device?: DeviceKey } = {}
+      render(services, createElement(OperationProbe, { services, world, out }))
+      await until(() => out.device?.view !== undefined)
+      expect(out.device!.view).toEqual({ kind: 'pending' })
+    })
+
+    it('never sends a key Add money noted, once that request can no longer land', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      const k1 = await noted(
+        world,
+        store,
+        Math.floor(Date.now() / 1000) - 3_600
+      )
+      await newKey(world, store)
+      expect(world.prepared).toHaveLength(1)
+      expect(world.prepared[0]).not.toBe(k1)
+      expect(world.calls).toEqual(['register_key'])
+    })
+
+    it('sends nothing when this browser cannot save the setup, and says so', async () => {
+      const world = newWorld(openTab())
+      // Nothing can be written: the setup's record fails at the open.
+      world.page.storage.setItem = () => {
+        throw new Error('quota')
+      }
+      const out = await newKey(world, createSessionKeyStore(db))
+      expect(world.calls).toEqual([])
+      expect(out.op!.view).toMatchObject({
+        kind: 'progress',
+        failure: FAILURE_COPY.quickTipsNotSaved,
+        retryAllowed: true,
+      })
+    })
+
+    it('keeps the setup past the confirmation until the key is bound, then ends it', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      await newKey(world, store)
+      expect(world.calls).toEqual(['register_key'])
+      await new Promise((done) => setTimeout(done, 0))
+      // Confirmed but not yet bound: no other tab sets up meanwhile.
+      expect(world.page.holding()).toContain(setupLock(TAB, READER))
+      await store.bindKeyIds(scope, [
+        { keyId: 9, publicKey: world.prepared[0]! },
+      ])
+      world.tab = {
+        ...openTab(),
+        keys: [
+          {
+            keyId: 9,
+            publicKey: world.prepared[0]!,
+            validUntilLedger: 2_000_000,
+            revoked: false,
+          } as never,
+        ],
+      }
+      emit(world)
+      await until(() => !world.page.holding().includes(setupLock(TAB, READER)))
+    })
+
+    it('asks nothing while another page sets up quick tips for the reader', async () => {
+      const world = newWorld(openTab())
+      const other = world.browser.open()
+      expect(await holdCrossTabLock(setupLock(TAB, READER), other.locks)).toBe(
+        'taken'
+      )
+      const out = await newKey(world, createSessionKeyStore(db))
+      expect(world.calls).toEqual([])
+      expect(world.delivered).toBe(0)
+      // Held by a tab this page cannot see: 15 minutes, then Try again.
+      expect(out.op!.view).toMatchObject({
+        kind: 'progress',
+        failure: {
+          title: 'Not sent',
+          detail: expect.stringMatching(
+            /^Quick tips are being set up in another Quilltip tab\. Finish there, or try again here after \d\d:\d\d\.$/
+          ),
+        },
+        retryAllowed: false,
+      })
+    })
+
+    it('offers Try again once the other tab’s time has passed, and says now', async () => {
+      const world = newWorld(openTab())
+      const other = world.browser.open()
+      expect(await holdCrossTabLock(setupLock(TAB, READER), other.locks)).toBe(
+        'taken'
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      try {
+        const out = await newKey(world, createSessionKeyStore(db))
+        expect(out.op!.view).toMatchObject({ retryAllowed: false })
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15 * 60_000 + 1)
+        })
+        expect(out.op!.view).toMatchObject({
+          kind: 'progress',
+          failure: {
+            title: 'Not sent',
+            detail:
+              'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now.',
+          },
+          retryAllowed: true,
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('notes the key it sends, so Add money never chooses it again', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      await newKey(world, store)
+      expect(world.calls).toEqual(['register_key'])
+      const sent = world.prepared[0]!.toLowerCase()
+      const avoid = keysNotToReuse(
+        { storage: () => world.page.storage },
+        TAB,
+        READER
+      )
+      expect([...avoid]).toEqual([sent])
+      const next = await deviceKeyFor(scope, store, avoid, world.page.locks)
+      expect(next.publicKey.toLowerCase()).not.toBe(sent)
+      // Its page holds the reader's setup until the key is bound.
+      expect(world.page.holding()).toContain(setupLock(TAB, READER))
+    })
+
+    it('frees the key and the setup when the network reports the request failed', async () => {
+      const world = newWorld(openTab())
+      world.poll = 'FAILED'
+      await newKey(world, createSessionKeyStore(db))
+      expect(world.calls).toEqual(['register_key'])
+      await new Promise((done) => setTimeout(done, 0))
+      expect(sentKeyRequests(TAB, READER, world.page.storage)).toEqual([])
+      expect(world.page.holding()).toEqual([])
+    })
+
+    it('stops the send when the note cannot be written, and ends the setup', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      // The scope record is written; the note, at the send, is not.
+      const setItem = world.page.storage.setItem.bind(world.page.storage)
+      world.page.storage.setItem = (k: string, v: string) => {
+        if (k.startsWith(SENT_KEYS_PREFIX)) throw new Error('quota')
+        setItem(k, v)
+      }
+      const out = await newKey(world, store)
+      expect(world.calls).toEqual(['register_key'])
+      expect(world.delivered).toBe(0)
+      expect(out.op!.view).toMatchObject({
+        kind: 'progress',
+        failure: FAILURE_COPY.quickTipsNotSaved,
+      })
+      await new Promise((done) => setTimeout(done, 0))
+      expect(world.page.holding()).toEqual([])
+    })
+
+    it('writes no note while the wallet signs, and notes the signed hash before the send', async () => {
+      const world = newWorld(openTab())
+      await newKey(world, createSessionKeyStore(db))
+      expect(world.atSigning).toEqual([])
+      expect(sentKeyRequests(TAB, READER, world.page.storage)).toEqual([
+        expect.objectContaining({
+          publicKey: world.prepared[0],
+          hash: 'aa'.repeat(32),
+        }),
+      ])
+    })
+
+    it('keeps the note and the setup while the outcome is unknown', async () => {
+      const world = newWorld(openTab())
+      world.poll = 'TIMEOUT'
+      await newKey(world, createSessionKeyStore(db))
+      const [note] = sentKeyRequests(TAB, READER, world.page.storage)
+      expect(note).toMatchObject({ hash: 'aa'.repeat(32) })
+      expect(note).not.toHaveProperty('approving')
+      expect(world.page.holding()).toContain(setupLock(TAB, READER))
+    })
+
+    it('clears the note and ends the setup when the network refuses the request after it', async () => {
+      const world = newWorld(openTab())
+      world.send = 'refused'
+      await newKey(world, createSessionKeyStore(db))
+      expect(world.calls).toEqual(['register_key'])
+      expect(world.delivered).toBe(0)
+      await new Promise((done) => setTimeout(done, 0))
+      expect(sentKeyRequests(TAB, READER, world.page.storage)).toEqual([])
+      expect(world.page.holding()).toEqual([])
+    })
+
+    it('never asks the wallet for a key another request noted after it was chosen', async () => {
+      const world = newWorld(openTab())
+      world.onPrepare = (publicKey) =>
+        noteSentKey(
+          TAB,
+          READER,
+          {
+            publicKey: publicKey.toLowerCase(),
+            hash: 'bb'.repeat(32),
+            maxTime: Math.floor(Date.now() / 1000) - 3_600,
+          },
+          world.page.storage
+        )
+      await newKey(world, createSessionKeyStore(db))
+      expect(world.calls).toEqual([])
+      expect(world.delivered).toBe(0)
+    })
+
+    it('says the approval came back too late, sends nothing, and offers Try again', async () => {
+      const world = newWorld(openTab())
+      world.send = 'late'
+      const out = await newKey(world, createSessionKeyStore(db))
+      expect(world.delivered).toBe(0)
+      expect(out.op!.view).toMatchObject({
+        kind: 'progress',
+        failure: FAILURE_COPY.quickTipsTooLate,
+        retryAllowed: true,
+      })
+      expect(sentKeyRequests(TAB, READER, world.page.storage)).toEqual([])
+    })
+
+    it('frees the key when the wallet declines', async () => {
+      const world = newWorld(openTab())
+      world.send = 'rejected'
+      await newKey(world, createSessionKeyStore(db))
+      await new Promise((done) => setTimeout(done, 0))
+      expect(sentKeyRequests(TAB, READER, world.page.storage)).toEqual([])
+      expect(world.page.holding()).toEqual([])
+    })
   })
 
   it('a Convex refusal and a token balance error stop before anything is signed', async () => {
@@ -983,5 +1371,555 @@ describe('useTabTip', () => {
       outcome = await out.tip!.send(25)
     })
     expect(outcome).toBeNull()
+  })
+})
+
+const READER_B = 'G'.padEnd(56, 'B')
+
+const never = new Promise<never>(() => {})
+
+function ReaderProbe(props: {
+  services: TabServices
+  address: string | null
+  out: { op?: Op; device?: DeviceKey }
+  /** Render, then suspend: a render React throws away. */
+  suspend?: boolean
+}) {
+  const { services, address, out, suspend } = props
+  const tab = services.useMyTab()
+  const device = useDeviceKey(services, tab, null, address)
+  const op = useTabOperation({
+    surface: 'reader',
+    services,
+    address,
+    gate: { kind: 'ready' },
+    tab,
+    device,
+  })
+  if (suspend) throw never
+  out.device = device
+  out.op = op
+  return null
+}
+
+describe('another reader signs in on the same page', () => {
+  it('sees nothing of the earlier reader’s operation, and cannot try it again', async () => {
+    const world = newWorld(openTab())
+    world.send = 'rejected'
+    const services = makeServices(world, createSessionKeyStore(db))
+    const out: { op?: Op; device?: DeviceKey } = {}
+    const show = (address: string) =>
+      render(services, createElement(ReaderProbe, { services, address, out }))
+    show(READER)
+    await until(() => out.device?.localKeys !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(out.op!.view.kind).toBe('progress')
+    show(READER_B)
+    expect(out.op!.view.kind).toBe('idle')
+    world.send = 'sent'
+    await act(async () => {
+      out.op!.retry()
+    })
+    expect(world.calls).toEqual(['register_key'])
+    expect(out.op!.view.kind).toBe('idle')
+  })
+
+  it('an operation still running when the reader changes writes nothing after', async () => {
+    const world = newWorld(openTab())
+    const real = createSessionKeyStore(db)
+    // The key arrives 200 ms after it is asked for.
+    const slow = slowStore(real, { generate: { lateMs: 200 } })
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = 2_000
+    const out: { op?: Op; device?: DeviceKey } = {}
+    const show = (address: string) =>
+      render(services, createElement(ReaderProbe, { services, address, out }))
+    show(READER)
+    await until(() => out.device?.localKeys !== undefined)
+    let running!: Promise<void>
+    act(() => {
+      running = out.op!.start({ flow: 'tab-new-key' })
+    })
+    show(READER_B)
+    await act(async () => {
+      await running
+    })
+    expect(out.op!.view.kind).toBe('idle')
+  })
+
+  it('sees no tip status of the earlier reader', async () => {
+    const store = createSessionKeyStore({ ...db, forceFallback: true })
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    const key = await store.generate(scope)
+    await store.bindKeyIds(scope, [{ keyId: 0, publicKey: key.info.publicKey }])
+    const server = new FakeTabServer(new Map([[0, key.info.publicKey]]))
+    const world = newWorld(
+      openTab('200000000', [
+        {
+          keyId: 0,
+          publicKey: key.info.publicKey,
+          validUntilLedger: LEDGER + 7 * 17_280,
+          spendLimit: '500000000',
+          spentOnChain: '0',
+          acceptedTotal: '0',
+          revoked: false,
+          extractable: true,
+        },
+      ])
+    )
+    const services = makeServices(world, store)
+    services.prepareTip = async (args) =>
+      server.prepare({
+        keyId: args.keyId,
+        writer: WRITER_G,
+        amount: BigInt(args.amountCents) * BigInt(100_000),
+      })
+    // The first tip is accepted at once; the second waits for the test.
+    let answer!: () => void
+    let tips = 0
+    services.submitTip = async (args) => {
+      tips += 1
+      if (tips === 2) await new Promise<void>((done) => (answer = done))
+      return server.submit(args)
+    }
+    const out: { tip?: Tip } = {}
+    render(services, createElement(TipProbe, { out }))
+    await until(() => out.tip?.availability.kind === 'ready')
+    await act(async () => {
+      await out.tip!.send(25)
+    })
+    expect(out.tip!.receiptStatus).toBe('ACCEPTED')
+    world.address = READER_B
+    emit(world)
+    expect(out.tip!.receiptStatus).toBeNull()
+    expect(out.tip!.progress).toBeNull()
+    // A tip of the first reader still running when the reader changes.
+    world.address = READER
+    emit(world)
+    await until(() => out.tip?.availability.kind === 'ready')
+    let sending!: Promise<unknown>
+    act(() => {
+      sending = out.tip!.send(25)
+    })
+    await until(() => tips === 2)
+    world.address = READER_B
+    emit(world)
+    answer()
+    await act(async () => {
+      await sending
+    })
+    expect(out.tip!.receiptStatus).toBeNull()
+    expect(out.tip!.progress).toBeNull()
+  })
+})
+
+describe('a key step that starts before this page has read its keys', () => {
+  it('reuses the pending key, and makes no second one', async () => {
+    const real = createSessionKeyStore(db)
+    const left = (await real.generate(SCOPE)).info.publicKey
+    const world = newWorld(openTab())
+    const slow = slowStore(real, {})
+    // This page's own first read never lands.
+    slow.hangNextList()
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = 2_000
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    // The page's read has started, and hangs.
+    await act(async () => {
+      await wait(50)
+    })
+    expect(out.device!.localKeys).toBeUndefined()
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(world.prepared).toEqual([left])
+    expect(slow.calls().generateCalls).toBe(0)
+  })
+})
+
+describe('a reader change, and the run that holds the screen', () => {
+  const declined = (op: Op) =>
+    op.view.kind === 'progress' &&
+    'tabOperation' in op.view.source &&
+    op.view.source.declined
+
+  it('an earlier reader’s run still waiting never keeps the next reader waiting', async () => {
+    const world = newWorld(openTab())
+    const real = createSessionKeyStore(db)
+    // The earlier reader's key arrives late: its run waits meanwhile.
+    const slow = slowStore(real, { generate: { lateMs: 300 } })
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = 2_000
+    const out: { op?: Op; device?: DeviceKey } = {}
+    const show = (address: string) =>
+      render(services, createElement(ReaderProbe, { services, address, out }))
+    show(READER)
+    await until(() => out.device?.localKeys !== undefined)
+    let earlier!: Promise<void>
+    act(() => {
+      earlier = out.op!.start({ flow: 'tab-new-key' })
+    })
+    show(READER_B)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-top-up', amount: '10000000' })
+    })
+    // The next reader's own request ran (the stand-in prepares every
+    // request for the first reader, so it stops at the address check).
+    const view = out.op!.view
+    expect(view.kind === 'progress' && view.flow).toBe('tab-top-up')
+    await act(async () => {
+      await earlier
+    })
+  })
+
+  it('a render React throws away changes nothing for the current reader’s run', async () => {
+    const world = newWorld(openTab())
+    world.send = 'rejected'
+    const real = createSessionKeyStore(db)
+    const slow = slowStore(real, { generate: { lateMs: 200 } })
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = 2_000
+    const out: { op?: Op; device?: DeviceKey } = {}
+    const show = (address: string, suspend = false) =>
+      createElement(
+        TabServicesContext.Provider,
+        { value: services },
+        createElement(
+          Suspense,
+          { fallback: null },
+          createElement(ReaderProbe, { services, address, out, suspend })
+        )
+      )
+    act(() => root.render(show(READER)))
+    await until(() => out.device?.localKeys !== undefined)
+    let running!: Promise<void>
+    act(() => {
+      running = out.op!.start({ flow: 'tab-new-key' })
+    })
+    // Another reader's render, in a transition that suspends: thrown away.
+    act(() => {
+      startTransition(() => root.render(show(READER_B, true)))
+    })
+    await act(async () => {
+      await running
+    })
+    expect(declined(out.op!)).toBe(true)
+  })
+
+  it('no reader for a moment, then the same reader: the run’s status stays', async () => {
+    const world = newWorld(openTab())
+    world.send = 'rejected'
+    const real = createSessionKeyStore(db)
+    const slow = slowStore(real, { generate: { lateMs: 200 } })
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = 2_000
+    const out: { op?: Op; device?: DeviceKey } = {}
+    const show = (address: string | null) =>
+      render(services, createElement(ReaderProbe, { services, address, out }))
+    show(READER)
+    await until(() => out.device?.localKeys !== undefined)
+    let running!: Promise<void>
+    act(() => {
+      running = out.op!.start({ flow: 'tab-new-key' })
+    })
+    show(null)
+    expect(out.op!.view.kind).toBe('idle')
+    show(READER)
+    await act(async () => {
+      await running
+    })
+    expect(declined(out.op!)).toBe(true)
+  })
+})
+
+describe('the key step has one time limit, its first read included', () => {
+  it('a slow read of the keys and a slow key together stop at the limit', async () => {
+    const real = createSessionKeyStore(db)
+    let lists = 0
+    const store: SessionKeyStore = {
+      ...real,
+      list: (scope) => {
+        lists += 1
+        // The page's own read never lands; the step's own read is slow.
+        if (lists === 1) return new Promise(() => {})
+        if (lists === 2) return wait(200).then(() => real.list(scope))
+        return real.list(scope)
+      },
+      generate: (scope, options) =>
+        wait(200).then(() => real.generate(scope, options)),
+    }
+    const world = newWorld(openTab())
+    const services = makeServices(world, store)
+    services.keyStepLimitMs = 300
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await act(async () => {
+      await wait(50)
+    })
+    expect(out.device!.localKeys).toBeUndefined()
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(world.prepared).toEqual([])
+    const view = out.op!.view
+    expect(view.kind === 'progress' && view.failure).toEqual(
+      FAILURE_COPY.keyTimedOut
+    )
+    // The late key arrives after the stop, and goes.
+    await act(async () => {
+      await wait(300)
+    })
+  })
+})
+
+describe('the tab screen while this browser’s keys are read', () => {
+  it('names no device for a key on the tab until they are known', async () => {
+    const real = createSessionKeyStore(db)
+    const slow = slowStore(real, {})
+    // The page's read of this browser's keys never lands.
+    slow.hangNextList()
+    const world = newWorld(
+      openTab('200000000', [
+        {
+          keyId: 4,
+          publicKey: 'aa'.repeat(32),
+          validUntilLedger: LEDGER + 7 * 17_280,
+          spendLimit: '500000000',
+          spentOnChain: '0',
+          acceptedTotal: '0',
+          revoked: false,
+        },
+      ] as MyTab['keys'])
+    )
+    const services = makeServices(world, slow.store)
+    render(services, createElement(TabHome))
+    await act(async () => {
+      await wait(50)
+    })
+    expect(container.textContent).toContain(TAB_KEYS.heading)
+    expect(container.textContent).not.toContain(TAB_KEYS.otherDevice)
+    expect(container.textContent).not.toContain(TAB_KEYS.thisDevice)
+  })
+})
+
+describe('a reader who comes back while their own run still waits', () => {
+  it('a second press does not tip again until the first tip ends', async () => {
+    const store = createSessionKeyStore({ ...db, forceFallback: true })
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    const key = await store.generate(scope)
+    await store.bindKeyIds(scope, [{ keyId: 0, publicKey: key.info.publicKey }])
+    const server = new FakeTabServer(new Map([[0, key.info.publicKey]]))
+    const world = newWorld(
+      openTab('200000000', [
+        {
+          keyId: 0,
+          publicKey: key.info.publicKey,
+          validUntilLedger: LEDGER + 7 * 17_280,
+          spendLimit: '500000000',
+          spentOnChain: '0',
+          acceptedTotal: '0',
+          revoked: false,
+          extractable: true,
+        },
+      ])
+    )
+    const services = makeServices(world, store)
+    services.prepareTip = async (args) =>
+      server.prepare({
+        keyId: args.keyId,
+        writer: WRITER_G,
+        amount: BigInt(args.amountCents) * BigInt(100_000),
+      })
+    // The first tip waits for the test; any later one goes at once.
+    let answer!: () => void
+    let tips = 0
+    services.submitTip = async (args) => {
+      tips += 1
+      if (tips === 1) await new Promise<void>((done) => (answer = done))
+      return server.submit(args)
+    }
+    const out: { tip?: Tip } = {}
+    render(services, createElement(TipProbe, { out }))
+    await until(() => out.tip?.availability.kind === 'ready')
+    let first!: Promise<unknown>
+    act(() => {
+      first = out.tip!.send(25)
+    })
+    await until(() => tips === 1)
+    // Another reader, then the same reader again.
+    world.address = READER_B
+    emit(world)
+    world.address = READER
+    emit(world)
+    await until(() => out.tip?.availability.kind === 'ready')
+    let second: unknown
+    await act(async () => {
+      second = await out.tip!.send(25)
+    })
+    expect(second).toBeNull()
+    expect(tips).toBe(1)
+    answer()
+    await act(async () => {
+      await first
+    })
+    // Once the first tip ended, a press tips.
+    await act(async () => {
+      await out.tip!.send(25)
+    })
+    expect(tips).toBe(2)
+  })
+
+  it('one reader’s start or Done never stops another reader’s poll', async () => {
+    const world = newWorld(openTab())
+    const services = makeServices(world, createSessionKeyStore(db))
+    const signals: AbortSignal[] = []
+    let answer!: (poll: 'SUCCESS') => void
+    services.poll = (_hash, _maxTime, signal) => {
+      signals.push(signal!)
+      return new Promise((done) => (answer = done))
+    }
+    const out: { op?: Op; device?: DeviceKey } = {}
+    const show = (address: string) =>
+      render(services, createElement(ReaderProbe, { services, address, out }))
+    show(READER)
+    await until(() => out.device?.localKeys !== undefined)
+    let earlier!: Promise<void>
+    act(() => {
+      earlier = out.op!.start({ flow: 'tab-top-up', amount: '10000000' })
+    })
+    await until(() => signals.length === 1)
+    show(READER_B)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-top-up', amount: '10000000' })
+    })
+    act(() => out.op!.reset())
+    expect(signals[0]!.aborted).toBe(false)
+    answer('SUCCESS')
+    await act(async () => {
+      await earlier
+    })
+  })
+})
+
+describe('one tip in flight per reader', () => {
+  async function twoReaders() {
+    const store = createSessionKeyStore({ ...db, forceFallback: true })
+    const scopeA = { tabContractId: TAB, readerAddress: READER }
+    const scopeB = { tabContractId: TAB, readerAddress: READER_B }
+    const keyA = await store.generate(scopeA)
+    await store.bindKeyIds(scopeA, [
+      { keyId: 0, publicKey: keyA.info.publicKey },
+    ])
+    const keyB = await store.generate(scopeB)
+    await store.bindKeyIds(scopeB, [
+      { keyId: 1, publicKey: keyB.info.publicKey },
+    ])
+    const server = new FakeTabServer(new Map([[0, keyA.info.publicKey]]))
+    const key = (keyId: number, publicKey: string) => ({
+      keyId,
+      publicKey,
+      validUntilLedger: LEDGER + 7 * 17_280,
+      spendLimit: '500000000',
+      spentOnChain: '0',
+      acceptedTotal: '0',
+      revoked: false,
+      extractable: true,
+    })
+    const world = newWorld(
+      openTab('200000000', [
+        key(0, keyA.info.publicKey),
+        key(1, keyB.info.publicKey),
+      ])
+    )
+    const services = makeServices(world, store)
+    services.prepareTip = async (args) =>
+      server.prepare({
+        keyId: args.keyId,
+        writer: WRITER_G,
+        amount: BigInt(args.amountCents) * BigInt(100_000),
+      })
+    // The reader's first tip waits for the test; any other goes at once.
+    /** Who was signed in at each submit. */
+    const submits: string[] = []
+    let answer!: () => void
+    services.submitTip = async (args) => {
+      submits.push(world.address ?? READER)
+      if (submits.length === 1)
+        await new Promise<void>((done) => (answer = done))
+      return server.submit(args)
+    }
+    return { world, services, submits, release: () => answer() }
+  }
+
+  it('another reader tipping in between does not free the first reader’s hold', async () => {
+    const { world, services, submits, release } = await twoReaders()
+    const out: { tip?: Tip } = {}
+    render(services, createElement(TipProbe, { out }))
+    await until(() => out.tip?.availability.kind === 'ready')
+    let first!: Promise<unknown>
+    act(() => {
+      first = out.tip!.send(25)
+    })
+    await until(() => submits.length === 1)
+    // B signs in and tips.
+    world.address = READER_B
+    emit(world)
+    await until(() => out.tip?.availability.kind === 'ready')
+    await act(async () => {
+      await out.tip!.send(25).catch(() => null)
+    })
+    const byB = submits.length
+    // A again, while A's first tip is still in flight: a press sends nothing.
+    world.address = READER
+    emit(world)
+    await until(() => out.tip?.availability.kind === 'ready')
+    let again: unknown
+    await act(async () => {
+      again = await out.tip!.send(25)
+    })
+    expect(again).toBeNull()
+    expect(submits.filter((a) => a === READER)).toHaveLength(1)
+    expect(submits).toHaveLength(byB)
+    release()
+    await act(async () => {
+      await first
+    })
+  })
+})
+
+describe('the same reader back after no reader for a moment', () => {
+  it('the live run keeps its own poll: no second poll, nothing aborted', async () => {
+    const world = newWorld(openTab())
+    const services = makeServices(world, createSessionKeyStore(db))
+    const signals: AbortSignal[] = []
+    let answer!: (poll: 'SUCCESS') => void
+    services.poll = (_hash, _maxTime, signal) => {
+      signals.push(signal!)
+      return new Promise((done) => (answer = done))
+    }
+    const out: { op?: Op; device?: DeviceKey } = {}
+    const show = (address: string | null) =>
+      render(services, createElement(ReaderProbe, { services, address, out }))
+    show(READER)
+    await until(() => out.device?.localKeys !== undefined)
+    let running!: Promise<void>
+    act(() => {
+      running = out.op!.start({ flow: 'tab-top-up', amount: '10000000' })
+    })
+    await until(() => signals.length === 1)
+    show(null)
+    show(READER)
+    await act(async () => {
+      await wait(20)
+    })
+    expect(signals[0]!.aborted).toBe(false)
+    expect(signals).toHaveLength(1)
+    answer('SUCCESS')
+    await act(async () => {
+      await running
+    })
   })
 })

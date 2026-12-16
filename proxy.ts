@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { api } from '@/convex/_generated/api'
+import { atHandleRedirect } from '@/lib/routing/atHandle'
 import { publicContentPath } from '@/lib/routing/publicContentPath'
+import { redirectFor } from '@/lib/routing/redirects'
 import {
   buildContentSecurityPolicy,
   createNonce,
@@ -31,18 +33,14 @@ const ROUTE_CHECK_TIMEOUT_MS = PUBLIC_READ_TIMEOUT_MS
 // A writer page's name and article titles repaint when these typefaces arrive,
 // which sets the largest paint on slow phones. The stylesheet only reveals them
 // after the content renders, so send them with the response, before the HTML
-// is parsed.
+// is parsed. Only while that page serves the route: next.config.ts reads the
+// route tree at build (lib/routing/legacyWriterPage.ts), so the preloads stop
+// by themselves when the shell's writer page replaces it.
+const LEGACY_WRITER_PAGE = process.env.QUILLTIP_LEGACY_WRITER_PAGE !== '0'
 const WRITER_PAGE_FONT_PRELOADS = [
   '</prototype/fonts/library-syne.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin',
   '</prototype/fonts/library-alegreya.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin',
 ].join(', ')
-
-// Profile settings and new-writer setup lay out in this typeface once the
-// signed-in content renders. Fetching it with the response keeps the headings
-// from reflowing when it arrives.
-const ACCOUNT_FONT_PRELOAD =
-  '</account/fonts/syne-variable.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin'
-const ACCOUNT_FONT_PATHS = new Set(['/settings', '/welcome'])
 
 type RouteCheck =
   | { kind: 'found'; version?: string }
@@ -299,6 +297,14 @@ function movedUrl(request: NextRequest, username: string) {
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
+  // A legacy path a rebuilt surface replaced: one permanent redirect from
+  // the table in lib/routing/redirects (one file per package).
+  const redirected = redirectFor(new URL(request.nextUrl.href))
+  if (redirected) return NextResponse.redirect(redirected, 308)
+  // `/@handle`, as people write a writer's address: the writer path, before
+  // the route check reads `@handle` as an unknown writer.
+  const atHandle = atHandleRedirect(new URL(request.nextUrl.href))
+  if (atHandle) return NextResponse.redirect(atHandle, 308)
   const startedAt = Date.now()
   const check = await checkPublicContent(request)
 
@@ -375,11 +381,12 @@ export async function proxy(request: NextRequest) {
   if (check?.kind === 'moved') {
     response.headers.set('Cache-Control', 'no-store')
   }
-  if (check?.kind === 'found' && !publicContentPath(pathname)?.slug) {
+  if (
+    LEGACY_WRITER_PAGE &&
+    check?.kind === 'found' &&
+    !publicContentPath(pathname)?.slug
+  ) {
     response.headers.append('Link', WRITER_PAGE_FONT_PRELOADS)
-  }
-  if (ACCOUNT_FONT_PATHS.has(pathname) && request.headers.get('rsc') !== '1') {
-    response.headers.append('Link', ACCOUNT_FONT_PRELOAD)
   }
 
   // Security headers (apply to all routes)
@@ -408,6 +415,7 @@ export const config = {
      * - /_next/static/... and /_next/image... (static files and the image
      *   optimizer; handles cannot start with "_").
      * - /favicon.ico exactly (the dot is escaped, so no other path matches).
+     * The public /p/<code>/card image also receives security headers.
      * Matching is case-sensitive, as routing is: /API/x is a writer page.
      * scripts/perf/proxy-matcher.test.ts compiles this list as Next.js does.
      */

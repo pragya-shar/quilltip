@@ -36,7 +36,7 @@ export function mapListArticleRowToDisplay(
       slug: tagName.toLowerCase().replace(/\s+/g, '-'),
     })),
     readTime: article.readTime,
-    // Listings carry no tip count (#818): the stored one is not the paid rule.
+    tipCount: article.tipCount,
     highlightCount: article.highlightCount,
   }
 }

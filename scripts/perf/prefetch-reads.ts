@@ -1,12 +1,10 @@
-// Each prefetch request is made at most once per view of /articles, at 375,
-// 768 and 1440 px (#732); a guest's per-card bookmark link to sign-up once
-// prefetched the sign-up page for every card in view.
-//
-// Backend reads made by one view of /articles (#630). Article and writer
-// links do not prefetch (lib/articles/linkPrefetch.ts), so having every card
-// in view and the pointer over each link costs no backend read; a click
-// costs one route check and at most one article read. Runs against the
-// fixture build of perf:budget; needs no secrets.
+// Backend reads made by one view of the article list (#630), which on this
+// line is the home, Today (`/`). Article and writer links do not prefetch
+// (lib/articles/linkPrefetch.ts, and the shell's AppLink never prefetches a
+// page a legacy layout serves), so having every link in view and the pointer
+// over each costs no backend read; a click costs one route check and at most
+// one article read. Runs against the fixture build of perf:budget; needs no
+// secrets.
 //
 // "At most one article read" holds while the server's copy of the article is
 // under 60 s old. A request that meets an older copy makes two
@@ -70,7 +68,9 @@ function emptyDataCache(): number {
 const ROUTE_CHECK = 'publicRoutes:resolvePublicRoute'
 const ARTICLE_READ = 'articles:getArticleBySlug'
 const WRITER_READ = 'users:getUserByUsername'
-const LIST_READ = 'articles:listArticles'
+/** The list's own read: Today's opening (`components/today/data.ts`). */
+const LIST_READ = 'today:opening'
+const LIST = `the view of the list (${READING.list})`
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const snapshot = () => Object.fromEntries(fixtureBackendReads)
@@ -239,7 +239,7 @@ async function main() {
         await sleep(1000)
         const click = snapshot()
 
-        console.log(`${engine}, view of /articles: ${describeReads(load)}`)
+        console.log(`${engine}, ${LIST}: ${describeReads(load)}`)
         console.log(
           `${engine}, every card in view and hovered: ${describeReads(prefetches)}`
         )
@@ -270,18 +270,18 @@ async function main() {
             }
         }
         if (MEASURE_ONLY) continue
-        // The view's own list read proves this run's app served /articles.
+        // The view's own list read proves this run's app served the list.
         if (count(load, LIST_READ) === 0)
           failures.push(
-            `${engine}: no read of this run reached the backend for the view of /articles (another server on ${BASE_URL}?)`
+            `${engine}: no read of this run reached the backend for ${LIST} (another server on ${BASE_URL}?)`
           )
-        // The view's own reads are publicRouteExists and listArticles; a route
-        // check, an article or a writer read while the page loads comes from
-        // viewport prefetches of its links.
+        // The view's own read is Today's opening; a route check, an article
+        // or a writer read while the page loads comes from viewport
+        // prefetches of its links.
         for (const path of [ROUTE_CHECK, ARTICLE_READ, WRITER_READ])
           if (count(load, path) > 0)
             failures.push(
-              `${engine}: the view of /articles made ${count(load, path)} ${path} reads`
+              `${engine}: ${LIST} made ${count(load, path)} ${path} reads`
             )
         for (const path of [ROUTE_CHECK, ARTICLE_READ, WRITER_READ])
           if (count(prefetches, path) > 0)

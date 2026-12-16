@@ -1,6 +1,6 @@
 import { Suspense, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
-import RouteError from '../../../app/error'
+import RouteError from '../../../app/(legacy)/error'
 import { RouteLoading as Loading } from '@/components/layout/RouteLoading'
 import { ErrorBoundary } from '@/components/error/ErrorBoundary'
 import { ArticleDisplaySectionFallback } from '@/components/error/ArticleDisplaySectionFallback'

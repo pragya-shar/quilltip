@@ -1,0 +1,1874 @@
+import { readFileSync, existsSync } from 'node:fs'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getFunctionName } from 'convex/server'
+import { grantOverHttp, readerToken } from './grantHttp'
+
+/**
+ * The live services against stand-ins of the passkey flow, the key store,
+ * its reservation and the page's Convex client: what each server answer
+ * becomes for the sheet, and that a late answer never makes a second
+ * account, grant or tip.
+ */
+
+// The server stores the network passphrase (convex/passkeys.ts myPasskey).
+const { TESTNET, held } = vi.hoisted(() => ({
+  TESTNET: 'Test SDF Network ; September 2015',
+  /** This browser's practice keys, as its key store lists them. */
+  held: { keys: [] as { info: { publicKey: string } }[] },
+}))
+
+const flows: {
+  kind: string
+  deps: { credentialId?: string }
+  run: ReturnType<typeof vi.fn>
+  prepare: ReturnType<typeof vi.fn>
+  dispose: ReturnType<typeof vi.fn>
+  lostCredential: ReturnType<typeof vi.fn>
+  lostPasskey: ReturnType<typeof vi.fn>
+  forgetLost: ReturnType<typeof vi.fn>
+  checkLost: ReturnType<typeof vi.fn>
+}[] = []
+const forgotten: string[] = []
+vi.mock('@/lib/passkey/flow', () => ({
+  createPasskeyFlow: vi.fn((kind: string, deps: { credentialId?: string }) => {
+    const flow = {
+      kind,
+      deps,
+      run: vi.fn(),
+      prepare: vi.fn(async () => ({ challengeId: 'c', expiresAt: 0 })),
+      dispose: vi.fn(),
+      lostCredential: vi.fn(() => null),
+      lostPasskey: vi.fn(() => null),
+      forgetLost: vi.fn(() => true),
+      checkLost: vi.fn(async () => null),
+    }
+    flows.push(flow)
+    return flow
+  }),
+}))
+vi.mock('@/lib/passkey/lostPasskey', () => ({ forgetLostPasskey: vi.fn() }))
+/** A fake of the reader's key setup: what each grant did with it. */
+const reservation = {
+  opened: 0,
+  sent: [] as string[],
+  left: 0,
+  notSent: 0,
+  ended: 0,
+  /** What the next open answers, when not a setup. */
+  refuseNext: null as string | null,
+  /** What the next `sent()` answers. */
+  sendAnswer: 'sent' as string,
+  controller: new AbortController(),
+  reset() {
+    this.opened = 0
+    this.sent = []
+    this.left = 0
+    this.notSent = 0
+    this.ended = 0
+    this.refuseNext = null
+    this.sendAnswer = 'sent'
+    this.controller = new AbortController()
+  },
+}
+vi.mock('@/lib/addMoney/keyReservation', () => ({
+  browserReservationDeps: () => ({ locks: () => ({}), storage: () => ({}) }),
+  keysNotToReuse: () => new Set<string>(),
+  openKeySetup: async () => {
+    if (reservation.refuseNext) {
+      const answer = reservation.refuseNext
+      reservation.refuseNext = null
+      return answer
+    }
+    reservation.opened += 1
+    return {
+      signal: reservation.controller.signal,
+      joined: false,
+      sent: async (request: { publicKey: string }) => {
+        reservation.sent.push(request.publicKey)
+        const answer = reservation.sendAnswer
+        reservation.sendAnswer = 'sent'
+        return answer
+      },
+      notSent: () => (reservation.notSent += 1),
+      leave: () => (reservation.left += 1),
+      end: () => (reservation.ended += 1),
+    }
+  },
+}))
+vi.mock('@/lib/addMoney/deviceKey', () => ({
+  deviceKeyStore: () => ({
+    list: async () => held.keys,
+    // Each key forgotten, with the account address it was kept under.
+    forget: async (scope: { readerAddress: string }, publicKey: string) =>
+      void forgotten.push(`${scope.readerAddress}:${publicKey}`),
+    // A key held here can sign (a renewal's proof).
+    getByPublicKey: async (_scope: unknown, publicKey: string) =>
+      held.keys.some((k) => k.info.publicKey === publicKey)
+        ? { info: { publicKey }, sign: async () => new Uint8Array(64) }
+        : null,
+  }),
+  deviceKeyFor: vi.fn(async () => ({
+    publicKey: 'ab'.repeat(32),
+    extractable: false,
+  })),
+}))
+vi.mock('@/lib/stellar/v2/tab/config', () => ({
+  tabConfig: () => ({ tabContractId: 'CTAB', networkPassphrase: TESTNET }),
+}))
+vi.mock('@/components/newcomer/keySupport', () => ({
+  keySupport: async () => 'yes',
+}))
+
+const KEY = 'ab'.repeat(32)
+/** The balance session's answer (its devices and its latest ledger). */
+let balanceSession: unknown = null
+/** The server's cached XLM price, USD. */
+let cachedUsd = 0.123271
+const refusal = (code: string) =>
+  Object.assign(new Error(code), { data: { code, message: code } })
+
+type Stage = 'setting-up' | 'ready' | 'failed'
+function convexWith(answers: { grantFirst: () => Promise<unknown> }) {
+  let stage: Stage = 'setting-up'
+  const watchers = new Set<() => void>()
+  const myPasskey = () => ({
+    account: { stage, keyScope: { contractId: 'CREADER', network: TESTNET } },
+  })
+  const convex = {
+    url: 'https://example.invalid',
+    query: vi.fn(async (fn: unknown) => {
+      const name = getFunctionName(fn as never)
+      if (name.includes('offer')) return { mode: 'grant', giftCents: 500 }
+      if (name.includes('publicTipTerms')) return { perTipCents: 500 }
+      if (name === 'balance:session') return balanceSession
+      if (name.includes('getCachedXlmPrice'))
+        return { priceUsd: cachedUsd, source: 'test', fetchedAt: 0 }
+      return myPasskey()
+    }),
+    action: vi.fn(async () => answers.grantFirst()),
+    // The renewal's one-time value; other mutations answer nothing.
+    mutation: vi.fn(async (fn: unknown) =>
+      getFunctionName(fn as never) === 'practiceStore:renewalChallenge'
+        ? { nonce: 'n1' }
+        : {}
+    ),
+    watchQuery: vi.fn(() => ({
+      onUpdate(cb: () => void) {
+        watchers.add(cb)
+        return () => watchers.delete(cb)
+      },
+      localQueryResult: () => myPasskey(),
+    })),
+  }
+  current = convex
+  return {
+    convex,
+    setStage(next: Stage) {
+      stage = next
+      watchers.forEach((w) => w())
+    },
+  }
+}
+
+/** The stand-in deployment the grant's HTTP request reaches. */
+let current: { action: (...args: never[]) => Promise<unknown> } | null = null
+beforeEach(() => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      grantOverHttp(() =>
+        current
+          ? (path, args) =>
+              (current!.action as (p: string, a: unknown) => Promise<unknown>)(
+                path,
+                args
+              )
+          : null
+      )
+    )
+  )
+})
+
+/** The live services, joined (as LiveBridge joins them) with the session's
+ * token of whoever is signed in on this page. */
+async function withReaderToken<
+  M extends { joinLiveServices: (d: never) => void },
+>(m: M): Promise<M> {
+  const { paymentsStore } = await import('@/lib/payments/store')
+  const tokenNow = () => {
+    const user = paymentsStore.get().session?.split('|')[0]
+    return user ? readerToken(user) : null
+  }
+  return {
+    ...m,
+    joinLiveServices: (d: Record<string, unknown>) =>
+      (m.joinLiveServices as (x: unknown) => void)({ token: tokenNow, ...d }),
+  }
+}
+
+async function load() {
+  vi.resetModules()
+  flows.length = 0
+  // A reader signed in on this page: the services act only for one.
+  const { paymentsStore } = await import('@/lib/payments/store')
+  vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+  paymentsStore.setSession('reader-1|s1')
+  return withReaderToken(await import('@/components/newcomer/live/services'))
+}
+
+beforeEach(() => reservation.reset())
+afterEach(() => vi.useRealTimers())
+
+describe('the grant, when its answer is late', () => {
+  it('the deploy succeeds but its reply is lost: waiting, then the same grant, one key', async () => {
+    const m = await load()
+    let n = 0
+    const c = convexWith({
+      grantFirst: async () => {
+        n += 1
+        if (n === 1) throw refusal('PRACTICE_ACCOUNT_WAITING')
+        return { txHash: 't' }
+      },
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const first = live.grantGift({ extractable: false, devicePublicKey: KEY })
+    // The account's stage reaches the page later than the deploy.
+    await new Promise((r) => setTimeout(r, 0))
+    c.setStage('ready')
+    expect(await first).toEqual({ ok: 'pending' })
+    expect(
+      await live.grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({ ok: true })
+    expect({
+      keys: c.convex.action.mock.calls.map(
+        (call) =>
+          ((call as unknown[])[1] as { devicePublicKey: string })
+            .devicePublicKey
+      ),
+      // One setup for both asks: the same key sent through it again, then
+      // left once granted (it ends when the key is bound).
+      opened: reservation.opened,
+      sent: reservation.sent,
+      left: reservation.left,
+      ended: reservation.ended,
+    }).toEqual({
+      keys: [KEY, KEY],
+      opened: 1,
+      sent: [KEY, KEY],
+      left: 1,
+      ended: 0,
+    })
+  })
+
+  it('the grant lands after the sheet gave up waiting: no answer is not a refusal', async () => {
+    const m = await load()
+    let n = 0
+    const c = convexWith({
+      grantFirst: async () => {
+        n += 1
+        if (n === 1) throw new Error('fetch failed')
+        return { txHash: 't' }
+      },
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    // Thrown as no answer: the flow counts it as pending and asks again.
+    await expect(
+      live.grantGift({ extractable: false, devicePublicKey: KEY })
+    ).rejects.toThrow('fetch failed')
+    // The grant may still land: its setup is kept, its note stays.
+    expect({
+      left: reservation.left,
+      notSent: reservation.notSent,
+      ended: reservation.ended,
+    }).toEqual({ left: 0, notSent: 0, ended: 0 })
+    expect(
+      await live.grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({ ok: true })
+    expect(reservation.opened).toBe(1)
+  })
+
+  it('maps each confirmed refusal, and gives the reservation back', async () => {
+    const m = await load()
+    const seen: Record<string, unknown> = {}
+    for (const code of [
+      'PRACTICE_EMPTY',
+      'PRACTICE_ACCOUNT_FAILED',
+      'PRACTICE_ACCOUNT_FEE',
+      'PRACTICE_NOT_PASSKEY',
+      'SIGN_IN_AGAIN',
+      'PRACTICE_BUSY',
+      'PRACTICE_PAUSED',
+      'PRACTICE_ACCOUNT_IN_USE',
+      'PRACTICE_RETRY_LATER',
+      'PRACTICE_ALREADY_STARTED',
+    ]) {
+      const c = convexWith({
+        grantFirst: async () => {
+          throw refusal(code)
+        },
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      seen[code] = await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
+    }
+    expect(seen).toEqual({
+      PRACTICE_EMPTY: { ok: false, reason: 'empty' },
+      PRACTICE_ACCOUNT_FAILED: { ok: false, reason: 'account-failed' },
+      PRACTICE_ACCOUNT_FEE: { ok: false, reason: 'account-fee' },
+      PRACTICE_NOT_PASSKEY: { ok: false, reason: 'not-passkey' },
+      SIGN_IN_AGAIN: { ok: false, reason: 'sign-in-again' },
+      // Given out for now: no day is promised.
+      PRACTICE_BUSY: { ok: false, reason: 'empty' },
+      PRACTICE_PAUSED: { ok: false, reason: 'paused' },
+      PRACTICE_ACCOUNT_IN_USE: { ok: false, reason: 'account-in-use' },
+      PRACTICE_RETRY_LATER: { ok: false, reason: 'retry-later' },
+      PRACTICE_ALREADY_STARTED: { ok: false, reason: 'elsewhere' },
+    })
+    // Each refusal registered no key: its note goes and its setup ends.
+    expect({ notSent: reservation.notSent, ended: reservation.ended }).toEqual({
+      notSent: 10,
+      ended: 10,
+    })
+  })
+
+  it('a definite answer with no case of its own ends at once, asked once, never as no answer', async () => {
+    const m = await load()
+    const seen: Record<string, unknown> = {}
+    // The server's own refusals of a sponsored call, and its "did not go
+    // through": each says nothing was sent.
+    for (const code of [
+      'SPONSOR_FEE_OVER_CAP',
+      'PRACTICE_FAILED',
+      'SPONSOR_TX_FAILED',
+      'PRACTICE_NOT_READY_SOMETHING_NEW',
+    ]) {
+      const c = convexWith({
+        grantFirst: async () => {
+          throw refusal(code)
+        },
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      seen[code] = {
+        answer: await m
+          .liveServices()
+          .grantGift({ extractable: false, devicePublicKey: KEY }),
+        asked: c.convex.action.mock.calls.length,
+      }
+    }
+    const once = { answer: { ok: false, reason: 'refused' }, asked: 1 }
+    expect(seen).toEqual({
+      // Its own reason: the fee is why.
+      SPONSOR_FEE_OVER_CAP: { answer: { ok: false, reason: 'fee' }, asked: 1 },
+      PRACTICE_FAILED: once,
+      SPONSOR_TX_FAILED: once,
+      PRACTICE_NOT_READY_SOMETHING_NEW: once,
+    })
+    expect({ notSent: reservation.notSent, ended: reservation.ended }).toEqual({
+      notSent: 4,
+      ended: 4,
+    })
+  })
+
+  it('an account whose deploy failed, with a retry to come: pending, and said not open', async () => {
+    const m = await load()
+    const c = convexWith({
+      grantFirst: async () => {
+        throw refusal('PRACTICE_ACCOUNT_WAITING')
+      },
+    })
+    c.setStage('failed')
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    expect(
+      await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({ ok: 'pending', account: 'not-open' })
+  })
+
+  it('a ready account still waiting for its grant: answered at once, the flow paces the asks', async () => {
+    const m = await load()
+    const c = convexWith({
+      grantFirst: async () => {
+        throw refusal('PRACTICE_PENDING')
+      },
+    })
+    c.setStage('ready')
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    vi.useFakeTimers()
+    const answer = m
+      .liveServices()
+      .grantGift({ extractable: false, devicePublicKey: KEY })
+    // No timer is waited on: no stage change can come.
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await answer).toEqual({ ok: 'pending' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('the signed-in key: a definite answer with no case of its own ends at once, asked once', async () => {
+    const m = await load()
+    const seen: Record<string, unknown> = {}
+    for (const code of ['SPONSOR_FEE_OVER_CAP', 'PRACTICE_FAILED']) {
+      const c = convexWith({ grantFirst: async () => ({}) })
+      c.convex.action.mockImplementation(async () => {
+        throw refusal(code)
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      seen[code] = {
+        answer: await m.liveServices().registerGiftKey(),
+        asked: c.convex.action.mock.calls.length,
+      }
+    }
+    const once = { answer: { ok: false, reason: 'refused' }, asked: 1 }
+    expect(seen).toEqual({ SPONSOR_FEE_OVER_CAP: once, PRACTICE_FAILED: once })
+    // No answer is still not a refusal.
+    const c = convexWith({ grantFirst: async () => ({}) })
+    c.convex.action.mockImplementation(async () => {
+      throw new Error('fetch failed')
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    await expect(m.liveServices().registerGiftKey()).rejects.toThrow(
+      'fetch failed'
+    )
+  })
+
+  it.each(['first gift', 'existing gift key'] as const)(
+    'preserves the protected-key refusal for the %s',
+    async (step) => {
+      const m = await load()
+      const c = convexWith({
+        grantFirst: async () => {
+          throw refusal('TAB_KEY_UNPROTECTED')
+        },
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const live = m.liveServices()
+      const result =
+        step === 'first gift'
+          ? await live.grantGift({ extractable: false, devicePublicKey: KEY })
+          : await live.registerGiftKey()
+      expect(result).toEqual({ ok: false, reason: 'key-unprotected' })
+      expect(c.convex.action).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('not signed in while an earlier request may land is not known, never a refusal', async () => {
+    const m = await load()
+    const c = convexWith({
+      grantFirst: async () => {
+        throw refusal('NOT_SIGNED_IN')
+      },
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await expect(
+      live.grantGift({ extractable: false, devicePublicKey: KEY })
+    ).rejects.toMatchObject({ data: { code: 'NOT_SIGNED_IN' } })
+    // A key request sent with the reader's own token that the server does
+    // not take: the token is read afresh at the next try, within the ask.
+    expect(await live.registerGiftKey()).toEqual({ ok: 'pending' })
+    expect(reservation.notSent).toBe(0)
+  })
+
+  it('waiting for the index is waiting, not a refusal', async () => {
+    const m = await load()
+    const c = convexWith({
+      grantFirst: async () => {
+        throw refusal('PRACTICE_INDEX_WAITING')
+      },
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const answer = m
+      .liveServices()
+      .grantGift({ extractable: false, devicePublicKey: KEY })
+    await new Promise((r) => setTimeout(r, 0))
+    c.setStage('ready')
+    expect(await answer).toEqual({ ok: 'pending' })
+    expect(reservation.notSent).toBe(0)
+  })
+
+  it('another tab holds the setup: waits for that same grant, sends nothing', async () => {
+    const m = await load()
+    reservation.refuseNext = 'in-progress'
+    const c = convexWith({ grantFirst: async () => ({ txHash: 't' }) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    expect(
+      await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({
+      ok: 'pending',
+    })
+    expect(c.convex.action).not.toHaveBeenCalled()
+  })
+
+  it('the key went with another request: waits, sends nothing, and leaves the setup', async () => {
+    const m = await load()
+    reservation.sendAnswer = 'sent-elsewhere'
+    const c = convexWith({ grantFirst: async () => ({ txHash: 't' }) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    expect(
+      await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({
+      ok: 'pending',
+    })
+    expect({
+      action: c.convex.action.mock.calls.length,
+      left: reservation.left,
+    }).toEqual({ action: 0, left: 1 })
+  })
+
+  it('a kept setup that has ended: the next ask opens a new one', async () => {
+    const m = await load()
+    let n = 0
+    const c = convexWith({
+      grantFirst: async () => {
+        n += 1
+        if (n === 1) throw new Error('fetch failed')
+        return { txHash: 't' }
+      },
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await expect(
+      live.grantGift({ extractable: false, devicePublicKey: KEY })
+    ).rejects.toThrow()
+    // Its deadline passed (or its lock was lost).
+    reservation.controller.abort()
+    reservation.controller = new AbortController()
+    expect(
+      await live.grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({ ok: true })
+    expect(reservation.opened).toBe(2)
+  })
+
+  it('a browser that cannot keep the key is refused before any grant', async () => {
+    const m = await load()
+    reservation.refuseNext = 'cannot-keep'
+    const c = convexWith({ grantFirst: async () => ({ txHash: 't' }) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    await expect(
+      m.liveServices().grantGift({ extractable: false, devicePublicKey: KEY })
+    ).rejects.toMatchObject({ kind: 'failed' })
+    expect(c.convex.action).not.toHaveBeenCalled()
+  })
+})
+
+describe('a line chosen before the press (warm)', () => {
+  it('makes the two offer queries only: no challenge, no mutation, no request; the open reuses them', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    flows.length = 0
+    const fetched = vi.mocked(fetch).mock.calls.length
+    live.warm!()
+    live.warm!()
+    await new Promise((r) => setTimeout(r, 0))
+    const names = () =>
+      c.convex.query.mock.calls.map(([fn]) => getFunctionName(fn as never))
+    expect({
+      queries: names(),
+      challenges: flows.reduce((n, f) => n + f.prepare.mock.calls.length, 0),
+      mutations: c.convex.mutation.mock.calls.length,
+      actions: c.convex.action.mock.calls.length,
+      requests: vi.mocked(fetch).mock.calls.length - fetched,
+    }).toEqual({
+      queries: ['practiceOffer:offer', 'balance:publicTipTerms'],
+      challenges: 0,
+      mutations: 0,
+      actions: 0,
+      requests: 0,
+    })
+    // The press's open: its challenge, and the offer as read at the choice.
+    const prepared = await live.prepare()
+    expect(prepared.mode).toBe('grant')
+    expect(names()).toHaveLength(2)
+    expect(
+      flows
+        .filter((f) => f.kind === 'register')
+        .reduce((n, f) => n + f.prepare.mock.calls.length, 0)
+    ).toBe(1)
+    // Used once: a later open reads the offer again.
+    live.dispose?.(prepared.create)
+    await live.prepare()
+    expect(names()).toHaveLength(4)
+  })
+})
+
+describe('a warmed read, when it is not used', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0))
+  /** A stored session token naming `user`, valid for an hour. */
+  const tokenOf = (user: string) =>
+    `x.${Buffer.from(
+      JSON.stringify({
+        sub: `${user}|s1`,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      })
+    ).toString('base64url')}.y`
+  const offerReads = (c: { convex: { query: ReturnType<typeof vi.fn> } }) =>
+    c.convex.query.mock.calls.filter(([fn]) =>
+      getFunctionName(fn as never).includes('practiceOffer')
+    ).length
+
+  it('a failed read: the open reads the offer again and starts', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    const query = c.convex.query.getMockImplementation()!
+    c.convex.query.mockImplementationOnce(async () => {
+      throw new Error('offline')
+    })
+    c.convex.query.mockImplementation(query)
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    live.warm!()
+    await tick()
+    const prepared = await live.prepare()
+    expect({ mode: prepared.mode, offerReads: offerReads(c) }).toEqual({
+      mode: 'grant',
+      offerReads: 2,
+    })
+  })
+
+  it('older than 60 s: the open reads the offer again', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    live.warm!()
+    await tick()
+    const later = Date.now() + 60_001
+    vi.spyOn(Date, 'now').mockReturnValue(later)
+    try {
+      await live.prepare()
+    } finally {
+      vi.mocked(Date.now).mockRestore()
+    }
+    expect(offerReads(c)).toBe(2)
+  })
+
+  it('read in another session than the open’s: read again (the session is the one the reads went out in)', async () => {
+    vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+    const items = new Map<string, string>()
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => items.get(k) ?? null,
+        setItem: (k: string, v: string) => void items.set(k, v),
+        removeItem: (k: string) => void items.delete(k),
+      },
+    })
+    try {
+      const m = await load()
+      const { tokenKey } = await import('@/lib/payments/store')
+      window.localStorage.removeItem(tokenKey()!)
+      const c = convexWith({ grantFirst: async () => ({}) })
+      const live = m.liveServices()
+      // Chosen signed out, before the services joined: the reads wait.
+      live.warm!()
+      // Signed in as A, then joined: the reads go out in A's session.
+      window.localStorage.setItem(tokenKey()!, tokenOf('user-a'))
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      await tick()
+      expect(offerReads(c)).toBe(1)
+      // Signed out again, then a press: A's reads are not used.
+      window.localStorage.removeItem(tokenKey()!)
+      await live.prepare()
+      expect(offerReads(c)).toBe(2)
+    } finally {
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('the start, after a sheet closed', () => {
+  it('a closed sheet gives its passkey flow back: the next sheet gets a new one, never a refusal', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const first = await live.prepare()
+    live.dispose?.(first.create)
+    const second = await live.prepare()
+    const made = flows.filter((f) => f.kind === 'register')
+    expect(made).toHaveLength(2)
+    expect(second.create).toBe(made[1])
+    expect(made[0]!.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('with no practice money offered, no registration is started: the sheet gets the "none" start, even with passkey sign-up closed', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    const query = c.convex.query.getMockImplementation()!
+    c.convex.query.mockImplementation(async (fn: unknown) =>
+      getFunctionName(fn as never).includes('offer')
+        ? { mode: 'none' }
+        : query(fn)
+    )
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    flows.length = 0
+    const prepared = await m.liveServices().prepare()
+    expect({
+      mode: prepared.mode,
+      registrations: flows
+        .filter((f) => f.kind === 'register')
+        .reduce((n, f) => n + f.prepare.mock.calls.length, 0),
+    }).toEqual({ mode: 'none', registrations: 0 })
+  })
+
+  it('with no practice money offered, a passkey whose answer was lost still gets its own sign-in', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    const query = c.convex.query.getMockImplementation()!
+    c.convex.query.mockImplementation(async (fn: unknown) =>
+      getFunctionName(fn as never).includes('offer')
+        ? { mode: 'none' }
+        : query(fn)
+    )
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const { createPasskeyFlow } = await import('@/lib/passkey/flow')
+    const real = vi.mocked(createPasskeyFlow).getMockImplementation()!
+    vi.mocked(createPasskeyFlow).mockImplementation(((
+      kind: string,
+      deps: never
+    ) => {
+      const flow = real(
+        kind as never,
+        deps
+      ) as unknown as (typeof flows)[number]
+      if (kind === 'register') flow.lostCredential.mockReturnValue('cred-lost')
+      return flow
+    }) as never)
+    try {
+      const prepared = await m.liveServices().prepare()
+      expect({ mode: prepared.mode, lost: prepared.lost }).toEqual({
+        mode: 'none',
+        lost: { passkey: { lost: 'cred-lost' } },
+      })
+    } finally {
+      vi.mocked(createPasskeyFlow).mockImplementation(real)
+    }
+  })
+
+  it('passkey sign-up closed after the offer was read: the same start as no gift, never "could not be started"', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const { createPasskeyFlow } = await import('@/lib/passkey/flow')
+    const real = vi.mocked(createPasskeyFlow).getMockImplementation()!
+    vi.mocked(createPasskeyFlow).mockImplementation(((
+      kind: string,
+      deps: never
+    ) => {
+      const flow = real(
+        kind as never,
+        deps
+      ) as unknown as (typeof flows)[number]
+      if (kind === 'register')
+        flow.prepare.mockRejectedValue(
+          Object.assign(new Error('closed'), {
+            data: { code: 'PASSKEY_UNAVAILABLE' },
+          })
+        )
+      return flow
+    }) as never)
+    try {
+      expect((await m.liveServices().prepare()).mode).toBe('none')
+    } finally {
+      vi.mocked(createPasskeyFlow).mockImplementation(real)
+    }
+  })
+
+  it('a start that fails is "offline" only when this browser is offline', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    const kinds: string[] = []
+    for (const onLine of [true, false]) {
+      vi.stubGlobal('navigator', { onLine })
+      register.prepare.mockRejectedValueOnce(
+        new Error('passkey ceremony closed')
+      )
+      kinds.push(
+        await live.prepare().then(
+          () => 'ok',
+          (error: { kind?: string }) => error.kind ?? 'none'
+        )
+      )
+    }
+    vi.unstubAllGlobals()
+    expect(kinds).toEqual(['failed', 'network'])
+  })
+})
+
+describe('a page another account signed out (retired)', () => {
+  it("the registration flow reads the page client's retired field, as last joined", async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    await m.liveServices().prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    const retired = (register.deps as { retired?: () => boolean }).retired!
+    expect(retired()).toBe(false)
+    // The provider swaps in a retired client; the bridge joins it.
+    m.joinLiveServices({
+      convex: { ...c.convex, retired: true } as never,
+      signIn: vi.fn(),
+    })
+    expect(retired()).toBe(true)
+  })
+
+  it('a refused challenge is the page-retired start, never "could not be started"', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.prepare.mockRejectedValueOnce(refusal('PAGE_RETIRED'))
+    await expect(live.prepare()).rejects.toMatchObject({
+      name: 'NewcomerError',
+      kind: 'page-retired',
+    })
+  })
+
+  it('a press the ceremony refuses is the page-retired failure', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockReturnValueOnce(
+      Promise.resolve({
+        ok: false,
+        failure: { kind: 'refused', code: 'PAGE_RETIRED' },
+      })
+    )
+    await expect(live.createPasskey(prepared.create!)).rejects.toMatchObject({
+      kind: 'page-retired',
+    })
+  })
+})
+
+describe('the watch beside a pending grant', () => {
+  const setup = async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    const box = {
+      value: { onChain: false, devices: [] } as unknown,
+      throws: false,
+    }
+    const listeners = new Set<() => void>()
+    c.convex.watchQuery.mockImplementation((() => ({
+      localQueryResult: () => {
+        if (box.throws) throw new Error('query failed')
+        return box.value
+      },
+      onUpdate(cb: () => void) {
+        listeners.add(cb)
+        return () => listeners.delete(cb)
+      },
+    })) as never)
+    m.joinLiveServices({ convex: c.convex as never })
+    const update = (next: unknown) => {
+      box.value = next
+      for (const cb of [...listeners]) cb()
+    }
+    const settle = () => new Promise((r) => setTimeout(r, 0))
+    const watch = m.liveServices().grantWatch!()
+    await settle()
+    return { watch, update, settle, listeners, box }
+  }
+  const answered = (p: Promise<void>) => {
+    const box = { done: false }
+    void p.then(() => (box.done = true))
+    return box
+  }
+
+  it('the same value again says nothing; a different one answers', async () => {
+    const { watch, update, settle } = await setup()
+    watch.mark()
+    const wait = answered(watch.changed(new AbortController().signal))
+    update({ onChain: false, devices: [] })
+    await settle()
+    const same = wait.done
+    update({ onChain: true, devices: [] })
+    await settle()
+    expect({ same, changed: wait.done }).toEqual({
+      same: false,
+      changed: true,
+    })
+  })
+
+  it('a change while the ask is out counts: the next wait answers at once', async () => {
+    const { watch, update, settle } = await setup()
+    // The ask leaves; the value changes before the next wait begins.
+    watch.mark()
+    update({ onChain: true, devices: [] })
+    await settle()
+    const wait = answered(watch.changed(new AbortController().signal))
+    await settle()
+    expect(wait.done).toBe(true)
+  })
+
+  it('a query that errors gives no value: nothing answers, and nothing throws', async () => {
+    const { watch, update, settle, box } = await setup()
+    watch.mark()
+    const wait = answered(watch.changed(new AbortController().signal))
+    box.throws = true
+    update(undefined)
+    await settle()
+    expect(wait.done).toBe(false)
+  })
+
+  it('closed: its subscription goes', async () => {
+    const { watch, listeners } = await setup()
+    const before = listeners.size
+    watch.close()
+    expect({ before, after: listeners.size }).toEqual({ before: 1, after: 0 })
+  })
+})
+
+describe("XLM's price at a press", () => {
+  it('is read at the press, as the server caches it', async () => {
+    const m = await load()
+    cachedUsd = 0.2
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const pressed = m.liveServices().notePress()
+    try {
+      expect(await pressed).toBe(0.2)
+    } finally {
+      cachedUsd = 0.123271
+    }
+  })
+
+  it('is null when it cannot be read: no tip is handed without it', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    c.convex.query.mockImplementation(async (fn: unknown) => {
+      if (getFunctionName(fn as never).includes('getCachedXlmPrice'))
+        throw new Error('fetch failed')
+      return null
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    expect(await m.liveServices().notePress()).toBeNull()
+  })
+})
+
+describe('the signed-in account, on every load', () => {
+  const settle = async () => {
+    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0))
+  }
+  beforeEach(() => {
+    const items = new Map<string, string>()
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => items.get(k) ?? null,
+        setItem: (k: string, v: string) => void items.set(k, v),
+        removeItem: (k: string) => void items.delete(k),
+      },
+    })
+  })
+  afterEach(() => {
+    held.keys = []
+    balanceSession = null
+    vi.unstubAllGlobals()
+  })
+
+  it("a fresh load renews the key quietly: the account is the session's, before any key scope is read", async () => {
+    const m = await load()
+    const { paymentsStore } = await import('@/lib/payments/store')
+    const { giftMark } = await import('@/components/newcomer/giftMark')
+    const { renewQuietly } = await import('@/components/newcomer/practiceHere')
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-a|s1')
+    // An earlier load of this browser held the key, which ends in 5 min.
+    giftMark.set('user-a')
+    held.keys = [{ info: { publicKey: KEY } }]
+    balanceSession = {
+      devices: [
+        {
+          keyId: 1,
+          publicKey: KEY,
+          granted: true,
+          revoked: false,
+          validUntilLedger: 1060,
+        },
+      ],
+      ledger: { sequence: 1000, closedAt: Date.now() },
+    }
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never })
+    const live = m.liveServices()
+    try {
+      expect(live.account()).toBe('user-a')
+      expect(await renewQuietly(live)).toBe('renewed')
+      expect(c.convex.action).toHaveBeenCalledTimes(1)
+    } finally {
+      paymentsStore.setSession(null)
+    }
+  })
+
+  describe("a reader's clean-up and key requests", () => {
+    async function signedInA() {
+      const m = await load()
+      const { paymentsStore } = await import('@/lib/payments/store')
+      paymentsStore.setSession('user-a|s1')
+      held.keys = [{ info: { publicKey: KEY } }]
+      forgotten.length = 0
+      const c = convexWith({ grantFirst: async () => ({}) })
+      return { m, c, paymentsStore }
+    }
+    afterEach(() => {
+      held.keys = []
+      balanceSession = null
+      forgotten.length = 0
+    })
+
+    it("forgets only the keys of the account a call of that reader read, never another's", async () => {
+      const { m, c } = await signedInA()
+      m.joinLiveServices({ convex: c.convex as never })
+      const live = m.liveServices()
+      // A call of reader A reads A's account here.
+      await live.deviceKey({ reader: 'user-a' })
+      await live.forgetGiftKey({ reader: 'user-b' })
+      const forB = [...forgotten]
+      await live.forgetGiftKey({ reader: 'user-a' })
+      expect({ forB, forA: forgotten }).toEqual({
+        forB: [],
+        forA: [`CREADER:${KEY}`],
+      })
+    })
+
+    it("an account read that answered under another reader's session is not counted as the first reader's", async () => {
+      const { m, c, paymentsStore } = await signedInA()
+      const query = c.convex.query.getMockImplementation()!
+      c.convex.query.mockImplementation(async (fn: unknown) => {
+        // Reader B signs in while A's call reads the account.
+        if (getFunctionName(fn as never) === 'passkeys:myPasskey')
+          paymentsStore.setSession('user-b|s2')
+        return query(fn)
+      })
+      m.joinLiveServices({ convex: c.convex as never })
+      const live = m.liveServices()
+      await live.deviceKey({ reader: 'user-a' }).catch(() => {})
+      await live.forgetGiftKey({ reader: 'user-a' })
+      expect(forgotten).toEqual([])
+    })
+
+    it('an account read made while another reader was signed in is not counted, even if the first reader is back when it answers', async () => {
+      const { m, c, paymentsStore } = await signedInA()
+      // Reader B is signed in when A's call starts its read; A is back by
+      // the time the read answers.
+      paymentsStore.setSession('user-b|s2')
+      const query = c.convex.query.getMockImplementation()!
+      c.convex.query.mockImplementation(async (fn: unknown) => {
+        if (getFunctionName(fn as never) === 'passkeys:myPasskey')
+          paymentsStore.setSession('user-a|s1')
+        return query(fn)
+      })
+      m.joinLiveServices({ convex: c.convex as never })
+      const live = m.liveServices()
+      await live.deviceKey({ reader: 'user-a' }).catch(() => {})
+      await live.forgetGiftKey({ reader: 'user-a' })
+      expect(forgotten).toEqual([])
+    })
+
+    it('the step after a sign-in, with no bridge mounted, sends with the token Convex Auth stores for its reader', async () => {
+      const { m, c } = await signedInA()
+      // A new phone: no key here, none listed.
+      held.keys = []
+      balanceSession = { devices: [], ledger: null }
+      const { tokenKey } = await import('@/lib/payments/store')
+      const { bridgeToken } =
+        await import('@/components/newcomer/live/LiveBridge')
+      const { practiceHereAfterSignIn } =
+        await import('@/components/newcomer/practiceHere')
+      vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+      // As the product joins: the real getter, and no bridge mounted (the
+      // first-tip sheet has closed by now).
+      m.joinLiveServices({ convex: c.convex as never, token: bridgeToken })
+      const posted = vi.mocked(fetch)
+      const sent = async (stored: string | null) => {
+        if (stored) window.localStorage.setItem(tokenKey()!, stored)
+        else window.localStorage.removeItem(tokenKey()!)
+        posted.mockClear()
+        // Time moves only between tries, so a pending answer ends at the
+        // step's bound.
+        let t = 0
+        const step = practiceHereAfterSignIn(m.liveServices(), {
+          now: () => t,
+          wait: async (ms: number) => void (t += ms),
+          after: () => new Promise<void>(() => {}),
+        })
+        await step.run()
+        return posted.mock.calls.map(
+          (call) =>
+            ((call[1] as RequestInit).headers as Record<string, string>)
+              .Authorization ?? null
+        )
+      }
+      try {
+        const stored = readerToken('user-a')
+        const forReader = await sent(stored)
+        // Another reader's stored token is never sent for this one.
+        const forAnother = await sent(readerToken('user-b'))
+        expect({ bridge: bridgeToken(), forReader, forAnother }).toEqual({
+          bridge: null,
+          forReader: [`Bearer ${stored}`],
+          forAnother: [],
+        })
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    it("the first grant, with no bridge mounted, sends with the reader's stored token, and never with another reader's", async () => {
+      const { m, c } = await signedInA()
+      const { tokenKey } = await import('@/lib/payments/store')
+      const { bridgeToken } =
+        await import('@/components/newcomer/live/LiveBridge')
+      vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+      m.joinLiveServices({ convex: c.convex as never, token: bridgeToken })
+      const posted = vi.mocked(fetch)
+      const sent = async (stored: string) => {
+        window.localStorage.setItem(tokenKey()!, stored)
+        posted.mockClear()
+        await m
+          .liveServices()
+          .grantGift({
+            extractable: false,
+            devicePublicKey: KEY,
+            reader: 'user-a',
+          })
+          .catch(() => null)
+        return posted.mock.calls.map(
+          (call) =>
+            ((call[1] as RequestInit).headers as Record<string, string>)
+              .Authorization ?? null
+        )
+      }
+      try {
+        const own = readerToken('user-a')
+        expect({
+          own: await sent(own),
+          another: await sent(readerToken('user-b')),
+        }).toEqual({ own: [`Bearer ${own}`], another: [] })
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    it('a malformed or an expired stored token: the key request sends nothing', async () => {
+      const { m, c } = await signedInA()
+      held.keys = []
+      balanceSession = { devices: [], ledger: null }
+      const { tokenKey } = await import('@/lib/payments/store')
+      const { CLOCK_MARGIN_MS } =
+        await import('@/components/newcomer/live/storedToken')
+      vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+      m.joinLiveServices({ convex: c.convex as never, token: () => null })
+      const posted = vi.mocked(fetch)
+      const expired = `x.${Buffer.from(
+        JSON.stringify({
+          sub: 'user-a|s1',
+          exp: Math.floor((Date.now() - CLOCK_MARGIN_MS) / 1000) - 60,
+        })
+      ).toString('base64url')}.y`
+      const answers: unknown[] = []
+      try {
+        for (const stored of ['not-a-token', 'x.%%%.y', expired]) {
+          window.localStorage.setItem(tokenKey()!, stored)
+          posted.mockClear()
+          answers.push(
+            await m.liveServices().registerGiftKey({ reader: 'user-a' })
+          )
+          answers.push(posted.mock.calls.length)
+        }
+        expect(answers).toEqual([
+          { ok: 'pending' },
+          0,
+          { ok: 'pending' },
+          0,
+          { ok: 'pending' },
+          0,
+        ])
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    it("a bridge token that lags a new sign-in: the key request carries the new session's stored token", async () => {
+      const { m, c } = await signedInA()
+      held.keys = []
+      balanceSession = { devices: [], ledger: null }
+      const { tokenKey } = await import('@/lib/payments/store')
+      vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+      // The same reader signed in again: storage has the new session's
+      // token; the mounted bridge still holds the old one.
+      const fresh = readerToken('user-a', 's-new')
+      window.localStorage.setItem(tokenKey()!, fresh)
+      m.joinLiveServices({
+        convex: c.convex as never,
+        token: () => readerToken('user-a', 's-old'),
+      })
+      const posted = vi.mocked(fetch)
+      posted.mockClear()
+      try {
+        await m.liveServices().registerGiftKey({ reader: 'user-a' })
+        expect(
+          posted.mock.calls.map(
+            (call) =>
+              ((call[1] as RequestInit).headers as Record<string, string>)
+                .Authorization
+          )
+        ).toEqual([`Bearer ${fresh}`])
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    it('a stored token that has expired is never sent', async () => {
+      vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
+      const { tokenKey } = await import('@/lib/payments/store')
+      const { CLOCK_MARGIN_MS, sessionToken } =
+        await import('@/components/newcomer/live/storedToken')
+      const token = (exp: number) =>
+        `x.${Buffer.from(JSON.stringify({ sub: 'user-a|s1', exp })).toString('base64url')}.y`
+      try {
+        window.localStorage.setItem(tokenKey()!, token(100))
+        // Out of date only past its end and the clock margin.
+        const late = sessionToken(undefined, 100_000 + CLOCK_MARGIN_MS)
+        const live = sessionToken(undefined, 100_000 + CLOCK_MARGIN_MS - 1_000)
+        expect({ late, live }).toEqual({ late: null, live: token(100) })
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    it("a key request with no renewal proof goes over HTTP with the reader's own token, and with none it sends nothing", async () => {
+      const { m, c } = await signedInA()
+      // No key held: no renewal, a new phone's request.
+      held.keys = []
+      balanceSession = { devices: [], ledger: null }
+      m.joinLiveServices({ convex: c.convex as never })
+      const posted = vi.mocked(fetch)
+      posted.mockClear()
+      const withToken = await m
+        .liveServices()
+        .registerGiftKey({ reader: 'user-a' })
+      const paths = posted.mock.calls.map(
+        (call) =>
+          (
+            JSON.parse((call[1] as RequestInit).body as string) as {
+              path: string
+            }
+          ).path
+      )
+      // Joined again with no token: nothing is sent.
+      m.joinLiveServices({ convex: c.convex as never, token: () => null })
+      posted.mockClear()
+      const actionsBefore = c.convex.action.mock.calls.length
+      const withoutToken = await m
+        .liveServices()
+        .registerGiftKey({ reader: 'user-a' })
+      expect({
+        withToken,
+        paths,
+        withoutToken,
+        postedWithout: posted.mock.calls.length,
+        pageClientWithout: c.convex.action.mock.calls.length - actionsBefore,
+      }).toEqual({
+        withToken: { ok: true },
+        paths: ['practice:grantKey'],
+        withoutToken: { ok: 'pending' },
+        postedWithout: 0,
+        pageClientWithout: 0,
+      })
+    })
+  })
+
+  describe('the key registration acts only for its own reader', () => {
+    async function keyed() {
+      const m = await load()
+      const { paymentsStore } = await import('@/lib/payments/store')
+      paymentsStore.setSession('user-a|s1')
+      held.keys = [{ info: { publicKey: KEY } }]
+      balanceSession = {
+        devices: [
+          {
+            keyId: 1,
+            publicKey: KEY,
+            granted: true,
+            revoked: false,
+            validUntilLedger: 1060,
+          },
+        ],
+        ledger: { sequence: 1000, closedAt: Date.now() },
+      }
+      const c = convexWith({ grantFirst: async () => ({}) })
+      m.joinLiveServices({ convex: c.convex as never })
+      const { deviceKeyFor } = await import('@/lib/addMoney/deviceKey')
+      return { live: m.liveServices(), c, paymentsStore, deviceKeyFor }
+    }
+    afterEach(() => {
+      held.keys = []
+      balanceSession = null
+    })
+
+    it('another reader signs in while its new key is made (after the one-time value): nothing is signed or sent', async () => {
+      const { live, c, paymentsStore, deviceKeyFor } = await keyed()
+      vi.mocked(deviceKeyFor).mockImplementationOnce(async () => {
+        paymentsStore.setSession('user-b|s2')
+        return { publicKey: 'ab'.repeat(32), extractable: false }
+      })
+      const answer = await live.registerGiftKey({ reader: 'user-a' })
+      expect({
+        answer,
+        mutations: c.convex.mutation.mock.calls.length,
+        actions: c.convex.action.mock.calls.length,
+      }).toEqual({ answer: { ok: 'pending' }, mutations: 1, actions: 0 })
+    })
+
+    it('another reader signs in while the renewal asks for its one-time value: no key registration is sent', async () => {
+      const { live, c, paymentsStore } = await keyed()
+      c.convex.mutation.mockImplementationOnce(async () => {
+        paymentsStore.setSession('user-b|s2')
+        return { nonce: 'n1' }
+      })
+      const answer = await live.registerGiftKey({ reader: 'user-a' })
+      expect({
+        answer,
+        actions: c.convex.action.mock.calls.length,
+      }).toEqual({ answer: { ok: 'pending' }, actions: 0 })
+    })
+  })
+
+  describe("the practice key's renewal", () => {
+    const OLD = 'aa'.repeat(32)
+    const NEWEST = 'bb'.repeat(32)
+    /** The latest ledger's close: a key ends five seconds a ledger later. */
+    const CLOSED_AT = Date.now()
+    /** Reader A signed in, this browser holding `keys`, the account
+     * listing them as granted with these ids. */
+    async function renewalSetup(keys: [string, number, number?][]) {
+      const m = await load()
+      const { paymentsStore } = await import('@/lib/payments/store')
+      paymentsStore.setSession('user-a|s1')
+      held.keys = keys.map(([publicKey]) => ({ info: { publicKey } }))
+      balanceSession = {
+        devices: keys.map(([publicKey, keyId, until]) => ({
+          keyId,
+          publicKey,
+          granted: true,
+          revoked: false,
+          validUntilLedger: until ?? 1060,
+        })),
+        ledger: { sequence: 1000, closedAt: CLOSED_AT },
+      }
+      const c = convexWith({ grantFirst: async () => ({}) })
+      m.joinLiveServices({ convex: c.convex as never })
+      const { deviceKeyFor } = await import('@/lib/addMoney/deviceKey')
+      vi.mocked(deviceKeyFor).mockClear()
+      return { m, c, live: m.liveServices(), paymentsStore, deviceKeyFor }
+    }
+    const grantKeyCalls = (c: ReturnType<typeof convexWith>) =>
+      c.convex.action.mock.calls.filter(
+        (call) =>
+          getFunctionName((call as unknown[])[0] as never) ===
+          'practice:grantKey'
+      )
+    afterEach(() => {
+      held.keys = []
+      balanceSession = null
+    })
+
+    it('renews the newest key held here, never the older one a renewal already replaced', async () => {
+      // The older key ends later, so only the key id tells them apart.
+      const { c, live } = await renewalSetup([
+        [OLD, 1, 1090],
+        [NEWEST, 2, 1030],
+      ])
+      const answer = await live.registerGiftKey({ renewOnly: true })
+      const [call] = grantKeyCalls(c)
+      expect({
+        answer,
+        replaces: (
+          (call as unknown[] | undefined)?.[1] as
+            | { renewal?: { replaces: number } }
+            | undefined
+        )?.renewal?.replaces,
+        held: await live.giftKey(),
+      }).toEqual({
+        answer: { ok: true },
+        replaces: 2,
+        held: {
+          held: true,
+          endsAt: CLOSED_AT + 30 * 5_000,
+          leftMs: 30 * 5_000,
+        },
+      })
+    })
+
+    it('the new key is never one the account already lists: a renewal never signs a key as its own replacement', async () => {
+      const { live, deviceKeyFor } = await renewalSetup([
+        [OLD, 1],
+        [NEWEST, 2],
+      ])
+      await live.registerGiftKey({ renewOnly: true })
+      const avoid = vi.mocked(deviceKeyFor).mock.calls[0]?.[2]
+      expect({
+        old: avoid?.has(OLD),
+        newest: avoid?.has(NEWEST),
+      }).toEqual({ old: true, newest: true })
+    })
+
+    it('only the quiet renewal asks the server for a renewal only: a press renewing a key here does not', async () => {
+      const quiet = await renewalSetup([[OLD, 1]])
+      await quiet.live.registerGiftKey({ renewOnly: true })
+      const press = await renewalSetup([[OLD, 1]])
+      await press.live.registerGiftKey({})
+      const sent = (c: ReturnType<typeof convexWith>) =>
+        (grantKeyCalls(c)[0] as unknown[] | undefined)?.[1] as
+          | { renewOnly?: boolean; renewal?: unknown }
+          | undefined
+      expect({
+        quiet: sent(quiet.c)?.renewOnly,
+        press: sent(press.c)?.renewOnly,
+        pressRenews: sent(press.c)?.renewal !== undefined,
+      }).toEqual({ quiet: true, press: undefined, pressRenews: true })
+    })
+
+    it('a key the server can no longer renew: the quiet renewal ends with nothing said and nothing asked again', async () => {
+      const { c, live } = await renewalSetup([[OLD, 1]])
+      const { giftMark } = await import('@/components/newcomer/giftMark')
+      const { renewQuietly } =
+        await import('@/components/newcomer/practiceHere')
+      const { firstTip } = await import('@/shell/firstTip')
+      giftMark.set('user-a')
+      c.convex.action.mockImplementation(async () => {
+        throw refusal('PRACTICE_NOT_RENEWABLE')
+      })
+      const before = firstTip.get()
+      expect({
+        quiet: await renewQuietly(live),
+        asks: grantKeyCalls(c).length,
+        renewOnly: (
+          (grantKeyCalls(c)[0] as unknown[] | undefined)?.[1] as
+            | { renewOnly?: boolean }
+            | undefined
+        )?.renewOnly,
+        bar: firstTip.get(),
+      }).toEqual({
+        quiet: 'not-renewed',
+        asks: 1,
+        renewOnly: true,
+        bar: before,
+      })
+    })
+
+    it('the quiet renewal with no token here goes through the page client, renew-only', async () => {
+      const { c, m } = await renewalSetup([[OLD, 1]])
+      // No bridge, and no token stored for this deployment.
+      m.joinLiveServices({ convex: c.convex as never, token: () => null })
+      const posted = vi.mocked(fetch)
+      posted.mockClear()
+      const answer = await m.liveServices().registerGiftKey({ renewOnly: true })
+      const [call] = grantKeyCalls(c)
+      expect({
+        answer,
+        overHttp: posted.mock.calls.length,
+        renewOnly: (
+          (call as unknown[] | undefined)?.[1] as
+            | { renewOnly?: boolean }
+            | undefined
+        )?.renewOnly,
+      }).toEqual({ answer: { ok: true }, overHttp: 0, renewOnly: true })
+    })
+
+    it('the newest key held here is fresh: the answer is yes, with no challenge and no request', async () => {
+      // Valid for two more days, by the server's latest ledger.
+      const { c, live, deviceKeyFor } = await renewalSetup([
+        [OLD, 1, 1000 + (2 * 24 * 60 * 60) / 5],
+      ])
+      const answer = await live.registerGiftKey({})
+      expect({
+        answer,
+        challenges: c.convex.mutation.mock.calls.length,
+        grantKey: grantKeyCalls(c).length,
+        keysMade: vi.mocked(deviceKeyFor).mock.calls.length,
+      }).toEqual({
+        answer: { ok: true },
+        challenges: 0,
+        grantKey: 0,
+        keysMade: 0,
+      })
+    })
+
+    it("a key that has ended by the server's ledgers is not fresh, though this device's clock is days behind", async () => {
+      // Ten ledgers left: due. The latest ledger closed three days ahead of
+      // this device's clock.
+      const { c, live } = await renewalSetup([[OLD, 1, 1010]])
+      ;(balanceSession as { ledger: { closedAt: number } }).ledger.closedAt =
+        Date.now() + 3 * 24 * 60 * 60_000
+      await live.registerGiftKey({ renewOnly: true })
+      expect(grantKeyCalls(c).length).toBe(1)
+    })
+
+    it('a token the deployment refuses (401): the request is asked again, never taken as no answer', async () => {
+      const { live } = await renewalSetup([[OLD, 1]])
+      const posted = vi.mocked(fetch)
+      posted.mockImplementationOnce(
+        async () => new Response('Unauthenticated', { status: 401 })
+      )
+      expect(await live.registerGiftKey({ renewOnly: true })).toEqual({
+        ok: 'pending',
+      })
+    })
+
+    it('a key request over HTTP carries its own time limit', async () => {
+      const { live } = await renewalSetup([[OLD, 1]])
+      const posted = vi.mocked(fetch)
+      posted.mockClear()
+      await live.registerGiftKey({ renewOnly: true })
+      const init = posted.mock.calls[0]?.[1] as RequestInit | undefined
+      expect(init?.signal).toBeInstanceOf(AbortSignal)
+    })
+
+    it('a renewal only, with no key here that can prove it: nothing is asked or sent, and no key is made', async () => {
+      // The account lists the key, but this browser no longer holds it.
+      const { c, live, deviceKeyFor } = await renewalSetup([[OLD, 1]])
+      held.keys = []
+      const answer = await live.registerGiftKey({ renewOnly: true })
+      expect({
+        answer,
+        mutations: c.convex.mutation.mock.calls.length,
+        grantKey: grantKeyCalls(c).length,
+        keysMade: vi.mocked(deviceKeyFor).mock.calls.length,
+      }).toEqual({
+        answer: { ok: false, reason: 'refused' },
+        mutations: 0,
+        grantKey: 0,
+        keysMade: 0,
+      })
+    })
+
+    it('a renewal only whose proof cannot be made (no one-time value came): no key request is sent', async () => {
+      const { c, live } = await renewalSetup([[OLD, 1]])
+      c.convex.mutation.mockImplementation(async () => ({}))
+      const answer = await live.registerGiftKey({ renewOnly: true })
+      expect({ answer, grantKey: grantKeyCalls(c).length }).toEqual({
+        answer: { ok: false, reason: 'refused' },
+        grantKey: 0,
+      })
+    })
+
+    it('a renewal the server cannot take now (its one-time value refused): no new key is made', async () => {
+      const { c, live, deviceKeyFor } = await renewalSetup([[OLD, 1]])
+      c.convex.mutation.mockImplementation(async () => {
+        throw Object.assign(new Error('paused'), {
+          data: { code: 'PRACTICE_PAUSED', message: 'paused' },
+        })
+      })
+      await live.registerGiftKey({ renewOnly: true }).catch(() => {})
+      expect({
+        keysMade: vi.mocked(deviceKeyFor).mock.calls.length,
+        grantKey: grantKeyCalls(c).length,
+      }).toEqual({ keysMade: 0, grantKey: 0 })
+    })
+  })
+
+  it("reader B after reader A on this page asks for their own key, never A's ask", async () => {
+    const m = await load()
+    const { paymentsStore } = await import('@/lib/payments/store')
+    const { practiceHereAfterSignIn } =
+      await import('@/components/newcomer/practiceHere')
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    balanceSession = { devices: [], ledger: null }
+    const c = convexWith({ grantFirst: async () => ({}) })
+    // A's ask stays open: no answer comes.
+    c.convex.action.mockImplementation(() => new Promise(() => {}))
+    m.joinLiveServices({ convex: c.convex as never })
+    const live = m.liveServices()
+    try {
+      paymentsStore.setSession('user-a|s1')
+      // This page already read the account's key scope.
+      await live.giftKey()
+      void practiceHereAfterSignIn(live).run()
+      await settle()
+      paymentsStore.setSession('user-b|s2')
+      void practiceHereAfterSignIn(live).run()
+      await settle()
+      expect(c.convex.action).toHaveBeenCalledTimes(2)
+    } finally {
+      paymentsStore.setSession(null)
+    }
+  })
+})
+
+describe('a closed prompt or an error after the answer was sent', () => {
+  // The flow's answers as the ceremony gives them (scripts/passkey/
+  // after-send.test.ts): an abort or a "not allowed" after the send is
+  // unknown when creating and a lost answer when signing in; only before the
+  // send is it cancelled.
+  const afterSendCreate = {
+    ok: false,
+    failure: { kind: 'unknown' },
+    credentialId: 'cred-1',
+  }
+  const afterSendSignIn = {
+    ok: false,
+    failure: { kind: 'refused', code: 'PASSKEY_FAILED' },
+    credentialId: 'cred-1',
+  }
+  const cancelled = { ok: false, failure: { kind: 'cancelled' } }
+
+  it('creating: after the send the passkey is kept to find its account, never the cancelled note', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockResolvedValueOnce(afterSendCreate)
+    const made = await live.createPasskey(prepared.create)
+    expect((made.passkey as { result: unknown }).result).toEqual(
+      afterSendCreate
+    )
+    register.run.mockResolvedValueOnce(cancelled)
+    await expect(live.createPasskey(prepared.create)).rejects.toMatchObject({
+      kind: 'cancelled',
+    })
+  })
+
+  it('the bound sign-in: after the send a network failure, with no lost-outcome check; before it, the check', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    live.readySignIn?.('cred-1')
+    const bound = flows.find((f) => f.kind === 'signIn')!
+    bound.run.mockResolvedValueOnce(afterSendSignIn)
+    await expect(
+      live.signInWithPasskey!({ passkey: { lost: 'cred-1' } })
+    ).rejects.toMatchObject({ kind: 'network' })
+    expect(register.checkLost).not.toHaveBeenCalled()
+    bound.run.mockResolvedValueOnce(cancelled)
+    await expect(
+      live.signInWithPasskey!({ passkey: { lost: 'cred-1' } })
+    ).rejects.toMatchObject({ kind: 'cancelled' })
+    expect(register.checkLost).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the passkey, when its answer is late', () => {
+  it('an unknown outcome: no second passkey; the one resend, then the bound sign-in is ready', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    const unknown = {
+      ok: false,
+      failure: { kind: 'unknown' },
+      credentialId: 'cred-1',
+    }
+    register.run.mockResolvedValueOnce(unknown).mockResolvedValueOnce(unknown)
+    const made = await live.createPasskey(prepared.create)
+    await expect(live.openAccount(made)).rejects.toMatchObject({
+      kind: 'network',
+    })
+    await expect(live.openAccount(made)).rejects.toMatchObject({
+      kind: 'network',
+    })
+    const signIns = flows.filter((f) => f.kind === 'signIn')
+    expect({
+      creates: register.run.mock.calls.length,
+      bound: signIns.map((f) => f.deps.credentialId),
+      boundPrepared: signIns[0]?.prepare.mock.calls.length,
+    }).toEqual({ creates: 2, bound: ['cred-1'], boundPrepared: 1 })
+  })
+
+  it('the resend refused on a retired page: page-retired, and the saved passkey is kept for the load', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    const unknown = {
+      ok: false,
+      failure: { kind: 'unknown' },
+      credentialId: 'cred-1',
+    }
+    register.run.mockResolvedValueOnce(unknown).mockResolvedValueOnce({
+      ok: false,
+      failure: { kind: 'refused', code: 'PAGE_RETIRED' },
+    })
+    const made = await live.createPasskey(prepared.create)
+    await expect(live.openAccount(made)).rejects.toMatchObject({
+      kind: 'network',
+    })
+    await expect(live.openAccount(made)).rejects.toMatchObject({
+      kind: 'page-retired',
+    })
+    // The press's own answer stays: unknown, with its passkey.
+    expect((made.passkey as { result: unknown }).result).toEqual(unknown)
+  })
+
+  it('an opened account names the user its sign-in made, so the bar can send the tip', async () => {
+    const m = await load()
+    const { paymentsStore } = await import('@/lib/payments/store')
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockImplementationOnce(async () => {
+      // The passkey's sign-in stores the new session before it answers.
+      paymentsStore.setSession('user-new|session-1')
+      return { ok: true, credentialId: 'cred-1' }
+    })
+    const made = await live.createPasskey(prepared.create)
+    expect(await live.openAccount(made)).toEqual({
+      account: 'cred-1',
+      user: 'user-new',
+    })
+    paymentsStore.setSession(null)
+  })
+
+  it("a bound sign-in before its challenge arrived: no prompt, 'not-ready', and its challenge is asked for", async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await expect(
+      live.signInWithPasskey?.({ passkey: { lost: 'cred-1' } })
+    ).rejects.toMatchObject({ kind: 'not-ready' })
+    const bound = flows.find((f) => f.kind === 'signIn')!
+    expect(bound.prepare).toHaveBeenCalled()
+  })
+
+  it('the bound sign-in: not yet, no account, and a passkey on another device', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockResolvedValue({
+      ok: false,
+      failure: { kind: 'unknown' },
+      credentialId: 'cred-2',
+    })
+    const made = await live.createPasskey(prepared.create)
+    await live.openAccount(made).catch(() => {})
+    const bound = flows.find((f) => f.kind === 'signIn')!
+    const noAccount = {
+      ok: false,
+      failure: { kind: 'refused', code: 'PASSKEY_NO_ACCOUNT' },
+      credentialId: 'cred-2',
+    }
+    bound.run
+      .mockResolvedValueOnce({ ...noAccount, notYet: true, retryAt: 123 })
+      .mockResolvedValueOnce({ ...noAccount, noAccount: true })
+      .mockResolvedValueOnce({ ok: false, failure: { kind: 'cancelled' } })
+    register.checkLost.mockResolvedValueOnce({
+      credentialId: 'cred-2',
+      outcome: 'account',
+    })
+    const kinds: unknown[] = []
+    for (let i = 0; i < 3; i++)
+      kinds.push(
+        await live.signInWithPasskey!(made).catch(
+          (e: { kind: string; detail: unknown }) => [e.kind, e.detail]
+        )
+      )
+    expect(kinds).toEqual([
+      ['not-yet', { retryAt: 123 }],
+      ['not-recognized', {}],
+      ['account-elsewhere', {}],
+    ])
+    // The lost passkey is forgotten only on the no-account answer.
+    expect(register.forgetLost).toHaveBeenCalledTimes(1)
+    expect(flows.filter((f) => f.kind === 'signIn')).toHaveLength(1)
+  })
+
+  it('a limit before the prompt is "busy", with its cause', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    const tries: unknown[] = []
+    for (const code of [
+      'PASSKEY_BUSY_NETWORK',
+      'PASSKEY_BUSY_REQUESTS',
+      'PASSKEY_BUSY',
+    ]) {
+      register.prepare.mockRejectedValueOnce(refusal(code))
+      tries.push(
+        await live.prepare().then(
+          () => 'prepared',
+          (e: { kind: string; detail: unknown }) => [e.kind, e.detail]
+        )
+      )
+    }
+    expect(tries).toEqual([
+      ['busy', { busy: 'network' }],
+      ['busy', { busy: 'requests' }],
+      ['busy', { busy: 'shared' }],
+    ])
+  })
+})
+
+describe('what the first tip loads', () => {
+  /** Every local module reachable from `file` by static or dynamic import. */
+  const reach = (file: string, seen = new Set<string>()): Set<string> => {
+    if (seen.has(file)) return seen
+    seen.add(file)
+    const text = readFileSync(file, 'utf8')
+    for (const m of text.matchAll(
+      /(?:from|import\()\s*'(@\/[^']+|\.{1,2}\/[^']+)'/g
+    )) {
+      const spec = m[1]!
+      const base = spec.startsWith('@/')
+        ? path.resolve(spec.slice(2))
+        : path.resolve(path.dirname(file), spec)
+      for (const ext of ['.ts', '.tsx', '/index.ts', '/index.tsx'])
+        if (existsSync(base + ext)) {
+          reach(base + ext, seen)
+          break
+        }
+    }
+    return seen
+  }
+
+  it('the passkey signer for balance calls is never on the first tip path', () => {
+    const files = [
+      'components/newcomer/live/services.ts',
+      'components/newcomer/flow.ts',
+      'components/newcomer/sheets/FirstTip.tsx',
+      'components/read/FirstTipHandoff.tsx',
+      'shell/firstTipBar.ts',
+    ].flatMap((f) => [...reach(path.resolve(f))])
+    expect(files.filter((f) => /lib\/balance\/passkeySigner/.test(f))).toEqual(
+      []
+    )
+  })
+})

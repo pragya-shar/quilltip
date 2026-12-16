@@ -14,13 +14,13 @@
 import {
   TabClientError,
   sessionKeyStatus,
+  supportsWebCryptoEd25519,
   type LocalSessionKeyInfo,
   type SessionKey,
   type SessionKeyScope,
   type SessionKeyStore,
 } from '../../../lib/stellar/v2/tab'
 import { bytesToHex } from '../../../lib/stellar/v2/tab/bytes'
-import { supportsEd25519WithRetry } from '../key-support'
 import type { KeyStepPlan, Scenario } from './scenarios'
 
 /**
@@ -37,16 +37,8 @@ export type KeyStepLog = {
   given: string[]
   /** Public keys deleted from the store. */
   removed: string[]
-  /**
-   * WebCrypto `generateKey` calls from the Ed25519 support check, the
-   * fixture's own repeats included.
-   */
+  /** WebCrypto `generateKey` calls from the Ed25519 support check. */
   supportChecks: number
-  /**
-   * Support checks the fixture ran again because the engine rejected one
-   * (#658, #905): `supportChecks` less these is what the flow asked for.
-   */
-  supportCheckRepeats: number
 }
 
 export const newKeyStepLog = (): KeyStepLog => ({
@@ -56,15 +48,7 @@ export const newKeyStepLog = (): KeyStepLog => ({
   given: [],
   removed: [],
   supportChecks: 0,
-  supportCheckRepeats: 0,
 })
-
-/**
- * Rejections the next support checks get, as CI's Linux WebKit sometimes
- * gives one (#658): set by the page's `rejectSupportChecks`, counted in
- * `supportChecks` like any other check (#905).
- */
-export const supportCheckFaults = { reject: 0 }
 
 /** A real WebCrypto key, made before the timed step. */
 export type ReadyKey = {
@@ -73,57 +57,15 @@ export type ReadyKey = {
   privateKey: CryptoKey
 }
 
-/**
- * Attempts at each ready key. CI's Linux WebKit sometimes rejects an Ed25519
- * `generateKey` at once (`OperationError`, run 46208870984); a fixture must
- * not fail to start for that. This is fixture setup only: the product's
- * own key step is not retried, and its handling of a failed generation is
- * tested by the library's unit tests and by `op-key-real`.
- */
-export const KEYGEN_ATTEMPTS = 3
-const KEYGEN_PAUSE_MS = 50
-
-const errorName = (error: unknown) =>
-  error instanceof Error ? error.name : String(error)
-
-/**
- * Makes `count` Ed25519 keys as the library's `generate` does, without
- * storing them. A rejected `generateKey` is tried again, up to
- * `KEYGEN_ATTEMPTS` times; each retried failure is a step in the start-up
- * report (`note`), and the start fails after the last, naming every failure.
- */
-export async function makeReadyKeys(
-  count: number,
-  note: (step: string) => void = () => {}
-): Promise<ReadyKey[]> {
+/** Makes `count` Ed25519 keys as the library's `generate` does, without storing them. */
+export async function makeReadyKeys(count: number): Promise<ReadyKey[]> {
   const subtle = globalThis.crypto.subtle
   const keys: ReadyKey[] = []
   for (let i = 0; i < count; i++) {
-    const failures: string[] = []
-    let pair: CryptoKeyPair | null = null
-    for (let attempt = 1; !pair && attempt <= KEYGEN_ATTEMPTS; attempt++) {
-      try {
-        pair = (await subtle.generateKey({ name: 'Ed25519' }, false, [
-          'sign',
-          'verify',
-        ])) as CryptoKeyPair
-      } catch (error) {
-        failures.push(errorName(error))
-        if (attempt < KEYGEN_ATTEMPTS) {
-          note(
-            `fixture keygen attempt ${attempt} failed (${errorName(error)}), retried`
-          )
-          await new Promise((r) => setTimeout(r, KEYGEN_PAUSE_MS))
-        }
-      }
-    }
-    if (!pair) {
-      const named = `${failures.length} times (${failures.join(', ')})`
-      note(`fixture keygen failed ${named}`)
-      throw new Error(
-        `The fixture could not make a key: generateKey failed ${named}.`
-      )
-    }
+    const pair = (await subtle.generateKey({ name: 'Ed25519' }, false, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair
     const raw = new Uint8Array(await subtle.exportKey('raw', pair.publicKey))
     keys.push({ publicKey: bytesToHex(raw), raw, privateKey: pair.privateKey })
   }
@@ -133,8 +75,7 @@ export async function makeReadyKeys(
 /**
  * The page's first WebCrypto `generateKey` from here on never settles: in
  * `probe-hang` that is the support check inside the first `generate`. Later
- * calls go through, or reject as `supportCheckFaults` says. Every call is
- * counted.
+ * calls go through. Every call is counted.
  */
 function stallFirstSupportCheck(log: KeyStepLog): void {
   const subtle = globalThis.crypto.subtle
@@ -142,12 +83,6 @@ function stallFirstSupportCheck(log: KeyStepLog): void {
   let stalled = false
   subtle.generateKey = function (this: SubtleCrypto, ...args: unknown[]) {
     log.supportChecks += 1
-    if (stalled && supportCheckFaults.reject > 0) {
-      supportCheckFaults.reject -= 1
-      return Promise.reject(
-        new DOMException('Rejected by the test (#905).', 'OperationError')
-      )
-    }
     if (!stalled) {
       stalled = true
       return new Promise<never>(() => {})
@@ -244,12 +179,8 @@ export function memoryKeyStore(
       if (plan.generate === 'probe-hang') {
         if (call === 1) stallFirstSupportCheck(log)
         // The library's own support check, as its `generate` runs it: a new
-        // one for every attempt unless an earlier one settled. A rejected
-        // check is the engine's (#658), tried again by the fixture.
-        const repeated = () => {
-          log.supportCheckRepeats += 1
-        }
-        if (!(await supportsEd25519WithRetry({ onRetry: repeated })))
+        // one for every attempt unless an earlier one settled.
+        if (!(await supportsWebCryptoEd25519()))
           throw new Error('This browser has no WebCrypto Ed25519.')
       }
       const key = keep(scope, take())

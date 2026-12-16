@@ -3,7 +3,7 @@
  *
  *   bun scripts/integration/summary.ts <dir with measurements.json>
  */
-import { readFileSync } from 'fs'
+import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 
 type Row = {
@@ -50,3 +50,27 @@ console.log('')
 console.log('```json')
 console.log(JSON.stringify(reduction, null, 2))
 console.log('```')
+
+// The balance contract of an issued asset beside the XLM one
+// (token-tab.test.ts), when that suite ran.
+const tokenTabFile = join(dir, 'token-tab-measurements.json')
+if (existsSync(tokenTabFile)) {
+  const tokenTab = JSON.parse(readFileSync(tokenTabFile, 'utf8')) as {
+    network: string
+    measured: Row[]
+  }
+  console.log('')
+  console.log(
+    `Balance contracts, issued asset (USDC) beside XLM, ${tokenTab.network}:`
+  )
+  console.log('')
+  console.log(
+    '| Transaction | Fee charged (stroops) | Fee (XLM) | Rent (stroops) | Instructions | Write bytes | RW / RO entries |'
+  )
+  console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: |')
+  for (const m of tokenTab.measured) {
+    console.log(
+      `| ${m.label} | ${m.feeCharged} | ${xlm(m.feeCharged)} | ${m.rentCharged} | ${m.instructions.toLocaleString('en-US')} | ${m.writeBytes} | ${m.readWriteEntries} / ${m.readOnlyEntries} |`
+    )
+  }
+}

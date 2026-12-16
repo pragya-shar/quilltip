@@ -102,6 +102,8 @@ export const TAB_FUND_FORM = {
  * An in-page key made here before keeps working until it stops.
  */
 export const TAB_KEY_PROTECTION = {
+  refusedTitle: 'Quick-tip key refused',
+  refusedDetail: 'Quick tips need a protected key. This key wasn’t accepted.',
   offTitle: 'Quick tips are off in this browser',
   offDetail:
     'This browser can’t keep a quick-tip key safe, so quick tips are off here. You can still tip from your wallet.',
@@ -129,6 +131,9 @@ export const TAB_KEYS = {
   pendingDetail:
     'This browser made a key, but its registration is not confirmed. Finish it with one wallet approval, or try again later.',
   pendingAction: 'Finish setting up',
+  /** Its registration was sent from this browser and may still land. */
+  sentDetail:
+    'Stellar testnet is confirming quick tips for this device. This page updates by itself when it is done.',
   stoppedTitle: 'Quick tips are stopped on this device',
   stoppedDetail:
     'This device’s tab history did not match Quilltip’s, so it stopped using its key. Your balance is safe and tips you already sent still settle. Set up quick tips again to keep tipping.',
@@ -156,7 +161,7 @@ export const TAB_HISTORY = {
   to: (name: string) => `To ${name}`,
   readMore: 'Read more',
   /** The settler's rule (convex/lib/chain/settler.ts), not a fixed wait. */
-  accepted: 'Settles at 5 XLM to this writer, or after 6 hours',
+  accepted: 'Settles on Stellar testnet, usually within a minute',
   /** A tab tip that was prepared but never accepted (#706). */
   notSent: 'Not sent',
   notSentDetail: 'Nothing was taken from your tab.',
@@ -200,7 +205,7 @@ export const TAB_SETTLEMENT = {
 export const TAB_TIP = {
   heading: 'Tip from your tab',
   noPrompt:
-    'No wallet prompt. Quilltip settles it on Stellar testnet once your unsettled tips to this writer reach 5 XLM, or when the oldest is 6 hours old.',
+    'No wallet prompt. Quilltip settles it on Stellar testnet, usually within a minute.',
   /** After the amount: "12.5 XLM free in your tab". */
   freeSuffix: 'free in your tab',
   amountLabel: 'Tip amount',
@@ -245,25 +250,6 @@ export const COLLECT = {
       : `${amount} of what is waiting is from ${n} readers whose tabs ran short. It settles after they add funds to their tabs.`,
   feeExplainer:
     'The fee and your share are from the settlement events on chain.',
-  // The tips behind "Waiting for settlement" (#740). Nothing about the reader.
-  waitingList: 'Tips waiting to settle',
-  waitingListNote:
-    'Not paid yet, so not counted in your earnings. A tip leaves this list when it settles on Stellar testnet.',
-  waitingSettling: 'Settling',
-  waitingShort: 'The reader’s tab ran short',
-  notPaidYet: 'not paid yet',
-  passage: 'Passage',
-  untitled: 'An article',
-  more: 'Show more',
-  shown: (n: number) =>
-    n === 1 ? 'Showing 1 waiting tip' : `Showing ${n} waiting tips`,
-  allShown: 'That is every waiting tip.',
-  waitingEmpty: 'Nothing is waiting now. Settled tips count in your earnings.',
-  lastSettled: 'The last waiting tip settled. Nothing is waiting now.',
-  waitingError: 'The waiting tips could not be loaded.',
-  retry: 'Try again',
-  /** After MAX_EMPTY_PAGES empty pages in a row, above "Show more". */
-  furtherBack: 'More waiting tips are further back.',
 } as const
 
 /**

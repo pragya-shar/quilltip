@@ -1,3 +1,5 @@
+import { canonicalText, passageText } from '../../lib/passages/sentences'
+
 type TiptapNode = Record<string, unknown>
 
 type TextSegment = {
@@ -128,7 +130,8 @@ export function resolveCanonicalHighlightPassage(
     endOffset: number
     startContainerPath?: string
     endContainerPath?: string
-  }
+  },
+  source?: 'reader'
 ): CanonicalHighlightPassage {
   const segments = collectTextSegments(content)
   const totalTextLength = segments[segments.length - 1]?.textEnd ?? 0
@@ -156,12 +159,17 @@ export function resolveCanonicalHighlightPassage(
   const endContainerPath = `text.${endPosition}`
   const suppliedStartPosition = pathPosition(selection.startContainerPath)
   const suppliedEndPosition = pathPosition(selection.endContainerPath)
+  const legacyReaderHints =
+    source === 'reader' &&
+    selection.startContainerPath === `text.${selection.startOffset}` &&
+    selection.endContainerPath === `text.${selection.endOffset}`
   if (
-    (selection.startContainerPath === undefined) !==
+    !legacyReaderHints &&
+    ((selection.startContainerPath === undefined) !==
       (selection.endContainerPath === undefined) ||
-    (suppliedStartPosition !== null &&
-      suppliedStartPosition !== startPosition) ||
-    (suppliedEndPosition !== null && suppliedEndPosition !== endPosition)
+      (suppliedStartPosition !== null &&
+        suppliedStartPosition !== startPosition) ||
+      (suppliedEndPosition !== null && suppliedEndPosition !== endPosition))
   ) {
     throw new Error('Highlight coordinate hints do not match article content')
   }
@@ -180,14 +188,25 @@ export function resolveCanonicalHighlightPassage(
       ),
     }))
   const highlightText = textFromSegments(selectedSegments)
-  if (highlightText !== selection.highlightText) {
+  const storedText =
+    source === 'reader'
+      ? passageText(
+          canonicalText(content),
+          selection.startOffset,
+          selection.endOffset
+        )
+      : highlightText
+  if (
+    highlightText !== selection.highlightText &&
+    storedText !== selection.highlightText
+  ) {
     throw new Error(
       'Highlight text does not match the selected article passage'
     )
   }
 
   return {
-    highlightText,
+    highlightText: storedText,
     startOffset: selection.startOffset,
     endOffset: selection.endOffset,
     startContainerPath,

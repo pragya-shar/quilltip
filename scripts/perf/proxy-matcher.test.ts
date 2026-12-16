@@ -35,6 +35,7 @@ test.each([
   '/',
   '/articles',
   '/login',
+  '/p/k7m2p9qa/card',
 ])('%s runs the proxy', (path) => {
   expect(matches(path)).toBe(true)
 })

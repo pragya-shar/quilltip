@@ -1,0 +1,150 @@
+/* You (`/you`) and its sheets: profile, sign out, delete account. Tokens only. */
+@layer base, components, surfaces;
+
+@layer surfaces {
+  .qt-you-page {
+    padding-block-end: var(--qt-space-10);
+  }
+  .qt-you {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-8);
+  }
+  .qt-you__head {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-4);
+    padding-inline: var(--qt-space-1);
+  }
+  .qt-you__who {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-1);
+    min-width: 0;
+  }
+  .qt-you__name {
+    margin: 0;
+    font-family: var(--qt-font-read);
+    font-size: 1.75rem;
+    font-weight: 650;
+    line-height: 1.1;
+    overflow-wrap: anywhere;
+  }
+  .qt-you__section > .qt-heading {
+    margin: 0 var(--qt-space-1) var(--qt-space-2);
+    color: var(--qt-ink-2);
+  }
+  .qt-you__danger {
+    color: var(--qt-danger);
+  }
+  .qt-you__plain {
+    margin: 0;
+    color: var(--qt-ink-2);
+  }
+  .qt-you__money {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-1);
+    margin: var(--qt-space-3) 0 0;
+    padding-inline: var(--qt-space-1);
+    text-wrap: pretty;
+  }
+  .qt-you__money > p {
+    margin: 0;
+  }
+  /* Delete account stands apart from Sign out: a slip of the thumb on a
+     phone must not reach it. */
+  .qt-you__delete-row {
+    margin-block-start: var(--qt-space-8);
+  }
+  .qt-you__form,
+  .qt-you__delete {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-4);
+  }
+  .qt-you__held {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-2);
+  }
+  .qt-you__delete > .qt-heading {
+    margin: var(--qt-space-2) 0 0;
+  }
+  .qt-you__list {
+    margin: 0;
+    padding-inline-start: var(--qt-space-5);
+    color: var(--qt-ink-2);
+  }
+  .qt-you__list > li + li {
+    margin-block-start: var(--qt-space-1);
+  }
+  .qt-you__photo {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-4);
+  }
+  .qt-you__photo-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--qt-space-2);
+  }
+  .qt-you__choices {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-2);
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .qt-you__choices > legend {
+    margin-block-end: var(--qt-space-2);
+  }
+  .qt-you__choice {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-3);
+    min-height: 44px;
+  }
+  .qt-you__choice > input {
+    inline-size: 20px;
+    block-size: 20px;
+    accent-color: var(--qt-ink);
+  }
+  .qt-you__area {
+    align-items: stretch;
+    padding-block: var(--qt-space-3);
+  }
+  .qt-you__area > textarea {
+    resize: vertical;
+  }
+  .qt-you__hint {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--qt-space-3);
+  }
+  /* The counter stays on one line ("0 / 2,000"); the hint beside it wraps. */
+  .qt-you__count {
+    flex-shrink: 0;
+    align-self: flex-start;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer surfaces {
+  /* You's rows say whole what they are: a long name, a narrow phone or a
+     larger text size wraps a title or subtitle to more lines, never cuts it
+     with an ellipsis. */
+  .qt-you .qt-row__title,
+  .qt-you .qt-row__subtitle {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+  }
+  .qt-you__sign-out {
+    display: flex;
+    padding-block: var(--qt-space-2);
+  }
+}

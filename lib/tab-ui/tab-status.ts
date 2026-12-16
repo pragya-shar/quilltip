@@ -5,12 +5,14 @@
  * docs/design-system/payment-states.md, "When to show").
  */
 import { estimateLedgerTime, formatDay } from '@/lib/payments/format'
-import { isSettlementDelayed } from '@/lib/payments/ui-state'
+import { isSettlementDelayed } from '@/lib/payments/settlement-delay'
 import { DAY_LEDGERS } from '@/lib/stellar/v2/tab'
+import { isPositive } from './amounts'
 import type {
   ChainConfigView,
   LedgerClock,
   MyTab,
+  MyTabEarnings,
   MyTabTips,
   TabSettlementView,
 } from './types'
@@ -126,15 +128,16 @@ export type SettlementHealth =
 /**
  * Settlement health. `settlement` (`getTabSettlement`, no tab needed) says
  * whether it is on; the receipt activity says whether tips wait and whether
- * they are late. Normal settlement (a tip younger than the due time plus two
- * settler runs) is never "delayed".
+ * they are late, by the one delay rule of `lib/payments/settlement-delay`.
+ * Settlement that is off is "off", never "delayed".
  */
 export function settlementHealth(
   activity:
-    | Pick<
+    | (Pick<
         MyTabTips,
         'settlementEnabled' | 'oldestUnsettledAt' | 'settleWindowEndsSoon'
-      >
+      > &
+        Partial<Pick<MyTabTips, 'settlementExpectedWithinMs'>>)
     | null
     | undefined,
   now: number,
@@ -145,12 +148,40 @@ export function settlementHealth(
   if (enabled === false) return { kind: 'off', waiting }
   if (!activity) return { kind: 'ok' }
   if (
-    isSettlementDelayed(activity.oldestUnsettledAt, now) ||
+    isSettlementDelayed(activity.oldestUnsettledAt, now, {
+      expectedWithinMs: activity.settlementExpectedWithinMs,
+    }) ||
     (waiting && activity.settleWindowEndsSoon)
   ) {
     return { kind: 'delayed' }
   }
   return { kind: 'ok' }
+}
+
+/**
+ * Whether a writer's waiting tab tips are delayed: the same rule, on the
+ * oldest unsettled receipt paid to them. Only while something waits and
+ * settlement is on; with settlement off the screen says it is paused.
+ */
+export function collectIsDelayed(
+  earnings: Pick<
+    MyTabEarnings,
+    'settlementEnabled' | 'oldestUnsettledAt' | 'settleWindowEndsSoon'
+  > &
+    Partial<Pick<MyTabEarnings, 'settlementExpectedWithinMs'>> & {
+      /** Net base units accepted and not yet settled. */
+      pendingNet: string
+    },
+  now: number
+): boolean {
+  return (
+    earnings.settlementEnabled &&
+    isPositive(earnings.pendingNet) &&
+    (isSettlementDelayed(earnings.oldestUnsettledAt, now, {
+      expectedWithinMs: earnings.settlementExpectedWithinMs,
+    }) ||
+      earnings.settleWindowEndsSoon)
+  )
 }
 
 /** Tab operations the Tab contract's pause blocks (I-27). */

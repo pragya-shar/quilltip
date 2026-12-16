@@ -1,5 +1,10 @@
 # Tip flows (payments v2)
 
+> The article tip dialog, its entry points and its fixture were removed with
+> the legacy article page. The article view tips through the money layer
+> (`lib/payments/README.md`, `hooks/payments`) with the system's tip control.
+> This page records the v2 flow as it was, for the parts still in use.
+
 How a reader tips an article, a passage, or several of them at once on
 payments v2. The states, their copy and the shared components come from the
 payment state kit ([payment-states.md](payment-states.md)); this page covers
@@ -9,12 +14,13 @@ basket, refusals that have no kit notice, and reloads.
 - Flow code: `lib/stellar/v2/tip-calls.ts` (encoder and checks),
   `lib/stellar/v2/tip-actions.ts` (runner), `lib/tip/v2/` (state machine,
   basket, amounts, refusals, reload record).
-- Components: `components/tipping/v2/` and the two entry points,
-  `components/tipping/TipButton.tsx` and
-  `components/highlights/HighlightTipButton.tsx`.
+- Components: `components/tipping/v2/`. Its two entry points (the article's
+  tip button and the highlight tip button) were removed with the legacy
+  article page.
 - Copy: `lib/copy/tip-flow.ts`.
-- Fixture with every state: `e2e/fixtures/tips-v2/` (port 4179), tested by
-  `e2e/tips-v2.spec.ts`.
+- The fixture with every state (`tips-v2`) and its spec were removed with the
+  legacy article page; `e2e/fixtures/tips-v2/runtime.ts` stays for the
+  screens that still import it.
 - Lifecycle rules: [06-app-integration.md, section 6.1](../architecture/v2/06-app-integration.md#61-transaction-lifecycle).
 
 ## Entry points
@@ -54,11 +60,6 @@ bottom sheets (WHOOP, Hers on iOS) in Mobbin.
    `getTipEligibility`; the largest is $100. Errors show under the field and
    are linked with `aria-describedby`. The XLM figure is an estimate
    (`AmountSummary estimate`) at the cached price until prepare returns.
-   Without an estimate (an amount out of range, or no XLM price) the block
-   keeps its rows: each figure is a dash read as "Not available", the caption
-   says why, and a polite live line says so once, on the reader's change, not
-   on open (#701). The caption keeps room for every caption it can show, so
-   nothing under it moves.
 3. **Start.** The send button sits inside the `WalletGate`. Its name carries
    the dollar amount as the app shows it: "Send $1 tip"; the basket's reads
    "Send $2.25 in 2 tips". Until the amount is valid it reads "Send tip" and is
@@ -90,11 +91,8 @@ loads with `import()` when the dialog opens (`components/tab/README.md`).
   tab can send and the price is fresh, it reports the largest tab tip; the
   dialog then offers presets up to it (`tabTipPresets`: the maximum, rounded
   down to 5 cents from 20 cents up unless that is below the minimum, and the
-  largest smaller steps; never above the maximum), and a line under the
-  amount hint says "Tab tips go up to {xlm}, worth about {usd} if this were
-  real XLM." That line's room is held from the form's first paint for the
-  sentence `getMyTab`'s limits give (`tabTipMaxOf`, `tabMaxSentence`), and
-  only when it was held then: a tab that answers late gets no line (#701). The
+  largest smaller steps; never above the maximum), and the amount hint adds
+  "Tab tips go up to {xlm}, worth about {usd} if this were real XLM." The
   limit is set in XLM (`TAB_TIP_MAX`, in the app's number form); the dollar
   figure is that limit at the cached price (`formatCents`), a hint, never a
   real market price (#676). Without a fresh price there is no hint: the
@@ -109,23 +107,13 @@ loads with `import()` when the dialog opens (`components/tab/README.md`).
   primary button and the wallet button reads "Send {amount} tip from your
   wallet" under a "From your wallet" heading. Otherwise the wallet tip stays
   primary.
-- **One shape from the first paint (#701).** The form waits for the reader's
-  tab (`getMyTab`, and the wallet link when there is no tab), at most 800 ms
-  from when its code is ready, behind the dialog's loading state; a
-  signed-out reader does not wait. The tab section's placeholder then takes
-  the shape the tab gives: nothing (signed out, no verified wallet), the
-  "no tab" line, or the ready section with its words unseen, and the wallet
-  heading is there from the start when the ready section is expected. A state
-  the tab cannot tell in advance (no key on this device, a short or closing
-  tab, splits, settlement off) changes the section once. From 768 px the
-  dialog's top is fixed, so such a change moves only what is below it.
 - **Busy and result.** While the quick tip sends, the dialog cannot close.
   Accepted, settled and the other receipt results replace the amount and the
   wallet tip; "Done" closes the dialog and "Send another" returns to the form.
 
 | State                               | The section shows                                                                          |
 | ----------------------------------- | ------------------------------------------------------------------------------------------ |
-| Loading                             | The shape the reader's tab gives: nothing, the "no tab" line, or the ready section unseen  |
+| Loading                             | One placeholder line, the height of the "no tab" line                                      |
 | Signed out, unverified, tabs off    | Nothing: the wallet gate covers it                                                         |
 | No tab                              | "Tip without a wallet prompt from a prepaid tab." and an "Open a tab" link                 |
 | Co-author splits                    | The kit's splits note; the wallet tip stays                                                |

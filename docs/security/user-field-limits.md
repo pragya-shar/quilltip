@@ -1,183 +1,94 @@
-# User row text limits
+# User field limits
 
-Every text field that a request can write to a user row (`users` in
-`convex/schema.ts`), with its limit and where the limit is held (#930).
-Values are trimmed before the check and stored trimmed, unless the table
-says otherwise.
+Lengths use UTF-16 code units, counted after the field is cleaned or folded.
 
-| Field                           | Limit                                                                                     | Written by                                                                                                      | Where the limit is held                                                 |
-| ------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `name`                          | 50 characters                                                                             | `users:updateProfile`                                                                                           | `PROFILE_NAME_MAX_LENGTH`, `lib/profile/profileRules.ts`                |
-| `name`                          | 50 characters                                                                             | sign-up (`auth:signIn`, flow `signUp`)                                                                          | `PROFILE_NAME_MAX_LENGTH`, the same file; the sign-up form holds 50 too |
-| `bio`                           | 500 characters                                                                            | `users:updateProfile`                                                                                           | `PROFILE_BIO_MAX_LENGTH`, the same file                                 |
-| `avatar`                        | 512 characters, and an address in the deployment's own storage                            | `users:updateProfile`                                                                                           | `PROFILE_AVATAR_MAX_LENGTH`, the same file; `isOwnStorageAddress`       |
-| `avatar`                        | the address storage gives (`https://<deployment>/api/storage/<id>`, about 100 characters) | `uploads:updateUserAvatar`                                                                                      | Not a request value: `ctx.storage.getUrl` builds it                     |
-| `username`, `usernameLower`     | 3 to 30 characters, letters, digits and `_`                                               | `handles:changeHandle`; sign-up generates a 20-character handle                                                 | `HANDLE_MAX_LENGTH`, `lib/profile/handleRules.ts`                       |
-| `email`                         | 254 characters                                                                            | sign-up                                                                                                         | `EMAIL_MAX_LENGTH`, `convex/lib/email.ts`                               |
-| `stellarAddress`                | a 56-character account address                                                            | `walletLink:verifyWalletChallenge` (the address the wallet signed for); `users:updateProfile` can only clear it | The challenge's strkey check                                            |
-| `stellarAddressVerifiedNetwork` | the backend's network passphrase                                                          | `walletLink:verifyWalletChallenge`                                                                              | Not a request value                                                     |
+| Stored field              | Limit     |
+| ------------------------- | --------- |
+| Display name              | 50 units  |
+| Bio                       | 500 units |
+| Handle and lookup handle  | 30 units  |
+| Account and profile email | 254 units |
+| Profile photo URL         | 512 units |
 
-The other fields of the row are numbers, booleans or set by internal
-functions only.
+The limits apply when a source field is created or changed, including
+authentication and internal writes. Password signup trims the email and
+cleans the display name before account lookup or reservation. Passkey
+signup takes no email or display name and assigns a bounded handle.
+Profile editing uses the same name limit. A profile photo requires a
+verified image upload owned by the caller. The storage URL is trimmed
+and checked before creating a reference or updating the profile.
 
-At sign-up, the name and email limits are checked before the check for an
-email that already has an account. A refusal for length therefore says
-nothing about whether an account exists. This order is intended.
+Sign-in, reset and session renewal leave unchanged legacy values in place.
+Reset mail goes to the stored password account address. A redeemed code
+updates the profile's verification time only when the delivery address
+matches its current email exactly. The profile and account email strings,
+verification records and attempt-limit keys keep their existing roles.
 
-## Existing rows
+The credential flows inherit a difference in work by account state. A wrong
+password for a resolved account runs the verifier and updates its attempt
+counter. A missing account returns the same public error without either
+step. Reset requests share a public response and the application limiter.
+Only a resolved account creates and schedules a code, and only that path
+can run the SDK's wrong-code verification work. The configured password
+provider has no signup verification or OAuth linking.
 
-`userFieldLimits:countUserFieldsOverLimit` is a read-only check. It counts
-the rows whose stored value is above each limit, and the profile photo
-addresses stored with spaces at either end. It prints counts and the limits
-only: no value, id, name, email or address.
+## Presentation copies
 
-It runs through the read-only tool (see [Running the counts](#running-the-counts)).
-The owner decides who runs it and on which deployment.
+The source profile stays as it is when copied. A name, including a handle
+used as a name, is cut to 50 UTF-16 units. The final character is dropped
+if the limit falls inside a surrogate pair. A photo URL over 512 units is
+omitted. The profile is the only row that stores a bio.
 
-What to do with a count above zero:
+| Writer                                                                                                        | Treatment                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `articles.createArticle`, `articles.saveDraft`, `write.saveDraft`                                             | New article rows take a bounded name and photo from the stored author. Draft updates bound the article's existing copies.                        |
+| `articles.updateArticle`, `articles.publishArticle`, `write.publish`, `handles.syncAuthorHandle`              | Content updates, publication and link rewrites bound the article's existing name and photo.                                                      |
+| `syncReadingRoomArticle`                                                                                      | Insert and update bound the stored article's name. Search tokens follow the existing indexing rules.                                             |
+| `highlights.createHighlight`                                                                                  | Bounds the reader name and photo copied from their stored profile.                                                                               |
+| `highlights.updateHighlight`, `highlights.restoreHighlight`                                                   | Bound the row's stored name and photo on edits and restores. Selecting an already saved passage again uses the same restore when it was removed. |
+| `tipsV2.prepareDirectTip`, `tipsV2.prepareHighlightTip`, `tipsV2.prepareBatch` through `prepareTipSubmission` | Bounds the reader and author names and photos in both tip tables. A missing name falls back to the stored handle and uses the same name limit.   |
+| `tabs.prepareTip` through `prepareTabTip`                                                                     | Uses the same rules for both balance tip snapshots.                                                                                              |
 
-- `avatar` or `avatarUntrimmed`: the next save of the profile photo stores a
-  value within the limit. To fix a row now, upload the photo again or clear
-  it (`users:clearAvatar` as that user, or an approved data step).
-- `name` (above 50): a name stored when sign-up allowed up to 80. It stays
-  readable and shows as given. The profile form checks and sends only the
-  fields that changed, so the account can still save its bio, photo and
-  handle. Only when the name itself is edited does the form show "Display
-  name can be up to 50 characters." until it is shorter. It does not block a
-  release step; see [Running the counts](#running-the-counts).
-- Any other count: report it before any change; no write path can produce
-  it today.
+## Link and lookup keys
 
-## Copies in other tables
+Key copies use stored values. Link copies that can be written repeatedly
+use the stored handle exactly up to 254 UTF-16 units. If it is longer,
+the write tells the writer to choose a new handle. A rename can still
+retire the old handle and redirect its existing links.
 
-Some rows keep a copy of a user's profile photo address, name or handle,
-taken from the user row, or from an article's copy, when the row is
-written. A copy is never written from a request value.
+| Writer                                                                                                         | Key and bound                                                                                                                                                                                                                                                                   |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `handles.changeHandle` and `handles.keepFirstProfile` through `applyHandle`                                    | The retired handle and its lowercase key use the full stored old handle. One history row per retired handle preserves redirects, even above 254 units. New chosen handles are checked before saving.                                                                            |
+| `articles.createArticle`, `articles.saveDraft`, `write.saveDraft`                                              | Article links copy the stored author handle. Existing draft edits use the stored article handle. The ceiling is 254 units.                                                                                                                                                      |
+| `articles.updateArticle`, `articles.publishArticle`, `write.publish`                                           | Content or publication rewrites keep the stored article handle, with the same ceiling.                                                                                                                                                                                          |
+| `handles.syncAuthorHandle`                                                                                     | Copies the current stored author handle to existing articles, with the same ceiling.                                                                                                                                                                                            |
+| `syncReadingRoomArticle` during publication, article edits, handle sync, discovery refresh, and index backfill | Copies the stored article link handle, with the same ceiling.                                                                                                                                                                                                                   |
+| `highlights.createHighlight`                                                                                   | Copies the stored article handle for its link, with the same ceiling.                                                                                                                                                                                                           |
+| `auth.endSignUp` and `auth.applyEmailKey`                                                                      | One lookup key per password account, from its full stored identifier under the existing ASCII folding rule. A cut key could collide with another account and change sign-in equality or ambiguity. Legacy keys have no copy ceiling. Signup validates the new identifier first. |
 
-| Table                                      | Copied fields                                                    | Written by                                                                                                                                                                          |
-| ------------------------------------------ | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `articles`                                 | `authorAvatar`, `authorName`, `authorUsername`                   | `articles:createArticle` and `articles:saveDraft`, from the author's row; `handles:changeHandle` rewrites `authorUsername`                                                          |
-| `readingRoomArticles`                      | `authorName`, `authorUsername`                                   | `convex/lib/readingRoomIndex.ts`, from the article's copies                                                                                                                         |
-| `highlights`                               | `userAvatar`, `userName`, `articleAuthor` (the article's handle) | `highlights:createHighlight`, from the reader's row and the article's copy                                                                                                          |
-| `tips`, `highlightTips`                    | `tipperAvatar`, `tipperName`, `authorAvatar`, `authorName`       | tip preparation (`convex/lib/chain/tipPrepare.ts`) and tab tips (`convex/lib/chain/tabLedger.ts`), from both users' rows; a name copy is the name, or the handle when there is none |
-| `articleTipIntents`, `highlightTipIntents` | the same four                                                    | No current write path; older rows only                                                                                                                                              |
-| `usernameHistory`                          | `username`, `usernameLower`                                      | `handles:changeHandle`: the handle a writer had before a rename, kept after the user row changes                                                                                    |
+A discovery refresh, index backfill or scheduled handle sync counts and
+skips an upsert when its link would exceed 254 units. It still cleans up
+unlistable rows. An index backfill advances its checkpoint and continues
+with the next page. Renaming to a valid handle lets handle sync repair
+skipped articles and their discovery rows.
 
-`userFieldLimits:countUserCopiesOverLimit` is a read-only check of these
-copies. Per table, it counts the rows and the rows whose copy is above the
-limit: 512 characters for a photo address, 50 for a name and 30 for a
-handle. It prints counts and the
-limits only: no value, id, name or address.
+The lowercase-handle backfill continues to skip invalid new keys and
+reports the count. The copy audit counts stored exceptions by table and
+field, including approved key copies above the source limit.
 
-It runs through the read-only tool too, under the same rules as the user
-row check.
+## Auditing stored values
 
-Derived text, not counted:
+Two internal actions take no arguments and return counts.
 
-- `readingRoomArticles.grams` and `readingRoomWriters.grams` are search
-  tokens built from the title, the name and the handle
-  (`convex/lib/readingRoomIndex.ts`). Text above 1,024 characters gives no
-  grams and marks the row `oversized`, so they are capped at 1,024.
+- `userFieldLimits:countUserFieldsOverLimit` counts rows whose stored values
+  exceed each limit and separately counts profile photo URLs with surrounding
+  whitespace.
+- `userFieldLimits:countUserCopiesOverLimit` counts over-limit name, avatar
+  and handle copies in articles, the Reading Room index, highlights, handle
+  history, tips, passage tips and their legacy intent tables. It also counts
+  long password-account identifiers, verified email copies, and lookup keys.
+  The verified email count includes every provider. Passkey credential IDs
+  have their own format and stay outside the email counts.
 
-Outside this check:
-
-- `authAccounts.providerAccountId` and the sign-up and reset rate-limit keys
-  hold the email as typed at sign-in, written by the auth library from the
-  request, not copied from the user row.
-- The Arweave record of a published article carries `authorUsername`. It
-  is stored outside the database and is permanent.
-
-### Are new copies bounded?
-
-Only when the source they come from is. Every copy site reads the current
-user row, or an article's copy of it, and the limits apply when a user row
-is written. A user row stored before the limits can still hold a longer
-photo address, name or handle, and a copy taken from it today is as long.
-`usernameHistory` keeps old handles by design, so a user row within the
-limit now does not bound it. New copies are bounded once no user row is
-above a limit: run `countUserFieldsOverLimit` first.
-
-The smallest fix, if that count is above zero: one approved data step that
-clears each user row's photo address above the limit (the user uploads it
-again). Names above 50 and handles above 30 are changed only with the
-owner's decision. A copy already stored keeps its value until its row is
-written again.
-
-### What to do with the copy counts
-
-- Two copies are read back where a reader sees them:
-  `readingRoomArticles.authorName` is copied from the article's copy, and
-  `highlights.userName` is shown when the user row has no name
-  (`convex/highlights.ts`, where highlights are listed). Both counts must be
-  zero, and that holds only after the limits are deployed and the user row
-  counts are zero; check them in that order.
-- A name copy (`authorName`, `tipperName`, `userName`) keeps a name of 51 to
-  80 after its source is shortened, until the copy's own row is written
-  again. So a name copy count can stay above zero after the user row's
-  `name` count is zero.
-- Any other count above zero: report it before any change.
-
-## Running the counts
-
-Both counts are in the read-only tool's list
-([chain runbook](../operations/chain-runbook.md#read-only-operations-on-the-live-deployment)).
-Each takes no argument; the tool refuses any argument before it takes the
-lock, builds or runs anything, and its log names the function only. The
-tool prints what the function returns: the counts and the limits.
-
-The order:
-
-1. Deploy the limits: a deployed commit that contains the limits, both
-   count actions and their entries in the read-only tool. A commit of
-   staging from before this change has neither the copy count nor the
-   entries, so the tool refuses both functions there.
-2. Run the user row count, `countUserFieldsOverLimit`.
-3. Run the copy count, `countUserCopiesOverLimit`.
-
-For each count, the dry mode first, then the run, in the shell set up as
-the runbook shows. `check` evaluates the approval and the operation from
-local state and sends nothing; `run` calls the function.
-
-```bash
-CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
-  npx bun@1.4.4 scripts/live-read.ts check userFieldLimits:countUserFieldsOverLimit
-CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
-  npx bun@1.4.4 scripts/live-read.ts run userFieldLimits:countUserFieldsOverLimit
-CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
-  npx bun@1.4.4 scripts/live-read.ts check userFieldLimits:countUserCopiesOverLimit
-CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
-  npx bun@1.4.4 scripts/live-read.ts run userFieldLimits:countUserCopiesOverLimit
-```
-
-Which numbers must be zero:
-
-- In the user row count, every number in `counts` except `rows` and
-  `name`.
-- In the copy count, every number in each table's `over` except the name
-  copies (`authorName`, `tipperName`, `userName`).
-- `rows`, in either count, is the number of rows read, not a count above a
-  limit, and is expected to be above zero.
-
-A non-zero `name`, or a non-zero name copy, means a name of 51 to 80
-characters stored when sign-up still allowed 80, or a copy of one. Nothing
-breaks: the name stays readable and shows as given, the account saves its
-other fields, and an edit of the name is held to 50. It does not block a
-release step; report the count before any change to those rows.
-
-The counts have no separate number for names above 80. A deployment that
-was never counted before the single limit can hold such a name. Count it
-first with the earlier release, which reported names above 80 apart
-(`nameSignUp`), or read its name lengths by hand.
-
-No step that corrects existing values exists. One is built only if a count
-is above zero after the limits are deployed, and it then gets its own
-window. The offline read of a live snapshot on 30 November found zero for
-every count. It held name copies to 80 characters, the limit then; at the
-limit of 50 the result holds, because the longest name it found was 32
-characters.
-
-If a count prints "A page was not read in full, so the count stops without
-a result." instead of the counts and limits, it gave no result. Convex read
-too much data for one page and could not promise the page was complete, so
-the count stopped rather than report numbers that might miss rows. Treat it
-as not zero: report it, and do not go on as if the count were clean.
+Both actions stop if a page requires or recommends splitting. Search tokens
+and generated passkey challenge handles are outside the copy count.

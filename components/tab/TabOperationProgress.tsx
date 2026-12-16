@@ -88,8 +88,14 @@ export function TabOperationProgress({
           <PaymentNotice
             kind="refused"
             copy={{
-              title: TAB_KEY_PROTECTION.offTitle,
-              detail: TAB_KEY_PROTECTION.offDetail,
+              title:
+                r.source === 'server'
+                  ? TAB_KEY_PROTECTION.refusedTitle
+                  : TAB_KEY_PROTECTION.offTitle,
+              detail:
+                r.source === 'server'
+                  ? TAB_KEY_PROTECTION.refusedDetail
+                  : TAB_KEY_PROTECTION.offDetail,
             }}
             announce
           />
@@ -110,6 +116,7 @@ export function TabOperationProgress({
           startedByUser={view.startedByUser}
           failure={view.failure}
           onRetry={onRetry}
+          retryAllowed={view.retryAllowed}
           resultPlace={resultPlace}
           unlocksAround={unlocksAround}
           summary={view.amount ? { amount: view.amount } : undefined}
