@@ -2846,7 +2846,7 @@ describe('a daily fee budget counts every grant that signs', () => {
       t,
       args(id, { kind: 'key', devicePublicKey: device() })
     )
-    expect(FEE).toBe(BigInt(5_000_100))
+    expect(FEE).toBe(BigInt(15_000_100))
     expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.feeStroops).toBe(
       FEE.toString()
     )

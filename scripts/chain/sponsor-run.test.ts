@@ -576,7 +576,9 @@ describe('runDeploy', () => {
 
   it('refuses a deploy over its cap, on the envelope too', async () => {
     expect(
-      await code(runDeploy(withDeploy({ minResourceFee: 400_001 }).d, payload))
+      await code(
+        runDeploy(withDeploy({ minResourceFee: 1_500_001 }).d, payload)
+      )
     ).toBe('SPONSOR_FEE_OVER_CAP')
     expect(
       await code(

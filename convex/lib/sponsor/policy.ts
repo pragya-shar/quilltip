@@ -41,34 +41,34 @@ export const SPONSORED_CALLS: readonly SponsoredCall[] = [
 
 /**
  * Resource fee caps in stroops, checked after simulation with the real
- * signatures. Measured on testnet (2026-11-28): a first `open_session` from
- * 1,163,817 to 1,374,167; a renewal on an existing balance about 80,000; an
- * account deploy about 198,000. A first `deposit` or `register_key` creates
- * the reader's balance entry and costs about what a first `open_session`
- * does, so they share its cap; `revoke_key` writes no new entry.
+ * signatures. A cap is a ceiling, not the price paid. Nearly all of these
+ * fees is rent, and the network prices rent by the size of its live contract
+ * state, so a fee moves with no change of ours. Simulated unsigned on testnet
+ * on 15 December 2026, at about 3,890 stroops a KB: a first `open_session`
+ * 2,451,021, a first `deposit` 2,300,267, a first `register_key` 2,298,614
+ * (564,452 on an existing balance), `revoke_key` 416,103, an account deploy
+ * 434,817 to 456,105 (by the length of the passkey's credential id). The
+ * signed call costs more: the simulation does not run the passkey's
+ * signature check. The caps leave room for the rate of 10,000 a KB that
+ * applies when the state reaches its target size.
  */
 export const RESOURCE_FEE_CAP: Record<SponsoredCall, bigint> = {
-  open_session: BigInt(2_000_000),
-  deposit: BigInt(2_000_000),
-  register_key: BigInt(2_000_000),
-  revoke_key: BigInt(600_000),
+  open_session: BigInt(7_000_000),
+  deposit: BigInt(7_000_000),
+  register_key: BigInt(7_000_000),
+  revoke_key: BigInt(2_500_000),
 }
-export const DEPLOY_RESOURCE_FEE_CAP = BigInt(400_000)
+export const DEPLOY_RESOURCE_FEE_CAP = BigInt(1_500_000)
 
 /**
  * The cap for an article's registration on Core (`register_article`, which
  * writes a new persistent entry), with a passkey account as the author.
- * Measured on testnet (7 December 2026, the v3 Core code, this module's own
- * prepare and submit): the resource fee of the signed envelope for an
- * account's first registration was 2,074,327 to 2,075,261 stroops with no
- * Arweave id and 2,225,992 to 2,225,996 with one; later ones 1,582,293 and
- * 1,734,326 (charged after the refund: 1,373,027 to 1,801,697). The
- * recording simulation at prepare says less
- * (1,805,609 and 1,957,271) because it does not run the passkey's signature
- * check, so the cap is set from the signed figure, about 35% above it (as
- * a first `open_session`'s cap is above its figure).
+ * Simulated unsigned on testnet on 15 December 2026: 3,197,748 stroops with
+ * no Arweave id and 3,467,055 with one. The signed envelope costs more (on
+ * 7 December 2026, 2,074,327 signed against 1,805,609 simulated), because
+ * the recording simulation does not run the passkey's signature check.
  */
-export const REGISTER_ARTICLE_FEE_CAP = BigInt(3_000_000)
+export const REGISTER_ARTICLE_FEE_CAP = BigInt(10_000_000)
 
 /** A call on Core the sponsor may pay for. Only an article's registration. */
 export type CoreCall = 'register_article'
@@ -111,7 +111,7 @@ export const REGISTRATIONS_PER_DAY = 20
  * article (a cancelled prompt, a held request running out). They cost the
  * sponsor a simulation and no fee, so they count apart from the limits
  * above, but each one commits `commitStroops('register_article')`
- * (3,000,100 stroops) against the day's budget until it is claimed,
+ * (10,000,100 stroops) against the day's budget until it is claimed,
  * replaced or expired (`REQUEST_TTL_MS`, 5 minutes).
  *
  * The limits are fixed windows that start at a key's first use, so two
@@ -120,24 +120,24 @@ export const REGISTRATIONS_PER_DAY = 20
  *
  * The most one account holds against the budget through registrations:
  * - over one 24 h window: `REGISTRATIONS_PER_DAY` + `REPREPARES_PER_DAY` =
- *   60 requests of at most 5 minutes each: 300 minutes of one 3,000,100
- *   commitment (on average 625,021 stroops over the 24 h); twice that in a
+ *   60 requests of at most 5 minutes each: 300 minutes of one 10,000,100
+ *   commitment (on average 2,083,354 stroops over the 24 h); twice that in a
  *   rolling 24 h;
  * - at one moment: `OPEN_REGISTRATIONS_PER_USER` = 2 open requests,
- *   6,000,200 stroops, whatever the windows. Without that cap the hour
- *   limits allow 35 (105,003,500 stroops), and 70 (210,007,000) when the
+ *   20,000,200 stroops, whatever the windows. Without that cap the hour
+ *   limits allow 35 (350,003,500 stroops), and 70 (700,007,000) when the
  *   hour and day windows end together.
  * A balance call has no re-prepare: each prepare counts against
  * `PER_USER_PER_HOUR` and `PER_USER_PER_DAY`, so 20 requests of at most
- * 2,000,100 a window; at most 6 open at once (12,000,600 stroops), 12
- * (24,001,200) when two hour windows meet.
+ * 7,000,100 a window; at most 6 open at once (42,000,600 stroops), 12
+ * (84,001,200) when two hour windows meet.
  */
 export const REPREPARES_PER_HOUR = 30
 export const REPREPARES_PER_DAY = 40
 /**
  * A writer's open registration requests, any article: reserved or
  * prepared and not expired, or claimed by a submit and not finished. Each
- * holds 3,000,100 stroops of the day's budget; the cap keeps one account
+ * holds 10,000,100 stroops of the day's budget; the cap keeps one account
  * from holding the budget with many unclaimed requests.
  */
 export const OPEN_REGISTRATIONS_PER_USER = 2

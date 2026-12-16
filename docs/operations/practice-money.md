@@ -24,7 +24,7 @@ everyone.
 | `PRACTICE_READER_TOTAL_STROOPS`     | 3000000000 (300 XLM)    | g                                                           | one reader, in all (by user and by address)  |
 | `PRACTICE_DAILY_BUDGET_STROOPS`     | 5000000000 (500 XLM)    | g                                                           | everyone, per UTC day                        |
 | `PRACTICE_TOTAL_BUDGET_STROOPS`     | 20000000000 (2,000 XLM) | g                                                           | everyone, in all                             |
-| `PRACTICE_DAILY_FEE_BUDGET_STROOPS` | 100000000 (10 XLM)      | 15000300: three grants                                      | grant fees, everyone, per UTC day            |
+| `PRACTICE_DAILY_FEE_BUDGET_STROOPS` | 750005000 (75 XLM)      | 45000300: three grants                                      | grant fees, everyone, per UTC day            |
 | `PRACTICE_MIN_TREASURY_STROOPS`     | 100000000 (10 XLM)      | 100000000                                                   | the floor: below it plus one gift, not ready |
 | `PRACTICE_MAX_TREASURY_STROOPS`     | 5000000000 (500 XLM)    | the funding (floor + 2g + 1 XLM), rounded up to a whole XLM | the ceiling: above it, a warning and a sweep |
 
@@ -36,8 +36,11 @@ A reader past a cap gets `PRACTICE_CAP_REACHED`; a budget that is used up
 gives `PRACTICE_BUSY`.
 
 The fee budget counts every grant that signs, key grants too, at the most
-its envelope may cost: the grant fee cap plus the inclusion fee, 5,000,100
-stroops. A grant closed before it was signed gives its fee back. First
+its envelope may cost: the grant fee cap plus the inclusion fee, 15,000,100
+stroops. The default fits 50 first grants a day. A deployment that sets
+`PRACTICE_DAILY_FEE_BUDGET_STROOPS` keeps its own value: raise it with the
+cap. A cap is a ceiling, not the price paid: on 15 December 2026 a first grant
+simulated at about 0.53 XLM. A grant closed before it was signed gives its fee back. First
 grants may use the whole fee budget. Later grants (a daily gift, a new or
 renewed key) may together commit at most half of it, so an account renewing
 keys, or a few opened accounts, cannot leave the day's newcomers without a
@@ -77,7 +80,12 @@ Two answers, two meanings:
   `PRACTICE_ACCOUNT_FAILED` ("Your account did not open. Try again."). A
   waiting send whose deploy fails that way closes at the next check with the
   same code and gives its amount back.
-- A failed deploy with an automatic retry still to come (`willRetry`; the
+- A deploy refused because its fee is over the sponsor's cap
+  (`SPONSOR_FEE_OVER_CAP`) gets `PRACTICE_ACCOUNT_FEE` at once, though a retry
+  is to come: the retries meet the same fee. A waiting send closes with the
+  same code and gives its amount back. The sheet names the fee as the reason
+  and offers one Try again, which asks for the deploy once more.
+- Any other failed deploy with an automatic retry still to come (`willRetry`; the
   retries come after 5 s, 30 s, 2 min and 10 min) is not the end: a new
   request gets `PRACTICE_ACCOUNT_WAITING` and holds nothing, and a waiting
   send keeps waiting. The retries can take longer than the send's 9 minutes:
@@ -176,8 +184,9 @@ first grant would pass the checks that do not depend on the reader:
   passkey registration is open (`passkeys.isRegistrationOpen`), and
   `TAB_PRE_GRANT_WASM` is not set;
 - the sponsor's and the practice treasury's readiness rows are both ready
-  (what `sponsorStore.passkeyTipAvailable` requires), and the gift is not
-  below the Tab's minimum deposit;
+  (what `sponsorStore.passkeyTipAvailable` requires), neither has a warning
+  that stops a first tip (below), and the gift is not below the Tab's minimum
+  deposit;
 - no practice alert is open;
 - there is a current price, and room for one gift in today's budget, the
   total budget and one reader's daily cap;
@@ -187,6 +196,24 @@ Otherwise it answers `{ mode: 'none', giftCents: null }`. Of the Tab's
 readiness, the offer and the first grant read only `settlement_off`, from
 the setting on every call. The Tab's other readiness causes (its cached
 state, the settler, the acceptor) are checked by the tip itself.
+
+### The fee caps in readiness
+
+Each readiness check simulates, and never sends, what a newcomer's first tip
+needs: the sponsor's check a new account's deploy, the treasury's check a
+first `grant_session`. Four warnings stop the offer and
+`passkeyTipAvailable`:
+
+- `deploy_fee_over_cap`, `grant_fee_over_cap`: the simulated fee is over
+  `DEPLOY_RESOURCE_FEE_CAP` or `GRANT_FEE_CAP`;
+- `deploy_not_simulated`, `grant_not_simulated`: the network refused the call
+  or did not answer.
+
+They are warnings, not failures: calls and key renewals for readers who have
+an account go on. The checks run every 10 minutes, so a fee that crosses its
+cap between two checks is seen at the next one. Nearly all of these fees is
+rent, which the network prices by the size of its live contract state: when a
+fee nears its cap, the cap is raised in code and deployed.
 
 ### When the offer says `grant` and the first grant still refuses
 

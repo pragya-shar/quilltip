@@ -35,6 +35,9 @@
  * `TOKEN_CONTRACT_ID`. Entries refuse (`SPONSOR_NOT_READY`) unless the latest
  * check for the current settings and key passed within `READINESS_TTL_MS`.
  * One caller at a time runs a stale check (a lease); others wait for it.
+ * A new account's deploy is simulated too: over its fee cap, or refused, is
+ * a warning that stops the offer of practice money (`FIRST_TIP_STOPS`), not
+ * the calls of readers who have an account.
  *
  * What a public caller can see: a code and a fixed sentence per code
  * (`lib/sponsor/clientError.ts`). The public entries log codes only; the
@@ -54,7 +57,7 @@ import {
   xdr,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
@@ -68,8 +71,10 @@ import {
   toClientError,
   type SponsorErrorData,
 } from './lib/sponsor/clientError'
+import { deployPayload, newAccountSalt } from './lib/passkey/account'
 import type { PreparedBalanceCall } from '../lib/balance/signer'
 import {
+  DEPLOY_RESOURCE_FEE_CAP,
   READINESS_TTL_MS,
   SponsorRefusal,
   checkSpec,
@@ -86,6 +91,7 @@ import {
   SUGGESTED_EXPIRY_LEDGERS,
   knownNotLanded,
   lookupSent,
+  probeFee,
   runDeploy,
   runPrepare,
   runSubmit,
@@ -209,6 +215,37 @@ function fingerprint(s: Settings, derived: string | null): string {
     .digest('hex')
 }
 
+/** Any valid P-256 public key (the curve's base point), for the probe only. */
+const PROBE_PUBLIC_KEY =
+  '046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296' +
+  '4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5'
+
+/** The creation of an account nobody has, to learn what one costs now. */
+function probeDeploy(s: Settings) {
+  const payload = deployPayload(
+    {
+      // As long as the longest credential ids in common use: the fee grows
+      // with the id's length.
+      credentialId: randomBytes(64).toString('base64url'),
+      publicKeyRaw: PROBE_PUBLIC_KEY,
+      salt: newAccountSalt(),
+      deployer: s.cfg.publicKey,
+    },
+    {
+      wasmHash: s.cfg.accountWasmHash ?? '',
+      verifier: s.cfg.accountVerifier ?? '',
+      passphrase: s.passphrase,
+      deployer: s.cfg.publicKey,
+    }
+  )
+  return Operation.invokeHostFunction({
+    func: xdr.HostFunction.fromXDR(payload.func, 'base64'),
+    auth: payload.auth.map((a) =>
+      xdr.SorobanAuthorizationEntry.fromXDR(a, 'base64')
+    ),
+  })
+}
+
 /**
  * The readiness check itself. Records causes by name only; never the
  * secret, anything derived from it, a balance or an RPC answer.
@@ -293,6 +330,17 @@ async function checkSigner(
     }
   } catch {
     failed.push('simulation_failed')
+  }
+  if (failed.length === 0) {
+    const fee = await probeFee(
+      net,
+      s.passphrase,
+      key,
+      probeDeploy(s),
+      DEPLOY_RESOURCE_FEE_CAP
+    )
+    if (fee === 'over_cap') warnings.push('deploy_fee_over_cap')
+    if (fee === 'not_simulated') warnings.push('deploy_not_simulated')
   }
   const last = await ctx.runQuery(internal.sponsorStore.lastGoodSubmit, {})
   if (last === null) warnings.push('no_confirmed_call_yet')

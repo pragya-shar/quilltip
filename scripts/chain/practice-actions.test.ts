@@ -326,7 +326,7 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { readChainEnv } from '../../convex/lib/chain/env'
 import { renewalMessage } from '../../lib/balance/renewal'
-import { GRANT_FEE_CAP } from '../../convex/practice'
+import { GRANT_FEE_CAP, practiceConfig } from '../../convex/practice'
 import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
 import { KEY_UNPROTECTED_MESSAGE } from '../../convex/lib/chain/keyProtection'
 
@@ -1004,14 +1004,25 @@ describe('a grant before the passkey account is deployed', () => {
 
 describe('the grant fee cap', () => {
   it('is the highest fee measured on testnet plus a margin', () => {
-    // 3,505,274: the highest simulated `grant_session` fee on 30 November 2026.
-    expect(GRANT_FEE_CAP).toBe(BigInt(5_000_000))
-    expect(Number(GRANT_FEE_CAP) / 3_505_274).toBeGreaterThan(1.4)
+    // 5,262,947: the simulated `grant_session` fee on 15 December 2026, at a
+    // rent rate of about 3,890 a KB. The cap holds at 10,000 a KB.
+    expect(GRANT_FEE_CAP).toBe(BigInt(15_000_000))
+    expect(Number(GRANT_FEE_CAP) / 5_262_947).toBeGreaterThan(10_000 / 3_890)
+  })
+
+  it('the default fee budget fits 50 first grants a day at the cap', () => {
+    const { dailyFeeBudgetStroops } = practiceConfig({
+      STELLAR_NETWORK: 'TESTNET',
+      PRACTICE_GRANTS_ENABLED: 'true',
+      TAB_CONTRACT_ID: TAB,
+      PRACTICE_TREASURY_PUBLIC_KEY: Keypair.random().publicKey(),
+    })
+    expect(dailyFeeBudgetStroops).toBe(BigInt(50) * GRANT_FEE_COMMIT)
   })
 
   it('a first grant at the highest measured fee is sent', async () => {
     const { t, as } = await setup()
-    node.grantSimFee = 3_505_274
+    node.grantSimFee = 5_262_947
     expect((await first(as)).code).toBe('ALLOWED')
     expect(node.sent).toHaveLength(1)
     expect((await grants(t))[0]).toMatchObject({ status: 'sent' })
@@ -1325,6 +1336,36 @@ describe('only a deploy under way, written minutes ago, holds a grant before the
     const s2 = await setup()
     await account(s2.t, 'failed', Date.now(), false)
     expect((await first(s2.as)).code).toBe('PRACTICE_ACCOUNT_FAILED')
+  })
+
+  it('a deploy over its fee cap: PRACTICE_ACCOUNT_FEE at once, though a retry is to come, and a waiting send closes with it', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    const grantId = (await grants(t))[0]!._id
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: {
+          ...row.account!,
+          stage: 'failed',
+          retrying: true,
+          error: 'SPONSOR_FEE_OVER_CAP',
+        },
+      })
+    })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 2 })
+    expect(await t.run((ctx) => ctx.db.get(grantId))).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_ACCOUNT_FEE',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+    expect(await first(as)).toMatchObject({
+      code: 'PRACTICE_ACCOUNT_FEE',
+      message:
+        'Stellar testnet fees are higher than Quilltip can pay right now, so your account did not open.',
+    })
   })
 
   it('a waiting send whose deploy fails with a retry to come keeps waiting, and sends once the retry opens the account', async () => {
@@ -2052,7 +2093,12 @@ describe('the treasury readiness fails closed', () => {
     const r = await t.action(internal.practice.checkReadiness, {})
     expect(r).toMatchObject({ ready: true, failed: [] })
     expect(r?.warnings).toEqual(['no_confirmed_grant_yet'])
-    expect(node.simulated).toEqual(['has_role', 'config', 'grant_limits'])
+    expect(node.simulated).toEqual([
+      'has_role',
+      'config',
+      'grant_limits',
+      'grant_session',
+    ])
     expect(node.sent).toEqual([])
     await t.mutation(internal.sponsorStore.recordReadiness, {
       service: 'sponsor',
@@ -2344,6 +2390,46 @@ describe('the signed-out offer', () => {
     expect(await offer(t2)).toEqual({ mode: 'grant', giftCents: 250 })
   })
 
+  it('a first grant over its fee cap at the last check: ready for readers who started, no offer; at the cap: grant', async () => {
+    const { t } = await ready()
+    node.grantSimFee = Number(GRANT_FEE_CAP) + 1
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true, failed: [] })
+    expect(r?.warnings).toContain('grant_fee_over_cap')
+    expect(await offer(t)).toEqual(NONE)
+    expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(false)
+    node.grantSimFee = Number(GRANT_FEE_CAP)
+    await t.action(internal.practice.checkReadiness, {})
+    expect((await offer(t)).mode).toBe('grant')
+    expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(true)
+    expect(node.sent).toEqual([])
+  })
+
+  it('a first grant the Tab refuses to simulate: no offer', async () => {
+    const { t } = await ready()
+    node.tabRefuses = { code: 54 }
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.warnings).toContain('grant_not_simulated')
+    expect(await offer(t)).toEqual(NONE)
+  })
+
+  it.each(['deploy_fee_over_cap', 'deploy_not_simulated'])(
+    "the sponsor's %s: no offer, and no first tip with a passkey",
+    async (warning) => {
+      const { t } = await ready()
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query('signerReadiness').collect()).find(
+          (r) => r.service === 'sponsor'
+        )!
+        await ctx.db.patch(row._id, { warnings: [warning] })
+      })
+      expect(await offer(t)).toEqual(NONE)
+      expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(
+        false
+      )
+    }
+  )
+
   it.each([
     ['grants off', { PRACTICE_GRANTS_ENABLED: 'false' }],
     ['the sponsor off', { SPONSOR_ENABLED: undefined }],
@@ -2462,7 +2548,7 @@ describe('the signed-out offer', () => {
 
   it("today's fee budget with room for exactly one grant's fee: grant; one stroop less: none", async () => {
     const { t } = await ready()
-    const feeBudget = BigInt(100_000_000)
+    const feeBudget = BigInt(750_005_000)
     expect(GRANT_FEE_COMMIT).toBe(GRANT_FEE_CAP + BigInt(100))
     const id = await t.run((ctx) =>
       ctx.db.insert('practiceDays', {
@@ -2486,8 +2572,8 @@ describe('the signed-out offer', () => {
       ctx.db.insert('practiceDays', {
         day: today(),
         givenStroops: '0',
-        feeStroops: '50000000',
-        laterFeeStroops: '50000000',
+        feeStroops: '375002500',
+        laterFeeStroops: '375002500',
       })
     )
     expect((await offer(t)).mode).toBe('grant')

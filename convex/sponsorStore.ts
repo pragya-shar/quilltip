@@ -950,7 +950,8 @@ export const getSignerReadiness = query({
 /**
  * The one public answer: can a first tip with a passkey go through now?
  * True only when the fee sponsor (it deploys the account) and the practice
- * treasury (it gives the first money) are both switched on and both ready.
+ * treasury (it gives the first money) are both switched on and both ready,
+ * and a new account and its first grant fit their fee caps.
  * `ready` is written only by mutations (a passing check sets it, a scheduled
  * expiry clears it), so a subscribed client sees the change. Nothing about
  * why leaves the server.
@@ -998,8 +999,21 @@ export const passkeyWriterAvailability = query({
 })
 
 /**
+ * Readiness warnings that stop a first tip, while calls for readers who
+ * have an account go on: a new account's deploy or a first grant would be
+ * over its fee cap now, or the network refused to simulate it.
+ */
+const FIRST_TIP_STOPS = new Set([
+  'deploy_fee_over_cap',
+  'deploy_not_simulated',
+  'grant_fee_over_cap',
+  'grant_not_simulated',
+])
+
+/**
  * The sponsor's and the practice treasury's readiness rows when both are
- * ready, or null (`passkeyTipAvailable`, `practiceOffer.offer`).
+ * ready and neither has a warning that stops a first tip, or null
+ * (`passkeyTipAvailable`, `practiceOffer.offer`).
  */
 export async function signerReadinessRows(ctx: QueryCtx): Promise<{
   sponsor: Doc<'signerReadiness'>
@@ -1012,6 +1026,7 @@ export async function signerReadinessRows(ctx: QueryCtx): Promise<{
       .withIndex('by_service', (q) => q.eq('service', service))
       .unique()
     if (!row?.ready) return null
+    if (row.warnings.some((w) => FIRST_TIP_STOPS.has(w))) return null
     rows[service] = row
   }
   return { sponsor: rows.sponsor!, practice: rows.practice! }

@@ -1312,7 +1312,7 @@ describe('the hash is recorded only on a submission awaiting it', () => {
       t.mutation(internal.sponsorStore.markSigned, {
         requestId,
         txHash,
-        envelopeFee: '3000100',
+        envelopeFee: '10000100',
         maxTime: Math.floor(Date.now() / 1000) + 60,
         now: Date.now(),
       })

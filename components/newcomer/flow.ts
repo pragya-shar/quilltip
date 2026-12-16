@@ -786,6 +786,9 @@ export function createFlow(deps: Deps) {
       if (key.extractable) throw new NewcomerError('failed', 'device')
       // No answer is not a refusal: the grant may have landed. It is asked
       // again with the same key (the server answers the same grant).
+      // What the server last said of the account, kept over an ask that had
+      // no answer.
+      let notOpen = false
       const askGift = (): Promise<GiftResult> => {
         const asked = services
           .grantGift({
@@ -797,6 +800,10 @@ export function createFlow(deps: Deps) {
             // its practice money may land. An ask that returned without
             // sending notes nothing.
             sent: () => firstTipWriter.grantAsked?.(tipId()),
+          })
+          .then((answer) => {
+            if (answer.ok === 'pending') notOpen = answer.account === 'not-open'
+            return answer
           })
           .catch((error: unknown): GiftResult => {
             // This browser cannot keep the key: that is known, not late.
@@ -907,7 +914,11 @@ export function createFlow(deps: Deps) {
       lock.release()
       barRefused()
       const reason =
-        unanswered || gift.ok !== false ? 'unanswered' : gift.reason
+        unanswered || gift.ok !== false
+          ? notOpen
+            ? 'not-open'
+            : 'unanswered'
+          : gift.reason
       // A fresh sign-in is asked for: on a signed-in start its passkey's
       // challenge is asked for now, so the sheet's sign-in opens in its tap.
       const own = reason === 'sign-in-again' ? ownCredential() : null
@@ -1517,7 +1528,11 @@ export function createFlow(deps: Deps) {
       }
       // The account did not open: the server tries its deploy once more,
       // then the gift. A second failure offers no further try.
-      if (view.name === 'refused' && view.reason === 'account-failed') {
+      if (
+        view.name === 'refused' &&
+        (view.reason === 'account-failed' || view.reason === 'account-fee')
+      ) {
+        const { reason } = view
         if (accountRetried || !services.retryAccount) {
           lock.release()
           return
@@ -1525,7 +1540,7 @@ export function createFlow(deps: Deps) {
         accountRetried = true
         services.retryAccount().then(go, () => {
           lock.release()
-          set({ name: 'refused', reason: 'account-failed' })
+          set({ name: 'refused', reason })
         })
         return
       }

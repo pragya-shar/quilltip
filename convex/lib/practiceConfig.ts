@@ -12,23 +12,19 @@ export type EnvLike = Record<string, string | undefined>
 
 /**
  * Resource fee cap per grant, checked against the simulation's
- * `minResourceFee`. Measured on testnet on 30 November 2026 with the Tab of
- * the current contract set, on eight sent `grant_session` calls and 26
- * simulations, as the envelope's resource fee: 3,503,586 for the first grant
- * after the Tab's deploy and up to 3,505,274 simulated, then 2,697,269 to
- * 2,698,571 for each later one (the fees charged were 3,044,728 and 2,343,583
- * to 2,344,714). A `grant_gift` that only registers a new key simulated at
- * 643,291 for each of eight readers (not sent). Rent is 86 to 99% of the
- * fee charged: a grant writes five new persistent entries for the
- * reader, each kept for 120 days (`TTL_EXTEND_TO`), and a call that finds
- * the Tab's instance under 30 days left also extends the instance and its
- * code. The cap is the highest measured figure plus about 40%, for the rent
- * rate, which changes with the network's state size. At this cap a grant
- * costs the treasury at most 0.50001 XLM (cap plus the inclusion fee), and
- * that much is committed against the day's fee budget until the grant is
- * closed (`practiceStore.reserve`).
+ * `minResourceFee`. Simulated on testnet on 15 December 2026: a first
+ * `grant_session` 5,262,947 stroops (3,505,274 at most on 30 November), a
+ * `grant_gift` that registers a new key 1,373,862, and one that raises a key
+ * 178,070. About 99% of a first grant's fee is rent: it writes five new
+ * persistent entries for the reader, each kept for 120 days
+ * (`TTL_EXTEND_TO`), and the network prices rent by the size of its live
+ * contract state. The cap covers about 13.5 million, the estimate at the
+ * rent rate that applies when that state reaches its target size. At this
+ * cap a grant costs the treasury at most 1.50001 XLM (cap plus the inclusion
+ * fee), and that much is committed against the day's fee budget until the
+ * grant is closed (`practiceStore.reserve`).
  */
-export const GRANT_FEE_CAP = BigInt(5_000_000)
+export const GRANT_FEE_CAP = BigInt(15_000_000)
 
 /** What one grant that signs commits against the day's fee budget. */
 export const GRANT_FEE_COMMIT = GRANT_FEE_CAP + BigInt(BASE_FEE)
@@ -139,11 +135,12 @@ export function practiceConfig(env: EnvLike = process.env) {
     ),
     /**
      * Grant fees per UTC day, for everyone: each grant that signs commits
-     * the grant fee cap plus the inclusion fee (0.50001 XLM). Default 10 XLM.
+     * the grant fee cap plus the inclusion fee (1.50001 XLM). Default
+     * 75.0005 XLM: 50 grants.
      */
     dailyFeeBudgetStroops: stroops(
       'PRACTICE_DAILY_FEE_BUDGET_STROOPS',
-      100_000_000
+      750_005_000
     ),
     /** One reader's practice money per UTC day. Default 100 XLM. */
     readerDailyStroops: stroops('PRACTICE_READER_DAILY_STROOPS', 1_000_000_000),

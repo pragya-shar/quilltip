@@ -358,6 +358,40 @@ export async function runPrepare(
   }
 }
 
+export type FeeProbe = 'within' | 'over_cap' | 'not_simulated'
+
+/**
+ * Whether one operation's simulated fee fits its cap now, by the same two
+ * comparisons a send makes (the simulation's fee and the assembled
+ * envelope's). For readiness: nothing is signed or sent, and it never
+ * throws. `not_simulated` when the network refused the call or gave no
+ * answer.
+ */
+export async function probeFee(
+  server: SponsorServer,
+  passphrase: string,
+  source: Keypair,
+  op: xdr.Operation,
+  resourceCap: bigint
+): Promise<FeeProbe> {
+  const d = { server, passphrase, sponsor: source } as SponsorDeps
+  try {
+    const tx = await buildTx(
+      d,
+      op,
+      Math.floor(Date.now() / 1000) + SUBMIT_TIME_BOUND_S
+    )
+    const sim = await simulate(d, tx)
+    const envelopeFee = BigInt(rpc.assembleTransaction(tx, sim).build().fee)
+    return BigInt(sim.minResourceFee) > resourceCap ||
+      envelopeFee > resourceCap + BigInt(BASE_FEE)
+      ? 'over_cap'
+      : 'within'
+  } catch {
+    return 'not_simulated'
+  }
+}
+
 /** Submits the prepared call with the signed entries, as source and fee payer. */
 export async function runSubmit(
   d: SponsorDeps,
