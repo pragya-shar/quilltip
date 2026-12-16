@@ -803,7 +803,11 @@ test('a draft creation held back off the network under X never reaches the serve
 
   // X signs in again, from a fresh load once Y is signed out: X's words are
   // offered.
+  // The page loads again by itself for the sign-out: a `goto` before that
+  // load would be cut off by it.
+  const loadedAgain = other.waitForEvent('load', { timeout: 15_000 })
   await signOutFromAnotherPage(context)
+  await loadedAgain
   await other.goto('/signin?returnTo=%2Fwrite')
   await signInWithForm(other, X)
   await expect

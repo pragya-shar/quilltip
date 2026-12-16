@@ -7,6 +7,7 @@ import {
   firstTipWriter,
 } from './firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
+import type { PressEnd } from '@/components/newcomer/flow'
 import { knownSheet, sheetStack } from './sheetStack'
 import { crossTabLockName, withCrossTabLock } from '@/lib/browser/crossTabLock'
 
@@ -103,6 +104,45 @@ export function warmFirstTip(): void {
       services.newcomerServices().then((live) => page.pageFlow(live).warm())
     )
     .catch(() => {})
+}
+
+/**
+ * A signed-out reader chose a line and stayed on it: the flow asks for its
+ * offer and its passkey challenge now, with no sheet, so the press on the
+ * bar is the system's passkey sheet (components/newcomer/flow.ts `arm`).
+ * Answers with the flow's press and the way to let it go; null with the
+ * path off or a first tip under way.
+ */
+export async function armFirstTip(): Promise<ArmedFirstTip | null> {
+  if (!firstTip.enabled() || firstTipUnderWay()) return null
+  const [services, page] = await Promise.all([
+    import('@/components/newcomer/services'),
+    import('@/components/newcomer/pageFlow'),
+  ])
+  const flow = page.pageFlow(await services.newcomerServices())
+  flow.arm()
+  return {
+    press: (intent, options) =>
+      intent.kind === 'tip' &&
+      !firstTipUnderWay() &&
+      flow.pressNow(intent, options),
+    disarm: () => flow.disarm(),
+  }
+}
+
+export type ArmedFirstTip = {
+  /** From the tap handler, directly. True: the passkey sheet is up, and
+   * `done` runs when it ends, with how. False: the first-tip sheet
+   * answers. */
+  press(
+    intent: SignInIntent,
+    options: {
+      articleTitle?: string
+      anchor?: string
+      done: (end: PressEnd) => void
+    }
+  ): boolean
+  disarm(): void
 }
 
 let practiceRuns = 0

@@ -89,7 +89,7 @@ describe('the sheet stack', () => {
 
 describe('sheet warm-up', () => {
   it('retries a rejected warm-up only when the caller asks', async () => {
-    const id = 'read-receipt'
+    const id = 'read-share'
     const body = { default: () => null }
     const load = vi
       .spyOn(SHEET_DECLARATIONS[id]!, 'load')

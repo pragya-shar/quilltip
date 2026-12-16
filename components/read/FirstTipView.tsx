@@ -138,7 +138,6 @@ export default function FirstTipView({
         recipient={writer.name}
         recipientFirstName={writer.firstName}
         target={newcomer.passage ? 'passage' : 'article'}
-        allowOther={false}
       />
     </div>
   )

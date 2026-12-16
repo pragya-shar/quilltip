@@ -16,7 +16,6 @@ const ROVING = [
     'system/components/Menu.tsx',
     'all[(index + all.length) % all.length]?.focus()',
   ],
-  ['system/components/AmountTray.tsx', 'radios()[next]?.focus()'],
 ] as const
 
 function files(dir: string): string[] {

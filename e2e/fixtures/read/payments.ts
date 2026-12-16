@@ -26,10 +26,6 @@ import type {
   UnavailableReason,
 } from '../../../lib/payments/types'
 import type { BalanceReading } from '../../../shell/balance'
-import type {
-  TipController as HoldingController,
-  TipPhase as HoldingPhase,
-} from '../../../hooks/read/payments'
 
 export type Scenario =
   | 'ready'
@@ -47,8 +43,6 @@ export type Scenario =
   /** An answer that is late: after 6 s of Sending, the money layer checks
    * the tip ('checking') until the answer comes. */
   | 'late'
-  /** A press holds the tip before it is sent, until Cancel. */
-  | 'hold'
   /** Sent, and no answer says whether the tip went through. */
   | 'unconfirmed'
   /** An accepted tip whose "Sent" stays: the bar's return to idle is off. */
@@ -65,7 +59,7 @@ export type Scenario =
   | 'no-key'
 
 const params = new URLSearchParams(location.search)
-export const scenario = (params.get('pay') ?? 'ready') as Scenario
+export let scenario = (params.get('pay') ?? 'ready') as Scenario
 const run = params.get('run') ?? 'default'
 const OUTBOX = `read-fixture:outbox:${run}`
 
@@ -74,7 +68,7 @@ const OUTBOX = `read-fixture:outbox:${run}`
  * of about 64¢: 10¢, 25¢, 50¢; `offer=high`: $1 and up), loading and
  * unavailable; otherwise ready.
  */
-const base = fakePayments(
+let base = fakePayments(
   scenario === 'signed-out'
     ? params.get('offer') === 'high'
       ? 'signed-out-dollar'
@@ -93,7 +87,7 @@ let state = {
   // Short of the $1 default when blocked on the balance.
   available: scenario === 'needs-funds' ? 40 : 1840,
   online: navigator.onLine,
-  phase: { phase: 'idle' } as HoldingPhase,
+  phase: { phase: 'idle' } as TipPhase,
   /** `device`: quick tips were set up here (the quick-tips stand-in). */
   setUp: false,
   /** `failed-final`: the target whose controller holds the refusal; the
@@ -108,6 +102,13 @@ const set = (next: Partial<typeof state>) => {
 }
 /** The quick-tips stand-in finished: this device can tip now. */
 export const setUpQuickTipsHere = () => set({ setUp: true })
+/** The signed-out reader made an account here (./cold.ts): signed in, with
+ * `cents` of practice money. */
+export function signInHere(cents: number) {
+  scenario = 'ready'
+  base = fakePayments('ready')
+  set({ available: cents })
+}
 const subscribe = (listener: () => void) => {
   listeners.add(listener)
   return () => listeners.delete(listener)
@@ -217,7 +218,7 @@ const blocked: TipController['blocked'] =
       : null
 /** No amount fits: loading, signed out, unavailable or blocked. */
 // No balance: the layer has no amounts and no limits to offer, as live.
-const noAmount =
+const noAmount = () =>
   blocked !== null ||
   scenario === 'no-balance' ||
   scenario === 'loading' ||
@@ -225,7 +226,7 @@ const noAmount =
   scenario === 'unavailable'
 
 async function tip(target: TipTarget) {
-  if (state.phase.phase === 'sending' || noAmount) return
+  if (state.phase.phase === 'sending' || noAmount()) return
   const amount = money(state.cents)
   if (!state.online) return set({ phase: { phase: 'offline', amount } })
   if (state.cents > state.available)
@@ -236,7 +237,6 @@ async function tip(target: TipTarget) {
         available: convertedMoney(state.available),
       },
     })
-  if (scenario === 'hold') return set({ phase: { phase: 'holding', amount } })
   const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2)}`
   const entry: Sent = { requestId, cents: state.cents, target }
   writeOutbox([...readOutbox(), entry])
@@ -300,16 +300,16 @@ async function tip(target: TipTarget) {
 }
 
 function controller(target: TipTarget): TipController {
-  const shown: HoldingController = {
+  return {
     // As the engine's: the target this controller sends for.
     target,
     state:
       state.finalFor !== null && state.finalFor !== targetKey(target)
         ? { phase: 'idle' }
         : state.phase,
-    amount: noAmount ? null : money(state.cents),
+    amount: noAmount() ? null : money(state.cents),
     blocked,
-    amounts: noAmount ? [] : AMOUNTS,
+    amounts: noAmount() ? [] : AMOUNTS,
     setAmount: (cents) => set({ cents }),
     tip: () => tip(target),
     reset: () => {
@@ -323,20 +323,7 @@ function controller(target: TipTarget): TipController {
     unavailable: unavailable(),
     // Always present: the layer's public offer while signed out, else null.
     signedOut: scenario === 'signed-out' ? base.tip.signedOut : null,
-    hold:
-      state.phase.phase === 'holding'
-        ? {
-            projected: {
-              before: convertedMoney(state.available),
-              after: convertedMoney(state.available - state.cents),
-            },
-            onCancel: () => set({ phase: { phase: 'idle' } }),
-            onAddOne: () => {},
-          }
-        : null,
   }
-  // The layer's type has no hold yet (hooks/read/payments.ts).
-  return shown as TipController
 }
 
 /** The device as the layer reads it: `device` is not set up (`?key=` picks
@@ -409,7 +396,7 @@ function balanceView(s: typeof state): BalanceView {
           ? 'balance'
           : null,
     limits: LIMITS,
-    amounts: noAmount ? [] : AMOUNTS,
+    amounts: noAmount() ? [] : AMOUNTS,
     online: s.online,
   }
 }

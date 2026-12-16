@@ -99,6 +99,18 @@ for (const scheme of ['light', 'dark'] as const) {
   }) => {
     await page.emulateMedia({ colorScheme: scheme })
     await open(page)
+    // A refusal's words fade in: they are read once they are in.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document
+              .getAnimations()
+              .filter((a) => (a as CSSAnimation).animationName === 'qt-tip-in')
+              .length
+        )
+      )
+      .toBe(0)
     expect(await auditTextContrast(page)).toEqual([])
     expect(await auditControlContrast(page)).toEqual([])
     await open(page, '/reading')
@@ -147,7 +159,7 @@ test('focus follows the page order and is always visible', async ({ page }) => {
         const s = getComputedStyle(node)
         return s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) >= 2
       }
-      const box = el.closest('.qt-tray__other, .qt-field__control')
+      const box = el.closest('.qt-field__control')
       return {
         index: all.indexOf(el),
         name:
@@ -182,42 +194,27 @@ test('the tip control works from the keyboard, and focus follows the tip', async
 }) => {
   await open(page)
   const group = liveTip(page)
-  const amount = group.getByRole('button', { name: 'Change amount' })
-  const tip = group.getByRole('button', { name: /^Tip Tomás \$/ })
-  await amount.focus()
-  await page.keyboard.press('Enter')
-  const tray = group.getByRole('radiogroup', { name: 'Tip amount' })
-  await expect(tray).toBeVisible()
-  await expect(
-    tray.getByRole('radio', { name: '$1', exact: true })
-  ).toBeFocused()
+  const amounts = group.getByRole('group', { name: 'Amount' })
+  const tip = group.locator('.qt-tip__button')
+  await amounts.getByRole('radio', { name: '1 dollar' }).focus()
   await page.keyboard.press('ArrowRight')
-  await expect(
-    tray.getByRole('radio', { name: '$2', exact: true })
-  ).toBeChecked()
+  await expect(amounts.getByRole('radio', { name: '2 dollars' })).toBeChecked()
   await expect(tip).toHaveText('Tip Tomás $2')
-  await page.keyboard.press('Escape')
-  await expect(tray).toBeHidden()
-  await expect(amount).toBeFocused()
   await page.keyboard.press(tabKey(page))
   await expect(tip).toBeFocused()
   await page.keyboard.press('Enter')
-  const pill = group.locator('.qt-tip__button')
-  await expect(pill).toHaveText('Sending $2')
-  await expect.poll(async () => (await focused(page)).text).toBe('Sending $2')
-  await expect(pill).toHaveText(/^Sent \$2 to Tomás Reyes$/)
-  await expect
-    .poll(async () => (await focused(page)).text)
-    .toBe('Sent $2 to Tomás Reyes')
-  // Read once, by focus: the control's one live region (for a cancelled
-  // hold) stays empty, and there is no alert.
-  await expect(group.getByRole('status')).toHaveText('')
+  await expect(tip).toHaveText('Sending $2')
+  await expect(tip).toBeFocused()
+  // The button had focus already, so its new words are said by the status.
+  await expect(group.getByRole('status')).toHaveText('Sending $2')
+  await expect(tip).toHaveText('Sent $2')
+  await expect(tip).toBeFocused()
   await expect(group.locator('[role="alert"]')).toHaveCount(0)
   await expect(tip).toHaveText('Tip Tomás $2')
   await expect(tip).toBeFocused()
 })
 
-test('the tip control and a menu return focus without moving the page', async ({
+test('choosing an amount, and a menu that returns focus, move no page', async ({
   page,
 }) => {
   await open(page)
@@ -226,14 +223,9 @@ test('the tip control and a menu return focus without moving the page', async ({
   const group = liveTip(page)
   await group.evaluate((el) => el.scrollIntoView({ block: 'center' }))
   let start = await at()
-  const amount = group.getByRole('button', { name: 'Change amount' })
-  await press(page, amount)
-  await expect(group.getByRole('radiogroup')).toBeVisible()
-  expect(await at(), 'opening the amounts').toBe(start)
-  await page.keyboard.press('Escape')
-  await expect(group.getByRole('radiogroup')).toBeHidden()
-  await expect(amount).toBeFocused()
-  expect(await at(), 'closing the amounts').toBe(start)
+  await press(page, group.locator('label').filter({ hasText: '$2' }))
+  await expect(group.locator('.qt-tip__button')).toHaveText('Tip Tomás $2')
+  expect(await at(), 'choosing an amount').toBe(start)
   // A menu, opened and closed.
   const specimen = page.locator(
     '[data-specimen="Menu whose first action is not available"]'
@@ -304,16 +296,12 @@ test('focus follows the tip by touch or pointer too, with no ring', async ({
   await open(page)
   const group = liveTip(page)
   const button = group.locator('.qt-tip__button')
-  await press(page, group.getByRole('button', { name: 'Change amount' }))
-  await press(page, group.getByRole('radio', { name: '$5', exact: true }))
-  await expect(group.getByRole('radiogroup')).toBeHidden()
+  await press(page, group.locator('label').filter({ hasText: '$5' }))
   await expect(button).toHaveText('Tip Tomás $5')
   await press(page, button)
   await expect.poll(async () => (await focused(page)).text).toBe('Sending $5')
   expect((await focused(page)).ring).toBe(false)
-  await expect
-    .poll(async () => (await focused(page)).text)
-    .toBe('Sent $5 to Tomás Reyes')
+  await expect.poll(async () => (await focused(page)).text).toBe('Sent $5')
   expect((await focused(page)).ring).toBe(false)
   // Pressing while sent sends nothing more.
   await press(page, button)
@@ -360,66 +348,15 @@ test('a refused tip moves focus to the reason, and Try again is there', async ({
   await press(page, page.getByText('Refuse the next tip'))
   await press(page, button)
   await expect(button).toHaveText('Try again $1')
-  await expect(group.getByRole('button', { name: 'Not now' })).toBeVisible()
+  // One next action, and no amounts beside it.
+  await expect(group.getByRole('button')).toHaveCount(1)
+  await expect(group.getByRole('radio')).toHaveCount(0)
   await expect
     .poll(async () => (await focused(page)).text)
     .toBe('That tip did not go through. You were not charged.')
   await expect(
     group.getByRole('button', { name: 'Try again: tip $1' })
   ).toHaveAttribute('aria-describedby', /.+/)
-})
-
-const heldTip = (page: Page) =>
-  page.getByRole('group', { name: 'Tip Ama Mensah' }).first()
-
-test('the hold: focus on its status, +$1 restarts it, then it sends', async ({
-  page,
-}) => {
-  await open(page)
-  const group = heldTip(page)
-  await press(page, group.getByRole('button', { name: 'Tip Ama $1' }))
-  const status = group.locator('.qt-tip__button')
-  await expect(status).toContainText('Sending $1')
-  // The projected balance: glyphs drawn, words heard.
-  const projected = status.locator('.qt-tip__projected')
-  await expect(projected.locator('[aria-hidden="true"]')).toHaveText(
-    '≈ $18.40 → ≈ $17.40'
-  )
-  await expect(projected.locator('.qt-visually-hidden')).toHaveText(
-    '. about 18 dollars 40, then about 17 dollars 40'
-  )
-  await expect
-    .poll(async () => (await focused(page)).text)
-    .toContain('Sending $1 to Ama Mensah. Cancel stops it.')
-  await press(page, group.getByRole('button', { name: 'Add $1' }))
-  await expect(status).toContainText('Sending $2')
-  await expect(projected.locator('[aria-hidden="true"]')).toHaveText(
-    '≈ $18.40 → ≈ $16.40'
-  )
-  await expect(group.getByRole('button', { name: 'Cancel' })).toBeVisible()
-  // About 3 s after the last +$1 it sends; nothing about it before.
-  await expect(status).toContainText('Sent $2', { timeout: 6000 })
-})
-
-test('the hold ends with Escape or Cancel, nothing sent, said once', async ({
-  page,
-}) => {
-  await open(page)
-  const group = heldTip(page)
-  const tip = group.getByRole('button', { name: 'Tip Ama $1' })
-  await press(page, tip)
-  await expect(group.locator('.qt-tip__button')).toContainText('Sending $1')
-  await page.keyboard.press('Escape')
-  await expect(tip).toBeVisible()
-  await expect(group.getByRole('status')).toHaveText(
-    'Cancelled. Nothing was sent.'
-  )
-  await expect(tip).toBeFocused()
-  await press(page, tip)
-  await press(page, group.getByRole('button', { name: 'Cancel' }))
-  await expect(tip).toBeVisible()
-  await page.waitForTimeout(3500)
-  await expect(group.locator('.qt-tip__button')).toHaveText('Tip Ama $1')
 })
 
 /** Holds a key down: the first keydown, then repeats, then the keyup. */
@@ -446,37 +383,6 @@ test('a held key or a double press asks for one tip', async ({ page }) => {
   await page.waitForTimeout(1100)
   await expect(count).toHaveAttribute('data-press-count', '2')
 })
-
-test('Enter held on Cancel or Not now never sends', async ({ page }) => {
-  await open(page)
-  const held = heldTip(page)
-  await press(page, held.getByRole('button', { name: 'Tip Ama $1' }))
-  await held.getByRole('button', { name: 'Cancel' }).focus()
-  await holdKey(page, 'Enter')
-  await expect(held).toHaveAttribute('data-phase', 'idle')
-  // Cancel went with the hold: focus is on the tip, not the page body.
-  await expect(held.getByRole('button', { name: 'Tip Ama $1' })).toBeFocused()
-  await page.waitForTimeout(400)
-  await expect(held).toHaveAttribute('data-phase', 'idle')
-
-  const live = liveTip(page)
-  await press(page, page.getByText('Refuse the next tip'))
-  await press(page, live.locator('.qt-tip__button'))
-  const notNow = live.getByRole('button', { name: 'Not now' })
-  await expect(notNow).toBeVisible()
-  await notNow.focus()
-  await holdKey(page, 'Enter')
-  await expect(live).toHaveAttribute('data-phase', 'idle')
-  expect(await bodyHasFocus(page), 'Not now went').toBe(false)
-  await page.waitForTimeout(400)
-  await expect(live).toHaveAttribute('data-phase', 'idle')
-})
-
-/** Whether focus fell to the page body (or nowhere). */
-const bodyHasFocus = (page: Page) =>
-  page.evaluate(
-    () => !document.activeElement || document.activeElement === document.body
-  )
 
 test('a toast that leaves with focus gives it back where it came from', async ({
   page,
@@ -615,62 +521,6 @@ test('a second press right after a menu choice does not reach what was under the
   await expect(page.locator('#elsewhere')).toHaveAttribute('data-pressed', '')
 })
 
-test("the hold's countdown band shows on the button in both themes", async ({
-  page,
-}) => {
-  for (const scheme of ['light', 'dark'] as const) {
-    await page.emulateMedia({ colorScheme: scheme })
-    await open(page)
-    const group = heldTip(page)
-    await press(page, group.getByRole('button', { name: 'Tip Ama $1' }))
-    const ratio = await group.locator('.qt-tip__countdown').evaluate((band) => {
-      const canvas = document.createElement('canvas')
-      canvas.width = canvas.height = 1
-      const ctx = canvas.getContext('2d', { willReadFrequently: true })!
-      const rgb = (color: string) => {
-        ctx.clearRect(0, 0, 1, 1)
-        ctx.fillStyle = color
-        ctx.fillRect(0, 0, 1, 1)
-        return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)]
-      }
-      const lum = (c: number[]) => {
-        const [r, g, b] = c.map((v) => {
-          const x = v / 255
-          return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4
-        })
-        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
-      }
-      const a = lum(rgb(getComputedStyle(band).backgroundColor))
-      const b = lum(rgb(getComputedStyle(band.parentElement!).backgroundColor))
-      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
-    })
-    expect(ratio, scheme).toBeGreaterThanOrEqual(3)
-  }
-})
-
-test('+$1 is disabled with its reason when a limit is reached', async ({
-  page,
-}) => {
-  await open(page)
-  const holding = page.locator('[data-specimen="Holding"]')
-  const addOne = holding.getByRole('button', { name: /^Add \$1\. Not now:/ })
-  await expect(addOne).toHaveAttribute('aria-disabled', 'true')
-  await expect(addOne).toHaveAccessibleName(
-    'Add $1. Not now: your daily limit is $5'
-  )
-})
-
-test('reduced motion keeps the hold at its full length', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await open(page)
-  const group = heldTip(page)
-  await press(page, group.getByRole('button', { name: 'Tip Ama $1' }))
-  const duration = await group
-    .locator('.qt-tip__countdown')
-    .evaluate((el) => getComputedStyle(el).animationDuration)
-  expect(duration).toBe('3s')
-})
-
 test('a long name never cuts the amount on the tip button', async ({
   page,
 }) => {
@@ -690,40 +540,6 @@ test('a long name never cuts the amount on the tip button', async ({
     }
   })
   expect(fits).toEqual({ text: '$3', inside: true, whole: true })
-})
-
-test('another amount: typed, checked, chosen without sending', async ({
-  page,
-}) => {
-  await open(page)
-  const group = liveTip(page)
-  await press(page, group.getByRole('button', { name: 'Change amount' }))
-  const other = group.getByRole('textbox', { name: 'Other amount in dollars' })
-  await press(page, other)
-  await page.keyboard.type('abc')
-  await page.keyboard.press('Enter')
-  await expect(group.locator('.qt-tray__error')).toHaveText(
-    'Enter an amount like 2.50'
-  )
-  await expect(group.locator('.qt-tray__error')).toHaveRole('alert')
-  await other.fill('')
-  await page.keyboard.type('2,50')
-  await page.keyboard.press('Enter')
-  await expect(group.locator('.qt-tip__button')).toHaveText('Tip Tomás $2.50')
-  // A typed amount checks no quick amount; the first one takes focus.
-  await press(page, group.getByRole('button', { name: 'Change amount' }))
-  const tray = group.getByRole('radiogroup', { name: 'Tip amount' })
-  await expect(tray.locator('[aria-checked="true"]')).toHaveCount(0)
-  await expect(
-    tray.getByRole('radio', { name: '$1', exact: true })
-  ).toBeFocused()
-  // Set by a press: Safari moves focus off a pressed button before its
-  // click, and the tray still takes the amount.
-  await group
-    .getByRole('textbox', { name: 'Other amount in dollars' })
-    .fill('3')
-  await press(page, group.getByRole('button', { name: 'Set' }))
-  await expect(group.locator('.qt-tip__button')).toHaveText('Tip Tomás $3')
 })
 
 test('a line changing state keeps every line break', async ({ page }) => {
@@ -1351,50 +1167,14 @@ test('a line keeps both of its states, each with its cue', async ({ page }) => {
   await expect(specimen.locator('.qt-mark__check')).toHaveCount(1)
 })
 
-test('the tray says what is ready to tip, from the money value', async ({
-  page,
-}) => {
-  await open(page)
-  const group = liveTip(page)
-  await press(page, group.getByRole('button', { name: 'Change amount' }))
-  const caption = group.getByRole('button', {
-    name: 'about 18 dollars 40 ready to tip. Open balance',
-  })
-  await expect(caption.locator('.qt-money__digits')).toHaveText('≈$18.40')
-  await expect(caption).toContainText(/ ready to tip$/)
-  // It opens the balance: the way to it on a pushed screen at phone width.
-  await press(page, caption)
-  await expect(group.getByRole('radiogroup')).toBeHidden()
-  await expect(
-    page.locator('.qt-toasts').getByText('The balance opens here')
-  ).toBeVisible()
-})
-
-test('the amount control is a chip that says the amount', async ({ page }) => {
-  await open(page)
-  const group = liveTip(page)
-  const chip = group.getByRole('button', { name: /^Change amount, / })
-  await expect(chip).toHaveAccessibleName('Change amount, 1 dollar')
-  await expect(chip).toContainText('$1')
-  await press(page, chip)
-  await press(page, group.getByRole('radio', { name: '$5', exact: true }))
-  await expect(chip).toContainText('$5')
-  await expect(chip).toHaveAccessibleName('Change amount, 5 dollars')
-})
-
-test('at 360 px the longest label stays on one line beside the chip', async ({
-  page,
-}) => {
+test('at 360 px the longest label stays on one line', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 })
   await open(page)
   const specimen = page.locator(
     '[data-specimen="Needs money, the longest label"]'
   )
   const button = specimen.getByRole('button', { name: /Add money to tip \$10/ })
-  const chip = specimen.getByRole('button', { name: /^Change amount, / })
   await button.scrollIntoViewIfNeeded()
-  const b = (await button.boundingBox())!
-  const c = (await chip.boundingBox())!
   // One line: every piece of the label's text on the same row.
   const rows = await button.evaluate((el) => {
     const tops: number[] = []
@@ -1411,19 +1191,6 @@ test('at 360 px the longest label stays on one line beside the chip', async ({
       .filter((t, i, all) => i === 0 || t - all[i - 1]! > 4).length
   })
   expect(rows).toBe(1)
-  expect(Math.abs(b.y + b.height / 2 - (c.y + c.height / 2))).toBeLessThan(4)
-})
-
-test('after a refusal the button states the amount chosen since', async ({
-  page,
-}) => {
-  await open(page)
-  const specimen = page.locator(
-    '[data-specimen="Refused, then another amount chosen"]'
-  )
-  await expect(
-    specimen.getByRole('button', { name: 'Try again: tip $1', exact: true })
-  ).toBeVisible()
 })
 
 test('a refusal no retry can change offers only Keep reading, and says why once', async ({
@@ -1435,10 +1202,10 @@ test('a refusal no retry can change offers only Keep reading, and says why once'
   )
   await expect(specimen.getByRole('button')).toHaveText(['Keep reading'])
   await expect(specimen.locator('.qt-tip__note')).toHaveText(
-    'Tips on this article are not working right now. This tip did not go through, and you were not charged.'
+    'Tips on this article are not working. You were not charged.'
   )
   await expect(specimen.getByRole('status')).toHaveText(
-    'Tips on this article are not working right now. This tip did not go through, and you were not charged.'
+    'Tips on this article are not working. You were not charged.'
   )
 })
 
@@ -1452,9 +1219,7 @@ test('the tip button disabled for the page view keeps its label and takes no pre
   const button = specimen.locator('.qt-tip__button')
   await expect(button).toHaveText(/Tip Tomás\s*\$1/)
   await expect(button).toHaveAttribute('aria-disabled', 'true')
-  await expect(
-    specimen.getByRole('button', { name: /^Change amount/ })
-  ).toHaveCount(0)
+  await expect(specimen.getByRole('radio')).toHaveCount(0)
   // It looks off, as an unavailable control does: never like one that
   // takes a press.
   const look = (b: Locator) =>
@@ -1666,29 +1431,6 @@ test('links to articles never prefetch: not on sight, pointer, touch or focus; a
   await expect(page).toHaveURL(/\/tomas\/lamp$/)
 })
 
-test('Enter held on an amount chooses once and leaves the tray closed', async ({
-  page,
-}) => {
-  await open(page)
-  const group = liveTip(page)
-  const amount = group.getByRole('button', { name: 'Change amount' })
-  await amount.focus()
-  await page.keyboard.press('Enter')
-  const tray = group.getByRole('radiogroup', { name: 'Tip amount' })
-  await expect(tray).toBeVisible()
-  await page.keyboard.press('ArrowRight')
-  // An even number of key-downs: a tray that toggled at repeat rate would
-  // end open.
-  for (let i = 0; i < 8; i++) await page.keyboard.down('Enter')
-  await page.keyboard.up('Enter')
-  await expect(tray).toBeHidden()
-  await page.waitForTimeout(200)
-  await expect(tray).toBeHidden()
-  await expect(amount).toHaveAttribute('aria-expanded', 'false')
-  await expect(amount).toBeFocused()
-  await expect(group.locator('.qt-tip__button')).toHaveText('Tip Tomás $2')
-})
-
 test('a control can be unavailable and still focusable, with its reason', async ({
   page,
 }) => {
@@ -1809,6 +1551,8 @@ test('icons draw from one sprite, and nothing moves while it arrives', async ({
     await held
     await route.continue()
   })
+  // A tip on its way moves its mark; here nothing else may move one.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
   await expect(page.locator('.qt-shell')).toBeVisible()
   // The icons on screen (a closed menu's, or the session switch's other
@@ -1971,28 +1715,6 @@ test('choices: Keep reading closes the sheet onto its opener', async ({
 // Parts drawn only after a press load after the page (system/lazyPart.ts).
 // Here the part's own file is held back, so it is still loading at the
 // press: it must still open, take focus and be announced as before.
-
-test('the amount tray opens and takes focus when its code comes late', async ({
-  page,
-}) => {
-  await holdLazyPart(page, 'AmountTray')
-  await open(page)
-  const group = liveTip(page)
-  const amount = group.getByRole('button', { name: 'Change amount' })
-  await amount.focus()
-  await page.keyboard.press('Enter')
-  // Waiting: never "open" with nothing drawn.
-  await expect(amount).toHaveAttribute('aria-expanded', 'false')
-  const tray = group.getByRole('radiogroup', { name: 'Tip amount' })
-  await expect(tray).toBeVisible({ timeout: 5000 })
-  await expect(amount).toHaveAttribute('aria-expanded', 'true')
-  await expect(
-    tray.getByRole('radio', { name: '$1', exact: true })
-  ).toBeFocused()
-  await page.keyboard.press('Escape')
-  await expect(tray).toBeHidden()
-  await expect(amount).toBeFocused()
-})
 
 test('a toast whose code comes late is shown and announced once', async ({
   page,

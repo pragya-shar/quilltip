@@ -4,7 +4,6 @@ import { useState } from 'react'
 import { MoneyFigure } from '../components/MoneyFigure'
 import { TestnetNote } from '../components/TestnetNote'
 import { TipControl } from '../components/TipControl'
-import { showToast } from '../toast'
 import { GallerySection } from './GallerySection'
 import { PressCount } from './PressCount'
 import { Specimen } from './Specimen'
@@ -17,7 +16,6 @@ const noop = () => {}
 export function MoneySection() {
   const [refuse, setRefuse] = useState(false)
   const demo = useDemoTip(refuse)
-  const held = useDemoTip(false, true)
   return (
     <GallerySection
       id="money"
@@ -120,26 +118,7 @@ export function MoneySection() {
             amounts={amounts}
             onAmountChange={demo.setCents}
             onTip={demo.tip}
-            onNotNow={() => demo.setCents(demo.amount.cents)}
             recipient="Tomás Reyes"
-            balance={{ ...money.balance, converted: true }}
-            onOpenBalance={() => showToast({ title: 'The balance opens here' })}
-          />
-        </div>
-      </Specimen>
-      <Specimen name="Tip control with the hold, live (3 s, +$1, Cancel)" wide>
-        <div className="qt-gallery__tipbar">
-          <span className="qt-gallery__text">
-            The money layer adds the hold; until then the tip sends at once.
-          </span>
-          <TipControl
-            state={held.state}
-            amount={held.amount}
-            amounts={amounts}
-            onAmountChange={held.setCents}
-            onTip={held.tip}
-            hold={held.hold}
-            recipient="Ama Mensah"
           />
         </div>
       </Specimen>
@@ -156,14 +135,19 @@ export function MoneySection() {
           recipient="Tomás"
         />
       </Specimen>
-      <Specimen name="Refused, then another amount chosen">
+      <Specimen name="Refused, with its reason">
         <TipControl
           state={{ phase: 'failed', amount: money.three }}
-          amount={money.one}
+          amount={money.three}
           amounts={amounts}
           onAmountChange={noop}
           onTip={noop}
-          onNotNow={noop}
+          refusal={{
+            words:
+              'You have reached today’s tipping limit. You were not charged.',
+            leave: 'Keep reading',
+          }}
+          onLeave={noop}
           recipient="Tomás"
         />
       </Specimen>
@@ -176,25 +160,6 @@ export function MoneySection() {
           onTip={noop}
           recipient="Tomás"
           target="passage"
-        />
-      </Specimen>
-      <Specimen name="Holding">
-        <TipControl
-          state={{ phase: 'holding', amount: money.three }}
-          amount={money.three}
-          amounts={amounts}
-          onAmountChange={noop}
-          onTip={noop}
-          recipient="Tomás Reyes"
-          hold={{
-            projected: {
-              before: { cents: 1840, display: '$18.40', converted: true },
-              after: { cents: 1540, display: '$15.40', converted: true },
-            },
-            onCancel: noop,
-            onAddOne: noop,
-            addOneBlocked: 'your daily limit is $5',
-          }}
         />
       </Specimen>
       <Specimen name="A long name never cuts the amount">
@@ -244,7 +209,7 @@ export function MoneySection() {
           amounts={amounts}
           onAmountChange={noop}
           onTip={noop}
-          onNotNow={noop}
+          onLeave={noop}
           recipient="Tomás"
         />
       </Specimen>

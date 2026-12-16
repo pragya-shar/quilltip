@@ -45,7 +45,7 @@ describe('holdBandIn', () => {
     expect(holdBandIn(root, { startOffset: 0, endOffset: 5 })).toBeNull()
   })
 
-  it('draws the band at once, outside the text, and release takes it away', () => {
+  it('draws the band at once, outside the text, and release lifts it', async () => {
     const text = root.textContent
     const hold = holdBandIn(root, span, { ms: 4000 })!
     expect(layer()).not.toBeNull()
@@ -54,6 +54,7 @@ describe('holdBandIn', () => {
     // The band adds no text: offsets and copy stay the same.
     expect(root.textContent).toBe(text)
     hold.release()
+    await tick(400)
     expect(layer()).toBeNull()
     // Twice, and a flood after it, are harmless.
     hold.release()
@@ -80,6 +81,7 @@ describe('holdBandIn', () => {
     expect(root.querySelectorAll('.qt-line-motion')).toHaveLength(1)
     expect(layer()).not.toBe(first)
     hold.release()
+    await tick(400)
     expect(layer()).toBeNull()
   })
 

@@ -13,6 +13,8 @@ import { firstTip } from '../../../shell/firstTip'
 // browser's own WebAuthn call, so a test's stand-in for the system sheet
 // answers it. After the passkey the account stays opening: the bar carries
 // the tip from there, and these tests stop at that hand-off.
+// `prepareMs=`: how long the passkey's challenge takes (default 120). A press
+// on the bar before it is here opens the first-tip sheet.
 //
 // Counted for the tests: `window.__firstTip.prepares` (challenges asked
 // for), `creates` (passkeys asked for) and `disposes` (challenges given
@@ -54,7 +56,7 @@ if (params.get('firstTip') === 'fixture') {
       counts.prepares++
       await wait(40)
       onOffer?.({ mode: 'grant', gift, perTip: gift })
-      await wait(120)
+      await wait(Number(params.get('prepareMs') ?? 120))
       return {
         create: { challenge: random(32), handle: 'reader-7f3k' },
         mode: 'grant',

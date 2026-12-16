@@ -131,6 +131,7 @@ vi.mock('@/components/read/liveTipLoader', async () => {
         outcome: null,
         keyHold: world.device[article.id] ?? 'yes',
         keyCause: null,
+        ways: heldWays,
         setUp: setUpOf(null),
       }
       onLive(value)
@@ -150,6 +151,7 @@ vi.mock('@/components/read/liveTipLoader', async () => {
 
 import { WriterDock } from '@/components/writer/WriterDock'
 import { dockArticle, toWriterPage } from '@/components/writer/writerModel'
+import { heldWays } from '../../components/read/heldWays'
 
 const FIRST = {
   control: true,

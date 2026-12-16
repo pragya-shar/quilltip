@@ -28,7 +28,7 @@ afterEach(() => {
 
 function draw(
   final: boolean,
-  handlers: { onTip: () => void; onNotNow: () => void }
+  handlers: { onTip: () => void; onLeave: () => void }
 ) {
   act(() =>
     root.render(
@@ -53,16 +53,16 @@ const buttons = () =>
 describe('a refusal no retry can change', () => {
   it('offers only Keep reading, which leaves it and sends nothing', () => {
     const onTip = vi.fn()
-    const onNotNow = vi.fn()
-    draw(true, { onTip, onNotNow })
+    const onLeave = vi.fn()
+    draw(true, { onTip, onLeave })
     expect(buttons()).toEqual(['Keep reading'])
     act(() => host.querySelector<HTMLButtonElement>('button')!.click())
-    expect(onNotNow).toHaveBeenCalledTimes(1)
+    expect(onLeave).toHaveBeenCalledTimes(1)
     expect(onTip).not.toHaveBeenCalled()
   })
 
   it('says why once: in the polite status, not again as the button’s description', () => {
-    draw(true, { onTip: () => {}, onNotNow: () => {} })
+    draw(true, { onTip: () => {}, onLeave: () => {} })
     expect(host.querySelector('[role="status"]')?.textContent).toBe(
       TIP_FINAL_REFUSAL_WORDS
     )
@@ -74,11 +74,11 @@ describe('a refusal no retry can change', () => {
     )
   })
 
-  it('an ordinary refusal keeps Try again and Not now', () => {
+  it('an ordinary refusal has one action too: Try again', () => {
     const onTip = vi.fn()
-    draw(false, { onTip, onNotNow: () => {} })
-    expect(buttons().some((b) => b?.startsWith('Try again'))).toBe(true)
-    expect(buttons()).toContain('Not now')
+    draw(false, { onTip, onLeave: () => {} })
+    expect(buttons()).toHaveLength(1)
+    expect(buttons()[0]).toMatch(/^Try again/)
     expect(host.querySelector('[role="status"]')?.textContent).toBe('')
   })
 })
@@ -106,10 +106,6 @@ describe('the idle button, disabled for the rest of the page view', () => {
     expect(button.getAttribute('aria-disabled')).toBe('true')
     act(() => button.click())
     expect(onTip).not.toHaveBeenCalled()
-    expect(
-      [...host.querySelectorAll('button')].some((b) =>
-        (b.getAttribute('aria-label') ?? '').startsWith('Change amount')
-      )
-    ).toBe(false)
+    expect(host.querySelector('input')).toBeNull()
   })
 })

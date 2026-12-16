@@ -25,6 +25,10 @@ export const suites: readonly FixtureSuite[] = [
     spec: 'e2e/newcomer-article.spec.ts',
     config: 'e2e/fixtures/read/first-tip.config.ts',
     env: {},
-    serverEnv: { READ_FIXTURE_PORT: '4292', READ_FIXTURE_FIRST_TIP: '1' },
+    serverEnv: {
+      READ_FIXTURE_PORT: '4292',
+      READ_FIXTURE_FIRST_TIP: '1',
+      READ_FIXTURE_WALLET_TIP: '1',
+    },
   },
 ]

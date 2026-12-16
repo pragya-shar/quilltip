@@ -61,6 +61,7 @@ export function ReaderIsland({
   tip,
   lines = true,
   note,
+  fine,
   landing,
   newcomerKit,
 }: {
@@ -72,6 +73,8 @@ export function ReaderIsland({
   lines?: boolean
   /** One fine line under the tip bar's row. */
   note?: ReactNode
+  /** What a signed-out tip is and agrees to (`ColdFine`). */
+  fine?: ReactNode
   /** A shared line's page: the line to choose once the lines load, or
    * null to open at the top with nothing chosen. */
   landing?: SharedLine | null
@@ -193,6 +196,12 @@ export function ReaderIsland({
     },
     [clear]
   )
+
+  // The receipt covers more than the bar did: the line it is for comes up
+  // above it.
+  const onReceipt = useCallback((line: ChosenLine | null) => {
+    if (line) engine.current?.keepInView(line)
+  }, [])
 
   // Keep is a toggle on the chosen line (KeepButton). A kept line keeps
   // its highlight id, so letting it go removes that highlight.
@@ -326,11 +335,13 @@ export function ReaderIsland({
           onLockChange={setLocked}
           onHoldLine={onHoldLine}
           onSent={onSent}
+          onReceipt={onReceipt}
           arrivalArmed={arrivalArmed}
           onArrivalDone={arrivalDone}
           resumeCeiling={resumeCeiling}
           holdBand={holdBand}
           note={note}
+          fine={fine}
           lineAction={
             lines && barLine ? (
               <ShareLinePart.Part article={article} line={barLine} />

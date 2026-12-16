@@ -38,6 +38,7 @@ import { formatMoney } from '@/lib/payments/money'
 import { tipOutcome } from '@/components/read/tipOutcome'
 import { useHeldTip } from '@/components/read/useHeldTip'
 import { targetKey } from '@/lib/payments/target'
+import { heldWays } from '@/components/read/heldWays'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -100,6 +101,7 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
   keyHold: 'unknown',
   keyCause: null,
+  ways: heldWays,
 })
 
 let root: Root
@@ -222,8 +224,8 @@ describe('a throw and a reload, wired as the island wires the bar', () => {
       // No press is offered for it: nothing to click, and nothing sent.
       expect(buttons).toHaveLength(0)
       act(() => vi.advanceTimersByTime(5000))
-      expect(afterThrow).toContain('Checking your tip')
-      expect(afterReload).toContain('Checking your tip')
+      expect(afterThrow).toContain('Checking this tip')
+      expect(afterReload).toContain('Checking this tip')
       expect(again.tip).not.toHaveBeenCalled()
       act(() => r.unmount())
     })

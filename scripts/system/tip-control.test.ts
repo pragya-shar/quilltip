@@ -3,13 +3,13 @@ import {
   amountChoosable,
   buttonAmount,
   pressHoldAfter,
+  quickPicks,
   firstName,
   phaseShown,
   tipButtonLabel,
   tipButtonParts,
   tipNote,
 } from '@/system/money/tip'
-import { centsFromInput } from '@/system/money/amountInput'
 
 const three = { cents: 300, display: '$3' }
 
@@ -35,9 +35,6 @@ describe('tip button words', () => {
     expect(tipButtonLabel({ phase: 'idle' }, three, 'passage')).toBe(
       'Tip this line $3'
     )
-    expect(
-      tipButtonLabel({ phase: 'holding', amount: three }, three, 'article')
-    ).toBe('Sending $3')
     expect(
       tipButtonLabel({ phase: 'sending', amount: three }, three, 'article')
     ).toBe('Sending $3')
@@ -97,7 +94,7 @@ describe('tip button words', () => {
         'article',
         'Ama'
       )
-    ).toBe('Tip Ama $1.00')
+    ).toBe('Tip Ama $1')
   })
 
   it('explains a refusal and being offline, and nothing else', () => {
@@ -114,7 +111,7 @@ describe('a refusal no retry can change (final)', () => {
 
   it('says so, offers only Keep reading, and sends nothing', () => {
     expect(tipNote(final)).toBe(
-      'Tips on this article are not working right now. This tip did not go through, and you were not charged.'
+      'Tips on this article are not working. You were not charged.'
     )
     expect(tipButtonParts(final, three, 'article', 'Ama')).toEqual({
       words: 'Keep reading',
@@ -174,33 +171,21 @@ describe('the writer', () => {
   })
 })
 
-describe('another amount', () => {
-  it('reads dollars as cents', () => {
-    expect(centsFromInput('2')).toBe(200)
-    expect(centsFromInput('2.5')).toBe(250)
-    expect(centsFromInput('$2.50')).toBe(250)
-    expect(centsFromInput(' 10 ')).toBe(1000)
+describe('the amounts in the bar', () => {
+  const amounts = (...cents: number[]) =>
+    cents.map((each) => ({ cents: each, display: `$${each / 100}` }))
+  const picks = (...cents: number[]) =>
+    quickPicks(amounts(...cents)).map((each) => each.cents)
+
+  it('are $1, $2 and $5, those that fit', () => {
+    expect(picks(10, 25, 50, 100, 200, 300, 500, 1000)).toEqual([100, 200, 500])
+    expect(picks(10, 25, 50, 100, 200)).toEqual([100, 200])
   })
 
-  it('reads a decimal comma', () => {
-    expect(centsFromInput('2,5')).toBe(250)
-    expect(centsFromInput('2,50')).toBe(250)
-    expect(centsFromInput('$2,50')).toBe(250)
-  })
-
-  it('refuses anything else, and zero', () => {
-    for (const text of [
-      '',
-      'abc',
-      '0',
-      '0.00',
-      '-1',
-      '2.505',
-      '1,000',
-      '2,505',
-      '1e3',
-    ])
-      expect(centsFromInput(text), text).toBeNull()
+  it('are the largest that fit, when only one of them does', () => {
+    expect(picks(10, 25, 50)).toEqual([10, 25, 50])
+    expect(picks(10, 25, 50, 100)).toEqual([25, 50, 100])
+    expect(picks()).toEqual([])
   })
 })
 
@@ -241,7 +226,6 @@ describe('one amount for the label and the press', () => {
     const one = { cents: 100, display: '$1' }
     const phases = [
       { phase: 'idle' },
-      { phase: 'holding', amount: three },
       { phase: 'sending', amount: three },
       { phase: 'sent', amount: three },
       { phase: 'failed', amount: three },
@@ -253,8 +237,11 @@ describe('one amount for the label and the press', () => {
       // Where the amount control is hidden, a chosen amount changes nothing
       // the button says or sends.
       const reads = buttonAmount(state, one) !== buttonAmount(state, two)
-      expect(amountChoosable(state), state.phase).toBe(reads)
-      if (!amountChoosable(state))
+      // After a refusal there is one action, and no choice beside it.
+      expect(amountChoosable(state), state.phase).toBe(
+        reads && state.phase !== 'failed'
+      )
+      if (!reads)
         expect(tipButtonParts(state, one, 'article')).toEqual(
           tipButtonParts(state, two, 'article')
         )

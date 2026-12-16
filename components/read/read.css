@@ -317,95 +317,96 @@
     inset-block-end: 0;
     z-index: var(--qt-z-sticky);
     display: grid;
-    gap: var(--qt-space-2);
+    /* Sizes in rem, to a limit: at twice the text size a control is as tall
+     * as its words need, and the bar stays under half of the screen. */
+    --qt-dock-gap: min(var(--qt-space-2), 10px);
+    --qt-dock-side: min(var(--qt-gutter-read), 28px);
+    gap: var(--qt-dock-gap);
+    --qt-hit: min(2.75rem, 48px);
+    --qt-control-h: min(3rem, 52px);
+    --qt-control-h-l: min(3.25rem, 56px);
     margin-inline: calc(-1 * var(--qt-gutter-read));
-    padding: var(--qt-space-3) var(--qt-gutter-read)
-      calc(var(--qt-space-3) + var(--qt-safe-bottom));
+    padding: var(--qt-dock-gap) var(--qt-dock-side)
+      calc(min(var(--qt-space-3), 14px) + var(--qt-safe-bottom));
     background: var(--qt-paper);
     box-shadow: 0 -1px 0 var(--qt-line);
   }
-  /* The receipt peek after a tip: a quiet row above the bar. */
-  /* The dock's first row: the balance and, in the same cell, what takes
-   * its place for a while (the receipt peek for 6 s after a tip, In Balance
-   * while a tip is not known, an earlier tip still being checked), so the
-   * row keeps its height. */
-  .qt-read__row-one {
-    display: grid;
-    align-items: center;
-    /* A tap target's height whatever it holds: from 1024 px the balance
-     * is in the rail, and the row still holds its place for what comes. */
-    min-height: var(--qt-hit);
-  }
-  .qt-read__row-one > * {
-    grid-area: 1 / 1;
-    transition: opacity 150ms var(--qt-ease-out);
-  }
-  .qt-read__row-one[data-peek] > :not(.qt-read__peek) {
-    opacity: 0;
-    visibility: hidden;
-  }
-  .qt-read__row-one > .qt-read__peek {
-    animation: qt-read-in 150ms var(--qt-ease-out);
-  }
-  @keyframes qt-read-in {
-    from {
-      opacity: 0;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .qt-read__row-one > * {
-      transition: none;
-    }
-    .qt-read__row-one > .qt-read__peek {
-      animation: none;
-    }
-  }
-  .qt-read__peek {
+  /* The bar's note: what there is to tip with over the testnet line, and a
+   * chosen line's Keep and Share. One height whatever it holds. */
+  .qt-read__top {
     display: flex;
     align-items: center;
-    gap: var(--qt-space-2);
+    min-height: var(--qt-hit);
+    margin-inline-end: calc(-1 * min(var(--qt-space-2), 8px));
+    font-family: var(--qt-font-ui);
+  }
+  .qt-read__note {
+    flex: 1;
     min-width: 0;
+  }
+  .qt-read__note-line {
+    display: flex;
+    align-items: baseline;
+    gap: var(--qt-space-2);
+    min-height: calc(var(--qt-text-ui) * 1.4);
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+    line-height: 1.4;
+  }
+  .qt-read__note-act {
+    position: relative;
+    flex: none;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    text-decoration-color: var(--qt-line-strong);
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+  }
+  .qt-read__note-act span {
+    font-size: clamp(0px, (100vw - 17rem) * 9999, 1em);
+  }
+  /* A finger's height, over the line under it. */
+  .qt-read__note-act::before {
+    content: '';
+    position: absolute;
+    inset: -12px -8px;
+  }
+  .qt-read__acts {
+    display: flex;
+    flex: none;
+    margin-inline-start: auto;
+  }
+  /* The first tip's unsent note (FirstTipView). */
+  .qt-read__peek {
     font-family: var(--qt-font-ui);
     font-size: var(--qt-text-ui);
     font-weight: var(--qt-weight-ui-strong);
   }
-  .qt-read__peek[data-row='peek'] > .qt-read__chip:last-child {
-    margin-inline-start: auto;
-  }
-  .qt-read__peek-tick {
-    display: inline-flex;
-    color: var(--qt-marker-ink);
-  }
-  .qt-read__peek-words {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  /* A refusal says why in the note's place: its reason is the first row and
+   * the button under it is the one thing to do. */
+  .qt-read__dock:has(
+      [data-when='held']
+        .qt-tip:is(
+          [data-phase='failed'],
+          [data-phase='unconfirmed'],
+          [data-phase='offline']
+        )
+    )
+    > .qt-read__top,
+  .qt-read__dock:has([data-wallet-tip-action='failed']) > .qt-read__top {
+    display: none;
   }
   /* Keep the whole payment outcome visible at narrow widths. */
   .qt-read__off {
     margin: 0;
-    padding-block: var(--qt-space-2);
     color: var(--qt-ink-2);
     font-family: var(--qt-font-ui);
     font-size: var(--qt-text-ui);
     line-height: 1.25;
-  }
-  .qt-read__line-actions {
-    display: flex;
-    align-items: center;
-    gap: var(--qt-space-2);
-  }
-  /* Share beside Keep: Keep's own pill and height (the hit size), so a
-   * chosen line never changes the dock's height. */
-  .qt-read__share {
-    min-height: var(--qt-hit);
-    padding-inline: var(--qt-space-3) var(--qt-space-4);
-    border-color: transparent;
-    background: var(--qt-sunk);
-    color: var(--qt-ink);
-    font-size: inherit;
   }
   .qt-read__chip {
     display: inline-flex;
@@ -433,15 +434,56 @@
     gap: var(--qt-space-3);
     min-width: 0;
   }
-  /* Tip from wallet, under the balance tip: one full-width button. Its
-     row is kept while the action's code loads, so the dock keeps its size. */
+  .qt-read__dock-row[inert] {
+    opacity: 0.45;
+  }
+  /* Tip from wallet, under the balance tip: the same button, quieter, and
+     its states in its place. Its row is kept while its code loads, so the
+     dock keeps its size. */
   .qt-read__wallet {
-    display: flex;
     min-width: 0;
     min-height: var(--qt-control-h);
   }
-  .qt-read__wallet > .qt-button {
-    min-width: 0;
+  .qt-read__wallet-tip .qt-tip__button {
+    min-height: var(--qt-control-h);
+    border-color: var(--qt-line);
+    background: var(--qt-sunk);
+    color: var(--qt-ink);
+    font-size: min(var(--qt-text-ui), max(20px, (100vw - 17rem) * 9999));
+  }
+  .qt-read__wallet-tip .qt-tip__button[aria-disabled]:not([aria-busy]) {
+    color: var(--qt-ink-3);
+    cursor: default;
+  }
+  /* A third control on a small phone at large text: each no taller than a
+     finger needs, so the bar stays under half of the screen. */
+  .qt-read__dock:has(> .qt-read__wallet) {
+    --qt-read-tight: max(44px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999);
+    --qt-control-h: min(3rem, 52px, var(--qt-read-tight));
+    --qt-control-h-l: min(3.25rem, 56px, var(--qt-read-tight));
+    --qt-hit: min(2.75rem, 48px, var(--qt-read-tight));
+    --qt-dock-gap: min(
+      var(--qt-space-2),
+      10px,
+      max(4px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999)
+    );
+    padding-block-end: calc(
+      min(var(--qt-space-3), 14px, 1.5 * var(--qt-dock-gap)) +
+        var(--qt-safe-bottom)
+    );
+    container: qt-read-dock / inline-size;
+  }
+  /* There, a wallet tip under way or not sent has the bar to itself. */
+  @container qt-read-dock (max-width: 17rem) {
+    .qt-read__dock-row:has(
+      ~ .qt-read__wallet
+        [data-wallet-tip-action]:not(
+          [data-wallet-tip-action='idle'],
+          [data-quiet]
+        )
+    ) {
+      display: none;
+    }
   }
   /* A plain line where no control can help (no price known). */
   .qt-read__dock-line {
@@ -478,15 +520,15 @@
   :root[data-session='held'] .qt-read__switch > [data-when='signed-out'] {
     display: none;
   }
-  /* The first row is the signed-in reader's: before the session answers,
-   * the shell's marker decides, as for the control. */
-  :root:not([data-session='held']) .qt-read__row-one {
+  /* The balance is the signed-in reader's: before the session answers, the
+   * shell's marker decides, as for the control. */
+  :root:not([data-session='held']) .qt-read__note-line {
     display: none;
   }
   /* A press taken before the money layer was ready: held pressed until it
    * is sent or dropped. */
   .qt-read__control[data-taken] .qt-tip__button {
-    transform: scale(0.96);
+    transform: scale(0.97);
     box-shadow: inset 0 0 0 2px var(--qt-marker);
     cursor: progress;
   }
@@ -511,40 +553,16 @@
     gap: var(--qt-space-3);
   }
 
+  .qt-read__when > .qt-tip__bar {
+    flex: 1;
+  }
   /* Signed out: the same button, as a link to sign in. */
   .qt-read__signin {
-    flex: 1;
-    /* Never wider than the dock's row: the words take what is left. */
-    min-width: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--qt-space-2);
-    min-height: var(--qt-control-h-l);
-    padding-inline: var(--qt-space-5);
-    border-radius: var(--qt-radius-pill);
-    background: var(--qt-action-bg);
-    color: var(--qt-action-ink);
-    font-family: var(--qt-font-ui);
-    font-size: var(--qt-text-ui-l);
-    font-weight: var(--qt-weight-ui-strong);
     text-decoration: none;
-    transition: transform var(--qt-dur-press) var(--qt-ease-out);
+    cursor: pointer;
   }
-  .qt-read__signin:active,
   .qt-read__signin[data-opening] {
-    transform: scale(0.98);
-  }
-  /* The words may be cut; the amount never is. */
-  .qt-read__signin-words {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .qt-read__signin-amount {
-    flex: none;
-    font-variant-numeric: tabular-nums;
+    transform: scale(0.97);
   }
   /* The dock's testnet line: every reader of an article that takes tips,
    * signed in or not, with or without script, on every visit. It is in the
@@ -556,13 +574,8 @@
   .qt-read__testnet-first[data-unseen] {
     visibility: hidden;
   }
-  /* The receipt says the testnet line itself (sheets/Receipt.tsx): while
-   * it is open, the dock's keeps its room unseen, so the screen says it
-   * once. */
-  :root:has(.qt-receipt) .qt-read__testnet-first {
-    visibility: hidden;
-  }
-  /* The same while the first-tip sheet is open: its fine print says it. */
+  /* While the first-tip sheet is open its fine print says it: unseen here,
+   * so the screen says it once. */
   :root:has(dialog[open] .qt-newcomer__fine) .qt-read__testnet-first {
     visibility: hidden;
   }
@@ -570,36 +583,177 @@
    * writer page's dock): where the tip goes, and the testnet fact. */
   .qt-read__dock-note {
     margin: 0;
-    padding-block-end: var(--qt-space-2);
+    padding-block-end: min(var(--qt-space-2), 8px);
     color: var(--qt-ink-3);
     font-size: var(--qt-text-ui-xs);
     overflow-wrap: anywhere;
   }
-  .qt-read__signin-nib {
-    display: inline-flex;
-    color: var(--qt-action-icon);
+  /* At large text on a small screen the fine lines stop growing, so the
+   * dock keeps to half of it and the chosen line stays in view. */
+  .qt-read__dock :is(.qt-read__testnet-first, .qt-read__cold) {
+    font-size: min(
+      var(--qt-text-ui-xs),
+      max(
+        var(--qt-read-fine, 14px),
+        (100vw - 17rem) * 9999,
+        (100svh - 20rem) * 9999
+      )
+    );
+    line-height: 1.35;
   }
-  /* A narrow row (page zoom; under 16rem, the page's gutters being 3rem):
-   * the room goes to the words. The nib goes, the padding tightens, and
-   * the words may take two lines in the button's own height before they
-   * are cut. A viewport query, not a container: size containment on the
-   * row moved the reading place WebKit restores on Back. */
-  @media (max-width: 19rem) {
-    .qt-read__signin {
-      gap: var(--qt-space-1);
-      padding-inline: var(--qt-space-3);
-    }
-    .qt-read__signin-nib {
+
+  /* A newcomer's bar: who wrote it, one button, what its press is and
+   * agrees to, then the two other ways in as quiet links on one row. Before
+   * the session is known (`auto`) the shell's marker on <html> decides. */
+  .qt-read__dock[data-cold] {
+    container: qt-read-dock / inline-size;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  /* Not the receipt: a column would be its box, narrower than the bar. */
+  :where(.qt-read__dock[data-cold]) > :not(.qt-receipt) {
+    grid-column: 1 / -1;
+  }
+  .qt-read__dock:is(
+    [data-cold='on'],
+    :root:not([data-session='held']) [data-cold='auto']
+  ) {
+    --qt-read-fine: 16px;
+    row-gap: 6px;
+    /* What the links' 44px reaches past their row. */
+    padding-block-end: calc(6px + var(--qt-safe-bottom));
+  }
+  .qt-read__dock:is(
+      [data-cold='on'],
+      :root:not([data-session='held']) [data-cold='auto']
+    )
+    > .qt-read__top {
+    min-height: 1.75rem;
+  }
+  /* The same fact is in the sentence under the button. */
+  .qt-read__dock:is(
+      [data-cold='on'],
+      :root:not([data-session='held']) [data-cold='auto']
+    )
+    .qt-read__testnet-first,
+  .qt-read__dock[data-cold='on'] .qt-read__note-line,
+  :root[data-session='held']
+    [data-cold='auto']
+    :is(.qt-read__who, .qt-read__cold, .qt-read__cold-act) {
+    display: none;
+  }
+  .qt-read__who {
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .qt-read__cold {
+    margin: 0;
+    color: var(--qt-ink-2);
+    font-family: var(--qt-font-ui);
+    text-wrap: pretty;
+  }
+  .qt-read__cold a {
+    position: relative;
+  }
+  .qt-read__cold a::before {
+    content: '';
+    position: absolute;
+    inset: -20px -8px -8px;
+  }
+  .qt-read__cold-act,
+  .qt-read__wallet-tip .qt-tip__button[data-quiet] {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-self: start;
+    width: auto;
+    min-height: 44px;
+    margin-block: -6px;
+    padding: 0;
+    overflow: visible;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--qt-ink-2);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui-s);
+    font-weight: var(--qt-weight-ui);
+    text-decoration: underline;
+    text-decoration-color: var(--qt-line-strong);
+    text-underline-offset: 0.2em;
+  }
+  .qt-read__dock[data-cold] > .qt-read__cold-act {
+    grid-column: 1;
+  }
+  .qt-read__cold-act::before,
+  .qt-read__wallet-tip .qt-tip__button[data-quiet]::before {
+    content: '';
+    position: absolute;
+    inset: 0 -8px;
+  }
+  /* The wallet's link shares that row; its reason, if it came to nothing,
+   * is the bar's first. */
+  .qt-read__wallet:has([data-quiet]),
+  .qt-read__wallet:has([data-quiet]) > .qt-read__wallet-tip {
+    display: contents;
+  }
+  .qt-read__wallet:has([data-quiet]) .qt-tip__note {
+    grid-column: 1 / -1;
+    order: -1;
+    margin: 0;
+  }
+  .qt-read__wallet-tip .qt-tip__button[data-quiet],
+  .qt-read__dock[data-cold='on'] > .qt-read__wallet:empty {
+    grid-column: 2;
+    justify-self: end;
+    min-height: 44px;
+    margin-block: -6px;
+  }
+  /* Away while a press is under way: their room stays. */
+  .qt-read__cold-act[data-away],
+  .qt-read__cold-act[data-away] ~ .qt-read__wallet [data-quiet] {
+    visibility: hidden;
+  }
+  /* A wallet tip under way, not sent or just sent has the bar to itself. */
+  .qt-read__dock[data-cold='on']:has([data-wallet-tip-action]:not([data-quiet]))
+    > :is(.qt-read__dock-row, .qt-read__cold, .qt-read__cold-act) {
+    display: none;
+  }
+  .qt-read__dock[data-cold='on']:has(
+      [data-wallet-tip-action]:not([data-quiet])
+    ) {
+    padding-block-end: calc(12px + var(--qt-safe-bottom));
+  }
+  .qt-read__dock[data-cold='on']:has([data-wallet-tip-action]:not([data-quiet]))
+    .qt-read__testnet-first {
+    display: block;
+  }
+  .qt-read__wallet-tip[data-phase='sent'] .qt-tip__button {
+    border-color: transparent;
+    background: var(--qt-sent-bg);
+    color: var(--qt-sent-ink);
+  }
+  /* At twice the text size the button names the writer, and each link has
+   * a row. */
+  @container qt-read-dock (max-width: 16rem) {
+    .qt-read__dock[data-cold='on']:not(
+        :has([data-wallet-tip-action]:not([data-quiet]))
+      )
+      > .qt-read__top:has(.qt-read__who:not([data-said])),
+    .qt-read__who:not([data-said]) {
       display: none;
     }
-    .qt-read__signin-words {
-      display: -webkit-box;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 2;
-      line-clamp: 2;
-      line-height: 1.2;
-      text-align: center;
-      white-space: normal;
+    .qt-read__dock[data-cold='on'] :is(.qt-read__who, .qt-tip__note) {
+      min-height: 0;
+      font-size: 20px;
+      line-height: 1.25;
+    }
+    .qt-read__dock[data-cold] > .qt-read__cold-act,
+    .qt-read__wallet-tip .qt-tip__button[data-quiet],
+    .qt-read__dock[data-cold='on'] > .qt-read__wallet:empty {
+      grid-column: 1 / -1;
+      justify-self: start;
     }
   }
 
@@ -607,10 +761,13 @@
    * left and the control on the right, so it keeps to about a third of the
    * height. The testnet line and the control stay in view. From 40rem wide,
    * with a phone's side insets taken off, both columns keep their floors;
-   * narrower (large text, page zoom) the dock stays in rows. */
+   * narrower (large text, page zoom) the dock stays in rows. Larger text on
+   * the same screen takes the floors down, never the button off the side. */
   @media (orientation: landscape) and (max-height: 32rem) and (min-width: 40rem) {
     .qt-read__dock {
-      grid-template-columns: minmax(13rem, 1fr) minmax(12rem, 18rem);
+      --qt-read-sides: minmax(min(13rem, 48%), 1fr)
+        minmax(min(12rem, 40%), 18rem);
+      grid-template-columns: var(--qt-read-sides);
       align-items: center;
       column-gap: var(--qt-space-4);
       row-gap: var(--qt-space-1);
@@ -618,7 +775,7 @@
       padding-block: var(--qt-space-2)
         max(var(--qt-space-2), var(--qt-safe-bottom));
     }
-    .qt-read__dock > * {
+    .qt-read__dock > :not(.qt-receipt) {
       grid-column: 1;
     }
     .qt-read__dock > .qt-read__dock-row {
@@ -627,6 +784,20 @@
     }
     .qt-read__dock-note {
       padding-block-end: 0;
+    }
+    .qt-read__dock[data-cold] {
+      grid-template-columns: var(--qt-read-sides);
+    }
+    .qt-read__wallet:has([data-quiet]) .qt-tip__note {
+      grid-column: 1;
+    }
+    .qt-read__dock[data-cold='on']
+      > .qt-read__wallet:has([data-wallet-tip-action]:not([data-quiet])) {
+      grid-column: 2;
+      grid-row: 1 / span 2;
+    }
+    .qt-read__dock .qt-tip__picks + .qt-tip__button .qt-tip__rest {
+      max-width: 0;
     }
   }
 
@@ -648,8 +819,11 @@
       overflow: hidden;
     }
     .qt-read__dock {
+      --qt-dock-side: 0px;
       margin-inline: 0;
-      padding-inline: 0;
+    }
+    .qt-read__top {
+      margin-inline-end: 0;
     }
   }
 

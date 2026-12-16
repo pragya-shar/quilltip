@@ -1,37 +1,50 @@
 /**
  * The motion of a tipped line, drawn outside its text so the text never
- * moves: a band in the bottom of each line box that grows in reading
- * order while a tip is on its way, and the flood that raises it to full
- * marker the moment the tip is accepted. Any surface that draws lines can
+ * moves: pale ink that runs over the line at once when a tip is pressed, a
+ * band in the bottom of each line box that grows in reading order while it
+ * is on its way, and the flood that raises it to full marker the moment the
+ * tip is accepted. Pale ink means pressed; only full marker means paid. Any surface that draws lines can
  * use it: `LineOverlay` (React marks) and a page that wraps server text in
  * its own marks.
  *
  *   const band = lineBand(markElements, column, { ms: 4000 })
  *   // ...accepted:
  *   band.flood()   // then show the mark's own fill and its check
- *   // ...refused or left:
- *   band.remove()
+ *   // ...refused or let go:
+ *   band.lift()    // the ink fades off the page
+ *   band.remove()  // or at once
  *
- * Every part is a transform or an opacity, on its own element:
+ * Every part is a transform or an opacity, on its own element (and, in the
+ * dark theme, the flood's colour, from the band's darker ink to the marker):
+ * - the pale ink (`ink`) crosses each line box by `scaleX`, one after
+ *   another, in about a quarter of a second for a short line;
  * - the band grows by `scaleX`, one line box after another, over `ms`,
  *   then holds full (it does not pretend to know the end);
  * - the flood is `scaleY` from the band's share to the whole line box,
  *   `--qt-flood-delay` after acceptance and `--qt-flood-step` apart in
  *   reading order, over `--qt-dur-stroke`;
- * - with reduced motion, neither travels: the band shows at once, and the
- *   flood is a cross-fade to full marker (`--qt-dur-crossfade`).
+ * - with reduced motion, none travels: the ink fades in, the band shows at
+ *   once, and the flood is a cross-fade to full marker (`--qt-dur-crossfade`).
  * The bars are `aria-hidden`; the words ("Sending $1", "Sent $1") carry
  * the meaning.
  */
 
 export type LineBand = {
-  /** Raises every bar to full marker. Resolves when the last one is full. */
-  flood(): Promise<void>
+  /** Raises every bar to full marker. How long that takes, in ms. */
+  flood(): number
+  /** Fades the ink off the line, then takes the bars away. */
+  lift(): void
   /** Takes the bars away (a refusal, a cancel, the line left). */
   remove(): void
   /** The bars, for tests. */
   readonly bars: readonly HTMLElement[]
 }
+
+/** How long the pale ink takes to cross a line, and more for each of its
+ * line boxes: a long sentence takes a little longer, a short one is a
+ * flick. */
+const INK_MS = 220
+const INK_LINE_MS = 35
 
 type Rect = { top: number; left: number; width: number; height: number }
 
@@ -84,6 +97,8 @@ export function lineBand(
     /** When the wait began (`performance.now()`), if before this call:
      * the band picks up where it would be, never restarting. */
     startedAt?: number
+    /** Pale ink over the whole line box, from the press. */
+    ink?: boolean
   }
 ): LineBand {
   const layer = document.createElement('span')
@@ -91,6 +106,7 @@ export function lineBand(
   layer.setAttribute('aria-hidden', 'true')
   container.append(layer)
   let bars: HTMLElement[] = []
+  const inks: HTMLElement[] = []
   let flooded = false
   // Measured once: a redraw on resize keeps the animation where it is.
   const elapsed =
@@ -107,6 +123,7 @@ export function lineBand(
       height: r.height + 2 * bleed,
     }))
     const total = rects.reduce((sum, r) => sum + r.width, 0) || 1
+    const inkMs = INK_MS + INK_LINE_MS * rects.length
     let before = 0
     const next = rects.map((r, index) => {
       const bar = bars[index] ?? document.createElement('span')
@@ -124,12 +141,21 @@ export function lineBand(
         '--qt-band-at',
         `${Math.round((options.ms * before) / total - elapsed)}ms`
       )
+      if (options.ink) {
+        const ink = inks[index] ?? document.createElement('span')
+        ink.className = 'qt-line-motion__ink'
+        ink.style.cssText = `top:${r.top}px;left:${r.left}px;width:${r.width}px;height:${r.height}px;--qt-ink-ms:${Math.round((inkMs * r.width) / total)}ms;--qt-ink-at:${Math.round((inkMs * before) / total - elapsed)}ms`
+        inks[index] = ink
+        // Under every bar: the marker runs over the pale ink.
+        if (!ink.isConnected) layer.prepend(ink)
+      }
       bar.style.setProperty('--qt-flood-i', String(index))
       before += r.width
       if (!bar.isConnected) layer.append(bar)
       return bar
     })
     for (const extra of bars.slice(next.length)) extra.remove()
+    for (const extra of inks.splice(rects.length)) extra.remove()
     bars = next
     layer.style.setProperty('--qt-flood-lines', String(bars.length))
   }
@@ -149,19 +175,28 @@ export function lineBand(
       return bars
     },
     flood() {
-      if (flooded || !alive) return Promise.resolve()
+      if (flooded || !alive) return 0
       flooded = true
       // Bars made in this same task have no style yet, and a transition
       // needs one to start from: read it first.
       for (const bar of bars) void getComputedStyle(bar).transform
       layer.setAttribute('data-flood', '')
       const reduced = reducedMotion()
-      const ms = reduced
+      return reduced
         ? tokenMs(layer, '--qt-dur-crossfade', 200)
-        : tokenMs(layer, '--qt-flood-delay', 120) +
-          tokenMs(layer, '--qt-dur-stroke', 260) +
-          tokenMs(layer, '--qt-flood-step', 40) * Math.max(0, bars.length - 1)
-      return new Promise((resolve) => setTimeout(resolve, ms))
+        : tokenMs(layer, '--qt-flood-delay', 0) +
+            tokenMs(layer, '--qt-dur-stroke', 260) +
+            tokenMs(layer, '--qt-flood-step', 40) * Math.max(0, bars.length - 1)
+    },
+    lift() {
+      if (!alive) return
+      alive = false
+      observer?.disconnect()
+      layer.setAttribute('data-lift', '')
+      setTimeout(
+        () => layer.remove(),
+        tokenMs(layer, '--qt-dur-crossfade', 200)
+      )
     },
     remove() {
       alive = false

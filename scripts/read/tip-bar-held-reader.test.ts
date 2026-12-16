@@ -11,6 +11,10 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
+// The receipt's code never comes here: the bar says it itself.
+vi.mock('@/components/read/receiptLoader', () => ({
+  loadReceipt: () => new Promise(() => {}),
+}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {
@@ -27,7 +31,7 @@ const reading = vi.hoisted(() => ({
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
-import { TipBar } from '@/components/read/TipBar'
+import { SENT_IN_PLACE_MS, TipBar } from '@/components/read/TipBar'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
@@ -38,6 +42,7 @@ import { sentWords } from '@/components/read/sentWords'
 import { useHeldTip } from '@/components/read/useHeldTip'
 import { paymentsStore } from '@/lib/payments/store'
 import { dockAddMoney } from '@/lib/pocket/addMoneyWay'
+import { heldWays } from '@/components/read/heldWays'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -108,6 +113,7 @@ const live = (tip: TipController): LiveTipValue => ({
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
   keyHold: 'unknown',
   keyCause: null,
+  ways: heldWays,
   setUp: setUpOf(null),
   sent: (m, writer) =>
     sentWords({ ...m, display: formatMoney(m.cents, { short: true }) }, writer),
@@ -190,7 +196,7 @@ describe('the held phase after a throw in the tip code', () => {
       // Exactly that amount, then the sentence's end: never "$1.00".
       expect(held()).toMatch(
         new RegExp(
-          `Checking your tip ${words.replace(/[$.]/g, '\\$&')}\\.(\\s|$)`
+          `Checking this tip ${words.replace(/[$.]/g, '\\$&')}\\.(\\s|$)`
         )
       )
       act(() => r.unmount())
@@ -203,7 +209,7 @@ describe('the held phase after a throw in the tip code', () => {
       amount: money(100),
     })
     render({ live: null, liveFailed: true, heldPhase: api.phase })
-    expect(held()).toContain('Checking your tip')
+    expect(held()).toContain('Checking this tip')
     expect(heldButtons()).toEqual(['Reload tip details'])
     act(() => r.unmount())
   })
@@ -227,7 +233,7 @@ describe('the held phase after a throw in the tip code', () => {
     // A known gap, closed by a quiet row for an earlier tip still being
     // checked: until then the first tip, still not known, is not on the
     // bar for line 2 (Balance lists it).
-    expect(held()).not.toContain('Checking your tip')
+    expect(held()).not.toContain('Checking this tip')
     act(() => r.unmount())
   })
 
@@ -260,7 +266,7 @@ describe('the held phase after a throw in the tip code', () => {
     const again = controller()
     act(() => api.onLive(live(again)))
     render({ live: live(again), liveFailed: false, heldPhase: api.phase })
-    expect(held()).toContain('Checking your tip')
+    expect(held()).toContain('Checking this tip')
     act(() => r.unmount())
     act(() => paymentsStore.setSession(null))
   })
@@ -280,7 +286,7 @@ describe('the Keep row and the held line', () => {
     render({ live: live(tip), passage: L1 })
     expect(
       [...host.querySelectorAll('button')].some((b) =>
-        /Keep/.test(b.textContent ?? '')
+        /Keep/.test(b.getAttribute('aria-label') ?? '')
       )
     ).toBe(true)
   })
@@ -291,12 +297,17 @@ describe('the Keep row and the held line', () => {
       liveFailed: true,
       heldPhase: { phase: 'sending', requestId: 'r1', amount: money(300) },
     })
-    expect(held()).toContain('Checking your tip $3.')
+    expect(held()).toContain('Checking this tip $3.')
     expect(held()).not.toContain('$3.00')
   })
 })
 
 describe('Sent is said', () => {
+  /** The receipt's title says it first, when it comes. */
+  const wait = () => {
+    act(() => vi.advanceTimersByTime(SENT_IN_PLACE_MS))
+    act(() => vi.advanceTimersByTime(600))
+  }
   it('once, in the status region, with the amount and the writer', () => {
     render({
       live: live(
@@ -305,6 +316,7 @@ describe('Sent is said', () => {
         })
       ),
     })
+    wait()
     const said = host.querySelector('.qt-read__said')!
     expect(said.getAttribute('role')).toBe('status')
     expect(said.textContent).toBe('Sent $1. You tipped Tomás.')
@@ -330,8 +342,11 @@ describe('Sent is said', () => {
         })
       ),
     })
+    wait()
     expect(said()).toBe('Sent $1. You tipped Tomás.')
     render({ live: live(controller({ target: forArticle })) })
+    // Its receipt goes with the next line chosen.
+    render({ passage: L1 })
     expect(said()).toBe('Nothing was sent. Tap to tip again.')
   })
 
@@ -353,6 +368,7 @@ describe('Sent is said', () => {
           })
         ),
       })
+      wait()
       expect(host.querySelector('.qt-read__said')!.textContent).toBe(
         `Sent ${words}. You tipped Tomás.`
       )
@@ -367,11 +383,14 @@ describe('Sent is said', () => {
       )
     const said = () => host.querySelector('.qt-read__said')!.textContent
     render({ live: sentAs('r1') })
+    wait()
     expect(said()).toBe('Sent $1. You tipped Tomás.')
-    // Sent gives way to the idle bar: its words go.
     render({ live: live(controller()) })
-    expect(said()).toBe('')
     render({ live: sentAs('r2') })
+    // The first tip's words go with its receipt, so the region changes.
+    act(() => vi.advanceTimersByTime(SENT_IN_PLACE_MS))
+    expect(said()).toBe('')
+    wait()
     expect(said()).toBe('Sent $1. You tipped Tomás.')
   })
 })

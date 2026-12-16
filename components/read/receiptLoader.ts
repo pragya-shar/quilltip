@@ -1,1 +1,2 @@
-export const loadReceipt = () => import('./sheets/Receipt')
+export const loadReceipt = () =>
+  import('./DockReceipt').then((module) => module.DockReceipt)

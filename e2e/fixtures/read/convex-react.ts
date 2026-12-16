@@ -2,7 +2,7 @@
 // `?doc=` says (current by default, changed, tipped, gone, or throw: the read
 // fails); mutations are
 // recorded by the fixture server, so the spec can see what was saved.
-import { useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { ConvexError } from 'convex/values'
 import {
   getFunctionName,
@@ -12,6 +12,7 @@ import {
 import type { api } from '../../../convex/_generated/api'
 import { paymentsStore } from '../../../lib/payments/store'
 import { ARTICLE } from './article'
+import { receiptText } from './walletTipServer'
 
 const params = new URLSearchParams(location.search)
 const run = params.get('run') ?? 'default'
@@ -205,7 +206,28 @@ export function useQuery_experimental({
 const NO_ANSWERS: Record<string, undefined> = {}
 export const useQueries = () => NO_ANSWERS
 
+const everySoOften = (listener: () => void) => {
+  const timer = setInterval(listener, 100)
+  return () => clearInterval(timer)
+}
+const never = () => () => {}
+
 export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
+  // This browser's open wallet tip, as the server has it now.
+  const wallet =
+    args !== 'skip' && getFunctionName(ref) === 'walletTips:receipt'
+      ? (args as { submissionId: string }).submissionId
+      : null
+  const receipt = useSyncExternalStore(
+    wallet ? everySoOften : never,
+    () => (wallet ? receiptText(wallet) : ''),
+    () => ''
+  )
+  const answer = useMemo(
+    () => (receipt ? JSON.parse(receipt) : null),
+    [receipt]
+  )
+  if (wallet) return answer
   if (args === 'skip') return undefined
   switch (getFunctionName(ref)) {
     // The live check reads the article's id and text version only.
@@ -287,7 +309,7 @@ export function useMutation(ref: FunctionReference<'mutation'>) {
 // Signed in, unless the payments scenario is a signed-out visitor; loading
 // until `?auth=delay-<ms>` has passed, as the payments fixture's reading.
 const signedIn = params.get('pay') !== 'signed-out'
-const AUTH = { isLoading: false, isAuthenticated: signedIn }
+let AUTH = { isLoading: false, isAuthenticated: signedIn }
 // As the shell keeps it (components/payments/PaymentsShell): whose session
 // this browser holds. The fixture has no deployment, so no session token:
 // the store reads the reader's pair from here.
@@ -315,6 +337,14 @@ const subscribeAuth = (listener: () => void) => {
   return () => {
     authListeners.delete(listener)
   }
+}
+/** A passkey account opened here (./cold.ts): the reader is signed in. */
+export function signInFixture() {
+  session = `${ME._id}|fixture-session`
+  AUTH = { isLoading: false, isAuthenticated: true }
+  document.documentElement.setAttribute('data-session', 'held')
+  settleStore()
+  authListeners.forEach((listener) => listener())
 }
 export const useConvexAuth = () =>
   useSyncExternalStore(

@@ -124,95 +124,89 @@
   /* Tip control */
   .qt-tip {
     position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--qt-space-2);
   }
-  /* It wraps, and it is never wider than the control, however wide the
-   * font: nothing in it runs off the screen at large text. The button is at
-   * least its first word and its amount. When room is short, its other words
-   * give way first, then its mark; the bar wraps, its rows at the right edge,
-   * only when that least button does not fit beside what comes before it. */
+  /* The quick amounts, then the button. At large text they take a row each;
+   * nothing in it runs off the screen. */
   .qt-tip__bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: flex-end;
-    gap: var(--qt-space-2);
-    max-width: 100%;
+    gap: var(--qt-dock-gap, var(--qt-space-2));
+    min-width: 0;
   }
-  .qt-tip__round {
-    display: inline-grid;
-    flex-shrink: 0;
+  /* Every amount in view, one tap each. The thumb slides by a transform. */
+  .qt-tip__picks {
+    position: relative;
+    display: grid;
+    /* Beside the button; under 17rem of screen (large text, page zoom) on a
+     * row of their own. The same rule shows or hides the button's other
+     * words below, so it is one short label or one whole one. */
+    flex: 1 1
+      max(calc(var(--qt-picks) * 2.75rem), min(100%, (17rem - 100vw) * 9999));
+    grid-template-columns: repeat(var(--qt-picks), minmax(0, 1fr));
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: calc(var(--qt-control-h-l) / 2);
+    background: var(--qt-sunk);
+  }
+  .qt-tip__picks label {
+    position: relative;
+    display: grid;
     place-items: center;
-    width: var(--qt-control-h);
-    height: var(--qt-control-h);
-    border: 1px solid transparent;
-    border-radius: var(--qt-radius-pill);
-    color: var(--qt-ink);
-    background: var(--qt-surface);
-    box-shadow: var(--qt-shadow-card);
-    transition: transform var(--qt-dur-press) var(--qt-ease-out);
-  }
-  .qt-tip__round[data-variant='action'] {
-    background: var(--qt-action-bg);
-    color: var(--qt-action-ink);
-    box-shadow: none;
-  }
-  /* The amount control: a chip that says the amount ("$1 ▾"). */
-  .qt-tip__chip {
+    min-width: 0;
+    min-height: var(--qt-control-h-l);
+    border-radius: inherit;
+    color: var(--qt-ink-2);
+    font-size: var(--qt-text-ui-l);
+    font-weight: var(--qt-weight-ui-strong);
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    touch-action: manipulation;
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
-    display: inline-flex;
-    flex-shrink: 0;
-    align-items: center;
-    gap: var(--qt-space-1);
-    min-height: var(--qt-control-h);
-    /* As the button's below: 8px and 5px at 208px and under. */
-    padding-inline: min(
-        var(--qt-space-3),
-        max(clamp(8px, 100vw - 200px, 12px), 100vw - 13.75rem)
-      )
-      min(var(--qt-space-2), max(clamp(5px, 100vw - 203px, 8px), 100vw - 14rem));
-    border: 1px solid var(--qt-line);
-    border-radius: var(--qt-radius-pill);
-    background: var(--qt-surface);
+  }
+  .qt-tip__picks label:has(:checked) {
     color: var(--qt-ink);
-    font-weight: var(--qt-weight-ui-strong);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    transition: transform var(--qt-dur-press) var(--qt-ease-out);
   }
-  .qt-tip__chip:active {
-    transform: scale(0.96);
+  .qt-tip__picks label:has(:focus-visible) {
+    outline: var(--qt-focus-width) solid var(--qt-focus);
+    outline-offset: calc(-1 * var(--qt-focus-width));
   }
-  :is(.qt-tip__round, .qt-tip__chip)[aria-expanded='true'] {
-    outline: 2px solid var(--qt-marker-ink);
-    outline-offset: 2px;
+  .qt-tip__thumb {
+    position: absolute;
+    inset-block: 4px;
+    inset-inline-start: 4px;
+    width: calc(100% / var(--qt-picks) - 8px);
+    border-radius: inherit;
+    background: var(--qt-surface);
+    box-shadow:
+      0 0 0 1px var(--qt-line),
+      var(--qt-shadow-card);
+    transform: translateX(calc(var(--qt-pick) * (100% + 8px)));
+    transition: transform var(--qt-dur-base) var(--qt-ease-out);
   }
-  .qt-tip__round:disabled {
-    opacity: 0.4;
+  [dir='rtl'] .qt-tip__thumb {
+    transform: translateX(calc(var(--qt-pick) * (-100% - 8px)));
+  }
+  .qt-tip:has([data-status]) .qt-tip__picks {
+    opacity: 0.45;
   }
   .qt-tip__button {
+    position: relative;
     display: inline-flex;
-    flex: 1 1 7.5rem;
-    flex-basis: min-content;
+    flex: 4 1 min-content;
     align-items: center;
+    justify-content: center;
     min-height: var(--qt-control-h-l);
-    max-width: max-content;
-    /* Large text on a narrow phone: the sides give their room to the words,
-     * never below what they are at 100% text, save on a screen narrower
-     * than any phone's (page zoom): 11px at 207px and under. */
-    padding-inline: min(
-        var(--qt-space-5),
-        max(clamp(11px, 100vw - 196px, 20px), 100vw - 13.25rem)
-      )
-      min(
-        var(--qt-space-6),
-        max(clamp(11px, 100vw - 196px, 24px), 100vw - 13rem)
-      );
+    max-width: 100%;
+    padding-inline: min(var(--qt-space-3), 14px);
+    overflow: hidden;
     border: 1px solid transparent;
     border-radius: var(--qt-radius-pill);
     background: var(--qt-action-bg);
@@ -248,6 +242,15 @@
   .qt-tip__nib:has(> .qt-spinner) {
     --qt-tip-mark: 1.125rem;
   }
+  /* A button that sends nothing has no pen. */
+  .qt-tip__nib:empty {
+    display: none;
+  }
+  /* At large text the words need its room. */
+  .qt-tip__nib,
+  .qt-tip__note svg {
+    max-width: max(0px, (100vw - 17rem) * 9999);
+  }
   .qt-tip__nib > * {
     margin-inline-start: min(
       0px,
@@ -278,6 +281,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  /* Beside the amounts on a narrow phone there is room for "Tip $1" and not
+   * for the words between; they stay in the button's name. */
+  .qt-tip__picks + .qt-tip__button .qt-tip__rest {
+    max-width: max(0px, (100vw - 24rem) * 9999, (17rem - 100vw) * 9999);
+    overflow: hidden;
+  }
   .qt-tip__amount {
     flex-shrink: 0;
   }
@@ -285,14 +294,17 @@
    * button keeps its size and nothing around it moves. */
   .qt-tip__button:has(.qt-tip__detail) {
     display: inline-grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, max-content);
     align-content: center;
+    justify-items: center;
+    padding-inline: min(var(--qt-space-4), 24px);
   }
   .qt-tip__button:has(.qt-tip__detail) .qt-tip__nib {
     grid-row: span 2;
   }
   .qt-tip__detail {
     min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     font-size: var(--qt-text-ui-xs);
@@ -321,19 +333,32 @@
       .qt-tip__button:hover {
       background-color: var(--qt-action-hover);
     }
-    .qt-tip[data-phase='failed'] .qt-tip__button:hover {
-      background-color: var(--qt-danger-soft);
-    }
   }
-  .qt-tip__button:not([aria-disabled='true']):active,
-  .qt-tip__round:not(:disabled):active {
-    transform: scale(0.96);
+  .qt-tip__button:not([aria-disabled='true']):active {
+    transform: scale(0.97);
   }
-  .qt-tip[data-phase='sending'] .qt-tip__button {
+  /* On its way: the button steps back and its pen writes. */
+  .qt-tip__button[aria-busy='true'] {
+    background: var(--qt-sunk);
+    color: var(--qt-ink);
     cursor: progress;
   }
-  .qt-tip[data-phase='sending'] .qt-tip__nib {
-    color: var(--qt-action-ink);
+  .qt-tip__button[aria-busy='true'] .qt-tip__nib {
+    overflow: visible;
+    color: var(--qt-ink);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .qt-tip__button[aria-busy='true'] .qt-tip__nib > :not(.qt-spinner) {
+      animation: qt-tip-write 760ms var(--qt-ease-move) infinite alternate;
+    }
+  }
+  @keyframes qt-tip-write {
+    from {
+      transform: translateX(-3px) rotate(-5deg);
+    }
+    to {
+      transform: translateX(3px) rotate(4deg);
+    }
   }
   .qt-tip[data-phase='sent'] .qt-tip__button {
     background: var(--qt-sent-bg);
@@ -342,33 +367,6 @@
   }
   .qt-tip[data-phase='sent'] .qt-tip__nib {
     color: var(--qt-sent-ink);
-  }
-  .qt-tip[data-phase='failed'] .qt-tip__button {
-    background: var(--qt-danger-soft);
-    border-color: var(--qt-danger);
-    color: var(--qt-danger);
-  }
-  .qt-tip[data-phase='failed'] .qt-tip__nib {
-    color: var(--qt-danger);
-  }
-  /* "Try again" and "Open Balance" stay whole on a phone, between two other
-   * controls: the mark is there from 400px at 100% text (25rem), and below
-   * 375px the sides are 16px, as those of "Not now" are. */
-  :is(.qt-tip__button[data-retry], .qt-tip[data-phase='unconfirmed'])
-    .qt-tip__nib {
-    grid-template-columns: minmax(
-      0,
-      min(
-        var(--qt-tip-mark) + var(--qt-space-2),
-        max(0px, (100vw - 24.9375rem) * 1000)
-      )
-    );
-  }
-  @media (max-width: 374.98px) {
-    .qt-tip__button[data-retry],
-    .qt-tip[data-phase='unconfirmed'] .qt-tip__button {
-      padding-inline: clamp(11px, 100vw - 196px, 16px);
-    }
   }
   /* Off: offline, unavailable, and a button disabled for the page view
    * (TipControl `disabled`). The same look, so a button that takes no
@@ -388,154 +386,39 @@
   .qt-tip__button[data-disabled] {
     cursor: not-allowed;
   }
+  /* Why, in the place the bar's note had, at its height. */
   .qt-tip__note {
-    max-width: 18rem;
-    padding: var(--qt-space-2) var(--qt-space-3);
-    border-radius: var(--qt-radius-control);
-    background: var(--qt-toast-bg);
-    color: var(--qt-toast-ink);
-    font-size: var(--qt-text-ui-s);
-    line-height: var(--qt-lh-ui-s);
-  }
-  /* The smaller second step beside a main action ("Tip $1 again"). */
-  .qt-tip__again {
-    min-height: var(--qt-hit);
-    padding: 0;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    text-decoration: underline;
-    text-underline-offset: 0.15em;
-    cursor: pointer;
-  }
-
-  /* Amount tray */
-  .qt-tray {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: var(--qt-space-2);
-    max-width: min(100%, 26rem);
-    padding: var(--qt-space-2);
-    border: 1px solid var(--qt-line);
-    border-radius: var(--qt-radius-card);
-    background: var(--qt-surface);
-    box-shadow: var(--qt-shadow-float);
-    animation: qt-rise var(--qt-dur-base) var(--qt-ease-out);
-  }
-  .qt-tray__caption {
-    display: flex;
-    flex-basis: 100%;
-    align-items: baseline;
-    gap: 0.3em;
-    margin: 0;
-    padding-inline: var(--qt-space-1);
-    font-size: var(--qt-text-ui-s);
-    line-height: var(--qt-lh-ui-s);
-    color: var(--qt-ink-2);
-  }
-  .qt-tray__caption[data-control] {
-    justify-content: flex-start;
+    gap: clamp(0px, (100vw - 17rem) * 9999, var(--qt-space-2));
     min-height: var(--qt-hit);
-    border-radius: var(--qt-radius-control);
-    background: none;
-    text-align: start;
-    cursor: pointer;
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .qt-tray__caption[data-control]:hover {
-      background-color: var(--qt-hover);
-    }
-  }
-  .qt-tray__amounts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--qt-space-2);
-  }
-  .qt-tray__amount {
-    min-width: var(--qt-control-h);
-    min-height: var(--qt-control-h);
-    padding-inline: var(--qt-space-3);
-    border: 1px solid transparent;
-    border-radius: var(--qt-radius-control);
-    background: var(--qt-sunk);
-    color: var(--qt-ink);
-    font-size: var(--qt-text-ui-l);
+    /* At twice the text size on a small phone, a little less: its way on is
+     * in view with it, in half of the screen. */
+    font-size: min(
+      var(--qt-text-ui),
+      max(26px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999)
+    );
     font-weight: var(--qt-weight-ui-strong);
-    font-variant-numeric: tabular-nums;
-    transition: transform var(--qt-dur-press) var(--qt-ease-out);
+    line-height: 1.25;
+    text-wrap: pretty;
+    animation: qt-tip-in var(--qt-dur-crossfade) var(--qt-ease-out);
   }
-  .qt-tray__amount[aria-checked='true'] {
-    background: var(--qt-action-bg);
-    color: var(--qt-action-ink);
+  .qt-tip__note svg {
+    flex: none;
+    color: var(--qt-danger);
   }
-  .qt-tray__amount:active {
-    transform: scale(0.95);
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .qt-tray__amount[aria-checked='false']:hover {
-      background-image: linear-gradient(var(--qt-hover), var(--qt-hover));
-    }
-  }
-  .qt-tray__other {
-    position: relative;
-    display: flex;
-    flex: 1 1 7rem;
-    align-items: center;
-    min-height: var(--qt-control-h);
-    padding-inline: var(--qt-space-3);
-    border: 1px solid var(--qt-line-strong);
-    border-radius: var(--qt-radius-control);
-    background: var(--qt-surface);
-  }
-  .qt-tray__other:focus-within {
-    outline: var(--qt-focus-width) solid var(--qt-focus);
-    outline-offset: var(--qt-focus-offset);
-  }
-  .qt-tray__currency {
-    color: var(--qt-ink-2);
-    font-weight: var(--qt-weight-ui-strong);
-  }
-  .qt-tray__input {
-    width: 100%;
-    min-width: 0;
-    min-height: calc(var(--qt-control-h) - 2px);
-    padding-inline-start: var(--qt-space-1);
-    border: 0;
-    background: transparent;
-    font-weight: var(--qt-weight-ui-strong);
-  }
-  .qt-tray__input:focus-visible {
+  .qt-tip__note:focus {
     outline: none;
   }
-  .qt-tray__input::placeholder {
-    color: var(--qt-ink-3);
-    font-weight: var(--qt-weight-ui);
+  .qt-tip__note[data-focus-ring='on']:focus {
+    outline: var(--qt-focus-width) solid var(--qt-focus);
+    outline-offset: 2px;
   }
-  .qt-tray__set {
-    flex-shrink: 0;
-    min-width: var(--qt-hit);
-    min-height: var(--qt-hit);
-    margin-inline-end: calc(-1 * var(--qt-space-2));
-    padding-inline: var(--qt-space-3);
-    border-radius: calc(var(--qt-radius-control) - 2px);
-    background: var(--qt-action-bg);
-    color: var(--qt-action-ink);
-    font-weight: var(--qt-weight-ui-strong);
+  @keyframes qt-tip-in {
+    from {
+      opacity: 0;
+    }
   }
-  .qt-tray__error {
-    position: absolute;
-    inset-block-start: calc(100% + var(--qt-space-1));
-    inset-inline-start: 0;
-    font-size: var(--qt-text-ui-s);
-    color: var(--qt-danger);
-    white-space: nowrap;
-  }
-  .qt-tray:has(.qt-tray__error) {
-    padding-block-end: var(--qt-space-6);
-  }
-
   @keyframes qt-rise {
     from {
       opacity: 0;
@@ -716,7 +599,8 @@
     z-index: -1;
     background: linear-gradient(
       to top,
-      var(--qt-marker) calc(100% * var(--qt-hold-band-share)),
+      var(--qt-band-ink, var(--qt-marker))
+        calc(100% * var(--qt-hold-band-share)),
       transparent 0
     );
     pointer-events: none;
@@ -736,7 +620,7 @@
     position: absolute;
     inset: 0;
     border-radius: 0.18em;
-    background: var(--qt-marker);
+    background: var(--qt-band-ink, var(--qt-marker));
     transform-origin: inherit;
     transform: scaleX(0);
     animation: qt-band var(--qt-band-ms, 0ms) linear var(--qt-band-at, 0ms)
@@ -747,6 +631,27 @@
       transform: scaleX(1);
     }
   }
+  /* The pale ink, under the bars, over the whole line box. */
+  .qt-line-motion__ink {
+    position: absolute;
+    z-index: -1;
+    border-radius: 0.18em;
+    background: var(--qt-band-pale, var(--qt-marker-soft));
+    transform-origin: left center;
+    transform: scaleX(0);
+    pointer-events: none;
+    animation: qt-band var(--qt-ink-ms, 0ms) linear var(--qt-ink-at, 0ms)
+      forwards;
+  }
+  [dir='rtl'] .qt-line-motion__ink {
+    transform-origin: right center;
+  }
+  /* Each part fades by itself: an opacity on the layer would lift it over
+   * the words it is drawn behind. */
+  .qt-line-motion[data-lift] > * {
+    opacity: 0;
+    transition: opacity var(--qt-dur-crossfade) linear;
+  }
   .qt-line-motion[data-flood] .qt-line-motion__bar {
     transform: scaleY(1);
     transition: transform var(--qt-dur-stroke) var(--qt-ease-sheet)
@@ -755,6 +660,18 @@
   .qt-line-motion[data-flood] .qt-line-motion__bar::after {
     animation: none;
     transform: scaleX(1);
+    background: var(--qt-marker);
+    transition: background-color 80ms linear;
+  }
+  /* The words over the band: in the full ink while it waits (a quotation's
+   * own ink is paler), in the ink on the marker once it floods. */
+  :has(> .qt-line-motion) .qt-mark[data-state~='chosen'] {
+    color: var(--qt-ink);
+  }
+  :has(> .qt-line-motion[data-flood]) .qt-mark[data-state~='chosen'] {
+    /* Quicker than the flood: never grey on grey between the two. */
+    color: var(--qt-on-marker);
+    transition: color 60ms linear 20ms;
   }
   /* Reduced motion: nothing rises. The band keeps its growth over the
    * hold, as before: the hold is a rule, and its band is its clock. The
@@ -765,6 +682,10 @@
     }
     .qt-line-motion__bar::after {
       inset-block-start: calc(100% * (1 - var(--qt-hold-band-share)));
+    }
+    .qt-line-motion__ink {
+      transform: none;
+      animation: qt-tip-in var(--qt-dur-crossfade) linear;
     }
     .qt-line-motion__bar::before {
       content: '';
@@ -793,6 +714,7 @@
     }
     .qt-line-overlay__tick,
     .qt-line-overlay__static-band,
+    .qt-line-motion__ink,
     .qt-line-motion__bar::after,
     .qt-line-motion__bar::before {
       forced-color-adjust: none;
@@ -802,14 +724,6 @@
 }
 
 @layer components {
-  /* Text buttons beside the tip button: Cancel, +$1, Not now. */
-  .qt-tip__round:not(:has(svg)) {
-    width: auto;
-    min-width: var(--qt-control-h);
-    padding-inline: var(--qt-space-4);
-    font-weight: var(--qt-weight-ui-strong);
-    font-variant-numeric: tabular-nums;
-  }
   /* Offline, the words take the lines they need. With no room for the mark
    * beside the longest of them, the mark goes; a word wider than the button
    * itself breaks. */
@@ -828,75 +742,5 @@
   .qt-tip[data-phase='offline'] .qt-tip__words * {
     display: inline;
     white-space: inherit;
-  }
-  .qt-tip__round[aria-disabled='true'] {
-    color: var(--qt-ink-3);
-    cursor: not-allowed;
-  }
-
-  /* The hold (the hold before sending): the status, the projected balance under it, and
-   * a band that fills across the pill over --qt-dur-hold, linear, restarted
-   * by +$1. The words carry the meaning; the band is the countdown. */
-  .qt-tip__button {
-    position: relative;
-    overflow: hidden;
-  }
-  .qt-tip[data-phase='holding'] .qt-tip__button {
-    display: grid;
-    flex-basis: max-content;
-    grid-template-columns: auto 1fr;
-    row-gap: var(--qt-space-2);
-    align-items: center;
-    padding-block: var(--qt-space-1);
-  }
-  /* Three controls in a row: a phone has room for them and not for the
-   * mark, which counts from 410px at 100% text. */
-  .qt-tip[data-phase='holding'] .qt-tip__nib {
-    grid-row: span 2;
-    grid-template-columns: minmax(
-      0,
-      min(
-        var(--qt-tip-mark) + var(--qt-space-2),
-        max(var(--qt-space-2), (100vw - 25.625rem) * 1000)
-      )
-    );
-  }
-  .qt-tip__arrow {
-    font-family: var(--qt-font-ui);
-  }
-  /* Two balances: they take a second line before a figure is cut. */
-  .qt-tip__projected {
-    grid-column: 2;
-    white-space: normal;
-    font-size: var(--qt-text-ui-xs);
-    line-height: var(--qt-lh-ui-xs);
-    font-weight: var(--qt-weight-ui);
-    font-variant-numeric: tabular-nums;
-  }
-  .qt-tip__countdown {
-    position: absolute;
-    inset-inline: 0;
-    inset-block-end: 0;
-    height: 0.25rem;
-    background: var(--qt-countdown);
-    transform-origin: left center;
-    animation: qt-hold-fill var(--qt-dur-hold) linear both;
-  }
-  [dir='rtl'] .qt-tip__countdown {
-    transform-origin: right center;
-  }
-  @keyframes qt-hold-fill {
-    from {
-      transform: scaleX(0);
-    }
-    to {
-      transform: scaleX(1);
-    }
-  }
-  /* The hold is a rule, not an animation: reduced motion keeps its length. */
-  @media (prefers-reduced-motion: reduce) {
-    .qt-tip__countdown {
-      animation-duration: var(--qt-dur-hold) !important;
-    }
   }
 }

@@ -89,12 +89,6 @@ export type UnavailableReason =
    * balance are paused here while `BalanceView.pricePausedUntil` is set. */
   | 'price-paused'
 
-/**
- * A tip's phases. A short `holding` phase before sending (a few seconds in
- * which the tip can still be cancelled) is planned between `idle` and
- * `sending`, owned by this controller; it is not built yet, so surfaces
- * should switch on `phase` with a default branch.
- */
 /** A receipt the server holds for a tip's request, by its own facts. */
 export type FoundTip = {
   amount: Money

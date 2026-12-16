@@ -19,9 +19,10 @@ export const IN_FLOW_ABOVE = 0.5
 export const SETTLED_AFTER_MS = 1000
 
 /** A press in flight in the tip bar, from the tap to its result: one
- * taken (`data-taken`, TipBar), or the control holding, sending, checking
- * or just sent (`data-phase`, TipControl; Sent gives way by itself). */
-const IN_FLIGHT = ['holding', 'sending', 'checking', 'sent'].reduce(
+ * taken (`data-taken`, TipBar), or the control sending, checking or just
+ * sent (`data-phase`, TipControl; Sent gives way to the receipt, which
+ * stands over the bar and leaves its height alone). */
+const IN_FLIGHT = ['sending', 'checking', 'sent'].reduce(
   (list, phase) => `${list}, .qt-tip[data-phase="${phase}"]`,
   '[data-taken]'
 )
@@ -212,7 +213,13 @@ export function measureDock(
   observer.observe(ruler)
   observer.observe(node)
   // The bar's marks come and go with no resize: a press ends, a line goes.
-  const marks = new MutationObserver(holdEnded)
+  // So does what stands over the bar (the receipt): toasts sit above it, at
+  // the height it has once it has risen.
+  const marks = new MutationObserver(() => {
+    holdEnded()
+    report()
+  })
+  node.addEventListener('animationend', report)
   marks.observe(node, {
     subtree: true,
     childList: true,
@@ -236,6 +243,7 @@ export function measureDock(
     observer.disconnect()
     ruler.remove()
     marks.disconnect()
+    node.removeEventListener('animationend', report)
     unsubscribe()
     document.removeEventListener('focusout', focusLeft)
     clearTimeout(left)

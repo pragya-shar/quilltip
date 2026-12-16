@@ -1,0 +1,120 @@
+'use client'
+
+import { useState } from 'react'
+import { usePasskeyAuth } from '@/hooks/auth/usePasskeyAuth'
+import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
+import type { PasskeyFailure } from '@/lib/passkey/ceremony'
+import { Icon } from '@/system/components/Icon'
+import { TextLink } from '@/system/components/TextLink'
+import { FingerprintIcon } from '@/system/icons'
+import { showToast } from '@/system/toast'
+
+const MAKES = 'Makes your account. No email, no password.'
+const READY = 'Getting ready. Press again in a moment.'
+const LATER = 'No new account right now. Try again later.'
+const CANCELLED = 'No account was made. Your tip was sent.'
+const OFFLINE = 'You are offline. No account was made.'
+const FAILED = 'That did not work. Try again.'
+
+/** What this line can say while the button makes an account: the room of the
+ * tallest is kept, in any font and text size, so the button and what is over
+ * it stay put when one takes another's place. */
+const LINES = [MAKES, READY, LATER, CANCELLED, OFFLINE, FAILED]
+
+/** Why no account was made, after a tip that was. Short: at twice the text
+ * size the button and its terms still fit the receipt together. */
+function why(failure: PasskeyFailure): string {
+  if (failure.kind === 'cancelled') return CANCELLED
+  if (failure.kind === 'offline') return OFFLINE
+  if (failure.kind === 'unknown')
+    return 'Not confirmed. If your account was made, the passkey signs you in.'
+  if (failure.kind === 'refused' && /BUSY|FULL|PAUSED/.test(failure.code))
+    return LATER
+  return FAILED
+}
+
+/**
+ * The way to an account for a reader who tipped without one: the system's
+ * passkey prompt, from this press, with no form. Its code and challenge load
+ * with the receipt, so a press can open the prompt at once. Where no passkey
+ * can be made (this browser, or this page), it says what it opens instead:
+ * the email form. Nothing about the tip changes either way.
+ */
+export function SaveAccount({
+  onForm,
+}: {
+  /** Opens the sign-in sheet: to make an account, or to sign in. */
+  onForm: (mode: 'create' | 'sign-in') => void
+}) {
+  const supported = usePasskeySupported()
+  const { run, pending, state } = usePasskeyAuth('register')
+  const [note, setNote] = useState<string | null>(null)
+  /** A passkey whose account is not known: it signs in, never a second one. */
+  const [unknown, setUnknown] = useState(false)
+  const email =
+    !supported || state === 'unavailable' || state === 'retired' || unknown
+
+  const press = () => {
+    if (email) return onForm(unknown ? 'sign-in' : 'create')
+    if (pending) return
+    // Nothing awaited first: the prompt opens inside this press.
+    const started = run()
+    if (!started) return setNote(state === 'busy' ? LATER : READY)
+    setNote(null)
+    started.then(
+      (result) => {
+        if (result.ok) {
+          // Signed in from here: the receipt ends with the reader who had no
+          // account, so the page says it.
+          showToast({ title: 'Your account is saved.', tone: 'done' })
+          return
+        }
+        setUnknown(result.failure.kind === 'unknown')
+        setNote(why(result.failure))
+      },
+      // Another sign-in holds this browser: the page loads afresh.
+      () => {}
+    )
+  }
+  return (
+    <>
+      {/* Over the button, so wherever the receipt is scrolled to, a press
+          that can make an account has it in view: a second press too. */}
+      {email ? null : (
+        <p className="qt-receipt__terms">
+          By saving you agree to the <TextLink href="/terms">Terms</TextLink>.
+        </p>
+      )}
+      <button
+        type="button"
+        className="qt-receipt__save"
+        aria-busy={pending || undefined}
+        onClick={press}
+      >
+        <Icon icon={FingerprintIcon} size={24} />
+        <span>
+          <strong>
+            {unknown
+              ? 'Sign in with your passkey'
+              : email
+                ? 'Save with an account'
+                : 'Save with a passkey'}
+          </strong>
+          {/* Why it did not work takes this line's place: nothing moves
+              under the finger. */}
+          <span className="qt-receipt__line">
+            <span data-why={note ? '' : undefined}>
+              {note ?? (email ? 'With your email and a password.' : MAKES)}
+            </span>
+            {LINES.map((line) => (
+              <span key={line} data-room={line} />
+            ))}
+          </span>
+        </span>
+      </button>
+      <span role="status" className="qt-visually-hidden">
+        {note}
+      </span>
+    </>
+  )
+}

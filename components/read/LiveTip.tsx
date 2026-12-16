@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   formatMoney,
   tipTargetOf,
@@ -14,10 +14,13 @@ import {
   type UnavailableReason,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
+import { labelAmount } from '@/system/money/tip'
 import { useProfile } from '@/hooks/profile/useProfile'
 import { dockAddMoney, type DockAddMoney } from '@/lib/pocket/addMoneyWay'
 import { devicePressOf, KIND_WAIT_MS } from './practicePress'
 import { earlierWords } from './earlierWords'
+import { useDayLimit } from './dayLimit'
+import { heldWays } from './heldWays'
 import { setUpOf } from './setUpWords'
 import { sentWords } from './sentWords'
 import {
@@ -26,6 +29,7 @@ import {
   type KeyCause,
   type KeyHold,
 } from './protectedKey'
+import { refusalWords, type ReadRefusal } from './refusalWords'
 import { tipOutcome, type TipOutcome } from './tipOutcome'
 import {
   PRICE_PAUSE_AT_PRESS,
@@ -47,6 +51,9 @@ export type LiveTipValue = {
    * codes loads with this code, not with the page. Null when not failed.
    */
   outcome: TipOutcome | null
+  /** Why a refused tip was refused, and the one thing that helps
+   * (`refusalWords`). Null when not refused. */
+  refusal?: ReadRefusal | null
   /**
    * Whether this browser can hold a protected quick-tip key
    * (`protectedKey.ts`). `no` turns the set-up into the choices sheet: a
@@ -84,9 +91,11 @@ export type LiveTipValue = {
    */
   devicePress?: (amount: Money | null) => true | string | null
   /** The words for this reader's earlier tips still being checked. */
-  earlier?: (count: number) => string
+  earlier?: (count: number) => ReactNode
   /** An accepted tip's sentence (`sentWords`), for its amount. */
   sent?: (amount: Money, writer: string) => string
+  /** What the bar offers a reader whose balance cannot pay here yet. */
+  ways: typeof heldWays
   /** The set-up button's words and its sheet's verb (`setUpOf`). */
   setUp?: ReturnType<typeof setUpOf>
 }
@@ -166,7 +175,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   )
   // One control id per target, kept across a remount of this code (after a
   // throw and Try again), so a tip on its way keeps its phase.
-  const tip = useTip(target, meta, `read:${targetKey(target)}`)
+  const tip = useDayLimit(useTip(target, meta, `read:${targetKey(target)}`))
   const outcome =
     tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null
   // Checked only where it decides something: a reader this device is not
@@ -222,22 +231,43 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       ? checked.cause
       : null
   useEffect(() => {
+    const addMoney = dockAddMoney(balance, passkey)
     onLive({
       tip,
       balance,
       short,
       outcome,
+      refusal:
+        tip.state.phase === 'failed' && outcome === 'refused'
+          ? refusalWords(tip.state.code, {
+              amount: labelAmount(short(tip.state.amount)),
+              writer: article.writer.firstName,
+              canAdd: addMoney === 'add',
+              canSetUp: passkey === false,
+            })
+          : null,
       keyHold: shownHold,
       keyCause,
       pause: PAUSE,
       words: WORDS,
-      addMoney: dockAddMoney(balance, passkey),
+      addMoney,
       earlier: earlierWords,
       sent: (amount, writer) => sentWords(short(amount), writer),
+      ways: heldWays,
       setUp: setUpOf(balance.deviceKind),
       devicePress: devicePressOf(balance, passkey, kindLate),
     })
-  }, [tip, balance, outcome, shownHold, keyCause, passkey, kindLate, onLive])
+  }, [
+    tip,
+    balance,
+    outcome,
+    shownHold,
+    keyCause,
+    passkey,
+    kindLate,
+    onLive,
+    article.writer.firstName,
+  ])
   useEffect(() => () => onLive(null), [onLive])
   return profile.status === 'ready' &&
     profile.saved.username === article.writer.username ? (
