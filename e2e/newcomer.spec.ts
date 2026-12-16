@@ -770,7 +770,7 @@ test.describe('above what a first tip can be', () => {
     browserName,
   }) => {
     await authenticator(page, context, browserName)
-    await open(page, '?data=worst')
+    await open(page, '?data=worst&amount=most')
     await expect(tipButton(page)).toHaveText(/Tip this line\s*\$50/)
     await page.waitForTimeout(400)
     await tipButton(page).tap()
