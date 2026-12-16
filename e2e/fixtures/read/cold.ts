@@ -16,6 +16,7 @@ import { signInHere } from './payments'
 //
 //   passkey.asked          how many times it was asked for
 //   passkey.inTap          whether each ask was made inside the tap's click
+//   passkey.active         whether the browser still counted a tap at each ask
 //   passkey.make()         the passkey is made
 //   passkey.stop(reason)   it stops: 'cancelled', 'exists', 'failed', ...
 //
@@ -39,6 +40,7 @@ if (params.get('cold')) {
     prepared: 0,
     asked: 0,
     inTap: [] as boolean[],
+    active: [] as boolean[],
     make: () => answer?.made({ passkey: 'fixture-passkey' }),
     stop: (reason: NewcomerFailure) =>
       answer?.stopped(new NewcomerError(reason)),
@@ -67,6 +69,7 @@ if (params.get('cold')) {
     createPasskey: () => {
       passkey.asked += 1
       passkey.inTap.push(tapping)
+      passkey.active.push(navigator.userActivation?.isActive ?? true)
       return new Promise((made, stopped) => {
         answer = { made, stopped }
       })

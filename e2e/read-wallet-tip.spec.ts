@@ -756,6 +756,30 @@ test('signed out, in a browser that cannot make a passkey: the help offers no pa
   expect((await asks(page)).prepares).toBe(0)
 })
 
+test('the help closed, the bar’s press is as before it opened: the passkey, with no sheet, each time', async ({
+  page,
+}) => {
+  await systemSheet(page, 'cancel')
+  await openHelp(page, NO_WALLET)
+  await expect(passkeyButton(page)).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  // The sheet is off the screen.
+  await page.waitForTimeout(600)
+  const press = dock(page).locator('[data-when="signed-out"] .qt-read__signin')
+  for (const asked of [[true], [true, true]]) {
+    await tap(page, press)
+    await expect.poll(async () => (await asks(page)).asked).toEqual(asked)
+    await expect(dock(page)).toContainText(
+      'No account was made. Nothing was sent.'
+    )
+    await expect(press).not.toHaveAttribute('aria-busy')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  }
+  // One challenge served the line, the help and both presses.
+  expect((await asks(page)).prepares).toBe(1)
+})
+
 test('a first tip at another amount than the sheet shows is not offered in the help', async ({
   page,
 }) => {

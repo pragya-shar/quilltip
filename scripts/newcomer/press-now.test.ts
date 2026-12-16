@@ -368,6 +368,96 @@ describe('what the sheet answers instead', () => {
   })
 })
 
+describe('a press on the bar after something opened over it', () => {
+  /** The wallet help, or a first-tip sheet: opened, then closed. */
+  const over = (s: ReturnType<typeof setup>) => {
+    const body = {}
+    s.flow.open(ONE)
+    s.flow.sheetShown(body)
+    return () => s.flow.dismiss(body)
+  }
+
+  it('is as ready as before, at once and later, on the same challenge', async () => {
+    const s = await armed()
+    const close = over(s)
+    await tick()
+    expect(s.flow.pressNow(ONE)).toBe(false)
+    close()
+    s.runTimer(DISPOSE_AFTER_MS)
+    const done = vi.fn()
+    expect(s.flow.pressNow(ONE, { done })).toBe(true)
+    s.passkey().stopped(new NewcomerError('cancelled'))
+    await tick()
+    expect(done).toHaveBeenCalledExactlyOnceWith('cancelled')
+    over(s)()
+    expect(s.flow.pressNow(ONE)).toBe(true)
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+    expect(s.ui.open).not.toHaveBeenCalled()
+  })
+
+  it('also when it closed with its passkey up, or stopped, or the first try was offline', async () => {
+    const up = await armed()
+    const close = over(up)
+    up.flow.create()
+    close()
+    up.passkey().stopped(new NewcomerError('cancelled'))
+    await tick()
+    expect(up.flow.pressNow(ONE)).toBe(true)
+
+    const prepare = vi
+      .fn()
+      .mockRejectedValueOnce(new NewcomerError('network'))
+      .mockResolvedValue({
+        create: 'challenge',
+        mode: 'grant',
+        gift: five,
+        perTip: five,
+        keys: 'yes',
+      })
+    const offline = await armed({}, { prepare })
+    expect(offline.flow.pressNow(ONE)).toBe(false)
+    over(offline)()
+    await tick()
+    expect(offline.flow.pressNow(ONE)).toBe(true)
+  })
+
+  it('is not made ready for a line let go meanwhile, nor with none', async () => {
+    const s = await armed()
+    const close = over(s)
+    s.flow.disarm()
+    close()
+    await tick()
+    expect(s.flow.pressNow(ONE)).toBe(false)
+
+    const none = setup()
+    over(none)()
+    await tick()
+    expect(none.flow.pressNow(ONE)).toBe(false)
+  })
+
+  it.each([
+    ['made', 'made'],
+    ['closed', 'cancelled'],
+  ])(
+    'while the passkey its sheet asked for is up: the same press, told once it is %s',
+    async (how, end) => {
+      const s = await armed()
+      const close = over(s)
+      s.flow.create()
+      close()
+      const done = vi.fn()
+      expect(s.flow.pressNow(ONE, { done })).toBe(true)
+      expect(s.flow.pressNow(ONE, { done: vi.fn() })).toBe(true)
+      if (how === 'made') s.passkey().made({ passkey: 'made' })
+      else s.passkey().stopped(new NewcomerError('cancelled'))
+      await tick()
+      expect(done).toHaveBeenCalledExactlyOnceWith(end)
+      expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+      expect(s.ui.open).not.toHaveBeenCalled()
+    }
+  )
+})
+
 describe('what it costs the server', () => {
   it('one challenge for a chosen line, and none again on its own', async () => {
     const s = await armed()
@@ -376,6 +466,8 @@ describe('what it costs the server', () => {
     await tick()
     expect(s.services.prepare).toHaveBeenCalledTimes(1)
     expect(s.services.dispose).toHaveBeenCalledTimes(1)
+    // Another tab can be the one to make an account.
+    expect(s.lock.drop).toHaveBeenCalled()
     expect(s.flow.pressNow(ONE)).toBe(false)
   })
 
