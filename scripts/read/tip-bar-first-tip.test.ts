@@ -296,14 +296,20 @@ describe('the tip bar with the first tip on', () => {
     afterEach(() => {
       arm.ready = null
     })
+    /** The page first, then the line, as a reader comes to it. */
+    const choose = async (over: Partial<Props> = {}) => {
+      render({ ...over, passage: null })
+      await flush()
+      render({ passage: LINE })
+      await flush()
+    }
     const wait = async () => {
       await act(async () => void (await vi.advanceTimersByTimeAsync(400)))
       await flush()
     }
 
     it('goes to the passkey inside the tap, with no sheet; the bar is busy and keeps its line', async () => {
-      render()
-      await flush()
+      await choose()
       await wait()
       act(() => link().click())
       // Before anything awaited.
@@ -325,12 +331,11 @@ describe('the tip bar with the first tip on', () => {
 
     it('sends the amount chosen in the bar', async () => {
       const amounts = [100, 200, 300, 500].map(money)
-      render({
+      await choose({
         live: live(
           controller({ signedOut: { amount: money(100), amounts } as never })
         ),
       })
-      await flush()
       await wait()
       const two = host.querySelector<HTMLElement>(
         '[data-when="signed-out"] input[aria-label="2 dollars"]'
@@ -354,8 +359,7 @@ describe('the tip bar with the first tip on', () => {
     })
 
     it('not ready, or refused: the first-tip sheet answers the same tap', async () => {
-      render()
-      await flush()
+      await choose()
       act(() => link().click())
       await flush()
       expect(ready.press).not.toHaveBeenCalled()
@@ -368,8 +372,7 @@ describe('the tip bar with the first tip on', () => {
     })
 
     it('lets go with the line, and while the page is out of sight', async () => {
-      render()
-      await flush()
+      await choose()
       await wait()
       const sight = vi.spyOn(document, 'visibilityState', 'get')
       sight.mockReturnValue('hidden')

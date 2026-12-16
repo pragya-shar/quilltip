@@ -23,10 +23,6 @@ const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
 /** How long a press waits for the first tip's code; then sign-in answers it. */
 export const FIRST_TIP_LOAD_LIMIT_MS = 10_000
 
-/** How long a line stays chosen before its press is made ready: lines
- * passed over on the way to another ask the server for nothing. */
-export const ARM_AFTER_MS = 400
-
 const IDLE: FirstTipState = { phase: 'idle' }
 
 /** The first tip's code: the sheet's opener, and the bar's parts of it
@@ -144,13 +140,6 @@ const startedBefore = () => {
   }
 }
 
-/** The offer, asked for once a line is chosen (shell/firstTipBar.ts). */
-const warm = () => {
-  load()
-    .then(([bar]) => bar.warmFirstTip())
-    .catch(() => {})
-}
-
 /** From the tap: the press drawn as pressed, until it is answered. */
 const hold = (opener: Element | null) => {
   const release = holdPressedLook(opener)
@@ -195,46 +184,25 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
     if (signedOut) void load().catch(() => {})
   }, [signedOut])
   // A signed-out reader chose a line: the first tip's offer is asked for
-  // now, so a press opens the sheet on its start, not on a wait. Here, not
-  // in the bar, so a page that loads this kit after it carries none of it.
-  useEffect(() => {
-    if (signedOut && chosen) warm()
-  }, [signedOut, chosen])
-  // And, once the line has stayed chosen, its press is made ready. Only
-  // while the page is in sight: one tab of a browser at a time can.
+  // now, and once the line has stayed chosen its press is made ready
+  // (`keepReady`). Here, not in the bar, so a page that loads this kit after
+  // it carries none of it.
   useEffect(() => {
     if (!signedOut || !chosen) return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let asked = 0
-    const letGo = () => {
-      asked += 1
-      clearTimeout(timer)
-      ready.current?.disarm()
-      ready.current = null
-    }
-    const follow = () => {
-      letGo()
-      if (document.visibilityState === 'hidden') return
-      const mine = asked
-      timer = setTimeout(() => {
-        load()
-          .then(async ([bar, p]) => {
-            if (mine !== asked) return
-            setParts(() => p)
-            setArming(true)
-            const armed = await bar.armFirstTip()
-            if (mine === asked) ready.current = armed
-            else armed?.disarm()
-          })
-          .catch(() => {})
-      }, ARM_AFTER_MS)
-    }
-    follow()
-    document.addEventListener('visibilitychange', follow)
+    let gone = false
+    let letGo = () => {}
+    load()
+      .then(([bar, p]) => {
+        if (gone) return
+        letGo = p.keepReady(bar, ready, (on) => {
+          if (on) setParts(() => p)
+          setArming(on)
+        })
+      })
+      .catch(() => {})
     return () => {
-      document.removeEventListener('visibilitychange', follow)
+      gone = true
       letGo()
-      setArming(false)
     }
   }, [signedOut, chosen])
   // A first tip under way (the root says so: shell/figureHold.ts): this bar
@@ -261,25 +229,8 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
     giftUnasked,
     ...(parts ? parts.barParts(newcomer, setNewcomer, held, arming) : NONE),
     hold,
-    now(asked, passage, opener) {
-      if (!parts || !passage || asked.unasked) return false
-      const { tip } = parts.prepareReadSignIn(asked)
-      if (!tip) return false
-      let release = () => {}
-      const taken = ready.current?.press(tip, {
-        articleTitle: asked.article.title,
-        ...(passage.anchor ? { anchor: passage.anchor } : {}),
-        done: () => {
-          release()
-          setAsking(false)
-        },
-      })
-      if (!taken) return false
-      parts.pressedOn(passage)
-      release = hold(opener)
-      setAsking(true)
-      return true
-    },
+    now: (asked, passage, opener) =>
+      !!parts?.pressReady(ready, asked, passage, () => hold(opener), setAsking),
     open(intent, passage, title, toSignIn, release, signedIn) {
       // Answered once: by the sheet, or by sign-in when the first tip's
       // code failed or did not come within FIRST_TIP_LOAD_LIMIT_MS.

@@ -7,12 +7,14 @@ import { firstTip } from '@/shell/firstTip'
 import { paymentsStore } from '@/lib/payments/store'
 import { withCrossTabLock } from '@/lib/browser/crossTabLock'
 import { FLOW_LIMIT_MS } from '@/components/newcomer/flowLimit'
+import type { ArmedFirstTip } from '@/shell/firstTipBar'
 import { practiceKeyLock, renewalHeldHere } from '@/shell/firstTipBar'
 import { showToast } from '@/system/toast'
 import type { ChosenLine } from './LineEngine'
 import type { FirstTipBar } from './firstTipKit'
 import FirstTipHandoff from './FirstTipHandoff'
 import FirstTipView from './FirstTipView'
+import { prepareReadSignIn } from './signInPress'
 
 /**
  * The tip bar's half of a first tip once a press opened the sheet: loaded
@@ -44,11 +46,93 @@ const lineOf = (state: FirstTipState) =>
     ? lines.get(placeOf(state.passage))
     : undefined
 
-export { prepareReadSignIn } from './signInPress'
+export { prepareReadSignIn }
 
 /** A first-tip press on this line. */
 export function pressedOn(passage: ChosenLine | null) {
   if (passage) lines.set(placeOf(passage), passage)
+}
+
+/** How long a line stays chosen before its press is made ready: lines
+ * passed over on the way to another ask the server for nothing. */
+export const ARM_AFTER_MS = 400
+
+/** The press this reader can make now, once it is ready. */
+type Ready = { current: ArmedFirstTip | null }
+
+/**
+ * A signed-out reader chose a line: the first tip's offer is asked for now,
+ * so a press opens the sheet on its start, not on a wait. Once the line has
+ * stayed chosen, its press is made ready, only while the page is in sight:
+ * one tab of a browser at a time can. Returns the end of it.
+ */
+export function keepReady(
+  bar: Pick<
+    typeof import('@/shell/firstTipBar'),
+    'warmFirstTip' | 'armFirstTip'
+  >,
+  ready: Ready,
+  onArming: (on: boolean) => void
+): () => void {
+  bar.warmFirstTip()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let asked = 0
+  const letGo = () => {
+    asked += 1
+    clearTimeout(timer)
+    ready.current?.disarm()
+    ready.current = null
+  }
+  const follow = () => {
+    letGo()
+    if (document.visibilityState === 'hidden') return
+    const mine = asked
+    timer = setTimeout(() => {
+      onArming(true)
+      bar
+        .armFirstTip()
+        .then((armed) => {
+          if (mine === asked) ready.current = armed
+          else armed?.disarm()
+        })
+        .catch(() => {})
+    }, ARM_AFTER_MS)
+  }
+  follow()
+  document.addEventListener('visibilitychange', follow)
+  return () => {
+    document.removeEventListener('visibilitychange', follow)
+    letGo()
+    onArming(false)
+  }
+}
+
+/** The press on a chosen line whose passkey request is ready, from its tap:
+ * the system's sheet at once (`FirstTipBar.now`). False: not ready. */
+export function pressReady(
+  ready: Ready,
+  asked: Parameters<typeof prepareReadSignIn>[0],
+  passage: ChosenLine | null,
+  hold: () => () => void,
+  setAsking: (on: boolean) => void
+): boolean {
+  if (!passage || asked.unasked) return false
+  const { tip } = prepareReadSignIn(asked)
+  if (!tip) return false
+  let release = () => {}
+  const taken = ready.current?.press(tip, {
+    articleTitle: asked.article.title,
+    ...(passage.anchor ? { anchor: passage.anchor } : {}),
+    done: () => {
+      release()
+      setAsking(false)
+    },
+  })
+  if (!taken) return false
+  pressedOn(passage)
+  release = hold()
+  setAsking(true)
+  return true
 }
 
 /** This tab's renewal press, from the press until its key step ends. */
