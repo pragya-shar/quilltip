@@ -317,6 +317,38 @@ describe('one prompt: the gift', () => {
     })
   })
 
+  it('past "still opening", no later step says "opening" again', async () => {
+    const account = later<{ account: string }>()
+    const gift = later<{ ok: true }>()
+    const s = await opened(
+      setup({
+        openAccount: vi.fn(() => account.promise),
+        grantGift: vi.fn(() => gift.promise),
+      })
+    )
+    const heard: string[] = []
+    const stop = firstTip.subscribe(() => {
+      const now = firstTip.get()
+      if ('detail' in now && now.detail) heard.push(now.detail)
+    })
+    s.flow.create()
+    await tick()
+    s.timers.find((t) => t.ms === SLOW_AFTER_MS)!.run()
+    account.resolve({ account: 'a' })
+    await tick()
+    await tick()
+    gift.resolve({ ok: true })
+    await tick()
+    await tick()
+    stop()
+    expect(firstTip.get()).toMatchObject({
+      phase: 'ready',
+      detail: words.moneyReady,
+    })
+    const each = heard.filter((detail, i) => detail !== heard[i - 1])
+    expect(each).toEqual([words.opening, words.openingSlow, words.moneyReady])
+  })
+
   it.each(['run-out', 'had-today', 'paused'] as const)(
     'gift refused (%s): the account is ready, the tip was not sent',
     async (reason) => {

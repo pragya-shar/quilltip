@@ -40,7 +40,9 @@ its envelope may cost: the grant fee cap plus the inclusion fee, 15,000,100
 stroops. The default fits 50 first grants a day. A deployment that sets
 `PRACTICE_DAILY_FEE_BUDGET_STROOPS` keeps its own value: raise it with the
 cap. A cap is a ceiling, not the price paid: on 15 December 2026 a first grant
-simulated at about 0.53 XLM. A grant closed before it was signed gives its fee back. First
+simulated at about 0.53 XLM. A grant closed before it was signed gives its fee back,
+and so does one the node did not queue (`txBadSeq` or `TRY_AGAIN_LATER`). Asking
+again makes a new grant with its own fee. First
 grants may use the whole fee budget. Later grants (a daily gift, a new or
 renewed key) may together commit at most half of it, so an account renewing
 keys, or a few opened accounts, cannot leave the day's newcomers without a
@@ -56,16 +58,44 @@ and re-keying a gift with no money, are limited by the server only.
 ## A grant before the passkey account is deployed
 
 A first grant can be reserved while the reader's passkey account is still
-being deployed; `practice.sendWhenDeployed` sends it once the deploy is
-recorded. It checks every 2 seconds for the first 6 checks, while a deploy
-normally still runs, then every 15 seconds: 41 checks, 537 seconds in all,
-inside the reconciler's 10 minutes for a grant never signed.
+being deployed. `practice.sendWhenDeployed` sends it beside that deploy, so
+that one ledger close can confirm both:
+
+1. The first check runs at once. It makes every check below and simulates the
+   grant, then waits up to 6 seconds (`PRACTICE_DEPLOY_SEND_WAIT_MS`, 0 to 15000) until the sponsor has signed the deploy of that address.
+2. It checks again what can change during the wait: the reservation, the
+   account's address and stage, open alerts, and the session that consented.
+3. It reads the treasury's sequence number again, because another grant can
+   land during the wait, then signs and sends the grant. With no signed deploy within the wait it
+   signs nothing, and the reservation stays open.
+
+Later checks come every 2 seconds (5 of them), then every 15 seconds: 41
+checks, 541 seconds in all, inside the reconciler's 10 minutes for a grant
+never signed.
+
+Why a grant may go before the deploy is recorded:
+
+- The account's address is known before the deploy. The Tab credits an
+  address, and needs no contract at it.
+- Only the granted device key can spend the gift, and a withdrawal pays out
+  at most the balance without the gift.
+- No tip is accepted until the deploy is recorded. Until then the address is
+  not the reader's verified address.
+- A deploy that fails after the grant was sent leaves the gift at that
+  address. The retry deploys the same address, and the reader then has that
+  gift. There is never a second one. Until the retry, the reader gets
+  `PRACTICE_ACCOUNT_FAILED` or `PRACTICE_ACCOUNT_FEE`, not "ready".
+
+The index can see the grant before the deploy is recorded. It then finds the
+reader by the grant's own row: the same transaction hash, the same address,
+and a passkey account of that reader at that address.
 
 Two answers, two meanings:
 
-- `PRACTICE_PENDING`: the grant is reserved and the server sends it once
-  the deploy is recorded. The same device asking again gets the same answer
-  until it is sent or closed.
+- `PRACTICE_PENDING`: the grant is reserved and the server sends it by
+  itself, or it is sent and the deploy is not recorded yet. The same device
+  asking again gets the same answer until the account is open or the grant is
+  closed.
 - `PRACTICE_ACCOUNT_WAITING` ("Your account is still being set up."):
   nothing is held. Ask again once the account is deployed.
 
@@ -149,7 +179,7 @@ The limits in force can be read with no row read; the only setting it
 resolves is `PRACTICE_KEY_DAYS`: `npx convex run practiceStore:limits` (an
 internal query) answers the key
 life cap and the key life in force, the 30 days above, the new keys per day,
-the later grants per day, and the wait for a recorded deploy above
+the later grants per day, and the checks for the deploy above
 (`deployWaitShortStepMs`, `deployWaitShortChecks`, `deployWaitChecks`), as
 numbers.
 

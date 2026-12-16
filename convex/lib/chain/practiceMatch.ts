@@ -10,7 +10,12 @@
  * are stored and logged.
  */
 import type { MutationCtx } from '../../_generated/server'
-import { addGiven as addGivenFor, addGrantedCents } from '../practiceTotals'
+import { GRANT_FEE_COMMIT } from '../practiceConfig'
+import {
+  addDayFees,
+  addGiven as addGivenFor,
+  addGrantedCents,
+} from '../practiceTotals'
 import { readChainEnv } from './env'
 
 export type GrantEvent = {
@@ -93,7 +98,12 @@ export async function matchPracticeGrant(
     if (row.closedUnknownAt === undefined) {
       await addGivenFor(ctx, row.day, BigInt(row.amount))
     }
+    // Closed with its fee given back (`practiceStore.fail`, `noFee`): it paid
+    // one after all, so the row and its day hold it again.
+    const feeAgain = row.feeStroops === undefined
+    if (feeAgain) await addDayFees(ctx, row.day, GRANT_FEE_COMMIT, row.kind)
     await ctx.db.patch(row._id, {
+      ...(feeAgain ? { feeStroops: GRANT_FEE_COMMIT.toString() } : {}),
       status: 'sent',
       indexedAt: e.now,
       error: undefined,

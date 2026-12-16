@@ -156,6 +156,14 @@ export class SponsorRefusal extends Error {
   }
 }
 
+/**
+ * The node did not queue the envelope, for a reason that is not its content:
+ * its sequence number is not the next one (`txBadSeq`), or the node takes
+ * nothing more from this source now (`TRY_AGAIN_LATER`, such as another
+ * transaction of it waiting for the same ledger). No fee is charged.
+ */
+export class NotQueued extends SponsorRefusal {}
+
 export function refuse(code: string, message: string): never {
   throw new SponsorRefusal(code, message)
 }

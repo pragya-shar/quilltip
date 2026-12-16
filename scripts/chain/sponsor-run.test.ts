@@ -10,13 +10,16 @@ import {
   Account,
   Address,
   Keypair,
+  Operation,
   SorobanDataBuilder,
   StrKey,
   nativeToScVal,
+  scValToNative,
   xdr,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import {
+  NotQueued,
   RESOURCE_FEE_CAP,
   SponsorRefusal,
   balanceCallArgs,
@@ -24,11 +27,14 @@ import {
   type SponsorConfig,
 } from '../../convex/lib/sponsor/policy'
 import {
+  confirmPollMs,
   knownNotLanded,
   lookupSent,
   runDeploy,
   runPrepare,
   runSubmit,
+  sendAsSource,
+  type SendHooks,
   type SponsorDeps,
   type SponsoredPrepareSpec,
   type SponsorServer,
@@ -198,6 +204,7 @@ function fake(o: FakeOptions = {}) {
         status: mode === 'success' ? 'SUCCESS' : 'FAILED',
         ledger: 1001,
         resultXdr: { feeCharged: 123_456 },
+        returnValue: nativeToScVal(7, { type: 'u32' }),
       }
     },
   } as unknown as SponsorServer
@@ -600,4 +607,170 @@ describe('runDeploy', () => {
       'SPONSOR_DEPLOY_DISABLED'
     )
   })
+})
+
+describe('sendAsSource', () => {
+  const CAP = BigInt(1_000_000)
+  const op = Operation.invokeContractFunction({
+    contract: TAB,
+    function: 'grant_session',
+    args: [],
+  })
+  const send = (
+    f: ReturnType<typeof fake>,
+    hooks: SendHooks = {},
+    account?: Account
+  ) =>
+    sendAsSource(f.d.server, PASSPHRASE, f.d.sponsor, op, CAP, hooks, account)
+
+  it('gives the return value of the answer that confirmed it, with no second read', async () => {
+    const f = fake()
+    const reads = vi.spyOn(f.d.server, 'getTransaction')
+    const got = await send(f)
+    expect(scValToNative(got.returnValue!)).toBe(7)
+    expect(reads).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits after the simulation and before the signature', async () => {
+    const f = fake()
+    const order: string[] = []
+    await send(f, {
+      beforeSign: async () => void order.push('wait'),
+      onSigned: async () => void order.push('record'),
+      onStage: (stage) => order.push(stage),
+    })
+    expect(order).toEqual([
+      'simulated',
+      'wait',
+      'record',
+      'signed',
+      'submitted',
+      'confirmed',
+    ])
+  })
+
+  it('a wait that ends in a refusal leaves nothing signed, recorded or sent', async () => {
+    const f = fake()
+    const signed = vi.spyOn(f.d.sponsor, 'sign')
+    const onSigned = vi.fn(async () => {})
+    await expect(
+      send(f, {
+        onSigned,
+        beforeSign: async () => {
+          throw new Error('not yet')
+        },
+      })
+    ).rejects.toThrow('not yet')
+    expect(signed).not.toHaveBeenCalled()
+    expect(onSigned).not.toHaveBeenCalled()
+    expect(f.sent).toEqual([])
+  })
+
+  it('a fee over the cap is refused before the wait', async () => {
+    const f = fake({ minResourceFee: 1_000_001 })
+    const beforeSign = vi.fn(async () => {})
+    expect(await code(send(f, { beforeSign }))).toBe('SPONSOR_FEE_OVER_CAP')
+    expect(beforeSign).not.toHaveBeenCalled()
+  })
+
+  /** A node that takes only the source's next sequence number. */
+  function chain() {
+    let seq = BigInt(100)
+    const refused: string[] = []
+    const server = {
+      getAccount: async (id: string) => new Account(id, seq.toString()),
+      simulateTransaction: async () => ({
+        _parsed: true,
+        id: '1',
+        latestLedger: 1000,
+        events: [],
+        minResourceFee: '100000',
+        transactionData: new SorobanDataBuilder().setResourceFee(
+          BigInt(100_000)
+        ),
+        result: { auth: [], retval: xdr.ScVal.scvVoid() },
+      }),
+      sendTransaction: async (tx: { hash(): Uint8Array; sequence: string }) => {
+        const hash = Buffer.from(tx.hash()).toString('hex')
+        if (BigInt(tx.sequence) !== seq + BigInt(1)) {
+          refused.push(tx.sequence)
+          return {
+            status: 'ERROR',
+            hash,
+            errorResult: { result: { type: 'txBadSeq' } },
+          }
+        }
+        seq += BigInt(1)
+        return { status: 'PENDING', hash }
+      },
+      getTransaction: async () => ({
+        status: 'SUCCESS',
+        ledger: 1001,
+        resultXdr: { feeCharged: 1 },
+        returnValue: null,
+      }),
+    } as unknown as SponsorServer
+    return { server, refused }
+  }
+
+  it('a grant that waits for its deploy still sends after another treasury grant lands meanwhile', async () => {
+    const c = chain()
+    const treasury = Keypair.random()
+    // Reader A's grant, as sendGrant does it: the account read first, then the
+    // wait for the deploy (`beforeSign`).
+    const sourceA = await c.server.getAccount(treasury.publicKey())
+    let release!: () => void
+    const deploySigned = new Promise<void>((r) => (release = r))
+    const a = sendAsSource(
+      c.server,
+      PASSPHRASE,
+      treasury,
+      op,
+      BigInt(1_000_000),
+      { beforeSign: () => deploySigned },
+      sourceA as Account
+    )
+    // Reader B's grant (account deployed, no wait) lands during A's wait.
+    await sendAsSource(c.server, PASSPHRASE, treasury, op, BigInt(1_000_000))
+    release()
+    const outcome = await a.then(
+      () => 'sent',
+      (e: { code?: string }) => e.code ?? String(e)
+    )
+    expect(c.refused).toEqual([])
+    expect(outcome).toBe('sent')
+  })
+
+  it('a stale sequence number and a busy queue are told apart from any other refusal', async () => {
+    const c = chain()
+    const source = Keypair.random()
+    const stale = new Account(source.publicKey(), '7')
+    await expect(
+      sendAsSource(c.server, PASSPHRASE, source, op, CAP, {}, stale)
+    ).rejects.toBeInstanceOf(NotQueued)
+    await expect(send(fake({ send: 'try_again' }))).rejects.toBeInstanceOf(
+      NotQueued
+    )
+    const refused = send(fake({ send: 'error' })).catch((e: unknown) => e)
+    expect(await refused).toBeInstanceOf(SponsorRefusal)
+    expect(await refused).not.toBeInstanceOf(NotQueued)
+  })
+
+  it('uses the account its caller has read', async () => {
+    const f = fake()
+    const read = vi.spyOn(f.d.server, 'getAccount')
+    await send(f, {}, new Account(f.d.sponsor.publicKey(), '9'))
+    expect(read).not.toHaveBeenCalled()
+    await send(f)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+})
+
+it('reads a sent transaction often while its ledger closes, then seldom: fewer reads than before in all', () => {
+  expect(confirmPollMs(0)).toBe(250)
+  expect(confirmPollMs(9_999)).toBe(250)
+  expect(confirmPollMs(10_000)).toBe(1_000)
+  let reads = 0
+  for (let at = 0; at < 45_000; at += confirmPollMs(at)) reads++
+  expect(reads).toBeLessThan(45_000 / 500)
 })
