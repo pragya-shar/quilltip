@@ -467,10 +467,19 @@ export function TipBar({
     state.phase === 'checking' ||
     state.phase === 'sent' ||
     tip.queued
+  const [receipt, setReceipt] = useState<SentReceipt | null>(null)
+  const [folded, setFolded] = useState(false)
+  // The tip under way, or on the receipt, was a press that waited for the
+  // page: a line chosen again after sign-in then waits for its receipt too,
+  // and does not take its place unseen.
+  const waited = useRef(false)
   // Signed out, no tip of this reader is on its way: a phase left from an
   // account that signed out in another tab locks nothing.
   // A first tip opening for a signed-out reader keeps its line too.
-  const locks = (busy && (!signedOut || newcomerHeld)) || !!walletHeld
+  const locks =
+    (busy && (!signedOut || newcomerHeld)) ||
+    !!walletHeld ||
+    (waited.current && !!receipt && !folded)
   useEffect(() => onLockChange(locks), [locks, onLockChange])
 
   // The amount the first paint's button carries for the shell's hold of a
@@ -525,6 +534,7 @@ export function TipBar({
     setPauseMet(false)
     setSaid((message) => (message === live?.pause?.atPress ? '' : message))
     lastRequest.current = null
+    waited.current = false
     // A new tip: the last one's receipt is over.
     setReceipt(null)
     Receipt.preload()
@@ -646,8 +656,6 @@ export function TipBar({
   )
   // Report each accepted tip once, with the line captured at the press.
   const reported = useRef<string | null>(null)
-  const [receipt, setReceipt] = useState<SentReceipt | null>(null)
-  const [folded, setFolded] = useState(false)
   /** Reports a tip that was sent, and shows its receipt. */
   const onReceived = (sent: SentTip, payer: SentReceipt['payer']) => {
     // The marker floods on the marks the reader saw, before the line is
@@ -1346,6 +1354,7 @@ export function TipBar({
     }
     setHandedOver(true)
     send(recorded.line)
+    waited.current = true
     // Once per readiness; `send` reads the current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, tip.ready, aligned, sendable])

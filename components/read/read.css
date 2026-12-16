@@ -387,7 +387,11 @@
    * the button under it is the one thing to do. */
   .qt-read__dock:has(
       [data-when='held']
-        .qt-tip:is([data-phase='failed'], [data-phase='unconfirmed'])
+        .qt-tip:is(
+          [data-phase='failed'],
+          [data-phase='unconfirmed'],
+          [data-phase='offline']
+        )
     )
     > .qt-read__top,
   .qt-read__dock:has([data-wallet-tip-action='failed']) > .qt-read__top {
@@ -663,6 +667,9 @@
     .qt-read__dock {
       --qt-dock-side: 0px;
       margin-inline: 0;
+    }
+    .qt-read__top {
+      margin-inline-end: 0;
     }
   }
 

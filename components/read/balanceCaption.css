@@ -30,7 +30,7 @@
   .qt-balance-caption__open::before {
     content: '';
     position: absolute;
-    inset: -12px -8px;
+    inset: -13px -8px;
   }
   .qt-balance-caption__open:active {
     opacity: 0.7;

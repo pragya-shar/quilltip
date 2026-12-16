@@ -94,11 +94,13 @@ export function DockReceipt({
       fold.current(true)
     }
     // Counted from where the reader takes the page over, so the page's own
-    // move that keeps the line in view never puts the receipt away.
+    // move that keeps the line in view never puts the receipt away. The
+    // browser scrolls before it says so: from where the page last stood.
     let from: number | null = null
+    let stood = scrollY
     const takeOver = (event: Event) => {
       if (box.current?.contains(event.target as Node)) return
-      from ??= scrollY
+      from ??= stood
     }
     addEventListener('wheel', takeOver, options)
     addEventListener('touchmove', takeOver, options)
@@ -113,7 +115,8 @@ export function DockReceipt({
     addEventListener(
       'scroll',
       () => {
-        if (from !== null && Math.abs(scrollY - from) >= FOLD_AFTER_PX) away()
+        if (from === null) stood = scrollY
+        else if (Math.abs(scrollY - from) >= FOLD_AFTER_PX) away()
       },
       options
     )

@@ -268,7 +268,7 @@ export const TIP_FINAL_REFUSAL_WORDS = `${TIP_FINAL_REFUSAL_SHORT} You were not 
 
 /** The note for a tip whose outcome could not be confirmed here. */
 export const TIP_UNCONFIRMED_WORDS =
-  'This tip is not confirmed. If it went through, Balance lists it.'
+  'Not confirmed. If it went through, Balance lists it.'
 
 /**
  * The phase the control draws: a `failed` phase that carries a code is

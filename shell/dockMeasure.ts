@@ -213,7 +213,13 @@ export function measureDock(
   observer.observe(ruler)
   observer.observe(node)
   // The bar's marks come and go with no resize: a press ends, a line goes.
-  const marks = new MutationObserver(holdEnded)
+  // So does what stands over the bar (the receipt): toasts sit above it, at
+  // the height it has once it has risen.
+  const marks = new MutationObserver(() => {
+    holdEnded()
+    report()
+  })
+  node.addEventListener('animationend', report)
   marks.observe(node, {
     subtree: true,
     childList: true,
@@ -237,6 +243,7 @@ export function measureDock(
     observer.disconnect()
     ruler.remove()
     marks.disconnect()
+    node.removeEventListener('animationend', report)
     unsubscribe()
     document.removeEventListener('focusout', focusLeft)
     clearTimeout(left)
