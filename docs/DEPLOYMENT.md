@@ -32,6 +32,21 @@ connected deployment; inspect the resulting deployment and real app flow.
 network, and Convex reachability. It returns 200 when the backend answers and 503
 otherwise. Use it to confirm which commit a deployment serves.
 
+### Daily production check
+
+[production-check.yml](../.github/workflows/production-check.yml) runs once a
+day and on demand from `main`. It reads public data only and needs no secret.
+It fails when:
+
+- `GET /api/health` is not production on testnet, or does not name the head of
+  `main` 30 minutes or more after that commit; or
+- the instance or code entry of the Core, Tab or NFT contract expires within 30
+  days. The contract ids come from the
+  [deployment record](contracts/v3-testnet-deployment.md), so update that record
+  when the site moves to another contract.
+
+Run it locally with `bun --no-env-file scripts/production-check/run.ts`.
+
 ### Previews
 
 Set `NEXT_PUBLIC_CONVEX_URL` separately for Production and Preview. The public

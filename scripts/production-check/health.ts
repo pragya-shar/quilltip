@@ -1,0 +1,54 @@
+/** Checks the answer of the site's public `GET /api/health`. */
+
+/** Time a production build may take after a commit lands on `main`. */
+export const DEPLOY_GRACE_MS = 30 * 60 * 1000
+
+export type MainHead = { commit: string; committedAt: Date }
+
+/** Problems with the health answer; empty when production is as expected. */
+export function healthProblems(
+  httpStatus: number,
+  body: unknown,
+  head: MainHead,
+  now: Date
+): string[] {
+  if (typeof body !== 'object' || body === null || Array.isArray(body))
+    return [`health answered HTTP ${httpStatus} without a JSON object`]
+  const report = body as Record<string, unknown>
+  const problems: string[] = []
+  if (httpStatus !== 200) problems.push(`health answered HTTP ${httpStatus}`)
+  for (const [field, expected] of [
+    ['status', 'ok'],
+    ['environment', 'production'],
+    ['network', 'TESTNET'],
+  ] as const) {
+    if (report[field] !== expected)
+      problems.push(
+        `${field} is ${show(report[field])}, expected "${expected}"`
+      )
+  }
+  if (report.commit !== head.commit) {
+    const ageMs = now.getTime() - head.committedAt.getTime()
+    // An unreadable date gives NaN, which must fail too.
+    if (!(ageMs <= DEPLOY_GRACE_MS))
+      problems.push(
+        `the site serves commit ${show(report.commit)}, but main is at ${head.commit} ` +
+          `(committed ${Math.round(ageMs / 60_000)} minutes ago)`
+      )
+  }
+  return problems
+}
+
+/** One short line, so an unexpected answer cannot flood or forge the log. */
+function show(value: unknown): string {
+  return (JSON.stringify(value) ?? 'missing').slice(0, 80)
+}
+
+/** Parses `git log -1 --format='%H %cI'`. */
+export function parseMainHead(line: string): MainHead {
+  const [commit = '', date = ''] = line.trim().split(' ')
+  const committedAt = new Date(date)
+  if (!/^[0-9a-f]{40}$/.test(commit) || Number.isNaN(committedAt.getTime()))
+    throw new Error('Could not read the head commit of main.')
+  return { commit, committedAt }
+}
