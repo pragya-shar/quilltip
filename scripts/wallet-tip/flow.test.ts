@@ -8,7 +8,7 @@ import {
 import {
   OBSERVER_KEY_KEY,
   PENDING_KEY,
-  browserObserverKey,
+  tabObserverKey,
   clearPending,
   holdsBrowser,
   readPending,
@@ -154,7 +154,7 @@ function run(h: Harness) {
 
 /** A pay that prepares, asks the wallet once and sends. */
 function sendingPay(input: PayInput): Promise<PayResult> {
-  input.onPrepared('sub-1', MAX_TIME)
+  input.onPrepared('sub-1', MAX_TIME, Date.now())
   input.onSigning()
   input.onSent('hash-1')
   return Promise.resolve({
@@ -277,7 +277,7 @@ describe('walletTipRun', () => {
     const h = harness({
       address: 'GREADER',
       pay: async (input) => {
-        input.onPrepared('sub-1', MAX_TIME)
+        input.onPrepared('sub-1', MAX_TIME, Date.now())
         input.onSigning()
         return { kind: 'cancelled', submissionId: 'sub-1' }
       },
@@ -311,7 +311,7 @@ describe('walletTipRun', () => {
       store,
       pay: async (input) => {
         seenBeforePrepare = readPending(store)
-        input.onPrepared('sub-1', MAX_TIME)
+        input.onPrepared('sub-1', MAX_TIME, Date.now())
         input.onSigning()
         // The page goes away while the wallet is open.
         return new Promise<PayResult>(() => {})
@@ -341,6 +341,7 @@ describe('walletTipRun', () => {
         amountCents: 100,
         startedAt: 1,
         maxTime: MAX_TIME,
+        clockOffsetMs: 0,
       },
       store
     )
@@ -372,6 +373,7 @@ describe('walletTipRun', () => {
         amountCents: 100,
         startedAt: 1,
         maxTime: MAX_TIME,
+        clockOffsetMs: 0,
       },
       store
     )
@@ -395,6 +397,7 @@ describe('walletTipRun', () => {
         amountCents: 100,
         startedAt: 1,
         maxTime: MAX_TIME,
+        clockOffsetMs: 0,
       },
       store
     )
@@ -409,7 +412,7 @@ describe('walletTipRun', () => {
     const h = harness({
       address: 'GREADER',
       pay: async (input) => {
-        input.onPrepared('sub-1', MAX_TIME)
+        input.onPrepared('sub-1', MAX_TIME, Date.now())
         input.onSigning()
         throw new Error('network went away')
       },
@@ -463,6 +466,7 @@ describe('pending store', () => {
     amountCents: 100,
     startedAt: 1,
     maxTime: null,
+    clockOffsetMs: 0,
   }
 
   it('clears only the tip that ended', () => {
@@ -518,12 +522,12 @@ describe('round two', () => {
     ])
   })
 
-  it('uses one observer key per browser', async () => {
+  it('uses one observer key per tab', async () => {
     const store = memoryStore()
     let made = 0
     const fresh = () => String(++made).padStart(64, '0')
-    const first = browserObserverKey(fresh, store)
-    expect(browserObserverKey(fresh, store)).toBe(first)
+    const first = tabObserverKey(fresh, store)
+    expect(tabObserverKey(fresh, store)).toBe(first)
     expect(store.getItem(OBSERVER_KEY_KEY)).toBe(first)
     expect(made).toBe(1)
   })
@@ -536,6 +540,7 @@ describe('round two', () => {
       submissionId: 's',
       txHash: null,
       maxTime: 1_000,
+      clockOffsetMs: 0,
       line: null,
       amountCents: 100,
       startedAt: 0,
@@ -546,5 +551,49 @@ describe('round two', () => {
     expect(holdsBrowser(sent, 1_060_000)).toBe(true)
     expect(holdsBrowser(sent, 1_900_000)).toBe(false)
     expect(holdsBrowser({ ...base, submissionId: null }, 0)).toBe(false)
+  })
+})
+
+describe('the server clock and the server’s end', () => {
+  it('measures maxTime on the server’s clock, not the browser’s', async () => {
+    // The browser's clock is 10 minutes ahead of the server's.
+    const ahead = 10 * 60_000
+    const h = harness({
+      address: 'GREADER',
+      pay: (input) => {
+        input.onPrepared('sub-1', MAX_TIME, 1_000 - ahead)
+        input.onSigning()
+        return new Promise<PayResult>(() => {})
+      },
+    })
+    void run(h).start()
+    await vi.advanceTimersByTimeAsync(0)
+    const kept = readPending(h.store)!
+    expect(kept.clockOffsetMs).toBe(-ahead)
+    // Prepared just now on the server: held until its maxTime there, plus
+    // the minute, on this browser's clock.
+    expect(holdsBrowser(kept, MAX_TIME * 1000 + ahead + 59_000)).toBe(true)
+    expect(holdsBrowser(kept, MAX_TIME * 1000 + ahead + 60_000)).toBe(false)
+    // With no offset, the same browser time would have let it go early.
+    expect(
+      holdsBrowser({ ...kept, clockOffsetMs: 0 }, MAX_TIME * 1000 + ahead)
+    ).toBe(false)
+  })
+
+  it('ends a followed tip as not sent once the server deleted it', async () => {
+    const h = harness({ address: 'GREADER', pay: sendingPay })
+    await run(h).start()
+    h.push(receipt('checking', { txHash: 'hash-1' }))
+    h.push(null)
+    expect(h.last()).toEqual({ phase: 'not-sent', message: WORDS.notSent })
+    expect(readPending(h.store)).toBeNull()
+  })
+
+  it('waits for a receipt it has not read yet', async () => {
+    const h = harness({ address: 'GREADER', pay: sendingPay })
+    await run(h).start()
+    h.push(null)
+    expect(h.last().phase).toBe('sending')
+    expect(readPending(h.store)).not.toBeNull()
   })
 })

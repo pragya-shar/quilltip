@@ -20,28 +20,28 @@ export const SETS = ['integration', 'live', 'v3'] as const
 export type ContractSet = (typeof SETS)[number]
 
 /**
- * Per-set defaults. `baseRef` is the branch a testnet commit must be on,
- * `evidence` the repo path of the evidence document on testnet, and
- * `convexDeployment` the non-production Convex deployment that runs the set
- * (none for `live`).
+ * Per-set defaults. `baseRef` is the ref a testnet commit must be on (the v2
+ * sets: the archive tag of the retired v2 branch), `evidence` the repo path
+ * of the evidence document on testnet, and `convexDeployment` the
+ * non-production Convex deployment that runs the set (none for `live`, and
+ * none for `v3`: its backend serves the live site).
  */
 export const SET_DEFAULTS: Record<
   ContractSet,
   { baseRef: string; evidence: string; convexDeployment?: string }
 > = {
   integration: {
-    baseRef: 'origin/overhaul/v2',
+    baseRef: 'archive/overhaul-v2-final',
     evidence: 'docs/contracts/v2-testnet-deployment.md',
     convexDeployment: 'efficient-tern-39',
   },
   live: {
-    baseRef: 'origin/overhaul/v2',
+    baseRef: 'archive/overhaul-v2-final',
     evidence: 'docs/contracts/v2-testnet-deployment.md',
   },
   v3: {
-    baseRef: 'origin/overhaul/v3',
+    baseRef: 'origin/main',
     evidence: 'docs/contracts/v3-testnet-deployment.md',
-    convexDeployment: 'tacit-salmon-216',
   },
 }
 

@@ -3,6 +3,7 @@
  * Convex CLI directly:
  *
  *   bun scripts/convex-dev.ts [--once | --until-success] [other allowed flags]
+ *   bun scripts/convex-dev.ts --guard-only [flags]   run the checks, push nothing
  *
  * It runs the deploy-kind network guard on the same environment the CLI
  * inherits, then refuses any flag that could select a different deployment
@@ -13,6 +14,7 @@ import { spawn } from 'child_process'
 import path from 'path'
 import { fileURLToPath } from 'url'
 
+import type { NetworkGuardResult } from '../convex/lib/networkGuard'
 import {
   NetworkGuardError,
   assertScriptConvexDeployAllowed,
@@ -59,11 +61,14 @@ export function refusedConvexDevArgs(args: string[]): string[] {
   return refused
 }
 
+/** Runs every check and stops before the Convex CLI: a dry check. */
+export const GUARD_ONLY_FLAG = '--guard-only'
+
 export function checkConvexDev(
   args: string[],
   env: Record<string, string | undefined> = process.env
-): void {
-  assertScriptConvexDeployAllowed('convex dev', env)
+): NetworkGuardResult {
+  const result = assertScriptConvexDeployAllowed('convex dev', env)
   const refused = refusedConvexDevArgs(args)
   if (refused.length > 0) {
     // Print flag names only: a refused value may be a key or a URL.
@@ -81,11 +86,21 @@ export function checkConvexDev(
       },
     ])
   }
+  return result
 }
 
-function main(args: string[]): void {
+function main(argv: string[]): void {
+  const guardOnly = argv.includes(GUARD_ONLY_FLAG)
+  const args = argv.filter((arg) => arg !== GUARD_ONLY_FLAG)
   try {
-    checkConvexDev(args)
+    const result = checkConvexDev(args)
+    if (guardOnly) {
+      console.log(
+        `Guard passed for ${result.convexDeployments.join(', ') || 'a local backend'}` +
+          `${result.siteDeployApproved ? " (the site's backend, opted in)" : ''}. Nothing was pushed.`
+      )
+      return
+    }
   } catch (error) {
     if (error instanceof NetworkGuardError) {
       console.error(error.message)

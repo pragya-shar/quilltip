@@ -12,7 +12,7 @@ import type {
   WalletTipReceiptView,
   WalletTipServices,
 } from '@/lib/walletTip/services'
-import { writePending } from '@/lib/walletTip/pending'
+import { readPending, writePending } from '@/lib/walletTip/pending'
 import { WORDS, refusalWords, wayAfter } from '@/lib/walletTip/words'
 
 const h = vi.hoisted(() => ({
@@ -121,7 +121,7 @@ beforeEach(() => {
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
-  localStorage.clear()
+  sessionStorage.clear()
   connected = 'GREADER'
   requests = 0
   h.receipt = undefined
@@ -132,7 +132,7 @@ beforeEach(() => {
   onHold.mockClear()
   onSent.mockClear()
   pay = async (input) => {
-    input.onPrepared('sub-1', Math.floor(Date.now() / 1000) + 300)
+    input.onPrepared('sub-1', Math.floor(Date.now() / 1000) + 300, Date.now())
     input.onSigning()
     input.onSent('hash-1')
     return { kind: 'sent', submissionId: 'sub-1', txHash: 'hash-1' }
@@ -153,7 +153,7 @@ beforeEach(() => {
     newObserverKey: () => KEY,
     newRequestId: () => `req-${requests}`,
     now: () => Date.now(),
-    store: () => localStorage,
+    store: () => sessionStorage,
   }
   h.load.mockReset().mockResolvedValue(services)
   host = document.createElement('div')
@@ -186,7 +186,7 @@ describe('a tip from the wallet, in the bar', () => {
     let input: PayInput
     pay = (given) => {
       input = given
-      given.onPrepared('sub-1', Math.floor(Date.now() / 1000) + 300)
+      given.onPrepared('sub-1', Math.floor(Date.now() / 1000) + 300, Date.now())
       given.onSigning()
       return new Promise((resolve) => (answer = resolve))
     }
@@ -247,7 +247,7 @@ describe('a tip from the wallet, in the bar', () => {
 
   it('a declined approval says so, takes focus and tries again', async () => {
     pay = async (input) => {
-      input.onPrepared('sub-1', Math.floor(Date.now() / 1000) + 300)
+      input.onPrepared('sub-1', Math.floor(Date.now() / 1000) + 300, Date.now())
       input.onSigning()
       return { kind: 'cancelled', submissionId: 'sub-1' }
     }
@@ -318,7 +318,7 @@ describe('a tip from the wallet, in the bar', () => {
   })
 })
 
-describe('a tip this browser had open before the page loaded', () => {
+describe('a tip this tab had open before the page loaded', () => {
   const kept = (over = {}) =>
     writePending({
       requestId: 'req-kept',
@@ -327,6 +327,7 @@ describe('a tip this browser had open before the page loaded', () => {
       submissionId: 'sub-1',
       txHash: 'hash-1',
       maxTime: Math.floor(Date.now() / 1000) + 300,
+      clockOffsetMs: 0,
       line: { text: 'A line.', startOffset: 0, endOffset: 7 },
       amountCents: 100,
       startedAt: Date.now(),
@@ -370,6 +371,16 @@ describe('a tip this browser had open before the page loaded', () => {
     draw(null)
     expect(note()).toBe(WORDS.notSent)
     expect(says()).toBe('Try again')
+  })
+
+  it('says nothing was sent when the server has deleted it', () => {
+    kept({ txHash: null })
+    h.receipt = view('checking', null)
+    draw(null)
+    h.receipt = null
+    draw(null)
+    expect(note()).toBe(WORDS.notSent)
+    expect(readPending()).toBeNull()
   })
 
   it('names it as the last tip on another article', () => {

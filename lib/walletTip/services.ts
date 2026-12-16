@@ -61,10 +61,11 @@ export type PayInput = {
   /** The connected wallet's address: the payer. */
   address: string
   /**
-   * The server holds the tip until `maxTime` (Unix seconds): kept so a
-   * reload can follow it.
+   * The server holds the tip until `maxTime` (Unix seconds, its clock),
+   * and answered at `serverNow` (ms, its clock): kept so a reload can
+   * follow it and the tab measures `maxTime` on the server's clock.
    */
-  onPrepared: (submissionId: string, maxTime: number) => void
+  onPrepared: (submissionId: string, maxTime: number, serverNow: number) => void
   /** The wallet is asked now. */
   onSigning: () => void
   /** The network took it; the hash is kept before it is recorded. */

@@ -19,7 +19,7 @@ import { v2Runtime } from '@/lib/stellar/v2/chain-runtime'
 import { runTip } from '@/lib/stellar/v2/tip-actions'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
-import { browserStore } from './pending'
+import { tabStore } from './pending'
 import type {
   PayResult,
   WalletRow,
@@ -83,6 +83,8 @@ export function createLiveWalletTipServices(
           }
         : null
       let submissionId: string | null = null
+      // The server's clock when it prepared the tip.
+      let serverNow = Date.now()
       // The prepared payee must be the address the page was given.
       let payeeDiffers = false
       const result = await runTip({
@@ -97,15 +99,18 @@ export function createLiveWalletTipServices(
           },
         ],
         requestId: input.requestId,
-        prepare: (requestId) =>
-          convex.mutation(api.walletTips.prepare, {
+        prepare: async (requestId) => {
+          const prepared = await convex.mutation(api.walletTips.prepare, {
             requestId,
             articleId: request.articleId as Id<'articles'>,
             amountCents: request.amountCents,
             highlight,
             payerAddress: input.address,
             observerKey: input.observerKey,
-          }),
+          })
+          serverNow = prepared.serverNow
+          return prepared
+        },
         connect: async () => {
           if (payeeDiffers) return null
           return wallet.getConnection()?.address ?? null
@@ -130,7 +135,7 @@ export function createLiveWalletTipServices(
           submissionId = prepared.submissionId
           const payee = prepared.items[0]?.authorAddress ?? null
           if (request.payee && payee !== request.payee) payeeDiffers = true
-          input.onPrepared(prepared.submissionId, prepared.maxTime)
+          input.onPrepared(prepared.submissionId, prepared.maxTime, serverNow)
         },
         onStep: (step) => {
           if (step === 'signing') input.onSigning()
@@ -210,6 +215,6 @@ export function createLiveWalletTipServices(
       return `wt-${crypto.randomUUID()}`
     },
     now: () => Date.now(),
-    store: browserStore,
+    store: tabStore,
   }
 }

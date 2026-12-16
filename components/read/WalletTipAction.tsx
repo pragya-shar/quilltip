@@ -58,7 +58,7 @@ export type WalletHold = { line: ChosenLine | null } | null
  * verified the payment, the bar's receipt says it arrived (`onSent`).
  *
  * TipBar loads it after the page, in a row kept for it. No wallet code loads
- * before the press: a tip this browser has open (after a reload, say) is
+ * before the press: a tip this tab has open (after a reload, say) is
  * read here with its own key, and no second one starts meanwhile.
  */
 export function WalletTipAction({
@@ -91,11 +91,11 @@ export function WalletTipAction({
     () => pendingSnapshot(),
     () => ''
   )
-  // Redrawn when the kept tip lets the browser go.
+  // Redrawn when the kept tip lets the tab go.
   const [now, setNow] = useState(() => Date.now())
   const kept = useMemo(() => (stored ? readPending() : null), [stored])
   const open = holdsBrowser(kept, now) ? kept : null
-  /** How this browser's kept tip ended, when no run here says it. */
+  /** How this tab's kept tip ended, when no run here says it. */
   const [ended, setEnded] = useState<WalletTipPhase | null>(null)
 
   useEffect(() => {
@@ -110,7 +110,7 @@ export function WalletTipAction({
     return () => clearTimeout(timer)
   }, [kept])
 
-  // The open tip's receipt, read with this browser's observer key.
+  // The open tip's receipt, read with this tab's observer key.
   const receipt = useQuery(
     api.walletTips.receipt,
     open
@@ -121,7 +121,14 @@ export function WalletTipAction({
       : 'skip'
   ) as WalletTipReceiptView | null | undefined
   useEffect(() => {
-    if (!open || !receipt) return
+    if (!open || receipt === undefined) return
+    // Deleted by the server once no ledger could take it: nothing was sent.
+    if (receipt === null) {
+      if (!walletTip.get())
+        setEnded({ phase: 'not-sent', message: WORDS.notSent })
+      clearPending(open.requestId)
+      return
+    }
     const phase = receiptPhase(receipt, open.txHash !== null)
     if (!isFinal(phase.phase)) return
     if (phase.phase === 'sent')

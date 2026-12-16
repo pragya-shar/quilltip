@@ -2,15 +2,16 @@
  * The server's own record of the fixture's wallet tip, kept across a reload:
  * what `walletTips.receipt` answers, for the run in the page
  * (walletTipLoader.ts) and for the bar's own read after a reload
- * (convex-react.ts).
+ * (convex-react.ts). Every tip is kept by its id, so tabs share this server
+ * as they share the real one.
  */
 import type { WalletTipReceiptView } from '../../../lib/walletTip/services'
 
 export const VERIFIED = 'fixture.walletTip.verified'
-export const SUBMISSION = 'fixture.walletTip.submission'
+export const SUBMISSION = 'fixture.walletTip.submission.'
 
 export function receiptOf(submissionId: string): WalletTipReceiptView | null {
-  const sub = localStorage.getItem(SUBMISSION)
+  const sub = localStorage.getItem(SUBMISSION + submissionId)
   if (!sub) return null
   const { id, txHash, amountCents, line, declined } = JSON.parse(sub) as {
     id: string

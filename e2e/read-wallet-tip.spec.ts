@@ -243,7 +243,7 @@ test('a declined approval says why, keeps the line and tries again', async ({
   )
   // Nothing is kept: the next press starts a new tip.
   expect(
-    await page.evaluate(() => localStorage.getItem('quilltip.walletTip.v1'))
+    await page.evaluate(() => sessionStorage.getItem('quilltip.walletTip.v1'))
   ).toBeNull()
   await tap(page, action(page))
   await stands(page, 'sending')
@@ -271,6 +271,27 @@ test('a reload before the check ends keeps the tip and never sends another', asy
   await expect(receipt(page)).toContainText('Arrived')
   await page.keyboard.press('Escape')
   await expect(action(page)).toHaveText('Tip $1 from wallet')
+})
+
+test('a second tab is not held by the first tab’s open tip', async ({
+  page,
+  context,
+}) => {
+  await open(page, '&wallet=connected')
+  await tap(page, action(page))
+  await stands(page, 'sending')
+
+  const second = await context.newPage()
+  await open(second, '&wallet=connected')
+  await expect(action(second)).toHaveText('Tip $1 from wallet')
+  await tap(second, action(second))
+  await stands(second, 'sending')
+  expect((await wallet(second)).approvals).toBe(1)
+
+  // The first tab still follows its own tip to its end.
+  await verify(page)
+  await expect(receipt(page)).toContainText('Arrived')
+  await expect(receipt(second)).toContainText('Arrived')
 })
 
 test('a chosen line: inked from the press, marked once it has arrived', async ({

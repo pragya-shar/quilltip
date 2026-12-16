@@ -22,14 +22,16 @@
  *    the confirming mutation projects the tip once into the counts and the
  *    writer's earnings as already paid. A wallet tip never touches a balance.
  *
- * 5. If the page never records the hash (it closed, or the call failed),
- *    `reconcile` runs after the tip's `maxTime`: it reads Core's events for
- *    the tip's `client_ref` from Stellar RPC, so a paid tip is found without
- *    the page and without the indexer, and an unpaid one expires.
+ * 5. A recorded hash gets one RPC check. Every other outcome comes from the
+ *    sweep (convex/walletTipSweep.ts), one job a minute for all wallet
+ *    tips: it reads Core's events, so a paid tip is found by its
+ *    `client_ref` without the page and without the indexer, an unsent one
+ *    ends once the network's ledgers pass its `maxTime`, and ended unsent
+ *    tips are deleted.
  *
  * `terms` and `prepare` refuse with `WALLET_TIPS_OFF` unless
  * `WALLET_TIPS_ENABLED=true`. `recordSubmitted`, `recordSendFailed`,
- * `receipt` and `reconcile` are not gated, so a tip started before a
+ * `receipt` and the sweep are not gated, so a tip started before a
  * switch-off still resolves. Errors are `ConvexError` data `{ code,
  * message }` with codes from `TIP_V2_ERROR_CODES`.
  *
@@ -41,32 +43,14 @@
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { ConvexError, v } from 'convex/values'
 import type { Doc, Id } from './_generated/dataModel'
-import { internal } from './_generated/api'
 import {
-  internalAction,
-  internalMutation,
-  internalQuery,
   mutation,
   query,
   type MutationCtx,
   type QueryCtx,
 } from './_generated/server'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
-import {
-  applyFailure,
-  loadTipRows,
-  resolveWithoutTransaction,
-} from './lib/chain/submissionStore'
-import { readChainEnv } from './lib/chain/env'
-import { decodeRpcEvent, parseTippedEvent } from './lib/chain/events'
-import { ingestEvents } from './lib/chain/indexerStore'
-import {
-  createBackendRpcClient,
-  RpcError,
-  type RawRpcEvent,
-  type RpcFetch,
-} from './lib/chain/rpc'
-import { ledgerOfCursor, rawEventValidator, trimEvent } from './chain/indexer'
+import { applyFailure, loadTipRows } from './lib/chain/submissionStore'
 import {
   cachedCoreConfig,
   feeAndNet,
@@ -90,21 +74,9 @@ import { recordSubmittedHash } from './chain/submissions'
 export const WALLET_TIP_CENTS = 100
 /** Record calls per wallet tip per window. A repeated hash is free. */
 export const WALLET_RECORD_LIMIT = 10
-const RECORD_WINDOW_MS = 60_000
-/** `reconcile` first runs this long after a tip's `maxTime`. */
-export const RECONCILE_AFTER_MAX_TIME_SECONDS = 60
-/** Later runs, while RPC cannot answer or has not covered `maxTime`. */
-export const RECONCILE_RETRY_MS = [
-  60_000,
-  5 * 60_000,
-  15 * 60_000,
-  60 * 60_000,
-  6 * 60 * 60_000,
-] as const
-/** Ledgers close about every 5 s; reading back at 4 s a ledger covers more. */
-const MIN_SECONDS_PER_LEDGER = 4
-const RECONCILE_PAGE_LIMIT = 200
-const RECONCILE_MAX_PAGES = 20
+export const RECORD_WINDOW_MS = 60_000
+/** Rate-limit keys of this module: the sweep deletes them once spent. */
+export const WALLET_LIMIT_PREFIX = 'walletTips:'
 const OBSERVER_KEY = /^[0-9a-f]{64}$/
 
 const highlightValidator = v.object({
@@ -173,7 +145,7 @@ async function consumeRecord(
 ): Promise<void> {
   const limit = await consumeFixedWindow(
     ctx,
-    `walletTips:record:${submissionId}`,
+    `${WALLET_LIMIT_PREFIX}record:${submissionId}`,
     WALLET_RECORD_LIMIT,
     RECORD_WINDOW_MS,
     Date.now()
@@ -250,6 +222,11 @@ export const terms = query({
 export type PreparedWalletTip = PreparedTip & {
   /** The registered content version this tip is bound to. */
   boundContentVersion: number | null
+  /**
+   * The server's time (ms) when it answered: the browser measures `maxTime`
+   * against this clock, not its own.
+   */
+  serverNow: number
 }
 
 /**
@@ -295,18 +272,10 @@ export const prepare = mutation({
       now: Date.now(),
     })
     const submission = await ctx.db.get(prepared.submissionId)
-    if (!prepared.existing && submission) {
-      // Finds the tip on chain by its client_ref after it can no longer
-      // land, whether or not this page records its hash.
-      await ctx.scheduler.runAt(
-        (submission.maxTime + RECONCILE_AFTER_MAX_TIME_SECONDS) * 1000,
-        internal.walletTips.reconcile,
-        { submissionId: prepared.submissionId, attempt: 0 }
-      )
-    }
     return {
       ...prepared,
       boundContentVersion: submission?.boundContentVersion ?? null,
+      serverNow: Date.now(),
     }
   },
 })
@@ -463,189 +432,5 @@ export const receipt = query({
             }
           : null,
     }
-  },
-})
-
-/** What `reconcile` needs of one wallet tip. */
-type ReconcileTip = {
-  status: Doc<'chainSubmissions'>['status']
-  contractId: string
-  clientRefs: string[]
-  createdAt: number
-  maxTime: number
-}
-
-type ReconcileResult =
-  | 'done'
-  | 'linked'
-  | 'expired'
-  | 'flagged'
-  | 'waiting'
-  | 'skipped'
-
-export const loadForReconcile = internalQuery({
-  args: { submissionId: v.id('chainSubmissions') },
-  handler: async (ctx, args): Promise<ReconcileTip | null> => {
-    const submission = await ctx.db.get(args.submissionId)
-    if (!submission || submission.payerKind !== 'wallet') return null
-    return {
-      status: submission.status,
-      contractId: submission.contractId,
-      clientRefs: submission.clientRefs,
-      createdAt: submission.createdAt,
-      maxTime: submission.maxTime,
-    }
-  },
-})
-
-/**
- * Applies what `reconcile` read: the tip's own `Tipped` events, as the
- * indexer stores and applies them (a later indexer run skips them as
- * duplicates), then rule (b) and the expiry rule for a tip still open.
- */
-export const applyReconcile = internalMutation({
-  args: {
-    submissionId: v.id('chainSubmissions'),
-    events: v.array(rawEventValidator),
-    scannedThrough: v.union(v.number(), v.null()),
-  },
-  handler: async (ctx, args): Promise<ReconcileResult> => {
-    const chain = readChainEnv()
-    const now = Date.now()
-    if (args.events.length > 0 && chain.coreContractId) {
-      await ingestEvents(ctx, {
-        events: args.events,
-        roles: { core: chain.coreContractId },
-        network: chain.network,
-        chainEpoch: chain.chainEpoch,
-        now,
-      })
-    }
-    return resolveWithoutTransaction(ctx, {
-      submissionId: args.submissionId,
-      now,
-      ...(args.scannedThrough === null
-        ? {}
-        : { scannedThrough: args.scannedThrough }),
-    })
-  },
-})
-
-/**
- * Reads Core's events from the ledger the tip was prepared in to the
- * latest ledger and keeps the `Tipped` events that carry one of `refs`.
- * `scannedThrough` is the latest ledger's close time once every ledger up
- * to it was read, else null.
- */
-export async function findTippedByClientRef(
-  args: {
-    contractId: string
-    refs: string[]
-    createdAt: number
-  },
-  fetchImpl?: RpcFetch
-): Promise<{ events: RawRpcEvent[]; scannedThrough: number | null }> {
-  const rpc = createBackendRpcClient(fetchImpl)
-  const health = await rpc.getHealth()
-  const back = Math.ceil(
-    Math.max(0, health.latestLedgerCloseTime - args.createdAt / 1000) /
-      MIN_SECONDS_PER_LEDGER
-  )
-  const startLedger = Math.max(
-    health.oldestLedger,
-    health.latestLedger - back - 2
-  )
-  const refs = new Set(args.refs)
-  const events: RawRpcEvent[] = []
-  let cursor: string | undefined
-  for (let page = 0; page < RECONCILE_MAX_PAGES; page++) {
-    const result = await rpc.getEvents({
-      filters: [{ type: 'contract', contractIds: [args.contractId] }],
-      pagination: cursor
-        ? { cursor, limit: RECONCILE_PAGE_LIMIT }
-        : { limit: RECONCILE_PAGE_LIMIT },
-      ...(cursor ? {} : { startLedger }),
-    })
-    for (const raw of result.events) {
-      if (cursor && raw.id <= cursor) continue
-      try {
-        const tipped = parseTippedEvent(decodeRpcEvent(raw))
-        if (tipped && refs.has(tipped.clientRef)) events.push(trimEvent(raw))
-      } catch {
-        // Not a well-formed Tipped event: never this tip's.
-      }
-    }
-    // As the indexer reads coverage: a short page whose cursor reached the
-    // latest ledger read every ledger up to it.
-    const reached = result.cursor ? ledgerOfCursor(result.cursor) : null
-    if (
-      result.events.length < RECONCILE_PAGE_LIMIT &&
-      reached !== null &&
-      reached >= result.latestLedger
-    ) {
-      return { events, scannedThrough: result.latestLedgerCloseTime }
-    }
-    if (!result.cursor || result.cursor === cursor) break
-    cursor = result.cursor
-  }
-  return { events, scannedThrough: null }
-}
-
-/**
- * After a wallet tip can no longer land (`maxTime`): finds it on chain by
- * its client_ref, so a tip whose page never recorded the hash (closed,
- * refused or offline) is still confirmed, and one never sent expires. It
- * needs neither the page nor the indexer. Runs again while RPC cannot
- * answer, then leaves the tip to `recheckPending`.
- */
-export const reconcile = internalAction({
-  args: { submissionId: v.id('chainSubmissions'), attempt: v.number() },
-  handler: async (ctx, args): Promise<ReconcileResult> => {
-    const tip: ReconcileTip | null = await ctx.runQuery(
-      internal.walletTips.loadForReconcile,
-      {
-        submissionId: args.submissionId,
-      }
-    )
-    if (
-      !tip ||
-      (tip.status !== 'PREPARED' &&
-        tip.status !== 'SUBMITTED' &&
-        tip.status !== 'FAILED')
-    ) {
-      return 'done'
-    }
-    let found: { events: RawRpcEvent[]; scannedThrough: number | null }
-    try {
-      found = await findTippedByClientRef({
-        contractId: tip.contractId,
-        refs: tip.clientRefs,
-        createdAt: tip.createdAt,
-      })
-    } catch (error) {
-      // RPC down, slow or answering out of shape: nothing is known, so
-      // nothing changes, and the run is tried again.
-      console.warn(
-        'walletTips.reconcile: RPC read failed',
-        error instanceof RpcError ? error.message : String(error)
-      )
-      found = { events: [], scannedThrough: null }
-    }
-    const result: ReconcileResult = await ctx.runMutation(
-      internal.walletTips.applyReconcile,
-      {
-        submissionId: args.submissionId,
-        events: found.events,
-        scannedThrough: found.scannedThrough,
-      }
-    )
-    const retry = RECONCILE_RETRY_MS[args.attempt]
-    if (result === 'waiting' && retry !== undefined) {
-      await ctx.scheduler.runAfter(retry, internal.walletTips.reconcile, {
-        submissionId: args.submissionId,
-        attempt: args.attempt + 1,
-      })
-    }
-    return result
   },
 })

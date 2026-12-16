@@ -22,6 +22,9 @@
  *   ownership.
  * - **Cents.** The display figures use the USD amount stored on the row at
  *   prepare (`amountCents`), in proportion to each recipient's share of gross.
+ * - **List.** While the wallet tip switch is on, each credit also writes
+ *   one `directTipCredits` row for that user, with their share, which the
+ *   writer's list of direct tips reads.
  */
 import {
   isStellarAddressVerified,
@@ -33,6 +36,7 @@ import type { MutationCtx } from '../_generated/server'
 import { BPS_DENOMINATOR } from './chain/fees'
 import { creditAuthorEarnings, roundCents } from './authorEarnings'
 import { contractVersionOf } from './tipReads'
+import { walletTipsEnabled } from './chain/tipPrepare'
 
 export type TipTable = 'tips' | 'highlightTips'
 type TipRow = Doc<'tips'> | Doc<'highlightTips'>
@@ -125,6 +129,7 @@ async function creditUser(
   ctx: MutationCtx,
   credit: {
     userId: Id<'users'>
+    table: TipTable
     row: TipRow
     title: string
     token: string
@@ -159,6 +164,19 @@ async function creditUser(
     ),
     v2TipCount: (earnings.v2TipCount ?? 0) + 1,
     v2EarnedCents: roundCents((earnings.v2EarnedCents ?? 0) + cents),
+  })
+  // The writer's list of direct tips shows this share, for this writer.
+  // Written only while the wallet tip switch is on: off, nothing reads it.
+  if (!walletTipsEnabled()) return
+  await ctx.db.insert('directTipCredits', {
+    userId: credit.userId,
+    chainEpoch: credit.row.chainEpoch ?? '',
+    at: credit.row.createdAt,
+    table: credit.table,
+    tipId: credit.row._id,
+    shareBaseUnits: credit.share.toString(),
+    token: credit.token,
+    shareCents: cents,
   })
 }
 
@@ -235,7 +253,15 @@ export async function applyV2TipEarnings(
     if (share <= BigInt(0)) continue
     const user = await userForAddress(ctx, row, address)
     if (!user) continue
-    await creditUser(ctx, { userId: user._id, row, title, token, share, now })
+    await creditUser(ctx, {
+      userId: user._id,
+      table,
+      row,
+      title,
+      token,
+      share,
+      now,
+    })
   }
   await mark()
   return 'credited'

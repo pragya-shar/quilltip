@@ -209,6 +209,7 @@ import type * as userFieldLimits from "../userFieldLimits.js";
 import type * as users from "../users.js";
 import type * as waitlist from "../waitlist.js";
 import type * as walletLink from "../walletLink.js";
+import type * as walletTipSweep from "../walletTipSweep.js";
 import type * as walletTips from "../walletTips.js";
 import type * as windowCounts from "../windowCounts.js";
 import type * as write from "../write.js";
@@ -424,6 +425,7 @@ declare const fullApi: ApiFromModules<{
   users: typeof users;
   waitlist: typeof waitlist;
   walletLink: typeof walletLink;
+  walletTipSweep: typeof walletTipSweep;
   walletTips: typeof walletTips;
   windowCounts: typeof windowCounts;
   write: typeof write;
