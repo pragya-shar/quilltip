@@ -1,9 +1,10 @@
 import { expect, test, type Page } from '@playwright/test'
 import { ARTICLE_PATH, TITLE } from './fixtures/read/article'
 
-// The article's own tip bar, built with the first-tip path on
-// (e2e/fixtures/read, READ_FIXTURE_FIRST_TIP=1). A first tip for another
-// article ended unsent while no article bar was shown; this bar says it.
+// The article's own tip bar, built with the first-tip path and the wallet
+// tip on (e2e/fixtures/read, READ_FIXTURE_FIRST_TIP=1 and
+// READ_FIXTURE_WALLET_TIP=1). A first tip for another article ended unsent
+// while no article bar was shown; this bar says it.
 
 const SENTENCE =
   'Your account is ready. Your first tip of $10.25 to Aleksandra Wiśniewska-Kowalczyk for “Notes from the Northwind harbour” was not sent.'
@@ -64,7 +65,20 @@ const passkey = (page: Page) =>
 const bar = (page: Page) => page.locator('.qt-read__dock')
 const tip = (page: Page) =>
   bar(page).locator('[data-when="signed-out"] .qt-read__signin')
+/** Whose line or article the button tips, or why the last press ended. */
+const who = (page: Page) => bar(page).locator('.qt-read__who')
+const LINE = 'Tomás Reyes wrote this line.'
+const WHOLE = 'Tomás Reyes wrote this article.'
+const NOT_MADE = 'No passkey was made. Nothing was sent.'
 const receipt = (page: Page) => bar(page).locator('.qt-receipt')
+const answer = (page: Page, how: 'make' | 'cancelled') =>
+  page.evaluate((how) => {
+    const { passkey } = window as unknown as { passkey: Passkey }
+    if (how === 'make') passkey.make()
+    else passkey.stop(how)
+  }, how)
+/** The ink on the line while its tip is asked for and sent. */
+const ink = (page: Page) => page.locator('.qt-line-motion:not([data-lift])')
 
 /** The article signed out, with a line chosen and its press made ready. */
 async function cold(page: Page, run: string, query = '') {
@@ -87,7 +101,8 @@ async function cold(page: Page, run: string, query = '') {
     return { x: line.left + 60, y: line.top + line.height / 2 }
   })
   await page.touchscreen.tap(at.x, at.y)
-  await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(who(page)).toHaveText(LINE)
+  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
   await expect
     .poll(() =>
       page.evaluate(
@@ -107,7 +122,7 @@ test('a signed-out press on a line asks for the passkey inside the tap, and ends
   await cold(page, info.testId)
   // What the press agrees to is read before it.
   await expect(tip(page)).toHaveAccessibleDescription(
-    /^A passkey makes your account and pays this tip in practice money/
+    'Practice money on Stellar testnet, no cash value. A passkey makes your account, on these Terms.'
   )
   const height = (await bar(page).boundingBox())!.height
   await tip(page).tap()
@@ -120,15 +135,17 @@ test('a signed-out press on a line asks for the passkey inside the tap, and ends
   )
   expect((await bar(page).boundingBox())!.height).toBe(height)
 
-  await page.evaluate(() =>
-    (window as unknown as { passkey: Passkey }).passkey.make()
-  )
+  await answer(page, 'make')
   await expect(receipt(page).getByRole('heading')).toHaveText(
     'Sent $1 to Tomás Reyes',
     { timeout: 15_000 }
   )
-  await expect(receipt(page)).toContainText('Tomás gets $0.975 (97.5%)')
-  await expect(receipt(page)).toContainText('Stellar testnet. No cash value.')
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
+  await expect(receipt(page)).toContainText(
+    'Practice money on testnet, no cash value.'
+  )
+  // The line is marked over it, so the receipt does not say it again.
+  await expect(receipt(page).locator('blockquote')).toHaveCount(0)
   await expect(
     receipt(page).getByRole('button', { name: 'Share this line' })
   ).toBeVisible()
@@ -136,50 +153,187 @@ test('a signed-out press on a line asks for the passkey inside the tap, and ends
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
-test('a signed-out reader chooses the amount in the bar, and that amount is sent', async ({
+test('signed out, the bar is one line, one button at $1 and what a press agrees to', async ({
   page,
 }, info) => {
   await cold(page, info.testId)
-  await bar(page)
-    .locator('[data-when="signed-out"] label')
-    .filter({ hasText: '$2' })
-    .tap()
-  await expect(tip(page)).toHaveAccessibleName('Tip this line $2')
+  // One price: no amounts to choose before a first tip.
+  await expect(bar(page).getByRole('radio')).toHaveCount(0)
+  await expect(bar(page).getByRole('button', { name: /^Keep/ })).toHaveCount(0)
+  await expect(bar(page).getByRole('button', { name: /^Share/ })).toHaveCount(0)
+  await expect(
+    bar(page).getByRole('link', { name: 'Terms', exact: true })
+  ).toHaveAttribute('href', '/terms')
+  for (const name of ['I have an account', 'Use a wallet'])
+    await expect(
+      bar(page).getByText(name, { exact: true }).filter({ visible: true })
+    ).toBeInViewport({ ratio: 1 })
+  // Keeping and sharing the line are on the page, after the title.
+  const keep = page
+    .getByRole('button', { name: /^Keep/ })
+    .filter({ visible: true })
+  await expect(keep).toHaveCount(1)
+  // Said once, and the whole bar keeps under half of the screen.
+  await expect(page.getByText(/testnet/).filter({ visible: true })).toHaveCount(
+    1
+  )
+  const { height } = (await bar(page).boundingBox())!
+  expect(height).toBeLessThanOrEqual(page.viewportSize()!.height / 2)
+  // With the line let go, the same bar is for the article.
+  await page.keyboard.press('Escape')
+  await expect(who(page)).toHaveText(WHOLE)
+  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  expect((await bar(page).boundingBox())!.height).toBe(height)
+})
+
+test('"Use a wallet" opens the wallet sheet, and no passkey is asked for', async ({
+  page,
+}, info) => {
+  await cold(page, info.testId)
+  await bar(page).locator('[data-wallet-tip-action]').tap()
+  await expect(page.locator('[data-wallet-tip]')).toBeVisible()
+  expect((await passkey(page)).asked).toBe(0)
+})
+
+test('"Sent $1" stands on the button before the receipt rises over the bar', async ({
+  page,
+}, info) => {
+  await cold(page, info.testId)
+  // What each frame shows, from the press on.
+  await page.evaluate(() => {
+    const seen: string[] = []
+    Object.assign(window, { seen })
+    const look = () => {
+      // The one shown: the signed-out button, then the new reader's own.
+      const button = [
+        ...document.querySelectorAll<HTMLElement>(
+          '.qt-read__when :is(.qt-read__signin, .qt-tip__button)'
+        ),
+      ].find((node) => node.getBoundingClientRect().height)
+      const drawn = document.querySelectorAll(
+        '.qt-line-motion:not([data-lift])'
+      ).length
+      const now = document.querySelector('.qt-receipt')
+        ? 'receipt'
+        : button
+          ? button.textContent!.replace(/\s+/g, ' ').trim()
+          : 'no button'
+      const line = `${now} | ink ${drawn}`
+      if (seen.at(-1) !== line) seen.push(line)
+      requestAnimationFrame(look)
+    }
+    look()
+  })
   await tip(page).tap()
   await expect.poll(async () => (await passkey(page)).asked).toBe(1)
-  await page.evaluate(() =>
-    (window as unknown as { passkey: Passkey }).passkey.make()
+  await expect(ink(page)).toHaveCount(1)
+  await answer(page, 'make')
+  await expect(receipt(page).getByRole('heading')).toBeVisible({
+    timeout: 15_000,
+  })
+  const seen = await page.evaluate(
+    () => (window as unknown as { seen: string[] }).seen
   )
+  const words = seen.map((line) => line.split(' | ')[0]!)
+  expect(words).not.toContain('no button')
+  expect(words[words.indexOf('receipt') - 1]).toBe('Sent $1')
+  // Drawn at the press and kept to the end: never put down and drawn again.
+  const drawn = seen.map((line) => line.endsWith('ink 1'))
+  const first = drawn.indexOf(true)
+  const last = words.indexOf('Sent $1')
+  expect(first).toBeGreaterThan(-1)
+  expect(drawn.slice(first, last)).not.toContain(false)
+})
+
+test('with less motion asked for, the receipt comes at once', async ({
+  page,
+}, info) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await cold(page, info.testId)
+  await tip(page).tap()
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  await answer(page, 'make')
+  await expect(receipt(page).getByRole('heading')).toBeVisible({
+    timeout: 15_000,
+  })
+  expect(
+    await receipt(page).evaluate((el) => getComputedStyle(el).transform)
+  ).toBe('none')
+})
+
+for (const colorScheme of ['light', 'dark'] as const)
+  test(`the words stay readable on the ink while the tip is sent: ${colorScheme}`, async ({
+    page,
+  }, info) => {
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+    await cold(page, info.testId)
+    await tip(page).tap()
+    await expect(ink(page)).toHaveCount(1)
+    await page.waitForTimeout(600)
+    const ratios = await page.evaluate(() => {
+      const ctx = document.createElement('canvas').getContext('2d', {
+        willReadFrequently: true,
+      })!
+      const light = (color: string) => {
+        ctx.clearRect(0, 0, 1, 1)
+        ctx.fillStyle = color
+        ctx.fillRect(0, 0, 1, 1)
+        const [r, g, b] = [...ctx.getImageData(0, 0, 1, 1).data].map((v) => {
+          const c = v / 255
+          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+        })
+        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+      }
+      const words = light(
+        getComputedStyle(
+          document.querySelector(
+            '#read-body mark.qt-mark[data-state~="chosen"]'
+          )!
+        ).color
+      )
+      return [...document.querySelectorAll('.qt-line-motion > *')]
+        .map((part) => getComputedStyle(part).backgroundColor)
+        .filter((color) => !/(, ?0\)|\/ ?0\)|transparent)$/.test(color))
+        .map((color) => {
+          const behind = light(color)
+          return (
+            (Math.max(words, behind) + 0.05) / (Math.min(words, behind) + 0.05)
+          )
+        })
+    })
+    expect(ratios.length).toBeGreaterThan(0)
+    for (const ratio of ratios) expect(ratio).toBeGreaterThanOrEqual(4.5)
+  })
+
+test('a passkey the reader closes sends nothing, says so in the bar, and the same button asks again', async ({
+  page,
+}, info) => {
+  await cold(page, info.testId)
+  await tip(page).tap()
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  await answer(page, 'cancelled')
+  await expect(who(page)).toHaveText(NOT_MADE)
+  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(tip(page)).not.toHaveAttribute('aria-busy')
+  await expect(ink(page)).toHaveCount(0)
+  await expect(receipt(page)).toHaveCount(0)
+  // No sheet comes over the line, which is still chosen.
+  await page.waitForTimeout(600)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('mark.qt-mark[data-state~="chosen"]')).toHaveCount(
+    1
+  )
+  await tip(page).tap()
+  await expect
+    .poll(() => passkey(page))
+    .toEqual({ asked: 2, inTap: [true, true] })
+  await answer(page, 'make')
   await expect(receipt(page).getByRole('heading')).toHaveText(
-    'Sent $2 to Tomás Reyes',
+    'Sent $1 to Tomás Reyes',
     { timeout: 15_000 }
   )
 })
 
-test('a passkey the reader closes sends nothing, says so, and offers one way on', async ({
-  page,
-}, info) => {
-  await cold(page, info.testId)
-  await tip(page).tap()
-  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
-  await page.evaluate(() =>
-    (window as unknown as { passkey: Passkey }).passkey.stop('cancelled')
-  )
-  const sheet = page.getByRole('dialog')
-  await expect(sheet).toBeVisible()
-  await expect(sheet).toContainText(
-    /nothing was (sent|charged)|not (sent|charged)/i
-  )
-  await expect(receipt(page)).toHaveCount(0)
-  await expect(tip(page)).not.toHaveAttribute('aria-busy')
-})
-
-/** An amount of the bar, tapped. */
-const choose = (page: Page, amount: string) =>
-  bar(page)
-    .locator('[data-when="signed-out"] label')
-    .filter({ hasText: amount })
-    .tap()
 const tapTwice = async (page: Page) => {
   const box = (await tip(page).boundingBox())!
   const at = [box.x + box.width / 2, box.y + box.height / 2] as const
@@ -217,47 +371,37 @@ test('a passkey nobody answers: the sheet comes with where to look and a way out
   await expect(tip(page)).not.toHaveAttribute('aria-busy')
 })
 
-test('after a double tap and a closed passkey, the next tip is the one its button names', async ({
+test('after a double tap and a closed passkey, the next tip is for what the bar names', async ({
   page,
 }, info) => {
   await cold(page, info.testId)
-  await choose(page, '$5')
-  await expect(tip(page)).toHaveAccessibleName('Tip this line $5')
   await tapTwice(page)
   await expect.poll(async () => (await passkey(page)).asked).toBe(1)
   // The reader looks at the passkey sheet: whatever the second tap asked for
   // has come by the time it is closed.
   await page.waitForTimeout(1_000)
-  await page.evaluate(() =>
-    (window as unknown as { passkey: Passkey }).passkey.stop('cancelled')
-  )
-  const sheet = page.getByRole('dialog')
-  await expect(sheet).toContainText('Create a passkey and tip $5')
-  await page.keyboard.press('Escape')
-  await expect(sheet).toHaveCount(0)
+  await answer(page, 'cancelled')
+  await expect(who(page)).toHaveText(NOT_MADE)
 
-  // Another amount, then the line let go: the article's own tip. A moment
-  // later: a tap at once after a sheet goes is kept from what was under it.
+  // The line let go: the article's own tip.
   await page.waitForTimeout(600)
-  await choose(page, '$1')
-  await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
   await page.keyboard.press('Escape')
-  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(who(page)).toHaveText(WHOLE)
   await tip(page).tap()
-  const create = sheet.getByRole('button', {
+  const create = page.getByRole('dialog').getByRole('button', {
     name: 'Create a passkey and tip $1',
   })
   await create.tap()
   await expect.poll(async () => (await passkey(page)).asked).toBe(2)
-  await page.evaluate(() =>
-    (window as unknown as { passkey: Passkey }).passkey.make()
-  )
+  await answer(page, 'make')
   await expect(receipt(page).getByRole('heading')).toHaveText(
     'Sent $1 to Tomás Reyes',
     { timeout: 15_000 }
   )
   // For the article, not the line of the press before.
-  await expect(receipt(page).locator('blockquote')).toHaveText(TITLE)
+  await expect(
+    receipt(page).getByRole('button', { name: 'Share article' })
+  ).toBeVisible()
 })
 
 test('many lines chosen, one challenge asked for', async ({ page }, info) => {
@@ -265,7 +409,7 @@ test('many lines chosen, one challenge asked for', async ({ page }, info) => {
   const lines = page.locator('#read-body p')
   for (let n = 0; n < 4; n++) {
     await page.keyboard.press('Escape')
-    await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+    await expect(who(page)).toHaveText(WHOLE)
     const at = await lines.nth(1).evaluate((p) => {
       const text = document.createRange()
       text.selectNodeContents(p)
@@ -273,7 +417,7 @@ test('many lines chosen, one challenge asked for', async ({ page }, info) => {
       return { x: line.left + 60, y: line.top + line.height / 2 }
     })
     await page.touchscreen.tap(at.x, at.y)
-    await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
+    await expect(who(page)).toHaveText(LINE)
     await page.waitForTimeout(600)
   }
   expect(

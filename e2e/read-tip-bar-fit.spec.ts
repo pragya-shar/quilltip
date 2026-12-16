@@ -83,12 +83,11 @@ async function atRest(page: Page) {
 const dock = (page: Page) => page.locator('.qt-read__dock')
 const tipButton = (page: Page) => dock(page).locator('button.qt-tip__button')
 
-/** What a finger presses in the bar: each amount, the button, and the
- * smaller one beside it. Each brought to the middle of the screen as far as
+/** What a finger presses in the bar: each amount and the button. Each brought to the middle of the screen as far as
  * the page scrolls, and then measured against the screen. */
 const targets = (page: Page) =>
   dock(page)
-    .locator('.qt-tip__picks label, .qt-tip__button, .qt-tip__again')
+    .locator('.qt-tip__picks label, .qt-tip__button')
     .filter({ visible: true })
     .evaluateAll((nodes) =>
       nodes.map((node) => {
@@ -178,8 +177,8 @@ const phases: {
     name: 'being checked',
     query: '&pay=failed-unknown',
     press: true,
-    targets: ['Checking your tip $1'],
-    heard: 'Checking your tip $1',
+    targets: ['Checking this tip $1'],
+    heard: 'Checking this tip $1',
   },
   {
     name: 'offline',
@@ -213,7 +212,7 @@ const phases: {
     name: 'not confirmed',
     query: '&pay=unconfirmed',
     press: true,
-    targets: ['Open Balance', 'Tip $1 again'],
+    targets: ['Open Balance'],
     heard: 'Open Balance',
   },
 ]

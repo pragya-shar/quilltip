@@ -411,12 +411,15 @@ test('a tip on a line is sent once, keeps the line in view, and its receipt rise
   expect(accepted[0]!.cents).toBe(100)
   expect(accepted[0]!.target.passage?.text).toBe(LINES.gate)
 
-  // The line, what the writer gets by the server's rule, where the money
-  // is, and the one testnet line. Share first.
-  await expect(receipt.locator('blockquote')).toHaveText(LINES.gate)
-  await expect(receipt).toContainText('Tomás gets $0.975 (97.5%). On its way.')
-  await expect(receipt).toContainText('$17.40 left to tip')
-  await expect(receipt).toContainText('Stellar testnet. No cash value.')
+  // What goes to the writer by the server's rule, what is left, and the one
+  // testnet line. The line itself is marked above it, not said again. Share
+  // first.
+  await expect(receipt.locator('blockquote')).toHaveCount(0)
+  await expect(receipt).toContainText('97.5% goes to Tomás.')
+  await expect(receipt).toContainText('$17.40 left.')
+  await expect(receipt).toContainText(
+    'Practice money on testnet, no cash value.'
+  )
   await expect(receipt.getByRole('button')).toHaveText([
     'Share this line',
     /Follow Tomás/,
@@ -481,7 +484,7 @@ test('a tip on a line is sent once, keeps the line in view, and its receipt rise
   // steps can take less than its 400 ms, which no reader's do.
   await page.waitForTimeout(500)
   await press(page, tipButton(page))
-  await expect(receipt).toContainText(LINES.quote)
+  await expect(receipt).toContainText('$16.40 left.')
   const after = await server(page)
   expect(after.accepted.map((tip) => tip.target.passage?.text)).toEqual([
     LINES.gate,
@@ -1690,7 +1693,14 @@ test('a failed tip says nothing was charged and takes focus', async ({
     page,
     page.locator('.qt-read__dock').getByRole('button', { name: 'Keep reading' })
   )
-  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  // Today's limit holds for the next line too: the bar says it where the tip
+  // was, offers no amount and takes no press, so it is not met twice.
+  const spent = 'You have reached today’s tipping limit'
+  await expect(barButton(page)).toHaveAccessibleName(spent)
+  await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
+  await tapLine(page, 'person next to')
+  await expect(barButton(page)).toHaveAccessibleName(spent)
+  await barButton(page).click({ force: true })
   expect((await server(page)).requests).toBe(0)
 })
 
@@ -1751,8 +1761,8 @@ test('a refusal no retry can change stops the article at once: a line chosen bef
 
 /** While tipping is off, its sentence keeps its own row whether a line is
  * chosen or not: choosing and letting go change neither it nor the dock's
- * height, and the button keeps its words and takes no press. */
-async function offStaysSteady(page: Page, disabled = true) {
+ * height, and the button takes no press. */
+async function offStaysSteady(page: Page) {
   const dock = page.locator('.qt-read__dock')
   const off = dock.locator('[data-row="stopped"]')
   const height = async () => Math.round((await dock.boundingBox())!.height)
@@ -1760,10 +1770,7 @@ async function offStaysSteady(page: Page, disabled = true) {
   await tapLine(page, 'person next to')
   await expect(dock.getByRole('button', { name: /^Keep/ })).toBeVisible()
   await expect(off).toBeVisible()
-  if (disabled)
-    await expect(tipButton(page)).toHaveAttribute('aria-disabled', 'true')
-  else
-    await expect(tipButton(page)).not.toHaveAttribute('aria-disabled', 'true')
+  await expect(tipButton(page)).toHaveAttribute('aria-disabled', 'true')
   expect(await height()).toBe(before)
   await tapLine(page, 'person next to')
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveCount(0)
@@ -1787,7 +1794,7 @@ async function offStaysSteady(page: Page, disabled = true) {
   expect(cut).toBe(false)
 }
 
-test('the price pause found on load: why, on its own row; the button keeps its words and takes no press', async ({
+test('the price pause found on load: why, on its own row; the button says the pause and takes no press', async ({
   page,
 }) => {
   await open(page, '&pay=price-paused')
@@ -1802,7 +1809,7 @@ test('the price pause found on load: why, on its own row; the button keeps its w
   )
   await expect(off).not.toContainText('Nothing was sent')
   const button = tipButton(page)
-  await expect(button).toHaveAccessibleName('Tip Tomás $1')
+  await expect(button).toHaveAccessibleName('Tipping is paused')
   await expect(button).toHaveAttribute('aria-disabled', 'true')
   await expect(dock).not.toContainText('Tipping is not available now')
   await button.click({ force: true })
@@ -1821,8 +1828,8 @@ test('the price pause met only at a press: the pause, not a refusal to try again
   )
   await expect(dock.getByRole('button', { name: /^Try again/ })).toHaveCount(0)
   await expect(dock).not.toContainText('That tip did not go through')
-  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
-  await offStaysSteady(page, false)
+  await expect(tipButton(page)).toHaveAccessibleName('Tipping is paused')
+  await offStaysSteady(page)
 })
 
 test('a failure with a code of no known meaning is being checked: no Try again, no "not charged", lines still free', async ({
@@ -1831,7 +1838,7 @@ test('a failure with a code of no known meaning is being checked: no Try again, 
   await open(page, '&pay=failed-unknown')
   await press(page, tipButton(page))
   const dock = page.locator('.qt-read__dock')
-  await expect(dock).toContainText('Checking your tip')
+  await expect(dock).toContainText('Checking this tip')
   await expect(dock.getByRole('button', { name: 'In Balance' })).toBeVisible()
   await expect(dock.getByRole('button', { name: /^Try again/ })).toHaveCount(0)
   await expect(page.getByText('You were not charged.')).toHaveCount(0)
@@ -2469,7 +2476,9 @@ test('the testnet sentence is above the bar before the first tip on this device,
   await press(page, tipButton(page))
   await expect(receiptIn(page)).toBeVisible()
   // The receipt carries it, and the next load shows it again.
-  await expect(receiptIn(page)).toContainText(SENTENCE)
+  await expect(receiptIn(page)).toContainText(
+    'Practice money on testnet, no cash value.'
+  )
   await page.reload()
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
@@ -2489,11 +2498,11 @@ test('the testnet sentence is said once while the receipt is open', async ({
   await expect(receiptIn(page)).toBeVisible()
   // The receipt carries it, and the bar under it is out of sight: the
   // screen says it once.
-  await expect(receiptIn(page)).toContainText('Stellar testnet')
+  await expect(receiptIn(page)).toContainText('on testnet')
   await expect(line).toBeHidden()
-  await expect(
-    page.getByText(/Stellar testnet/).filter({ visible: true })
-  ).toHaveCount(1)
+  await expect(page.getByText(/testnet/).filter({ visible: true })).toHaveCount(
+    1
+  )
   // Let go: the bar says it again.
   await page.keyboard.press('Escape')
   await tapLine(page, 'rarely remembers')
@@ -3093,7 +3102,7 @@ test('the dock keeps its height through Sending, In Balance, the check and Sent'
   const inBalance = dock.getByRole('button', { name: 'In Balance' })
   await expect(inBalance).toBeVisible({ timeout: 6000 })
   expect(await height()).toBe(idle)
-  await expect(dock).toContainText('Checking your tip', { timeout: 6000 })
+  await expect(dock).toContainText('Checking this tip', { timeout: 6000 })
   await expect(inBalance).toBeVisible()
   expect(await height()).toBe(idle)
   await page.request.post(`/api/release?run=${run}`)

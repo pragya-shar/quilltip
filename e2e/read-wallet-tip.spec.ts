@@ -150,8 +150,7 @@ test('no wallet yet: choose one, one approval, on its way, then arrived once ver
 
   await verify(page)
   await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
-  await expect(receipt(page)).toContainText('97.5%')
-  await expect(receipt(page)).toContainText('Arrived')
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
   await expect(receipt(page)).toContainText('testnet')
   await fitsWidth(receipt(page))
   expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
@@ -180,7 +179,7 @@ test('a connected wallet: one press asks it at once, with no sheet', async ({
   await expect(sheet(page)).toHaveCount(0)
   expect(await wallet(page)).toEqual({ approvals: 1, connects: 0 })
   await verify(page)
-  await expect(receipt(page)).toContainText('Arrived')
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
   // The receipt's title has the focus, so it is read.
   await expect(receipt(page).getByRole('heading')).toBeFocused()
 })
@@ -193,7 +192,7 @@ test('with no account: the same one press, and a way to save after it', async ({
   await tap(page, action(page))
   await stands(page, 'sending')
   await verify(page)
-  await expect(receipt(page)).toContainText('Arrived')
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
   await expect(
     receipt(page).getByRole('button', { name: /Save with a passkey/ })
   ).toBeVisible()
@@ -214,7 +213,7 @@ for (const [name, width, height, size] of [
     }, size)
     await tap(page, action(page))
     await verify(page)
-    await expect(receipt(page)).toContainText('Arrived')
+    await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
     await receipt(page).evaluate((el) =>
       Promise.all(el.getAnimations().map((rise) => rise.finished))
     )
@@ -311,7 +310,7 @@ test('a reload before the check ends keeps the tip and never sends another', asy
   expect((await wallet(page)).approvals).toBe(0)
 
   await verify(page)
-  await expect(receipt(page)).toContainText('Arrived')
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
   await page.keyboard.press('Escape')
   await expect(action(page)).toHaveText('Tip $1 from wallet')
 })
@@ -333,8 +332,8 @@ test('a second tab is not held by the first tab’s open tip', async ({
 
   // The first tab still follows its own tip to its end.
   await verify(page)
-  await expect(receipt(page)).toContainText('Arrived')
-  await expect(receipt(second)).toContainText('Arrived')
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
+  await expect(receipt(second)).toContainText('97.5% goes to Tomás.')
 })
 
 test('a chosen line: inked from the press, marked once it has arrived', async ({
@@ -350,7 +349,7 @@ test('a chosen line: inked from the press, marked once it has arrived', async ({
   // Not marked while the server still checks it.
   await expect(mine(page)).toHaveCount(0)
   await verify(page)
-  await expect(receipt(page)).toContainText(LINES.pesos)
+  await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
   await expect(mine(page)).toHaveCount(1)
   await expect(page.locator('.qt-read__dock-row')).not.toHaveAttribute(
     'inert',
