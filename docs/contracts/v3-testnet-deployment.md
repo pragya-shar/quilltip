@@ -24,6 +24,13 @@ contract set has its own keys and contracts. This file contains no secrets.
 | tab      | [`CB2OJSZTDGEA2GPQ5TXXEWBVBDY4SS3XN4B46OTSNQHZNXFF4RBHTLFK`](https://stellar.expert/explorer/testnet/contract/CB2OJSZTDGEA2GPQ5TXXEWBVBDY4SS3XN4B46OTSNQHZNXFF4RBHTLFK) | `quilltip_tab.wasm`         | `2773ff1ef9c979a69f3977056da0a7339b600c620c9e1b44cdfd1ecc96cc207f` | 34807 | [`73ea45f6b798…`](https://stellar.expert/explorer/testnet/tx/73ea45f6b798da25d02367d8fc7acebf57f29dd7e99b7265c7d898b8b70d3e0d) | [`f9ded84d53d1…`](https://stellar.expert/explorer/testnet/tx/f9ded84d53d19541e944a7c142cae12ed0f021b0b8a0702830bee07117010f7d) | 5954997 |
 | nft      | [`CDOAV7GS4XEPGIN4HSNFWPRBTPPLBH7474GJUVPIRRXPDY2F3UVSNHJE`](https://stellar.expert/explorer/testnet/contract/CDOAV7GS4XEPGIN4HSNFWPRBTPPLBH7474GJUVPIRRXPDY2F3UVSNHJE) | `quilltip_article_nft.wasm` | `8dd9df14445554b81ba0e4c6dcb58594dd811860a09f8d0b2ca90f347a1bbf0e` | 31890 | [`5beec8d855cb…`](https://stellar.expert/explorer/testnet/tx/5beec8d855cb59cb433aa4c0730efb9a65970f60c7a2ace3871b357f021cd2ca) | [`ca72e3954ad5…`](https://stellar.expert/explorer/testnet/tx/ca72e3954ad554f9edc48a1d4a1f881830c7a2e7e34007678790318b511112c7) | 5954998 |
 
+The table records the first deployment. The Tab was upgraded in place on Stellar
+testnet after it: the same contract ID now runs Wasm SHA-256
+`4bad87d086677695c1454ffbf644c2de4699419b13884915ed1bc52a7f4ef28c`, read from the
+contract instance through the public testnet RPC on 2026-12-16. The Tab's hash,
+size and transactions in the table, and its read-back below, describe the code
+before that upgrade. Core and the NFT still run the code in the table.
+
 ### Keys (public)
 
 | Role     | Public key                                                 |
@@ -118,7 +125,7 @@ On 2026-11-27T16:59:55.161Z, these variables were set on the v3 Convex deploymen
 
 ### Upgrading the Tab to the grant code
 
-Upgrade in place only from the code deployed here (WASM `2773ff1e…`), which has no grant entries. Never upgrade a Tab that ran an earlier build of the grant change, which kept granted marks in temporary storage, to this code: this code reads the marks from persistent storage, so every earlier granted key would read as an ordinary key and its gift could never be tipped or withdrawn. One such Tab exists on testnet, `CBCNPKXOYCF2EBL2QPV2QYWUZ2TKDACHGK6MY7KGJNBCVTGYZTI2WQT3`, deployed to time the grant; leave it as it is.
+Upgrade in place only from the code first deployed here (WASM `2773ff1e…`), which has no grant entries. Never upgrade a Tab that ran an earlier build of the grant change, which kept granted marks in temporary storage, to this code: this code reads the marks from persistent storage, so every earlier granted key would read as an ordinary key and its gift could never be tipped or withdrawn. One such Tab exists on testnet, `CBCNPKXOYCF2EBL2QPV2QYWUZ2TKDACHGK6MY7KGJNBCVTGYZTI2WQT3`, deployed to time the grant; leave it as it is.
 
 ## Contract set v3: token allowlist and environment
 

@@ -9,7 +9,6 @@ import {
   CONVEX_ALLOWLIST_ENV,
   EXTRA_PRODUCTION_DEPLOYMENTS_ENV,
   LIVE_BACKEND_APPROVAL_ENV,
-  LIVE_WINDOW_APPROVAL_ENV,
   NETWORK_GUARD_OPT_IN_ENV,
   NetworkGuardError,
   SITE_DEPLOY_ENV,
@@ -26,41 +25,6 @@ import {
 export { NetworkGuardError }
 
 type EnvLike = Record<string, string | undefined>
-
-/**
- * Refusal for every tool except `scripts/live-window.ts` while a
- * maintenance-window approval is set. The approval opens a fixed list of
- * window operations only, never an unrelated script.
- */
-export function liveWindowApprovalRefusal(
-  env: EnvLike
-): NetworkGuardRefusal | null {
-  if (!env[LIVE_WINDOW_APPROVAL_ENV]?.trim()) return null
-  return {
-    code: 'LIVE_WINDOW_NOT_FOR_TOOL',
-    message: `${LIVE_WINDOW_APPROVAL_ENV} is set. It applies only to \`bun scripts/live-window.ts\`. Unset it for this run.`,
-  }
-}
-
-/** Run `check`, adding the window-approval refusal to any refusals it throws. */
-function withoutWindowApproval(
-  operation: string,
-  env: EnvLike,
-  check: () => NetworkGuardResult
-): NetworkGuardResult {
-  const windowRefusal = liveWindowApprovalRefusal(env)
-  let result: NetworkGuardResult
-  try {
-    result = check()
-  } catch (error) {
-    if (windowRefusal && error instanceof NetworkGuardError) {
-      throw new NetworkGuardError(operation, [...error.refusals, windowRefusal])
-    }
-    throw error
-  }
-  if (windowRefusal) throw new NetworkGuardError(operation, [windowRefusal])
-  return result
-}
 
 export function convexInputs(env: EnvLike) {
   return {
@@ -116,14 +80,12 @@ export function assertScriptTestnetOnly(
   operation: string,
   env: EnvLike = process.env
 ): NetworkGuardResult {
-  return withoutWindowApproval(operation, env, () =>
-    assertTestnetOnly({
-      operation,
-      kind: 'operational',
-      ...convexInputs(env),
-      ...stellarInputs(env),
-    })
-  )
+  return assertTestnetOnly({
+    operation,
+    kind: 'operational',
+    ...convexInputs(env),
+    ...stellarInputs(env),
+  })
 }
 
 export type ScriptStellarNetwork = ResolvedStellarNetwork & {
@@ -193,8 +155,6 @@ export function assertScriptStellarTestnetOnly(
       message: `${LIVE_BACKEND_APPROVAL_ENV} does not apply to Stellar-only tools. Unset it.`,
     })
   }
-  const windowRefusal = liveWindowApprovalRefusal(env)
-  if (windowRefusal) refusals.push(windowRefusal)
   let result: NetworkGuardResult | null = null
   try {
     result = assertTestnetOnly({
@@ -229,8 +189,8 @@ export function resolveScriptStellarOnlyNetwork(
 /**
  * Deploy-kind tools: function or schema pushes (`convex dev`), imports,
  * migrations, and env changes. Never allowed on a live backend, except the
- * site's backend with QUILLTIP_SITE_BACKEND_DEPLOY naming it; neither the
- * live backend approval nor the maintenance-window approval may be set.
+ * site's backend with QUILLTIP_SITE_BACKEND_DEPLOY naming it; the live
+ * backend approval may not be set.
  */
 export function assertScriptConvexDeployAllowed(
   operation: string,
@@ -244,22 +204,20 @@ export function assertScriptConvexDeployAllowed(
     env.CONVEX_DEPLOYMENT_TOKEN,
     env.CONVEX_SELF_HOSTED_URL,
   ]
-  return withoutWindowApproval(operation, env, () => {
-    if (!cliTargets.some((value) => value?.trim())) {
-      throw new NetworkGuardError(operation, [
-        {
-          code: 'UNKNOWN_CONVEX',
-          message:
-            'No Convex CLI target is set. Set CONVEX_DEPLOYMENT (or CONVEX_SELF_HOSTED_URL for a local backend) to an allowlisted deployment.',
-        },
-      ])
-    }
-    return assertTestnetOnly({
-      operation,
-      kind: 'deploy',
-      checkStellar: false,
-      ...convexInputs(env),
-    })
+  if (!cliTargets.some((value) => value?.trim())) {
+    throw new NetworkGuardError(operation, [
+      {
+        code: 'UNKNOWN_CONVEX',
+        message:
+          'No Convex CLI target is set. Set CONVEX_DEPLOYMENT (or CONVEX_SELF_HOSTED_URL for a local backend) to an allowlisted deployment.',
+      },
+    ])
+  }
+  return assertTestnetOnly({
+    operation,
+    kind: 'deploy',
+    checkStellar: false,
+    ...convexInputs(env),
   })
 }
 

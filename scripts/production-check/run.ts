@@ -1,0 +1,128 @@
+/**
+ * Daily check of the public production site and the testnet contracts.
+ *
+ *   bun --no-env-file scripts/production-check/run.ts
+ *
+ * Reads public data only: `GET /api/health`, the head of `main` from the
+ * checkout's `origin/main`, and ledger entries from the public Stellar
+ * testnet RPC. It needs no key and changes nothing. Exits 1 on a problem.
+ */
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { rpc, xdr } from '@stellar/stellar-sdk'
+
+import { codeEntry, instanceEntry } from '../contracts/ops-v2/ledger'
+import { healthProblems, parseMainHead, readHealth } from './health'
+import {
+  CONTRACT_NAMES,
+  CONTRACT_RECORD,
+  daysLeft,
+  instanceWasmHash,
+  parseContractIds,
+  ttlProblem,
+  type EntryTtl,
+} from './ttl'
+
+const ROOT = path.resolve(import.meta.dirname, '../..')
+const HEALTH_URL = 'https://www.quilltip.me/api/health'
+const RPC_URL = 'https://soroban-testnet.stellar.org'
+const TIMEOUT_MS = 20_000
+const ATTEMPTS = 3
+
+const pause = (attempt: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, attempt * 5_000))
+
+/** Public endpoints fail now and then; a daily alarm must not. */
+async function retry<T>(read: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await read()
+    } catch (error) {
+      if (attempt === ATTEMPTS) throw error
+      await pause(attempt)
+    }
+  }
+}
+
+async function checkHealth(): Promise<string[]> {
+  const head = parseMainHead(
+    execFileSync('git', ['log', '-1', '--format=%H %cI', 'origin/main'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    })
+  )
+  const answer = await readHealth(
+    async () => {
+      const response = await fetch(HEALTH_URL, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      })
+      const body: unknown = await response.json().catch(() => null)
+      return { status: response.status, body }
+    },
+    pause,
+    ATTEMPTS
+  )
+  const problems = healthProblems(answer.status, answer.body, head, new Date())
+  if (problems.length === 0)
+    console.log(`ok   health: production on testnet, main is ${head.commit}`)
+  return problems
+}
+
+async function checkTtls(): Promise<string[]> {
+  const ids = parseContractIds(
+    readFileSync(path.join(ROOT, CONTRACT_RECORD), 'utf8')
+  )
+  const server = new rpc.Server(RPC_URL, { timeout: TIMEOUT_MS })
+  const problems: string[] = []
+
+  const read = async (label: string, ledgerKey: string) => {
+    const answer = await retry(() =>
+      server.getLedgerEntries(xdr.LedgerKey.fromXDR(ledgerKey, 'base64'))
+    )
+    const found = answer.entries[0]
+    const ttl: EntryTtl = {
+      label,
+      liveUntilLedger: found?.liveUntilLedgerSeq,
+      latestLedger: answer.latestLedger,
+    }
+    const problem = ttlProblem(ttl)
+    if (problem) problems.push(problem)
+    else
+      console.log(
+        `ok   ${label}: ${daysLeft(ttl.liveUntilLedger!, ttl.latestLedger).toFixed(1)} days left`
+      )
+    return found
+  }
+
+  for (const name of CONTRACT_NAMES) {
+    const instance = await read(
+      `${name} instance ${ids[name]}`,
+      instanceEntry(name, ids[name]).ledgerKey
+    )
+    if (!instance) continue
+    // The instance names the code it runs now; the record can be older.
+    const hash = instanceWasmHash(instance.val.toXDR('base64'))
+    await read(`${name} code ${hash}`, codeEntry(name, hash).ledgerKey)
+  }
+  return problems
+}
+
+/** A check that cannot finish is a problem, and must not hide the other. */
+async function settle(name: string, check: () => Promise<string[]>) {
+  try {
+    return await check()
+  } catch (error) {
+    return [
+      `${name} check did not finish: ${error instanceof Error ? error.message : String(error)}`,
+    ]
+  }
+}
+
+const problems = [
+  ...(await settle('health', checkHealth)),
+  ...(await settle('contract', checkTtls)),
+]
+for (const problem of problems) console.error(`FAIL ${problem}`)
+if (problems.length > 0) process.exitCode = 1

@@ -21,6 +21,10 @@
  *    or failed tip with no event is then deleted with its tip row, and the
  *    module's spent rate-limit rows are deleted.
  *
+ * Only tips bound to the configured Core and epoch are resolved or
+ * deleted: a tip from before a Core or epoch change stays open, and its
+ * record is kept, until someone settles it.
+ *
  * Coverage uses only ledger numbers and close times the network reports,
  * never an assumed ledger time. A run that fails (RPC down, a throw) keeps
  * its position and waits 1, 2, 4, 8, 16, then 30 minutes between tries,
@@ -365,6 +369,7 @@ export const resolveStep = internalMutation({
     args
   ): Promise<{ cursor: string; done: boolean; pruned: number }> => {
     const now = Date.now()
+    const chain = readChainEnv()
     const before = args.closeTime - EXPIRY_COVERAGE_MARGIN_SECONDS
     const page = await ctx.db
       .query('chainSubmissions')
@@ -377,6 +382,14 @@ export const resolveStep = internalMutation({
       .paginate({ cursor: args.cursor, numItems: SWEEP_RESOLVE_BATCH })
     let pruned = 0
     for (const row of page.page) {
+      // The reads cover only this epoch's Core: a tip bound to another
+      // Core or epoch is never resolved or deleted here, paid or not.
+      if (
+        row.chainEpoch !== chain.chainEpoch ||
+        row.contractId !== chain.coreContractId
+      ) {
+        continue
+      }
       const covered = row.createdAt >= args.coveredSince
       if (row.status === 'PREPARED' || row.status === 'SUBMITTED') {
         await resolveWithoutTransaction(ctx, {

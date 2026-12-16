@@ -730,6 +730,9 @@ export async function prepareTips(
     tipError('UNAUTHENTICATED', 'Sign in first.')
   }
 
+  // A wallet prepare is limited per browser key only, and a caller makes
+  // its own keys. Testnet accepts that; a site-wide ceiling is required
+  // before mainnet.
   const limits = wallet
     ? [
         {

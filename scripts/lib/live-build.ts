@@ -1,10 +1,11 @@
 /**
- * The code a window run pushes, built from the approved commit itself
- * (docs/operations/payments-v2-cutover.md, "Live window approval").
+ * The Convex CLI a live read runs, built from the checkout's HEAD commit
+ * (docs/operations/chain-runbook.md, "Read-only operations on the live
+ * deployment").
  *
- * The operator's checkout is not pushed. For each run the tool:
+ * The checkout's own files are not used. For each run the tool:
  *
- * 1. Exports the approved commit into a new private folder by object id
+ * 1. Exports the commit into a new private folder by object id
  *    (`git cat-file --batch`, raw objects: no filters, no attributes, no
  *    replace refs). It hashes the commit, every tree and every file itself and
  *    refuses any object whose bytes do not match its id, so a tampered or
@@ -54,18 +55,11 @@ export const SYSTEM_BIN_DIRS: readonly string[] = [
 /** Oldest Node major the Convex CLI supports (`convex` package engines). */
 export const MIN_NODE_MAJOR = 20
 
-/** Where window builds and their package cache live. */
-export function liveWindowBuildRoot(home = os.homedir()): string {
-  return path.join(home, '.quilltip', 'live-window', 'builds')
-}
-
 function buildError(
   message: string,
   ...fields: RefusalField[]
 ): NetworkGuardError {
-  return operatorError([
-    operatorRefusal('LIVE_WINDOW_BUILD', message, ...fields),
-  ])
+  return operatorError([operatorRefusal('LIVE_READ_BUILD', message, ...fields)])
 }
 
 /**
@@ -117,7 +111,7 @@ function gitEnv(home: string): Record<string, string> {
     HOME: home,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
-    // A partial clone must not fetch missing objects during a window run.
+    // A partial clone must not fetch missing objects during a run.
     GIT_NO_LAZY_FETCH: '1',
   }
 }
@@ -133,7 +127,7 @@ export function gitObjectReader(
   const git = options.git === undefined ? systemBinary('git') : options.git
   if (!git) {
     throw buildError(
-      `git is not in ${SYSTEM_BIN_DIRS.join(', ')}. Install it there; the window does not use PATH.`
+      `git is not in ${SYSTEM_BIN_DIRS.join(', ')}. Install it there; the tool does not use PATH.`
     )
   }
   const home = options.home ?? os.tmpdir()
@@ -448,10 +442,10 @@ function nodeMajor(node: string, env: Record<string, string>): number | null {
 }
 
 // ---------------------------------------------------------------------------
-// One window build
+// One build
 // ---------------------------------------------------------------------------
 
-export type WindowBuild = {
+export type LiveBuild = {
   /** The exported commit, with node_modules installed. */
   dir: string
   tree: string
@@ -470,14 +464,15 @@ export type WindowBuild = {
 
 export type BuildOptions = {
   commit: string
-  /** Repository that holds the approved commit's objects. */
+  /** Repository that holds the commit's objects. */
   repoRoot: string
   deployKey: string
   /** The running Bun: `process.execPath` and `process.versions.bun`. */
   bun: string
   bunVersion: string | undefined
   term?: string
-  root?: string
+  /** The private folder that holds the builds and their package cache. */
+  root: string
   read?: ObjectReader
   node?: string | null
   signal?: AbortSignal
@@ -498,35 +493,33 @@ export const INSTALL_ARGS: readonly string[] = [
 ]
 
 /**
- * Exports the approved commit into a new private folder, checks it, installs
+ * Exports the commit into a new private folder, checks it, installs
  * its dependencies and returns how to run the Convex CLI there. Throws
- * NetworkGuardError (`LIVE_WINDOW_BUILD`) when any step fails; nothing is
+ * NetworkGuardError (`LIVE_READ_BUILD`) when any step fails; nothing is
  * left behind then.
  */
-export function prepareWindowBuild(
-  options: BuildOptions
-): Promise<WindowBuild> {
-  return operatorAsyncBoundary('LIVE_WINDOW_BUILD', () => buildWindow(options))
+export function prepareLiveBuild(options: BuildOptions): Promise<LiveBuild> {
+  return operatorAsyncBoundary('LIVE_READ_BUILD', () => buildCommit(options))
 }
 
-async function buildWindow(options: BuildOptions): Promise<WindowBuild> {
+async function buildCommit(options: BuildOptions): Promise<LiveBuild> {
   const log = options.log ?? operatorTerminal.log
   await checkOperatorInterrupt(options.signal)
   if (!options.bunVersion) {
-    throw buildError('Run the window tool with Bun.')
+    throw buildError('Run the tool with Bun.')
   }
-  const root = options.root ?? liveWindowBuildRoot()
+  const root = options.root
   const repoRoot = fs.realpathSync(options.repoRoot)
   const bunPath = fs.realpathSync(options.bun)
   if (!path.relative(repoRoot, bunPath).startsWith('..')) {
     throw buildError(
-      'Bun runs from inside the checkout. Run the tool with your installed Bun: bun scripts/live-window.ts.'
+      'Bun runs from inside the checkout. Run the tool with your installed Bun: bun scripts/live-read.ts.'
     )
   }
   const node = options.node === undefined ? systemBinary('node') : options.node
   if (!node) {
     throw buildError(
-      `Node is not in ${SYSTEM_BIN_DIRS.join(', ')}. Install Node ${MIN_NODE_MAJOR} or later there; the window does not use PATH.`
+      `Node is not in ${SYSTEM_BIN_DIRS.join(', ')}. Install Node ${MIN_NODE_MAJOR} or later there; the tool does not use PATH.`
     )
   }
 
@@ -552,7 +545,7 @@ async function buildWindow(options: BuildOptions): Promise<WindowBuild> {
   fs.mkdirSync(cache, { recursive: true, mode: 0o700 })
   const work = fs.mkdtempSync(path.join(root, 'run-'))
   const cleanup = () =>
-    operatorBoundary('LIVE_WINDOW_BUILD', () =>
+    operatorBoundary('LIVE_READ_BUILD', () =>
       fs.rmSync(work, { recursive: true, force: true })
     )
   try {
