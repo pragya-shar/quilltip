@@ -25,6 +25,7 @@ import {
   publicTipFields,
   registeredTotals,
   withTipper,
+  tipperKey,
 } from './lib/tipReads'
 
 /**
@@ -115,7 +116,7 @@ export const getArticleTipStats = internalQuery({
     return {
       totalTips: tips.length,
       totalAmountUsd: roundCents(totalAmountCents) / 100,
-      uniqueTippers: new Set(tips.map((tip) => tip.tipperId)).size,
+      uniqueTippers: new Set(tips.map(tipperKey)).size,
       byVersion,
       totalsBaseUnits: registeredTotals(chainArticle),
       registered: chainArticle?.status === 'REGISTERED',

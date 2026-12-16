@@ -24,6 +24,7 @@ vi.mock('@/components/read/readNext', () => ({
 vi.mock('@/components/read/tipState', () => ({
   articleTippable: async () => false,
   publicTipTerms: async () => undefined,
+  articleWalletTippable: async () => null,
 }))
 // The unit config has no CSS pipeline.
 vi.mock('@/components/read/read.css', () => ({}))

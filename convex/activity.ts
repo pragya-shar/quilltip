@@ -13,6 +13,7 @@ import { v } from 'convex/values'
 import type { Doc } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { roundCents, tabShareCents } from './lib/authorEarnings'
+import { walletTipsEnabled } from './lib/chain/tipPrepare'
 import { unpaidCents } from './lib/chain/balanceFigures'
 import { receiptArticlePublication } from './lib/publishedArticle'
 import {
@@ -290,5 +291,100 @@ export const mineOnArticle = query({
       })
     }
     return { tips, complete }
+  },
+})
+
+/** A writer's credited share of a direct tip's net, as a list entry. */
+function directEntryOf(
+  credit: Doc<'directTipCredits'>,
+  row: Doc<'tips'> | Doc<'highlightTips'>,
+  network: 'TESTNET' | 'MAINNET',
+  authorUsername: string | null
+): ActivityEntry {
+  const gross = BigInt(row.onChainGrossBaseUnits ?? row.grossBaseUnits ?? '0')
+  const net = BigInt(row.netBaseUnits ?? '0')
+  const share = BigInt(credit.shareBaseUnits)
+  // This writer's part of the tip: all of it, or their split of it.
+  const part =
+    net > BigInt(0) && share < net
+      ? Number((share * BigInt(1_000_000)) / net) / 1_000_000
+      : 1
+  const cents = roundCents(row.amountCents * part)
+  const netCents = credit.shareCents
+  return {
+    id: credit._id,
+    requestId: row.requestId ?? null,
+    role: 'writer',
+    counterparty: { name: 'A reader', username: null },
+    article: {
+      id: row.articleId,
+      title: row.articleTitle,
+      slug: row.articleSlug,
+      authorUsername,
+    },
+    passage: passagePreview(row),
+    amountCents: cents,
+    netCents,
+    paidCents: cents,
+    paidNetCents: netCents,
+    feeCents: roundCents(cents - netCents),
+    unpaidCents: 0,
+    unpaidNetCents: 0,
+    // Paid on chain in the verified transaction itself.
+    state: 'on-chain',
+    notPaidReason: null,
+    at: credit.at,
+    txHash: row.stellarTxId ?? null,
+    baseUnits: {
+      token: tokenCodeOf(network, credit.token),
+      gross: net > BigInt(0) ? ((gross * share) / net).toString() : '0',
+      net: credit.shareBaseUnits,
+    },
+  }
+}
+
+/**
+ * The signed-in writer's verified direct and batch tips of this epoch (paid
+ * straight to the writer's wallet, as from "Tip from wallet"), newest
+ * first: one entry per `directTipCredits` row, with this writer's share, so
+ * each writer of a split article sees their own part. A standard paginated
+ * source; the writer's screen merges it with `mine` by time
+ * (lib/payments/mergeWriterLists.ts). Empty while `WALLET_TIPS_ENABLED` is
+ * off, so the screen shows what `mine` alone shows.
+ */
+export const mineDirect = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const empty = { page: [], isDone: true, continueCursor: '' }
+    if (!walletTipsEnabled()) return empty
+    const me = await caller(ctx)
+    if (!me) return empty
+    const opts = {
+      ...args.paginationOpts,
+      numItems: Math.min(Math.max(1, args.paginationOpts.numItems), 50),
+    }
+    const result = await ctx.db
+      .query('directTipCredits')
+      .withIndex('by_user_epoch_at', (q) =>
+        q.eq('userId', me.userId).eq('chainEpoch', me.chain.chainEpoch)
+      )
+      .order('desc')
+      .paginate(opts)
+    const published = receiptArticlePublication(ctx)
+    const page: ActivityEntry[] = []
+    for (const credit of result.page) {
+      const row = (await ctx.db.get(credit.tipId)) as
+        | Doc<'tips'>
+        | Doc<'highlightTips'>
+        | null
+      if (!row) continue
+      const author = await ctx.db.get(row.authorId)
+      const username =
+        author?.username && (await published(row.articleId))
+          ? author.username
+          : null
+      page.push(directEntryOf(credit, row, me.chain.network, username))
+    }
+    return { ...result, page }
   },
 })

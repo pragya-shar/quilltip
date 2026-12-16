@@ -69,7 +69,7 @@ export const countPage = internalQuery({
     const testIds = args.excludeTestAccounts
       ? await loadTestAccountIds(ctx)
       : new Set<Id<'users'>>()
-    const isTest = (id: Id<'users'>) => testIds.has(id)
+    const isTest = (id: Id<'users'> | undefined) => !!id && testIds.has(id)
     const out: PageCounts = { counts: {}, tippers: [], verifiedTippers: [] }
     const add = (key: string, by = 1) => {
       out.counts[key] = (out.counts[key] ?? 0) + by
@@ -81,13 +81,14 @@ export const countPage = internalQuery({
         if (isTest(tip.tipperId) || isTest(tip.authorId)) continue
         add(`${prefix}.total`)
         add(`${prefix}.byStatus.${tip.status}`)
-        out.tippers.push(tip.tipperId)
+        // A wallet tip with no account names no tipper.
+        if (tip.tipperId) out.tippers.push(tip.tipperId)
         add(`${prefix}.byVersion.${contractVersionOf(tip)}`)
         // v1: CONFIRMED with verifiedAt. v2: CONFIRMED or MISMATCH with
         // verifiedAt, or a tab tip settled on chain (the payment happened).
         if (countsAsPaid(tip)) {
           add(`${prefix}.verified`)
-          out.verifiedTippers.push(tip.tipperId)
+          if (tip.tipperId) out.verifiedTippers.push(tip.tipperId)
         }
       }
     }

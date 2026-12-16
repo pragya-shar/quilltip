@@ -7,6 +7,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 const tipState = vi.hoisted(() => ({
   articleTippable: vi.fn<() => Promise<boolean | null>>(async () => null),
+  // Tip from wallet is off in these builds: no answer.
+  articleWalletTippable: vi.fn(async () => null),
   // The public tip terms: a $1 default (per-tip cap $10, minimum 10¢).
   publicTipTerms: vi.fn(async () => ({
     perTipCents: 1000,

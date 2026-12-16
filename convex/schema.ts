@@ -418,7 +418,9 @@ export default defineSchema({
   tips: defineTable({
     // References
     articleId: v.id('articles'),
-    tipperId: v.id('users'),
+    // Unset for a tip paid from a wallet with no Quilltip account
+    // (`chainSubmissions.payerKind`): the reader is not known.
+    tipperId: v.optional(v.id('users')),
     authorId: v.id('users'),
 
     // Denormalized data
@@ -504,7 +506,8 @@ export default defineSchema({
     // Core references
     highlightId: v.string(), // SHA256 hash stored in Stellar memo
     articleId: v.id('articles'),
-    tipperId: v.id('users'),
+    // Unset for a tip paid from a wallet with no Quilltip account.
+    tipperId: v.optional(v.id('users')),
     authorId: v.id('users'),
 
     // Denormalized data for performance

@@ -24,6 +24,7 @@ import {
   type TipVerification,
 } from './verify'
 import type { TippedEvent } from './events'
+import { applyV2TipEarnings } from '../v2Earnings'
 import {
   releaseArticleAfterFailure,
   resolveArticleSubmissionFromState,
@@ -99,8 +100,23 @@ export type PrepareTipItem =
       grossBaseUnits: string
     }
 
+/**
+ * A tip paid by a wallet that is not a signed-in user's linked wallet
+ * (`convex/walletTips.ts`): the address signs, the browser that started it
+ * holds the observer key. With a signed-in reader `userId` is also set.
+ */
+export type WalletPayer = {
+  kind: 'wallet'
+  observerKeyHash: string
+  /** The article's on-chain content version at prepare. */
+  boundContentVersion: number
+}
+
 export type PrepareTipSubmissionArgs = {
-  userId: Id<'users'>
+  /** The signed-in tipper, or null for a wallet payer with no account. */
+  userId: Id<'users'> | null
+  /** Unset: the signed-in user's verified linked wallet pays. */
+  payer?: WalletPayer
   requestId: string
   tipperAddress: string
   items: PrepareTipItem[]
@@ -174,7 +190,13 @@ export async function prepareTipSubmission(
     .withIndex('by_request', (q) => q.eq('requestId', args.requestId))
     .first()
   if (existing) {
-    if (existing.userId !== args.userId) {
+    if (
+      (existing.userId ?? null) !== args.userId ||
+      (existing.payerKind ?? null) !== (args.payer?.kind ?? null) ||
+      (args.payer &&
+        (existing.payerAddress !== args.tipperAddress ||
+          existing.observerKeyHash !== args.payer.observerKeyHash))
+    ) {
       invalid('requestId belongs to another request.')
     }
     return {
@@ -190,6 +212,10 @@ export async function prepareTipSubmission(
 
   if (args.items.length < 1 || args.items.length > MAX_BATCH_ITEMS) {
     invalid(`A submission has 1 to ${MAX_BATCH_ITEMS} tips.`)
+  }
+  if (!args.userId && !args.payer) invalid('A tip needs a payer.')
+  if (args.payer && args.items.length !== 1) {
+    invalid('A wallet tip has exactly one item.')
   }
   if (!isAccount(args.tipperAddress)) invalid('Invalid tipper address.')
   for (const item of args.items) {
@@ -217,7 +243,15 @@ export async function prepareTipSubmission(
     network: chain.network,
     chainEpoch: chain.chainEpoch,
     kind,
-    userId: args.userId,
+    ...(args.userId ? { userId: args.userId } : {}),
+    ...(args.payer
+      ? {
+          payerKind: args.payer.kind,
+          payerAddress: args.tipperAddress,
+          observerKeyHash: args.payer.observerKeyHash,
+          boundContentVersion: args.payer.boundContentVersion,
+        }
+      : {}),
     contractId: coreContractId,
     requestId: args.requestId,
     clientRefs,
@@ -417,7 +451,8 @@ async function patchRowWithOutcome(
   row: TipRow,
   outcome: StoredTipVerification,
   extra: { ledger?: number; txHash?: string; chainEventId?: string },
-  now: number
+  now: number,
+  submission: Pick<Doc<'chainSubmissions'>, 'payerKind'> | null = null
 ): Promise<void> {
   const event = outcome.event
   // CONFIRMED goes through confirmedTipPatch, which also sets verifiedAt.
@@ -448,6 +483,12 @@ async function patchRowWithOutcome(
     await ctx.db.patch(row._id as Id<'highlightTips'>, patch)
   }
   await syncTipCounts(ctx, table, row._id, now)
+  // A wallet tip paid the writer directly: its earnings are credited in the
+  // mutation that verified it, once (`earningsAppliedAt`), never as a
+  // balance claim. Other direct tips keep the periodic sync.
+  if (submission?.payerKind === 'wallet') {
+    await applyV2TipEarnings(ctx, table, row._id, now)
+  }
 }
 
 async function patchRowStatus(
@@ -518,7 +559,8 @@ export async function applyTransactionVerification(
       row,
       outcome,
       { ledger: args.ledger, txHash: args.txHash },
-      args.now
+      args.now,
+      submission
     )
   }
   await refreshSubmissionFromRows(ctx, args.submissionId, args.now, {
@@ -669,7 +711,8 @@ export async function applyStoredTippedEvent(
     found.row,
     outcome,
     { ledger: args.ledger, txHash: args.txHash, chainEventId: args.eventId },
-    args.now
+    args.now,
+    submission
   )
   if (!submission.txHash) {
     await ctx.db.patch(submission._id, { txHash: args.txHash })
@@ -737,7 +780,17 @@ export function indexerCoversMaxTime(
  */
 export async function resolveWithoutTransaction(
   ctx: MutationCtx,
-  args: { submissionId: Id<'chainSubmissions'>; now: number }
+  args: {
+    submissionId: Id<'chainSubmissions'>
+    now: number
+    /**
+     * Close time (Unix seconds) of the last ledger a direct RPC read of the
+     * record's Core events covered, with none of its client_refs found
+     * there (the wallet tip sweep). It proves expiry as the indexer's
+     * coverage does.
+     */
+    scannedThrough?: number
+  }
 ): Promise<'linked' | 'expired' | 'flagged' | 'waiting' | 'skipped'> {
   const submission = await ctx.db.get(args.submissionId)
   if (!submission) return 'skipped'
@@ -782,7 +835,12 @@ export async function resolveWithoutTransaction(
     .query('chainCursor')
     .withIndex('by_network', (q) => q.eq('network', submission.network))
     .first()
-  if (indexerCoversMaxTime(cursor, submission.maxTime)) {
+  if (
+    indexerCoversMaxTime(cursor, submission.maxTime) ||
+    (args.scannedThrough !== undefined &&
+      args.scannedThrough >=
+        submission.maxTime + EXPIRY_COVERAGE_MARGIN_SECONDS)
+  ) {
     const rows = await loadTipRows(ctx, submission)
     for (const { table, row } of rows) {
       if (row.status !== 'PREPARED' && row.status !== 'SUBMITTED') continue

@@ -341,7 +341,9 @@ export async function recount(w: World, tips: TipSpec[]) {
                   ?.paidOnChain ?? 0
               )
             : 0,
-          tipperKnown: (await ctx.db.get(row.tipperId)) !== null,
+          tipperKnown: row.tipperId
+            ? (await ctx.db.get(row.tipperId)) !== null
+            : false,
         }
       })
     )

@@ -30,4 +30,18 @@ export const suites: readonly FixtureSuite[] = [
     env: {},
     serverEnv: { READ_FIXTURE_PORT: '4222', READ_FIXTURE_FIRST_TIP: '1' },
   },
+  {
+    // The article built with Tip from wallet on: one press, one wallet
+    // approval, Sending until the server verifies it, then Sent; a declined
+    // approval that sends nothing; the tip kept across a reload. An emulated
+    // wallet and server, at 390 and 320 with touch. It runs in the surfaces
+    // shard.
+    name: 'read-wallet-tip',
+    server: 'e2e/fixtures/read/server.mjs',
+    port: 4223,
+    spec: 'e2e/read-wallet-tip.spec.ts',
+    config: 'e2e/fixtures/read/wallet-tip.config.ts',
+    env: {},
+    serverEnv: { READ_FIXTURE_PORT: '4223', READ_FIXTURE_WALLET_TIP: '1' },
+  },
 ]
