@@ -49,7 +49,6 @@ const draw = (state: TipControlPhase) =>
         onTip: () => {
           pressed++
         },
-        onNotNow: () => {},
         recipient: 'Jo Bell',
       })
     )

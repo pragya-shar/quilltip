@@ -57,7 +57,7 @@ const render = (state: TipControlPhase) =>
         onTip: () => {
           sent++
         },
-        onOpenBalance: () => {
+        onShowBalance: () => {
           balanceOpened++
         },
         recipient: 'Jo Bell',

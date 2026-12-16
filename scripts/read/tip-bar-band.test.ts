@@ -170,15 +170,6 @@ const pressLine = () => {
 describe('the band under the pressed line', () => {
   it('one hold for the whole wait, flooded once on Sent', () => {
     pressLine()
-    // Held a moment, then sending: the phase changes under the one hold.
-    render({
-      live: live(
-        controller({
-          target: lineTarget(LINE),
-          state: { phase: 'holding', amount: money(100) } as never,
-        })
-      ),
-    })
     render({ live: live(sending()) })
     // The bar draws again while it sends: still the one hold.
     render({ live: live(sending()) })
@@ -202,7 +193,6 @@ describe('the band under the pressed line', () => {
       'refused',
       { phase: 'failed', code: 'TAB_DAILY_LIMIT', amount: money(100) },
     ],
-    ['not known', { phase: 'failed', code: 'UNCONFIRMED', amount: money(100) }],
     ['idle again', { phase: 'idle' }],
   ] as const)
     it(`${name}: released, never flooded`, () => {
@@ -218,6 +208,60 @@ describe('the band under the pressed line', () => {
       expect(holds[0]!.release).toHaveBeenCalled()
       expect(holds[0]!.flood).not.toHaveBeenCalled()
     })
+
+  it('not known yet: the ink stays, neither flooded nor lifted', () => {
+    pressLine()
+    render({ live: live(sending()) })
+    render({
+      live: live(
+        controller({
+          target: lineTarget(LINE),
+          state: { phase: 'failed', code: 'UNCONFIRMED', amount: money(100) },
+        })
+      ),
+    })
+    act(() => vi.advanceTimersByTime(500))
+    expect(holds).toHaveLength(1)
+    expect(holds[0]!.release).not.toHaveBeenCalled()
+    expect(holds[0]!.flood).not.toHaveBeenCalled()
+  })
+
+  it('the ink answers the finger, before the press is made; a press that sends takes it over', () => {
+    const ready = controller({ target: lineTarget(LINE) })
+    render({ live: live(ready), passage: LINE })
+    const down = () =>
+      act(
+        () =>
+          void button().dispatchEvent(
+            new PointerEvent('pointerdown', { bubbles: true, button: 0 })
+          )
+      )
+    const up = () =>
+      act(() => void window.dispatchEvent(new PointerEvent('pointerup')))
+    down()
+    expect(holds).toHaveLength(1)
+    up()
+    press()
+    render({ live: live(sending()) })
+    act(() => vi.advanceTimersByTime(1000))
+    expect(holds).toHaveLength(1)
+    expect(holds[0]!.release).not.toHaveBeenCalled()
+  })
+
+  it('a finger that slides off: the ink lifts and nothing is sent', () => {
+    const ready = controller({ target: lineTarget(LINE) })
+    render({ live: live(ready), passage: LINE })
+    act(
+      () =>
+        void button().dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, button: 0 })
+        )
+    )
+    act(() => void window.dispatchEvent(new PointerEvent('pointerup')))
+    act(() => vi.advanceTimersByTime(1000))
+    expect(holds[0]!.release).toHaveBeenCalledTimes(1)
+    expect(ready.tip).not.toHaveBeenCalled()
+  })
 
   it('signed out while it sends: released', () => {
     pressLine()

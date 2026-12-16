@@ -162,7 +162,9 @@ describe('rule 1: one press, one tip, for what the button shows', () => {
       state: { phase: 'sending', requestId: 'r1', amount: money(100) },
     })
     render({ live: live(tip) })
-    expect(button().tagName).toBe('DIV')
+    // The same button, busy: focus stays on it, and it takes no press.
+    expect(button().getAttribute('aria-disabled')).toBe('true')
+    expect(button().getAttribute('aria-busy')).toBe('true')
     press()
     expect(tip.tip).not.toHaveBeenCalled()
   })

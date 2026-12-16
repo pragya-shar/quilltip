@@ -122,7 +122,6 @@ describe("the stylesheet's rules for the dock's line", () => {
     )
     expect(unseen.map((rule) => rule.selector)).toEqual([
       '.qt-read__testnet-first[data-unseen]',
-      ':root:has(.qt-receipt) .qt-read__testnet-first',
       ':root:has(dialog[open] .qt-newcomer__fine) .qt-read__testnet-first',
     ])
   })

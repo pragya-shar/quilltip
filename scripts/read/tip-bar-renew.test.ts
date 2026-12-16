@@ -20,14 +20,20 @@ vi.mock('next/navigation', () => ({
     back() {},
   }),
 }))
+vi.mock('convex/react', () => ({
+  useMutation: () => vi.fn(),
+  useConvex: () => ({ query: vi.fn(async () => null) }),
+  useQuery_experimental: () => ({ status: 'pending' }),
+}))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
 vi.mock('@/components/read/firstTipNote.css', () => ({}))
+vi.mock('@/components/read/dockReceipt.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {
     Dock: ({ children }: { children: unknown }) =>
-      createElement('div', { 'data-dock': '' }, children as never),
+      createElement('div', { className: 'qt-dock' }, children as never),
   }
 })
 vi.mock('@/shell/balance', () => ({
@@ -1093,7 +1099,9 @@ describe('the reader who pressed, and the words at the end', () => {
       }),
     })
     await flush()
-    const sent = said()
+    await flush()
+    // Said by its receipt's title, which takes focus.
+    const sent = document.activeElement?.textContent
     render({ live: withSent({ phase: 'idle' }) })
     await flush()
     expect({
@@ -1105,8 +1113,8 @@ describe('the reader who pressed, and the words at the end', () => {
     }).toEqual({
       before: MISSED,
       sending: '',
-      sent: 'Sent $1.00. You tipped Tomás.',
-      after: '',
+      sent: 'Sent $1 to Tomás Reyes',
+      after: 'Your practice money is ready to tip on this phone.',
       tips: 1,
     })
   })

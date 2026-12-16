@@ -11,6 +11,10 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
+// The receipt's code never comes here: the bar says it itself.
+vi.mock('@/components/read/receiptLoader', () => ({
+  loadReceipt: () => new Promise(() => {}),
+}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {
@@ -280,7 +284,7 @@ describe('the Keep row and the held line', () => {
     render({ live: live(tip), passage: L1 })
     expect(
       [...host.querySelectorAll('button')].some((b) =>
-        /Keep/.test(b.textContent ?? '')
+        /Keep/.test(b.getAttribute('aria-label') ?? '')
       )
     ).toBe(true)
   })
@@ -297,6 +301,8 @@ describe('the Keep row and the held line', () => {
 })
 
 describe('Sent is said', () => {
+  /** The receipt's title says it first, when it comes. */
+  const wait = () => act(() => vi.advanceTimersByTime(600))
   it('once, in the status region, with the amount and the writer', () => {
     render({
       live: live(
@@ -305,6 +311,7 @@ describe('Sent is said', () => {
         })
       ),
     })
+    wait()
     const said = host.querySelector('.qt-read__said')!
     expect(said.getAttribute('role')).toBe('status')
     expect(said.textContent).toBe('Sent $1. You tipped Tomás.')
@@ -330,8 +337,11 @@ describe('Sent is said', () => {
         })
       ),
     })
+    wait()
     expect(said()).toBe('Sent $1. You tipped Tomás.')
     render({ live: live(controller({ target: forArticle })) })
+    // Its receipt goes with the next line chosen.
+    render({ passage: L1 })
     expect(said()).toBe('Nothing was sent. Tap to tip again.')
   })
 
@@ -353,6 +363,7 @@ describe('Sent is said', () => {
           })
         ),
       })
+      wait()
       expect(host.querySelector('.qt-read__said')!.textContent).toBe(
         `Sent ${words}. You tipped Tomás.`
       )
@@ -367,11 +378,13 @@ describe('Sent is said', () => {
       )
     const said = () => host.querySelector('.qt-read__said')!.textContent
     render({ live: sentAs('r1') })
+    wait()
     expect(said()).toBe('Sent $1. You tipped Tomás.')
-    // Sent gives way to the idle bar: its words go.
     render({ live: live(controller()) })
-    expect(said()).toBe('')
     render({ live: sentAs('r2') })
+    // The first tip's words go with its receipt, so the region changes.
+    expect(said()).toBe('')
+    wait()
     expect(said()).toBe('Sent $1. You tipped Tomás.')
   })
 })

@@ -12,6 +12,10 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
+// The receipt's code never comes here: the bar says it itself.
+vi.mock('@/components/read/receiptLoader', () => ({
+  loadReceipt: () => new Promise(() => {}),
+}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {
@@ -165,7 +169,7 @@ const articleState = (state: TipController['state']) =>
     })
   )
 
-const SHORT = 'Tips on this article are not working right now.'
+const SHORT = 'Tips on this article are not working.'
 const FINAL = {
   phase: 'failed',
   code: 'STOPPED_wrong_tab',
@@ -253,12 +257,14 @@ describe('a refusal no retry can change', () => {
     expect(idle.tip).not.toHaveBeenCalled()
   })
 
-  it('an ordinary refusal does not stop tipping: Not now, then the button tips', () => {
+  it('an ordinary refusal does not stop tipping: Try again sends the same tip', () => {
     const failed = controller({ target: lineTarget(LINE), state: ORDINARY })
     render({ chosen: LINE, live: live(failed) })
     act(() => vi.advanceTimersByTime(600))
-    act(() => button('Not now')!.click())
-    expect(failed.reset).toHaveBeenCalledTimes(1)
+    expect(button('Not now')).toBeUndefined()
+    expect(tipButton().textContent).toContain('Try again')
+    act(() => tipButton().click())
+    expect(failed.tip).toHaveBeenCalledTimes(1)
     const idle = controller({ target: lineTarget(LINE) })
     render({ live: live(idle) })
     expect(stoppedLine()).toBeNull()
@@ -579,6 +585,7 @@ describe('a pause that comes after this view sent a tip', () => {
       state: { phase: 'sent', requestId: 'r1', amount: money(100) } as never,
     })
     render({ chosen: LINE, live: live(sent) })
+    act(() => vi.advanceTimersByTime(600))
     expect(host.querySelector('.qt-read__said')!.textContent).toContain(
       'Sent $1'
     )
