@@ -408,6 +408,7 @@
    * key) needs no scroll, as in the header above: it is in view already.
    * Without this the page's scroll-padding-bottom would move the text under
    * it. The tip bar only: a menu in another dock scrolls to its own end. */
+  :root[data-docked] .qt-dock:not([data-in-flow]) .qt-tip *,
   :root[data-docked] .qt-read__dock:not([data-in-flow]) * {
     scroll-margin-block-end: calc(
       -1 *
