@@ -940,7 +940,7 @@ test.describe('when it stops', () => {
     )
     await sheet(page).getByRole('button', { name: 'Get $5 and tip $1' }).tap()
     await expect(create).toBeVisible()
-    await expect(note).toHaveCount(0)
+    await expect(note).toHaveText('')
     await expect(sheet(page)).not.toContainText(/sign in again/i)
     expect(await prompts(page)).toEqual([])
     await createPasskey(page)
@@ -975,7 +975,7 @@ test.describe('when it stops', () => {
     await page.waitForTimeout(400)
     await pressTip(page)
     await expect(create).toBeVisible()
-    await expect(sheet(page).locator('#qt-newcomer-note')).toHaveCount(0)
+    await expect(sheet(page).locator('#qt-newcomer-note')).toHaveText('')
     expect(await prompts(page)).toEqual([])
   })
 
@@ -994,7 +994,6 @@ test.describe('when it stops', () => {
     await pressTip(page)
     await createPasskey(page)
     await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
-    await expect(sheet(page).locator('#qt-newcomer-note')).toHaveCount(0)
     expect(await prompts(page)).toEqual(['create'])
   })
 

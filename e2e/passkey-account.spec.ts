@@ -761,10 +761,10 @@ test.describe('a token the server rejected, stored with no refresh token', () =>
     const { sheet, primary } = await signedOutPublish(page, 'Kept', handle)
     // Stored now, as the auth library keeps one it could not replace: the
     // page reads signed out, and the token is still there at the press.
-    await page.evaluate(
-      ([key, token]) => localStorage.setItem(key, token),
-      [tokenKeyHere(), REJECTED_TOKEN]
-    )
+    await page.evaluate(([key, token]) => localStorage.setItem(key, token), [
+      tokenKeyHere(),
+      REJECTED_TOKEN,
+    ] as const)
     await primary.click()
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
       timeout: 20_000,
@@ -785,10 +785,10 @@ test.describe('a token the server rejected, stored with no refresh token', () =>
     test.setTimeout(60_000)
     const account = await newPasswordAccount()
     await page.goto(onLocalhost('/robots.txt'))
-    await page.evaluate(
-      ([key, token]) => localStorage.setItem(key, token),
-      [tokenKeyHere(), REJECTED_TOKEN]
-    )
+    await page.evaluate(([key, token]) => localStorage.setItem(key, token), [
+      tokenKeyHere(),
+      REJECTED_TOKEN,
+    ] as const)
     await page.goto(onLocalhost('/signin?returnTo=%2Fwrite'))
     await expect
       .poll(
