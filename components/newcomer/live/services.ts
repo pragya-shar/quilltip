@@ -135,6 +135,23 @@ const WAITING = new Set([
   'PRACTICE_INDEX_WAITING',
 ])
 
+/** How long an ask that is still waiting watches for its grant once the
+ * account is open, before the flow asks again. */
+const GRANT_SEEN_MS = 2_500
+
+/** What `balance.session` says of a grant, as far as a waiting ask reads it. */
+type GrantSeen =
+  | {
+      devices?: {
+        publicKey: string | null
+        granted: boolean
+        revoked: boolean
+      }[]
+      practice?: { grantWaiting: boolean }
+    }
+  | null
+  | undefined
+
 /** The run a press made: its result, kept for the account step. */
 type Made = { result: PasskeyResult; flow: PasskeyFlow }
 
@@ -236,29 +253,63 @@ export function liveServices(): NewcomerServices {
       readerAddress: scope.contractId,
     }
   }
-  /** Waits until the account's stage changes from `from`, or `ms`. */
-  const stageChange = async (from: string | null, ms: number) => {
+  /**
+   * Waits for a sent grant to show, as the server pushes it: the account's
+   * key `key` granted in the reader's balance (`granted`), which holds only
+   * once the account is deployed and the grant is indexed, so the next tip
+   * can use it. Otherwise the account's stage: at once when the account does
+   * not open, `GRANT_SEEN_MS` after it opens, or at `ms`.
+   */
+  const grantShows = async (
+    key: string,
+    from: string | null,
+    ms: number
+  ): Promise<{ granted: boolean; stage: string | null }> => {
     const { convex } = await deps()
-    return new Promise<string | null>((resolve) => {
-      const watch = convex.watchQuery(api.passkeys.myPasskey, {})
-      let stop = () => {}
-      const timer = setTimeout(() => {
-        stop()
-        resolve(from)
-      }, ms)
-      stop = watch.onUpdate(() => {
-        // An errored query throws here: no change seen; the timer ends it.
+    return new Promise((resolve) => {
+      const balance = convex.watchQuery(api.balance.session, {})
+      const passkey = convex.watchQuery(api.passkeys.myPasskey, {})
+      const stops: (() => void)[] = []
+      let stage = from
+      let timer: ReturnType<typeof setTimeout>
+      const end = (granted: boolean) => {
+        clearTimeout(timer)
+        stops.forEach((stop) => stop())
+        resolve({ granted, stage })
+      }
+      timer = setTimeout(() => end(false), ms)
+      const look = () => {
+        // An errored query throws here: nothing seen; the timer ends it.
+        try {
+          const session = balance.localQueryResult() as GrantSeen
+          // No longer waiting: the grant is confirmed, its cents are
+          // recorded and its event is indexed.
+          if (
+            session?.practice?.grantWaiting === false &&
+            session.devices?.some(
+              (d) =>
+                d.granted && !d.revoked && d.publicKey?.toLowerCase() === key
+            )
+          )
+            return end(true)
+        } catch {
+          // As above.
+        }
         let now: string | null
         try {
-          now = (watch.localQueryResult() as MyPasskey)?.account?.stage ?? null
+          now =
+            (passkey.localQueryResult() as MyPasskey)?.account?.stage ?? stage
         } catch {
           return
         }
-        if (now === from) return
+        if (now === stage) return
+        stage = now
+        if (stage !== 'ready') return end(false)
         clearTimeout(timer)
-        stop()
-        resolve(now)
-      })
+        timer = setTimeout(() => end(false), GRANT_SEEN_MS)
+      }
+      stops.push(balance.onUpdate(look), passkey.onUpdate(look))
+      look()
     })
   }
 
@@ -763,13 +814,21 @@ export function liveServices(): NewcomerServices {
           const code = codeOf(error)
           if (code && WAITING.has(code)) {
             // The grant may still land: the setup is kept for the next
-            // ask. While the account is still setting up, the next ask
-            // waits for its stage to change, or a bound; once it is
-            // ready, the flow paces the asks (the server answers the
-            // same grant again).
+            // ask. While the account is still setting up, the server sends
+            // the grant by itself and pushes what came of it, so this ask
+            // watches for that; not seen, or with the account ready, the
+            // flow paces the asks (the server answers the same grant again).
             const from = (await myPasskey())?.account?.stage ?? null
-            const stage =
-              from === 'setting-up' ? await stageChange(from, 30_000) : from
+            const { granted, stage } =
+              from === 'setting-up'
+                ? await grantShows(key, from, 30_000)
+                : { granted: false, stage: from }
+            if (granted && mine()) {
+              // Granted: the setup ends when the key is bound here.
+              setup?.leave()
+              done()
+              return { ok: true }
+            }
             return stage && stage !== 'ready'
               ? { ok: 'pending', account: 'not-open' }
               : { ok: 'pending' }

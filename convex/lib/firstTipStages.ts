@@ -1,0 +1,25 @@
+/**
+ * Where a first tip's time goes on the server: one log line per step, a fixed
+ * code and the time, so an operator (and the local timing run) can read how
+ * long each step took. A line never carries an id, an address, an amount or a
+ * hash.
+ */
+import type { SendStage } from './sponsor/run'
+
+export const STAGE_LOG_CODE = 'FIRST_TIP_STAGE'
+
+export type FirstTipStage =
+  | 'deploy_start'
+  | `deploy_${SendStage}`
+  | 'deploy_recorded'
+  | 'grant_asked'
+  | 'grant_reserved'
+  | 'grant_send_start'
+  | 'grant_checked'
+  | `grant_${SendStage}`
+  | 'grant_recorded'
+  | 'grant_indexed'
+
+export function noteStage(stage: FirstTipStage): void {
+  console.log(JSON.stringify({ code: STAGE_LOG_CODE, stage, at: Date.now() }))
+}

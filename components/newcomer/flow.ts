@@ -311,10 +311,16 @@ export function createFlow(deps: Deps) {
     return endedTip === tipId()
   }
 
-  /** The bar: the tip is taken, the account is opening. */
-  const barOpening = (detail: string = words.opening) => {
+  /** What the bar says under the tip of the run named, once it waits. */
+  let said: { id: string; detail: string } | null = null
+  /** The bar: the tip is taken, the account is opening. Its words go
+   * forward only: past "Still sending" they never say "Opening" again. */
+  const barOpening = (wanted: string = words.opening) => {
     if (!intent || barEnded()) return
     barWaiting = true
+    const detail =
+      said?.id === tipId() && said.detail === words.slow ? words.slow : wanted
+    said = { id: tipId(), detail }
     firstTipWriter.set({
       phase: 'opening',
       id: tipId(),
@@ -386,7 +392,7 @@ export function createFlow(deps: Deps) {
     barWaiting = false
     if (!intent || barEnded()) return
     mark('qt:first-tip:ready')
-    // One wait, one set of words: "Opening your account" stays under
+    // One wait, one set of words: what the bar said last stays under
     // "Sending $1" through the bar's own sending, until Sent.
     firstTipWriter.set({
       phase: 'ready',
@@ -394,7 +400,7 @@ export function createFlow(deps: Deps) {
       articleId: intent.articleId,
       passage: intent.passage,
       amount: intent.amount,
-      detail: words.opening,
+      detail: said?.id === tipId() ? said.detail : words.opening,
       // A signed-in start's account is the session's own.
       // The user the account opened as, or the signed-in reader who
       // pressed: never whoever this page's session is by then.
@@ -722,6 +728,7 @@ export function createFlow(deps: Deps) {
     try {
       const opened = await openTheAccount()
       if (id !== runId) return
+      mark('qt:first-tip:account')
       // Signed in here, by this flow's own passkey step or sign-in: a reload
       // from now speaks only to this run's own reader (never to a session
       // another tab made), and knows the account's passkey.
@@ -784,6 +791,7 @@ export function createFlow(deps: Deps) {
       }
       // A key that script can read is not offered for the gift.
       if (key.extractable) throw new NewcomerError('failed', 'device')
+      mark('qt:first-tip:key')
       // No answer is not a refusal: the grant may have landed. It is asked
       // again with the same key (the server answers the same grant).
       // What the server last said of the account, kept over an ask that had
