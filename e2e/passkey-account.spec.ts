@@ -779,7 +779,7 @@ test.describe('a token the server rejected, stored with no refresh token', () =>
     expect(await tokenOf(page)).not.toBe(REJECTED_TOKEN)
   })
 
-  test('goes once the page reads signed out, and an email sign-in goes on', async ({
+  test('goes once the page reads signed out: the next load signs in by email', async ({
     page,
   }) => {
     test.setTimeout(60_000)
@@ -796,6 +796,8 @@ test.describe('a token the server rejected, stored with no refresh token', () =>
         { timeout: 15_000 }
       )
       .toBeNull()
+    // The next load starts clean: nothing stored holds it signed out.
+    await page.goto(onLocalhost('/signin?returnTo=%2Fwrite'))
     await page.getByLabel('Email').fill(account.email)
     await page.getByLabel('Password', { exact: true }).fill(account.password)
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()
