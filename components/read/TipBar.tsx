@@ -455,6 +455,8 @@ export function TipBar({
     offer?.amount ||
     (tip.ready ? null : firstPaint.offer?.amount) ||
     null
+  /** That amount as the button states it; none, and it states none. */
+  const shownCold = coldAmount && short(coldAmount)
 
   // While a tip is taken, held, queued, sending or checked by the money
   // layer (its answer is late; the check ends as sent, found or refused),
@@ -796,7 +798,8 @@ export function TipBar({
     if (
       FIRST_TIP &&
       kind === 'tip' &&
-      // Only once what it agrees to is on screen.
+      // Only once its amount and what it agrees to are on screen.
+      shownCold &&
       document.getElementById(coldId) &&
       newcomer?.now(asked, passage, opener)
     )
@@ -953,7 +956,6 @@ export function TipBar({
     </p>
   )
   const label = passage ? 'Tip this line' : `Tip ${article.writer.firstName}`
-  const shownCold = coldAmount && short(coldAmount)
   // What a chosen line's press agrees to, and the way in for a reader who
   // has an account.
   const coldNote =
