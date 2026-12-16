@@ -1,5 +1,7 @@
 /** Checks the answer of the site's public `GET /api/health`. */
 
+import { SITE_CONVEX_DEPLOYMENT } from '../../convex/lib/networkGuard'
+
 /** Time a production build may take after a commit lands on `main`. */
 export const DEPLOY_GRACE_MS = 30 * 60 * 1000
 
@@ -21,6 +23,7 @@ export function healthProblems(
     ['status', 'ok'],
     ['environment', 'production'],
     ['network', 'TESTNET'],
+    ['backendDeployment', SITE_CONVEX_DEPLOYMENT],
   ] as const) {
     if (report[field] !== expected)
       problems.push(
@@ -51,4 +54,28 @@ export function parseMainHead(line: string): MainHead {
   if (!/^[0-9a-f]{40}$/.test(commit) || Number.isNaN(committedAt.getTime()))
     throw new Error('Could not read the head commit of main.')
   return { commit, committedAt }
+}
+
+export type HealthAnswer = { status: number; body: unknown }
+
+/**
+ * Reads the health answer, and reads it again after a 5xx or a failed
+ * request: one short backend failure must not raise the alarm. Returns the
+ * last 5xx answer when every try gets one.
+ */
+export async function readHealth(
+  read: () => Promise<HealthAnswer>,
+  wait: (attempt: number) => Promise<void>,
+  attempts = 3
+): Promise<HealthAnswer> {
+  for (let attempt = 1; ; attempt++) {
+    const last = attempt === attempts
+    try {
+      const answer = await read()
+      if (answer.status < 500 || last) return answer
+    } catch (error) {
+      if (last) throw error
+    }
+    await wait(attempt)
+  }
 }

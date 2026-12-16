@@ -4,7 +4,12 @@ import { describe, expect, it } from 'vitest'
 
 import { LEDGERS_PER_DAY } from '../contracts/ops-v2/common'
 import { codeEntryXdr, instanceEntryXdr } from '../contracts/token-tab/fixtures'
-import { DEPLOY_GRACE_MS, healthProblems, parseMainHead } from './health'
+import {
+  DEPLOY_GRACE_MS,
+  healthProblems,
+  parseMainHead,
+  readHealth,
+} from './health'
 import {
   CONTRACT_RECORD,
   instanceWasmHash,
@@ -23,6 +28,7 @@ const healthy = {
   commit: HEAD,
   environment: 'production',
   network: 'TESTNET',
+  backendDeployment: 'tacit-salmon-216',
 }
 
 describe('healthProblems', () => {
@@ -44,6 +50,8 @@ describe('healthProblems', () => {
     ['network', 'PUBLIC'],
     ['status', 'degraded'],
     ['network', undefined],
+    ['backendDeployment', 'upbeat-mockingbird-579'],
+    ['backendDeployment', undefined],
   ])('refuses %s %s, also during the grace period', (field, value) => {
     const body = { ...healthy, [field]: value }
     const problems = healthProblems(200, body, head, after(0))
@@ -60,6 +68,43 @@ describe('healthProblems', () => {
   it('reports a missing commit', () => {
     const { commit: _commit, ...body } = healthy
     expect(healthProblems(200, body, head, after(1e9))[0]).toContain('missing')
+  })
+})
+
+describe('readHealth', () => {
+  const ok = { status: 200, body: healthy }
+  const down = { status: 503, body: { ...healthy, status: 'degraded' } }
+  async function run(steps: (typeof ok | Error)[]) {
+    const waits: number[] = []
+    let reads = 0
+    const answer = await readHealth(
+      async () => {
+        const step = steps[reads++]!
+        if (step instanceof Error) throw step
+        return step
+      },
+      async (attempt) => void waits.push(attempt)
+    )
+    return { answer, reads, waits }
+  }
+
+  it('reads again after a 5xx or a failed request', async () => {
+    expect(await run([ok])).toEqual({ answer: ok, reads: 1, waits: [] })
+    expect(await run([down, new Error('reset'), ok])).toEqual({
+      answer: ok,
+      reads: 3,
+      waits: [1, 2],
+    })
+  })
+
+  it('returns the last 5xx, or throws the last error', async () => {
+    expect((await run([down, down, down])).answer).toEqual(down)
+    await expect(run([down, down, new Error('reset')])).rejects.toThrow('reset')
+  })
+
+  it('does not read again after another status', async () => {
+    const missing = { status: 404, body: null as never }
+    expect((await run([missing])).reads).toBe(1)
   })
 })
 
@@ -125,7 +170,7 @@ describe('ttlProblem', () => {
 
   it('accepts only more than the limit', () => {
     expect(ttlProblem(entry(limit + 1))).toBeNull()
-    expect(ttlProblem(entry(limit))).toContain('expires in 30.0 days')
+    expect(ttlProblem(entry(limit))).toContain('expires in 21.0 days')
   })
 
   it('reports expired, missing and unreadable entries', () => {

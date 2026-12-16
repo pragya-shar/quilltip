@@ -38,10 +38,11 @@ otherwise. Use it to confirm which commit a deployment serves.
 day and on demand from `main`. It reads public data only and needs no secret.
 It fails when:
 
-- `GET /api/health` is not production on testnet, or does not name the head of
-  `main` 30 minutes or more after that commit; or
-- the instance or code entry of the Core, Tab or NFT contract expires within 30
-  days. The contract ids come from the
+- `GET /api/health` is not production on testnet with the backend
+  `tacit-salmon-216`, or does not name the head of `main` more than 30 minutes
+  after that commit; or
+- the instance or code entry of the Core, Tab or NFT contract expires within 21
+  days. The routine extension acts below 30 days, so it comes first. The contract ids come from the
   [deployment record](contracts/v3-testnet-deployment.md), so update that record
   when the site moves to another contract.
 

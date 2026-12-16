@@ -3,8 +3,12 @@ import { xdr } from '@stellar/stellar-sdk'
 
 import { LEDGERS_PER_DAY } from '../contracts/ops-v2/common'
 
-/** Fail while there is still time to extend an entry. */
-export const MIN_TTL_DAYS = 30
+/**
+ * Fail while there is still time to extend an entry. This is below the 30
+ * days at which contracts:extend-v2 extends one, so a routine extension
+ * comes before the check fails.
+ */
+export const MIN_TTL_DAYS = 21
 
 /** The public record of the contract set that the site uses. */
 export const CONTRACT_RECORD = 'docs/contracts/v3-testnet-deployment.md'

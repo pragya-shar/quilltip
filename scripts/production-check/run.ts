@@ -13,7 +13,7 @@ import path from 'node:path'
 import { rpc, xdr } from '@stellar/stellar-sdk'
 
 import { codeEntry, instanceEntry } from '../contracts/ops-v2/ledger'
-import { healthProblems, parseMainHead } from './health'
+import { healthProblems, parseMainHead, readHealth } from './health'
 import {
   CONTRACT_NAMES,
   CONTRACT_RECORD,
@@ -30,6 +30,9 @@ const RPC_URL = 'https://soroban-testnet.stellar.org'
 const TIMEOUT_MS = 20_000
 const ATTEMPTS = 3
 
+const pause = (attempt: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, attempt * 5_000))
+
 /** Public endpoints fail now and then; a daily alarm must not. */
 async function retry<T>(read: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
@@ -37,7 +40,7 @@ async function retry<T>(read: () => Promise<T>): Promise<T> {
       return await read()
     } catch (error) {
       if (attempt === ATTEMPTS) throw error
-      await new Promise((resolve) => setTimeout(resolve, attempt * 5_000))
+      await pause(attempt)
     }
   }
 }
@@ -49,16 +52,18 @@ async function checkHealth(): Promise<string[]> {
       encoding: 'utf8',
     })
   )
-  const answer = await retry(async () => {
-    const response = await fetch(HEALTH_URL, {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    })
-    const body: unknown = await response.json().catch(() => null)
-    if (response.status >= 500 && body === null)
-      throw new Error(`health answered HTTP ${response.status}`)
-    return { status: response.status, body }
-  })
+  const answer = await readHealth(
+    async () => {
+      const response = await fetch(HEALTH_URL, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      })
+      const body: unknown = await response.json().catch(() => null)
+      return { status: response.status, body }
+    },
+    pause,
+    ATTEMPTS
+  )
   const problems = healthProblems(answer.status, answer.body, head, new Date())
   if (problems.length === 0)
     console.log(`ok   health: production on testnet, main is ${head.commit}`)
