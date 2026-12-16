@@ -48,6 +48,9 @@ export type StartNote =
   /** Another account's session signed this page out: no passkey here,
    * only a full load goes on. */
   | 'page-retired'
+  /** The press found the reader signed in: no passkey, and the start is
+   * the signed-in one now (its primary sends with no passkey). */
+  | 'signed-in'
 
 /** What the sheet shows. */
 /** Why a sign-in is needed, besides the session's age. */
@@ -312,6 +315,12 @@ export function createFlow(deps: Deps) {
   }
   const failureOf = (error: unknown): NewcomerFailure =>
     error instanceof NewcomerError ? error.kind : 'failed'
+  /** The start for a signed-in reader: their account, and no passkey. */
+  const startSignedIn = () => {
+    signedInStart = true
+    account = { account: services.account() }
+    signInCredential = firstTipWriter.unaskedCredential?.() ?? null
+  }
   // Unique to this page: a tip a reloaded page says was not sent never
   // shares an id with this page's own runs.
   const pageMark = Math.random().toString(36).slice(2, 10)
@@ -1214,11 +1223,7 @@ export function createFlow(deps: Deps) {
       }
       // A signed-in start, read again at each open while none runs: the
       // account and its passkey are the reader's signed in now.
-      if (options.signedIn && !passkey && !run) {
-        signedInStart = true
-        account = { account: services.account() }
-        signInCredential = firstTipWriter.unaskedCredential?.() ?? null
-      }
+      if (options.signedIn && !passkey && !run) startSignedIn()
       // A tip under way (a passkey made, or a signed-in start pressed): one
       // tip at a time, and no second start.
       if (passkey || (signedInStart && run)) {
@@ -1388,6 +1393,15 @@ export function createFlow(deps: Deps) {
           }
           if (kind === 'second-tab') {
             set({ name: 'other-tab' })
+            return
+          }
+          if (kind === 'signed-in') {
+            // Signed in by now (the page's session, read at the press, or
+            // the server's answer): no account is made, so no new passkey
+            // is offered. The same tip goes on as the signed-in reader's,
+            // with its own press.
+            startSignedIn()
+            showStart('signed-in')
             return
           }
           if (kind === 'network-full') {

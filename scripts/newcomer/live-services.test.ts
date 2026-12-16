@@ -954,6 +954,24 @@ describe('a page another account signed out (retired)', () => {
       kind: 'page-retired',
     })
   })
+
+  it('a press refused as signed in, here or by the server, is the signed-in failure', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockReturnValueOnce(
+      Promise.resolve({
+        ok: false,
+        failure: { kind: 'refused', code: 'ALREADY_SIGNED_IN' },
+      })
+    )
+    await expect(live.createPasskey(prepared.create!)).rejects.toMatchObject({
+      kind: 'signed-in',
+    })
+  })
 })
 
 describe('the watch beside a pending grant', () => {

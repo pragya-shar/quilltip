@@ -41,6 +41,7 @@ import type {
 import { isMoved } from '@/lib/auth/moved'
 import { passkeysSupported } from './support'
 import { PAGE_RETIRED } from './pageRetired'
+import { ALREADY_SIGNED_IN } from './alreadySignedIn'
 
 import {
   CHALLENGE_LIFE_MS,
@@ -138,6 +139,12 @@ export type CeremonyDeps = {
    * makes no passkey (`PAGE_RETIRED`).
    */
   retired?: () => boolean
+  /**
+   * Creating: true while the page holds a session. Checked at the tap,
+   * before the system sheet: a signed-in page makes no passkey account, so
+   * no passkey is saved for one (`ALREADY_SIGNED_IN`).
+   */
+  signedIn?: () => boolean
   /**
    * Whether a challenge may be fetched now without a tap (a renewal, or the
    * fetch after a closed sheet). False holds them back; true by default.
@@ -515,6 +522,14 @@ export function createCeremony(
         return send(a, true)
       }
       return Promise.resolve(lostResult(lost.credentialId))
+    }
+    // Signed in here: no new passkey (a lost answer's resend, above, makes
+    // none). The server refuses the account with the same code.
+    if (kind === 'register' && deps.signedIn?.() === true) {
+      return Promise.resolve({
+        ok: false,
+        failure: { kind: 'refused', code: ALREADY_SIGNED_IN },
+      })
     }
     // The library checks again before any prompt, and only for a function:
     // where it says no (WebKit on Linux, whose PublicKeyCredential is an

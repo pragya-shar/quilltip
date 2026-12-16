@@ -10,6 +10,7 @@
 import type { PasskeyFailure } from '@/lib/passkey/ceremony'
 import type { LoaderState } from '@/lib/passkey/loader'
 import { PAGE_RETIRED, PAGE_RETIRED_WORDS } from '@/lib/passkey/pageRetired'
+import { ALREADY_SIGNED_IN } from '@/lib/passkey/alreadySignedIn'
 
 export const PASSKEY_PUBLISH_WORDS = {
   primary: 'Create a passkey and publish',
@@ -40,6 +41,10 @@ export const PASSKEY_PUBLISH_WORDS = {
   /** Another account's session signed this page out, and it was not
    * loaded again: no passkey is made here. */
   retired: PAGE_RETIRED_WORDS,
+  /** The writer is signed in by now: no passkey was made (the page held a
+   * session at the tap) or no account (the server saw one). The sheet
+   * turns to the signed-in publish once the page reads its session. */
+  signedIn: 'You are already signed in. Nothing was published.',
 } as const
 
 /**
@@ -93,6 +98,8 @@ export function passkeyPublishFailure(failure: PasskeyFailure): string {
           return w.notHere
         case PAGE_RETIRED:
           return w.retired
+        case ALREADY_SIGNED_IN:
+          return w.signedIn
         default:
           return w.failed
       }

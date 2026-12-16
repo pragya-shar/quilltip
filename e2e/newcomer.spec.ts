@@ -169,6 +169,23 @@ async function createPasskey(
 const line = (page: Page, index = 4) =>
   page.locator(`[data-line="${index}"] .qt-mark`)
 
+/** The page reads its session: the sheet closes (nothing left to do in
+ * it), the line stays chosen, and the next press tips as the signed-in
+ * reader with no passkey. */
+async function signedInGoesOn(page: Page) {
+  await page.evaluate(() =>
+    (window as unknown as { __signInElsewhere: () => void }).__signInElsewhere()
+  )
+  await expect(sheet(page)).toBeHidden()
+  await expect(line(page)).toHaveAttribute('data-state', /chosen/)
+  // The closed sheet's exit (220 ms) ends before the next press.
+  await page.waitForTimeout(400)
+  await pressTip(page)
+  await sheet(page).getByRole('button', { name: 'Get $5 and tip $1' }).tap()
+  await expect(sheet(page)).toBeHidden()
+  await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+}
+
 /** The bar's words while a first tip is made, in the one order they take. */
 const WAIT_WORDS = [
   'Opening your account',
@@ -861,6 +878,58 @@ test.describe('when it stops', () => {
     await expect(sheet(page)).toBeHidden()
     await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
     expect(await prompts(page)).toEqual([])
+  })
+
+  test('a session stored before the page reads it: the press makes no passkey and says so, and the tip goes on signed in', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?giftMs=300')
+    await pressTip(page)
+    const create = sheet(page).getByRole('button', {
+      name: /Create a passkey and tip \$1/,
+    })
+    await expect(create).toBeVisible()
+    await expect(create).not.toHaveAttribute('aria-busy', 'true')
+    // Another tab signed in: the session is in this browser, and this
+    // page has not read it yet.
+    await page.evaluate(() =>
+      (window as unknown as { __sessionStored: () => void }).__sessionStored()
+    )
+    await create.tap()
+    await expect(sheet(page).locator('#qt-newcomer-note')).toHaveText(
+      'You are already signed in. Nothing was sent.'
+    )
+    // No passkey was asked for, and none is offered again.
+    expect(await prompts(page)).toEqual([])
+    await expect(create).toBeHidden()
+    await expect(
+      sheet(page).getByRole('button', { name: 'Get $5 and tip $1' })
+    ).toBeVisible()
+    await signedInGoesOn(page)
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test('the server finds a session at the finish: no account, the words say so, and no second passkey', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?create=signed-in&giftMs=300')
+    await pressTip(page)
+    await createPasskey(page)
+    await expect(sheet(page).locator('#qt-newcomer-note')).toHaveText(
+      'You are already signed in. Nothing was sent.'
+    )
+    await expect(
+      sheet(page).getByRole('button', { name: /Create a passkey/ })
+    ).toBeHidden()
+    await signedInGoesOn(page)
+    // The one passkey of the first press, and no other.
+    expect(await prompts(page)).toEqual(['create'])
   })
 
   test('a grant sent and not yet confirmed: adding the money, then Sent, never back', async ({

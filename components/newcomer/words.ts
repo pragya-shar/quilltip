@@ -98,6 +98,8 @@ export const words = {
   /** Another account's session signed this page out, and it was not
    * loaded again: no passkey is made here. */
   pageRetired: PAGE_RETIRED_WORDS,
+  /** The press found the reader signed in: no passkey was made. */
+  signedIn: 'You are already signed in. Nothing was sent.',
   // The challenge aged out: a new one came; WebKit needs a second tap.
   tapAgain: 'Tap once more to create your passkey.',
   // The in-app view's Copy link, when copying did not work.

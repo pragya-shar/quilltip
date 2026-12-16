@@ -649,6 +649,80 @@ describe('creating on a retired page', () => {
   })
 })
 
+describe('creating on a page that holds a session', () => {
+  const signedInCode = {
+    ok: false,
+    failure: { kind: 'refused', code: 'ALREADY_SIGNED_IN' },
+  }
+  const withSession = (
+    kind: 'register' | 'signIn' | 'add',
+    signedIn: () => boolean
+  ) =>
+    kind === 'add'
+      ? createCeremony('add', {
+          begin,
+          finish: vi.fn(async () => ({ withAccount: true })),
+          now: () => now,
+          signedIn,
+        })
+      : createCeremony(kind, { begin, signIn, now: () => now, signedIn })
+
+  it('opens no system sheet and sends nothing: the tap is refused as signed in', async () => {
+    let signedIn = false
+    const c = withSession('register', () => signedIn)
+    await c.prepare()
+    expect(c.hasFresh()).toBe(true)
+    // A session arrives while the sheet stands open (another tab).
+    signedIn = true
+    expect(await c.run()).toEqual(signedInCode)
+    expect(startRegistration).not.toHaveBeenCalled()
+    expect(signIn).not.toHaveBeenCalled()
+    // Signed out again: the held challenge makes the passkey.
+    signedIn = false
+    expect(await c.run()).toEqual({ ok: true, credentialId: 'x' })
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+    c.dispose()
+  })
+
+  it('a sign-in with a passkey, and adding one, are unchanged', async () => {
+    const signingIn = withSession('signIn', () => true)
+    await signingIn.prepare()
+    expect(await signingIn.run()).toEqual({ ok: true, credentialId: 'x' })
+    expect(startAuthentication).toHaveBeenCalledTimes(1)
+    signingIn.dispose()
+    const adding = withSession('add', () => true)
+    await adding.prepare()
+    expect(await adding.run()).toEqual({ ok: true, credentialId: 'x' })
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+    adding.dispose()
+  })
+
+  it('the flow reads the session stored in this browser by default', async () => {
+    const { createPasskeyFlow } = await import('../../lib/passkey/flow')
+    const { tokenKey } = await import('../../lib/payments/store')
+    const store = new Map<string, string>()
+    vi.stubGlobal('window', {
+      ...(globalThis.window as object),
+      localStorage: { getItem: (k: string) => store.get(k) ?? null },
+    })
+    vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://backend.example.test')
+    const key = tokenKey()!
+    const payload = btoa(JSON.stringify({ sub: 'user|session' }))
+    store.set(key, `x.${payload}.y`)
+    const flow = createPasskeyFlow('register', {
+      convex: { mutation: vi.fn() },
+      signIn,
+      beginRegistration: begin,
+    })
+    await flow.prepare()
+    expect(await flow.run()).toEqual(signedInCode)
+    expect(startRegistration).not.toHaveBeenCalled()
+    expect(signIn).not.toHaveBeenCalled()
+    flow.dispose()
+    vi.unstubAllEnvs()
+  })
+})
+
 describe('adding a passkey (the add kind)', () => {
   const finish = vi.fn(async (_answer: unknown) => ({ withAccount: true }))
   beforeEach(() => {

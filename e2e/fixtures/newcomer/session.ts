@@ -92,11 +92,11 @@ const listeners = new Set<() => void>()
 /** The session token Convex Auth keeps for the signed-in reader (`sub` is
  * "user|session"), which the payments store reads: written while signed
  * in, gone when signed out. */
-function writeToken() {
+function writeToken(auth = state.auth) {
   const key = tokenKey()
   if (!key) return
   try {
-    if (state.auth !== 'signed-in') {
+    if (auth !== 'signed-in') {
       window.localStorage.removeItem(key)
       return
     }
@@ -143,6 +143,14 @@ export const session = {
   spend: (cents: number) =>
     set({ balanceCents: state.balanceCents - cents, tips: state.tips + 1 }),
 }
+
+// A sign-in from another tab, read by this page (`__signInElsewhere`), or
+// only stored in this browser so far, as while Convex Auth loads it
+// (`__sessionStored`).
+Object.assign(window, {
+  __signInElsewhere: () => session.signIn(),
+  __sessionStored: () => writeToken('signed-in'),
+})
 
 export const useSession = () =>
   useSyncExternalStore(session.subscribe, session.get, session.get)

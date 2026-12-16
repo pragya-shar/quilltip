@@ -233,6 +233,29 @@ describe('the system sheet', () => {
     }
   )
 
+  it('signed in by the press: no account, the start is the signed-in one, and its press sends with no passkey', async () => {
+    const s = await opened(
+      setup({
+        createPasskey: vi.fn(() =>
+          Promise.reject(new NewcomerError('signed-in'))
+        ),
+      })
+    )
+    s.flow.create()
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: 'signed-in' })
+    expect(s.flow.signedInStart()).toBe(true)
+    expect(s.services.openAccount).not.toHaveBeenCalled()
+    expect(s.store.has(LOCK_KEY)).toBe(false)
+    // The next press is the signed-in reader's: no second passkey.
+    s.flow.create()
+    await tick()
+    await tick()
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+    expect(s.calls).toContain('grantGift')
+    expect(s.flow.get().name).toBe('away')
+  })
+
   it('a challenge that ran out is prepared again for the next press', async () => {
     const s = await opened(
       setup({

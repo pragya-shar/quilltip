@@ -147,6 +147,10 @@ export type NewcomerFailure =
   /** Before the prompt: another account's session signed this page out,
    * and it was not loaded again. No passkey is made here. */
   | 'page-retired'
+  /** Before the prompt (this page holds a session) or after it (the
+   * server saw one): a signed-in reader makes no new account. Nothing was
+   * sent. */
+  | 'signed-in'
   | 'failed' // anything else
 
 /** Which limit made `busy`: this network's accounts, this network's

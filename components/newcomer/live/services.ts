@@ -4,6 +4,7 @@ import { createPasskeyFlow, type PasskeyFlow } from '@/lib/passkey/flow'
 import type { PasskeyResult } from '@/lib/passkey/ceremony'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { PAGE_RETIRED, clientRetired } from '@/lib/passkey/pageRetired'
+import { ALREADY_SIGNED_IN } from '@/lib/passkey/alreadySignedIn'
 import { deviceKeyFor, deviceKeyStore } from '@/lib/addMoney/deviceKey'
 import {
   browserReservationDeps,
@@ -504,6 +505,8 @@ export function liveServices(): NewcomerServices {
           throw new NewcomerError('network-full')
         if (failure.code === PAGE_RETIRED)
           throw new NewcomerError('page-retired')
+        if (failure.code === ALREADY_SIGNED_IN)
+          throw new NewcomerError('signed-in')
         const cause = BUSY[failure.code]
         if (cause) throw new NewcomerError('busy', failure, { busy: cause })
         if (failure.code === 'ACCOUNTS_PAUSED')
