@@ -197,14 +197,23 @@ test('a reload before the check ends keeps the tip and never sends another', asy
   await expect(action(page)).toHaveText('Tip $1 from wallet')
 })
 
-test('a chosen line: the sheet tips that line', async ({ page }) => {
+test('a chosen line: the sheet tips that line, and the line is marked once sent', async ({
+  page,
+}) => {
   await open(page, '&wallet=connected')
+  const mine = page
+    .locator('#read-body mark.qt-mark[data-state="mine"]')
+    .filter({ hasText: LINES.pesos })
   await tapLine(page, LINES.pesos)
   await expect(action(page)).toBeVisible()
   await tap(page, action(page))
   await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sending')
   await expect(sheet(page)).toContainText(LINES.pesos)
   await fitsWidth(page)
+  // Not marked while the server still checks it.
+  await expect(mine).toHaveCount(0)
   await verify(page)
   await expect(sheet(page)).toHaveAttribute('data-wallet-tip', 'sent')
+  await tap(page, sheet(page).getByRole('button', { name: 'Done' }))
+  await expect(mine).toHaveCount(1)
 })

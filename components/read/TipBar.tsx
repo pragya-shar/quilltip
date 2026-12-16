@@ -1611,7 +1611,7 @@ export function TipBar({
       </div>
       {walletTip && WalletTipSlot ? (
         <div className="qt-read__wallet">
-          <WalletTipSlot article={article} passage={passage} />
+          <WalletTipSlot article={article} passage={passage} onSent={onSent} />
         </div>
       ) : null}
       {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
