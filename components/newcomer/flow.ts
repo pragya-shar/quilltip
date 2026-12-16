@@ -250,6 +250,11 @@ export function createFlow(deps: Deps) {
       ? signInCredential.credentialId
       : null
   let preparedAt = 0
+  /** The offer was asked for with no sheet open, for a press on the bar
+   * itself (`arm`). */
+  let armed = false
+  /** The sheet now opening says what stopped such a press (`open`). */
+  let resumed = false
   /** When the primary was pressed while the sheet prepared, or null. The
    * press belongs to one opening of the sheet (so to its one tip), and
    * goes with it: at the close, and at the next open. */
@@ -430,6 +435,13 @@ export function createFlow(deps: Deps) {
       stopRefresh = null
       if (passkey || view.name === 'prompting') return
       disposePrepared()
+      // With no sheet open it is not asked for again on its own: the next
+      // press opens the sheet.
+      if (armed) {
+        armed = false
+        closed = true
+        return
+      }
       const redraw = () => {
         if (view.name === 'start') set({ ...view })
       }
@@ -536,6 +548,13 @@ export function createFlow(deps: Deps) {
     heldAt = null
     set({ name: 'start', note: prepareNote(error) })
   }
+
+  /** Whether a press could ask for a passkey on this answer. */
+  const sendsNow = (answer: Prepared | null): answer is Prepared =>
+    answer !== null &&
+    answer.mode === 'grant' &&
+    answer.keys !== 'no' &&
+    !answer.lost
 
   /** A tip is between its press and the bar: its intent is fixed. */
   const inFlight = () =>
@@ -1070,7 +1089,7 @@ export function createFlow(deps: Deps) {
       stopDispose?.()
       stopLetGo?.()
       stopDispose = stopLetGo = null
-      closed = false
+      closed = armed = false
       // A new opening of the sheet never inherits a press made in another.
       heldAt = null
       // The other tab let go while this sheet says "another tab": this
@@ -1080,6 +1099,13 @@ export function createFlow(deps: Deps) {
       })
       // The system's sheet is up: it stays as it is.
       if (view.name === 'prompting' || (renewal?.busy && !renewal.done)) {
+        lock.prime?.()
+        return
+      }
+      // Opened over a press on the bar whose passkey stopped: it says so,
+      // and the press keeps its own tip.
+      if (resumed) {
+        resumed = false
         lock.prime?.()
         return
       }
@@ -1192,6 +1218,93 @@ export function createFlow(deps: Deps) {
       if (signedInStart || view.name !== 'preparing') return
       if (services.support() !== 'yes') return
       services.warm?.()
+    },
+
+    /**
+     * The offer and its challenge, asked for with no sheet open, so a press
+     * on the bar can go straight to the system's passkey sheet
+     * (`pressNow`). For a signed-out reader who chose a line and stayed on
+     * it: a challenge is spent for each. Silent: whatever is not ready at
+     * the press is the sheet's to say.
+     */
+    arm() {
+      if (armed || prepared || passkey || run) return
+      if (signedInStart || ui.shown?.() || inFlight()) return
+      if (view.name !== 'preparing' && view.name !== 'start') return
+      if (services.support() !== 'yes') return
+      stopDispose?.()
+      stopLetGo?.()
+      stopDispose = stopLetGo = null
+      closed = false
+      armed = true
+      lock.prime?.()
+      prepare().then(
+        () => {
+          // Nothing for a press here: the one place is not held for it.
+          if (armed && !sendsNow(prepared)) {
+            lock.release()
+            lock.drop?.()
+          }
+        },
+        () => api.disarm()
+      )
+    },
+
+    /** The line was let go, or the page is out of sight: the challenge and
+     * this browser's one place go back. Nothing under way is touched. */
+    disarm() {
+      if (!armed || inFlight()) return
+      armed = false
+      closed = true
+      disposePrepared()
+      lock.release()
+      lock.drop?.()
+    },
+
+    /**
+     * A press on the bar itself: the system's passkey sheet at once, with
+     * no sheet of ours first. Call it from the tap handler, directly. False
+     * when anything the reader must read or choose comes first (not armed
+     * yet, no practice money, an amount above a first tip, another tab):
+     * the caller opens the sheet. `done` runs once when the passkey
+     * step ends, whichever way.
+     */
+    pressNow(
+      next: TipIntent,
+      options: {
+        articleTitle?: string
+        anchor?: string
+        done?: () => void
+      } = {}
+    ): boolean {
+      if (!armed || !sendsNow(prepared) || ui.shown?.()) return false
+      if (now() - preparedAt > PREPARED_MAX_MS) return false
+      if (
+        next.amount.cents > Math.min(prepared.gift.cents, prepared.perTip.cents)
+      )
+        return false
+      const before = view
+      intent = next
+      intentTitle = options.articleTitle ?? null
+      intentAnchor = options.anchor ?? null
+      view = { name: 'start', note: null }
+      api.create()
+      if (current().name !== 'prompting') {
+        view = before
+        return false
+      }
+      armed = false
+      const stop = api.subscribe(() => {
+        if (view.name === 'prompting') return
+        stop()
+        options.done?.()
+        // The passkey is made, and the bar carries the rest; or the page
+        // let the flow go (a sign-out).
+        if (view.name === 'away' || closed || !intent) return
+        resumed = true
+        ui.open(intent)
+      })
+      return true
     },
 
     /** Whether the primary can create a passkey now. */

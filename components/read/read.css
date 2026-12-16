@@ -506,38 +506,11 @@
 
   /* Signed out: the same button, as a link to sign in. */
   .qt-read__signin {
-    flex: 1;
-    /* Never wider than the dock's row: the words take what is left. */
-    min-width: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--qt-space-2);
-    min-height: var(--qt-control-h-l);
-    padding-inline: var(--qt-space-5);
-    border-radius: var(--qt-radius-pill);
-    background: var(--qt-action-bg);
-    color: var(--qt-action-ink);
-    font-family: var(--qt-font-ui);
-    font-size: var(--qt-text-ui-l);
-    font-weight: var(--qt-weight-ui-strong);
     text-decoration: none;
-    transition: transform var(--qt-dur-press) var(--qt-ease-out);
+    cursor: pointer;
   }
-  .qt-read__signin:active,
   .qt-read__signin[data-opening] {
-    transform: scale(0.98);
-  }
-  /* The words may be cut; the amount never is. */
-  .qt-read__signin-words {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .qt-read__signin-amount {
-    flex: none;
-    font-variant-numeric: tabular-nums;
+    transform: scale(0.97);
   }
   /* The dock's testnet line: every reader of an article that takes tips,
    * signed in or not, with or without script, on every visit. It is in the
@@ -563,32 +536,27 @@
     font-size: var(--qt-text-ui-xs);
     overflow-wrap: anywhere;
   }
-  .qt-read__signin-nib {
-    display: inline-flex;
-    color: var(--qt-action-icon);
+  /* What a signed-out press on a line agrees to, under its button. */
+  .qt-read__cold {
+    text-wrap: pretty;
+    line-height: 1.35;
   }
-  /* A narrow row (page zoom; under 16rem, the page's gutters being 3rem):
-   * the room goes to the words. The nib goes, the padding tightens, and
-   * the words may take two lines in the button's own height before they
-   * are cut. A viewport query, not a container: size containment on the
-   * row moved the reading place WebKit restores on Back. */
-  @media (max-width: 19rem) {
-    .qt-read__signin {
-      gap: var(--qt-space-1);
-      padding-inline: var(--qt-space-3);
-    }
-    .qt-read__signin-nib {
-      display: none;
-    }
-    .qt-read__signin-words {
-      display: -webkit-box;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 2;
-      line-clamp: 2;
-      line-height: 1.2;
-      text-align: center;
-      white-space: normal;
-    }
+  .qt-read__cold-act {
+    position: relative;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .qt-read__cold-act::before {
+    content: '';
+    position: absolute;
+    inset: -14px -6px;
   }
 
   /* A short, wide screen (a phone on its side): the dock's lines on the

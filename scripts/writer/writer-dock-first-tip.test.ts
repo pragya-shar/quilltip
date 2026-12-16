@@ -117,7 +117,7 @@ vi.mock('@/components/read/liveTipLoader', async () => {
           queued: false,
           missed: false,
           unavailable: null,
-          signedOut: { amount: money(100) },
+          signedOut: { amount: money(100), amounts: [money(100)] },
           target: null,
         } as never,
         balance: { status: 'ready', limits: null } as never,

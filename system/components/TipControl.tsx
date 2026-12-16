@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { cx } from '../cx'
 import { focusDestination, watchInputModality } from '../inputModality'
-import { DoneIcon, FailIcon, TipIcon } from '../icons'
+import { DoneIcon, FailIcon } from '../icons'
 import type { MoneyValue } from '../money/figure'
 import {
   amountChoosable,
@@ -22,6 +22,7 @@ import type { TipOutcome } from '../money/tipOutcome'
 import { AmountPicks } from './AmountPicks'
 import { Icon } from './Icon'
 import { Spinner } from './Spinner'
+import { TipButtonFace } from './TipButtonFace'
 
 export type TipControlProps = {
   /** `useTip(...).state` from hooks/payments, as it is: a `failed` phase
@@ -168,9 +169,6 @@ export function TipControl({
     : refused && !state.final && refusal?.leave
       ? { words: refusal.leave, amount: null }
       : tipButtonParts(state, amount, target, recipientFirstName ?? recipient)
-  // The first word ("Tip") stays whole while the rest of them (the writer's
-  // name) shorten: money.css.
-  const first = parts.words.split(' ', 1)[0]!
   const noteText =
     refused && !state.final && refusal ? refusal.words : tipNote(state)
   const picks = quickPicks(amounts)
@@ -338,30 +336,17 @@ export function TipControl({
           onKeyDown={refuseRepeat}
           onClick={press}
         >
-          <span className="qt-tip__nib" aria-hidden="true">
-            {state.phase === 'checking' ? (
-              <Spinner />
-            ) : parts.amount || state.phase === 'sent' ? (
-              // On its way the pen writes: the same mark, nothing swapped.
-              <Icon
-                icon={state.phase === 'sent' ? DoneIcon : TipIcon}
-                size={20}
-              />
-            ) : null}
-          </span>
-          <span className="qt-tip__label">
-            <span className="qt-tip__words">
-              <span className="qt-tip__first">{first}</span>
-              {first.length < parts.words.length ? (
-                <span className="qt-tip__rest">
-                  <span>{parts.words.slice(first.length)}</span>
-                </span>
-              ) : null}
-            </span>{' '}
-            {parts.amount ? (
-              <span className="qt-tip__amount">{parts.amount}</span>
-            ) : null}
-          </span>
+          <TipButtonFace
+            words={parts.words}
+            amount={parts.amount}
+            mark={
+              state.phase === 'checking' ? (
+                <Spinner />
+              ) : state.phase === 'sent' ? (
+                <Icon icon={DoneIcon} size={20} />
+              ) : parts.amount ? undefined : null
+            }
+          />
           {state.phase === 'other' && state.detail ? (
             <span className="qt-tip__detail">{state.detail}</span>
           ) : null}

@@ -2,6 +2,7 @@
 
 import {
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -11,7 +12,9 @@ import type { Money } from '@/lib/payments/types'
 import { holdPressedLook } from '@/shell/sheets/pressedOpener'
 import type { FirstTipState } from '@/shell/firstTipState'
 import type { TipController } from '@/hooks/read/payments'
+import type { ArmedFirstTip } from '@/shell/firstTipBar'
 import type { ChosenLine } from './LineEngine'
+import type { prepareReadSignIn } from './signInPress'
 import type { IslandArticle } from './readModel'
 
 /** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey). */
@@ -19,6 +22,10 @@ const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
 
 /** How long a press waits for the first tip's code; then sign-in answers it. */
 export const FIRST_TIP_LOAD_LIMIT_MS = 10_000
+
+/** How long a line stays chosen before its press is made ready: lines
+ * passed over on the way to another ask the server for nothing. */
+export const ARM_AFTER_MS = 400
 
 const IDLE: FirstTipState = { phase: 'idle' }
 
@@ -62,6 +69,16 @@ export type FirstTipBar = {
   /** From the tap: the press drawn as pressed (and busy, for assistive
    * technology) until it is answered. */
   hold: (opener: Element | null) => () => void
+  /**
+   * The press on a chosen line, when it is ready: the system's passkey
+   * sheet at once, with none of ours first. Call it from the tap handler,
+   * directly. False: `open` answers the press.
+   */
+  now: (
+    asked: Parameters<typeof prepareReadSignIn>[0],
+    passage: ChosenLine | null,
+    opener: Element | null
+  ) => boolean
   /** True when the first-tip sheet takes this press (it answers it). */
   open: (
     intent: SignInIntent,
@@ -134,6 +151,16 @@ const warm = () => {
     .catch(() => {})
 }
 
+/** From the tap: the press drawn as pressed, until it is answered. */
+const hold = (opener: Element | null) => {
+  const release = holdPressedLook(opener)
+  opener?.setAttribute('aria-busy', 'true')
+  return () => {
+    release()
+    opener?.removeAttribute('aria-busy')
+  }
+}
+
 /** The kit's hook: is the reader signed out, and is a line chosen. */
 export type UseFirstTipBar = (
   signedOut: boolean,
@@ -152,7 +179,13 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
     unaskedNow,
     () => false
   )
+  // The press this reader can make now, once it is ready; and whether the
+  // system's passkey sheet is up for it.
+  const ready = useRef<ArmedFirstTip | null>(null)
+  const [arming, setArming] = useState(false)
+  const [asking, setAsking] = useState(false)
   const held =
+    asking ||
     newcomer.phase === 'opening' ||
     newcomer.phase === 'ready' ||
     newcomer.phase === 'handed'
@@ -166,6 +199,43 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
   // in the bar, so a page that loads this kit after it carries none of it.
   useEffect(() => {
     if (signedOut && chosen) warm()
+  }, [signedOut, chosen])
+  // And, once the line has stayed chosen, its press is made ready. Only
+  // while the page is in sight: one tab of a browser at a time can.
+  useEffect(() => {
+    if (!signedOut || !chosen) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let asked = 0
+    const letGo = () => {
+      asked += 1
+      clearTimeout(timer)
+      ready.current?.disarm()
+      ready.current = null
+    }
+    const follow = () => {
+      letGo()
+      if (document.visibilityState === 'hidden') return
+      const mine = asked
+      timer = setTimeout(() => {
+        load()
+          .then(async ([bar, p]) => {
+            if (mine !== asked) return
+            setParts(() => p)
+            setArming(true)
+            const armed = await bar.armFirstTip()
+            if (mine === asked) ready.current = armed
+            else armed?.disarm()
+          })
+          .catch(() => {})
+      }, ARM_AFTER_MS)
+    }
+    follow()
+    document.addEventListener('visibilitychange', follow)
+    return () => {
+      document.removeEventListener('visibilitychange', follow)
+      letGo()
+      setArming(false)
+    }
   }, [signedOut, chosen])
   // A first tip under way (the root says so: shell/figureHold.ts): this bar
   // takes its part, whatever press started it, so the tip is sent here or
@@ -189,14 +259,26 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
     held,
     giftOnWay,
     giftUnasked,
-    ...(parts ? parts.barParts(newcomer, setNewcomer, held) : NONE),
-    hold: (opener) => {
-      const release = holdPressedLook(opener)
-      opener?.setAttribute('aria-busy', 'true')
-      return () => {
-        release()
-        opener?.removeAttribute('aria-busy')
-      }
+    ...(parts ? parts.barParts(newcomer, setNewcomer, held, arming) : NONE),
+    hold,
+    now(asked, passage, opener) {
+      if (!parts || !passage || asked.unasked) return false
+      const { tip } = parts.prepareReadSignIn(asked)
+      if (!tip) return false
+      let release = () => {}
+      const taken = ready.current?.press(tip, {
+        articleTitle: asked.article.title,
+        ...(passage.anchor ? { anchor: passage.anchor } : {}),
+        done: () => {
+          release()
+          setAsking(false)
+        },
+      })
+      if (!taken) return false
+      parts.pressedOn(passage)
+      release = hold(opener)
+      setAsking(true)
+      return true
     },
     open(intent, passage, title, toSignIn, release, signedIn) {
       // Answered once: by the sheet, or by sign-in when the first tip's

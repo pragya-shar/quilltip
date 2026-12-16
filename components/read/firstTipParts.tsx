@@ -44,6 +44,8 @@ const lineOf = (state: FirstTipState) =>
     ? lines.get(placeOf(state.passage))
     : undefined
 
+export { prepareReadSignIn } from './signInPress'
+
 /** A first-tip press on this line. */
 export function pressedOn(passage: ChosenLine | null) {
   if (passage) lines.set(placeOf(passage), passage)
@@ -154,7 +156,9 @@ export function pressHere(
 export function barParts(
   newcomer: FirstTipState,
   onState: (state: FirstTipState) => void,
-  held: boolean
+  held: boolean,
+  /** A press here is being made ready: the live services join now. */
+  arming: boolean
 ): Pick<FirstTipBar, 'line' | 'sending' | 'opening' | 'handoff'> {
   const tipLine = lineOf(newcomer)
   const own = (shown: ChosenLine | null) => (held && tipLine ? tipLine : shown)
@@ -202,7 +206,7 @@ export function barParts(
       priceStopped
     ) => (
       <>
-        {held && !servicesInstalled() ? <LiveBridge /> : null}
+        {(held || arming) && !servicesInstalled() ? <LiveBridge /> : null}
         <FirstTipHandoff
           article={article}
           onState={onState}

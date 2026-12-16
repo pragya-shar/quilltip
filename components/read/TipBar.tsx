@@ -12,9 +12,11 @@ import {
   type ReactNode,
 } from 'react'
 import { Button } from '@/system/components/Button'
-import { Icon } from '@/system/components/Icon'
 import { KeepButton } from '@/system/components/KeepButton'
+import { AmountPicks } from '@/system/components/AmountPicks'
+import { TipButtonFace } from '@/system/components/TipButtonFace'
 import { TipControl } from '@/system/components/TipControl'
+import { TextLink } from '@/system/components/TextLink'
 import { watchFocusSlot } from '@/system/focusSlot'
 import { TipIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
@@ -28,7 +30,11 @@ import type { FirstTipBar, UseFirstTipBar } from './firstTipKit'
 import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
 import { takeEarlyTip } from '@/shell/earlyTip'
 // The store only (a first load may hold it): the session a press is made in.
-import { labelAmount, TIP_FINAL_REFUSAL_SHORT } from '@/system/money/tip'
+import {
+  labelAmount,
+  quickPicks,
+  TIP_FINAL_REFUSAL_SHORT,
+} from '@/system/money/tip'
 import { paymentsStore } from '@/lib/payments/store'
 // The target key alone (no runtime): which target a controller sends for.
 import { targetsShown } from './targetsShown'
@@ -429,6 +435,19 @@ export function TipBar({
   // With a line chosen, the kit asks for the first tip's offer early.
   const newcomer = useNewcomer(signedOut, !!passage)
   const newcomerHeld = FIRST_TIP && !!newcomer?.held
+  // The amounts a first tip can be made of, in view as they are signed in;
+  // the one chosen goes with the press.
+  const coldPicks = !FIRST_TIP
+    ? []
+    : offer
+      ? quickPicks(offer.amounts.map(short))
+      : (firstPaint.picks ?? [])
+  const [coldCents, setColdCents] = useState<number | null>(null)
+  const coldAmount =
+    (FIRST_TIP && offer?.amounts.find((each) => each.cents === coldCents)) ||
+    offer?.amount ||
+    (tip.ready ? null : firstPaint.offer?.amount) ||
+    null
 
   // While a tip is taken, held, queued, sending or checked by the money
   // layer (its answer is late; the check ends as sent, found or refused),
@@ -697,6 +716,23 @@ export function TipBar({
         endOffset: passage.endOffset,
       }
     : null
+  /** What a signed-out press is for, as the sign-in contract's builders
+   * take it. */
+  const askedFor = (
+    kind: 'tip' | 'keep',
+    href: string,
+    unasked: (() => void) | null = null,
+    here?: Money
+  ) => ({
+    kind,
+    article,
+    passage: linePassage,
+    ceiling: here ?? coldAmount ?? firstPaint.offer?.amount ?? null,
+    short,
+    away,
+    next: unasked ?? (() => router.push(href)),
+    unasked: !!unasked,
+  })
   /**
    * Opens sign-in with what the reader meant to do, built by the sign-in
    * contract's builders: over the page when a sheet is registered, else on
@@ -715,6 +751,11 @@ export function TipBar({
      * through the key step; `unasked` answers if its code does not load. */
     here?: Money
   ) => {
+    const asked = askedFor(kind, href, unasked, here)
+    // A press that is ready goes straight to the system's passkey sheet,
+    // with nothing awaited first.
+    if (FIRST_TIP && kind === 'tip' && newcomer?.now(asked, passage, opener))
+      return
     // A first tip's press: drawn as pressed from the tap until its sheet
     // (or, if its code does not load, sign-in) answers.
     const release =
@@ -723,16 +764,7 @@ export function TipBar({
     const pair = pairNow()
     void intents().then(
       ({ prepareReadSignIn }) => {
-        const { tip, toSignIn } = prepareReadSignIn({
-          kind,
-          article,
-          passage: linePassage,
-          ceiling: here ?? offer?.amount ?? firstPaint.offer?.amount ?? null,
-          short,
-          away,
-          next: unasked ?? (() => router.push(href)),
-          unasked: !!unasked,
-        })
+        const { tip, toSignIn } = prepareReadSignIn(asked)
         // A newcomer's tip: the first-tip sheet (a passkey, then this
         // tip), with that path on; else sign-in, as before. Also away from
         // the article (the writer page's dock): the sheet hands the tip to
@@ -875,14 +907,43 @@ export function TipBar({
         : 'Tips are not on for this article.'}
     </p>
   )
-  // The public offer: the layer's, or before it has loaded the server's.
-  const publicOffer =
-    tip.signedOut?.amount ??
-    (tip.ready ? null : (firstPaint.offer?.amount ?? null))
   const label = passage ? 'Tip this line' : `Tip ${article.writer.firstName}`
-  const signInLink = (
+  const shownCold = coldAmount && short(coldAmount)
+  // A chosen line's press may go straight to the system's passkey sheet,
+  // so what it agrees to is read here first, with the way in for a reader
+  // who has an account.
+  const coldId = useId()
+  const coldNote =
+    FIRST_TIP && newcomer && signedOut && passage && !notTippable && !closed ? (
+      <p id={coldId} className="qt-read__dock-note qt-read__cold">
+        A passkey makes your account and pays this tip in practice money, on
+        these <TextLink href="/terms">Terms</TextLink>.
+        {newcomerHeld ? null : (
+          <>
+            {' '}
+            <button
+              type="button"
+              className="qt-read__cold-act"
+              onClick={() =>
+                void intents().then(
+                  (code) =>
+                    code
+                      .prepareReadSignIn(askedFor('tip', signInHref(returnTo)))
+                      .toSignIn(),
+                  () => router.push(signInHref(returnTo))
+                )
+              }
+            >
+              I have an account
+            </button>
+          </>
+        )}
+      </p>
+    ) : null
+  const signInButton = (
     <a
-      className="qt-read__signin"
+      className="qt-tip__button qt-read__signin"
+      aria-describedby={coldNote ? coldId : undefined}
       href={signInHref(returnTo)}
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey) return
@@ -892,16 +953,22 @@ export function TipBar({
         signInWith('tip', event.currentTarget.href, event.currentTarget)
       }}
     >
-      <span className="qt-read__signin-nib" aria-hidden="true">
-        <Icon icon={TipIcon} size={20} />
-      </span>
-      <span className="qt-read__signin-words">{label}</span>
-      {publicOffer ? (
-        <span className="qt-read__signin-amount">
-          {short(publicOffer).display}
-        </span>
-      ) : null}
+      <TipButtonFace words={label} amount={shownCold?.display} />
     </a>
+  )
+  // The signed-out reader's bar: the same amounts and button as signed in.
+  const signInLink = (
+    <div className="qt-tip__bar">
+      {coldPicks.some((pick) => pick.cents !== coldAmount?.cents) ? (
+        <AmountPicks
+          picks={coldPicks}
+          value={shownCold}
+          disabled={!offer || newcomerHeld}
+          onChange={setColdCents}
+        />
+      ) : null}
+      {signInButton}
+    </div>
   )
 
   // The signed-in control. A taken press keeps the same button, with the
@@ -1664,6 +1731,7 @@ export function TipBar({
           />
         </div>
       ) : null}
+      {coldNote}
       {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
       <p className="qt-visually-hidden qt-read__said" role="status">
         {said}

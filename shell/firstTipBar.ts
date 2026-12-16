@@ -66,6 +66,40 @@ export function warmFirstTip(): void {
     .catch(() => {})
 }
 
+/**
+ * A signed-out reader chose a line and stayed on it: the flow asks for its
+ * offer and its passkey challenge now, with no sheet, so the press on the
+ * bar is the system's passkey sheet (components/newcomer/flow.ts `arm`).
+ * Answers with the flow's press and the way to let it go; null with the
+ * path off or a first tip under way.
+ */
+export async function armFirstTip(): Promise<ArmedFirstTip | null> {
+  if (!firstTip.enabled() || firstTipUnderWay()) return null
+  const [services, page] = await Promise.all([
+    import('@/components/newcomer/services'),
+    import('@/components/newcomer/pageFlow'),
+  ])
+  const flow = page.pageFlow(await services.newcomerServices())
+  flow.arm()
+  return {
+    press: (intent, options) =>
+      intent.kind === 'tip' &&
+      !firstTipUnderWay() &&
+      flow.pressNow(intent, options),
+    disarm: () => flow.disarm(),
+  }
+}
+
+export type ArmedFirstTip = {
+  /** From the tap handler, directly. True: the passkey sheet is up, and
+   * `done` runs when it ends. False: the first-tip sheet answers. */
+  press(
+    intent: SignInIntent,
+    options: { articleTitle?: string; anchor?: string; done: () => void }
+  ): boolean
+  disarm(): void
+}
+
 let practiceRuns = 0
 
 /**

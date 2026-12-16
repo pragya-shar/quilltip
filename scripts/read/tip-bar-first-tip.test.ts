@@ -39,7 +39,11 @@ const opened = vi.hoisted(() => ({
   calls: 0,
   options: null as unknown,
 }))
+/** The line's press, made ready (null: not ready). */
+const arm = vi.hoisted(() => ({ ready: null as unknown }))
 vi.mock('@/shell/firstTipBar', () => ({
+  warmFirstTip: () => {},
+  armFirstTip: async () => arm.ready,
   openFirstTip: (_intent: unknown, options: unknown) => {
     opened.calls += 1
     opened.options = options
@@ -112,7 +116,7 @@ function controller(over: Partial<TipController> = {}): TipController {
     queued: false,
     missed: false,
     unavailable: null,
-    signedOut: { amount: money(100) } as never,
+    signedOut: { amount: money(100), amounts: [money(100)] } as never,
     ...over,
   }
 }
@@ -272,6 +276,121 @@ describe('the tip bar with the first tip on', () => {
     await flush()
     expect(locks.at(-1)).toBe(true)
     expect(dockText()).toContain('Opening your account')
+  })
+
+  describe('a chosen line whose press is ready', () => {
+    const ready = { press: vi.fn(), disarm: vi.fn() }
+    let end = () => {}
+    const link = () =>
+      host.querySelector<HTMLElement>(
+        '[data-when="signed-out"] .qt-read__signin'
+      )!
+    beforeEach(() => {
+      ready.disarm.mockClear()
+      ready.press.mockReset().mockImplementation((_, { done }) => {
+        end = done
+        return true
+      })
+      arm.ready = ready
+    })
+    afterEach(() => {
+      arm.ready = null
+    })
+    const wait = async () => {
+      await act(async () => void (await vi.advanceTimersByTimeAsync(400)))
+      await flush()
+    }
+
+    it('goes to the passkey inside the tap, with no sheet; the bar is busy and keeps its line', async () => {
+      render()
+      await flush()
+      await wait()
+      act(() => link().click())
+      // Before anything awaited.
+      expect(ready.press).toHaveBeenCalledTimes(1)
+      expect(ready.press.mock.calls[0]![0]).toMatchObject({
+        kind: 'tip',
+        amount: { cents: 100, short: '$1' },
+        passage: { text: 'A line.' },
+      })
+      expect(link().getAttribute('aria-busy')).toBe('true')
+      expect(locks.at(-1)).toBe(true)
+      expect(heldLines.at(-1)).toBe(LINE)
+      await flush()
+      expect(opened.calls).toBe(0)
+      act(() => end())
+      expect(link().hasAttribute('aria-busy')).toBe(false)
+      expect(locks.at(-1)).toBe(false)
+    })
+
+    it('sends the amount chosen in the bar', async () => {
+      const amounts = [100, 200, 300, 500].map(money)
+      render({
+        live: live(
+          controller({ signedOut: { amount: money(100), amounts } as never })
+        ),
+      })
+      await flush()
+      await wait()
+      const two = host.querySelector<HTMLElement>(
+        '[data-when="signed-out"] input[aria-label="2 dollars"]'
+      )!
+      act(() => two.click())
+      expect(link().textContent).toContain('$2')
+      act(() => link().click())
+      expect(ready.press.mock.calls[0]![0].amount.cents).toBe(200)
+    })
+
+    it('says what the press agrees to before it, with the way in for an account', async () => {
+      render()
+      const note = host.querySelector('.qt-read__cold')!
+      expect(note.textContent).toContain('A passkey makes your account')
+      expect(note.textContent).toContain('practice money')
+      expect(note.querySelector('a')!.getAttribute('href')).toBe('/terms')
+      expect(note.textContent).toContain('I have an account')
+      expect(link().getAttribute('aria-describedby')).toBe(note.id)
+      render({ passage: null })
+      expect(host.querySelector('.qt-read__cold')).toBeNull()
+    })
+
+    it('not ready, or refused: the first-tip sheet answers the same tap', async () => {
+      render()
+      await flush()
+      act(() => link().click())
+      await flush()
+      expect(ready.press).not.toHaveBeenCalled()
+      expect(opened.calls).toBe(1)
+      await wait()
+      ready.press.mockReturnValue(false)
+      act(() => link().click())
+      await flush()
+      expect(opened.calls).toBe(2)
+    })
+
+    it('lets go with the line, and while the page is out of sight', async () => {
+      render()
+      await flush()
+      await wait()
+      const sight = vi.spyOn(document, 'visibilityState', 'get')
+      sight.mockReturnValue('hidden')
+      act(() => void document.dispatchEvent(new Event('visibilitychange')))
+      expect(ready.disarm).toHaveBeenCalledTimes(1)
+      sight.mockReturnValue('visible')
+      act(() => void document.dispatchEvent(new Event('visibilitychange')))
+      await wait()
+      render({ passage: null })
+      expect(ready.disarm).toHaveBeenCalledTimes(2)
+    })
+
+    it('a tip for the article, with no line, opens the sheet', async () => {
+      render({ passage: null })
+      await flush()
+      await wait()
+      act(() => link().click())
+      await flush()
+      expect(ready.press).not.toHaveBeenCalled()
+      expect(opened.calls).toBe(1)
+    })
   })
 
   it('the press is drawn as pressed from the tap until the sheet answers', async () => {
