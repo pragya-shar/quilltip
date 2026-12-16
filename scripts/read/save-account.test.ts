@@ -110,8 +110,14 @@ it('an outcome nobody knows leads to the sign-in, never to a second passkey', as
   await press()
   expect(status()).toContain('Not confirmed')
   expect(button().textContent).toContain('Sign in with your passkey')
-  // No account is made by that press.
-  expect(terms()).toBeUndefined()
+  expect(status()!.length).toBeLessThanOrEqual(
+    'Makes your account. No email, no password.'.length
+  )
+  // No account is made by that press: what it agreed to is unseen, in its
+  // place.
+  expect(
+    host.querySelector('.qt-receipt__terms')!.hasAttribute('data-off')
+  ).toBe(true)
   await press()
   expect(passkey.run).toHaveBeenCalledTimes(1)
   expect(onForm).toHaveBeenCalledExactlyOnceWith('sign-in')
@@ -135,6 +141,7 @@ it.each([
   expect(button().textContent).toBe(
     'Save with an accountWith your email and a password.'
   )
+  expect(host.querySelector('.qt-receipt__terms')).toBeNull()
   await press()
   expect(passkey.run).not.toHaveBeenCalled()
   expect(onForm).toHaveBeenCalledExactlyOnceWith('create')

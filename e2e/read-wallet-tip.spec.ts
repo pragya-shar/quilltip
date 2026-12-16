@@ -224,6 +224,44 @@ test('with no account: a wallet chosen, one approval, and a way to save after it
   await expect(mine(page)).toHaveCount(1)
 })
 
+/** A passkey the phone makes at once, whose account the server never confirms:
+ * the challenge comes, and the sign-in after it gets no answer. */
+async function neverConfirmed(page: Page) {
+  await page.addInitScript(passkeysOffered)
+  await page.addInitScript(() => {
+    const bytes = () => new Uint8Array(32).buffer
+    Object.defineProperty(navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: async () => ({
+          id: 'fixture-credential',
+          rawId: bytes(),
+          type: 'public-key',
+          response: { clientDataJSON: bytes(), attestationObject: bytes() },
+          getClientExtensionResults: () => ({}),
+        }),
+      },
+    })
+  })
+  await page.route('**/api/passkey/registration', (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        begun: {
+          challengeId: 'fixture-challenge',
+          expiresAt: Date.now() + 300_000,
+          options: {
+            challenge: 'AAAA',
+            rp: { name: 'Quilltip' },
+            user: { id: 'AAAA', name: 'reader', displayName: 'reader' },
+            pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+          },
+        },
+      },
+    })
+  )
+}
+
 // The button's sentences wrap alike in some fonts and not in others: in Arial's
 // widths (the Linux runner's font has them) one takes a row less.
 for (const [name, width, height, size, font] of [
@@ -236,12 +274,10 @@ for (const [name, width, height, size, font] of [
     '200%',
     "Arial, 'Liberation Sans'",
   ],
-] as const)
-  test(`${name}: the terms are in view with the button that makes an account, also after a try that failed`, async ({
-    page,
-  }) => {
-    // WebKit on Linux offers no passkey by itself.
-    await page.addInitScript(passkeysOffered)
+] as const) {
+  /** The receipt of a wallet's tip, signed out, scrolled to its way to an
+   * account. */
+  const toTheReceipt = async (page: Page) => {
     await page.setViewportSize({ width, height })
     await open(page, '&wallet=connected&pay=signed-out')
     if (font)
@@ -257,12 +293,20 @@ for (const [name, width, height, size, font] of [
     await receipt(page).evaluate((el) =>
       Promise.all(el.getAnimations().map((rise) => rise.finished))
     )
-    const save = receipt(page).getByRole('button', {
-      name: /^Save with a pass/,
-    })
+    const save = receipt(page).locator('.qt-receipt__save')
+    await expect(save).toContainText('Save with a passkey')
     const terms = receipt(page).getByText('By saving you agree to the Terms.')
     // As far as it must scroll for the button, and no further.
     await save.evaluate((el) => el.scrollIntoView({ block: 'end' }))
+    return { save, terms }
+  }
+
+  test(`${name}: the terms are in view with the button that makes an account, also after a try that failed`, async ({
+    page,
+  }) => {
+    // WebKit on Linux offers no passkey by itself.
+    await page.addInitScript(passkeysOffered)
+    const { save, terms } = await toTheReceipt(page)
     const inView = async () => {
       const box = (await receipt(page).boundingBox())!
       const line = (await terms.boundingBox())!
@@ -277,6 +321,37 @@ for (const [name, width, height, size, font] of [
     // And nothing moved under the finger.
     expect(await inView()).toBeCloseTo(before, 0)
   })
+
+  test(`${name}: an account the server never confirms moves nothing, and leads to the sign-in`, async ({
+    page,
+  }) => {
+    await neverConfirmed(page)
+    const { save, terms } = await toTheReceipt(page)
+    const places = async () => {
+      const [box, button, line] = await Promise.all([
+        receipt(page).boundingBox(),
+        save.boundingBox(),
+        terms.boundingBox(),
+      ])
+      return [box!.y, box!.height, button!.y, button!.height, line!.y].map(
+        Math.round
+      )
+    }
+    const before = await places()
+    // Once its challenge is here: a press before it says to press again.
+    await expect(async () => {
+      await tap(page, save)
+      await expect(save).toContainText(
+        'Not confirmed yet. Sign in to find out.',
+        { timeout: 1_000 }
+      )
+    }).toPass()
+    await expect(save).toContainText('Sign in with your passkey')
+    // That press makes no account: it agrees to nothing.
+    await expect(terms).toBeHidden()
+    expect(await places()).toEqual(before)
+  })
+}
 
 test('where no passkey can be made, the receipt names the form it opens', async ({
   page,

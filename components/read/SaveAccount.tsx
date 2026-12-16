@@ -15,19 +15,27 @@ const LATER = 'No new account right now. Try again later.'
 const CANCELLED = 'No account was made. Your tip was sent.'
 const OFFLINE = 'You are offline. No account was made.'
 const FAILED = 'That did not work. Try again.'
+const UNKNOWN = 'Not confirmed yet. Sign in to find out.'
+const FORM = 'With your email and a password.'
 
-/** What this line can say while the button makes an account: the room of the
- * tallest is kept, in any font and text size, so the button and what is over
- * it stay put when one takes another's place. */
-const LINES = [MAKES, READY, LATER, CANCELLED, OFFLINE, FAILED]
+const SAVE = 'Save with a passkey'
+const SIGN_IN = 'Sign in with your passkey'
+const SAVE_FORM = 'Save with an account'
+
+/** What the button can come to say, and its line: the room of the tallest is
+ * kept, in any font and text size, so the button and what is over it stay put
+ * when one takes another's place. */
+const LABELS = [SAVE, SIGN_IN, SAVE_FORM]
+const LINES = [MAKES, READY, LATER, CANCELLED, OFFLINE, FAILED, UNKNOWN, FORM]
+const room = (said: readonly string[]) =>
+  said.map((line) => <span key={line} data-room={line} />)
 
 /** Why no account was made, after a tip that was. Short: at twice the text
  * size the button and its terms still fit the receipt together. */
 function why(failure: PasskeyFailure): string {
   if (failure.kind === 'cancelled') return CANCELLED
   if (failure.kind === 'offline') return OFFLINE
-  if (failure.kind === 'unknown')
-    return 'Not confirmed. If your account was made, the passkey signs you in.'
+  if (failure.kind === 'unknown') return UNKNOWN
   if (failure.kind === 'refused' && /BUSY|FULL|PAUSED/.test(failure.code))
     return LATER
   return FAILED
@@ -79,9 +87,10 @@ export function SaveAccount({
   return (
     <>
       {/* Over the button, so wherever the receipt is scrolled to, a press
-          that can make an account has it in view: a second press too. */}
-      {email ? null : (
-        <p className="qt-receipt__terms">
+          that can make an account has it in view: a second press too. After
+          one that leads to a sign-in, or to the form, its place stays. */}
+      {email && !note ? null : (
+        <p className="qt-receipt__terms" data-off={email ? '' : undefined}>
           By saving you agree to the <TextLink href="/terms">Terms</TextLink>.
         </p>
       )}
@@ -93,22 +102,17 @@ export function SaveAccount({
       >
         <Icon icon={FingerprintIcon} size={24} />
         <span>
-          <strong>
-            {unknown
-              ? 'Sign in with your passkey'
-              : email
-                ? 'Save with an account'
-                : 'Save with a passkey'}
+          <strong className="qt-receipt__line">
+            <span>{unknown ? SIGN_IN : email ? SAVE_FORM : SAVE}</span>
+            {room(LABELS)}
           </strong>
           {/* Why it did not work takes this line's place: nothing moves
               under the finger. */}
           <span className="qt-receipt__line">
             <span data-why={note ? '' : undefined}>
-              {note ?? (email ? 'With your email and a password.' : MAKES)}
+              {note ?? (email ? FORM : MAKES)}
             </span>
-            {LINES.map((line) => (
-              <span key={line} data-room={line} />
-            ))}
+            {room(LINES)}
           </span>
         </span>
       </button>
