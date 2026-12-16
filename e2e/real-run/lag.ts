@@ -140,7 +140,7 @@ run.assert(
 )
 await run.tap(page, readerRow.getByRole('button').first(), 'the held tip row')
 await readerRow
-  .getByText('Final. It is taking longer than usual to reach the writer.')
+  .getByText('It is taking longer than usual to reach the writer.')
   .waitFor({ timeout: 5_000 })
 run.note('reader row detail says it is taking longer than usual')
 await run.shot(page, 'lag-03-reader-taking-longer')

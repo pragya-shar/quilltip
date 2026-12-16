@@ -7,9 +7,10 @@ import { formatMoney } from './money'
 import type { ActivityItem } from './types'
 
 /**
- * A row's label and detail. Settled balance tips are "Added to earnings";
- * "Paid to your wallet" is only for collected money. Details state exact
- * amounts (`formatMoney`).
+ * A row's label and detail, in the words the Balance uses (components/
+ * pocket/copy.ts): "On its way" until a tip reaches the writer, then
+ * "Arrived". "Paid to your wallet" is only for collected money. Details
+ * state exact amounts (`formatMoney`).
  */
 export function statusCopy(item: ActivityItem): {
   label: string
@@ -22,24 +23,20 @@ export function statusCopy(item: ActivityItem): {
     case 'sending':
       return { label: 'Sending', detail: null, tone: 'plain' }
     case 'sent':
-      return reader
-        ? {
-            label: 'Sent',
-            detail: item.lagging
-              ? 'Final. It is taking longer than usual to reach the writer.'
-              : 'Final. It is on its way to the writer.',
-            tone: 'plain',
-          }
-        : {
-            label: item.lagging ? 'Taking longer' : 'On its way',
-            detail: item.lagging
-              ? 'Taking longer than usual. It stays On its way until it arrives.'
-              : 'Recorded and on its way.',
-            tone: 'plain',
-          }
+      return {
+        label: 'On its way',
+        detail: reader
+          ? item.lagging
+            ? 'It is taking longer than usual to reach the writer.'
+            : 'It is on its way to the writer.'
+          : item.lagging
+            ? 'It is taking longer than usual to reach your earnings.'
+            : 'It is on its way to your earnings.',
+        tone: 'plain',
+      }
     case 'on-chain':
       return {
-        label: 'Added to earnings',
+        label: 'Arrived',
         detail: reader
           ? "Added to the writer's earnings."
           : 'Added to your earnings, ready to withdraw.',

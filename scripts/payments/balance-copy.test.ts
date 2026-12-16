@@ -1,7 +1,7 @@
 /**
  * Row wording and amounts on both screens. A row states the tip as the
  * reader sent it; its detail states exact shares, never floored; a figure
- * is floored once. Settled tips are "Added to earnings"; "Paid to your
+ * is floored once. Settled tips have "Arrived"; "Paid to your
  * wallet" is only the collected figure on the earnings screen, never a row.
  */
 import { describe, expect, it } from 'vitest'
@@ -122,27 +122,27 @@ describe('money text', () => {
 })
 
 describe('row wording', () => {
-  it('accepted: on its way for the writer, sent for the reader', () => {
+  it('accepted: on its way, for the writer and the reader', () => {
     expect(copyOf({}).label).toBe('On its way')
-    expect(copyOf({ role: 'reader' }).label).toBe('Sent')
+    expect(copyOf({ role: 'reader' }).label).toBe('On its way')
   })
 
-  it('accepted and late: taking longer, on both sides', () => {
+  it('accepted and late: still on its way, and the detail says it is late', () => {
     const late = { at: NOW - 6 * 60_000 }
-    expect(copyOf(late).label).toBe('Taking longer')
+    expect(copyOf(late).label).toBe('On its way')
     expect(copyOf({ ...late, role: 'reader' }).detail).toBe(
-      'Final. It is taking longer than usual to reach the writer.'
+      'It is taking longer than usual to reach the writer.'
     )
   })
 
-  it('settled: added to earnings, never paid to the wallet', () => {
+  it('settled: arrived, never paid to the wallet', () => {
     const settled = { state: 'on-chain' as const, paidCents: 50 }
     expect(copyOf(settled)).toMatchObject({
-      label: 'Added to earnings',
+      label: 'Arrived',
       detail: 'Added to your earnings, ready to withdraw.',
     })
     expect(copyOf({ ...settled, role: 'reader' })).toMatchObject({
-      label: 'Added to earnings',
+      label: 'Arrived',
       detail: "Added to the writer's earnings.",
     })
   })
