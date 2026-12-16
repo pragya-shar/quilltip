@@ -4,6 +4,7 @@ import {
   auditTextContrast,
   horizontalOverflow,
 } from './helpers/systemAudit'
+import { notWhole, setInAWideFont } from './helpers/wideFont'
 import { PRESS_HOLD_MS } from '../system/pressGuard'
 
 // Sign in on the application shell (e2e/fixtures/signin, Convex Auth
@@ -683,11 +684,17 @@ for (const width of [390, 320])
       'Still waiting. Look for a passkey prompt from your device or browser.'
     )
     await expect(look).toBeVisible({ timeout: 10_000 })
-    expect(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth - window.innerWidth
-      )
-    ).toBeLessThanOrEqual(0)
+    // It fits in the usual font, and in a wide one.
+    for (const wide of [false, true]) {
+      if (wide) await setInAWideFont(page)
+      const overflow = await horizontalOverflow(page)
+      expect(
+        overflow.scrollWidth,
+        String(overflow.offenders)
+      ).toBeLessThanOrEqual(overflow.width)
+      for (const part of [look, page.getByRole('button', { name: 'Cancel' })])
+        expect(await notWhole(part)).toEqual([])
+    }
     await page.getByRole('button', { name: 'Cancel' }).click()
     await expect(look).toHaveCount(0)
     await expect(passkey).not.toHaveAttribute('aria-busy', 'true')
