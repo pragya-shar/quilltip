@@ -92,7 +92,7 @@ const reason = (page: Page) => page.locator('.qt-read__wallet .qt-tip__note')
 const receipt = (page: Page) => page.locator('.qt-receipt')
 const sheet = (page: Page) => page.locator('[data-wallet-tip]')
 /** A newcomer's way in: a link, which opens the choice of wallet. */
-async function useAWallet(page: Page) {
+async function chooseAWallet(page: Page) {
   await expect(action(page)).toHaveText('Use a wallet')
   await tap(page, action(page))
   const row = sheet(page).getByRole('button', { name: /Varial/ })
@@ -214,7 +214,7 @@ test('with no account: a wallet chosen, one approval, and a way to save after it
   await page.addInitScript(passkeysOffered)
   await open(page, '&wallet=connected&pay=signed-out')
   await tapLine(page, LINES.pesos)
-  await useAWallet(page)
+  await chooseAWallet(page)
   await stands(page, 'sending')
   await verify(page)
   await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
@@ -287,7 +287,7 @@ for (const [name, width, height, size, font] of [
     await page.evaluate((size) => {
       document.documentElement.style.fontSize = size
     }, size)
-    await useAWallet(page)
+    await chooseAWallet(page)
     await verify(page)
     await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
     await receipt(page).evaluate((el) =>
@@ -363,7 +363,7 @@ test('where no passkey can be made, the receipt names the form it opens', async 
     })
   )
   await open(page, '&wallet=connected&pay=signed-out&signin=sheet')
-  await useAWallet(page)
+  await chooseAWallet(page)
   await verify(page)
   const save = receipt(page).getByRole('button', {
     name: /Save with an account/,
