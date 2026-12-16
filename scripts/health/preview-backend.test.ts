@@ -6,7 +6,7 @@ import {
 import vercelConfig from '../../vercel.json'
 
 const LIVE = 'https://upbeat-mockingbird-579.convex.cloud'
-const V3 = 'https://tacit-salmon-216.convex.cloud'
+const TEST_BACKEND = 'https://efficient-tern-39.convex.cloud'
 
 beforeEach(() => {
   for (const name of Object.keys(process.env)) {
@@ -52,6 +52,15 @@ test('configuration refuses a hosted preview on a released backend with an upper
   )
 })
 
+test('refuses a hosted preview on the site backend', () => {
+  expect(() =>
+    assertPreviewBackend({
+      VERCEL_ENV: 'preview',
+      NEXT_PUBLIC_CONVEX_URL: 'https://tacit-salmon-216.convex.cloud',
+    })
+  ).toThrow(/would use the live Convex backend tacit-salmon-216/)
+})
+
 test('the Vercel build command requires an environment even without platform metadata', async () => {
   const marker = /\bQUILLTIP_VERCEL_BUILD=(\w+)/.exec(vercelConfig.buildCommand)
   vi.stubEnv('QUILLTIP_VERCEL_BUILD', marker?.[1])
@@ -90,7 +99,7 @@ test.each(['unrecognized-fixture', '   '])(
 )
 
 test.each([
-  ['preview', V3],
+  ['preview', TEST_BACKEND],
   [' PRODUCTION ', LIVE],
   ['development', LIVE],
 ])(
@@ -114,8 +123,8 @@ test('ordinary CI can load configuration without Vercel metadata', async () => {
 })
 
 test.each([
-  ['preview', V3],
-  [' PREVIEW ', V3.replace('.cloud', '.site')],
+  ['preview', TEST_BACKEND],
+  [' PREVIEW ', TEST_BACKEND.replace('.cloud', '.site')],
   ['production', LIVE],
   ['development', LIVE],
   [undefined, LIVE],
@@ -144,10 +153,10 @@ test.each([
   'https://upbeat-mockingbird-579.region.convex.site',
   'https://upbeat-mockingbird-579.u_s.convex.cloud',
   'https://upbeat-mockingbird-579.convex.cloud.example.test',
-  V3.replace('https:', 'http:'),
-  V3.replace('https://', 'https://reader:fixture@'),
-  V3.replace('https://', 'https://@'),
-  V3 + ':8080',
+  TEST_BACKEND.replace('https:', 'http:'),
+  TEST_BACKEND.replace('https://', 'https://reader:fixture@'),
+  TEST_BACKEND.replace('https://', 'https://@'),
+  TEST_BACKEND + ':8080',
   undefined,
 ])('refuses a live or unclassifiable preview URL %s', (url) => {
   expect(() =>
@@ -167,7 +176,7 @@ test.each([
     const build = () =>
       assertPreviewBackend({
         VERCEL_ENV: 'preview',
-        NEXT_PUBLIC_CONVEX_URL: V3,
+        NEXT_PUBLIC_CONVEX_URL: TEST_BACKEND,
         QUILLTIP_PRODUCTION_CONVEX_DEPLOYMENTS: extra,
       })
     expect(build).toThrow(
@@ -189,7 +198,7 @@ test('the guard includes extra released deployments', () => {
 
 test('the health route reports the configured deployment even when the backend is unreachable', async () => {
   vi.stubEnv('VERCEL_ENV', 'preview')
-  vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', V3)
+  vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', TEST_BACKEND)
   const fetchStub = vi.fn().mockRejectedValue(new Error('fixture unreachable'))
   vi.stubGlobal('fetch', fetchStub)
   const { GET } = await import('../../app/api/health/route')
@@ -199,7 +208,7 @@ test('the health route reports the configured deployment even when the backend i
   expect(await response.json()).toMatchObject({
     environment: 'preview',
     backend: 'unreachable',
-    backendDeployment: 'tacit-salmon-216',
+    backendDeployment: 'efficient-tern-39',
   })
   expect(fetchStub).toHaveBeenCalledTimes(1)
 })
