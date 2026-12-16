@@ -155,6 +155,11 @@ export default function FirstTipBody({
   useEffect(() => {
     if (auth === 'signed-in' && waiting) close()
   }, [auth, waiting, close])
+  // Signed out meanwhile: a start the session's refusal made offers the
+  // passkey again.
+  useEffect(() => {
+    if (auth === 'signed-out') flow.sessionChanged()
+  }, [auth, flow])
 
   if (!intent) {
     // Built by hand, or lost: the reader still has a way in.
