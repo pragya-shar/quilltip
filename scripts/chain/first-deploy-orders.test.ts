@@ -837,3 +837,231 @@ describe(
     })
   }
 )
+
+/** The stage lines' names, in order. */
+const stageNames = () => net.stages.map((s) => s.stage)
+/** The time (ms) of the first stage line `name`. */
+const stageAt = (name: string) => net.stages.find((s) => s.stage === name)?.at
+
+describe(
+  'the first deploy, started by the ask before its reservation',
+  { timeout: 120_000 },
+  () => {
+    it('a refusal at the reservation stops the deploy before it signs: nothing signed or paid, and the retry opens the account', async () => {
+      const w = await world()
+      // An open alert: `reserve` refuses, after the deploy has started.
+      await w.t.run((ctx) =>
+        ctx.db.insert('practiceUnexplained', {
+          eventId: 'e1',
+          txHash: 'f'.repeat(64),
+          event: 'gift_granted',
+          funder: w.treasury.publicKey(),
+          reader: w.contractId,
+          amount: '1',
+          ledger: 1,
+          reason: 'no_record',
+          seenAt: Date.now(),
+        })
+      )
+      // The deploy's reads are slow, so the refusal comes before it signs.
+      net.fate = (step) =>
+        step === 'simulate_deploy' ? { delay: 1_000 } : undefined
+      void w.ask()
+      for (let i = 0; i < 400 && !w.answers.length; i++) await run(20, 20)
+      expect(w.answers[0]).toMatch(/^PRACTICE_NOT_READY/)
+      // Started before the reservation's refusal: its claim, then stopped.
+      expect(stageNames()).toContain('deploy_start')
+      expect(stageNames()).not.toContain('grant_reserved')
+      expect(stageNames()).not.toContain('deploy_signed')
+      // The gift read nothing; the deploy read at most its four reads.
+      const reads = net.calls.map((c) => c.step)
+      expect(net.calls.filter((c) => c.src === w.treasury.publicKey())).toEqual(
+        []
+      )
+      expect(reads).not.toContain('latest')
+      expect(reads.length).toBeLessThanOrEqual(4)
+      // Nothing signed for the deploy until its retry (5 s after the
+      // stopped attempt), which opens the account.
+      await run(4_000)
+      expect(net.deploySends).toEqual([])
+      expect(net.fees.size).toBe(0)
+      await run(60_000, 250)
+      expect(net.deploySends).toHaveLength(1)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 2,
+      })
+      expect(net.grants.size).toBe(0)
+    })
+
+    it.each([
+      [
+        'signed out',
+        async (w: Awaited<ReturnType<typeof world>>) => {
+          await w.t
+            .action(api.practice.grantFirst, {
+              devicePublicKey: DEVICE,
+              extractable: false,
+            })
+            .then(
+              () => 'ALLOWED',
+              (e: Loose) => String(e?.data?.code ?? e)
+            )
+            .then((code) => void w.answers.push(code))
+        },
+        'NOT_SIGNED_IN',
+      ],
+      [
+        'from an account that also signs in another way',
+        async (w: Awaited<ReturnType<typeof world>>) => {
+          await w.t.run((ctx) =>
+            ctx.db.insert('authAccounts', {
+              userId: w.userId,
+              provider: 'password',
+              providerAccountId: 'r1@example.com',
+            })
+          )
+          void w.ask()
+        },
+        'PRACTICE_NOT_PASSKEY',
+      ],
+      [
+        'from a session the passkey did not make',
+        async (w: Awaited<ReturnType<typeof world>>) => {
+          await w.t.run((ctx) =>
+            ctx.db.patch(w.rowId, { lastUsedAt: Date.now() + 60_000 })
+          )
+          void w.ask()
+        },
+        'SIGN_IN_AGAIN',
+      ],
+      [
+        'for an account made more than ten minutes ago',
+        async (w: Awaited<ReturnType<typeof world>>) => {
+          await w.t.run((ctx) =>
+            ctx.db.patch(w.rowId, { createdAt: Date.now() - 11 * 60_000 })
+          )
+          void w.ask()
+        },
+        'PRACTICE_ACCOUNT_WAITING',
+      ],
+    ])('an ask %s starts no deploy', async (_name, asks, code) => {
+      const w = await world()
+      await asks(w)
+      for (let i = 0; i < 400 && !w.answers.length; i++) await run(20, 20)
+      expect(w.answers[0]).toMatch(new RegExp('^' + code))
+      await run(1_000)
+      expect(stageNames()).not.toContain('deploy_start')
+      expect(net.calls).toEqual([])
+      expect(await w.account()).toMatchObject({
+        stage: 'pending',
+        attempts: 0,
+      })
+    })
+
+    it.each([
+      ['the same browser asks again', DEVICE, 'PRACTICE_PENDING'],
+      ['another browser asks', 'cd'.repeat(32), 'PRACTICE_ALREADY_STARTED'],
+    ])(
+      'a first grant asked before, and %s: no deploy starts',
+      async (_name, device, code) => {
+        const w = await world()
+        // The first ask is held at its deploy wait; its own deploy start
+        // is put back as not attempted, so only the replay rule decides.
+        net.fate = (step) =>
+          step === 'simulate_deploy' ? { delay: 5_000 } : undefined
+        void w.ask()
+        await run(500, 20)
+        expect((await w.grants()).length).toBe(1)
+        await w.t.run(async (ctx) => {
+          const row = (await ctx.db.get(w.rowId))!
+          await ctx.db.patch(w.rowId, {
+            account: { ...row.account!, stage: 'pending', attempts: 0 },
+          })
+        })
+        const starts = startsSince(0).length
+        void w.ask(device)
+        for (let i = 0; i < 400 && w.answers.length < 1; i++) await run(20, 20)
+        expect(w.answers[0]).toMatch(new RegExp('^' + code))
+        expect(startsSince(0)).toHaveLength(starts)
+      }
+    )
+
+    it('the scheduled run that finds the attempt taken writes its line, at its own start', async () => {
+      const w = await world()
+      const t0 = Date.now()
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      await run(10_000, 50)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      const lost = net.stages.filter((s) => s.stage === 'deploy_claim_lost')
+      expect(lost).toHaveLength(1)
+      expect(lost[0]!.at - t0).toBeGreaterThanOrEqual(1_900)
+      expect(lost[0]!.at - t0).toBeLessThan(2_100)
+      expect(startsSince(t0)).toHaveLength(1)
+    })
+
+    it('a deploy whose signature cannot be recorded is not sent, and the gift is not signed for it', async () => {
+      const w = await world()
+      net.fate = (step) =>
+        step === 'simulate_deploy' ? { delay: 500 } : undefined
+      void w.ask()
+      await run(200, 10)
+      // The sponsor's record of the deploy is closed while it simulates (as
+      // the reconciler closes one): its signature cannot be recorded.
+      await w.t.run(async (ctx) => {
+        for (const row of await ctx.db.query('sponsoredCalls').collect())
+          if (row.call === 'deploy')
+            await ctx.db.patch(row._id, { status: 'failed' })
+      })
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(10, 10)
+      expect(w.answers[0]).toMatch(/^PRACTICE_PENDING/)
+      expect(net.deploySends).toEqual([])
+      expect(net.grantSends).toEqual([])
+    })
+
+    it("the gift waits for the deploy's signature and is signed after it with no poll: at every point of the poll's interval", async () => {
+      const gaps: number[] = []
+      for (let k = 0; k < 10; k++) {
+        const w = await world(60 + k)
+        // The deploy signs after the gift is ready to sign; its signature's
+        // phase moves by 10 ms each time.
+        net.fate = (step) =>
+          step === 'simulate_deploy'
+            ? { delay: 900 + k * 10 }
+            : step === 'account'
+              ? { delay: 5 }
+              : { delay: 20 }
+        void w.ask()
+        for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+        expect(w.answers[0]).toMatch(/^ALLOWED/)
+        const signed = stageAt('deploy_signed')!
+        const simulated = stageAt('grant_simulated')!
+        expect(simulated).toBeLessThan(signed)
+        gaps.push(stageAt('grant_signed')! - signed)
+        vi.useRealTimers()
+      }
+      // One step of this clock (5 ms): no read of the deploy, no poll.
+      expect(Math.max(...gaps)).toBeLessThanOrEqual(10)
+    })
+
+    it('a deploy signed before the gift is ready: the gift waits for nothing, and is signed one read after its simulation', async () => {
+      const w = await world()
+      // The gift's reads are slow: the deploy is signed first.
+      net.fate = (step, src) =>
+        src === w.treasury.publicKey() || step === 'latest'
+          ? { delay: 800 }
+          : { delay: 20 }
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      expect(stageAt('deploy_signed')!).toBeLessThan(
+        stageAt('grant_simulated')!
+      )
+      // The treasury's sequence number, read again before signing (800 ms).
+      expect(
+        stageAt('grant_signed')! - stageAt('grant_simulated')!
+      ).toBeLessThanOrEqual(810)
+    })
+  }
+)
