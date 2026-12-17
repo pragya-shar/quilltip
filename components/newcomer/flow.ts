@@ -18,7 +18,7 @@ import {
   type Prepared,
 } from './services'
 import { giftMark } from './giftMark'
-import { FLOW_LIMIT_MS } from './flowLimit'
+import { FLOW_LIMIT_MS, HELD_PRESS_MS } from './flowLimit'
 import { PASSKEY_HINT_MS } from '@/lib/passkey/promptWait'
 import { words, type Refusal } from './words'
 
@@ -142,8 +142,9 @@ export type TabLock = {
   take(): boolean
   release(): void
   /** When a sheet opens: asks for the lock if it is free, and keeps it;
-   * else waits for it while the sheet is open. */
-  prime?(): void
+   * else waits for it while the sheet is open. Resolves once it is known
+   * whether this tab has it. */
+  prime?(): Promise<void> | void
   /** Told when a lock this tab waited for is now its own. */
   onHeld?(listener: () => void): void
   /** Lets the lock go: no first tip is under way or offered here (the
@@ -194,11 +195,6 @@ export const ALIVE_EVERY_MS = 15_000
  * for 5 minutes). Before the passkey code's own renewal (a minute before
  * that end), so one that nobody needs is let go, not asked for twice. */
 export const PREPARED_MAX_MS = 225_000
-
-/** A press held while the sheet prepares acts when the answer comes
- * within this long; later, the sheet asks for one more tap. Under the
- * 5 s the browsers keep a press's permission to ask for a passkey. */
-export const HELD_PRESS_MS = 4_000
 
 /** How often a slow prompt is looked at again, for what is true now. */
 export const PROMPT_LOOK_MS = 1_000
@@ -325,6 +321,14 @@ export function createFlow(deps: Deps) {
   /** The offer was asked for with no sheet open, for a press on the bar
    * itself (`arm`). */
   let armed = false
+  /** Whether this tab has the browser's one place is known (`arm`). */
+  let placed: Promise<void> | void
+  /** The bar wants that press ready, until it lets it go (`disarm`): a sheet
+   * or the wallet help opened over it takes it, and gives it back as it
+   * closes (`giveBack`). */
+  let wanted = false
+  /** Closed with the passkey's prompt up: given back once that ends. */
+  let closedOver = false
   /** Such a press that was stopped, while the sheet that says so opens
    * (`open`). */
   let resumed: TipIntent | null = null
@@ -336,6 +340,56 @@ export function createFlow(deps: Deps) {
   let heldSheet: unknown = null
   /** The flow's own create(), for a held press that comes due. */
   let createNow: () => void = () => {}
+  /** The bar's press is ready no more: this browser's one place goes back,
+   * and the challenge stays for the next press. Nothing under way is
+   * touched. */
+  const unready = () => {
+    if (!armed || inFlight()) return
+    armed = false
+    closed = true
+    keepUnused()
+    lock.release()
+    lock.drop?.()
+  }
+  /** The bar's press, ready again as before something opened over it. */
+  const giveBack = () => {
+    closedOver = false
+    if (wanted) void api.arm()
+  }
+  /** A press on the bar waits for this passkey step: its one end is told. */
+  let followed = false
+  const follow = (done?: (end: PressEnd) => void) => {
+    followed = true
+    const stop = api.subscribe(() => {
+      if (view.name === 'prompting') {
+        if (view.slow === 'device' && intent) ui.open(intent)
+        return
+      }
+      // Try again there: the same press, asked once more.
+      if (view.name === 'preparing' && view.held) return
+      stop()
+      followed = false
+      const note = view.name === 'start' ? view.note : null
+      const inBar = note && BAR_NOTES.has(note) && !closed && intent
+      done?.(view.name === 'away' ? 'made' : inBar ? note : null)
+      // The passkey is made, and the bar carries the rest; or the page
+      // let the flow go (a sign-out).
+      if (view.name === 'away' || closed || !intent) return
+      // No passkey made, and the same press is good: back to the bar it
+      // was made on, ready again.
+      if (inBar) {
+        view = { name: 'start', note: null }
+        ui.close()
+        closed = false
+        void api.arm()
+        return
+      }
+      // A sheet already open says so itself, for the tip it names.
+      if (ui.shown?.()) return
+      resumed = intent
+      ui.open(intent)
+    })
+  }
   /** XLM's price at the last press that can lead to a handed tip. */
   let runPrice: Promise<number | null> = Promise.resolve(null)
   const notePrice = () => {
@@ -563,8 +617,7 @@ export function createFlow(deps: Deps) {
       // With no sheet open it is not asked for again on its own: the next
       // line, or the sheet, asks.
       if (armed || closed) {
-        armed = false
-        closed = true
+        unready()
         return
       }
       const redraw = () => {
@@ -1256,7 +1309,7 @@ export function createFlow(deps: Deps) {
       stopDispose?.()
       stopLetGo?.()
       stopDispose = stopLetGo = null
-      closed = armed = ended = false
+      closed = armed = ended = closedOver = false
       // A kept offer too old to press on is asked for again now, not at the
       // press; and one asked for signed out is not a signed-in reader's.
       if (kept && (options.signedIn || aged())) disposePrepared()
@@ -1375,7 +1428,8 @@ export function createFlow(deps: Deps) {
      * start again, with nothing sent.
      */
     sessionChanged() {
-      if (view.name !== 'start' || closed) return
+      // Also with the sheet closed: the wallet help may still show it.
+      if (view.name !== 'start') return
       if (sessionLeft()) showStart(null)
     },
 
@@ -1411,10 +1465,12 @@ export function createFlow(deps: Deps) {
      * (`pressNow`). For a signed-out reader who chose a line and stayed on
      * it: the first line asks for a challenge, and the next ones use it
      * while it lasts. Silent: whatever is not ready at the press is the
-     * sheet's to say.
+     * sheet's to say. Resolves when there is nothing more to wait for.
      */
-    arm() {
-      if (armed || passkey || run) return
+    async arm(): Promise<void> {
+      wanted = true
+      if (armed) return void (await Promise.all([preparing, placed]))
+      if (passkey || run) return
       if (signedInStart || ui.shown?.() || inFlight()) return
       if (view.name !== 'preparing' && view.name !== 'start') return
       if (services.support() !== 'yes') return
@@ -1424,29 +1480,21 @@ export function createFlow(deps: Deps) {
       if (prepared && aged()) disposePrepared()
       closed = ended = kept = false
       armed = true
-      lock.prime?.()
-      prepare().then(
-        () => {
-          // Nothing for a press here: the one place is not held for it.
-          if (armed && !sendsNow(prepared)) {
-            lock.release()
-            lock.drop?.()
-          }
-        },
-        () => api.disarm()
-      )
+      placed = lock.prime?.()
+      await prepare().then(() => {
+        // Nothing for a press here: the one place is not held for it.
+        if (armed && prepared && !sendsNow(prepared)) {
+          lock.release()
+          lock.drop?.()
+        }
+      }, unready)
+      await placed
     },
 
-    /** The line was let go, or the page is out of sight: this browser's one
-     * place goes back, and the challenge stays for the next line. Nothing
-     * under way is touched. */
+    /** The line was let go, or the page is out of sight. */
     disarm() {
-      if (!armed || inFlight()) return
-      armed = false
-      closed = true
-      keepUnused()
-      lock.release()
-      lock.drop?.()
+      wanted = false
+      unready()
     },
 
     /**
@@ -1459,7 +1507,7 @@ export function createFlow(deps: Deps) {
      * to say (its press is ready again), or null when the sheet says the
      * rest or the page let it go. A prompt nobody answers opens the sheet,
      * which says where to look and has the way out; a press meanwhile is
-     * the same press, and runs no `done`.
+     * the same press, and the first one's `done` alone runs.
      */
     pressNow(
       next: TipIntent,
@@ -1475,6 +1523,8 @@ export function createFlow(deps: Deps) {
       // not the same: the sheet says which one the passkey is for.
       if (view.name === 'prompting') {
         if (intent && !sameTip(intent, next)) return false
+        // Asked for by a sheet closed since: the bar's from here.
+        if (!followed) follow(options.done)
         if (view.slow === 'device' && intent) ui.open(intent)
         return true
       }
@@ -1496,35 +1546,7 @@ export function createFlow(deps: Deps) {
         view = before
         return false
       }
-      armed = false
-      const stop = api.subscribe(() => {
-        if (view.name === 'prompting') {
-          if (view.slow === 'device' && intent) ui.open(intent)
-          return
-        }
-        // Try again there: the same press, asked once more.
-        if (view.name === 'preparing' && view.held) return
-        stop()
-        const note = view.name === 'start' ? view.note : null
-        const inBar = note && BAR_NOTES.has(note) && !closed && intent
-        options.done?.(view.name === 'away' ? 'made' : inBar ? note : null)
-        // The passkey is made, and the bar carries the rest; or the page
-        // let the flow go (a sign-out).
-        if (view.name === 'away' || closed || !intent) return
-        // No passkey made, and the same press is good: back to the bar it
-        // was made on, ready again.
-        if (inBar) {
-          view = { name: 'start', note: null }
-          ui.close()
-          closed = false
-          api.arm()
-          return
-        }
-        // A sheet already open says so itself, for the tip it names.
-        if (ui.shown?.()) return
-        resumed = intent
-        ui.open(intent)
-      })
+      follow(options.done)
       return true
     },
 
@@ -1606,6 +1628,8 @@ export function createFlow(deps: Deps) {
       // This press's price, right after its prompt started.
       notePrice()
       promptUp(true)
+      // The bar's press was this one, or waits behind it.
+      armed = false
       // The bar's account slot and figures wait from this press.
       firstTipWriter.pressing(true)
       making.then(
@@ -1690,6 +1714,7 @@ export function createFlow(deps: Deps) {
                     ? 'page-retired'
                     : 'failed'
           showStart(note)
+          if (closedOver) giveBack()
         }
       )
     },
@@ -2088,7 +2113,7 @@ export function createFlow(deps: Deps) {
       accountUnknown = false
       accountExpired = false
       closed = ended = true
-      kept = false
+      kept = wanted = closedOver = followed = false
       asked = resumed = null
       heldAt = null
       repeating = false
@@ -2154,6 +2179,7 @@ export function createFlow(deps: Deps) {
         set({ name: 'preparing' })
       }
       if (view.name !== 'prompting' && view.name !== 'away') closed = true
+      closedOver = view.name === 'prompting'
       // Closed while a press waited for the answer: that press is let go.
       if (closed && heldAt !== null) {
         heldAt = null
@@ -2165,9 +2191,11 @@ export function createFlow(deps: Deps) {
       // again at once (a remount).
       if (!passkey && closed) {
         stopDispose?.()
+        if (!closedOver) giveBack()
         stopDispose = after(DISPOSE_AFTER_MS, () => {
           stopDispose = null
-          keepUnused()
+          // Not while the bar has its press back.
+          if (closed) keepUnused()
           if (view.name === 'start' && view.note)
             set({ name: 'start', note: null })
         })

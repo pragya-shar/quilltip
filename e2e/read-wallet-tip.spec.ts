@@ -92,7 +92,7 @@ const reason = (page: Page) => page.locator('.qt-read__wallet .qt-tip__note')
 const receipt = (page: Page) => page.locator('.qt-receipt')
 const sheet = (page: Page) => page.locator('[data-wallet-tip]')
 /** A newcomer's way in: a link, which opens the choice of wallet. */
-async function useAWallet(page: Page) {
+async function chooseAWallet(page: Page) {
   await expect(action(page)).toHaveText('Use a wallet')
   await tap(page, action(page))
   const row = sheet(page).getByRole('button', { name: /Varial/ })
@@ -214,7 +214,7 @@ test('with no account: a wallet chosen, one approval, and a way to save after it
   await page.addInitScript(passkeysOffered)
   await open(page, '&wallet=connected&pay=signed-out')
   await tapLine(page, LINES.pesos)
-  await useAWallet(page)
+  await chooseAWallet(page)
   await stands(page, 'sending')
   await verify(page)
   await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
@@ -223,6 +223,44 @@ test('with no account: a wallet chosen, one approval, and a way to save after it
   ).toBeVisible()
   await expect(mine(page)).toHaveCount(1)
 })
+
+/** A passkey the phone makes at once, whose account the server never confirms:
+ * the challenge comes, and the sign-in after it gets no answer. */
+async function neverConfirmed(page: Page) {
+  await page.addInitScript(passkeysOffered)
+  await page.addInitScript(() => {
+    const bytes = () => new Uint8Array(32).buffer
+    Object.defineProperty(navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: async () => ({
+          id: 'fixture-credential',
+          rawId: bytes(),
+          type: 'public-key',
+          response: { clientDataJSON: bytes(), attestationObject: bytes() },
+          getClientExtensionResults: () => ({}),
+        }),
+      },
+    })
+  })
+  await page.route('**/api/passkey/registration', (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        begun: {
+          challengeId: 'fixture-challenge',
+          expiresAt: Date.now() + 300_000,
+          options: {
+            challenge: 'AAAA',
+            rp: { name: 'Quilltip' },
+            user: { id: 'AAAA', name: 'reader', displayName: 'reader' },
+            pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+          },
+        },
+      },
+    })
+  )
+}
 
 // The button's sentences wrap alike in some fonts and not in others: in Arial's
 // widths (the Linux runner's font has them) one takes a row less.
@@ -236,12 +274,10 @@ for (const [name, width, height, size, font] of [
     '200%',
     "Arial, 'Liberation Sans'",
   ],
-] as const)
-  test(`${name}: the terms are in view with the button that makes an account, also after a try that failed`, async ({
-    page,
-  }) => {
-    // WebKit on Linux offers no passkey by itself.
-    await page.addInitScript(passkeysOffered)
+] as const) {
+  /** The receipt of a wallet's tip, signed out, scrolled to its way to an
+   * account. */
+  const toTheReceipt = async (page: Page) => {
     await page.setViewportSize({ width, height })
     await open(page, '&wallet=connected&pay=signed-out')
     if (font)
@@ -251,18 +287,26 @@ for (const [name, width, height, size, font] of [
     await page.evaluate((size) => {
       document.documentElement.style.fontSize = size
     }, size)
-    await useAWallet(page)
+    await chooseAWallet(page)
     await verify(page)
     await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
     await receipt(page).evaluate((el) =>
       Promise.all(el.getAnimations().map((rise) => rise.finished))
     )
-    const save = receipt(page).getByRole('button', {
-      name: /^Save with a pass/,
-    })
+    const save = receipt(page).locator('.qt-receipt__save')
+    await expect(save).toContainText('Save with a passkey')
     const terms = receipt(page).getByText('By saving you agree to the Terms.')
     // As far as it must scroll for the button, and no further.
     await save.evaluate((el) => el.scrollIntoView({ block: 'end' }))
+    return { save, terms }
+  }
+
+  test(`${name}: the terms are in view with the button that makes an account, also after a try that failed`, async ({
+    page,
+  }) => {
+    // WebKit on Linux offers no passkey by itself.
+    await page.addInitScript(passkeysOffered)
+    const { save, terms } = await toTheReceipt(page)
     const inView = async () => {
       const box = (await receipt(page).boundingBox())!
       const line = (await terms.boundingBox())!
@@ -278,6 +322,37 @@ for (const [name, width, height, size, font] of [
     expect(await inView()).toBeCloseTo(before, 0)
   })
 
+  test(`${name}: an account the server never confirms moves nothing, and leads to the sign-in`, async ({
+    page,
+  }) => {
+    await neverConfirmed(page)
+    const { save, terms } = await toTheReceipt(page)
+    const places = async () => {
+      const [box, button, line] = await Promise.all([
+        receipt(page).boundingBox(),
+        save.boundingBox(),
+        terms.boundingBox(),
+      ])
+      return [box!.y, box!.height, button!.y, button!.height, line!.y].map(
+        Math.round
+      )
+    }
+    const before = await places()
+    // Once its challenge is here: a press before it says to press again.
+    await expect(async () => {
+      await tap(page, save)
+      await expect(save).toContainText(
+        'Not confirmed yet. Sign in to find out.',
+        { timeout: 1_000 }
+      )
+    }).toPass()
+    await expect(save).toContainText('Sign in with your passkey')
+    // That press makes no account: it agrees to nothing.
+    await expect(terms).toBeHidden()
+    expect(await places()).toEqual(before)
+  })
+}
+
 test('where no passkey can be made, the receipt names the form it opens', async ({
   page,
 }) => {
@@ -288,7 +363,7 @@ test('where no passkey can be made, the receipt names the form it opens', async 
     })
   )
   await open(page, '&wallet=connected&pay=signed-out&signin=sheet')
-  await useAWallet(page)
+  await chooseAWallet(page)
   await verify(page)
   const save = receipt(page).getByRole('button', {
     name: /Save with an account/,
@@ -754,6 +829,30 @@ test('signed out, in a browser that cannot make a passkey: the help offers no pa
   await expect(help(page).getByRole('button', { name: 'Back' })).toBeVisible()
   // No passkey was prepared for it.
   expect((await asks(page)).prepares).toBe(0)
+})
+
+test('the help closed, the bar’s press is as before it opened: the passkey, with no sheet, each time', async ({
+  page,
+}) => {
+  await systemSheet(page, 'cancel')
+  await openHelp(page, NO_WALLET)
+  await expect(passkeyButton(page)).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  // The sheet is off the screen.
+  await page.waitForTimeout(600)
+  const press = dock(page).locator('[data-when="signed-out"] .qt-read__signin')
+  for (const asked of [[true], [true, true]]) {
+    await tap(page, press)
+    await expect.poll(async () => (await asks(page)).asked).toEqual(asked)
+    await expect(dock(page)).toContainText(
+      'No account was made. Nothing was sent.'
+    )
+    await expect(press).not.toHaveAttribute('aria-busy')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  }
+  // One challenge served the line, the help and both presses.
+  expect((await asks(page)).prepares).toBe(1)
 })
 
 test('a first tip at another amount than the sheet shows is not offered in the help', async ({

@@ -28,12 +28,21 @@ const IDLE: FirstTipState = { phase: 'idle' }
 /** This bar's press and its passkey: true while it is asked for; 'made'
  * until the hand-off says the tip is opening; what to say, for the line it
  * was made on, when none was made. */
-export type Asking = boolean | 'made' | { line: ChosenLine; words: string }
+export type Asking =
+  | boolean
+  | 'made'
+  | { line: ChosenLine | null; words: string }
+
+/** The bar's parts of a first tip, once loaded: a press reads them at once. */
+let code: typeof import('./firstTipParts') | undefined
 
 /** The first tip's code: the sheet's opener, and the bar's parts of it
  * (components/read/firstTipParts.tsx). Loaded by the press or the preload. */
 const load = () =>
-  Promise.all([import('@/shell/firstTipBar'), import('./firstTipParts')])
+  Promise.all([
+    import('@/shell/firstTipBar'),
+    import('./firstTipParts').then((parts) => (code = parts)),
+  ])
 
 /** Until a press opened the sheet: the bar draws nothing of a first tip. */
 const NONE: Pick<FirstTipBar, 'line' | 'sending' | 'opening' | 'handoff'> = {
@@ -52,7 +61,7 @@ export type FirstTipBar = {
   /** A first tip is under way here: the bar is busy, and holds its line. */
   held: boolean
   /** The last press made no passkey: what to say, for its line. */
-  stopped: { line: ChosenLine; words: string } | null
+  stopped: { line: ChosenLine | null; words: string } | null
   /** A first tip opening when the page was left (a reload): its practice
    * money may still land, so the bar offers no "Add money" yet. */
   giftOnWay: boolean
@@ -74,8 +83,9 @@ export type FirstTipBar = {
   hold: (opener: Element | null) => () => void
   /**
    * The press on a chosen line, when it is ready: the system's passkey
-   * sheet at once, with none of ours first. Call it from the tap handler,
-   * directly. False: `open` answers the press.
+   * sheet at once, with none of ours first. With no line, its passkey is
+   * asked for now, and the press waits for it. Call it from the tap
+   * handler, directly. False: `open` answers the press.
    */
   now: (
     asked: Parameters<typeof prepareReadSignIn>[0],
@@ -189,21 +199,17 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
     newcomer.phase === 'ready' ||
     newcomer.phase === 'handed'
   // A signed-out reader may press: the first tip's code loads now, after
-  // the page, so its press opens the sheet at once.
+  // the page, so its press is answered at once. It draws nothing until then.
+  // With a line chosen, the first tip's offer is asked for, and once the line
+  // has stayed chosen its press is made ready (`keepReady`). Here, not in the
+  // bar, so a page that loads this kit after it carries none of it.
   useEffect(() => {
-    if (signedOut) void load().catch(() => {})
-  }, [signedOut])
-  // A signed-out reader chose a line: the first tip's offer is asked for
-  // now, and once the line has stayed chosen its press is made ready
-  // (`keepReady`). Here, not in the bar, so a page that loads this kit after
-  // it carries none of it.
-  useEffect(() => {
-    if (!signedOut || !chosen) return
+    if (!signedOut) return
     let gone = false
     let letGo = () => {}
     load()
       .then(([bar, p]) => {
-        if (gone) return
+        if (gone || !chosen) return
         letGo = p.keepReady(bar, ready, (on) => {
           if (on) setParts(() => p)
           setArming(on)
@@ -241,7 +247,14 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
     ...(parts ? parts.barParts(newcomer, setNewcomer, held, arming) : NONE),
     hold,
     now: (asked, passage, opener) =>
-      !!parts?.pressReady(ready, asked, passage, () => hold(opener), setAsking),
+      !!code?.pressReady(
+        ready,
+        asked,
+        passage,
+        // Taken: from here the bar draws its part of it.
+        () => (setParts(() => code!), hold(opener)),
+        setAsking
+      ),
     open(intent, passage, title, toSignIn, release, signedIn) {
       // Answered once: by the sheet, or by sign-in when the first tip's
       // code failed or did not come within FIRST_TIP_LOAD_LIMIT_MS.

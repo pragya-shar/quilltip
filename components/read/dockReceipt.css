@@ -231,6 +231,9 @@
     font-size: min(var(--qt-text-ui-s), 26px);
     line-height: var(--qt-lh-ui-s);
   }
+  .qt-receipt__terms[data-off] {
+    visibility: hidden;
+  }
   .qt-receipt__save [data-why] {
     color: var(--qt-ink);
   }

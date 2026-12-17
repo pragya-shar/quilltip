@@ -10,12 +10,12 @@ import {
 import {
   createFlow,
   FLOW_LIMIT_MS,
-  HELD_PRESS_MS,
   PENDING_RETRY_MS,
   PREPARED_MAX_MS,
   PROMPT_LOOK_MS,
   type TipIntent,
 } from '@/components/newcomer/flow'
+import { HELD_PRESS_MS } from '@/components/newcomer/flowLimit'
 import {
   NewcomerError,
   type GiftResult,
