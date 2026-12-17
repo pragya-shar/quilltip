@@ -1227,6 +1227,27 @@ describe('a first grant indexed before its account is recorded as deployed', () 
     })
   })
 
+  it("moves no cursor, and the run that reads its ledger still stores the ledger's other transactions, once", async () => {
+    const t = convexTest(schema, modules)
+    await opening(t)
+    const cursor = () =>
+      t.run(async (ctx) => (await ctx.db.query('chainCursor').first())!)
+    const before = await cursor()
+    const events = ownEvents()
+    // A later transaction of the same ledger: a deposit of the reader's own.
+    const later = ev.deposited(READER, XLM, GIFT + XLM, {
+      txHash: 'c3'.repeat(32),
+    })
+    await own(t, events)
+    expect(await cursor()).toEqual(before)
+    const run = await ingest(t, ...events, later)
+    expect(run).toMatchObject({ stored: 1, duplicates: 3 })
+    expect((await accounts(t))[0]).toMatchObject({
+      confirmedBalance: (GIFT + XLM).toString(),
+      gift: GIFT.toString(),
+    })
+  })
+
   it('after the run has read its ledger, adds nothing', async () => {
     const t = convexTest(schema, modules)
     await opening(t)
