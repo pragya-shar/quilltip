@@ -637,18 +637,24 @@ describe(
 
     it.each([
       ['every read of the deploy', true],
-      ["the sponsor's reads only", false],
+      // The gift's reads take longer than the address's, so the refusal
+      // comes while the sponsor's first read is under way.
+      ["the sponsor's reads, under way at the refusal", false],
     ])(
       'a gift refused at once while the deploy reads slowly (%s): the ask answers at once, and the account still opens',
       async (_, own) => {
         const w = await world()
         net.poorTreasury = w.treasury.publicKey()
+        const gift = (step: string, src: string) =>
+          step === 'latest' || src === w.treasury.publicKey()
         net.fate = (step, src) => ({
           delay:
             (own && (step === 'instance' || step.endsWith('deploy'))) ||
             src === w.sponsor.publicKey()
               ? 1_400
-              : 60,
+              : !own && gift(step, src)
+                ? 300
+                : 60,
         })
         setTimeout(w.scheduled, 1900)
         void w.ask()
