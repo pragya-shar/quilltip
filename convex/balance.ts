@@ -36,7 +36,6 @@ import {
   settlementExpectation,
 } from './lib/moneyViews'
 import { articleTipPayee } from './lib/articleTips'
-import { noteQueryStage } from './lib/firstTipStages'
 
 /** The tip a single tap sends, in US cents. */
 export const DEFAULT_TIP_CENTS = 100
@@ -154,7 +153,6 @@ export const session = query({
   handler: async (ctx) => {
     const me = await caller(ctx)
     if (!me) return null
-    noteQueryStage('session_query', me.user._creationTime)
     const { chain } = me
     const price = await cachedPrice(ctx)
     // With the Tab state's read time and the clock limit, so the screens say
