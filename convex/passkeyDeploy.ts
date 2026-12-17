@@ -22,7 +22,8 @@ import {
 } from '@stellar/stellar-sdk'
 import { v } from 'convex/values'
 import { internal } from './_generated/api'
-import { internalAction } from './_generated/server'
+import { internalAction, type ActionCtx } from './_generated/server'
+import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import { sponsorAccountDeploy } from './sponsor'
 import { noteStage } from './lib/firstTipStages'
@@ -157,70 +158,86 @@ function rpcChain(
 export const deploy = internalAction({
   args: { rowId: v.id('passkeyCredentials') },
   handler: async (ctx, args) => {
-    // Read and claim in one step: this attempt now holds the row at exactly
-    // this address, and every write below names it.
-    const target = await ctx.runMutation(
-      internal.passkeyAccountStore.claimDeploy,
-      { rowId: args.rowId }
-    )
-    if (!target) return
-    noteStage('deploy_start')
-    let outcome: DeployOutcome
-    let code: AccountCode | null = null
-    try {
-      const chain = readChainEnv()
-      if (chain.passphrase !== target.network) {
-        throw new ConfigError('The account was made for another network.')
-      }
-      code = accountCode(chain.passphrase)
-      const server = new rpc.Server(chain.rpcUrl, {
-        allowHttp: chain.rpcUrl.startsWith('http://'),
-      })
-      outcome = await runAccountDeploy(
-        rpcChain(
-          server,
-          chain.passphrase,
-          async (contractId) =>
-            (
-              await ctx.runQuery(internal.passkeyAccountStore.ourDeploys, {
-                contractId,
-              })
-            ).map((d) => d.txHash),
-          (payload) => sponsorAccountDeploy(ctx, payload)
-        ),
-        target,
-        code
-      )
-    } catch (error) {
-      // A setting no retry can fix stops; anything else (the network, the
-      // node) is tried again, under the attempt ceiling.
-      const config = error instanceof ConfigError
-      outcome = {
-        kind: 'failed',
-        error: config ? error.code : 'DEPLOY_FAILED',
-        retry: !config,
-      }
-    }
-    // One mutation applies the outcome, for this attempt only.
-    await ctx.runMutation(internal.passkeyAccountStore.finishDeploy, {
-      rowId: args.rowId,
-      contractId: target.contractId,
-      attempt: target.attempts,
-      outcome:
-        outcome.kind === 'deployed'
-          ? {
-              ...outcome,
-              birthWasmHash: code!.wasmHash,
-              birthConstructorArgsHash: constructorArgsHash(
-                target.credentialId,
-                target.publicKeyRaw,
-                code!.verifier
-              ),
-            }
-          : outcome,
-      salt: newAccountSalt(),
-      deployer: code?.deployer ?? null,
-    })
-    if (outcome.kind === 'deployed') noteStage('deploy_recorded')
+    await deployAccount(ctx, args.rowId)
   },
 })
+
+/**
+ * One deploy attempt of a passkey's account, in the caller's action: the
+ * scheduled `deploy`, or the first grant beside its gift with `firstOnly`
+ * (`practice.grantFirst`, when the scheduled run has not claimed the first
+ * attempt yet). The claim lets one run hold the row; a run that finds it
+ * held does nothing. Never throws for a deploy that fails: the outcome is
+ * recorded on the row, with its retry.
+ */
+export async function deployAccount(
+  ctx: ActionCtx,
+  rowId: Id<'passkeyCredentials'>,
+  opts: { firstOnly?: boolean } = {}
+): Promise<void> {
+  // Read and claim in one step: this attempt now holds the row at exactly
+  // this address, and every write below names it.
+  const target = await ctx.runMutation(
+    internal.passkeyAccountStore.claimDeploy,
+    { rowId, ...(opts.firstOnly ? { firstOnly: true } : {}) }
+  )
+  if (!target) return
+  noteStage('deploy_start')
+  let outcome: DeployOutcome
+  let code: AccountCode | null = null
+  try {
+    const chain = readChainEnv()
+    if (chain.passphrase !== target.network) {
+      throw new ConfigError('The account was made for another network.')
+    }
+    code = accountCode(chain.passphrase)
+    const server = new rpc.Server(chain.rpcUrl, {
+      allowHttp: chain.rpcUrl.startsWith('http://'),
+    })
+    outcome = await runAccountDeploy(
+      rpcChain(
+        server,
+        chain.passphrase,
+        async (contractId) =>
+          (
+            await ctx.runQuery(internal.passkeyAccountStore.ourDeploys, {
+              contractId,
+            })
+          ).map((d) => d.txHash),
+        (payload) => sponsorAccountDeploy(ctx, payload)
+      ),
+      target,
+      code
+    )
+  } catch (error) {
+    // A setting no retry can fix stops; anything else (the network, the
+    // node) is tried again, under the attempt ceiling.
+    const config = error instanceof ConfigError
+    outcome = {
+      kind: 'failed',
+      error: config ? error.code : 'DEPLOY_FAILED',
+      retry: !config,
+    }
+  }
+  // One mutation applies the outcome, for this attempt only.
+  await ctx.runMutation(internal.passkeyAccountStore.finishDeploy, {
+    rowId: rowId,
+    contractId: target.contractId,
+    attempt: target.attempts,
+    outcome:
+      outcome.kind === 'deployed'
+        ? {
+            ...outcome,
+            birthWasmHash: code!.wasmHash,
+            birthConstructorArgsHash: constructorArgsHash(
+              target.credentialId,
+              target.publicKeyRaw,
+              code!.verifier
+            ),
+          }
+        : outcome,
+    salt: newAccountSalt(),
+    deployer: code?.deployer ?? null,
+  })
+  if (outcome.kind === 'deployed') noteStage('deploy_recorded')
+}

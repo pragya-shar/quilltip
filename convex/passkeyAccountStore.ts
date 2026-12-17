@@ -88,13 +88,23 @@ function held(
  * deploy (`conflict`, `WALLET_LINKED`), as `attachPasskey` makes a
  * sign-in-only passkey when a wallet is verified. A deploy never takes the
  * address from a wallet, and never locks a wallet in.
+ *
+ * `firstOnly`: only the account's first attempt, still unclaimed (the first
+ * grant runs it beside the gift, `practice.grantFirst`). A retry or a stuck
+ * attempt is left to the scheduled run and the sweep.
  */
 export const claimDeploy = internalMutation({
-  args: { rowId: v.id('passkeyCredentials') },
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    firstOnly: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.rowId)
     const a = row?.account
     if (!row || !a) return null
+    if (args.firstOnly && (a.stage !== 'pending' || a.attempts !== 0)) {
+      return null
+    }
     const now = Date.now()
     const stuck = a.stage === 'deploying' && now - a.updatedAt > DEPLOY_LEASE_MS
     if (a.stage !== 'pending' && a.stage !== 'failed' && !stuck) return null
@@ -134,6 +144,27 @@ export const claimDeploy = internalMutation({
       network: a.network,
       attempts: a.attempts + 1,
     }
+  },
+})
+
+/**
+ * The user's passkey row whose account is `contractId` and whose first
+ * deploy is not claimed yet (internal), or null.
+ */
+export const firstDeployRow = internalQuery({
+  args: { userId: v.id('users'), contractId: v.string() },
+  handler: async (ctx, args) => {
+    const rows = await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_user', (q) => q.eq('userId', args.userId))
+      .take(10)
+    const row = rows.find(
+      (r) =>
+        r.account?.contractId === args.contractId &&
+        r.account.stage === 'pending' &&
+        r.account.attempts === 0
+    )
+    return row?._id ?? null
   },
 })
 

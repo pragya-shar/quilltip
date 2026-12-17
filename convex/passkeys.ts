@@ -117,6 +117,7 @@ import {
   hasFreshSession,
   isSessionFresh,
 } from './lib/freshSession'
+import { noteQueryStage } from './lib/firstTipStages'
 
 export const PASSKEY_PROVIDER = 'passkey'
 /** Convex Auth's Password provider id (`convex/auth.ts`). */
@@ -1378,6 +1379,7 @@ export const myPasskey = query({
       .withIndex('by_user', (q) => q.eq('userId', userId))
       .first()
     if (!row) return null
+    noteQueryStage('passkey_query', row.createdAt)
     const a = row.account
     const birth =
       a?.stage === 'deployed' &&

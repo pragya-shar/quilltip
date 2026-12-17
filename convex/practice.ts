@@ -75,6 +75,7 @@ import {
   deploySendWaitMs,
 } from './lib/practiceDeployWait'
 import { noteStage, type FirstTipStage } from './lib/firstTipStages'
+import { deployAccount } from './passkeyDeploy'
 import { settlementOff } from './lib/chain/tabReadiness'
 import { acceptorPublicKeyHex } from './lib/chain/voucher'
 import {
@@ -826,15 +827,21 @@ async function grantSteps(
     })
   }
   // The same browser asking again gets that grant, or "still pending";
-  // another device key for the first grant is refused by `reserve`.
+  // another device key for the first grant is refused by `reserve`. The
+  // price is read beside it.
+  const [replay, price] = await Promise.all([
+    device
+      ? ctx.runQuery(internal.practiceStore.deviceReplay, {
+          userId,
+          devicePublicKey: device,
+          kind: g.kind,
+          day: new Date().toISOString().slice(0, 10),
+          passphrase: readChainEnv().passphrase,
+        })
+      : null,
+    g.kind !== 'key' ? ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {}) : null,
+  ])
   if (device) {
-    const replay = await ctx.runQuery(internal.practiceStore.deviceReplay, {
-      userId,
-      devicePublicKey: device,
-      kind: g.kind,
-      day: new Date().toISOString().slice(0, 10),
-      passphrase: readChainEnv().passphrase,
-    })
     if (replay?.status === 'sent' && replay.txHash) {
       // The gift landed and its account did not open: the same answers as
       // before a grant (`practiceStore.reserve`). The gift stays with the
@@ -861,7 +868,6 @@ async function grantSteps(
   }
   let priceUsd = 0
   if (g.kind !== 'key') {
-    const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
     if (!price)
       throw new ConvexError({
         code: 'PRACTICE_PRICE_UNAVAILABLE',
@@ -959,6 +965,23 @@ async function grantSteps(
       internal.practice.sendWhenDeployed,
       { grantId, attempt: 2 }
     )
+    // The account's first deploy, when no run has claimed it yet (the
+    // scheduled one can start late: a Node action's cold start), runs here
+    // beside the gift; the scheduled run stays the safety net and finds it
+    // claimed. The sponsor signs the deploy and the treasury the gift: two
+    // source accounts, never one sequence number (`sharedKey` refuses a
+    // treasury that is the sponsor). Awaited before this action answers,
+    // so the deploy is never cut off, and its record is in before the
+    // account check below.
+    const deploying = ctx
+      .runQuery(internal.passkeyAccountStore.firstDeployRow, {
+        userId,
+        contractId: reader,
+      })
+      .then((row) =>
+        row ? deployAccount(ctx, row, { firstOnly: true }) : undefined
+      )
+      .catch((error) => report(ctx, error, false))
     let sent: GrantResult
     try {
       sent = await sendGrant(ctx, cfg, reservation, state, {
@@ -970,11 +993,13 @@ async function grantSteps(
         },
       })
     } catch (error) {
+      await deploying
       if (await waitAfterUnsent(ctx, grantId, state, error)) {
         throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
       }
       throw error
     }
+    await deploying
     // Sent beside the deploy: until the deploy is recorded no tip can be
     // accepted from the account, so the answer is the one the same browser
     // gets when it asks again (`deviceReplay`).
@@ -1281,13 +1306,22 @@ async function sendGrant(
     if (preGrantWasmSet() || sharedKey(cfg.treasuryPublicKey)) {
       refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
     }
-    await requireGrantable(ctx, grantId)
     const server = rpcServer(chain.rpcUrl, opts?.claim.rpcTimeoutMs)
-    // The network reads the checks below need, all asked for now.
+    // The network reads the checks below need, all asked for now, and the
+    // backend's own checks beside them. The refusals keep their order: the
+    // alerts and the session first, then readiness, then the balance floor.
     const latest = newKey ? server.getLatestLedger() : null
     const entry = server.getAccountEntry(cfg.treasuryPublicKey)
     const source = server.getAccount(cfg.treasuryPublicKey)
-    for (const read of [latest, entry, source]) read?.catch(() => {})
+    const grantable = requireGrantable(ctx, grantId)
+    const readiness = requireReady(ctx, cfg)
+    for (const p of [latest, entry, source, grantable, readiness]) {
+      p?.catch(() => {})
+    }
+    void Promise.allSettled([latest, entry, source]).then(() =>
+      stage('grant_read')
+    )
+    await grantable
     if (latest) {
       const latestLedger = (await latest).sequence
       validUntil = latestLedger + cfg.keyDays * DAY_LEDGERS
@@ -1297,7 +1331,7 @@ async function sendGrant(
         now: Date.now(),
       })
     }
-    const warnings = await requireReady(ctx, cfg)
+    const warnings = await readiness
     // A gift below the Tab's minimum deposit is refused; a new key for an
     // unspent gift moves no money, so it goes on.
     if (g.kind !== 'key' && warnings.includes('gift_below_min_deposit')) {
