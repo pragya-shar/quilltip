@@ -8,6 +8,7 @@
 import { setTimeout as nodeSetTimeout } from 'node:timers'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Id } from '../../convex/_generated/dataModel'
 
 type SendMode = 'pending' | 'error' | 'bad_seq' | 'try_again' | 'throws'
 type GetMode = 'not_found' | 'success' | 'failed'
@@ -1453,7 +1454,10 @@ describe('a grant before the passkey account is deployed', () => {
         deployBeside.until = Promise.resolve()
       })
       /** The passkey row, its first deploy not claimed yet. */
-      async function firstAttempt(t: T, over: Record<string, unknown> = {}) {
+      async function firstAttempt(
+        t: T,
+        over: Record<string, unknown> = {}
+      ): Promise<Id<'passkeyCredentials'>> {
         await notDeployed(t, 'pending')
         return t.run(async (ctx) => {
           const row = (await ctx.db.query('passkeyCredentials').first())!
