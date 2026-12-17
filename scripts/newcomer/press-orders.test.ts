@@ -573,6 +573,8 @@ describe('a first tip is the one the pressed button named', () => {
     /** Presses on a start whose session left before the page showed it
      * (a closed sheet, or a refusal answered after the sign-out): rare. */
     let leftPresses = 0
+    /** "Try again" on a refused tip whose session has gone: rare. */
+    let afterGone = 0
     for (let seed = 1; seed <= ORDERS; seed++) {
       firstTipWriter.set({ phase: 'idle' })
       firstTipWriter.pressing(false)
@@ -681,7 +683,15 @@ describe('a first tip is the one the pressed button named', () => {
         const act =
           // After a refusal as signed in, what its few ways on are made of.
           flow.signedInStart() && random() < 0.8
-            ? [4, 20, 6, 7, 2][Math.floor(random() * 5)]!
+            ? flow.get().name !== 'refused'
+              ? [4, 20, 6, 7, 2][Math.floor(random() * 5)]!
+              : s.stored()
+                ? 20
+                : s.sheet()
+                  ? [6, 15][Math.floor(random() * 2)]!
+                  : s.leaving()
+                    ? 7
+                    : 2
             : random() < 0.1
               ? 19 + Math.floor(random() * 3)
               : Math.floor(random() * 19)
@@ -852,6 +862,14 @@ describe('a first tip is the one the pressed button named', () => {
             flow.retry()
             if (double) flow.retry()
             order.push(`Try again: ${states}`)
+          } else if (view === 'refused' && flow.signedInStart()) {
+            const gone = !s.stored() && s.session() === null
+            pressed(states)
+            flow.retry()
+            order.push(`Try again, refused: ${states}`)
+            if (gone && flow.signedInStart())
+              fault('a refused tip tried again for no one')
+            if (gone) afterGone++
           }
         } else if (
           act === 16 &&
@@ -881,7 +899,7 @@ describe('a first tip is the one the pressed button named', () => {
           order.push('another tab stores its session, not read here yet')
         } else if (act === 20 && s.stored() && s.session() !== 'reader') {
           seen.left++
-          const missed = random() < 0.3
+          const missed = random() < 0.5
           s.signOutElsewhere(missed)
           keeps()
           order.push(
@@ -889,7 +907,13 @@ describe('a first tip is the one the pressed button named', () => {
           )
           // A start its refusal made, shown now, is gone at once.
           const shows = !missed && (s.sheet() || s.help())
-          if (shows && flow.get().name === 'start' && flow.signedInStart())
+          const now = flow.get()
+          if (
+            shows &&
+            flow.signedInStart() &&
+            (now.name === 'start' ||
+              (now.name === 'refused' && now.reason === 'sign-in-again'))
+          )
             fault('the signed-in start outlived its session')
         } else if (act === 21 && !s.rejected() && !s.stored()) {
           seen.rejected++
@@ -997,5 +1021,6 @@ describe('a first tip is the one the pressed button named', () => {
     for (const times of Object.values(seen)) expect(times).toBeGreaterThan(500)
     expect(leftPresses).toBeGreaterThan(20)
     expect(afterDead).toBeGreaterThan(20)
+    expect(afterGone).toBeGreaterThan(20)
   }, 120_000)
 })

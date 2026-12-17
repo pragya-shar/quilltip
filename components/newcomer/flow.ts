@@ -792,6 +792,12 @@ export function createFlow(deps: Deps) {
     }
     repeating = false
   }
+  /** The start again, on the offer that is here or a new one. */
+  const startOver = () => {
+    if (prepared) return showStart(null)
+    set({ name: 'preparing' })
+    void prepare().then(() => preparedFor(null), notPrepared)
+  }
   /** The view now (read again after a call that may have changed it). */
   const current = (): View => view
   /** The prepare failed: said on the start; a held press is let go. */
@@ -1497,8 +1503,15 @@ export function createFlow(deps: Deps) {
      */
     sessionChanged() {
       // Also with the sheet closed: the wallet help may still show it.
-      if (view.name !== 'start') return
-      if (sessionLeft()) showStart(null)
+      if (view.name === 'start' && sessionLeft()) showStart(null)
+      // Its press was refused as well: that sheet has nothing else to offer.
+      if (
+        view.name === 'refused' &&
+        view.reason === 'sign-in-again' &&
+        !closed &&
+        sessionLeft()
+      )
+        startOver()
     },
 
     /** The most a first tip can be: the smaller of the per-tip limit and
@@ -1872,6 +1885,11 @@ export function createFlow(deps: Deps) {
         (view.reason === 'other-account' || view.reason === 'reader-changed')
       )
         return
+      // No one is left to try it for: the passkey start, and nothing sent.
+      if (view.name === 'refused' && sessionLeft()) {
+        startOver()
+        return
+      }
       // Another reader signed in since this tip's reader pressed (another
       // tab): Try again asks nothing under their session. Signed out (no
       // one is): it goes on to the sign-in with this run's own passkey, and

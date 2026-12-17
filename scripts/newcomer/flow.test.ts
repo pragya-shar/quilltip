@@ -13,6 +13,7 @@ import {
   PENDING_RETRY_MS,
   PREPARED_MAX_MS,
   PROMPT_LOOK_MS,
+  type Flow,
   type TipIntent,
 } from '@/components/newcomer/flow'
 import { HELD_PRESS_MS } from '@/components/newcomer/flowLimit'
@@ -337,6 +338,29 @@ describe('the system sheet', () => {
       expect(s.flow.signedInStart()).toBe(false)
       expect(s.flow.pressNow(intent)).toBe(true)
       expect(s.services.createPasskey).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+      ['the sheet that says so', (flow: Flow) => flow.sessionChanged()],
+      ['its Try again', (flow: Flow) => flow.retry()],
+    ])('and %s is the passkey start, with nothing sent', async (_, how) => {
+      const { s, leave } = await refused()
+      vi.mocked(s.services.grantGift).mockResolvedValue({
+        ok: false,
+        reason: 'sign-in-again',
+      })
+      s.flow.create()
+      await tick()
+      await tick()
+      s.flow.sessionChanged()
+      expect(s.flow.get().name).toBe('refused')
+      leave()
+      how(s.flow)
+      await tick()
+      expect(s.flow.get()).toEqual({ name: 'start', note: null })
+      expect(s.flow.signedInStart()).toBe(false)
+      expect(s.services.grantGift).toHaveBeenCalledTimes(1)
+      expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
     })
 
     it('and while its session stays, that refusal stays too', async () => {
