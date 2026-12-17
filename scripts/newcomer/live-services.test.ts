@@ -486,23 +486,75 @@ describe('the grant, when its answer is late', () => {
     ).toEqual({ ok: 'pending', account: 'not-open' })
   })
 
-  it('a ready account still waiting for its grant: answered at once, the flow paces the asks', async () => {
-    const m = await load()
-    const c = convexWith({
-      grantFirst: async () => {
-        throw refusal('PRACTICE_PENDING')
-      },
+  describe('a ready account still waiting for its grant', () => {
+    afterEach(() => {
+      balanceSession = null
     })
-    c.setStage('ready')
-    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
-    vi.useFakeTimers()
-    const answer = m
-      .liveServices()
-      .grantGift({ extractable: false, devicePublicKey: KEY })
-    // No timer is waited on: no stage change can come.
-    await vi.advanceTimersByTimeAsync(0)
-    expect(await answer).toEqual({ ok: 'pending' })
-    expect(vi.getTimerCount()).toBe(0)
+    const askReady = async () => {
+      const m = await load()
+      const c = convexWith({
+        grantFirst: async () => {
+          throw refusal('PRACTICE_PENDING')
+        },
+      })
+      c.setStage('ready')
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      vi.useFakeTimers()
+      let answer: unknown = null
+      void m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
+        .then((a) => (answer = a))
+      await vi.advanceTimersByTimeAsync(0)
+      return { c, answered: () => answer }
+    }
+
+    it('the grant shows a moment later: the answer is yes at once, with no second ask', async () => {
+      const { c, answered } = await askReady()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(answered()).toBeNull()
+      c.setSession({
+        devices: [
+          { keyId: 0, publicKey: KEY, granted: true, revoked: false },
+        ],
+        practice: { grantWaiting: false },
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(answered()).toEqual({ ok: true })
+      expect(c.convex.action).toHaveBeenCalledTimes(1)
+      // Its setup is left (it ends when the key is bound), and nothing of
+      // the wait stays.
+      expect({ left: reservation.left, ended: reservation.ended }).toEqual({
+        left: 1,
+        ended: 0,
+      })
+      expect(c.watchers.size).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('the grant does not show: still waiting after a moment, and the flow paces the asks', async () => {
+      const { c, answered } = await askReady()
+      // Indexed but for another key: not this grant.
+      c.setSession({
+        devices: [
+          {
+            keyId: 0,
+            publicKey: 'cd'.repeat(32),
+            granted: true,
+            revoked: false,
+          },
+        ],
+        practice: { grantWaiting: false },
+      })
+      await vi.advanceTimersByTimeAsync(2_499)
+      expect(answered()).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(answered()).toEqual({ ok: 'pending' })
+      expect(c.convex.action).toHaveBeenCalledTimes(1)
+      expect(reservation.left).toBe(0)
+      expect(c.watchers.size).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    })
   })
 
   it('the signed-in key: a definite answer with no case of its own ends at once, asked once', async () => {

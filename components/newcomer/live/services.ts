@@ -828,15 +828,18 @@ export function liveServices(): NewcomerServices {
           const code = codeOf(error)
           if (code && WAITING.has(code)) {
             // The grant may still land: the setup is kept for the next
-            // ask. While the account is still setting up, the server sends
-            // the grant by itself and pushes what came of it, so this ask
-            // watches for that; not seen, or with the account ready, the
-            // flow paces the asks (the server answers the same grant again).
+            // ask. The server sends the grant by itself and pushes what
+            // came of it, so this ask watches for that: while the account
+            // sets up, and for a moment once it is open, so a grant that
+            // shows needs no second ask. Not seen, the flow paces the asks
+            // (the server answers the same grant again).
             const from = (await myPasskey())?.account?.stage ?? null
             const { granted, stage } =
               from === 'setting-up'
                 ? await grantShows(key, from, 30_000)
-                : { granted: false, stage: from }
+                : from === 'ready'
+                  ? await grantShows(key, from, GRANT_SEEN_MS)
+                  : { granted: false, stage: from }
             if (granted && mine()) {
               // Granted: the setup ends when the key is bound here.
               setup?.leave()
