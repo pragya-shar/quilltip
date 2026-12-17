@@ -33,6 +33,16 @@ export const passkeyTables = {
      * per caller. Never the address itself.
      */
     caller: v.optional(v.string()),
+    /**
+     * Registration only: the new account's salt (32 random bytes, hex) and
+     * deployer (the sponsor's key), chosen with the challenge so the page
+     * that asked knows the account's address while the passkey prompt is
+     * open. Only the account this challenge makes uses them (the challenge
+     * is used once); the finish refuses an answer that names another
+     * address.
+     */
+    accountSalt: v.optional(v.string()),
+    accountDeployer: v.optional(v.string()),
     /** Adding a passkey: the account and the session that asked. */
     userId: v.optional(v.id('users')),
     sessionId: v.optional(v.id('authSessions')),
