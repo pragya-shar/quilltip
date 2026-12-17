@@ -186,23 +186,26 @@ export const claimDeploy = internalMutation({
       })
       return null
     }
+    const { inlineCheck, ...rest } = settled(a)
+    void inlineCheck
+    const check = args.inline
+      ? await ctx.scheduler.runAfter(
+          INLINE_DEPLOY_CHECK_MS,
+          internal.passkeyAccountStore.checkInlineDeploy,
+          { rowId: row._id, contractId: a.contractId, attempt: a.attempts + 1 }
+        )
+      : undefined
     await ctx.db.patch(row._id, {
       account: {
-        ...settled(a),
+        ...rest,
         stage: 'deploying',
         attempts: a.attempts + 1,
         // This attempt is the retry: none is scheduled behind it any more.
         retrying: false,
+        ...(check ? { inlineCheck: check } : {}),
         updatedAt: now,
       },
     })
-    if (args.inline) {
-      await ctx.scheduler.runAfter(
-        INLINE_DEPLOY_CHECK_MS,
-        internal.passkeyAccountStore.checkInlineDeploy,
-        { rowId: row._id, contractId: a.contractId, attempt: a.attempts + 1 }
-      )
-    }
     return {
       credentialId: row.credentialId,
       publicKeyRaw: row.publicKeyRaw,
@@ -238,6 +241,50 @@ export const checkInlineDeploy = internalMutation({
       takeover: args.attempt,
       contractId: args.contractId,
     })
+  },
+})
+
+/**
+ * Gives back the first attempt that a reader's request claimed and that
+ * ended before its deploy was signed (`passkeyDeploy.deployAccount`, when
+ * the request was refused or its first wait passed): the row is `pending`
+ * with no attempt again, as if it had never been claimed, its check is
+ * cancelled, and the scheduled first run starts at once. So a refused first
+ * ask costs the account no retry delay. Only while that attempt still
+ * holds the row, waits for nothing, and no deploy of ours to this address
+ * was ever signed: an attempt that signed one is never given back, so one
+ * attempt at most signs and sends. False, with nothing changed, otherwise:
+ * the attempt's outcome is then recorded as usual.
+ */
+export const giveBackInline = internalMutation({
+  args: { rowId: v.id('passkeyCredentials'), contractId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.rowId)
+    const a = held(row, args.contractId, 1)
+    if (!a || a.waitingUntil !== undefined) return false
+    const ours = await ctx.db
+      .query('sponsoredCalls')
+      .withIndex('by_reader', (q) => q.eq('reader', args.contractId))
+      .collect()
+    if (ours.some((c) => c.call === 'deploy' && c.txHash !== undefined)) {
+      return false
+    }
+    const { inlineCheck, ...rest } = a
+    if (inlineCheck) await ctx.scheduler.cancel(inlineCheck)
+    await ctx.db.patch(args.rowId, {
+      account: {
+        ...rest,
+        stage: 'pending',
+        attempts: 0,
+        updatedAt: Date.now(),
+      },
+    })
+    await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
+      rowId: args.rowId,
+      firstOnly: true,
+    })
+    return true
   },
 })
 
