@@ -14,6 +14,9 @@
  *   code, and the flow never adopts or replaces it.
  * - a stored deployer that is no longer the sponsor's key (a rotation before
  *   the deploy): the address can no longer be created, so it is replaced.
+ * - an earlier deploy of ours that can still land: nothing is sent; the
+ *   attempt fails with a retry (`SPONSOR_PENDING`), so one creation is
+ *   never paid for twice while the first is on its way.
  */
 import type { xdr } from '@stellar/stellar-sdk'
 import {
@@ -37,6 +40,11 @@ export type DeployChain = {
   /** Fallback when the node no longer has our transaction: the creations
    * of `contractId` in one ledger, every page. */
   creationsOf(contractId: string, ledger: number): Promise<Creation[]>
+  /**
+   * Whether a deploy of `contractId` the sponsor sent can still land: sent,
+   * no result recorded yet, and its time bound not passed.
+   */
+  inFlight?(contractId: string): Promise<boolean>
   /** The sponsor's deploy (`sponsor.deployAccount`). */
   sponsorDeploy(payload: {
     func: string
@@ -125,6 +133,9 @@ export async function runAccountDeploy(
     // The sponsor's key changed before the deploy: only the old key could
     // create at this address. A new salt and the new key give another.
     return { kind: 'conflict', reason: 'deployer_changed' }
+  }
+  if (await chain.inFlight?.(target.contractId)) {
+    return { kind: 'failed', error: 'SPONSOR_PENDING', retry: true }
   }
   try {
     const payload = deployPayload(target, code)

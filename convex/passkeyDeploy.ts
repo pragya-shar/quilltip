@@ -25,7 +25,7 @@ import { internal } from './_generated/api'
 import { internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
-import { sponsorAccountDeploy } from './sponsor'
+import { sponsorAccountDeploy, type AskBounds } from './sponsor'
 import { noteStage } from './lib/firstTipStages'
 import {
   constructorArgsHash,
@@ -101,6 +101,7 @@ function rpcChain(
   server: rpc.Server,
   passphrase: string,
   ourHashes: (contractId: string) => Promise<string[]>,
+  inFlight: (contractId: string) => Promise<boolean>,
   deploy: DeployChain['sponsorDeploy']
 ): DeployChain {
   const envelope = (t: unknown) =>
@@ -151,35 +152,58 @@ function rpcChain(
       }
       return out
     },
+    inFlight,
     sponsorDeploy: deploy,
   }
 }
 
+/**
+ * `firstOnly`: the run scheduled for a new address, which claims the first
+ * attempt only. `takeover`: the attempt a stopped run inside a request left
+ * (`passkeyAccountStore.checkInlineDeploy`). Neither: a retry, the sweep, or
+ * the person's own retry.
+ */
 export const deploy = internalAction({
-  args: { rowId: v.id('passkeyCredentials') },
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    firstOnly: v.optional(v.boolean()),
+    takeover: v.optional(v.number()),
+  },
   handler: async (ctx, args) => {
-    await deployAccount(ctx, args.rowId)
+    await deployAccount(ctx, args.rowId, {
+      firstOnly: args.firstOnly,
+      takeover: args.takeover,
+    })
   },
 })
 
 /**
  * One deploy attempt of a passkey's account, in the caller's action: the
- * scheduled `deploy`, or the first grant beside its gift with `firstOnly`
- * (`practice.grantFirst`, when the scheduled run has not claimed the first
- * attempt yet). The claim lets one run hold the row; a run that finds it
- * held does nothing. Never throws for a deploy that fails: the outcome is
- * recorded on the row, with its retry.
+ * scheduled `deploy`, or the first grant beside its gift with `ask`
+ * (`practice.grantFirst`, when no run has claimed the first attempt yet).
+ * The claim lets one run hold the row; a run that finds it held does
+ * nothing. Never throws for a deploy that fails: the outcome is recorded on
+ * the row, with its retry.
+ *
+ * With `ask`, the run claims the first attempt only, is bounded by the
+ * request that waits for it (`AskBounds`), and its claim schedules the
+ * check that takes it over if it stops before recording its outcome.
  */
 export async function deployAccount(
   ctx: ActionCtx,
   rowId: Id<'passkeyCredentials'>,
-  opts: { firstOnly?: boolean } = {}
+  opts: { firstOnly?: boolean; takeover?: number; ask?: AskBounds } = {}
 ): Promise<void> {
   // Read and claim in one step: this attempt now holds the row at exactly
   // this address, and every write below names it.
   const target = await ctx.runMutation(
     internal.passkeyAccountStore.claimDeploy,
-    { rowId, ...(opts.firstOnly ? { firstOnly: true } : {}) }
+    {
+      rowId,
+      ...(opts.ask ? { firstOnly: true, inline: true } : {}),
+      ...(opts.firstOnly ? { firstOnly: true } : {}),
+      ...(opts.takeover !== undefined ? { takeover: opts.takeover } : {}),
+    }
   )
   if (!target) return
   noteStage('deploy_start')
@@ -193,18 +217,23 @@ export async function deployAccount(
     code = accountCode(chain.passphrase)
     const server = new rpc.Server(chain.rpcUrl, {
       allowHttp: chain.rpcUrl.startsWith('http://'),
+      ...(opts.ask ? { timeout: opts.ask.readTimeoutMs } : {}),
     })
+    const ours = (contractId: string) =>
+      ctx.runQuery(internal.passkeyAccountStore.ourDeploys, { contractId })
     outcome = await runAccountDeploy(
       rpcChain(
         server,
         chain.passphrase,
+        async (contractId) => (await ours(contractId)).map((d) => d.txHash),
         async (contractId) =>
-          (
-            await ctx.runQuery(internal.passkeyAccountStore.ourDeploys, {
-              contractId,
-            })
-          ).map((d) => d.txHash),
-        (payload) => sponsorAccountDeploy(ctx, payload)
+          (await ours(contractId)).some(
+            (d) =>
+              (d.status === 'pending' || d.status === 'sent') &&
+              d.maxTime !== null &&
+              d.maxTime * 1000 > Date.now()
+          ),
+        (payload) => sponsorAccountDeploy(ctx, payload, opts.ask)
       ),
       target,
       code

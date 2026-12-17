@@ -952,7 +952,12 @@ async function insertCredential(
     lastUsedAt: now,
   })
   if (salt) {
-    await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, { rowId })
+    // The first attempt only: when the first grant has claimed it already
+    // (`practice.grantFirst`), this run does nothing, whatever its outcome.
+    await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
+      rowId,
+      firstOnly: true,
+    })
   }
   return rowId
 }

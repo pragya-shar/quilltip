@@ -54,6 +54,68 @@ export type SponsorDeps = {
   confirmTimeoutMs?: number
   /** Polling interval while waiting (default `confirmPollMs`). */
   pollMs?: number
+  /**
+   * Once aborted, the run stops waiting: a send still open, or a
+   * confirmation not in yet after one last read, ends as `SPONSOR_PENDING`,
+   * as when the wait runs out. The record keeps the hash, so the network
+   * still decides the outcome. Nothing is signed by a caller after it stops
+   * (`SendHooks.beforeSign`).
+   */
+  stop?: AbortSignal
+}
+
+/**
+ * `p`, or null once `stop` is aborted first. What `p` does goes on; only the
+ * wait for it ends.
+ */
+function untilStopped<T>(p: Promise<T>, stop?: AbortSignal): Promise<T | null> {
+  if (!stop) return p
+  if (stop.aborted) {
+    p.catch(() => {})
+    return Promise.resolve(null)
+  }
+  return new Promise((resolve, reject) => {
+    const onStop = () => resolve(null)
+    stop.addEventListener('abort', onStop, { once: true })
+    p.then(
+      (value) => {
+        stop.removeEventListener('abort', onStop)
+        resolve(value)
+      },
+      (error) => {
+        stop.removeEventListener('abort', onStop)
+        reject(error)
+      }
+    )
+  })
+}
+
+/** Waits `ms`, or less when `stop` is aborted meanwhile. */
+function pause(ms: number, stop?: AbortSignal): Promise<void> {
+  return untilStopped(new Promise<void>((r) => setTimeout(r, ms)), stop).then(
+    () => {}
+  )
+}
+
+/**
+ * One server whose reads (`reads`) and whose send and confirmation reads
+ * (`sends`) can have different bounds.
+ */
+export function sendsOn(reads: rpc.Server, sends: rpc.Server): SponsorServer {
+  type S = rpc.Server
+  return {
+    getAccount: (...a: Parameters<S['getAccount']>) => reads.getAccount(...a),
+    getAccountEntry: (...a: Parameters<S['getAccountEntry']>) =>
+      reads.getAccountEntry(...a),
+    getLedgerEntries: (...a: Parameters<S['getLedgerEntries']>) =>
+      reads.getLedgerEntries(...a),
+    simulateTransaction: (...a: Parameters<S['simulateTransaction']>) =>
+      reads.simulateTransaction(...a),
+    sendTransaction: (...a: Parameters<S['sendTransaction']>) =>
+      sends.sendTransaction(...a),
+    getTransaction: (...a: Parameters<S['getTransaction']>) =>
+      sends.getTransaction(...a),
+  }
 }
 
 /**
@@ -249,7 +311,11 @@ async function signSendConfirm(
   hooks.onStage?.('signed')
   let sent: Awaited<ReturnType<SponsorServer['sendTransaction']>> | null
   try {
-    sent = await d.server.sendTransaction(prepared)
+    sent = await untilStopped(d.server.sendTransaction(prepared), d.stop)
+    if (sent === null) {
+      // Stopped while the send was open: its outcome is unknown.
+      refuse('SPONSOR_PENDING', `Send outcome unknown: ${hash}`)
+    }
   } catch {
     // The node may have taken it before the error: the outcome is unknown,
     // and the record (pending, with the hash) waits for the network. With
@@ -275,6 +341,8 @@ async function signSendConfirm(
   const sentAt = Date.now()
   const deadline = sentAt + (d.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS)
   while (Date.now() < deadline) {
+    // Stopped: this read is the last one.
+    const last = d.stop?.aborted === true
     let got: Awaited<ReturnType<SponsorServer['getTransaction']>> | null = null
     try {
       got = await d.server.getTransaction(hash)
@@ -295,9 +363,8 @@ async function signSendConfirm(
         returnValue: got.returnValue ?? null,
       }
     }
-    await new Promise((r) =>
-      setTimeout(r, d.pollMs ?? confirmPollMs(Date.now() - sentAt))
-    )
+    if (last) break
+    await pause(d.pollMs ?? confirmPollMs(Date.now() - sentAt), d.stop)
   }
   refuse('SPONSOR_PENDING', `Not confirmed yet: ${hash}`)
 }

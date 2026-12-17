@@ -96,6 +96,7 @@ import {
   runDeploy,
   runPrepare,
   runSubmit,
+  sendsOn,
   storedSponsoredKey,
   type SendHooks,
   type SponsorDeps,
@@ -164,8 +165,12 @@ function settings(): Settings {
   }
 }
 
-function server(rpcUrl: string): rpc.Server {
-  return new rpc.Server(rpcUrl, { allowHttp: rpcUrl.startsWith('http://') })
+/** `timeoutMs` bounds each request; without it a request has no bound. */
+function server(rpcUrl: string, timeoutMs?: number): rpc.Server {
+  return new rpc.Server(rpcUrl, {
+    allowHttp: rpcUrl.startsWith('http://'),
+    ...(timeoutMs ? { timeout: timeoutMs } : {}),
+  })
 }
 
 /** Reads the key for signing, after the settings, limits and readiness passed. */
@@ -378,7 +383,11 @@ const WAIT_LIMIT_MS = 10_000
  * recently. When the record is missing, stale or for other settings, one
  * caller takes the lease and runs the check; the others wait for its result.
  */
-async function requireReady(ctx: ActionCtx, s: Settings): Promise<void> {
+async function requireReady(
+  ctx: ActionCtx,
+  s: Settings,
+  opts: { noWait?: boolean } = {}
+): Promise<void> {
   const derived = derivedPublicKey()
   const fp = fingerprint(s, derived)
   const current = async () => {
@@ -392,6 +401,11 @@ async function requireReady(ctx: ActionCtx, s: Settings): Promise<void> {
       : null
   }
   let row = await current()
+  if (!row && opts.noWait) {
+    // No check and no wait here: a later attempt runs it (the cron keeps
+    // the check current, so this is rare).
+    refuse('SPONSOR_NOT_READY', 'The fee sponsor is not ready.')
+  }
   if (!row) {
     if (
       await ctx.runMutation(internal.sponsorStore.leaseReadinessCheck, {
@@ -866,12 +880,31 @@ export const deployAccount = internalAction({
 })
 
 /**
+ * A deploy run by a reader's request that waits for it
+ * (`practice.grantFirst`), bounded so it cannot hold that request: each
+ * read, the confirmation's included, has `readTimeoutMs`, and the send
+ * `sendTimeoutMs`; a readiness check
+ * that is not current is not run or waited for here (`SPONSOR_NOT_READY`);
+ * nothing is signed at or after `signBy` or once `stop` is aborted
+ * (`SPONSOR_LATE`); and once `stop` is aborted the send and the
+ * confirmation are not waited for (`SPONSOR_PENDING`, with the hash
+ * recorded). Each of these is a failure a later attempt retries.
+ */
+export type AskBounds = {
+  readTimeoutMs: number
+  sendTimeoutMs: number
+  signBy: number
+  stop: AbortSignal
+}
+
+/**
  * `deployAccount` for an action that already runs in this runtime
  * (`passkeyDeploy.deploy`): the same steps with no second action to start.
  */
 export async function sponsorAccountDeploy(
   ctx: ActionCtx,
-  args: AccountDeploy
+  args: AccountDeploy,
+  ask?: AskBounds
 ): Promise<{ txHash: string; ledger: number }> {
   let requestId: string | null = null
   const { state, hooks } = hooksFor(ctx, () => requestId)
@@ -885,11 +918,36 @@ export async function sponsorAccountDeploy(
         now: Date.now(),
       })
     ).requestId
-    await requireReady(ctx, s)
-    const result = await runDeploy(deps(s), args, {
-      ...hooks,
-      onStage: (stage) => noteStage(`deploy_${stage}`),
-    })
+    await requireReady(ctx, s, { noWait: ask !== undefined })
+    const d = deps(s)
+    const reads = ask ? server(s.rpcUrl, ask.readTimeoutMs) : null
+    const result = await runDeploy(
+      ask && reads
+        ? {
+            ...d,
+            server: {
+              ...sendsOn(reads, server(s.rpcUrl, ask.sendTimeoutMs)),
+              // The confirmation's reads too: a stopped wait ends within one.
+              getTransaction: (hash: string) => reads.getTransaction(hash),
+            },
+            stop: ask.stop,
+          }
+        : d,
+      args,
+      {
+        ...hooks,
+        onStage: (stage) => noteStage(`deploy_${stage}`),
+        ...(ask
+          ? {
+              beforeSign: async () => {
+                if (ask.stop.aborted || Date.now() >= ask.signBy) {
+                  refuse('SPONSOR_LATE', 'Not signed: the request ended.')
+                }
+              },
+            }
+          : {}),
+      }
+    )
     await ctx.runMutation(internal.sponsorStore.finish, {
       requestId,
       txHash: result.hash,

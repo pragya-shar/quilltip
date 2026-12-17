@@ -195,6 +195,30 @@ describe('runAccountDeploy', () => {
     })
   })
 
+  it('sends nothing while an earlier deploy of ours can still land, and looks again later', async () => {
+    const c = chain({ inFlight: async () => true })
+    expect(await runAccountDeploy(c, target, code)).toEqual({
+      kind: 'failed',
+      error: 'SPONSOR_PENDING',
+      retry: true,
+    })
+    expect(c.sponsorDeploy).not.toHaveBeenCalled()
+    // Landed meanwhile: found and checked, as always.
+    const landed = chain({
+      inFlight: async () => true,
+      instanceLedger: async () => 1001,
+      ourCreation: async () => ({
+        hash: 'bb'.repeat(32),
+        ledger: 1001,
+        func: ours,
+      }),
+    })
+    expect(await runAccountDeploy(landed, target, code)).toMatchObject({
+      kind: 'deployed',
+    })
+    expect(landed.sponsorDeploy).not.toHaveBeenCalled()
+  })
+
   it('looks again later when the send is pending or the sponsor not ready', async () => {
     for (const pending of ['SPONSOR_PENDING', 'SPONSOR_NOT_READY']) {
       const c = chain({

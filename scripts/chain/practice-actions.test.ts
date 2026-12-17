@@ -193,7 +193,7 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
  * `until` (the deploy's own steps are tested with the sponsor).
  */
 const deployBeside = vi.hoisted(() => ({
-  calls: [] as { firstOnly?: boolean }[],
+  calls: [] as { ask?: { signBy: number; stop: AbortSignal } }[],
   ran: [] as string[],
   until: Promise.resolve() as Promise<void>,
 }))
@@ -205,12 +205,13 @@ vi.mock('../../convex/passkeyDeploy', async (importOriginal) => {
     deployAccount: async (
       ctx: { runMutation: (f: unknown, a: unknown) => Promise<unknown> },
       rowId: string,
-      opts: { firstOnly?: boolean } = {}
+      opts: { ask?: { signBy: number; stop: AbortSignal } } = {}
     ) => {
       deployBeside.calls.push(opts)
+      // The claim the real run makes for the ask (`passkeyDeploy`).
       const target = await ctx.runMutation(
         internal.passkeyAccountStore.claimDeploy,
-        { rowId, ...(opts.firstOnly ? { firstOnly: true } : {}) }
+        { rowId, ...(opts.ask ? { firstOnly: true, inline: true } : {}) }
       )
       if (!target) return
       deployBeside.ran.push(rowId)
@@ -1495,7 +1496,12 @@ describe('a grant before the passkey account is deployed', () => {
         })
         await deployed(t)
         await new Promise((r) => nodeSetTimeout(r, 200))
-        // The ask waits for its deploy before it answers.
+        // The gift is in: the ask has told its deploy to stop waiting
+        // (bounded by the ask: reads, signature deadline), and waits for
+        // that run to end before it answers.
+        const ask = deployBeside.calls[0]!.ask!
+        expect(ask.stop.aborted).toBe(true)
+        expect(ask.signBy).toBeGreaterThan(0)
         expect(answered).toBe(false)
         release()
         expect((await asked).code).toBe('ALLOWED')

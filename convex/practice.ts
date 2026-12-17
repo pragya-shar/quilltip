@@ -91,8 +91,8 @@ import {
   lookupSent,
   probeFee,
   sendAsSource,
+  sendsOn,
   type SendHooks,
-  type SponsorServer,
 } from './lib/sponsor/run'
 
 /** What the newcomer sheet shows for each refusal: never a dead end. */
@@ -967,19 +967,37 @@ async function grantSteps(
     )
     // The account's first deploy, when no run has claimed it yet (the
     // scheduled one can start late: a Node action's cold start), runs here
-    // beside the gift; the scheduled run stays the safety net and finds it
-    // claimed. The sponsor signs the deploy and the treasury the gift: two
-    // source accounts, never one sequence number (`sharedKey` refuses a
-    // treasury that is the sponsor). Awaited before this action answers,
-    // so the deploy is never cut off, and its record is in before the
-    // account check below.
+    // beside the gift. The scheduled run claims the first attempt only, so
+    // it then does nothing; a failure here is retried by its own scheduled
+    // retry, at the usual backoff. The sponsor signs the deploy and the
+    // treasury the gift: two source accounts, never one sequence number
+    // (`sharedKey` refuses a treasury that is the sponsor).
+    //
+    // Bounded by this request: the same short read bound as the gift's,
+    // nothing signed after the first wait, and once the gift's part ends
+    // (`stop`) the deploy is not waited for any more. One last read records
+    // a deploy that landed; one still on its way is left to its retry,
+    // which sends nothing while it can still land. So this answer comes as
+    // soon as it would without the deploy here, plus at most two short
+    // reads. If this action stops after the claim, the claim's check takes
+    // the attempt over (`passkeyAccountStore.checkInlineDeploy`).
+    const stop = new AbortController()
     const deploying = ctx
       .runQuery(internal.passkeyAccountStore.firstDeployRow, {
         userId,
         contractId: reader,
       })
       .then((row) =>
-        row ? deployAccount(ctx, row, { firstOnly: true }) : undefined
+        row
+          ? deployAccount(ctx, row, {
+              ask: {
+                readTimeoutMs: ASK_RPC_TIMEOUT_MS,
+                sendTimeoutMs: CHECK_RPC_TIMEOUT_MS,
+                signBy: waitEnd,
+                stop: stop.signal,
+              },
+            })
+          : undefined
       )
       .catch((error) => report(ctx, error, false))
     let sent: GrantResult
@@ -993,12 +1011,14 @@ async function grantSteps(
         },
       })
     } catch (error) {
+      stop.abort()
       await deploying
       if (await waitAfterUnsent(ctx, grantId, state, error)) {
         throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
       }
       throw error
     }
+    stop.abort()
     await deploying
     // Sent beside the deploy: until the deploy is recorded no tip can be
     // accepted from the account, so the answer is the one the same browser
@@ -1095,8 +1115,9 @@ class ClaimBusy extends Error {}
  * (`SendOptions.claim`) is bounded, so the time from the claim to the
  * signature stays below `SIGN_CLAIM_TTL_MS`: one bounded read (the
  * treasury's sequence number) separates them. The first check, run by the
- * ask itself (`grantFirst`), has the tighter bound, so a hung read cannot
- * hold the reader's page. A read that runs over its bound is a failure that
+ * ask itself (`grantFirst`), has the tighter bound, as do the reads of the
+ * account's deploy it runs beside the gift, so a hung read cannot hold the
+ * reader's page. A read that runs over its bound is a failure that
  * is not a refusal: the ask answers "wait", and the safety-net check
  * carries on. The two runs can still overlap (a slow claim can put the
  * ask's signature after the safety-net check starts): the claim keeps them
@@ -1110,24 +1131,6 @@ class ClaimBusy extends Error {}
  */
 const ASK_RPC_TIMEOUT_MS = 1_500
 const CHECK_RPC_TIMEOUT_MS = 10_000
-
-/** Reads on `reads`; the send and its confirmation on `sends`. */
-function sendsOn(reads: rpc.Server, sends: rpc.Server): SponsorServer {
-  type S = rpc.Server
-  return {
-    getAccount: (...a: Parameters<S['getAccount']>) => reads.getAccount(...a),
-    getAccountEntry: (...a: Parameters<S['getAccountEntry']>) =>
-      reads.getAccountEntry(...a),
-    getLedgerEntries: (...a: Parameters<S['getLedgerEntries']>) =>
-      reads.getLedgerEntries(...a),
-    simulateTransaction: (...a: Parameters<S['simulateTransaction']>) =>
-      reads.simulateTransaction(...a),
-    sendTransaction: (...a: Parameters<S['sendTransaction']>) =>
-      sends.sendTransaction(...a),
-    getTransaction: (...a: Parameters<S['getTransaction']>) =>
-      sends.getTransaction(...a),
-  }
-}
 
 /** How often the send looks for the deploy it waits for. */
 const DEPLOY_SEND_POLL_MS = 100

@@ -53,6 +53,12 @@ export const REPLACEABLE_CONFLICTS = new Set([
   'deployer_changed',
 ])
 const RETRY_MS = [5_000, 30_000, 2 * 60_000, 10 * 60_000]
+/**
+ * When an attempt run inside a reader's request (`claimDeploy` with
+ * `inline`) is checked: past every bound of that request, so a run still
+ * alive cannot sign any more. One it left unfinished is taken over then.
+ */
+export const INLINE_DEPLOY_CHECK_MS = 2 * 60_000
 
 type Account = NonNullable<Doc<'passkeyCredentials'>['account']>
 
@@ -89,25 +95,44 @@ function held(
  * sign-in-only passkey when a wallet is verified. A deploy never takes the
  * address from a wallet, and never locks a wallet in.
  *
- * `firstOnly`: only the account's first attempt, still unclaimed (the first
- * grant runs it beside the gift, `practice.grantFirst`). A retry or a stuck
- * attempt is left to the scheduled run and the sweep.
+ * `firstOnly`: only the account's first attempt, still unclaimed. The run
+ * scheduled for a new address and the first grant (`practice.grantFirst`,
+ * beside its gift, with `inline`) both claim this way, so whichever comes
+ * second does nothing, whatever the first one's outcome: a failed attempt
+ * is retried by its own scheduled retry only, one chain at the backoff.
+ *
+ * `inline`: the claim is for a run inside a reader's request. It also
+ * schedules `checkInlineDeploy`, which takes the attempt over if that run
+ * stopped before it recorded an outcome.
+ *
+ * `takeover`: only attempt `takeover`, still `deploying` (a run inside a
+ * request that stopped; `checkInlineDeploy`).
  */
 export const claimDeploy = internalMutation({
   args: {
     rowId: v.id('passkeyCredentials'),
     firstOnly: v.optional(v.boolean()),
+    inline: v.optional(v.boolean()),
+    takeover: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.rowId)
     const a = row?.account
     if (!row || !a) return null
-    if (args.firstOnly && (a.stage !== 'pending' || a.attempts !== 0)) {
-      return null
-    }
     const now = Date.now()
-    const stuck = a.stage === 'deploying' && now - a.updatedAt > DEPLOY_LEASE_MS
-    if (a.stage !== 'pending' && a.stage !== 'failed' && !stuck) return null
+    if (args.takeover !== undefined) {
+      if (a.stage !== 'deploying' || a.attempts !== args.takeover) return null
+    } else {
+      if (
+        (args.firstOnly || args.inline) &&
+        (a.stage !== 'pending' || a.attempts !== 0)
+      ) {
+        return null
+      }
+      const stuck =
+        a.stage === 'deploying' && now - a.updatedAt > DEPLOY_LEASE_MS
+      if (a.stage !== 'pending' && a.stage !== 'failed' && !stuck) return null
+    }
     const user = await ctx.db.get(row.userId)
     if (
       user &&
@@ -135,6 +160,13 @@ export const claimDeploy = internalMutation({
         updatedAt: now,
       },
     })
+    if (args.inline) {
+      await ctx.scheduler.runAfter(
+        INLINE_DEPLOY_CHECK_MS,
+        internal.passkeyAccountStore.checkInlineDeploy,
+        { rowId: row._id, contractId: a.contractId, attempt: a.attempts + 1 }
+      )
+    }
     return {
       credentialId: row.credentialId,
       publicKeyRaw: row.publicKeyRaw,
@@ -144,6 +176,29 @@ export const claimDeploy = internalMutation({
       network: a.network,
       attempts: a.attempts + 1,
     }
+  },
+})
+
+/**
+ * The safety net of an attempt run inside a reader's request (scheduled by
+ * its claim): when that attempt still holds the row, its run stopped before
+ * recording an outcome, and a new attempt takes over at once, instead of
+ * after the sweep's lease. Otherwise the attempt ended, and its outcome (and
+ * retry, if any) stands.
+ */
+export const checkInlineDeploy = internalMutation({
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    contractId: v.string(),
+    attempt: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.rowId)
+    if (!held(row, args.contractId, args.attempt)) return
+    await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
+      rowId: args.rowId,
+      takeover: args.attempt,
+    })
   },
 })
 
@@ -351,6 +406,7 @@ async function replace(
   console.warn('[passkeyAccount] PASSKEY_ADDRESS_REPLACED')
   await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
     rowId: row._id,
+    firstOnly: true,
   })
   return true
 }
@@ -430,7 +486,11 @@ export const ourDeploys = internalQuery({
       .take(20)
     return rows
       .filter((r) => r.call === 'deploy' && r.txHash)
-      .map((r) => ({ txHash: r.txHash!, status: r.status }))
+      .map((r) => ({
+        txHash: r.txHash!,
+        status: r.status,
+        maxTime: r.maxTime ?? null,
+      }))
   },
 })
 

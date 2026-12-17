@@ -1207,7 +1207,46 @@ describe('the deploy record', () => {
     })
     expect(a.contractId).not.toBe(address)
     expect(a.retired?.map((r) => r.contractId)).toEqual([address])
-    expect((await scheduledDeploys(t)).length).toBe(before + 1)
+    const scheduled = await scheduledDeploys(t)
+    expect(scheduled.length).toBe(before + 1)
+    // The new address's first attempt only, as for a new account.
+    expect(scheduled.at(-1)!.args[0]).toEqual({
+      rowId: row._id,
+      firstOnly: true,
+    })
+  })
+
+  it("schedules a new account's deploy for its first attempt only, and a retry for any attempt", async () => {
+    const t = newTest()
+    const { row, address } = await fresh(t)
+    // The run scheduled with the account claims only its first attempt, so
+    // it does nothing once the first grant has claimed that attempt
+    // (`practice.grantFirst`), whatever that attempt's outcome.
+    expect((await scheduledDeploys(t)).map((f) => f.args[0])).toEqual([
+      { rowId: row._id, firstOnly: true },
+    ])
+    await claim(t, row._id)
+    expect(
+      await finish(t, row._id, address, {
+        kind: 'failed',
+        error: 'SPONSOR_FAILED',
+        retry: true,
+      })
+    ).toBe('failed')
+    expect((await scheduledDeploys(t)).at(-1)!.args[0]).toEqual({
+      rowId: row._id,
+    })
+    expect(
+      await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: row._id,
+        firstOnly: true,
+      })
+    ).toBeNull()
+    expect(
+      await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: row._id,
+      })
+    ).toMatchObject({ attempts: 2 })
   })
 
   it('refuses a replacement salt that is not 32 random bytes', async () => {
