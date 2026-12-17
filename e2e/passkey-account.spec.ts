@@ -437,28 +437,43 @@ function sentCalls(page: Page): (name: string) => number {
 
 /**
  * The server's answer to one query reaches the page as a time-out, as the
- * backend gives it when it stops a slow function: the first `times` answers,
- * until `recover`. Installed before the page opens.
+ * backend gives it when it stops a slow function. `times`: that many answers
+ * from the first, until `recover`. `as`: once, on the first news from the
+ * server after the page sends that mutation, a query it had answered before.
+ * Installed before the page opens.
  */
 async function timeOutRead(
   page: Page,
   udfPath: string,
-  times: number
+  { times = 0, as }: { times?: number; as?: string }
 ): Promise<{ timedOut: () => number; recover: () => void }> {
   let left = times
   let timedOut = 0
   await page.routeWebSocket(/\/sync$/, (ws) => {
     const server = ws.connectToServer()
     const ids = new Set<number>()
+    let sentAs = false
+    const failed = (queryId: number) => {
+      timedOut += 1
+      return {
+        type: 'QueryFailed',
+        queryId,
+        errorMessage: 'Function execution timed out (maximum duration: 1s)',
+        logLines: [],
+        journal: null,
+      }
+    }
     ws.onMessage((message) => {
       const sent = JSON.parse(String(message)) as {
         type: string
+        udfPath?: string
         modifications?: { type: string; queryId: number; udfPath?: string }[]
       }
       if (sent.type === 'ModifyQuerySet')
         for (const change of sent.modifications ?? [])
-          if (change.type === 'Add' && change.udfPath === udfPath)
-            ids.add(change.queryId)
+          if (change.type === 'Remove') ids.delete(change.queryId)
+          else if (change.udfPath === udfPath) ids.add(change.queryId)
+      if (sent.type === 'Mutation' && as && sent.udfPath === as) sentAs = true
       server.send(message)
     })
     server.onMessage((message) => {
@@ -467,20 +482,21 @@ async function timeOutRead(
         modifications?: { type: string; queryId: number }[]
       }
       if (answer.type !== 'Transition') return ws.send(message)
-      answer.modifications = answer.modifications?.map((change) => {
-        const fails =
-          change.type === 'QueryUpdated' && ids.has(change.queryId) && left > 0
-        if (!fails) return change
+      answer.modifications = (answer.modifications ?? []).map((change) => {
+        if (change.type !== 'QueryUpdated' || !ids.has(change.queryId))
+          return change
+        if (left <= 0) return change
         left -= 1
-        timedOut += 1
-        return {
-          type: 'QueryFailed',
-          queryId: change.queryId,
-          errorMessage: 'Function execution timed out (maximum duration: 1s)',
-          logLines: [],
-          journal: null,
-        }
+        return failed(change.queryId)
       })
+      if (sentAs) {
+        sentAs = false
+        for (const id of ids)
+          answer.modifications = [
+            ...answer.modifications.filter((change) => change.queryId !== id),
+            failed(id),
+          ]
+      }
       ws.send(JSON.stringify(answer))
     })
   })
@@ -612,29 +628,44 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     await expect(page.getByText('Ines Duarte').first()).toBeVisible()
   })
 
-  test('an account read the server timed out once does not take the Publish sheet away', async ({
-    browserName,
-    context,
-    page,
-  }) => {
-    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
-    await authenticatorFor(browserName, context, page)
-    const count = sentCalls(page)
-    const slow = await timeOutRead(page, 'passkeys:myPasskey', 1)
-    const { sheet, primary } = await signedOutPublish(
+  for (const [when, how] of [
+    ['its first answer', { times: 1 }],
+    ['as the article is published', { as: 'write:publish' }],
+  ] as const)
+    test(`an account read the server timed out once does not take the Publish sheet away (${when})`, async ({
+      browserName,
+      context,
       page,
-      'A slow server',
-      `slow_${Date.now().toString(36)}`
-    )
-    await primary.click()
-    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
-      timeout: 20_000,
+    }) => {
+      test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+      await authenticatorFor(browserName, context, page)
+      const count = sentCalls(page)
+      // The sheet can be drawn again by the press it kept, so a sheet that
+      // went away is looked for here and not only on the screen at the end.
+      const gone: string[] = []
+      page.on('console', (message) => {
+        if (message.text().startsWith('A sheet did not load'))
+          gone.push(message.text().split('\n')[0]!)
+      })
+      const slow = await timeOutRead(page, 'passkeys:myPasskey', how)
+      const { sheet, primary } = await signedOutPublish(
+        page,
+        'A slow server',
+        `slow_${Date.now().toString(36)}`
+      )
+      await primary.click()
+      await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+        timeout: 20_000,
+      })
+      // Asked for again, and answered.
+      await expect
+        .poll(() => count('passkeys:myPasskey'))
+        .toBeGreaterThanOrEqual(2)
+      expect(slow.timedOut()).toBe(1)
+      expect(count('write:publish')).toBe(1)
+      expect(gone).toEqual([])
+      await expect(sheet.locator('[data-error]')).toHaveCount(0)
     })
-    expect(slow.timedOut()).toBe(1)
-    expect(count('passkeys:myPasskey')).toBeGreaterThanOrEqual(2)
-    expect(count('write:publish')).toBe(1)
-    await expect(sheet.locator('[data-error]')).toHaveCount(0)
-  })
 
   test('an account read the server times out every time: asked three times, then the sheet says so, and Try again goes on', async ({
     browserName,
@@ -644,7 +675,9 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
     await authenticatorFor(browserName, context, page)
     const count = sentCalls(page)
-    const slow = await timeOutRead(page, 'passkeys:myPasskey', Infinity)
+    const slow = await timeOutRead(page, 'passkeys:myPasskey', {
+      times: Infinity,
+    })
     const { sheet, primary } = await signedOutPublish(
       page,
       'A server that is down',
