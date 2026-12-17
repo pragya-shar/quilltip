@@ -418,6 +418,42 @@ test('a passkey the reader closes sends nothing, says so in the bar, and the sam
   )
 })
 
+test('a press right after a closed passkey waits for the next challenge, then asks again on that tap', async ({
+  page,
+}, info) => {
+  await cold(page, info.testId, '&nextMs=1200')
+  await tip(page).tap()
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  await answer(page, 'cancelled')
+  await expect(who(page)).toHaveText(NOT_MADE)
+  await tip(page).tap()
+  await expect(tip(page)).toHaveAttribute('aria-busy', 'true')
+  await expect
+    .poll(() => asks(page))
+    .toEqual({ prepared: 1, active: [true, true] })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await answer(page, 'make')
+  await expect(receipt(page).getByRole('heading')).toHaveText(
+    'Sent $1 to Tomás Reyes',
+    { timeout: 15_000 }
+  )
+  expect(await sent(page, info.testId)).toMatchObject({
+    accepted: [{ cents: 100, target: { passage: { text: PESOS } } }],
+  })
+})
+
+test('a line pressed before its challenge is here: the same tap asks for the passkey', async ({
+  page,
+}, info) => {
+  await cold(page, info.testId, '&prepareMs=1500')
+  await tip(page).tap()
+  await expect(tip(page)).toHaveAttribute('aria-busy', 'true')
+  await expect.poll(() => asks(page)).toEqual({ prepared: 1, active: [true] })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await answer(page, 'cancelled')
+  await expect(who(page)).toHaveText(NOT_MADE)
+})
+
 const tapTwice = async (page: Page) => {
   const box = (await tip(page).boundingBox())!
   const at = [box.x + box.width / 2, box.y + box.height / 2] as const
@@ -460,11 +496,11 @@ test('a passkey nobody answers: the sheet comes with where to look and a way out
 test('"Try again" after a press on something else sends the tip the sheet names', async ({
   page,
 }, info) => {
-  // Its challenge is not here yet, so the press on the line opens the sheet.
-  await cold(page, info.testId, '&prepareMs=2500')
+  // Its challenge is late, so the press on the line opens the sheet.
+  await cold(page, info.testId, '&prepareMs=6000')
   await tip(page).tap()
   const sheet = page.getByRole('dialog')
-  await expect(sheet).toContainText(PESOS)
+  await expect(sheet).toContainText(PESOS, { timeout: 10_000 })
   await sheet.getByRole('button', { name: 'Create a passkey and tip $1' }).tap()
   await expect.poll(async () => (await passkey(page)).asked).toBe(1)
   const again = sheet.getByRole('button', { name: 'Try again' })
@@ -641,7 +677,7 @@ test('many lines chosen, one challenge asked for', async ({ page }, info) => {
 })
 
 for (const [name, query] of [
-  ['its challenge is not here yet', '&prepareMs=60000'],
+  ['its challenge does not come', '&prepareMs=60000'],
   ['there is no practice money now', '&gift=none'],
 ] as const)
   test(`a signed-out press when ${name}: the sheet answers it, and no passkey is asked for`, async ({
@@ -649,6 +685,7 @@ for (const [name, query] of [
   }, info) => {
     await cold(page, info.testId, query)
     await tip(page).tap()
-    await expect(page.getByRole('dialog')).toBeVisible()
+    // A challenge that may still come is waited for first.
+    await expect(page.getByRole('dialog')).toBeVisible({ timeout: 10_000 })
     expect((await passkey(page)).asked).toBe(0)
   })

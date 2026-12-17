@@ -22,6 +22,9 @@ import { signInHere } from './payments'
 //
 //   ?gift=none             no practice money now
 //   ?prepareMs=  ?openMs=  ?giftMs=   waits, in ms
+//   ?nextMs=               how long the next challenge takes once a prompt,
+//                          which uses its own, has ended (else none is waited
+//                          for)
 
 const params = new URLSearchParams(location.search)
 const wait = (name: string, fallback: number) =>
@@ -32,6 +35,13 @@ if (params.get('cold')) {
     made: (made: CreatedPasskey) => void
     stopped: (error: NewcomerError) => void
   } | null = null
+  let next: Promise<unknown> | null = null
+  const askNext = () => {
+    const asked = wait('nextMs', 0).then(() => {
+      if (next === asked) next = null
+    })
+    next = asked
+  }
   let tapping = false
   // From the click's first listener to its last, with nothing awaited.
   addEventListener('click', () => void (tapping = true), true)
@@ -66,12 +76,19 @@ if (params.get('cold')) {
       open: () => answer !== null,
       cancel: () => passkey.stop('cancelled'),
     },
+    nextChallenge: () => next,
     createPasskey: () => {
       passkey.asked += 1
       passkey.inTap.push(tapping)
       passkey.active.push(navigator.userActivation?.isActive ?? true)
       return new Promise((made, stopped) => {
-        answer = { made, stopped }
+        answer = {
+          made,
+          stopped: (error) => {
+            if (params.has('nextMs')) askNext()
+            stopped(error)
+          },
+        }
       })
     },
     async openAccount() {

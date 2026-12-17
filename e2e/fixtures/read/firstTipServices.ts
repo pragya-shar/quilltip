@@ -14,7 +14,7 @@ import { firstTip } from '../../../shell/firstTip'
 // answers it. After the passkey the account stays opening: the bar carries
 // the tip from there, and these tests stop at that hand-off.
 // `prepareMs=`: how long the passkey's challenge takes (default 120). A press
-// on the bar before it is here opens the first-tip sheet.
+// on the bar waits 4 s for it; then the first-tip sheet opens.
 //
 // Counted for the tests: `window.__firstTip.prepares` (challenges asked
 // for), `creates` (passkeys asked for) and `disposes` (challenges given
