@@ -1216,6 +1216,44 @@ describe('the deploy record', () => {
     })
   })
 
+  it('takes over only the attempt a stopped run left deploying, and only that attempt', async () => {
+    const t = newTest()
+    const { row, address } = await fresh(t)
+    const take = (attempt: number) =>
+      t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: row._id,
+        takeover: attempt,
+      })
+    // Not claimed yet: nothing to take over.
+    expect(await take(0)).toBeNull()
+    expect(
+      await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: row._id,
+        firstOnly: true,
+        inline: true,
+      })
+    ).toMatchObject({ attempts: 1 })
+    expect(await take(2)).toBeNull()
+    // The attempt ended (failed, its retry scheduled): its outcome stands.
+    expect(
+      await finish(t, row._id, address, {
+        kind: 'failed',
+        error: 'SPONSOR_FAILED',
+        retry: true,
+      })
+    ).toBe('failed')
+    expect(await take(1)).toBeNull()
+    // Left deploying: taken over as the next attempt.
+    await t.run(async (ctx) => {
+      const r = (await ctx.db.get(row._id))!
+      await ctx.db.patch(row._id, {
+        account: { ...r.account!, stage: 'deploying' },
+      })
+    })
+    expect(await take(1)).toMatchObject({ attempts: 2 })
+    expect(await take(1)).toBeNull()
+  })
+
   it("schedules a new account's deploy for its first attempt only, and a retry for any attempt", async () => {
     const t = newTest()
     const { row, address } = await fresh(t)

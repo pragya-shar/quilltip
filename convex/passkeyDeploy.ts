@@ -1,9 +1,11 @@
 'use node'
 /**
  * Deploys a verified passkey's account (scheduled by `passkeys.createAccount`
- * and `passkeys.attachPasskey`, by a retry, and by the sweep of attempts that
- * died). The decisions are in `lib/passkey/deploy.ts`; this file wires
- * testnet RPC and the sponsor.
+ * and `passkeys.attachPasskey`, by a retry, by the check of a first attempt
+ * run inside the first grant's request, and by the sweep of attempts that
+ * died; or run by that first grant itself, `practice.grantFirst`). The
+ * decisions are in `lib/passkey/deploy.ts`; this file wires testnet RPC and
+ * the sponsor.
  *
  * Settings, shared with the sponsor: `SPONSOR_ACCOUNT_WASM_HASH` (the
  * allowlisted account code), `SPONSOR_ACCOUNT_VERIFIER` (the verifier
