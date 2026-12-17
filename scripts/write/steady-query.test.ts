@@ -166,7 +166,7 @@ describe('a read that outlives a failed answer', () => {
   it('answered before, then failing for good: the last answer stands, no more than two new asks, and a later answer is taken', async () => {
     await draw(['sheet'])
     await answer({ value: 'setting-up' })
-    for (const _ of [0, 1, 2]) {
+    for (let failure = 1; failure <= 3; failure++) {
       await answer({ error: TIMED_OUT })
       await wait(60_000)
     }
