@@ -8,18 +8,60 @@
 // another tab, and a rejected token left in this browser: no passkey is
 // asked for again over a stored session, and a signed-in start whose
 // session left is gone from the sheet at once, or sends nothing at its next
-// press. The orders are random and the same on every run.
-import { beforeEach, describe, expect, it } from 'vitest'
+// press. The bar's own press is the real one (components/read/firstTipParts),
+// with its code and its challenges late at times: each press ends in the
+// passkey, our sheet or words, never in nothing. The orders are random and
+// the same on every run.
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
-import { firstTip, firstTipWriter } from '@/shell/firstTip'
+import { firstTip, firstTipUnderWay, firstTipWriter } from '@/shell/firstTip'
 import { createFlow, type TipIntent } from '@/components/newcomer/flow'
+import { HELD_PRESS_MS } from '@/components/newcomer/flowLimit'
 import { PASSKEY_HINT_MS } from '@/lib/passkey/promptWait'
+import { signedInHere } from '@/lib/passkey/signedInHere'
+import { refreshKey } from '@/lib/auth/rejectedToken'
+import { paymentsStore, tokenKey } from '@/lib/payments/store'
+import {
+  ARM_AFTER_MS,
+  keepReady,
+  pressReady,
+} from '@/components/read/firstTipParts'
+import type { ArmedFirstTip } from '@/shell/firstTipBar'
+import type { ChosenLine } from '@/components/read/LineEngine'
 import {
   NewcomerError,
   type CreatedPasskey,
   type NewcomerFailure,
   type NewcomerServices,
 } from '@/components/newcomer/services'
+
+vi.hoisted(() => {
+  process.env.NEXT_PUBLIC_CONVEX_URL = 'https://orders.invalid'
+  process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'
+})
+/** The page the bar is on: its flow, once its code has loaded. */
+const page = vi.hoisted(() => ({
+  arm: async (): Promise<unknown> => null,
+  open: (_tip: unknown): void => {},
+  toasts: 0,
+}))
+vi.mock('@/shell/firstTipBar', async (original) => ({
+  ...((await original()) as object),
+  armFirstTip: () => page.arm(),
+  openFirstTip: (tip: unknown) => (page.open(tip), true),
+}))
+vi.mock('@/system/toast', () => ({ showToast: () => void page.toasts++ }))
+vi.mock('@/components/read/FirstTipHandoff', () => ({ default: () => null }))
+vi.mock('@/components/read/FirstTipView', () => ({ default: () => null }))
+const { armedOn } = await import('@/shell/firstTipBar')
 
 const ORDERS = 150_000
 const STEPS = 40
@@ -53,8 +95,37 @@ const sentNow = () => {
 }
 const five = { cents: 500, display: '$5.00', short: '$5' }
 const settle = async () => {
-  for (let i = 0; i < 6; i++) await Promise.resolve()
+  for (let i = 0; i < 12; i++) await Promise.resolve()
 }
+
+/** This browser's storage, the page's timers and what hears its sight. */
+const kept = new Map<string, string>()
+let setTimer: (run: () => void, ms: number) => () => void = () => () => {}
+const sight = new Set<() => void>()
+beforeAll(() => {
+  const localStorage = {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+    removeItem: (key: string) => void kept.delete(key),
+  }
+  vi.stubGlobal('window', { localStorage, dispatchEvent: () => true })
+  vi.stubGlobal('location', { pathname: '/w/a1' })
+  vi.stubGlobal('requestAnimationFrame', () => 0)
+  vi.stubGlobal('document', {
+    visibilityState: 'visible',
+    querySelector: () => null,
+    addEventListener: (_: string, heard: () => void) => sight.add(heard),
+    removeEventListener: (_: string, heard: () => void) => sight.delete(heard),
+    documentElement: {
+      toggleAttribute() {},
+      setAttribute() {},
+      removeAttribute() {},
+    },
+  })
+})
+afterAll(() => void vi.unstubAllGlobals())
+const tokenOf = (user: string) =>
+  `h.${btoa(JSON.stringify({ sub: `${user}|session` }))}.s`
 
 /** The flow, with a passkey prompt, a sheet and a clock to steer. */
 function stage() {
@@ -74,14 +145,31 @@ function stage() {
     opened: (made: { account: string; user: string }) => void
     failed: (error: unknown) => void
   } | null = null
-  const count = { passkeys: 0, accounts: 0 }
+  const count = { passkeys: 0, accounts: 0, unasked: 0, failed: 0 }
   /** Who is signed in in this browser, as this page has read it. */
   let session: string | null = null
+  kept.clear()
+  paymentsStore.setAuth('signed-out')
   /** A live session is stored in this browser (its token and its refresh
-   * token), read or not (lib/passkey/signedInHere.ts). */
-  let stored = false
-  /** A token the server rejected is stored alone: no session. */
-  let rejected = false
+   * token), read or not; or a token the server rejected, stored alone. */
+  const store = (user: string | null, alone = false) => {
+    if (user) kept.set(tokenKey()!, tokenOf(user))
+    else kept.delete(tokenKey()!)
+    if (user && !alone) kept.set(refreshKey()!, 'refresh')
+    else kept.delete(refreshKey()!)
+  }
+  const reads = (user: string | null) => {
+    session = user
+    paymentsStore.setAuth(user ? 'signed-in' : 'signed-out')
+  }
+  const userStored = () =>
+    signedInHere()
+      ? (
+          JSON.parse(atob(kept.get(tokenKey()!)!.split('.')[1]!)) as {
+            sub: string
+          }
+        ).sub.split('|')[0]!
+      : null
   /** Passkey steps refused as signed in since the last sign-out. */
   let refusals = 0
   /** Passkey steps refused as signed in, ever. */
@@ -93,15 +181,45 @@ function stage() {
     prompt = null
     asked?.stopped(new NewcomerError(why))
   }
+  // As the passkey code: a prompt uses its challenge, and the next one is
+  // asked for as that prompt ends. `slow`: it comes when the order says so.
+  let here = false
+  let coming: Promise<void> | null = null
+  let arrive: ((well: boolean) => void) | null = null
+  let slow = false
+  let fails = false
+  const challenge = (): Promise<void> => {
+    if (here) return Promise.resolve()
+    if (coming) return coming
+    const mine = new Promise<void>((come, failed) => {
+      arrive = (well) => {
+        arrive = coming = null
+        here = well
+        if (well) return come()
+        count.failed++
+        failed(new NewcomerError('network'))
+      }
+    })
+    coming = mine
+    if (!slow) arrive!(!fails)
+    return mine
+  }
+  /** The grant, when it waits to be answered. */
+  let grant: (() => void) | null = null
+  let slowGrant = false
   const services = {
     support: () => 'yes',
-    prepare: async () => ({
-      create: 'challenge',
-      mode: 'grant',
-      gift: five,
-      perTip: five,
-      keys: 'yes',
-    }),
+    prepare: async () => {
+      await challenge()
+      return {
+        create: 'challenge',
+        mode: 'grant',
+        gift: five,
+        perTip: five,
+        keys: 'yes',
+      }
+    },
+    nextChallenge: () => (here ? null : challenge()),
     notePress: async () => 0.1,
     passkeyPrompt: {
       open: () => prompt !== null,
@@ -109,27 +227,55 @@ function stage() {
     },
     // As the passkey step: a stored live session refuses before any
     // prompt, and one stored during the prompt is refused at the finish.
-    createPasskey: () =>
-      stored
-        ? (refusals++,
-          refused++,
-          Promise.reject(new NewcomerError('signed-in')))
-        : new Promise<CreatedPasskey>((made, stopped) => {
-            count.passkeys++
-            prompt = { made, stopped }
-          }),
+    createPasskey: () => {
+      if (signedInHere()) {
+        refusals++
+        refused++
+        return Promise.reject(new NewcomerError('signed-in'))
+      }
+      if (!here) {
+        count.unasked++
+        return Promise.reject(new NewcomerError('expired'))
+      }
+      here = false
+      return new Promise<CreatedPasskey>((made, stopped) => {
+        count.passkeys++
+        asked?.()
+        prompt = {
+          made,
+          stopped: (error) => {
+            challenge().catch(() => {})
+            stopped(error)
+          },
+        }
+      })
+    },
     openAccount: () =>
       new Promise((opened, failed) => {
         count.accounts++
         account = { opened, failed }
       }),
     deviceKey: async () => ({ publicKey: 'key', extractable: false }),
-    grantGift: async () => ({ ok: true }),
+    // Only for the session that asks, while it lasts.
+    grantGift: () =>
+      new Promise((answer) => {
+        const reader = userStored()
+        grant = () => {
+          grant = null
+          answer(
+            reader && userStored() === reader
+              ? { ok: true }
+              : { ok: false, reason: 'sign-in-again' }
+          )
+        }
+        if (!slowGrant) grant()
+      }),
     registerGiftKey: async () => ({ ok: true }),
     giftKey: async () => ({ held: false }),
     forgetGiftKey: async () => {},
     account: () => null,
-    dispose() {},
+    // Given back: the next one asks for its own.
+    dispose: () => void (here = false),
   } as unknown as NewcomerServices
   // As the shell's own stack: a sheet already open is not opened again.
   const open = (tip: TipIntent) => {
@@ -142,6 +288,8 @@ function stage() {
     if (sheet) leaving.push(sheet.body)
     sheet = null
   }
+  /** Told as the system's passkey sheet comes up. */
+  let asked: (() => void) | null = null
   // As the browser's Web Lock: this tab's own only once it has answered.
   let place: Promise<void> | null = null
   let placed = false
@@ -166,18 +314,47 @@ function stage() {
     lock,
     now: () => clock,
     activation: () => true,
-    sessionUser: () => session,
-    signedIn: () => stored,
-    after: (ms, run) => {
-      const timer = { at: clock + ms, run }
-      timers.push(timer)
-      return () => {
-        timers = timers.filter((other) => other !== timer)
-      }
-    },
+    sessionUser: () => userStored() ?? session,
+    signedIn: signedInHere,
+    after: (ms, run) => setTimer(run, ms),
   })
+  setTimer = (run, ms) => {
+    const timer = { at: clock + ms, run }
+    timers.push(timer)
+    return () => {
+      timers = timers.filter((other) => other !== timer)
+    }
+  }
+  // The first tip's code, which a press may be ahead of.
+  let load: (() => void) | null = null
+  let loaded: Promise<void> = Promise.resolve()
+  page.arm = async () => {
+    if (firstTipUnderWay()) return null
+    await loaded
+    return armedOn(flow)
+  }
+  page.open = (tip) => open(tip as TipIntent)
   return {
     flow,
+    onPrompt: (told: () => void) => void (asked = told),
+    /** What the next challenges do: come at once, later, or not. */
+    network(next: { slow?: boolean; fails?: boolean; slowGrant?: boolean }) {
+      slow = !!next.slow
+      fails = !!next.fails
+      slowGrant = !!next.slowGrant
+    },
+    loadLate: () => void (loaded = new Promise((done) => (load = done))),
+    load: () => {
+      load?.()
+      load = null
+    },
+    loading: () => load !== null,
+    /** Asked for, and not here yet. */
+    waits: () => arrive !== null,
+    arrive: (well: boolean) => arrive?.(well),
+    granting: () => grant !== null,
+    grant: () => grant?.(),
+    placed: () => place !== null,
     open,
     close,
     stop,
@@ -186,22 +363,23 @@ function stage() {
     opening: () => account !== null,
     session: () => session,
     signInElsewhere: () => {
-      session = 'someone else'
-      stored = true
+      store('someone else')
+      reads('someone else')
     },
     /** Another tab stored its session; this page has not read it yet. */
-    storeElsewhere: () => void (stored = true),
-    /** Another tab signed out: nothing is stored, and the page reads it. */
-    signOutElsewhere: () => {
-      session = null
-      stored = false
+    storeElsewhere: () => store('someone else'),
+    /** Another tab signed out: nothing is stored, and the page hears it,
+     * unless it was out of reach then (restored from the browser's cache). */
+    signOutElsewhere: (missed: boolean) => {
+      store(null)
+      reads(null)
       refusals = 0
-      flow.sessionChanged()
+      if (!missed) flow.sessionChanged()
     },
     /** A token the server rejected, stored alone. */
-    storeRejected: () => void (rejected = true),
-    stored: () => stored,
-    rejected: () => rejected,
+    storeRejected: () => store('gone', true),
+    stored: () => signedInHere(),
+    rejected: () => kept.has(tokenKey()!) && !signedInHere(),
     refusals: () => refusals,
     refused: () => refused,
     async openAccount(well: boolean) {
@@ -209,8 +387,8 @@ function stage() {
       account = null
       if (well) {
         // The new account's own sign-in replaces any other here.
-        session = 'reader'
-        stored = true
+        store('reader')
+        reads('reader')
         asked.opened({ account: 'credential', user: 'reader' })
       } else asked.failed(new NewcomerError('network'))
       await settle()
@@ -230,6 +408,7 @@ function stage() {
     },
     takeDown: () => flow.dismiss(leaving.shift()!),
     leaving: () => leaving.length > 0,
+    now: () => clock,
     later(ms: number) {
       clock += ms
       const due = timers.filter((timer) => timer.at <= clock)
@@ -241,7 +420,7 @@ function stage() {
       prompt = null
       // A session stored while the prompt was up: the server refuses the
       // finish, and no account is made.
-      if (stored) {
+      if (signedInHere()) {
         refusals++
         refused++
         asked.stopped(new NewcomerError('signed-in'))
@@ -319,6 +498,8 @@ describe('a first tip is the one the pressed button named', () => {
     s.flow.create()
     s.close()
     s.takeDown()
+    // The line is still chosen: the bar keeps its press ready.
+    void s.flow.arm()
     expect(s.flow.pressNow(line)).toBe(true)
     // The sheet answers it, and names the tip the passkey is for.
     expect(s.flow.pressNow(other)).toBe(false)
@@ -333,6 +514,27 @@ describe('a first tip is the one the pressed button named', () => {
   })
 
   it(`in ${ORDERS} orders`, async () => {
+    const unheard = vi.fn()
+    process.on('unhandledRejection', unheard)
+    // The page's own timers are the order's clock.
+    const realTimers = { set: setTimeout, clear: clearTimeout }
+    const ends = new Map<number, () => void>()
+    let timer = 0
+    vi.stubGlobal(
+      'setTimeout',
+      (run: (at: unknown) => void, ms = 0, at?: unknown) => {
+        const id = ++timer
+        ends.set(
+          id,
+          setTimer(() => (ends.delete(id), run(at)), ms)
+        )
+        return id
+      }
+    )
+    vi.stubGlobal('clearTimeout', (id: number) => {
+      ends.get(id)?.()
+      ends.delete(id)
+    })
     const TIPS = [
       tipOf(100, 10),
       tipOf(500, 10),
@@ -355,10 +557,24 @@ describe('a first tip is the one the pressed button named', () => {
       left: 0,
       rejected: 0,
       refused: 0,
+      waited: 0,
+      early: 0,
+      tooLate: 0,
+      soonAfter: 0,
+      overRejected: 0,
+      unread: 0,
+      afterRefusal: 0,
+      idle: 0,
+      noNext: 0,
     }
+    /** Presses after a signed-in start whose own press was refused, with its
+     * session gone: rare. */
+    let afterDead = 0
     /** Presses on a start whose session left before the page showed it
      * (a closed sheet, or a refusal answered after the sign-out): rare. */
     let leftPresses = 0
+    /** "Try again" on a refused tip whose session has gone: rare. */
+    let afterGone = 0
     for (let seed = 1; seed <= ORDERS; seed++) {
       firstTipWriter.set({ phase: 'idle' })
       firstTipWriter.pressing(false)
@@ -375,28 +591,80 @@ describe('a first tip is the one the pressed button named', () => {
       /** The last press: what its button named, and what came of it. */
       let press = { named: null as string | null, asks: 0, accounts: 0 }
       let tips = 0
-      /** The bar itself asked for the passkey: it holds its line. */
-      let held = false
       /** Something happened since the passkey was asked for. */
       let late = false
-      /** The bar's press was made ready, and nothing let it go since. */
-      let ready = false
-      /** The refusals counted when the bar was made ready. */
-      let readyAt = 0
-      /** A refusal since the bar was made ready, or its signed-in start,
-       * let go of its press. */
-      const letGo = () => {
-        if (s.refused() !== readyAt) ready = false
-        if (s.refusals() > 0 && flow.signedInStart()) ready = false
-      }
-      /** What last opened and closed over the bar since then. */
+      /** What last opened and closed over the bar since its last passkey. */
       let over: 'help' | 'sheet' | null = null
+      /** The last passkey was closed a moment ago. */
+      let closedNow = false
+      // The bar (components/read/firstTipKit.tsx): what its press asks for,
+      // and the chosen line kept ready.
+      let asking: unknown = false
+      const ready: { current: ArmedFirstTip | null } = { current: null }
+      let letGo = null as (() => void) | null
+      const keeps = () => {
+        const wanted = !!chosen.passage && s.session() === null
+        if (wanted === !!letGo) return
+        letGo?.()
+        letGo = wanted
+          ? keepReady(
+              { warmFirstTip() {}, armFirstTip: page.arm as never },
+              ready,
+              () => {}
+            )
+          : null
+      }
+      /** The bar's press that waits for its passkey. */
+      let waiting: {
+        named: string
+        since: number
+        /** Until when its passkey is still for this tap; 0 once something
+         * else is in its way. */
+        until: number
+        failed: number
+      } | null = null
+      s.onPrompt(() => {
+        if (!waiting) return
+        pressed(waiting.named)
+        waiting = null
+      })
+      const tap = () =>
+        pressReady(
+          ready,
+          {
+            kind: 'tip',
+            article: {
+              id: chosen.articleId,
+              href: chosen.path,
+              title: 'An article',
+              writer: { name: chosen.writer },
+            } as never,
+            passage: chosen.passage ?? null,
+            ceiling: chosen.amount as never,
+            short: (amount) => ({ ...amount, display: amount.short! }),
+            away: false,
+            next: () => fault('the sign-in page'),
+            unasked: false,
+          },
+          (chosen.passage ?? null) as ChosenLine | null,
+          () => () => {},
+          (next) => void (asking = next)
+        )
+      /** A press has ended with nothing to see: no passkey, no sheet, no
+       * words, and no tip on its way. */
+      const silent = (toasts: number) =>
+        asking === false &&
+        !s.up() &&
+        !s.sheet() &&
+        page.toasts === toasts &&
+        firstTip.get().phase === 'idle'
       let counted = { ...s.count }
       const pressed = (named: string) => {
         press = { named, asks: 0, accounts: 0 }
         tips = 0
         late = false
       }
+      if (random() < 0.2) s.loadLate()
       const sentIds = new Set<string>()
       // The bar's part: a ready tip is sent, once.
       const stopSend = firstTip.subscribe(() => {
@@ -413,9 +681,20 @@ describe('a first tip is the one the pressed button named', () => {
       for (let step = 0; step < STEPS && !sentIds.size; step++) {
         // Main's acts at their own odds; a session event in one step of ten.
         const act =
-          random() < 0.1
-            ? 19 + Math.floor(random() * 3)
-            : Math.floor(random() * 19)
+          // After a refusal as signed in, what its few ways on are made of.
+          flow.signedInStart() && random() < 0.8
+            ? flow.get().name !== 'refused'
+              ? [4, 20, 6, 7, 2][Math.floor(random() * 5)]!
+              : s.stored()
+                ? 20
+                : s.sheet()
+                  ? [6, 15][Math.floor(random() * 2)]!
+                  : s.leaving()
+                    ? 7
+                    : 2
+            : random() < 0.1
+              ? 19 + Math.floor(random() * 3)
+              : Math.floor(random() * 19)
         /** This step presses a start whose session has left. */
         let leftStart = false
         const double = random() < 0.3
@@ -423,68 +702,76 @@ describe('a first tip is the one the pressed button named', () => {
         const help = s.help()
         const up = s.up()
         const signedOut = s.session() === null
-        if (!up) held = false
+        const toasts = page.toasts
+        /** The bar's own press is under way: it holds its line. */
+        const held = asking === true || asking === 'made'
+        s.network({
+          slow: random() < 0.3,
+          fails: random() < 0.03,
+          slowGrant: random() < 0.5,
+        })
         if (act === 0 && !held && !sheet && !help) {
-          flow.disarm()
-          ready = false
           chosen = TIPS[Math.floor(random() * TIPS.length)]!
+          asking = false
+          keeps()
           order.push(`choose ${nameOf(chosen)}`)
-        } else if (act === 1 && signedOut) {
-          // A refusal's signed-in start takes no ready press.
-          ready = !flow.signedInStart()
-          readyAt = s.refused()
-          void flow.arm()
-          over = null
-          order.push('make ready')
+        } else if (act === 1) {
+          s.later(ARM_AFTER_MS)
+          order.push('a moment')
         } else if ((act === 2 || act === 3) && !sheet && !help && signedOut) {
-          // The bar's press, then its fall back to the sheet.
           const named = nameOf(chosen)
-          // With no line, its passkey is asked for at the press.
-          if (!chosen.passage) {
-            // A passkey that stopped and has not settled yet: this arm
-            // finds it still asking and makes nothing ready; its own end
-            // makes the press ready again, a moment later.
-            const settling = flow.get().name === 'prompting'
-            ready = !flow.signedInStart() && !settling
-            readyAt = s.refused()
-            await flow.arm()
-            over = null
-          }
-          const tap = () => flow.pressNow(chosen)
-          // A line's challenge and its place are here a moment after it is
-          // chosen; a press with none waited for both.
-          if (ready && chosen.passage) {
-            await settle()
-            await settle()
-          }
-          letGo()
-          const { name: before } = flow.get()
-          const opened = s.sheet() !== null
-          const taken = tap()
-          if (
-            ready &&
-            !taken &&
-            !opened &&
+          const view = flow.get().name
+          const refusal = flow.signedInStart()
+          const { passkeys, unasked, failed } = s.count
+          /** Nothing here is in the way of the passkey. */
+          const clear =
+            !up &&
+            !held &&
             !s.leaving() &&
-            (before === 'start' || before === 'preparing')
-          )
-            fault(`the sheet, for a bar that was ready (over it: ${over})`)
-          if (ready && taken && !up) {
+            !s.stored() &&
+            !s.opening() &&
+            firstTip.get().phase === 'idle' &&
+            (view === 'start' ||
+              view === 'preparing' ||
+              (view === 'refused' && refusal))
+          if (!held) {
+            asking = false
+            waiting = {
+              named,
+              since: step,
+              until: clear ? s.now() + HELD_PRESS_MS : 0,
+              failed,
+            }
+          }
+          order.push(`press the bar${double ? ' twice' : ''}: ${named}`)
+          if (!tap()) fault('the bar did not take its press')
+          if (double) {
+            seen.double++
+            tap()
+          }
+          await settle()
+          await settle()
+          await settle()
+          if (s.count.unasked !== unasked)
+            fault('a press that asked for no passkey, with its challenge used')
+          if (silent(toasts)) fault('a press that did nothing and said nothing')
+          const asks = s.count.passkeys - passkeys
+          if (asking === true && !s.up()) {
+            seen.waited++
+            if (s.loading()) seen.early++
+            if (!s.loading() && !s.waits()) fault('the bar waits for nothing')
+          } else if (clear && asks !== 1 && s.count.failed === failed)
+            fault(`no passkey, for a bar with nothing over it (${over})`)
+          else if (clear && asks === 1) {
             if (over === 'help') seen.afterHelp++
             if (over === 'sheet') seen.afterSheet++
+            if (closedNow) seen.soonAfter++
+            if (s.rejected()) seen.overRejected++
+            if (refusal) seen.afterRefusal++
+            if (view === 'refused') afterDead++
+            over = null
           }
-          if (taken && !up) {
-            pressed(named)
-            held = true
-          } else if (taken && named !== press.named)
-            fault(`took ${named} for ${press.named}`)
-          // Over a sheet that the first one opened, there is no bar to press.
-          if (double && taken && !s.sheet()) {
-            seen.double++
-            if (!tap()) fault('the second press was another press')
-          }
-          if (!taken) s.open(chosen)
-          order.push(`press the bar${double ? ' twice' : ''}: ${named}`)
+          if (s.stored()) seen.unread++
         } else if (act === 4 && sheet) {
           const states = nameOf(flow.shown(sheet.tip))
           const view = flow.get()
@@ -506,6 +793,7 @@ describe('a first tip is the one the pressed button named', () => {
           }
           order.push(`press the sheet${double ? ' twice' : ''}: ${states}`)
         } else if (act === 5 && up) {
+          closedNow = true
           s.stop(
             random() < 0.7 ? 'cancelled' : random() < 0.5 ? 'failed' : 'exists'
           )
@@ -519,10 +807,8 @@ describe('a first tip is the one the pressed button named', () => {
           s.takeDown()
           order.push('the sheet is gone')
         } else if (act === 8) {
-          const long = random() >= 0.8
-          s.later(long ? 240_000 : PASSKEY_HINT_MS)
-          // Its challenge is older than the server keeps.
-          if (long) ready = false
+          closedNow = false
+          s.later(random() < 0.8 ? PASSKEY_HINT_MS : 240_000)
           late = up
           order.push('wait')
         } else if (act === 9 && sheet && up) {
@@ -536,8 +822,11 @@ describe('a first tip is the one the pressed button named', () => {
           }
           order.push(`Cancel, or Try again: ${states}`)
         } else if (act === 10) {
-          flow.disarm()
-          ready = false
+          // Out of sight and back: the line is let go, and kept ready again.
+          for (const visibilityState of ['hidden', 'visible']) {
+            Object.assign(document, { visibilityState })
+            for (const heard of [...sight]) heard()
+          }
           order.push('let go')
         } else if ((act === 11 || act === 12) && up && step > 6) {
           if (late) seen.late++
@@ -558,8 +847,7 @@ describe('a first tip is the one the pressed button named', () => {
         } else if (act === 13 && signedOut && random() < 0.1) {
           seen.elsewhere++
           s.signInElsewhere()
-          flow.disarm()
-          ready = false
+          keeps()
           order.push('signed in in another tab')
         } else if (act === 14 && s.opening()) {
           const well = random() < 0.6
@@ -574,6 +862,14 @@ describe('a first tip is the one the pressed button named', () => {
             flow.retry()
             if (double) flow.retry()
             order.push(`Try again: ${states}`)
+          } else if (view === 'refused' && flow.signedInStart()) {
+            const gone = !s.stored() && s.session() === null
+            pressed(states)
+            flow.retry()
+            order.push(`Try again, refused: ${states}`)
+            if (gone && flow.signedInStart())
+              fault('a refused tip tried again for no one')
+            if (gone) afterGone++
           }
         } else if (
           act === 16 &&
@@ -603,21 +899,77 @@ describe('a first tip is the one the pressed button named', () => {
           order.push('another tab stores its session, not read here yet')
         } else if (act === 20 && s.stored() && s.session() !== 'reader') {
           seen.left++
-          letGo()
-          s.signOutElsewhere()
-          order.push('signed out in another tab')
+          const missed = random() < 0.5
+          s.signOutElsewhere(missed)
+          keeps()
+          order.push(
+            `signed out in another tab${missed ? ', missed here' : ''}`
+          )
           // A start its refusal made, shown now, is gone at once.
-          const shows = s.sheet() || s.help()
-          if (shows && flow.get().name === 'start' && flow.signedInStart())
+          const shows = !missed && (s.sheet() || s.help())
+          const now = flow.get()
+          if (
+            shows &&
+            flow.signedInStart() &&
+            (now.name === 'start' ||
+              (now.name === 'refused' && now.reason === 'sign-in-again'))
+          )
             fault('the signed-in start outlived its session')
-        } else if (act === 21 && !s.rejected()) {
+        } else if (act === 21 && !s.rejected() && !s.stored()) {
           seen.rejected++
           s.storeRejected()
           order.push('a rejected token is stored alone')
         }
-        if (random() < 0.7) await settle()
-        // Refused as signed in: the bar's press is let go.
-        letGo()
+        // What was on its way comes, or not: at its own odds, in any order.
+        if (s.loading() && random() < 0.15) {
+          s.load()
+          order.push('(the code is here)')
+        }
+        if (s.waits() && random() < 0.25) {
+          const well = random() < 0.95
+          if (!well) seen.noNext++
+          s.arrive(well)
+          order.push(well ? '(the challenge is here)' : '(no challenge comes)')
+        }
+        if (s.granting() && random() < 0.3) {
+          s.grant()
+          order.push('(the grant is answered)')
+        }
+        await settle()
+        await settle()
+        // The hand-off has the tip: its own state holds the line.
+        if (asking === 'made') asking = false
+        // A press that waited too long: our sheet, or the passkey in time.
+        if (waiting && asking !== true) {
+          if (waiting.since !== step) seen.tooLate++
+          if (
+            s.now() < waiting.until &&
+            s.count.failed === waiting.failed &&
+            !s.stored() &&
+            s.session() === null
+          )
+            fault('our sheet, for a press whose passkey came in time')
+          if (!s.sheet() && silent(toasts))
+            fault('a press that waited ended in nothing')
+          waiting = null
+        }
+        // This tab wants nothing and shows nothing: the browser's one place
+        // is another tab's to take.
+        if (
+          act === 8 &&
+          !chosen.passage &&
+          asking !== true &&
+          !s.sheet() &&
+          !s.help() &&
+          !s.leaving() &&
+          !s.up() &&
+          !s.opening() &&
+          !s.granting() &&
+          firstTip.get().phase === 'idle'
+        ) {
+          seen.idle++
+          if (s.placed()) fault('an idle tab keeps the browser’s one place')
+        }
         // Signed in in another tab: a sheet that waits for a press closes.
         const view = flow.get().name
         if (
@@ -647,12 +999,28 @@ describe('a first tip is the one the pressed button named', () => {
         }
       }
       stopSend()
+      // The press under way ends with its page, for the next order's.
+      letGo?.()
+      s.load()
+      s.arrive(true)
+      s.stop('cancelled')
       flow.stop()
+      s.later(HELD_PRESS_MS)
+      await settle()
+      await settle()
+      if (asking === true) fault('a bar busy for ever')
     }
+    vi.stubGlobal('setTimeout', realTimers.set)
+    vi.stubGlobal('clearTimeout', realTimers.clear)
+    await new Promise((done) => setTimeout(done, 0))
+    process.off('unhandledRejection', unheard)
+    expect(unheard).not.toHaveBeenCalled()
     expect(wrong.slice(0, 3)).toEqual([])
     // Each kind of order came often enough to mean something.
     expect(seen.sent).toBeGreaterThan(ORDERS / 20)
     for (const times of Object.values(seen)) expect(times).toBeGreaterThan(500)
     expect(leftPresses).toBeGreaterThan(20)
+    expect(afterDead).toBeGreaterThan(20)
+    expect(afterGone).toBeGreaterThan(20)
   }, 120_000)
 })

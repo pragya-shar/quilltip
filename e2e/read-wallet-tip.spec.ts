@@ -1015,7 +1015,7 @@ async function firstTipOnLine(page: Page, line: string) {
       .filter({ visible: true })
       .first()
   )
-  await expect(firstTipSheet(page)).toBeVisible()
+  await expect(firstTipSheet(page)).toBeVisible({ timeout: 10_000 })
 }
 
 test('a passkey prompt left up on one line, then the help on another: the press sends the line the help shows', async ({
@@ -1045,8 +1045,8 @@ test("the first-tip sheet: a prompt left up on one line, then the sheet on anoth
   page,
 }) => {
   await heldSystemSheet(page, false)
-  // A press before its passkey is ready opens the sheet, not the prompt.
-  await open(page, `${NO_WALLET}&prepareMs=2500`)
+  // A press whose passkey is late opens the sheet, not the prompt.
+  await open(page, `${NO_WALLET}&prepareMs=6000`)
   await skipUnlessPhone(page)
   await firstTipOnLine(page, LINES.pesos)
   await expect(firstTipCreate(page)).toBeEnabled()
@@ -1124,6 +1124,11 @@ test('refused as signed in at the press: the help says so, offers no passkey aga
   // The wallets stay; no passkey was asked for.
   await expect(help(page).locator('.qt-add__wallet')).toHaveCount(2)
   expect((await asks(page)).creates).toBe(0)
+  // That session signed out in another tab: the passkey is offered again.
+  await page.evaluate(() => dispatchEvent(new StorageEvent('storage')))
+  await expect(passkeyButton(page)).toHaveText('Create a passkey and tip $1')
+  await expect(passkeyButton(page)).toBeEnabled()
+  await expect(help(page).locator('[data-wallet-help-note]')).toHaveCount(0)
 })
 
 for (const after of ['before a press', 'after a closed prompt'] as const)
