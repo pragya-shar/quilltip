@@ -34,6 +34,7 @@ import {
   CHALLENGES_PER_WINDOW,
 } from '../../convex/passkeys'
 import {
+  BACKUP_LOOK_MS,
   DEPLOY_LEASE_MS,
   LOOK_MARGIN_MS,
   LOOK_MS,
@@ -1344,6 +1345,104 @@ describe('the deploy record', () => {
     expect(done.waitingUntil).toBeUndefined()
   })
 
+  it('a waiting attempt has one backup look, past its last: it starts a look only while the attempt still waits', async () => {
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const { row, address } = await fresh(t)
+    await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+      rowId: row._id,
+      firstOnly: true,
+      inline: true,
+    })
+    const pending = (part: string) =>
+      t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+          (f) => f.name.includes(part) && f.state.kind === 'pending'
+        )
+      )
+    const now = Date.now()
+    const until = now + 60_000
+    const at = { rowId: row._id, contractId: address, attempt: 1 }
+    await finish(t, row._id, address, { kind: 'waiting', until })
+    const [backup, ...more] = await pending('lookAgain')
+    expect(more).toEqual([])
+    expect(backup!.args[0]).toEqual(at)
+    // Its last look is due one ledger past the bound; the backup 10 s later.
+    expect(BACKUP_LOOK_MS).toBe(10_000)
+    const due = until + 6_000 + 10_000
+    expect(backup!.scheduledTime).toBeGreaterThanOrEqual(due)
+    expect(backup!.scheduledTime).toBeLessThan(due + 50)
+    // Later looks that wait again add no backup.
+    await finish(t, row._id, address, { kind: 'waiting', until })
+    expect(await pending('lookAgain')).toHaveLength(1)
+    // Its looks stopped: the backup starts one now.
+    const looks = (await pending('passkeyDeploy:look')).length
+    await t.mutation(internal.passkeyAccountStore.lookAgain, at)
+    const after = await pending('passkeyDeploy:look')
+    expect(after).toHaveLength(looks + 1)
+    expect(after.at(-1)!.args[0]).toEqual(at)
+    expect(after.at(-1)!.scheduledTime - Date.now()).toBeLessThan(50)
+    // The wait ended: the backup does nothing.
+    await finish(t, row._id, address, {
+      kind: 'deployed',
+      txHash: 'ab'.repeat(32),
+      ledger: 1001,
+    })
+    await t.mutation(internal.passkeyAccountStore.lookAgain, at)
+    expect(await pending('passkeyDeploy:look')).toHaveLength(looks + 1)
+  })
+
+  it('every way out of a wait clears its mark: the sweep at the last attempt, and a wallet linked meanwhile', async () => {
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const { made, row, address } = await fresh(t)
+    await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+      rowId: row._id,
+      firstOnly: true,
+      inline: true,
+    })
+    await finish(t, row._id, address, {
+      kind: 'waiting',
+      until: Date.now() + 60_000,
+    })
+    const account = async () => (await rowOf(t, made.userId))!.account!
+    // The last attempt waits, and its looks die: the sweep ends it.
+    await t.run(async (ctx) => {
+      const r = (await ctx.db.get(row._id))!
+      await ctx.db.patch(row._id, {
+        account: { ...r.account!, attempts: MAX_DEPLOY_ATTEMPTS },
+      })
+    })
+    vi.setSystemTime(Date.now() + DEPLOY_LEASE_MS + 1_000)
+    await t.mutation(internal.passkeyAccountStore.sweepStuckDeploys, {})
+    const swept = await account()
+    expect(swept).toMatchObject({ stage: 'failed', error: 'DEPLOY_STUCK' })
+    expect(swept.waitingUntil).toBeUndefined()
+    // Another waiting row, whose person links a wallet before it is claimed.
+    const b = await fresh(t)
+    await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+      rowId: b.row._id,
+      firstOnly: true,
+      inline: true,
+    })
+    await finish(t, b.row._id, b.address, {
+      kind: 'waiting',
+      until: Date.now() + 60_000,
+    })
+    await t.run((ctx) =>
+      ctx.db.patch(b.made.userId, {
+        stellarAddress: Keypair.random().publicKey(),
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    )
+    vi.setSystemTime(Date.now() + DEPLOY_LEASE_MS + 1_000)
+    expect(await claim(t, b.row._id)).toBeNull()
+    const linked = (await rowOf(t, b.made.userId))!.account!
+    expect(linked).toMatchObject({ stage: 'conflict', error: WALLET_LINKED })
+    expect(linked.waitingUntil).toBeUndefined()
+  })
+
   it('a waiting attempt whose looks stopped: claimed as stuck after the lease, and the new attempt waits for nothing', async () => {
     const t = newTest()
     vi.useFakeTimers({ toFake: ['Date'] })
@@ -1403,12 +1502,15 @@ describe('the deploy record', () => {
     expect((await rowOf(t, made.userId))!.account!.waitingUntil).toBeUndefined()
   })
 
-  it('the next look: every few seconds, and once just past the bound', () => {
+  it('the next look: every few seconds, and once just past one ledger after the bound', () => {
     const now = 1_000_000
-    expect(nextLookMs(now + 60_000, now)).toBe(LOOK_MS)
     expect(LOOK_MS).toBe(2_500)
-    expect(nextLookMs(now + 1_000, now)).toBe(1_000 + LOOK_MARGIN_MS)
-    expect(nextLookMs(now - 1, now)).toBe(LOOK_MARGIN_MS - 1)
+    expect(LOOK_MARGIN_MS).toBe(6_000)
+    expect(nextLookMs(now + 60_000, now)).toBe(2_500)
+    // Inside the margin the looks go on; the last one comes as it ends.
+    expect(nextLookMs(now - 1, now)).toBe(2_500)
+    expect(nextLookMs(now - 5_000, now)).toBe(1_000)
+    expect(nextLookMs(now - 6_000, now)).toBe(0)
     expect(nextLookMs(now - 60_000, now)).toBe(0)
   })
 

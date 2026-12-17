@@ -28,7 +28,7 @@ import {
 import { isStellarAddressVerified } from './lib/walletVerification'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { accountAddress } from './lib/passkey/account'
-import { NOT_LANDED } from './lib/passkey/deploy'
+import { LAND_MARGIN_MS, NOT_LANDED } from './lib/passkey/deploy'
 
 /** Most automatic attempts before the account waits for a manual retry. */
 export const MAX_DEPLOY_ATTEMPTS = 5
@@ -63,8 +63,16 @@ export const INLINE_DEPLOY_CHECK_MS = 2 * 60_000
 /** Between two looks at a deploy that can still land: half a ledger. */
 export const LOOK_MS = 2_500
 /** After a deploy's time bound, before the look that finds it did not land:
- * the network's clock may run a little behind this one. */
-export const LOOK_MARGIN_MS = 1_000
+ * one ledger (`LAND_MARGIN_MS`). */
+export const LOOK_MARGIN_MS = LAND_MARGIN_MS
+/**
+ * The backup look of a waiting attempt, this long after its last look is
+ * due (its bound plus `LOOK_MARGIN_MS`). It starts a look only if the
+ * attempt still waits: its looks stopped (a look that died). Should a slow
+ * last look still be under way, the second is harmless: past the margin no
+ * look waits again, and the later of the two finds the attempt ended.
+ */
+export const BACKUP_LOOK_MS = 10_000
 
 type Account = NonNullable<Doc<'passkeyCredentials'>['account']>
 
@@ -169,7 +177,7 @@ export const claimDeploy = internalMutation({
     ) {
       await ctx.db.patch(row._id, {
         account: {
-          ...a,
+          ...settled(a),
           stage: 'conflict',
           error: WALLET_LINKED,
           retrying: false,
@@ -230,6 +238,25 @@ export const checkInlineDeploy = internalMutation({
       takeover: args.attempt,
       contractId: args.contractId,
     })
+  },
+})
+
+/**
+ * The backup of a waiting attempt's looks (scheduled at its first wait,
+ * past its last look): if the attempt still waits, its looks stopped, and
+ * one starts now. Otherwise the wait ended, and this does nothing.
+ */
+export const lookAgain = internalMutation({
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    contractId: v.string(),
+    attempt: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.rowId)
+    const a = held(row, args.contractId, args.attempt)
+    if (!a || a.waitingUntil === undefined) return
+    await ctx.scheduler.runAfter(0, internal.passkeyDeploy.look, args)
   },
 })
 
@@ -305,7 +332,7 @@ export const sweepStuckDeploys = internalMutation({
       if (a.attempts >= MAX_DEPLOY_ATTEMPTS) {
         await ctx.db.patch(row._id, {
           account: {
-            ...a,
+            ...settled(a),
             stage: 'failed',
             error: 'DEPLOY_STUCK',
             // The last attempt died: no retry is left.
@@ -642,14 +669,27 @@ export const finishDeploy = internalMutation({
       // The row stays held at this attempt, with no run: the looks read
       // the deploy's result, send nothing, and count no attempt.
       const now = Date.now()
+      const at = {
+        rowId: row._id,
+        contractId: a.contractId,
+        attempt: a.attempts,
+      }
       await ctx.db.patch(row._id, {
         account: { ...a, waitingUntil: outcome.until, updatedAt: now },
       })
       await ctx.scheduler.runAfter(
         nextLookMs(outcome.until, now),
         internal.passkeyDeploy.look,
-        { rowId: row._id, contractId: a.contractId, attempt: a.attempts }
+        at
       )
+      if (a.waitingUntil === undefined) {
+        // The first wait of this attempt: one backup, should a look die.
+        await ctx.scheduler.runAfter(
+          Math.max(0, outcome.until + LOOK_MARGIN_MS - now) + BACKUP_LOOK_MS,
+          internal.passkeyAccountStore.lookAgain,
+          at
+        )
+      }
       return 'waiting' as const
     }
     if (outcome.kind === 'deployed') {

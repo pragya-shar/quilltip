@@ -34,6 +34,7 @@ import {
   runPrepare,
   runSubmit,
   sendAsSource,
+  stoppable,
   type SendHooks,
   type SponsorDeps,
   type SponsoredPrepareSpec,
@@ -773,4 +774,70 @@ it('reads a sent transaction often while its ledger closes, then seldom: fewer r
   let reads = 0
   for (let at = 0; at < 45_000; at += confirmPollMs(at)) reads++
   expect(reads).toBeLessThan(45_000 / 500)
+})
+
+describe('stoppable', () => {
+  // As the SDK's server: each public method calls an inner one through
+  // `this`, so a method that runs on the wrapper instead fails after a stop.
+  class Node {
+    seen: string[] = []
+    async getTransaction(hash: string) {
+      return this._getTransaction(hash)
+    }
+    async _getTransaction(hash: string) {
+      this.seen.push(`get ${hash}`)
+      return { status: 'NOT_FOUND' }
+    }
+    async getLatestLedger() {
+      return this._read('latest', 0)
+    }
+    async getAccount(id: string) {
+      return this._read(`account ${id}`, 1_000)
+    }
+    async _read(what: string, ms: number) {
+      this.seen.push(what)
+      await new Promise((r) => setTimeout(r, ms))
+      return { what }
+    }
+  }
+  const late = { name: 'SponsorRefusal', code: 'SPONSOR_LATE' }
+
+  it('reads as the node before the stop', async () => {
+    const node = new Node()
+    const stop = new AbortController()
+    const s = stoppable(node as never, stop.signal) as unknown as Node
+    expect(await s.getLatestLedger()).toEqual({ what: 'latest' })
+    expect(await s.getTransaction('a')).toEqual({ status: 'NOT_FOUND' })
+    expect(node.seen).toEqual(['latest', 'get a'])
+  })
+
+  it('after the stop: no read starts, but the result read still reaches the node', async () => {
+    const node = new Node()
+    const stop = new AbortController()
+    const s = stoppable(node as never, stop.signal) as unknown as Node
+    stop.abort()
+    await expect(s.getLatestLedger()).rejects.toMatchObject(late)
+    expect(await s.getTransaction('b')).toEqual({ status: 'NOT_FOUND' })
+    expect(node.seen).toEqual(['get b'])
+  })
+
+  it('a read under way ends at the stop', async () => {
+    vi.useFakeTimers()
+    try {
+      const node = new Node()
+      const stop = new AbortController()
+      const s = stoppable(node as never, stop.signal) as unknown as Node
+      const read = s.getAccount('G1')
+      const got = read.then(
+        () => 'read',
+        (e: unknown) => (e as { code?: string }).code
+      )
+      await vi.advanceTimersByTimeAsync(100)
+      stop.abort()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await got).toBe('SPONSOR_LATE')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

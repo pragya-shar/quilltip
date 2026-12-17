@@ -41,6 +41,7 @@ import {
   type Creation,
   type DeployChain,
   type DeployOutcome,
+  LAND_MARGIN_MS,
   NOT_LANDED,
 } from './lib/passkey/deploy'
 
@@ -106,7 +107,9 @@ function rpcChain(
   server: rpc.Server,
   passphrase: string,
   ourHashes: (contractId: string) => Promise<string[]>,
-  landingUntil: (contractId: string) => Promise<number | null>,
+  landing: (
+    contractId: string
+  ) => Promise<{ until: number; hashes: string[] } | null>,
   deploy: DeployChain['sponsorDeploy']
 ): DeployChain {
   const envelope = (t: unknown) =>
@@ -157,7 +160,22 @@ function rpcChain(
       }
       return out
     },
-    landingUntil,
+    async landingUntil(contractId) {
+      return (await landing(contractId))?.until ?? null
+    },
+    async landedFailed(contractId) {
+      const hashes = (await landing(contractId))?.hashes ?? []
+      if (!hashes.length) return false
+      for (const txHash of hashes) {
+        try {
+          const got = await server.getTransaction(txHash)
+          if (got.status !== rpc.Api.GetTransactionStatus.FAILED) return false
+        } catch {
+          return false
+        }
+      }
+      return true
+    },
     sponsorDeploy: deploy,
   }
 }
@@ -223,7 +241,7 @@ export const look = internalAction({
       )
     } catch {
       outcome =
-        Date.now() < target.waitingUntil
+        Date.now() < target.waitingUntil + LAND_MARGIN_MS
           ? { kind: 'waiting', until: target.waitingUntil }
           : { kind: 'failed', error: NOT_LANDED, retry: true }
     }
@@ -325,15 +343,17 @@ function chainFor(
     async (contractId) => (await ours(contractId)).map((d) => d.txHash),
     async (contractId) => {
       const now = Date.now()
-      const bounds = (await ours(contractId))
-        .filter(
-          (d) =>
-            (d.status === 'pending' || d.status === 'sent') &&
-            d.maxTime !== null &&
-            d.maxTime * 1000 > now
-        )
-        .map((d) => d.maxTime! * 1000)
-      return bounds.length ? Math.max(...bounds) : null
+      const open = (await ours(contractId)).filter(
+        (d) =>
+          (d.status === 'pending' || d.status === 'sent') &&
+          d.maxTime !== null &&
+          d.maxTime * 1000 + LAND_MARGIN_MS > now
+      )
+      if (!open.length) return null
+      return {
+        until: Math.max(...open.map((d) => d.maxTime! * 1000)),
+        hashes: open.map((d) => d.txHash),
+      }
     },
     deploy
   )

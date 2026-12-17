@@ -102,13 +102,16 @@ function pause(ms: number, stop?: AbortSignal): Promise<void> {
  * stopped waiting, none starts, and the wait for one under way ends
  * (`SPONSOR_LATE`), so a refusal that ends the request is answered at
  * once. Not the reads of a transaction's result: the one last look after
- * the stop records a transaction that landed.
+ * the stop records a transaction that landed. Every method runs on the
+ * server itself, so its inner calls (`this._getTransaction`) are never
+ * stopped by this wrapper.
  */
 export function stoppable(server: rpc.Server, stop: AbortSignal): rpc.Server {
   return new Proxy(server, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver)
-      if (typeof value !== 'function' || key === 'getTransaction') return value
+      if (typeof value !== 'function') return value
+      if (key === 'getTransaction') return value.bind(target)
       const late = () => refuse('SPONSOR_LATE', 'Not read: the request ended.')
       return async (...a: unknown[]) => {
         if (stop.aborted) late()

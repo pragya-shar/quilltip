@@ -572,13 +572,20 @@ describe(
       expect(answeredIn(w.answers)).toBeLessThan(8)
       expect(net.grants.size).toBe(1)
       await run(300_000, 250)
-      // Sent again only after the first one's time bound (120 s).
+      // Sent again only after the first one's time bound (120 s from its
+      // signature), and one ledger past it: the network may close its last
+      // ledger late.
       expect(net.deploySends).toHaveLength(2)
-      const resent = (net.deploySends[1]!.at - net.deploySends[0]!.at) / 1000
-      expect(resent).toBeGreaterThan(120)
-      // And not much later: the look just past the bound sends again
-      // (a look every 2.5 s, the last one 1 s past the bound).
-      expect(resent).toBeLessThan(124.5)
+      const first = (await w.calls()).find(
+        (c) => c.call === 'deploy' && c.txHash === net.deploySends[0]!.hash
+      )!
+      const bound = first.maxTime! * 1000
+      expect(bound - net.deploySends[0]!.at).toBeGreaterThan(119_000)
+      const resent = net.deploySends[1]!.at - bound
+      expect(resent).toBeGreaterThanOrEqual(6_000)
+      // And not much later: the look as that ledger ends sends again (a
+      // look every 2.5 s, the last one as the margin ends).
+      expect(resent).toBeLessThan(9_000)
       expect(await w.account()).toMatchObject({ stage: 'deployed' })
       expect((await w.account()).attempts).toBeLessThanOrEqual(5)
       expect(net.contracts.size).toBe(1)
@@ -694,6 +701,102 @@ describe(
       expect(startsSince(t0)).toHaveLength(1)
       expect(startsSince(t0)[0]).toBeGreaterThanOrEqual(120)
       expect(net.deploySends).toHaveLength(1)
+    })
+
+    it('a look dies while the deploy is on its way: the backup look records it just past the bound, not after the sweep', async () => {
+      const w = await world()
+      net.holdDeployUntil = Date.now() + 65_000
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      let until = 0
+      for (let k = 0; k < 200 && !until; k++) {
+        await run(100, 100)
+        until = (await w.account()).waitingUntil ?? 0
+      }
+      expect(until).toBeGreaterThan(0)
+      await run(3_000, 100)
+      // The pending look dies: no look follows it.
+      const killed = await w.t.run(async (ctx) => {
+        const looks = (
+          await ctx.db.system.query('_scheduled_functions').collect()
+        ).filter((f) => f.name.endsWith(':look') && f.state.kind === 'pending')
+        for (const f of looks) await ctx.scheduler.cancel(f._id)
+        return looks.length
+      })
+      expect(killed).toBe(1)
+      let recorded = 0
+      for (let k = 0; k < 900 && !recorded; k++) {
+        await run(250, 250)
+        if ((await w.account()).stage === 'deployed') recorded = Date.now()
+      }
+      const landed = net.appliedAt.get(net.deploySends[0]!.hash)!
+      expect(landed).toBeGreaterThan(0)
+      expect(recorded).toBeGreaterThan(landed)
+      // One ledger past the bound, then 10 s: the backup's look.
+      expect(recorded).toBeGreaterThanOrEqual(until + 16_000)
+      expect(recorded).toBeLessThan(until + 22_000)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 1,
+      })
+      expect((await w.account()).waitingUntil).toBeUndefined()
+      expect(net.deploySends).toHaveLength(1)
+    })
+
+    it('the deploy lands FAILED after the ask answered: a look sees it, and the retry follows at the usual backoff', async () => {
+      const w = await world()
+      net.holdDeployUntil = Date.now() + 6_000
+      net.deployFails = true
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      let failedAt = 0
+      let recorded = 0
+      for (let k = 0; k < 1200 && !recorded; k++) {
+        await run(100, 100)
+        const first = net.deploySends[0]
+        if (
+          !failedAt &&
+          first &&
+          net.done.get(first.hash)?.status === 'FAILED'
+        ) {
+          failedAt = Date.now()
+          // Only that deploy fails: the next one lands.
+          net.deployFails = false
+        }
+        if ((await w.account()).stage === 'deployed') recorded = Date.now()
+      }
+      expect(w.answers[0]).toMatch(/^PRACTICE_PENDING/)
+      expect(failedAt).toBeGreaterThan(0)
+      // A look within 2.5 s, the retry 5 s later, its deploy in the next
+      // ledger: well before the first deploy's bound.
+      expect(recorded - failedAt).toBeLessThan(16_000)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 2,
+      })
+      expect(net.deploySends).toHaveLength(2)
+      expect(net.contracts.size).toBe(1)
+    })
+
+    it("the gift's result is read before the deploy's, at every point of the ledger: the ask's last read records the deploy, and it answers allowed", async () => {
+      // The node's server reads through `this` (its methods call `go`), as
+      // the SDK's does, so a result read that does not run on the server
+      // itself is refused after the stop.
+      const codes: string[] = []
+      for (let k = 0; k < 20; k++) {
+        const w = await world(30 + k)
+        let x = 500 + k
+        const r = () => ((x = (x * 48271) % 2147483647) / 2147483647) * 200
+        net.fate = () => ({ delay: 40 + r() })
+        await run(k * 250 + 10, 10)
+        setTimeout(w.scheduled, 1900)
+        void w.ask()
+        for (let i = 0; i < 1500 && !w.answers.length; i++) await run(20, 20)
+        codes.push((w.answers[0] ?? 'none').split(' ')[0]!)
+        expect(net.deploySends).toHaveLength(1)
+        vi.useRealTimers()
+      }
+      expect(codes).toEqual(Array(20).fill('ALLOWED'))
     })
 
     it("the ask's own attempt succeeds: the scheduled run and the claim's check do nothing", async () => {
