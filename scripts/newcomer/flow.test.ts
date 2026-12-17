@@ -142,6 +142,19 @@ describe('the start sheet', () => {
     expect(s.flow.get()).toEqual({ name: 'prompting' })
   })
 
+  it("the run that opens the account gives its key step that same run, and ends it: the account made just now is that run's only", async () => {
+    const s = await opened(setup())
+    s.flow.create()
+    for (let i = 0; i < 20 && !s.calls.includes('grantGift'); i++) await tick()
+    await tick()
+    const run = vi.mocked(s.services.openAccount).mock.calls[0]![1]
+    expect(run).toBeInstanceOf(AbortSignal)
+    expect(vi.mocked(s.services.deviceKey).mock.calls[0]![0]).toMatchObject({
+      signal: run,
+    })
+    expect(run!.aborted).toBe(true)
+  })
+
   it('never gates on the platform check: support comes from the service', async () => {
     const s = await opened(setup({ support: () => 'in-app' }))
     expect(s.flow.get()).toEqual({ name: 'unsupported', why: 'in-app' })

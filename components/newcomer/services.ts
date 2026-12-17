@@ -209,7 +209,12 @@ export interface NewcomerServices extends PracticeKeyServices {
    * outcome is unknown: the account may exist. After one 'network', Try
    * again calls it once more: the same answer, sent again while its
    * challenge lasts ('expired' when it does not), with no prompt. */
-  openAccount(passkey: CreatedPasskey): Promise<OpenedAccount>
+  openAccount(
+    passkey: CreatedPasskey,
+    /** The run that opens it: the run's end. Only that run's key step may
+     * skip its reads for the account made just now (`deviceKey`). */
+    run?: AbortSignal
+  ): Promise<OpenedAccount>
   /** After an unknown outcome: a passkey sign-in with the passkey just
    * made (one system prompt, called inside the tap). Resolves when the
    * account exists; rejects 'not-recognized' when it never opened. The
