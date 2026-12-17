@@ -53,6 +53,10 @@ vi.mock('@/hooks/auth/usePasskeySupported', () => ({
 vi.mock('@/lib/auth/passkeyRegistration', () => ({
   rememberPasskeyRegistration: () => {},
 }))
+const session = vi.hoisted(() => ({ stored: true }))
+vi.mock('@/lib/passkey/signedInHere', () => ({
+  signedInHere: () => session.stored,
+}))
 
 const { usePasskeyPublish } = await import('@/hooks/write/usePasskeyPublish')
 type Hook = ReturnType<typeof usePasskeyPublish>
@@ -161,6 +165,48 @@ describe('a press keeps, runs, then drops unless an account was made', () => {
     expect(calls).toEqual(['keep', 'drop'])
     expect(last!.note).toBe(PASSKEY_PUBLISH_WORDS.cancelled)
     expect(last!.lost).toBe(false)
+  })
+
+  it('refused as signed in: drops the press, says so, and nothing is lost', async () => {
+    h.run = () =>
+      Promise.resolve({
+        ok: false,
+        failure: { kind: 'refused', code: 'ALREADY_SIGNED_IN' },
+      })
+    await mount()
+    await press()
+    expect(calls).toEqual(['keep', 'drop'])
+    expect(last!.note).toBe('You are already signed in. Nothing was published.')
+    expect(last!.lost).toBe(false)
+    // No second passkey is offered on this page.
+    expect(last!.signedIn).toBe(true)
+  })
+
+  it('signed out in another tab after that refusal: the passkey is offered again', async () => {
+    h.run = () =>
+      Promise.resolve({
+        ok: false,
+        failure: { kind: 'refused', code: 'ALREADY_SIGNED_IN' },
+      })
+    session.stored = true
+    await mount()
+    await press()
+    expect(last!.signedIn).toBe(true)
+    // Another key changes: the session is still stored.
+    await act(async () => window.dispatchEvent(new Event('storage')))
+    expect(last!.signedIn).toBe(true)
+    session.stored = false
+    await act(async () => window.dispatchEvent(new Event('storage')))
+    expect(last!.signedIn).toBe(false)
+    expect(last!.note).toBeNull()
+  })
+
+  it('other refusals leave the passkey offered', async () => {
+    h.run = () =>
+      Promise.resolve({ ok: false, failure: { kind: 'refused', code: 'X' } })
+    await mount()
+    await press()
+    expect(last!.signedIn).toBe(false)
   })
 
   it('after a lost answer, drops the press and marks it lost', async () => {

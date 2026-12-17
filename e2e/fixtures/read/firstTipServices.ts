@@ -20,6 +20,9 @@ import { firstTip } from '../../../shell/firstTip'
 // for), `creates` (passkeys asked for) and `disposes` (challenges given
 // back unused). `window.__firstTipNow()` reads the first tip the bar
 // carries (shell/firstTip.ts): its phase and the line it sends.
+//
+// `&firstTipCreate=signed-in`: the press is refused as signed in before
+// the prompt, as the live passkey step refuses a page that holds a session.
 
 declare global {
   interface Window {
@@ -71,6 +74,8 @@ if (params.get('firstTip') === 'fixture') {
       cancel: () => prompt?.abort(),
     },
     createPasskey(prepared) {
+      if (params.get('firstTipCreate') === 'signed-in')
+        return Promise.reject(new NewcomerError('signed-in'))
       counts.creates++
       const { challenge, handle } = prepared as {
         challenge: Uint8Array

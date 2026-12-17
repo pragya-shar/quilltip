@@ -18,6 +18,7 @@
  */
 import { api } from '@/convex/_generated/api'
 import { signInSession } from '@/lib/auth/session'
+import { signedInHere } from './signedInHere'
 import {
   createCeremony,
   type CeremonyDeps,
@@ -109,6 +110,9 @@ export function createPasskeyFlow(
     onStale?: () => void
     /** Creating: whether the page is retired (`CeremonyDeps['retired']`). */
     retired?: () => boolean
+    /** Creating: whether the page holds a session (`signedInHere` by
+     * default). */
+    signedIn?: () => boolean
     /**
      * Creating: how the challenge is fetched. By default through the site's
      * route (`/api/passkey/registration`), which adds the caller key the
@@ -150,6 +154,9 @@ export function createPasskeyFlow(
     signIn: deps.signIn,
     onStale: deps.onStale,
     retired: deps.retired,
+    // Creating, from any screen: a page that holds a session makes no
+    // passkey account.
+    signedIn: deps.signedIn ?? signedInHere,
   })
   return {
     prepare: () => ceremony.prepare(),

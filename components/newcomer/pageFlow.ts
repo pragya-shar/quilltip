@@ -1,5 +1,6 @@
 import { FIRST_TIP_SHEET } from '@/shell/firstTip'
 import { paymentsStore } from '@/lib/payments/store'
+import { signedInHere } from '@/lib/passkey/signedInHere'
 import { sheetStack } from '@/shell/sheetStack'
 import { firstTipTitle } from './title'
 import { createFlow, type Flow } from './flow'
@@ -55,6 +56,7 @@ export function pageFlow(services: NewcomerServices): Flow {
       paymentsStore.readSession()
       return paymentsStore.get().session?.split('|')[0] ?? null
     },
+    signedIn: signedInHere,
     mark: (name) => {
       try {
         performance.mark(name)

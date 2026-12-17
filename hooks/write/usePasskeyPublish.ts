@@ -7,6 +7,8 @@ import { usePasskeyAuth } from '@/hooks/auth/usePasskeyAuth'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
 import { rememberPasskeyRegistration } from '@/lib/auth/passkeyRegistration'
 import { sessionLostStore } from '@/lib/passkey/lostPasskey'
+import { ALREADY_SIGNED_IN } from '@/lib/passkey/alreadySignedIn'
+import { signedInHere as sessionStored } from '@/lib/passkey/signedInHere'
 import {
   PASSKEY_PUBLISH_WORDS,
   offersPasskey,
@@ -71,6 +73,25 @@ export function usePasskeyPublish(
   const [note, setNote] = useState<string | null>(null)
   const [lost, setLost] = useState<Lost>('none')
   const [made, setMade] = useState(false)
+  // Refused as signed in: this page holds a session, so no press here
+  // makes an account. Offered again once the page reads signed in and
+  // then signed out, or once this browser stores no session.
+  const [signedInHere, setSignedInHere] = useState(false)
+  useEffect(() => {
+    if (!asks) setSignedInHere(false)
+  }, [asks])
+  // The session that refused it left this browser (a sign-out in another
+  // tab) before this page read it: the passkey is offered again.
+  useEffect(() => {
+    if (!signedInHere) return
+    const onStorage = () => {
+      if (sessionStored()) return
+      setSignedInHere(false)
+      setNote(null)
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [signedInHere])
   // A passkey kept as lost in this tab, from before a reload: its answer
   // cannot be sent from here, so the sheet says so from the start.
   useEffect(() => {
@@ -109,6 +130,11 @@ export function usePasskeyPublish(
                 : 'spent'
           )
           setNote(passkeyPublishFailure(result.failure))
+          if (
+            result.failure.kind === 'refused' &&
+            result.failure.code === ALREADY_SIGNED_IN
+          )
+            setSignedInHere(true)
         },
         // Answered on a page that loads afresh as the new account: nothing
         // goes on here, and what was kept for this press is dropped.
@@ -136,5 +162,9 @@ export function usePasskeyPublish(
     /** No tap here can publish with that passkey: the person signs in with
      * it ("I have an account"). */
     spent: lost === 'spent',
+    /** Refused as signed in: no tap here makes an account, so no passkey
+     * is offered again; "I have an account" loads the page with the
+     * session. */
+    signedIn: signedInHere,
   }
 }

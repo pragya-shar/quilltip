@@ -57,7 +57,8 @@ const tick = () => new Promise((r) => setTimeout(r, 0))
 
 function setup(
   over: Partial<NewcomerServices> = {},
-  mode: Prepared['mode'] = 'grant'
+  mode: Prepared['mode'] = 'grant',
+  extra: { signedIn?: () => boolean } = {}
 ) {
   const calls: string[] = []
   const services: NewcomerServices = {
@@ -104,6 +105,7 @@ function setup(
         if (i >= 0) timers.splice(i, 1)
       }
     },
+    ...extra,
   })
   return { flow, services, ui, timers, calls, store, storage }
 }
@@ -232,6 +234,101 @@ describe('the system sheet', () => {
       expect(s.store.has(LOCK_KEY)).toBe(false)
     }
   )
+
+  it('signed in by the press: no account, the start is the signed-in one, and its press sends with no passkey', async () => {
+    const s = await opened(
+      setup({
+        createPasskey: vi.fn(() =>
+          Promise.reject(new NewcomerError('signed-in'))
+        ),
+      })
+    )
+    s.flow.create()
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: 'signed-in' })
+    expect(s.flow.signedInStart()).toBe(true)
+    expect(s.services.openAccount).not.toHaveBeenCalled()
+    expect(s.store.has(LOCK_KEY)).toBe(false)
+    // The next press is the signed-in reader's: no second passkey.
+    s.flow.create()
+    await tick()
+    await tick()
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+    expect(s.calls).toContain('grantGift')
+    expect(s.flow.get().name).toBe('away')
+  })
+
+  describe('a refusal as signed in, then the session goes (signed out elsewhere)', () => {
+    const refused = async () => {
+      let session = true
+      const s = await opened(
+        setup(
+          {
+            createPasskey: vi.fn(() =>
+              session
+                ? Promise.reject(new NewcomerError('signed-in'))
+                : Promise.resolve({ passkey: 'pk' })
+            ),
+          },
+          'grant',
+          { signedIn: () => session }
+        )
+      )
+      s.flow.create()
+      await tick()
+      expect(s.flow.get()).toEqual({ name: 'start', note: 'signed-in' })
+      return {
+        s,
+        leave: () => {
+          session = false
+        },
+      }
+    }
+
+    it('the next press sends nothing and offers the passkey again', async () => {
+      const { s, leave } = await refused()
+      leave()
+      s.flow.create()
+      await tick()
+      expect(s.flow.get()).toEqual({ name: 'start', note: null })
+      expect(s.flow.signedInStart()).toBe(false)
+      expect(s.calls).not.toContain('grantGift')
+      expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+      // That press makes the passkey and the account.
+      s.flow.create()
+      await tick()
+      await tick()
+      expect(s.services.createPasskey).toHaveBeenCalledTimes(2)
+      expect(s.calls).toContain('openAccount')
+    })
+
+    it('the sheet follows the change at once, and on its next opening', async () => {
+      const { s, leave } = await refused()
+      s.flow.sessionChanged()
+      // Still signed in: unchanged.
+      expect(s.flow.get()).toEqual({ name: 'start', note: 'signed-in' })
+      leave()
+      s.flow.sessionChanged()
+      expect(s.flow.get()).toEqual({ name: 'start', note: null })
+      expect(s.flow.signedInStart()).toBe(false)
+
+      const again = await refused()
+      again.s.flow.dismiss()
+      again.leave()
+      again.s.flow.open(intent)
+      await tick()
+      expect(again.s.flow.get()).toEqual({ name: 'start', note: null })
+      expect(again.s.flow.signedInStart()).toBe(false)
+    })
+
+    it('a sheet opened for a signed-in reader keeps its start', async () => {
+      const s = setup({}, 'grant', { signedIn: () => false })
+      s.flow.open(intent, { signedIn: true })
+      await tick()
+      s.flow.sessionChanged()
+      expect(s.flow.signedInStart()).toBe(true)
+    })
+  })
 
   it('a challenge that ran out is prepared again for the next press', async () => {
     const s = await opened(

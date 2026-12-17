@@ -7,6 +7,7 @@ import {
   type Page,
 } from '@playwright/test'
 import { webAuthnAsFunction } from './helpers/webAuthn'
+import { notWhole, setInAWideFont } from './helpers/wideFont'
 
 // A newcomer's first tip on the fixture (e2e/fixtures/newcomer): from a
 // signed-out "Tip this line $1" to the tip sent and the line marked, with
@@ -168,6 +169,23 @@ async function createPasskey(
 /** The line as the article draws it. */
 const line = (page: Page, index = 4) =>
   page.locator(`[data-line="${index}"] .qt-mark`)
+
+/** The page reads its session: the sheet closes (nothing left to do in
+ * it), the line stays chosen, and the next press tips as the signed-in
+ * reader with no passkey. */
+async function signedInGoesOn(page: Page) {
+  await page.evaluate(() =>
+    (window as unknown as { __signInElsewhere: () => void }).__signInElsewhere()
+  )
+  await expect(sheet(page)).toBeHidden()
+  await expect(line(page)).toHaveAttribute('data-state', /chosen/)
+  // The closed sheet's exit (220 ms) ends before the next press.
+  await page.waitForTimeout(400)
+  await pressTip(page)
+  await sheet(page).getByRole('button', { name: 'Get $5 and tip $1' }).tap()
+  await expect(sheet(page)).toBeHidden()
+  await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+}
 
 /** The bar's words while a first tip is made, in the one order they take. */
 const WAIT_WORDS = [
@@ -862,6 +880,181 @@ test.describe('when it stops', () => {
     await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
     expect(await prompts(page)).toEqual([])
   })
+
+  test('a session stored before the page reads it: the press makes no passkey and says so, and the tip goes on signed in', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?giftMs=300')
+    await pressTip(page)
+    const create = sheet(page).getByRole('button', {
+      name: /Create a passkey and tip \$1/,
+    })
+    await expect(create).toBeVisible()
+    await expect(create).not.toHaveAttribute('aria-busy', 'true')
+    // Another tab signed in: the session is in this browser, and this
+    // page has not read it yet.
+    await page.evaluate(() =>
+      (window as unknown as { __sessionStored: () => void }).__sessionStored()
+    )
+    await create.tap()
+    await expect(sheet(page).locator('#qt-newcomer-note')).toHaveText(
+      'You are already signed in. Nothing was sent.'
+    )
+    // No passkey was asked for, and none is offered again.
+    expect(await prompts(page)).toEqual([])
+    await expect(create).toBeHidden()
+    await expect(
+      sheet(page).getByRole('button', { name: 'Get $5 and tip $1' })
+    ).toBeVisible()
+    await signedInGoesOn(page)
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test('signed out elsewhere after the press was refused: the next press offers the passkey again, and it makes the account', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?giftMs=300&openMs=300')
+    await pressTip(page)
+    const create = sheet(page).getByRole('button', {
+      name: /Create a passkey and tip \$1/,
+    })
+    await expect(create).not.toHaveAttribute('aria-busy', 'true')
+    await page.evaluate(() =>
+      (window as unknown as { __sessionStored: () => void }).__sessionStored()
+    )
+    await create.tap()
+    const note = sheet(page).locator('#qt-newcomer-note')
+    await expect(note).toHaveText(
+      'You are already signed in. Nothing was sent.'
+    )
+    // The other tab signs out: this press sends nothing, and the sheet
+    // offers the passkey again, with no word of a sign-in.
+    await page.evaluate(() =>
+      (window as unknown as { __sessionGone: () => void }).__sessionGone()
+    )
+    await sheet(page).getByRole('button', { name: 'Get $5 and tip $1' }).tap()
+    await expect(create).toBeVisible()
+    await expect(note).toHaveText('')
+    await expect(sheet(page)).not.toContainText(/sign in again/i)
+    expect(await prompts(page)).toEqual([])
+    await createPasskey(page)
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect(await prompts(page)).toEqual(['create'])
+  })
+
+  test('signed out elsewhere after a refusal, with the sheet closed: it opens again on the passkey start', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?giftMs=300')
+    await pressTip(page)
+    const create = sheet(page).getByRole('button', {
+      name: /Create a passkey and tip \$1/,
+    })
+    await expect(create).not.toHaveAttribute('aria-busy', 'true')
+    await page.evaluate(() =>
+      (window as unknown as { __sessionStored: () => void }).__sessionStored()
+    )
+    await create.tap()
+    await expect(sheet(page).locator('#qt-newcomer-note')).toHaveText(
+      'You are already signed in. Nothing was sent.'
+    )
+    await page.keyboard.press('Escape')
+    await expect(sheet(page)).toBeHidden()
+    await page.evaluate(() =>
+      (window as unknown as { __sessionGone: () => void }).__sessionGone()
+    )
+    await page.waitForTimeout(400)
+    await pressTip(page)
+    await expect(create).toBeVisible()
+    await expect(sheet(page).locator('#qt-newcomer-note')).toHaveText('')
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test('a token the server rejected, stored with no refresh token: the passkey is made and the tip is sent', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?giftMs=300&openMs=300')
+    await page.evaluate(() =>
+      (
+        window as unknown as { __rejectedTokenStored: () => void }
+      ).__rejectedTokenStored()
+    )
+    await pressTip(page)
+    await createPasskey(page)
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect(await prompts(page)).toEqual(['create'])
+  })
+
+  test('the server finds a session at the finish: no account, the words say so, and no second passkey', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?create=signed-in&giftMs=300')
+    await pressTip(page)
+    await createPasskey(page)
+    await expect(sheet(page).locator('#qt-newcomer-note')).toHaveText(
+      'You are already signed in. Nothing was sent.'
+    )
+    await expect(
+      sheet(page).getByRole('button', { name: /Create a passkey/ })
+    ).toBeHidden()
+    await signedInGoesOn(page)
+    // The one passkey of the first press, and no other.
+    expect(await prompts(page)).toEqual(['create'])
+  })
+
+  for (const size of ['100%', '200%'] as const)
+    test(`"You are already signed in" at 320 wide in a wide font, ${size} text: the words are whole, with the button`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await page.setViewportSize({
+        width: 320,
+        height: size === '200%' ? 844 : 640,
+      })
+      await authenticator(page, context, browserName)
+      await open(page, '?giftMs=300')
+      await setInAWideFont(page)
+      if (size === '200%')
+        await page.addStyleTag({
+          content: 'html { font-size: 200% !important; }',
+        })
+      await pressTip(page)
+      const create = sheet(page).getByRole('button', {
+        name: /Create a passkey and tip \$1/,
+      })
+      await expect(create).not.toHaveAttribute('aria-busy', 'true')
+      await page.evaluate(() =>
+        (window as unknown as { __sessionStored: () => void }).__sessionStored()
+      )
+      await create.tap()
+      const note = sheet(page).locator('#qt-newcomer-note')
+      await expect(note).toHaveText(
+        'You are already signed in. Nothing was sent.'
+      )
+      expect(await notWhole(note)).toEqual([])
+      const primary = sheet(page).getByRole('button', {
+        name: 'Get $5 and tip $1',
+      })
+      await primary.scrollIntoViewIfNeeded()
+      await expect(primary).toBeInViewport({ ratio: 1 })
+      await expect(note).toBeInViewport({ ratio: 1 })
+    })
 
   test('a grant sent and not yet confirmed: adding the money, then Sent, never back', async ({
     page,

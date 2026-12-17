@@ -84,6 +84,8 @@ function noteWords(note: StartNote): string {
       return words.notStarted
     case 'page-retired':
       return words.pageRetired
+    case 'signed-in':
+      return words.signedIn
     case 'tap-again':
       return words.tapAgain
     case 'lost':
@@ -302,6 +304,18 @@ export function PasskeyHere({
       : slow === 'server'
         ? words.passkeyAnswered
         : ''
+
+  // Signed in by the press: no passkey is made here, and none is offered
+  // again. Once the page reads its session, this help is gone (`settled`)
+  // and the sheet's own tip is the signed-in reader's.
+  if (note === 'signed-in')
+    return (
+      <div className="qt-add__passkey" data-wallet-help-start={view.name}>
+        <p className="qt-add__note" role="status" data-wallet-help-note="">
+          {said}
+        </p>
+      </div>
+    )
 
   return (
     <div className="qt-add__passkey" data-wallet-help-start={view.name}>

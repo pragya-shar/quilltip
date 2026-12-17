@@ -6,6 +6,7 @@ import {
   type PasskeySupport,
   type Prepared,
 } from '../../../components/newcomer/services'
+import { signedInHere } from '../../../lib/passkey/signedInHere'
 import { ACCOUNT, session } from './session'
 
 // The services under the first-tip sheet, answering as the passkey
@@ -28,7 +29,13 @@ import { ACCOUNT, session } from './session'
 //                practice money's key, no prompt); ?keyMs= its wait;
 //                live: the live services ask for it, as the product does
 //                (over HTTP, the test answers the deployment)
+//   ?create=     signed-in: the server finds a session at the passkey's
+//                finish (stored in this browser, not yet read by the page)
+//                and makes no account
 //   ?openMs= ?giftMs=   waits, in ms
+//
+// As the live services do, a page that holds a session at the press makes
+// no passkey (`signedInHere`). See session.ts for the test's sign-ins.
 
 const params = new URLSearchParams(location.search)
 const ms = (name: string, fallback: number) => {
@@ -167,6 +174,8 @@ export const fixtureServices: NewcomerServices = {
       challenge: Uint8Array
       handle: string
     }
+    // Signed in here: no prompt, as the live ceremony refuses it.
+    if (signedInHere()) return Promise.reject(new NewcomerError('signed-in'))
     // The system prompt, first: nothing awaited before it.
     const asked = new AbortController()
     prompt = asked
@@ -192,6 +201,12 @@ export const fixtureServices: NewcomerServices = {
       .then(
         (credential) => {
           if (!credential) throw new NewcomerError('failed')
+          if (params.get('create') === 'signed-in') {
+            ;(
+              window as unknown as { __sessionStored: () => void }
+            ).__sessionStored()
+            throw new NewcomerError('signed-in')
+          }
           return { passkey: credential.id }
         },
         (error) => {

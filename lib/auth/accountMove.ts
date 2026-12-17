@@ -289,8 +289,12 @@ function loadAfresh() {
  * this browser signs nothing in: it loads afresh, and this rejects with
  * `AccountMoved`. Two skip that check: the reset's verification (its base
  * order signs out after), and a passkey registration, whose passkey the
- * device has made already: refused here, it would stay on the device with
- * no account. When the sign-in answers, the page reconciles before
+ * device has made already. The server refuses a registration from a
+ * signed-in caller (`ALREADY_SIGNED_IN`) and makes no account; the passkey
+ * screens refuse it before the system sheet while this browser holds a
+ * session (`lib/passkey/signedInHere.ts`), so the server's refusal comes
+ * only for a session that arrived during the prompt. When the sign-in
+ * answers, the page reconciles before
  * anything goes on: on another account it is retired, and this rejects
  * with `AccountMoved`, so no caller goes on with it.
  */

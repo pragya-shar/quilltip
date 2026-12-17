@@ -735,3 +735,227 @@ test.describe('a page another tab signed out, its reload refused', () => {
     ).toBe(true)
   })
 })
+
+/** Convex Auth's key for this backend's session token. */
+const tokenKeyHere = () =>
+  `__convexAuthJWT_${CONVEX_URL!.replace(/[^a-zA-Z0-9]/g, '')}`
+
+/** A session token this backend never issued, whose subject still reads as
+ * an account and a session: the server rejects it. */
+const REJECTED_TOKEN = `x.${Buffer.from(
+  JSON.stringify({ sub: 'rejected-account|rejected-session' })
+).toString('base64url')}.y`
+
+/** A live session of a new password account: its session token and its
+ * refresh token, as the auth library stores them. */
+async function liveSession() {
+  const account = await newPasswordAccount()
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  const { tokens } = (await client.action(api.auth.signIn, {
+    provider: 'password',
+    params: { ...account, flow: 'signIn' },
+  })) as { tokens: { token: string; refreshToken: string } }
+  return tokens
+}
+
+test.describe('a live session another tab stored, before this page confirms it', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  for (const kind of ['slow server', 'no storage event'] as const)
+    test(`the passkey press opens no prompt and makes no account (${kind})`, async ({
+      browserName,
+      context,
+      page,
+    }) => {
+      test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+      test.setTimeout(90_000)
+      const auth = await authenticatorFor(browserName, context, page)
+      // Every call that would open the system sheet, counted in the page.
+      await page.addInitScript(() => {
+        const box = window as { passkeyCreates?: number }
+        box.passkeyCreates = 0
+        const credentials = navigator.credentials
+        if (!credentials?.create) return
+        const create = credentials.create.bind(credentials)
+        Object.defineProperty(credentials, 'create', {
+          configurable: true,
+          value: (options?: CredentialCreationOptions) => {
+            box.passkeyCreates = (box.passkeyCreates ?? 0) + 1
+            return create(options)
+          },
+        })
+      })
+      let hold = false
+      if (kind === 'slow server')
+        // The server's answers reach the page 1.5 s late from here on: the
+        // page reads signed out while it waits for the new token's answer.
+        await page.routeWebSocket(/.*/, (ws) => {
+          const server = ws.connectToServer()
+          ws.onMessage((message) => server.send(message))
+          server.onMessage((message) => {
+            if (hold) setTimeout(() => ws.send(message), 1_500)
+            else ws.send(message)
+          })
+        })
+      else
+        // The page never hears of the other tab's write.
+        await page.addInitScript(() =>
+          window.addEventListener(
+            'storage',
+            (event) => event.stopImmediatePropagation(),
+            true
+          )
+        )
+      const live = await liveSession()
+      const { sheet, primary } = await signedOutPublish(
+        page,
+        'Elsewhere',
+        `else_${Date.now().toString(36)}`
+      )
+      hold = true
+      const other = await context.newPage()
+      await other.goto(onLocalhost('/robots.txt'))
+      await other.evaluate(
+        ([key, token, refreshKey, refresh]) => {
+          localStorage.setItem(key, token)
+          localStorage.setItem(refreshKey, refresh)
+        },
+        [
+          tokenKeyHere(),
+          live.token,
+          tokenKeyHere().replace(
+            '__convexAuthJWT_',
+            '__convexAuthRefreshToken_'
+          ),
+          live.refreshToken,
+        ] as const
+      )
+      await other.close()
+      await primary.click({ timeout: 1_200 })
+      if (kind === 'no storage event')
+        await expect(
+          sheet.getByText('You are already signed in. Nothing was published.')
+        ).toBeVisible()
+      await page.waitForTimeout(3_000)
+      expect(
+        await page.evaluate(
+          () => (window as { passkeyCreates?: number }).passkeyCreates
+        )
+      ).toBe(0)
+      expect(await auth.credentialIds()).toHaveLength(0)
+      // The live session is still the one stored.
+      const stored = await tokenOf(page)
+      expect(await userIdWith(stored)).toBe(await userIdWith(live.token))
+    })
+})
+
+test.describe('a token the server rejected, stored with no refresh token', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  test('stored before the load: one passkey makes the account, the page loads afresh signed in, and the draft stays', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    const auth = await authenticatorFor(browserName, context, page)
+    const count = sentCalls(page)
+    await page.goto(onLocalhost('/robots.txt'))
+    await page.evaluate(([key, token]) => localStorage.setItem(key, token), [
+      tokenKeyHere(),
+      REJECTED_TOKEN,
+    ] as const)
+    const { primary } = await signedOutPublish(
+      page,
+      'Held',
+      `held_${Date.now().toString(36)}`
+    )
+    const draft = page.url()
+    // The page took the rejected token's account when it loaded, so the
+    // new account is a full load (lib/auth/accountMove.ts).
+    await page.evaluate(() => {
+      ;(window as { sameLoad?: boolean }).sameLoad = true
+    })
+    await primary.click()
+    await expect
+      .poll(
+        () =>
+          page
+            .evaluate(() => (window as { sameLoad?: boolean }).sameLoad)
+            .catch(() => 'loading'),
+        { timeout: 20_000 }
+      )
+      .toBeUndefined()
+    expect(await auth.credentialIds(), 'exactly one passkey made').toHaveLength(
+      1
+    )
+    expect(await tokenOf(page)).not.toBe(REJECTED_TOKEN)
+    expect(await userIdOn(page)).not.toBeNull()
+    expect(count('write:publish')).toBe(0)
+    expect(page.url()).toBe(draft)
+    await expect(page.getByLabel('Title')).toHaveValue('Held')
+  })
+
+  test('does not stop the writer: one passkey, and the article is published', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    const auth = await authenticatorFor(browserName, context, page)
+    const count = sentCalls(page)
+    const handle = `ines_${Date.now().toString(36)}`
+    const { sheet, primary } = await signedOutPublish(page, 'Kept', handle)
+    // Stored now, as the auth library keeps one it could not replace: the
+    // page reads signed out, and the token is still there at the press.
+    await page.evaluate(([key, token]) => localStorage.setItem(key, token), [
+      tokenKeyHere(),
+      REJECTED_TOKEN,
+    ] as const)
+    await primary.click()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 20_000,
+    })
+    await expect(
+      sheet.getByText('You are already signed in. Nothing was published.')
+    ).toHaveCount(0)
+    expect(await auth.credentialIds(), 'exactly one passkey made').toHaveLength(
+      1
+    )
+    expect(count('write:publish')).toBe(1)
+    expect(await tokenOf(page)).not.toBe(REJECTED_TOKEN)
+  })
+
+  test('goes once the page reads signed out: the next load signs in by email', async ({
+    page,
+  }) => {
+    test.setTimeout(60_000)
+    const account = await newPasswordAccount()
+    await page.goto(onLocalhost('/robots.txt'))
+    await page.evaluate(([key, token]) => localStorage.setItem(key, token), [
+      tokenKeyHere(),
+      REJECTED_TOKEN,
+    ] as const)
+    await page.goto(onLocalhost('/signin?returnTo=%2Fwrite'))
+    await expect
+      .poll(
+        () => page.evaluate((key) => localStorage.getItem(key), tokenKeyHere()),
+        { timeout: 15_000 }
+      )
+      .toBeNull()
+    // The next load starts clean: nothing stored holds it signed out.
+    await page.goto(onLocalhost('/signin?returnTo=%2Fwrite'))
+    await page.getByLabel('Email').fill(account.email)
+    await page.getByLabel('Password', { exact: true }).fill(account.password)
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await page.waitForURL((url) => url.pathname === '/write')
+    expect(await tokenOf(page)).not.toBe(REJECTED_TOKEN)
+    // Signed in: the empty desk drops its signed-out line.
+    await expect(
+      page.getByText('No setup: you sign in when you publish.')
+    ).toHaveCount(0, { timeout: 15_000 })
+    await expect(
+      page.getByText('Readers tip the exact line that got them.')
+    ).toBeVisible({ timeout: 15_000 })
+  })
+})

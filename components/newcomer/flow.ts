@@ -48,6 +48,9 @@ export type StartNote =
   /** Another account's session signed this page out: no passkey here,
    * only a full load goes on. */
   | 'page-retired'
+  /** The press found the reader signed in: no passkey, and the start is
+   * the signed-in one now (its primary sends with no passkey). */
+  | 'signed-in'
 
 /** The notes the bar says in its own place: no passkey was made, and the
  * press beside them is the one way on. */
@@ -164,6 +167,9 @@ type Deps = {
   /** The user this page's session is signed in as (its token), or null:
    * read when the account opens, so the bar sends only from that user. */
   sessionUser?: () => string | null
+  /** Whether this page holds a session now (lib/passkey/signedInHere.ts):
+   * read to let a refusal's signed-in start go once the session has. */
+  signedIn?: () => boolean
 }
 
 export { FLOW_LIMIT_MS }
@@ -417,6 +423,31 @@ export function createFlow(deps: Deps) {
   }
   const failureOf = (error: unknown): NewcomerFailure =>
     error instanceof NewcomerError ? error.kind : 'failed'
+  /** The start for a signed-in reader: their account, and no passkey.
+   * `refused`: made by a passkey refused as signed in, not by the sheet's
+   * opening for a signed-in reader. */
+  let refusedStart = false
+  const startSignedIn = (refused = false) => {
+    signedInStart = true
+    refusedStart = refused
+    account = { account: services.account() }
+    signInCredential = firstTipWriter.unaskedCredential?.() ?? null
+  }
+  /**
+   * A refusal's signed-in start, with no tip under way, ends once this page
+   * holds no session (signed out elsewhere): the passkey start again.
+   * True when it ended.
+   */
+  const sessionLeft = (): boolean => {
+    if (!refusedStart || !signedInStart || run || passkey || accountOpening)
+      return false
+    if (deps.signedIn?.() !== false) return false
+    refusedStart = false
+    signedInStart = false
+    account = null
+    signInCredential = null
+    return true
+  }
   // Unique to this page: a tip a reloaded page says was not sent never
   // shares an id with this page's own runs.
   const pageMark = Math.random().toString(36).slice(2, 10)
@@ -1362,12 +1393,10 @@ export function createFlow(deps: Deps) {
       // elsewhere never replaces what Try again sends.
       if (!inFlight()) takeAsked()
       // A signed-in start, read again at each open while none runs: the
-      // account and its passkey are the reader's signed in now.
-      if (options.signedIn && !passkey && !run) {
-        signedInStart = true
-        account = { account: services.account() }
-        signInCredential = firstTipWriter.unaskedCredential?.() ?? null
-      }
+      // account and its passkey are the reader's signed in now. A
+      // refusal's start whose session has gone is the passkey start again.
+      const left = !options.signedIn && sessionLeft()
+      if (options.signedIn && !passkey && !run) startSignedIn()
       // A tip under way (a passkey made, or a signed-in start pressed): one
       // tip at a time, and no second start.
       if (passkey || (signedInStart && run)) {
@@ -1386,11 +1415,22 @@ export function createFlow(deps: Deps) {
         return
       }
       if (prepared) {
-        showStart(view.name === 'start' ? view.note : null)
+        showStart(view.name === 'start' && !left ? view.note : null)
         return
       }
       set({ name: 'preparing' })
       prepare().then(() => preparedFor(null), notPrepared)
+    },
+
+    /**
+     * The page's sign-in state changed while the sheet may show: a
+     * refusal's signed-in start whose session has gone shows the passkey
+     * start again, with nothing sent.
+     */
+    sessionChanged() {
+      // Also with the sheet closed: the wallet help may still show it.
+      if (view.name !== 'start') return
+      if (sessionLeft()) showStart(null)
     },
 
     /** The most a first tip can be: the smaller of the per-tip limit and
@@ -1532,6 +1572,12 @@ export function createFlow(deps: Deps) {
       if (view.name !== 'start') return
       // The tip its button names at this press.
       takeAsked()
+      // The session that refused a passkey has gone (signed out
+      // elsewhere): the passkey start again, and nothing sent this press.
+      if (sessionLeft()) {
+        showStart(null)
+        return
+      }
       // Aged past what the server keeps: ask again; no prompt this press.
       const old = Boolean(prepared) && !signedInStart && aged()
       if (old) disposePrepared()
@@ -1633,6 +1679,15 @@ export function createFlow(deps: Deps) {
           }
           if (kind === 'second-tab') {
             set({ name: 'other-tab' })
+            return
+          }
+          if (kind === 'signed-in') {
+            // Signed in by now (the page's session, read at the press, or
+            // the server's answer): no account is made, so no new passkey
+            // is offered. The same tip goes on as the signed-in reader's,
+            // with its own press.
+            startSignedIn(true)
+            showStart('signed-in')
             return
           }
           if (kind === 'network-full') {

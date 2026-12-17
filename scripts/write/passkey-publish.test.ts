@@ -73,6 +73,7 @@ describe('passkeyPublishFailure', () => {
     ['PASSKEY_BUSY', W.busy],
     ['PASSKEY_UNAVAILABLE', W.notHere],
     ['ORIGIN_NOT_ALLOWED', W.notHere],
+    ['ALREADY_SIGNED_IN', W.signedIn],
     ['SOMETHING_NEW', W.failed],
   ])('the server refuses with %s', (code, words) => {
     expect(passkeyPublishFailure({ kind: 'refused', code })).toBe(words)
@@ -91,6 +92,7 @@ describe('passkeyPublishFailure', () => {
         'CHALLENGE_EXPIRED',
         'RATE_LIMITED',
         'PASSKEY_UNAVAILABLE',
+        'ALREADY_SIGNED_IN',
         'OTHER',
       ].map((code) => passkeyPublishFailure({ kind: 'refused', code })),
     ]

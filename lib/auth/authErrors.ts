@@ -39,6 +39,8 @@ export const AUTH_MESSAGES = {
     'No account was made. Enter one email address, with no spaces, commas or angle brackets.',
   emailTooLong: `Use an email address of up to ${EMAIL_MAX_LENGTH} characters.`,
   nameTooLong: `Use a display name of up to ${PROFILE_NAME_MAX_LENGTH} characters.`,
+  alreadySignedIn:
+    'You are already signed in, so no new account was made. Load the page again to go on.',
   accountExists:
     'You already have an account with this email. Enter its password to sign in.',
   tooMany:
@@ -107,6 +109,9 @@ export function authFailure(
       return { field: 'email', message: AUTH_MESSAGES.emailTooLong }
     if (code === 'SIGN_UP_NAME_TOO_LONG')
       return { field: null, message: AUTH_MESSAGES.nameTooLong }
+    // A session reached the server first (another tab signed in).
+    if (code === 'ALREADY_SIGNED_IN')
+      return { field: null, message: AUTH_MESSAGES.alreadySignedIn }
     return { field: null, message: AUTH_MESSAGES.genericCreate }
   }
   // Signing in: one code for an unknown email and a wrong password.

@@ -67,6 +67,7 @@ import {
   type CallerGate,
 } from './lib/passkey/callerGate'
 import { WALLET_LINKED } from './passkeyAccountStore'
+import { callerSignedIn } from './lib/liveSession'
 import { readChainEnv } from './lib/chain/env'
 import { payoutWallet, walletNetwork } from './lib/chain/payoutWallet'
 import { passkeyAccountOf } from './lib/passkey/accountOf'
@@ -390,22 +391,22 @@ async function countCallerAccount(ctx: MutationCtx, caller: string | null) {
 }
 
 /**
- * A passkey account is made signed out only. A signed-in caller is refused
- * (`ALREADY_SIGNED_IN`) before anything is written or used: a new account
- * would be a second user for the same person, and its sign-in would replace
- * the session they have. Adding a passkey to the signed-in account is
- * `beginAddPasskey` and `addPasskey`, which never make a user.
+ * A passkey account is made signed out only. A signed-in caller, one whose
+ * session still exists (`callerSignedIn`), is refused (`ALREADY_SIGNED_IN`)
+ * before anything is written or used: a new account would be a second user
+ * for the same person, and its sign-in would replace the session they
+ * have. Adding a passkey to the signed-in account is `beginAddPasskey` and
+ * `addPasskey`, which never make a user.
  */
 async function refuseSignedIn(ctx: QueryCtx) {
-  if ((await getAuthUserId(ctx)) !== null) {
+  if (await callerSignedIn(ctx)) {
     fail('ALREADY_SIGNED_IN', 'A passkey account is made signed out only.')
   }
 }
 
 /**
- * The finish's check, read in a query: the context Convex Auth gives
- * `authorize` copies `auth` without its methods, and a query called from
- * the action runs as the same caller.
+ * The finish's check, in a query the action calls: the query runs as the
+ * same caller, and reads the session's row.
  */
 export const refuseSignedInCaller = internalQuery({
   args: {},
