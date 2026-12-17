@@ -1363,6 +1363,9 @@ describe('the deploy record', () => {
     const now = Date.now()
     const until = now + 60_000
     const at = { rowId: row._id, contractId: address, attempt: 1 }
+    // Held by its run, not waiting: a backup starts nothing.
+    await t.mutation(internal.passkeyAccountStore.lookAgain, at)
+    expect(await pending('passkeyDeploy:look')).toEqual([])
     await finish(t, row._id, address, { kind: 'waiting', until })
     const [backup, ...more] = await pending('lookAgain')
     expect(more).toEqual([])
