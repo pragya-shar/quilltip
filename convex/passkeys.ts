@@ -235,6 +235,8 @@ async function issue(
     userHandle?: string
     username?: string
     caller?: string
+    accountSalt?: string
+    accountDeployer?: string
     userId?: Id<'users'>
     sessionId?: Id<'authSessions'>
   } = {}
@@ -433,6 +435,12 @@ export const beginRegistration = mutation({
     challengeId: v.id('passkeyChallenges'),
     expiresAt: v.number(),
     options: creationOptionsValidator,
+    /**
+     * The address of the account this challenge makes, on this network:
+     * the page makes the reader's key for it once the sign-in answers,
+     * with no read in between. Chosen here, never by the caller.
+     */
+    account: v.object({ contractId: v.string(), network: v.string() }),
   }),
   handler: async (ctx, args) => {
     // Before anything is counted or issued: no challenge for a signed-in
@@ -441,7 +449,7 @@ export const beginRegistration = mutation({
     registrationOpen()
     // Before the ceremony: when no account can be made, the device must not
     // be left with a passkey for nothing.
-    accountDeployer()
+    const deployer = accountDeployer()
     for (const [key, max, ms] of ACCOUNT_CAPS) {
       if (!(await peekFixedWindow(ctx, key, max, ms)).ok) {
         fail('ACCOUNTS_PAUSED', 'New accounts are paused. Try again later.')
@@ -454,11 +462,23 @@ export const beginRegistration = mutation({
     // by a few accounts; each one still costs only one deploy fee.
     const userHandle = newUserHandle()
     const username = await newReaderHandle(ctx)
+    // The account's address, chosen with the challenge: a new random salt
+    // for each challenge, used only by the account this challenge makes.
+    // Knowing it early gives nobody else anything: the sponsor is the
+    // deployer, and only its key can create a contract at the address.
+    const accountSalt = newAccountSalt()
+    const network = readChainEnv().passphrase
     const { cfg, challengeId, challenge, expiresAt } = await issue(
       ctx,
       'register',
       args.origin,
-      caller ? { userHandle, username, caller } : { userHandle, username }
+      {
+        userHandle,
+        username,
+        ...(caller ? { caller } : {}),
+        accountSalt,
+        accountDeployer: deployer,
+      }
     )
     // The passkey is saved under the handle the account will have.
     // The account gets the handle; the passkey is saved as "Quilltip".
@@ -469,7 +489,15 @@ export const beginRegistration = mutation({
       PASSKEY_USER_NAME,
       []
     )
-    return { challengeId, expiresAt, options }
+    return {
+      challengeId,
+      expiresAt,
+      options,
+      account: {
+        contractId: accountAddress(accountSalt, network, deployer),
+        network,
+      },
+    }
   },
 })
 
@@ -671,6 +699,8 @@ export const consumeChallenge = internalMutation({
       userHandle: row.userHandle ?? null,
       username: row.username ?? null,
       caller: row.caller ?? null,
+      accountSalt: row.accountSalt ?? null,
+      accountDeployer: row.accountDeployer ?? null,
     }
   },
 })
@@ -870,9 +900,11 @@ function accountDeployer(): string {
 }
 
 /**
- * The account address's salt: 32 random bytes chosen by the action that
- * verified the registration (`newAccountSalt`), so the address cannot be
- * computed from anything a browser or the chain shows before the deploy.
+ * The account address's salt: 32 random bytes (`newAccountSalt`), chosen
+ * by the server: with a new account's registration challenge, or by the
+ * action that verified an added passkey. The sponsor is the deployer and
+ * its key is private, so an address known before the deploy cannot be
+ * taken by anyone else.
  */
 const saltValidator = v.string()
 function checkSalt(salt: string) {
@@ -914,12 +946,14 @@ async function insertCredential(
   verified: VerifiedRegistration,
   userHandle: string,
   rpId: string,
-  salt: string | null
+  salt: string | null,
+  /** The deployer chosen with the salt; the sponsor's key now if none. */
+  saltDeployer?: string
 ) {
   const now = Date.now()
   const network = readChainEnv().passphrase
   // The sponsor creates the account, so its key is part of the address.
-  const deployer = salt ? accountDeployer() : ''
+  const deployer = salt ? (saltDeployer ?? accountDeployer()) : ''
   await ctx.db.insert('authAccounts', {
     userId,
     provider: PASSKEY_PROVIDER,
@@ -975,11 +1009,36 @@ export const createAccount = internalMutation({
     challengeId: v.string(),
     rpId: v.string(),
     salt: saltValidator,
+    /** The deployer chosen with the salt (the registration challenge). */
+    deployer: v.optional(v.string()),
+    /**
+     * The address the page was given with the challenge, if it sent one:
+     * an answer naming another address makes no account.
+     */
+    address: v.optional(v.string()),
   },
   returns: v.id('users'),
   handler: async (ctx, args) => {
     registrationOpen()
     checkSalt(args.salt)
+    if (
+      args.deployer !== undefined &&
+      !StrKey.isValidEd25519PublicKey(args.deployer)
+    ) {
+      fail('PASSKEY_INVALID', 'Unknown passkey step.')
+    }
+    // The server decides the address; the page's copy must be the same.
+    if (
+      args.address !== undefined &&
+      args.address !==
+        accountAddress(
+          args.salt,
+          readChainEnv().passphrase,
+          args.deployer ?? accountDeployer()
+        )
+    ) {
+      fail('PASSKEY_INVALID', 'The answer names another account.')
+    }
     // A credential id already known, under any key, is never registered
     // again: that would be its owner's account.
     await refuseKnownCredential(ctx, args.verified.credentialId)
@@ -1008,7 +1067,8 @@ export const createAccount = internalMutation({
       args.verified,
       args.userHandle,
       args.rpId,
-      args.salt
+      args.salt,
+      args.deployer
     )
     // In this transaction: the challenge made this account.
     const used = ctx.db.normalizeId('passkeyChallenges', args.challengeId)
@@ -1162,6 +1222,8 @@ export async function authorizePasskey(
       // so a create screen can learn that this passkey made no account.
       try {
         const verified = await checkRegistration(response, issued)
+        // The salt and deployer chosen with the challenge (a challenge
+        // issued before they were stored gets a new salt here).
         const userId = await ctx.runMutation(internal.passkeys.createAccount, {
           verified,
           userHandle: issued.userHandle!,
@@ -1169,7 +1231,13 @@ export async function authorizePasskey(
           caller: issued.caller,
           challengeId,
           rpId: issued.rpId,
-          salt: newAccountSalt(),
+          salt: issued.accountSalt ?? newAccountSalt(),
+          ...(issued.accountSalt && issued.accountDeployer
+            ? { deployer: issued.accountDeployer }
+            : {}),
+          ...(typeof params.address === 'string'
+            ? { address: params.address }
+            : {}),
         })
         return { userId }
       } catch (error) {

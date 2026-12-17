@@ -363,8 +363,19 @@ export function liveServices(): NewcomerServices {
 
   /** The created passkey's outcome as the account step reads it. */
   const accountOf = (result: PasskeyResult): OpenedAccount => {
-    if (result.ok)
-      return { account: result.credentialId ?? 'passkey', ...signedInUser() }
+    if (result.ok) {
+      const opened = {
+        account: result.credentialId ?? 'passkey',
+        ...signedInUser(),
+      }
+      // Made just now by this page's own passkey, at the address its
+      // challenge named (the server made it there or made nothing).
+      justMade =
+        result.account && opened.user
+          ? { ...result.account, user: opened.user }
+          : null
+      return opened
+    }
     const failure = result.failure
     if (failure.kind === 'unknown') {
       // The account may exist: the bound sign-in is made ready now, so
@@ -388,6 +399,15 @@ export function liveServices(): NewcomerServices {
   /** The granted key this browser holds for the account, as the last
    * `heldGiftKey` read found it (lower case), or null. */
   let grantedHere: string | null = null
+  /**
+   * The account this page's own passkey has just made, with the address
+   * its challenge named and the user it signed in as, until the next key
+   * step for that user takes it. That account is new: no key of any
+   * browser and no grant can be held for its address yet, so that one step
+   * reads neither, and the grant's ask leaves at once.
+   */
+  let justMade: { contractId: string; network: string; user: string } | null =
+    null
   /** This browser's practice key for the signed-in account: none held, or
    * held with its end. */
   const heldGiftKey = async (
@@ -773,11 +793,29 @@ export function liveServices(): NewcomerServices {
     async deviceKey({ signal, reader } = {}) {
       const mine = callGuard(signal, reader)
       const heldBefore = mine()
+      // The account just made for this reader, on this build's network:
+      // its address is known, and nothing can be held for it yet. Taken
+      // once; any later step reads.
+      const made =
+        justMade &&
+        justMade.user === mine.reader &&
+        justMade.network === tabConfig().networkPassphrase
+          ? justMade
+          : null
+      justMade = null
       // The reader's balance, read beside the address: a key this browser
       // holds for the account is looked for in it below.
-      const session = readerQuery(api.balance.session, mine.reader)
-      session.catch(() => {})
-      const scope = await scopeOf(mine.reader)
+      const session = made
+        ? null
+        : readerQuery(api.balance.session, mine.reader)
+      session?.catch(() => {})
+      const scope: SessionKeyScope = made
+        ? {
+            tabContractId: tabConfig().tabContractId,
+            readerAddress: made.contractId,
+          }
+        : await scopeOf(mine.reader)
+      if (made) joinedAccount = made.contractId
       if (heldBefore) noteAddress(mine, scope)
       // The run's first ask takes this address (`grantGift`), unread again.
       if (signal) keyStepScope = { signal, scope }
@@ -799,7 +837,8 @@ export function liveServices(): NewcomerServices {
       // account's granted key this browser holds is that same key.
       const sameKey =
         sentGrant?.publicKey ??
-        ((await heldGiftKey({ scope, session }).catch(() => ({ held: false })))
+        (session &&
+        (await heldGiftKey({ scope, session }).catch(() => ({ held: false })))
           .held
           ? grantedHere
           : null)

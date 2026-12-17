@@ -2175,3 +2175,80 @@ describe('right after the sign-in, the key step and the first ask', () => {
     expect(onSocket()).toContain('passkeys:myPasskey')
   })
 })
+
+describe('the key step right after this page made the account', () => {
+  const made = (network = TESTNET) => ({
+    ok: true,
+    credentialId: 'cred-1',
+    account: { contractId: 'CNEW', network },
+  })
+  /** The reads the key step made, by name, over the page's client or HTTP
+   * (an HTTP read with no answer is read again over the client). */
+  const readsOf = (c: ReturnType<typeof convexWith>) =>
+    [
+      ...c.convex.query.mock.calls.map((call) =>
+        getFunctionName(call[0] as never)
+      ),
+      ...vi
+        .mocked(fetch)
+        .mock.calls.filter((call) => String(call[0]).endsWith('/api/query'))
+        .map((call) => String(JSON.parse(String(call[1]?.body)).path)),
+    ].filter((name, k, all) => all.indexOf(name) === k)
+  async function opened(answer: unknown) {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockResolvedValueOnce(answer)
+    const passkey = await live.createPasskey(prepared.create)
+    const account = await live.openAccount(passkey)
+    c.convex.query.mockClear()
+    vi.mocked(fetch).mockClear()
+    const { deviceKeyFor } = await import('@/lib/addMoney/deviceKey')
+    vi.mocked(deviceKeyFor).mockClear()
+    return { live, c, account, deviceKeyFor: vi.mocked(deviceKeyFor) }
+  }
+
+  it("reads nothing: the key is made for the address the account's challenge named", async () => {
+    const { live, c, account, deviceKeyFor } = await opened(made())
+    expect(account).toMatchObject({ account: 'cred-1', user: 'reader-1' })
+    expect(await live.deviceKey({ reader: 'reader-1' })).toEqual({
+      publicKey: KEY,
+      extractable: false,
+    })
+    expect(readsOf(c)).toEqual([])
+    expect(deviceKeyFor.mock.calls[0]![0]).toEqual({
+      tabContractId: 'CTAB',
+      readerAddress: 'CNEW',
+    })
+  })
+
+  it('only once: the next key step reads the account and the balance, as any other', async () => {
+    const { live, c } = await opened(made())
+    await live.deviceKey({ reader: 'reader-1' })
+    await live.deviceKey({ reader: 'reader-1' })
+    expect(readsOf(c).sort()).toEqual(['balance:session', 'passkeys:myPasskey'])
+  })
+
+  it('another reader, or another network: reads, as any other', async () => {
+    const other = await opened(made())
+    await other.live.deviceKey({ reader: 'reader-2' }).catch(() => {})
+    expect(readsOf(other.c)).toContain('passkeys:myPasskey')
+    const net = await opened(
+      made('Public Global Stellar Network ; September 2015')
+    )
+    await net.live.deviceKey({ reader: 'reader-1' })
+    expect(readsOf(net.c).sort()).toEqual([
+      'balance:session',
+      'passkeys:myPasskey',
+    ])
+  })
+
+  it('an account made from a challenge with no address: reads, as before', async () => {
+    const { live, c } = await opened({ ok: true, credentialId: 'cred-1' })
+    await live.deviceKey({ reader: 'reader-1' })
+    expect(readsOf(c).sort()).toEqual(['balance:session', 'passkeys:myPasskey'])
+  })
+})

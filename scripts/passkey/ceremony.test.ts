@@ -325,6 +325,42 @@ describe('passkey ceremony', () => {
     c.dispose()
   })
 
+  it('creating: the answer names the address its challenge gave, and the account made is that one; a sign-in names none', async () => {
+    const account = { contractId: 'CNEW', network: 'Test network' }
+    begin.mockImplementationOnce(async () => ({
+      challengeId: `c${++issued}`,
+      expiresAt: now + 5 * 60_000,
+      options: { challenge: `ch${issued}` } as never,
+      account,
+    }))
+    const c = ceremony()
+    await c.prepare()
+    expect(await c.run()).toEqual({ ok: true, credentialId: 'x', account })
+    expect(signIn).toHaveBeenCalledWith('passkey', {
+      flow: 'register',
+      challengeId: 'c1',
+      response: JSON.stringify({ id: 'x', rawId: 'x' }),
+      address: 'CNEW',
+    })
+    c.dispose()
+    // A refused answer carries no account.
+    begin.mockImplementationOnce(async () => ({
+      challengeId: `c${++issued}`,
+      expiresAt: now + 5 * 60_000,
+      options: { challenge: `ch${issued}` } as never,
+      account,
+    }))
+    signIn.mockRejectedValueOnce(
+      Object.assign(new Error('x'), {
+        data: { code: 'PASSKEY_INVALID', message: 'x' },
+      })
+    )
+    const refused = ceremony()
+    await refused.prepare()
+    expect(await refused.run()).toMatchObject({ ok: false })
+    refused.dispose()
+  })
+
   it('signs in with a get() over the held challenge', async () => {
     const c = ceremony('signIn')
     await c.prepare()

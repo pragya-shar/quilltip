@@ -58,6 +58,12 @@ export type Prepared = {
   options:
     | PublicKeyCredentialCreationOptionsJSON
     | PublicKeyCredentialRequestOptionsJSON
+  /**
+   * Creating: the address of the account this challenge makes, chosen by
+   * the server with it. The answer names it, and the server makes no
+   * account under another.
+   */
+  account?: { contractId: string; network: string }
 }
 
 export type PasskeyFailure =
@@ -81,7 +87,15 @@ export type PasskeyFailure =
  * to create another.
  */
 export type PasskeyResult =
-  | { ok: true; credentialId?: string }
+  /**
+   * `account`: creating, the account the answer made, as its challenge
+   * named it (the server checked the answer named that address).
+   */
+  | {
+      ok: true
+      credentialId?: string
+      account?: { contractId: string; network: string }
+    }
   | {
       ok: false
       failure: PasskeyFailure
@@ -417,6 +431,9 @@ export function createCeremony(
       flow: kind,
       challengeId: a.p.challengeId,
       response: a.response,
+      ...(kind === 'register' && a.p.account
+        ? { address: a.p.account.contractId }
+        : {}),
     })
   }
 
@@ -439,7 +456,12 @@ export function createCeremony(
       .then(
         (): PasskeyResult => {
           if (kind === 'register') keepLost(null)
-          return withId({ ok: true }, a)
+          return withId(
+            kind === 'register' && a.p.account
+              ? { ok: true, account: a.p.account }
+              : { ok: true },
+            a
+          )
         },
         (error: unknown): PasskeyResult => {
           if (kind === 'register' && isMoved(error)) {
