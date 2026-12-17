@@ -7,7 +7,7 @@ import {
   firstTipWriter,
 } from './firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
-import type { PressEnd } from '@/components/newcomer/flow'
+import type { Flow, PressEnd } from '@/components/newcomer/flow'
 import { knownSheet, sheetStack } from './sheetStack'
 import { crossTabLockName, withCrossTabLock } from '@/lib/browser/crossTabLock'
 
@@ -120,14 +120,21 @@ export async function armFirstTip(): Promise<ArmedFirstTip | null> {
     import('@/components/newcomer/services'),
     import('@/components/newcomer/pageFlow'),
   ])
-  const flow = page.pageFlow(await services.newcomerServices())
+  return armedOn(page.pageFlow(await services.newcomerServices()))
+}
+
+/** This flow's press, kept ready until this caller lets it go. */
+export function armedOn(
+  flow: Pick<Flow, 'arm' | 'pressNow' | 'disarm'>
+): ArmedFirstTip {
+  const mine = {}
   return {
-    ready: flow.arm(),
+    ready: flow.arm(mine),
     press: (intent, options) =>
       intent.kind === 'tip' &&
       !firstTipUnderWay() &&
       flow.pressNow(intent, options),
-    disarm: () => flow.disarm(),
+    disarm: () => flow.disarm(mine),
   }
 }
 

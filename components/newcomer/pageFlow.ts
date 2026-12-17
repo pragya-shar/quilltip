@@ -30,8 +30,15 @@ export function pageFlow(services: NewcomerServices): Flow {
   unhide = null
   try {
     const release = () => lock.release()
+    // A session signed out in another tab: its refusal is let go at once,
+    // in the first-tip sheet or the wallet help, whichever shows it.
+    const changed = () => flow?.sessionChanged()
     window.addEventListener('pagehide', release)
-    unhide = () => window.removeEventListener('pagehide', release)
+    window.addEventListener('storage', changed)
+    unhide = () => {
+      window.removeEventListener('pagehide', release)
+      window.removeEventListener('storage', changed)
+    }
   } catch {
     // No window: nothing to release on.
   }

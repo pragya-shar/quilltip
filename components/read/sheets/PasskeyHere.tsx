@@ -136,7 +136,8 @@ export function PasskeyHere({
 }) {
   const [here, setHere] = useState<Here>({ status: 'loading' })
   const pressed = useRef(false)
-  const signedIn = useBalanceReading().auth === 'signed-in'
+  const { auth } = useBalanceReading()
+  const signedIn = auth === 'signed-in'
 
   useEffect(() => {
     let alive = true
@@ -228,6 +229,13 @@ export function PasskeyHere({
   }, [prompting, onPrompt])
   useEffect(() => () => onPrompt?.(false), [onPrompt])
 
+  // Signed out meanwhile: a start the session's refusal made offers the
+  // passkey again, as in the first-tip sheet.
+  const signedOut = auth === 'signed-out'
+  useEffect(() => {
+    if (signedOut) flow?.sessionChanged()
+  }, [signedOut, flow])
+
   // Signed in meanwhile, with no prompt up and no passkey made: the reader
   // has an account, so no first tip (and no second account) is offered.
   const settled = signedIn && !prompting && view.name !== 'away'
@@ -305,14 +313,15 @@ export function PasskeyHere({
         ? words.passkeyAnswered
         : ''
 
-  // Signed in by the press: no passkey is made here, and none is offered
-  // again. Once the page reads its session, this help is gone (`settled`)
-  // and the sheet's own tip is the signed-in reader's.
-  if (note === 'signed-in')
+  // Signed in by the press, this one or the one before it: no passkey is
+  // made here, and none is offered again until that session has gone. Once
+  // the page reads it, this help is gone (`settled`) and the sheet's own tip
+  // is the signed-in reader's.
+  if (ready?.flow.signedInStart())
     return (
       <div className="qt-add__passkey" data-wallet-help-start={view.name}>
         <p className="qt-add__note" role="status" data-wallet-help-note="">
-          {said}
+          {words.signedIn}
         </p>
       </div>
     )

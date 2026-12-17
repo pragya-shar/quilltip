@@ -321,6 +321,39 @@ describe('the system sheet', () => {
       expect(again.s.flow.signedInStart()).toBe(false)
     })
 
+    it('a press from that start was refused too: the bar’s next press is the passkey again', async () => {
+      const { s, leave } = await refused()
+      vi.mocked(s.services.grantGift).mockResolvedValue({
+        ok: false,
+        reason: 'sign-in-again',
+      })
+      s.flow.create()
+      await tick()
+      await tick()
+      expect(s.flow.get().name).toBe('refused')
+      s.flow.dismiss()
+      leave()
+      await s.flow.arm()
+      expect(s.flow.signedInStart()).toBe(false)
+      expect(s.flow.pressNow(intent)).toBe(true)
+      expect(s.services.createPasskey).toHaveBeenCalledTimes(2)
+    })
+
+    it('and while its session stays, that refusal stays too', async () => {
+      const { s } = await refused()
+      vi.mocked(s.services.grantGift).mockResolvedValue({
+        ok: false,
+        reason: 'sign-in-again',
+      })
+      s.flow.create()
+      await tick()
+      await tick()
+      s.flow.dismiss()
+      await s.flow.arm()
+      expect(s.flow.get().name).toBe('refused')
+      expect(s.flow.pressNow(intent)).toBe(false)
+    })
+
     it('a sheet opened for a signed-in reader keeps its start', async () => {
       const s = setup({}, 'grant', { signedIn: () => false })
       s.flow.open(intent, { signedIn: true })

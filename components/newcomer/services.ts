@@ -191,6 +191,9 @@ export interface NewcomerServices extends PracticeKeyServices {
    * flow signs in with this passkey. Never 'network' once a passkey
    * exists: a later press would make no new passkey. */
   createPasskey(prepared: Prepared['create']): Promise<CreatedPasskey>
+  /** Each prompt uses its challenge, and the next one is asked for when it
+   * ends: null with one here for a press now, else the wait for it. */
+  nextChallenge?(prepared: Prepared['create']): Promise<unknown> | null
   /** The system's passkey prompt of the call under way. `open`: it is up
    * and nothing was answered or sent. `cancel` closes it, so that call
    * rejects 'cancelled'; it does nothing once the device has answered. */

@@ -400,6 +400,24 @@ export function liveServices(): NewcomerServices {
     return kept.reads
   }
 
+  /** Why no challenge came. */
+  const notPrepared = (error: unknown): NewcomerError => {
+    if (codeOf(error) === PAGE_RETIRED)
+      return new NewcomerError('page-retired', error)
+    const cause = BUSY[codeOf(error) ?? '']
+    if (cause) return new NewcomerError('busy', error, { busy: cause })
+    if (codeOf(error) === 'ACCOUNTS_PAUSED')
+      return new NewcomerError('accounts-paused', error)
+    // Offline is said only when this browser is offline; any other
+    // failure is "could not be started".
+    return new NewcomerError(
+      typeof navigator !== 'undefined' && navigator.onLine === false
+        ? 'network'
+        : 'failed',
+      error
+    )
+  }
+
   return {
     support: () => detectSupport(),
 
@@ -454,20 +472,7 @@ export function liveServices(): NewcomerServices {
           // Passkey sign-up closed since the offer was read: the same
           // start as no gift.
           if (codeOf(error) === 'PASSKEY_UNAVAILABLE') return true
-          if (codeOf(error) === PAGE_RETIRED)
-            throw new NewcomerError('page-retired', error)
-          const cause = BUSY[codeOf(error) ?? '']
-          if (cause) throw new NewcomerError('busy', error, { busy: cause })
-          if (codeOf(error) === 'ACCOUNTS_PAUSED')
-            throw new NewcomerError('accounts-paused', error)
-          // Offline is said only when this browser is offline; any other
-          // failure is "could not be started".
-          throw new NewcomerError(
-            typeof navigator !== 'undefined' && navigator.onLine === false
-              ? 'network'
-              : 'failed',
-            error
-          )
+          throw notPrepared(error)
         }
       )
       if (closed) return none()
@@ -486,6 +491,20 @@ export function liveServices(): NewcomerServices {
     passkeyPrompt: {
       open: () => passkeyFlows().some((flow) => flow.atDevice()),
       cancel: () => passkeyFlows().forEach((flow) => flow.cancel()),
+    },
+
+    nextChallenge(create) {
+      const flow = create as PasskeyFlow | null
+      if (!flow || flow.hasFresh()) return null
+      return flow.prepare().then(
+        () => {
+          // Past its use by this phone's clock: asking again gets the same.
+          if (!flow.hasFresh()) throw new NewcomerError('failed')
+        },
+        (error) => {
+          throw notPrepared(error)
+        }
+      )
     },
 
     createPasskey(create): Promise<CreatedPasskey> {

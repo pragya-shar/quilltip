@@ -323,10 +323,11 @@ export function createFlow(deps: Deps) {
   let armed = false
   /** Whether this tab has the browser's one place is known (`arm`). */
   let placed: Promise<void> | void
-  /** The bar wants that press ready, until it lets it go (`disarm`): a sheet
-   * or the wallet help opened over it takes it, and gives it back as it
-   * closes (`giveBack`). */
-  let wanted = false
+  /** Who wants that press ready, each until it lets go of it (`disarm`): the
+   * chosen line, and a press that waits. A sheet or the wallet help opened
+   * over the bar takes the press, and gives it back as it closes
+   * (`giveBack`). */
+  const wants = new Set<unknown>()
   /** Closed with the passkey's prompt up: given back once that ends. */
   let closedOver = false
   /** Such a press that was stopped, while the sheet that says so opens
@@ -354,7 +355,18 @@ export function createFlow(deps: Deps) {
   /** The bar's press, ready again as before something opened over it. */
   const giveBack = () => {
     closedOver = false
-    if (wanted) void api.arm()
+    if (wants.size) void makeReady()
+  }
+  /** A prompt has ended with no passkey and no sheet: the bar's press is
+   * ready again, or, with nothing that wants it, this browser's one place
+   * goes back, so no other tab is told that a tip is being made here. */
+  const backToBar = () => {
+    giveBack()
+    if (armed || ui.shown?.()) return
+    closed = true
+    keepUnused()
+    lock.release()
+    lock.drop?.()
   }
   /** A press on the bar waits for this passkey step: its one end is told. */
   let followed = false
@@ -381,7 +393,7 @@ export function createFlow(deps: Deps) {
         view = { name: 'start', note: null }
         ui.close()
         closed = false
-        void api.arm()
+        backToBar()
         return
       }
       // A sheet already open says so itself, for the tip it names.
@@ -420,6 +432,8 @@ export function createFlow(deps: Deps) {
   const set = (next: View) => {
     view = next
     listeners.forEach((listener) => listener())
+    if (view.name === 'away') closedOver = false
+    else if (closedOver && view.name !== 'prompting') backToBar()
   }
   const failureOf = (error: unknown): NewcomerFailure =>
     error instanceof NewcomerError ? error.kind : 'failed'
@@ -435,13 +449,19 @@ export function createFlow(deps: Deps) {
   }
   /**
    * A refusal's signed-in start, with no tip under way, ends once this page
-   * holds no session (signed out elsewhere): the passkey start again.
+   * holds no session (signed out elsewhere): the passkey start again. So does
+   * one whose press was refused since: nobody here can try it again.
    * True when it ended.
    */
   const sessionLeft = (): boolean => {
-    if (!refusedStart || !signedInStart || run || passkey || accountOpening)
+    if (!refusedStart || !signedInStart || passkey || accountOpening)
       return false
+    if (run && view.name !== 'refused') return false
     if (deps.signedIn?.() !== false) return false
+    if (run) {
+      dropRun(accountUser)
+      view = { name: 'preparing' }
+    }
     refusedStart = false
     signedInStart = false
     account = null
@@ -626,6 +646,38 @@ export function createFlow(deps: Deps) {
       void prepare().then(redraw, redraw)
     })
   }
+  /** `arm`, for whoever wants it. */
+  const makeReady = async (): Promise<void> => {
+    if (armed && prepared && aged()) disposePrepared()
+    if (armed && (prepared || preparing))
+      return void (await Promise.allSettled([
+        preparing,
+        placed,
+        nextChallenge(),
+      ]))
+    // A refusal whose session has gone stops no press. One that still shows
+    // hears it by itself (`sessionChanged`).
+    if (closed) sessionLeft()
+    if (passkey || run) return
+    if (signedInStart || ui.shown?.() || inFlight()) return
+    if (view.name !== 'preparing' && view.name !== 'start') return
+    if (services.support() !== 'yes') return
+    stopDispose?.()
+    stopLetGo?.()
+    stopDispose = stopLetGo = null
+    if (prepared && aged()) disposePrepared()
+    closed = ended = kept = false
+    armed = true
+    placed = lock.prime?.()
+    await prepare().then(() => {
+      // Nothing for a press here: the one place is not held for it.
+      if (armed && prepared && !sendsNow(prepared)) {
+        lock.release()
+        lock.drop?.()
+      }
+    }, unready)
+    await Promise.allSettled([nextChallenge(), placed])
+  }
   const prepare = (): Promise<void> => {
     if (prepared) return Promise.resolve()
     preparing ??= services
@@ -650,6 +702,20 @@ export function createFlow(deps: Deps) {
         preparing = null
       })
     return preparing
+  }
+
+  /**
+   * A prompt uses its challenge, and the next one is asked for as it ends:
+   * null with one here, else the wait for it. One that does not come leaves
+   * nothing prepared, so the next press asks again and says why.
+   */
+  const nextChallenge = (): Promise<unknown> | null => {
+    const offer = prepared
+    const coming = (offer && services.nextChallenge?.(offer.create)) || null
+    coming?.catch(() => {
+      if (prepared === offer) disposePrepared()
+    })
+    return coming
   }
 
   /** Why prepare() failed, as the start sheet says it: which limit, or
@@ -717,7 +783,9 @@ export function createFlow(deps: Deps) {
       (ui.shown && (heldIn === null || ui.shown() !== heldIn))
     const late = at !== null && (now() - at > HELD_PRESS_MS || !activation())
     if (letGo || late) repeating = false
-    showStart(note)
+    // Held where no sheet of the flow's shows (the wallet help): said there.
+    const here = letGo && at !== null && !note && !heldIn && !closed
+    showStart(here ? 'tap-again' : note)
     if (!letGo && current().name === 'start') {
       if (late) set({ name: 'start', note: 'tap-again' })
       else createNow()
@@ -1366,6 +1434,8 @@ export function createFlow(deps: Deps) {
         } else if (now === accountUser)
           set({ name: 'refused', reason: 'sign-in-again', why: 'back' })
       }
+      // A refusal's start whose session has gone is the passkey start again.
+      const left = !options.signedIn && sessionLeft()
       // Asked for after any reset above, which lets the lock go: a lock
       // taken before it would be dropped while this sheet shows.
       lock.prime?.()
@@ -1393,9 +1463,7 @@ export function createFlow(deps: Deps) {
       // elsewhere never replaces what Try again sends.
       if (!inFlight()) takeAsked()
       // A signed-in start, read again at each open while none runs: the
-      // account and its passkey are the reader's signed in now. A
-      // refusal's start whose session has gone is the passkey start again.
-      const left = !options.signedIn && sessionLeft()
+      // account and its passkey are the reader's signed in now.
       if (options.signedIn && !passkey && !run) startSignedIn()
       // A tip under way (a passkey made, or a signed-in start pressed): one
       // tip at a time, and no second start.
@@ -1467,34 +1535,16 @@ export function createFlow(deps: Deps) {
      * while it lasts. Silent: whatever is not ready at the press is the
      * sheet's to say. Resolves when there is nothing more to wait for.
      */
-    async arm(): Promise<void> {
-      wanted = true
-      if (armed) return void (await Promise.all([preparing, placed]))
-      if (passkey || run) return
-      if (signedInStart || ui.shown?.() || inFlight()) return
-      if (view.name !== 'preparing' && view.name !== 'start') return
-      if (services.support() !== 'yes') return
-      stopDispose?.()
-      stopLetGo?.()
-      stopDispose = stopLetGo = null
-      if (prepared && aged()) disposePrepared()
-      closed = ended = kept = false
-      armed = true
-      placed = lock.prime?.()
-      await prepare().then(() => {
-        // Nothing for a press here: the one place is not held for it.
-        if (armed && prepared && !sendsNow(prepared)) {
-          lock.release()
-          lock.drop?.()
-        }
-      }, unready)
-      await placed
+    arm(who: unknown = 'bar'): Promise<void> {
+      wants.add(who)
+      return makeReady()
     },
 
-    /** The line was let go, or the page is out of sight. */
-    disarm() {
-      wanted = false
-      unready()
+    /** The line was let go, the page is out of sight, or the press that
+     * waited has ended: only for the one that asked (`arm`). */
+    disarm(who: unknown = 'bar') {
+      wants.delete(who)
+      if (!wants.size) unready()
     },
 
     /**
@@ -1529,7 +1579,7 @@ export function createFlow(deps: Deps) {
         return true
       }
       if (!armed || !sendsNow(prepared)) return false
-      if (aged()) return false
+      if (aged() || nextChallenge()) return false
       if (
         next.amount.cents > Math.min(prepared.gift.cents, prepared.perTip.cents)
       )
@@ -1603,6 +1653,16 @@ export function createFlow(deps: Deps) {
       // No practice money now, or no key this browser can hold: the sheet
       // offers the other ways in, and no passkey.
       if (prepared.mode !== 'grant' || prepared.keys === 'no') return
+      // The last prompt's challenge is used, and the next is on its way: this
+      // press is held for it, as while the sheet prepares.
+      const coming = signedInStart ? null : nextChallenge()
+      if (coming) {
+        heldAt = now()
+        heldSheet = ui.shown?.() ?? null
+        set({ name: 'preparing', held: true })
+        coming.then(() => preparedFor(null), notPrepared)
+        return
+      }
       if (!lock.take()) {
         set({ name: 'other-tab' })
         return
@@ -1714,7 +1774,6 @@ export function createFlow(deps: Deps) {
                     ? 'page-retired'
                     : 'failed'
           showStart(note)
-          if (closedOver) giveBack()
         }
       )
     },
@@ -2113,7 +2172,8 @@ export function createFlow(deps: Deps) {
       accountUnknown = false
       accountExpired = false
       closed = ended = true
-      kept = wanted = closedOver = followed = false
+      kept = closedOver = followed = false
+      wants.clear()
       asked = resumed = null
       heldAt = null
       repeating = false

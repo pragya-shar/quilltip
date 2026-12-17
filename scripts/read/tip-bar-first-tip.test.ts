@@ -446,17 +446,40 @@ describe('the tip bar with the first tip on', () => {
       expect(host.querySelector('.qt-read__cold')).not.toBeNull()
     })
 
-    it('not ready, or refused: the first-tip sheet answers the same tap', async () => {
+    it('pressed before it is ready: the same tap waits, then is the passkey for that line', async () => {
+      await choose()
+      act(() => link().click())
+      expect(ready.press).not.toHaveBeenCalled()
+      expect(link().getAttribute('aria-busy')).toBe('true')
+      await flush()
+      expect(ready.press).toHaveBeenCalledTimes(1)
+      expect(ready.press.mock.calls[0]![0]).toMatchObject({
+        passage: { text: 'A line.' },
+      })
+      expect(opened.calls).toBe(0)
+    })
+
+    it('not ready in time: the first-tip sheet answers the same tap', async () => {
+      arm.ready = { ...ready, ready: new Promise(() => {}) }
       await choose()
       act(() => link().click())
       await flush()
+      expect(opened.calls).toBe(0)
+      await act(async () => void (await vi.advanceTimersByTimeAsync(4_000)))
+      await flush()
       expect(ready.press).not.toHaveBeenCalled()
       expect(opened.calls).toBe(1)
+      expect(link().hasAttribute('aria-busy')).toBe(false)
+    })
+
+    it('refused: the first-tip sheet answers the same tap', async () => {
+      await choose()
       await wait()
       ready.press.mockReturnValue(false)
       act(() => link().click())
       await flush()
-      expect(opened.calls).toBe(2)
+      expect(opened.calls).toBe(1)
+      expect(link().hasAttribute('aria-busy')).toBe(false)
     })
 
     it('lets go with the line, and while the page is out of sight', async () => {
@@ -538,6 +561,37 @@ describe('the tip bar with the first tip on', () => {
         expect(link().hasAttribute('aria-busy')).toBe(false)
         expect(ready.disarm).toHaveBeenCalledTimes(1)
         expect(opened.calls).toBe(0)
+      })
+
+      it('a stored session this page reads as signed out stops no press', async () => {
+        vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+        paymentsStore.setSession('reader|s1')
+        try {
+          await press()
+          await challenge()
+          expect(ready.press).toHaveBeenCalledTimes(1)
+          expect(opened.calls).toBe(0)
+        } finally {
+          act(() => end())
+          paymentsStore.setSession(null)
+        }
+      })
+
+      it('the page reads a sign-in while the press waits: it says so, and asks for nothing', async () => {
+        await press()
+        const now = paymentsStore.get()
+        vi.spyOn(paymentsStore, 'get').mockReturnValue({
+          ...now,
+          auth: 'signed-in',
+        })
+        await challenge()
+        expect(ready.press).not.toHaveBeenCalled()
+        expect(opened.calls).toBe(0)
+        expect(link().hasAttribute('aria-busy')).toBe(false)
+        expect(toastStore.get().map((toast) => toast.title)).toEqual([
+          'You are already signed in. Nothing was sent.',
+        ])
+        act(() => toastStore.get().forEach((toast) => dismissToast(toast.id)))
       })
 
       it.each<[string, () => unknown]>([
