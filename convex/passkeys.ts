@@ -117,6 +117,7 @@ import {
   hasFreshSession,
   isSessionFresh,
 } from './lib/freshSession'
+import { noteQueryStage } from './lib/firstTipStages'
 
 export const PASSKEY_PROVIDER = 'passkey'
 /** Convex Auth's Password provider id (`convex/auth.ts`). */
@@ -951,7 +952,12 @@ async function insertCredential(
     lastUsedAt: now,
   })
   if (salt) {
-    await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, { rowId })
+    // The first attempt only: when the first grant has claimed it already
+    // (`practice.grantFirst`), this run does nothing, whatever its outcome.
+    await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
+      rowId,
+      firstOnly: true,
+    })
   }
   return rowId
 }
@@ -1378,6 +1384,7 @@ export const myPasskey = query({
       .withIndex('by_user', (q) => q.eq('userId', userId))
       .first()
     if (!row) return null
+    noteQueryStage('passkey_query', row.createdAt)
     const a = row.account
     const birth =
       a?.stage === 'deployed' &&

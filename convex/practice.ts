@@ -75,6 +75,7 @@ import {
   deploySendWaitMs,
 } from './lib/practiceDeployWait'
 import { noteStage, type FirstTipStage } from './lib/firstTipStages'
+import { deployAccount } from './passkeyDeploy'
 import { settlementOff } from './lib/chain/tabReadiness'
 import { acceptorPublicKeyHex } from './lib/chain/voucher'
 import {
@@ -90,8 +91,8 @@ import {
   lookupSent,
   probeFee,
   sendAsSource,
+  sendsOn,
   type SendHooks,
-  type SponsorServer,
 } from './lib/sponsor/run'
 
 /** What the newcomer sheet shows for each refusal: never a dead end. */
@@ -826,15 +827,21 @@ async function grantSteps(
     })
   }
   // The same browser asking again gets that grant, or "still pending";
-  // another device key for the first grant is refused by `reserve`.
+  // another device key for the first grant is refused by `reserve`. The
+  // price is read beside it.
+  const [replay, price] = await Promise.all([
+    device
+      ? ctx.runQuery(internal.practiceStore.deviceReplay, {
+          userId,
+          devicePublicKey: device,
+          kind: g.kind,
+          day: new Date().toISOString().slice(0, 10),
+          passphrase: readChainEnv().passphrase,
+        })
+      : null,
+    g.kind !== 'key' ? ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {}) : null,
+  ])
   if (device) {
-    const replay = await ctx.runQuery(internal.practiceStore.deviceReplay, {
-      userId,
-      devicePublicKey: device,
-      kind: g.kind,
-      day: new Date().toISOString().slice(0, 10),
-      passphrase: readChainEnv().passphrase,
-    })
     if (replay?.status === 'sent' && replay.txHash) {
       // The gift landed and its account did not open: the same answers as
       // before a grant (`practiceStore.reserve`). The gift stays with the
@@ -861,7 +868,6 @@ async function grantSteps(
   }
   let priceUsd = 0
   if (g.kind !== 'key') {
-    const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
     if (!price)
       throw new ConvexError({
         code: 'PRACTICE_PRICE_UNAVAILABLE',
@@ -959,6 +965,44 @@ async function grantSteps(
       internal.practice.sendWhenDeployed,
       { grantId, attempt: 2 }
     )
+    // The account's first deploy, when no run has claimed it yet (the
+    // scheduled one can start late: a Node action's cold start), runs here
+    // beside the gift. The scheduled run claims the first attempt only, so
+    // it then does nothing; a failure here is retried by its own scheduled
+    // retry, at the usual backoff. The sponsor signs the deploy and the
+    // treasury the gift: two source accounts, never one sequence number
+    // (`sharedKey` refuses a treasury that is the sponsor).
+    //
+    // Bounded by this request: the same short read bound as the gift's,
+    // and nothing signed after the first wait. Once the gift's part ends
+    // (`stop`), no read of the deploy starts and one under way ends
+    // (`stoppable`), except one last read of the deploy's transaction: it
+    // records a deploy that landed. One still on its way is waited for by
+    // looks that send nothing and use no attempt (`passkeyDeploy.look`).
+    // So this answer comes as soon as it would without the deploy here,
+    // plus at most that one short read, and a gift refused before the
+    // deploy sends answers at once. If this action stops after the claim,
+    // the claim's check takes the attempt over
+    // (`passkeyAccountStore.checkInlineDeploy`).
+    const stop = new AbortController()
+    const deploying = ctx
+      .runQuery(internal.passkeyAccountStore.firstDeployRow, {
+        userId,
+        contractId: reader,
+      })
+      .then((row) =>
+        row
+          ? deployAccount(ctx, row, {
+              ask: {
+                readTimeoutMs: ASK_RPC_TIMEOUT_MS,
+                sendTimeoutMs: CHECK_RPC_TIMEOUT_MS,
+                signBy: waitEnd,
+                stop: stop.signal,
+              },
+            })
+          : undefined
+      )
+      .catch((error) => report(ctx, error, false))
     let sent: GrantResult
     try {
       sent = await sendGrant(ctx, cfg, reservation, state, {
@@ -970,11 +1014,15 @@ async function grantSteps(
         },
       })
     } catch (error) {
+      stop.abort()
+      await deploying
       if (await waitAfterUnsent(ctx, grantId, state, error)) {
         throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
       }
       throw error
     }
+    stop.abort()
+    await deploying
     // Sent beside the deploy: until the deploy is recorded no tip can be
     // accepted from the account, so the answer is the one the same browser
     // gets when it asks again (`deviceReplay`).
@@ -1070,8 +1118,9 @@ class ClaimBusy extends Error {}
  * (`SendOptions.claim`) is bounded, so the time from the claim to the
  * signature stays below `SIGN_CLAIM_TTL_MS`: one bounded read (the
  * treasury's sequence number) separates them. The first check, run by the
- * ask itself (`grantFirst`), has the tighter bound, so a hung read cannot
- * hold the reader's page. A read that runs over its bound is a failure that
+ * ask itself (`grantFirst`), has the tighter bound, as do the reads of the
+ * account's deploy it runs beside the gift, so a hung read cannot hold the
+ * reader's page. A read that runs over its bound is a failure that
  * is not a refusal: the ask answers "wait", and the safety-net check
  * carries on. The two runs can still overlap (a slow claim can put the
  * ask's signature after the safety-net check starts): the claim keeps them
@@ -1085,24 +1134,6 @@ class ClaimBusy extends Error {}
  */
 const ASK_RPC_TIMEOUT_MS = 1_500
 const CHECK_RPC_TIMEOUT_MS = 10_000
-
-/** Reads on `reads`; the send and its confirmation on `sends`. */
-function sendsOn(reads: rpc.Server, sends: rpc.Server): SponsorServer {
-  type S = rpc.Server
-  return {
-    getAccount: (...a: Parameters<S['getAccount']>) => reads.getAccount(...a),
-    getAccountEntry: (...a: Parameters<S['getAccountEntry']>) =>
-      reads.getAccountEntry(...a),
-    getLedgerEntries: (...a: Parameters<S['getLedgerEntries']>) =>
-      reads.getLedgerEntries(...a),
-    simulateTransaction: (...a: Parameters<S['simulateTransaction']>) =>
-      reads.simulateTransaction(...a),
-    sendTransaction: (...a: Parameters<S['sendTransaction']>) =>
-      sends.sendTransaction(...a),
-    getTransaction: (...a: Parameters<S['getTransaction']>) =>
-      sends.getTransaction(...a),
-  }
-}
 
 /** How often the send looks for the deploy it waits for. */
 const DEPLOY_SEND_POLL_MS = 100
@@ -1281,13 +1312,22 @@ async function sendGrant(
     if (preGrantWasmSet() || sharedKey(cfg.treasuryPublicKey)) {
       refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
     }
-    await requireGrantable(ctx, grantId)
     const server = rpcServer(chain.rpcUrl, opts?.claim.rpcTimeoutMs)
-    // The network reads the checks below need, all asked for now.
+    // The network reads the checks below need, all asked for now, and the
+    // backend's own checks beside them. The refusals keep their order: the
+    // alerts and the session first, then readiness, then the balance floor.
     const latest = newKey ? server.getLatestLedger() : null
     const entry = server.getAccountEntry(cfg.treasuryPublicKey)
     const source = server.getAccount(cfg.treasuryPublicKey)
-    for (const read of [latest, entry, source]) read?.catch(() => {})
+    const grantable = requireGrantable(ctx, grantId)
+    const readiness = requireReady(ctx, cfg)
+    for (const p of [latest, entry, source, grantable, readiness]) {
+      p?.catch(() => {})
+    }
+    void Promise.allSettled([latest, entry, source]).then(() =>
+      stage('grant_read')
+    )
+    await grantable
     if (latest) {
       const latestLedger = (await latest).sequence
       validUntil = latestLedger + cfg.keyDays * DAY_LEDGERS
@@ -1297,7 +1337,7 @@ async function sendGrant(
         now: Date.now(),
       })
     }
-    const warnings = await requireReady(ctx, cfg)
+    const warnings = await readiness
     // A gift below the Tab's minimum deposit is refused; a new key for an
     // unspent gift moves no money, so it goes on.
     if (g.kind !== 'key' && warnings.includes('gift_below_min_deposit')) {

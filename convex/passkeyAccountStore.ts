@@ -28,6 +28,7 @@ import {
 import { isStellarAddressVerified } from './lib/walletVerification'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { accountAddress } from './lib/passkey/account'
+import { LAND_MARGIN_MS, NOT_LANDED } from './lib/passkey/deploy'
 
 /** Most automatic attempts before the account waits for a manual retry. */
 export const MAX_DEPLOY_ATTEMPTS = 5
@@ -53,8 +54,39 @@ export const REPLACEABLE_CONFLICTS = new Set([
   'deployer_changed',
 ])
 const RETRY_MS = [5_000, 30_000, 2 * 60_000, 10 * 60_000]
+/**
+ * When an attempt run inside a reader's request (`claimDeploy` with
+ * `inline`) is checked: past every bound of that request, so a run still
+ * alive cannot sign any more. One it left unfinished is taken over then.
+ */
+export const INLINE_DEPLOY_CHECK_MS = 2 * 60_000
+/** Between two looks at a deploy that can still land: half a ledger. */
+export const LOOK_MS = 2_500
+/** After a deploy's time bound, before the look that finds it did not land:
+ * one ledger (`LAND_MARGIN_MS`). */
+export const LOOK_MARGIN_MS = LAND_MARGIN_MS
+/**
+ * The backup look of a waiting attempt, this long after its last look is
+ * due (its bound plus `LOOK_MARGIN_MS`). It starts a look only if the
+ * attempt still waits: its looks stopped (a look that died). Should a slow
+ * last look still be under way, the second is harmless: past the margin no
+ * look waits again, and the later of the two finds the attempt ended.
+ */
+export const BACKUP_LOOK_MS = 10_000
 
 type Account = NonNullable<Doc<'passkeyCredentials'>['account']>
+
+/** The account with no wait for a sent deploy. */
+function settled(a: Account): Account {
+  const { waitingUntil, ...rest } = a
+  void waitingUntil
+  return rest
+}
+
+/** When the next look at a deploy that can land until `until` comes. */
+export function nextLookMs(until: number, now: number): number {
+  return Math.max(0, Math.min(LOOK_MS, until - now + LOOK_MARGIN_MS))
+}
 
 /**
  * The row's live account, if this attempt (`attempt`, the count its claim
@@ -88,16 +120,55 @@ function held(
  * deploy (`conflict`, `WALLET_LINKED`), as `attachPasskey` makes a
  * sign-in-only passkey when a wallet is verified. A deploy never takes the
  * address from a wallet, and never locks a wallet in.
+ *
+ * `firstOnly`: only the account's first attempt, still unclaimed. The run
+ * scheduled for a new address and the first grant (`practice.grantFirst`,
+ * beside its gift, with `inline`) both claim this way, so whichever comes
+ * second does nothing, whatever the first one's outcome: a failed attempt
+ * is retried by its own scheduled retry only, one chain at the backoff.
+ *
+ * `inline`: the claim is for a run inside a reader's request. It also
+ * schedules `checkInlineDeploy`, which takes the attempt over if that run
+ * stopped before it recorded an outcome.
+ *
+ * `takeover`: only attempt `takeover`, still `deploying` (a run inside a
+ * request that stopped; `checkInlineDeploy`).
  */
 export const claimDeploy = internalMutation({
-  args: { rowId: v.id('passkeyCredentials') },
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    firstOnly: v.optional(v.boolean()),
+    inline: v.optional(v.boolean()),
+    takeover: v.optional(v.number()),
+    /** With `takeover`: the address that attempt held. */
+    contractId: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.rowId)
     const a = row?.account
     if (!row || !a) return null
     const now = Date.now()
-    const stuck = a.stage === 'deploying' && now - a.updatedAt > DEPLOY_LEASE_MS
-    if (a.stage !== 'pending' && a.stage !== 'failed' && !stuck) return null
+    if (args.takeover !== undefined) {
+      // Only the attempt a stopped run left: the same address and number,
+      // and not one that waits for its sent deploy (its looks go on).
+      if (
+        a.stage !== 'deploying' ||
+        a.attempts !== args.takeover ||
+        a.contractId !== args.contractId ||
+        a.waitingUntil !== undefined
+      )
+        return null
+    } else {
+      if (
+        (args.firstOnly || args.inline) &&
+        (a.stage !== 'pending' || a.attempts !== 0)
+      ) {
+        return null
+      }
+      const stuck =
+        a.stage === 'deploying' && now - a.updatedAt > DEPLOY_LEASE_MS
+      if (a.stage !== 'pending' && a.stage !== 'failed' && !stuck) return null
+    }
     const user = await ctx.db.get(row.userId)
     if (
       user &&
@@ -106,7 +177,7 @@ export const claimDeploy = internalMutation({
     ) {
       await ctx.db.patch(row._id, {
         account: {
-          ...a,
+          ...settled(a),
           stage: 'conflict',
           error: WALLET_LINKED,
           retrying: false,
@@ -117,7 +188,7 @@ export const claimDeploy = internalMutation({
     }
     await ctx.db.patch(row._id, {
       account: {
-        ...a,
+        ...settled(a),
         stage: 'deploying',
         attempts: a.attempts + 1,
         // This attempt is the retry: none is scheduled behind it any more.
@@ -125,6 +196,13 @@ export const claimDeploy = internalMutation({
         updatedAt: now,
       },
     })
+    if (args.inline) {
+      await ctx.scheduler.runAfter(
+        INLINE_DEPLOY_CHECK_MS,
+        internal.passkeyAccountStore.checkInlineDeploy,
+        { rowId: row._id, contractId: a.contractId, attempt: a.attempts + 1 }
+      )
+    }
     return {
       credentialId: row.credentialId,
       publicKeyRaw: row.publicKeyRaw,
@@ -134,6 +212,99 @@ export const claimDeploy = internalMutation({
       network: a.network,
       attempts: a.attempts + 1,
     }
+  },
+})
+
+/**
+ * The safety net of an attempt run inside a reader's request (scheduled by
+ * its claim): when that attempt still holds the row, its run stopped before
+ * recording an outcome, and a new attempt takes over at once, instead of
+ * after the sweep's lease. Otherwise the attempt ended, and its outcome (and
+ * retry, if any) stands.
+ */
+export const checkInlineDeploy = internalMutation({
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    contractId: v.string(),
+    attempt: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.rowId)
+    const a = held(row, args.contractId, args.attempt)
+    // Ended, or waiting for the deploy it sent: its looks go on.
+    if (!a || a.waitingUntil !== undefined) return
+    await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
+      rowId: args.rowId,
+      takeover: args.attempt,
+      contractId: args.contractId,
+    })
+  },
+})
+
+/**
+ * The backup of a waiting attempt's looks (scheduled at its first wait,
+ * past its last look): if the attempt still waits, its looks stopped, and
+ * one starts now. Otherwise the wait ended, and this does nothing.
+ */
+export const lookAgain = internalMutation({
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    contractId: v.string(),
+    attempt: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.rowId)
+    const a = held(row, args.contractId, args.attempt)
+    if (!a || a.waitingUntil === undefined) return
+    await ctx.scheduler.runAfter(0, internal.passkeyDeploy.look, args)
+  },
+})
+
+/**
+ * What a look at a waited-for deploy needs (`passkeyDeploy.look`): the
+ * attempt still holds the row at `contractId` and waits. Null otherwise.
+ */
+export const waitingTarget = internalQuery({
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    contractId: v.string(),
+    attempt: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.rowId)
+    const a = held(row, args.contractId, args.attempt)
+    if (!row || !a || a.waitingUntil === undefined) return null
+    return {
+      credentialId: row.credentialId,
+      publicKeyRaw: row.publicKeyRaw,
+      salt: a.salt,
+      deployer: a.deployer,
+      contractId: a.contractId,
+      network: a.network,
+      attempts: a.attempts,
+      waitingUntil: a.waitingUntil,
+    }
+  },
+})
+
+/**
+ * The user's passkey row whose account is `contractId` and whose first
+ * deploy is not claimed yet (internal), or null.
+ */
+export const firstDeployRow = internalQuery({
+  args: { userId: v.id('users'), contractId: v.string() },
+  handler: async (ctx, args) => {
+    const rows = await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_user', (q) => q.eq('userId', args.userId))
+      .take(10)
+    const row = rows.find(
+      (r) =>
+        r.account?.contractId === args.contractId &&
+        r.account.stage === 'pending' &&
+        r.account.attempts === 0
+    )
+    return row?._id ?? null
   },
 })
 
@@ -161,7 +332,7 @@ export const sweepStuckDeploys = internalMutation({
       if (a.attempts >= MAX_DEPLOY_ATTEMPTS) {
         await ctx.db.patch(row._id, {
           account: {
-            ...a,
+            ...settled(a),
             stage: 'failed',
             error: 'DEPLOY_STUCK',
             // The last attempt died: no retry is left.
@@ -215,7 +386,7 @@ async function recordDeployed(
   }
   await ctx.db.patch(row._id, {
     account: {
-      ...a,
+      ...settled(a),
       stage: 'deployed',
       creationTransactionHash: birth.txHash,
       creationLedger: birth.ledger,
@@ -249,7 +420,7 @@ async function recordFailed(
     f.stage === 'failed' && f.retry && a.attempts < MAX_DEPLOY_ATTEMPTS
   await ctx.db.patch(row._id, {
     account: {
-      ...a,
+      ...settled(a),
       stage: f.stage,
       error: f.error.slice(0, 200),
       retrying,
@@ -257,7 +428,11 @@ async function recordFailed(
     },
   })
   if (retrying) {
-    const delay = RETRY_MS[Math.min(a.attempts - 1, RETRY_MS.length - 1)]!
+    // A waited-for deploy that can no longer land: sent again at once.
+    const delay =
+      f.error === NOT_LANDED
+        ? 0
+        : RETRY_MS[Math.min(a.attempts - 1, RETRY_MS.length - 1)]!
     await ctx.scheduler.runAfter(delay, internal.passkeyDeploy.deploy, {
       rowId: row._id,
     })
@@ -320,6 +495,7 @@ async function replace(
   console.warn('[passkeyAccount] PASSKEY_ADDRESS_REPLACED')
   await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
     rowId: row._id,
+    firstOnly: true,
   })
   return true
 }
@@ -399,7 +575,11 @@ export const ourDeploys = internalQuery({
       .take(20)
     return rows
       .filter((r) => r.call === 'deploy' && r.txHash)
-      .map((r) => ({ txHash: r.txHash!, status: r.status }))
+      .map((r) => ({
+        txHash: r.txHash!,
+        status: r.status,
+        maxTime: r.maxTime ?? null,
+      }))
   },
 })
 
@@ -443,7 +623,12 @@ const outcomeValidator = v.union(
     birthConstructorArgsHash: v.string(),
   }),
   v.object({ kind: v.literal('conflict'), reason: v.string() }),
-  v.object({ kind: v.literal('failed'), error: v.string(), retry: v.boolean() })
+  v.object({
+    kind: v.literal('failed'),
+    error: v.string(),
+    retry: v.boolean(),
+  }),
+  v.object({ kind: v.literal('waiting'), until: v.number() })
 )
 
 /**
@@ -472,13 +657,41 @@ export const finishDeploy = internalMutation({
     v.literal('replaced'),
     v.literal('conflict'),
     v.literal('failed'),
+    v.literal('waiting'),
     v.literal('stale')
   ),
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.rowId)
-    if (!row || !held(row, args.contractId, args.attempt))
-      return 'stale' as const
+    const a = row && held(row, args.contractId, args.attempt)
+    if (!row || !a) return 'stale' as const
     let outcome = args.outcome
+    if (outcome.kind === 'waiting') {
+      // The row stays held at this attempt, with no run: the looks read
+      // the deploy's result, send nothing, and count no attempt.
+      const now = Date.now()
+      const at = {
+        rowId: row._id,
+        contractId: a.contractId,
+        attempt: a.attempts,
+      }
+      await ctx.db.patch(row._id, {
+        account: { ...a, waitingUntil: outcome.until, updatedAt: now },
+      })
+      await ctx.scheduler.runAfter(
+        nextLookMs(outcome.until, now),
+        internal.passkeyDeploy.look,
+        at
+      )
+      if (a.waitingUntil === undefined) {
+        // The first wait of this attempt: one backup, should a look die.
+        await ctx.scheduler.runAfter(
+          Math.max(0, outcome.until + LOOK_MARGIN_MS - now) + BACKUP_LOOK_MS,
+          internal.passkeyAccountStore.lookAgain,
+          at
+        )
+      }
+      return 'waiting' as const
+    }
     if (outcome.kind === 'deployed') {
       const recorded = await recordDeployed(ctx, row, outcome)
       if (recorded === 'recorded') return 'deployed' as const

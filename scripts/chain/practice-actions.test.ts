@@ -8,6 +8,7 @@
 import { setTimeout as nodeSetTimeout } from 'node:timers'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Id } from '../../convex/_generated/dataModel'
 
 type SendMode = 'pending' | 'error' | 'bad_seq' | 'try_again' | 'throws'
 type GetMode = 'not_found' | 'success' | 'failed'
@@ -183,6 +184,39 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
             }
           : (real(ctx, args) as never),
     }),
+  }
+})
+
+/**
+ * The account's deploy as the first grant runs it beside the gift
+ * (`passkeyDeploy.deployAccount`): the real claim, then it waits for
+ * `until` (the deploy's own steps are tested with the sponsor).
+ */
+const deployBeside = vi.hoisted(() => ({
+  calls: [] as { ask?: { signBy: number; stop: AbortSignal } }[],
+  ran: [] as string[],
+  until: Promise.resolve() as Promise<void>,
+}))
+vi.mock('../../convex/passkeyDeploy', async (importOriginal) => {
+  const m = (await importOriginal()) as Record<string, unknown>
+  const { internal } = await import('../../convex/_generated/api')
+  return {
+    ...m,
+    deployAccount: async (
+      ctx: { runMutation: (f: unknown, a: unknown) => Promise<unknown> },
+      rowId: string,
+      opts: { ask?: { signBy: number; stop: AbortSignal } } = {}
+    ) => {
+      deployBeside.calls.push(opts)
+      // The claim the real run makes for the ask (`passkeyDeploy`).
+      const target = await ctx.runMutation(
+        internal.passkeyAccountStore.claimDeploy,
+        { rowId, ...(opts.ask ? { firstOnly: true, inline: true } : {}) }
+      )
+      if (!target) return
+      deployBeside.ran.push(rowId)
+      await deployBeside.until
+    },
   }
 })
 
@@ -1412,6 +1446,129 @@ describe('a grant before the passkey account is deployed', () => {
       })
       expect(node.timeouts).toContain(10_000)
       expect(node.sent).toHaveLength(1)
+    })
+
+    describe("the account's first deploy, run by the ask beside the gift", () => {
+      beforeEach(() => {
+        deployBeside.calls = []
+        deployBeside.ran = []
+        deployBeside.until = Promise.resolve()
+      })
+      /** The passkey row, its first deploy not claimed yet. */
+      async function firstAttempt(
+        t: T,
+        over: Record<string, unknown> = {}
+      ): Promise<Id<'passkeyCredentials'>> {
+        await notDeployed(t, 'pending')
+        return t.run(async (ctx) => {
+          const row = (await ctx.db.query('passkeyCredentials').first())!
+          await ctx.db.patch(row._id, {
+            account: { ...row.account!, attempts: 0, ...over },
+          })
+          return row._id
+        })
+      }
+
+      it('not claimed yet: the ask claims it and runs it beside the gift, and answers only once the deploy is done', async () => {
+        const { t, as } = await setup()
+        const rowId = await firstAttempt(t)
+        vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '4000')
+        let release = () => {}
+        deployBeside.until = new Promise((r) => (release = r))
+        let answered = false
+        const asked = first(as).then((g) => {
+          answered = true
+          return g
+        })
+        await vi.waitFor(() => expect(deployBeside.ran).toEqual([rowId]), {
+          timeout: 3_000,
+        })
+        // Claimed by the ask: the scheduled run finds it held.
+        const row = await t.run((ctx) => ctx.db.get(rowId))
+        expect(row!.account).toMatchObject({ stage: 'deploying', attempts: 1 })
+        expect(
+          await t.mutation(internal.passkeyAccountStore.claimDeploy, { rowId })
+        ).toBeNull()
+        // The deploy is signed for its send; the gift goes beside it.
+        await deployCall(t)
+        await vi.waitFor(() => expect(node.sent).toHaveLength(1), {
+          timeout: 3_000,
+        })
+        await deployed(t)
+        await new Promise((r) => nodeSetTimeout(r, 200))
+        // The gift is in: the ask has told its deploy to stop waiting
+        // (bounded by the ask: reads, signature deadline), and waits for
+        // that run to end before it answers.
+        const ask = deployBeside.calls[0]!.ask!
+        expect(ask.stop.aborted).toBe(true)
+        expect(ask.signBy).toBeGreaterThan(0)
+        expect(answered).toBe(false)
+        release()
+        expect((await asked).code).toBe('ALLOWED')
+        expect(node.sent).toHaveLength(1)
+        expect(deployBeside.ran).toHaveLength(1)
+      })
+
+      it.each([
+        [
+          'already claimed by the scheduled run',
+          { stage: 'deploying', attempts: 1 },
+        ],
+        ['a retry, not the first attempt', { attempts: 1 }],
+        ['failed', { stage: 'failed' }],
+      ])('%s: the ask leaves the deploy alone', async (_name, over) => {
+        const { t, as } = await setup()
+        await firstAttempt(t, over)
+        vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '300')
+        await first(as)
+        expect(deployBeside.calls).toEqual([])
+        expect(deployBeside.ran).toEqual([])
+      })
+
+      it('the claim for the first attempt only: an attempt already made, or a failed one, is not claimed', async () => {
+        const { t } = await setup()
+        const rowId = await firstAttempt(t, { attempts: 1 })
+        const claim = () =>
+          t.mutation(internal.passkeyAccountStore.claimDeploy, {
+            rowId,
+            firstOnly: true,
+          })
+        expect(await claim()).toBeNull()
+        await t.run(async (ctx) => {
+          const row = (await ctx.db.get(rowId))!
+          await ctx.db.patch(rowId, {
+            account: { ...row.account!, stage: 'failed', attempts: 0 },
+          })
+        })
+        expect(await claim()).toBeNull()
+        await t.run(async (ctx) => {
+          const row = (await ctx.db.get(rowId))!
+          await ctx.db.patch(rowId, {
+            account: { ...row.account!, stage: 'pending', attempts: 0 },
+          })
+        })
+        expect(await claim()).toMatchObject({ attempts: 1 })
+        expect(await claim()).toBeNull()
+      })
+
+      it.each(['SPONSOR_SECRET', 'SPONSOR_PUBLIC_KEY'])(
+        'a treasury key equal to %s: the ask runs no deploy and reserves nothing, so the deploy and the gift never share a source account',
+        async (name) => {
+          const { t, as } = await setup()
+          await firstAttempt(t)
+          vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '4000')
+          vi.stubEnv(
+            name,
+            name === 'SPONSOR_PUBLIC_KEY'
+              ? treasury.publicKey()
+              : treasury.secret()
+          )
+          expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+          expect(deployBeside.calls).toEqual([])
+          expect(await grants(t)).toEqual([])
+          expect(node.sent).toEqual([])
+        }
+      )
     })
 
     it.each([
