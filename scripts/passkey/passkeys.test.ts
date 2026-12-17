@@ -1344,6 +1344,34 @@ describe('the deploy record', () => {
     expect(done.waitingUntil).toBeUndefined()
   })
 
+  it('a waiting attempt whose looks stopped: claimed as stuck after the lease, and the new attempt waits for nothing', async () => {
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const { made, row, address } = await fresh(t)
+    await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+      rowId: row._id,
+      firstOnly: true,
+      inline: true,
+    })
+    const until = Date.now() + 60_000
+    await finish(t, row._id, address, { kind: 'waiting', until })
+    vi.setSystemTime(Date.now() + DEPLOY_LEASE_MS + 1_000)
+    expect(await claim(t, row._id)).toMatchObject({ attempts: 2 })
+    const next = (await rowOf(t, made.userId))!.account!
+    expect(next).toMatchObject({ stage: 'deploying', attempts: 2 })
+    expect(next.waitingUntil).toBeUndefined()
+    // Neither the old attempt's looks nor the new attempt see a wait.
+    for (const attempt of [1, 2]) {
+      expect(
+        await t.query(internal.passkeyAccountStore.waitingTarget, {
+          rowId: row._id,
+          contractId: address,
+          attempt,
+        })
+      ).toBeNull()
+    }
+  })
+
   it('a waited-for deploy past its bound: the attempt fails, and a new one sends at once', async () => {
     const t = newTest()
     vi.useFakeTimers({ toFake: ['Date'] })

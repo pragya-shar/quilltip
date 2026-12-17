@@ -635,27 +635,32 @@ describe(
       expect(net.contracts.size).toBe(1)
     })
 
-    it('a gift refused at once while the deploy reads slowly: the ask answers at once, and the account still opens', async () => {
-      const w = await world()
-      net.poorTreasury = w.treasury.publicKey()
-      net.fate = (step, src) => ({
-        delay:
-          step === 'instance' ||
-          step.endsWith('deploy') ||
-          src === w.sponsor.publicKey()
-            ? 1_400
-            : 60,
-      })
-      setTimeout(w.scheduled, 1900)
-      void w.ask()
-      for (let i = 0; i < 400 && !w.answers.length; i++) await run(50)
-      expect(w.answers[0]).toMatch(/^PRACTICE_EMPTY/)
-      expect(answeredIn(w.answers)).toBeLessThan(0.5)
-      await run(90_000, 250)
-      expect(await w.account()).toMatchObject({ stage: 'deployed' })
-      expect(net.deploySends).toHaveLength(1)
-      expect(net.contracts.size).toBe(1)
-    })
+    it.each([
+      ['every read of the deploy', true],
+      ["the sponsor's reads only", false],
+    ])(
+      'a gift refused at once while the deploy reads slowly (%s): the ask answers at once, and the account still opens',
+      async (_, own) => {
+        const w = await world()
+        net.poorTreasury = w.treasury.publicKey()
+        net.fate = (step, src) => ({
+          delay:
+            (own && (step === 'instance' || step.endsWith('deploy'))) ||
+            src === w.sponsor.publicKey()
+              ? 1_400
+              : 60,
+        })
+        setTimeout(w.scheduled, 1900)
+        void w.ask()
+        for (let i = 0; i < 400 && !w.answers.length; i++) await run(50)
+        expect(w.answers[0]).toMatch(/^PRACTICE_EMPTY/)
+        expect(answeredIn(w.answers)).toBeLessThan(0.5)
+        await run(90_000, 250)
+        expect(await w.account()).toMatchObject({ stage: 'deployed' })
+        expect(net.deploySends).toHaveLength(1)
+        expect(net.contracts.size).toBe(1)
+      }
+    )
 
     it("the ask stops right after its claim: the claim's check takes the attempt over within minutes, not after the sweep", async () => {
       const w = await world()
