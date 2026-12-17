@@ -601,5 +601,27 @@ describe(
       expect(net.deploySends).toHaveLength(1)
       expect(net.grants.size).toBe(1)
     })
+
+    it("signs nothing for the deploy after the ask's first wait: a late attempt is left to its retry", async () => {
+      vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '1000')
+      const w = await world()
+      // The deploy's simulation is slow, inside the read bound.
+      net.fate = (step) =>
+        step === 'simulate_deploy' && !w.answers.length
+          ? { delay: 1_200 }
+          : undefined
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      for (let i = 0; i < 200 && !w.answers.length; i++) await run(50)
+      expect(w.answers[0]).toMatch(/^PRACTICE_PENDING/)
+      expect(net.deploySends).toHaveLength(0)
+      await run(60_000)
+      expect(net.deploySends).toHaveLength(1)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 2,
+      })
+      expect(net.contracts.size).toBe(1)
+    })
   }
 )
