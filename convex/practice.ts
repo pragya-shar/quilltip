@@ -974,13 +974,16 @@ async function grantSteps(
     // (`sharedKey` refuses a treasury that is the sponsor).
     //
     // Bounded by this request: the same short read bound as the gift's,
-    // nothing signed after the first wait, and once the gift's part ends
-    // (`stop`) the deploy is not waited for any more. One last read records
-    // a deploy that landed; one still on its way is left to its retry,
-    // which sends nothing while it can still land. So this answer comes as
-    // soon as it would without the deploy here, plus at most two short
-    // reads. If this action stops after the claim, the claim's check takes
-    // the attempt over (`passkeyAccountStore.checkInlineDeploy`).
+    // and nothing signed after the first wait. Once the gift's part ends
+    // (`stop`), no read of the deploy starts and one under way ends
+    // (`stoppable`), except one last read of the deploy's transaction: it
+    // records a deploy that landed. One still on its way is waited for by
+    // looks that send nothing and use no attempt (`passkeyDeploy.look`).
+    // So this answer comes as soon as it would without the deploy here,
+    // plus at most that one short read, and a gift refused before the
+    // deploy sends answers at once. If this action stops after the claim,
+    // the claim's check takes the attempt over
+    // (`passkeyAccountStore.checkInlineDeploy`).
     const stop = new AbortController()
     const deploying = ctx
       .runQuery(internal.passkeyAccountStore.firstDeployRow, {

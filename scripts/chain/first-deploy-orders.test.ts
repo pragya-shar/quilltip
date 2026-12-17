@@ -258,7 +258,6 @@ import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { accountAddress } from '../../convex/lib/passkey/account'
-import { LOOK_MS } from '../../convex/passkeyAccountStore'
 import deployFixture from './fixtures/sponsor-deploy.json'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
@@ -577,8 +576,9 @@ describe(
       expect(net.deploySends).toHaveLength(2)
       const resent = (net.deploySends[1]!.at - net.deploySends[0]!.at) / 1000
       expect(resent).toBeGreaterThan(120)
-      // And not much later: the look just past the bound sends again.
-      expect(resent).toBeLessThan(120 + (LOOK_MS + 2_000) / 1000)
+      // And not much later: the look just past the bound sends again
+      // (a look every 2.5 s, the last one 1 s past the bound).
+      expect(resent).toBeLessThan(124.5)
       expect(await w.account()).toMatchObject({ stage: 'deployed' })
       expect((await w.account()).attempts).toBeLessThanOrEqual(5)
       expect(net.contracts.size).toBe(1)
@@ -596,7 +596,7 @@ describe(
       }
       const landed = net.appliedAt.get(net.deploySends[0]!.hash)!
       expect(landed).toBeGreaterThan(0)
-      expect(recorded - landed).toBeLessThanOrEqual(LOOK_MS + 1_000)
+      expect(recorded - landed).toBeLessThanOrEqual(3_500)
       expect(await w.account()).toMatchObject({
         stage: 'deployed',
         attempts: 1,
@@ -630,7 +630,7 @@ describe(
       expect([...seen]).not.toContain('failed')
       expect(most).toBe(1)
       const landed = net.appliedAt.get(net.deploySends[0]!.hash)!
-      expect(recorded - landed).toBeLessThanOrEqual(LOOK_MS + 1_000)
+      expect(recorded - landed).toBeLessThanOrEqual(3_500)
       expect(net.deploySends).toHaveLength(1)
       expect(net.contracts.size).toBe(1)
     })

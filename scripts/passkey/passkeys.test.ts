@@ -1378,7 +1378,8 @@ describe('the deploy record', () => {
   it('the next look: every few seconds, and once just past the bound', () => {
     const now = 1_000_000
     expect(nextLookMs(now + 60_000, now)).toBe(LOOK_MS)
-    expect(nextLookMs(now + 2_000, now)).toBe(2_000 + LOOK_MARGIN_MS)
+    expect(LOOK_MS).toBe(2_500)
+    expect(nextLookMs(now + 1_000, now)).toBe(1_000 + LOOK_MARGIN_MS)
     expect(nextLookMs(now - 1, now)).toBe(LOOK_MARGIN_MS - 1)
     expect(nextLookMs(now - 60_000, now)).toBe(0)
   })
