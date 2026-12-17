@@ -22,6 +22,7 @@ import { signInHere } from './payments'
 //
 //   ?gift=none             no practice money now
 //   ?prepareMs=  ?openMs=  ?giftMs=   waits, in ms
+//   ?laterMs=              the same wait, for every offer after the first
 //   ?nextMs=               how long the next challenge takes once a prompt,
 //                          which uses its own, has ended (else none is waited
 //                          for)
@@ -61,7 +62,8 @@ if (params.get('cold')) {
     support: () => 'yes',
     async prepare(): Promise<Prepared> {
       passkey.prepared += 1
-      await wait('prepareMs', 60)
+      const later = passkey.prepared > 1 && params.has('laterMs')
+      await wait(later ? 'laterMs' : 'prepareMs', 60)
       return {
         create: 'fixture-challenge',
         mode: params.get('gift') === 'none' ? 'none' : 'grant',

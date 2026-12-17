@@ -496,8 +496,8 @@ test('a passkey nobody answers: the sheet comes with where to look and a way out
 test('"Try again" after a press on something else sends the tip the sheet names', async ({
   page,
 }, info) => {
-  // Its challenge is late, so the press on the line opens the sheet.
-  await cold(page, info.testId, '&prepareMs=6000')
+  // Its first challenge is late, so the press on the line opens the sheet.
+  await cold(page, info.testId, '&prepareMs=6000&laterMs=60')
   await tip(page).tap()
   const sheet = page.getByRole('dialog')
   await expect(sheet).toContainText(PESOS, { timeout: 10_000 })
