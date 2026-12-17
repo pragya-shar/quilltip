@@ -274,6 +274,19 @@ const client = {
   },
   action: (ref: FunctionReference<'action'>, args: unknown) =>
     call('action', getFunctionName(ref), args ?? {}),
+  // As the real client: what the page holds of a query, a failure thrown,
+  // while anyone follows it (lib/convex/useSteadyQuery.ts asks again only
+  // once a failure is let go).
+  watchQuery: (ref: FunctionReference<'query'>, args: unknown) => ({
+    localQueryResult: () => {
+      const held = cache.get(
+        `${getFunctionName(ref)}:${JSON.stringify(args ?? {})}`
+      )
+      if (!held?.listeners.size || !held.loaded) return undefined
+      if (held.error) throw held.error
+      return held.value
+    },
+  }),
 }
 
 export function useConvex() {
