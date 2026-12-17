@@ -580,7 +580,8 @@ describe(
         (c) => c.call === 'deploy' && c.txHash === net.deploySends[0]!.hash
       )!
       const bound = first.maxTime! * 1000
-      expect(bound - net.deploySends[0]!.at).toBeGreaterThan(119_000)
+      // The bound is in whole seconds, from the signature just before.
+      expect(bound - net.deploySends[0]!.at).toBeGreaterThan(118_000)
       const resent = net.deploySends[1]!.at - bound
       expect(resent).toBeGreaterThanOrEqual(6_000)
       // And not much later: the look as that ledger ends sends again (a
