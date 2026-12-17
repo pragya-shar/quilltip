@@ -1438,6 +1438,24 @@ describe('the tab lock', () => {
     expect(a.take()).toBe(false)
   })
 
+  it('with Web Locks: asking for it ends once it is known whose it is', async () => {
+    let grant = () => {}
+    const a = tabLock(null, 'tab-a', Date.now, () => ({
+      request: (_name, _options, cb) =>
+        new Promise((done) => (grant = () => done(cb({})))),
+    }))
+    const known = vi.fn()
+    const asked = Promise.resolve(a.prime()).then(known)
+    await flush()
+    expect(known).not.toHaveBeenCalled()
+    expect(a.take()).toBe(false)
+    grant()
+    await asked
+    expect(a.take()).toBe(true)
+    // Held already: known at once.
+    await a.prime()
+  })
+
   it('with Web Locks: the tab whose sheet opened first holds it; the press only reads it', async () => {
     const held = new Map<string, string>()
     const manager = (tab: string) => ({

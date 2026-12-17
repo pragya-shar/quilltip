@@ -7,11 +7,16 @@ import { servicesInstalled } from '@/components/newcomer/services'
 import { firstTip } from '@/shell/firstTip'
 import { paymentsStore } from '@/lib/payments/store'
 import { withCrossTabLock } from '@/lib/browser/crossTabLock'
-import { FLOW_LIMIT_MS } from '@/components/newcomer/flowLimit'
+import { FLOW_LIMIT_MS, HELD_PRESS_MS } from '@/components/newcomer/flowLimit'
 import { words } from '@/components/newcomer/words'
-import type { StartNote } from '@/components/newcomer/flow'
+import type { PressEnd, StartNote } from '@/components/newcomer/flow'
 import type { ArmedFirstTip } from '@/shell/firstTipBar'
-import { practiceKeyLock, renewalHeldHere } from '@/shell/firstTipBar'
+import {
+  armFirstTip,
+  openFirstTip,
+  practiceKeyLock,
+  renewalHeldHere,
+} from '@/shell/firstTipBar'
 import { showToast } from '@/system/toast'
 import type { ChosenLine } from './LineEngine'
 import type { Asking, FirstTipBar } from './firstTipKit'
@@ -131,11 +136,17 @@ const wordsInView = () =>
     })
   )
 
-/** A press here whose passkey is asked for now, until that ends. */
-let underWay = false
+/** The press here whose passkey is asked for now, until that ends. */
+let underWay: Ready | null = null
 
-/** The press on a chosen line whose passkey request is ready, from its tap:
- * the system's sheet at once (`FirstTipBar.now`). False: not ready. */
+/**
+ * The press on the bar, from its tap: the system's passkey sheet at once,
+ * with none of ours first (`FirstTipBar.now`). False: not ready.
+ *
+ * On a chosen line its challenge is here already (`keepReady`). With no line
+ * it is asked for at the press, not as the page opens: the server gives a
+ * network a small number of them, and most readers of an article never press.
+ */
 export function pressReady(
   ready: Ready,
   asked: Parameters<typeof prepareReadSignIn>[0],
@@ -143,40 +154,88 @@ export function pressReady(
   hold: () => () => void,
   setAsking: (asking: Asking) => void
 ): boolean {
-  if (!passage || asked.unasked) return false
-  const { tip } = prepareReadSignIn(asked)
+  if (asked.unasked) return false
+  const { tip, toSignIn } = prepareReadSignIn(asked)
   if (!tip) return false
   // A double tap, or a held Enter: the same press. No sheet comes over the
   // passkey, unless nobody answers it (`Flow.pressNow`).
   if (underWay) {
-    ready.current?.press(tip, { done: () => {} })
+    underWay.current?.press(tip, { done: () => {} })
     return true
   }
+  const mine: Ready = passage ? ready : { current: null }
   let release = () => {}
-  const taken = ready.current?.press(tip, {
-    articleTitle: asked.article.title,
-    ...(passage.anchor ? { anchor: passage.anchor } : {}),
-    done: (end) => {
-      underWay = false
-      release()
-      // Made: held until the hand-off says the tip is opening, so the line
-      // keeps the ink of this press.
-      setAsking(
-        end === 'made'
-          ? end
-          : end
-            ? { line: passage, words: pressNotes[end] ?? words.createFailed }
-            : false
-      )
-      if (end && end !== 'made') wordsInView()
-    },
-  })
-  if (!taken) return false
-  underWay = true
+  const done = (end: PressEnd) => {
+    underWay = null
+    release()
+    // Made: held until the hand-off says the tip is opening, so the line
+    // keeps the ink of this press.
+    setAsking(
+      end === 'made'
+        ? end
+        : end
+          ? { line: passage, words: pressNotes[end] ?? words.createFailed }
+          : false
+    )
+    if (end && end !== 'made') wordsInView()
+    // With no line nothing keeps this press ready: once it has ended, this
+    // browser's one place goes back, and the challenge stays.
+    if (!passage) void Promise.resolve().then(() => mine.current?.disarm())
+  }
+  const press = () =>
+    !!mine.current?.press(tip, {
+      articleTitle: asked.article.title,
+      ...(passage?.anchor ? { anchor: passage.anchor } : {}),
+      done,
+    })
+  if (passage && !press()) return false
+  underWay = mine
   pressedOn(passage)
   release = hold()
   setAsking(true)
+  if (!passage)
+    void challengeAtPress(mine).then((here) => {
+      if (here && press()) return
+      done(null)
+      // Signed in meanwhile (another tab), or on another page: the press was
+      // for what is no longer here.
+      if (here === null) return
+      if (!openFirstTip(tip, { articleTitle: asked.article.title })) toSignIn()
+    })
   return true
+}
+
+/**
+ * A press waits for its challenge, as long as the browser still counts the
+ * tap (a passkey is asked for only inside one). True: it is here. False: the
+ * sheet says the rest, and its own tap goes on. Null: nobody here to ask.
+ */
+async function challengeAtPress(mine: Ready): Promise<boolean | null> {
+  const page = location.pathname
+  const asked: Ready = { current: null }
+  let over = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<false>((end) => {
+    timer = setTimeout(end, HELD_PRESS_MS, false)
+  })
+  const here = armFirstTip().then(async (armed) => {
+    // The sheet has this press already.
+    if (over) return (armed?.disarm(), false)
+    asked.current = armed
+    await armed?.ready
+    return true
+  })
+  const inTime = await Promise.race([here, late]).catch(() => false)
+  clearTimeout(timer)
+  over = true
+  paymentsStore.readSession()
+  const gone = paymentsStore.get().session || location.pathname !== page
+  if (!gone && inTime && (navigator.userActivation?.isActive ?? true)) {
+    mine.current = asked.current
+    return true
+  }
+  asked.current?.disarm()
+  return gone ? null : false
 }
 
 /** The press its code has come for (`FirstTipBar.open`): the first-tip sheet,

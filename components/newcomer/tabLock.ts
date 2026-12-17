@@ -49,13 +49,15 @@ export function tabLock(
   now: () => number = () => Date.now(),
   locks: () => Locks | null = browserLocks
 ): TabLock & {
-  prime(): void
+  prime(): Promise<void>
   drop(): void
   onHeld(listener: () => void): void
 } {
   // Web Locks: held from the sheet's opening until the flow lets it go.
   let holding = false
   let asking = false
+  /** Whether the lock is this tab's is known. */
+  let answered: Promise<void> = Promise.resolve()
   let letGo: (() => void) | null = null
   // Another tab had it when this sheet opened: this tab waits for it while
   // the sheet is open, so its next press goes on once that tab lets go.
@@ -68,13 +70,16 @@ export function tabLock(
       letGo = resolve
     })
   }
-  const ask = () => {
+  const ask = (): Promise<void> => {
     const manager = locks()
-    if (!manager || holding || asking || waiting) return
+    if (!manager || holding || asking || waiting) return answered
     asking = true
+    let answer = () => {}
+    answered = new Promise((done) => (answer = done))
     manager
       .request(LOCK_KEY, { ifAvailable: true }, (lock) => {
         asking = false
+        answer()
         if (lock) return hold()
         const wait = new AbortController()
         waiting = wait
@@ -93,7 +98,9 @@ export function tabLock(
       })
       .catch(() => {
         asking = false
+        answer()
       })
+    return answered
   }
 
   // The stamp, where there are no Web Locks.
@@ -120,7 +127,7 @@ export function tabLock(
     take() {
       if (locks()) {
         // Asked for when the sheet opened; a press never waits for it.
-        ask()
+        void ask()
         return holding
       }
       if (!storage) return true
@@ -148,9 +155,7 @@ export function tabLock(
         // Nothing to undo.
       }
     },
-    prime() {
-      ask()
-    },
+    prime: ask,
     onHeld(listener) {
       heard = listener
     },

@@ -1,7 +1,9 @@
 // The first tip under many orders of presses, double presses, closed and late
-// passkeys, closed sheets, lines and articles chosen, and a sign-in in another
-// tab: every tip sent is the one that the last pressed button named, and one
-// press asks for one passkey, opens one account and sends one tip at most.
+// passkeys, closed sheets, the wallet help opened and closed, lines and
+// articles chosen, and a sign-in in another tab: every tip sent is the one
+// that the last pressed button named, one press asks for one passkey, opens
+// one account and sends one tip at most, and a bar made ready answers its
+// press itself until it is let go, whatever opened and closed over it.
 // The orders are random and the same on every run.
 import { beforeEach, describe, expect, it } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
@@ -15,7 +17,7 @@ import {
   type NewcomerServices,
 } from '@/components/newcomer/services'
 
-const ORDERS = 60_000
+const ORDERS = 150_000
 const STEPS = 40
 
 const tipOf = (
@@ -59,6 +61,9 @@ function stage() {
     stopped: (error: unknown) => void
   } | null = null
   let sheet: { key: string; tip: TipIntent; body: object } | null = null
+  /** The wallet sheet's help with the same tip's passkey in it
+   * (components/read/sheets/PasskeyHere.tsx): not a sheet of the flow's. */
+  let help: { tip: TipIntent; body: object } | null = null
   let opened = 0
   /** The account being opened, until it is answered. */
   let account: {
@@ -118,10 +123,28 @@ function stage() {
     if (sheet) leaving.push(sheet.body)
     sheet = null
   }
+  // As the browser's Web Lock: this tab's own only once it has answered.
+  let place: Promise<void> | null = null
+  let placed = false
+  const lock = {
+    take: () => placed,
+    release() {},
+    prime() {
+      if (place) return place
+      const mine: Promise<void> = settle().then(() => {
+        if (place === mine) placed = true
+      })
+      return (place = mine)
+    },
+    drop() {
+      place = null
+      placed = false
+    },
+  }
   const flow: ReturnType<typeof createFlow> = createFlow({
     services,
     ui: { open, close, shown: () => sheet?.key ?? null },
-    lock: { take: () => true, release() {}, prime() {}, drop() {} },
+    lock,
     now: () => clock,
     activation: () => true,
     sessionUser: () => session,
@@ -154,6 +177,18 @@ function stage() {
       await settle()
     },
     sheet: () => sheet,
+    help: () => help,
+    openHelp(tip: TipIntent) {
+      help = { tip, body: {} }
+      flow.open(tip)
+      flow.sheetShown(help.body)
+    },
+    closeHelp() {
+      const { body } = help!
+      help = null
+      if (flow.get().name === 'prompting') flow.cancelPrompt()
+      flow.dismiss(body)
+    },
     takeDown: () => flow.dismiss(leaving.shift()!),
     leaving: () => leaving.length > 0,
     later(ms: number) {
@@ -262,7 +297,16 @@ describe('a first tip is the one the pressed button named', () => {
       tipOf(100, null, 'a2', 'Ana Silva'),
     ]
     const wrong: { what: string; order: string[] }[] = []
-    const seen = { sent: 0, late: 0, double: 0, elsewhere: 0, retried: 0 }
+    const seen = {
+      sent: 0,
+      late: 0,
+      double: 0,
+      elsewhere: 0,
+      retried: 0,
+      helped: 0,
+      afterHelp: 0,
+      afterSheet: 0,
+    }
     for (let seed = 1; seed <= ORDERS; seed++) {
       firstTipWriter.set({ phase: 'idle' })
       firstTipWriter.pressing(false)
@@ -283,6 +327,10 @@ describe('a first tip is the one the pressed button named', () => {
       let held = false
       /** Something happened since the passkey was asked for. */
       let late = false
+      /** The bar's press was made ready, and nothing let it go since. */
+      let ready = false
+      /** What last opened and closed over the bar since then. */
+      let over: 'help' | 'sheet' | null = null
       let counted = { ...s.count }
       const pressed = (named: string) => {
         press = { named, asks: 0, accounts: 0 }
@@ -303,24 +351,54 @@ describe('a first tip is the one the pressed button named', () => {
         if (tips > 1) fault('two tips from one press')
       })
       for (let step = 0; step < STEPS && !sentIds.size; step++) {
-        const act = Math.floor(random() * 16)
+        const act = Math.floor(random() * 19)
         const double = random() < 0.3
         const sheet = s.sheet()
+        const help = s.help()
         const up = s.up()
         const signedOut = s.session() === null
         if (!up) held = false
-        if (act === 0 && !held && !sheet) {
+        if (act === 0 && !held && !sheet && !help) {
           flow.disarm()
+          ready = false
           chosen = TIPS[Math.floor(random() * TIPS.length)]!
           order.push(`choose ${nameOf(chosen)}`)
         } else if (act === 1 && signedOut) {
-          flow.arm()
+          void flow.arm()
+          ready = true
+          over = null
           order.push('make ready')
-        } else if ((act === 2 || act === 3) && !sheet && signedOut) {
+        } else if ((act === 2 || act === 3) && !sheet && !help && signedOut) {
           // The bar's press, then its fall back to the sheet.
           const named = nameOf(chosen)
-          const tap = () => (chosen.passage ? flow.pressNow(chosen) : false)
+          // With no line, its passkey is asked for at the press.
+          if (!chosen.passage) {
+            await flow.arm()
+            ready = true
+            over = null
+          }
+          const tap = () => flow.pressNow(chosen)
+          // A line's challenge and its place are here a moment after it is
+          // chosen; a press with none waited for both.
+          if (ready && chosen.passage) {
+            await settle()
+            await settle()
+          }
+          const { name: before } = flow.get()
+          const opened = s.sheet() !== null
           const taken = tap()
+          if (
+            ready &&
+            !taken &&
+            !opened &&
+            !s.leaving() &&
+            (before === 'start' || before === 'preparing')
+          )
+            fault(`the sheet, for a bar that was ready (over it: ${over})`)
+          if (ready && taken && !up) {
+            if (over === 'help') seen.afterHelp++
+            if (over === 'sheet') seen.afterSheet++
+          }
           if (taken && !up) {
             pressed(named)
             held = true
@@ -355,12 +433,16 @@ describe('a first tip is the one the pressed button named', () => {
         } else if (act === 6 && sheet) {
           s.close()
           late = up
+          over = 'sheet'
           order.push('close the sheet')
         } else if (act === 7 && s.leaving()) {
           s.takeDown()
           order.push('the sheet is gone')
         } else if (act === 8) {
-          s.later(random() < 0.8 ? PASSKEY_HINT_MS : 240_000)
+          const long = random() >= 0.8
+          s.later(long ? 240_000 : PASSKEY_HINT_MS)
+          // Its challenge is older than the server keeps.
+          if (long) ready = false
           late = up
           order.push('wait')
         } else if (act === 9 && sheet && up) {
@@ -375,6 +457,7 @@ describe('a first tip is the one the pressed button named', () => {
           order.push(`Cancel, or Try again: ${states}`)
         } else if (act === 10) {
           flow.disarm()
+          ready = false
           order.push('let go')
         } else if ((act === 11 || act === 12) && up && step > 6) {
           if (late) seen.late++
@@ -386,6 +469,7 @@ describe('a first tip is the one the pressed button named', () => {
           seen.elsewhere++
           s.signInElsewhere()
           flow.disarm()
+          ready = false
           order.push('signed in in another tab')
         } else if (act === 14 && s.opening()) {
           const well = random() < 0.6
@@ -401,6 +485,28 @@ describe('a first tip is the one the pressed button named', () => {
             if (double) flow.retry()
             order.push(`Try again: ${states}`)
           }
+        } else if (
+          act === 16 &&
+          !sheet &&
+          !help &&
+          !held &&
+          signedOut &&
+          chosen.passage &&
+          firstTip.get().phase === 'idle'
+        ) {
+          seen.helped++
+          s.openHelp(chosen)
+          order.push(`open the wallet help: ${nameOf(chosen)}`)
+        } else if (act === 17 && help && flow.get().name === 'start') {
+          const states = nameOf(flow.shown(help.tip))
+          pressed(states)
+          flow.create()
+          order.push(`press the help: ${states}`)
+        } else if (act === 18 && help) {
+          s.closeHelp()
+          late = up
+          over = 'help'
+          order.push('close the wallet help')
         }
         if (random() < 0.7) await settle()
         // Signed in in another tab: a sheet that waits for a press closes.
@@ -411,6 +517,8 @@ describe('a first tip is the one the pressed button named', () => {
           ['start', 'other-tab', 'preparing', 'no-gift'].includes(view)
         )
           s.close()
+        // Its passkey is made: the help closes, and the bar has the tip.
+        if (s.help() && view === 'away') s.closeHelp()
         press.asks += s.count.passkeys - counted.passkeys
         press.accounts += s.count.accounts - counted.accounts
         counted = { ...s.count }

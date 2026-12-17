@@ -102,8 +102,8 @@ async function tapPesos(page: Page) {
   await page.touchscreen.tap(at.x, at.y)
 }
 
-/** The article signed out, with a line chosen and its press made ready. */
-async function cold(page: Page, run: string, query = '') {
+/** The article signed out, with nothing chosen. */
+async function signedOut(page: Page, run: string, query = '') {
   await page.route(/^https:\/\/www\.youtube-nocookie\.com\//, (route) =>
     route.abort()
   )
@@ -114,6 +114,12 @@ async function cold(page: Page, run: string, query = '') {
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
   await page.waitForLoadState('networkidle')
+  await expect(who(page)).toHaveText(WHOLE)
+}
+
+/** Then a line chosen, and its press made ready. */
+async function cold(page: Page, run: string, query = '') {
+  await signedOut(page, run, query)
   await tapPesos(page)
   await expect(who(page)).toHaveText(LINE)
   await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
@@ -165,6 +171,70 @@ test('a signed-out press on a line asks for the passkey inside the tap, and ends
   ).toBeVisible()
   expect((await passkey(page)).asked).toBe(1)
   await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+/** The challenges asked of the server, and whether the browser still counted
+ * the tap at each passkey asked for. */
+const asks = (page: Page) =>
+  page.evaluate(() => {
+    const { prepared, active } = (
+      window as unknown as {
+        passkey: { prepared: number; active: boolean[] }
+      }
+    ).passkey
+    return { prepared, active }
+  })
+
+test('a signed-out press with no line chosen asks for the passkey on that tap, and tips the article', async ({
+  page,
+}, info) => {
+  // As far as a phone's network may be from the server.
+  await signedOut(page, info.testId, '&prepareMs=600')
+  // Reading the page costs the server nothing.
+  await page.waitForTimeout(800)
+  expect(await asks(page)).toEqual({ prepared: 0, active: [] })
+  const height = (await bar(page).boundingBox())!.height
+  await tip(page).tap()
+  await expect(tip(page)).toHaveAttribute('aria-busy', 'true')
+  await expect.poll(() => asks(page)).toEqual({ prepared: 1, active: [true] })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect((await bar(page).boundingBox())!.height).toBe(height)
+  // The press is the article's: a line touched meanwhile does not take it.
+  await tapPesos(page)
+  await expect(who(page)).toHaveText(WHOLE)
+
+  // Closed: the bar says so, with the same button, good for another press.
+  await answer(page, 'cancelled')
+  await expect(who(page)).toHaveText(NOT_MADE)
+  await expect(tip(page)).not.toHaveAttribute('aria-busy')
+  await tip(page).tap()
+  await expect
+    .poll(() => asks(page))
+    .toEqual({ prepared: 1, active: [true, true] })
+  await answer(page, 'make')
+  await expect(receipt(page).getByRole('heading')).toHaveText(
+    'Sent $1 to Tomás Reyes',
+    { timeout: 15_000 }
+  )
+  const { accepted } = await sent(page, info.testId)
+  expect(accepted).toMatchObject([{ cents: 100 }])
+  expect(JSON.stringify(accepted)).not.toContain(PESOS)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('a press with no line whose challenge is late: the sheet takes it over', async ({
+  page,
+}, info) => {
+  await signedOut(page, info.testId, '&prepareMs=6000')
+  await tip(page).tap()
+  await expect(tip(page)).toHaveAttribute('aria-busy', 'true')
+  const sheet = page.getByRole('dialog')
+  await expect(sheet).toBeVisible({ timeout: 10_000 })
+  await expect(tip(page)).not.toHaveAttribute('aria-busy')
+  expect((await asks(page)).active).toEqual([])
+  // On the same challenge, with a tap of its own.
+  await sheet.getByRole('button', { name: 'Create a passkey and tip $1' }).tap()
+  await expect.poll(() => asks(page)).toEqual({ prepared: 1, active: [true] })
 })
 
 test('signed out, the bar is one line, one button at $1 and what a press agrees to', async ({
@@ -424,10 +494,8 @@ test('"Try again" after a press on something else sends the tip the sheet names'
 test('a line chosen while the article’s tip is under way: the bar says it was not sent, and nothing is, then or after a reload', async ({
   page,
 }, info) => {
-  await cold(page, info.testId)
-  await page.keyboard.press('Escape')
-  await expect(who(page)).toHaveText(WHOLE)
-  await page.waitForTimeout(600)
+  // Its challenge is late, so the press opens the sheet.
+  await signedOut(page, info.testId, '&prepareMs=6000')
   await tip(page).tap()
   const sheet = page.getByRole('dialog')
   await sheet.getByRole('button', { name: 'Create a passkey and tip $1' }).tap()
@@ -531,11 +599,8 @@ test('after a double tap and a closed passkey, the next tip is for what the bar 
   await page.keyboard.press('Escape')
   await expect(who(page)).toHaveText(WHOLE)
   await tip(page).tap()
-  const create = page.getByRole('dialog').getByRole('button', {
-    name: 'Create a passkey and tip $1',
-  })
-  await create.tap()
   await expect.poll(async () => (await passkey(page)).asked).toBe(2)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await answer(page, 'make')
   await expect(receipt(page).getByRole('heading')).toHaveText(
     'Sent $1 to Tomás Reyes',

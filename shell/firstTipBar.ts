@@ -107,7 +107,8 @@ export function warmFirstTip(): void {
 }
 
 /**
- * A signed-out reader chose a line and stayed on it: the flow asks for its
+ * A signed-out reader chose a line and stayed on it, or pressed with none
+ * chosen: the flow asks for its
  * offer and its passkey challenge now, with no sheet, so the press on the
  * bar is the system's passkey sheet (components/newcomer/flow.ts `arm`).
  * Answers with the flow's press and the way to let it go; null with the
@@ -120,8 +121,8 @@ export async function armFirstTip(): Promise<ArmedFirstTip | null> {
     import('@/components/newcomer/pageFlow'),
   ])
   const flow = page.pageFlow(await services.newcomerServices())
-  flow.arm()
   return {
+    ready: flow.arm(),
     press: (intent, options) =>
       intent.kind === 'tip' &&
       !firstTipUnderWay() &&
@@ -131,6 +132,8 @@ export async function armFirstTip(): Promise<ArmedFirstTip | null> {
 }
 
 export type ArmedFirstTip = {
+  /** The challenge is here, or there is none to wait for. */
+  ready: Promise<void>
   /** From the tap handler, directly. True: the passkey sheet is up, and
    * `done` runs when it ends, with how. False: the first-tip sheet
    * answers. */

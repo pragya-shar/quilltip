@@ -40,10 +40,13 @@ const opened = vi.hoisted(() => ({
   options: null as unknown,
 }))
 /** The line's press, made ready (null: not ready). */
-const arm = vi.hoisted(() => ({ ready: null as unknown }))
+const arm = vi.hoisted(() => ({ ready: null as unknown, asked: 0 }))
 vi.mock('@/shell/firstTipBar', () => ({
   warmFirstTip: () => {},
-  armFirstTip: async () => arm.ready,
+  armFirstTip: async () => {
+    arm.asked += 1
+    return arm.ready
+  },
   openFirstTip: (_intent: unknown, options: unknown) => {
     opened.calls += 1
     opened.options = options
@@ -470,14 +473,94 @@ describe('the tip bar with the first tip on', () => {
       expect(ready.disarm).toHaveBeenCalledTimes(2)
     })
 
-    it('a tip for the article, with no line, opens the sheet', async () => {
-      render({ passage: null })
-      await flush()
-      await wait()
-      act(() => link().click())
-      await flush()
-      expect(ready.press).not.toHaveBeenCalled()
-      expect(opened.calls).toBe(1)
+    describe('with no line chosen', () => {
+      let here: () => void = () => {}
+      let activation: { isActive: boolean }
+      beforeEach(() => {
+        arm.asked = 0
+        arm.ready = {
+          ...ready,
+          ready: new Promise<void>((done) => (here = done)),
+        }
+        activation = { isActive: true }
+        vi.stubGlobal(
+          'navigator',
+          Object.create(navigator, { userActivation: { value: activation } })
+        )
+      })
+      afterEach(() => void vi.unstubAllGlobals())
+      const press = async () => {
+        render({ passage: null })
+        await flush()
+        await wait()
+        act(() => link().click())
+        await flush()
+      }
+      const challenge = async () => {
+        await act(async () => here())
+        await flush()
+      }
+
+      it('asks the server for nothing until the press', async () => {
+        render({ passage: null })
+        await flush()
+        await wait()
+        expect(arm.asked).toBe(0)
+      })
+
+      it('the press waits for its challenge, then is the passkey for the article, with no sheet', async () => {
+        await press()
+        expect(arm.asked).toBe(1)
+        expect(link().getAttribute('aria-busy')).toBe('true')
+        expect(locks.at(-1)).toBe(true)
+        expect(ready.press).not.toHaveBeenCalled()
+        // Again meanwhile: the same press.
+        act(() => link().click())
+        await challenge()
+        expect(arm.asked).toBe(1)
+        expect(ready.press).toHaveBeenCalledTimes(1)
+        expect(ready.press.mock.calls[0]![0]).toMatchObject({
+          kind: 'tip',
+          amount: { cents: 100, short: '$1' },
+          passage: null,
+        })
+        expect(opened.calls).toBe(0)
+      })
+
+      it('its passkey closed: the bar says so, and nothing stays asked for', async () => {
+        await press()
+        await challenge()
+        act(() => end('cancelled'))
+        await flush()
+        expect(host.querySelector('.qt-read__who')!.textContent).toBe(
+          'No account was made. Nothing was sent.'
+        )
+        expect(link().hasAttribute('aria-busy')).toBe(false)
+        expect(ready.disarm).toHaveBeenCalledTimes(1)
+        expect(opened.calls).toBe(0)
+      })
+
+      it.each<[string, () => unknown]>([
+        ['the challenge is late', () => vi.advanceTimersByTimeAsync(4_000)],
+        [
+          'the browser no longer counts the tap',
+          () => ((activation.isActive = false), here()),
+        ],
+        [
+          'the press is refused',
+          () => (ready.press.mockReturnValue(false), here()),
+        ],
+      ])('%s: the sheet answers, once', async (_name, when) => {
+        await press()
+        await act(async () => void (await when()))
+        await flush()
+        expect(opened.calls).toBe(1)
+        expect(link().hasAttribute('aria-busy')).toBe(false)
+        expect(ready.disarm).toHaveBeenCalledTimes(1)
+        await challenge()
+        expect(ready.press.mock.calls.length).toBeLessThanOrEqual(1)
+        expect(opened.calls).toBe(1)
+      })
     })
   })
 
