@@ -396,9 +396,12 @@ jobs:
   # Linux, WebKit does not resolve the bold faces' local() names and Chromium
   # wrapped two blocks differently, so the result there says little about the
   # browsers readers use (docs/performance/page-load.md).
+  # The Intel image: jobs for the arm64 macOS image were often never given a
+  # runner (cancelled after 15 minutes with no step run). Same macOS version
+  # and system fonts.
   font-fallbacks:
     name: Font Fallbacks (${{ matrix.engine }})
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 30
     permissions:
       contents: read
@@ -798,7 +801,7 @@ jobs:
   # checks that fallback; WebKit on macOS has WebAuthn, as Safari does.
   e2e-auth-webkit:
     name: Playwright (local auth, WebKit passkeys)
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 30
     permissions:
       contents: read
