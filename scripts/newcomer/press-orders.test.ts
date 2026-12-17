@@ -408,6 +408,7 @@ function stage() {
     },
     takeDown: () => flow.dismiss(leaving.shift()!),
     leaving: () => leaving.length > 0,
+    now: () => clock,
     later(ms: number) {
       clock += ms
       const due = timers.filter((timer) => timer.at <= clock)
@@ -513,6 +514,8 @@ describe('a first tip is the one the pressed button named', () => {
   })
 
   it(`in ${ORDERS} orders`, async () => {
+    const unheard = vi.fn()
+    process.on('unhandledRejection', unheard)
     // The page's own timers are the order's clock.
     const realTimers = { set: setTimeout, clear: clearTimeout }
     const ends = new Map<number, () => void>()
@@ -610,7 +613,14 @@ describe('a first tip is the one the pressed button named', () => {
           : null
       }
       /** The bar's press that waits for its passkey. */
-      let waiting: { named: string; since: number } | null = null
+      let waiting: {
+        named: string
+        since: number
+        /** Until when its passkey is still for this tap; 0 once something
+         * else is in its way. */
+        until: number
+        failed: number
+      } | null = null
       s.onPrompt(() => {
         if (!waiting) return
         pressed(waiting.named)
@@ -716,7 +726,12 @@ describe('a first tip is the one the pressed button named', () => {
               (view === 'refused' && refusal))
           if (!held) {
             asking = false
-            waiting = { named, since: step }
+            waiting = {
+              named,
+              since: step,
+              until: clear ? s.now() + HELD_PRESS_MS : 0,
+              failed,
+            }
           }
           order.push(`press the bar${double ? ' twice' : ''}: ${named}`)
           if (!tap()) fault('the bar did not take its press')
@@ -903,6 +918,13 @@ describe('a first tip is the one the pressed button named', () => {
         // A press that waited too long: our sheet, or the passkey in time.
         if (waiting && asking !== true) {
           if (waiting.since !== step) seen.tooLate++
+          if (
+            s.now() < waiting.until &&
+            s.count.failed === waiting.failed &&
+            !s.stored() &&
+            s.session() === null
+          )
+            fault('our sheet, for a press whose passkey came in time')
           if (!s.sheet() && silent(toasts))
             fault('a press that waited ended in nothing')
           waiting = null
@@ -966,6 +988,9 @@ describe('a first tip is the one the pressed button named', () => {
     }
     vi.stubGlobal('setTimeout', realTimers.set)
     vi.stubGlobal('clearTimeout', realTimers.clear)
+    await new Promise((done) => setTimeout(done, 0))
+    process.off('unhandledRejection', unheard)
+    expect(unheard).not.toHaveBeenCalled()
     expect(wrong.slice(0, 3)).toEqual([])
     // Each kind of order came often enough to mean something.
     expect(seen.sent).toBeGreaterThan(ORDERS / 20)

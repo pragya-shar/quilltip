@@ -555,6 +555,16 @@ describe('what wants a press ready', () => {
     }
   })
 
+  it('a press after a long sleep, with the line still chosen: a new challenge, then the passkey', async () => {
+    const s = await armed()
+    // The timer that gives an old one back slept too.
+    s.later(PREPARED_MAX_MS + 1)
+    expect(s.flow.pressNow(ONE)).toBe(false)
+    await s.flow.arm({})
+    expect(s.services.prepare).toHaveBeenCalledTimes(2)
+    expect(s.flow.pressNow(ONE)).toBe(true)
+  })
+
   it('nothing, once a closed sheet’s passkey ends: the one place goes back', async () => {
     const s = setup()
     const body = {}
