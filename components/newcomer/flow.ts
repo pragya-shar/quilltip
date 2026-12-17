@@ -1663,9 +1663,7 @@ export function createFlow(deps: Deps) {
             // is offered. The same tip goes on as the signed-in reader's,
             // with its own press.
             startSignedIn(true)
-            // Gone again by the time the answer came (a sign-out in another
-            // tab): the passkey start, for a press of its own.
-            showStart(sessionLeft() ? null : 'signed-in')
+            showStart('signed-in')
             return
           }
           if (kind === 'network-full') {

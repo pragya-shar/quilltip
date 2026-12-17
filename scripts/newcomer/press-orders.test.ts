@@ -311,6 +311,9 @@ describe('a first tip is the one the pressed button named', () => {
       rejected: 0,
       refused: 0,
     }
+    /** Presses on a start whose session left before the page showed it
+     * (a closed sheet, or a refusal answered after the sign-out): rare. */
+    let leftPresses = 0
     for (let seed = 1; seed <= ORDERS; seed++) {
       firstTipWriter.set({ phase: 'idle' })
       firstTipWriter.pressing(false)
@@ -352,6 +355,8 @@ describe('a first tip is the one the pressed button named', () => {
       })
       for (let step = 0; step < STEPS && !sentIds.size; step++) {
         const act = Math.floor(random() * 19)
+        /** This step presses a start whose session has left. */
+        let leftStart = false
         const double = random() < 0.3
         const sheet = s.sheet()
         const up = s.up()
@@ -385,6 +390,12 @@ describe('a first tip is the one the pressed button named', () => {
         } else if (act === 4 && sheet) {
           const states = nameOf(flow.shown(sheet.tip))
           const view = flow.get()
+          leftStart =
+            !s.stored() &&
+            view.name === 'start' &&
+            flow.signedInStart() &&
+            !s.opening()
+          if (leftStart) leftPresses++
           if (
             view.name === 'start' ||
             (view.name === 'preparing' && !view.held)
@@ -454,6 +465,9 @@ describe('a first tip is the one the pressed button named', () => {
           seen.left++
           s.signOutElsewhere()
           order.push('signed out in another tab')
+          // A start its refusal made, shown now, is gone at once.
+          if (s.sheet() && flow.get().name === 'start' && flow.signedInStart())
+            fault('the signed-in start outlived its session')
         } else if (act === 18 && !s.rejected()) {
           seen.rejected++
           s.storeRejected()
@@ -490,16 +504,14 @@ describe('a first tip is the one the pressed button named', () => {
         // until the session leaves.
         if (s.refusals() > 1)
           fault('a passkey asked for again over a stored session')
-        // The session left: a start its refusal made is gone from the
-        // sheet that shows it (a closed one resets at its next opening).
-        if (
-          !s.stored() &&
-          s.sheet() &&
-          flow.get().name === 'start' &&
-          flow.signedInStart() &&
-          !s.opening()
-        )
-          fault('the signed-in start outlived its session')
+        // The session left: a press on a start its refusal made sends
+        // nothing, and the passkey start is back.
+        if (leftStart) {
+          if (flow.signedInStart())
+            fault('the signed-in start outlived its session')
+          if (sentIds.size)
+            fault('a tip sent by a press after the session left')
+        }
         if (press.accounts > 1) fault('two accounts from one press')
       }
       stopSend()
@@ -509,5 +521,6 @@ describe('a first tip is the one the pressed button named', () => {
     // Each kind of order came often enough to mean something.
     expect(seen.sent).toBeGreaterThan(ORDERS / 20)
     for (const times of Object.values(seen)) expect(times).toBeGreaterThan(500)
+    expect(leftPresses).toBeGreaterThan(20)
   }, 120_000)
 })
