@@ -65,6 +65,8 @@ import { api, internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
+import { createRpcClient, withinMs, type RpcFetch } from './lib/chain/rpc'
+import { rolesOf, trimEvent } from './chain/indexer'
 import {
   DEPLOY_SEND_WAIT_MS,
   DEPLOY_WAIT_CHECKS,
@@ -743,6 +745,73 @@ async function waitForIndex(ctx: ActionCtx, ledger: number): Promise<boolean> {
   }
 }
 
+/** At most this many events in the one read of a grant's ledger. */
+const OWN_EVENTS_LIMIT = 200
+
+/**
+ * A first grant's own events, read for its ledger as soon as it is
+ * confirmed, and stored at once (`indexer.ingestOwnTransaction`): the next
+ * tip then waits for no run of the indexer. True when the index has seen
+ * the grant (`indexedAt`) and every event of it was applied. False on
+ * anything else, and never throws: the caller waits for the index as
+ * before (`waitForIndex`).
+ */
+async function indexOwnGrant(
+  ctx: ActionCtx,
+  grantId: Id<'practiceGrants'>,
+  txHash: string,
+  ledger: number
+): Promise<boolean> {
+  try {
+    const chain = readChainEnv()
+    const read = createRpcClient({
+      url: chain.rpcUrl,
+      fetch: ((...a: Parameters<RpcFetch>) =>
+        fetch(...(a as Parameters<typeof fetch>))) as unknown as RpcFetch,
+      timeoutMs: ASK_RPC_TIMEOUT_MS,
+    })
+    const page = await withinMs(
+      read.getEvents({
+        startLedger: ledger,
+        filters: [
+          {
+            type: 'contract',
+            contractIds: Object.values(rolesOf(chain)) as string[],
+          },
+        ],
+        pagination: { limit: OWN_EVENTS_LIMIT },
+      }),
+      ASK_RPC_TIMEOUT_MS,
+      'getEvents'
+    )
+    // A full page that ends inside the grant's ledger may leave some of
+    // the grant's events out.
+    const last = page.events[page.events.length - 1]
+    if (page.events.length >= OWN_EVENTS_LIMIT && last?.ledger === ledger) {
+      return false
+    }
+    const events = page.events
+      .filter((e) => e.txHash === txHash && e.ledger === ledger)
+      .map(trimEvent)
+    if (events.length === 0) return false
+    const stored = await ctx.runMutation(
+      internal.chain.indexer.ingestOwnTransaction,
+      { txHash, events }
+    )
+    if (
+      !stored ||
+      stored.byResult.error ||
+      stored.byResult.orphan ||
+      stored.byResult.pending
+    ) {
+      return false
+    }
+    return await ctx.runQuery(internal.practiceStore.grantSeen, { grantId })
+  } catch {
+    return false
+  }
+}
+
 /** One send's own progress: whether it signed, and the hash it signed. */
 type SendState = { signed: boolean; hash?: string }
 
@@ -1018,20 +1087,45 @@ async function grantSteps(
       }
       throw error
     }
-    stop.abort()
-    await deploying
     // Sent beside the deploy: until the deploy is recorded no tip can be
     // accepted from the account, so the answer is the one the same browser
     // gets when it asks again (`deviceReplay`).
-    const now = device
-      ? await ctx.runQuery(internal.practiceStore.deviceReplay, {
-          userId,
-          devicePublicKey: device,
-          kind: g.kind,
-          day: new Date().toISOString().slice(0, 10),
-          passphrase: chain.passphrase,
-        })
-      : null
+    const replayNow = () =>
+      device
+        ? ctx.runQuery(internal.practiceStore.deviceReplay, {
+            userId,
+            devicePublicKey: device,
+            kind: g.kind,
+            day: new Date().toISOString().slice(0, 10),
+            passphrase: chain.passphrase,
+          })
+        : Promise.resolve(null)
+    // The gift's record and index come at once now, and the deploy beside
+    // it, in the same ledger, is often recorded a moment later. While a
+    // deploy of this address is sent and can still land, its record is
+    // waited for, at most `DEPLOY_RECORD_WAIT_MS`; the run here goes on
+    // reading its result meanwhile. A deploy that cannot land soon is not
+    // waited for: the reader's next ask answers.
+    const recordBy = Date.now() + DEPLOY_RECORD_WAIT_MS
+    let deployEnded = false
+    void deploying.then(() => {
+      deployEnded = true
+    })
+    let now = await replayNow()
+    while (
+      now?.account === 'opening' &&
+      Date.now() < recordBy &&
+      (await deployLanding(ctx, reader))
+    ) {
+      const step = new Promise((resolve) =>
+        setTimeout(resolve, DEPLOY_RECORD_POLL_MS)
+      )
+      await (deployEnded ? step : Promise.race([deploying, step]))
+      now = await replayNow()
+    }
+    stop.abort()
+    await deploying
+    if (now?.account === 'opening') now = await replayNow()
     if (now?.account === 'fee' || now?.account === 'failed') {
       throw new ConvexError(ACCOUNT_REFUSALS[now.account])
     }
@@ -1041,6 +1135,24 @@ async function grantSteps(
     return sent
   }
   return sendGrant(ctx, cfg, reservation, state)
+}
+
+/** How long a first grant's answer waits for the deploy beside it to be
+ * recorded, once the gift is recorded (`grantSteps`). */
+const DEPLOY_RECORD_WAIT_MS = 1_500
+/** Between two reads of that record. */
+const DEPLOY_RECORD_POLL_MS = 150
+
+/** A deploy of this address is sent and inside its time bound: it can
+ * still land, and its record can still come soon. */
+async function deployLanding(ctx: ActionCtx, reader: string) {
+  const ours = await ctx.runQuery(internal.passkeyAccountStore.ourDeploys, {
+    contractId: reader,
+  })
+  return ours.some(
+    (d) =>
+      d.status === 'sent' && d.maxTime !== null && d.maxTime * 1000 > Date.now()
+  )
 }
 
 /**
@@ -1402,9 +1514,14 @@ async function sendGrant(
       now: Date.now(),
     })
     stage('grant_recorded')
-    // The next tip needs the index to have applied the grant: wait for it
-    // here, so the first press after the grant is not refused.
-    const ready = await waitForIndex(ctx, result.ledger)
+    // The next tip needs the index to have applied the grant: a first
+    // grant's own events are stored at once; otherwise, or when that
+    // fails, wait for the index here, so the first press after the grant
+    // is not refused.
+    const ready =
+      (g.kind === 'session' &&
+        (await indexOwnGrant(ctx, grantId, result.hash, result.ledger))) ||
+      (await waitForIndex(ctx, result.ledger))
     if (ready) stage('grant_indexed')
     if (!ready) {
       await ctx.scheduler.runAfter(0, internal.chain.indexer.pollEvents, {})
