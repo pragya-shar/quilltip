@@ -514,9 +514,7 @@ describe('the grant, when its answer is late', () => {
       await vi.advanceTimersByTimeAsync(1_000)
       expect(answered()).toBeNull()
       c.setSession({
-        devices: [
-          { keyId: 0, publicKey: KEY, granted: true, revoked: false },
-        ],
+        devices: [{ keyId: 0, publicKey: KEY, granted: true, revoked: false }],
         practice: { grantWaiting: false },
       })
       await vi.advanceTimersByTimeAsync(0)
