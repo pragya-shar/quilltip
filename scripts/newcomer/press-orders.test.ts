@@ -111,7 +111,9 @@ function stage() {
     // prompt, and one stored during the prompt is refused at the finish.
     createPasskey: () =>
       stored
-        ? (refusals++, refused++, Promise.reject(new NewcomerError('signed-in')))
+        ? (refusals++,
+          refused++,
+          Promise.reject(new NewcomerError('signed-in')))
         : new Promise<CreatedPasskey>((made, stopped) => {
             count.passkeys++
             prompt = { made, stopped }
