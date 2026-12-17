@@ -241,7 +241,9 @@ vi.mock('../../convex/chain/indexer', async (importOriginal) => {
       handler: async (ctx, args) => {
         ownIngest.calls.push(args)
         if (ownIngest.answer === 'stopped') return null
-        if (ownIngest.answer === 'done') {
+        // The grant's handler marks it seen before it finds the account
+        // (`checkGrant`): an orphan leaves the grant seen too.
+        if (ownIngest.answer !== 'stopped') {
           for (const g of await ctx.db.query('practiceGrants').collect()) {
             if (g.txHash === args.txHash)
               await ctx.db.patch(g._id, { indexedAt: Date.now() })
@@ -2958,6 +2960,29 @@ describe("the Tab's grant refusals as the server's own", () => {
     const sent = node.calls.filter((c) => c.name === 'grant_gift').at(-1)!
     const key = scValToNative(sent.args[3] as xdr.ScVal)
     expect(key[0]).toBe('New')
+  })
+
+  it('a daily grant reads no events of its own: it waits for the index, as before', async () => {
+    const s = await setup()
+    await liveKey(s)
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        asked.push(JSON.parse(init.body).method)
+        throw new Error('no network in tests')
+      })
+    )
+    const sent = node.sent.length
+    const g = await outcome(
+      s.as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
+    )
+    expect(g.code).toBe('ALLOWED')
+    expect(node.sent.length).toBe(sent + 1)
+    expect(asked).not.toContain('getEvents')
   })
 
   it('a new key refused at the key cap is not a raise: no second fallback, a settings answer', async () => {
