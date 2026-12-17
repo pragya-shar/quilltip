@@ -458,6 +458,128 @@ describe('a press on the bar after something opened over it', () => {
   )
 })
 
+// A prompt uses its challenge, and the next one is asked for as it ends.
+describe('a press soon after a closed passkey', () => {
+  /** A closed passkey whose next challenge is still on its way. */
+  const closed = async () => {
+    let next: Promise<unknown> | null = null
+    let arrive = () => {}
+    let fail = (_error: unknown) => {}
+    const s = await armed({}, { nextChallenge: () => next })
+    s.flow.pressNow(ONE)
+    next = new Promise<void>((here, not) => {
+      arrive = () => ((next = null), here())
+      fail = (error) => ((next = null), not(error))
+    })
+    s.passkey().stopped(new NewcomerError('cancelled'))
+    await tick()
+    return { ...s, arrive: () => arrive(), fail: (e: unknown) => fail(e) }
+  }
+
+  it('is ready only once the next challenge is here', async () => {
+    const s = await closed()
+    expect(s.flow.pressNow(ONE)).toBe(false)
+    let ready = false
+    void s.flow.arm('the press').then(() => (ready = true))
+    await tick()
+    expect(ready).toBe(false)
+    s.arrive()
+    await tick()
+    expect(ready).toBe(true)
+    expect(s.flow.pressNow(ONE)).toBe(true)
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(2)
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('in the sheet, is held for it, then asks for the passkey', async () => {
+    const s = await closed()
+    s.open()
+    s.flow.open(ONE)
+    s.flow.create()
+    expect(s.flow.get()).toEqual({ name: 'preparing', held: true })
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+    s.arrive()
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'prompting' })
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(2)
+  })
+
+  it('whose next challenge does not come: the sheet says why, and the next press asks again', async () => {
+    const s = await closed()
+    s.open()
+    s.flow.open(ONE)
+    s.flow.create()
+    s.fail(new NewcomerError('network'))
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: 'offline' })
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+    s.flow.create()
+    await tick()
+    expect(s.services.prepare).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('what wants a press ready', () => {
+  it('a line let go takes away no press that waits', async () => {
+    const s = setup()
+    const press = {}
+    s.flow.arm()
+    s.flow.arm(press)
+    s.flow.disarm()
+    await tick()
+    expect(s.flow.pressNow(ONE)).toBe(true)
+    s.passkey().stopped(new NewcomerError('cancelled'))
+    await tick()
+    s.lock.drop.mockClear()
+    s.flow.disarm(press)
+    expect(s.lock.drop).toHaveBeenCalled()
+    expect(s.flow.pressNow(ONE)).toBe(false)
+  })
+
+  it('a second one asked for while the challenge fails: each is told, and nothing is thrown', async () => {
+    const thrown = vi.fn()
+    process.on('unhandledRejection', thrown)
+    try {
+      const prepare = vi.fn(async () => {
+        await tick()
+        throw new NewcomerError('network')
+      })
+      const s = setup({}, { prepare })
+      const told = [s.flow.arm(), s.flow.arm({})]
+      await Promise.all(told)
+      await tick()
+      expect(prepare).toHaveBeenCalledTimes(1)
+      expect(thrown).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', thrown)
+    }
+  })
+
+  it('a press after a long sleep, with the line still chosen: a new challenge, then the passkey', async () => {
+    const s = await armed()
+    // The timer that gives an old one back slept too.
+    s.later(PREPARED_MAX_MS + 1)
+    expect(s.flow.pressNow(ONE)).toBe(false)
+    await s.flow.arm({})
+    expect(s.services.prepare).toHaveBeenCalledTimes(2)
+    expect(s.flow.pressNow(ONE)).toBe(true)
+  })
+
+  it('nothing, once a closed sheet’s passkey ends: the one place goes back', async () => {
+    const s = setup()
+    const body = {}
+    s.flow.open(ONE)
+    s.flow.sheetShown(body)
+    await tick()
+    s.flow.create()
+    s.flow.dismiss(body)
+    s.lock.drop.mockClear()
+    s.passkey().stopped(new NewcomerError('cancelled'))
+    await tick()
+    expect(s.lock.drop).toHaveBeenCalled()
+  })
+})
+
 describe('what it costs the server', () => {
   it('one challenge for a chosen line, and none again on its own', async () => {
     const s = await armed()

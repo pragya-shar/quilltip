@@ -4,7 +4,7 @@ import dynamic from 'next/dynamic'
 import type { SignInIntent } from '@/lib/auth/intent'
 import type { FirstTipState } from '@/shell/firstTipState'
 import { servicesInstalled } from '@/components/newcomer/services'
-import { firstTip } from '@/shell/firstTip'
+import { firstTip, firstTipUnderWay } from '@/shell/firstTip'
 import { paymentsStore } from '@/lib/payments/store'
 import { withCrossTabLock } from '@/lib/browser/crossTabLock'
 import { FLOW_LIMIT_MS, HELD_PRESS_MS } from '@/components/newcomer/flowLimit'
@@ -143,9 +143,11 @@ let underWay: Ready | null = null
  * The press on the bar, from its tap: the system's passkey sheet at once,
  * with none of ours first (`FirstTipBar.now`). False: not ready.
  *
- * On a chosen line its challenge is here already (`keepReady`). With no line
- * it is asked for at the press, not as the page opens: the server gives a
- * network a small number of them, and most readers of an article never press.
+ * On a chosen line its challenge is mostly here already (`keepReady`). With
+ * no line it is asked for at the press, not as the page opens: the server
+ * gives a network a small number of them, and most readers of an article
+ * never press. A press that is not ready (that first challenge, or the next
+ * one after a closed passkey, is on its way) waits for it.
  */
 export function pressReady(
   ready: Ready,
@@ -163,7 +165,9 @@ export function pressReady(
     underWay.current?.press(tip, { done: () => {} })
     return true
   }
-  const mine: Ready = passage ? ready : { current: null }
+  const mine: Ready = { current: ready.current }
+  /** The press made ready for this tap only, let go once it has ended. */
+  let own: ArmedFirstTip | null = null
   let release = () => {}
   const done = (end: PressEnd) => {
     underWay = null
@@ -178,41 +182,49 @@ export function pressReady(
           : false
     )
     if (end && end !== 'made') wordsInView()
-    // With no line nothing keeps this press ready: once it has ended, this
-    // browser's one place goes back, and the challenge stays.
-    if (!passage) void Promise.resolve().then(() => mine.current?.disarm())
+    // Nothing else keeps it ready: this browser's one place goes back, and
+    // the challenge stays. Once the flow has its press back (it ends first).
+    void Promise.resolve().then(() => own?.disarm())
   }
-  const press = () =>
-    !!mine.current?.press(tip, {
-      articleTitle: asked.article.title,
-      ...(passage?.anchor ? { anchor: passage.anchor } : {}),
-      done,
-    })
-  if (passage && !press()) return false
+  const details = {
+    articleTitle: asked.article.title,
+    ...(passage?.anchor ? { anchor: passage.anchor } : {}),
+  }
+  const press = () => !!mine.current?.press(tip, { ...details, done })
+  const now = press()
   underWay = mine
   pressedOn(passage)
   release = hold()
   setAsking(true)
-  if (!passage)
-    void challengeAtPress(mine).then((here) => {
-      if (here && press()) return
+  if (!now)
+    void challengeAtPress().then((here) => {
+      mine.current = own = here.armed
+      if (here.inTap && press()) return
       done(null)
-      // Signed in meanwhile (another tab), or on another page: the press was
-      // for what is no longer here.
-      if (here === null) return
-      if (!openFirstTip(tip, { articleTitle: asked.article.title })) toSignIn()
+      // Another page by now: the press was for what is no longer here.
+      if (here.left) return
+      // Signed in meanwhile (another tab), and the page has read it: the bar
+      // is that reader's now, and its button is theirs to press.
+      if (paymentsStore.get().auth === 'signed-in' && !firstTipUnderWay())
+        showToast({ title: words.signedIn })
+      else if (!openFirstTip(tip, details)) toSignIn()
     })
   return true
 }
 
 /**
  * A press waits for its challenge, as long as the browser still counts the
- * tap (a passkey is asked for only inside one). True: it is here. False: the
- * sheet says the rest, and its own tap goes on. Null: nobody here to ask.
+ * tap (a passkey is asked for only inside one). `inTap`: it came in time;
+ * else the sheet says the rest, and its own tap goes on. `left`: the page is
+ * another one by now.
  */
-async function challengeAtPress(mine: Ready): Promise<boolean | null> {
+async function challengeAtPress(): Promise<{
+  armed: ArmedFirstTip | null
+  inTap: boolean
+  left: boolean
+}> {
   const page = location.pathname
-  const asked: Ready = { current: null }
+  let mine: ArmedFirstTip | null = null
   let over = false
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<false>((end) => {
@@ -221,21 +233,23 @@ async function challengeAtPress(mine: Ready): Promise<boolean | null> {
   const here = armFirstTip().then(async (armed) => {
     // The sheet has this press already.
     if (over) return (armed?.disarm(), false)
-    asked.current = armed
+    mine = armed
     await armed?.ready
     return true
   })
   const inTime = await Promise.race([here, late]).catch(() => false)
   clearTimeout(timer)
   over = true
-  paymentsStore.readSession()
-  const gone = paymentsStore.get().session || location.pathname !== page
-  if (!gone && inTime && (navigator.userActivation?.isActive ?? true)) {
-    mine.current = asked.current
-    return true
+  const left = location.pathname !== page
+  return {
+    armed: mine,
+    left,
+    inTap:
+      !left &&
+      inTime &&
+      paymentsStore.get().auth !== 'signed-in' &&
+      (navigator.userActivation?.isActive ?? true),
   }
-  asked.current?.disarm()
-  return gone ? null : false
 }
 
 /** The press its code has come for (`FirstTipBar.open`): the first-tip sheet,

@@ -203,4 +203,14 @@ describe('the sheet at its edges', () => {
     expect(before).toBe('account-failed')
     expect(during.view).toBe('prompting')
   })
+
+  it('a session signed out in another tab: the page’s flow hears it, until it is let go', () => {
+    const flow = pageFlow(services)
+    const heard = vi.spyOn(flow, 'sessionChanged')
+    window.dispatchEvent(new StorageEvent('storage', { key: null }))
+    expect(heard).toHaveBeenCalledTimes(1)
+    resetPageFlow()
+    window.dispatchEvent(new StorageEvent('storage', { key: null }))
+    expect(heard).toHaveBeenCalledTimes(1)
+  })
 })

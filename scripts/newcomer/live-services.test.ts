@@ -23,6 +23,7 @@ const flows: {
   deps: { credentialId?: string }
   run: ReturnType<typeof vi.fn>
   prepare: ReturnType<typeof vi.fn>
+  hasFresh: ReturnType<typeof vi.fn>
   dispose: ReturnType<typeof vi.fn>
   lostCredential: ReturnType<typeof vi.fn>
   lostPasskey: ReturnType<typeof vi.fn>
@@ -37,6 +38,7 @@ vi.mock('@/lib/passkey/flow', () => ({
       deps,
       run: vi.fn(),
       prepare: vi.fn(async () => ({ challengeId: 'c', expiresAt: 0 })),
+      hasFresh: vi.fn(() => true),
       dispose: vi.fn(),
       lostCredential: vi.fn(() => null),
       lostPasskey: vi.fn(() => null),
@@ -903,6 +905,40 @@ describe('the start, after a sheet closed', () => {
     }
     vi.unstubAllGlobals()
     expect(kinds).toEqual(['failed', 'network'])
+  })
+})
+
+describe('the challenge after a prompt used its own', () => {
+  const started = async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const { create } = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.prepare.mockClear()
+    return { register, next: () => live.nextChallenge!(create!) }
+  }
+
+  it('here already: nothing to wait for, and nothing asked', async () => {
+    const { register, next } = await started()
+    expect(next()).toBeNull()
+    expect(register.prepare).not.toHaveBeenCalled()
+  })
+
+  it('on its way: waits for the passkey flow’s own', async () => {
+    const { register, next } = await started()
+    register.hasFresh.mockReturnValueOnce(false)
+    await expect(next()).resolves.toBeUndefined()
+    expect(register.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('refused, or past its use on arrival: says why, and never waits for ever', async () => {
+    const { register, next } = await started()
+    register.hasFresh.mockReturnValue(false)
+    await expect(next()).rejects.toMatchObject({ kind: 'failed' })
+    register.prepare.mockRejectedValueOnce(refusal('PAGE_RETIRED'))
+    await expect(next()).rejects.toMatchObject({ kind: 'page-retired' })
   })
 })
 
