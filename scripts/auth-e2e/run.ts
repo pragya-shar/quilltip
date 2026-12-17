@@ -69,6 +69,10 @@ const LOCAL_BACKEND_SHA256: Record<string, { zip: string; binary: string }> = {
     zip: '32530173dcd215b16e296a09f07e17e71f41f3b261136c8469fcb76af6445119',
     binary: 'c20e92b96ec806211410938c58d9321251d784984eb2a9c62e527a322b955d92',
   },
+  'x86_64-apple-darwin': {
+    zip: '7e6342aa9fba2d633fbc1f08c282d7b2adaf6dade20683b76292adba65b0c7b5',
+    binary: 'c29b57d9d8b2c15f474c35af77bb0c5ba7da306ac9249b7d74fcb53b0f63a03d',
+  },
   'x86_64-unknown-linux-gnu': {
     zip: 'a7bf39daa91535b93a4c59943bcf5c963c3852b021f02be132145500904b5f1d',
     binary: '3ed17a59853cf744f50c3b962c5fa15ed0813b6c354c9ba82ba2f7d55fa1cd5f',
@@ -232,9 +236,11 @@ export async function ensurePinnedLocalBackend(): Promise<void> {
   const target =
     process.platform === 'darwin' && process.arch === 'arm64'
       ? 'aarch64-apple-darwin'
-      : process.platform === 'linux' && process.arch === 'x64'
-        ? 'x86_64-unknown-linux-gnu'
-        : null
+      : process.platform === 'darwin' && process.arch === 'x64'
+        ? 'x86_64-apple-darwin'
+        : process.platform === 'linux' && process.arch === 'x64'
+          ? 'x86_64-unknown-linux-gnu'
+          : null
   const expected = target ? LOCAL_BACKEND_SHA256[target] : undefined
   if (!target || !expected) {
     fail(
