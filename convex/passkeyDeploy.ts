@@ -288,7 +288,13 @@ export async function deployAccount(
         : {}),
     }
   )
-  if (!target) return
+  if (!target) {
+    // The scheduled first run found the attempt taken (by the first grant's
+    // ask, which starts it at once), or the row gone or linked to a wallet.
+    // Its time shows when that run began, its cold start included.
+    if (opts.firstOnly) noteStage('deploy_claim_lost')
+    return
+  }
   noteStage('deploy_start')
   let outcome: DeployOutcome
   let code: AccountCode | null = null

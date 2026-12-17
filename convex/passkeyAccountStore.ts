@@ -288,27 +288,6 @@ export const waitingTarget = internalQuery({
 })
 
 /**
- * The user's passkey row whose account is `contractId` and whose first
- * deploy is not claimed yet (internal), or null.
- */
-export const firstDeployRow = internalQuery({
-  args: { userId: v.id('users'), contractId: v.string() },
-  handler: async (ctx, args) => {
-    const rows = await ctx.db
-      .query('passkeyCredentials')
-      .withIndex('by_user', (q) => q.eq('userId', args.userId))
-      .take(10)
-    const row = rows.find(
-      (r) =>
-        r.account?.contractId === args.contractId &&
-        r.account.stage === 'pending' &&
-        r.account.attempts === 0
-    )
-    return row?._id ?? null
-  },
-})
-
-/**
  * Restarts attempts that died while `deploying` (cron). A row whose attempts
  * reached `MAX_DEPLOY_ATTEMPTS` is not restarted: it ends `failed`
  * (`DEPLOY_STUCK`) and waits for the person's retry.

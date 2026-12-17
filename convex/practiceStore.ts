@@ -1334,6 +1334,68 @@ export const deviceReplay = internalQuery({
 })
 
 /**
+ * The account row whose first deploy a first grant's ask starts at once,
+ * before its reservation (internal), or null. Only for an ask `reserve`
+ * would take on who asks: the user's own passkey account, not deployed, no
+ * deploy attempted yet (the deploy its scheduled run sends anyway), made
+ * minutes ago, asked from a session that account's passkey made
+ * (`passkeySessionCredential`), and no first grant asked before (a replay,
+ * or one `reserve` answers without a new grant). The deploy's claim still
+ * takes the first attempt only (`passkeyAccountStore.claimDeploy`).
+ */
+export const firstGrantDeployRow = internalQuery({
+  args: {
+    userId: v.id('users'),
+    sessionId: v.optional(v.id('authSessions')),
+    passphrase: v.string(),
+    now: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const user = await ctx.db.get(args.userId)
+    const verified = verifiedStellarAddress(user, args.passphrase)
+    if (verified && StrKey.isValidContract(verified)) return null
+    const passkey = await passkeyAccountOf(ctx, args.userId, args.passphrase)
+    if (
+      !passkey ||
+      passkey.stage !== 'pending' ||
+      args.now - passkey.createdAt > UNDEPLOYED_ACCOUNT_MS
+    ) {
+      return null
+    }
+    const grants = await ctx.db
+      .query('practiceGrants')
+      .withIndex('by_user', (q) => q.eq('userId', args.userId))
+      .collect()
+    if (grants.some((g) => g.kind === 'session' && g.status !== 'failed')) {
+      return null
+    }
+    try {
+      await passkeySessionCredential(ctx, {
+        userId: args.userId,
+        reader: passkey.contractId,
+        passphrase: args.passphrase,
+        sessionId: args.sessionId,
+        now: args.now,
+      })
+    } catch {
+      return null
+    }
+    const rows = await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_user', (q) => q.eq('userId', args.userId))
+      .take(10)
+    const row = rows.find(
+      (r) =>
+        r.account?.contractId === passkey.contractId &&
+        r.account.network === args.passphrase &&
+        r.account.stage === 'pending' &&
+        r.account.attempts === 0
+    )
+    return row?._id ?? null
+  },
+})
+
+/**
  * A grant reserved while the passkey account was not deployed yet, as the
  * continuation needs it (internal): null unless it is still pending and
  * unsigned.
