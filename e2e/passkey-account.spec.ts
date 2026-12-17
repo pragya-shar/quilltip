@@ -437,14 +437,15 @@ function sentCalls(page: Page): (name: string) => number {
 
 /**
  * The server's answer to one query reaches the page as a time-out, as the
- * backend gives it when it stops a slow function: the first answer, or every
- * one. Returns how many were. Installed before the page opens.
+ * backend gives it when it stops a slow function: the first `times` answers,
+ * until `recover`. Installed before the page opens.
  */
 async function timeOutRead(
   page: Page,
   udfPath: string,
-  when: 'the first answer' | 'every answer'
-): Promise<() => number> {
+  times: number
+): Promise<{ timedOut: () => number; recover: () => void }> {
+  let left = times
   let timedOut = 0
   await page.routeWebSocket(/\/sync$/, (ws) => {
     const server = ws.connectToServer()
@@ -468,10 +469,9 @@ async function timeOutRead(
       if (answer.type !== 'Transition') return ws.send(message)
       answer.modifications = answer.modifications?.map((change) => {
         const fails =
-          change.type === 'QueryUpdated' &&
-          ids.has(change.queryId) &&
-          (when === 'every answer' || timedOut === 0)
+          change.type === 'QueryUpdated' && ids.has(change.queryId) && left > 0
         if (!fails) return change
+        left -= 1
         timedOut += 1
         return {
           type: 'QueryFailed',
@@ -484,7 +484,12 @@ async function timeOutRead(
       ws.send(JSON.stringify(answer))
     })
   })
-  return () => timedOut
+  return {
+    timedOut: () => timedOut,
+    recover: () => {
+      left = 0
+    },
+  }
 }
 
 /** A signed-out draft on localhost and its Publish sheet, name and link
@@ -607,40 +612,57 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     await expect(page.getByText('Ines Duarte').first()).toBeVisible()
   })
 
-  for (const when of ['the first answer', 'every answer'] as const)
-    test(`an account read the server timed out never takes the Publish sheet away (${when})`, async ({
-      browserName,
-      context,
+  test('an account read the server timed out once does not take the Publish sheet away', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    await authenticatorFor(browserName, context, page)
+    const count = sentCalls(page)
+    const slow = await timeOutRead(page, 'passkeys:myPasskey', 1)
+    const { sheet, primary } = await signedOutPublish(
       page,
-    }) => {
-      test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
-      await authenticatorFor(browserName, context, page)
-      const count = sentCalls(page)
-      const timedOut = await timeOutRead(page, 'passkeys:myPasskey', when)
-      const { sheet, primary } = await signedOutPublish(
-        page,
-        'A slow server',
-        `slow_${Date.now().toString(36)}`
-      )
-      await primary.click()
-      if (when === 'the first answer') {
-        await expect(sheet.getByText('Published', { exact: true })).toBeVisible(
-          { timeout: 20_000 }
-        )
-        expect(timedOut(), 'one answer was a time-out').toBe(1)
-        expect(count('passkeys:myPasskey')).toBeGreaterThanOrEqual(2)
-        expect(count('write:publish')).toBe(1)
-        await expect(sheet.locator('[data-error]')).toHaveCount(0)
-        return
-      }
-      // Asked again twice, and no more; then the sheet says so and offers
-      // the way on. What was published stays published.
-      await expect(
-        sheet.getByRole('button', { name: 'Try again', exact: true })
-      ).toBeVisible({ timeout: 30_000 })
-      expect(timedOut()).toBe(3)
-      expect(count('passkeys:myPasskey')).toBe(3)
+      'A slow server',
+      `slow_${Date.now().toString(36)}`
+    )
+    await primary.click()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 20_000,
     })
+    expect(slow.timedOut()).toBe(1)
+    expect(count('passkeys:myPasskey')).toBeGreaterThanOrEqual(2)
+    expect(count('write:publish')).toBe(1)
+    await expect(sheet.locator('[data-error]')).toHaveCount(0)
+  })
+
+  test('an account read the server times out every time: asked three times, then the sheet says so, and Try again goes on', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    await authenticatorFor(browserName, context, page)
+    const count = sentCalls(page)
+    const slow = await timeOutRead(page, 'passkeys:myPasskey', Infinity)
+    const { sheet, primary } = await signedOutPublish(
+      page,
+      'A server that is down',
+      `down_${Date.now().toString(36)}`
+    )
+    await primary.click()
+    const again = sheet.getByRole('button', { name: 'Try again', exact: true })
+    await expect(again).toBeVisible({ timeout: 30_000 })
+    expect(count('passkeys:myPasskey')).toBe(3)
+    slow.recover()
+    await again.click()
+    // What was published stays published, once.
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 20_000,
+    })
+    expect(count('write:publish')).toBe(1)
+    await expect(sheet.locator('[data-error]')).toHaveCount(0)
+  })
 
   test('a cancelled passkey publishes nothing, says so, and keeps the name and link', async ({
     browserName,
