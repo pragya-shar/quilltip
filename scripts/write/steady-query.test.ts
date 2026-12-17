@@ -1,0 +1,201 @@
+// @vitest-environment happy-dom
+/**
+ * A read that outlives a failed answer (lib/convex/useSteadyQuery.ts), over
+ * convex's real React hooks and a stand-in client that behaves as the real
+ * one does: every reader of a query shares one subscription, a subscription
+ * the server failed stays failed until the last reader lets it go, and the
+ * failed answer stays with the client until the server confirms that.
+ */
+import { act, Component, createElement, type ReactNode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ConvexProvider, type ConvexReactClient } from 'convex/react'
+import { makeFunctionReference } from 'convex/server'
+import { ASK_AGAIN_MS, useSteadyQuery } from '@/lib/convex/useSteadyQuery'
+
+const QUERY = makeFunctionReference<'query', Record<string, never>, string>(
+  'passkeys:myPasskey'
+)
+const TIMED_OUT = new Error(
+  'Function execution timed out (maximum duration: 1s)'
+)
+
+let held: { error: Error } | { value: string } | undefined
+let readers: Set<() => void>
+let asks: number
+/** The server confirms a dropped query by itself, or when the test says. */
+let confirms: boolean
+const client = {
+  watchQuery: () => ({
+    onUpdate: (changed: () => void) => {
+      if (readers.size === 0) asks += 1
+      readers.add(changed)
+      return () => {
+        readers.delete(changed)
+        if (readers.size === 0 && confirms) held = undefined
+      }
+    },
+    localQueryResult: () => {
+      if (held && 'error' in held) throw held.error
+      return held?.value
+    },
+    journal: () => undefined,
+  }),
+} as unknown as ConvexReactClient
+
+/** The server's answer to the query as it is followed now. */
+const answer = (next: typeof held) =>
+  act(async () => {
+    held = next
+    for (const changed of [...readers]) changed()
+  })
+const wait = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+
+let seen: Record<string, string | undefined>
+let caught: Error | null
+function Reader({ name }: { name: string }) {
+  seen[name] = useSteadyQuery(QUERY, {})
+  return null
+}
+class Boundary extends Component<{ children: ReactNode }, { down: boolean }> {
+  override state = { down: false }
+  static getDerivedStateFromError() {
+    return { down: true }
+  }
+  override componentDidCatch(error: Error) {
+    caught = error
+  }
+  override render() {
+    return this.state.down ? null : this.props.children
+  }
+}
+
+let root: Root
+let attempt = 0
+const draw = (names: string[]) =>
+  act(async () => {
+    root.render(
+      createElement(
+        ConvexProvider,
+        { client },
+        createElement(
+          Boundary,
+          { key: attempt, children: null },
+          ...names.map((name) => createElement(Reader, { key: name, name }))
+        )
+      )
+    )
+  })
+
+beforeEach(() => {
+  ;(
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true
+  vi.useFakeTimers()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  held = undefined
+  readers = new Set()
+  asks = 0
+  confirms = true
+  seen = {}
+  caught = null
+  attempt += 1
+  root = createRoot(document.createElement('div'))
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('a read that outlives a failed answer', () => {
+  it('a first answer that failed is asked for again, for every reader at once, and nothing throws', async () => {
+    await draw(['sheet', 'tips'])
+    expect(asks).toBe(1)
+    await answer({ error: TIMED_OUT })
+    expect(seen).toEqual({ sheet: undefined, tips: undefined })
+    await wait(ASK_AGAIN_MS[0]! - 1)
+    expect(asks).toBe(1)
+    await wait(1)
+    expect(asks).toBe(2)
+    await answer({ value: 'ready' })
+    expect(seen).toEqual({ sheet: 'ready', tips: 'ready' })
+    expect(caught).toBeNull()
+  })
+
+  it('a later answer that failed: the last answer stands, and a reader that joins has it too', async () => {
+    await draw(['sheet'])
+    await answer({ value: 'setting-up' })
+    await answer({ error: TIMED_OUT })
+    expect(seen.sheet).toBe('setting-up')
+    await draw(['sheet', 'tips'])
+    expect(seen.tips).toBe('setting-up')
+    await wait(ASK_AGAIN_MS[0]!)
+    expect(asks).toBe(2)
+    await answer({ value: 'ready' })
+    expect(seen).toEqual({ sheet: 'ready', tips: 'ready' })
+    expect(caught).toBeNull()
+  })
+
+  it('never answered and failed every time: thrown, after two more asks; a new try asks afresh', async () => {
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[0]!)
+    await answer({ error: TIMED_OUT })
+    expect(caught).toBeNull()
+    await wait(ASK_AGAIN_MS[1]!)
+    expect(asks).toBe(3)
+    expect(caught).toBeNull()
+    await answer({ error: TIMED_OUT })
+    expect(caught).toBe(TIMED_OUT)
+    // Try again: the boundary draws the screen afresh.
+    caught = null
+    attempt += 1
+    await draw(['sheet'])
+    expect(asks).toBe(4)
+    await answer({ error: TIMED_OUT })
+    expect(caught).toBeNull()
+    await wait(ASK_AGAIN_MS[0]!)
+    await answer({ value: 'ready' })
+    expect(seen.sheet).toBe('ready')
+  })
+
+  it('answered before, then failing for good: the last answer stands, no more than two new asks, and a later answer is taken', async () => {
+    await draw(['sheet'])
+    await answer({ value: 'setting-up' })
+    for (const _ of [0, 1, 2]) {
+      await answer({ error: TIMED_OUT })
+      await wait(60_000)
+    }
+    expect(asks).toBe(3)
+    expect(seen.sheet).toBe('setting-up')
+    expect(caught).toBeNull()
+    await answer({ value: 'ready' })
+    expect(seen.sheet).toBe('ready')
+  })
+
+  it('is not asked again while the client still holds the failed answer', async () => {
+    confirms = false
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[0]! + 2_000)
+    expect(asks).toBe(1)
+    held = undefined
+    await wait(250)
+    expect(asks).toBe(2)
+    await answer({ value: 'ready' })
+    expect(seen.sheet).toBe('ready')
+  })
+
+  it('keeps no answer once nobody reads it', async () => {
+    await draw(['sheet'])
+    await answer({ value: 'the first account' })
+    await draw([])
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    expect(seen.sheet).toBeUndefined()
+  })
+})

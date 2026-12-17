@@ -20,23 +20,25 @@ const h = vi.hoisted(() => ({
 }))
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
+  const { answeredBy } = await import('./query-answers')
+  const useQuery = (ref: never) => {
+    const name = getFunctionName(ref)
+    if (name === 'users:getCurrentUser')
+      return { _id: 'u1', name: 'Kim', username: 'kim' }
+    if (name === 'walletLink:getMyWalletLink') return { state: 'none' }
+    if (name === 'passkeys:myPasskey') return null
+    if (name === 'publishing:registrationState')
+      return { state: 'unavailable', published: false }
+    if (name === 'articles:getArticleById') return h.row
+    return undefined
+  }
   return {
+    useQuery,
     useConvex: () => ({ query: async () => null }),
-    useQuery: (ref: never) => {
-      const name = getFunctionName(ref)
-      if (name === 'users:getCurrentUser')
-        return { _id: 'u1', name: 'Kim', username: 'kim' }
-      if (name === 'walletLink:getMyWalletLink') return { state: 'none' }
-      if (name === 'passkeys:myPasskey') return null
-      if (name === 'publishing:registrationState')
-        return { state: 'unavailable', published: false }
-      if (name === 'articles:getArticleById') return h.row
-      return undefined
-    },
     // The passkey offer's switch. This DOM has no WebAuthn, so the hook
     // never asks; were it asked, a pending answer still draws the email
     // sheet, which leads with the passkey only once the switch answers open.
-    useQuery_experimental: () => ({ status: 'pending' }),
+    useQuery_experimental: answeredBy(useQuery),
     // Signed in, as the account above answers (usePublish reads it only
     // with a session).
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),

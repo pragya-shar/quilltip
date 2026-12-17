@@ -21,28 +21,30 @@ const h = vi.hoisted(() => ({
 }))
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
+  const { answeredBy } = await import('./query-answers')
   const { ConvexError } = await import('convex/values')
+  const useQuery = (ref: never) => {
+    const name = getFunctionName(ref)
+    if (name === 'users:getCurrentUser')
+      return { _id: 'u1', name: 'Kim', username: 'kim' }
+    if (name === 'walletLink:getMyWalletLink') return { state: 'none' }
+    if (name === 'passkeys:myPasskey') return null
+    if (name === 'publishing:registrationState')
+      return { state: 'unavailable', published: false }
+    if (name === 'articles:getArticleById') return h.row
+    return undefined
+  }
   return {
+    useQuery,
     useConvex: () => ({ query: async () => null }),
     // Signed in, as the account below answers (usePublish reads it only
     // with a session).
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),
     // Read-without-throwing queries (the passkey tips availability): none.
-    useQuery_experimental: () => ({
+    useQuery_experimental: answeredBy(useQuery, {
       status: 'error',
       error: new Error('not in this test'),
     }),
-    useQuery: (ref: never) => {
-      const name = getFunctionName(ref)
-      if (name === 'users:getCurrentUser')
-        return { _id: 'u1', name: 'Kim', username: 'kim' }
-      if (name === 'walletLink:getMyWalletLink') return { state: 'none' }
-      if (name === 'passkeys:myPasskey') return null
-      if (name === 'publishing:registrationState')
-        return { state: 'unavailable', published: false }
-      if (name === 'articles:getArticleById') return h.row
-      return undefined
-    },
     useMutation: (ref: never) => {
       const name = getFunctionName(ref)
       return async (args: Record<string, unknown>) => {

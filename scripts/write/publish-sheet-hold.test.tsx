@@ -32,7 +32,26 @@ const h = vi.hoisted(() => ({
 }))
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
+  const { answeredBy } = await import('./query-answers')
+  const useQuery = (ref: never, args: unknown) => {
+    const name = getFunctionName(ref)
+    if (name === 'users:getCurrentUser')
+      return h.signedOut ? null : { _id: 'u5' }
+    if (name === 'walletLink:getMyWalletLink') return { state: 'none' }
+    if (name === 'passkeys:myPasskey') return null
+    if (name === 'publishing:registrationState')
+      return { state: 'unavailable', published: false }
+    if (name === 'articles:getArticleById') return {}
+    if (name === 'permanentStorage:isEnabled') return false
+    if (name === 'handles:checkHandle') {
+      if (args === 'skip') return undefined
+      const status = h.check[(args as { handle: string }).handle]
+      return status ? { status } : undefined
+    }
+    return undefined
+  }
   return {
+    useQuery,
     useConvex: () => ({
       query: (_ref: never, args: { handle: string }) =>
         new Promise((resolve) => {
@@ -42,29 +61,10 @@ vi.mock('convex/react', async () => {
             })
         }),
     }),
-    useQuery: (ref: never, args: unknown) => {
-      const name = getFunctionName(ref)
-      if (name === 'users:getCurrentUser')
-        return h.signedOut ? null : { _id: 'u5' }
-      if (name === 'walletLink:getMyWalletLink') return { state: 'none' }
-      if (name === 'passkeys:myPasskey') return null
-      if (name === 'publishing:registrationState')
-        return { state: 'unavailable', published: false }
-      if (name === 'articles:getArticleById') return {}
-      if (name === 'handles:checkHandle') {
-        if (args === 'skip') return undefined
-        const status = h.check[(args as { handle: string }).handle]
-        return status ? { status } : undefined
-      }
-      return undefined
-    },
     // The passkey offer's switch. This DOM has no WebAuthn, so the hook
     // never asks; were it asked, a pending answer still draws the email
     // sheet, which leads with the passkey only once the switch answers open.
-    useQuery_experimental: ({ query }: { query: never }) =>
-      getFunctionName(query) === 'permanentStorage:isEnabled'
-        ? { status: 'success', data: false }
-        : { status: 'pending' },
+    useQuery_experimental: answeredBy(useQuery),
     // The session follows the account above (usePublish reads it only
     // with a session).
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: !h.signedOut }),

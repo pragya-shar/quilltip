@@ -1,9 +1,9 @@
 'use client'
 
 import { useEffect } from 'react'
-import { useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import type { AccountRow } from '@/lib/drafts/session'
 import { toAccountRow } from '@/hooks/write/accountPort'
 
@@ -21,7 +21,7 @@ export function AccountRowWatch({
   userId: string
   onRow: (row: AccountRow | null) => void
 }) {
-  const row = useQuery(api.articles.getArticleById, {
+  const row = useSteadyQuery(api.articles.getArticleById, {
     id: serverId as Id<'articles'>,
   })
   useEffect(() => {

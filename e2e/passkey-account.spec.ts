@@ -10,6 +10,7 @@
  */
 import { randomBytes } from 'crypto'
 import { expect, type BrowserContext, type Page } from '@playwright/test'
+import { withinBackendTime } from './auth/backendTime'
 import { test } from './auth/test'
 import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
@@ -434,6 +435,58 @@ function sentCalls(page: Page): (name: string) => number {
   return (name) => sent.filter((n) => n === name).length
 }
 
+/**
+ * The server's answer to one query reaches the page as a time-out, as the
+ * backend gives it when it stops a slow function: the first answer, or every
+ * one. Returns how many were. Installed before the page opens.
+ */
+async function timeOutRead(
+  page: Page,
+  udfPath: string,
+  when: 'the first answer' | 'every answer'
+): Promise<() => number> {
+  let timedOut = 0
+  await page.routeWebSocket(/\/sync$/, (ws) => {
+    const server = ws.connectToServer()
+    const ids = new Set<number>()
+    ws.onMessage((message) => {
+      const sent = JSON.parse(String(message)) as {
+        type: string
+        modifications?: { type: string; queryId: number; udfPath?: string }[]
+      }
+      if (sent.type === 'ModifyQuerySet')
+        for (const change of sent.modifications ?? [])
+          if (change.type === 'Add' && change.udfPath === udfPath)
+            ids.add(change.queryId)
+      server.send(message)
+    })
+    server.onMessage((message) => {
+      const answer = JSON.parse(String(message)) as {
+        type: string
+        modifications?: { type: string; queryId: number }[]
+      }
+      if (answer.type !== 'Transition') return ws.send(message)
+      answer.modifications = answer.modifications?.map((change) => {
+        const fails =
+          change.type === 'QueryUpdated' &&
+          ids.has(change.queryId) &&
+          (when === 'every answer' || timedOut === 0)
+        if (!fails) return change
+        timedOut += 1
+        return {
+          type: 'QueryFailed',
+          queryId: change.queryId,
+          errorMessage: 'Function execution timed out (maximum duration: 1s)',
+          logLines: [],
+          journal: null,
+        }
+      })
+      ws.send(JSON.stringify(answer))
+    })
+  })
+  return () => timedOut
+}
+
 /** A signed-out draft on localhost and its Publish sheet, name and link
  * filled in and checked free; returns the sheet and its passkey primary. */
 async function signedOutPublish(page: Page, title: string, handle: string) {
@@ -554,6 +607,41 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     await expect(page.getByText('Ines Duarte').first()).toBeVisible()
   })
 
+  for (const when of ['the first answer', 'every answer'] as const)
+    test(`an account read the server timed out never takes the Publish sheet away (${when})`, async ({
+      browserName,
+      context,
+      page,
+    }) => {
+      test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+      await authenticatorFor(browserName, context, page)
+      const count = sentCalls(page)
+      const timedOut = await timeOutRead(page, 'passkeys:myPasskey', when)
+      const { sheet, primary } = await signedOutPublish(
+        page,
+        'A slow server',
+        `slow_${Date.now().toString(36)}`
+      )
+      await primary.click()
+      if (when === 'the first answer') {
+        await expect(sheet.getByText('Published', { exact: true })).toBeVisible(
+          { timeout: 20_000 }
+        )
+        expect(timedOut(), 'one answer was a time-out').toBe(1)
+        expect(count('passkeys:myPasskey')).toBeGreaterThanOrEqual(2)
+        expect(count('write:publish')).toBe(1)
+        await expect(sheet.locator('[data-error]')).toHaveCount(0)
+        return
+      }
+      // Asked again twice, and no more; then the sheet says so and offers
+      // the way on. What was published stays published.
+      await expect(
+        sheet.getByRole('button', { name: 'Try again', exact: true })
+      ).toBeVisible({ timeout: 30_000 })
+      expect(timedOut()).toBe(3)
+      expect(count('passkeys:myPasskey')).toBe(3)
+    })
+
   test('a cancelled passkey publishes nothing, says so, and keeps the name and link', async ({
     browserName,
     context,
@@ -589,21 +677,25 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
   })
 })
 
-/** A new password account on the local backend, with a throwaway password. */
+/** A new password account on the local backend, with a throwaway password.
+ * A sign-up the backend's time limit stopped is made again with a new
+ * email: the stopped one may have made its account. */
 async function newPasswordAccount(): Promise<{
   email: string
   password: string
 }> {
-  const account = {
-    email: `writer-${randomBytes(6).toString('hex')}@example.test`,
-    password: `Aa1${randomBytes(12).toString('hex')}`,
-  }
   const client = new ConvexHttpClient(CONVEX_URL!)
-  await client.action(api.auth.signIn, {
-    provider: 'password',
-    params: { ...account, flow: 'signUp', name: 'Retired page' },
+  return withinBackendTime(async () => {
+    const account = {
+      email: `writer-${randomBytes(6).toString('hex')}@example.test`,
+      password: `Aa1${randomBytes(12).toString('hex')}`,
+    }
+    await client.action(api.auth.signIn, {
+      provider: 'password',
+      params: { ...account, flow: 'signUp', name: 'Retired page' },
+    })
+    return account
   })
-  return account
 }
 
 test.describe('a page another tab signed out, its reload refused', () => {
@@ -751,10 +843,12 @@ const REJECTED_TOKEN = `x.${Buffer.from(
 async function liveSession() {
   const account = await newPasswordAccount()
   const client = new ConvexHttpClient(CONVEX_URL!)
-  const { tokens } = (await client.action(api.auth.signIn, {
-    provider: 'password',
-    params: { ...account, flow: 'signIn' },
-  })) as { tokens: { token: string; refreshToken: string } }
+  const { tokens } = (await withinBackendTime(() =>
+    client.action(api.auth.signIn, {
+      provider: 'password',
+      params: { ...account, flow: 'signIn' },
+    })
+  )) as { tokens: { token: string; refreshToken: string } }
   return tokens
 }
 

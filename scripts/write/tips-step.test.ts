@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
 }))
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
+  const { answeredBy } = await import('./query-answers')
   type Record = {
     v2Enabled: boolean
     registration: { status: string } | null
@@ -41,22 +42,24 @@ vi.mock('convex/react', async () => {
       next: r.submission ? 'retry' : 'turn_on',
     }
   }
+  const useQuery = (ref: never, args?: unknown) => {
+    const name = getFunctionName(ref)
+    // A wallet writer: no passkey account.
+    if (name === 'passkeys:myPasskey') return null
+    if (name === 'publishing:registrationState')
+      return stateOf(h.registration as Record)
+    if (name === 'chain/articles:getRegistration')
+      return args === 'skip' ? undefined : h.registration
+    return { state: 'verified', address: `G${'A'.repeat(51)}WXYZ` }
+  }
   return {
+    useQuery,
     // Signed in: the Tips step comes after publishing (the account's own
     // reads go out only with a session).
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),
     useConvex: () => ({}),
+    useQuery_experimental: answeredBy(useQuery),
     useMutation: () => async () => false,
-    useQuery: (ref: never, args?: unknown) => {
-      const name = getFunctionName(ref)
-      // A wallet writer: no passkey account.
-      if (name === 'passkeys:myPasskey') return null
-      if (name === 'publishing:registrationState')
-        return stateOf(h.registration as Record)
-      if (name === 'chain/articles:getRegistration')
-        return args === 'skip' ? undefined : h.registration
-      return { state: 'verified', address: `G${'A'.repeat(51)}WXYZ` }
-    },
   }
 })
 vi.mock('@/components/write/sheets/tips/registerTips', () => ({
