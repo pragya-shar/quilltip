@@ -752,9 +752,10 @@ async function grant(
   g: GrantArgs
 ): Promise<GrantResult> {
   const state: SendState = { signed: false }
+  const first: { deploy?: FirstDeploy } = {}
   try {
     try {
-      return await grantSteps(ctx, userId, g, state)
+      return await grantSteps(ctx, userId, g, state, first)
     } catch (error) {
       // A raise refused at the Tab's key cap, with a device key at hand:
       // once more, now with a new key (the reservation sees why it failed).
@@ -764,13 +765,89 @@ async function grant(
         !state.signed &&
         codeOf(error) === 'PRACTICE_KEY_NEEDED'
       ) {
-        return await grantSteps(ctx, userId, g, state)
+        return await grantSteps(ctx, userId, g, state, first)
       }
       throw error
     }
   } catch (error) {
     throw await report(ctx, error, state.signed)
+  } finally {
+    // Any answer, a refusal's too, ends the first deploy's part here.
+    await endFirstDeploy(first.deploy)
   }
+}
+
+/**
+ * The account's first deploy, started by a first grant's ask at once
+ * (`startFirstDeploy`), beside the grant's reads and reservation.
+ */
+type FirstDeploy = {
+  stop: AbortController
+  /** The account's address, once the deploy is signed and recorded. */
+  signed: Promise<string>
+  run: Promise<unknown>
+}
+
+/**
+ * Starts the account's first deploy in this action, before the grant's
+ * reservation, when no run has claimed it yet (the scheduled one can start
+ * late: a Node action's cold start). Only for an ask `reserve` would take
+ * on who asks, and not for a replay (`practiceStore.firstGrantDeployRow`):
+ * that is the deploy the scheduled run sends anyway, and it claims the
+ * first attempt only, so the scheduled run then does nothing. A failure
+ * here is retried by its own scheduled retry, at the usual backoff. The
+ * sponsor signs the deploy and the treasury the gift: two source accounts,
+ * never one sequence number (`sharedKey` refuses a treasury that is the
+ * sponsor).
+ *
+ * Bounded by this request: the short read bound, and nothing signed after
+ * its own first wait (`signBy`) or once the ask's part ends. The ask ends it
+ * (`endFirstDeploy`) when its gift is sent, and at any refusal or failure
+ * first: a deploy not signed yet is never signed, and one already sent gets
+ * one last read of its transaction. If this action stops after the claim,
+ * the claim's check takes the attempt over
+ * (`passkeyAccountStore.checkInlineDeploy`).
+ */
+function startFirstDeploy(
+  ctx: ActionCtx,
+  userId: Id<'users'>,
+  sessionId: Id<'authSessions'> | null
+): FirstDeploy | undefined {
+  const waitMs = deploySendWaitMs()
+  if (waitMs === 0) return undefined
+  const signBy = Date.now() + waitMs
+  const stop = new AbortController()
+  let onSigned: (contractId: string) => void = () => {}
+  const signed = new Promise<string>((resolve) => (onSigned = resolve))
+  const run = ctx
+    .runQuery(internal.practiceStore.firstGrantDeployRow, {
+      userId,
+      ...(sessionId ? { sessionId } : {}),
+      passphrase: readChainEnv().passphrase,
+      now: Date.now(),
+    })
+    .then((row) =>
+      row
+        ? deployAccount(ctx, row, {
+            ask: {
+              readTimeoutMs: ASK_RPC_TIMEOUT_MS,
+              sendTimeoutMs: CHECK_RPC_TIMEOUT_MS,
+              signBy,
+              stop: stop.signal,
+              onSigned,
+            },
+          })
+        : undefined
+    )
+    .catch((error) => report(ctx, error, false))
+  return { stop, signed, run }
+}
+
+/** Ends the ask's part of the first deploy, and waits for it to end. */
+async function endFirstDeploy(deploy: FirstDeploy | undefined): Promise<void> {
+  if (!deploy) return
+  deploy.stop.abort()
+  await deploy.run
 }
 
 function validDeviceKey(key: string): boolean {
@@ -800,7 +877,8 @@ async function grantSteps(
   ctx: ActionCtx,
   userId: Id<'users'>,
   g: GrantArgs,
-  state: SendState
+  state: SendState,
+  first: { deploy?: FirstDeploy }
 ): Promise<GrantResult> {
   const cfg = practiceConfig()
   // The first grant registers a key that spends on the Tab: never while
@@ -825,6 +903,12 @@ async function grantSteps(
       code: 'PRACTICE_INVALID',
       message: 'Invalid device key.',
     })
+  }
+  // A first grant starts its account's first deploy now, beside the reads
+  // and the reservation below: the deploy is then on its way before the
+  // gift is ready to sign.
+  if (g.kind === 'session' && !first.deploy) {
+    first.deploy = startFirstDeploy(ctx, userId, g.sessionId)
   }
   // The same browser asking again gets that grant, or "still pending";
   // another device key for the first grant is refused by `reserve`. The
@@ -965,44 +1049,13 @@ async function grantSteps(
       internal.practice.sendWhenDeployed,
       { grantId, attempt: 2 }
     )
-    // The account's first deploy, when no run has claimed it yet (the
-    // scheduled one can start late: a Node action's cold start), runs here
-    // beside the gift. The scheduled run claims the first attempt only, so
-    // it then does nothing; a failure here is retried by its own scheduled
-    // retry, at the usual backoff. The sponsor signs the deploy and the
-    // treasury the gift: two source accounts, never one sequence number
-    // (`sharedKey` refuses a treasury that is the sponsor).
-    //
-    // Bounded by this request: the same short read bound as the gift's,
-    // and nothing signed after the first wait. Once the gift's part ends
-    // (`stop`), no read of the deploy starts and one under way ends
-    // (`stoppable`), except one last read of the deploy's transaction: it
-    // records a deploy that landed. One still on its way is waited for by
-    // looks that send nothing and use no attempt (`passkeyDeploy.look`).
-    // So this answer comes as soon as it would without the deploy here,
-    // plus at most that one short read, and a gift refused before the
-    // deploy sends answers at once. If this action stops after the claim,
-    // the claim's check takes the attempt over
-    // (`passkeyAccountStore.checkInlineDeploy`).
-    const stop = new AbortController()
-    const deploying = ctx
-      .runQuery(internal.passkeyAccountStore.firstDeployRow, {
-        userId,
-        contractId: reader,
-      })
-      .then((row) =>
-        row
-          ? deployAccount(ctx, row, {
-              ask: {
-                readTimeoutMs: ASK_RPC_TIMEOUT_MS,
-                sendTimeoutMs: CHECK_RPC_TIMEOUT_MS,
-                signBy: waitEnd,
-                stop: stop.signal,
-              },
-            })
-          : undefined
-      )
-      .catch((error) => report(ctx, error, false))
+    // The account's first deploy, started by this ask before its
+    // reservation (`startFirstDeploy`), tells the send once it is signed, so
+    // the gift is signed with no read in between; a deploy sent by another
+    // run is seen by the send's reads (`waitForDeploySend`). The deploy's
+    // part ends once the gift's does: this answer comes as soon as it would
+    // without the deploy here, plus at most one short read of a deploy
+    // already sent.
     let sent: GrantResult
     try {
       sent = await sendGrant(ctx, cfg, reservation, state, {
@@ -1011,18 +1064,17 @@ async function grantSteps(
           claimBy: waitEnd,
           rpcTimeoutMs: ASK_RPC_TIMEOUT_MS,
           keepOpen: true,
+          ...(first.deploy ? { deploySigned: first.deploy.signed } : {}),
         },
       })
     } catch (error) {
-      stop.abort()
-      await deploying
+      await endFirstDeploy(first.deploy)
       if (await waitAfterUnsent(ctx, grantId, state, error)) {
         throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
       }
       throw error
     }
-    stop.abort()
-    await deploying
+    await endFirstDeploy(first.deploy)
     // Sent beside the deploy: until the deploy is recorded no tip can be
     // accepted from the account, so the answer is the one the same browser
     // gets when it asks again (`deviceReplay`).
@@ -1135,22 +1187,37 @@ class ClaimBusy extends Error {}
 const ASK_RPC_TIMEOUT_MS = 1_500
 const CHECK_RPC_TIMEOUT_MS = 10_000
 
-/** How often the send looks for the deploy it waits for. */
+/** How often the send looks for a deploy another run sends. */
 const DEPLOY_SEND_POLL_MS = 100
 
 /**
  * Waits until the reserved account's deploy is signed and on its way
- * (`reservedGrant.deploySent`). Throws when nothing may be signed:
- * `DeployNotSent` once `deadline` (ms) has passed, or the refusal that
- * closes the reservation. `claimToSign` then checks again what can have
- * changed during the wait.
+ * (`reservedGrant.deploySent`), or until `o.signed` names the reader: the
+ * deploy this run started was signed and recorded, so nothing is read for
+ * it. Returns whether it waited at all. Throws when nothing may be
+ * signed: `DeployNotSent` once `deadline` (ms) has passed or once `o.stop`
+ * ends it (the claim beside it failed), or the refusal that closes the
+ * reservation.
  */
 async function waitForDeploySend(
   ctx: ActionCtx,
   grantId: Id<'practiceGrants'>,
-  deadline: number
-): Promise<void> {
+  deadline: number,
+  o: { reader: string; signed?: Promise<string>; stop: AbortSignal }
+): Promise<boolean> {
+  let seen = false
+  let waited = false
+  const signedHere = o.signed?.then((contractId) => {
+    if (contractId === o.reader) seen = true
+  })
+  const stopped = new Promise<void>((resolve) =>
+    o.stop.addEventListener('abort', () => resolve(), { once: true })
+  )
+  // A deploy signed already: seen before the first read.
+  await Promise.resolve()
   for (;;) {
+    if (seen) return waited
+    if (o.stop.aborted) throw new DeployNotSent()
     const r = await ctx.runQuery(internal.practiceStore.reservedGrant, {
       grantId,
       passphrase: readChainEnv().passphrase,
@@ -1163,9 +1230,14 @@ async function waitForDeploySend(
       const why = ACCOUNT_REFUSALS[r.feeOverCap ? 'fee' : 'failed']
       refuse(why.code, why.message)
     }
-    if (r.deployed || r.deploySent) return
+    if (r.deployed || r.deploySent) return waited
     if (Date.now() >= deadline) throw new DeployNotSent()
-    await new Promise((resolve) => setTimeout(resolve, DEPLOY_SEND_POLL_MS))
+    waited = true
+    await Promise.race([
+      new Promise((resolve) => setTimeout(resolve, DEPLOY_SEND_POLL_MS)),
+      stopped,
+      ...(signedHere ? [signedHere] : []),
+    ])
   }
 }
 
@@ -1239,12 +1311,15 @@ type SendOptions = {
     /** The account is not deployed yet: wait until then (ms) for its
      * deploy to be signed (`waitForDeploySend`). */
     deployBy?: number
-    /** No claim after then (ms): the next check signs it instead. */
+    /** Not signed after then (ms): the next check signs it instead. */
     claimBy?: number
     rpcTimeoutMs: number
     /** A failure before signing that is not a refusal leaves the
      * reservation open for the next check, and answers "wait". */
     keepOpen?: boolean
+    /** The address whose deploy this run started, once that deploy is
+     * signed and recorded (`startFirstDeploy`): no read waits for it. */
+    deploySigned?: Promise<string>
   }
 }
 
@@ -1280,15 +1355,48 @@ async function sendGrant(
     ...(opts && claim
       ? {
           beforeSign: async () => {
-            const { deployBy, claimBy } = opts.claim
-            if (deployBy !== undefined) {
-              await waitForDeploySend(ctx, grantId, deployBy)
+            const { deployBy, claimBy, deploySigned } = opts.claim
+            // Claimed beside the first look at the deploy: a deploy already
+            // signed leaves nothing to wait for. After a wait the claim is
+            // taken again, so its checks (the alerts, the session) still
+            // come after the wait, right before the signature.
+            const endWait = new AbortController()
+            const claiming = claimToSign(ctx, grantId, claim).then(() => {
+              claimed = true
+            })
+            claiming.catch(() => {})
+            const waiting =
+              deployBy === undefined
+                ? undefined
+                : waitForDeploySend(ctx, grantId, deployBy, {
+                    reader,
+                    ...(deploySigned ? { signed: deploySigned } : {}),
+                    stop: endWait.signal,
+                  })
+            waiting?.catch(() => {})
+            try {
+              // Either one's failure ends the other: the wait stops at once.
+              const [waited] = await Promise.all([waiting, claiming])
+              if (claimBy !== undefined && Date.now() > claimBy) {
+                throw new DeployNotSent()
+              }
+              if (waited) await claimToSign(ctx, grantId, claim)
+            } catch (error) {
+              // Nothing signed here: a claim taken beside the wait is given
+              // back, so the next check need not wait for it to age.
+              endWait.abort()
+              await Promise.allSettled([waiting, claiming])
+              if (claimed) {
+                claimed = false
+                await ctx
+                  .runMutation(internal.practiceStore.releaseClaim, {
+                    grantId,
+                    claim,
+                  })
+                  .catch(() => {})
+              }
+              throw error
             }
-            if (claimBy !== undefined && Date.now() > claimBy) {
-              throw new DeployNotSent()
-            }
-            await claimToSign(ctx, grantId, claim)
-            claimed = true
           },
         }
       : {}),

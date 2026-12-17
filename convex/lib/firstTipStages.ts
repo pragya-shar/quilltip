@@ -10,6 +10,7 @@ export const STAGE_LOG_CODE = 'FIRST_TIP_STAGE'
 
 export type FirstTipStage =
   | 'deploy_start'
+  | 'deploy_claim_lost'
   | `deploy_${SendStage}`
   | 'deploy_recorded'
   | 'grant_asked'

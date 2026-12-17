@@ -896,6 +896,9 @@ export type AskBounds = {
   sendTimeoutMs: number
   signBy: number
   stop: AbortSignal
+  /** Told the account's address once the deploy is signed and its record
+   * says so (`deploySent`), so the request's gift waits for no read. */
+  onSigned?: (contractId: string) => void
 }
 
 /**
@@ -946,6 +949,10 @@ export async function sponsorAccountDeploy(
                 if (ask.stop.aborted || Date.now() >= ask.signBy) {
                   refuse('SPONSOR_LATE', 'Not signed: the request ended.')
                 }
+              },
+              onSigned: async (hash, envelopeFee, maxTime) => {
+                await hooks.onSigned!(hash, envelopeFee, maxTime)
+                ask.onSigned?.(args.contractId)
               },
             }
           : {}),
