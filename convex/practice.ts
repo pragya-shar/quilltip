@@ -59,7 +59,7 @@ import {
   xdr,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { ConvexError, v } from 'convex/values'
 import { api, internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
@@ -229,8 +229,12 @@ async function requireUser(ctx: ActionCtx): Promise<Id<'users'>> {
   return userId
 }
 
-function rpcServer(url: string) {
-  return new rpc.Server(url, { allowHttp: url.startsWith('http://') })
+/** `timeoutMs` bounds each request; without it a request has no bound. */
+function rpcServer(url: string, timeoutMs?: number) {
+  return new rpc.Server(url, {
+    allowHttp: url.startsWith('http://'),
+    ...(timeoutMs ? { timeout: timeoutMs } : {}),
+  })
 }
 
 // ----- Readiness -----
@@ -948,6 +952,7 @@ async function grantSteps(
     // ledger. The second check is scheduled before it, for when it would
     // come after this one, so the send goes on if this action stops; it
     // leaves a reservation signed meanwhile alone.
+    const waitEnd = Date.now() + waitMs
     await ctx.scheduler.runAfter(
       waitMs + deployWaitStep(2),
       internal.practice.sendWhenDeployed,
@@ -955,20 +960,16 @@ async function grantSteps(
     )
     let sent: GrantResult
     try {
-      sent = await sendGrant(ctx, cfg, reservation, state, waitMs)
+      sent = await sendGrant(ctx, cfg, reservation, state, {
+        claim: {
+          deployBy: waitEnd,
+          claimBy: waitEnd,
+          rpcTimeoutMs: ASK_RPC_TIMEOUT_MS,
+          keepOpen: true,
+        },
+      })
     } catch (error) {
-      // Not on its way within the wait, or signed first by that second
-      // check: the reader waits, and the checks go on. Not queued by the
-      // node (another treasury transaction took its sequence number, or
-      // the node takes no more now): `sendGrant` closed it with nothing
-      // sent and its amount and fee given back, so the reader's next ask
-      // reserves it again, as when the scheduled check meets this.
-      if (
-        error instanceof DeployNotSent ||
-        error instanceof ReservationClosed ||
-        error instanceof NotQueued ||
-        (!state.signed && codeOf(error) === 'PRACTICE_BAD_STATE')
-      ) {
+      if (await waitAfterUnsent(ctx, grantId, state, error)) {
         throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
       }
       throw error
@@ -996,6 +997,48 @@ async function grantSteps(
   return sendGrant(ctx, cfg, reservation, state)
 }
 
+/**
+ * Whether the first check run by the ask (`grantFirst`) answers "wait" for
+ * a failure: never a refusal that says nothing was sent while the gift can
+ * still be on its way.
+ * - Not on its way within the wait, or claimed or closed by the second
+ *   check: the checks go on.
+ * - Not queued by the node (another treasury transaction took its
+ *   sequence number, or the node takes no more now): `sendGrant` closed
+ *   it with nothing sent and its amount and fee given back, so the
+ *   reader's next ask reserves it again.
+ * - Nothing signed here, and the second check signed or sent it.
+ * - Nothing signed here, and not one of our refusals (a network read that
+ *   failed or ran over its bound): the reservation stays open, and the
+ *   second check carries on. Logged for the operator.
+ */
+async function waitAfterUnsent(
+  ctx: ActionCtx,
+  grantId: Id<'practiceGrants'>,
+  state: SendState,
+  error: unknown
+): Promise<boolean> {
+  if (
+    error instanceof DeployNotSent ||
+    error instanceof ReservationClosed ||
+    error instanceof ClaimBusy ||
+    error instanceof NotQueued
+  ) {
+    return true
+  }
+  if (state.signed) return false
+  // A read that fails here is no proof that nothing was sent.
+  const elsewhere = await ctx
+    .runQuery(internal.practiceStore.grantSignedOrSent, { grantId })
+    .catch(() => true)
+  if (elsewhere) return true
+  const code = codeOf(error)
+  if (code === 'PRACTICE_BAD_STATE') return true
+  if (code !== null) return false
+  await report(ctx, error, false)
+  return true
+}
+
 /** What a first grant answers when its account did not open. */
 const ACCOUNT_REFUSALS = {
   fee: {
@@ -1017,21 +1060,40 @@ class DeployNotSent extends Error {}
  * answers for it, and nothing was signed here. */
 class ReservationClosed extends Error {}
 
+/** Another run holds the claim to sign the reservation (`claimToSign`):
+ * that run signs it, and nothing was signed here. */
+class ClaimBusy extends Error {}
+
+/**
+ * Each network request of a run that claims a grant before it signs
+ * (`SendOptions.claim`) is bounded, so the time from the claim to the
+ * signature stays far below `SIGN_CLAIM_TTL_MS`. The first check, run by the
+ * ask itself (`grantFirst`), has the tighter bound: it signs only when it
+ * claimed the grant by the end of its wait, and one bounded read
+ * (the treasury's sequence number) separates the claim from the
+ * signature, so it signs before its safety-net check starts
+ * (`deployWaitStep(2)` after the wait). A read that runs over its bound is
+ * a failure that is not a refusal: the ask answers "wait", and the
+ * safety-net check carries on.
+ */
+const ASK_RPC_TIMEOUT_MS = 1_500
+const CHECK_RPC_TIMEOUT_MS = 10_000
+
 /** How often the send looks for the deploy it waits for. */
 const DEPLOY_SEND_POLL_MS = 100
 
 /**
  * Waits until the reserved account's deploy is signed and on its way
- * (`reservedGrant.deploySent`), then checks again what can have changed
- * during the wait. Throws when nothing may be signed: `DeployNotSent` after
- * `waitMs`, or the refusal that closes the reservation.
+ * (`reservedGrant.deploySent`). Throws when nothing may be signed:
+ * `DeployNotSent` once `deadline` (ms) has passed, or the refusal that
+ * closes the reservation. `claimToSign` then checks again what can have
+ * changed during the wait.
  */
 async function waitForDeploySend(
   ctx: ActionCtx,
   grantId: Id<'practiceGrants'>,
-  waitMs: number
+  deadline: number
 ): Promise<void> {
-  const deadline = Date.now() + waitMs
   for (;;) {
     const r = await ctx.runQuery(internal.practiceStore.reservedGrant, {
       grantId,
@@ -1045,11 +1107,36 @@ async function waitForDeploySend(
       const why = ACCOUNT_REFUSALS[r.feeOverCap ? 'fee' : 'failed']
       refuse(why.code, why.message)
     }
-    if (r.deployed || r.deploySent) break
+    if (r.deployed || r.deploySent) return
     if (Date.now() >= deadline) throw new DeployNotSent()
     await new Promise((resolve) => setTimeout(resolve, DEPLOY_SEND_POLL_MS))
   }
-  await requireGrantable(ctx, grantId)
+}
+
+/**
+ * Claims the reservation for this run to sign (`claimToSign`), with the
+ * checks that come right before signing. Throws when nothing may be signed
+ * here: `ReservationClosed`, `ClaimBusy`, or the refusal that closes it.
+ */
+async function claimToSign(
+  ctx: ActionCtx,
+  grantId: Id<'practiceGrants'>,
+  claim: string
+): Promise<void> {
+  const c = await ctx.runMutation(internal.practiceStore.claimToSign, {
+    grantId,
+    claim,
+    now: Date.now(),
+  })
+  if (c.ok) return
+  if (c.why === 'closed') throw new ReservationClosed()
+  if (c.why === 'busy') throw new ClaimBusy()
+  refuse(
+    c.code,
+    c.code === 'SIGN_IN_AGAIN'
+      ? 'Sign in again with your passkey.'
+      : 'The practice treasury is not ready.'
+  )
 }
 
 /** No open alert, and the session the grant was asked from still there. */
@@ -1088,16 +1175,35 @@ type Reservation = {
 }
 
 /**
+ * How a run that may overlap another run on the same reservation signs it:
+ * only after it claimed it (`claimToSign`), with each network request bounded.
+ */
+type SendOptions = {
+  claim: {
+    /** The account is not deployed yet: wait until then (ms) for its
+     * deploy to be signed (`waitForDeploySend`). */
+    deployBy?: number
+    /** No claim after then (ms): the next check signs it instead. */
+    claimBy?: number
+    rpcTimeoutMs: number
+    /** A failure before signing that is not a refusal leaves the
+     * reservation open for the next check, and answers "wait". */
+    keepOpen?: boolean
+  }
+}
+
+/**
  * Sends a reserved grant: the key's life, readiness, then the treasury's
- * signed call. With `deployWaitMs` the account is not deployed yet: the call
- * is prepared meanwhile, and signed only after `waitForDeploySend`.
+ * signed call. With `opts.claim` the call is prepared at once, and signed
+ * only once this run has claimed it; with `deployBy` also only after the
+ * account's deploy is signed (`waitForDeploySend`).
  */
 async function sendGrant(
   ctx: ActionCtx,
   cfg: Config,
   r: Reservation,
   state: SendState,
-  deployWaitMs?: number
+  opts?: SendOptions
 ): Promise<GrantResult> {
   const { grantId, reader, raiseKeyId, newKey, amount } = r
   const device = r.devicePublicKey ?? undefined
@@ -1111,16 +1217,31 @@ async function sendGrant(
     if (r.kind === 'session') noteStage(name)
   }
   stage('grant_send_start')
+  const claim = opts ? randomUUID() : undefined
+  let claimed = false
   const hooks: SendHooks = {
     onStage: (name) => stage(`grant_${name}`),
-    ...(deployWaitMs !== undefined
-      ? { beforeSign: () => waitForDeploySend(ctx, grantId, deployWaitMs) }
+    ...(opts && claim
+      ? {
+          beforeSign: async () => {
+            const { deployBy, claimBy } = opts.claim
+            if (deployBy !== undefined) {
+              await waitForDeploySend(ctx, grantId, deployBy)
+            }
+            if (claimBy !== undefined && Date.now() > claimBy) {
+              throw new DeployNotSent()
+            }
+            await claimToSign(ctx, grantId, claim)
+            claimed = true
+          },
+        }
       : {}),
     onSigned: async (hash, _fee, maxTime) => {
       await ctx.runMutation(internal.practiceStore.markSigned, {
         grantId,
         txHash: hash,
         maxTime,
+        ...(claim ? { claim } : {}),
         now: Date.now(),
       })
       state.signed = true
@@ -1136,7 +1257,7 @@ async function sendGrant(
       refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
     }
     await requireGrantable(ctx, grantId)
-    const server = rpcServer(chain.rpcUrl)
+    const server = rpcServer(chain.rpcUrl, opts?.claim.rpcTimeoutMs)
     // The network reads the checks below need, all asked for now.
     const latest = newKey ? server.getLatestLedger() : null
     const entry = server.getAccountEntry(cfg.treasuryPublicKey)
@@ -1235,9 +1356,28 @@ async function sendGrant(
   } catch (error) {
     // Nothing was signed, and the reservation waits for the next check, or
     // another run answers for it.
-    if (error instanceof DeployNotSent || error instanceof ReservationClosed)
+    if (
+      error instanceof DeployNotSent ||
+      error instanceof ReservationClosed ||
+      error instanceof ClaimBusy
+    ) {
       throw error
+    }
     const code = codeOf(error)
+    // Nothing signed here, and the grant is signed, closed or claimed by
+    // another run (`markSigned`): that run answers for it.
+    if (!state.signed && code === 'PRACTICE_BAD_STATE') throw error
+    // Nothing signed here, and not a refusal (a network read that failed
+    // or ran over its bound): the reservation stays open for the next
+    // check, which can claim it.
+    if (!state.signed && code === null && opts?.claim.keepOpen) {
+      if (claimed && claim) {
+        await ctx
+          .runMutation(internal.practiceStore.releaseClaim, { grantId, claim })
+          .catch(() => {})
+      }
+      throw error
+    }
     const tab = tabRefusal(error)
     // A raise the Tab refused at its key cap: the reservation closes with a
     // code that makes the next gift today come with a new key.
@@ -1388,8 +1528,11 @@ export {
  * With a first wait set (`PRACTICE_DEPLOY_SEND_WAIT_MS`), `grantFirst`
  * runs the first check itself, in its own action, and schedules the second
  * as a safety net for when it would come after that first check. The two
- * can overlap. Only one of them can sign (`markSigned` takes one hash), and
- * a run that signed nothing never closes a signed reservation.
+ * can overlap. Each claims the reservation before it signs (`claimToSign`):
+ * only the claiming run signs, the other signs nothing and leaves it (the
+ * second check looks again later, in case the first stops before it signs).
+ * `markSigned` takes one hash, from the claiming run only, and a run that
+ * signed nothing never closes a signed reservation.
  *
  * The Tab grants to an address that has no contract yet, and only the
  * granted device key can spend the gift (`passkeyAccountOf`). No tip is
@@ -1460,10 +1603,19 @@ export const sendWhenDeployed = internalAction({
           devicePublicKey: r.devicePublicKey,
         },
         state,
-        r.deployed ? undefined : deployWaitMs
+        {
+          claim: {
+            ...(r.deployed ? {} : { deployBy: Date.now() + deployWaitMs }),
+            rpcTimeoutMs: CHECK_RPC_TIMEOUT_MS,
+          },
+        }
       )
     } catch (error) {
-      if (error instanceof DeployNotSent) return await checkAgain()
+      // Not on its way yet, or claimed by the first check, which can still
+      // stop before it signs: the next check looks again.
+      if (error instanceof DeployNotSent || error instanceof ClaimBusy) {
+        return await checkAgain()
+      }
       // The first check signed it meanwhile: that run sends it.
       if (error instanceof ReservationClosed) return
       if (!state.signed && codeOf(error) === 'PRACTICE_BAD_STATE') return

@@ -73,6 +73,14 @@ export const practiceTables = {
     maxTime: v.optional(v.number()),
     /** When it was signed (Unix seconds): the earliest it can land. */
     signedAt: v.optional(v.number()),
+    /**
+     * The run that may sign it (`practiceStore.claimToSign`), and when it
+     * claimed it (ms). Two runs can work on a grant made before its
+     * account's deploy: only the claiming run signs. A claim older than
+     * `SIGN_CLAIM_TTL_MS` can be taken over.
+     */
+    signClaim: v.optional(v.string()),
+    signClaimAt: v.optional(v.number()),
     /** The ledger it landed in, once sent. */
     ledger: v.optional(v.number()),
     error: v.optional(v.string()),
