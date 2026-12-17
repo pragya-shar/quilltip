@@ -599,11 +599,8 @@ test('after a double tap and a closed passkey, the next tip is for what the bar 
   await page.keyboard.press('Escape')
   await expect(who(page)).toHaveText(WHOLE)
   await tip(page).tap()
-  const create = page.getByRole('dialog').getByRole('button', {
-    name: 'Create a passkey and tip $1',
-  })
-  await create.tap()
   await expect.poll(async () => (await passkey(page)).asked).toBe(2)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await answer(page, 'make')
   await expect(receipt(page).getByRole('heading')).toHaveText(
     'Sent $1 to Tomás Reyes',
