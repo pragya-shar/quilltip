@@ -1,7 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getFunctionName } from 'convex/server'
+import { getFunctionName, makeFunctionReference } from 'convex/server'
 import { grantOverHttp, readerToken } from './grantHttp'
 
 /**
@@ -1317,11 +1317,14 @@ describe('the signed-in account, on every load', () => {
             reader: 'user-a',
           })
           .catch(() => null)
-        return posted.mock.calls.map(
-          (call) =>
-            ((call[1] as RequestInit).headers as Record<string, string>)
-              .Authorization ?? null
-        )
+        // The grant's requests, not the reads over HTTP beside them.
+        return posted.mock.calls
+          .filter((call) => String(call[0]).endsWith('/api/action'))
+          .map(
+            (call) =>
+              ((call[1] as RequestInit).headers as Record<string, string>)
+                .Authorization ?? null
+          )
       }
       try {
         const own = readerToken('user-a')
@@ -2035,5 +2038,104 @@ describe('what the first tip loads', () => {
     expect(files.filter((f) => /lib\/balance\/passkeySigner/.test(f))).toEqual(
       []
     )
+  })
+})
+
+describe('right after the sign-in, the key step and the first ask', () => {
+  /** The stand-in answers reads over HTTP as its own queries, and counts
+   * the ones it answered. */
+  async function signedInNow(httpReads: 'answered' | 'no answer') {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({ txHash: 't' }) })
+    const overHttp: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        grantOverHttp(
+          () => (path, args) =>
+            (c.convex.action as (p: string, a: unknown) => Promise<unknown>)(
+              path,
+              args
+            ),
+          () => async (path) => {
+            if (httpReads === 'no answer') throw new Error('socket hang up')
+            overHttp.push(path)
+            // Answered as the page's client would, without counting as one
+            // of its reads.
+            return c.convex.query.getMockImplementation()!(
+              makeFunctionReference<'query'>(path) as never
+            )
+          }
+        )
+      )
+    )
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    c.convex.query.mockClear()
+    const onSocket = () =>
+      c.convex.query.mock.calls.map(([fn]) => getFunctionName(fn as never))
+    return { live: m.liveServices(), c, overHttp, onSocket }
+  }
+
+  it("reads the account's address once, over HTTP with the reader's token, and its balance beside it", async () => {
+    const { live, c, overHttp, onSocket } = await signedInNow('answered')
+    const run = new AbortController()
+    const key = await live.deviceKey({ signal: run.signal, reader: 'reader-1' })
+    const answer = await live.grantGift({
+      signal: run.signal,
+      reader: 'reader-1',
+      extractable: key.extractable,
+      devicePublicKey: key.publicKey,
+    })
+    expect(answer).toEqual({ ok: true })
+    expect({
+      overHttp: [...overHttp].sort(),
+      // The page's client, which answers only once its connection has
+      // confirmed the new session, is not asked.
+      onSocket: onSocket(),
+      grants: c.convex.action.mock.calls.length,
+    }).toEqual({
+      overHttp: ['balance:session', 'passkeys:myPasskey'],
+      onSocket: [],
+      grants: 1,
+    })
+  })
+
+  it('a later ask of the same run reads the address again', async () => {
+    const { live, overHttp } = await signedInNow('answered')
+    const run = new AbortController()
+    const key = await live.deviceKey({ signal: run.signal, reader: 'reader-1' })
+    const ask = () =>
+      live.grantGift({
+        signal: run.signal,
+        reader: 'reader-1',
+        extractable: key.extractable,
+        devicePublicKey: key.publicKey,
+      })
+    await ask()
+    await ask()
+    expect(overHttp.filter((p) => p === 'passkeys:myPasskey')).toHaveLength(2)
+  })
+
+  it("no answer over HTTP: the page's client reads them, and the grant goes on", async () => {
+    const { live, onSocket } = await signedInNow('no answer')
+    const run = new AbortController()
+    const key = await live.deviceKey({ signal: run.signal, reader: 'reader-1' })
+    expect(
+      await live.grantGift({
+        signal: run.signal,
+        reader: 'reader-1',
+        extractable: key.extractable,
+        devicePublicKey: key.publicKey,
+      })
+    ).toEqual({ ok: true })
+    expect(onSocket().sort()).toEqual(['balance:session', 'passkeys:myPasskey'])
+  })
+
+  it("another reader's token is never sent for the read: the page's client reads it", async () => {
+    const { live, overHttp, onSocket } = await signedInNow('answered')
+    // The run is for a reader this page's token does not name.
+    await live.deviceKey({ reader: 'reader-2' }).catch(() => {})
+    expect(overHttp).toEqual([])
+    expect(onSocket()).toContain('passkeys:myPasskey')
   })
 })

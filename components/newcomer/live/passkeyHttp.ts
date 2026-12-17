@@ -44,7 +44,7 @@ export function passkeyMutation(
  */
 export async function convexHttp(
   deploymentUrl: string,
-  kind: 'mutation' | 'action',
+  kind: 'query' | 'mutation' | 'action',
   fn: unknown,
   args: Record<string, unknown>,
   token: string | null,

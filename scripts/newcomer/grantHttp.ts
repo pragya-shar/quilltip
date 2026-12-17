@@ -17,14 +17,19 @@ export function readerToken(user: string, session = 's1'): string {
  * Convex action), and answers as the deployment does: success, a coded
  * refusal (560 with its data), or no answer (the request fails). */
 export function grantOverHttp(
-  action: () => ((path: string, args: unknown) => Promise<unknown>) | null
+  action: () => ((path: string, args: unknown) => Promise<unknown>) | null,
+  /** The stand-in's queries over HTTP (`/api/query`). With none, a query
+   * over HTTP gets no answer, and the page's client reads it instead. */
+  query?: () => ((path: string, args: unknown) => Promise<unknown>) | null
 ) {
-  return async (_url: string, init: RequestInit): Promise<Response> => {
+  return async (url: string, init: RequestInit): Promise<Response> => {
     const body = JSON.parse(init.body as string) as {
       path: string
       args: unknown[]
     }
-    const run = action()
+    const run = String(url).endsWith('/api/query')
+      ? (query?.() ?? null)
+      : action()
     if (!run) throw new Error('No deployment here.')
     try {
       const value = await run(body.path, body.args[0])

@@ -340,13 +340,15 @@ describe("each guard of the run's reader", () => {
       readerToken('reader-1', 's1'),
       readerToken('reader-1', 's2'),
     ]
-    const fetchImpl = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ status: 'success', value: null }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-    )
+    // The grant's request answered; a read over HTTP gets no answer, and
+    // the page's client reads it.
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith('/api/query')) throw new Error('No query here.')
+      return new Response(JSON.stringify({ status: 'success', value: null }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
     vi.stubGlobal('fetch', fetchImpl)
     try {
       const c = convexWith(async () => ({ txHash: 't' }))
@@ -360,7 +362,7 @@ describe("each guard of the run's reader", () => {
         .grantGift({ extractable: false, devicePublicKey: KEY })
       const [, init] = (
         fetchImpl.mock.calls as unknown as [string, RequestInit][]
-      )[0]!
+      ).find(([url]) => url.endsWith('/api/action'))!
       expect((init.headers as Record<string, string>).Authorization).toBe(
         `Bearer ${readerToken('reader-1', 's1')}`
       )
@@ -655,13 +657,15 @@ describe('a late ask sends nothing', () => {
 describe('the grant, signed in with the session token', () => {
   it('goes over plain HTTP with the token, never through the page client (no "Leave page?" on a reload)', async () => {
     const { live: m } = await load()
-    const fetchImpl = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ status: 'success', value: null }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-    )
+    // The grant's request answered; a read over HTTP gets no answer, and
+    // the page's client reads it.
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith('/api/query')) throw new Error('No query here.')
+      return new Response(JSON.stringify({ status: 'success', value: null }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
     vi.stubGlobal('fetch', fetchImpl)
     try {
       const c = convexWith(async () => ({ txHash: 't' }))
@@ -675,7 +679,7 @@ describe('the grant, signed in with the session token', () => {
         .grantGift({ extractable: false, devicePublicKey: KEY })
       const [url, init] = (
         fetchImpl.mock.calls as unknown as [string, RequestInit][]
-      )[0]!
+      ).find(([u]) => u.endsWith('/api/action'))!
       expect({
         answer,
         pageClient: c.convex.action.mock.calls.length,
