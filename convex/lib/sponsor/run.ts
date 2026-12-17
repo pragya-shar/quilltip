@@ -98,6 +98,35 @@ function pause(ms: number, stop?: AbortSignal): Promise<void> {
 }
 
 /**
+ * The node's reads for a run inside a request: once the request has
+ * stopped waiting, none starts, and the wait for one under way ends
+ * (`SPONSOR_LATE`), so a refusal that ends the request is answered at
+ * once. Not the reads of a transaction's result: the one last look after
+ * the stop records a transaction that landed.
+ */
+export function stoppable(server: rpc.Server, stop: AbortSignal): rpc.Server {
+  return new Proxy(server, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver)
+      if (typeof value !== 'function' || key === 'getTransaction') return value
+      const late = () => refuse('SPONSOR_LATE', 'Not read: the request ended.')
+      return async (...a: unknown[]) => {
+        if (stop.aborted) late()
+        const read = untilStopped(
+          Promise.resolve(
+            (value as (...b: unknown[]) => unknown).apply(target, a)
+          ),
+          stop
+        )
+        const got = await read
+        if (got === null && stop.aborted) late()
+        return got
+      }
+    },
+  })
+}
+
+/**
  * One server whose reads (`reads`) and whose send and confirmation reads
  * (`sends`) can have different bounds.
  */

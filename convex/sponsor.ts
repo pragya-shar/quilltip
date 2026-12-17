@@ -97,6 +97,7 @@ import {
   runPrepare,
   runSubmit,
   sendsOn,
+  stoppable,
   storedSponsoredKey,
   type SendHooks,
   type SponsorDeps,
@@ -920,7 +921,9 @@ export async function sponsorAccountDeploy(
     ).requestId
     await requireReady(ctx, s, { noWait: ask !== undefined })
     const d = deps(s)
-    const reads = ask ? server(s.rpcUrl, ask.readTimeoutMs) : null
+    const reads = ask
+      ? stoppable(server(s.rpcUrl, ask.readTimeoutMs), ask.stop)
+      : null
     const result = await runDeploy(
       ask && reads
         ? {

@@ -16,7 +16,14 @@ const net = vi.hoisted(() => ({
   seq: new Map<string, bigint>(),
   queue: new Map<
     string,
-    { hash: string; seq: bigint; xdr: string; apply: () => string }
+    {
+      hash: string
+      seq: bigint
+      xdr: string
+      apply: () => string
+      /** Not applied before this time (ms): a deploy the node holds. */
+      until: number
+    }
   >(),
   done: new Map<
     string,
@@ -34,6 +41,12 @@ const net = vi.hoisted(() => ({
   simFeeDeploy: 80_000,
   stages: [] as { stage: string; at: number }[],
   deployFails: false,
+  /** Deploys sent before this time (ms) land only after it. */
+  holdDeployUntil: 0,
+  /** An account whose entry reads an empty balance. */
+  poorTreasury: '',
+  /** When each transaction was applied (ms), by hash. */
+  appliedAt: new Map<string, number>(),
 }))
 
 vi.mock('../../convex/lib/firstTipStages', async (o) => ({
@@ -91,7 +104,9 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
       )
     }
     getAccountEntry(id: string) {
-      return this.go('entry', id, () => ({ balance: '100000000000' }))
+      return this.go('entry', id, () => ({
+        balance: id === net.poorTreasury ? '1' : '100000000000',
+      }))
     }
     getLatestLedger() {
       return this.go('latest', '', () => ({ sequence: net.ledger }))
@@ -193,6 +208,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
         net.queue.set(src, {
           hash,
           seq,
+          until: name === 'deploy' ? net.holdDeployUntil : 0,
           xdr: tx.toEnvelope().toXDR('base64'),
           apply: () => {
             const book = name === 'deploy' ? net.contracts : net.grants
@@ -242,6 +258,7 @@ import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { accountAddress } from '../../convex/lib/passkey/account'
+import { LOOK_MS } from '../../convex/passkeyAccountStore'
 import deployFixture from './fixtures/sponsor-deploy.json'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
@@ -257,14 +274,16 @@ let T0 = 0
 
 function closeLedger() {
   net.ledger++
-  for (const [src, q] of net.queue) {
+  for (const [src, q] of [...net.queue]) {
+    if (Date.now() < q.until) continue
+    net.queue.delete(src)
+    net.appliedAt.set(q.hash, Date.now())
     const status = q.apply()
     const fee = 100_000
     net.seq.set(src, q.seq)
     net.fees.set(src, (net.fees.get(src) ?? 0) + fee)
     net.done.set(q.hash, { status, ledger: net.ledger, xdr: q.xdr, fee })
   }
-  net.queue.clear()
 }
 /** Moves the fake clock; a ledger closes every 5 s. */
 async function run(ms: number, step = 50) {
@@ -304,6 +323,9 @@ async function world(saltByte = 9) {
     fate: null,
     stages: [],
     deployFails: false,
+    holdDeployUntil: 0,
+    poorTreasury: '',
+    appliedAt: new Map(),
     token: c(22),
     simFeeDeploy: 80_000,
   })
@@ -553,11 +575,85 @@ describe(
       await run(300_000, 250)
       // Sent again only after the first one's time bound (120 s).
       expect(net.deploySends).toHaveLength(2)
-      expect(
-        (net.deploySends[1]!.at - net.deploySends[0]!.at) / 1000
-      ).toBeGreaterThan(120)
+      const resent = (net.deploySends[1]!.at - net.deploySends[0]!.at) / 1000
+      expect(resent).toBeGreaterThan(120)
+      // And not much later: the look just past the bound sends again.
+      expect(resent).toBeLessThan(120 + (LOOK_MS + 2_000) / 1000)
       expect(await w.account()).toMatchObject({ stage: 'deployed' })
       expect((await w.account()).attempts).toBeLessThanOrEqual(5)
+      expect(net.contracts.size).toBe(1)
+    })
+
+    it('the deploy lands one ledger after the gift: recorded within one look of landing, as the one attempt', async () => {
+      const w = await world()
+      net.holdDeployUntil = Date.now() + 6_000
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      let recorded = 0
+      for (let k = 0; k < 600 && !recorded; k++) {
+        await run(100, 100)
+        if ((await w.account()).stage === 'deployed') recorded = Date.now()
+      }
+      const landed = net.appliedAt.get(net.deploySends[0]!.hash)!
+      expect(landed).toBeGreaterThan(0)
+      expect(recorded - landed).toBeLessThanOrEqual(LOOK_MS + 1_000)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 1,
+      })
+      expect(net.deploySends).toHaveLength(1)
+    })
+
+    it('five retry presses while the deploy is on its way: never failed, one attempt, opened as it lands', async () => {
+      const w = await world()
+      net.holdDeployUntil = Date.now() + 100_000
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      for (let k = 0; k < 5; k++)
+        setTimeout(
+          () =>
+            void w.as
+              .mutation(api.passkeyAccountStore.retryMyAccount, {})
+              .catch(() => {}),
+          4500 + k * 1500
+        )
+      const seen = new Set<string>()
+      let most = 0
+      let recorded = 0
+      for (let k = 0; k < 140 && !recorded; k++) {
+        await run(1000, 250)
+        const a = await w.account()
+        seen.add(a.stage)
+        most = Math.max(most, a.attempts)
+        if (a.stage === 'deployed') recorded = Date.now()
+      }
+      expect([...seen]).not.toContain('failed')
+      expect(most).toBe(1)
+      const landed = net.appliedAt.get(net.deploySends[0]!.hash)!
+      expect(recorded - landed).toBeLessThanOrEqual(LOOK_MS + 1_000)
+      expect(net.deploySends).toHaveLength(1)
+      expect(net.contracts.size).toBe(1)
+    })
+
+    it('a gift refused at once while the deploy reads slowly: the ask answers at once, and the account still opens', async () => {
+      const w = await world()
+      net.poorTreasury = w.treasury.publicKey()
+      net.fate = (step, src) => ({
+        delay:
+          step === 'instance' ||
+          step.endsWith('deploy') ||
+          src === w.sponsor.publicKey()
+            ? 1_400
+            : 60,
+      })
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      for (let i = 0; i < 400 && !w.answers.length; i++) await run(50)
+      expect(w.answers[0]).toMatch(/^PRACTICE_EMPTY/)
+      expect(answeredIn(w.answers)).toBeLessThan(0.5)
+      await run(90_000, 250)
+      expect(await w.account()).toMatchObject({ stage: 'deployed' })
+      expect(net.deploySends).toHaveLength(1)
       expect(net.contracts.size).toBe(1)
     })
 

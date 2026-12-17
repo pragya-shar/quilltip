@@ -35,9 +35,13 @@ import {
 } from '../../convex/passkeys'
 import {
   DEPLOY_LEASE_MS,
+  LOOK_MARGIN_MS,
+  LOOK_MS,
   MAX_DEPLOY_ATTEMPTS,
   WALLET_LINKED,
+  nextLookMs,
 } from '../../convex/passkeyAccountStore'
+import { NOT_LANDED } from '../../convex/lib/passkey/deploy'
 import { hasPasskeyAccount } from '../../convex/lib/passkey/accountOf'
 import { readV2Config } from '../../lib/stellar/v2/config'
 import { scopeOnThisNetwork } from '../../components/newcomer/live/keyScope'
@@ -1054,7 +1058,8 @@ describe('the deploy record', () => {
     outcome:
       | { kind: 'deployed'; txHash: string; ledger: number }
       | { kind: 'conflict'; reason: string }
-      | { kind: 'failed'; error: string; retry: boolean },
+      | { kind: 'failed'; error: string; retry: boolean }
+      | { kind: 'waiting'; until: number },
     deployer: string | null = SPONSOR
   ) =>
     t.mutation(internal.passkeyAccountStore.finishDeploy, {
@@ -1219,10 +1224,11 @@ describe('the deploy record', () => {
   it('takes over only the attempt a stopped run left deploying, and only that attempt', async () => {
     const t = newTest()
     const { row, address } = await fresh(t)
-    const take = (attempt: number) =>
+    const take = (attempt: number, contractId = address) =>
       t.mutation(internal.passkeyAccountStore.claimDeploy, {
         rowId: row._id,
         takeover: attempt,
+        contractId,
       })
     // Not claimed yet: nothing to take over.
     expect(await take(0)).toBeNull()
@@ -1250,8 +1256,131 @@ describe('the deploy record', () => {
         account: { ...r.account!, stage: 'deploying' },
       })
     })
+    // Another address (one a replacement gave): not this attempt's.
+    expect(
+      await take(1, address.slice(0, -1) + (address.endsWith('A') ? 'B' : 'A'))
+    ).toBeNull()
     expect(await take(1)).toMatchObject({ attempts: 2 })
     expect(await take(1)).toBeNull()
+  })
+
+  it('an attempt that waits for the deploy it sent: held with no run, looked at, never counted, and taken by nothing else', async () => {
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const { made, row, address } = await fresh(t)
+    expect(
+      await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: row._id,
+        firstOnly: true,
+        inline: true,
+      })
+    ).toMatchObject({ attempts: 1 })
+    const now = Date.now()
+    const until = now + 60_000
+    expect(await finish(t, row._id, address, { kind: 'waiting', until })).toBe(
+      'waiting'
+    )
+    const account = async () => (await rowOf(t, made.userId))!.account!
+    expect(await account()).toMatchObject({
+      stage: 'deploying',
+      attempts: 1,
+      waitingUntil: until,
+    })
+    const looks = async () =>
+      (await scheduledDeploys(t)).filter((f) => f.name.includes('look'))
+    const [first, ...more] = await looks()
+    expect(more).toEqual([])
+    expect(first!.args[0]).toEqual({
+      rowId: row._id,
+      contractId: address,
+      attempt: 1,
+    })
+    expect(first!.scheduledTime - now).toBeGreaterThanOrEqual(LOOK_MS)
+    expect(first!.scheduledTime - now).toBeLessThan(LOOK_MS + 50)
+    // Nothing else takes it: a retry, the scheduled run, the takeover
+    // check, the person's own retry.
+    expect(await claim(t, row._id)).toBeNull()
+    expect(
+      await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: row._id,
+        takeover: 1,
+        contractId: address,
+      })
+    ).toBeNull()
+    await t.mutation(internal.passkeyAccountStore.checkInlineDeploy, {
+      rowId: row._id,
+      contractId: address,
+      attempt: 1,
+    })
+    expect(
+      (await scheduledDeploys(t)).filter((f) => f.args[0].takeover)
+    ).toEqual([])
+    const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    expect(await as.mutation(api.passkeyAccountStore.retryMyAccount, {})).toBe(
+      false
+    )
+    expect(
+      await t.query(internal.passkeyAccountStore.waitingTarget, {
+        rowId: row._id,
+        contractId: address,
+        attempt: 1,
+      })
+    ).toMatchObject({ contractId: address, attempts: 1, waitingUntil: until })
+    // A look that sees it can still land: waits again, still attempt 1.
+    expect(await finish(t, row._id, address, { kind: 'waiting', until })).toBe(
+      'waiting'
+    )
+    expect(await account()).toMatchObject({ stage: 'deploying', attempts: 1 })
+    // A look that sees it landed: recorded, the wait over.
+    expect(
+      await finish(t, row._id, address, {
+        kind: 'deployed',
+        txHash: 'ab'.repeat(32),
+        ledger: 1001,
+      })
+    ).toBe('deployed')
+    const done = await account()
+    expect(done).toMatchObject({ stage: 'deployed', attempts: 1 })
+    expect(done.waitingUntil).toBeUndefined()
+  })
+
+  it('a waited-for deploy past its bound: the attempt fails, and a new one sends at once', async () => {
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const { made, row, address } = await fresh(t)
+    await claim(t, row._id)
+    await finish(t, row._id, address, {
+      kind: 'waiting',
+      until: Date.now() + 1_000,
+    })
+    const now = Date.now()
+    expect(
+      await finish(t, row._id, address, {
+        kind: 'failed',
+        error: NOT_LANDED,
+        retry: true,
+      })
+    ).toBe('failed')
+    const a = (await rowOf(t, made.userId))!.account!
+    expect(a).toMatchObject({ stage: 'failed', attempts: 1, retrying: true })
+    expect(a.waitingUntil).toBeUndefined()
+    const retries = (await scheduledDeploys(t)).filter(
+      (f) => f.name.includes(':deploy') && !f.args[0].firstOnly
+    )
+    expect(retries).toHaveLength(1)
+    expect(retries[0]!.scheduledTime - now).toBeLessThan(50)
+    // The new attempt starts with no wait.
+    const next = await claim(t, row._id)
+    expect(next).toMatchObject({ attempts: 2 })
+    expect((await rowOf(t, made.userId))!.account!.waitingUntil).toBeUndefined()
+  })
+
+  it('the next look: every few seconds, and once just past the bound', () => {
+    const now = 1_000_000
+    expect(nextLookMs(now + 60_000, now)).toBe(LOOK_MS)
+    expect(nextLookMs(now + 2_000, now)).toBe(2_000 + LOOK_MARGIN_MS)
+    expect(nextLookMs(now - 1, now)).toBe(LOOK_MARGIN_MS - 1)
+    expect(nextLookMs(now - 60_000, now)).toBe(0)
   })
 
   it("schedules a new account's deploy for its first attempt only, and a retry for any attempt", async () => {
