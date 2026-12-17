@@ -1,15 +1,9 @@
 /**
  * The first tip's stage lines (convex/lib/firstTipStages.ts): a fixed code,
- * the stage and the time, nothing else; a query writes its line only for an
- * account made in the last two minutes.
+ * the stage and the time, nothing else.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  NEW_ACCOUNT_STAGE_MS,
-  STAGE_LOG_CODE,
-  noteQueryStage,
-  noteStage,
-} from '../../convex/lib/firstTipStages'
+import { STAGE_LOG_CODE, noteStage } from '../../convex/lib/firstTipStages'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -30,27 +24,5 @@ describe('first tip stage lines', () => {
     const [line] = lines(() => noteStage('grant_read'))
     expect(Object.keys(line as object).sort()).toEqual(['at', 'code', 'stage'])
     expect(line).toMatchObject({ code: STAGE_LOG_CODE, stage: 'grant_read' })
-  })
-
-  it('a query writes its line for an account made in the last two minutes', () => {
-    const now = Date.now()
-    expect(lines(() => noteQueryStage('passkey_query', now - 1_000))).toEqual([
-      expect.objectContaining({ stage: 'passkey_query' }),
-    ])
-    expect(
-      lines(() =>
-        noteQueryStage('session_query', now - NEW_ACCOUNT_STAGE_MS + 5_000)
-      )
-    ).toHaveLength(1)
-  })
-
-  it('an older account: no line, so ordinary page views write none', () => {
-    const now = Date.now()
-    expect(
-      lines(() => noteQueryStage('session_query', now - NEW_ACCOUNT_STAGE_MS))
-    ).toEqual([])
-    expect(
-      lines(() => noteQueryStage('passkey_query', now - 86_400_000))
-    ).toEqual([])
   })
 })

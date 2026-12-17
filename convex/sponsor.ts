@@ -97,6 +97,7 @@ import {
   runPrepare,
   runSubmit,
   sendsOn,
+  stoppable,
   storedSponsoredKey,
   type SendHooks,
   type SponsorDeps,
@@ -895,6 +896,9 @@ export type AskBounds = {
   sendTimeoutMs: number
   signBy: number
   stop: AbortSignal
+  /** Told the account's address once the deploy is signed and its record
+   * says so (`deploySent`), so the request's gift waits for no read. */
+  onSigned?: (contractId: string) => void
 }
 
 /**
@@ -920,7 +924,9 @@ export async function sponsorAccountDeploy(
     ).requestId
     await requireReady(ctx, s, { noWait: ask !== undefined })
     const d = deps(s)
-    const reads = ask ? server(s.rpcUrl, ask.readTimeoutMs) : null
+    const reads = ask
+      ? stoppable(server(s.rpcUrl, ask.readTimeoutMs), ask.stop)
+      : null
     const result = await runDeploy(
       ask && reads
         ? {
@@ -943,6 +949,10 @@ export async function sponsorAccountDeploy(
                 if (ask.stop.aborted || Date.now() >= ask.signBy) {
                   refuse('SPONSOR_LATE', 'Not signed: the request ended.')
                 }
+              },
+              onSigned: async (hash, envelopeFee, maxTime) => {
+                await hooks.onSigned!(hash, envelopeFee, maxTime)
+                ask.onSigned?.(args.contractId)
               },
             }
           : {}),

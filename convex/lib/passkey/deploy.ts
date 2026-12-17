@@ -14,9 +14,13 @@
  *   code, and the flow never adopts or replaces it.
  * - a stored deployer that is no longer the sponsor's key (a rotation before
  *   the deploy): the address can no longer be created, so it is replaced.
- * - an earlier deploy of ours that can still land: nothing is sent; the
- *   attempt fails with a retry (`SPONSOR_PENDING`), so one creation is
- *   never paid for twice while the first is on its way.
+ * - an earlier deploy of ours that can still land: nothing is sent, and
+ *   the attempt waits for it (`waiting`, until its time bound): one
+ *   creation is never paid for twice while the first is on its way. A
+ *   deploy this attempt sent with no answer yet waits the same way. Looks
+ *   at a waiting deploy (`lookAtDeploy`) send nothing and are no attempts.
+ *   One whose result is FAILED can no longer land: the attempt fails as a
+ *   deploy that failed, and the next one sends.
  */
 import type { xdr } from '@stellar/stellar-sdk'
 import {
@@ -27,6 +31,16 @@ import {
 } from './account'
 
 export type Creation = { hash: string; ledger: number; func: xdr.HostFunction }
+
+/**
+ * How long past a deploy's time bound it still counts as able to land: one
+ * ledger. The network's clock, a late close or a node behind can put its
+ * last ledger a few seconds after ours.
+ */
+export const LAND_MARGIN_MS = 6_000
+
+/** Our deploy landed FAILED: what the sponsor reports when it sees it. */
+export const DEPLOY_TX_FAILED = 'SPONSOR_TX_FAILED'
 
 export type DeployChain = {
   /** The ledger the account's instance was last written in, or null. */
@@ -41,10 +55,18 @@ export type DeployChain = {
    * of `contractId` in one ledger, every page. */
   creationsOf(contractId: string, ledger: number): Promise<Creation[]>
   /**
-   * Whether a deploy of `contractId` the sponsor sent can still land: sent,
-   * no result recorded yet, and its time bound not passed.
+   * Until when (ms) a deploy of `contractId` the sponsor sent can still
+   * land: sent, no result recorded yet, and its time bound (the value
+   * returned) not passed by more than `LAND_MARGIN_MS`. Null when none can.
+   * From the sponsor's records only: no network read.
    */
-  inFlight?(contractId: string): Promise<boolean>
+  landingUntil?(contractId: string): Promise<number | null>
+  /**
+   * Whether every deploy `landingUntil` counts has landed FAILED, from the
+   * node's results. False when any has no result, landed, or the read
+   * failed: those can still land.
+   */
+  landedFailed?(contractId: string): Promise<boolean>
   /** The sponsor's deploy (`sponsor.deployAccount`). */
   sponsorDeploy(payload: {
     func: string
@@ -61,6 +83,12 @@ export type DeployOutcome =
   | { kind: 'deployed'; txHash: string; ledger: number }
   | { kind: 'conflict'; reason: string }
   | { kind: 'failed'; error: string; retry: boolean }
+  /** A deploy of ours can still land, until `until` (ms): wait for it. */
+  | { kind: 'waiting'; until: number }
+
+/** A waited-for deploy whose time bound passed without landing: a new
+ * attempt sends again at once. */
+export const NOT_LANDED = 'DEPLOY_NOT_LANDED'
 
 /**
  * Error codes that a retry cannot fix. Everything else is tried again later,
@@ -134,8 +162,10 @@ export async function runAccountDeploy(
     // create at this address. A new salt and the new key give another.
     return { kind: 'conflict', reason: 'deployer_changed' }
   }
-  if (await chain.inFlight?.(target.contractId)) {
-    return { kind: 'failed', error: 'SPONSOR_PENDING', retry: true }
+  const landing = await chain.landingUntil?.(target.contractId)
+  // An earlier deploy that landed FAILED is no reason to wait: send again.
+  if (landing && !(await chain.landedFailed?.(target.contractId))) {
+    return { kind: 'waiting', until: landing }
   }
   try {
     const payload = deployPayload(target, code)
@@ -149,6 +179,12 @@ export async function runAccountDeploy(
       .instanceLedger(target.contractId)
       .catch(() => null)
     if (after !== null) return existing(chain, target, code, after)
+    // Sent with no answer yet (the answer was lost, or the request that
+    // ran it stopped waiting): it can still land.
+    const landing = await chain
+      .landingUntil?.(target.contractId)
+      .catch(() => null)
+    if (landing) return { kind: 'waiting', until: landing }
     const code_ = codeOf(error)
     return {
       kind: 'failed',
@@ -156,4 +192,26 @@ export async function runAccountDeploy(
       retry: !PERMANENT.has(code_),
     }
   }
+}
+
+/**
+ * One look at a deploy an attempt waits for: it sends nothing. Landed: the
+ * creation is checked as any found at the address (`existing`). Landed
+ * FAILED: the attempt failed, as when the sponsor sees it, and is retried as
+ * such. Still able to land: waiting again. Its time bound passed with
+ * nothing at the address: a new attempt sends again (`NOT_LANDED`).
+ */
+export async function lookAtDeploy(
+  chain: DeployChain,
+  target: DeployTarget,
+  code: AccountCode
+): Promise<DeployOutcome> {
+  const ledger = await chain.instanceLedger(target.contractId)
+  if (ledger !== null) return existing(chain, target, code, ledger)
+  const landing = await chain.landingUntil?.(target.contractId)
+  if (!landing) return { kind: 'failed', error: NOT_LANDED, retry: true }
+  if (await chain.landedFailed?.(target.contractId)) {
+    return { kind: 'failed', error: DEPLOY_TX_FAILED, retry: true }
+  }
+  return { kind: 'waiting', until: landing }
 }

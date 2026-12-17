@@ -104,6 +104,12 @@ export const passkeyTables = {
          */
         retrying: v.optional(v.boolean()),
         /**
+         * `deploying` with no run: a deploy of ours was sent and can still
+         * land until this time (ms). Looks at it are scheduled
+         * (`passkeyDeploy.look`); they send nothing and are no attempts.
+         */
+        waitingUntil: v.optional(v.number()),
+        /**
          * Addresses this passkey had before a proven conflict gave it a new
          * salt (`passkeyAccountStore.replaceAddress`). Never used again.
          */

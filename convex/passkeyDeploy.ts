@@ -34,11 +34,15 @@ import {
   newAccountSalt,
   type AccountCode,
 } from './lib/passkey/account'
+import { stoppable } from './lib/sponsor/run'
 import {
+  lookAtDeploy,
   runAccountDeploy,
   type Creation,
   type DeployChain,
   type DeployOutcome,
+  LAND_MARGIN_MS,
+  NOT_LANDED,
 } from './lib/passkey/deploy'
 
 class ConfigError extends Error {
@@ -103,7 +107,9 @@ function rpcChain(
   server: rpc.Server,
   passphrase: string,
   ourHashes: (contractId: string) => Promise<string[]>,
-  inFlight: (contractId: string) => Promise<boolean>,
+  landing: (
+    contractId: string
+  ) => Promise<{ until: number; hashes: string[] } | null>,
   deploy: DeployChain['sponsorDeploy']
 ): DeployChain {
   const envelope = (t: unknown) =>
@@ -154,7 +160,22 @@ function rpcChain(
       }
       return out
     },
-    inFlight,
+    async landingUntil(contractId) {
+      return (await landing(contractId))?.until ?? null
+    },
+    async landedFailed(contractId) {
+      const hashes = (await landing(contractId))?.hashes ?? []
+      if (!hashes.length) return false
+      for (const txHash of hashes) {
+        try {
+          const got = await server.getTransaction(txHash)
+          if (got.status !== rpc.Api.GetTransactionStatus.FAILED) return false
+        } catch {
+          return false
+        }
+      }
+      return true
+    },
     sponsorDeploy: deploy,
   }
 }
@@ -170,12 +191,61 @@ export const deploy = internalAction({
     rowId: v.id('passkeyCredentials'),
     firstOnly: v.optional(v.boolean()),
     takeover: v.optional(v.number()),
+    /** With `takeover`: the address that attempt held. */
+    contractId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await deployAccount(ctx, args.rowId, {
       firstOnly: args.firstOnly,
-      takeover: args.takeover,
+      ...(args.takeover !== undefined
+        ? { takeover: { attempt: args.takeover, contractId: args.contractId } }
+        : {}),
     })
+  },
+})
+
+/**
+ * A look at the deploy an attempt waits for (scheduled by
+ * `passkeyAccountStore.finishDeploy`): it sends nothing and is no attempt.
+ * Landed: recorded for that attempt. Still able to land: another look.
+ * Its time bound passed: the attempt fails with `NOT_LANDED`, and a new
+ * one sends again at once. A read that fails is a look that saw nothing.
+ */
+export const look = internalAction({
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    contractId: v.string(),
+    attempt: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const target = await ctx.runQuery(
+      internal.passkeyAccountStore.waitingTarget,
+      args
+    )
+    if (!target) return
+    let outcome: DeployOutcome
+    let code: AccountCode | null = null
+    try {
+      const chain = readChainEnv()
+      code = accountCode(chain.passphrase)
+      const server = new rpc.Server(chain.rpcUrl, {
+        allowHttp: chain.rpcUrl.startsWith('http://'),
+        timeout: LOOK_READ_MS,
+      })
+      outcome = await lookAtDeploy(
+        chainFor(ctx, server, chain.passphrase, async () => {
+          throw new Error('A look sends nothing.')
+        }),
+        target,
+        code
+      )
+    } catch {
+      outcome =
+        Date.now() < target.waitingUntil + LAND_MARGIN_MS
+          ? { kind: 'waiting', until: target.waitingUntil }
+          : { kind: 'failed', error: NOT_LANDED, retry: true }
+    }
+    await finish(ctx, args.rowId, target, outcome, code)
   },
 })
 
@@ -194,8 +264,14 @@ export const deploy = internalAction({
 export async function deployAccount(
   ctx: ActionCtx,
   rowId: Id<'passkeyCredentials'>,
-  opts: { firstOnly?: boolean; takeover?: number; ask?: AskBounds } = {}
+  opts: {
+    firstOnly?: boolean
+    takeover?: { attempt: number; contractId?: string }
+    ask?: AskBounds
+  } = {}
 ): Promise<void> {
+  // The request ended before this run began: the scheduled run claims it.
+  if (opts.ask?.stop.aborted) return
   // Read and claim in one step: this attempt now holds the row at exactly
   // this address, and every write below names it.
   const target = await ctx.runMutation(
@@ -204,10 +280,21 @@ export async function deployAccount(
       rowId,
       ...(opts.ask ? { firstOnly: true, inline: true } : {}),
       ...(opts.firstOnly ? { firstOnly: true } : {}),
-      ...(opts.takeover !== undefined ? { takeover: opts.takeover } : {}),
+      ...(opts.takeover
+        ? {
+            takeover: opts.takeover.attempt,
+            contractId: opts.takeover.contractId,
+          }
+        : {}),
     }
   )
-  if (!target) return
+  if (!target) {
+    // The scheduled first run found the attempt taken (by the first grant's
+    // ask, which starts it at once), or the row gone or linked to a wallet.
+    // Its time shows when that run began, its cold start included.
+    if (opts.firstOnly) noteStage('deploy_claim_lost')
+    return
+  }
   noteStage('deploy_start')
   let outcome: DeployOutcome
   let code: AccountCode | null = null
@@ -221,20 +308,11 @@ export async function deployAccount(
       allowHttp: chain.rpcUrl.startsWith('http://'),
       ...(opts.ask ? { timeout: opts.ask.readTimeoutMs } : {}),
     })
-    const ours = (contractId: string) =>
-      ctx.runQuery(internal.passkeyAccountStore.ourDeploys, { contractId })
     outcome = await runAccountDeploy(
-      rpcChain(
-        server,
+      chainFor(
+        ctx,
+        opts.ask ? stoppable(server, opts.ask.stop) : server,
         chain.passphrase,
-        async (contractId) => (await ours(contractId)).map((d) => d.txHash),
-        async (contractId) =>
-          (await ours(contractId)).some(
-            (d) =>
-              (d.status === 'pending' || d.status === 'sent') &&
-              d.maxTime !== null &&
-              d.maxTime * 1000 > Date.now()
-          ),
         (payload) => sponsorAccountDeploy(ctx, payload, opts.ask)
       ),
       target,
@@ -250,7 +328,56 @@ export async function deployAccount(
       retry: !config,
     }
   }
-  // One mutation applies the outcome, for this attempt only.
+  await finish(ctx, rowId, target, outcome, code)
+}
+
+/** A look's bound per read. */
+const LOOK_READ_MS = 5_000
+
+/** The chain as a deploy or a look sees it, with the sponsor's own records. */
+function chainFor(
+  ctx: ActionCtx,
+  server: rpc.Server,
+  passphrase: string,
+  deploy: DeployChain['sponsorDeploy']
+): DeployChain {
+  const ours = (contractId: string) =>
+    ctx.runQuery(internal.passkeyAccountStore.ourDeploys, { contractId })
+  return rpcChain(
+    server,
+    passphrase,
+    async (contractId) => (await ours(contractId)).map((d) => d.txHash),
+    async (contractId) => {
+      const now = Date.now()
+      const open = (await ours(contractId)).filter(
+        (d) =>
+          (d.status === 'pending' || d.status === 'sent') &&
+          d.maxTime !== null &&
+          d.maxTime * 1000 + LAND_MARGIN_MS > now
+      )
+      if (!open.length) return null
+      return {
+        until: Math.max(...open.map((d) => d.maxTime! * 1000)),
+        hashes: open.map((d) => d.txHash),
+      }
+    },
+    deploy
+  )
+}
+
+/** One mutation applies the outcome, for this attempt only. */
+async function finish(
+  ctx: ActionCtx,
+  rowId: Id<'passkeyCredentials'>,
+  target: {
+    contractId: string
+    attempts: number
+    credentialId: string
+    publicKeyRaw: string
+  },
+  outcome: DeployOutcome,
+  code: AccountCode | null
+): Promise<void> {
   await ctx.runMutation(internal.passkeyAccountStore.finishDeploy, {
     rowId: rowId,
     contractId: target.contractId,

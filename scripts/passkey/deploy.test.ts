@@ -15,8 +15,11 @@ import {
   type AccountCode,
 } from '../../convex/lib/passkey/account'
 import {
+  DEPLOY_TX_FAILED,
   NOT_OUR_CREATION,
+  NOT_LANDED,
   OUR_CREATION_DIFFERS,
+  lookAtDeploy,
   runAccountDeploy,
   type DeployChain,
 } from '../../convex/lib/passkey/deploy'
@@ -195,17 +198,17 @@ describe('runAccountDeploy', () => {
     })
   })
 
-  it('sends nothing while an earlier deploy of ours can still land, and looks again later', async () => {
-    const c = chain({ inFlight: async () => true })
+  it('sends nothing while an earlier deploy of ours can still land, and waits for it until its bound', async () => {
+    const until = Date.now() + 60_000
+    const c = chain({ landingUntil: async () => until })
     expect(await runAccountDeploy(c, target, code)).toEqual({
-      kind: 'failed',
-      error: 'SPONSOR_PENDING',
-      retry: true,
+      kind: 'waiting',
+      until,
     })
     expect(c.sponsorDeploy).not.toHaveBeenCalled()
     // Landed meanwhile: found and checked, as always.
     const landed = chain({
-      inFlight: async () => true,
+      landingUntil: async () => until,
       instanceLedger: async () => 1001,
       ourCreation: async () => ({
         hash: 'bb'.repeat(32),
@@ -217,6 +220,103 @@ describe('runAccountDeploy', () => {
       kind: 'deployed',
     })
     expect(landed.sponsorDeploy).not.toHaveBeenCalled()
+  })
+
+  it('an earlier deploy of ours that landed FAILED: no wait, this attempt sends', async () => {
+    const until = Date.now() + 60_000
+    const c = chain({
+      landingUntil: async () => until,
+      landedFailed: vi.fn(async () => true),
+    })
+    expect(await runAccountDeploy(c, target, code)).toMatchObject({
+      kind: 'deployed',
+    })
+    expect(c.sponsorDeploy).toHaveBeenCalledTimes(1)
+    // No result yet, or none readable: it can still land, and nothing is sent.
+    const open = chain({
+      landingUntil: async () => until,
+      landedFailed: async () => false,
+    })
+    expect(await runAccountDeploy(open, target, code)).toEqual({
+      kind: 'waiting',
+      until,
+    })
+    expect(open.sponsorDeploy).not.toHaveBeenCalled()
+  })
+
+  it('a send with no answer that can still land: waits for it, not a failure, with no read of its result', async () => {
+    const until = Date.now() + 60_000
+    let sent = false
+    const landedFailed = vi.fn(async () => false)
+    const c = chain({
+      landingUntil: async () => (sent ? until : null),
+      landedFailed,
+      sponsorDeploy: vi.fn(async () => {
+        sent = true
+        throw Object.assign(new Error('x'), {
+          data: { code: 'SPONSOR_PENDING' },
+        })
+      }),
+    })
+    expect(await runAccountDeploy(c, target, code)).toEqual({
+      kind: 'waiting',
+      until,
+    })
+    expect(c.sponsorDeploy).toHaveBeenCalledTimes(1)
+    // The sponsor has just read its result: a request that stopped adds no
+    // read here.
+    expect(landedFailed).not.toHaveBeenCalled()
+  })
+
+  describe('a look at a deploy an attempt waits for', () => {
+    const until = Date.now() + 60_000
+    it('sends nothing, and waits again while it can land', async () => {
+      const c = chain({ landingUntil: async () => until })
+      expect(await lookAtDeploy(c, target, code)).toEqual({
+        kind: 'waiting',
+        until,
+      })
+      expect(c.sponsorDeploy).not.toHaveBeenCalled()
+    })
+    it('landed: checked as any creation found at the address', async () => {
+      const c = chain({
+        landingUntil: async () => until,
+        instanceLedger: async () => 1001,
+        ourCreation: async () => ({
+          hash: 'bb'.repeat(32),
+          ledger: 1001,
+          func: ours,
+        }),
+      })
+      expect(await lookAtDeploy(c, target, code)).toEqual({
+        kind: 'deployed',
+        txHash: 'bb'.repeat(32),
+        ledger: 1001,
+      })
+      expect(c.sponsorDeploy).not.toHaveBeenCalled()
+    })
+    it('landed FAILED: the attempt failed, as when the sponsor sees it, and is retried as such', async () => {
+      const c = chain({
+        landingUntil: async () => until,
+        landedFailed: async () => true,
+      })
+      expect(await lookAtDeploy(c, target, code)).toEqual({
+        kind: 'failed',
+        error: DEPLOY_TX_FAILED,
+        retry: true,
+      })
+      expect(DEPLOY_TX_FAILED).toBe('SPONSOR_TX_FAILED')
+      expect(c.sponsorDeploy).not.toHaveBeenCalled()
+    })
+    it('past its bound with nothing at the address: not landed, a new attempt sends', async () => {
+      const c = chain({ landingUntil: async () => null })
+      expect(await lookAtDeploy(c, target, code)).toEqual({
+        kind: 'failed',
+        error: NOT_LANDED,
+        retry: true,
+      })
+      expect(c.sponsorDeploy).not.toHaveBeenCalled()
+    })
   })
 
   it('looks again later when the send is pending or the sponsor not ready', async () => {

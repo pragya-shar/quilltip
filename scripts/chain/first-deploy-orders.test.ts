@@ -16,7 +16,14 @@ const net = vi.hoisted(() => ({
   seq: new Map<string, bigint>(),
   queue: new Map<
     string,
-    { hash: string; seq: bigint; xdr: string; apply: () => string }
+    {
+      hash: string
+      seq: bigint
+      xdr: string
+      apply: () => string
+      /** Not applied before this time (ms): a deploy the node holds. */
+      until: number
+    }
   >(),
   done: new Map<
     string,
@@ -34,6 +41,12 @@ const net = vi.hoisted(() => ({
   simFeeDeploy: 80_000,
   stages: [] as { stage: string; at: number }[],
   deployFails: false,
+  /** Deploys sent before this time (ms) land only after it. */
+  holdDeployUntil: 0,
+  /** An account whose entry reads an empty balance. */
+  poorTreasury: '',
+  /** When each transaction was applied (ms), by hash. */
+  appliedAt: new Map<string, number>(),
 }))
 
 vi.mock('../../convex/lib/firstTipStages', async (o) => ({
@@ -91,7 +104,9 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
       )
     }
     getAccountEntry(id: string) {
-      return this.go('entry', id, () => ({ balance: '100000000000' }))
+      return this.go('entry', id, () => ({
+        balance: id === net.poorTreasury ? '1' : '100000000000',
+      }))
     }
     getLatestLedger() {
       return this.go('latest', '', () => ({ sequence: net.ledger }))
@@ -193,6 +208,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
         net.queue.set(src, {
           hash,
           seq,
+          until: name === 'deploy' ? net.holdDeployUntil : 0,
           xdr: tx.toEnvelope().toXDR('base64'),
           apply: () => {
             const book = name === 'deploy' ? net.contracts : net.grants
@@ -257,14 +273,16 @@ let T0 = 0
 
 function closeLedger() {
   net.ledger++
-  for (const [src, q] of net.queue) {
+  for (const [src, q] of [...net.queue]) {
+    if (Date.now() < q.until) continue
+    net.queue.delete(src)
+    net.appliedAt.set(q.hash, Date.now())
     const status = q.apply()
     const fee = 100_000
     net.seq.set(src, q.seq)
     net.fees.set(src, (net.fees.get(src) ?? 0) + fee)
     net.done.set(q.hash, { status, ledger: net.ledger, xdr: q.xdr, fee })
   }
-  net.queue.clear()
 }
 /** Moves the fake clock; a ledger closes every 5 s. */
 async function run(ms: number, step = 50) {
@@ -304,6 +322,9 @@ async function world(saltByte = 9) {
     fate: null,
     stages: [],
     deployFails: false,
+    holdDeployUntil: 0,
+    poorTreasury: '',
+    appliedAt: new Map(),
     token: c(22),
     simFeeDeploy: 80_000,
   })
@@ -551,15 +572,109 @@ describe(
       expect(answeredIn(w.answers)).toBeLessThan(8)
       expect(net.grants.size).toBe(1)
       await run(300_000, 250)
-      // Sent again only after the first one's time bound (120 s).
+      // Sent again only after the first one's time bound (120 s from its
+      // signature), and one ledger past it: the network may close its last
+      // ledger late.
       expect(net.deploySends).toHaveLength(2)
-      expect(
-        (net.deploySends[1]!.at - net.deploySends[0]!.at) / 1000
-      ).toBeGreaterThan(120)
+      const first = (await w.calls()).find(
+        (c) => c.call === 'deploy' && c.txHash === net.deploySends[0]!.hash
+      )!
+      const bound = first.maxTime! * 1000
+      // The bound is in whole seconds, from the signature just before.
+      expect(bound - net.deploySends[0]!.at).toBeGreaterThan(118_000)
+      const resent = net.deploySends[1]!.at - bound
+      expect(resent).toBeGreaterThanOrEqual(6_000)
+      // And not much later: the look as that ledger ends sends again (a
+      // look every 2.5 s, the last one as the margin ends).
+      expect(resent).toBeLessThan(9_000)
       expect(await w.account()).toMatchObject({ stage: 'deployed' })
       expect((await w.account()).attempts).toBeLessThanOrEqual(5)
       expect(net.contracts.size).toBe(1)
     })
+
+    it('the deploy lands one ledger after the gift: recorded within one look of landing, as the one attempt', async () => {
+      const w = await world()
+      net.holdDeployUntil = Date.now() + 6_000
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      let recorded = 0
+      for (let k = 0; k < 600 && !recorded; k++) {
+        await run(100, 100)
+        if ((await w.account()).stage === 'deployed') recorded = Date.now()
+      }
+      const landed = net.appliedAt.get(net.deploySends[0]!.hash)!
+      expect(landed).toBeGreaterThan(0)
+      expect(recorded - landed).toBeLessThanOrEqual(3_500)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 1,
+      })
+      expect(net.deploySends).toHaveLength(1)
+    })
+
+    it('five retry presses while the deploy is on its way: never failed, one attempt, opened as it lands', async () => {
+      const w = await world()
+      net.holdDeployUntil = Date.now() + 100_000
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      for (let k = 0; k < 5; k++)
+        setTimeout(
+          () =>
+            void w.as
+              .mutation(api.passkeyAccountStore.retryMyAccount, {})
+              .catch(() => {}),
+          4500 + k * 1500
+        )
+      const seen = new Set<string>()
+      let most = 0
+      let recorded = 0
+      for (let k = 0; k < 140 && !recorded; k++) {
+        await run(1000, 250)
+        const a = await w.account()
+        seen.add(a.stage)
+        most = Math.max(most, a.attempts)
+        if (a.stage === 'deployed') recorded = Date.now()
+      }
+      expect([...seen]).not.toContain('failed')
+      expect(most).toBe(1)
+      const landed = net.appliedAt.get(net.deploySends[0]!.hash)!
+      expect(recorded - landed).toBeLessThanOrEqual(3_500)
+      expect(net.deploySends).toHaveLength(1)
+      expect(net.contracts.size).toBe(1)
+    })
+
+    it.each([
+      ['every read of the deploy', true],
+      // The gift's reads take longer than the address's, so the refusal
+      // comes while the sponsor's first read is under way.
+      ["the sponsor's reads, under way at the refusal", false],
+    ])(
+      'a gift refused at once while the deploy reads slowly (%s): the ask answers at once, and the account still opens',
+      async (_, own) => {
+        const w = await world()
+        net.poorTreasury = w.treasury.publicKey()
+        const gift = (step: string, src: string) =>
+          step === 'latest' || src === w.treasury.publicKey()
+        net.fate = (step, src) => ({
+          delay:
+            (own && (step === 'instance' || step.endsWith('deploy'))) ||
+            src === w.sponsor.publicKey()
+              ? 1_400
+              : !own && gift(step, src)
+                ? 300
+                : 60,
+        })
+        setTimeout(w.scheduled, 1900)
+        void w.ask()
+        for (let i = 0; i < 400 && !w.answers.length; i++) await run(50)
+        expect(w.answers[0]).toMatch(/^PRACTICE_EMPTY/)
+        expect(answeredIn(w.answers)).toBeLessThan(0.5)
+        await run(90_000, 250)
+        expect(await w.account()).toMatchObject({ stage: 'deployed' })
+        expect(net.deploySends).toHaveLength(1)
+        expect(net.contracts.size).toBe(1)
+      }
+    )
 
     it("the ask stops right after its claim: the claim's check takes the attempt over within minutes, not after the sweep", async () => {
       const w = await world()
@@ -587,6 +702,102 @@ describe(
       expect(startsSince(t0)).toHaveLength(1)
       expect(startsSince(t0)[0]).toBeGreaterThanOrEqual(120)
       expect(net.deploySends).toHaveLength(1)
+    })
+
+    it('a look dies while the deploy is on its way: the backup look records it just past the bound, not after the sweep', async () => {
+      const w = await world()
+      net.holdDeployUntil = Date.now() + 65_000
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      let until = 0
+      for (let k = 0; k < 200 && !until; k++) {
+        await run(100, 100)
+        until = (await w.account()).waitingUntil ?? 0
+      }
+      expect(until).toBeGreaterThan(0)
+      await run(3_000, 100)
+      // The pending look dies: no look follows it.
+      const killed = await w.t.run(async (ctx) => {
+        const looks = (
+          await ctx.db.system.query('_scheduled_functions').collect()
+        ).filter((f) => f.name.endsWith(':look') && f.state.kind === 'pending')
+        for (const f of looks) await ctx.scheduler.cancel(f._id)
+        return looks.length
+      })
+      expect(killed).toBe(1)
+      let recorded = 0
+      for (let k = 0; k < 900 && !recorded; k++) {
+        await run(250, 250)
+        if ((await w.account()).stage === 'deployed') recorded = Date.now()
+      }
+      const landed = net.appliedAt.get(net.deploySends[0]!.hash)!
+      expect(landed).toBeGreaterThan(0)
+      expect(recorded).toBeGreaterThan(landed)
+      // One ledger past the bound, then 10 s: the backup's look.
+      expect(recorded).toBeGreaterThanOrEqual(until + 16_000)
+      expect(recorded).toBeLessThan(until + 22_000)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 1,
+      })
+      expect((await w.account()).waitingUntil).toBeUndefined()
+      expect(net.deploySends).toHaveLength(1)
+    })
+
+    it('the deploy lands FAILED after the ask answered: a look sees it, and the retry follows at the usual backoff', async () => {
+      const w = await world()
+      net.holdDeployUntil = Date.now() + 6_000
+      net.deployFails = true
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      let failedAt = 0
+      let recorded = 0
+      for (let k = 0; k < 1200 && !recorded; k++) {
+        await run(100, 100)
+        const first = net.deploySends[0]
+        if (
+          !failedAt &&
+          first &&
+          net.done.get(first.hash)?.status === 'FAILED'
+        ) {
+          failedAt = Date.now()
+          // Only that deploy fails: the next one lands.
+          net.deployFails = false
+        }
+        if ((await w.account()).stage === 'deployed') recorded = Date.now()
+      }
+      expect(w.answers[0]).toMatch(/^PRACTICE_PENDING/)
+      expect(failedAt).toBeGreaterThan(0)
+      // A look within 2.5 s, the retry 5 s later, its deploy in the next
+      // ledger: well before the first deploy's bound.
+      expect(recorded - failedAt).toBeLessThan(16_000)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 2,
+      })
+      expect(net.deploySends).toHaveLength(2)
+      expect(net.contracts.size).toBe(1)
+    })
+
+    it("the gift's result is read before the deploy's, at every point of the ledger: the ask's last read records the deploy, and it answers allowed", async () => {
+      // The node's server reads through `this` (its methods call `go`), as
+      // the SDK's does, so a result read that does not run on the server
+      // itself is refused after the stop.
+      const codes: string[] = []
+      for (let k = 0; k < 20; k++) {
+        const w = await world(30 + k)
+        let x = 500 + k
+        const r = () => ((x = (x * 48271) % 2147483647) / 2147483647) * 200
+        net.fate = () => ({ delay: 40 + r() })
+        await run(k * 250 + 10, 10)
+        setTimeout(w.scheduled, 1900)
+        void w.ask()
+        for (let i = 0; i < 1500 && !w.answers.length; i++) await run(20, 20)
+        codes.push((w.answers[0] ?? 'none').split(' ')[0]!)
+        expect(net.deploySends).toHaveLength(1)
+        vi.useRealTimers()
+      }
+      expect(codes).toEqual(Array(20).fill('ALLOWED'))
     })
 
     it("the ask's own attempt succeeds: the scheduled run and the claim's check do nothing", async () => {
@@ -623,6 +834,234 @@ describe(
         attempts: 2,
       })
       expect(net.contracts.size).toBe(1)
+    })
+  }
+)
+
+/** The stage lines' names, in order. */
+const stageNames = () => net.stages.map((s) => s.stage)
+/** The time (ms) of the first stage line `name`. */
+const stageAt = (name: string) => net.stages.find((s) => s.stage === name)?.at
+
+describe(
+  'the first deploy, started by the ask before its reservation',
+  { timeout: 120_000 },
+  () => {
+    it('a refusal at the reservation stops the deploy before it signs: nothing signed or paid, and the retry opens the account', async () => {
+      const w = await world()
+      // An open alert: `reserve` refuses, after the deploy has started.
+      await w.t.run((ctx) =>
+        ctx.db.insert('practiceUnexplained', {
+          eventId: 'e1',
+          txHash: 'f'.repeat(64),
+          event: 'gift_granted',
+          funder: w.treasury.publicKey(),
+          reader: w.contractId,
+          amount: '1',
+          ledger: 1,
+          reason: 'no_record',
+          seenAt: Date.now(),
+        })
+      )
+      // The deploy's reads are slow, so the refusal comes before it signs.
+      net.fate = (step) =>
+        step === 'simulate_deploy' ? { delay: 1_000 } : undefined
+      void w.ask()
+      for (let i = 0; i < 400 && !w.answers.length; i++) await run(20, 20)
+      expect(w.answers[0]).toMatch(/^PRACTICE_NOT_READY/)
+      // Started before the reservation's refusal: its claim, then stopped.
+      expect(stageNames()).toContain('deploy_start')
+      expect(stageNames()).not.toContain('grant_reserved')
+      expect(stageNames()).not.toContain('deploy_signed')
+      // The gift read nothing; the deploy read at most its four reads.
+      const reads = net.calls.map((c) => c.step)
+      expect(net.calls.filter((c) => c.src === w.treasury.publicKey())).toEqual(
+        []
+      )
+      expect(reads).not.toContain('latest')
+      expect(reads.length).toBeLessThanOrEqual(4)
+      // Nothing signed for the deploy until its retry (5 s after the
+      // stopped attempt), which opens the account.
+      await run(4_000)
+      expect(net.deploySends).toEqual([])
+      expect(net.fees.size).toBe(0)
+      await run(60_000, 250)
+      expect(net.deploySends).toHaveLength(1)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 2,
+      })
+      expect(net.grants.size).toBe(0)
+    })
+
+    it.each([
+      [
+        'signed out',
+        async (w: Awaited<ReturnType<typeof world>>) => {
+          await w.t
+            .action(api.practice.grantFirst, {
+              devicePublicKey: DEVICE,
+              extractable: false,
+            })
+            .then(
+              () => 'ALLOWED',
+              (e: Loose) => String(e?.data?.code ?? e)
+            )
+            .then((code) => void w.answers.push(code))
+        },
+        'NOT_SIGNED_IN',
+      ],
+      [
+        'from an account that also signs in another way',
+        async (w: Awaited<ReturnType<typeof world>>) => {
+          await w.t.run((ctx) =>
+            ctx.db.insert('authAccounts', {
+              userId: w.userId,
+              provider: 'password',
+              providerAccountId: 'r1@example.com',
+            })
+          )
+          void w.ask()
+        },
+        'PRACTICE_NOT_PASSKEY',
+      ],
+      [
+        'from a session the passkey did not make',
+        async (w: Awaited<ReturnType<typeof world>>) => {
+          await w.t.run((ctx) =>
+            ctx.db.patch(w.rowId, { lastUsedAt: Date.now() + 60_000 })
+          )
+          void w.ask()
+        },
+        'SIGN_IN_AGAIN',
+      ],
+      [
+        'for an account made more than ten minutes ago',
+        async (w: Awaited<ReturnType<typeof world>>) => {
+          await w.t.run((ctx) =>
+            ctx.db.patch(w.rowId, { createdAt: Date.now() - 11 * 60_000 })
+          )
+          void w.ask()
+        },
+        'PRACTICE_ACCOUNT_WAITING',
+      ],
+    ])('an ask %s starts no deploy', async (_name, asks, code) => {
+      const w = await world()
+      await asks(w)
+      for (let i = 0; i < 400 && !w.answers.length; i++) await run(20, 20)
+      expect(w.answers[0]).toMatch(new RegExp('^' + code))
+      await run(1_000)
+      expect(stageNames()).not.toContain('deploy_start')
+      expect(net.calls).toEqual([])
+      expect(await w.account()).toMatchObject({
+        stage: 'pending',
+        attempts: 0,
+      })
+    })
+
+    it.each([
+      ['the same browser asks again', DEVICE, 'PRACTICE_PENDING'],
+      ['another browser asks', 'cd'.repeat(32), 'PRACTICE_ALREADY_STARTED'],
+    ])(
+      'a first grant asked before, and %s: no deploy starts',
+      async (_name, device, code) => {
+        const w = await world()
+        // The first ask is held at its deploy wait; its own deploy start
+        // is put back as not attempted, so only the replay rule decides.
+        net.fate = (step) =>
+          step === 'simulate_deploy' ? { delay: 5_000 } : undefined
+        void w.ask()
+        await run(500, 20)
+        expect((await w.grants()).length).toBe(1)
+        await w.t.run(async (ctx) => {
+          const row = (await ctx.db.get(w.rowId))!
+          await ctx.db.patch(w.rowId, {
+            account: { ...row.account!, stage: 'pending', attempts: 0 },
+          })
+        })
+        const starts = startsSince(0).length
+        void w.ask(device)
+        for (let i = 0; i < 400 && w.answers.length < 1; i++) await run(20, 20)
+        expect(w.answers[0]).toMatch(new RegExp('^' + code))
+        expect(startsSince(0)).toHaveLength(starts)
+      }
+    )
+
+    it('the scheduled run that finds the attempt taken writes its line, at its own start', async () => {
+      const w = await world()
+      const t0 = Date.now()
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      await run(10_000, 50)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      const lost = net.stages.filter((s) => s.stage === 'deploy_claim_lost')
+      expect(lost).toHaveLength(1)
+      expect(lost[0]!.at - t0).toBeGreaterThanOrEqual(1_900)
+      expect(lost[0]!.at - t0).toBeLessThan(2_100)
+      expect(startsSince(t0)).toHaveLength(1)
+    })
+
+    it('a deploy whose signature cannot be recorded is not sent, and the gift is not signed for it', async () => {
+      const w = await world()
+      net.fate = (step) =>
+        step === 'simulate_deploy' ? { delay: 500 } : undefined
+      void w.ask()
+      await run(200, 10)
+      // The sponsor's record of the deploy is closed while it simulates (as
+      // the reconciler closes one): its signature cannot be recorded.
+      await w.t.run(async (ctx) => {
+        for (const row of await ctx.db.query('sponsoredCalls').collect())
+          if (row.call === 'deploy')
+            await ctx.db.patch(row._id, { status: 'failed' })
+      })
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(10, 10)
+      expect(w.answers[0]).toMatch(/^PRACTICE_PENDING/)
+      expect(net.deploySends).toEqual([])
+      expect(net.grantSends).toEqual([])
+    })
+
+    it("the gift waits for the deploy's signature and is signed after it with no poll: at every point of the poll's interval", async () => {
+      const gaps: number[] = []
+      for (let k = 0; k < 10; k++) {
+        const w = await world(60 + k)
+        // The deploy signs after the gift is ready to sign; its signature's
+        // phase moves by 10 ms each time.
+        net.fate = (step) =>
+          step === 'simulate_deploy'
+            ? { delay: 900 + k * 10 }
+            : step === 'account'
+              ? { delay: 5 }
+              : { delay: 20 }
+        void w.ask()
+        for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+        expect(w.answers[0]).toMatch(/^ALLOWED/)
+        const signed = stageAt('deploy_signed')!
+        const simulated = stageAt('grant_simulated')!
+        expect(simulated).toBeLessThan(signed)
+        gaps.push(stageAt('grant_signed')! - signed)
+        vi.useRealTimers()
+      }
+      // One step of this clock (5 ms): no read of the deploy, no poll.
+      expect(Math.max(...gaps)).toBeLessThanOrEqual(10)
+    })
+
+    it('a deploy signed before the gift is ready: the gift waits for nothing, and is signed one read after its simulation', async () => {
+      const w = await world()
+      // The gift's reads are slow: the deploy is signed first.
+      net.fate = (step, src) =>
+        src === w.treasury.publicKey() || step === 'latest'
+          ? { delay: 800 }
+          : { delay: 20 }
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      expect(stageAt('deploy_signed')!).toBeLessThan(
+        stageAt('grant_simulated')!
+      )
+      // The treasury's sequence number, read again before signing (800 ms).
+      expect(
+        stageAt('grant_signed')! - stageAt('grant_simulated')!
+      ).toBeLessThanOrEqual(810)
     })
   }
 )
