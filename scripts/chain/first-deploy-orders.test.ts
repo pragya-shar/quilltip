@@ -41,16 +41,20 @@ vi.mock('../../convex/lib/firstTipStages', async (o) => ({
   noteStage: (stage: string) => void net.stages.push({ stage, at: Date.now() }),
 }))
 
+/** The model node takes the SDK's transactions and keys as they come. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Loose = any
+
 vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
   const m = (await importOriginal()) as typeof import('@stellar/stellar-sdk')
   const b64 = (x: { toXDR(f: 'base64'): string }) => x.toXDR('base64')
-  const fnOf = (tx: any) => {
+  const fnOf = (tx: Loose) => {
     const f = tx.operations[0].func
     return f.type === 'hostFunctionTypeInvokeContract'
       ? String(f.invokeContract.functionName)
       : 'deploy'
   }
-  const contractOf = (func: any, passphrase: string) => {
+  const contractOf = (func: Loose, passphrase: string) => {
     const id = m.xdr.HashIdPreimage.envelopeTypeContractId(
       new m.xdr.HashIdPreimageContractId({
         networkId: m.hash(Buffer.from(passphrase)),
@@ -92,7 +96,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
     getLatestLedger() {
       return this.go('latest', '', () => ({ sequence: net.ledger }))
     }
-    getLedgerEntries(key: any) {
+    getLedgerEntries(key: Loose) {
       if (key.type === 'contractCode')
         return this.go('code', '', () => ({
           latestLedger: net.ledger,
@@ -108,7 +112,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
         return { latestLedger: net.ledger, entries: [] }
       })
     }
-    simulateTransaction(tx: any) {
+    simulateTransaction(tx: Loose) {
       const name = fnOf(tx)
       return this.go('simulate_' + name, tx.source, () => {
         const base = {
@@ -124,7 +128,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
           )
         )
           return { ...base, error: 'HostError: Error(Storage, ExistingValue)' }
-        const sym = (k: string, val: any) =>
+        const sym = (k: string, val: Loose) =>
           new m.xdr.ScMapEntry({ key: m.xdr.ScVal.scvSymbol(k), val })
         const i128 = (n: bigint) => m.nativeToScVal(n, { type: 'i128' })
         const retval =
@@ -155,7 +159,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
         }
       })
     }
-    sendTransaction(tx: any) {
+    sendTransaction(tx: Loose) {
       const name = fnOf(tx)
       const hash = Buffer.from(tx.hash()).toString('hex')
       const src = tx.source as string
@@ -183,7 +187,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
             ? contractOf(tx.operations[0].func, tx.networkPassphrase)
             : String(
                 m.scValToNative(
-                  (tx.operations[0].func as any).invokeContract.args[1]
+                  (tx.operations[0].func as Loose).invokeContract.args[1]
                 )
               )
         net.queue.set(src, {
@@ -250,7 +254,6 @@ const CRED = Buffer.from(deployFixture.signerKey.slice(130), 'hex').toString(
 )
 const DEVICE = 'ab'.repeat(32)
 let T0 = 0
-const rel = (at: number) => ((at - T0) / 1000).toFixed(2)
 
 function closeLedger() {
   net.ledger++
@@ -404,7 +407,7 @@ async function world(saltByte = 9) {
           void answers.push(
             `ALLOWED after ${((Date.now() - from) / 1000).toFixed(2)} s`
           ),
-        (e: any) =>
+        (e: Loose) =>
           void answers.push(
             `${e?.data?.code ?? 'THROWN ' + e} after ${((Date.now() - from) / 1000).toFixed(2)} s`
           )
@@ -450,8 +453,6 @@ beforeAll(async () => {
   for (const [k, load] of Object.entries(modules))
     if (!k.includes('.test.')) await load().catch(() => {})
 }, 120_000)
-const starts = () =>
-  net.stages.filter((s) => s.stage === 'deploy_start').map((s) => rel(s.at))
 
 afterEach(() => {
   vi.useRealTimers()
