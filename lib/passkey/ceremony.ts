@@ -314,6 +314,8 @@ export function createCeremony(
   let fetching: Promise<Prepared> | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
   let running = false
+  /** Creating: this ceremony's answer made the account. */
+  let made = false
   type Answer = { p: Prepared; response: string; credentialId?: string }
   /**
    * Creating: the passkey whose answer was lost, once one was, and that
@@ -347,9 +349,18 @@ export function createCeremony(
   /** Creating or adding on a retired page: no challenge, no system sheet. */
   const retiredHere = () => kind !== 'signIn' && deps.retired?.() === true
 
+  /**
+   * Creating: a page whose account is made, or that holds a session, asks
+   * for no registration challenge on its own: none could make a passkey
+   * (`run` refuses it as signed in), and each one counts against the
+   * caller's challenge limits.
+   */
+  const noChallengeHere = () =>
+    kind === 'register' && (made || deps.signedIn?.() === true)
+
   /** A challenge fetched with no tap, when the caller allows it. */
   function fetchAhead() {
-    if (disposed || deps.mayRenew?.() === false) return
+    if (disposed || noChallengeHere() || deps.mayRenew?.() === false) return
     void prepare().catch(() => deps.onStale?.())
   }
 
@@ -385,6 +396,14 @@ export function createCeremony(
       return Promise.reject(
         Object.assign(new Error(PAGE_RETIRED), {
           data: { code: PAGE_RETIRED, message: PAGE_RETIRED },
+        })
+      )
+    }
+    // Its account is made here: no challenge, asked for or not.
+    if (kind === 'register' && made) {
+      return Promise.reject(
+        Object.assign(new Error(ALREADY_SIGNED_IN), {
+          data: { code: ALREADY_SIGNED_IN, message: ALREADY_SIGNED_IN },
         })
       )
     }
@@ -455,7 +474,11 @@ export function createCeremony(
     return deliver(a)
       .then(
         (): PasskeyResult => {
-          if (kind === 'register') keepLost(null)
+          if (kind === 'register') {
+            keepLost(null)
+            // Signed in now: no challenge is fetched or renewed after it.
+            made = true
+          }
           return withId(
             kind === 'register' && a.p.account
               ? { ok: true, account: a.p.account }

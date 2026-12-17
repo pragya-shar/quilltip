@@ -990,6 +990,15 @@ describe('the challenge after a prompt used its own', () => {
     register.prepare.mockRejectedValueOnce(refusal('PAGE_RETIRED'))
     await expect(next()).rejects.toMatchObject({ kind: 'page-retired' })
   })
+
+  it('its account made: the flow asks the route for nothing, and nothing is waited for', async () => {
+    const { register, next } = await started()
+    register.hasFresh.mockReturnValue(false)
+    // What the ceremony answers once its answer made the account.
+    register.prepare.mockRejectedValueOnce(refusal('ALREADY_SIGNED_IN'))
+    await expect(next()).resolves.toBeUndefined()
+    expect(register.prepare).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('a page another account signed out (retired)', () => {

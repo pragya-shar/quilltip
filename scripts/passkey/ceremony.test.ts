@@ -370,8 +370,8 @@ describe('passkey ceremony', () => {
     c.dispose()
   })
 
-  it('uses each challenge once and fetches the next one after a run', async () => {
-    const c = ceremony()
+  it('signing in uses each challenge once and fetches the next one after a run', async () => {
+    const c = ceremony('signIn')
     await c.prepare()
     await c.run()
     await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
@@ -382,6 +382,72 @@ describe('passkey ceremony', () => {
       )
     ).toEqual(['c1', 'c2'])
     c.dispose()
+  })
+
+  it('creating: once the answer makes the account, no challenge is fetched, renewed or given', async () => {
+    vi.useFakeTimers()
+    try {
+      const c = ceremony()
+      await c.prepare()
+      expect(begin).toHaveBeenCalledTimes(1)
+      expect(await c.run()).toEqual({ ok: true, credentialId: 'x' })
+      // Not after the run, and not at the used challenge's renewal time.
+      now += 10 * 60_000
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(begin).toHaveBeenCalledTimes(1)
+      await expect(c.prepare()).rejects.toMatchObject({
+        data: { code: 'ALREADY_SIGNED_IN' },
+      })
+      expect(c.hasFresh()).toBe(false)
+      expect(begin).toHaveBeenCalledTimes(1)
+      c.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('creating: a refused or cancelled run still fetches the next challenge', async () => {
+    const c = ceremony()
+    await c.prepare()
+    startRegistration.mockRejectedValueOnce(
+      Object.assign(new Error('x'), { name: 'NotAllowedError' })
+    )
+    expect((await c.run())?.ok).toBe(false)
+    await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
+    signIn.mockRejectedValueOnce(
+      Object.assign(new Error('refused'), {
+        data: { code: 'PASSKEY_INVALID', message: 'x' },
+      })
+    )
+    expect((await c.run())?.ok).toBe(false)
+    await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(3))
+    c.dispose()
+  })
+
+  it('creating on a page that holds a session renews no held challenge', async () => {
+    vi.useFakeTimers()
+    try {
+      let signedIn = false
+      const c = createCeremony('register', {
+        begin,
+        signIn,
+        now: () => now,
+        signedIn: () => signedIn,
+      })
+      await c.prepare()
+      signedIn = true
+      // Past the held challenge's renewal time, by both clocks.
+      now += 10 * 60_000
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(begin).toHaveBeenCalledTimes(1)
+      // Signed out again: renewals start again with the next fetch.
+      signedIn = false
+      await c.prepare()
+      expect(begin).toHaveBeenCalledTimes(2)
+      c.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('fetches and schedules nothing after dispose, even for a fetch already going', async () => {
@@ -652,7 +718,6 @@ describe('creating on a retired page', () => {
     expect(await c.run()).toEqual({ ok: true, credentialId: 'x' })
     expect(startRegistration).toHaveBeenCalledTimes(1)
     expect(signIn).toHaveBeenCalledTimes(1)
-    await c.prepare()
     c.dispose()
   })
 
@@ -1003,15 +1068,7 @@ describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
     })
     expect(mutation).not.toHaveBeenCalled()
     void api
-    const run = flow.run()
-    expect(startRegistration).toHaveBeenCalledTimes(1)
-    expect(flow.run()).toBeNull()
-    expect(await run).toEqual({ ok: true, credentialId: 'x' })
-    expect(signInSession.confirmingSince()).not.toBeNull()
-
-    signInSession.settle()
-    // A tap needs a held challenge: wait for the one fetched after the run.
-    await vi.waitFor(() => expect(flow.hasFresh()).toBe(true))
+    // A cancelled run: not signed in, and the next challenge is fetched.
     startRegistration.mockRejectedValueOnce(
       Object.assign(new Error('x'), { name: 'NotAllowedError' })
     )
@@ -1020,8 +1077,18 @@ describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
       failure: { kind: 'cancelled' },
     })
     expect(signInSession.confirmingSince()).toBeNull()
-    // Let the next challenge fetched after the run land before cleanup.
-    await flow.prepare()
+    await vi.waitFor(() => expect(flow.hasFresh()).toBe(true))
+    expect(fetch).toHaveBeenCalledTimes(2)
+
+    const run = flow.run()
+    expect(startRegistration).toHaveBeenCalledTimes(2)
+    expect(flow.run()).toBeNull()
+    expect(await run).toEqual({ ok: true, credentialId: 'x' })
+    expect(signInSession.confirmingSince()).not.toBeNull()
+    // Signed in: no next challenge is asked of the route.
+    await new Promise((r) => setTimeout(r, 20))
+    expect(fetch).toHaveBeenCalledTimes(2)
+    signInSession.settle()
     flow.dispose()
   })
 

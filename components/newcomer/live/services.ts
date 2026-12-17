@@ -569,6 +569,9 @@ export function liveServices(): NewcomerServices {
           if (!flow.hasFresh()) throw new NewcomerError('failed')
         },
         (error) => {
+          // Its account is made: a signed-in page needs no challenge, and
+          // a press there is answered as signed in.
+          if (codeOf(error) === ALREADY_SIGNED_IN) return
           throw notPrepared(error)
         }
       )
