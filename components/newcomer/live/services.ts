@@ -57,6 +57,10 @@ export type LiveDeps = {
  * answer (practiceHere waits on a late one for at most twice its ask's). */
 const KEY_REQUEST_LIMIT_MS = 60_000
 
+/** The longest a reader's read over HTTP (`readerQuery`) may take before
+ * the page's client reads it instead. */
+const READ_LIMIT_MS = 5_000
+
 let joined: LiveDeps | null = null
 let whenJoined: ((deps: LiveDeps) => void) | null = null
 const joining = new Promise<LiveDeps>((resolve) => (whenJoined = resolve))
@@ -176,6 +180,9 @@ export function liveServices(): NewcomerServices {
   // ask for the same key sends through it again (the server answers the
   // same grant), never a second key.
   let grant: { key: string; maxTime: number; setup: KeySetup } | null = null
+  /** The address the last key step read, for its run's first ask. */
+  let keyStepScope: { signal: AbortSignal; scope: SessionKeyScope } | null =
+    null
   /** XLM's price in USD now, as the server caches it (the same cache the
    * balance session prices tips with); null when it cannot be read. */
   const notePress = (): Promise<number | null> =>
@@ -243,10 +250,46 @@ export function liveServices(): NewcomerServices {
     const { convex } = await deps()
     return (await convex.query(api.passkeys.myPasskey, {})) as MyPasskey
   }
+  /**
+   * A read for `reader`: over HTTP with that reader's own session token
+   * when the page holds it, else through the page's client. Right after a
+   * sign-in the page's client answers only once its connection has
+   * confirmed the new session (about 0.4 s); the token is good over HTTP
+   * at once, as the grant's ask uses it. No answer over HTTP in time, or
+   * none at all: the page's client reads it. `token`: the one the caller
+   * read at its start (the grant's ask sends no later one).
+   */
+  const readerQuery = async (
+    fn: unknown,
+    reader?: string | null,
+    token?: string | null
+  ) => {
+    const { convex, token: tokenNow } = await deps()
+    const read = token === undefined ? readerTokenNow(tokenNow) : token
+    const bearer = read && reader && tokenUser(read) === reader ? read : null
+    if (bearer) {
+      try {
+        return await convexHttp(convex.url, 'query', fn, {}, bearer, fetch, {
+          timeoutMs: READ_LIMIT_MS,
+        })
+      } catch {
+        // As below.
+      }
+    }
+    return convex.query(fn as never, {})
+  }
   /** The key's scope: the account's address from its row's creation, on
-   * this build's network only. */
-  const scopeOf = async (): Promise<SessionKeyScope> => {
-    const mine = await myPasskey()
+   * this build's network only. Read for `reader` (`readerQuery`) when the
+   * caller names one, with `token` when the caller read one. */
+  const scopeOf = async (
+    reader?: string | null,
+    token?: string | null
+  ): Promise<SessionKeyScope> => {
+    const mine = (
+      reader
+        ? await readerQuery(api.passkeys.myPasskey, reader, token)
+        : await myPasskey()
+    ) as MyPasskey
     const scope = scopeOnThisNetwork(
       mine?.account?.keyScope,
       tabConfig().networkPassphrase
@@ -347,12 +390,16 @@ export function liveServices(): NewcomerServices {
   let grantedHere: string | null = null
   /** This browser's practice key for the signed-in account: none held, or
    * held with its end. */
-  const heldGiftKey = async (): Promise<
+  const heldGiftKey = async (
+    /** The scope and the balance read a caller already has under way. */
+    given: { scope?: SessionKeyScope; session?: Promise<unknown> } = {}
+  ): Promise<
     { held: false } | { held: true; endsAt: number; leftMs?: number }
   > => {
     const { convex } = await deps()
-    const scope = await scopeOf()
-    const session = (await convex.query(api.balance.session, {})) as {
+    const scope = given.scope ?? (await scopeOf())
+    const session = (await (given.session ??
+      convex.query(api.balance.session, {}))) as {
       devices?: {
         keyId: number
         publicKey: string | null
@@ -726,8 +773,14 @@ export function liveServices(): NewcomerServices {
     async deviceKey({ signal, reader } = {}) {
       const mine = callGuard(signal, reader)
       const heldBefore = mine()
-      const scope = await scopeOf()
+      // The reader's balance, read beside the address: a key this browser
+      // holds for the account is looked for in it below.
+      const session = readerQuery(api.balance.session, mine.reader)
+      session.catch(() => {})
+      const scope = await scopeOf(mine.reader)
       if (heldBefore) noteAddress(mine, scope)
+      // The run's first ask takes this address (`grantGift`), unread again.
+      if (signal) keyStepScope = { signal, scope }
       const reservation = browserReservationDeps()
       // No locks or notes here: this browser cannot keep the key. Another
       // tab's setup is met at the grant (its key setup), never twice.
@@ -746,7 +799,8 @@ export function liveServices(): NewcomerServices {
       // account's granted key this browser holds is that same key.
       const sameKey =
         sentGrant?.publicKey ??
-        ((await heldGiftKey().catch(() => ({ held: false }))).held
+        ((await heldGiftKey({ scope, session }).catch(() => ({ held: false })))
+          .held
           ? grantedHere
           : null)
       if (sameKey) {
@@ -788,7 +842,12 @@ export function liveServices(): NewcomerServices {
       const bearerAtStart =
         read && readerNow && tokenUser(read) === readerNow ? read : null
       const heldBefore = mine()
-      const scope = await scopeOf()
+      // The address the run's key step read moments ago, once; every later
+      // ask reads it again.
+      const stepScope =
+        signal && keyStepScope?.signal === signal ? keyStepScope.scope : null
+      keyStepScope = null
+      const scope = stepScope ?? (await scopeOf(mine.reader, bearerAtStart))
       if (heldBefore) noteAddress(mine, scope)
       /** Not this reader's or this run's any more: nothing is sent, and
        * nothing is written. */
@@ -847,15 +906,18 @@ export function liveServices(): NewcomerServices {
           const code = codeOf(error)
           if (code && WAITING.has(code)) {
             // The grant may still land: the setup is kept for the next
-            // ask. While the account is still setting up, the server sends
-            // the grant by itself and pushes what came of it, so this ask
-            // watches for that; not seen, or with the account ready, the
-            // flow paces the asks (the server answers the same grant again).
+            // ask. The server sends the grant by itself and pushes what
+            // came of it, so this ask watches for that: while the account
+            // sets up, and for a moment once it is open, so a grant that
+            // shows needs no second ask. Not seen, the flow paces the asks
+            // (the server answers the same grant again).
             const from = (await myPasskey())?.account?.stage ?? null
             const { granted, stage } =
               from === 'setting-up'
                 ? await grantShows(key, from, 30_000)
-                : { granted: false, stage: from }
+                : from === 'ready'
+                  ? await grantShows(key, from, GRANT_SEEN_MS)
+                  : { granted: false, stage: from }
             if (granted && mine()) {
               // Granted: the setup ends when the key is bound here.
               setup?.leave()

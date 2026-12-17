@@ -995,21 +995,110 @@ export const setValidUntil = internalMutation({
   },
 })
 
+/** How long a run's claim to sign a grant holds (`claimToSign`). A claim
+ * is followed by one read, bounded at 10 s at most (`practice.ts`,
+ * `CHECK_RPC_TIMEOUT_MS`), the signature and its record (`markSigned`), so
+ * this is only ever reached by a run that stopped or stalled. A run whose
+ * claim was taken over cannot record its signature. */
+export const SIGN_CLAIM_TTL_MS = 15_000
+
+/**
+ * Claims a grant for one run to sign (internal), with the checks that come
+ * right before signing: no open alert, and the session the grant was asked
+ * from still there. `closed`: signed, sent or closed meanwhile, so nothing
+ * is signed for it here. `busy`: another run holds a live claim and signs
+ * it. Only the claiming run signs; `markSigned` refuses any other.
+ */
+export const claimToSign = internalMutation({
+  args: { grantId: v.id('practiceGrants'), claim: v.string(), now: v.number() },
+  handler: async (
+    ctx,
+    args
+  ): Promise<
+    | { ok: true }
+    | { ok: false; why: 'closed' }
+    | { ok: false; why: 'busy' }
+    | {
+        ok: false
+        why: 'refused'
+        code: 'PRACTICE_NOT_READY' | 'SIGN_IN_AGAIN'
+      }
+  > => {
+    const row = await ctx.db.get(args.grantId)
+    if (!row || row.status !== 'pending' || row.txHash) {
+      return { ok: false, why: 'closed' }
+    }
+    if (
+      row.signClaim !== undefined &&
+      row.signClaim !== args.claim &&
+      args.now - (row.signClaimAt ?? 0) < SIGN_CLAIM_TTL_MS
+    ) {
+      return { ok: false, why: 'busy' }
+    }
+    const { unexplained, unindexed } = await openAlerts(ctx, args.now)
+    if (unexplained.length > 0 || unindexed.length > 0) {
+      return { ok: false, why: 'refused', code: 'PRACTICE_NOT_READY' }
+    }
+    // A reader who signed out meanwhile has no device key left in that
+    // browser; the gift comes with a new key at their next sign-in.
+    if (row.sessionId && (await ctx.db.get(row.sessionId)) === null) {
+      return { ok: false, why: 'refused', code: 'SIGN_IN_AGAIN' }
+    }
+    await ctx.db.patch(args.grantId, {
+      signClaim: args.claim,
+      signClaimAt: args.now,
+    })
+    return { ok: true }
+  },
+})
+
+/** Gives a claim back (internal): its run stopped before signing. */
+export const releaseClaim = internalMutation({
+  args: { grantId: v.id('practiceGrants'), claim: v.string() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.grantId)
+    if (!row || row.txHash || row.signClaim !== args.claim) return
+    await ctx.db.patch(args.grantId, {
+      signClaim: undefined,
+      signClaimAt: undefined,
+    })
+  },
+})
+
+/**
+ * Whether a grant was signed or sent (internal). A run that signed nothing
+ * answers "wait" when another run did, never a refusal.
+ */
+export const grantSignedOrSent = internalQuery({
+  args: { grantId: v.id('practiceGrants') },
+  handler: async (ctx, args): Promise<boolean> => {
+    const row = await ctx.db.get(args.grantId)
+    return row !== null && (row.status === 'sent' || row.txHash !== undefined)
+  },
+})
+
 /**
  * The grant is signed and about to be sent: store its hash and time bound
  * first. Throws unless the grant is pending and unsigned, so a grant is never
- * sent without this record.
+ * sent without this record, and only by the run that claimed it
+ * (`claimToSign`), when one did.
  */
 export const markSigned = internalMutation({
   args: {
     grantId: v.id('practiceGrants'),
     txHash: v.string(),
     maxTime: v.number(),
+    /** The run's claim (`claimToSign`), when it took one. */
+    claim: v.optional(v.string()),
     now: v.number(),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending' || row.txHash) {
+      practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
+    }
+    // Claimed by another run: that run signs it.
+    if (row.signClaim !== undefined && row.signClaim !== args.claim) {
       practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
     }
     // A send with no upper time bound is a fault: it could land at any
@@ -1109,12 +1198,17 @@ export const fail = internalMutation({
     force: v.optional(v.boolean()),
     /** Signed, and known to charge no fee: the node did not queue it. */
     noFee: v.optional(v.boolean()),
+    /** With `force`: the hash the caller signed or read. A row that holds
+     * another hash is not the caller's to close. */
+    txHash: v.optional(v.string()),
     now: v.number(),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending') return
     if (row.txHash && !args.force) return
+    if (row.txHash && args.txHash !== undefined && row.txHash !== args.txHash)
+      return
     // The indexer saw this grant's event: it landed, whatever the RPC says
     // now. It closes as sent, and its amount stays counted.
     if (row.indexedAt !== undefined) {

@@ -217,7 +217,8 @@ async function signSendConfirm(
   sim: rpc.Api.SimulateTransactionSuccessResponse,
   resourceCap: bigint,
   hooks: SendHooks,
-  rebuild?: () => Promise<Transaction>
+  rebuild?: () => Promise<Transaction>,
+  confirmUnknownSend = false
 ): Promise<ConfirmedCall> {
   // The envelope's fee is what is paid: inclusion fee plus the resource fee
   // from the simulation's transaction data, which a wrong or hostile RPC
@@ -246,16 +247,21 @@ async function signSendConfirm(
     Number(prepared.timeBounds?.maxTime ?? 0)
   )
   hooks.onStage?.('signed')
-  let sent: Awaited<ReturnType<SponsorServer['sendTransaction']>>
+  let sent: Awaited<ReturnType<SponsorServer['sendTransaction']>> | null
   try {
     sent = await d.server.sendTransaction(prepared)
   } catch {
     // The node may have taken it before the error: the outcome is unknown,
-    // and the record (pending, with the hash) waits for the network.
-    refuse('SPONSOR_PENDING', `Send outcome unknown: ${hash}`)
+    // and the record (pending, with the hash) waits for the network. With
+    // `confirmUnknownSend` this run waits for it too, as for a send the
+    // node took.
+    if (!confirmUnknownSend) {
+      refuse('SPONSOR_PENDING', `Send outcome unknown: ${hash}`)
+    }
+    sent = null
   }
   // Only these two answers say the node did not take the transaction.
-  if (sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER') {
+  if (sent?.status === 'ERROR' || sent?.status === 'TRY_AGAIN_LATER') {
     const why = `The network refused it (${sent.status}).`
     if (
       sent.status === 'TRY_AGAIN_LATER' ||
@@ -265,7 +271,7 @@ async function signSendConfirm(
     }
     refuse('SPONSOR_SEND_REFUSED', why)
   }
-  hooks.onStage?.('submitted')
+  if (sent) hooks.onStage?.('submitted')
   const sentAt = Date.now()
   const deadline = sentAt + (d.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS)
   while (Date.now() < deadline) {
@@ -522,7 +528,9 @@ export async function runDeploy(
  * and waits for the result, with the same envelope fee check and the same
  * pending rule as the sponsor. No policy of its own: callers check first.
  * `account` is the source's account when the caller has read it already; after
- * `hooks.beforeSign` it is read again.
+ * `hooks.beforeSign` it is read again. With `confirmUnknownSend`, a send
+ * whose answer is unknown (an error or a timeout, not a refusal) is still
+ * followed to its result, until the confirmation deadline.
  */
 export async function sendAsSource(
   server: SponsorServer,
@@ -531,7 +539,8 @@ export async function sendAsSource(
   op: xdr.Operation,
   maxResourceFee: bigint,
   hooks: SendHooks = {},
-  account?: Account
+  account?: Account,
+  opts: { confirmUnknownSend?: boolean } = {}
 ): Promise<ConfirmedCall> {
   const d = { server, passphrase, sponsor: source } as SponsorDeps
   const build = (read?: Account) =>
@@ -544,5 +553,13 @@ export async function sendAsSource(
       `The fee ${sim.minResourceFee} is over the cap ${maxResourceFee}.`
     )
   }
-  return signSendConfirm(d, tx, sim, maxResourceFee, hooks, () => build())
+  return signSendConfirm(
+    d,
+    tx,
+    sim,
+    maxResourceFee,
+    hooks,
+    () => build(),
+    opts.confirmUnknownSend === true
+  )
 }

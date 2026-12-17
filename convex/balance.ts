@@ -10,7 +10,7 @@
  */
 import { getAuthSessionId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'
-import type { Id } from './_generated/dataModel'
+import type { Doc, Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { practiceConfig } from './lib/practiceConfig'
@@ -68,11 +68,15 @@ async function cursorClock(
  *   and the budgets are checked by the grant itself.
  * - `grantWaiting`: one of the reader's money grants is not seen by the
  *   index yet (`practiceStore.waitsForIndex`, the rule the reservation
- *   uses). Whenever a daily grant answers `PRACTICE_INDEX_WAITING`, it is
- *   true; the reverse holds unless any refusal checked before the wait
- *   answers first (practice money paused or not ready, an open alert, not
- *   started, a malformed or used device key, a replay of the same request,
- *   no price, not a passkey account, or today's grant already given).
+ *   uses), or is still pending: an indexed grant whose cents are not
+ *   recorded yet (`practiceStore.finish`) cannot be tipped from, so the page
+ *   that watches for its gift (`grantShows`) does not take it as ready.
+ *   Whenever a daily grant answers `PRACTICE_INDEX_WAITING`, it is true; the
+ *   reverse holds unless any refusal checked before the wait answers first
+ *   (practice money paused or not ready, an open alert, not started, a
+ *   malformed or used device key, a replay of the same request, no price,
+ *   not a passkey account, or today's grant already given), or the grant
+ *   is indexed and still pending.
  *
  * Only the signed-in reader's own grants are read; `grantsOn` tells the
  * reader only what their own grant would answer (`PRACTICE_PAUSED` or
@@ -92,7 +96,7 @@ async function practiceStatus(
     // Sent, or closed as unknown and proven by the Tab (`openedPractice`):
     // what the daily and key grants accept as started.
     if (openedPractice(g)) started = true
-    if (waitsForIndex(g)) grantWaiting = true
+    if (waitsForIndex(g) || moneyPending(g)) grantWaiting = true
   }
   let grantsOn = true
   try {
@@ -101,6 +105,13 @@ async function practiceStatus(
     grantsOn = false
   }
   return { started, grantsOn, grantWaiting }
+}
+
+/** A money grant still pending: its cents are recorded only at `finish`. */
+function moneyPending(g: Doc<'practiceGrants'>): boolean {
+  return (
+    g.status === 'pending' && g.kind !== 'key' && BigInt(g.amount) > BigInt(0)
+  )
 }
 
 /**
