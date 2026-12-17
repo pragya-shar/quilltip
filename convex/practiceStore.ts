@@ -1109,12 +1109,17 @@ export const fail = internalMutation({
     force: v.optional(v.boolean()),
     /** Signed, and known to charge no fee: the node did not queue it. */
     noFee: v.optional(v.boolean()),
+    /** With `force`: the hash the caller signed or read. A row that holds
+     * another hash is not the caller's to close. */
+    txHash: v.optional(v.string()),
     now: v.number(),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending') return
     if (row.txHash && !args.force) return
+    if (row.txHash && args.txHash !== undefined && row.txHash !== args.txHash)
+      return
     // The indexer saw this grant's event: it landed, whatever the RPC says
     // now. It closes as sent, and its amount stays counted.
     if (row.indexedAt !== undefined) {

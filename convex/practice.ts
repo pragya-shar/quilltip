@@ -737,12 +737,15 @@ async function waitForIndex(ctx: ActionCtx, ledger: number): Promise<boolean> {
   }
 }
 
+/** One send's own progress: whether it signed, and the hash it signed. */
+type SendState = { signed: boolean; hash?: string }
+
 async function grant(
   ctx: ActionCtx,
   userId: Id<'users'>,
   g: GrantArgs
 ): Promise<GrantResult> {
-  const state: { signed: boolean } = { signed: false }
+  const state: SendState = { signed: false }
   try {
     try {
       return await grantSteps(ctx, userId, g, state)
@@ -791,7 +794,7 @@ async function grantSteps(
   ctx: ActionCtx,
   userId: Id<'users'>,
   g: GrantArgs,
-  state: { signed: boolean }
+  state: SendState
 ): Promise<GrantResult> {
   const cfg = practiceConfig()
   // The first grant registers a key that spends on the Tab: never while
@@ -929,14 +932,66 @@ async function grantSteps(
   }
   if (!deployed) {
     // Reserved now; prepared at once beside the account's deploy, and
-    // signed only after that deploy is signed for its send. Scheduled, not
-    // run here, so it goes on when the reader's page goes away.
+    // signed only after that deploy is signed for its send.
+    const waitMs = deploySendWaitMs()
+    if (waitMs === 0) {
+      // No first wait: every check is scheduled (`sendWhenDeployed`).
+      await ctx.scheduler.runAfter(
+        deployWaitStep(1),
+        internal.practice.sendWhenDeployed,
+        { grantId, attempt: 1 }
+      )
+      throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
+    }
+    // The first check runs here, in this action: no other action has to
+    // start first, so the grant can be on its way within the deploy's
+    // ledger. The second check is scheduled before it, for when it would
+    // come after this one, so the send goes on if this action stops; it
+    // leaves a reservation signed meanwhile alone.
     await ctx.scheduler.runAfter(
-      deployWaitStep(1),
+      waitMs + deployWaitStep(2),
       internal.practice.sendWhenDeployed,
-      { grantId, attempt: 1 }
+      { grantId, attempt: 2 }
     )
-    throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
+    let sent: GrantResult
+    try {
+      sent = await sendGrant(ctx, cfg, reservation, state, waitMs)
+    } catch (error) {
+      // Not on its way within the wait, or signed first by that second
+      // check: the reader waits, and the checks go on. Not queued by the
+      // node (another treasury transaction took its sequence number, or
+      // the node takes no more now): `sendGrant` closed it with nothing
+      // sent and its amount and fee given back, so the reader's next ask
+      // reserves it again, as when the scheduled check meets this.
+      if (
+        error instanceof DeployNotSent ||
+        error instanceof ReservationClosed ||
+        error instanceof NotQueued ||
+        (!state.signed && codeOf(error) === 'PRACTICE_BAD_STATE')
+      ) {
+        throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
+      }
+      throw error
+    }
+    // Sent beside the deploy: until the deploy is recorded no tip can be
+    // accepted from the account, so the answer is the one the same browser
+    // gets when it asks again (`deviceReplay`).
+    const now = device
+      ? await ctx.runQuery(internal.practiceStore.deviceReplay, {
+          userId,
+          devicePublicKey: device,
+          kind: g.kind,
+          day: new Date().toISOString().slice(0, 10),
+          passphrase: chain.passphrase,
+        })
+      : null
+    if (now?.account === 'fee' || now?.account === 'failed') {
+      throw new ConvexError(ACCOUNT_REFUSALS[now.account])
+    }
+    if (now?.account !== 'open') {
+      throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
+    }
+    return sent
   }
   return sendGrant(ctx, cfg, reservation, state)
 }
@@ -958,6 +1013,10 @@ const ACCOUNT_REFUSALS = {
  * here either, and the reservation stays open for the next check. */
 class DeployNotSent extends Error {}
 
+/** The reservation was signed or closed by another run meanwhile: that run
+ * answers for it, and nothing was signed here. */
+class ReservationClosed extends Error {}
+
 /** How often the send looks for the deploy it waits for. */
 const DEPLOY_SEND_POLL_MS = 100
 
@@ -978,8 +1037,9 @@ async function waitForDeploySend(
       grantId,
       passphrase: readChainEnv().passphrase,
     })
-    // Closed meanwhile (the reconciler): nothing is signed for it.
-    if (!r) refuse('PRACTICE_FAILED', 'The reservation was closed.')
+    // Signed by the other check, or closed meanwhile (the reconciler):
+    // nothing is signed for it here.
+    if (!r) throw new ReservationClosed()
     if (r.gone) refuse('PRACTICE_NOT_PASSKEY', 'The account has moved.')
     if (r.failed) {
       const why = ACCOUNT_REFUSALS[r.feeOverCap ? 'fee' : 'failed']
@@ -1036,7 +1096,7 @@ async function sendGrant(
   ctx: ActionCtx,
   cfg: Config,
   r: Reservation,
-  state: { signed: boolean },
+  state: SendState,
   deployWaitMs?: number
 ): Promise<GrantResult> {
   const { grantId, reader, raiseKeyId, newKey, amount } = r
@@ -1064,6 +1124,7 @@ async function sendGrant(
         now: Date.now(),
       })
       state.signed = true
+      state.hash = hash
     },
   }
   let validUntil: number | undefined
@@ -1172,8 +1233,10 @@ async function sendGrant(
       ready,
     }
   } catch (error) {
-    // Nothing was signed, and the reservation waits for the next check.
-    if (error instanceof DeployNotSent) throw error
+    // Nothing was signed, and the reservation waits for the next check, or
+    // another run answers for it.
+    if (error instanceof DeployNotSent || error instanceof ReservationClosed)
+      throw error
     const code = codeOf(error)
     const tab = tabRefusal(error)
     // A raise the Tab refused at its key cap: the reservation closes with a
@@ -1187,16 +1250,14 @@ async function sendGrant(
       code === 'SPONSOR_TX_FAILED' ||
       !state.signed
     ) {
-      // `force` closes a reservation that has a hash. Safe only because one
-      // call at a time works on a reservation: the action that reserved it
-      // (it sends at once, or schedules one continuation and returns), and
-      // then that one continuation, which schedules the next only when it
-      // is done. A second call that had not signed itself could otherwise
-      // close a grant another call signed and that may still land.
+      // Only this call's own hash is closed by force. A call that signed
+      // nothing closes only a reservation nobody signed: the first check
+      // (run by `grantFirst`) and its safety-net continuation can overlap,
+      // and one may have signed a grant that can still land.
       await ctx.runMutation(internal.practiceStore.fail, {
         grantId,
         error: keyCap ? 'PRACTICE_KEY_CAP' : (code ?? 'PRACTICE_FAILED'),
-        force: true,
+        ...(state.signed ? { force: true, txHash: state.hash } : {}),
         noFee: error instanceof NotQueued,
         now: Date.now(),
       })
@@ -1324,6 +1385,12 @@ export {
  * its send (`waitForDeploySend`), so one ledger close can confirm both. Each
  * later check sends it when the deploy is on its way or recorded.
  *
+ * With a first wait set (`PRACTICE_DEPLOY_SEND_WAIT_MS`), `grantFirst`
+ * runs the first check itself, in its own action, and schedules the second
+ * as a safety net for when it would come after that first check. The two
+ * can overlap. Only one of them can sign (`markSigned` takes one hash), and
+ * a run that signed nothing never closes a signed reservation.
+ *
  * The Tab grants to an address that has no contract yet, and only the
  * granted device key can spend the gift (`passkeyAccountOf`). No tip is
  * accepted before the deploy is recorded: until then the address is not
@@ -1338,14 +1405,14 @@ export {
 export const sendWhenDeployed = internalAction({
   args: { grantId: v.id('practiceGrants'), attempt: v.number() },
   handler: async (ctx, args): Promise<void> => {
-    const state = { signed: false }
-    // `force`: safe only while this is the reservation's one continuation
-    // (see `sendGrant`); each run schedules at most the next one.
+    const state: SendState = { signed: false }
+    // Not forced: this run signed nothing when it closes here, so a hash
+    // written meanwhile (by the first check `grantFirst` runs) is left to
+    // the run that signed it.
     const fail = (error: string) =>
       ctx.runMutation(internal.practiceStore.fail, {
         grantId: args.grantId,
         error,
-        force: true,
         now: Date.now(),
       })
     /** The next check, or the end of the wait. */
@@ -1397,6 +1464,9 @@ export const sendWhenDeployed = internalAction({
       )
     } catch (error) {
       if (error instanceof DeployNotSent) return await checkAgain()
+      // The first check signed it meanwhile: that run sends it.
+      if (error instanceof ReservationClosed) return
+      if (!state.signed && codeOf(error) === 'PRACTICE_BAD_STATE') return
       // `sendGrant` closes what it knows; the rest is for the operator log.
       if (!state.signed) await fail(codeOf(error) ?? 'PRACTICE_FAILED')
       await report(ctx, error, state.signed)
@@ -1609,6 +1679,7 @@ export const reconcile = internalAction({
           error:
             r.status === 'FAILED' ? 'SPONSOR_TX_FAILED' : 'PRACTICE_NOT_LANDED',
           force: true,
+          txHash: p.txHash,
           now: Date.now(),
         })
       }

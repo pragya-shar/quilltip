@@ -965,6 +965,180 @@ describe('a grant before the passkey account is deployed', () => {
     near(s[1]!.delay, 2_000)
   })
 
+  describe('with a first wait, the ask itself runs the first check', () => {
+    /** Asks for the first grant with a first wait, and `then` once it is
+     * prepared; answers what the ask answered. */
+    async function askDuringTheWait(
+      as: ReturnType<T['withIdentity']>,
+      waitMs: number,
+      then: () => Promise<unknown>
+    ) {
+      vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', String(waitMs))
+      const asked = first(as)
+      await vi.waitFor(
+        () => expect(node.simulated).toContain('grant_session'),
+        { timeout: 3_000 }
+      )
+      // Prepared, and neither signed nor sent.
+      expect(node.sent).toEqual([])
+      await then()
+      return asked
+    }
+
+    it('signed once the deploy is signed: one send from the ask, and the second check is scheduled after the wait', async () => {
+      const { t, as } = await setup()
+      await notDeployed(t, 'deploying')
+      const g = await askDuringTheWait(as, 4_000, () => deployCall(t))
+      // Sent, and the account is still opening: no tip can be accepted
+      // from it yet, so the reader waits, as when asking again.
+      expect(g.code).toBe('PRACTICE_PENDING')
+      expect(node.sent).toHaveLength(1)
+      const row = (await grants(t))[0]!
+      expect(row.status).toBe('sent')
+      // No first check scheduled: only the second, after the wait.
+      const s = await schedule(t)
+      expect(s.map((x) => x.attempt)).toEqual([2])
+      near(s[0]!.delay, 4_000 + 2_000)
+      // The second check finds it sent, and sends nothing.
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId: row._id,
+        attempt: 2,
+      })
+      expect(node.sent).toHaveLength(1)
+      await deployed(t)
+      expect((await first(as)).code).toBe('ALLOWED')
+      expect(node.sent).toHaveLength(1)
+      expect(await grants(t)).toHaveLength(1)
+    })
+
+    it('the deploy recorded by the time the grant is confirmed: the ask answers the grant', async () => {
+      const { t, as } = await setup()
+      await notDeployed(t, 'deploying')
+      const g = await askDuringTheWait(as, 4_000, async () => {
+        await deployCall(t)
+        await deployed(t)
+      })
+      expect(g.code).toBe('ALLOWED')
+      expect(g.value).toMatchObject({ txHash: node.sent[0], keyId: 0 })
+      expect(node.sent).toHaveLength(1)
+    })
+
+    it('the deploy not signed within the wait: nothing signed, the ask answers pending, and the second check sends it', async () => {
+      const { t, as } = await setup()
+      await notDeployed(t, 'deploying')
+      const g = await askDuringTheWait(as, 300, async () => {})
+      expect(g.code).toBe('PRACTICE_PENDING')
+      expect(node.sent).toEqual([])
+      const row = (await grants(t))[0]!
+      expect(row.status).toBe('pending')
+      expect(row.txHash).toBeUndefined()
+      const s = await schedule(t)
+      expect(s.map((x) => x.attempt)).toEqual([2])
+      near(s[0]!.delay, 300 + 2_000)
+      await deployCall(t)
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId: row._id,
+        attempt: 2,
+      })
+      expect(node.sent).toHaveLength(1)
+      expect((await grants(t))[0]!.status).toBe('sent')
+    })
+
+    it('the second check runs while the ask still waits: one of them signs, the other leaves it, one send', async () => {
+      const { t, as } = await setup()
+      await notDeployed(t, 'deploying')
+      const g = await askDuringTheWait(as, 4_000, async () => {
+        await deployCall(t)
+        const grantId = (await grants(t))[0]!._id
+        await t.action(internal.practice.sendWhenDeployed, {
+          grantId,
+          attempt: 2,
+        })
+      })
+      // The account is still opening: the reader waits, whichever sent it.
+      expect(g.code).toBe('PRACTICE_PENDING')
+      expect(node.sent).toHaveLength(1)
+      const row = (await grants(t))[0]!
+      expect(row).toMatchObject({ status: 'sent', txHash: node.sent[0] })
+      expect(await grants(t)).toHaveLength(1)
+      // Its amount counted once.
+      expect(await given(t)).toEqual([row.amount])
+    })
+
+    it('a run that signed nothing never closes the grant another run signed', async () => {
+      const { t, as } = await setup()
+      await notDeployed(t)
+      await first(as)
+      const grantId = (await grants(t))[0]!._id
+      await t.run((ctx) => ctx.db.patch(grantId, { txHash: 'a'.repeat(64) }))
+      // Not forced, or forced with another hash: left open.
+      for (const over of [{}, { force: true, txHash: 'b'.repeat(64) }]) {
+        await t.mutation(internal.practiceStore.fail, {
+          grantId,
+          error: 'PRACTICE_FAILED',
+          ...over,
+          now: Date.now(),
+        })
+        expect((await grants(t))[0]).toMatchObject({
+          status: 'pending',
+          txHash: 'a'.repeat(64),
+        })
+      }
+      // Forced with its own hash: closed.
+      await t.mutation(internal.practiceStore.fail, {
+        grantId,
+        error: 'SPONSOR_TX_FAILED',
+        force: true,
+        txHash: 'a'.repeat(64),
+        now: Date.now(),
+      })
+      expect((await grants(t))[0]!.status).toBe('failed')
+    })
+
+    it.each([
+      ['another treasury transaction took its sequence number', 'bad_seq'],
+      ['the node takes no more from the treasury now', 'try_again'],
+    ] as const)(
+      '%s: nothing queued, the ask answers pending, and the next ask sends the one gift',
+      async (_name, send) => {
+        const { t, as } = await setup()
+        await notDeployed(t, 'deploying')
+        node.send = send
+        const g = await askDuringTheWait(as, 4_000, () => deployCall(t))
+        // Not a refusal: the page asks again, as for any pending answer.
+        expect(g.code).toBe('PRACTICE_PENDING')
+        expect(node.sent).toHaveLength(1)
+        const closed = (await grants(t))[0]!
+        expect(closed).toMatchObject({
+          status: 'failed',
+          error: 'SPONSOR_SEND_REFUSED',
+          txHash: node.sent[0],
+        })
+        // Its amount and fee given back: the node charged nothing.
+        expect(closed.feeStroops ?? '0').toBe('0')
+        expect(await given(t)).toEqual(['0'])
+        // The second check finds it closed, and sends nothing.
+        await t.action(internal.practice.sendWhenDeployed, {
+          grantId: closed._id,
+          attempt: 2,
+        })
+        expect(node.sent).toHaveLength(1)
+        // The page's next ask: a new reservation, sent at once beside the
+        // signed deploy, with the treasury's next sequence number.
+        node.send = 'pending'
+        expect((await first(as)).code).toBe('PRACTICE_PENDING')
+        expect(node.sent).toHaveLength(2)
+        const rows = await grants(t)
+        expect(rows.map((r) => r.status)).toEqual(['failed', 'sent'])
+        await deployed(t)
+        expect((await first(as)).code).toBe('ALLOWED')
+        // One gift in all: the first transaction was never queued.
+        expect(node.sent).toHaveLength(2)
+        expect(await given(t)).toEqual([rows[1]!.amount])
+      }
+    )
+  })
+
   it.each([
     [
       'the deploy fails for good',
@@ -1412,6 +1586,9 @@ describe('only a deploy under way, written minutes ago, holds a grant before the
     createdAt = Date.now(),
     retrying?: boolean
   ) {
+    // The ask's first check does not wait for the deploy here: these tests
+    // are about what is reserved and held, and run the checks themselves.
+    vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '0')
     await t.run(async (ctx) => {
       const user = (await ctx.db.query('users').first())!
       await ctx.db.patch(user._id, {
