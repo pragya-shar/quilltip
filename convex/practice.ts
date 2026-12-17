@@ -91,6 +91,7 @@ import {
   probeFee,
   sendAsSource,
   type SendHooks,
+  type SponsorServer,
 } from './lib/sponsor/run'
 
 /** What the newcomer sheet shows for each refusal: never a dead end. */
@@ -1065,19 +1066,43 @@ class ReservationClosed extends Error {}
 class ClaimBusy extends Error {}
 
 /**
- * Each network request of a run that claims a grant before it signs
+ * Each network read of a run that claims a grant before it signs
  * (`SendOptions.claim`) is bounded, so the time from the claim to the
- * signature stays far below `SIGN_CLAIM_TTL_MS`. The first check, run by the
- * ask itself (`grantFirst`), has the tighter bound: it signs only when it
- * claimed the grant by the end of its wait, and one bounded read
- * (the treasury's sequence number) separates the claim from the
- * signature, so it signs before its safety-net check starts
- * (`deployWaitStep(2)` after the wait). A read that runs over its bound is
- * a failure that is not a refusal: the ask answers "wait", and the
- * safety-net check carries on.
+ * signature stays below `SIGN_CLAIM_TTL_MS`: one bounded read (the
+ * treasury's sequence number) separates them. The first check, run by the
+ * ask itself (`grantFirst`), has the tighter bound, so a hung read cannot
+ * hold the reader's page. A read that runs over its bound is a failure that
+ * is not a refusal: the ask answers "wait", and the safety-net check
+ * carries on. The two runs can still overlap (a slow claim can put the
+ * ask's signature after the safety-net check starts): the claim keeps them
+ * apart, not the timing.
+ *
+ * The send and the confirmation reads, after the signature, are bounded by
+ * `CHECK_RPC_TIMEOUT_MS` in both runs, and a send whose answer is unknown is
+ * followed to its result like any other (`sendAsSource`'s
+ * `confirmUnknownSend`): a node that takes the gift but answers late never
+ * leaves the reader waiting for the reconciler.
  */
 const ASK_RPC_TIMEOUT_MS = 1_500
 const CHECK_RPC_TIMEOUT_MS = 10_000
+
+/** Reads on `reads`; the send and its confirmation on `sends`. */
+function sendsOn(reads: rpc.Server, sends: rpc.Server): SponsorServer {
+  type S = rpc.Server
+  return {
+    getAccount: (...a: Parameters<S['getAccount']>) => reads.getAccount(...a),
+    getAccountEntry: (...a: Parameters<S['getAccountEntry']>) =>
+      reads.getAccountEntry(...a),
+    getLedgerEntries: (...a: Parameters<S['getLedgerEntries']>) =>
+      reads.getLedgerEntries(...a),
+    simulateTransaction: (...a: Parameters<S['simulateTransaction']>) =>
+      reads.simulateTransaction(...a),
+    sendTransaction: (...a: Parameters<S['sendTransaction']>) =>
+      sends.sendTransaction(...a),
+    getTransaction: (...a: Parameters<S['getTransaction']>) =>
+      sends.getTransaction(...a),
+  }
+}
 
 /** How often the send looks for the deploy it waits for. */
 const DEPLOY_SEND_POLL_MS = 100
@@ -1312,13 +1337,16 @@ async function sendGrant(
             ],
           })
     const result = await sendAsSource(
-      server,
+      opts
+        ? sendsOn(server, rpcServer(chain.rpcUrl, CHECK_RPC_TIMEOUT_MS))
+        : server,
       chain.passphrase,
       treasury,
       op,
       GRANT_FEE_CAP,
       hooks,
-      await source
+      await source,
+      { confirmUnknownSend: opts !== undefined }
     )
     // The grant is confirmed: `finish` marks it sent and records its cents
     // in one step, before anything returns. Both calls return the granted

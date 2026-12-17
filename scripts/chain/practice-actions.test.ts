@@ -50,6 +50,13 @@ const node = vi.hoisted(() => ({
   hold: null as null | { until: Promise<void>; then: 'throw' | 'low' | 'pass' },
   /** Each RPC client's bound per request (ms), in the order made. */
   timeouts: [] as (number | undefined)[],
+  /**
+   * The node takes each send at once but answers it this late (ms); a
+   * client with a shorter bound gets a timeout error instead.
+   */
+  sendDelayMs: 0,
+  /** The bound of the client each send went through. */
+  sendTimeouts: [] as (number | undefined)[],
   sent: [] as string[],
   simulated: [] as string[],
   calls: [] as { name: string; args: unknown[] }[],
@@ -76,6 +83,8 @@ const node = vi.hoisted(() => ({
     this.rpcThrows = ''
     this.hold = null
     this.timeouts = []
+    this.sendDelayMs = 0
+    this.sendTimeouts = []
     this.sent = []
     this.simulated = []
     this.calls = []
@@ -187,11 +196,13 @@ vi.mock('../../convex/passkeys', async (importOriginal) => ({
 vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
   const m = (await importOriginal()) as typeof import('@stellar/stellar-sdk')
   class Server {
+    timeout: number | undefined
     constructor(
       public url: string,
       opts?: { timeout?: number }
     ) {
       node.timeouts.push(opts?.timeout)
+      this.timeout = opts?.timeout
     }
     async getAccount(id: string) {
       const until = holdBeforeSign.armed
@@ -358,6 +369,14 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
       const hash = Buffer.from(tx.hash()).toString('hex')
       node.sent.push(hash)
       node.sequences.push(tx.sequence)
+      node.sendTimeouts.push(this.timeout)
+      if (node.sendDelayMs > 0) {
+        const late =
+          this.timeout !== undefined && this.timeout < node.sendDelayMs
+        const ms = late ? this.timeout! : node.sendDelayMs
+        await new Promise((r) => setTimeout(r, ms))
+        if (late) throw new Error(`timeout of ${ms}ms exceeded`)
+      }
       if (node.send === 'throws') throw new Error('socket hang up')
       if (node.send === 'try_again') return { status: 'TRY_AGAIN_LATER', hash }
       if (node.send === 'bad_seq') {
@@ -1285,7 +1304,7 @@ describe('a grant before the passkey account is deployed', () => {
       expect((await schedule(t)).map((x) => x.attempt)).toContain(3)
       // That run stopped: its claim is older than the claim's life.
       await t.run((ctx) =>
-        ctx.db.patch(grantId, { signClaimAt: Date.now() - 31_000 })
+        ctx.db.patch(grantId, { signClaimAt: Date.now() - 16_000 })
       )
       await t.action(internal.practice.sendWhenDeployed, {
         grantId,
@@ -1317,8 +1336,12 @@ describe('a grant before the passkey account is deployed', () => {
       expect(await claim('b')).toEqual({ ok: false, why: 'busy' })
       await release('a')
       expect(await claim('b')).toEqual({ ok: true })
-      // Older than its life: the run that held it stopped.
-      expect(await claim('c', now + 30_001)).toEqual({ ok: true })
+      // Older than its life (15 s): the run that held it stopped.
+      expect(await claim('c', now + 14_999)).toEqual({
+        ok: false,
+        why: 'busy',
+      })
+      expect(await claim('c', now + 15_001)).toEqual({ ok: true })
       const sign = (c?: string) =>
         outcome(
           t.mutation(internal.practiceStore.markSigned, {
@@ -1340,6 +1363,39 @@ describe('a grant before the passkey account is deployed', () => {
       })
       await release('c')
       expect((await grants(t))[0]!.signClaim).toBe('c')
+    })
+
+    it('the node takes the gift but answers its send after 2 s: the ask follows it to its result, with no wait for the reconciler', async () => {
+      const { t, as } = await setup()
+      await notDeployed(t, 'deploying')
+      node.sendDelayMs = 2_000
+      const g = await askDuringTheWait(as, 4_000, () => deployCall(t))
+      // The account is still opening: the reader waits, as when asking again.
+      expect(g.code).toBe('PRACTICE_PENDING')
+      // The send is bounded as a check's reads are, not as the ask's.
+      expect(node.sendTimeouts).toEqual([10_000])
+      expect(node.sent).toHaveLength(1)
+      expect((await grants(t))[0]).toMatchObject({
+        status: 'sent',
+        txHash: node.sent[0],
+      })
+      await deployed(t)
+      expect((await first(as)).code).toBe('ALLOWED')
+      expect(node.sent).toHaveLength(1)
+    })
+
+    it('a send whose answer is lost: the ask follows its hash to the result, with no wait for the reconciler', async () => {
+      const { t, as } = await setup()
+      await notDeployed(t, 'deploying')
+      node.send = 'throws'
+      const g = await askDuringTheWait(as, 4_000, () => deployCall(t))
+      expect(g.code).toBe('PRACTICE_PENDING')
+      expect(node.sent).toHaveLength(1)
+      expect((await grants(t))[0]).toMatchObject({
+        status: 'sent',
+        txHash: node.sent[0],
+      })
+      expect(await given(t)).toEqual([(await grants(t))[0]!.amount])
     })
 
     it('each read is bounded: the ask tighter than its second check', async () => {

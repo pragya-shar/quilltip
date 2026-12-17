@@ -996,9 +996,11 @@ export const setValidUntil = internalMutation({
 })
 
 /** How long a run's claim to sign a grant holds (`claimToSign`). A claim
- * is followed by one bounded read and the signature, so this is only ever
- * reached by a run that stopped. */
-export const SIGN_CLAIM_TTL_MS = 30_000
+ * is followed by one read, bounded at 10 s at most (`practice.ts`,
+ * `CHECK_RPC_TIMEOUT_MS`), the signature and its record (`markSigned`), so
+ * this is only ever reached by a run that stopped or stalled. A run whose
+ * claim was taken over cannot record its signature. */
+export const SIGN_CLAIM_TTL_MS = 15_000
 
 /**
  * Claims a grant for one run to sign (internal), with the checks that come
