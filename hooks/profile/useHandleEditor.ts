@@ -7,9 +7,10 @@
  * (`handles.changeHandle`). Used by the first-publish form; You uses it too.
  */
 import { useCallback, useEffect, useState } from 'react'
-import { useMutation, useQuery } from 'convex/react'
+import { useMutation } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import { api } from '@/convex/_generated/api'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { handleFormatError } from '@/lib/profile/handleRules'
 import {
   checkHandleSignedOut,
@@ -54,7 +55,7 @@ export function useHandleEditor(
     const timer = setTimeout(() => setAsked(handle), CHECK_AFTER_MS)
     return () => clearTimeout(timer)
   }, [check, handle, formatError])
-  const answer = useQuery(
+  const answer = useSteadyQuery(
     api.handles.checkHandle,
     asked ? { handle: asked } : 'skip'
   )

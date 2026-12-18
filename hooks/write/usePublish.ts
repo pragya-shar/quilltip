@@ -16,12 +16,13 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { useConvex, useMutation, useQuery } from 'convex/react'
+import { useConvex, useMutation } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import { refusalCode } from './accountPort'
 import { useRouter } from 'next/navigation'
 import { api } from '@/lib/convex/api'
 import { useQueryState } from '@/lib/convex/useQueryState'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import type { Id } from '@/convex/_generated/dataModel'
 import { buildArticlePublicPath } from '@/lib/articles/public-url'
 import { publishCheck, publishRefusalWords } from '@/lib/drafts/publishChecks'
@@ -135,7 +136,7 @@ export function usePublish(props: PublishProps) {
   // What the Tips row says, from the account's state of the step and the
   // writer's receiving address (lib/drafts/tipsRegistrar.ts).
   const serverId = session.serverId
-  const registration = useQuery(
+  const registration = useSteadyQuery(
     api.publishing.registrationState,
     serverId ? { articleId: serverId as Id<'articles'> } : 'skip'
   )
@@ -160,7 +161,7 @@ export function usePublish(props: PublishProps) {
     tipsRowWords({ ...tipsInput, passkeyOffer })
   // What an earlier editor set on the draft, which Write does not edit: a
   // cover image and tags, both kept unless the writer removes them here.
-  const row = useQuery(
+  const row = useSteadyQuery(
     api.articles.getArticleById,
     serverId ? { id: serverId as Id<'articles'> } : 'skip'
   )
