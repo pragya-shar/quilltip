@@ -16,8 +16,9 @@
  * NEXT_PUBLIC_CONVEX_URL, that deployment is the site's backend
  * (SITE_CONVEX_DEPLOYMENT, never a retired live backend), the network guard
  * passes for a deploy to it, and the build's commit is the current head of
- * `main` on GitHub. The push step checks the head again just before it
- * pushes, so a redeploy of an older commit pushes nothing and fails.
+ * `main` on GitHub, and the output filter passes a self-test in this build
+ * image. The push step checks again just before it pushes, so a redeploy of
+ * an older commit pushes nothing and fails.
  *
  * The push runs `convex deploy` through scripts/deploy/filtered.sh, so the
  * build log gets fixed labels and counts only: a failed schema push prints
@@ -91,6 +92,8 @@ export const REFUSALS = {
   GUARD: 'The network guard refused the push.',
   MAIN_HEAD_UNREACHABLE: `The head of ${MAIN_BRANCH} could not be read from GitHub. Nothing was pushed; rebuild when GitHub answers.`,
   NOT_MAIN_HEAD: `This build's commit is not the head of ${MAIN_BRANCH}. An older commit never pushes the backend.`,
+  FILTER_UNAVAILABLE:
+    'The output filter failed its self-test in this build image. Nothing was pushed.',
   PUSH_FAILED:
     'The backend push did not finish. The site is not promoted; the live backend keeps its last push.',
   INTERNAL: 'The build push stopped on an unexpected error.',
@@ -113,6 +116,8 @@ export type Deps = {
   env: Env
   /** The head of `main`, or null when no source answers. */
   mainHead: () => Promise<string | null>
+  /** True when filtered.sh reports a known success line in this image. */
+  filterReady: () => boolean
   /** Runs the filtered push with the key in the CLI's environment. */
   push: (env: Env) => PushResult
 }
@@ -224,6 +229,11 @@ export async function runBuildPush(step: Step, deps: Deps): Promise<Outcome> {
   if (head !== decided.commit) {
     return { exit: 1, lines: [refusalLine('NOT_MAIN_HEAD')] }
   }
+  // The filter's tools (bash, awk, tr, grep, sed) must work here before the
+  // CLI runs, or a push could finish with no summary to prove it.
+  if (!deps.filterReady()) {
+    return { exit: 1, lines: [refusalLine('FILTER_UNAVAILABLE')] }
+  }
 
   if (step === 'check') {
     lines.push(
@@ -330,12 +340,12 @@ export async function readMainHead(
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 
 /**
- * Runs `<cli> deploy ...` through filtered.sh from the checkout root. The
- * CLI's output goes only into the filter; this returns the summary.
+ * Runs a command through filtered.sh from the checkout root. The command's
+ * output goes only into the filter; this returns the summary.
  */
-export function filteredPush(
+export function runFiltered(
   env: Env,
-  cli = path.join(ROOT, 'node_modules', '.bin', 'convex'),
+  command: readonly string[],
   root = ROOT
 ): PushResult {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-push-'))
@@ -347,8 +357,7 @@ export function filteredPush(
         path.join(root, 'scripts', 'deploy', 'filtered.sh'),
         summaryFile,
         '--',
-        cli,
-        ...DEPLOY_ARGS,
+        ...command,
       ],
       {
         cwd: root,
@@ -371,6 +380,39 @@ export function filteredPush(
   }
 }
 
+/** `<cli> deploy ...` through filtered.sh. */
+export function filteredPush(
+  env: Env,
+  cli = path.join(ROOT, 'node_modules', '.bin', 'convex'),
+  root = ROOT
+): PushResult {
+  return runFiltered(env, [cli, ...DEPLOY_ARGS], root)
+}
+
+/**
+ * The filter's self-test: a command that prints a success line and a
+ * withheld line must give exit 0, "Deploy finished: yes" and one withheld
+ * line. It needs no key and reaches no network.
+ */
+export function filterSelfTest(env: Env, root = ROOT): boolean {
+  const result = runFiltered(
+    { PATH: env.PATH, LC_ALL: 'C' },
+    [
+      'bash',
+      '-c',
+      "printf '%s\\n' 'Bundling the self-test' 'Deployed Convex functions to https://self-test.convex.cloud'",
+    ],
+    root
+  )
+  return (
+    result.exit === 0 &&
+    result.summary.includes('Deploy finished: yes') &&
+    result.summary.includes('Lines withheld: 1') &&
+    result.summary.includes('Command exit: 0') &&
+    result.summary.includes('Filter exit: 0')
+  )
+}
+
 async function main(argv: string[]): Promise<void> {
   const step = argv[0]
   if (argv.length !== 1 || (step !== 'check' && step !== 'push')) {
@@ -383,6 +425,7 @@ async function main(argv: string[]): Promise<void> {
     outcome = await runBuildPush(step, {
       env: process.env,
       mainHead: () => readMainHead(),
+      filterReady: () => filterSelfTest(process.env),
       push: (env) => filteredPush(env),
     })
   } catch {

@@ -56,7 +56,8 @@ Two Production settings control it:
 Before it pushes, each step requires that the key names the same deployment
 as `NEXT_PUBLIC_CONVEX_URL`, that the deployment is `tacit-salmon-216`
 (`upbeat-mockingbird-579` is refused for every push), that the network
-guard passes, and that the build's commit is the head of `main` on GitHub.
+guard passes, that the output filter passes a self-test in the build
+image, and that the build's commit is the head of `main` on GitHub.
 The push step reads the head again just before it pushes, so a redeploy of
 an older commit fails and pushes nothing. When GitHub does not answer, the
 build fails and nothing is pushed; build again later.

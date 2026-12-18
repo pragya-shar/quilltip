@@ -15,6 +15,7 @@ import {
   REFUSALS,
   SKIP_NOT_MAIN,
   SKIP_NO_KEY,
+  filterSelfTest,
   filteredPush,
   gate,
   mainHeadFromAdvertisement,
@@ -56,7 +57,7 @@ type Calls = { head: number; push: Array<Record<string, string | undefined>> }
 
 function deps(
   env: Record<string, string | undefined>,
-  options: { head?: string | null; push?: PushResult } = {}
+  options: { head?: string | null; push?: PushResult; filter?: boolean } = {}
 ): Deps & { calls: Calls } {
   const calls: Calls = { head: 0, push: [] }
   return {
@@ -66,6 +67,7 @@ function deps(
       calls.head++
       return options.head === undefined ? HEAD : options.head
     },
+    filterReady: () => options.filter ?? true,
     push: (pushEnv) => {
       calls.push.push(pushEnv)
       return (
@@ -295,6 +297,16 @@ describe('refusals before any push', () => {
     }
   })
 
+  it('refuses when the output filter fails its self-test', async () => {
+    for (const step of ['check', 'push'] as const) {
+      const d = deps(production(), { filter: false })
+      const outcome = await runBuildPush(step, d)
+      expect(outcome.exit).toBe(1)
+      refused(outcome.lines, 'FILTER_UNAVAILABLE')
+      expect(d.calls.push).toEqual([])
+    }
+  })
+
   it('refuses when the head of main cannot be read', async () => {
     for (const step of ['check', 'push'] as const) {
       const d = deps(production(), { head: null })
@@ -418,6 +430,16 @@ describe('the filtered push with a stand-in CLI', () => {
     })
     return { outcome, dir }
   }
+
+  it('passes the filter self-test here, and fails it without the tools', () => {
+    expect(filterSelfTest({ PATH: process.env.PATH }, ROOT)).toBe(true)
+    const bin = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'build-push-bin-'))
+    )
+    dirs.push(bin)
+    fs.symlinkSync('/bin/bash', path.join(bin, 'bash'))
+    expect(filterSelfTest({ PATH: bin }, ROOT)).toBe(false)
+  })
 
   it('reports a push that finished', async () => {
     const { outcome, dir } = await run(
