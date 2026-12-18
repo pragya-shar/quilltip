@@ -1267,8 +1267,8 @@ describe(
     it("the deploy may be signed for as long as the gift waits for it: a reservation later than the ask's start moves the deploy's bound", async () => {
       // The ask's own first wait is 1 s; the gift's, from its reservation,
       // ends 2 s later (as when the reservation comes late).
-      net.waits = [1_000, 3_000]
       const w = await world()
+      net.waits = [1_000, 3_000]
       // The deploy is ready to sign 1.5 s after the ask: past the ask's
       // own bound, inside the gift's wait.
       net.fate = (step) =>
