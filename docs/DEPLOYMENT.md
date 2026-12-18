@@ -50,8 +50,11 @@ Production build of `main`; every other build prints one skip line.
 Two Production settings control it:
 
 - `CONVEX_DEPLOY_KEY`: a deploy key for `tacit-salmon-216` with only
-  `deployment:deploy` enabled, marked Sensitive. Without it the push is
-  skipped with one line and the build passes.
+  `deployment:deploy` enabled, marked Sensitive. It must be the development
+  type for that deployment: it starts with `dev:tacit-salmon-216|`. The
+  network guard refuses a production-type key (`prod:`), which fails every
+  Production build. Without a key the push is skipped with one line and
+  the build passes.
 - `QUILLTIP_BACKEND_PUSH=required`: a missing key then fails the build. Set
   it once the key works. Any other value fails the build.
 
@@ -99,6 +102,24 @@ happened:
 | `PUSH_TIMEOUT`          | may or may not have moved | The push ran past 20 minutes and was stopped. Read the deploy history in the Convex dashboard.                                                                   |
 | `PUSHED_ELSEWHERE`      | another deployment moved  | Stop releases and check which deployment the key opens.                                                                                                          |
 | `PUSHED_FILTER_STOPPED` | the new backend is live   | The old site still serves it. Build the commit again; if it stops again, revert on `main` and merge.                                                             |
+| `stopped by <signal>`   | may or may not have moved | The build stopped the script (SIGTERM, SIGINT or SIGHUP), and the script killed the push. Read the deploy history, then build the newest commit of `main` again. |
+
+The push names its commit in the Convex deploy history (`--message`
+with the full commit id), so the history shows which commit each push
+came from.
+
+A stop the script cannot see leaves the push running: a SIGKILL of the
+script, or a stop signal that reaches only the build shell. Then
+`filtered.sh`, the Convex CLI and its children run on until they end,
+and the build log shows nothing about it. A cancelled build's push can
+therefore land after the cancel, even after a newer build has pushed.
+The deploy history shows such a push with its commit. If it is not the
+newest commit of `main`, build the newest commit again.
+
+If the filter's self-test fails on Vercel's image, every Production build
+fails with `FILTER_UNAVAILABLE` while the key is set. To get the release
+path back, delete `CONVEX_DEPLOY_KEY` (and `QUILLTIP_BACKEND_PUSH`): the
+build then skips the push again.
 
 The check step prints `build-push: filter tools: present` or
 `build-push: filter tools: missing <count>` in every build, previews
