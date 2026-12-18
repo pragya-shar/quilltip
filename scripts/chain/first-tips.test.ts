@@ -19,7 +19,10 @@ import {
   HOLD_LIFE_MS,
   HOLDS_PER_DAY,
 } from '../../convex/lib/chain/firstTipHold'
-import { CHECK_STEP_MS } from '../../convex/firstTips'
+import { CHECK_STEP_MS, acceptHold } from '../../convex/firstTips'
+import type { ActionCtx } from '../../convex/_generated/server'
+import { getFunctionName, type FunctionReference } from 'convex/server'
+import { ConvexError } from 'convex/values'
 import { TAB_STATE_MAX_SILENCE_MS } from '../../convex/lib/chain/tabReadiness'
 import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
 import {
@@ -1530,6 +1533,40 @@ describe('13. a hold is for the first tip only', () => {
     expect(await receipts(t)).toHaveLength(1)
   })
 
+  it('an accepted receipt alone refuses a hold, on any of the user’s accounts or the reader’s', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    await gift.land(t, n)
+    expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'accepted' })
+    const other = await secondArticle(t)
+    // Key 0's total read as zero: the receipt still says this is not first.
+    await t.run(async (ctx) => {
+      const key = (await ctx.db.query('tabSessionKeys').collect()).find(
+        (k) => k.keyId === 0
+      )!
+      await ctx.db.patch(key._id, { acceptedTotal: '0' })
+    })
+    expect(await errorCode(hold(t, n, { articleId: other }))).toBe(
+      'HOLD_NOT_FIRST'
+    )
+    // The reader's account written for another user: found by the reader.
+    await t.run(async (ctx) => {
+      const someoneElse = await ctx.db.insert('users', {
+        username: 'someone',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+      const account = (await ctx.db.query('tabAccounts').collect()).find(
+        (a) => a.readerAddress === READER_C
+      )!
+      await ctx.db.patch(account._id, { userId: someoneElse })
+    })
+    expect(await errorCode(hold(t, n, { articleId: other }))).toBe(
+      'HOLD_NOT_FIRST'
+    )
+  })
+
   it('key 0 with tips accepted refuses a hold, and fails one at acceptance', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
@@ -1612,6 +1649,45 @@ describe('14. what the server says, and when acceptance waits', () => {
     // The refresh comes back within the hold's life: accepted.
     await config({ tabStateReadAt: Date.now(), refreshedAt: Date.now() })
     expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'accepted' })
+  })
+
+  it('another readiness refusal with a fresh state fails the hold', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    await gift.land(t, n)
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('chainConfig').first())!
+      await ctx.db.patch(row._id, { tabAcceptorKeys: ['00'.repeat(32)] })
+    })
+    expect(await acceptOne(t, h.holdId)).toEqual({
+      status: 'failed',
+      failure: 'TAB_NOT_READY',
+    })
+  })
+
+  it('a refusal for a hold another run accepted first answers accepted', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    await gift.land(t, n)
+    await acceptOne(t, h.holdId)
+    // This run's accept was refused before the other run's acceptance was
+    // stored; its failure then meets the accepted row.
+    const ctx = {
+      runQuery: () => Promise.reject(new Error('not used')),
+      runMutation: (fn: FunctionReference<'mutation'>, args: never) =>
+        getFunctionName(fn) === 'firstTips:accept'
+          ? Promise.reject(
+              new ConvexError({ code: 'TAB_SELF_TIP', message: 'refused' })
+            )
+          : t.mutation(fn, args),
+    } as unknown as ActionCtx
+    expect(await acceptHold(ctx, { holdId: h.holdId })).toMatchObject({
+      status: 'accepted',
+      accepted: { alreadyAccepted: true },
+    })
+    expect((await holdRow(t, h.holdId)).status).toBe('accepted')
   })
 
   it('a pause fails the hold, also when the state is late too', async () => {
