@@ -256,7 +256,9 @@ export const checkInlineDeploy = internalMutation({
  * its claim's check has not run, and no deploy of ours to this address was
  * ever signed: an attempt that signed one is never given back, so one
  * attempt at most signs and sends. Once per account (`givenBack`): no
- * request claims it again, so refused asks never repeat it. False, with
+ * request claims it again, so refused asks never repeat it. If the run
+ * scheduled here is lost, the sweep restarts the account past the lease
+ * (`sweepStuckDeploys`). False, with
  * nothing changed, otherwise: the attempt's outcome is then recorded as
  * usual.
  */
@@ -347,9 +349,17 @@ export const waitingTarget = internalQuery({
 })
 
 /**
- * Restarts attempts that died while `deploying` (cron). A row whose attempts
- * reached `MAX_DEPLOY_ATTEMPTS` is not restarted: it ends `failed`
- * (`DEPLOY_STUCK`) and waits for the person's retry.
+ * Restarts deploys that no run will finish (cron):
+ *
+ * - attempts that died while `deploying`. A row whose attempts reached
+ *   `MAX_DEPLOY_ATTEMPTS` is not restarted: it ends `failed`
+ *   (`DEPLOY_STUCK`) and waits for the person's retry;
+ * - accounts still `pending` past the lease: the one run scheduled for
+ *   them (at creation, after a new address, or after a give-back) was lost
+ *   before its claim, and nothing else claims a `pending` row. A `pending`
+ *   row holds no attempt and no deploy of ours that can still land (a
+ *   give-back needs that none was signed), so the restart takes attempt 1
+ *   through the usual claim. A younger row is left to its own run.
  */
 export const sweepStuckDeploys = internalMutation({
   args: {},
@@ -380,6 +390,20 @@ export const sweepStuckDeploys = internalMutation({
         })
         continue
       }
+      await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
+        rowId: row._id,
+      })
+      restarted++
+    }
+    const lost = await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_deploy_stage', (q) =>
+        q
+          .eq('account.stage', 'pending')
+          .lt('account.updatedAt', now - DEPLOY_LEASE_MS)
+      )
+      .take(SWEEP_PAGE)
+    for (const row of lost) {
       await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
         rowId: row._id,
       })
