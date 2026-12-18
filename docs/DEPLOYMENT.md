@@ -73,10 +73,17 @@ fails with `DEPLOYMENT_VAR_MISMATCH`. It is then left out of the guard's
 and the CLI's environment, so the key alone picks the target. The value
 is never printed.
 
-`next build` runs without `CONVEX_DEPLOY_KEY` (`env -u` in
-[vercel.json](../vercel.json)). Vercel documents no build-only scope for
-an environment variable: a Production variable is also given to the
-Production functions at runtime. No application code reads the key.
+The install step and `next build` run without `CONVEX_DEPLOY_KEY`
+(`env -u` in [vercel.json](../vercel.json)). Vercel documents no
+build-only scope for an environment variable: a Production variable is
+also given to the Production functions at runtime. No application code
+reads the key.
+
+The CLI gets a listed set of variables only (`PATH`, `TMPDIR`, the key,
+and the URL the filter checks) and an empty `HOME`, not the whole build
+environment. It runs in a process group of its own; the self-test fails
+when the image does not give it one. When the build stops the script
+(SIGTERM, SIGINT or SIGHUP), the script kills that group before it exits.
 
 The push runs `convex deploy` through `scripts/deploy/filtered.sh`: the
 build log shows fixed labels and counts only, never the CLI's own output.
@@ -85,13 +92,13 @@ line naming `https://tacit-salmon-216.convex.cloud`. Otherwise the build
 fails, Vercel keeps the earlier site, and the last line names what
 happened:
 
-| Label                   | Backend                   | Next step                                                                                            |
-| ----------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `PUSH_FAILED`           | keeps its last push       | Fix the cause, then merge or build again.                                                            |
-| `PUSH_PROMPTED`         | keeps its last push       | The CLI asked a question, for example for a new index on a large table. Stage the change by hand.    |
-| `PUSH_TIMEOUT`          | may or may not have moved | The push ran past 20 minutes and was stopped. Read the deploy history in the Convex dashboard.       |
-| `PUSHED_ELSEWHERE`      | another deployment moved  | Stop releases and check which deployment the key opens.                                              |
-| `PUSHED_FILTER_STOPPED` | the new backend is live   | The old site still serves it. Build the commit again; if it stops again, revert on `main` and merge. |
+| Label                   | Backend                   | Next step                                                                                                                                                        |
+| ----------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUSH_FAILED`           | may or may not have moved | No success line. A failure while the push finishes can leave the new backend live. Read the deploy history in the Convex dashboard, then build the commit again. |
+| `PUSH_PROMPTED`         | keeps its last push       | The CLI asked a question, for example for a new index on a large table; it asks before a push starts. Stage the change by hand.                                  |
+| `PUSH_TIMEOUT`          | may or may not have moved | The push ran past 20 minutes and was stopped. Read the deploy history in the Convex dashboard.                                                                   |
+| `PUSHED_ELSEWHERE`      | another deployment moved  | Stop releases and check which deployment the key opens.                                                                                                          |
+| `PUSHED_FILTER_STOPPED` | the new backend is live   | The old site still serves it. Build the commit again; if it stops again, revert on `main` and merge.                                                             |
 
 The check step prints `build-push: filter tools: present` or
 `build-push: filter tools: missing <count>` in every build, previews
