@@ -682,10 +682,10 @@ type GrantArgs =
       devicePublicKey: string
       /** The caller's session: `reserve` checks the passkey made it. */
       sessionId: Id<'authSessions'> | null
-      /** True for a new account's first ask, once per account
-       * (`practiceStore.markFirstAsk`): its gift's reads start beside the
+      /** The mark's answer: a new account's first ask, once per account
+       * (`practiceStore.markFirstAsk`), starts its gift's reads beside the
        * reservation (`earlyTreasuryReads`). */
-      firstAsk?: Promise<boolean>
+      firstAsk?: Promise<FirstAsk>
     }
   | {
       kind: 'gift'
@@ -844,37 +844,72 @@ async function indexOwnGrant(
 }
 
 /**
- * True as soon as one of `waits` answers true, and the others are stopped
- * then; false once every one has answered false. None of them throws.
+ * `ready`: true as soon as one of `waits` answers true, and the others are
+ * stopped then; false once every one has answered false. `ended`: once
+ * every one has ended, the stopped ones at their next check. None of them
+ * throws.
  */
-function firstTrue(
-  waits: ((stop: AbortSignal) => Promise<boolean>)[]
-): Promise<boolean> {
+function firstTrue(waits: ((stop: AbortSignal) => Promise<boolean>)[]): {
+  ready: Promise<boolean>
+  ended: Promise<unknown>
+} {
   const stop = new AbortController()
-  let left = waits.length
-  return new Promise<boolean>((resolve) => {
-    const answer = (ok: boolean) => {
-      left--
-      if (ok || left === 0) {
-        stop.abort()
-        resolve(ok)
-      }
-    }
-    for (const wait of waits) {
-      wait(stop.signal).then(answer, () => answer(false))
-    }
+  const runs = waits.map((wait) => wait(stop.signal).catch(() => false))
+  const ready = new Promise<boolean>((resolve) => {
+    let left = runs.length
+    for (const run of runs)
+      void run.then((answer) => {
+        left--
+        if (answer || left === 0) {
+          stop.abort()
+          resolve(answer)
+        }
+      })
   })
+  return { ready, ended: Promise.all(runs) }
+}
+
+/** How long an action waits for the calls it stopped (`endStopped`). */
+const STOPPED_WAIT_MS = 2_000
+
+/**
+ * Waits, up to STOPPED_WAIT_MS, for calls this action stopped to end: a
+ * call an action leaves running when it returns may or may not complete.
+ */
+async function endStopped(calls: Promise<unknown>[]): Promise<void> {
+  if (calls.length === 0) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    Promise.all(calls),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, STOPPED_WAIT_MS)
+    }),
+  ])
+  clearTimeout(timer)
 }
 
 /** One send's own progress: whether it signed, and the hash it signed. */
-type SendState = { signed: boolean; hash?: string }
+type SendState = {
+  signed: boolean
+  hash?: string
+  /**
+   * Calls the send stopped and the action still waits for, after its
+   * answer is ready (`endStopped`). Absent: the send waits for them itself.
+   */
+  stopped?: Promise<unknown>[]
+}
 
+/**
+ * `stopped`: where the calls the grant stopped go, for the caller to wait
+ * for before its action returns. Absent: the grant waits for them.
+ */
 async function grant(
   ctx: ActionCtx,
   userId: Id<'users'>,
-  g: GrantArgs
+  g: GrantArgs,
+  stopped?: Promise<unknown>[]
 ): Promise<GrantResult> {
-  const state: SendState = { signed: false }
+  const state: SendState = { signed: false, stopped: stopped ?? [] }
   const first: { deploy?: FirstDeploy; reads?: EarlyReads } = {}
   try {
     try {
@@ -896,54 +931,89 @@ async function grant(
     throw await report(ctx, error, state.signed)
   } finally {
     // Any answer, a refusal's too, ends the first deploy's part here, and
-    // stops the gift's early reads (none starts after this).
+    // stops waiting for the gift's early reads (none starts after this; a
+    // read already asked goes on at the node, under its own timeout).
     first.reads?.stop.abort()
     await endFirstDeploy(first.deploy)
+    if (!stopped) await endStopped(state.stopped!)
   }
 }
 
-/** The treasury reads a reserved grant's send needs (`sendGrant`). */
+/** The answer of `practiceStore.markFirstAsk`. */
+type FirstAsk = 'first' | 'first_deployed' | 'no'
+
+/** The treasury reads a reserved grant's send needs (`sendGrant`). No
+ * `source`: not read early (the account is deployed, and the send reads
+ * the treasury's account again itself). */
 type TreasuryReads = {
   latest: ReturnType<rpc.Server['getLatestLedger']>
   entry: ReturnType<rpc.Server['getAccountEntry']>
-  source: ReturnType<rpc.Server['getAccount']>
+  source?: ReturnType<rpc.Server['getAccount']>
 }
 
 /** A first ask's treasury reads, asked beside its reservation, and what
- * stops them. Null reads: none were asked (not the account's first ask). */
+ * ends the wait for them. Null reads: none were asked (not the account's
+ * first ask). `answered`: the mark has answered. */
 type EarlyReads = {
   stop: AbortController
+  answered: boolean
   reads: Promise<TreasuryReads | null>
 }
 
 /**
- * The gift's three reads of the treasury (its entry, its account and the
- * latest ledger), asked as soon as this ask is known to be the account's
- * first (`firstAsk`), beside the reservation. Reads only: nothing is
- * claimed, signed or counted. The ask's answer stops them, and none starts
- * after that (`grant`). `sendGrant` reads again any that failed.
+ * The gift's reads of the treasury (its entry, the latest ledger and, for
+ * an account not yet deployed, the treasury's account), asked as soon as
+ * this ask is known to be the account's first (`firstAsk`), beside the
+ * reservation. Reads only: nothing is claimed, signed or counted. After the
+ * ask's answer none starts, and nothing waits for one already asked
+ * (`grant`). `sendGrant` reads again any that failed.
  */
 function earlyTreasuryReads(
   cfg: Config,
-  firstAsk: Promise<boolean>
+  firstAsk: Promise<FirstAsk>
 ): EarlyReads {
   const stop = new AbortController()
-  const reads = firstAsk.then((yes): TreasuryReads | null => {
-    if (!yes || stop.signal.aborted) return null
-    const server = stoppable(
-      rpcServer(readChainEnv().rpcUrl, ASK_RPC_TIMEOUT_MS),
-      stop.signal
-    )
-    const r: TreasuryReads = {
-      latest: server.getLatestLedger(),
-      entry: server.getAccountEntry(cfg.treasuryPublicKey),
-      source: server.getAccount(cfg.treasuryPublicKey),
-    }
-    for (const p of [r.latest, r.entry, r.source]) p.catch(() => {})
-    return r
-  })
-  reads.catch(() => {})
-  return { stop, reads }
+  const early: EarlyReads = {
+    stop,
+    answered: false,
+    reads: firstAsk.then((answer): TreasuryReads | null => {
+      early.answered = true
+      noteStage(answer === 'no' ? 'grant_not_marked' : 'grant_marked')
+      if (answer === 'no' || stop.signal.aborted) return null
+      const server = stoppable(
+        rpcServer(readChainEnv().rpcUrl, ASK_RPC_TIMEOUT_MS),
+        stop.signal
+      )
+      const r: TreasuryReads = {
+        latest: server.getLatestLedger(),
+        entry: server.getAccountEntry(cfg.treasuryPublicKey),
+        ...(answer === 'first'
+          ? { source: server.getAccount(cfg.treasuryPublicKey) }
+          : {}),
+      }
+      const asked = [r.latest, r.entry, r.source]
+      for (const p of asked) p?.catch(() => {})
+      void Promise.allSettled(asked).then(() => noteStage('grant_early_read'))
+      return r
+    }),
+  }
+  early.reads.catch(() => {})
+  return early
+}
+
+/**
+ * The early reads for the send, only if the mark had answered when the send
+ * starts: the send never waits for the mark. Otherwise they are given up
+ * (none starts after this) and the send reads as it would without them.
+ */
+function earlyIfAnswered(
+  early: EarlyReads | undefined
+): Promise<TreasuryReads | null> | undefined {
+  if (!early) return undefined
+  if (early.answered) return early.reads
+  early.stop.abort()
+  noteStage('grant_early_given_up')
+  return undefined
 }
 
 /**
@@ -1256,7 +1326,7 @@ async function grantSteps(
             ...(first.deploy ? { deploySigned: first.deploy.signed } : {}),
           },
         },
-        first.reads?.reads
+        earlyIfAnswered(first.reads)
       )
     } catch (error) {
       await endFirstDeploy(first.deploy)
@@ -1321,7 +1391,14 @@ async function grantSteps(
     }
     return sent
   }
-  return sendGrant(ctx, cfg, reservation, state, undefined, first.reads?.reads)
+  return sendGrant(
+    ctx,
+    cfg,
+    reservation,
+    state,
+    undefined,
+    earlyIfAnswered(first.reads)
+  )
 }
 
 /** How long a first grant's answer waits for the deploy beside it to be
@@ -1788,12 +1865,17 @@ async function sendGrant(
             operationEvents: result.operationEvents,
           }
         : null
-    const ready = await firstTrue([
+    const race = firstTrue([
       (stop) => waitForIndex(ctx, result.ledger, stop),
       ...(own
         ? [(stop: AbortSignal) => indexOwnGrant(ctx, grantId, own, stop)]
         : []),
     ])
+    const ready = await race.ready
+    // The stopped wait ends at its next check, which can be one
+    // `pollEvents`: waited for after the answer is ready, not before it.
+    if (state.stopped) state.stopped.push(race.ended)
+    else await endStopped([race.ended])
     if (ready) stage('grant_indexed')
     if (!ready) {
       await ctx.scheduler.runAfter(0, internal.chain.indexer.pollEvents, {})
@@ -2158,42 +2240,60 @@ export const grantFirst = action({
           })
         : null
     mark?.catch(() => {})
-    const [userId, sessionId] = await Promise.all([
-      requireUser(ctx).then((user) => {
-        noteStage('grant_user_known')
-        return user
-      }),
-      getAuthSessionId(ctx),
-    ])
-    requireProtectedKey(args.extractable)
+    let caller: [Id<'users'>, Id<'authSessions'> | null]
+    try {
+      caller = await Promise.all([
+        requireUser(ctx).then((user) => {
+          noteStage('grant_user_known')
+          return user
+        }),
+        getAuthSessionId(ctx),
+      ])
+      requireProtectedKey(args.extractable)
+    } catch (error) {
+      // A refused caller answers once its mark has: no mutation of this
+      // ask outlives its answer (for a signed-out caller the mark reads
+      // nothing and answers `no`).
+      await mark?.catch(() => {})
+      throw error
+    }
+    const [userId, sessionId] = caller
     noteStage('grant_key_checked')
     noteStage('grant_asked')
-    const granted = await grant(ctx, userId, {
-      kind: 'session',
-      devicePublicKey: args.devicePublicKey,
-      sessionId,
-      // A mark that failed only means no early reads.
-      firstAsk: mark
-        ? mark.then(
-            (m) => m === 'first',
-            () => false
-          )
-        : Promise.resolve(false),
-    })
-    // The first tip, prepared only once the grant is sent and indexed, for
-    // the same user and the granted key. A refusal (or any error) leaves
-    // the grant's answer as it was.
-    const tip = parseTipFields(args.tip)
-    if (!tip || !granted.ready || granted.keyId === null) return granted
+    // Calls the grant stopped: waited for last, after the tip's prepare.
+    const stopped: Promise<unknown>[] = []
     try {
-      const prepared = await ctx.runMutation(
-        internal.practiceStore.prepareFirstTip,
-        { ...tip, userId, keyId: granted.keyId }
+      const granted = await grant(
+        ctx,
+        userId,
+        {
+          kind: 'session',
+          devicePublicKey: args.devicePublicKey,
+          sessionId,
+          // A mark that failed only means no early reads.
+          firstAsk: mark
+            ? mark.catch((): FirstAsk => 'no')
+            : Promise.resolve<FirstAsk>('no'),
+        },
+        stopped
       )
-      noteStage('grant_tip_prepared')
-      return { ...granted, prepared }
-    } catch {
-      return granted
+      // The first tip, prepared only once the grant is sent and indexed, for
+      // the same user and the granted key. A refusal (or any error) leaves
+      // the grant's answer as it was.
+      const tip = parseTipFields(args.tip)
+      if (!tip || !granted.ready || granted.keyId === null) return granted
+      try {
+        const prepared = await ctx.runMutation(
+          internal.practiceStore.prepareFirstTip,
+          { ...tip, userId, keyId: granted.keyId }
+        )
+        noteStage('grant_tip_prepared')
+        return { ...granted, prepared }
+      } catch {
+        return granted
+      }
+    } finally {
+      await endStopped(stopped)
     }
   },
 })
