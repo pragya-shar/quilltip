@@ -28,17 +28,15 @@ const hasOwn = (object: object, key: string) =>
   Object.prototype.hasOwnProperty.call(object, key)
 
 /**
- * The own fields of `value`, or null when it is not a plain object or has
- * a field not in `known`. A `__proto__` key in the arguments' JSON sets
- * the object's prototype: refused, so no field is ever read through it.
+ * The own fields of `value`, or null when it is not an object or has a
+ * field not in `known`. Only own fields are read: a `__proto__` key in the
+ * arguments' JSON sets the object's prototype, and no field comes from it.
  */
 function ownFields(
   value: unknown,
   known: readonly string[]
 ): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const proto: unknown = Object.getPrototypeOf(value)
-  if (proto !== Object.prototype && proto !== null) return null
   const keys = Reflect.ownKeys(value)
   if (keys.some((k) => typeof k !== 'string' || !known.includes(k))) {
     return null

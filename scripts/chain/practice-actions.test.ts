@@ -4870,11 +4870,13 @@ describe("a first grant's own events, stored as soon as it is confirmed", () => 
 
   /**
    * The node's `getEvents`: what `events` makes of each ask, after `holdMs`
-   * (or never, with null), unless the ask is stopped first.
+   * (or never, with null), unless the ask is stopped first; a stopped ask
+   * ends `stopMs` after its stop.
    */
   function eventsFrom(
     events: (params: { startLedger: number }) => Record<string, unknown>[],
-    holdMs = 0 as number | null
+    holdMs = 0 as number | null,
+    stopMs = 0
   ) {
     const asked: Record<string, unknown>[] = []
     const stopped: boolean[] = []
@@ -4888,10 +4890,11 @@ describe("a first grant's own events, stored as soon as it is confirmed", () => 
           asked.push(body.params)
           if (holdMs !== 0) {
             await new Promise<void>((resolve, reject) => {
-              const stop = () => {
-                stopped.push(true)
-                reject(new Error('aborted'))
-              }
+              const stop = () =>
+                nodeSetTimeout(() => {
+                  stopped.push(true)
+                  reject(new Error('aborted'))
+                }, stopMs)
               if (init.signal?.aborted) return stop()
               init.signal?.addEventListener('abort', stop)
               if (holdMs !== null) nodeSetTimeout(resolve, holdMs)
@@ -5040,7 +5043,7 @@ describe("a first grant's own events, stored as soon as it is confirmed", () => 
   it('a read that never answers does not hold the answer: the index says indexed first, and the read is stopped', async () => {
     const { t, as } = await world()
     await indexed(t)
-    const { asked, stopped } = eventsFrom(honest, null)
+    const { asked, stopped } = eventsFrom(honest, null, 200)
     const started = Date.now()
     const g = await first(as)
     expect(g.code).toBe('ALLOWED')

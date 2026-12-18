@@ -50,4 +50,16 @@ describe('parseTipFields', () => {
     )
     expect(parseTipFields(partly)).toBeNull()
   })
+
+  it('reads no field set on every object', () => {
+    const shared = Object.prototype as Record<string, unknown>
+    shared.amountCents = 100
+    try {
+      expect(
+        parseTipFields({ requestId: 'req-1', articleId: 'article-1' })
+      ).toBeNull()
+    } finally {
+      delete shared.amountCents
+    }
+  })
 })
