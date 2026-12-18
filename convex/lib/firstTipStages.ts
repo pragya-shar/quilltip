@@ -4,12 +4,15 @@
  * long each step took. A line never carries an id, an address, an amount or a
  * hash. `fresh` (on `grant_entered` and a scheduled run's `deploy_start`):
  * whether the call is its server process's first (`lib/nodeProcess`).
+ * `ok` and `ms` (on `warm_first_work`): whether a new process's first work
+ * was done in time, and how long it took.
  */
 import type { SendStage } from './sponsor/run'
 
 export const STAGE_LOG_CODE = 'FIRST_TIP_STAGE'
 
 export type FirstTipStage =
+  | 'warm_first_work'
   | 'deploy_start'
   | 'deploy_claim_lost'
   | 'deploy_given_back'
@@ -32,13 +35,18 @@ export type FirstTipStage =
   | 'grant_indexed'
   | 'grant_tip_prepared'
 
-export function noteStage(stage: FirstTipStage, fresh?: boolean): void {
+export function noteStage(
+  stage: FirstTipStage,
+  fresh?: boolean,
+  work?: { ok: boolean; ms: number }
+): void {
   console.log(
     JSON.stringify({
       code: STAGE_LOG_CODE,
       stage,
       at: Date.now(),
       ...(fresh === undefined ? {} : { fresh }),
+      ...(work ? { ok: work.ok, ms: work.ms } : {}),
     })
   )
 }

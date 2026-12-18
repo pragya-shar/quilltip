@@ -83,7 +83,7 @@ import {
   deploySendWaitMs,
 } from './lib/practiceDeployWait'
 import { noteStage, type FirstTipStage } from './lib/firstTipStages'
-import { freshProcess, processMark } from './lib/nodeProcess'
+import { freshProcess, processMark, takeFirstWork } from './lib/nodeProcess'
 import { deployAccount } from './passkeyDeploy'
 import type { AskBounds } from './sponsor'
 import { settlementOff } from './lib/chain/tabReadiness'
@@ -2212,21 +2212,53 @@ function tabRefusal(error: unknown): number | null {
  * number of places and anyone can ask for this one. */
 const WARM_HOLD_MS = 40
 
+/** The most a process's first warm-up takes, its first work included; and,
+ * inside it, the most its read of the node takes (that request is aborted
+ * then). */
+const WARM_FIRST_MS = 950
+const WARM_FIRST_READ_MS = 900
+
+/**
+ * A process's first work, so the first gift in it does not wait for it: one
+ * plain query and one read of the node, through the same two clients a gift
+ * uses. Their first use is what costs, not their answers, which are not
+ * looked at. Reads only: nothing is written, scheduled or signed. Never
+ * throws, and never waits past WARM_FIRST_MS.
+ */
+async function firstWork(ctx: ActionCtx): Promise<void> {
+  const start = Date.now()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<false>((end) => {
+    timer = setTimeout(end, WARM_FIRST_MS, false)
+  })
+  const reads = Promise.allSettled([
+    ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {}),
+    (async () =>
+      rpcServer(readChainEnv().rpcUrl, WARM_FIRST_READ_MS).getHealth())(),
+  ]).then((ends) => ends.every((end) => end.status === 'fulfilled'))
+  const ok = await Promise.race([reads, late])
+  clearTimeout(timer)
+  noteStage('warm_first_work', undefined, { ok, ms: Date.now() - start })
+}
+
 /**
  * Starts server processes ahead of a first tip: the page asks for two at
  * once on a sign that a signed-out reader is about to tip, so the gift ask
  * and the account's deploy can each find one started. It is in this module,
  * beside `grantFirst` (which imports the deploy's code), so it runs from the
- * same code as both. No arguments, no read, no log line. It answers its
- * process's mark: while no process exists, both calls can wait for the same
+ * same code as both. No arguments, and nothing written. The first call in a
+ * process also does that process's first work (`firstWork`), once; every
+ * other call only holds. It answers its process's mark: while no process exists, both calls can wait for the same
  * starting one and run in it one after the other. The page then sees one
  * mark twice, and asks for two once more.
  */
 export const warm = action({
   args: {},
-  handler: async (): Promise<{ process: string }> => {
+  handler: async (ctx): Promise<{ process: string }> => {
     freshProcess()
-    await new Promise((resolve) => setTimeout(resolve, WARM_HOLD_MS))
+    const held = new Promise((resolve) => setTimeout(resolve, WARM_HOLD_MS))
+    if (takeFirstWork()) await firstWork(ctx)
+    await held
     return { process: processMark() }
   },
 })
