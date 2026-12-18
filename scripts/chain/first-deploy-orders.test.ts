@@ -2341,6 +2341,34 @@ describe(
       }
     )
 
+    it('the read after the claim fails: the ask signs nothing and gives its claim back, so the next check sends the gift', async () => {
+      const w = await world()
+      net.fnDelay = () => 0
+      let failed = false
+      net.fate = (step, src) => {
+        if (failed || step !== 'account' || src !== w.treasury.publicKey())
+          return undefined
+        if (!store('claimToSign').length) return undefined
+        failed = true
+        return { throws: true }
+      }
+      void w.ask()
+      expect(await ended(w)).toMatch(/^PRACTICE_PENDING/)
+      expect(failed).toBe(true)
+      expect(stageNames()).toContain('grant_claimed')
+      const row = (await w.grants())[0]!
+      expect(row.status).toBe('pending')
+      expect(row.txHash).toBeUndefined()
+      expect(row.signClaim).toBeUndefined()
+      expect(net.grantSends).toEqual([])
+      // Well within the 15 s a claim that was kept would hold it.
+      await run(10_000, 50)
+      expect(net.grantSends).toHaveLength(1)
+      // Its ledger closes.
+      await run(6_000, 50)
+      expect(net.grants.size).toBe(1)
+    })
+
     it.each([
       ['the alerts answer last', 'practiceStore:alertState'],
       ['the session answers last', 'practiceStore:grantSessionLive'],
