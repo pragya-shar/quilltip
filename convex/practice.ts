@@ -67,6 +67,7 @@ import { api, internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
+import { latestLedger } from './lib/chain/latestLedger'
 import { createRpcClient, withinMs, type RpcFetch } from './lib/chain/rpc'
 import {
   ownTransactionEvents,
@@ -948,7 +949,7 @@ type FirstAsk = 'first' | 'first_deployed' | 'no'
  * `source`: not read early (the account is deployed, and the send reads
  * the treasury's account again itself). */
 type TreasuryReads = {
-  latest: ReturnType<rpc.Server['getLatestLedger']>
+  latest: Promise<number>
   entry: ReturnType<rpc.Server['getAccountEntry']>
   source?: ReturnType<rpc.Server['getAccount']>
 }
@@ -987,7 +988,7 @@ function earlyTreasuryReads(
         stop.signal
       )
       const r: TreasuryReads = {
-        latest: server.getLatestLedger(),
+        latest: latestLedger(server),
         entry: server.getAccountEntry(cfg.treasuryPublicKey),
         ...(answer === 'first'
           ? { source: server.getAccount(cfg.treasuryPublicKey) }
@@ -1749,9 +1750,7 @@ async function sendGrant(
     const pre = early ? await early.catch(() => null) : null
     const or = <T>(asked: Promise<T> | undefined, read: () => Promise<T>) =>
       asked ? asked.catch(() => read()) : read()
-    const latest = newKey
-      ? or(pre?.latest, () => server.getLatestLedger())
-      : null
+    const latest = newKey ? or(pre?.latest, () => latestLedger(server)) : null
     const entry = or(pre?.entry, () =>
       server.getAccountEntry(cfg.treasuryPublicKey)
     )
@@ -1788,7 +1787,7 @@ async function sendGrant(
     checks.catch(() => {})
     const sending = (async () => {
       if (latest) {
-        validUntil = (await latest).sequence + cfg.keyDays * DAY_LEDGERS
+        validUntil = (await latest) + cfg.keyDays * DAY_LEDGERS
       }
       const treasury = Keypair.fromSecret(
         process.env.PRACTICE_TREASURY_SECRET?.trim() ?? ''

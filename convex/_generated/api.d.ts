@@ -68,6 +68,7 @@ import type * as lib_chain_fees from "../lib/chain/fees.js";
 import type * as lib_chain_ids from "../lib/chain/ids.js";
 import type * as lib_chain_indexerStore from "../lib/chain/indexerStore.js";
 import type * as lib_chain_keyProtection from "../lib/chain/keyProtection.js";
+import type * as lib_chain_latestLedger from "../lib/chain/latestLedger.js";
 import type * as lib_chain_lease from "../lib/chain/lease.js";
 import type * as lib_chain_mintJobs from "../lib/chain/mintJobs.js";
 import type * as lib_chain_mintPolicy from "../lib/chain/mintPolicy.js";
@@ -289,6 +290,7 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/ids": typeof lib_chain_ids;
   "lib/chain/indexerStore": typeof lib_chain_indexerStore;
   "lib/chain/keyProtection": typeof lib_chain_keyProtection;
+  "lib/chain/latestLedger": typeof lib_chain_latestLedger;
   "lib/chain/lease": typeof lib_chain_lease;
   "lib/chain/mintJobs": typeof lib_chain_mintJobs;
   "lib/chain/mintPolicy": typeof lib_chain_mintPolicy;
