@@ -20,7 +20,7 @@ const request = (over: Partial<FirstTipRequest> = {}): FirstTipRequest => ({
   articleId: ARTICLE,
   amountCents: 100,
   highlight: null,
-  madeAt: 1_000,
+  madeAt: { steady: 1_000, wall: 50_000 },
   ...over,
 })
 const prepared = (keyId = 0) => ({ prepareId: 'p1', keyId }) as PreparedTabTip
@@ -66,25 +66,67 @@ describe('a send is the first tip only when it is the same tip', () => {
   })
 })
 
-describe('a send uses the request only while its prepare lasts', () => {
+describe('a send uses the request only while its prepare lasts, by both clocks', () => {
   const target = { kind: 'article', articleId: ARTICLE } as const
+  /** `steady` and `wall` ms after the request was made. */
+  const after = (steady: number, wall = steady) => ({
+    steady: 1_000 + steady,
+    wall: 50_000 + wall,
+  })
   it('the same tip, inside the time from when the request was made: the request', () => {
-    expect(firstTipFor(request(), target, 100, 1_000)).toEqual(request())
+    expect(firstTipFor(request(), target, 100, after(0))).toEqual(request())
     expect(
-      firstTipFor(request(), target, 100, 1_000 + FIRST_TIP_FOR_MS - 1)
+      firstTipFor(request(), target, 100, after(FIRST_TIP_FOR_MS - 1))
     ).toEqual(request())
   })
 
-  it('later than that: a new request, so a prepare past its 5 minutes is never sent', () => {
+  it('later than that: a new request, so a prepare past its 5 minutes is not sent from here', () => {
     expect(FIRST_TIP_FOR_MS).toBeLessThan(5 * 60_000)
     expect(
-      firstTipFor(request(), target, 100, 1_000 + FIRST_TIP_FOR_MS)
+      firstTipFor(request(), target, 100, after(FIRST_TIP_FOR_MS))
     ).toBeNull()
   })
 
-  it("a clock before the request (another page's), or another tip: a new request", () => {
-    expect(firstTipFor(request(), target, 100, 999)).toBeNull()
-    expect(firstTipFor(request(), target, 200, 1_000)).toBeNull()
+  it('a device that slept: the steady clock stood still, the wall clock moved on, and the wall clock decides', () => {
+    expect(
+      firstTipFor(request(), target, 100, after(2_000, 6 * 60_000))
+    ).toBeNull()
+  })
+
+  it('a wall clock set back: the steady clock decides', () => {
+    expect(
+      firstTipFor(request(), target, 100, after(FIRST_TIP_FOR_MS, -60_000))
+    ).toBeNull()
+    expect(firstTipFor(request(), target, 100, after(2_000, -60_000))).toEqual(
+      request()
+    )
+  })
+
+  it("a steady clock before the request (another page's), or another tip: a new request", () => {
+    expect(firstTipFor(request(), target, 100, after(-1, 0))).toBeNull()
+    expect(firstTipFor(request(), target, 200, after(0))).toBeNull()
+  })
+})
+
+describe("a refusal as expired renews only a gift ask's request, once", () => {
+  it('a request sent under: renewed once', () => {
+    const held = firstPrepares()
+    held.offer('r1', prepared())
+    expect(held.renewsExpired('r1')).toBe(true)
+    expect(held.renewsExpired('r1')).toBe(false)
+  })
+
+  it('a request with no prepare from its ask: renewed once too', () => {
+    const held = firstPrepares()
+    held.offer('r1')
+    expect(held.take({ requestId: 'r1', keyId: 0 })).toBeNull()
+    expect(held.renewsExpired('r1')).toBe(true)
+  })
+
+  it('any other request: never', () => {
+    const held = firstPrepares()
+    held.offer('r1', prepared())
+    expect(held.renewsExpired('r2')).toBe(false)
   })
 })
 
