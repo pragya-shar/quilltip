@@ -450,7 +450,7 @@ describe('the filtered push with a stand-in CLI', () => {
     ]
     const done = `Deployed Convex functions to https://${SITE}.convex.cloud`
     expect(filterSelfTest(env, ROOT, say('Bundling', done))).toBe(true)
-    expect(filterSelfTest(env, ROOT, say('Bundling', 'Done'))).toBe(false)
+    expect(filterSelfTest(env, ROOT, say('Bundling'))).toBe(false)
     expect(
       filterSelfTest(
         env,
