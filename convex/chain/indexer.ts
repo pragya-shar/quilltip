@@ -99,7 +99,7 @@ export const rawEventValidator = v.object({
   inSuccessfulContractCall: v.optional(v.boolean()),
 })
 
-function rolesOf(chain: ChainEnv): ContractRoles {
+export function rolesOf(chain: ChainEnv): ContractRoles {
   return {
     ...(chain.coreContractId ? { core: chain.coreContractId } : {}),
     ...(chain.tabContractId ? { tab: chain.tabContractId } : {}),
@@ -905,6 +905,65 @@ export const ingestBackfill = internalMutation({
       now: Date.now(),
       ...(args.inChainOrder ? { inChainOrder: true } : { fence: 'backfill' }),
     })
+  },
+})
+
+/**
+ * The events of one transaction its sender has just confirmed
+ * (`practice.indexOwnGrant`), stored before the run that reads its ledger:
+ * the same storage, handlers and order checks as a run, in event order.
+ * Each event is stored once by its id, so that run skips them as
+ * duplicates. The cursor does not move. Nothing is stored before the
+ * indexer has a position in this epoch, or while it is stopped.
+ *
+ * All or nothing: when any event is skipped or its handler does not
+ * answer `done` (an answer that left an event out, say), this throws, so
+ * nothing it wrote stays, and the run stores the transaction as before.
+ */
+export const ingestOwnTransaction = internalMutation({
+  args: { txHash: v.string(), events: v.array(rawEventValidator) },
+  handler: async (ctx, args) => {
+    const chain = readChainEnv()
+    const cursor = (
+      await ctx.db
+        .query('chainCursor')
+        .withIndex('by_network', (q) => q.eq('network', chain.network))
+        .collect()
+    ).find((c) => c.chainEpoch === chain.chainEpoch)
+    if (
+      !cursor ||
+      cursor.status === 'RESET_DETECTED' ||
+      cursor.status === 'BEHIND_RETENTION'
+    ) {
+      return null
+    }
+    if (args.events.some((e) => e.txHash !== args.txHash)) {
+      throw new ConvexError({
+        code: 'INVALID_ARGUMENT',
+        message: 'Every event must be of the named transaction.',
+      })
+    }
+    // Event ids are fixed-width: their order as strings is chain order.
+    const events = [...args.events].sort((a, b) =>
+      a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+    )
+    const result = await ingestEvents(ctx, {
+      events,
+      roles: rolesOf(chain),
+      network: chain.network,
+      chainEpoch: chain.chainEpoch,
+      now: Date.now(),
+    })
+    const notDone = Object.entries(result.byResult).filter(
+      ([handled, n]) => handled !== 'done' && (n ?? 0) > 0
+    )
+    if (result.skipped > 0 || notDone.length > 0) {
+      throw new ConvexError({
+        code: 'OWN_EVENTS_NOT_APPLIED',
+        message: "The transaction's events were not all applied.",
+      })
+    }
+    return result
   },
 })
 

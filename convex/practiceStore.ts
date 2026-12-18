@@ -72,9 +72,11 @@ import {
   currentLedgerEstimate,
   potsOf,
   practiceCentsLeft,
+  prepareTabTip,
   tabAccountForReader,
   tabKey,
 } from './lib/chain/tabLedger'
+import { tipFieldsValidator } from './lib/chain/tipArgs'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { passkeyAccountOf } from './lib/passkey/accountOf'
 
@@ -1164,6 +1166,24 @@ export const finish = internalMutation({
   },
 })
 
+/**
+ * The first tip's prepare, run by `practice.grantFirst` once its grant is
+ * sent and indexed: the same `prepareTabTip` that `tabs.prepareTip` runs,
+ * for the same user, request id and fields, with the granted key. Any
+ * refusal throws, writes nothing, and the page prepares as before
+ * (`tabs.prepareTip`, the same request id). Only `tabs.submitTip` accepts
+ * the tip.
+ */
+export const prepareFirstTip = internalMutation({
+  args: {
+    userId: v.id('users'),
+    keyId: v.number(),
+    ...tipFieldsValidator,
+  },
+  handler: async (ctx, args) =>
+    prepareTabTip(ctx, { ...args, now: Date.now() }),
+})
+
 async function ensurePracticeCents(
   ctx: MutationCtx,
   userId: Id<'users'>,
@@ -1710,6 +1730,13 @@ export const acknowledgeAlerts = internalMutation({
     )
     return { events, grants }
   },
+})
+
+/** True when the index has seen this grant's event (`indexedAt`). */
+export const grantSeen = internalQuery({
+  args: { grantId: v.id('practiceGrants') },
+  handler: async (ctx, args): Promise<boolean> =>
+    (await ctx.db.get(args.grantId))?.indexedAt !== undefined,
 })
 
 /** True when the index has applied every event up to `ledger`. */
