@@ -17,6 +17,13 @@ import {
   useSteadyQuery,
 } from '@/lib/convex/useSteadyQuery'
 
+/** The session token Convex Auth holds now (null: signed out). */
+let token: string | null
+vi.mock('@convex-dev/auth/react', () => ({ useAuthToken: () => token }))
+/** A session token whose subject is `<account>|<session>`. */
+const sessionOf = (account: string, session = 'first') =>
+  `head.${btoa(JSON.stringify({ sub: `${account}|${session}` }))}.signature`
+
 const QUERY = makeFunctionReference<'query', Record<string, never>, string>(
   'passkeys:myPasskey'
 )
@@ -108,6 +115,7 @@ beforeEach(() => {
   confirms = true
   seen = {}
   caught = null
+  token = sessionOf('writer')
   attempt += 1
   root = createRoot(document.createElement('div'))
 })
@@ -208,6 +216,59 @@ describe('a read that outlives a failed answer', () => {
     await draw(['sheet'])
     await answer({ error: TIMED_OUT })
     expect(seen.sheet).toBeUndefined()
+  })
+
+  it('an answer stands only for the account it was given to: a session for another account, or none, drops it', async () => {
+    await draw(['sheet'])
+    await answer({ value: "the writer's passkey" })
+    // A new session of the same account keeps it.
+    token = sessionOf('writer', 'second')
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    expect(seen.sheet).toBe("the writer's passkey")
+    await wait(ASK_AGAIN_MS[0]!)
+    await answer({ value: "the writer's passkey" })
+    // The client now holds a session for another account, with no
+    // signed-out answer in between, and its read fails.
+    token = sessionOf('reader')
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    expect(seen.sheet).toBeUndefined()
+    // Back to the first account: what it answered before was dropped.
+    token = sessionOf('writer')
+    await draw(['sheet'])
+    expect(seen.sheet).toBeUndefined()
+    // Every ask failed, and this account has no answer: thrown.
+    await wait(ASK_AGAIN_MS[0]!)
+    await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[1]!)
+    await answer({ error: TIMED_OUT })
+    expect(caught).toBe(TIMED_OUT)
+  })
+
+  it('signed out, nothing an account answered stands', async () => {
+    await draw(['sheet'])
+    await answer({ value: "the writer's passkey" })
+    token = null
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    expect(seen.sheet).toBeUndefined()
+  })
+
+  it('an answer kept while nobody reads it does not stand for the next account: the last reader goes, and a reader for another account comes within the while', async () => {
+    await draw(['sheet'])
+    await answer({ value: "the writer's passkey" })
+    await draw([])
+    await wait(KEEP_MS - 1)
+    // Signed out and back in as someone else, before the kept answer goes.
+    token = sessionOf('reader')
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    expect(seen.sheet).toBeUndefined()
+    expect(caught).toBeNull()
+    await wait(ASK_AGAIN_MS[0]!)
+    await answer({ value: "the reader's passkey" })
+    expect(seen.sheet).toBe("the reader's passkey")
   })
 
   it("readers that change places in one commit (a sheet's next step) share the rest: still three asks, then thrown", async () => {

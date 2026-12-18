@@ -2,12 +2,14 @@
 
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useConvex } from 'convex/react'
+import { useAuthToken } from '@convex-dev/auth/react'
 import type {
   FunctionArgs,
   FunctionReference,
   FunctionReturnType,
 } from 'convex/server'
 import { convexToJson, type Value } from 'convex/values'
+import { tokenAccount } from '@/lib/auth/tokenSubject'
 import { useQueryState } from './useQueryState'
 
 /** How long a read that failed rests before each new ask. After the last,
@@ -43,8 +45,15 @@ type Watch = {
  */
 class SteadyRead {
   resting = false
-  /** What the account last answered while anyone here was reading. */
-  answer: { value: unknown } | null = null
+  /** What the server last answered while anyone here was reading, and the
+   * account whose session it answered (null: none). */
+  answer: { value: unknown; account: string | null } | null = null
+  /** The account of the session its readers last read under. */
+  private account: string | null = null
+  /** The answer dropped for another account. The client goes on holding
+   * it until the server answers the new session, so it is not taken as the
+   * new account's. */
+  private dropped: { value: unknown } | null = null
   private failures = 0
   private timer: ReturnType<typeof setTimeout> | undefined
   private keeping: ReturnType<typeof setTimeout> | undefined
@@ -81,8 +90,20 @@ class SteadyRead {
   }
 
   answered(value: unknown) {
-    this.answer = { value }
+    if (this.dropped && Object.is(this.dropped.value, value)) return
+    this.dropped = null
+    this.answer = { value, account: this.account }
     this.failures = 0
+  }
+
+  /** The session the readers read under names this account. Nothing
+   * answered for another one may stand for it, also an answer kept while
+   * nobody read it. */
+  readUnder(account: string | null) {
+    this.account = account
+    if (!this.answer || this.answer.account === account) return
+    this.dropped = { value: this.answer.value }
+    this.answer = null
   }
 
   /** The read failed: rest, then ask again. */
@@ -143,6 +164,7 @@ class SteadyRead {
     this.keeping = undefined
     this.resting = false
     this.answer = null
+    this.dropped = null
     this.failures = 0
     this.follow()
   }
@@ -156,9 +178,17 @@ class SteadyRead {
 
 const reads = new WeakMap<object, Map<string, SteadyRead>>()
 
-function readOf(client: Client, key: string, watch: () => Watch | null) {
-  let known = reads.get(client)
-  if (!known) reads.set(client, (known = new Map()))
+/** The reads of a page with no client: a component drawn outside the
+ * provider, as a test draws one. */
+const noClient = {}
+
+function readOf(
+  client: Client | undefined,
+  key: string,
+  watch: () => Watch | null
+) {
+  let known = reads.get(client ?? noClient)
+  if (!known) reads.set(client ?? noClient, (known = new Map()))
   let read = known.get(key)
   if (!read) known.set(key, (read = new SteadyRead(watch)))
   return read
@@ -183,16 +213,20 @@ const nameOf = (query: FunctionReference<'query'>): string =>
  *   until the server sends another;
  * - a read that never answered and has failed every time throws, as
  *   `useQuery` does, and the screen's boundary offers Try again.
- * Nothing is kept once no component has read the query for KEEP_MS. An
- * account's own read
- * goes through useSessionQuery (hooks/write), which stops reading, and so
- * keeps nothing, when the session ends.
+ * Nothing is kept once no component has read the query for KEEP_MS, and
+ * an answer stands only for the account it was given to: the account of
+ * the session token (none when signed out). When the session names another
+ * account, or none, the earlier answer is dropped, also one kept while
+ * nobody read it, so a read that then fails is not known yet, never the
+ * earlier account's. An account's own read that must answer null when
+ * signed out goes through useSessionQuery (hooks/write).
  */
 export function useSteadyQuery<Query extends FunctionReference<'query'>>(
   query: Query,
   args: FunctionArgs<Query> | 'skip'
 ): FunctionReturnType<Query> | undefined {
   const client = useConvex()
+  const account = tokenAccount(useAuthToken())
   const key =
     args === 'skip'
       ? null
@@ -220,14 +254,17 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
   const state = useQueryState(query, resting ? 'skip' : args)
 
   useEffect(() => {
-    if (!read || resting) return
+    if (!read) return
+    read.readUnder(account)
+    if (resting) return
     if (state.status === 'success') read.answered(state.data)
     else if (state.status === 'error') read.failed()
   })
 
   if (!read) return undefined
   if (state.status === 'success') return state.data
-  if (read.answer) return read.answer.value as FunctionReturnType<Query>
+  const answer = read.answer?.account === account ? read.answer : null
+  if (answer) return answer.value as FunctionReturnType<Query>
   if (state.status === 'error' && read.spent) throw state.error
   return undefined
 }
