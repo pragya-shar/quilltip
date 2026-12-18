@@ -39,6 +39,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
+  const { answeredBy, followable } = await import('./query-answers')
   const action = async (ref: never, args: Record<string, unknown>) => {
     if (getFunctionName(ref) === 'sponsor:prepareArticleRegistration') {
       h.prepares.push(args)
@@ -57,37 +58,24 @@ vi.mock('convex/react', async () => {
       return () => h.onConnection.delete(changed)
     },
   }
+  const useQuery = (ref: never, args: unknown) => {
+    if (args === 'skip') return undefined
+    const name = getFunctionName(ref)
+    if (name === 'passkeys:myPasskey') return h.mine
+    if (name === 'users:getCurrentUser') return { _id: 'u1' }
+    if (name === 'articles:getArticleById') return h.row
+    if (name === 'walletLink:getMyWalletLink') return { state: 'none' }
+    if (name === 'sponsorStore:passkeyWriterAvailability')
+      return { registration: true, turnOnTips: true }
+    if (name === 'chain/articles:getRegistration') return { registration: null }
+    if (name === 'publishing:registrationState')
+      return { state: 'not_registered', published: true, next: 'turn_on' }
+    return undefined
+  }
   return {
-    useConvex: () => convex,
-    useQuery: (ref: never, args: unknown) => {
-      if (args === 'skip') return undefined
-      const name = getFunctionName(ref)
-      if (name === 'passkeys:myPasskey') return h.mine
-      if (name === 'users:getCurrentUser') return { _id: 'u1' }
-      if (name === 'articles:getArticleById') return h.row
-      if (name === 'walletLink:getMyWalletLink') return { state: 'none' }
-      if (name === 'publishing:registrationState')
-        return { state: 'not_registered', published: true, next: 'turn_on' }
-      return undefined
-    },
-    useQuery_experimental: ({
-      query,
-      args,
-    }: {
-      query: never
-      args: unknown
-    }) => {
-      if (args === 'skip') return { status: 'pending' }
-      const name = getFunctionName(query)
-      if (name === 'sponsorStore:passkeyWriterAvailability')
-        return {
-          status: 'success',
-          data: { registration: true, turnOnTips: true },
-        }
-      if (name === 'chain/articles:getRegistration')
-        return { status: 'success', data: { registration: null } }
-      return { status: 'pending' }
-    },
+    useQuery,
+    useConvex: () => followable(convex),
+    useQuery_experimental: answeredBy(useQuery),
     useMutation: () => async () => null,
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),
   }

@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { useConvex, useQuery } from 'convex/react'
+import { useConvex } from 'convex/react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { Notice } from '@/system/components/Notice'
@@ -9,6 +9,7 @@ import { DoneIcon, LinkIcon, ShareIcon } from '@/system/icons'
 import { focusDestination } from '@/system/inputModality'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import {
   needsRequestDetail,
   tipsState,
@@ -18,6 +19,7 @@ import {
 } from '@/lib/drafts/tipsRegistrar'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 import { useMyPasskeyAccount } from '@/hooks/write/passkeyTips'
+import { useSessionQuery } from '@/hooks/write/useSessionQuery'
 import { PasskeyTips } from './PasskeyTips'
 import { loadRegistrar } from './tips/registrar'
 import {
@@ -64,16 +66,16 @@ export function TipsStep({
 }) {
   const convex = useConvex()
   const id = articleId as Id<'articles'>
-  const registration = useQuery(api.publishing.registrationState, {
+  const registration = useSteadyQuery(api.publishing.registrationState, {
     articleId: id,
   })
   // The request's own record, only where the step needs it (a request in
   // progress: was it sent, and until when; tips paused: where they go).
-  const detail = useQuery(
+  const detail = useSteadyQuery(
     api.chain.articles.getRegistration,
     needsRequestDetail(registration) ? { articleId: id } : 'skip'
   )
-  const link = useQuery(api.walletLink.getMyWalletLink)
+  const link = useSessionQuery(api.walletLink.getMyWalletLink)
   // A writer whose account is a passkey account turns tips on with it
   // (PasskeyTips); no passkey, or a sign-in-only one beside a wallet: here.
   const passkey = useMyPasskeyAccount()

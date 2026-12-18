@@ -1,8 +1,9 @@
 'use client'
 
 import { useEffect } from 'react'
-import { useConvexAuth, useQuery } from 'convex/react'
+import { useConvexAuth } from 'convex/react'
 import { api } from '@/lib/convex/api'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { setCurrentWriter } from '@/lib/drafts/currentWriter'
 
 /**
@@ -11,7 +12,10 @@ import { setCurrentWriter } from '@/lib/drafts/currentWriter'
  */
 export function useWriterAuth() {
   const { isLoading, isAuthenticated } = useConvexAuth()
-  const user = useQuery(api.users.getCurrentUser, isAuthenticated ? {} : 'skip')
+  const user = useSteadyQuery(
+    api.users.getCurrentUser,
+    isAuthenticated ? {} : 'skip'
+  )
   const loading = isLoading || (isAuthenticated && user === undefined)
   const userId =
     !loading && isAuthenticated && user ? (user._id as string) : null

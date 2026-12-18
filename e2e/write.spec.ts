@@ -2126,13 +2126,20 @@ test.describe('publishing', () => {
   }) => {
     await signIn(context, 'u1')
     await readyDraft(page)
-    // One of the sheet's own reads fails (as a backend that timed a query
-    // out): the sheet's body throws into its load boundary.
+    // One of the sheet's own reads fails every time (as a backend that
+    // times a query out): it is asked again twice, a second and then three
+    // more apart, with the sheet still there; then the sheet's body throws
+    // into its load boundary.
     await control('/__fail?name=publishing:registrationState&on=1')
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
     const failed = sheet.locator('[data-error]')
-    await expect(failed).toHaveAttribute('data-error', /^threw:/)
+    await page.waitForTimeout(2_000)
+    await expect(sheet).toBeVisible()
+    await expect(failed).toHaveCount(0)
+    await expect(failed).toHaveAttribute('data-error', /^threw:/, {
+      timeout: 15_000,
+    })
     await expect(failed).toContainText('This part stopped working')
     await expect(
       failed.getByRole('button', { name: 'Try again' })

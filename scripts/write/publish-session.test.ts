@@ -55,18 +55,20 @@ const h = vi.hoisted(() => ({
 
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
+  const { answeredBy, followable } = await import('./query-answers')
+  // As the real hook: a skipped query is not read and has no value.
+  const useQuery = (ref: never, args?: unknown) => {
+    if (args === 'skip') return undefined
+    const name = getFunctionName(ref)
+    h.reads.push(name)
+    return h.answers[name]
+  }
   return {
+    useQuery,
     ConvexReactClient: class {},
-    useConvex: () => ({ query: async () => null }),
+    useConvex: () => followable({ query: async () => null }),
     useConvexAuth: () => h.auth,
-    useQuery_experimental: () => ({ status: 'pending' }),
-    // As the real hook: a skipped query is not read and has no value.
-    useQuery: (ref: never, args?: unknown) => {
-      if (args === 'skip') return undefined
-      const name = getFunctionName(ref)
-      h.reads.push(name)
-      return h.answers[name]
-    },
+    useQuery_experimental: answeredBy(useQuery),
     useMutation: () => async () => null,
   }
 })
