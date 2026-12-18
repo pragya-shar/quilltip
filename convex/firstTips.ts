@@ -558,27 +558,21 @@ async function giftLanded(ctx: QueryCtx, row: HoldRow): Promise<boolean> {
 }
 
 /**
- * Whether tab readiness refuses only because the Tab's state is old: the
- * cached config is this epoch's and this Tab's, its last whole read says
- * not paused, and the one cause is that the state no longer counts.
+ * Whether tab readiness refuses only because the Tab's state is old: it
+ * refuses now, the last whole read of the Tab is not in the future, and
+ * that read would be ready on its own terms (this epoch and Tab, not
+ * paused, both keys listed, the same token), had it just been stored.
  */
 export function lateStateOnly(
   env: Record<string, string | undefined>,
   config: Doc<'chainConfig'> | null,
   now: number
 ): boolean {
-  if (!config) return false
-  const chain = requireTabChain(env)
-  if (
-    config.chainEpoch !== chain.chainEpoch ||
-    config.tabContractId !== chain.tabContractId ||
-    config.tabStateReadAt === undefined ||
-    config.paused?.tab !== false
-  ) {
-    return false
-  }
-  const { causes } = evaluateTabReadiness(env, config, now)
-  return causes.length === 1 && causes[0] === 'config_missing'
+  const readAt = config?.tabStateReadAt
+  if (!config || readAt === undefined || !(readAt <= now)) return false
+  if (evaluateTabReadiness(env, config, now).ready) return false
+  return evaluateTabReadiness(env, { ...config, refreshedAt: readAt }, readAt)
+    .ready
 }
 
 async function acceptRow(

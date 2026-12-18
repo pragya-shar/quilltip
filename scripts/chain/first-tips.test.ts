@@ -23,7 +23,10 @@ import { CHECK_STEP_MS, acceptHold } from '../../convex/firstTips'
 import type { ActionCtx } from '../../convex/_generated/server'
 import { getFunctionName, type FunctionReference } from 'convex/server'
 import { ConvexError } from 'convex/values'
-import { TAB_STATE_MAX_SILENCE_MS } from '../../convex/lib/chain/tabReadiness'
+import {
+  TAB_STATE_MAX_AGE_MS,
+  TAB_STATE_MAX_SILENCE_MS,
+} from '../../convex/lib/chain/tabReadiness'
 import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
 import {
   networkIdOf,
@@ -1650,6 +1653,85 @@ describe('14. what the server says, and when acceptance waits', () => {
     await config({ tabStateReadAt: Date.now(), refreshedAt: Date.now() })
     expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'accepted' })
   })
+
+  it('refreshes that keep failing to store are a late state too: a wait', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    await gift.land(t, n)
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('chainConfig').first())!
+      await ctx.db.patch(row._id, {
+        tabStateReadAt: Date.now() - TAB_STATE_MAX_AGE_MS - 1,
+        refreshedAt: Date.now(),
+      })
+    })
+    expect(await acceptOne(t, h.holdId)).toEqual({
+      status: 'waiting',
+      why: 'state',
+    })
+  })
+
+  // A late state waits only when its last whole read would be ready; each of
+  // these fails the hold at once.
+  const late = () => Date.now() - TAB_STATE_MAX_SILENCE_MS - 1
+  for (const [name, patch] of [
+    [
+      'an acceptor key the last read does not list',
+      () => ({
+        tabAcceptorKeys: ['00'.repeat(32)],
+        tabStateReadAt: late(),
+        refreshedAt: late(),
+      }),
+    ],
+    [
+      'a settler the last read does not list',
+      () => ({
+        tabSettlers: [TREASURY],
+        tabStateReadAt: late(),
+        refreshedAt: late(),
+      }),
+    ],
+    [
+      'another token than the settings name',
+      () => ({
+        tabTokenContractId: READER_C,
+        tabStateReadAt: late(),
+        refreshedAt: late(),
+      }),
+    ],
+    [
+      'acceptor keys never read',
+      () => ({
+        tabAcceptorKeys: undefined,
+        tabStateReadAt: late(),
+        refreshedAt: late(),
+      }),
+    ],
+    [
+      'a read time in the future',
+      () => ({
+        tabStateReadAt: Date.now() + 60_000,
+        refreshedAt: Date.now() + 60_000,
+      }),
+    ],
+  ] as const) {
+    it(`a late state with ${name} fails the hold`, async () => {
+      const t = convexTest(schema, modules)
+      const n = await seedNewcomer(t)
+      const h = await signed(t, n)
+      await gift.land(t, n)
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query('chainConfig').first())!
+        await ctx.db.patch(row._id, patch())
+      })
+      expect(await acceptOne(t, h.holdId)).toEqual({
+        status: 'failed',
+        failure: 'TAB_NOT_READY',
+      })
+      expect(await receipts(t)).toEqual([])
+    })
+  }
 
   it('another readiness refusal with a fresh state fails the hold', async () => {
     const t = convexTest(schema, modules)
