@@ -55,6 +55,17 @@ const KEY = '__convexAuthJWT_httpsxconvexcloud'
 const token = (sub: string) =>
   `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`
 
+/** Until React has drawn and run its effects, and drawn what they changed.
+ * Counted in turns of the event loop, not in time: each piece of that work
+ * takes a turn, however long it runs. A timer can end before work that was
+ * queued ahead of it, when a busy machine draws slowly. */
+const settle = async () => {
+  for (let turn = 0; turn < 30; turn++) {
+    await new Promise((done) => setTimeout(done, 0))
+    await new Promise((done) => setImmediate(done))
+  }
+}
+
 let host: HTMLElement
 const sent: SentTip[] = []
 const props = () => ({
@@ -106,7 +117,7 @@ describe("a press before the bar's first effects have run", () => {
     })
     root.render(createElement(TipBar, props()))
     await tapped
-    await new Promise((done) => setTimeout(done, 50))
+    await settle()
     const held = host.querySelector('[data-when="held"]')!.textContent
     expect(held).not.toContain('Nothing sent')
     expect(host.querySelector('[data-taken]')).not.toBeNull()
@@ -130,7 +141,6 @@ describe('a change of reader drops a waiting press at once', () => {
       })
       watch.observe(host, { childList: true, subtree: true })
     })
-  const settle = () => new Promise((done) => setTimeout(done, 50))
   const held = () => host.querySelector('[data-when="held"]')!.textContent
 
   it('another reader in the same moment, before the first effects: dropped, with Nothing sent', async () => {
@@ -225,7 +235,7 @@ describe('a press while the bar hydrates', () => {
     host
       .querySelector<HTMLElement>('[data-when="held"] .qt-tip__button')!
       .click()
-    await new Promise((done) => setTimeout(done, 50))
+    await settle()
     const held = host.querySelector('[data-when="held"]')!.textContent
     expect(held).not.toContain('Nothing sent')
     expect(host.querySelector('[data-taken]')).not.toBeNull()
@@ -292,9 +302,9 @@ describe('a press on the set-up before the first effects, while the key check ru
       createElement(TipBar, { ...props(), live: deviceLive('checking') })
     )
     await tapped
-    await new Promise((done) => setTimeout(done, 50))
+    await settle()
     root.render(createElement(TipBar, { ...props(), live: deviceLive('no') }))
-    await new Promise((done) => setTimeout(done, 50))
+    await settle()
     expect(opened).toEqual(['read-no-key-tip'])
     root.unmount()
     spy.mockRestore()
