@@ -2108,10 +2108,14 @@ export const grantFirst = action({
         : null
     mark?.catch(() => {})
     const [userId, sessionId] = await Promise.all([
-      requireUser(ctx),
+      requireUser(ctx).then((user) => {
+        noteStage('grant_user_known')
+        return user
+      }),
       getAuthSessionId(ctx),
     ])
     requireProtectedKey(args.extractable)
+    noteStage('grant_key_checked')
     noteStage('grant_asked')
     const granted = await grant(ctx, userId, {
       kind: 'session',
