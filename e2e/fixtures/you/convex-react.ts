@@ -42,12 +42,34 @@ export function useMutation(ref: Ref) {
   )
 }
 
-export const useConvex = () => ({})
+// One client for the page, as the provider gives it: a read the backend
+// answered is never held failed here, and its answers come through
+// `useQuery`, so following a query adds nothing.
+const client = {
+  watchQuery: () => ({
+    onUpdate: () => () => {},
+    localQueryResult: () => undefined,
+  }),
+}
+export const useConvex = () => client
 
 // The sign-in form reads the passkey switch with the non-throwing read; the
-// You fixture never answers it (the form counts that as closed).
-export function useQuery_experimental(_options: unknown) {
-  return { status: 'pending' as const }
+// You fixture never answers it (the form counts that as closed). Any other
+// read answers as `useQuery` does.
+export function useQuery_experimental({
+  query,
+  args,
+}: {
+  query: Ref
+  args: Record<string, unknown> | 'skip'
+  throwOnError?: boolean
+}) {
+  const data = useQuery(query, args)
+  if (getFunctionName(query) === 'passkeys:registrationIsOpen')
+    return { status: 'pending' as const }
+  return data === undefined
+    ? { status: 'pending' as const }
+    : { status: 'success' as const, data }
 }
 
 // The shell's sheets include the confirm sheet, which calls an action; the

@@ -119,48 +119,50 @@ const answers = vi.hoisted(() => {
   }
 })
 
-vi.mock('convex/react', () => ({
-  useConvexAuth: () => answers.auth,
-  useQuery: (fn: unknown, args: unknown) =>
-    args === 'skip'
-      ? undefined
-      : answers.of(getFunctionName(fn as never), fake.user),
-  usePaginatedQuery: () => answers.page,
-  useMutation: (fn: unknown) => {
-    const name = getFunctionName(fn as never)
-    if (name !== 'tabs:checkTipRequests')
-      return async () => {
-        throw new Error('the stand-in signer never calls the server')
+vi.mock('convex/react', async () =>
+  (await import('../write/query-answers')).withSteadyReads({
+    useConvexAuth: () => answers.auth,
+    useQuery: (fn: unknown, args: unknown) =>
+      args === 'skip'
+        ? undefined
+        : answers.of(getFunctionName(fn as never), fake.user),
+    usePaginatedQuery: () => answers.page,
+    useMutation: (fn: unknown) => {
+      const name = getFunctionName(fn as never)
+      if (name !== 'tabs:checkTipRequests')
+        return async () => {
+          throw new Error('the stand-in signer never calls the server')
+        }
+      // The server's answer for its request id.
+      return async ({
+        requestIds,
+        prepareIds = [],
+      }: {
+        requestIds: string[]
+        prepareIds?: string[]
+      }) => {
+        const server = fake.server
+        server.checks.push(requestIds)
+        if (server.unreachable) throw new Error('offline')
+        const answer = (requestId: string, key = requestId): RequestAnswer => {
+          const accepted = server.accepted.get(requestId)
+          return accepted
+            ? { ...accepted, requestId: key }
+            : server.closed.has(requestId)
+              ? { requestId: key, state: 'closed' }
+              : { requestId: key, state: 'open' }
+        }
+        // A prepared row "prep-<id>" answers as its request <id>.
+        return [
+          ...requestIds.map((id) => answer(id)),
+          ...prepareIds.map((p) =>
+            answer(p.replace(/^prep-/, ''), `prepare:${p}`)
+          ),
+        ]
       }
-    // The server's answer for its request id.
-    return async ({
-      requestIds,
-      prepareIds = [],
-    }: {
-      requestIds: string[]
-      prepareIds?: string[]
-    }) => {
-      const server = fake.server
-      server.checks.push(requestIds)
-      if (server.unreachable) throw new Error('offline')
-      const answer = (requestId: string, key = requestId): RequestAnswer => {
-        const accepted = server.accepted.get(requestId)
-        return accepted
-          ? { ...accepted, requestId: key }
-          : server.closed.has(requestId)
-            ? { requestId: key, state: 'closed' }
-            : { requestId: key, state: 'open' }
-      }
-      // A prepared row "prep-<id>" answers as its request <id>.
-      return [
-        ...requestIds.map((id) => answer(id)),
-        ...prepareIds.map((p) =>
-          answer(p.replace(/^prep-/, ''), `prepare:${p}`)
-        ),
-      ]
-    }
-  },
-}))
+    },
+  })
+)
 
 const signed = (requestId: string, signature = 'sig-1'): SignedSubmit => ({
   prepareId: `prep-${requestId}`,

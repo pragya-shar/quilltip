@@ -1,9 +1,9 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useQuery } from 'convex/react'
 import type { Id } from '@/convex/_generated/dataModel'
 import { api } from '@/lib/convex/api'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { money } from '@/lib/payments/money'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
@@ -37,11 +37,15 @@ export function PassageHeat({ articleId }: { articleId: Id<'articles'> }) {
       window.removeEventListener('focus', update)
     }
   }, [timeRange])
-  const stats = useQuery(api.highlightTips.getOwnArticlePassageStats, {
-    articleId,
-    window: timeRange,
-    asOfHour: timeRange === 'all' ? 0 : asOfHour,
-  })
+  const stats = useSteadyQuery(
+    api.highlightTips.getOwnArticlePassageStats,
+    {
+      articleId,
+      window: timeRange,
+      asOfHour: timeRange === 'all' ? 0 : asOfHour,
+    },
+    { lasting: 'throw' }
+  )
   if (stats === null) return null
 
   const bound = stats?.complete === false
