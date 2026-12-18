@@ -389,27 +389,28 @@ export function filteredPush(
   return runFiltered(env, [cli, ...DEPLOY_ARGS], root)
 }
 
+/** Prints one line the filter withholds and the CLI's success line. */
+export const SELF_TEST_COMMAND = [
+  'bash',
+  '-c',
+  "printf '%s\\n' 'Bundling the self-test' 'Deployed Convex functions to https://self-test.convex.cloud'",
+] as const
+
 /**
- * The filter's self-test: a command that prints a success line and a
- * withheld line must give exit 0, "Deploy finished: yes" and one withheld
- * line. It needs no key and reaches no network.
+ * The filter's self-test: the command must give exit 0 (no address, the
+ * command and the filter both exited 0), "Deploy finished: yes" and exactly
+ * one withheld line. It needs no key and reaches no network.
  */
-export function filterSelfTest(env: Env, root = ROOT): boolean {
-  const result = runFiltered(
-    { PATH: env.PATH, LC_ALL: 'C' },
-    [
-      'bash',
-      '-c',
-      "printf '%s\\n' 'Bundling the self-test' 'Deployed Convex functions to https://self-test.convex.cloud'",
-    ],
-    root
-  )
+export function filterSelfTest(
+  env: Env,
+  root = ROOT,
+  command: readonly string[] = SELF_TEST_COMMAND
+): boolean {
+  const result = runFiltered({ PATH: env.PATH, LC_ALL: 'C' }, command, root)
   return (
     result.exit === 0 &&
     result.summary.includes('Deploy finished: yes') &&
-    result.summary.includes('Lines withheld: 1') &&
-    result.summary.includes('Command exit: 0') &&
-    result.summary.includes('Filter exit: 0')
+    result.summary.includes('Lines withheld: 1')
   )
 }
 

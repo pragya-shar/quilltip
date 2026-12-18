@@ -441,6 +441,29 @@ describe('the filtered push with a stand-in CLI', () => {
     expect(filterSelfTest({ PATH: bin }, ROOT)).toBe(false)
   })
 
+  it('fails the self-test without the success line, on an address, or when nothing is withheld', () => {
+    const env = { PATH: process.env.PATH }
+    const say = (...lines: string[]) => [
+      'bash',
+      '-c',
+      `printf '%s\\n' ${lines.map((line) => `'${line}'`).join(' ')}`,
+    ]
+    const done = `Deployed Convex functions to https://${SITE}.convex.cloud`
+    expect(filterSelfTest(env, ROOT, say('Bundling', done))).toBe(true)
+    expect(filterSelfTest(env, ROOT, say('Bundling', 'Done'))).toBe(false)
+    expect(
+      filterSelfTest(
+        env,
+        ROOT,
+        say(
+          'Bundling',
+          `${done} GDXQ3LKJ4ZL6Y7BZ7ZQ5V4YB3XRQW2M6P6YH7K3JQ2NQ6LZ2QW3R4T5A`
+        )
+      )
+    ).toBe(false)
+    expect(filterSelfTest(env, ROOT, say(done))).toBe(false)
+  })
+
   it('reports a push that finished', async () => {
     const { outcome, dir } = await run(
       [
