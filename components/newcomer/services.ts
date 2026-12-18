@@ -1,4 +1,6 @@
 import { hasWebAuthn } from '@/lib/passkey/support'
+import type { FirstTipRequest } from '@/lib/payments/types'
+import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 
 /**
  * What the first-tip sheet needs from the pieces under it. Each part has
@@ -110,7 +112,9 @@ export type GiftRefusal =
   | 'retry-later'
 
 export type GiftResult =
-  | { ok: true }
+  /** `prepared`: the first tip, prepared with the granted key, when the
+   * ask sent its `tip` and the server made it. */
+  | { ok: true; prepared?: PreparedTabTip }
   /** Sent and not yet confirmed: keep waiting, and ask again.
    * `account`: the server last said the account is not open yet. */
   | { ok: 'pending'; account?: 'not-open' }
@@ -267,6 +271,9 @@ export interface NewcomerServices extends PracticeKeyServices {
     /** Called as the grant's request leaves for the server (not when an
      * ask returns without sending: a setup that waits, another tab's). */
     sent?: () => void
+    /** The first tip's request: the server prepares it once the grant is
+     * sent and indexed, and nothing for it before. */
+    tip?: Omit<FirstTipRequest, 'prepared'>
   }): Promise<GiftResult>
 }
 

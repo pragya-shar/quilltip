@@ -31,7 +31,7 @@
 import { ConvexError, v } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from './_generated/dataModel'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
 import {
   internalMutation,
   internalQuery,
@@ -72,9 +72,11 @@ import {
   currentLedgerEstimate,
   potsOf,
   practiceCentsLeft,
+  prepareTabTip,
   tabAccountForReader,
   tabKey,
 } from './lib/chain/tabLedger'
+import { tipFieldsValidator } from './lib/chain/tipArgs'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { passkeyAccountOf } from './lib/passkey/accountOf'
 
@@ -1164,6 +1166,24 @@ export const finish = internalMutation({
   },
 })
 
+/**
+ * The first tip's prepare, run by `practice.grantFirst` once its grant is
+ * sent and indexed: the same `prepareTabTip` that `tabs.prepareTip` runs,
+ * for the same user, request id and fields, with the granted key. Any
+ * refusal throws, writes nothing, and the page prepares as before
+ * (`tabs.prepareTip`, the same request id). Only `tabs.submitTip` accepts
+ * the tip.
+ */
+export const prepareFirstTip = internalMutation({
+  args: {
+    userId: v.id('users'),
+    keyId: v.number(),
+    ...tipFieldsValidator,
+  },
+  handler: async (ctx, args) =>
+    prepareTabTip(ctx, { ...args, now: Date.now() }),
+})
+
 async function ensurePracticeCents(
   ctx: MutationCtx,
   userId: Id<'users'>,
@@ -1334,6 +1354,83 @@ export const deviceReplay = internalQuery({
 })
 
 /**
+ * The user's own passkey account, when this ask can be its first ask for
+ * practice money: made minutes ago, asked from a session that account's
+ * passkey made (`passkeySessionCredential`), and no first grant asked
+ * before (a replay, or one `reserve` answers without a new grant). Null
+ * otherwise. Whoever runs the account's deploy does not matter here.
+ */
+async function firstAskAccount(
+  ctx: QueryCtx,
+  args: {
+    userId: Id<'users'>
+    sessionId?: Id<'authSessions'>
+    passphrase: string
+    now: number
+  }
+) {
+  const passkey = await passkeyAccountOf(ctx, args.userId, args.passphrase)
+  if (!passkey || args.now - passkey.createdAt > UNDEPLOYED_ACCOUNT_MS) {
+    return null
+  }
+  const grants = await ctx.db
+    .query('practiceGrants')
+    .withIndex('by_user', (q) => q.eq('userId', args.userId))
+    .collect()
+  if (grants.some((g) => g.kind === 'session' && g.status !== 'failed')) {
+    return null
+  }
+  try {
+    await passkeySessionCredential(ctx, {
+      userId: args.userId,
+      reader: passkey.contractId,
+      passphrase: args.passphrase,
+      sessionId: args.sessionId,
+      now: args.now,
+    })
+  } catch {
+    return null
+  }
+  return passkey
+}
+
+/**
+ * Marks a new passkey account's first ask for practice money, once per
+ * account (`practiceFirstAsks`), for the signed-in caller: `first` for the
+ * one ask that may read the treasury beside its reservation
+ * (`practice.grantFirst`), `no` for every other ask. The gate is
+ * `firstAskAccount`, whoever runs the account's deploy. Two asks at once
+ * both read the account's empty index range: one commits, the other runs
+ * again and sees that row, so asks repeated or in parallel never mark twice.
+ */
+export const markFirstAsk = internalMutation({
+  args: { passphrase: v.string(), now: v.number() },
+  handler: async (ctx, args): Promise<'first' | 'no'> => {
+    const userId = await getAuthUserId(ctx)
+    if (!userId) return 'no'
+    const sessionId = (await getAuthSessionId(ctx)) ?? undefined
+    const passkey = await firstAskAccount(ctx, {
+      userId,
+      ...(sessionId ? { sessionId } : {}),
+      passphrase: args.passphrase,
+      now: args.now,
+    })
+    if (!passkey) return 'no'
+    const marked = await ctx.db
+      .query('practiceFirstAsks')
+      .withIndex('by_reader', (q) => q.eq('reader', passkey.contractId))
+      .first()
+    if (marked) return 'no'
+    await ctx.db.insert('practiceFirstAsks', {
+      reader: passkey.contractId,
+      userId,
+      at: args.now,
+    })
+    return 'first'
+  },
+})
+
+/**
  * The account row whose first deploy a first grant's ask starts at once,
  * before its reservation (internal), or null. Only for an ask `reserve`
  * would take on who asks: the user's own passkey account, not deployed, no
@@ -1354,32 +1451,8 @@ export const firstGrantDeployRow = internalQuery({
     const user = await ctx.db.get(args.userId)
     const verified = verifiedStellarAddress(user, args.passphrase)
     if (verified && StrKey.isValidContract(verified)) return null
-    const passkey = await passkeyAccountOf(ctx, args.userId, args.passphrase)
-    if (
-      !passkey ||
-      passkey.stage !== 'pending' ||
-      args.now - passkey.createdAt > UNDEPLOYED_ACCOUNT_MS
-    ) {
-      return null
-    }
-    const grants = await ctx.db
-      .query('practiceGrants')
-      .withIndex('by_user', (q) => q.eq('userId', args.userId))
-      .collect()
-    if (grants.some((g) => g.kind === 'session' && g.status !== 'failed')) {
-      return null
-    }
-    try {
-      await passkeySessionCredential(ctx, {
-        userId: args.userId,
-        reader: passkey.contractId,
-        passphrase: args.passphrase,
-        sessionId: args.sessionId,
-        now: args.now,
-      })
-    } catch {
-      return null
-    }
+    const passkey = await firstAskAccount(ctx, args)
+    if (!passkey || passkey.stage !== 'pending') return null
     const rows = await ctx.db
       .query('passkeyCredentials')
       .withIndex('by_user', (q) => q.eq('userId', args.userId))
@@ -1655,6 +1728,13 @@ export const acknowledgeAlerts = internalMutation({
     )
     return { events, grants }
   },
+})
+
+/** True when the index has seen this grant's event (`indexedAt`). */
+export const grantSeen = internalQuery({
+  args: { grantId: v.id('practiceGrants') },
+  handler: async (ctx, args): Promise<boolean> =>
+    (await ctx.db.get(args.grantId))?.indexedAt !== undefined,
 })
 
 /** True when the index has applied every event up to `ledger`. */

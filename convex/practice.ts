@@ -61,10 +61,18 @@ import {
 import { Buffer } from 'buffer'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { ConvexError, v } from 'convex/values'
+import type { PreparedTabTip } from './lib/chain/tabLedger'
+import { parseTipFields } from './lib/chain/tipArgs'
 import { api, internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
+import { createRpcClient, withinMs, type RpcFetch } from './lib/chain/rpc'
+import {
+  ownTransactionEvents,
+  type ConfirmedTransaction,
+} from './lib/chain/ownEvents'
+import { rolesOf, trimEvent } from './chain/indexer'
 import {
   DEPLOY_SEND_WAIT_MS,
   DEPLOY_WAIT_CHECKS,
@@ -93,6 +101,7 @@ import {
   probeFee,
   sendAsSource,
   sendsOn,
+  stoppable,
   type SendHooks,
 } from './lib/sponsor/run'
 
@@ -230,6 +239,15 @@ async function requireUser(ctx: ActionCtx): Promise<Id<'users'>> {
   if (!userId)
     throw new ConvexError({ code: 'NOT_SIGNED_IN', message: 'Sign in first.' })
   return userId
+}
+
+/** The configured network's passphrase, or null with no chain configured. */
+function chainPassphrase(): string | null {
+  try {
+    return readChainEnv().passphrase
+  } catch {
+    return null
+  }
 }
 
 /** `timeoutMs` bounds each request; without it a request has no bound. */
@@ -664,6 +682,10 @@ type GrantArgs =
       devicePublicKey: string
       /** The caller's session: `reserve` checks the passkey made it. */
       sessionId: Id<'authSessions'> | null
+      /** True for a new account's first ask, once per account
+       * (`practiceStore.markFirstAsk`): its gift's reads start beside the
+       * reservation (`earlyTreasuryReads`). */
+      firstAsk?: Promise<boolean>
     }
   | {
       kind: 'gift'
@@ -698,6 +720,13 @@ export type GrantResult = {
    * waits on `balance.session` until the granted key and the cents show.
    */
   ready: boolean
+  /**
+   * The first tip, prepared with the granted key (`grantFirst` with `tip`),
+   * as `tabs.prepareTip` would answer it for the same request id. Absent
+   * when it was not asked, the grant is not ready, or the prepare was
+   * refused: the page then prepares as before.
+   */
+  prepared?: PreparedTabTip
 }
 
 /** How long a grant waits for the index to apply it (`PRACTICE_INDEX_WAIT_MS`). */
@@ -710,38 +739,131 @@ function indexWaitMs(env: EnvLike = process.env): number {
 /** Between two tries while another run holds the indexer, or the node lags. */
 const INDEX_RETRY_MS = 250
 
+/** Resolves after `ms`, or at once when `stop` aborts. */
+function sleep(ms: number, stop: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (stop.aborted) return resolve()
+    const timer = setTimeout(done, ms)
+    function done() {
+      clearTimeout(timer)
+      stop.removeEventListener('abort', done)
+      resolve()
+    }
+    stop.addEventListener('abort', done)
+  })
+}
+
 /**
  * Waits, up to `indexWaitMs`, until the index has applied `ledger`, asking
- * the indexer to run meanwhile. Never throws: the grant is already done.
+ * the indexer to run meanwhile. False once `stop` aborts. Never throws: the
+ * grant is already done.
  */
-async function waitForIndex(ctx: ActionCtx, ledger: number): Promise<boolean> {
+async function waitForIndex(
+  ctx: ActionCtx,
+  ledger: number,
+  stop: AbortSignal = new AbortController().signal
+): Promise<boolean> {
   const deadline = Date.now() + indexWaitMs()
+  const indexed = () =>
+    ctx.runQuery(internal.practiceStore.indexedThrough, {
+      ledger,
+      chainEpoch: readChainEnv().chainEpoch,
+    })
   for (;;) {
+    if (stop.aborted) return false
     try {
-      if (
-        await ctx.runQuery(internal.practiceStore.indexedThrough, {
-          ledger,
-          chainEpoch: readChainEnv().chainEpoch,
-        })
-      ) {
-        return true
-      }
-      if (Date.now() >= deadline) return false
+      if (await indexed()) return true
+      if (Date.now() >= deadline || stop.aborted) return false
       await ctx.runAction(internal.chain.indexer.pollEvents, {})
-      if (
-        await ctx.runQuery(internal.practiceStore.indexedThrough, {
-          ledger,
-          chainEpoch: readChainEnv().chainEpoch,
-        })
-      ) {
-        return true
-      }
+      if (await indexed()) return true
     } catch {
       // The index is not reachable now; the client waits on the session.
     }
     if (Date.now() >= deadline) return false
-    await new Promise((resolve) => setTimeout(resolve, INDEX_RETRY_MS))
+    await sleep(INDEX_RETRY_MS, stop)
   }
+}
+
+/** At most this many events in the one read of a grant's ledger. */
+const OWN_EVENTS_LIMIT = 200
+
+/**
+ * A first grant's own events, read for its ledger as soon as it is
+ * confirmed, and stored at once (`indexer.ingestOwnTransaction`): the next
+ * tip then waits for no run of the indexer. Stored only when the read
+ * holds exactly the events of the grant's own confirmed result, with the
+ * ids that result places them at (`ownTransactionEvents`); the store
+ * applies all of them or none. True when the index has seen the grant
+ * (`indexedAt`). False on anything else, or once `stop` aborts, and never
+ * throws: the index wait beside it answers instead (`waitForIndex`).
+ */
+async function indexOwnGrant(
+  ctx: ActionCtx,
+  grantId: Id<'practiceGrants'>,
+  tx: ConfirmedTransaction,
+  stop: AbortSignal
+): Promise<boolean> {
+  try {
+    const chain = readChainEnv()
+    const contracts = Object.values(rolesOf(chain)) as string[]
+    const read = createRpcClient({
+      url: chain.rpcUrl,
+      // Stopped with the read: its own bound's signal, if any, still holds.
+      fetch: ((input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+        fetch(input, {
+          ...init,
+          signal: init?.signal ? AbortSignal.any([init.signal, stop]) : stop,
+        })) as unknown as RpcFetch,
+      timeoutMs: ASK_RPC_TIMEOUT_MS,
+    })
+    const page = await withinMs(
+      read.getEvents({
+        startLedger: tx.ledger,
+        filters: [{ type: 'contract', contractIds: contracts }],
+        pagination: { limit: OWN_EVENTS_LIMIT },
+      }),
+      ASK_RPC_TIMEOUT_MS,
+      'getEvents'
+    )
+    const events = ownTransactionEvents(
+      page.events,
+      tx,
+      contracts,
+      OWN_EVENTS_LIMIT
+    )
+    if (!events || stop.aborted) return false
+    const stored = await ctx.runMutation(
+      internal.chain.indexer.ingestOwnTransaction,
+      { txHash: tx.hash, events: events.map(trimEvent) }
+    )
+    if (!stored) return false
+    return await ctx.runQuery(internal.practiceStore.grantSeen, { grantId })
+  } catch {
+    return false
+  }
+}
+
+/**
+ * True as soon as one of `waits` answers true, and the others are stopped
+ * then; false once every one has answered false. None of them throws.
+ */
+function firstTrue(
+  waits: ((stop: AbortSignal) => Promise<boolean>)[]
+): Promise<boolean> {
+  const stop = new AbortController()
+  let left = waits.length
+  return new Promise<boolean>((resolve) => {
+    const answer = (ok: boolean) => {
+      left--
+      if (ok || left === 0) {
+        stop.abort()
+        resolve(ok)
+      }
+    }
+    for (const wait of waits) {
+      wait(stop.signal).then(answer, () => answer(false))
+    }
+  })
 }
 
 /** One send's own progress: whether it signed, and the hash it signed. */
@@ -753,7 +875,7 @@ async function grant(
   g: GrantArgs
 ): Promise<GrantResult> {
   const state: SendState = { signed: false }
-  const first: { deploy?: FirstDeploy } = {}
+  const first: { deploy?: FirstDeploy; reads?: EarlyReads } = {}
   try {
     try {
       return await grantSteps(ctx, userId, g, state, first)
@@ -773,9 +895,55 @@ async function grant(
   } catch (error) {
     throw await report(ctx, error, state.signed)
   } finally {
-    // Any answer, a refusal's too, ends the first deploy's part here.
+    // Any answer, a refusal's too, ends the first deploy's part here, and
+    // stops the gift's early reads (none starts after this).
+    first.reads?.stop.abort()
     await endFirstDeploy(first.deploy)
   }
+}
+
+/** The treasury reads a reserved grant's send needs (`sendGrant`). */
+type TreasuryReads = {
+  latest: ReturnType<rpc.Server['getLatestLedger']>
+  entry: ReturnType<rpc.Server['getAccountEntry']>
+  source: ReturnType<rpc.Server['getAccount']>
+}
+
+/** A first ask's treasury reads, asked beside its reservation, and what
+ * stops them. Null reads: none were asked (not the account's first ask). */
+type EarlyReads = {
+  stop: AbortController
+  reads: Promise<TreasuryReads | null>
+}
+
+/**
+ * The gift's three reads of the treasury (its entry, its account and the
+ * latest ledger), asked as soon as this ask is known to be the account's
+ * first (`firstAsk`), beside the reservation. Reads only: nothing is
+ * claimed, signed or counted. The ask's answer stops them, and none starts
+ * after that (`grant`). `sendGrant` reads again any that failed.
+ */
+function earlyTreasuryReads(
+  cfg: Config,
+  firstAsk: Promise<boolean>
+): EarlyReads {
+  const stop = new AbortController()
+  const reads = firstAsk.then((yes): TreasuryReads | null => {
+    if (!yes || stop.signal.aborted) return null
+    const server = stoppable(
+      rpcServer(readChainEnv().rpcUrl, ASK_RPC_TIMEOUT_MS),
+      stop.signal
+    )
+    const r: TreasuryReads = {
+      latest: server.getLatestLedger(),
+      entry: server.getAccountEntry(cfg.treasuryPublicKey),
+      source: server.getAccount(cfg.treasuryPublicKey),
+    }
+    for (const p of [r.latest, r.entry, r.source]) p.catch(() => {})
+    return r
+  })
+  reads.catch(() => {})
+  return { stop, reads }
 }
 
 /**
@@ -880,7 +1048,7 @@ async function grantSteps(
   userId: Id<'users'>,
   g: GrantArgs,
   state: SendState,
-  first: { deploy?: FirstDeploy }
+  first: { deploy?: FirstDeploy; reads?: EarlyReads }
 ): Promise<GrantResult> {
   const cfg = practiceConfig()
   // The first grant registers a key that spends on the Tab: never while
@@ -911,6 +1079,11 @@ async function grantSteps(
   // gift is ready to sign.
   if (g.kind === 'session' && !first.deploy) {
     first.deploy = startFirstDeploy(ctx, userId, g.sessionId)
+  }
+  // A new account's first ask, once per account: its gift's reads start
+  // now too (the exception in the rule at the reservation below).
+  if (g.kind === 'session' && g.firstAsk && !first.reads) {
+    first.reads = earlyTreasuryReads(cfg, g.firstAsk)
   }
   // The same browser asking again gets that grant, or "still pending";
   // another device key for the first grant is refused by `reserve`. The
@@ -962,8 +1135,13 @@ async function grantSteps(
     priceUsd = price.priceUsd
   }
   const chain = readChainEnv()
-  // Every limit before any network read. The grant's tokens are the cents
-  // plus the margin at this price, reusing the tokens already there.
+  // Every limit before any network read, except the reads of a new
+  // account's first ask, at most once per account: its gift's three reads
+  // of the treasury (`earlyTreasuryReads`, only for an ask
+  // `practiceStore.markFirstAsk` marked first) run beside this reservation.
+  // They claim, sign and count nothing, and a refusal stops them. The
+  // grant's tokens are the cents plus the margin at this price, reusing the
+  // tokens already there.
   const reserved = await ctx.runMutation(internal.practiceStore.reserve, {
     userId,
     kind: g.kind,
@@ -1064,15 +1242,22 @@ async function grantSteps(
     // already sent.
     let sent: GrantResult
     try {
-      sent = await sendGrant(ctx, cfg, reservation, state, {
-        claim: {
-          deployBy: waitEnd,
-          claimBy: waitEnd,
-          rpcTimeoutMs: ASK_RPC_TIMEOUT_MS,
-          keepOpen: true,
-          ...(first.deploy ? { deploySigned: first.deploy.signed } : {}),
+      sent = await sendGrant(
+        ctx,
+        cfg,
+        reservation,
+        state,
+        {
+          claim: {
+            deployBy: waitEnd,
+            claimBy: waitEnd,
+            rpcTimeoutMs: ASK_RPC_TIMEOUT_MS,
+            keepOpen: true,
+            ...(first.deploy ? { deploySigned: first.deploy.signed } : {}),
+          },
         },
-      })
+        first.reads?.reads
+      )
     } catch (error) {
       await endFirstDeploy(first.deploy)
       if (await waitAfterUnsent(ctx, grantId, state, error)) {
@@ -1080,19 +1265,54 @@ async function grantSteps(
       }
       throw error
     }
-    await endFirstDeploy(first.deploy)
     // Sent beside the deploy: until the deploy is recorded no tip can be
     // accepted from the account, so the answer is the one the same browser
     // gets when it asks again (`deviceReplay`).
-    const now = device
-      ? await ctx.runQuery(internal.practiceStore.deviceReplay, {
-          userId,
-          devicePublicKey: device,
-          kind: g.kind,
-          day: new Date().toISOString().slice(0, 10),
-          passphrase: chain.passphrase,
-        })
-      : null
+    const replayNow = () =>
+      device
+        ? ctx.runQuery(internal.practiceStore.deviceReplay, {
+            userId,
+            devicePublicKey: device,
+            kind: g.kind,
+            day: new Date().toISOString().slice(0, 10),
+            passphrase: chain.passphrase,
+          })
+        : Promise.resolve(null)
+    // The gift's record and index come at once now, and the deploy beside
+    // it, in the same ledger, is often recorded a moment later. While a
+    // deploy of this address is sent and can still land, its record is
+    // waited for, at most `DEPLOY_RECORD_WAIT_MS`; the run here goes on
+    // reading its result meanwhile. A deploy that cannot land soon is not
+    // waited for: the reader's next ask answers. No sleep runs past the
+    // bound: the last read starts at it, and only that read ends after it.
+    const recordBy = Date.now() + DEPLOY_RECORD_WAIT_MS
+    // The ask's part of the deploy, if it started one, ends after this
+    // wait (`endFirstDeploy`): until then it reads its own result.
+    const deploying: Promise<unknown> = first.deploy?.run ?? Promise.resolve()
+    let deployEnded = false
+    void deploying.then(() => {
+      deployEnded = true
+    })
+    let now = await replayNow()
+    while (
+      now?.account === 'opening' &&
+      Date.now() < recordBy &&
+      (await deployLanding(ctx, reader)) &&
+      Date.now() < recordBy
+    ) {
+      const step = new Promise((resolve) =>
+        setTimeout(
+          resolve,
+          Math.min(DEPLOY_RECORD_POLL_MS, recordBy - Date.now())
+        )
+      )
+      await (deployEnded ? step : Promise.race([deploying, step]))
+      now = await replayNow()
+    }
+    await endFirstDeploy(first.deploy)
+    if (now?.account === 'opening' && Date.now() < recordBy) {
+      now = await replayNow()
+    }
     if (now?.account === 'fee' || now?.account === 'failed') {
       throw new ConvexError(ACCOUNT_REFUSALS[now.account])
     }
@@ -1101,7 +1321,25 @@ async function grantSteps(
     }
     return sent
   }
-  return sendGrant(ctx, cfg, reservation, state)
+  return sendGrant(ctx, cfg, reservation, state, undefined, first.reads?.reads)
+}
+
+/** How long a first grant's answer waits for the deploy beside it to be
+ * recorded, once the gift is recorded (`grantSteps`). */
+const DEPLOY_RECORD_WAIT_MS = 1_500
+/** Between two reads of that record. */
+const DEPLOY_RECORD_POLL_MS = 150
+
+/** A deploy of this address is sent and inside its time bound: it can
+ * still land, and its record can still come soon. */
+async function deployLanding(ctx: ActionCtx, reader: string) {
+  const ours = await ctx.runQuery(internal.passkeyAccountStore.ourDeploys, {
+    contractId: reader,
+  })
+  return ours.some(
+    (d) =>
+      d.status === 'sent' && d.maxTime !== null && d.maxTime * 1000 > Date.now()
+  )
 }
 
 /**
@@ -1342,7 +1580,8 @@ async function sendGrant(
   cfg: Config,
   r: Reservation,
   state: SendState,
-  opts?: SendOptions
+  opts?: SendOptions,
+  early?: Promise<TreasuryReads | null>
 ): Promise<GrantResult> {
   const { grantId, reader, raiseKeyId, newKey, amount } = r
   const device = r.devicePublicKey ?? undefined
@@ -1432,11 +1671,24 @@ async function sendGrant(
     // The network reads the checks below need, all asked for now, and the
     // backend's own checks beside them. The refusals keep their order: the
     // alerts and the session first, then readiness, then the balance floor.
-    const latest = newKey ? server.getLatestLedger() : null
-    const entry = server.getAccountEntry(cfg.treasuryPublicKey)
-    const source = server.getAccount(cfg.treasuryPublicKey)
     const grantable = requireGrantable(ctx, grantId)
     const readiness = requireReady(ctx, cfg)
+    // A first ask's reads, asked beside its reservation
+    // (`earlyTreasuryReads`), stand in for these; one that failed is asked
+    // again here. Its sequence number is used only where it is read again
+    // before signing (`opts`: `beforeSign`, then `rebuild`).
+    const pre = early ? await early.catch(() => null) : null
+    const or = <T>(asked: Promise<T> | undefined, read: () => Promise<T>) =>
+      asked ? asked.catch(() => read()) : read()
+    const latest = newKey
+      ? or(pre?.latest, () => server.getLatestLedger())
+      : null
+    const entry = or(pre?.entry, () =>
+      server.getAccountEntry(cfg.treasuryPublicKey)
+    )
+    const source = or(opts ? pre?.source : undefined, () =>
+      server.getAccount(cfg.treasuryPublicKey)
+    )
     for (const p of [latest, entry, source, grantable, readiness]) {
       p?.catch(() => {})
     }
@@ -1521,9 +1773,27 @@ async function sendGrant(
       now: Date.now(),
     })
     stage('grant_recorded')
-    // The next tip needs the index to have applied the grant: wait for it
-    // here, so the first press after the grant is not refused.
-    const ready = await waitForIndex(ctx, result.ledger)
+    // The next tip needs the index to have applied the grant, so the first
+    // press after the grant is not refused: wait for the index here, and,
+    // for a first grant, store its own events beside that wait. The first
+    // to see the grant indexed answers, and the other is stopped.
+    const own =
+      g.kind === 'session' &&
+      result.applicationOrder !== undefined &&
+      result.operationEvents !== undefined
+        ? {
+            hash: result.hash,
+            ledger: result.ledger,
+            applicationOrder: result.applicationOrder,
+            operationEvents: result.operationEvents,
+          }
+        : null
+    const ready = await firstTrue([
+      (stop) => waitForIndex(ctx, result.ledger, stop),
+      ...(own
+        ? [(stop: AbortSignal) => indexOwnGrant(ctx, grantId, own, stop)]
+        : []),
+    ])
     if (ready) stage('grant_indexed')
     if (!ready) {
       await ctx.scheduler.runAfter(0, internal.chain.indexer.pollEvents, {})
@@ -1861,16 +2131,70 @@ function tabRefusal(error: unknown): number | null {
  * settlement is off.
  */
 export const grantFirst = action({
-  args: { devicePublicKey: v.string(), extractable: v.optional(v.boolean()) },
+  args: {
+    devicePublicKey: v.string(),
+    extractable: v.optional(v.boolean()),
+    /**
+     * The first tip's fields, as the page would send them to
+     * `tabs.prepareTip` with this request id. Nothing is written for the
+     * tip before the grant is sent and indexed. Taken as any value, so a
+     * bad one never refuses the gift: it is dropped (`parseTipFields`).
+     */
+    tip: v.optional(v.any()),
+  },
   handler: async (ctx, args): Promise<GrantResult> => {
-    const userId = await requireUser(ctx)
+    noteStage('grant_entered')
+    // The caller, its session and the first-ask mark, asked at once. The
+    // mark is asked only with a key the checks below pass, so an ask they
+    // refuse never takes it; a signed-out caller is never marked.
+    const passphrase = chainPassphrase()
+    const mark =
+      passphrase !== null &&
+      args.extractable === false &&
+      validDeviceKey(args.devicePublicKey)
+        ? ctx.runMutation(internal.practiceStore.markFirstAsk, {
+            passphrase,
+            now: Date.now(),
+          })
+        : null
+    mark?.catch(() => {})
+    const [userId, sessionId] = await Promise.all([
+      requireUser(ctx).then((user) => {
+        noteStage('grant_user_known')
+        return user
+      }),
+      getAuthSessionId(ctx),
+    ])
     requireProtectedKey(args.extractable)
+    noteStage('grant_key_checked')
     noteStage('grant_asked')
-    return grant(ctx, userId, {
+    const granted = await grant(ctx, userId, {
       kind: 'session',
       devicePublicKey: args.devicePublicKey,
-      sessionId: await getAuthSessionId(ctx),
+      sessionId,
+      // A mark that failed only means no early reads.
+      firstAsk: mark
+        ? mark.then(
+            (m) => m === 'first',
+            () => false
+          )
+        : Promise.resolve(false),
     })
+    // The first tip, prepared only once the grant is sent and indexed, for
+    // the same user and the granted key. A refusal (or any error) leaves
+    // the grant's answer as it was.
+    const tip = parseTipFields(args.tip)
+    if (!tip || !granted.ready || granted.keyId === null) return granted
+    try {
+      const prepared = await ctx.runMutation(
+        internal.practiceStore.prepareFirstTip,
+        { ...tip, userId, keyId: granted.keyId }
+      )
+      noteStage('grant_tip_prepared')
+      return { ...granted, prepared }
+    } catch {
+      return granted
+    }
   },
 })
 

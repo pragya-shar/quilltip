@@ -31,6 +31,7 @@ import { paymentsStore } from '@/lib/payments/store'
 import { targetsShown } from './targetsShown'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
 import type { Money, TipController, TipPhase } from '@/hooks/read/payments'
+import type { FirstTipRequest } from '@/lib/payments/types'
 import { BalanceCaption } from './BalanceCaption'
 import type { SentReceipt } from './receipt'
 import { loadReceipt } from './receiptLoader'
@@ -531,7 +532,11 @@ export function TipBar({
   // press starts a new tip: until it has an id, no earlier one stands in.
   const lastRequest = useRef<string | null>(null)
   /** Sends through the controller, for the line captured at the press. */
-  const send = (line: ChosenLine | null, pressPriceUsd?: number) => {
+  const send = (
+    line: ChosenLine | null,
+    pressPriceUsd?: number,
+    first?: FirstTipRequest
+  ) => {
     if (newTipsOff) return
     pressed.current = { passage: line, at: Date.now() }
     lastRequest.current = null
@@ -540,7 +545,14 @@ export function TipBar({
     setReceipt(null)
     setAccepted(null)
     Receipt.preload()
-    void tip.tip(pressPriceUsd === undefined ? undefined : { pressPriceUsd })
+    void tip.tip(
+      pressPriceUsd === undefined && first === undefined
+        ? undefined
+        : {
+            ...(pressPriceUsd !== undefined ? { pressPriceUsd } : {}),
+            ...(first ? { first } : {}),
+          }
+    )
   }
   /** A press on the tip button, with the amount the button stated. */
   const press = (stated: { cents: number }) => {

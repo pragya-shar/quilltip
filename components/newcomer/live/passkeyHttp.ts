@@ -90,7 +90,11 @@ export async function convexHttp(
         name: 'ConvexError',
         data: answer.errorData,
       })
-    throw new Error(answer.errorMessage ?? 'Server error.')
+    // The function failed with no refusal of its own (an error, or its
+    // arguments refused): marked, so a caller can tell it from no answer.
+    throw Object.assign(new Error(answer.errorMessage ?? 'Server error.'), {
+      functionFailed: true,
+    })
   }
   throw new Error('Invalid response.')
 }
