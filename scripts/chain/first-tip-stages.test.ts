@@ -80,9 +80,16 @@ describe('the warm-up', () => {
     // the hold is timed on a second call.
     expect(await t.action(api.practice.warm, {})).toBeNull()
     delete (globalThis as { __firstTipCalls?: number }).__firstTipCalls
+    const timers = vi.spyOn(globalThis, 'setTimeout')
     const start = Date.now()
     expect(await t.action(api.practice.warm, {})).toBeNull()
-    expect(Date.now() - start).toBeGreaterThanOrEqual(290)
+    expect(Date.now() - start).toBeGreaterThanOrEqual(38)
+    // Short: the gift ask and the deploy wait for the same places.
+    expect(timers.mock.calls.map(([, ms]) => ms ?? 0)).toContain(40)
+    expect(
+      Math.max(...timers.mock.calls.map(([, ms]) => ms ?? 0))
+    ).toBeLessThanOrEqual(50)
+    timers.mockRestore()
     expect(log).not.toHaveBeenCalled()
     expect(warn).not.toHaveBeenCalled()
     await expect(

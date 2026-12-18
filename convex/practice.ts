@@ -2125,8 +2125,10 @@ function tabRefusal(error: unknown): number | null {
   return m ? Number(m[1]) : null
 }
 
-/** How long a warm-up holds its process: two asked at once need two. */
-const WARM_HOLD_MS = 300
+/** How long a warm-up holds its process: two asked in the same moment still
+ * overlap, so they need two. Short, because every Node action shares one
+ * number of places and anyone can ask for this one. */
+const WARM_HOLD_MS = 40
 
 /**
  * Starts server processes ahead of a first tip: the page asks for two at
