@@ -12,6 +12,7 @@ import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
+import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import {
   SETTLE_GRACE_LEDGERS,
   rejectPair,
@@ -1191,5 +1192,126 @@ describe('a first grant indexed before its account is recorded as deployed', () 
     )
     await land(t)
     expect(await accounts(t)).toEqual([])
+  })
+
+  /** The grant's three events, once: the same ids for every caller. */
+  const ownEvents = () => [
+    ev.deposited(READER, GIFT, GIFT, { txHash: TX }),
+    ev.keyRegistered(READER, 0, VALID_UNTIL, CAP, { txHash: TX }),
+    { ...sessionGranted(0, GIFT, GIFT), txHash: TX },
+  ]
+  const own = (t: ReturnType<typeof convexTest>, events: RawRpcEvent[]) =>
+    t.mutation(internal.chain.indexer.ingestOwnTransaction, {
+      txHash: TX,
+      events,
+    })
+  const grantRow = (t: ReturnType<typeof convexTest>) =>
+    t.run(async (ctx) => (await ctx.db.query('practiceGrants').first())!)
+
+  it('stored from its own transaction, in event order: seen at once, and the run that reads its ledger adds nothing', async () => {
+    const t = convexTest(schema, modules)
+    await opening(t)
+    const events = ownEvents()
+    const result = await own(t, [...events].reverse())
+    expect(result).toMatchObject({ stored: 3, duplicates: 0 })
+    expect(result!.byResult).toEqual({ done: 3 })
+    expect((await grantRow(t)).indexedAt).toBeTypeOf('number')
+    expect((await keyRow(t, 0)).granted).toBe(true)
+    const again = await ingest(t, ...events)
+    expect(again).toMatchObject({ stored: 0, duplicates: 3 })
+    const rows = await accounts(t)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      confirmedBalance: GIFT.toString(),
+      gift: GIFT.toString(),
+    })
+  })
+
+  it("moves no cursor, and the run that reads its ledger still stores the ledger's other transactions, once", async () => {
+    const t = convexTest(schema, modules)
+    await opening(t)
+    const cursor = () =>
+      t.run(async (ctx) => (await ctx.db.query('chainCursor').first())!)
+    const before = await cursor()
+    const events = ownEvents()
+    // A later transaction of the same ledger: a deposit of the reader's own.
+    const later = ev.deposited(READER, XLM, GIFT + XLM, {
+      txHash: 'c3'.repeat(32),
+    })
+    await own(t, events)
+    expect(await cursor()).toEqual(before)
+    const run = await ingest(t, ...events, later)
+    expect(run).toMatchObject({ stored: 1, duplicates: 3 })
+    expect((await accounts(t))[0]).toMatchObject({
+      confirmedBalance: (GIFT + XLM).toString(),
+      gift: GIFT.toString(),
+    })
+  })
+
+  it('after the run has read its ledger, adds nothing', async () => {
+    const t = convexTest(schema, modules)
+    await opening(t)
+    const events = ownEvents()
+    await ingest(t, ...events)
+    const result = await own(t, events)
+    expect(result).toMatchObject({ stored: 0, duplicates: 3 })
+    expect((await accounts(t))[0]).toMatchObject({ gift: GIFT.toString() })
+  })
+
+  it.each([
+    ['before the indexer has a position', null],
+    ['while the indexer is stopped by a reset', 'RESET_DETECTED'],
+    ['while the indexer is behind retention', 'BEHIND_RETENTION'],
+  ] as const)('stores nothing %s', async (_name, status) => {
+    const t = convexTest(schema, modules)
+    await opening(t)
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      if (status) await ctx.db.patch(cursor._id, { status })
+      else await ctx.db.delete(cursor._id)
+    })
+    expect(await own(t, ownEvents())).toBeNull()
+    expect(await t.run((ctx) => ctx.db.query('chainEvents').collect())).toEqual(
+      []
+    )
+    expect((await grantRow(t)).indexedAt).toBeUndefined()
+  })
+
+  it('an answer without the key event: refused whole, nothing stays, and the run then applies the grant as alone', async () => {
+    const events = ownEvents()
+    const alone = convexTest(schema, modules)
+    await opening(alone)
+    await ingest(alone, ...events)
+    const t = convexTest(schema, modules)
+    await opening(t)
+    const [deposited, , granted] = events
+    // The grant's handler finds no key yet: `session_granted` is an orphan.
+    expect(await errorCode(own(t, [deposited!, granted!]))).toBe(
+      'OWN_EVENTS_NOT_APPLIED'
+    )
+    expect(await t.run((ctx) => ctx.db.query('chainEvents').collect())).toEqual(
+      []
+    )
+    expect(await accounts(t)).toEqual([])
+    expect((await grantRow(t)).indexedAt).toBeUndefined()
+    const run = await ingest(t, ...events)
+    expect(run).toMatchObject({ stored: 3, duplicates: 0 })
+    expect(run!.byResult).toEqual({ done: 3 })
+    const same = (rows: Record<string, unknown>[]) =>
+      rows.map(({ _id, _creationTime, updatedAt, createdAt, ...r }) => r)
+    expect(same(await accounts(t))).toEqual(same(await accounts(alone)))
+    expect((await accounts(t))[0]!.orderFence).toBeUndefined()
+    expect((await grantRow(t)).indexedAt).toBeTypeOf('number')
+  })
+
+  it('refuses an event of another transaction, and stores none', async () => {
+    const t = convexTest(schema, modules)
+    await opening(t)
+    const events = ownEvents()
+    events[1] = { ...events[1]!, txHash: 'c2'.repeat(32) }
+    expect(await errorCode(own(t, events))).toBe('INVALID_ARGUMENT')
+    expect(await t.run((ctx) => ctx.db.query('chainEvents').collect())).toEqual(
+      []
+    )
   })
 })

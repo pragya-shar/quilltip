@@ -64,7 +64,13 @@ const node = vi.hoisted(() => ({
   ledgerReads: 0,
   /** The resource fee a grant's simulation answers (`grant_session`, `grant_gift`). */
   grantSimFee: 1_300_000,
+  /**
+   * What a confirmed transaction's answer carries: its place in the ledger
+   * and each operation's events. None when null.
+   */
+  confirmedEvents: null as null | { order: number; ops: unknown[][] },
   reset() {
+    this.confirmedEvents = null
     this.send = 'pending'
     this.sequence = '1'
     this.sequences = []
@@ -125,6 +131,19 @@ vi.mock('../../convex/lib/firstTipStages', async (importOriginal) => {
 const beforeFail = vi.hoisted(() => ({
   run: null as null | ((ctx: { db: unknown }) => Promise<void>),
 }))
+/**
+ * The first tip's prepare inside `grantFirst` (`practiceStore.
+ * prepareFirstTip`): each call with the grant rows as they stood, and what
+ * it answers (`answer`), or the real prepare when `answer` is null.
+ */
+const firstPrepare = vi.hoisted(() => ({
+  calls: [] as { args: Record<string, unknown>; grants: unknown[] }[],
+  answer: null as null | 'refuse' | Record<string, unknown>,
+}))
+/** When each ask of the index wait (`practiceStore.indexedThrough`) came. */
+const indexAsks = vi.hoisted(() => [] as number[])
+/** When each read of a device's answer (`practiceStore.deviceReplay`) came. */
+const replayReads = vi.hoisted(() => [] as number[])
 const afterReserve = vi.hoisted(() => ({
   attempts: 0,
   run: null as
@@ -147,8 +166,32 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
   )._handler
   const realFail = (m.fail as { _handler: (...a: unknown[]) => unknown })
     ._handler
+  const realIndexed = (
+    m.indexedThrough as { _handler: (...a: unknown[]) => unknown }
+  )._handler
+  const realReplay = (
+    m.deviceReplay as { _handler: (...a: unknown[]) => unknown }
+  )._handler
+  const realPrepare = (
+    m.prepareFirstTip as { _handler: (...a: unknown[]) => unknown }
+  )._handler
   return {
     ...m,
+    prepareFirstTip: internalMutation({
+      handler: async (ctx, args: Record<string, unknown>) => {
+        firstPrepare.calls.push({
+          args,
+          grants: await ctx.db.query('practiceGrants').collect(),
+        })
+        const a = firstPrepare.answer
+        if (a === 'refuse')
+          throw new (await import('convex/values')).ConvexError({
+            code: 'TAB_PRICE_UNAVAILABLE',
+          })
+        if (a) return a as never
+        return realPrepare(ctx, args) as never
+      },
+    }),
     fail: internalMutation({
       handler: async (ctx, args: never) => {
         await beforeFail.run?.(ctx as never)
@@ -170,6 +213,18 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
         const r = await realReserve(ctx, args)
         await afterReserve.run?.(ctx as never)
         return r as never
+      },
+    }),
+    deviceReplay: internalQuery({
+      handler: async (ctx, args: never) => {
+        replayReads.push(Date.now())
+        return realReplay(ctx, args) as never
+      },
+    }),
+    indexedThrough: internalQuery({
+      handler: async (ctx, args: never) => {
+        indexAsks.push(Date.now())
+        return realIndexed(ctx, args) as never
       },
     }),
     alertState: internalQuery({
@@ -217,6 +272,50 @@ vi.mock('../../convex/passkeyDeploy', async (importOriginal) => {
       deployBeside.ran.push(rowId)
       await deployBeside.until
     },
+  }
+})
+
+/**
+ * The index's store for one transaction's own events
+ * (`indexer.ingestOwnTransaction`, tested with the real handlers in
+ * tab-grant.test.ts): here it marks the grant of that hash seen and
+ * answers as `answer` says.
+ */
+const ownIngest = vi.hoisted(() => ({
+  calls: [] as { txHash: string; events: { id: string; txHash: string }[] }[],
+  answer: 'done' as 'done' | 'orphan' | 'stopped',
+}))
+vi.mock('../../convex/chain/indexer', async (importOriginal) => {
+  const m = (await importOriginal()) as Record<string, unknown>
+  const { internalMutation } = await import('../../convex/_generated/server')
+  const { v } = await import('convex/values')
+  return {
+    ...m,
+    ingestOwnTransaction: internalMutation({
+      args: { txHash: v.string(), events: v.array(v.any()) },
+      handler: async (ctx, args) => {
+        ownIngest.calls.push(args)
+        if (ownIngest.answer === 'stopped') return null
+        // The grant's handler marks it seen before it finds the account
+        // (`checkGrant`): an orphan leaves the grant seen too.
+        for (const g of await ctx.db.query('practiceGrants').collect()) {
+          if (g.txHash === args.txHash)
+            await ctx.db.patch(g._id, { indexedAt: Date.now() })
+        }
+        // The real store applies all or nothing: an orphan undoes it all.
+        if (ownIngest.answer === 'orphan')
+          throw new (await import('convex/values')).ConvexError({
+            code: 'OWN_EVENTS_NOT_APPLIED',
+          })
+        return {
+          stored: args.events.length,
+          duplicates: 0,
+          skipped: 0,
+          byResult: { done: args.events.length },
+          maxEventId: null,
+        }
+      },
+    }),
   }
 })
 
@@ -435,13 +534,28 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
         ledger: 1001,
         resultXdr: { feeCharged: 1_337_066 },
         returnValue: m.nativeToScVal(0, { type: 'u32' }),
+        ...(node.confirmedEvents
+          ? {
+              applicationOrder: node.confirmedEvents.order,
+              events: {
+                contractEventsXdr: node.confirmedEvents.ops,
+                transactionEventsXdr: [],
+              },
+            }
+          : {}),
       }
     }
   }
   return { ...m, rpc: { ...m.rpc, Server } }
 })
 
-import { Keypair, StrKey, scValToNative, type xdr } from '@stellar/stellar-sdk'
+import {
+  Keypair,
+  StrKey,
+  nativeToScVal,
+  scValToNative,
+  xdr,
+} from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
@@ -732,7 +846,12 @@ describe('a grant before the passkey account is deployed', () => {
   async function deployCall(
     t: T,
     status: 'submitting' | 'pending' | 'sent' | 'failed' = 'pending',
-    over: { reader?: string; call?: 'deploy' | 'open_session' } = {}
+    over: {
+      reader?: string
+      call?: 'deploy' | 'open_session'
+      /** Unix seconds: the send's time bound. */
+      maxTime?: number
+    } = {}
   ) {
     await t.run((ctx) =>
       ctx.db.insert('sponsoredCalls', {
@@ -748,6 +867,7 @@ describe('a grant before the passkey account is deployed', () => {
         feeStroops: '0',
         // `submitting`: claimed, nothing signed yet, so no hash.
         ...(status === 'submitting' ? {} : { txHash: 'd'.repeat(64) }),
+        ...(over.maxTime ? { maxTime: over.maxTime } : {}),
         day: new Date().toISOString().slice(0, 10),
         expiresAt: Date.now() + 60_000,
         createdAt: Date.now(),
@@ -1416,6 +1536,75 @@ describe('a grant before the passkey account is deployed', () => {
       await deployed(t)
       expect((await first(as)).code).toBe('ALLOWED')
       expect(node.sent).toHaveLength(1)
+    })
+
+    describe('the deploy beside the gift, recorded a moment after it', () => {
+      const inBound = () => Math.floor(Date.now() / 1000) + 60
+      /** The ask's answer, and how long after the deploy was signed (the
+       * gift goes at once) it came. */
+      async function answerAfterGift(
+        as: ReturnType<T['withIdentity']>,
+        t: T,
+        maxTime: number | undefined,
+        recordAfterMs: number | null
+      ) {
+        let signedAt = 0
+        const g = await askDuringTheWait(as, 4_000, async () => {
+          await deployCall(t, 'sent', maxTime ? { maxTime } : {})
+          signedAt = Date.now()
+          if (recordAfterMs === null) return
+          void vi
+            .waitFor(() => expect(node.sent).toHaveLength(1), {
+              timeout: 3_000,
+            })
+            .then(async () => {
+              await new Promise((r) => nodeSetTimeout(r, recordAfterMs))
+              await deployed(t)
+            })
+        })
+        return { g, afterSignMs: Date.now() - signedAt }
+      }
+
+      it('sent and inside its time bound: the answer waits for its record, and allows', async () => {
+        const { t, as } = await setup()
+        await notDeployed(t, 'deploying')
+        const { g } = await answerAfterGift(as, t, inBound(), 400)
+        expect(g.code).toBe('ALLOWED')
+        expect(node.sent).toHaveLength(1)
+      })
+
+      it('sent, and not recorded within the wait: answers pending once the wait is over, never later', async () => {
+        const { t, as } = await setup()
+        await notDeployed(t, 'deploying')
+        replayReads.length = 0
+        const { g, afterSignMs } = await answerAfterGift(as, t, inBound(), null)
+        const answeredAt = Date.now()
+        expect(g.code).toBe('PRACTICE_PENDING')
+        expect(node.sent).toHaveLength(1)
+        expect(afterSignMs).toBeGreaterThanOrEqual(1_500)
+        expect(afterSignMs).toBeLessThan(3_000)
+        // The wait starts with its first read and ends at its bound: no
+        // sleep runs past it and no read starts after it.
+        const [firstRead] = replayReads
+        expect(replayReads.length).toBeGreaterThan(5)
+        expect(replayReads.at(-1)! - firstRead!).toBeLessThanOrEqual(1_510)
+        expect(answeredAt - firstRead!).toBeLessThan(1_560)
+      })
+
+      it.each([
+        ['no time bound', undefined],
+        ['past its time bound', Math.floor(Date.now() / 1000) - 1],
+      ])(
+        'a deploy with %s cannot land soon: no wait, the answer is pending at once',
+        async (_name, maxTime) => {
+          const { t, as } = await setup()
+          await notDeployed(t, 'deploying')
+          const { g, afterSignMs } = await answerAfterGift(as, t, maxTime, null)
+          expect(g.code).toBe('PRACTICE_PENDING')
+          expect(node.sent).toHaveLength(1)
+          expect(afterSignMs).toBeLessThan(1_000)
+        }
+      )
     })
 
     it('a send whose answer is lost: the ask follows its hash to the result, with no wait for the reconciler', async () => {
@@ -2854,6 +3043,29 @@ describe("the Tab's grant refusals as the server's own", () => {
     expect(key[0]).toBe('New')
   })
 
+  it('a daily grant reads no events of its own: it waits for the index, as before', async () => {
+    const s = await setup()
+    await liveKey(s)
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        asked.push(JSON.parse(init.body).method)
+        throw new Error('no network in tests')
+      })
+    )
+    const sent = node.sent.length
+    const g = await outcome(
+      s.as.action(api.practice.grantDaily, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
+    )
+    expect(g.code).toBe('ALLOWED')
+    expect(node.sent.length).toBe(sent + 1)
+    expect(asked).not.toContain('getEvents')
+  })
+
   it('a new key refused at the key cap is not a raise: no second fallback, a settings answer', async () => {
     const s = await setup()
     await liveKey(s)
@@ -4142,6 +4354,170 @@ describe('the first minute: grantFirst resolves with its cents recorded', () => 
   })
 })
 
+describe("the first tip's prepare, run by grantFirst once its grant is sent and indexed", () => {
+  const TIP = {
+    requestId: 'first-tip-req-1',
+    amountCents: 100,
+    highlight: null,
+  }
+  const indexed = (t: T) =>
+    t.run(async (ctx) => {
+      const chain = readChainEnv()
+      const now = Date.now()
+      await ctx.db.insert('chainCursor', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        lastLedger: 1001,
+        lastLedgerCloseTime: Math.floor(now / 1000),
+        latestLedger: 1001,
+        oldestLedger: 1,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: now,
+      })
+    })
+  const article = (t: T) =>
+    t.run(async (ctx) => {
+      const authorId = await ctx.db.insert('users', {
+        username: 'writer',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      } as never)
+      return ctx.db.insert('articles', {
+        slug: 'words',
+        title: 'Words',
+        content: { type: 'doc', content: [] },
+        published: true,
+        authorId,
+        authorUsername: 'writer',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      } as never)
+    })
+  const ask = async (s: Awaited<ReturnType<typeof setup>>, tip?: object) =>
+    outcome(
+      s.as.action(api.practice.grantFirst, {
+        extractable: false,
+        devicePublicKey: DEVICE,
+        ...(tip ? { tip: tip as never } : {}),
+      })
+    )
+  beforeEach(() => {
+    firstPrepare.calls = []
+    firstPrepare.answer = null
+  })
+
+  it('a ready grant with the tip: prepared once, after the grant is sent, with the granted key and the fields as sent', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    const made = { prepareId: 'p1', keyId: 0, seq: 1 }
+    firstPrepare.answer = made
+    const g = await ask(s, { ...TIP, articleId })
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true, keyId: 0, prepared: made })
+    expect(firstPrepare.calls).toHaveLength(1)
+    const [call] = firstPrepare.calls
+    expect(call!.args).toEqual({
+      ...TIP,
+      articleId,
+      userId: s.id,
+      keyId: 0,
+    })
+    // Nothing for the tip before the grant was sent.
+    expect(call!.grants).toMatchObject([{ status: 'sent' }])
+  })
+
+  it('a grant the index has not applied: no prepare, and the page prepares as before', async () => {
+    const s = await setup()
+    firstPrepare.answer = { prepareId: 'p1', keyId: 0 }
+    const g = await ask(s, { ...TIP, articleId: await article(s.t) })
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: false })
+    expect(g.value).not.toHaveProperty('prepared')
+    expect(firstPrepare.calls).toHaveLength(0)
+  })
+
+  it('a refused prepare leaves the grant as it was, with no prepare', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    firstPrepare.answer = 'refuse'
+    const g = await ask(s, { ...TIP, articleId: await article(s.t) })
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true, keyId: 0 })
+    expect(g.value).not.toHaveProperty('prepared')
+    expect(firstPrepare.calls).toHaveLength(1)
+    // The real prepare, refused for this world (no tab rows): the same.
+    firstPrepare.answer = null
+    const again = await ask(s, { ...TIP, articleId: await article(s.t) })
+    expect(again.code).toBe('ALLOWED')
+    expect(again.value).not.toHaveProperty('prepared')
+    expect(await s.t.run((ctx) => ctx.db.query('tips').collect())).toHaveLength(
+      0
+    )
+  })
+
+  it.each([
+    ['an article id of no article', { articleId: 'not-an-article' }],
+    ['an amount that is not a number', { amountCents: '100' }],
+    ['a field the tip does not have', { extra: 1 }],
+    ['a malformed passage', { highlight: { text: 'x' } }],
+  ] as const)(
+    'a tip with %s: the gift is given as without one, and nothing is prepared',
+    async (_name, bad) => {
+      const s = await setup()
+      await indexed(s.t)
+      const articleId = await article(s.t)
+      firstPrepare.answer = null
+      const g = await ask(s, { ...TIP, articleId, ...bad })
+      expect(g.code).toBe('ALLOWED')
+      expect(g.value).toMatchObject({ ready: true, keyId: 0 })
+      expect(g.value).not.toHaveProperty('prepared')
+      expect(node.sent).toHaveLength(1)
+      expect(
+        await s.t.run((ctx) => ctx.db.query('tips').collect())
+      ).toHaveLength(0)
+    }
+  )
+
+  it.each([
+    ['a string', 'tip'],
+    ['an array', [TIP]],
+  ])(
+    'a tip that is %s: the gift is given, and nothing is prepared',
+    async (_n, bad) => {
+      const s = await setup()
+      await indexed(s.t)
+      const g = await ask(s, bad as never)
+      expect(g.code).toBe('ALLOWED')
+      expect(g.value).not.toHaveProperty('prepared')
+      expect(firstPrepare.calls).toHaveLength(0)
+    }
+  )
+
+  it('an ask with no tip prepares nothing', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const g = await ask(s)
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).not.toHaveProperty('prepared')
+    expect(firstPrepare.calls).toHaveLength(0)
+  })
+
+  it('a refused grant prepares nothing', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    alertAtSend.on = true
+    try {
+      const g = await ask(s, { ...TIP, articleId: await article(s.t) })
+      expect(g.code).not.toBe('ALLOWED')
+    } finally {
+      alertAtSend.on = false
+    }
+    expect(firstPrepare.calls).toHaveLength(0)
+  })
+})
+
 describe("the balance session's practice fields", () => {
   const yesterday = () =>
     new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
@@ -4430,5 +4806,266 @@ describe('a first grant closed as unknown: the reader tries again, and the Tab d
     )
     expect(node.simulated).not.toContain('is_granted_key')
     expect(await started(s)).toBe(false)
+  })
+})
+
+describe("a first grant's own events, stored as soon as it is confirmed", () => {
+  /** The grant's place in its ledger. */
+  const ORDER = 3
+  /** A token contract, not one of ours: its transfer comes first. */
+  const TOKEN = StrKey.encodeContract(Buffer.alloc(32, 7))
+  const topicOf = (n: number) => nativeToScVal(`e${n}`, { type: 'symbol' })
+  const valueOf = (n: number) => nativeToScVal(n, { type: 'u32' })
+  const contractEvent = (contractId: string, n: number) =>
+    new xdr.ContractEvent({
+      ext: xdr.ExtensionPoint.v0(),
+      contractId: new xdr.ContractId(StrKey.decodeContract(contractId)),
+      type: xdr.ContractEventType.contract,
+      body: xdr.ContractEventBody.v0(
+        new xdr.ContractEventV0({ topics: [topicOf(n)], data: valueOf(n) })
+      ),
+    })
+  /** The RPC's id of the grant's event at `index` of its one operation. */
+  const idAt = (index: number, order = ORDER) =>
+    `${((BigInt(1001) << BigInt(32)) | (BigInt(order) << BigInt(12)))
+      .toString()
+      .padStart(19, '0')}-${String(index).padStart(10, '0')}`
+  /** The RPC's form of the Tab's event at `index`, as the chain has it. */
+  const event = (index: number, over: Record<string, unknown> = {}) => ({
+    type: 'contract',
+    ledger: 1001,
+    ledgerClosedAt: new Date().toISOString(),
+    contractId: TAB,
+    id: idAt(index),
+    txHash: node.sent[node.sent.length - 1],
+    topic: [topicOf(index).toXdr('base64')],
+    value: valueOf(index).toXdr('base64'),
+    inSuccessfulContractCall: true,
+    ...over,
+  })
+  /** The Tab's three events of the grant, as an honest node answers them. */
+  const honest = () => [event(1), event(2), event(3)]
+  const foreign = () => event(1, { txHash: 'ee'.repeat(32), id: idAt(0, 1) })
+
+  beforeEach(() => {
+    ownIngest.calls = []
+    ownIngest.answer = 'done'
+  })
+  /** `setup`, with the grant's confirmed answer carrying its events. */
+  async function world(over: Record<string, string | undefined> = {}) {
+    const s = await setup(over)
+    node.confirmedEvents = {
+      order: ORDER,
+      ops: [
+        [
+          contractEvent(TOKEN, 0),
+          contractEvent(TAB, 1),
+          contractEvent(TAB, 2),
+          contractEvent(TAB, 3),
+        ],
+      ],
+    }
+    return s
+  }
+
+  /**
+   * The node's `getEvents`: what `events` makes of each ask, after `holdMs`
+   * (or never, with null), unless the ask is stopped first.
+   */
+  function eventsFrom(
+    events: (params: { startLedger: number }) => Record<string, unknown>[],
+    holdMs = 0 as number | null
+  ) {
+    const asked: Record<string, unknown>[] = []
+    const stopped: boolean[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async (_url: string, init: { body: string; signal?: AbortSignal }) => {
+          const body = JSON.parse(init.body)
+          if (body.method !== 'getEvents')
+            throw new Error('no network in tests')
+          asked.push(body.params)
+          if (holdMs !== 0) {
+            await new Promise<void>((resolve, reject) => {
+              const stop = () => {
+                stopped.push(true)
+                reject(new Error('aborted'))
+              }
+              if (init.signal?.aborted) return stop()
+              init.signal?.addEventListener('abort', stop)
+              if (holdMs !== null) nodeSetTimeout(resolve, holdMs)
+            })
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: {
+                events: events(body.params),
+                cursor: '',
+                latestLedger: 1001,
+                oldestLedger: 1,
+              },
+            }),
+          }
+        }
+      )
+    )
+    return { asked, stopped }
+  }
+  /** The index has applied the grant's ledger. */
+  const indexed = (t: T) =>
+    t.run(async (ctx) => {
+      const chain = readChainEnv()
+      const now = Date.now()
+      await ctx.db.insert('chainCursor', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        lastLedger: 1001,
+        lastLedgerCloseTime: Math.floor(now / 1000),
+        latestLedger: 1001,
+        oldestLedger: 1,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: now,
+      })
+    })
+
+  it("reads the grant's ledger once, stores the events its own result has, and answers ready with no wait for the indexer", async () => {
+    const { t, as } = await world()
+    const { asked } = eventsFrom(() => [foreign(), ...honest()])
+    const g = await first(as)
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true, ledger: 1001 })
+    expect(asked).toHaveLength(1)
+    expect(asked[0]).toMatchObject({
+      startLedger: 1001,
+      filters: [{ type: 'contract' }],
+    })
+    expect(
+      (asked[0]!.filters as { contractIds: string[] }[])[0]!.contractIds
+    ).toContain(TAB)
+    expect(ownIngest.calls).toHaveLength(1)
+    expect(ownIngest.calls[0]!.txHash).toBe(node.sent[0])
+    expect(ownIngest.calls[0]!.events.map((e) => e.id)).toEqual([
+      idAt(1),
+      idAt(2),
+      idAt(3),
+    ])
+    expect((await grants(t))[0]!.indexedAt).toBeTypeOf('number')
+  })
+
+  it.each([
+    ['none of its events in the answer', () => [foreign()]],
+    [
+      'a full page that ends inside its ledger',
+      () => [
+        ...honest(),
+        ...Array.from({ length: 197 }, (_, n) =>
+          event(1, { txHash: 'ee'.repeat(32), id: idAt(n, 4) })
+        ),
+      ],
+    ],
+    ['an answer without one of its events', () => [event(1), event(3)]],
+    [
+      'its events at ids of another place',
+      () => honest().map((e, i) => ({ ...e, id: idAt(i, 7) })),
+    ],
+    [
+      'an event whose value differs from its result',
+      () => [
+        event(1),
+        event(2, { value: valueOf(9).toXdr('base64') }),
+        event(3),
+      ],
+    ],
+    [
+      'an extra event with its hash',
+      () => [...honest(), event(4, { id: idAt(4) })],
+    ],
+    [
+      'an event of a failed call',
+      () => [event(1), event(2, { inSuccessfulContractCall: false }), event(3)],
+    ],
+  ])(
+    '%s: stores nothing, and the grant waits for the index as before',
+    async (_name, events) => {
+      const { t, as } = await world()
+      eventsFrom(events)
+      const g = await first(as)
+      expect(g.code).toBe('ALLOWED')
+      expect(g.value).toMatchObject({ ready: false })
+      expect(ownIngest.calls).toEqual([])
+      expect((await grants(t))[0]!.indexedAt).toBeUndefined()
+    }
+  )
+
+  it('a confirmed answer without the events: no read at all, as before', async () => {
+    const { t, as } = await world()
+    node.confirmedEvents = null
+    const { asked } = eventsFrom(honest)
+    const g = await first(as)
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: false })
+    expect(asked).toEqual([])
+    expect((await grants(t))[0]!.indexedAt).toBeUndefined()
+  })
+
+  it.each(['orphan', 'stopped'] as const)(
+    'an event the index could not apply (%s): not ready, as before',
+    async (answer) => {
+      const { t, as } = await world()
+      ownIngest.answer = answer
+      eventsFrom(honest)
+      const g = await first(as)
+      expect(g.code).toBe('ALLOWED')
+      expect(g.value).toMatchObject({ ready: false })
+      expect(ownIngest.calls).toHaveLength(1)
+      expect((await grants(t))[0]!.indexedAt).toBeUndefined()
+    }
+  )
+
+  it('a read that fails: not ready, as before, and the grant is still given', async () => {
+    const { t, as } = await world()
+    const g = await first(as)
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: false })
+    expect(ownIngest.calls).toEqual([])
+    expect((await grants(t))[0]).toMatchObject({ status: 'sent' })
+  })
+
+  it('a read that never answers does not hold the answer: the index says indexed first, and the read is stopped', async () => {
+    const { t, as } = await world()
+    await indexed(t)
+    const { asked, stopped } = eventsFrom(honest, null)
+    const started = Date.now()
+    const g = await first(as)
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true })
+    // Well inside the read's own bound (1.5 s).
+    expect(Date.now() - started).toBeLessThan(1_000)
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    await vi.waitFor(() => expect(stopped).toEqual([true]))
+    expect(ownIngest.calls).toEqual([])
+  })
+
+  it('the read answers first: the index wait is stopped, and asks the node nothing more', async () => {
+    const { t, as } = await world({ PRACTICE_INDEX_WAIT_MS: '5000' })
+    eventsFrom(honest, 300)
+    indexAsks.length = 0
+    const started = Date.now()
+    const g = await first(as)
+    const answeredAt = Date.now()
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true })
+    expect(answeredAt - started).toBeLessThan(2_000)
+    expect((await grants(t))[0]!.indexedAt).toBeTypeOf('number')
+    // The index wait had been asking meanwhile, every 250 ms.
+    expect(indexAsks.filter((at) => at < answeredAt).length).toBeGreaterThan(1)
+    await new Promise((r) => nodeSetTimeout(r, 800))
+    expect(indexAsks.filter((at) => at > answeredAt + 50)).toEqual([])
   })
 })
