@@ -267,7 +267,6 @@ export function warmWhenIdle(
     stopIdle()
     watch(false)
     signs(false)
-    if (frame !== undefined) cancelAnimationFrame(frame)
     if (joined) onJoin(false)
   }
 }
