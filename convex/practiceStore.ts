@@ -1398,14 +1398,16 @@ async function firstAskAccount(
  * Marks a new passkey account's first ask for practice money, once per
  * account (`practiceFirstAsks`), for the signed-in caller: `first` for the
  * one ask that may read the treasury beside its reservation
- * (`practice.grantFirst`), `no` for every other ask. The gate is
+ * (`practice.grantFirst`), `first_deployed` for that ask when the account is
+ * already deployed (its send reads the treasury's account again itself, so
+ * that read is not asked early), `no` for every other ask. The gate is
  * `firstAskAccount`, whoever runs the account's deploy. Two asks at once
  * both read the account's empty index range: one commits, the other runs
  * again and sees that row, so asks repeated or in parallel never mark twice.
  */
 export const markFirstAsk = internalMutation({
   args: { passphrase: v.string(), now: v.number() },
-  handler: async (ctx, args): Promise<'first' | 'no'> => {
+  handler: async (ctx, args): Promise<'first' | 'first_deployed' | 'no'> => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return 'no'
     const sessionId = (await getAuthSessionId(ctx)) ?? undefined
@@ -1426,7 +1428,7 @@ export const markFirstAsk = internalMutation({
       userId,
       at: args.now,
     })
-    return 'first'
+    return passkey.deployed ? 'first_deployed' : 'first'
   },
 })
 

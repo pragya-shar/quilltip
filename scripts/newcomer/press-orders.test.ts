@@ -50,6 +50,16 @@ vi.hoisted(() => {
   process.env.NEXT_PUBLIC_CONVEX_URL = 'https://orders.invalid'
   process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'
 })
+/** What the bar asked of the server: only its warm-up, answered here, so no
+ * order reaches the network or waits on its timers. */
+const asked = vi.hoisted(() => {
+  const paths = new Set<string>()
+  globalThis.fetch = async (_url, init) => {
+    paths.add(String(JSON.parse(String(init?.body)).path))
+    return new Response(JSON.stringify({ status: 'success', value: null }))
+  }
+  return paths
+})
 /** The page the bar is on: its flow, once its code has loaded. */
 const page = vi.hoisted(() => ({
   arm: async (): Promise<unknown> => null,
@@ -1110,6 +1120,7 @@ describe('a first tip is the one the pressed button named', () => {
     process.off('unhandledRejection', unheard)
     expect(unheard).not.toHaveBeenCalled()
     expect(wrong.slice(0, 3)).toEqual([])
+    expect([...asked]).toEqual(['practice:warm'])
     // Each kind of order came often enough to mean something.
     expect(seen.sent).toBeGreaterThan(ORDERS / 20)
     for (const times of Object.values(seen)) expect(times).toBeGreaterThan(500)

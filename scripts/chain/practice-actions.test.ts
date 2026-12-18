@@ -137,7 +137,11 @@ const beforeFail = vi.hoisted(() => ({
  * it answers (`answer`), or the real prepare when `answer` is null.
  */
 const firstPrepare = vi.hoisted(() => ({
-  calls: [] as { args: Record<string, unknown>; grants: unknown[] }[],
+  calls: [] as {
+    args: Record<string, unknown>
+    grants: unknown[]
+    at: number
+  }[],
   answer: null as null | 'refuse' | Record<string, unknown>,
 }))
 /** When each ask of the index wait (`practiceStore.indexedThrough`) came. */
@@ -182,6 +186,7 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
         firstPrepare.calls.push({
           args,
           grants: await ctx.db.query('practiceGrants').collect(),
+          at: Date.now(),
         })
         const a = firstPrepare.answer
         if (a === 'refuse')
@@ -4870,14 +4875,18 @@ describe("a first grant's own events, stored as soon as it is confirmed", () => 
 
   /**
    * The node's `getEvents`: what `events` makes of each ask, after `holdMs`
-   * (or never, with null), unless the ask is stopped first.
+   * (or never, with null), unless the ask is stopped first; a stopped ask
+   * ends `stopMs` after its stop.
    */
   function eventsFrom(
     events: (params: { startLedger: number }) => Record<string, unknown>[],
-    holdMs = 0 as number | null
+    holdMs = 0 as number | null,
+    stopMs = 0
   ) {
     const asked: Record<string, unknown>[] = []
     const stopped: boolean[] = []
+    /** When each stopped ask ended. */
+    const stoppedAt: number[] = []
     vi.stubGlobal(
       'fetch',
       vi.fn(
@@ -4888,10 +4897,12 @@ describe("a first grant's own events, stored as soon as it is confirmed", () => 
           asked.push(body.params)
           if (holdMs !== 0) {
             await new Promise<void>((resolve, reject) => {
-              const stop = () => {
-                stopped.push(true)
-                reject(new Error('aborted'))
-              }
+              const stop = () =>
+                nodeSetTimeout(() => {
+                  stopped.push(true)
+                  stoppedAt.push(Date.now())
+                  reject(new Error('aborted'))
+                }, stopMs)
               if (init.signal?.aborted) return stop()
               init.signal?.addEventListener('abort', stop)
               if (holdMs !== null) nodeSetTimeout(resolve, holdMs)
@@ -4914,7 +4925,7 @@ describe("a first grant's own events, stored as soon as it is confirmed", () => 
         }
       )
     )
-    return { asked, stopped }
+    return { asked, stopped, stoppedAt }
   }
   /** The index has applied the grant's ledger. */
   const indexed = (t: T) =>
@@ -5040,16 +5051,67 @@ describe("a first grant's own events, stored as soon as it is confirmed", () => 
   it('a read that never answers does not hold the answer: the index says indexed first, and the read is stopped', async () => {
     const { t, as } = await world()
     await indexed(t)
-    const { asked, stopped } = eventsFrom(honest, null)
+    const { asked, stopped } = eventsFrom(honest, null, 200)
     const started = Date.now()
     const g = await first(as)
     expect(g.code).toBe('ALLOWED')
     expect(g.value).toMatchObject({ ready: true })
     // Well inside the read's own bound (1.5 s).
     expect(Date.now() - started).toBeLessThan(1_000)
-    await vi.waitFor(() => expect(asked).toHaveLength(1))
-    await vi.waitFor(() => expect(stopped).toEqual([true]))
+    expect(asked).toHaveLength(1)
+    // Ended before the action returned: no call of it is left running.
+    expect(stopped).toEqual([true])
     expect(ownIngest.calls).toEqual([])
+  })
+
+  it("a stopped read that ends late: the first tip's prepare does not wait for it, the action's answer does", async () => {
+    const { t, as } = await world()
+    await indexed(t)
+    const { stopped, stoppedAt } = eventsFrom(honest, null, 400)
+    const articleId = await t.run(async (ctx) => {
+      const authorId = await ctx.db.insert('users', {
+        username: 'writer',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      } as never)
+      return ctx.db.insert('articles', {
+        slug: 'words',
+        title: 'Words',
+        content: { type: 'doc', content: [] },
+        published: true,
+        authorId,
+        authorUsername: 'writer',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      } as never)
+    })
+    firstPrepare.calls = []
+    firstPrepare.answer = { prepareId: 'prepared-1' }
+    try {
+      const g = await outcome(
+        as.action(api.practice.grantFirst, {
+          extractable: false,
+          devicePublicKey: DEVICE,
+          tip: {
+            requestId: 'first-tip-req-1',
+            articleId,
+            amountCents: 100,
+            highlight: null,
+          } as never,
+        })
+      )
+      expect(g.value).toMatchObject({
+        ready: true,
+        prepared: { prepareId: 'prepared-1' },
+      })
+      // Prepared while the stopped read was still ending; answered after.
+      expect(stopped).toEqual([true])
+      expect(firstPrepare.calls).toHaveLength(1)
+      expect(firstPrepare.calls[0]!.at).toBeLessThan(stoppedAt[0]!)
+    } finally {
+      firstPrepare.answer = null
+      firstPrepare.calls = []
+    }
   })
 
   it('the read answers first: the index wait is stopped, and asks the node nothing more', async () => {
