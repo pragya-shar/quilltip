@@ -570,7 +570,16 @@ import { GRANT_FEE_CAP, practiceConfig } from '../../convex/practice'
 import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
 import { KEY_UNPROTECTED_MESSAGE } from '../../convex/lib/chain/keyProtection'
 
-const modules = import.meta.glob('../../convex/**/*.ts')
+// Each module is loaded once: two calls that load a mocked module at the same
+// time would give the second one the module without its mock.
+const modules = Object.fromEntries(
+  Object.entries(import.meta.glob('../../convex/**/*.ts')).map(
+    ([path, load]) => {
+      let loaded: Promise<unknown> | undefined
+      return [path, () => (loaded ??= load())]
+    }
+  )
+)
 const PASSPHRASE = 'Test SDF Network ; September 2015'
 const TAB = StrKey.encodeContract(Buffer.alloc(32, 21))
 const READER = StrKey.encodeContract(Buffer.alloc(32, 7))
@@ -1369,9 +1378,21 @@ describe('a grant before the passkey account is deployed', () => {
         })
         await deployCall(t)
         const grantId = (await grants(t))[0]!._id
+        // The ask claimed the gift beside the read: while that claim is
+        // live, the second check sends nothing and looks again.
         await t.action(internal.practice.sendWhenDeployed, {
           grantId,
           attempt: 2,
+        })
+        expect(node.sent).toEqual([])
+        expect((await schedule(t)).map((x) => x.attempt)).toContain(3)
+        // The read still hangs past the claim's life: taken over.
+        await t.run((ctx) =>
+          ctx.db.patch(grantId, { signClaimAt: Date.now() - 16_000 })
+        )
+        await t.action(internal.practice.sendWhenDeployed, {
+          grantId,
+          attempt: 3,
         })
         expect(node.sent).toHaveLength(1)
         release()
@@ -1414,6 +1435,8 @@ describe('a grant before the passkey account is deployed', () => {
       await first(as)
       const grantId = (await grants(t))[0]!._id
       await deployCall(t)
+      // Ready already, so the read held below is the send's own.
+      await t.action(internal.practice.checkReadiness, {})
       signs.n = 0
       // The first check is held just before it signs, while the second
       // runs through.
@@ -2101,13 +2124,13 @@ describe('a grant before the passkey account is deployed', () => {
       const grantId = (await grants(t))[0]!._id
       await open(t)
       await deployed(t)
-      const simulated = node.simulated.length
+      signs.n = 0
       await t.action(internal.practice.sendWhenDeployed, {
         grantId,
         attempt: 2,
       })
       expect(node.sent).toEqual([])
-      expect(node.simulated).toHaveLength(simulated)
+      expect(signs.n).toBe(0)
       expect(await t.run((ctx) => ctx.db.get(grantId))).toMatchObject({
         status: 'failed',
         error: 'PRACTICE_NOT_READY',
@@ -2226,6 +2249,49 @@ describe('the send checks again, and closes the reservation when it refuses', ()
     expect(await given(t)).toEqual(['0'])
     expect(node.sent).toEqual([])
   })
+
+  it.each([
+    ['the alerts', 5, 'PRACTICE_NOT_READY', 'PRACTICE_NOT_READY'],
+    ['the session', 4, 'SIGN_IN_AGAIN', 'SIGN_IN_AGAIN'],
+    ['readiness', 3, 'PRACTICE_NOT_READY', 'PRACTICE_NOT_READY'],
+    ['the balance floor', 2, 'PRACTICE_EMPTY', 'PRACTICE_EMPTY'],
+    ['the simulation', 1, 'PRACTICE_CAP_REACHED', 'SPONSOR_SIMULATION_FAILED'],
+  ])(
+    'the refusals of one send keep their order: %s, with every later step refusing too',
+    async (_name, failing, answer, recorded) => {
+      const { t, as, sessionId } = await setup()
+      // Ready when last checked, unless readiness itself refuses here.
+      if (failing !== 3)
+        expect(
+          (await t.action(internal.practice.checkReadiness, {}))?.ready
+        ).toBe(true)
+      signs.n = 0
+      alertAtSend.on = failing === 5
+      if (failing === 3) node.grantor = false
+      if (failing >= 2) node.balance = '1'
+      node.tabRefuses = { code: 55 }
+      if (failing >= 4)
+        afterReserve.run = (ctx) => ctx.db.delete(sessionId as never)
+      let got
+      try {
+        got = await first(as)
+      } finally {
+        alertAtSend.on = false
+        afterReserve.run = null
+      }
+      const row = (await grants(t))[0]!
+      expect({ answer: got.code, recorded: row.error }).toEqual({
+        answer,
+        recorded,
+      })
+      expect(row.status).toBe('failed')
+      expect(row.txHash).toBeUndefined()
+      expect(row.validUntil).toBeUndefined()
+      expect(signs.n).toBe(0)
+      expect(node.sent).toEqual([])
+      expect(await given(t)).toEqual(['0'])
+    }
+  )
 
   it('a signed grant with no upper time bound is refused before the send: nothing sent, the reservation closed', async () => {
     const { t, as } = await setup()
@@ -3215,14 +3281,13 @@ describe('the treasury readiness fails closed', () => {
       expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(
         false
       )
+      signs.n = 0
       const g = await first(as)
       expect(g.code).toBe('PRACTICE_NOT_READY')
       expect(g.message).toBe('Practice money is not available right now.')
-      expect(
-        node.simulated.filter(
-          (f) => f === 'grant_session' || f === 'grant_gift'
-        )
-      ).toEqual([])
+      // The gift's simulation may have run beside the check; nothing is
+      // signed.
+      expect(signs.n).toBe(0)
       expect(node.sent).toEqual([])
       // The refused grant gives its place in the day back.
       expect((await grants(t))[0]!.status).toBe('failed')

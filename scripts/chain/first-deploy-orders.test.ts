@@ -66,8 +66,9 @@ const net = vi.hoisted(() => ({
   fnDelay: null as
     | null
     | ((name: string, kind: 'query' | 'mutation') => number),
-  /** When each delayed backend call answered, by function name. */
-  fnDone: [] as { name: string; at: number }[],
+  /** When each delayed backend call was asked and answered, by function
+   * name. */
+  fnDone: [] as { name: string; asked: number; at: number }[],
 }))
 
 vi.mock('../../convex/practiceStore', async (o) => {
@@ -123,9 +124,10 @@ vi.mock('../../convex/practice', async (o) => {
         const name = getFunctionName(ref)
         // The call runs at once; its answer comes this much later.
         const d = net.fnDelay?.(name, kind) ?? 0
+        const asked = Date.now()
         const got = await call(ref, a)
         if (d) await new Promise((r) => setTimeout(r, d))
-        net.fnDone.push({ name, at: Date.now() })
+        net.fnDone.push({ name, asked, at: Date.now() })
         return got
       }
     return grantFirst(
@@ -1108,6 +1110,12 @@ const firstAsks = (w: Awaited<ReturnType<typeof world>>) =>
 
 /** The stage lines' names, in order. */
 const stageNames = () => net.stages.map((s) => s.stage)
+/** The same time, give or take a few steps of the fake clock (5 ms each): a
+ * busy machine can answer a call one step later. */
+const about = (got: number | undefined, want: number) => {
+  expect(got).toBeGreaterThanOrEqual(want - 20)
+  expect(got).toBeLessThanOrEqual(want + 20)
+}
 /** The time (ms) of the first stage line `name`. */
 const stageAt = (name: string) => net.stages.find((s) => s.stage === name)?.at
 
@@ -1953,27 +1961,24 @@ describe(
       }
       const head = await timeline(true)
       const without = await timeline(false)
-      // From the ask's start (ms): marked at 120, reserved and the send
-      // started at 290; the early reads end at 570, so the send waits 280
-      // ms for them. Without them it waits the whole 450 ms, until 740.
-      expect(head).toEqual({
-        marked: 120,
-        reserved: 290,
-        earlyRead: 570,
-        sendStart: 290,
-        read: 570,
-      })
-      expect(without.read).toBe(740)
+      // From the ask's start (ms): marked at 120, reserved (with the replay
+      // and the price read inside) and the send started at 250; the early
+      // reads end at 570, so the send waits 320 ms for them. Without them it
+      // waits the whole 450 ms, until 700.
+      about(head.marked, 120)
+      about(head.reserved, 250)
+      about(head.sendStart, 250)
+      about(head.earlyRead, 570)
+      about(head.read, 570)
+      about(without.read, 700)
       expect(head.marked).toBeDefined()
       expect(head.earlyRead).toBeDefined()
       // The send's reads are the early ones: the send waits only for the
       // part of them the reservation did not cover.
       expect(head.read).toBe(head.earlyRead)
-      expect(head.read - head.sendStart).toBe(
-        450 - (head.sendStart - head.marked!)
-      )
+      about(head.read - head.sendStart, 450 - (head.sendStart - head.marked!))
       // Without the early reads the send waits for all of them.
-      expect(without.read - without.sendStart).toBe(450)
+      about(without.read - without.sendStart, 450)
       expect(without.earlyRead).toBeUndefined()
     })
 
@@ -2043,6 +2048,53 @@ describe(
       expect(await firstAsks(w)).toBe(0)
     })
 
+    it.each([
+      ['a repeated ask, still pending', 'PRACTICE_PENDING'],
+      ['a repeated ask, its gift sent', 'ALLOWED'],
+      ['no current price', 'PRACTICE_PRICE_UNAVAILABLE'],
+      ['a refusal at the reservation', 'PRACTICE_NOT_READY'],
+    ])(
+      "%s: the answer comes only once the ask's mark has answered",
+      async (name, answer) => {
+        const w = await world()
+        if (answer === 'ALLOWED') {
+          void w.ask()
+          for (let i = 0; i < 3000 && !w.answers.length; i++) await run(5, 5)
+          expect(w.answers[0]).toMatch(/^ALLOWED/)
+        }
+        if (answer === 'PRACTICE_PENDING') {
+          // Its deploy never signs: the gift waits for it.
+          net.fate = (step) =>
+            step === 'simulate_deploy' ? { hang: true } : undefined
+          void w.ask()
+          for (let i = 0; i < 3000 && !w.answers.length; i++) await run(5, 5)
+          expect(w.answers[0]).toMatch(/^PRACTICE_PENDING/)
+          expect((await w.grants())[0]!.status).toBe('pending')
+        }
+        if (answer === 'PRACTICE_PRICE_UNAVAILABLE')
+          await w.t.run(async (ctx) => {
+            for (const r of await ctx.db.query('xlmPriceCache').collect())
+              await ctx.db.delete(r._id)
+          })
+        if (answer === 'PRACTICE_NOT_READY') await openAlert(w)
+        w.answers.length = 0
+        net.fnDone = []
+        // The mark's answer is late (a hosted retry, say); nothing else is.
+        net.fnDelay = (fn) => (fn === 'practiceStore:markFirstAsk' ? 900 : 0)
+        const asked = Date.now()
+        void w.ask()
+        for (let i = 0; i < 3000 && !w.answers.length; i++) await run(5, 5)
+        const at = (fn: string) => net.fnDone.find((x) => x.name === fn)?.at
+        expect({ name, answer: w.answers[0]?.split(' ')[0] }).toEqual({
+          name,
+          answer,
+        })
+        about(at('practiceStore:markFirstAsk')! - asked, 900)
+        // The wait has its bound: no answer is held past it.
+        expect(Date.now() - asked).toBeLessThan(2500)
+      }
+    )
+
     it('an ask that is not the first asks no read before its reservation', async () => {
       const w = await world()
       void w.ask()
@@ -2055,6 +2107,185 @@ describe(
       expect(w.answers[1]).toMatch(/^ALLOWED/)
       expect(giftReads(w)).toHaveLength(reads)
       expect(await firstAsks(w)).toBe(1)
+    })
+  }
+)
+
+describe(
+  "the gift's checks, its simulation and its claim, side by side",
+  { timeout: 120_000 },
+  () => {
+    const store = (name: string) =>
+      net.fnDone.filter((x) => x.name === `practiceStore:${name}`)
+    /** The gift's own node calls of one step, by when they were asked. */
+    const node = (w: Awaited<ReturnType<typeof world>>, step: string) =>
+      net.calls.filter(
+        (c) =>
+          c.step === step && (c.src === '' || c.src === w.treasury.publicKey())
+      )
+    /** Hosted latencies, but `slow` takes 900 ms. */
+    const latencies = (w: Awaited<ReturnType<typeof world>>, slow?: string) => {
+      net.fnDelay = (name, kind) =>
+        slow === name ? 900 : kind === 'mutation' ? 60 : 40
+      net.fate = (step, src) =>
+        src === w.treasury.publicKey() || step === 'latest'
+          ? { delay: slow === step ? 900 : 70 }
+          : undefined
+    }
+    const ended = async (w: Awaited<ReturnType<typeof world>>) => {
+      for (let i = 0; i < 4000 && !w.answers.length; i++) await run(5, 5)
+      return w.answers[0]
+    }
+
+    it('the claim is asked at the start of the send, and the simulation as its reads end, neither after the checks', async () => {
+      const w = await world()
+      latencies(w, 'sponsorStore:readiness')
+      void w.ask()
+      expect(await ended(w)).toMatch(/^ALLOWED/)
+      const start = stageAt('grant_send_start')!
+      about(store('claimToSign')[0]!.asked, start)
+      about(store('alertState')[0]!.asked, start)
+      about(store('grantSessionLive')[0]!.asked, start)
+      about(node(w, 'simulate_grant_session')[0]!.at, stageAt('grant_read')!)
+      expect(stageAt('grant_simulated')!).toBeLessThan(
+        stageAt('grant_checked')!
+      )
+      // Readiness is the last to answer. Then, before the signature, only
+      // the sequence number and the claim, which is over a second old.
+      about(stageAt('grant_checked')! - start, 900)
+      expect(net.grantSends).toHaveLength(1)
+    })
+
+    it('with nothing slow, the send asks for the claim once or, after a wait for the deploy, twice, and signs one read after the last answer', async () => {
+      const w = await world()
+      latencies(w)
+      void w.ask()
+      expect(await ended(w)).toMatch(/^ALLOWED/)
+      const last = Math.max(
+        stageAt('grant_checked')!,
+        stageAt('grant_simulated')!,
+        stageAt('grant_claimed')!
+      )
+      // One account read (70 ms) and the record of the hash (60 ms).
+      about(stageAt('grant_signed')! - last, 130)
+      expect(store('claimToSign').length).toBeLessThanOrEqual(2)
+    })
+
+    it.each([
+      ['the alerts', 'practiceStore:alertState'],
+      ['the session', 'practiceStore:grantSessionLive'],
+      ['readiness', 'sponsorStore:readiness'],
+      ['the claim', 'practiceStore:claimToSign'],
+      ["the treasury's balance", 'entry'],
+      ['the latest ledger', 'latest'],
+      ['the simulation', 'simulate_grant_session'],
+    ])(
+      'with %s the last to answer: the hash is recorded only after every check, the simulation and the claim answered, and the gift sent only after that record',
+      async (_name, slow) => {
+        const w = await world()
+        latencies(w, slow)
+        void w.ask()
+        expect(await ended(w)).toMatch(/^ALLOWED/)
+        expect(store('markSigned')).toHaveLength(1)
+        const record = store('markSigned')[0]!
+        const answered = [
+          ...['alertState', 'grantSessionLive', 'claimToSign'].map(
+            (name) => store(name)[0]!.at
+          ),
+          net.fnDone.find((x) => x.name === 'sponsorStore:readiness')!.at,
+          stageAt('grant_read')!,
+          stageAt('grant_checked')!,
+          stageAt('grant_simulated')!,
+          stageAt('grant_claimed')!,
+          store('claimToSign').at(-1)!.at,
+        ]
+        expect(record.asked).toBeGreaterThanOrEqual(Math.max(...answered))
+        expect(net.grantSends).toHaveLength(1)
+        expect(net.grantSends[0]!.at).toBeGreaterThanOrEqual(record.at)
+        // The row the send left: the hash, its time bound and the key's end
+        // recorded together.
+        const row = (await w.grants())[0]!
+        expect(row).toMatchObject({ txHash: net.grantSends[0]!.hash })
+        expect(row.maxTime).toBeGreaterThan(0)
+        expect(row.validUntil).toBeGreaterThan(1000)
+      }
+    )
+
+    it('a claim over a second old is taken again right before the signature: an alert opened since then stops the gift', async () => {
+      const w = await world()
+      // The checks read the alerts before one opens, and their answer comes
+      // 1.6 s after the start.
+      net.fnDelay = (name) => (name === 'practiceStore:alertState' ? 1600 : 0)
+      void w.ask()
+      for (let i = 0; i < 400 && !stageNames().includes('grant_claimed'); i++)
+        await run(5, 5)
+      expect(stageNames()).toContain('grant_claimed')
+      expect(stageNames()).not.toContain('grant_checked')
+      await openAlert(w)
+      expect(await ended(w)).toMatch(/^PRACTICE_NOT_READY/)
+      expect(stageNames()).toContain('grant_checked')
+      expect(store('markSigned')).toEqual([])
+      expect(net.grantSends).toEqual([])
+      const row = (await w.grants())[0]!
+      expect(row).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_NOT_READY',
+      })
+      expect(row.txHash).toBeUndefined()
+      expect(row.validUntil).toBeUndefined()
+    })
+
+    it.each([
+      ['the alerts answer last', 'practiceStore:alertState'],
+      ['the session answers last', 'practiceStore:grantSessionLive'],
+    ])(
+      'an open alert and a session gone, asked together, %s: the alert refuses, and nothing is signed',
+      async (_name, late) => {
+        const w = await world()
+        net.fnDelay = (name) => (name === late ? 300 : 0)
+        net.onReserved = () => void openAlertAndEndSession()
+        const openAlertAndEndSession = async () => {
+          net.onReserved = null
+          await openAlert(w)
+          await w.t.run((ctx) => ctx.db.delete(w.sessionId))
+        }
+        void w.ask()
+        expect(await ended(w)).toMatch(/^PRACTICE_NOT_READY/)
+        expect((await w.grants())[0]).toMatchObject({
+          status: 'failed',
+          error: 'PRACTICE_NOT_READY',
+        })
+        expect(store('markSigned')).toEqual([])
+        expect(net.grantSends).toEqual([])
+      }
+    )
+
+    it('a session gone with no alert, the alerts answering last: SIGN_IN_AGAIN, and nothing is signed', async () => {
+      const w = await world()
+      net.fnDelay = (name) => (name === 'practiceStore:alertState' ? 300 : 0)
+      net.onReserved = () => {
+        net.onReserved = null
+        void w.t.run((ctx) => ctx.db.delete(w.sessionId))
+      }
+      void w.ask()
+      expect(await ended(w)).toMatch(/^SIGN_IN_AGAIN/)
+      expect(store('markSigned')).toEqual([])
+      expect(net.grantSends).toEqual([])
+    })
+
+    it('the replay and the price are read inside the reservation: no backend call between the ask and it', async () => {
+      const w = await world()
+      latencies(w)
+      void w.ask()
+      expect(await ended(w)).toMatch(/^ALLOWED/)
+      const reserve = store('reserve')[0]!
+      about(reserve.asked, stageAt('grant_asked')!)
+      expect(
+        net.fnDone.filter((x) => x.name.includes('getCachedXlmPrice'))
+      ).toEqual([])
+      expect(store('deviceReplay').filter((x) => x.asked < reserve.at)).toEqual(
+        []
+      )
     })
   }
 )

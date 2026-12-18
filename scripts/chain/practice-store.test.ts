@@ -213,6 +213,16 @@ async function code(p: Promise<unknown>): Promise<string> {
 }
 
 type Renewal = { replaces: number; nonce: string; signature: string }
+/** The stored XLM price a reservation reads, as fresh as the cron keeps it. */
+async function price(t: T, priceUsd: number) {
+  await t.run(async (ctx) => {
+    const row = await ctx.db.query('xlmPriceCache').first()
+    const now = { priceUsd, source: 'test', fetchedAt: Date.now() }
+    if (row) await ctx.db.patch(row._id, now)
+    else await ctx.db.insert('xlmPriceCache', now as never)
+  })
+}
+
 /** The reservation; a refusal answered without throwing is thrown here. */
 const reserve = async (
   t: T,
@@ -227,9 +237,16 @@ const reserve = async (
   const withSession = !('sessionId' in a)
     ? { ...a, sessionId: await passkeySession(t, a.userId, a.now) }
     : a
-  const r = await t.mutation(internal.practiceStore.reserve, withSession)
+  const { priceUsd, ...asked } = withSession
+  await price(t, priceUsd)
+  const r = await t.mutation(internal.practiceStore.reserve, asked)
   if ('refused' in r) {
     throw Object.assign(new Error(r.refused), { data: { code: r.refused } })
+  }
+  // The same browser asking again: its grant, as the action answers it.
+  if ('replay' in r) {
+    const answer = `REPLAY_${r.replay.status}`
+    throw Object.assign(new Error(answer), { data: { code: answer } })
   }
   return r
 }
@@ -270,8 +287,10 @@ async function started(
     args(id, { kind: 'session', now: NOW - DAY, devicePublicKey: device() })
   )
   // The key's end as the grant registered it.
-  await t.mutation(internal.practiceStore.setValidUntil, {
+  await t.mutation(internal.practiceStore.markSigned, {
     grantId: r.grantId,
+    txHash: 'first',
+    maxTime: Math.floor((NOW - DAY) / 1000) + 120,
     validUntil: key.validUntilLedger ?? LEDGER + 7 * 17_280,
     now: NOW - DAY,
   })
@@ -1659,8 +1678,13 @@ describe('a new granted key for an unspent gift', () => {
     const id = await started(t)
     const d = device()
     await reserve(t, args(id, { kind: 'key', devicePublicKey: d }))
+    // The same call again answers its own grant; the key for another grant
+    // is refused.
     expect(
       await code(reserve(t, args(id, { kind: 'key', devicePublicKey: d })))
+    ).toBe('REPLAY_pending')
+    expect(
+      await code(reserve(t, args(id, { kind: 'gift', devicePublicKey: d })))
     ).toBe('PRACTICE_KEY_USED')
     await reserve(t, args(id, { kind: 'key', devicePublicKey: device() }))
     expect(
@@ -1676,6 +1700,86 @@ describe('a new granted key for an unspent gift', () => {
         )
       )
     ).toBe('ALLOWED')
+  })
+})
+
+describe('the order of the refusals in one reservation', () => {
+  const noPrice = (t: T) =>
+    t.run(async (ctx) => {
+      for (const r of await ctx.db.query('xlmPriceCache').collect())
+        await ctx.db.delete(r._id)
+    })
+  /** The reservation with the stored price as the test left it. */
+  const ask = async (
+    t: T,
+    a: ReturnType<typeof args> & { sessionId?: Id<'authSessions'> }
+  ) => {
+    const { priceUsd: _price, ...asked } = a
+    const r = await t.mutation(internal.practiceStore.reserve, asked)
+    return 'replay' in r ? `replay ${r.replay.status}` : 'reserved'
+  }
+
+  it('the same browser asking again is answered first, also with no price and an open alert, and nothing is written', async () => {
+    const t = convexTest(schema, modules)
+    const id = await user(t)
+    const d = device()
+    const a = args(id, { kind: 'session', devicePublicKey: d })
+    await reserve(t, a)
+    await noPrice(t)
+    await t.run((ctx) =>
+      ctx.db.insert('practiceUnexplained', {
+        eventId: 'e1',
+        txHash: 'f'.repeat(64),
+        event: 'gift_granted',
+        funder: 'G',
+        reader: 'C',
+        amount: '1',
+        ledger: 1,
+        reason: 'no_record',
+        seenAt: NOW,
+      })
+    )
+    const before = await t.run((ctx) =>
+      ctx.db.query('practiceGrants').collect()
+    )
+    expect(await ask(t, a)).toBe('replay pending')
+    expect(
+      await t.run((ctx) => ctx.db.query('practiceGrants').collect())
+    ).toEqual(before)
+    // Another browser: no current price comes before the alert.
+    const other = args(id, { kind: 'session', devicePublicKey: device() })
+    expect(await code(ask(t, other))).toBe('PRACTICE_PRICE_UNAVAILABLE')
+    await price(t, PRICE)
+    expect(await code(ask(t, other))).toBe('PRACTICE_NOT_READY')
+  })
+
+  it("no current price comes before the reservation's own rules, for every grant that gives money; a key grant needs none", async () => {
+    const t = convexTest(schema, modules)
+    // No passkey account: the reservation's first rule.
+    const id = await t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'no-passkey',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+    )
+    for (const kind of ['session', 'gift'] as const)
+      expect(
+        await code(ask(t, args(id, { kind, devicePublicKey: device() })))
+      ).toBe('PRACTICE_PRICE_UNAVAILABLE')
+    expect(
+      await code(ask(t, args(id, { kind: 'key', devicePublicKey: device() })))
+    ).toBe('PRACTICE_NOT_PASSKEY')
+    // A price too old to use is none.
+    await price(t, PRICE)
+    await t.run(async (ctx) => {
+      const row = await ctx.db.query('xlmPriceCache').first()
+      await ctx.db.patch(row!._id, { fetchedAt: Date.now() - 31 * 60_000 })
+    })
+    const gift = args(id, { kind: 'session', devicePublicKey: device() })
+    expect(await code(ask(t, gift))).toBe('PRACTICE_PRICE_UNAVAILABLE')
+    await price(t, PRICE)
+    expect(await code(ask(t, gift))).toBe('PRACTICE_NOT_PASSKEY')
   })
 })
 

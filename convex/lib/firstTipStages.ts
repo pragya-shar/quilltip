@@ -30,6 +30,7 @@ export type FirstTipStage =
   | 'grant_send_start'
   | 'grant_read'
   | 'grant_checked'
+  | 'grant_claimed'
   | `grant_${SendStage}`
   | 'grant_recorded'
   | 'grant_indexed'

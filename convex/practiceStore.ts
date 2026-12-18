@@ -26,7 +26,7 @@
  * only; the grant row keeps that passkey's credential id. A gift that
  * raises a live key, and a proven renewal (the old key's own signature),
  * need no such session.
- * The kill switch, the price and the treasury floor are checked by the action.
+ * The kill switch and the treasury floor are checked by the action.
  */
 import { ConvexError, v } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
@@ -43,6 +43,7 @@ import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
 import { readChainEnv } from './lib/chain/env'
 import { tokensFor } from './lib/practiceTokens'
+import { cachedXlmPrice } from './xlmPrice'
 import {
   GRANT_FEE_COMMIT,
   feeBudgetAllows,
@@ -515,8 +516,6 @@ export const reserve = internalMutation({
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
     /** Practice money this grant gives, in US cents (0 for `key`). */
     cents: v.number(),
-    /** The price the grant's tokens are worked out at (US dollars per XLM). */
-    priceUsd: v.number(),
     /** The tokens' margin over the cents, in percent (`PRACTICE_PRICE_MARGIN_PCT`). */
     marginPct: v.number(),
     /** A grant smaller than this sends nothing (the Tab's `min_deposit`). */
@@ -568,8 +567,37 @@ export const reserve = internalMutation({
       }
     /** Answered without throwing, so what it used up stays used. */
     | { refused: 'PRACTICE_RENEWAL_INVALID' | 'PRACTICE_NOT_RENEWABLE' }
+    /** The same browser asked again: its grant, and nothing reserved. */
+    | { replay: DeviceReplay }
   > => {
     const user = await ctx.db.get(args.userId)
+    // The same browser asking again gets that grant, or "still pending",
+    // before any rule below: another device key for the first grant is
+    // refused further on.
+    const replay = args.devicePublicKey
+      ? await readDeviceReplay(ctx, {
+          userId: args.userId,
+          devicePublicKey: args.devicePublicKey,
+          kind: args.kind,
+          day: utcDay(args.now),
+          passphrase: args.passphrase,
+        })
+      : null
+    if (
+      replay?.status === 'pending' ||
+      (replay?.status === 'sent' && replay.txHash)
+    ) {
+      return { replay }
+    }
+    // The price the grant's tokens are worked out at; a key grant moves none.
+    let priceUsd = 0
+    if (args.kind !== 'key') {
+      const price = await cachedXlmPrice(ctx)
+      if (!price) {
+        practiceError('PRACTICE_PRICE_UNAVAILABLE', 'No current XLM price.')
+      }
+      priceUsd = price.priceUsd
+    }
     // The reader is the user's passkey account: its verified address once
     // the deploy is recorded, or the account row before that, so the grant
     // is reserved at once and sent once the account is deployed.
@@ -765,7 +793,7 @@ export const reserve = internalMutation({
         tabContractId: args.tabContractId,
         chainEpoch: args.chainEpoch,
         cents: args.cents,
-        priceUsd: args.priceUsd,
+        priceUsd,
         marginPct: args.marginPct,
         minGrant: BigInt(args.minGrantStroops),
         // Counted as landed (the safe side for the treasury), since the
@@ -975,33 +1003,12 @@ export const reserve = internalMutation({
   },
 })
 
-/**
- * The new key's last ledger, from the node's latest ledger read after the
- * reservation. Only while the grant is pending and unsigned.
- */
-export const setValidUntil = internalMutation({
-  args: {
-    grantId: v.id('practiceGrants'),
-    validUntil: v.number(),
-    now: v.number(),
-  },
-  handler: async (ctx, args) => {
-    const row = await ctx.db.get(args.grantId)
-    if (!row || row.status !== 'pending' || row.txHash) {
-      practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
-    }
-    await ctx.db.patch(args.grantId, {
-      validUntil: args.validUntil,
-      updatedAt: args.now,
-    })
-  },
-})
-
 /** How long a run's claim to sign a grant holds (`claimToSign`). A claim
- * is followed by one read, bounded at 10 s at most (`practice.ts`,
- * `CHECK_RPC_TIMEOUT_MS`), the signature and its record (`markSigned`), so
- * this is only ever reached by a run that stopped or stalled. A run whose
- * claim was taken over cannot record its signature. */
+ * taken while the send's checks and its simulation still run, and taken
+ * again when it is over `CLAIM_FRESH_MS` old once they have passed
+ * (`practice.ts`). Then comes one read, bounded at 10 s at most
+ * (`CHECK_RPC_TIMEOUT_MS`), the signature and its record (`markSigned`). A
+ * run whose claim was taken over cannot record its signature. */
 export const SIGN_CLAIM_TTL_MS = 15_000
 
 /**
@@ -1092,6 +1099,9 @@ export const markSigned = internalMutation({
     maxTime: v.number(),
     /** The run's claim (`claimToSign`), when it took one. */
     claim: v.optional(v.string()),
+    /** The new key's last ledger, as the signed call registers it, from the
+     * node's latest ledger. */
+    validUntil: v.optional(v.number()),
     now: v.number(),
   },
   handler: async (ctx, args) => {
@@ -1115,6 +1125,7 @@ export const markSigned = internalMutation({
     await ctx.db.patch(args.grantId, {
       txHash: args.txHash,
       maxTime: args.maxTime,
+      ...(args.validUntil !== undefined ? { validUntil: args.validUntil } : {}),
       signedAt: Math.floor(Date.now() / 1000),
       updatedAt: args.now,
     })
@@ -1302,55 +1313,73 @@ export const lastGoodGrant = internalQuery({
  * same browser answers with that grant (or "still pending") instead of
  * making another. `session` looks only at the first grant. Null otherwise.
  */
+async function readDeviceReplay(
+  ctx: QueryCtx,
+  args: {
+    userId: Id<'users'>
+    devicePublicKey: string
+    kind: 'session' | 'gift' | 'key'
+    /** `YYYY-MM-DD` (UTC): a daily grant replays only today's. */
+    day: string
+    passphrase: string
+  }
+) {
+  const rows = await ctx.db
+    .query('practiceGrants')
+    .withIndex('by_user', (q) => q.eq('userId', args.userId))
+    .collect()
+  // Only the same call again: the same kind, and for a daily grant the
+  // same day. Another use of the key is refused by `reserve`.
+  const row = rows.find(
+    (g) =>
+      g.status !== 'failed' &&
+      g.kind === args.kind &&
+      (args.kind !== 'gift' || g.day === args.day) &&
+      g.devicePublicKey === args.devicePublicKey
+  )
+  if (!row) return null
+  const account = await passkeyAccountOf(ctx, args.userId, args.passphrase)
+  const here = account?.contractId === row.reader ? account : null
+  return {
+    // A first grant can land before its account's deploy is recorded:
+    // until then no tip can be accepted from it. An account that no longer
+    // names the grant's address never opens there.
+    account:
+      row.kind !== 'session' || here?.deployed
+        ? ('open' as const)
+        : !here
+          ? ('failed' as const)
+          : here.feeOverCap
+            ? ('fee' as const)
+            : here.stage === 'failed' && !here.willRetry
+              ? ('failed' as const)
+              : ('opening' as const),
+    kind: row.kind,
+    status: row.status,
+    txHash: row.txHash ?? null,
+    ledger: row.ledger ?? null,
+    amount: row.amount,
+    keyId: row.keyId ?? null,
+    validUntil: row.validUntil ?? null,
+  }
+}
+
+export type DeviceReplay = NonNullable<
+  Awaited<ReturnType<typeof readDeviceReplay>>
+>
+
+/** `readDeviceReplay` for an action: what a grant sent beside its account's
+ * deploy answers (`practice.grantSteps`). `reserve` reads it itself. */
 export const deviceReplay = internalQuery({
   args: {
     userId: v.id('users'),
     devicePublicKey: v.string(),
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
-    /** `YYYY-MM-DD` (UTC): a daily grant replays only today's. */
     day: v.string(),
     passphrase: v.string(),
   },
-  handler: async (ctx, args) => {
-    const rows = await ctx.db
-      .query('practiceGrants')
-      .withIndex('by_user', (q) => q.eq('userId', args.userId))
-      .collect()
-    // Only the same call again: the same kind, and for a daily grant the
-    // same day. Another use of the key is refused by `reserve`.
-    const row = rows.find(
-      (g) =>
-        g.status !== 'failed' &&
-        g.kind === args.kind &&
-        (args.kind !== 'gift' || g.day === args.day) &&
-        g.devicePublicKey === args.devicePublicKey
-    )
-    if (!row) return null
-    const account = await passkeyAccountOf(ctx, args.userId, args.passphrase)
-    const here = account?.contractId === row.reader ? account : null
-    return {
-      // A first grant can land before its account's deploy is recorded:
-      // until then no tip can be accepted from it. An account that no longer
-      // names the grant's address never opens there.
-      account:
-        row.kind !== 'session' || here?.deployed
-          ? ('open' as const)
-          : !here
-            ? ('failed' as const)
-            : here.feeOverCap
-              ? ('fee' as const)
-              : here.stage === 'failed' && !here.willRetry
-                ? ('failed' as const)
-                : ('opening' as const),
-      kind: row.kind,
-      status: row.status,
-      txHash: row.txHash ?? null,
-      ledger: row.ledger ?? null,
-      amount: row.amount,
-      keyId: row.keyId ?? null,
-      validUntil: row.validUntil ?? null,
-    }
-  },
+  handler: async (ctx, args): Promise<DeviceReplay | null> =>
+    readDeviceReplay(ctx, args),
 })
 
 /**
