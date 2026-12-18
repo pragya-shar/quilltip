@@ -857,6 +857,19 @@ describe('the tip bar with the first tip on', () => {
       expect(posts).toHaveLength(2)
     })
 
+    it('warmed by a press whose code came late: no more calls, with one process for both', async () => {
+      answers = Array(8).fill({ process: 'a' })
+      const { openPress } = await import('@/components/read/firstTipParts')
+      const bar = {
+        openFirstTip: () => true,
+        tipFromPracticeHere: () => true,
+      }
+      const tip = { kind: 'tip' } as never
+      openPress(bar, tip, null, 'The Ledger', () => {}, false)
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1000)))
+      expect(posts).toHaveLength(2)
+    })
+
     it('no line: nothing far from the end; the view past the middle of the article warms them, once in 3 minutes, again on a sign after that', async () => {
       await idle()
       await scroll()
