@@ -66,7 +66,10 @@ The push runs `convex deploy` through `scripts/deploy/filtered.sh`: the
 build log shows fixed labels and counts only, never the CLI's own output.
 It succeeds only with exit 0 and the CLI's "Deployed Convex functions to"
 line. Otherwise the build fails, Vercel keeps the earlier site, and a
-failed schema push leaves the earlier functions live.
+failed schema push leaves the earlier functions live. When the push
+finished but the filter stopped on an address or key-shaped line, the new
+backend is live without its site: read the deploy in the Convex dashboard,
+then build the commit again.
 
 A new index on a large table makes the CLI ask for confirmation, which a
 build cannot answer, so the build fails. Stage such an index first.
