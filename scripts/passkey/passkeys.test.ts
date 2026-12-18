@@ -1259,7 +1259,7 @@ describe('the deploy record', () => {
     const t = newTest()
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
     const start = Date.now()
-    const made = []
+    const made: Awaited<ReturnType<typeof fresh>>[] = []
     for (let i = 0; i < 8; i++) made.push(await fresh(t))
     // Row 0 has waited over a day; rows 1 to 7 are past the lease, row 7
     // the oldest of them.
@@ -1271,7 +1271,7 @@ describe('the deploy record', () => {
     for (const [i, m] of made.entries())
       await t.run((ctx) =>
         ctx.db.patch(m.row._id, {
-          account: { ...m.row.account!, updatedAt: now - age[i] - 1_000 },
+          account: { ...m.row.account!, updatedAt: now - age[i]! - 1_000 },
         })
       )
     vi.setSystemTime(now)
@@ -1282,15 +1282,15 @@ describe('the deploy record', () => {
     const runs = (await scheduledDeploys(t)).slice(before)
     expect(runs.map((f) => f.args[0])).toEqual(
       [7, 6, 5, 4, 3].map((i) => ({
-        rowId: made[i].row._id,
+        rowId: made[i]!.row._id,
         firstOnly: true,
       }))
     )
-    expect(runs.map((f) => f.scheduledTime - runs[0].scheduledTime)).toEqual([
+    expect(runs.map((f) => f.scheduledTime - runs[0]!.scheduledTime)).toEqual([
       0, 6_000, 12_000, 18_000, 24_000,
     ])
     // The row over a day old stays as it was: pending, with no attempt.
-    expect((await rowOf(t, made[0].made.userId))!.account).toMatchObject({
+    expect((await rowOf(t, made[0]!.made.userId))!.account).toMatchObject({
       stage: 'pending',
       attempts: 0,
     })
