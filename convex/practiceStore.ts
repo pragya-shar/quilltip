@@ -1710,6 +1710,13 @@ export const acknowledgeAlerts = internalMutation({
   },
 })
 
+/** True when the index has seen this grant's event (`indexedAt`). */
+export const grantSeen = internalQuery({
+  args: { grantId: v.id('practiceGrants') },
+  handler: async (ctx, args): Promise<boolean> =>
+    (await ctx.db.get(args.grantId))?.indexedAt !== undefined,
+})
+
 /** True when the index has applied every event up to `ledger`. */
 export const indexedThrough = internalQuery({
   args: { ledger: v.number(), chainEpoch: v.string() },
