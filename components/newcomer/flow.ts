@@ -302,6 +302,13 @@ export function createFlow(deps: Deps) {
   /** This reader's flow ended (a sign-out): nothing asked for before it is
    * kept. */
   let ended = false
+  /** How many times the flow was let go (`stop`): an answer to a press made
+   * before then is nobody's now. */
+  let stops = 0
+  /** What "another tab" stands over when this tab has an account under way
+   * (a passkey made, or a signed-in start): that tab letting go brings it
+   * back, never the start that makes a new passkey. */
+  let underOtherTab: View | null = null
   /** The unused challenge of a line let go, or of a sheet closed, waits for
    * this tab's next press (`keepUnused`). */
   let kept = false
@@ -730,6 +737,12 @@ export function createFlow(deps: Deps) {
     const kind = failureOf(error)
     if (kind === 'page-retired') return 'page-retired'
     return kind === 'network' ? 'offline' : 'not-started'
+  }
+
+  /** Another tab has the lock. */
+  const otherTab = () => {
+    underOtherTab = passkey || signedInStart ? view : null
+    set({ name: 'other-tab' })
   }
 
   /** The start sheet, or what stands in for it before the press. */
@@ -1403,7 +1416,11 @@ export function createFlow(deps: Deps) {
       // The other tab let go while this sheet says "another tab": this
       // sheet offers the press again.
       lock.onHeld?.(() => {
-        if (view.name === 'other-tab' && !closed) showStart(null)
+        if (view.name !== 'other-tab' || closed) return
+        const back = underOtherTab
+        underOtherTab = null
+        if (back) set(back)
+        else showStart(null)
       })
       // The system's sheet is up: it stays as it is. This opening is kept
       // (`asked`) for when its prompt ends with no passkey.
@@ -1677,7 +1694,7 @@ export function createFlow(deps: Deps) {
         return
       }
       if (!lock.take()) {
-        set({ name: 'other-tab' })
+        otherTab()
         return
       }
       const { mode, gift, perTip } = prepared
@@ -1698,6 +1715,7 @@ export function createFlow(deps: Deps) {
       }
       // The system prompt: first, with nothing awaited before it.
       const making = services.createPasskey(prepared.create)
+      const stopsAtPress = stops
       // This press's price, right after its prompt started.
       notePrice()
       promptUp(true)
@@ -1707,6 +1725,8 @@ export function createFlow(deps: Deps) {
       firstTipWriter.pressing(true)
       making.then(
         (created) => {
+          // Let go meanwhile (a sign-out): no account opens, nothing is sent.
+          if (stops !== stopsAtPress) return
           passkey = created
           resent = false
           run = { mode, gift, perTip }
@@ -1724,6 +1744,7 @@ export function createFlow(deps: Deps) {
           firstTipWriter.pressing(false)
         },
         (error) => {
+          if (stops !== stopsAtPress) return
           lock.release()
           firstTipWriter.pressing(false)
           // Answered on a page that loads afresh as the new account
@@ -1751,7 +1772,7 @@ export function createFlow(deps: Deps) {
             return
           }
           if (kind === 'second-tab') {
-            set({ name: 'other-tab' })
+            otherTab()
             return
           }
           if (kind === 'signed-in') {
@@ -1923,7 +1944,7 @@ export function createFlow(deps: Deps) {
       if (view.name === 'account-wait' && now() < view.retryAt) return
       if (!passkey && !signedInStart) return
       if (!lock.take()) {
-        set({ name: 'other-tab' })
+        otherTab()
         return
       }
       // The tip is the press that made the passkey (`shown`), which was
@@ -2132,7 +2153,7 @@ export function createFlow(deps: Deps) {
       if (view.name !== 'account-elsewhere' || !services.signInAnyPasskey)
         return
       if (!lock.take()) {
-        set({ name: 'other-tab' })
+        otherTab()
         return
       }
       // The system prompt: first, with nothing awaited before it.
@@ -2161,6 +2182,8 @@ export function createFlow(deps: Deps) {
      * lock end here, and nothing of it reaches the next person.
      */
     stop() {
+      stops += 1
+      underOtherTab = null
       // This flow's tip in the shared store ends with it: the next person's
       // bar reads idle, with no "not sent" and no sheet for this tip.
       const shared = firstTip.get()
