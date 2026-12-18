@@ -64,7 +64,13 @@ const node = vi.hoisted(() => ({
   ledgerReads: 0,
   /** The resource fee a grant's simulation answers (`grant_session`, `grant_gift`). */
   grantSimFee: 1_300_000,
+  /**
+   * What a confirmed transaction's answer carries: its place in the ledger
+   * and each operation's events. None when null.
+   */
+  confirmedEvents: null as null | { order: number; ops: unknown[][] },
   reset() {
+    this.confirmedEvents = null
     this.send = 'pending'
     this.sequence = '1'
     this.sequences = []
@@ -134,6 +140,10 @@ const firstPrepare = vi.hoisted(() => ({
   calls: [] as { args: Record<string, unknown>; grants: unknown[] }[],
   answer: null as null | 'refuse' | Record<string, unknown>,
 }))
+/** When each ask of the index wait (`practiceStore.indexedThrough`) came. */
+const indexAsks = vi.hoisted(() => [] as number[])
+/** When each read of a device's answer (`practiceStore.deviceReplay`) came. */
+const replayReads = vi.hoisted(() => [] as number[])
 const afterReserve = vi.hoisted(() => ({
   attempts: 0,
   run: null as
@@ -156,6 +166,12 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
   )._handler
   const realFail = (m.fail as { _handler: (...a: unknown[]) => unknown })
     ._handler
+  const realIndexed = (
+    m.indexedThrough as { _handler: (...a: unknown[]) => unknown }
+  )._handler
+  const realReplay = (
+    m.deviceReplay as { _handler: (...a: unknown[]) => unknown }
+  )._handler
   const realPrepare = (
     m.prepareFirstTip as { _handler: (...a: unknown[]) => unknown }
   )._handler
@@ -197,6 +213,18 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
         const r = await realReserve(ctx, args)
         await afterReserve.run?.(ctx as never)
         return r as never
+      },
+    }),
+    deviceReplay: internalQuery({
+      handler: async (ctx, args: never) => {
+        replayReads.push(Date.now())
+        return realReplay(ctx, args) as never
+      },
+    }),
+    indexedThrough: internalQuery({
+      handler: async (ctx, args: never) => {
+        indexAsks.push(Date.now())
+        return realIndexed(ctx, args) as never
       },
     }),
     alertState: internalQuery({
@@ -274,11 +302,16 @@ vi.mock('../../convex/chain/indexer', async (importOriginal) => {
           if (g.txHash === args.txHash)
             await ctx.db.patch(g._id, { indexedAt: Date.now() })
         }
+        // The real store applies all or nothing: an orphan undoes it all.
+        if (ownIngest.answer === 'orphan')
+          throw new (await import('convex/values')).ConvexError({
+            code: 'OWN_EVENTS_NOT_APPLIED',
+          })
         return {
           stored: args.events.length,
           duplicates: 0,
           skipped: 0,
-          byResult: { [ownIngest.answer]: args.events.length },
+          byResult: { done: args.events.length },
           maxEventId: null,
         }
       },
@@ -501,13 +534,28 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
         ledger: 1001,
         resultXdr: { feeCharged: 1_337_066 },
         returnValue: m.nativeToScVal(0, { type: 'u32' }),
+        ...(node.confirmedEvents
+          ? {
+              applicationOrder: node.confirmedEvents.order,
+              events: {
+                contractEventsXdr: node.confirmedEvents.ops,
+                transactionEventsXdr: [],
+              },
+            }
+          : {}),
       }
     }
   }
   return { ...m, rpc: { ...m.rpc, Server } }
 })
 
-import { Keypair, StrKey, scValToNative, type xdr } from '@stellar/stellar-sdk'
+import {
+  Keypair,
+  StrKey,
+  nativeToScVal,
+  scValToNative,
+  xdr,
+} from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
@@ -1528,11 +1576,19 @@ describe('a grant before the passkey account is deployed', () => {
       it('sent, and not recorded within the wait: answers pending once the wait is over, never later', async () => {
         const { t, as } = await setup()
         await notDeployed(t, 'deploying')
+        replayReads.length = 0
         const { g, afterSignMs } = await answerAfterGift(as, t, inBound(), null)
+        const answeredAt = Date.now()
         expect(g.code).toBe('PRACTICE_PENDING')
         expect(node.sent).toHaveLength(1)
         expect(afterSignMs).toBeGreaterThanOrEqual(1_500)
         expect(afterSignMs).toBeLessThan(3_000)
+        // The wait starts with its first read and ends at its bound: no
+        // sleep runs past it and no read starts after it.
+        const [firstRead] = replayReads
+        expect(replayReads.length).toBeGreaterThan(5)
+        expect(replayReads.at(-1)! - firstRead!).toBeLessThanOrEqual(1_510)
+        expect(answeredAt - firstRead!).toBeLessThan(1_560)
       })
 
       it.each([
@@ -4401,6 +4457,44 @@ describe("the first tip's prepare, run by grantFirst once its grant is sent and 
     )
   })
 
+  it.each([
+    ['an article id of no article', { articleId: 'not-an-article' }],
+    ['an amount that is not a number', { amountCents: '100' }],
+    ['a field the tip does not have', { extra: 1 }],
+    ['a malformed passage', { highlight: { text: 'x' } }],
+  ] as const)(
+    'a tip with %s: the gift is given as without one, and nothing is prepared',
+    async (_name, bad) => {
+      const s = await setup()
+      await indexed(s.t)
+      const articleId = await article(s.t)
+      firstPrepare.answer = null
+      const g = await ask(s, { ...TIP, articleId, ...bad })
+      expect(g.code).toBe('ALLOWED')
+      expect(g.value).toMatchObject({ ready: true, keyId: 0 })
+      expect(g.value).not.toHaveProperty('prepared')
+      expect(node.sent).toHaveLength(1)
+      expect(
+        await s.t.run((ctx) => ctx.db.query('tips').collect())
+      ).toHaveLength(0)
+    }
+  )
+
+  it.each([
+    ['a string', 'tip'],
+    ['an array', [TIP]],
+  ])(
+    'a tip that is %s: the gift is given, and nothing is prepared',
+    async (_n, bad) => {
+      const s = await setup()
+      await indexed(s.t)
+      const g = await ask(s, bad as never)
+      expect(g.code).toBe('ALLOWED')
+      expect(g.value).not.toHaveProperty('prepared')
+      expect(firstPrepare.calls).toHaveLength(0)
+    }
+  )
+
   it('an ask with no tip prepares nothing', async () => {
     const s = await setup()
     await indexed(s.t)
@@ -4716,59 +4810,133 @@ describe('a first grant closed as unknown: the reader tries again, and the Tab d
 })
 
 describe("a first grant's own events, stored as soon as it is confirmed", () => {
-  beforeEach(() => {
-    ownIngest.calls = []
-    ownIngest.answer = 'done'
-  })
-  /** The node's `getEvents`: what `events` makes of each ask. */
-  function eventsFrom(
-    events: (params: { startLedger: number }) => Record<string, unknown>[]
-  ) {
-    const asked: Record<string, unknown>[] = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (_url: string, init: { body: string }) => {
-        const body = JSON.parse(init.body)
-        if (body.method !== 'getEvents') throw new Error('no network in tests')
-        asked.push(body.params)
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            jsonrpc: '2.0',
-            id: body.id,
-            result: {
-              events: events(body.params),
-              cursor: '',
-              latestLedger: 1001,
-              oldestLedger: 1,
-            },
-          }),
-        }
-      })
-    )
-    return asked
-  }
-  const event = (n: number, over: Record<string, unknown> = {}) => ({
+  /** The grant's place in its ledger. */
+  const ORDER = 3
+  /** A token contract, not one of ours: its transfer comes first. */
+  const TOKEN = StrKey.encodeContract(Buffer.alloc(32, 7))
+  const topicOf = (n: number) => nativeToScVal(`e${n}`, { type: 'symbol' })
+  const valueOf = (n: number) => nativeToScVal(n, { type: 'u32' })
+  const contractEvent = (contractId: string, n: number) =>
+    new xdr.ContractEvent({
+      ext: xdr.ExtensionPoint.v0(),
+      contractId: new xdr.ContractId(StrKey.decodeContract(contractId)),
+      type: xdr.ContractEventType.contract,
+      body: xdr.ContractEventBody.v0(
+        new xdr.ContractEventV0({ topics: [topicOf(n)], data: valueOf(n) })
+      ),
+    })
+  /** The RPC's id of the grant's event at `index` of its one operation. */
+  const idAt = (index: number, order = ORDER) =>
+    `${((BigInt(1001) << BigInt(32)) | (BigInt(order) << BigInt(12)))
+      .toString()
+      .padStart(19, '0')}-${String(index).padStart(10, '0')}`
+  /** The RPC's form of the Tab's event at `index`, as the chain has it. */
+  const event = (index: number, over: Record<string, unknown> = {}) => ({
     type: 'contract',
     ledger: 1001,
     ledgerClosedAt: new Date().toISOString(),
     contractId: TAB,
-    id: `000429917741056${String(n).padStart(4, '0')}-0000000000`,
+    id: idAt(index),
     txHash: node.sent[node.sent.length - 1],
-    topic: [],
-    value: '',
+    topic: [topicOf(index).toXdr('base64')],
+    value: valueOf(index).toXdr('base64'),
     inSuccessfulContractCall: true,
     ...over,
   })
+  /** The Tab's three events of the grant, as an honest node answers them. */
+  const honest = () => [event(1), event(2), event(3)]
+  const foreign = () => event(1, { txHash: 'ee'.repeat(32), id: idAt(0, 1) })
 
-  it("reads the grant's ledger once, stores its events alone, and answers ready with no wait for the indexer", async () => {
-    const { t, as } = await setup()
-    const asked = eventsFrom(() => [
-      event(1, { txHash: 'ee'.repeat(32) }),
-      event(2),
-      event(3),
-    ])
+  beforeEach(() => {
+    ownIngest.calls = []
+    ownIngest.answer = 'done'
+  })
+  /** `setup`, with the grant's confirmed answer carrying its events. */
+  async function world(over: Record<string, string | undefined> = {}) {
+    const s = await setup(over)
+    node.confirmedEvents = {
+      order: ORDER,
+      ops: [
+        [
+          contractEvent(TOKEN, 0),
+          contractEvent(TAB, 1),
+          contractEvent(TAB, 2),
+          contractEvent(TAB, 3),
+        ],
+      ],
+    }
+    return s
+  }
+
+  /**
+   * The node's `getEvents`: what `events` makes of each ask, after `holdMs`
+   * (or never, with null), unless the ask is stopped first.
+   */
+  function eventsFrom(
+    events: (params: { startLedger: number }) => Record<string, unknown>[],
+    holdMs = 0 as number | null
+  ) {
+    const asked: Record<string, unknown>[] = []
+    const stopped: boolean[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async (_url: string, init: { body: string; signal?: AbortSignal }) => {
+          const body = JSON.parse(init.body)
+          if (body.method !== 'getEvents')
+            throw new Error('no network in tests')
+          asked.push(body.params)
+          if (holdMs !== 0) {
+            await new Promise<void>((resolve, reject) => {
+              const stop = () => {
+                stopped.push(true)
+                reject(new Error('aborted'))
+              }
+              if (init.signal?.aborted) return stop()
+              init.signal?.addEventListener('abort', stop)
+              if (holdMs !== null) nodeSetTimeout(resolve, holdMs)
+            })
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: {
+                events: events(body.params),
+                cursor: '',
+                latestLedger: 1001,
+                oldestLedger: 1,
+              },
+            }),
+          }
+        }
+      )
+    )
+    return { asked, stopped }
+  }
+  /** The index has applied the grant's ledger. */
+  const indexed = (t: T) =>
+    t.run(async (ctx) => {
+      const chain = readChainEnv()
+      const now = Date.now()
+      await ctx.db.insert('chainCursor', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        lastLedger: 1001,
+        lastLedgerCloseTime: Math.floor(now / 1000),
+        latestLedger: 1001,
+        oldestLedger: 1,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: now,
+      })
+    })
+
+  it("reads the grant's ledger once, stores the events its own result has, and answers ready with no wait for the indexer", async () => {
+    const { t, as } = await world()
+    const { asked } = eventsFrom(() => [foreign(), ...honest()])
     const g = await first(as)
     expect(g.code).toBe('ALLOWED')
     expect(g.value).toMatchObject({ ready: true, ledger: 1001 })
@@ -4782,29 +4950,50 @@ describe("a first grant's own events, stored as soon as it is confirmed", () => 
     ).toContain(TAB)
     expect(ownIngest.calls).toHaveLength(1)
     expect(ownIngest.calls[0]!.txHash).toBe(node.sent[0])
-    expect(ownIngest.calls[0]!.events.map((e) => e.txHash)).toEqual([
-      node.sent[0],
-      node.sent[0],
+    expect(ownIngest.calls[0]!.events.map((e) => e.id)).toEqual([
+      idAt(1),
+      idAt(2),
+      idAt(3),
     ])
     expect((await grants(t))[0]!.indexedAt).toBeTypeOf('number')
   })
 
   it.each([
-    [
-      'none of its events in the answer',
-      () => [event(1, { txHash: 'ee'.repeat(32) })],
-    ],
+    ['none of its events in the answer', () => [foreign()]],
     [
       'a full page that ends inside its ledger',
-      () =>
-        Array.from({ length: 200 }, (_, n) =>
-          event(n, n === 0 ? {} : { txHash: 'ee'.repeat(32) })
+      () => [
+        ...honest(),
+        ...Array.from({ length: 197 }, (_, n) =>
+          event(1, { txHash: 'ee'.repeat(32), id: idAt(n, 4) })
         ),
+      ],
+    ],
+    ['an answer without one of its events', () => [event(1), event(3)]],
+    [
+      'its events at ids of another place',
+      () => honest().map((e, i) => ({ ...e, id: idAt(i, 7) })),
+    ],
+    [
+      'an event whose value differs from its result',
+      () => [
+        event(1),
+        event(2, { value: valueOf(9).toXdr('base64') }),
+        event(3),
+      ],
+    ],
+    [
+      'an extra event with its hash',
+      () => [...honest(), event(4, { id: idAt(4) })],
+    ],
+    [
+      'an event of a failed call',
+      () => [event(1), event(2, { inSuccessfulContractCall: false }), event(3)],
     ],
   ])(
     '%s: stores nothing, and the grant waits for the index as before',
     async (_name, events) => {
-      const { t, as } = await setup()
+      const { t, as } = await world()
       eventsFrom(events)
       const g = await first(as)
       expect(g.code).toBe('ALLOWED')
@@ -4814,25 +5003,69 @@ describe("a first grant's own events, stored as soon as it is confirmed", () => 
     }
   )
 
+  it('a confirmed answer without the events: no read at all, as before', async () => {
+    const { t, as } = await world()
+    node.confirmedEvents = null
+    const { asked } = eventsFrom(honest)
+    const g = await first(as)
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: false })
+    expect(asked).toEqual([])
+    expect((await grants(t))[0]!.indexedAt).toBeUndefined()
+  })
+
   it.each(['orphan', 'stopped'] as const)(
     'an event the index could not apply (%s): not ready, as before',
     async (answer) => {
-      const { as } = await setup()
+      const { t, as } = await world()
       ownIngest.answer = answer
-      eventsFrom(() => [event(1)])
+      eventsFrom(honest)
       const g = await first(as)
       expect(g.code).toBe('ALLOWED')
       expect(g.value).toMatchObject({ ready: false })
       expect(ownIngest.calls).toHaveLength(1)
+      expect((await grants(t))[0]!.indexedAt).toBeUndefined()
     }
   )
 
   it('a read that fails: not ready, as before, and the grant is still given', async () => {
-    const { t, as } = await setup()
+    const { t, as } = await world()
     const g = await first(as)
     expect(g.code).toBe('ALLOWED')
     expect(g.value).toMatchObject({ ready: false })
     expect(ownIngest.calls).toEqual([])
     expect((await grants(t))[0]).toMatchObject({ status: 'sent' })
+  })
+
+  it('a read that never answers does not hold the answer: the index says indexed first, and the read is stopped', async () => {
+    const { t, as } = await world()
+    await indexed(t)
+    const { asked, stopped } = eventsFrom(honest, null)
+    const started = Date.now()
+    const g = await first(as)
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true })
+    // Well inside the read's own bound (1.5 s).
+    expect(Date.now() - started).toBeLessThan(1_000)
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    await vi.waitFor(() => expect(stopped).toEqual([true]))
+    expect(ownIngest.calls).toEqual([])
+  })
+
+  it('the read answers first: the index wait is stopped, and asks the node nothing more', async () => {
+    const { t, as } = await world({ PRACTICE_INDEX_WAIT_MS: '5000' })
+    eventsFrom(honest, 300)
+    indexAsks.length = 0
+    const started = Date.now()
+    const g = await first(as)
+    const answeredAt = Date.now()
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true })
+    expect(answeredAt - started).toBeLessThan(2_000)
+    expect((await grants(t))[0]!.indexedAt).toBeTypeOf('number')
+    // The index wait had been asking meanwhile, every 250 ms.
+    expect(indexAsks.filter((at) => at < answeredAt).length).toBeGreaterThan(1)
+    await new Promise((r) => nodeSetTimeout(r, 800))
+    expect(indexAsks.filter((at) => at > answeredAt + 50)).toEqual([])
   })
 })

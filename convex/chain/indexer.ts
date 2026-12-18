@@ -915,6 +915,10 @@ export const ingestBackfill = internalMutation({
  * Each event is stored once by its id, so that run skips them as
  * duplicates. The cursor does not move. Nothing is stored before the
  * indexer has a position in this epoch, or while it is stopped.
+ *
+ * All or nothing: when any event is skipped or its handler does not
+ * answer `done` (an answer that left an event out, say), this throws, so
+ * nothing it wrote stays, and the run stores the transaction as before.
  */
 export const ingestOwnTransaction = internalMutation({
   args: { txHash: v.string(), events: v.array(rawEventValidator) },
@@ -943,13 +947,23 @@ export const ingestOwnTransaction = internalMutation({
     const events = [...args.events].sort((a, b) =>
       a.id < b.id ? -1 : a.id > b.id ? 1 : 0
     )
-    return ingestEvents(ctx, {
+    const result = await ingestEvents(ctx, {
       events,
       roles: rolesOf(chain),
       network: chain.network,
       chainEpoch: chain.chainEpoch,
       now: Date.now(),
     })
+    const notDone = Object.entries(result.byResult).filter(
+      ([handled, n]) => handled !== 'done' && (n ?? 0) > 0
+    )
+    if (result.skipped > 0 || notDone.length > 0) {
+      throw new ConvexError({
+        code: 'OWN_EVENTS_NOT_APPLIED',
+        message: 'The transaction\'s events were not all applied.',
+      })
+    }
+    return result
   },
 })
 

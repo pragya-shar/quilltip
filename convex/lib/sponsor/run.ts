@@ -284,8 +284,16 @@ async function simulate(d: SponsorDeps, tx: Transaction) {
 }
 
 export type Confirmed = { hash: string; ledger: number; fee: string }
-/** With the call's return value, from the answer that confirmed it. */
-type ConfirmedCall = Confirmed & { returnValue: xdr.ScVal | null }
+/**
+ * With the call's return value, its place in the ledger and each
+ * operation's events, from the answer that confirmed it. The last two are
+ * absent when the answer lacks them.
+ */
+type ConfirmedCall = Confirmed & {
+  returnValue: xdr.ScVal | null
+  applicationOrder?: number
+  operationEvents?: xdr.ContractEvent[][]
+}
 
 function feeCharged(got: { resultXdr: unknown }): string {
   const raw = (got.resultXdr as { feeCharged: unknown }).feeCharged
@@ -393,6 +401,12 @@ async function signSendConfirm(
         ledger: got.ledger,
         fee,
         returnValue: got.returnValue ?? null,
+        ...(typeof got.applicationOrder === 'number'
+          ? { applicationOrder: got.applicationOrder }
+          : {}),
+        ...(got.events?.contractEventsXdr?.length
+          ? { operationEvents: got.events.contractEventsXdr }
+          : {}),
       }
     }
     if (last) break

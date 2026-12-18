@@ -1277,6 +1277,33 @@ describe('a first grant indexed before its account is recorded as deployed', () 
     expect((await grantRow(t)).indexedAt).toBeUndefined()
   })
 
+  it('an answer without the key event: refused whole, nothing stays, and the run then applies the grant as alone', async () => {
+    const events = ownEvents()
+    const alone = convexTest(schema, modules)
+    await opening(alone)
+    await ingest(alone, ...events)
+    const t = convexTest(schema, modules)
+    await opening(t)
+    const [deposited, , granted] = events
+    // The grant's handler finds no key yet: `session_granted` is an orphan.
+    expect(await errorCode(own(t, [deposited!, granted!]))).toBe(
+      'OWN_EVENTS_NOT_APPLIED'
+    )
+    expect(await t.run((ctx) => ctx.db.query('chainEvents').collect())).toEqual(
+      []
+    )
+    expect(await accounts(t)).toEqual([])
+    expect((await grantRow(t)).indexedAt).toBeUndefined()
+    const run = await ingest(t, ...events)
+    expect(run).toMatchObject({ stored: 3, duplicates: 0 })
+    expect(run!.byResult).toEqual({ done: 3 })
+    const same = (rows: Record<string, unknown>[]) =>
+      rows.map(({ _id, _creationTime, updatedAt, createdAt, ...r }) => r)
+    expect(same(await accounts(t))).toEqual(same(await accounts(alone)))
+    expect((await accounts(t))[0]!.orderFence).toBeUndefined()
+    expect((await grantRow(t)).indexedAt).toBeTypeOf('number')
+  })
+
   it('refuses an event of another transaction, and stores none', async () => {
     const t = convexTest(schema, modules)
     await opening(t)
