@@ -76,6 +76,10 @@ describe('the warm-up', () => {
     const t = convexTest(schema, modules)
     const log = vi.spyOn(console, 'log')
     const warn = vi.spyOn(console, 'warn')
+    // The first call also loads the modules, which takes time of its own:
+    // the hold is timed on a second call.
+    expect(await t.action(api.practice.warm, {})).toBeNull()
+    delete (globalThis as { __firstTipCalls?: number }).__firstTipCalls
     const start = Date.now()
     expect(await t.action(api.practice.warm, {})).toBeNull()
     expect(Date.now() - start).toBeGreaterThanOrEqual(290)

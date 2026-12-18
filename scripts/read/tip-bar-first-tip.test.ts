@@ -814,8 +814,35 @@ describe('the tip bar with the first tip on', () => {
     })
 
     it("no line: the article's end within a screen below the view warms them at idle", async () => {
-      place = { top: 0, bottom: window.innerHeight * 1.9 }
+      // A short article low in the view: its end is within a screen below
+      // the view, and its middle is still below the view.
+      place = {
+        top: window.innerHeight * 0.9,
+        bottom: window.innerHeight * 1.9,
+      }
       await idle()
+      expect(warmups()).toBe(1)
+    })
+
+    it('no line: a sign while the page is hidden warms nothing; the next sign in sight does', async () => {
+      await idle()
+      expect(warmups()).toBe(0)
+      const shown = vi
+        .spyOn(document, 'visibilityState', 'get')
+        .mockReturnValue('hidden')
+      place = {
+        top: -window.innerHeight * 4.2,
+        bottom: window.innerHeight * 5.8,
+      }
+      try {
+        scroll()
+        await flush()
+        expect(warmups()).toBe(0)
+      } finally {
+        shown.mockRestore()
+      }
+      scroll()
+      await flush()
       expect(warmups()).toBe(1)
     })
 
@@ -881,6 +908,28 @@ describe('the tip bar with the first tip on', () => {
       await act(async () => void (await vi.advanceTimersByTimeAsync(2500)))
       await flush()
       expect(warmups()).toBe(0)
+      // Its press, with its practice money on its way: the sheet opens, and
+      // still nothing is warmed.
+      act(() => {
+        document.documentElement.setAttribute('data-gift-unasked', '')
+        window.dispatchEvent(new Event('qt:gift-on-way'))
+      })
+      try {
+        render({ passage: null, live: signedIn })
+        await flush()
+        const button = host.querySelector<HTMLElement>(
+          '[data-when="held"] button'
+        )
+        act(() => button?.click())
+        await flush()
+        expect(opened.calls).toBe(1)
+        expect(warmups()).toBe(0)
+      } finally {
+        act(() => {
+          document.documentElement.removeAttribute('data-gift-unasked')
+          window.dispatchEvent(new Event('qt:gift-on-way'))
+        })
+      }
     })
   })
 
