@@ -45,11 +45,16 @@ class SteadyRead {
       this.listeners.delete(listener)
       if (this.listeners.size) return
       // Nobody reads it: the next reader starts afresh, with no earlier
-      // answer.
-      clearTimeout(this.timer)
-      this.resting = false
-      this.answer = null
-      this.failures = 0
+      // answer. Readers that change places in one commit (a sheet's next
+      // step) all let go before the new ones join: they are the same read,
+      // so wait for the commit's effects to end before starting afresh.
+      queueMicrotask(() => {
+        if (this.listeners.size) return
+        clearTimeout(this.timer)
+        this.resting = false
+        this.answer = null
+        this.failures = 0
+      })
     }
   }
 

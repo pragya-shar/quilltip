@@ -198,4 +198,32 @@ describe('a read that outlives a failed answer', () => {
     await answer({ error: TIMED_OUT })
     expect(seen.sheet).toBeUndefined()
   })
+
+  it("readers that change places in one commit (a sheet's next step) share the rest: still three asks, then thrown", async () => {
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    // The sheet's step changes while the read rests: every reader goes and
+    // new ones come, in one commit.
+    await draw(['next step'])
+    expect(asks).toBe(1)
+    await wait(ASK_AGAIN_MS[0]!)
+    expect(asks).toBe(2)
+    await answer({ error: TIMED_OUT })
+    await draw(['last step'])
+    await wait(ASK_AGAIN_MS[1]!)
+    expect(asks).toBe(3)
+    await answer({ error: TIMED_OUT })
+    expect(asks).toBe(3)
+    expect(caught).toBe(TIMED_OUT)
+  })
+
+  it('readers that change places in one commit keep the last answer', async () => {
+    await draw(['sheet'])
+    await answer({ value: 'setting-up' })
+    await answer({ error: TIMED_OUT })
+    await draw(['next step'])
+    expect(seen['next step']).toBe('setting-up')
+    expect(asks).toBe(1)
+  })
 })
+
