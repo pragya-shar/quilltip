@@ -9,6 +9,8 @@ import { getFunctionName } from 'convex/server'
 
 const backend = vi.hoisted(() => ({
   user: undefined as unknown,
+  /** The account read fails while this is set. */
+  userFails: false,
   confirm: vi.fn(async (_args: { password: string }) => ({ fresh: true })),
 }))
 const calls = vi.hoisted(() => ({
@@ -18,15 +20,20 @@ const calls = vi.hoisted(() => ({
 
 // The sheet's stylesheet: nothing to test here, and no CSS pipeline in unit tests.
 vi.mock('@/components/signin/signin.css', () => ({}))
-vi.mock('convex/react', () => ({
-  useQuery: (fn: unknown) =>
-    getFunctionName(fn as never) === 'users:getCurrentUser'
-      ? backend.user
-      : undefined,
-  useAction: () => backend.confirm,
-}))
+vi.mock('convex/react', async () =>
+  (await import('../write/query-answers')).withSteadyReads({
+    useQuery: (fn: unknown) => {
+      if (getFunctionName(fn as never) !== 'users:getCurrentUser')
+        return undefined
+      if (backend.userFails) throw new Error('Function execution timed out')
+      return backend.user
+    },
+    useAction: () => backend.confirm,
+  })
+)
 vi.mock('@convex-dev/auth/react', () => ({
   useAuthActions: () => ({ signOut: vi.fn(), signIn: vi.fn() }),
+  useAuthToken: () => null,
 }))
 vi.mock('@/shell/signOut/SignOutControl', () => ({
   SignOutControl: (p: { variant?: string }) =>
@@ -172,6 +179,18 @@ describe('the confirm sheet', () => {
     expect(form().getAttribute('aria-busy')).toBe('true')
     await act(async () => release())
     expect(form().getAttribute('aria-busy')).toBeNull()
+  })
+
+  it('an account read that failed once keeps the sheet and the password typed in it', async () => {
+    draw()
+    field().value = 'half of a passphra'
+    backend.userFails = true
+    draw()
+    backend.userFails = false
+    expect(field().value).toBe('half of a passphra')
+    expect(text()).toContain('Signed in as kim@example.test')
+    await submit('the right passphrase')
+    expect(backend.confirm).toHaveBeenCalledTimes(1)
   })
 
   it('an empty password sends nothing', async () => {

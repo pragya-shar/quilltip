@@ -69,8 +69,9 @@ const wait = (ms: number) =>
 
 let seen: Record<string, string | undefined>
 let caught: Error | null
+let lasting: 'keep' | 'throw'
 function Reader({ name }: { name: string }) {
-  seen[name] = useSteadyQuery(QUERY, {})
+  seen[name] = useSteadyQuery(QUERY, {}, { lasting })
   return null
 }
 class Boundary extends Component<{ children: ReactNode }, { down: boolean }> {
@@ -115,6 +116,7 @@ beforeEach(() => {
   confirms = true
   seen = {}
   caught = null
+  lasting = 'keep'
   token = sessionOf('writer')
   attempt += 1
   root = createRoot(document.createElement('div'))
@@ -193,6 +195,20 @@ describe('a read that outlives a failed answer', () => {
     expect(caught).toBeNull()
     await answer({ value: 'ready' })
     expect(seen.sheet).toBe('ready')
+  })
+
+  it("with `lasting: 'throw'`: the last answer stands while it is asked again, and is never left standing once every ask has failed", async () => {
+    lasting = 'throw'
+    await draw(['balance'])
+    await answer({ value: '$2.00' })
+    await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[0]!)
+    await answer({ error: TIMED_OUT })
+    expect(seen.balance).toBe('$2.00')
+    expect(caught).toBeNull()
+    await wait(ASK_AGAIN_MS[1]!)
+    await answer({ error: TIMED_OUT })
+    expect(caught).toBe(TIMED_OUT)
   })
 
   it('is not asked again while the client still holds the failed answer', async () => {

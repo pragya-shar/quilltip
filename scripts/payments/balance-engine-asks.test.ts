@@ -123,43 +123,45 @@ const answers = vi.hoisted(() => {
   }
 })
 
-vi.mock('convex/react', () => ({
-  useConvexAuth: () => answers.auth,
-  useQuery: (fn: unknown, args: unknown) => {
-    if (args === 'skip') return undefined
-    const name = getFunctionName(fn as never)
-    if (name === 'balance:session' && fake.coldRenders > 0) {
-      fake.coldRenders--
-      return undefined
-    }
-    return answers.of(name, fake.user, fake.recent)
-  },
-  usePaginatedQuery: () => answers.page,
-  useMutation: (fn: unknown) => {
-    if (getFunctionName(fn as never) !== 'tabs:checkTipRequests')
-      return async () => {
-        throw new Error('the stand-in signer never calls the server')
+vi.mock('convex/react', async () =>
+  (await import('../write/query-answers')).withSteadyReads({
+    useConvexAuth: () => answers.auth,
+    useQuery: (fn: unknown, args: unknown) => {
+      if (args === 'skip') return undefined
+      const name = getFunctionName(fn as never)
+      if (name === 'balance:session' && fake.coldRenders > 0) {
+        fake.coldRenders--
+        return undefined
       }
-    return async ({
-      requestIds,
-      prepareIds = [],
-    }: {
-      requestIds: string[]
-      prepareIds?: string[]
-    }) => {
-      const keys = [...requestIds, ...prepareIds.map((p) => `prepare:${p}`)]
-      fake.questions.push(keys)
-      if (fake.hold) await fake.hold
-      return keys.map(
-        (key): RequestAnswer =>
-          (fake.answers.get(key) as RequestAnswer | undefined) ?? {
-            requestId: key,
-            state: 'open',
-          }
-      )
-    }
-  },
-}))
+      return answers.of(name, fake.user, fake.recent)
+    },
+    usePaginatedQuery: () => answers.page,
+    useMutation: (fn: unknown) => {
+      if (getFunctionName(fn as never) !== 'tabs:checkTipRequests')
+        return async () => {
+          throw new Error('the stand-in signer never calls the server')
+        }
+      return async ({
+        requestIds,
+        prepareIds = [],
+      }: {
+        requestIds: string[]
+        prepareIds?: string[]
+      }) => {
+        const keys = [...requestIds, ...prepareIds.map((p) => `prepare:${p}`)]
+        fake.questions.push(keys)
+        if (fake.hold) await fake.hold
+        return keys.map(
+          (key): RequestAnswer =>
+            (fake.answers.get(key) as RequestAnswer | undefined) ?? {
+              requestId: key,
+              state: 'open',
+            }
+        )
+      }
+    },
+  })
+)
 
 vi.mock('@/lib/payments/live/signer', () => ({
   createSigner: (readerAddress: string) => ({

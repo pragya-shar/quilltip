@@ -37,12 +37,14 @@ const {
   captureRetry: vi.fn<(callback: () => void) => void>(),
 }))
 
-vi.mock('convex/react', () => ({
-  useConvex: client,
-  useConvexAuth: () => ({ isAuthenticated: true }),
-  useMutation: () => mutate,
-  useQuery,
-}))
+vi.mock('convex/react', async () =>
+  (await import('../write/query-answers')).withSteadyReads({
+    useConvex: client,
+    useConvexAuth: () => ({ isAuthenticated: true }),
+    useMutation: () => mutate,
+    useQuery,
+  })
+)
 vi.mock('@/lib/auth/accountMove', () => ({ storedAccount: stored }))
 vi.mock('../../components/pocket/pocket.css', () => ({}))
 vi.mock('@/hooks/payments/useActivity', () => ({ useActivity: vi.fn() }))
@@ -93,6 +95,8 @@ beforeEach(() => {
     bound: 'writer',
     retired: false,
     watchQuery: (reference: unknown, args: { jobId?: WithdrawalJob }) => ({
+      // The read's answers come through useQuery here.
+      onUpdate: () => () => {},
       localQueryResult: () => readStatus(reference, args),
     }),
   })

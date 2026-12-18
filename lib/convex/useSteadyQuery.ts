@@ -210,7 +210,9 @@ const nameOf = (query: FunctionReference<'query'>): string =>
  * - a failed read is asked again after each wait in ASK_AGAIN_MS;
  * - meanwhile it is what it last answered, or undefined (not known yet);
  * - a read that has answered before never throws: the last answer stands
- *   until the server sends another;
+ *   until the server sends another. With `lasting: 'throw'` it throws once
+ *   every new ask has failed too: for a figure of money, which must not
+ *   stand as current when the server cannot give it;
  * - a read that never answered and has failed every time throws, as
  *   `useQuery` does, and the screen's boundary offers Try again.
  * Nothing is kept once no component has read the query for KEEP_MS, and
@@ -223,7 +225,8 @@ const nameOf = (query: FunctionReference<'query'>): string =>
  */
 export function useSteadyQuery<Query extends FunctionReference<'query'>>(
   query: Query,
-  args: FunctionArgs<Query> | 'skip'
+  args: FunctionArgs<Query> | 'skip',
+  { lasting = 'keep' }: { lasting?: 'keep' | 'throw' } = {}
 ): FunctionReturnType<Query> | undefined {
   const client = useConvex()
   const account = tokenAccount(useAuthToken())
@@ -264,7 +267,11 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
   if (!read) return undefined
   if (state.status === 'success') return state.data
   const answer = read.answer?.account === account ? read.answer : null
-  if (answer) return answer.value as FunctionReturnType<Query>
-  if (state.status === 'error' && read.spent) throw state.error
-  return undefined
+  if (
+    state.status === 'error' &&
+    read.spent &&
+    (!answer || lasting === 'throw')
+  )
+    throw state.error
+  return answer?.value as FunctionReturnType<Query> | undefined
 }

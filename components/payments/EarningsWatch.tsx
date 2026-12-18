@@ -1,8 +1,9 @@
 'use client'
 
 import { useEffect, useMemo } from 'react'
-import { useConvexAuth, usePaginatedQuery, useQuery } from 'convex/react'
+import { useConvexAuth, usePaginatedQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { paymentsStore } from '@/lib/payments/store'
 import { earningsViewOf, type ActivityEntry } from '@/lib/payments/views'
 import { useAsOf } from './useAsOf'
@@ -21,7 +22,11 @@ export function EarningsWatch({
   live: boolean
 }) {
   const { isAuthenticated, isLoading } = useConvexAuth()
-  const earnings = useQuery(api.earnings.mine, isAuthenticated ? {} : 'skip')
+  const earnings = useSteadyQuery(
+    api.earnings.mine,
+    isAuthenticated ? {} : 'skip',
+    { lasting: 'throw' }
+  )
   const newest = usePaginatedQuery(
     api.activity.mine,
     isAuthenticated ? { role: 'writer' } : 'skip',

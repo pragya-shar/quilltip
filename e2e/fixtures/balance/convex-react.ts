@@ -28,6 +28,31 @@ export function useQuery(ref: Ref, args?: Record<string, unknown> | 'skip') {
   return backend.query(getFunctionName(ref), args ?? {})
 }
 
+/** The client, for what useSteadyQuery asks it: to follow a query, and
+ * whether a failed answer is still held. This backend fails no query, and
+ * its answers come through `useQuery` here, so following adds nothing. */
+const client = {
+  watchQuery: () => ({
+    onUpdate: () => () => {},
+    localQueryResult: () => undefined,
+  }),
+}
+export const useConvex = () => client
+
+/** As the real hook (lib/convex/useQueryState): the state, never a throw. */
+export function useQuery_experimental({
+  query,
+  args,
+}: {
+  query: Ref
+  args: Record<string, unknown> | 'skip'
+}) {
+  const data = useQuery(query, args)
+  return data === undefined
+    ? { status: 'pending' }
+    : { status: 'success', data }
+}
+
 export function usePaginatedQuery(
   ref: Ref,
   args: Record<string, unknown> | 'skip',
