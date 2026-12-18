@@ -167,9 +167,13 @@ async function openSignIn(page: Page, mode: 'create' | 'sign-in') {
 async function createAccountOnPage(page: Page): Promise<string> {
   await page.goto(onLocalhost('/terms'))
   const client = new ConvexHttpClient(CONVEX_URL!)
-  const begun = await client.mutation(api.passkeys.beginRegistration, {
-    origin: new URL(page.url()).origin,
-  })
+  // A new challenge on each try. The ceremony and the sign-in after it are
+  // made once: a second would make a second passkey.
+  const begun = await withinBackendTime(() =>
+    client.mutation(api.passkeys.beginRegistration, {
+      origin: new URL(page.url()).origin,
+    })
+  )
   const response = await page.evaluate(async (options) => {
     const bytes = (s: string) =>
       Uint8Array.from(

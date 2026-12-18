@@ -27,12 +27,12 @@ import {
   useConvexAuth,
   useMutation,
   usePaginatedQuery,
-  useQuery,
   type ReactMutation,
 } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import { stopClassOf } from '@/system/money/tipOutcome'
 import type { Id } from '@/convex/_generated/dataModel'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { centsToBaseUnits } from '@/lib/payments/money'
 import {
   NO_ANSWER_MS,
@@ -45,6 +45,8 @@ import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import { bindingHolds, pairOf, paymentsStore } from '@/lib/payments/store'
 import { bindSignOutStop } from '@/lib/payments/signOutStop'
 import { targetKey } from '@/lib/payments/target'
+import { firstPrepares, firstTipFor } from '@/lib/payments/firstTipRequest'
+import type { FirstTipRequest } from '@/lib/payments/types'
 import { tipAmount } from '@/lib/payments/money'
 import {
   buildTokenContractId,
@@ -159,6 +161,8 @@ const kept: {
       | ((jobs: { key: string; jobs: Record<string, JobStatus> }) => void)
       | null
   }
+  /** First tips' prepares from their gift asks, each for one prepare. */
+  firstPrepared: ReturnType<typeof firstPrepares>
 } = {
   queue: null,
   jobs: { key: '', jobs: {} },
@@ -174,6 +178,7 @@ const kept: {
     mutations: null,
     onJobs: null,
   },
+  firstPrepared: firstPrepares(),
 }
 
 /** A pair's control phases: its own, else what a remount kept for it. */
@@ -205,6 +210,7 @@ export function forgetEngineMemory(): void {
     firstAsked: new Map(),
     dueSince: new Map(),
   }
+  kept.firstPrepared = firstPrepares()
 }
 
 let sharedOutbox: ReturnType<typeof createOutbox> | null = null
@@ -251,15 +257,17 @@ function useStoreValue<T>(
 
 export function PaymentsEngine() {
   const { isAuthenticated, isLoading } = useConvexAuth()
-  const rawSession = useQuery(
+  const rawSession = useSteadyQuery(
     api.balance.session,
-    isAuthenticated ? {} : 'skip'
+    isAuthenticated ? {} : 'skip',
+    { lasting: 'throw' }
   )
   const hasBalance = !!rawSession && rawSession.status !== 'none'
   // A signed-out visitor's tip button states an amount from public terms.
-  const publicTerms = useQuery(
+  const publicTerms = useSteadyQuery(
     api.balance.publicTipTerms,
-    !isLoading && !isAuthenticated ? {} : 'skip'
+    !isLoading && !isAuthenticated ? {} : 'skip',
+    { lasting: 'throw' }
   )
   const reader = usePaginatedQuery(
     api.activity.mine,
@@ -359,9 +367,10 @@ export function PaymentsEngine() {
   // The session lists only the newest accepted ids; ask about this device's
   // own unanswered tips by id, wherever they are in the reader's history.
   const ownIds = entries.map((e) => e.requestId)
-  const acceptedOwn = useQuery(
+  const acceptedOwn = useSteadyQuery(
     api.balance.acceptedRequests,
-    isAuthenticated && ownIds.length > 0 ? { requestIds: ownIds } : 'skip'
+    isAuthenticated && ownIds.length > 0 ? { requestIds: ownIds } : 'skip',
+    { lasting: 'throw' }
   )
   const acceptedKey = acceptedOwn?.join(',') ?? ''
   const session = useMemo(
@@ -563,13 +572,18 @@ export function PaymentsEngine() {
       mayStart: () => paymentsStore.bound(pair),
       outbox,
       convex: {
-        prepareTip: (args) =>
-          kept.live
+        // A first tip's own prepare, made by its gift ask, once; every
+        // other prepare asks the server.
+        prepareTip: (args) => {
+          const made = kept.firstPrepared.take(args)
+          if (made) return Promise.resolve(made)
+          return kept.live
             .mutations!.prepareTip({
               ...args,
               articleId: args.articleId as Id<'articles'>,
             })
-            .then((p) => ({ ...p, prepareId: p.prepareId as string })),
+            .then((p) => ({ ...p, prepareId: p.prepareId as string }))
+        },
         submitTip: (args) =>
           kept.live
             .mutations!.submitTip({
@@ -1374,7 +1388,10 @@ export function PaymentsEngine() {
           ...all,
           [id]: { phase, chosen: all[id]?.chosen ?? null },
         }))
-      const tip = async (options?: { pressPriceUsd?: number }) => {
+      const tip = async (options?: {
+        pressPriceUsd?: number
+        first?: FirstTipRequest
+      }) => {
         // The engine's own check, whoever holds this controller.
         if (!paymentsStore.bound(pair)) return
         paymentsStore.clearMissed(id)
@@ -1394,7 +1411,13 @@ export function PaymentsEngine() {
           }
           return
         }
-        const requestId = crypto.randomUUID()
+        // A first tip sends under its gift ask's request id, with that
+        // ask's prepare, only if it is that same tip and the prepare still
+        // lasts: otherwise a new id, prepared as any tip.
+        const first = options?.first
+          ? firstTipFor(options.first, reg.target, cents, performance.now())
+          : null
+        const requestId = first?.requestId ?? crypto.randomUUID()
         // Decided and recorded synchronously: a second tap is ignored.
         const decision = tapOnce(
           phases.current,
@@ -1404,6 +1427,8 @@ export function PaymentsEngine() {
           requestId
         )
         setPhase(decision.phase)
+        if (decision.send && first?.prepared)
+          kept.firstPrepared.offer(requestId, first.prepared)
         if (decision.send)
           sendRef.current(
             reg.target,

@@ -6,6 +6,7 @@
  * adds nothing to a bundle.
  */
 import type { Id } from '@/convex/_generated/dataModel'
+import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 
 /** Integer US cents (running figures may carry 1/10,000 of a cent). */
 export type Cents = number
@@ -35,6 +36,28 @@ export type PassageRef = {
   endOffset: number
   startContainerPath?: string
   endContainerPath?: string
+}
+
+/**
+ * A first tip's request, as its gift ask sent it (`practice.grantFirst`
+ * with `tip`): the request id, the tip's fields, and the prepare the
+ * server made with the granted key, when it made one. A send uses the id
+ * and the prepare only for exactly these fields, and only while the
+ * server's prepare for the id can still be submitted (`madeAt`); any other
+ * tip gets a new id and prepares as usual.
+ */
+export type FirstTipRequest = {
+  requestId: string
+  articleId: string
+  amountCents: number
+  highlight: PassageRef | null
+  /**
+   * The page's own clock (`performance.now()`) when the run made the
+   * request, before any ask left with it: earlier than any prepare the
+   * server makes for it. Never sent.
+   */
+  madeAt: number
+  prepared?: PreparedTabTip
 }
 
 /** From a string id: `tipTargetOf` in `target.ts`, which checks it. */
@@ -356,8 +379,13 @@ export type TipController = {
    * press was
    * earlier than this send (a first tip, handed to the bar once its
    * account is ready). The signer judges the tip against it, never
-   * against the price at the send. */
-  tip(options?: { pressPriceUsd?: number }): Promise<void>
+   * against the price at the send.
+   * `first`: the first tip's request from its gift ask, used only when this
+   * send is that same tip. */
+  tip(options?: {
+    pressPriceUsd?: number
+    first?: FirstTipRequest
+  }): Promise<void>
   /** After a tip that could not be confirmed here, the reader's separate,
    * deliberate choice to tip again: the control leaves that state, and the
    * surface's ordinary press that follows sends a new tip. Does nothing in

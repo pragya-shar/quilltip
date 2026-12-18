@@ -32,6 +32,10 @@ const result = await Bun.build({
         build.onResolve({ filter: /^convex\/react$/ }, () => ({
           path: path.join(here, 'convex-react.ts'),
         }))
+        // No sign-in of its own: no session token.
+        build.onResolve({ filter: /^@convex-dev\/auth\/react$/ }, () => ({
+          path: path.join(root, 'e2e/fixtures/system/auth-react.ts'),
+        }))
         build.onResolve({ filter: /^next\/navigation$/ }, () => ({
           path: path.join(here, 'navigation.ts'),
         }))

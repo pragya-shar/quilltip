@@ -411,6 +411,52 @@ describe('the browser tab library', () => {
   })
 })
 
+describe("the first tip's prepare from its grant", () => {
+  it("is the page's own prepare for that request id: the same answer from tabs.prepareTip, and only submitTip accepts it", async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ now: T0, toFake: ['Date'] })
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    useVectorClientRefs()
+    const db = freshDb()
+    await plantKey(db, CLIENT_SCOPE, SESSION_SEED, 'noble', [0])
+    const deps = depsFor(db, { now: () => Date.now() })
+    const fields = {
+      requestId: 'first-tip-1',
+      articleId: s.articleId,
+      amountCents: 10,
+    }
+    const made = await t.mutation(internal.practiceStore.prepareFirstTip, {
+      ...fields,
+      userId: s.readerId,
+      keyId: 0,
+    })
+    // Prepared, not accepted: nothing counts yet.
+    expect(
+      (await t.run((ctx) => ctx.db.get(made.prepareId as Id<'tips'>)))?.status
+    ).toBe('PREPARED')
+    const asked = await as(t, s.readerId).mutation(api.tabs.prepareTip, {
+      ...fields,
+      keyId: 0,
+    })
+    expect(asked.prepareId).toBe(made.prepareId)
+    expect(asked).toMatchObject({
+      seq: made.seq,
+      cumulativeBefore: made.cumulativeBefore,
+      amount: made.amount,
+      receipt: made.receipt,
+      existing: true,
+    })
+    const signed = await signTabTip(made, deps)
+    if (signed.kind !== 'signed') throw new Error(`not signed: ${signed.kind}`)
+    const accepted = await as(t, s.readerId).mutation(
+      api.tabs.submitTip,
+      signed.submit
+    )
+    expect(accepted.status).toBe('ACCEPTED')
+  })
+})
+
 describe('rejections', () => {
   it('refuses a bad signature and a payload with the wrong domain', async () => {
     const t = convexTest(schema, modules)

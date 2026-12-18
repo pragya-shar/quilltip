@@ -20,8 +20,13 @@ import {
   forgetEngineMemory,
 } from '../../components/payments/PaymentsEngine'
 import { paymentsStore } from '../../lib/payments/store'
+import { FIRST_TIP_FOR_MS } from '../../lib/payments/firstTipRequest'
 import { centsToBaseUnits } from '../../lib/payments/money'
-import type { TipController, TipTarget } from '../../lib/payments/types'
+import type {
+  FirstTipRequest,
+  TipController,
+  TipTarget,
+} from '../../lib/payments/types'
 import { createSessionKeyStore } from '../../lib/stellar/v2/tab'
 import { articleId, articleRef } from '../../lib/stellar/v2/ids'
 import { bytesToHex } from '../../lib/stellar/v2/tab/bytes'
@@ -119,40 +124,42 @@ const stable = vi.hoisted(() => ({
   context: { tippable: true, reason: null, ownArticle: false },
   page: { results: [], status: 'Exhausted', loadMore: () => {} },
 }))
-vi.mock('convex/react', () => ({
-  useConvexAuth: () => stable.auth,
-  useQuery: (fn: unknown, args: unknown) => {
-    if (args === 'skip') return undefined
-    const name = getFunctionName(fn as never)
-    if (name === 'balance:session') return cachedSession
-    if (name === 'balance:acceptedRequests') return stable.accepted
-    if (name === 'balance:tipContext') return stable.context
-    return undefined
-  },
-  usePaginatedQuery: () => stable.page,
-  useMutation: (fn: unknown) => {
-    const name = getFunctionName(fn as never)
-    if (name === 'tabs:prepareTip')
-      return async (args: { amountCents: number; keyId: number }) => {
-        world.calls.prepare += 1
-        // The server prices the tip at its price now.
-        return world.server.prepare({
-          keyId: args.keyId,
-          amount: centsToBaseUnits(args.amountCents, world.priceNow),
-          writer: world.writer,
-          articleId: world.article,
-        })
+vi.mock('convex/react', async () =>
+  (await import('../write/query-answers')).withSteadyReads({
+    useConvexAuth: () => stable.auth,
+    useQuery: (fn: unknown, args: unknown) => {
+      if (args === 'skip') return undefined
+      const name = getFunctionName(fn as never)
+      if (name === 'balance:session') return cachedSession
+      if (name === 'balance:acceptedRequests') return stable.accepted
+      if (name === 'balance:tipContext') return stable.context
+      return undefined
+    },
+    usePaginatedQuery: () => stable.page,
+    useMutation: (fn: unknown) => {
+      const name = getFunctionName(fn as never)
+      if (name === 'tabs:prepareTip')
+        return async (args: { amountCents: number; keyId: number }) => {
+          world.calls.prepare += 1
+          // The server prices the tip at its price now.
+          return world.server.prepare({
+            keyId: args.keyId,
+            amount: centsToBaseUnits(args.amountCents, world.priceNow),
+            writer: world.writer,
+            articleId: world.article,
+          })
+        }
+      if (name === 'tabs:submitTip')
+        return async (args: unknown) => {
+          world.calls.submit += 1
+          return world.server.submit(args)
+        }
+      return async () => {
+        throw new Error(`not used here: ${name}`)
       }
-    if (name === 'tabs:submitTip')
-      return async (args: unknown) => {
-        world.calls.submit += 1
-        return world.server.submit(args)
-      }
-    return async () => {
-      throw new Error(`not used here: ${name}`)
-    }
-  },
-}))
+    },
+  })
+)
 
 const line: TipTarget = {
   kind: 'passage',
@@ -204,7 +211,10 @@ afterEach(async () => {
   document.body.innerHTML = ''
 })
 
-async function handFirstTip(priceNow: number): Promise<TipController> {
+async function handFirstTip(
+  priceNow: number,
+  first?: (tip: TipController) => FirstTipRequest
+): Promise<TipController> {
   world.priceNow = priceNow
   cachedSession = session()
   detach = paymentsStore.attachShell()
@@ -227,11 +237,41 @@ async function handFirstTip(priceNow: number): Promise<TipController> {
   )
   const tip = paymentsStore.get().tips.control!
   // The hand-off sends with the price of the press that started its run.
-  await act(async () => tip.tip({ pressPriceUsd: PRESSED }))
+  await act(async () =>
+    tip.tip({
+      pressPriceUsd: PRESSED,
+      ...(first ? { first: first(tip) } : {}),
+    })
+  )
   return tip
 }
 
 const phaseOf = () => paymentsStore.get().tips.control?.state
+
+/** The gift ask's request for this tip, prepared by the server now. */
+const askedFor =
+  (over: Partial<FirstTipRequest> = {}, prepare = true) =>
+  (tip: TipController): FirstTipRequest => {
+    const cents = over.amountCents ?? tip.amount!.cents
+    return {
+      requestId: 'first-tip-1',
+      articleId: ARTICLE,
+      amountCents: tip.amount!.cents,
+      highlight: line.kind === 'passage' ? line.passage : null,
+      madeAt: performance.now(),
+      ...over,
+      ...(prepare
+        ? {
+            prepared: world.server.prepare({
+              keyId: 1,
+              amount: centsToBaseUnits(cents, world.priceNow),
+              writer: world.writer,
+              articleId: world.article,
+            }) as never,
+          }
+        : {}),
+    }
+  }
 
 describe('a handed first tip, through the engine and the real signer', () => {
   it('the price three times over since the press: refused before signing, nothing submitted or moved', async () => {
@@ -249,6 +289,60 @@ describe('a handed first tip, through the engine and the real signer', () => {
       ),
       submitted: 0,
     })
+  })
+
+  it("the gift ask's prepare for this same tip: sent under its request id with no prepare of its own", async () => {
+    await handFirstTip(PRESSED * 1.05, askedFor())
+    await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
+      timeout: 5000,
+    })
+    expect({
+      prepared: world.calls.prepare,
+      submitted: world.calls.submit,
+      requestId: (phaseOf() as { requestId?: string }).requestId,
+    }).toEqual({ prepared: 0, submitted: 1, requestId: 'first-tip-1' })
+  })
+
+  it("the gift ask's prepare, with the price three times over: refused before signing, as with its own prepare", async () => {
+    await handFirstTip(PRESSED * 3, askedFor())
+    await vi.waitFor(() => expect(phaseOf()?.phase).toBe('failed'), {
+      timeout: 5000,
+    })
+    expect(world.calls).toEqual({ prepare: 0, submit: 0 })
+  })
+
+  it("a request for another amount: a new request id, and the bar's own prepare", async () => {
+    await handFirstTip(PRESSED * 1.05, askedFor({ amountCents: 1 }, true))
+    await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
+      timeout: 5000,
+    })
+    expect(world.calls).toEqual({ prepare: 1, submit: 1 })
+    expect((phaseOf() as { requestId?: string }).requestId).not.toBe(
+      'first-tip-1'
+    )
+  })
+
+  it("the gift ask's prepare, made longer ago than it lasts: a new request id, and the bar's own prepare", async () => {
+    await handFirstTip(
+      PRESSED * 1.05,
+      askedFor({ madeAt: performance.now() - FIRST_TIP_FOR_MS - 1 })
+    )
+    await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
+      timeout: 5000,
+    })
+    expect(world.calls).toEqual({ prepare: 1, submit: 1 })
+    expect((phaseOf() as { requestId?: string }).requestId).not.toBe(
+      'first-tip-1'
+    )
+  })
+
+  it('the same tip with no prepare from the ask: its request id, and the bar prepares it', async () => {
+    await handFirstTip(PRESSED * 1.05, askedFor({}, false))
+    await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
+      timeout: 5000,
+    })
+    expect(world.calls).toEqual({ prepare: 1, submit: 1 })
+    expect((phaseOf() as { requestId?: string }).requestId).toBe('first-tip-1')
   })
 
   it('a small move inside the bounds: signed, submitted and accepted', async () => {

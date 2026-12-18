@@ -131,8 +131,19 @@ export const api: unknown = reference('')
 
 const hold = () => new Promise<never>(() => {})
 
+// One client for the page, as the provider gives it: a read is never held
+// failed here, and its answers come through `useQuery`, so following a
+// query adds nothing.
+const client = {
+  query: async () => null,
+  mutation: async () => null,
+  watchQuery: () => ({
+    onUpdate: () => () => {},
+    localQueryResult: () => undefined,
+  }),
+}
 export function useConvex() {
-  return { query: async () => null, mutation: async () => null }
+  return client
 }
 
 // --- v2 tip stand-ins ---------------------------------------------------------
@@ -431,6 +442,21 @@ export function useQuery(ref: unknown, args?: unknown) {
     return tipStatus((args as { submissionId: string }).submissionId)
   }
   return params.get('tips') === '1' ? TIPS[name] : undefined
+}
+
+/** As lib/convex/useQueryState reads it: what `useQuery` answers. */
+export function useQuery_experimental({
+  query,
+  args,
+}: {
+  query: unknown
+  args: unknown
+  throwOnError?: boolean
+}) {
+  const data: unknown = useQuery(query, args)
+  return data === undefined
+    ? ({ status: 'pending' } as const)
+    : ({ status: 'success', data } as const)
 }
 
 // Signed in unless `?auth=out`; the spec signs out and in again through

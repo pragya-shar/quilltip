@@ -39,12 +39,16 @@ export function grantOverHttp(
       )
     } catch (error) {
       const data = (error as { data?: unknown }).data
-      if (data === undefined) throw error
+      // A failure with no code of its own (`functionFailed`): the
+      // deployment's answer, with no data. Any other error is no answer.
+      const failed =
+        (error as { functionFailed?: unknown }).functionFailed === true
+      if (data === undefined && !failed) throw error
       return new Response(
         JSON.stringify({
           status: 'error',
           errorMessage: (error as Error).message,
-          errorData: data,
+          ...(data === undefined ? {} : { errorData: data }),
         }),
         { status: 560, headers: { 'Content-Type': 'application/json' } }
       )

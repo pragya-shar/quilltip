@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react'
 import { paymentsStore } from '@/lib/payments/store'
 import type { TipController } from '@/hooks/read/payments'
+import type { FirstTipRequest } from '@/lib/payments/types'
 import { useFirstTip, type FirstTipState } from '@/shell/firstTipState'
 import { firstTip } from '@/shell/firstTip'
 import type { ChosenLine } from './LineEngine'
@@ -35,7 +36,11 @@ type Props = {
   priceStopped: boolean
   /** Sends through the bar's controller, as its own press does, judged at
    * the press's own price when it is known. */
-  send: (line: ChosenLine | null, pressPriceUsd?: number) => void
+  send: (
+    line: ChosenLine | null,
+    pressPriceUsd?: number,
+    first?: FirstTipRequest
+  ) => void
   onHanded: () => void
   /** The bar's phase, and whether a failure is still being checked. */
   phase: string
@@ -123,7 +128,7 @@ export default function FirstTipHandoff({
       return
     }
     if (!sendable) return
-    const { id, note, priceUsd } = newcomer
+    const { id, note, priceUsd, first } = newcomer
     // No press price: never handed, nothing signed; it ends as not sent.
     if (!priceUsd) {
       void store.then((firstTip) => firstTip.endedOff(id))
@@ -136,8 +141,9 @@ export default function FirstTipHandoff({
       performance.mark('qt:first-tip:handed')
       onHanded()
       // At the press's price: a price that moved while the account opened
-      // is refused by the signer, never signed at the new price.
-      send(passage, priceUsd)
+      // is refused by the signer, never signed at the new price. Under the
+      // gift ask's request, only if the bar's tip is that same tip.
+      send(passage, priceUsd, first)
     })
     // `send` and `setAmount` read the bar's current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps

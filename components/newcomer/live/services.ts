@@ -18,6 +18,7 @@ import { paymentsStore } from '@/lib/payments/store'
 import { sessionToken } from './storedToken'
 import { tabConfig } from '@/lib/stellar/v2/tab/config'
 import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
+import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 import { keySupport } from '../keySupport'
 import { RENEW_AHEAD_MS } from '../renewAhead'
 import { scopeOnThisNetwork, type ServerKeyScope } from './keyScope'
@@ -85,6 +86,27 @@ const deps = (): Promise<LiveDeps> =>
   joined ? Promise.resolve(joined) : joining
 
 /** A server refusal's code (`ConvexError` `data.code`), or null. */
+/**
+ * The first tip's prepare in a grant's answer, when it has the shape
+ * `tabs.prepareTip` answers with; null otherwise. The signer checks its
+ * contents as it checks any prepare.
+ */
+function preparedOf(granted: unknown): PreparedTabTip | null {
+  const p = (granted as { prepared?: unknown } | null)?.prepared as
+    | Partial<PreparedTabTip>
+    | undefined
+  return p &&
+    typeof p.prepareId === 'string' &&
+    typeof p.keyId === 'number' &&
+    typeof p.seq === 'number' &&
+    typeof p.amount === 'string' &&
+    typeof p.receipt === 'object' &&
+    p.receipt !== null &&
+    Array.isArray(p.leafHashes)
+    ? (p as PreparedTabTip)
+    : null
+}
+
 function codeOf(error: unknown): string | null {
   const data = (error as { data?: unknown } | null)?.data
   const code = (data as { code?: unknown } | null)?.code
@@ -180,6 +202,11 @@ export function liveServices(): NewcomerServices {
   // ask for the same key sends through it again (the server answers the
   // same grant), never a second key.
   let grant: { key: string; maxTime: number; setup: KeySetup } | null = null
+  /**
+   * The server refused a gift ask for its first tip's fields (one from
+   * before them): later asks from this page go without them.
+   */
+  let tipFieldsRefused = false
   /** The address the last key step read, for its run's first ask. */
   let keyStepScope: { signal: AbortSignal; scope: SessionKeyScope } | null =
     null
@@ -896,6 +923,7 @@ export function liveServices(): NewcomerServices {
       sent: leaving,
       signal,
       reader: runReader,
+      tip,
     }): Promise<GiftResult> {
       // The reader and the session's token are taken now, at the ask's
       // start: the request leaves only for that reader, still signed in,
@@ -958,17 +986,58 @@ export function liveServices(): NewcomerServices {
           }
           // The request leaves now: from here the grant may land.
           leaving?.()
-          await convexHttp(
-            convex.url,
-            'action',
-            api.practice.grantFirst,
-            { devicePublicKey, extractable },
-            bearer
-          )
+          // The tip's fields alone, as the server takes them.
+          const fields =
+            tip && !tipFieldsRefused
+              ? {
+                  requestId: tip.requestId,
+                  articleId: tip.articleId,
+                  amountCents: tip.amountCents,
+                  highlight: tip.highlight,
+                }
+              : null
+          const grantFirst = (withTip: boolean) =>
+            convexHttp(
+              convex.url,
+              'action',
+              api.practice.grantFirst,
+              {
+                devicePublicKey,
+                extractable,
+                ...(withTip && fields ? { tip: fields } : {}),
+              },
+              bearer
+            )
+          let granted: unknown
+          try {
+            granted = await grantFirst(true)
+          } catch (error) {
+            // A server from before the first tip's fields refuses the
+            // whole ask for its arguments: a failure with no code (its
+            // text may be hidden). Asked once more at once without them;
+            // once that is answered, this page never sends them again.
+            // The same key's grant is one grant, so this adds none.
+            if (
+              !fields ||
+              codeOf(error) !== null ||
+              (error as { functionFailed?: unknown }).functionFailed !== true ||
+              !mine()
+            ) {
+              throw error
+            }
+            try {
+              granted = await grantFirst(false)
+            } catch (again) {
+              if (codeOf(again) !== null) tipFieldsRefused = true
+              throw again
+            }
+            tipFieldsRefused = true
+          }
           // Granted: the setup ends when the key is bound here.
           setup?.leave()
           done()
-          return { ok: true }
+          const prepared = fields ? preparedOf(granted) : null
+          return prepared ? { ok: true, prepared } : { ok: true }
         } catch (error) {
           const code = codeOf(error)
           if (code && WAITING.has(code)) {

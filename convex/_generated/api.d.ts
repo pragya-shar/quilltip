@@ -77,6 +77,7 @@ import type * as lib_chain_nftEventHandlers from "../lib/chain/nftEventHandlers.
 import type * as lib_chain_nftEvents from "../lib/chain/nftEvents.js";
 import type * as lib_chain_nftSchema from "../lib/chain/nftSchema.js";
 import type * as lib_chain_nftStore from "../lib/chain/nftStore.js";
+import type * as lib_chain_ownEvents from "../lib/chain/ownEvents.js";
 import type * as lib_chain_payoutWallet from "../lib/chain/payoutWallet.js";
 import type * as lib_chain_practiceMatch from "../lib/chain/practiceMatch.js";
 import type * as lib_chain_rpc from "../lib/chain/rpc.js";
@@ -90,6 +91,7 @@ import type * as lib_chain_tabEventHandlers from "../lib/chain/tabEventHandlers.
 import type * as lib_chain_tabLedger from "../lib/chain/tabLedger.js";
 import type * as lib_chain_tabOutside from "../lib/chain/tabOutside.js";
 import type * as lib_chain_tabReadiness from "../lib/chain/tabReadiness.js";
+import type * as lib_chain_tipArgs from "../lib/chain/tipArgs.js";
 import type * as lib_chain_tipPlan from "../lib/chain/tipPlan.js";
 import type * as lib_chain_tipPrepare from "../lib/chain/tipPrepare.js";
 import type * as lib_chain_tipRequestState from "../lib/chain/tipRequestState.js";
@@ -296,6 +298,7 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/nftEvents": typeof lib_chain_nftEvents;
   "lib/chain/nftSchema": typeof lib_chain_nftSchema;
   "lib/chain/nftStore": typeof lib_chain_nftStore;
+  "lib/chain/ownEvents": typeof lib_chain_ownEvents;
   "lib/chain/payoutWallet": typeof lib_chain_payoutWallet;
   "lib/chain/practiceMatch": typeof lib_chain_practiceMatch;
   "lib/chain/rpc": typeof lib_chain_rpc;
@@ -309,6 +312,7 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/tabLedger": typeof lib_chain_tabLedger;
   "lib/chain/tabOutside": typeof lib_chain_tabOutside;
   "lib/chain/tabReadiness": typeof lib_chain_tabReadiness;
+  "lib/chain/tipArgs": typeof lib_chain_tipArgs;
   "lib/chain/tipPlan": typeof lib_chain_tipPlan;
   "lib/chain/tipPrepare": typeof lib_chain_tipPrepare;
   "lib/chain/tipRequestState": typeof lib_chain_tipRequestState;

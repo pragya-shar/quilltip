@@ -16,10 +16,11 @@
  * a test can stand in for each at this seam.
  */
 import { useEffect, useMemo, useState } from 'react'
-import { useQuery, type ConvexReactClient } from 'convex/react'
+import type { ConvexReactClient } from 'convex/react'
 import { TransactionBuilder, rpc, type Transaction } from '@stellar/stellar-sdk'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { bytesToHex } from '@/lib/stellar/bytes'
 import { v2Config, type V2ClientConfig } from '@/lib/stellar/v2/config'
 import { buildCall, pollTransaction } from '@/lib/stellar/v2/tx'
@@ -425,9 +426,15 @@ function useLiveReading(
   deps: LiveDeps,
   convex: ConvexReactClient
 ): Reading | undefined {
-  const session = useQuery(api.balance.session, {})
-  const tab = useQuery(api.tabs.getMyTab, {})
-  const passkey = useQuery(api.sponsorStore.passkeyTipAvailable, {})
+  const session = useSteadyQuery(api.balance.session, {}, { lasting: 'throw' })
+  const tab = useSteadyQuery(api.tabs.getMyTab, {}, { lasting: 'throw' })
+  // Whether the sponsor can pay for a first tip changes; a kept answer must
+  // not stand once every ask has failed.
+  const passkey = useSteadyQuery(
+    api.sponsorStore.passkeyTipAvailable,
+    {},
+    { lasting: 'throw' }
+  )
   const address = session?.wallet?.address ?? null
   const ledger = session?.ledger ?? null
   const serverKeys = tab === undefined ? undefined : (tab?.keys ?? [])
@@ -708,8 +715,12 @@ export function createLiveServices(
   return {
     signer: 'wallet',
     useReading: () => useLiveReading(deps, convex),
+    // Not yet (null) until the index applies the deposit: once every ask
+    // has failed, the sheet says so rather than "still checking" for ever.
     useDepositReceipt: (txHash) =>
-      useQuery(api.balance.depositReceipt, txHash ? { txHash } : 'skip'),
+      useSteadyQuery(api.balance.depositReceipt, txHash ? { txHash } : 'skip', {
+        lasting: 'throw',
+      }),
     facts: (address) => deps.facts(address, deps.config()),
     async wallets() {
       const options = await wallet.listWallets()

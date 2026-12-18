@@ -8,10 +8,11 @@
  */
 import { useMemo } from 'react'
 import { useRouter } from 'next/navigation'
-import { useMutation, useQuery } from 'convex/react'
+import { useMutation } from 'convex/react'
 import { rpc } from '@stellar/stellar-sdk'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { useAuth } from '@/components/providers/AuthContext'
 import { useWallet } from '@/components/providers/WalletProvider'
 import { liveKeyGuards } from '@/lib/tab-ui/liveKeyGuards'
@@ -117,11 +118,28 @@ export function useLiveTabServices(): TabServices {
   return useMemo<TabServices>(
     () => ({
       config: liveTabConfig,
-      useMyTab: () => useQuery(api.tabs.getMyTab, {}),
-      useMyTabTips: () => useQuery(api.tabActivity.getMyTabTips, {}),
-      useMyTabEarnings: () => useQuery(api.tabActivity.getMyTabEarnings, {}),
-      useChainConfig: () => useQuery(api.chain.config.getChainConfig, {}),
-      useTabSettlement: () => useQuery(api.tabActivity.getTabSettlement, {}),
+      useMyTab: () =>
+        useSteadyQuery(api.tabs.getMyTab, {}, { lasting: 'throw' }),
+      useMyTabTips: () =>
+        useSteadyQuery(api.tabActivity.getMyTabTips, {}, { lasting: 'throw' }),
+      useMyTabEarnings: () =>
+        useSteadyQuery(
+          api.tabActivity.getMyTabEarnings,
+          {},
+          { lasting: 'throw' }
+        ),
+      useChainConfig: () =>
+        useSteadyQuery(
+          api.chain.config.getChainConfig,
+          {},
+          { lasting: 'throw' }
+        ),
+      useTabSettlement: () =>
+        useSteadyQuery(
+          api.tabActivity.getTabSettlement,
+          {},
+          { lasting: 'throw' }
+        ),
       useWalletAccess: useLiveWalletAccess,
 
       prepareOpen: (args) => prepareOpen(args),

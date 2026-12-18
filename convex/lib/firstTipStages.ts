@@ -26,6 +26,7 @@ export type FirstTipStage =
   | `grant_${SendStage}`
   | 'grant_recorded'
   | 'grant_indexed'
+  | 'grant_tip_prepared'
 
 export function noteStage(stage: FirstTipStage, fresh?: boolean): void {
   console.log(
