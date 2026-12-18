@@ -622,6 +622,44 @@ describe('the grant, when its answer is late', () => {
     expect(reservation.notSent).toBe(0)
   })
 
+  it("sends the first tip's request with the grant, and returns the server's prepare only when it has a prepare's shape", async () => {
+    const m = await load()
+    const made = {
+      prepareId: 'p1',
+      keyId: 0,
+      seq: 1,
+      amount: '100',
+      receipt: { seq: 1 },
+      leafHashes: [],
+    }
+    let answer: unknown = { txHash: 'h', ready: true, prepared: made }
+    const c = convexWith({ grantFirst: async () => answer })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const tip = {
+      requestId: 'first-tip-1',
+      articleId: 'a1',
+      amountCents: 100,
+      highlight: null,
+    }
+    const live = m.liveServices()
+    expect(
+      await live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
+    ).toEqual({ ok: true, prepared: made })
+    expect(c.convex.action.mock.calls[0]).toContainEqual(
+      expect.objectContaining({ devicePublicKey: KEY, tip })
+    )
+    // No prepare, or one that is not a prepare: the grant alone.
+    for (const next of [
+      { txHash: 'h', ready: false },
+      { txHash: 'h', ready: true, prepared: { prepareId: 1 } },
+    ]) {
+      answer = next
+      expect(
+        await live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
+      ).toEqual({ ok: true })
+    }
+  })
+
   it('waiting for the index is waiting, not a refusal', async () => {
     const m = await load()
     const c = convexWith({

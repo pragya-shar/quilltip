@@ -1,5 +1,6 @@
 import type { SignInIntent } from '@/lib/auth/intent'
 import { isMoved } from '@/lib/auth/moved'
+import type { FirstTipRequest } from '@/lib/payments/types'
 import {
   SLOW_AFTER_MS,
   firstTip,
@@ -577,7 +578,7 @@ export function createFlow(deps: Deps) {
       },
     })
   }
-  const barReady = (priceUsd: number) => {
+  const barReady = (priceUsd: number, first?: FirstTipRequest) => {
     stopTimer?.()
     stopLimit?.()
     barWaiting = false
@@ -597,6 +598,7 @@ export function createFlow(deps: Deps) {
       // pressed: never whoever this page's session is by then.
       account: accountUser,
       priceUsd,
+      ...(first ? { first } : {}),
       about: {
         amount: intent.amount.short ?? intent.amount.display,
         writer: intent.writer,
@@ -1106,11 +1108,21 @@ export function createFlow(deps: Deps) {
       // again with the same key (the server answers the same grant).
       // What the server last said of the account (`notOpen`) is kept over
       // an ask that had no answer.
+      // The first tip's request, the same for every ask of this run: the
+      // server prepares it once the grant is sent and indexed, and the bar
+      // sends under it only if its tip is this same tip.
+      const firstRequest: FirstTipRequest = {
+        requestId: crypto.randomUUID(),
+        articleId: intent!.articleId,
+        amountCents: intent!.amount.cents,
+        highlight: intent!.passage ?? null,
+      }
       const askGift = (): Promise<GiftResult> => {
         const asked = services
           .grantGift({
             devicePublicKey: key.publicKey,
             extractable: key.extractable,
+            tip: firstRequest,
             signal: ended.signal,
             reader: runReader,
             // Its request left: a reload, or a second tab, from now knows
@@ -1227,7 +1239,11 @@ export function createFlow(deps: Deps) {
         }
         if (id !== runId) return over()
         if (!priceUsd) barUnpriced()
-        else barReady(priceUsd)
+        else
+          barReady(priceUsd, {
+            ...firstRequest,
+            ...(gift.prepared ? { prepared: gift.prepared } : {}),
+          })
         over()
         return
       }

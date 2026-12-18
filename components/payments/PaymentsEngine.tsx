@@ -45,6 +45,8 @@ import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import { bindingHolds, pairOf, paymentsStore } from '@/lib/payments/store'
 import { bindSignOutStop } from '@/lib/payments/signOutStop'
 import { targetKey } from '@/lib/payments/target'
+import { firstPrepares, sameFirstTip } from '@/lib/payments/firstTipRequest'
+import type { FirstTipRequest } from '@/lib/payments/types'
 import { tipAmount } from '@/lib/payments/money'
 import {
   buildTokenContractId,
@@ -159,6 +161,8 @@ const kept: {
       | ((jobs: { key: string; jobs: Record<string, JobStatus> }) => void)
       | null
   }
+  /** First tips' prepares from their gift asks, each for one prepare. */
+  firstPrepared: ReturnType<typeof firstPrepares>
 } = {
   queue: null,
   jobs: { key: '', jobs: {} },
@@ -174,6 +178,7 @@ const kept: {
     mutations: null,
     onJobs: null,
   },
+  firstPrepared: firstPrepares(),
 }
 
 /** A pair's control phases: its own, else what a remount kept for it. */
@@ -205,6 +210,7 @@ export function forgetEngineMemory(): void {
     firstAsked: new Map(),
     dueSince: new Map(),
   }
+  kept.firstPrepared = firstPrepares()
 }
 
 let sharedOutbox: ReturnType<typeof createOutbox> | null = null
@@ -563,13 +569,18 @@ export function PaymentsEngine() {
       mayStart: () => paymentsStore.bound(pair),
       outbox,
       convex: {
-        prepareTip: (args) =>
-          kept.live
+        // A first tip's own prepare, made by its gift ask, once; every
+        // other prepare asks the server.
+        prepareTip: (args) => {
+          const made = kept.firstPrepared.take(args)
+          if (made) return Promise.resolve(made)
+          return kept.live
             .mutations!.prepareTip({
               ...args,
               articleId: args.articleId as Id<'articles'>,
             })
-            .then((p) => ({ ...p, prepareId: p.prepareId as string })),
+            .then((p) => ({ ...p, prepareId: p.prepareId as string }))
+        },
         submitTip: (args) =>
           kept.live
             .mutations!.submitTip({
@@ -1374,7 +1385,10 @@ export function PaymentsEngine() {
           ...all,
           [id]: { phase, chosen: all[id]?.chosen ?? null },
         }))
-      const tip = async (options?: { pressPriceUsd?: number }) => {
+      const tip = async (options?: {
+        pressPriceUsd?: number
+        first?: FirstTipRequest
+      }) => {
         // The engine's own check, whoever holds this controller.
         if (!paymentsStore.bound(pair)) return
         paymentsStore.clearMissed(id)
@@ -1394,7 +1408,13 @@ export function PaymentsEngine() {
           }
           return
         }
-        const requestId = crypto.randomUUID()
+        // A first tip sends under its gift ask's request id, with that
+        // ask's prepare, only if it is that same tip.
+        const first =
+          options?.first && sameFirstTip(options.first, reg.target, cents)
+            ? options.first
+            : null
+        const requestId = first?.requestId ?? crypto.randomUUID()
         // Decided and recorded synchronously: a second tap is ignored.
         const decision = tapOnce(
           phases.current,
@@ -1404,6 +1424,8 @@ export function PaymentsEngine() {
           requestId
         )
         setPhase(decision.phase)
+        if (decision.send && first?.prepared)
+          kept.firstPrepared.offer(requestId, first.prepared)
         if (decision.send)
           sendRef.current(
             reg.target,
