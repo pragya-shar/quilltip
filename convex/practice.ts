@@ -93,6 +93,7 @@ import {
   probeFee,
   sendAsSource,
   sendsOn,
+  stoppable,
   type SendHooks,
 } from './lib/sponsor/run'
 
@@ -230,6 +231,15 @@ async function requireUser(ctx: ActionCtx): Promise<Id<'users'>> {
   if (!userId)
     throw new ConvexError({ code: 'NOT_SIGNED_IN', message: 'Sign in first.' })
   return userId
+}
+
+/** The configured network's passphrase, or null with no chain configured. */
+function chainPassphrase(): string | null {
+  try {
+    return readChainEnv().passphrase
+  } catch {
+    return null
+  }
 }
 
 /** `timeoutMs` bounds each request; without it a request has no bound. */
@@ -664,6 +674,10 @@ type GrantArgs =
       devicePublicKey: string
       /** The caller's session: `reserve` checks the passkey made it. */
       sessionId: Id<'authSessions'> | null
+      /** True for a new account's first ask, once per account
+       * (`practiceStore.markFirstAsk`): its gift's reads start beside the
+       * reservation (`earlyTreasuryReads`). */
+      firstAsk?: Promise<boolean>
     }
   | {
       kind: 'gift'
@@ -753,7 +767,7 @@ async function grant(
   g: GrantArgs
 ): Promise<GrantResult> {
   const state: SendState = { signed: false }
-  const first: { deploy?: FirstDeploy } = {}
+  const first: { deploy?: FirstDeploy; reads?: EarlyReads } = {}
   try {
     try {
       return await grantSteps(ctx, userId, g, state, first)
@@ -773,9 +787,55 @@ async function grant(
   } catch (error) {
     throw await report(ctx, error, state.signed)
   } finally {
-    // Any answer, a refusal's too, ends the first deploy's part here.
+    // Any answer, a refusal's too, ends the first deploy's part here, and
+    // stops the gift's early reads (none starts after this).
+    first.reads?.stop.abort()
     await endFirstDeploy(first.deploy)
   }
+}
+
+/** The treasury reads a reserved grant's send needs (`sendGrant`). */
+type TreasuryReads = {
+  latest: ReturnType<rpc.Server['getLatestLedger']>
+  entry: ReturnType<rpc.Server['getAccountEntry']>
+  source: ReturnType<rpc.Server['getAccount']>
+}
+
+/** A first ask's treasury reads, asked beside its reservation, and what
+ * stops them. Null reads: none were asked (not the account's first ask). */
+type EarlyReads = {
+  stop: AbortController
+  reads: Promise<TreasuryReads | null>
+}
+
+/**
+ * The gift's three reads of the treasury (its entry, its account and the
+ * latest ledger), asked as soon as this ask is known to be the account's
+ * first (`firstAsk`), beside the reservation. Reads only: nothing is
+ * claimed, signed or counted. The ask's answer stops them, and none starts
+ * after that (`grant`). `sendGrant` reads again any that failed.
+ */
+function earlyTreasuryReads(
+  cfg: Config,
+  firstAsk: Promise<boolean>
+): EarlyReads {
+  const stop = new AbortController()
+  const reads = firstAsk.then((yes): TreasuryReads | null => {
+    if (!yes || stop.signal.aborted) return null
+    const server = stoppable(
+      rpcServer(readChainEnv().rpcUrl, ASK_RPC_TIMEOUT_MS),
+      stop.signal
+    )
+    const r: TreasuryReads = {
+      latest: server.getLatestLedger(),
+      entry: server.getAccountEntry(cfg.treasuryPublicKey),
+      source: server.getAccount(cfg.treasuryPublicKey),
+    }
+    for (const p of [r.latest, r.entry, r.source]) p.catch(() => {})
+    return r
+  })
+  reads.catch(() => {})
+  return { stop, reads }
 }
 
 /**
@@ -880,7 +940,7 @@ async function grantSteps(
   userId: Id<'users'>,
   g: GrantArgs,
   state: SendState,
-  first: { deploy?: FirstDeploy }
+  first: { deploy?: FirstDeploy; reads?: EarlyReads }
 ): Promise<GrantResult> {
   const cfg = practiceConfig()
   // The first grant registers a key that spends on the Tab: never while
@@ -911,6 +971,11 @@ async function grantSteps(
   // gift is ready to sign.
   if (g.kind === 'session' && !first.deploy) {
     first.deploy = startFirstDeploy(ctx, userId, g.sessionId)
+  }
+  // A new account's first ask, once per account: its gift's reads start
+  // now too (the exception in the rule at the reservation below).
+  if (g.kind === 'session' && g.firstAsk && !first.reads) {
+    first.reads = earlyTreasuryReads(cfg, g.firstAsk)
   }
   // The same browser asking again gets that grant, or "still pending";
   // another device key for the first grant is refused by `reserve`. The
@@ -962,8 +1027,13 @@ async function grantSteps(
     priceUsd = price.priceUsd
   }
   const chain = readChainEnv()
-  // Every limit before any network read. The grant's tokens are the cents
-  // plus the margin at this price, reusing the tokens already there.
+  // Every limit before any network read, except the reads of a new
+  // account's first ask, at most once per account: its gift's three reads
+  // of the treasury (`earlyTreasuryReads`, only for an ask
+  // `practiceStore.markFirstAsk` marked first) run beside this reservation.
+  // They claim, sign and count nothing, and a refusal stops them. The
+  // grant's tokens are the cents plus the margin at this price, reusing the
+  // tokens already there.
   const reserved = await ctx.runMutation(internal.practiceStore.reserve, {
     userId,
     kind: g.kind,
@@ -1064,15 +1134,22 @@ async function grantSteps(
     // already sent.
     let sent: GrantResult
     try {
-      sent = await sendGrant(ctx, cfg, reservation, state, {
-        claim: {
-          deployBy: waitEnd,
-          claimBy: waitEnd,
-          rpcTimeoutMs: ASK_RPC_TIMEOUT_MS,
-          keepOpen: true,
-          ...(first.deploy ? { deploySigned: first.deploy.signed } : {}),
+      sent = await sendGrant(
+        ctx,
+        cfg,
+        reservation,
+        state,
+        {
+          claim: {
+            deployBy: waitEnd,
+            claimBy: waitEnd,
+            rpcTimeoutMs: ASK_RPC_TIMEOUT_MS,
+            keepOpen: true,
+            ...(first.deploy ? { deploySigned: first.deploy.signed } : {}),
+          },
         },
-      })
+        first.reads?.reads
+      )
     } catch (error) {
       await endFirstDeploy(first.deploy)
       if (await waitAfterUnsent(ctx, grantId, state, error)) {
@@ -1101,7 +1178,7 @@ async function grantSteps(
     }
     return sent
   }
-  return sendGrant(ctx, cfg, reservation, state)
+  return sendGrant(ctx, cfg, reservation, state, undefined, first.reads?.reads)
 }
 
 /**
@@ -1342,7 +1419,8 @@ async function sendGrant(
   cfg: Config,
   r: Reservation,
   state: SendState,
-  opts?: SendOptions
+  opts?: SendOptions,
+  early?: Promise<TreasuryReads | null>
 ): Promise<GrantResult> {
   const { grantId, reader, raiseKeyId, newKey, amount } = r
   const device = r.devicePublicKey ?? undefined
@@ -1432,11 +1510,24 @@ async function sendGrant(
     // The network reads the checks below need, all asked for now, and the
     // backend's own checks beside them. The refusals keep their order: the
     // alerts and the session first, then readiness, then the balance floor.
-    const latest = newKey ? server.getLatestLedger() : null
-    const entry = server.getAccountEntry(cfg.treasuryPublicKey)
-    const source = server.getAccount(cfg.treasuryPublicKey)
     const grantable = requireGrantable(ctx, grantId)
     const readiness = requireReady(ctx, cfg)
+    // A first ask's reads, asked beside its reservation
+    // (`earlyTreasuryReads`), stand in for these; one that failed is asked
+    // again here. Its sequence number is used only where it is read again
+    // before signing (`opts`: `beforeSign`, then `rebuild`).
+    const pre = early ? await early.catch(() => null) : null
+    const or = <T>(asked: Promise<T> | undefined, read: () => Promise<T>) =>
+      asked ? asked.catch(() => read()) : read()
+    const latest = newKey
+      ? or(pre?.latest, () => server.getLatestLedger())
+      : null
+    const entry = or(pre?.entry, () =>
+      server.getAccountEntry(cfg.treasuryPublicKey)
+    )
+    const source = or(opts ? pre?.source : undefined, () =>
+      server.getAccount(cfg.treasuryPublicKey)
+    )
     for (const p of [latest, entry, source, grantable, readiness]) {
       p?.catch(() => {})
     }
@@ -1863,13 +1954,42 @@ function tabRefusal(error: unknown): number | null {
 export const grantFirst = action({
   args: { devicePublicKey: v.string(), extractable: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<GrantResult> => {
-    const userId = await requireUser(ctx)
+    noteStage('grant_entered')
+    // The caller, its session and the first-ask mark, asked at once. The
+    // mark is asked only with a key the checks below pass, so an ask they
+    // refuse never takes it; a signed-out caller is never marked.
+    const passphrase = chainPassphrase()
+    const mark =
+      passphrase !== null &&
+      args.extractable === false &&
+      validDeviceKey(args.devicePublicKey)
+        ? ctx.runMutation(internal.practiceStore.markFirstAsk, {
+            passphrase,
+            now: Date.now(),
+          })
+        : null
+    mark?.catch(() => {})
+    const [userId, sessionId] = await Promise.all([
+      requireUser(ctx).then((user) => {
+        noteStage('grant_user_known')
+        return user
+      }),
+      getAuthSessionId(ctx),
+    ])
     requireProtectedKey(args.extractable)
+    noteStage('grant_key_checked')
     noteStage('grant_asked')
     return grant(ctx, userId, {
       kind: 'session',
       devicePublicKey: args.devicePublicKey,
-      sessionId: await getAuthSessionId(ctx),
+      sessionId,
+      // A mark that failed only means no early reads.
+      firstAsk: mark
+        ? mark.then(
+            (m) => m === 'first',
+            () => false
+          )
+        : Promise.resolve(false),
     })
   },
 })
