@@ -118,6 +118,7 @@ import type * as lib_lifetimeTotalsFields from "../lib/lifetimeTotalsFields.js";
 import type * as lib_liveSession from "../lib/liveSession.js";
 import type * as lib_moneyViews from "../lib/moneyViews.js";
 import type * as lib_networkGuard from "../lib/networkGuard.js";
+import type * as lib_nodeProcess from "../lib/nodeProcess.js";
 import type * as lib_passkey_account from "../lib/passkey/account.js";
 import type * as lib_passkey_accountOf from "../lib/passkey/accountOf.js";
 import type * as lib_passkey_callerGate from "../lib/passkey/callerGate.js";
@@ -336,6 +337,7 @@ declare const fullApi: ApiFromModules<{
   "lib/liveSession": typeof lib_liveSession;
   "lib/moneyViews": typeof lib_moneyViews;
   "lib/networkGuard": typeof lib_networkGuard;
+  "lib/nodeProcess": typeof lib_nodeProcess;
   "lib/passkey/account": typeof lib_passkey_account;
   "lib/passkey/accountOf": typeof lib_passkey_accountOf;
   "lib/passkey/callerGate": typeof lib_passkey_callerGate;

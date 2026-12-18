@@ -29,6 +29,7 @@ import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import { sponsorAccountDeploy, type AskBounds } from './sponsor'
 import { noteStage } from './lib/firstTipStages'
+import { freshProcess } from './lib/nodeProcess'
 import {
   constructorArgsHash,
   newAccountSalt,
@@ -195,7 +196,9 @@ export const deploy = internalAction({
     contractId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const fresh = freshProcess()
     await deployAccount(ctx, args.rowId, {
+      fresh,
       firstOnly: args.firstOnly,
       ...(args.takeover !== undefined
         ? { takeover: { attempt: args.takeover, contractId: args.contractId } }
@@ -268,6 +271,8 @@ export async function deployAccount(
     firstOnly?: boolean
     takeover?: { attempt: number; contractId?: string }
     ask?: AskBounds
+    /** A scheduled run: whether it is its process's first call. */
+    fresh?: boolean
   } = {}
 ): Promise<void> {
   // The request ended before this run began: the scheduled run claims it.
@@ -295,7 +300,7 @@ export async function deployAccount(
     if (opts.firstOnly) noteStage('deploy_claim_lost')
     return
   }
-  noteStage('deploy_start')
+  noteStage('deploy_start', opts.fresh)
   let outcome: DeployOutcome
   let code: AccountCode | null = null
   try {
