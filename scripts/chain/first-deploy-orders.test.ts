@@ -60,7 +60,7 @@ const net = vi.hoisted(() => ({
   /** A scheduled deploy run the platform loses before its claim. */
   lose: null as null | ((args: { firstOnly?: boolean }) => boolean),
   lost: 0,
-  /** How long each backend call of a first grant's ask takes (ms), by
+  /** How long each backend call of a first grant's runs takes (ms), by
    * function name: the hosted backend's latency, which the test backend
    * does not have. */
   fnDelay: null as
@@ -112,32 +112,35 @@ vi.mock('../../convex/passkeyDeploy', async (o) => {
 vi.mock('../../convex/practice', async (o) => {
   const m = (await o()) as Record<string, Loose>
   const { getFunctionName } = await import('convex/server')
-  const grantFirst = m.grantFirst._handler
-  m.grantFirst._handler = (ctx: Loose, args: unknown) => {
-    if (!net.fnDelay) return grantFirst(ctx, args)
-    const slow =
-      (
-        kind: 'query' | 'mutation',
-        call: (ref: Loose, a?: unknown) => Promise<unknown>
-      ) =>
-      async (ref: Loose, a?: unknown) => {
-        const name = getFunctionName(ref)
-        // The call runs at once; its answer comes this much later.
-        const d = net.fnDelay?.(name, kind) ?? 0
-        const asked = Date.now()
-        const got = await call(ref, a)
-        if (d) await new Promise((r) => setTimeout(r, d))
-        net.fnDone.push({ name, asked, at: Date.now() })
-        return got
-      }
-    return grantFirst(
-      {
-        ...ctx,
-        runQuery: slow('query', (r, a) => ctx.runQuery(r, a)),
-        runMutation: slow('mutation', (r, a) => ctx.runMutation(r, a)),
-      },
-      args
-    )
+  // Both runs that send a first gift: the ask, and its scheduled check.
+  for (const name of ['grantFirst', 'sendWhenDeployed']) {
+    const handler = m[name]._handler
+    m[name]._handler = (ctx: Loose, args: unknown) => {
+      if (!net.fnDelay) return handler(ctx, args)
+      const slow =
+        (
+          kind: 'query' | 'mutation',
+          call: (ref: Loose, a?: unknown) => Promise<unknown>
+        ) =>
+        async (ref: Loose, a?: unknown) => {
+          const name = getFunctionName(ref)
+          // The call runs at once; its answer comes this much later.
+          const d = net.fnDelay?.(name, kind) ?? 0
+          const asked = Date.now()
+          const got = await call(ref, a)
+          if (d) await new Promise((r) => setTimeout(r, d))
+          net.fnDone.push({ name, asked, at: Date.now() })
+          return got
+        }
+      return handler(
+        {
+          ...ctx,
+          runQuery: slow('query', (r, a) => ctx.runQuery(r, a)),
+          runMutation: slow('mutation', (r, a) => ctx.runMutation(r, a)),
+        },
+        args
+      )
+    }
   }
   return { ...m }
 })
@@ -2112,7 +2115,7 @@ describe(
 )
 
 describe(
-  "the gift's checks, its simulation and its claim, side by side",
+  "the gift's checks and its simulation side by side, then its claim",
   { timeout: 120_000 },
   () => {
     const store = (name: string) =>
@@ -2137,38 +2140,39 @@ describe(
       return w.answers[0]
     }
 
-    it('the claim is asked at the start of the send, and the simulation as its reads end, neither after the checks', async () => {
+    it('the simulation is asked as its reads end, not after the checks; the claim only after both', async () => {
       const w = await world()
       latencies(w, 'sponsorStore:readiness')
       void w.ask()
       expect(await ended(w)).toMatch(/^ALLOWED/)
       const start = stageAt('grant_send_start')!
-      about(store('claimToSign')[0]!.asked, start)
       about(store('alertState')[0]!.asked, start)
       about(store('grantSessionLive')[0]!.asked, start)
       about(node(w, 'simulate_grant_session')[0]!.at, stageAt('grant_read')!)
       expect(stageAt('grant_simulated')!).toBeLessThan(
         stageAt('grant_checked')!
       )
-      // Readiness is the last to answer. Then, before the signature, only
-      // the sequence number and the claim, which is over a second old.
+      // Readiness is the last to answer; the claim is asked right then.
       about(stageAt('grant_checked')! - start, 900)
+      about(store('claimToSign')[0]!.asked, stageAt('grant_checked')!)
       expect(net.grantSends).toHaveLength(1)
     })
 
-    it('with nothing slow, the send asks for the claim once or, after a wait for the deploy, twice, and signs one read after the last answer', async () => {
+    it('with nothing slow, the gift is signed one claim, one read and the record of its hash after its last check', async () => {
       const w = await world()
       latencies(w)
       void w.ask()
       expect(await ended(w)).toMatch(/^ALLOWED/)
       const last = Math.max(
         stageAt('grant_checked')!,
-        stageAt('grant_simulated')!,
-        stageAt('grant_claimed')!
+        stageAt('grant_simulated')!
       )
-      // One account read (70 ms) and the record of the hash (60 ms).
-      about(stageAt('grant_signed')! - last, 130)
+      about(store('claimToSign')[0]!.asked, last)
+      // A second claim only after a wait for the deploy. Then one account
+      // read (70 ms) and the record of the hash (60 ms).
       expect(store('claimToSign').length).toBeLessThanOrEqual(2)
+      about(stageAt('grant_claimed')!, store('claimToSign').at(-1)!.at)
+      about(stageAt('grant_signed')! - stageAt('grant_claimed')!, 130)
     })
 
     it.each([
@@ -2200,6 +2204,10 @@ describe(
           store('claimToSign').at(-1)!.at,
         ]
         expect(record.asked).toBeGreaterThanOrEqual(Math.max(...answered))
+        for (const { asked } of store('claimToSign'))
+          expect(asked).toBeGreaterThanOrEqual(
+            Math.max(stageAt('grant_checked')!, stageAt('grant_simulated')!)
+          )
         expect(net.grantSends).toHaveLength(1)
         expect(net.grantSends[0]!.at).toBeGreaterThanOrEqual(record.at)
         // The row the send left: the hash, its time bound and the key's end
@@ -2211,29 +2219,127 @@ describe(
       }
     )
 
-    it('a claim over a second old is taken again right before the signature: an alert opened since then stops the gift', async () => {
-      const w = await world()
-      // The checks read the alerts before one opens, and their answer comes
-      // 1.6 s after the start.
-      net.fnDelay = (name) => (name === 'practiceStore:alertState' ? 1600 : 0)
-      void w.ask()
-      for (let i = 0; i < 400 && !stageNames().includes('grant_claimed'); i++)
+    /** Until the run that will send the gift has started its send. */
+    const sendStarted = async (
+      w: Awaited<ReturnType<typeof world>>,
+      path: 'the ask' | 'the scheduled check'
+    ) => {
+      if (path === 'the scheduled check') {
+        // No wait for the deploy in the ask, nor in the first check: the
+        // ask answers "wait", and a later check sends the gift.
+        vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '0')
+        void w.ask()
+        expect(await ended(w)).toMatch(/^PRACTICE_PENDING/)
+        // The deploy starts once the short checks are over: it ends within
+        // the 15 s before the next one.
+        await run(12_500, 500)
+        w.scheduled()
+        await run(11_000, 250)
+        expect((await w.account()).stage).toBe('deployed')
+        expect(stageAt('grant_send_start')).toBeUndefined()
+        net.stages = []
+        net.fnDone = []
+      } else void w.ask()
+      for (let i = 0; i < 4000 && !stageAt('grant_send_start'); i++)
         await run(5, 5)
-      expect(stageNames()).toContain('grant_claimed')
-      expect(stageNames()).not.toContain('grant_checked')
-      await openAlert(w)
-      expect(await ended(w)).toMatch(/^PRACTICE_NOT_READY/)
-      expect(stageNames()).toContain('grant_checked')
-      expect(store('markSigned')).toEqual([])
-      expect(net.grantSends).toEqual([])
-      const row = (await w.grants())[0]!
-      expect(row).toMatchObject({
-        status: 'failed',
-        error: 'PRACTICE_NOT_READY',
-      })
-      expect(row.txHash).toBeUndefined()
-      expect(row.validUntil).toBeUndefined()
-    })
+      expect(stageAt('grant_send_start')).toBeDefined()
+    }
+    const interrupt = (
+      w: Awaited<ReturnType<typeof world>>,
+      what: 'an alert opens' | 'the reader signs out'
+    ) =>
+      what === 'an alert opens'
+        ? openAlert(w)
+        : w.t.run((ctx) => ctx.db.delete(w.sessionId))
+
+    describe.each(['the ask', 'the scheduled check'] as const)(
+      'sent by %s',
+      (path) => {
+        it.each(['an alert opens', 'the reader signs out'] as const)(
+          'the deploy signed and the checks passed, then %s while the simulation is still out: nothing is signed',
+          async (what) => {
+            const w = await world()
+            net.fnDelay = () => 0
+            net.fate = (step) => ({
+              delay: step === 'simulate_grant_session' ? 900 : 40,
+            })
+            await sendStarted(w, path)
+            for (let i = 0; i < 200 && !stageAt('grant_checked'); i++)
+              await run(5, 5)
+            await run(300, 5)
+            expect(stageAt('grant_checked')).toBeDefined()
+            expect(stageAt('grant_simulated')).toBeUndefined()
+            expect(net.deploySends.length).toBeGreaterThan(0)
+            await interrupt(w, what)
+            await run(3000, 5)
+            expect(stageAt('grant_simulated')).toBeDefined()
+            expect(store('markSigned')).toEqual([])
+            expect(net.grantSends).toEqual([])
+            const error =
+              what === 'an alert opens' ? 'PRACTICE_NOT_READY' : 'SIGN_IN_AGAIN'
+            const row = (await w.grants())[0]!
+            expect(row).toMatchObject({ status: 'failed', error })
+            expect(row.txHash).toBeUndefined()
+            expect(row.validUntil).toBeUndefined()
+            if (path === 'the ask') expect(w.answers[0]).toContain(error)
+          }
+        )
+
+        it.each([
+          ['an alert opens', 'entry'],
+          ['an alert opens', 'simulate_grant_session'],
+          ['the reader signs out', 'entry'],
+          ['the reader signs out', 'simulate_grant_session'],
+        ] as const)(
+          '%s at any time, with %s slow: signed only when a claim asked after the checks and the simulation came first',
+          async (what, slow) => {
+            const seen = { signed: 0, refused: 0 }
+            for (let ms = 50; ms <= 1250; ms += 150) {
+              const w = await world()
+              net.fnDelay = () => 0
+              net.fate = (step) => ({ delay: step === slow ? 900 : 40 })
+              await sendStarted(w, path)
+              await run(ms, 10)
+              const at = Date.now()
+              await interrupt(w, what)
+              await run(3000, 50)
+              const claim = store('claimToSign').at(-1)
+              const point = { ms, at, claim, row: (await w.grants())[0]! }
+              if (net.grantSends.length) {
+                seen.signed++
+                expect(
+                  claim!.asked,
+                  `asked before its checks: ${JSON.stringify(point)}`
+                ).toBeGreaterThanOrEqual(
+                  Math.max(
+                    stageAt('grant_checked')!,
+                    stageAt('grant_simulated')!
+                  )
+                )
+                expect(
+                  at,
+                  `signed after it: ${JSON.stringify(point)}`
+                ).toBeGreaterThanOrEqual(claim!.asked)
+              } else {
+                seen.refused++
+                expect(store('markSigned')).toEqual([])
+                expect(point.row).toMatchObject({
+                  status: 'failed',
+                  error:
+                    what === 'an alert opens'
+                      ? 'PRACTICE_NOT_READY'
+                      : 'SIGN_IN_AGAIN',
+                })
+              }
+              vi.useRealTimers()
+            }
+            // Both sides of the claim were tried.
+            expect(seen.signed).toBeGreaterThanOrEqual(2)
+            expect(seen.refused).toBeGreaterThanOrEqual(6)
+          }
+        )
+      }
+    )
 
     it.each([
       ['the alerts answer last', 'practiceStore:alertState'],

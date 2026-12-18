@@ -161,8 +161,9 @@ export function sendsOn(reads: rpc.Server, sends: rpc.Server): SponsorServer {
  * - `signAfter`: the caller's own checks, run beside the simulation. Awaited
  *   once the call is simulated within its cap: if it rejects, nothing was
  *   signed or sent.
- * - `beforeSign` runs after both, and before anything is signed. If it throws, nothing was signed or sent. It may wait,
- *   so the source's sequence number is read again after it.
+ * - `beforeSign` runs after both, and before anything is signed. If it
+ *   throws, nothing was signed or sent. It may wait, so the source's sequence
+ *   number is read again after it.
  * - `onStage` is told each step as it ends, for timing only.
  */
 export type SendStage =

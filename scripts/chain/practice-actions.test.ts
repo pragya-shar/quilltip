@@ -1378,21 +1378,9 @@ describe('a grant before the passkey account is deployed', () => {
         })
         await deployCall(t)
         const grantId = (await grants(t))[0]!._id
-        // The ask claimed the gift beside the read: while that claim is
-        // live, the second check sends nothing and looks again.
         await t.action(internal.practice.sendWhenDeployed, {
           grantId,
           attempt: 2,
-        })
-        expect(node.sent).toEqual([])
-        expect((await schedule(t)).map((x) => x.attempt)).toContain(3)
-        // The read still hangs past the claim's life: taken over.
-        await t.run((ctx) =>
-          ctx.db.patch(grantId, { signClaimAt: Date.now() - 16_000 })
-        )
-        await t.action(internal.practice.sendWhenDeployed, {
-          grantId,
-          attempt: 3,
         })
         expect(node.sent).toHaveLength(1)
         release()
