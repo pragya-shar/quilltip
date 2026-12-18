@@ -763,7 +763,10 @@ describe('3. acceptance', () => {
     await gift.send(t, grantId)
     await gift.deployRecorded(t, n)
     await gift.index(t, OTHER_PUBLIC)
-    expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'failed' })
+    expect(await acceptOne(t, h.holdId)).toEqual({
+      status: 'failed',
+      failure: 'HOLD_NOT_FIRST',
+    })
     expect(await receipts(t)).toEqual([])
   })
 
@@ -1074,6 +1077,40 @@ describe('7. other tips while a hold is live', () => {
       failure: 'TAB_PRICE_UNAVAILABLE',
     })
     expect(await receipts(t)).toEqual([])
+  })
+
+  it('a held price stamped ahead of the clock fails the hold', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    await t.run((ctx) =>
+      ctx.db.patch(h.holdId, { priceFetchedAt: Date.now() + 60_000 })
+    )
+    await gift.land(t, n)
+    expect(await acceptOne(t, h.holdId)).toEqual({
+      status: 'failed',
+      failure: 'TAB_PRICE_UNAVAILABLE',
+    })
+    expect(await receipts(t)).toEqual([])
+  })
+
+  it('an accepted hold is never marked failed afterwards', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    await gift.land(t, n)
+    expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'accepted' })
+    // A refusal recorded late, by a run that lost the race.
+    await t.mutation(internal.firstTips.failHold, {
+      holdId: h.holdId,
+      failure: 'TAB_DAILY_LIMIT',
+    })
+    await t.mutation(internal.firstTips.failLiveHold, {
+      userId: n.readerId,
+      failure: 'TAB_DAILY_LIMIT',
+    })
+    expect(await holdRow(t, h.holdId)).toMatchObject({ status: 'accepted' })
+    expect((await holdRow(t, h.holdId)).failure).toBeUndefined()
   })
 
   it('an index out of step waits, and the hold stays held', async () => {
