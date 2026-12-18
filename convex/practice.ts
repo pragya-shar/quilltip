@@ -843,50 +843,73 @@ async function indexOwnGrant(
   }
 }
 
-/** How long the waits `firstTrue` stopped may take to end. */
-const STOPPED_WAIT_MS = 2_000
-
 /**
- * True as soon as one of `waits` answers true, and the others are stopped
- * then; false once every one has answered false. None of them throws.
- * Before it returns, it waits for the stopped ones to end at their next
- * check, up to STOPPED_WAIT_MS: a call an action leaves running when it
- * returns may or may not complete.
+ * `ready`: true as soon as one of `waits` answers true, and the others are
+ * stopped then; false once every one has answered false. `ended`: once
+ * every one has ended, the stopped ones at their next check. None of them
+ * throws.
  */
-async function firstTrue(
-  waits: ((stop: AbortSignal) => Promise<boolean>)[]
-): Promise<boolean> {
+function firstTrue(waits: ((stop: AbortSignal) => Promise<boolean>)[]): {
+  ready: Promise<boolean>
+  ended: Promise<unknown>
+} {
   const stop = new AbortController()
   const runs = waits.map((wait) => wait(stop.signal).catch(() => false))
-  const ok = await new Promise<boolean>((resolve) => {
+  const ready = new Promise<boolean>((resolve) => {
     let left = runs.length
     for (const run of runs)
       void run.then((answer) => {
         left--
-        if (answer || left === 0) resolve(answer)
+        if (answer || left === 0) {
+          stop.abort()
+          resolve(answer)
+        }
       })
   })
-  stop.abort()
+  return { ready, ended: Promise.all(runs) }
+}
+
+/** How long an action waits for the calls it stopped (`endStopped`). */
+const STOPPED_WAIT_MS = 2_000
+
+/**
+ * Waits, up to STOPPED_WAIT_MS, for calls this action stopped to end: a
+ * call an action leaves running when it returns may or may not complete.
+ */
+async function endStopped(calls: Promise<unknown>[]): Promise<void> {
+  if (calls.length === 0) return
   let timer: ReturnType<typeof setTimeout> | undefined
   await Promise.race([
-    Promise.all(runs),
+    Promise.all(calls),
     new Promise<void>((resolve) => {
       timer = setTimeout(resolve, STOPPED_WAIT_MS)
     }),
   ])
   clearTimeout(timer)
-  return ok
 }
 
 /** One send's own progress: whether it signed, and the hash it signed. */
-type SendState = { signed: boolean; hash?: string }
+type SendState = {
+  signed: boolean
+  hash?: string
+  /**
+   * Calls the send stopped and the action still waits for, after its
+   * answer is ready (`endStopped`). Absent: the send waits for them itself.
+   */
+  stopped?: Promise<unknown>[]
+}
 
+/**
+ * `stopped`: where the calls the grant stopped go, for the caller to wait
+ * for before its action returns. Absent: the grant waits for them.
+ */
 async function grant(
   ctx: ActionCtx,
   userId: Id<'users'>,
-  g: GrantArgs
+  g: GrantArgs,
+  stopped?: Promise<unknown>[]
 ): Promise<GrantResult> {
-  const state: SendState = { signed: false }
+  const state: SendState = { signed: false, stopped: stopped ?? [] }
   const first: { deploy?: FirstDeploy; reads?: EarlyReads } = {}
   try {
     try {
@@ -912,6 +935,7 @@ async function grant(
     // read already asked goes on at the node, under its own timeout).
     first.reads?.stop.abort()
     await endFirstDeploy(first.deploy)
+    if (!stopped) await endStopped(state.stopped!)
   }
 }
 
@@ -1841,12 +1865,17 @@ async function sendGrant(
             operationEvents: result.operationEvents,
           }
         : null
-    const ready = await firstTrue([
+    const race = firstTrue([
       (stop) => waitForIndex(ctx, result.ledger, stop),
       ...(own
         ? [(stop: AbortSignal) => indexOwnGrant(ctx, grantId, own, stop)]
         : []),
     ])
+    const ready = await race.ready
+    // The stopped wait ends at its next check, which can be one
+    // `pollEvents`: waited for after the answer is ready, not before it.
+    if (state.stopped) state.stopped.push(race.ended)
+    else await endStopped([race.ended])
     if (ready) stage('grant_indexed')
     if (!ready) {
       await ctx.scheduler.runAfter(0, internal.chain.indexer.pollEvents, {})
@@ -2231,29 +2260,40 @@ export const grantFirst = action({
     const [userId, sessionId] = caller
     noteStage('grant_key_checked')
     noteStage('grant_asked')
-    const granted = await grant(ctx, userId, {
-      kind: 'session',
-      devicePublicKey: args.devicePublicKey,
-      sessionId,
-      // A mark that failed only means no early reads.
-      firstAsk: mark
-        ? mark.catch((): FirstAsk => 'no')
-        : Promise.resolve<FirstAsk>('no'),
-    })
-    // The first tip, prepared only once the grant is sent and indexed, for
-    // the same user and the granted key. A refusal (or any error) leaves
-    // the grant's answer as it was.
-    const tip = parseTipFields(args.tip)
-    if (!tip || !granted.ready || granted.keyId === null) return granted
+    // Calls the grant stopped: waited for last, after the tip's prepare.
+    const stopped: Promise<unknown>[] = []
     try {
-      const prepared = await ctx.runMutation(
-        internal.practiceStore.prepareFirstTip,
-        { ...tip, userId, keyId: granted.keyId }
+      const granted = await grant(
+        ctx,
+        userId,
+        {
+          kind: 'session',
+          devicePublicKey: args.devicePublicKey,
+          sessionId,
+          // A mark that failed only means no early reads.
+          firstAsk: mark
+            ? mark.catch((): FirstAsk => 'no')
+            : Promise.resolve<FirstAsk>('no'),
+        },
+        stopped
       )
-      noteStage('grant_tip_prepared')
-      return { ...granted, prepared }
-    } catch {
-      return granted
+      // The first tip, prepared only once the grant is sent and indexed, for
+      // the same user and the granted key. A refusal (or any error) leaves
+      // the grant's answer as it was.
+      const tip = parseTipFields(args.tip)
+      if (!tip || !granted.ready || granted.keyId === null) return granted
+      try {
+        const prepared = await ctx.runMutation(
+          internal.practiceStore.prepareFirstTip,
+          { ...tip, userId, keyId: granted.keyId }
+        )
+        noteStage('grant_tip_prepared')
+        return { ...granted, prepared }
+      } catch {
+        return granted
+      }
+    } finally {
+      await endStopped(stopped)
     }
   },
 })
