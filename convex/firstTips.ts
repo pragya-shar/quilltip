@@ -10,16 +10,21 @@
  *    account's deploy is recorded, the existing `prepareTabTip` (with the
  *    hold's price and client reference) and `submitTabTip` (with the stored
  *    signature) accept it, with every rule they apply to any tip. It runs
- *    from the grant, from the check that sends the gift, and from `check`.
+ *    from `check`, and is meant to run from the gift's own path too.
  * 4. `check` (internal, scheduled): one chain per hold, started by `sign`,
  *    every `CHECK_STEP_MS` while the hold lives, and one run at the end of
- *    an unsigned hold's life. It fails a hold whose life ended and asks for
- *    the acceptance of a held one whose gift has landed. No standing job:
- *    with no hold, nothing runs.
+ *    every hold's life. It fails a hold whose life ended and asks for the
+ *    acceptance of a held one whose gift has landed. No standing job: with
+ *    no hold, nothing runs.
  *
- * Off unless `FIRST_TIP_HOLD_ENABLED=true` (`firstTipHoldsEnabled`): then
- * `hold` and `sign` refuse with `FIRST_TIP_HOLD_OFF` and store nothing, and
- * `check` does nothing.
+ * Off unless `FIRST_TIP_HOLD_ENABLED=true` (`firstTipHoldsEnabled`). While
+ * off, no hold is live anywhere: `hold` and `sign` refuse with
+ * `FIRST_TIP_HOLD_OFF` and store nothing; the tip prepare ignores holds, so
+ * every tip goes through today's path; `state` reads an unsigned or held
+ * hold as failed (`HOLD_OFF`); `accept` and `check` fail such a hold with
+ * `HOLD_OFF` and prepare nothing.
+ *
+ * A hold is for the account's first tip only (`notFirstTip`).
  *
  * A hold that fails is never accepted, whatever lands later. While a hold is
  * live, no other tip of the user is prepared (`TAB_FIRST_TIP_HELD`). A hold
@@ -34,6 +39,7 @@ import type { Doc, Id } from './_generated/dataModel'
 import {
   internalAction,
   internalMutation,
+  internalQuery,
   mutation,
   query,
   type ActionCtx,
@@ -44,7 +50,11 @@ import { requireProtectedKey } from './lib/chain/keyProtection'
 import { isHexOfLength, newClientRefHex } from './lib/chain/ids'
 import { verifyEd25519 } from './lib/chain/voucher'
 import { highlightValidator } from './lib/chain/tipArgs'
-import { tabReadyForOperation } from './lib/chain/tabReadiness'
+import {
+  cachedChainConfig,
+  evaluateTabReadiness,
+  tabReadyForOperation,
+} from './lib/chain/tabReadiness'
 import { requestSettlement } from './lib/chain/settleSchedule'
 import {
   centsToStroops,
@@ -160,11 +170,13 @@ async function giftFor(
 }
 
 /**
- * Whether the user's first gift can never register the hold's key as key 0:
- * a first grant with another device key that did not fail, or a key 0 on
- * the reader's account with another public key.
+ * Whether the hold cannot be the account's first tip: the first gift can
+ * never register the hold's key as key 0 (a first grant with another device
+ * key that did not fail, or a key 0 with another public key), or the user
+ * has tipped already (an accepted receipt on any of the user's tab
+ * accounts or the reader's, or key 0 with tips accepted).
  */
-async function anotherFirstKey(
+async function notFirstTip(
   ctx: QueryCtx,
   o: {
     userId: Id<'users'>
@@ -193,9 +205,27 @@ async function anotherFirstKey(
     tabContractId: o.tabContractId,
     chainEpoch: o.chainEpoch,
   })
+  const accounts = await ctx.db
+    .query('tabAccounts')
+    .withIndex('by_user', (q) => q.eq('userId', o.userId))
+    .collect()
+  if (account && !accounts.some((a) => a._id === account._id)) {
+    accounts.push(account)
+  }
+  for (const a of accounts) {
+    const accepted = await ctx.db
+      .query('tabReceipts')
+      .withIndex('by_account_accepted', (q) => q.eq('tabAccountId', a._id))
+      .first()
+    if (accepted) return true
+  }
   if (!account) return false
   const key = await tabKey(ctx, account._id, HELD_KEY_ID)
-  return !!key?.publicKey && key.publicKey !== o.devicePublicKey
+  if (!key) return false
+  return (
+    (!!key.publicKey && key.publicKey !== o.devicePublicKey) ||
+    BigInt(key.acceptedTotal) > BigInt(0)
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -318,7 +348,7 @@ export const hold = mutation({
       holdError('HOLD_DAY_LIMIT', 'Try your first tip again tomorrow.')
     }
     if (
-      await anotherFirstKey(ctx, {
+      await notFirstTip(ctx, {
         userId,
         reader,
         devicePublicKey: device,
@@ -452,7 +482,11 @@ export const sign = mutation({
 
 /**
  * The caller's hold for a press: its state, and whether its gift is
- * reserved or sent (`ready`). Null when there is none.
+ * reserved or sent (`ready`). Null when there is none. While the switch is
+ * off no hold is live: an unsigned or held one reads as failed
+ * (`HOLD_OFF`). A read has no clock, so the page treats a hold as ended
+ * once its own clock passes `expiresAt`; the run at the end of the hold's
+ * life (`check`) fails the row itself.
  */
 export const state = query({
   args: { requestId: v.string() },
@@ -464,6 +498,17 @@ export const state = query({
       .withIndex('by_request', (q) => q.eq('requestId', args.requestId))
       .first()
     if (!row || row.userId !== userId) return null
+    if (
+      !firstTipHoldsEnabled() &&
+      (row.status === 'unsigned' || row.status === 'held')
+    ) {
+      return {
+        status: 'failed' as const,
+        ready: false,
+        failure: 'HOLD_OFF',
+        expiresAt: row.expiresAt,
+      }
+    }
     return {
       status: row.status,
       ready: row.status === 'held' && (await giftFor(ctx, row)) !== null,
@@ -512,11 +557,42 @@ async function giftLanded(ctx: QueryCtx, row: HoldRow): Promise<boolean> {
   return verifiedStellarAddress(user, chain.passphrase) === row.reader
 }
 
+/**
+ * Whether tab readiness refuses only because the Tab's state is old: the
+ * cached config is this epoch's and this Tab's, its last whole read says
+ * not paused, and the one cause is that the state no longer counts.
+ */
+export function lateStateOnly(
+  env: Record<string, string | undefined>,
+  config: Doc<'chainConfig'> | null,
+  now: number
+): boolean {
+  if (!config) return false
+  const chain = requireTabChain(env)
+  if (
+    config.chainEpoch !== chain.chainEpoch ||
+    config.tabContractId !== chain.tabContractId ||
+    config.tabStateReadAt === undefined ||
+    config.paused?.tab !== false
+  ) {
+    return false
+  }
+  const { causes } = evaluateTabReadiness(env, config, now)
+  return causes.length === 1 && causes[0] === 'config_missing'
+}
+
 async function acceptRow(
   ctx: MutationCtx,
   row: HoldRow,
   now: number
 ): Promise<AcceptAnswer> {
+  // Off: no hold is live, and nothing is prepared or countersigned for one.
+  if (
+    !firstTipHoldsEnabled() &&
+    (row.status === 'unsigned' || row.status === 'held')
+  ) {
+    return failRow(ctx, row, 'HOLD_OFF', now)
+  }
   if (row.status === 'failed') {
     return { status: 'failed', failure: row.failure ?? 'HOLD_FAILED' }
   }
@@ -535,7 +611,7 @@ async function acceptRow(
   if (row.status === 'unsigned') return { status: 'waiting', why: 'unsigned' }
   const chain = requireTabChain()
   if (
-    await anotherFirstKey(ctx, {
+    await notFirstTip(ctx, {
       userId: row.userId,
       reader: row.reader,
       devicePublicKey: row.devicePublicKey,
@@ -548,6 +624,12 @@ async function acceptRow(
   // Nothing is countersigned before the gift is confirmed and indexed and
   // the account's deploy is recorded.
   if (!(await giftLanded(ctx, row))) return { status: 'waiting', why: 'gift' }
+  // A Tab state refresh that is late, with the last state read whole saying
+  // not paused, may pass within the hold's life: wait. A pause, or any
+  // other readiness refusal, fails the hold through the prepare.
+  if (lateStateOnly(process.env, await cachedChainConfig(ctx), now)) {
+    return { status: 'waiting', why: 'state' }
+  }
 
   // The acceptance every tab tip has: the same prepare, at the price and
   // with the reference the reader signed, then the same submit. Any refusal
@@ -589,8 +671,9 @@ async function acceptRow(
 
 /**
  * Accepts a held first tip once its gift is sent and indexed (internal).
- * Waits (`waiting`) before that; fails an expired hold. A refusal by the
- * prepare or the submit throws and writes nothing: `acceptHold` records it.
+ * Waits (`waiting`) before that; fails an expired hold, and while the
+ * switch is off fails a live one (`HOLD_OFF`). A refusal by the prepare or
+ * the submit throws and writes nothing: `acceptHold` records it.
  */
 export const accept = internalMutation({
   args: { holdId: v.id('firstTipHolds') },
@@ -601,31 +684,41 @@ export const accept = internalMutation({
   },
 })
 
-/** `accept` for the user's newest hold, from the gift's own path. */
-export const acceptFor = internalMutation({
+/** The user's newest hold, if any (internal). */
+export const newestHold = internalQuery({
   args: { userId: v.id('users') },
-  handler: async (ctx, args): Promise<AcceptAnswer> => {
+  handler: async (ctx, args): Promise<Id<'firstTipHolds'> | null> => {
     const row = await ctx.db
       .query('firstTipHolds')
       .withIndex('by_user_created', (q) => q.eq('userId', args.userId))
       .order('desc')
       .first()
-    if (!row) return { status: 'none' }
-    return acceptRow(ctx, row, Date.now())
+    return row?._id ?? null
   },
+})
+
+/** `acceptHold` for the user's newest hold, from the gift's own path. */
+export const acceptFor = internalAction({
+  args: { userId: v.id('users') },
+  handler: async (ctx, args): Promise<AcceptAnswer> => acceptHold(ctx, args),
 })
 
 /**
  * Fails a hold that is not accepted yet (internal): a refusal at
  * acceptance, or a first gift refused for good. A failed hold is never
- * accepted.
+ * accepted. Answers from the row as it is then: a hold another run
+ * accepted first stays accepted and is answered so.
  */
 export const failHold = internalMutation({
   args: { holdId: v.id('firstTipHolds'), failure: v.string() },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<AcceptAnswer> => {
+    const now = Date.now()
     const row = await ctx.db.get(args.holdId)
-    if (!row || (row.status !== 'unsigned' && row.status !== 'held')) return
-    await failRow(ctx, row, args.failure, Date.now())
+    if (!row) return { status: 'none' }
+    if (row.status === 'unsigned' || row.status === 'held') {
+      return failRow(ctx, row, args.failure, now)
+    }
+    return acceptRow(ctx, row, now)
   },
 })
 
@@ -671,33 +764,28 @@ export function refusalCode(error: unknown): string | null {
  * Runs `accept` for a hold, or for the user's newest hold, from an action,
  * and records a refusal: a code in `WAIT_CODES`, or an error with no code,
  * leaves the hold to its next try (its life bounds the wait); any other
- * code fails it.
+ * code fails that same hold. The answer after a refusal is the row's.
  */
 export async function acceptHold(
   ctx: ActionCtx,
   of: { holdId: Id<'firstTipHolds'> } | { userId: Id<'users'> }
 ): Promise<AcceptAnswer> {
+  const holdId =
+    'holdId' in of
+      ? of.holdId
+      : await ctx.runQuery(internal.firstTips.newestHold, of)
+  if (!holdId) return { status: 'none' }
   try {
-    return 'holdId' in of
-      ? await ctx.runMutation(internal.firstTips.accept, of)
-      : await ctx.runMutation(internal.firstTips.acceptFor, of)
+    return await ctx.runMutation(internal.firstTips.accept, { holdId })
   } catch (error) {
     const code = refusalCode(error)
     if (code === null || WAIT_CODES.has(code)) {
       return { status: 'waiting', why: code ?? 'error' }
     }
-    if ('holdId' in of) {
-      await ctx.runMutation(internal.firstTips.failHold, {
-        holdId: of.holdId,
-        failure: code,
-      })
-    } else {
-      await ctx.runMutation(internal.firstTips.failLiveHold, {
-        userId: of.userId,
-        failure: code,
-      })
-    }
-    return { status: 'failed', failure: code }
+    return ctx.runMutation(internal.firstTips.failHold, {
+      holdId,
+      failure: code,
+    })
   }
 }
 
@@ -715,15 +803,19 @@ export const acceptOne = internalAction({
  * `CHECK_STEP_MS` later; the first one after its life ends the chain. With
  * the run `hold` set at the end of its life, one hold makes at most
  * `HOLD_LIFE_MS / CHECK_STEP_MS + 2` checks. An unsigned hold is checked
- * only at the end of its life. Nothing is done while the switch is off.
+ * only at the end of its life. While the switch is off, a check fails the
+ * hold (`HOLD_OFF`) and ends the chain.
  */
 export const check = internalMutation({
   args: { holdId: v.id('firstTipHolds') },
   handler: async (ctx, args): Promise<'ended' | 'next'> => {
-    if (!firstTipHoldsEnabled()) return 'ended'
     const now = Date.now()
     const row = await ctx.db.get(args.holdId)
     if (!row || (row.status !== 'unsigned' && row.status !== 'held')) {
+      return 'ended'
+    }
+    if (!firstTipHoldsEnabled()) {
+      await failRow(ctx, row, 'HOLD_OFF', now)
       return 'ended'
     }
     if (now > row.expiresAt) {

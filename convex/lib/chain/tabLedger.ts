@@ -45,7 +45,7 @@ import {
   isHexOfLength,
   newClientRefHex,
 } from './ids'
-import { liveHoldOf } from './firstTipHold'
+import { firstTipHoldsEnabled, liveHoldOf } from './firstTipHold'
 import {
   canonicalPassage,
   highlightSource,
@@ -1065,8 +1065,11 @@ export async function prepareTabTip(
   }
 ): Promise<PreparedTabTip> {
   // While the user's first tip is held, no other tip is prepared: one press,
-  // one tip, and the bar offers no second tip before it is sent.
-  const hold = await liveHoldOf(ctx, args.userId, args.now)
+  // one tip, and the bar offers no second tip before it is sent. With held
+  // tips off, no hold is live and every tip goes through today's path.
+  const hold = firstTipHoldsEnabled(args.env ?? process.env)
+    ? await liveHoldOf(ctx, args.userId, args.now)
+    : null
   if (args.held) {
     if (
       !hold ||
