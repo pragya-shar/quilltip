@@ -473,6 +473,7 @@ export async function runFiltered(
   const home = path.join(dir, 'home')
   fs.mkdirSync(home)
   try {
+    const childEnv: Env = { ...env, HOME: home }
     const child = spawn(
       'bash',
       [
@@ -483,7 +484,7 @@ export async function runFiltered(
       ],
       {
         cwd: root,
-        env: { ...env, HOME: home } as NodeJS.ProcessEnv,
+        env: childEnv as NodeJS.ProcessEnv,
         stdio: ['ignore', 'ignore', 'ignore'],
         detached,
       }

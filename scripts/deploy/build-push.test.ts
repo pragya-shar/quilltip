@@ -824,9 +824,12 @@ describe('the filtered push with a stand-in CLI', () => {
           '',
         ].join('\n')
       )
+      const driverEnv: Record<string, string | undefined> = {
+        PATH: process.env.PATH,
+      }
       const child = spawn('bun', ['--no-env-file', driver], {
         cwd: ROOT,
-        env: { PATH: process.env.PATH },
+        env: driverEnv as NodeJS.ProcessEnv,
         stdio: ['ignore', 'pipe', 'ignore'],
       })
       let out = ''
