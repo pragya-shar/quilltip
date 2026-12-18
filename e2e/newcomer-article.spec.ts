@@ -474,7 +474,7 @@ test('a double tap is one press: no sheet comes over the passkey', async ({
   expect((await passkey(page)).asked).toBe(1)
 })
 
-const WAITING = 'Getting your passkey ready. Press again to stop.'
+const WAITING = 'Getting ready. Press again to stop.'
 /** Long enough for the press's wait to have ended, had it gone on. */
 const PAST_THE_WAIT = 4_600
 

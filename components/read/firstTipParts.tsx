@@ -141,8 +141,9 @@ const wordsInView = () =>
 export const SAME_PRESS_MS = 400
 
 /** What the bar says while a press waits for its challenge: a later press,
- * or Escape, ends the wait with nothing sent. */
-export const waitWords = 'Getting your passkey ready. Press again to stop.'
+ * or Escape, ends the wait with nothing sent. Short enough for one line on
+ * a 360 px phone, so the bar keeps its height. */
+export const waitWords = 'Getting ready. Press again to stop.'
 
 /** The press here whose passkey is asked for now, until that ends: the bar
  * it was made on, when it was last pressed, and how its wait for a
