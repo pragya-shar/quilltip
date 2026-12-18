@@ -44,6 +44,18 @@ export const WALLET_LINKED = 'WALLET_LINKED'
 /** Rows the sweep restarts per run. */
 const SWEEP_PAGE = 50
 /**
+ * `pending` rows the sweep restarts per run, and the gap between their
+ * runs (about one ledger): the sponsor sends from one source, and the node
+ * takes one transaction from a source at a time.
+ */
+const SWEEP_PENDING_PAGE = 5
+const SWEEP_PENDING_GAP_MS = 6_000
+/**
+ * `pending` rows older than this are not restarted: they stay as before
+ * the sweep covered `pending` rows, so the sweep never deploys a backlog.
+ */
+const SWEEP_PENDING_MAX_AGE_MS = 24 * 60 * 60_000
+/**
  * Conflicts that mean the address cannot become this passkey's account, so
  * a new salt (and the sponsor's current key) gives it another: another user
  * holds the address verified, or the sponsor's key changed before the deploy.
@@ -358,8 +370,12 @@ export const waitingTarget = internalQuery({
  *   them (at creation, after a new address, or after a give-back) was lost
  *   before its claim, and nothing else claims a `pending` row. A `pending`
  *   row holds no attempt and no deploy of ours that can still land (a
- *   give-back needs that none was signed), so the restart takes attempt 1
- *   through the usual claim. A younger row is left to its own run.
+ *   give-back needs that none was signed). The restart is that same first
+ *   run (`firstOnly`): it claims only a row still `pending` with no
+ *   attempt, so a row its own late run took meanwhile is left to that run
+ *   and its outcome. A younger row is left to its own run. At most
+ *   `SWEEP_PENDING_PAGE` a run, oldest first, one ledger apart; none older
+ *   than `SWEEP_PENDING_MAX_AGE_MS`.
  */
 export const sweepStuckDeploys = internalMutation({
   args: {},
@@ -400,13 +416,16 @@ export const sweepStuckDeploys = internalMutation({
       .withIndex('by_deploy_stage', (q) =>
         q
           .eq('account.stage', 'pending')
+          .gt('account.updatedAt', now - SWEEP_PENDING_MAX_AGE_MS)
           .lt('account.updatedAt', now - DEPLOY_LEASE_MS)
       )
-      .take(SWEEP_PAGE)
-    for (const row of lost) {
-      await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
-        rowId: row._id,
-      })
+      .take(SWEEP_PENDING_PAGE)
+    for (const [i, row] of lost.entries()) {
+      await ctx.scheduler.runAfter(
+        i * SWEEP_PENDING_GAP_MS,
+        internal.passkeyDeploy.deploy,
+        { rowId: row._id, firstOnly: true }
+      )
       restarted++
     }
     return restarted
