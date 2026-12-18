@@ -10,6 +10,7 @@ import type {
 } from 'convex/server'
 import { convexToJson, type Value } from 'convex/values'
 import { tokenAccount } from '@/lib/auth/tokenSubject'
+import { useTokenConfirmed } from '@/lib/auth/tokenConfirmed'
 import { useQueryState } from './useQueryState'
 
 /** How long a read that failed rests before each new ask. After the last,
@@ -50,6 +51,9 @@ class SteadyRead {
   answer: { value: unknown; account: string | null } | null = null
   /** The account of the session its readers last read under. */
   private account: string | null = null
+  /** Whether the client has confirmed that session: until then its answers
+   * are the earlier session's, and none is kept. */
+  private confirmed = true
   /** The answer dropped for another account. The client goes on holding
    * it until the server answers the new session, so it is not taken as the
    * new account's. */
@@ -65,6 +69,12 @@ class SteadyRead {
   /** Every new ask was made, and the last one failed too. */
   get spent(): boolean {
     return !this.resting && this.failures >= ASK_AGAIN_MS.length
+  }
+
+  /** Spent for this account's readers: failures counted for another
+   * account are not theirs. */
+  spentFor(account: string | null): boolean {
+    return this.spent && this.account === account
   }
 
   subscribe = (listener: () => void) => {
@@ -90,17 +100,26 @@ class SteadyRead {
   }
 
   answered(value: unknown) {
+    if (!this.confirmed) return
     if (this.dropped && Object.is(this.dropped.value, value)) return
     this.dropped = null
     this.answer = { value, account: this.account }
     this.failures = 0
   }
 
-  /** The session the readers read under names this account. Nothing
-   * answered for another one may stand for it, also an answer kept while
-   * nobody read it. */
-  readUnder(account: string | null) {
-    this.account = account
+  /** The session the readers read under names this account, confirmed by
+   * the client or not yet. Nothing answered for another account may stand
+   * for it, also an answer kept while nobody read it, and the other
+   * account's failures are not its own: its read is asked again. */
+  readUnder(account: string | null, confirmed: boolean) {
+    this.confirmed = confirmed
+    if (account !== this.account) {
+      this.account = account
+      if (this.failures) {
+        this.failures = 0
+        this.follow()
+      }
+    }
     if (!this.answer || this.answer.account === account) return
     this.dropped = { value: this.answer.value }
     this.answer = null
@@ -217,11 +236,23 @@ const nameOf = (query: FunctionReference<'query'>): string =>
  *   `useQuery` does, and the screen's boundary offers Try again.
  * Nothing is kept once no component has read the query for KEEP_MS, and
  * an answer stands only for the account it was given to: the account of
- * the session token (none when signed out). When the session names another
- * account, or none, the earlier answer is dropped, also one kept while
- * nobody read it, so a read that then fails is not known yet, never the
- * earlier account's. An account's own read that must answer null when
- * signed out goes through useSessionQuery (hooks/write).
+ * the session token (none when signed out), once the client has confirmed
+ * that session (lib/auth/tokenConfirmed.ts). Before that, as after a
+ * sign-in on the page, the client's answers are the signed-out ones, and
+ * none is kept. When the session names another account, or none, the
+ * earlier answer is dropped, also one kept while nobody read it, and so
+ * are the earlier account's failures: a read that then fails is not known
+ * yet and is asked again, never the earlier account's.
+ *
+ * What the hook cannot tell by itself is which account an answer the
+ * client sends was for: it holds because one client serves one account.
+ * A page load takes its first account on its client; any other change of
+ * account gives the page a new client before the auth library acts on it
+ * (lib/auth/accountMove.ts, scripts/auth/account-gate.test.ts), and reads
+ * are kept per client, so the new client's reads start with nothing.
+ *
+ * An account's own read that must answer null when signed out goes
+ * through useSessionQuery (hooks/write).
  */
 export function useSteadyQuery<Query extends FunctionReference<'query'>>(
   query: Query,
@@ -230,6 +261,7 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
 ): FunctionReturnType<Query> | undefined {
   const client = useConvex()
   const account = tokenAccount(useAuthToken())
+  const confirmed = useTokenConfirmed()
   const key =
     args === 'skip'
       ? null
@@ -258,7 +290,7 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
 
   useEffect(() => {
     if (!read) return
-    read.readUnder(account)
+    read.readUnder(account, confirmed)
     if (resting) return
     if (state.status === 'success') read.answered(state.data)
     else if (state.status === 'error') read.failed()
@@ -269,7 +301,7 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
   const answer = read.answer?.account === account ? read.answer : null
   if (
     state.status === 'error' &&
-    read.spent &&
+    read.spentFor(account) &&
     (!answer || lasting === 'throw')
   )
     throw state.error

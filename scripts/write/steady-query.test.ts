@@ -16,6 +16,7 @@ import {
   KEEP_MS,
   useSteadyQuery,
 } from '@/lib/convex/useSteadyQuery'
+import { TokenConfirmed } from '@/lib/auth/tokenConfirmed'
 
 /** The session token Convex Auth holds now (null: signed out). */
 let token: string | null
@@ -31,36 +32,48 @@ const TIMED_OUT = new Error(
   'Function execution timed out (maximum duration: 1s)'
 )
 
-let held: { error: Error } | { value: string } | undefined
-let readers: Set<() => void>
-let asks: number
+type Held = { error: Error } | { value: string } | undefined
 /** The server confirms a dropped query by itself, or when the test says. */
 let confirms: boolean
-const client = {
-  watchQuery: () => ({
-    onUpdate: (changed: () => void) => {
-      if (readers.size === 0) asks += 1
-      readers.add(changed)
-      return () => {
-        readers.delete(changed)
-        if (readers.size === 0 && confirms) held = undefined
-      }
-    },
-    localQueryResult: () => {
-      if (held && 'error' in held) throw held.error
-      return held?.value
-    },
-    journal: () => undefined,
-  }),
-} as unknown as ConvexReactClient
+/** A page's client: what it holds of the query, who follows it, and how
+ * many times it was asked for. */
+function standIn() {
+  const side = {
+    held: undefined as Held,
+    readers: new Set<() => void>(),
+    asks: 0,
+  }
+  const client = {
+    watchQuery: () => ({
+      onUpdate: (changed: () => void) => {
+        if (side.readers.size === 0) side.asks += 1
+        side.readers.add(changed)
+        return () => {
+          side.readers.delete(changed)
+          if (side.readers.size === 0 && confirms) side.held = undefined
+        }
+      },
+      localQueryResult: () => {
+        if (side.held && 'error' in side.held) throw side.held.error
+        return side.held?.value
+      },
+      journal: () => undefined,
+    }),
+  } as unknown as ConvexReactClient
+  return { client, side }
+}
+/** The client the page reads through now. */
+let page: ReturnType<typeof standIn>
+/** Whether that client has confirmed the session the token names. */
+let tokenConfirmed: boolean
 
 /** The server's answer to the query as it is followed now. A query nobody
  * follows gets none: the client removed it. */
-const answer = (next: typeof held) =>
+const answer = (next: Held) =>
   act(async () => {
-    if (readers.size === 0) return
-    held = next
-    for (const changed of [...readers]) changed()
+    if (page.side.readers.size === 0) return
+    page.side.held = next
+    for (const changed of [...page.side.readers]) changed()
   })
 const wait = (ms: number) =>
   act(async () => {
@@ -89,16 +102,23 @@ class Boundary extends Component<{ children: ReactNode }, { down: boolean }> {
 
 let root: Root
 let attempt = 0
-const draw = (names: string[]) =>
+/** The page with these readers, drawn now. With `before`, what the client
+ * hears first, in the same task (as one server message). */
+const draw = (names: string[], before?: () => void) =>
   act(async () => {
+    before?.()
     root.render(
       createElement(
         ConvexProvider,
-        { client },
+        { client: page.client },
         createElement(
-          Boundary,
-          { key: attempt, children: null },
-          ...names.map((name) => createElement(Reader, { key: name, name }))
+          TokenConfirmed.Provider,
+          { value: tokenConfirmed },
+          createElement(
+            Boundary,
+            { key: attempt, children: null },
+            ...names.map((name) => createElement(Reader, { key: name, name }))
+          )
         )
       )
     )
@@ -110,9 +130,8 @@ beforeEach(() => {
   ).IS_REACT_ACT_ENVIRONMENT = true
   vi.useFakeTimers()
   vi.spyOn(console, 'error').mockImplementation(() => {})
-  held = undefined
-  readers = new Set()
-  asks = 0
+  page = standIn()
+  tokenConfirmed = true
   confirms = true
   seen = {}
   caught = null
@@ -134,13 +153,13 @@ afterEach(async () => {
 describe('a read that outlives a failed answer', () => {
   it('a first answer that failed is asked for again, for every reader at once, and nothing throws', async () => {
     await draw(['sheet', 'tips'])
-    expect(asks).toBe(1)
+    expect(page.side.asks).toBe(1)
     await answer({ error: TIMED_OUT })
     expect(seen).toEqual({ sheet: undefined, tips: undefined })
     await wait(ASK_AGAIN_MS[0]! - 1)
-    expect(asks).toBe(1)
+    expect(page.side.asks).toBe(1)
     await wait(1)
-    expect(asks).toBe(2)
+    expect(page.side.asks).toBe(2)
     await answer({ value: 'ready' })
     expect(seen).toEqual({ sheet: 'ready', tips: 'ready' })
     expect(caught).toBeNull()
@@ -154,7 +173,7 @@ describe('a read that outlives a failed answer', () => {
     await draw(['sheet', 'tips'])
     expect(seen.tips).toBe('setting-up')
     await wait(ASK_AGAIN_MS[0]!)
-    expect(asks).toBe(2)
+    expect(page.side.asks).toBe(2)
     await answer({ value: 'ready' })
     expect(seen).toEqual({ sheet: 'ready', tips: 'ready' })
     expect(caught).toBeNull()
@@ -167,7 +186,7 @@ describe('a read that outlives a failed answer', () => {
     await answer({ error: TIMED_OUT })
     expect(caught).toBeNull()
     await wait(ASK_AGAIN_MS[1]!)
-    expect(asks).toBe(3)
+    expect(page.side.asks).toBe(3)
     expect(caught).toBeNull()
     await answer({ error: TIMED_OUT })
     expect(caught).toBe(TIMED_OUT)
@@ -175,7 +194,7 @@ describe('a read that outlives a failed answer', () => {
     caught = null
     attempt += 1
     await draw(['sheet'])
-    expect(asks).toBe(4)
+    expect(page.side.asks).toBe(4)
     await answer({ error: TIMED_OUT })
     expect(caught).toBeNull()
     await wait(ASK_AGAIN_MS[0]!)
@@ -190,7 +209,7 @@ describe('a read that outlives a failed answer', () => {
       await answer({ error: TIMED_OUT })
       await wait(60_000)
     }
-    expect(asks).toBe(3)
+    expect(page.side.asks).toBe(3)
     expect(seen.sheet).toBe('setting-up')
     expect(caught).toBeNull()
     await answer({ value: 'ready' })
@@ -216,10 +235,10 @@ describe('a read that outlives a failed answer', () => {
     await draw(['sheet'])
     await answer({ error: TIMED_OUT })
     await wait(ASK_AGAIN_MS[0]! + 2_000)
-    expect(asks).toBe(1)
-    held = undefined
+    expect(page.side.asks).toBe(1)
+    page.side.held = undefined
     await wait(250)
-    expect(asks).toBe(2)
+    expect(page.side.asks).toBe(2)
     await answer({ value: 'ready' })
     expect(seen.sheet).toBe('ready')
   })
@@ -254,9 +273,13 @@ describe('a read that outlives a failed answer', () => {
     token = sessionOf('writer')
     await draw(['sheet'])
     expect(seen.sheet).toBeUndefined()
-    // Every ask failed, and this account has no answer: thrown.
+    // The other account's failure is not this one's: three of its own,
+    // and with no answer for it, thrown.
     await wait(ASK_AGAIN_MS[0]!)
     await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[0]!)
+    await answer({ error: TIMED_OUT })
+    expect(caught).toBeNull()
     await wait(ASK_AGAIN_MS[1]!)
     await answer({ error: TIMED_OUT })
     expect(caught).toBe(TIMED_OUT)
@@ -293,15 +316,15 @@ describe('a read that outlives a failed answer', () => {
     // The sheet's step changes while the read rests: every reader goes and
     // new ones come, in one commit.
     await draw(['next step'])
-    expect(asks).toBe(1)
+    expect(page.side.asks).toBe(1)
     await wait(ASK_AGAIN_MS[0]!)
-    expect(asks).toBe(2)
+    expect(page.side.asks).toBe(2)
     await answer({ error: TIMED_OUT })
     await draw(['last step'])
     await wait(ASK_AGAIN_MS[1]!)
-    expect(asks).toBe(3)
+    expect(page.side.asks).toBe(3)
     await answer({ error: TIMED_OUT })
-    expect(asks).toBe(3)
+    expect(page.side.asks).toBe(3)
     expect(caught).toBe(TIMED_OUT)
   })
 
@@ -311,25 +334,25 @@ describe('a read that outlives a failed answer', () => {
     await answer({ error: TIMED_OUT })
     await draw(['next step'])
     expect(seen['next step']).toBe('setting-up')
-    expect(asks).toBe(1)
+    expect(page.side.asks).toBe(1)
   })
 
   it('readers that all go before the first answer and come back: the answer that came meanwhile counts, three asks in all, then thrown', async () => {
     await draw(['sheet'])
-    expect(asks).toBe(1)
+    expect(page.side.asks).toBe(1)
     // The sheet closes before the server answers, and opens again later.
     await draw([])
     await answer({ error: TIMED_OUT })
     await wait(1_500)
     // Nobody read it after the rest: nothing was asked.
-    expect(asks).toBe(1)
+    expect(page.side.asks).toBe(1)
     await draw(['sheet again'])
-    expect(asks).toBe(2)
+    expect(page.side.asks).toBe(2)
     await answer({ error: TIMED_OUT })
     await wait(ASK_AGAIN_MS[1]!)
-    expect(asks).toBe(3)
+    expect(page.side.asks).toBe(3)
     await answer({ error: TIMED_OUT })
-    expect(asks).toBe(3)
+    expect(page.side.asks).toBe(3)
     expect(caught).toBe(TIMED_OUT)
   })
 
@@ -340,6 +363,89 @@ describe('a read that outlives a failed answer', () => {
     await wait(KEEP_MS - 1)
     await draw(['sheet again'])
     expect(seen['sheet again']).toBe('setting-up')
-    expect(asks).toBe(1)
+    expect(page.side.asks).toBe(1)
+  })
+
+  it("an answer that is not final yet (a deposit not applied), then every ask failing while the client holds the failure: with `lasting: 'throw'` the reader is told", async () => {
+    lasting = 'throw'
+    confirms = false
+    await draw(['receipt'])
+    await answer({ value: 'not yet' })
+    await answer({ error: TIMED_OUT })
+    for (let failure = 1; failure <= 4; failure++) {
+      await wait(15_000)
+      await answer({ error: TIMED_OUT })
+    }
+    expect(caught).toBe(TIMED_OUT)
+  })
+
+  it("an account's failures are not the next account's: after every ask failed for one, the next one's first render throws nothing, and its read is asked again", async () => {
+    await draw(['sheet'])
+    await answer({ value: "the writer's passkey" })
+    await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[0]!)
+    await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[1]!)
+    await answer({ error: TIMED_OUT })
+    expect(seen.sheet).toBe("the writer's passkey")
+    const asked = page.side.asks
+    token = sessionOf('reader')
+    await draw(['sheet'])
+    expect(caught).toBeNull()
+    expect(seen.sheet).toBeUndefined()
+    await wait(ASK_AGAIN_MS[0]!)
+    expect(page.side.asks).toBe(asked + 1)
+    await answer({ value: "the reader's passkey" })
+    expect(seen.sheet).toBe("the reader's passkey")
+  })
+
+  it('a sign-in on the page: until the client confirms the session, its answers are the signed-out ones, and none is kept for the account', async () => {
+    token = null
+    await draw(['sheet'])
+    await answer({ value: 'none' })
+    // Signed in here: the token names the account, and the client has not
+    // confirmed the session yet.
+    token = sessionOf('writer')
+    tokenConfirmed = false
+    await draw(['sheet'])
+    // A signed-out answer, sent before the client signed in again.
+    await answer({ value: 'none, updated' })
+    expect(seen.sheet).toBe('none, updated')
+    // One server message confirms the session and brings the account's own
+    // answers (convex: the auth change, then the query results, in one
+    // task): its read failed.
+    await draw(['sheet'], () => {
+      tokenConfirmed = true
+      page.side.held = { error: TIMED_OUT }
+      for (const changed of [...page.side.readers]) changed()
+    })
+    expect(seen.sheet).toBeUndefined()
+    expect(caught).toBeNull()
+    await wait(ASK_AGAIN_MS[0]!)
+    await answer({ value: "the writer's passkey" })
+    await answer({ error: TIMED_OUT })
+    expect(seen.sheet).toBe("the writer's passkey")
+  })
+
+  it("another account takes a new client before its token, as the page does (lib/auth/accountMove.ts): the new client's read has none of the earlier client's answer or failures", async () => {
+    await draw(['sheet'])
+    await answer({ value: "the writer's passkey" })
+    await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[0]!)
+    await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[1]!)
+    await answer({ error: TIMED_OUT })
+    expect(seen.sheet).toBe("the writer's passkey")
+    // The new client first, with the earlier token still held.
+    page = standIn()
+    await draw(['sheet'])
+    expect(seen.sheet).toBeUndefined()
+    expect(caught).toBeNull()
+    expect(page.side.asks).toBe(1)
+    token = sessionOf('reader')
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    expect(seen.sheet).toBeUndefined()
+    expect(caught).toBeNull()
   })
 })

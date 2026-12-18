@@ -17,6 +17,7 @@ import {
   nextAnsweredToken,
   type ConvexAuthSnapshot,
 } from '@/lib/auth/sessionConfirmation'
+import { TokenConfirmed } from '@/lib/auth/tokenConfirmed'
 
 export type AuthConfig = Parameters<ConvexReactClient['setAuth']>
 
@@ -147,6 +148,10 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   // The sign-out's navigation has left the page: the guard may act again.
   if (signOutFrom !== null && pathname !== signOutFrom) setSignOutFrom(null)
   const awaitingConfirmation = useAwaitingConfirmation()
+  // The client reads as the token says (lib/auth/tokenConfirmed.ts).
+  const token = useAuthToken()
+  const { isAuthenticated } = useConvexAuth()
+  const confirmed = token === null || isAuthenticated
 
   const value = useMemo(
     () => ({
@@ -166,7 +171,9 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthSessionContext.Provider value={value}>
-      {children}
+      <TokenConfirmed.Provider value={confirmed}>
+        {children}
+      </TokenConfirmed.Provider>
       {failure?.path === pathname ? failure.notice : null}
       {signOutFrom !== null ? (
         <div
