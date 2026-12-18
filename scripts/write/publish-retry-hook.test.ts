@@ -21,7 +21,7 @@ const h = vi.hoisted(() => ({
 }))
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
-  const { answeredBy } = await import('./query-answers')
+  const { answeredBy, followable } = await import('./query-answers')
   const { ConvexError } = await import('convex/values')
   const useQuery = (ref: never) => {
     const name = getFunctionName(ref)
@@ -36,7 +36,7 @@ vi.mock('convex/react', async () => {
   }
   return {
     useQuery,
-    useConvex: () => ({ query: async () => null }),
+    useConvex: () => followable({ query: async () => null }),
     // Signed in, as the account below answers (usePublish reads it only
     // with a session).
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),

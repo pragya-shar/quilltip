@@ -17,9 +17,9 @@ const h = vi.hoisted(() => ({
   user: undefined as { _id: string } | null | undefined,
 }))
 vi.mock('convex/react', async () => {
-  const { answeredBy } = await import('./query-answers')
+  const { answeredBy, followable } = await import('./query-answers')
   return {
-    useConvex: () => ({}),
+    useConvex: () => followable({}),
     useConvexAuth: () => h.auth,
     useQuery_experimental: answeredBy(() => h.user),
   }

@@ -32,7 +32,7 @@ const h = vi.hoisted(() => ({
 }))
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
-  const { answeredBy } = await import('./query-answers')
+  const { answeredBy, followable } = await import('./query-answers')
   const useQuery = (ref: never, args: unknown) => {
     const name = getFunctionName(ref)
     if (name === 'users:getCurrentUser')
@@ -52,15 +52,16 @@ vi.mock('convex/react', async () => {
   }
   return {
     useQuery,
-    useConvex: () => ({
-      query: (_ref: never, args: { handle: string }) =>
-        new Promise((resolve) => {
-          h.release = () =>
-            resolve({
-              status: args.handle.endsWith('_2') ? 'available' : 'taken',
-            })
-        }),
-    }),
+    useConvex: () =>
+      followable({
+        query: (_ref: never, args: { handle: string }) =>
+          new Promise((resolve) => {
+            h.release = () =>
+              resolve({
+                status: args.handle.endsWith('_2') ? 'available' : 'taken',
+              })
+          }),
+      }),
     // The passkey offer's switch. This DOM has no WebAuthn, so the hook
     // never asks; were it asked, a pending answer still draws the email
     // sheet, which leads with the passkey only once the switch answers open.

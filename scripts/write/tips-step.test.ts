@@ -19,7 +19,7 @@ const h = vi.hoisted(() => ({
 }))
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
-  const { answeredBy } = await import('./query-answers')
+  const { answeredBy, followable } = await import('./query-answers')
   type Record = {
     v2Enabled: boolean
     registration: { status: string } | null
@@ -57,7 +57,7 @@ vi.mock('convex/react', async () => {
     // Signed in: the Tips step comes after publishing (the account's own
     // reads go out only with a session).
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),
-    useConvex: () => ({}),
+    useConvex: () => followable({}),
     useQuery_experimental: answeredBy(useQuery),
     useMutation: () => async () => false,
   }

@@ -14,3 +14,14 @@ export const answeredBy =
     const data = args === 'skip' ? undefined : useQuery(query, args)
     return data === undefined ? otherwise : { status: 'success', data }
   }
+
+/** A test's client, with the following a steady read keeps of its own
+ * (lib/convex/useSteadyQuery.ts): here it hears nothing, and the test's own
+ * `useQuery` answers. */
+export const followable = <Client extends object>(client: Client) =>
+  Object.assign(client, {
+    watchQuery: () => ({
+      onUpdate: () => () => {},
+      localQueryResult: () => undefined,
+    }),
+  })

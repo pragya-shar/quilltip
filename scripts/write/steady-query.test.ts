@@ -11,7 +11,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConvexProvider, type ConvexReactClient } from 'convex/react'
 import { makeFunctionReference } from 'convex/server'
-import { ASK_AGAIN_MS, useSteadyQuery } from '@/lib/convex/useSteadyQuery'
+import {
+  ASK_AGAIN_MS,
+  KEEP_MS,
+  useSteadyQuery,
+} from '@/lib/convex/useSteadyQuery'
 
 const QUERY = makeFunctionReference<'query', Record<string, never>, string>(
   'passkeys:myPasskey'
@@ -43,9 +47,11 @@ const client = {
   }),
 } as unknown as ConvexReactClient
 
-/** The server's answer to the query as it is followed now. */
+/** The server's answer to the query as it is followed now. A query nobody
+ * follows gets none: the client removed it. */
 const answer = (next: typeof held) =>
   act(async () => {
+    if (readers.size === 0) return
     held = next
     for (const changed of [...readers]) changed()
   })
@@ -107,6 +113,10 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount())
+  // What nobody reads is kept for a while: let it go before the next test.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000)
+  })
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -190,10 +200,11 @@ describe('a read that outlives a failed answer', () => {
     expect(seen.sheet).toBe('ready')
   })
 
-  it('keeps no answer once nobody reads it', async () => {
+  it('keeps no answer once nobody has read it for a while', async () => {
     await draw(['sheet'])
     await answer({ value: 'the first account' })
     await draw([])
+    await wait(KEEP_MS)
     await draw(['sheet'])
     await answer({ error: TIMED_OUT })
     expect(seen.sheet).toBeUndefined()
@@ -223,6 +234,35 @@ describe('a read that outlives a failed answer', () => {
     await answer({ error: TIMED_OUT })
     await draw(['next step'])
     expect(seen['next step']).toBe('setting-up')
+    expect(asks).toBe(1)
+  })
+
+  it('readers that all go before the first answer and come back: the answer that came meanwhile counts, three asks in all, then thrown', async () => {
+    await draw(['sheet'])
+    expect(asks).toBe(1)
+    // The sheet closes before the server answers, and opens again later.
+    await draw([])
+    await answer({ error: TIMED_OUT })
+    await wait(1_500)
+    // Nobody read it after the rest: nothing was asked.
+    expect(asks).toBe(1)
+    await draw(['sheet again'])
+    expect(asks).toBe(2)
+    await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[1]!)
+    expect(asks).toBe(3)
+    await answer({ error: TIMED_OUT })
+    expect(asks).toBe(3)
+    expect(caught).toBe(TIMED_OUT)
+  })
+
+  it('a sheet that closes and opens again within the while shows the last answer and asks nothing', async () => {
+    await draw(['sheet'])
+    await answer({ value: 'setting-up' })
+    await draw([])
+    await wait(KEEP_MS - 1)
+    await draw(['sheet again'])
+    expect(seen['sheet again']).toBe('setting-up')
     expect(asks).toBe(1)
   })
 })

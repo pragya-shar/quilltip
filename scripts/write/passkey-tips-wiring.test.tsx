@@ -39,7 +39,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('convex/react', async () => {
   const { getFunctionName } = await import('convex/server')
-  const { answeredBy } = await import('./query-answers')
+  const { answeredBy, followable } = await import('./query-answers')
   const action = async (ref: never, args: Record<string, unknown>) => {
     if (getFunctionName(ref) === 'sponsor:prepareArticleRegistration') {
       h.prepares.push(args)
@@ -74,7 +74,7 @@ vi.mock('convex/react', async () => {
   }
   return {
     useQuery,
-    useConvex: () => convex,
+    useConvex: () => followable(convex),
     useQuery_experimental: answeredBy(useQuery),
     useMutation: () => async () => null,
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),

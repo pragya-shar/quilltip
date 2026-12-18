@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useConvex } from 'convex/react'
 import type {
   FunctionArgs,
@@ -21,10 +21,25 @@ const CLEARED_POLLS = 40
 
 type Client = ReturnType<typeof useConvex>
 
+/** How long a read nobody reads keeps its answer, its count of failures and
+ * its own subscription: the longest rest. A sheet that closes and opens
+ * again in that time, or a step whose readers change places, is the same
+ * read: it asks nothing more and shows what was answered. */
+export const KEEP_MS = Math.max(...ASK_AGAIN_MS)
+
+/** The query as the client follows it. */
+type Watch = {
+  onUpdate: (changed: () => void) => () => void
+  localQueryResult: () => unknown
+}
+
 /**
- * One read, shared by every component that makes it. The client gives all
- * of them one subscription, and a subscription that failed stays failed
- * until each of them has let it go, so they rest and ask again together.
+ * One read, shared by every component that makes it. It follows the query
+ * itself while anyone reads it, and an ask under way for KEEP_MS after the
+ * last reader goes, so readers that come and go make no new ask: the client
+ * asks once for all of them, and an answer that comes meanwhile counts. A subscription that failed stays failed until every
+ * follower lets it go, so the read lets go while it rests, and its readers
+ * read nothing meanwhile; then the read asks again.
  */
 class SteadyRead {
   resting = false
@@ -32,7 +47,11 @@ class SteadyRead {
   answer: { value: unknown } | null = null
   private failures = 0
   private timer: ReturnType<typeof setTimeout> | undefined
+  private keeping: ReturnType<typeof setTimeout> | undefined
+  private stop: (() => void) | null = null
   private listeners = new Set<() => void>()
+
+  constructor(private watch: () => Watch | null) {}
 
   /** Every new ask was made, and the last one failed too. */
   get spent(): boolean {
@@ -41,20 +60,23 @@ class SteadyRead {
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
+    clearTimeout(this.keeping)
+    this.keeping = undefined
+    this.follow()
     return () => {
       this.listeners.delete(listener)
       if (this.listeners.size) return
-      // Nobody reads it: the next reader starts afresh, with no earlier
-      // answer. Readers that change places in one commit (a sheet's next
-      // step) all let go before the new ones join: they are the same read,
-      // so wait for the commit's effects to end before starting afresh.
-      queueMicrotask(() => {
-        if (this.listeners.size) return
-        clearTimeout(this.timer)
-        this.resting = false
-        this.answer = null
-        this.failures = 0
-      })
+      // A read whose every ask failed starts afresh with the next reader:
+      // that is a Try again.
+      if (this.spent) return this.reset()
+      // Nobody reads it: it is kept for a while, then the next reader
+      // starts afresh, with no earlier answer.
+      const expire = () => {
+        if (this.resting) this.keeping = setTimeout(expire, KEEP_MS)
+        else this.reset()
+      }
+      this.keeping = setTimeout(expire, KEEP_MS)
+      this.follow()
     }
   }
 
@@ -63,34 +85,82 @@ class SteadyRead {
     this.failures = 0
   }
 
-  /** The read failed: rest, then ask again. `cleared` says whether the
-   * client has let the failed answer go. */
-  failed(cleared: () => boolean) {
+  /** The read failed: rest, then ask again. */
+  failed() {
     if (this.resting || this.spent) return
     const wait = ASK_AGAIN_MS[this.failures]!
     this.failures += 1
     this.rest(true)
     let polls = CLEARED_POLLS
     const wake = () => {
-      if (cleared() || polls-- <= 0) this.rest(false)
+      if (this.cleared() || polls-- <= 0) this.rest(false)
       else this.timer = setTimeout(wake, CLEARED_POLL_MS)
     }
     this.timer = setTimeout(wake, wait)
   }
 
+  /** Whether the client has let the failed answer go. */
+  private cleared(): boolean {
+    try {
+      this.watch()?.localQueryResult()
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Follows the query while it is read, and not resting or spent; while
+   * it is only kept, goes on following an ask under way but starts none.
+   * Lets it go otherwise. */
+  private follow() {
+    const wanted =
+      !this.resting &&
+      !this.spent &&
+      (this.listeners.size > 0 ||
+        (this.keeping !== undefined && this.stop !== null))
+    if (wanted && !this.stop) {
+      const watch = this.watch()
+      if (!watch) return
+      this.stop = watch.onUpdate(() => {
+        let value: unknown
+        try {
+          value = watch.localQueryResult()
+        } catch {
+          return this.failed()
+        }
+        if (value !== undefined) this.answered(value)
+      })
+    } else if (!wanted && this.stop) {
+      // After the client's own round of updates, which may be under way.
+      queueMicrotask(this.stop)
+      this.stop = null
+    }
+  }
+
+  private reset() {
+    clearTimeout(this.timer)
+    clearTimeout(this.keeping)
+    this.keeping = undefined
+    this.resting = false
+    this.answer = null
+    this.failures = 0
+    this.follow()
+  }
+
   private rest(resting: boolean) {
     this.resting = resting
+    this.follow()
     for (const listener of [...this.listeners]) listener()
   }
 }
 
 const reads = new WeakMap<object, Map<string, SteadyRead>>()
 
-function readOf(client: Client, key: string): SteadyRead {
+function readOf(client: Client, key: string, watch: () => Watch | null) {
   let known = reads.get(client)
   if (!known) reads.set(client, (known = new Map()))
   let read = known.get(key)
-  if (!read) known.set(key, (read = new SteadyRead()))
+  if (!read) known.set(key, (read = new SteadyRead(watch)))
   return read
 }
 
@@ -113,7 +183,8 @@ const nameOf = (query: FunctionReference<'query'>): string =>
  *   until the server sends another;
  * - a read that never answered and has failed every time throws, as
  *   `useQuery` does, and the screen's boundary offers Try again.
- * Nothing is kept once no component reads the query. An account's own read
+ * Nothing is kept once no component has read the query for KEEP_MS. An
+ * account's own read
  * goes through useSessionQuery (hooks/write), which stops reading, and so
  * keeps nothing, when the session ends.
  */
@@ -127,7 +198,18 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
       ? null
       : `${nameOf(query)}|${JSON.stringify(convexToJson(args as Value))}`
   const read = useMemo(
-    () => (key === null ? null : readOf(client, key)),
+    () =>
+      key === null
+        ? null
+        : readOf(client, key, () =>
+            // A stand-in client that cannot follow a query (a test's) leaves
+            // the following to the readers.
+            typeof client?.watchQuery === 'function'
+              ? client.watchQuery(query, args as never)
+              : null
+          ),
+    // `key` stands for the query and its arguments.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [client, key]
   )
   const resting = useSyncExternalStore(
@@ -137,20 +219,10 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
   )
   const state = useQueryState(query, resting ? 'skip' : args)
 
-  const cleared = useCallback(() => {
-    try {
-      client.watchQuery(query, args as never).localQueryResult()
-      return true
-    } catch {
-      return false
-    }
-    // `key` stands for the query and its arguments.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, key])
   useEffect(() => {
     if (!read || resting) return
     if (state.status === 'success') read.answered(state.data)
-    else if (state.status === 'error') read.failed(cleared)
+    else if (state.status === 'error') read.failed()
   })
 
   if (!read) return undefined
