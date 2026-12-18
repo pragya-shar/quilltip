@@ -645,7 +645,7 @@ describe('the grant, when its answer is late', () => {
       amountCents: 100,
       highlight: null,
     }
-    const tip = { ...fields, madeAt: 1 }
+    const tip = { ...fields, madeAt: { steady: 1, wall: 1 } }
     const live = m.liveServices()
     expect(
       await live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
@@ -678,7 +678,7 @@ describe('the grant, when its answer is late', () => {
       articleId: 'a1',
       amountCents: 100,
       highlight: null,
-      madeAt: 1,
+      madeAt: { steady: 1, wall: 1 },
     }
     /** Its arguments' check refuses the field, with no code. */
     const argumentsRefused = () =>

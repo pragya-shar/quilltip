@@ -45,7 +45,11 @@ import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import { bindingHolds, pairOf, paymentsStore } from '@/lib/payments/store'
 import { bindSignOutStop } from '@/lib/payments/signOutStop'
 import { targetKey } from '@/lib/payments/target'
-import { firstPrepares, firstTipFor } from '@/lib/payments/firstTipRequest'
+import {
+  clocksNow,
+  firstPrepares,
+  firstTipFor,
+} from '@/lib/payments/firstTipRequest'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import { tipAmount } from '@/lib/payments/money'
 import {
@@ -568,6 +572,9 @@ export function PaymentsEngine() {
       // queued behind one in flight never starts under another pair.
       mayStart: () => paymentsStore.bound(pair),
       outbox,
+      // A first tip refused as expired under its gift ask's request
+      // prepares once more under a new id.
+      renewsExpired: (requestId) => kept.firstPrepared.renewsExpired(requestId),
       convex: {
         // A first tip's own prepare, made by its gift ask, once; every
         // other prepare asks the server.
@@ -1412,7 +1419,7 @@ export function PaymentsEngine() {
         // ask's prepare, only if it is that same tip and the prepare still
         // lasts: otherwise a new id, prepared as any tip.
         const first = options?.first
-          ? firstTipFor(options.first, reg.target, cents, performance.now())
+          ? firstTipFor(options.first, reg.target, cents, clocksNow())
           : null
         const requestId = first?.requestId ?? crypto.randomUUID()
         // Decided and recorded synchronously: a second tap is ignored.
@@ -1424,7 +1431,7 @@ export function PaymentsEngine() {
           requestId
         )
         setPhase(decision.phase)
-        if (decision.send && first?.prepared)
+        if (decision.send && first)
           kept.firstPrepared.offer(requestId, first.prepared)
         if (decision.send)
           sendRef.current(
