@@ -652,6 +652,10 @@ describe('the grant, when its answer is late', () => {
     for (const next of [
       { txHash: 'h', ready: false },
       { txHash: 'h', ready: true, prepared: { prepareId: 1 } },
+      { txHash: 'h', ready: true, prepared: { ...made, prepareId: 1 } },
+      { txHash: 'h', ready: true, prepared: { ...made, keyId: '0' } },
+      { txHash: 'h', ready: true, prepared: { ...made, receipt: null } },
+      { txHash: 'h', ready: true, prepared: { ...made, leafHashes: 'x' } },
     ]) {
       answer = next
       expect(
