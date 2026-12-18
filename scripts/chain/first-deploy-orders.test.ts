@@ -2124,6 +2124,8 @@ describe(
       expect(await ended(w)).toMatch(/^ALLOWED/)
       const start = stageAt('grant_send_start')!
       about(store('claimToSign')[0]!.asked, start)
+      about(store('alertState')[0]!.asked, start)
+      about(store('grantSessionLive')[0]!.asked, start)
       about(node(w, 'simulate_grant_session')[0]!.at, stageAt('grant_read')!)
       expect(stageAt('grant_simulated')!).toBeLessThan(
         stageAt('grant_checked')!
@@ -2191,13 +2193,9 @@ describe(
 
     it('a claim over a second old is taken again right before the signature: an alert opened since then stops the gift', async () => {
       const w = await world()
-      // The checks read the alerts and the session, one after the other,
-      // before the alert opens; their answers come 1.6 s after the start.
-      net.fnDelay = (name) =>
-        name === 'practiceStore:alertState' ||
-        name === 'practiceStore:grantSessionLive'
-          ? 800
-          : 0
+      // The checks read the alerts before one opens, and their answer comes
+      // 1.6 s after the start.
+      net.fnDelay = (name) => (name === 'practiceStore:alertState' ? 1600 : 0)
       void w.ask()
       for (let i = 0; i < 400 && !stageNames().includes('grant_claimed'); i++)
         await run(5, 5)
@@ -2215,6 +2213,44 @@ describe(
       })
       expect(row.txHash).toBeUndefined()
       expect(row.validUntil).toBeUndefined()
+    })
+
+    it.each([
+      ['the alerts answer last', 'practiceStore:alertState'],
+      ['the session answers last', 'practiceStore:grantSessionLive'],
+    ])(
+      'an open alert and a session gone, asked together, %s: the alert refuses, and nothing is signed',
+      async (_name, late) => {
+        const w = await world()
+        net.fnDelay = (name) => (name === late ? 300 : 0)
+        net.onReserved = () => void openAlertAndEndSession()
+        const openAlertAndEndSession = async () => {
+          net.onReserved = null
+          await openAlert(w)
+          await w.t.run((ctx) => ctx.db.delete(w.sessionId))
+        }
+        void w.ask()
+        expect(await ended(w)).toMatch(/^PRACTICE_NOT_READY/)
+        expect((await w.grants())[0]).toMatchObject({
+          status: 'failed',
+          error: 'PRACTICE_NOT_READY',
+        })
+        expect(store('markSigned')).toEqual([])
+        expect(net.grantSends).toEqual([])
+      }
+    )
+
+    it('a session gone with no alert, the alerts answering last: SIGN_IN_AGAIN, and nothing is signed', async () => {
+      const w = await world()
+      net.fnDelay = (name) => (name === 'practiceStore:alertState' ? 300 : 0)
+      net.onReserved = () => {
+        net.onReserved = null
+        void w.t.run((ctx) => ctx.db.delete(w.sessionId))
+      }
+      void w.ask()
+      expect(await ended(w)).toMatch(/^SIGN_IN_AGAIN/)
+      expect(store('markSigned')).toEqual([])
+      expect(net.grantSends).toEqual([])
     })
 
     it('the replay and the price are read inside the reservation: no backend call between the ask and it', async () => {

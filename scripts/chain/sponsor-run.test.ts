@@ -643,6 +643,7 @@ describe('sendAsSource', () => {
     expect(order).toEqual([
       'simulated',
       'wait',
+      'sequence_read',
       'record',
       'signed',
       'submitted',

@@ -1634,11 +1634,16 @@ function holdToSign(
   }
 }
 
-/** No open alert, and the session the grant was asked from still there. */
+/** No open alert, and the session the grant was asked from still there: both
+ * asked at once, and an alert refuses first. */
 async function requireGrantable(
   ctx: ActionCtx,
   grantId: Id<'practiceGrants'>
 ): Promise<void> {
+  const live = ctx.runQuery(internal.practiceStore.grantSessionLive, {
+    grantId,
+  })
+  live.catch(() => {})
   // Open alerts, read now: readiness can come from a row checked up to
   // `READINESS_TTL_MS` ago, before an alert opened.
   const alerts = await ctx.runQuery(internal.practiceStore.alertState, {
@@ -1650,9 +1655,7 @@ async function requireGrantable(
   // The session the grant was asked from, still there: a reader who
   // signed out meanwhile has no device key left in that browser. The gift
   // comes with a new key at their next passkey sign-in.
-  if (
-    !(await ctx.runQuery(internal.practiceStore.grantSessionLive, { grantId }))
-  ) {
+  if (!(await live)) {
     refuse('SIGN_IN_AGAIN', 'Sign in again with your passkey.')
   }
 }

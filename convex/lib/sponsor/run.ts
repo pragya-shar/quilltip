@@ -165,7 +165,13 @@ export function sendsOn(reads: rpc.Server, sends: rpc.Server): SponsorServer {
  *   so the source's sequence number is read again after it.
  * - `onStage` is told each step as it ends, for timing only.
  */
-export type SendStage = 'simulated' | 'signed' | 'submitted' | 'confirmed'
+export type SendStage =
+  | 'simulated'
+  /** The source's sequence number read again, right before the signature. */
+  | 'sequence_read'
+  | 'signed'
+  | 'submitted'
+  | 'confirmed'
 export type SendHooks = {
   onStage?: (stage: SendStage) => void
   signAfter?: Promise<unknown>
@@ -343,7 +349,10 @@ async function signSendConfirm(
   await hooks.signAfter
   if (hooks.beforeSign) {
     await hooks.beforeSign()
-    if (rebuild) prepared = assemble(await rebuild())
+    if (rebuild) {
+      prepared = assemble(await rebuild())
+      hooks.onStage?.('sequence_read')
+    }
   }
   prepared.sign(d.sponsor)
   const hash = Buffer.from(prepared.hash()).toString('hex')
