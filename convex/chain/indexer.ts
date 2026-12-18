@@ -960,7 +960,7 @@ export const ingestOwnTransaction = internalMutation({
     if (result.skipped > 0 || notDone.length > 0) {
       throw new ConvexError({
         code: 'OWN_EVENTS_NOT_APPLIED',
-        message: 'The transaction\'s events were not all applied.',
+        message: "The transaction's events were not all applied.",
       })
     }
     return result
