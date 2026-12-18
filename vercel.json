@@ -1,5 +1,5 @@
 {
-  "buildCommand": "QUILLTIP_VERCEL_BUILD=1 next build",
+  "buildCommand": "export QUILLTIP_VERCEL_BUILD=1 && bun --no-env-file scripts/deploy/build-push.ts check && next build && bun --no-env-file scripts/deploy/build-push.ts push",
   "outputDirectory": ".next",
   "framework": "nextjs",
   "installCommand": "bun install --frozen-lockfile",

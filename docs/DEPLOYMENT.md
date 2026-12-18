@@ -11,18 +11,68 @@ backend are separate results.
 Convex deployment `tacit-salmon-216` on Stellar testnet.
 
 1. Land each change on `main` by pull request. The checks `Required` and
-   `PR Hygiene Required` must pass.
-2. Merge. Vercel builds production from `main`; do not redeploy it by hand.
-3. If the release changes Convex functions or schema, push them to
-   `tacit-salmon-216` from a clean checkout of the merged commit with the
-   [backend release push](#convex). Read only its summary.
-4. Check that `GET /api/health` on `https://www.quilltip.me` names the
-   commit, `tacit-salmon-216` and `TESTNET`.
+   `PR Hygiene Required` must pass. Vercel does not wait for them: merge only
+   a green PR.
+2. Merge. The Vercel Production build of `main` builds the site and pushes
+   the Convex functions and schema to `tacit-salmon-216` in the same build
+   (see [the backend push in the build](#the-backend-push-in-the-build)).
+   Vercel promotes the new site only when both succeed.
+3. Check that `GET /api/health` on `https://www.quilltip.me` names the
+   commit, `tacit-salmon-216` and `TESTNET`. The
+   [daily production check](#daily-production-check) does the same.
 
-The site and the backend do not change at the same moment, and open tabs keep
-the earlier site for longer. Change a public function in two releases: add the
-new shape first, and remove the old one in a later release. To undo a release,
-revert the commit on `main` and release again.
+Nobody acts by hand in the normal case. Until `CONVEX_DEPLOY_KEY` is set
+for Production, the build skips the push and a person runs the
+[backend release push](#convex) after a release that changes `convex/`.
+
+The backend goes live shortly before Vercel promotes the new site,
+and open tabs keep the earlier site for longer. In that time the old site
+calls the new functions. Change a public function in two releases: add the
+new shape first, and remove the old one in a later release.
+
+To undo a release, revert the commit on `main` and merge: the build pushes
+the reverted backend and the reverted site together. Vercel's Instant
+Rollback restores the site only, not the backend, and stops automatic
+promotion until someone undoes it: while it holds, a merge to `main` still
+pushes the backend but does not promote its site. Undo the rollback before
+the next merge. A revert does not restore data: take a manual Convex backup
+before a risky data change.
+
+### The backend push in the build
+
+[vercel.json](../vercel.json) runs
+[scripts/deploy/build-push.ts](../scripts/deploy/build-push.ts) twice:
+`check` before `next build` and `push` after it. It acts only in a Vercel
+Production build of `main`; every other build prints one skip line.
+
+Two Production settings control it:
+
+- `CONVEX_DEPLOY_KEY`: a deploy key for `tacit-salmon-216` with only
+  `deployment:deploy` enabled, marked Sensitive. Without it the push is
+  skipped with one line and the build passes.
+- `QUILLTIP_BACKEND_PUSH=required`: a missing key then fails the build. Set
+  it once the key works. Any other value fails the build.
+
+Before it pushes, each step requires that the key names the same deployment
+as `NEXT_PUBLIC_CONVEX_URL`, that the deployment is `tacit-salmon-216`
+(`upbeat-mockingbird-579` is refused for every push), that the network
+guard passes, and that the build's commit is the head of `main` on GitHub.
+The push step reads the head again just before it pushes, so a redeploy of
+an older commit fails and pushes nothing. When GitHub does not answer, the
+build fails and nothing is pushed; build again later.
+
+The push runs `convex deploy` through `scripts/deploy/filtered.sh`: the
+build log shows fixed labels and counts only, never the CLI's own output.
+It succeeds only with exit 0 and the CLI's "Deployed Convex functions to"
+line. Otherwise the build fails, Vercel keeps the earlier site, and a
+failed schema push leaves the earlier functions live.
+
+A new index on a large table makes the CLI ask for confirmation, which a
+build cannot answer, so the build fails. Stage such an index first.
+
+Set the build queue (Settings, Build and Deployment, On-Demand Concurrent
+Builds) to "Run up to one build per branch", so two builds of `main` never
+push at once.
 
 ## Frontend
 
@@ -108,8 +158,9 @@ every balance tip before it is signed.
 The Convex CLI selects the project's production deployment by default.
 `tacit-salmon-216` and `upbeat-mockingbird-579` are live deployments
 (`LIVE_CONVEX_DEPLOYMENTS` in `convex/lib/networkGuard.ts`): guarded tools
-refuse them. The one way to push to the site's backend is the backend release
-push:
+refuse them. Two paths push to the site's backend: the
+[push in the build](#the-backend-push-in-the-build), and the backend
+release push by hand:
 
 ```bash
 CONVEX_DEPLOYMENT=dev:tacit-salmon-216 QUILLTIP_NETWORK_GUARD_OPT_IN=testnet \

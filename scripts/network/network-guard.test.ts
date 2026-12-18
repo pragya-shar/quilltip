@@ -24,6 +24,7 @@ import {
 } from '../../lib/stellar/network-guard'
 import { runNetworkGuardCli } from '../check-network-guard'
 import { checkConvexDev } from '../convex-dev'
+import { guardEnv as buildPushGuardEnv } from '../deploy/build-push'
 import {
   assertScriptConvexDeployAllowed,
   assertScriptTestnetOnly,
@@ -418,6 +419,54 @@ describe("control 2: a deploy to the site's backend", () => {
         })
       ).refusals.map((r) => r.code)
     ).toEqual(['LIVE_BACKEND_DEPLOY'])
+  })
+
+  it('reaches the guard through the build push and passes it with a deploy key', () => {
+    const build = {
+      NEXT_PUBLIC_CONVEX_URL: `https://${SITE}.convex.cloud`,
+    }
+    const key = (name: string, type = 'dev') => `${type}:${name}|secret`
+    const codes = (env: Record<string, string | undefined>) =>
+      guardError(() =>
+        assertScriptConvexDeployAllowed('build push', env)
+      ).refusals.map((r) => r.code)
+
+    expect(
+      assertScriptConvexDeployAllowed(
+        'build push',
+        buildPushGuardEnv(build, key(SITE))
+      )
+    ).toMatchObject({ convexDeployments: [SITE], siteDeployApproved: true })
+    // Without the opt-in the build sets, the same key is refused.
+    expect(
+      codes({
+        ...build,
+        CONVEX_DEPLOY_KEY: key(SITE),
+        QUILLTIP_NETWORK_GUARD_OPT_IN: 'testnet',
+      })
+    ).toEqual(['LIVE_BACKEND_DEPLOY', 'LIVE_BACKEND_DEPLOY'])
+    expect(codes(buildPushGuardEnv(build, key(SITE, 'prod')))).toEqual([
+      'LIVE_BACKEND_DEPLOY',
+    ])
+    expect(codes(buildPushGuardEnv(build, key(LIVE)))).toEqual([
+      'SITE_DEPLOY_OTHER_TARGET',
+    ])
+    expect(
+      codes(
+        buildPushGuardEnv(
+          { NEXT_PUBLIC_CONVEX_URL: `https://${LIVE}.convex.cloud` },
+          key(LIVE)
+        )
+      )
+    ).toEqual(['SITE_DEPLOY_OTHER_TARGET', 'SITE_DEPLOY_OTHER_TARGET'])
+    expect(
+      codes(
+        buildPushGuardEnv(
+          { ...build, CONVEX_DEPLOYMENT: `dev:${ALLOWED}` },
+          key(SITE)
+        )
+      )
+    ).toEqual(['SITE_DEPLOY_OTHER_TARGET'])
   })
 })
 

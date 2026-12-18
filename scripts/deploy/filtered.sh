@@ -13,6 +13,8 @@
 #
 # Summary lines (every label is written by this script):
 #   Convex functions ready: yes|no
+#   Deploy finished: yes|no     ("Deployed Convex functions to", the line
+#                                `convex deploy` prints only on success)
 #   Schema validation failed: yes|no
 #   Error lines: <n>
 #   Schema additions: <n>
@@ -106,7 +108,7 @@ schema_text() {
       else if (p[1] == "F") field[p[2]] = 1
     }
     close(namesfile)
-    ready = 0; schema = 0; errors = 0; added = 0; removed = 0; withheld = 0
+    ready = 0; deployed = 0; schema = 0; errors = 0; added = 0; removed = 0; withheld = 0
     split("blank address hex encoded url progress other", wclass, " ")
     for (i = 1; i <= 7; i++) wc[wclass[i]] = 0
   }
@@ -152,6 +154,7 @@ schema_text() {
     gsub(/\033\[[0-9;]*[A-Za-z]/, "")
     seen = 0
     if ($0 ~ /Convex functions ready/ || $0 ~ /Deployed Convex functions to/) { ready = 1; seen = 1 }
+    if ($0 ~ /Deployed Convex functions to/) deployed = 1
     if ($0 ~ /Schema validation failed/) { schema = 1; seen = 1 }
     if ($0 ~ /^[[:space:]]*\[\+\]/) {
       added++; seen = 1
@@ -188,6 +191,7 @@ schema_text() {
   }
   END {
     print "Convex functions ready: " (ready ? "yes" : "no")
+    print "Deploy finished: " (deployed ? "yes" : "no")
     print "Schema validation failed: " (schema ? "yes" : "no")
     print "Error lines: " errors
     print "Schema additions: " added
