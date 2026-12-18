@@ -348,6 +348,18 @@ describe('a build that pushes', () => {
     refused(outcome.lines, 'PUSH_FAILED')
   })
 
+  it('needs the command exit 0 in the summary too', async () => {
+    const d = deps(production(), {
+      push: {
+        exit: 0,
+        summary: ['Deploy finished: yes', 'Command exit: 1'],
+      },
+    })
+    const outcome = await runBuildPush('push', d)
+    expect(outcome.exit).toBe(1)
+    refused(outcome.lines, 'PUSH_FAILED')
+  })
+
   it('withholds a summary line that is not a fixed label', () => {
     expect(summaryLine('Error lines: 3')).toBe('build-push:   Error lines: 3')
     expect(summaryLine('Index changes on users: +1 -0')).toContain('users')
@@ -454,6 +466,18 @@ describe('the filtered push with a stand-in CLI', () => {
       SECRET,
     ]) {
       expect(printed).not.toContain(piece)
+    }
+  })
+
+  it('fails the build when the CLI exits 0 without its success line', async () => {
+    for (const output of [
+      '✔ Schema validation complete.',
+      `✔ Would have deployed Convex functions to https://${SITE}.convex.cloud`,
+    ]) {
+      const { outcome } = await run(output, 0)
+      expect(outcome.exit).toBe(1)
+      expect(outcome.lines).toContain('build-push:   Deploy finished: no')
+      refused(outcome.lines, 'PUSH_FAILED')
     }
   })
 
