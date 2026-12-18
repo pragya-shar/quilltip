@@ -2,11 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useConvex } from 'convex/react'
-import {
-  getFunctionName,
-  type FunctionArgs,
-  type FunctionReference,
-  type FunctionReturnType,
+import type {
+  FunctionArgs,
+  FunctionReference,
+  FunctionReturnType,
 } from 'convex/server'
 import { convexToJson, type Value } from 'convex/values'
 import { useQueryState } from './useQueryState'
@@ -92,6 +91,12 @@ function readOf(client: Client, key: string): SteadyRead {
 
 const never = () => () => {}
 
+/** The query's name, as `getFunctionName` gives it. That one comes with
+ * `convex/server`'s whole entry, which a page's first load must not carry
+ * (lib/convex/api.ts builds the references the same way). */
+const nameOf = (query: FunctionReference<'query'>): string =>
+  (query as unknown as Record<symbol, string>)[Symbol.for('functionName')]!
+
 /**
  * `useQuery` for a screen that one failed answer must not take down, such
  * as a sheet someone is publishing from. The client does not ask again for
@@ -115,7 +120,7 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
   const key =
     args === 'skip'
       ? null
-      : `${getFunctionName(query)}|${JSON.stringify(convexToJson(args as Value))}`
+      : `${nameOf(query)}|${JSON.stringify(convexToJson(args as Value))}`
   const read = useMemo(
     () => (key === null ? null : readOf(client, key)),
     [client, key]
