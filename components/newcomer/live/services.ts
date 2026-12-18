@@ -204,7 +204,10 @@ export function liveServices(): NewcomerServices {
   let grant: { key: string; maxTime: number; setup: KeySetup } | null = null
   /**
    * The server refused a gift ask for its first tip's fields (one from
-   * before them): later asks from this page go without them.
+   * before them): later asks from this page go without them. A failure
+   * with no code reads the same, so one passing fault on that ask also
+   * turns the server's prepare off for this page's life. Kept: the tip
+   * then prepares as a later tip does, a little slower, never wrong.
    */
   let tipFieldsRefused = false
   /** The address the last key step read, for its run's first ask. */

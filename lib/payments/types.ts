@@ -46,17 +46,23 @@ export type PassageRef = {
  * server's prepare for the id can still be submitted (`madeAt`); any other
  * tip gets a new id and prepares as usual.
  */
+/** Two clock readings at one moment (`FirstTipRequest.madeAt`). */
+export type RequestClocks = { steady: number; wall: number }
+
 export type FirstTipRequest = {
   requestId: string
   articleId: string
   amountCents: number
   highlight: PassageRef | null
   /**
-   * The page's own clock (`performance.now()`) when the run made the
-   * request, before any ask left with it: earlier than any prepare the
-   * server makes for it. Never sent.
+   * When the run made the request, before any ask left with it, so
+   * earlier than any prepare the server makes for it: the page's steady
+   * clock (`performance.now()`) and the wall clock (`Date.now()`). The
+   * steady clock can stop while the device sleeps, and the wall clock can
+   * be set back, so the request's age is the larger of the two. Never
+   * sent.
    */
-  madeAt: number
+  madeAt: RequestClocks
   prepared?: PreparedTabTip
 }
 
