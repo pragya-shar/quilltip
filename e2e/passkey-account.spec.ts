@@ -10,6 +10,7 @@
  */
 import { randomBytes } from 'crypto'
 import { expect, type BrowserContext, type Page } from '@playwright/test'
+import { withinBackendTime } from './auth/backendTime'
 import { test } from './auth/test'
 import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
@@ -434,6 +435,79 @@ function sentCalls(page: Page): (name: string) => number {
   return (name) => sent.filter((n) => n === name).length
 }
 
+/**
+ * The server's answer to one query reaches the page as a time-out, as the
+ * backend gives it when it stops a slow function. `times`: that many answers
+ * from the first, until `recover`. `as`: once, on the first news from the
+ * server after the page sends that mutation, a query it had answered before.
+ * Installed before the page opens.
+ */
+async function timeOutRead(
+  page: Page,
+  udfPath: string,
+  { times = 0, as }: { times?: number; as?: string }
+): Promise<{ timedOut: () => number; recover: () => void }> {
+  let left = times
+  let timedOut = 0
+  await page.routeWebSocket(/\/sync$/, (ws) => {
+    const server = ws.connectToServer()
+    const ids = new Set<number>()
+    let sentAs = false
+    const failed = (queryId: number) => {
+      timedOut += 1
+      return {
+        type: 'QueryFailed',
+        queryId,
+        errorMessage: 'Function execution timed out (maximum duration: 1s)',
+        logLines: [],
+        journal: null,
+      }
+    }
+    ws.onMessage((message) => {
+      const sent = JSON.parse(String(message)) as {
+        type: string
+        udfPath?: string
+        modifications?: { type: string; queryId: number; udfPath?: string }[]
+      }
+      if (sent.type === 'ModifyQuerySet')
+        for (const change of sent.modifications ?? [])
+          if (change.type === 'Remove') ids.delete(change.queryId)
+          else if (change.udfPath === udfPath) ids.add(change.queryId)
+      if (sent.type === 'Mutation' && as && sent.udfPath === as) sentAs = true
+      server.send(message)
+    })
+    server.onMessage((message) => {
+      const answer = JSON.parse(String(message)) as {
+        type: string
+        modifications?: { type: string; queryId: number }[]
+      }
+      if (answer.type !== 'Transition') return ws.send(message)
+      answer.modifications = (answer.modifications ?? []).map((change) => {
+        if (change.type !== 'QueryUpdated' || !ids.has(change.queryId))
+          return change
+        if (left <= 0) return change
+        left -= 1
+        return failed(change.queryId)
+      })
+      if (sentAs) {
+        sentAs = false
+        for (const id of ids)
+          answer.modifications = [
+            ...answer.modifications.filter((change) => change.queryId !== id),
+            failed(id),
+          ]
+      }
+      ws.send(JSON.stringify(answer))
+    })
+  })
+  return {
+    timedOut: () => timedOut,
+    recover: () => {
+      left = 0
+    },
+  }
+}
+
 /** A signed-out draft on localhost and its Publish sheet, name and link
  * filled in and checked free; returns the sheet and its passkey primary. */
 async function signedOutPublish(page: Page, title: string, handle: string) {
@@ -554,6 +628,75 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     await expect(page.getByText('Ines Duarte').first()).toBeVisible()
   })
 
+  for (const [when, how] of [
+    ['its first answer', { times: 1 }],
+    ['as the article is published', { as: 'write:publish' }],
+  ] as const)
+    test(`an account read the server timed out once does not take the Publish sheet away (${when})`, async ({
+      browserName,
+      context,
+      page,
+    }) => {
+      test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+      await authenticatorFor(browserName, context, page)
+      const count = sentCalls(page)
+      // The sheet can be drawn again by the press it kept, so a sheet that
+      // went away is looked for here and not only on the screen at the end.
+      const gone: string[] = []
+      page.on('console', (message) => {
+        if (message.text().startsWith('A sheet did not load'))
+          gone.push(message.text().split('\n')[0]!)
+      })
+      const slow = await timeOutRead(page, 'passkeys:myPasskey', how)
+      const { sheet, primary } = await signedOutPublish(
+        page,
+        'A slow server',
+        `slow_${Date.now().toString(36)}`
+      )
+      await primary.click()
+      await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+        timeout: 20_000,
+      })
+      // Asked for again, and answered.
+      await expect
+        .poll(() => count('passkeys:myPasskey'))
+        .toBeGreaterThanOrEqual(2)
+      expect(slow.timedOut()).toBe(1)
+      expect(count('write:publish')).toBe(1)
+      expect(gone).toEqual([])
+      await expect(sheet.locator('[data-error]')).toHaveCount(0)
+    })
+
+  test('an account read the server times out every time: asked three times, then the sheet says so, and Try again goes on', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    await authenticatorFor(browserName, context, page)
+    const count = sentCalls(page)
+    const slow = await timeOutRead(page, 'passkeys:myPasskey', {
+      times: Infinity,
+    })
+    const { sheet, primary } = await signedOutPublish(
+      page,
+      'A server that is down',
+      `down_${Date.now().toString(36)}`
+    )
+    await primary.click()
+    const again = sheet.getByRole('button', { name: 'Try again', exact: true })
+    await expect(again).toBeVisible({ timeout: 30_000 })
+    expect(count('passkeys:myPasskey')).toBe(3)
+    slow.recover()
+    await again.click()
+    // What was published stays published, once.
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 20_000,
+    })
+    expect(count('write:publish')).toBe(1)
+    await expect(sheet.locator('[data-error]')).toHaveCount(0)
+  })
+
   test('a cancelled passkey publishes nothing, says so, and keeps the name and link', async ({
     browserName,
     context,
@@ -589,21 +732,25 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
   })
 })
 
-/** A new password account on the local backend, with a throwaway password. */
+/** A new password account on the local backend, with a throwaway password.
+ * A sign-up the backend's time limit stopped is made again with a new
+ * email: the stopped one may have made its account. */
 async function newPasswordAccount(): Promise<{
   email: string
   password: string
 }> {
-  const account = {
-    email: `writer-${randomBytes(6).toString('hex')}@example.test`,
-    password: `Aa1${randomBytes(12).toString('hex')}`,
-  }
   const client = new ConvexHttpClient(CONVEX_URL!)
-  await client.action(api.auth.signIn, {
-    provider: 'password',
-    params: { ...account, flow: 'signUp', name: 'Retired page' },
+  return withinBackendTime(async () => {
+    const account = {
+      email: `writer-${randomBytes(6).toString('hex')}@example.test`,
+      password: `Aa1${randomBytes(12).toString('hex')}`,
+    }
+    await client.action(api.auth.signIn, {
+      provider: 'password',
+      params: { ...account, flow: 'signUp', name: 'Retired page' },
+    })
+    return account
   })
-  return account
 }
 
 test.describe('a page another tab signed out, its reload refused', () => {
@@ -751,10 +898,12 @@ const REJECTED_TOKEN = `x.${Buffer.from(
 async function liveSession() {
   const account = await newPasswordAccount()
   const client = new ConvexHttpClient(CONVEX_URL!)
-  const { tokens } = (await client.action(api.auth.signIn, {
-    provider: 'password',
-    params: { ...account, flow: 'signIn' },
-  })) as { tokens: { token: string; refreshToken: string } }
+  const { tokens } = (await withinBackendTime(() =>
+    client.action(api.auth.signIn, {
+      provider: 'password',
+      params: { ...account, flow: 'signIn' },
+    })
+  )) as { tokens: { token: string; refreshToken: string } }
   return tokens
 }
 

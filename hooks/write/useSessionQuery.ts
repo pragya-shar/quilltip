@@ -1,8 +1,9 @@
 'use client'
 
 import { useRef } from 'react'
-import { useConvexAuth, useQuery } from 'convex/react'
+import { useConvexAuth } from 'convex/react'
 import type { FunctionReference, FunctionReturnType } from 'convex/server'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 
 /** A query of the signed-in account's own, with no arguments, that
  * answers null without a session (its user, its wallet link, its passkey). */
@@ -22,6 +23,8 @@ type OwnQuery = FunctionReference<'query', 'public', Record<string, never>>
  *   see: without a current answer (a session that loads again, or a new
  *   account's first answer pending) it is undefined, never an earlier
  *   answer.
+ * - Signed in, a read the server fails is asked again, and does not throw
+ *   while there is an answer or another ask to come (useSteadyQuery).
  *
  * The hook sees only what the Convex client reports. A token that names
  * another account while the client stays signed in is not a state it can
@@ -36,9 +39,10 @@ export function useSessionQuery<Query extends OwnQuery>(
   query: Query
 ): FunctionReturnType<Query> | null | undefined {
   const { isLoading, isAuthenticated } = useConvexAuth()
-  const answer = useQuery(query as OwnQuery, isAuthenticated ? {} : 'skip') as
-    | FunctionReturnType<Query>
-    | undefined
+  const answer = useSteadyQuery(
+    query as OwnQuery,
+    isAuthenticated ? {} : 'skip'
+  ) as FunctionReturnType<Query> | undefined
   const now = isAuthenticated ? answer : isLoading ? undefined : null
   // Whether the last state this screen knew was signed out: the only value
   // that is not an account's own, so the only one kept.

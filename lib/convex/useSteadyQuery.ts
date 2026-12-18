@@ -1,0 +1,233 @@
+'use client'
+
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useConvex } from 'convex/react'
+import type {
+  FunctionArgs,
+  FunctionReference,
+  FunctionReturnType,
+} from 'convex/server'
+import { convexToJson, type Value } from 'convex/values'
+import { useQueryState } from './useQueryState'
+
+/** How long a read that failed rests before each new ask. After the last,
+ * a failure is the caller's. */
+export const ASK_AGAIN_MS = [1_000, 3_000]
+/** A failed answer stays with the client until the server confirms nobody
+ * reads it: how often that is looked for, and how many times, before the
+ * read is asked again anyway. */
+const CLEARED_POLL_MS = 250
+const CLEARED_POLLS = 40
+
+type Client = ReturnType<typeof useConvex>
+
+/** How long a read nobody reads keeps its answer, its count of failures and
+ * its own subscription: the longest rest. A sheet that closes and opens
+ * again in that time, or a step whose readers change places, is the same
+ * read: it asks nothing more and shows what was answered. */
+export const KEEP_MS = Math.max(...ASK_AGAIN_MS)
+
+/** The query as the client follows it. */
+type Watch = {
+  onUpdate: (changed: () => void) => () => void
+  localQueryResult: () => unknown
+}
+
+/**
+ * One read, shared by every component that makes it. It follows the query
+ * itself while anyone reads it, and an ask under way for KEEP_MS after the
+ * last reader goes, so readers that come and go make no new ask: the client
+ * asks once for all of them, and an answer that comes meanwhile counts. A subscription that failed stays failed until every
+ * follower lets it go, so the read lets go while it rests, and its readers
+ * read nothing meanwhile; then the read asks again.
+ */
+class SteadyRead {
+  resting = false
+  /** What the account last answered while anyone here was reading. */
+  answer: { value: unknown } | null = null
+  private failures = 0
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private keeping: ReturnType<typeof setTimeout> | undefined
+  private stop: (() => void) | null = null
+  private listeners = new Set<() => void>()
+
+  constructor(private watch: () => Watch | null) {}
+
+  /** Every new ask was made, and the last one failed too. */
+  get spent(): boolean {
+    return !this.resting && this.failures >= ASK_AGAIN_MS.length
+  }
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    clearTimeout(this.keeping)
+    this.keeping = undefined
+    this.follow()
+    return () => {
+      this.listeners.delete(listener)
+      if (this.listeners.size) return
+      // A read whose every ask failed starts afresh with the next reader:
+      // that is a Try again.
+      if (this.spent) return this.reset()
+      // Nobody reads it: it is kept for a while, then the next reader
+      // starts afresh, with no earlier answer.
+      const expire = () => {
+        if (this.resting) this.keeping = setTimeout(expire, KEEP_MS)
+        else this.reset()
+      }
+      this.keeping = setTimeout(expire, KEEP_MS)
+      this.follow()
+    }
+  }
+
+  answered(value: unknown) {
+    this.answer = { value }
+    this.failures = 0
+  }
+
+  /** The read failed: rest, then ask again. */
+  failed() {
+    if (this.resting || this.spent) return
+    const wait = ASK_AGAIN_MS[this.failures]!
+    this.failures += 1
+    this.rest(true)
+    let polls = CLEARED_POLLS
+    const wake = () => {
+      if (this.cleared() || polls-- <= 0) this.rest(false)
+      else this.timer = setTimeout(wake, CLEARED_POLL_MS)
+    }
+    this.timer = setTimeout(wake, wait)
+  }
+
+  /** Whether the client has let the failed answer go. */
+  private cleared(): boolean {
+    try {
+      this.watch()?.localQueryResult()
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Follows the query while it is read, and not resting or spent; while
+   * it is only kept, goes on following an ask under way but starts none.
+   * Lets it go otherwise. */
+  private follow() {
+    const wanted =
+      !this.resting &&
+      !this.spent &&
+      (this.listeners.size > 0 ||
+        (this.keeping !== undefined && this.stop !== null))
+    if (wanted && !this.stop) {
+      const watch = this.watch()
+      if (!watch) return
+      this.stop = watch.onUpdate(() => {
+        let value: unknown
+        try {
+          value = watch.localQueryResult()
+        } catch {
+          return this.failed()
+        }
+        if (value !== undefined) this.answered(value)
+      })
+    } else if (!wanted && this.stop) {
+      // After the client's own round of updates, which may be under way.
+      queueMicrotask(this.stop)
+      this.stop = null
+    }
+  }
+
+  private reset() {
+    clearTimeout(this.timer)
+    clearTimeout(this.keeping)
+    this.keeping = undefined
+    this.resting = false
+    this.answer = null
+    this.failures = 0
+    this.follow()
+  }
+
+  private rest(resting: boolean) {
+    this.resting = resting
+    this.follow()
+    for (const listener of [...this.listeners]) listener()
+  }
+}
+
+const reads = new WeakMap<object, Map<string, SteadyRead>>()
+
+function readOf(client: Client, key: string, watch: () => Watch | null) {
+  let known = reads.get(client)
+  if (!known) reads.set(client, (known = new Map()))
+  let read = known.get(key)
+  if (!read) known.set(key, (read = new SteadyRead(watch)))
+  return read
+}
+
+const never = () => () => {}
+
+/** The query's name, as `getFunctionName` gives it. That one comes with
+ * `convex/server`'s whole entry, which a page's first load must not carry
+ * (lib/convex/api.ts builds the references the same way). */
+const nameOf = (query: FunctionReference<'query'>): string =>
+  (query as unknown as Record<symbol, string>)[Symbol.for('functionName')]!
+
+/**
+ * `useQuery` for a screen that one failed answer must not take down, such
+ * as a sheet someone is publishing from. The client does not ask again for
+ * a query the server failed (a function that timed out on a busy server),
+ * and `useQuery` throws that failure into the screen. Here:
+ * - a failed read is asked again after each wait in ASK_AGAIN_MS;
+ * - meanwhile it is what it last answered, or undefined (not known yet);
+ * - a read that has answered before never throws: the last answer stands
+ *   until the server sends another;
+ * - a read that never answered and has failed every time throws, as
+ *   `useQuery` does, and the screen's boundary offers Try again.
+ * Nothing is kept once no component has read the query for KEEP_MS. An
+ * account's own read
+ * goes through useSessionQuery (hooks/write), which stops reading, and so
+ * keeps nothing, when the session ends.
+ */
+export function useSteadyQuery<Query extends FunctionReference<'query'>>(
+  query: Query,
+  args: FunctionArgs<Query> | 'skip'
+): FunctionReturnType<Query> | undefined {
+  const client = useConvex()
+  const key =
+    args === 'skip'
+      ? null
+      : `${nameOf(query)}|${JSON.stringify(convexToJson(args as Value))}`
+  const read = useMemo(
+    () =>
+      key === null
+        ? null
+        : readOf(client, key, () =>
+            // A stand-in client that cannot follow a query (a test's) leaves
+            // the following to the readers.
+            typeof client?.watchQuery === 'function'
+              ? client.watchQuery(query, args as never)
+              : null
+          ),
+    // `key` stands for the query and its arguments.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [client, key]
+  )
+  const resting = useSyncExternalStore(
+    read?.subscribe ?? never,
+    () => read?.resting ?? false,
+    () => false
+  )
+  const state = useQueryState(query, resting ? 'skip' : args)
+
+  useEffect(() => {
+    if (!read || resting) return
+    if (state.status === 'success') read.answered(state.data)
+    else if (state.status === 'error') read.failed()
+  })
+
+  if (!read) return undefined
+  if (state.status === 'success') return state.data
+  if (read.answer) return read.answer.value as FunctionReturnType<Query>
+  if (state.status === 'error' && read.spent) throw state.error
+  return undefined
+}

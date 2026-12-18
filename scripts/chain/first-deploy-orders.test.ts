@@ -943,7 +943,9 @@ describe(
           : undefined
       // The run the give-back schedules is lost before its claim.
       net.lose = (args) =>
-        Boolean(args.firstOnly) && stageNames().includes('deploy_given_back')
+        Boolean(args.firstOnly) &&
+        stageNames().includes('deploy_given_back') &&
+        net.lost === 0
       // The creation run starts while the ask holds attempt 1.
       setTimeout(w.scheduled, 800)
       void w.ask()
