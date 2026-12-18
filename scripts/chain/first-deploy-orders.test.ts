@@ -1725,6 +1725,30 @@ describe(
       expect(net.grantSends).toHaveLength(1)
     })
 
+    it('an ask refused for its key, or asked signed out, takes no mark and reads nothing', async () => {
+      const w = await world()
+      await expect(
+        w.as.action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          extractable: true,
+        })
+      ).rejects.toMatchObject({ data: { code: 'TAB_KEY_UNPROTECTED' } })
+      await expect(
+        w.t.action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          extractable: false,
+        })
+      ).rejects.toMatchObject({ data: { code: 'NOT_SIGNED_IN' } })
+      await run(2000, 50)
+      expect(await firstAsks(w)).toBe(0)
+      expect(giftReads(w)).toEqual([])
+      // The account's first ask is still to come.
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      expect(await firstAsks(w)).toBe(1)
+    })
+
     it('an ask that is not the first asks no read before its reservation', async () => {
       const w = await world()
       void w.ask()
