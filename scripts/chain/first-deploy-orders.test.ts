@@ -53,6 +53,9 @@ const net = vi.hoisted(() => ({
   onClaim: null as null | (() => void),
   /** How long a takeover run starts after its check (a cold start, ms). */
   takeoverCold: 0,
+  /** A scheduled deploy run the platform loses before its claim. */
+  lose: null as null | ((args: { firstOnly?: boolean }) => boolean),
+  lost: 0,
 }))
 
 vi.mock('../../convex/passkeyAccountStore', async (o) => {
@@ -70,6 +73,10 @@ vi.mock('../../convex/passkeyDeploy', async (o) => {
   const m = (await o()) as Record<string, Loose>
   const deploy = m.deploy._handler
   m.deploy._handler = async (ctx: unknown, args: Loose) => {
+    if (net.lose?.(args)) {
+      net.lost++
+      throw new Error('the run was lost before its claim')
+    }
     if (args.takeover !== undefined && net.takeoverCold)
       await new Promise((r) => setTimeout(r, net.takeoverCold))
     return deploy(ctx, args)
@@ -365,6 +372,8 @@ async function world(saltByte = 9) {
     waits: [],
     onClaim: null,
     takeoverCold: 0,
+    lose: null,
+    lost: 0,
     token: c(22),
     simFeeDeploy: 80_000,
   })
@@ -883,6 +892,102 @@ describe(
         attempts: 1,
       })
       expect(net.contracts.size).toBe(1)
+    })
+
+    it('the run a new account scheduled is lost and no ask comes: the sweep deploys it past the lease, not under its own run', async () => {
+      const w = await world()
+      net.lose = (args) => Boolean(args.firstOnly) && net.lost === 0
+      w.scheduled()
+      await run(1_000)
+      expect(net.lost).toBe(1)
+      await run(10 * 60_000, 1_000)
+      await w.crons()
+      await run(60_000, 1_000)
+      expect(net.deploySends).toHaveLength(0)
+      expect(await w.account()).toMatchObject({ stage: 'pending' })
+      await run(10 * 60_000, 1_000)
+      await w.crons()
+      await run(60_000)
+      expect(net.deploySends).toHaveLength(1)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 1,
+      })
+    })
+
+    it("the run a give-back scheduled is lost: the sweep deploys the account past the lease with one send, and the reader's next ask gets the gift", async () => {
+      vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '1000')
+      const w = await world()
+      // The deploy's simulation is slow, inside the read bound, for the ask.
+      net.fate = (step) =>
+        step === 'simulate_deploy' && !w.answers.length
+          ? { delay: 1_200 }
+          : undefined
+      // The run the give-back schedules is lost before its claim.
+      net.lose = (args) =>
+        Boolean(args.firstOnly) && stageNames().includes('deploy_given_back')
+      // The creation run starts while the ask holds attempt 1.
+      setTimeout(w.scheduled, 800)
+      void w.ask()
+      for (let i = 0; i < 200 && !w.answers.length; i++) await run(50)
+      expect(w.answers[0]).toMatch(/^PRACTICE_PENDING/)
+      expect(stageNames()).toContain('deploy_claim_lost')
+      expect(stageNames()).toContain('deploy_given_back')
+      await run(1_000)
+      expect(net.lost).toBe(1)
+      expect(await w.account()).toMatchObject({
+        stage: 'pending',
+        attempts: 0,
+        givenBack: true,
+      })
+      // An ask and a cron round before the lease: nothing deploys it.
+      await run(5 * 60_000, 1_000)
+      void w.ask()
+      await run(5 * 60_000, 1_000)
+      expect(w.answers[1]).toMatch(/^PRACTICE_PENDING/)
+      await w.crons()
+      await run(60_000, 1_000)
+      expect(net.deploySends).toHaveLength(0)
+      expect(await w.account()).toMatchObject({ stage: 'pending' })
+      // The round past the lease restarts it.
+      await run(10 * 60_000, 1_000)
+      await w.crons()
+      await run(60_000)
+      expect(net.deploySends).toHaveLength(1)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 1,
+        givenBack: true,
+      })
+      expect(net.contracts.size).toBe(1)
+      // The reader signs in again with the passkey: the session the first
+      // ask came from is past its key window by now.
+      const sessionId = await w.t.run(async (ctx) => {
+        await ctx.db.patch(w.rowId, { lastUsedAt: Date.now() })
+        return ctx.db.insert('authSessions', {
+          userId: w.userId,
+          expirationTime: Date.now() + 864e5,
+        })
+      })
+      let answer = ''
+      void w.t
+        .withIdentity({ subject: `${w.userId}|${sessionId}` })
+        .action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          extractable: false,
+        })
+        .then(
+          () => void (answer = 'ALLOWED'),
+          (e: Loose) => void (answer = String(e?.data?.code ?? e))
+        )
+      for (let i = 0; i < 400 && !answer; i++) await run(50)
+      expect(answer).toBe('ALLOWED')
+      await run(30_000)
+      expect(net.grantSends).toHaveLength(1)
+      expect(
+        (await w.grants()).filter((g) => g.status !== 'failed')
+      ).toHaveLength(1)
+      expect(net.deploySends).toHaveLength(1)
     })
   }
 )
