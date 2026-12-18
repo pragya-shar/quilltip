@@ -1084,6 +1084,50 @@ describe('the bar waits from the press that makes a passkey', () => {
     expect(figureHold.held()).toBe(false)
   })
 
+  it("sends the first tip's request with the gift ask, and hands the bar the server's prepare with it", async () => {
+    const s = await opened(setup())
+    const made = { prepareId: 'p1', keyId: 0 }
+    vi.mocked(s.services.grantGift).mockResolvedValue({
+      ok: true,
+      prepared: made as never,
+    })
+    s.flow.create()
+    for (let i = 0; i < 6 && firstTip.get().phase !== 'ready'; i++) await tick()
+    const asked = vi.mocked(s.services.grantGift).mock.calls[0]![0].tip!
+    expect(asked).toMatchObject({
+      requestId: expect.any(String),
+      articleId: 'a1',
+      amountCents: expect.any(Number),
+    })
+    const ready = firstTip.get()
+    if (ready.phase !== 'ready') throw new Error('not ready')
+    expect(asked.amountCents).toBe(ready.amount.cents)
+    expect(asked.highlight).toEqual(ready.passage ?? null)
+    expect(ready.first).toEqual({ ...asked, prepared: made })
+  })
+
+  it('asks again with the same request: one tip, one request id', async () => {
+    const grantGift = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: 'pending' })
+      .mockResolvedValueOnce({ ok: true })
+    const s = await opened(setup({ grantGift }))
+    s.flow.create()
+    for (let i = 0; i < 4; i++) await tick()
+    s.timers.find((t) => t.ms === PENDING_RETRY_MS)!.run()
+    for (let i = 0; i < 4; i++) await tick()
+    const ids = grantGift.mock.calls.map(
+      (c) => (c[0] as { tip?: { requestId: string } }).tip?.requestId
+    )
+    expect(ids.length).toBeGreaterThan(1)
+    expect(new Set(ids).size).toBe(1)
+    const ready = firstTip.get()
+    if (ready.phase !== 'ready') throw new Error('not ready')
+    // No prepare from the server: the bar prepares under the same id.
+    expect(ready.first).toMatchObject({ requestId: ids[0] })
+    expect(ready.first).not.toHaveProperty('prepared')
+  })
+
   it('says the money is ready, through the hand-off', async () => {
     const s = await opened(setup())
     s.flow.create()

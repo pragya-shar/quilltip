@@ -131,7 +131,9 @@ const refusal = (code: string) =>
   Object.assign(new Error(code), { data: { code, message: code } })
 
 type Stage = 'setting-up' | 'ready' | 'failed'
-function convexWith(answers: { grantFirst: () => Promise<unknown> }) {
+function convexWith(answers: {
+  grantFirst: (args?: Record<string, unknown>) => Promise<unknown>
+}) {
   let stage: Stage = 'setting-up'
   const watchers = new Set<() => void>()
   const myPasskey = () => ({
@@ -148,7 +150,9 @@ function convexWith(answers: { grantFirst: () => Promise<unknown> }) {
         return { priceUsd: cachedUsd, source: 'test', fetchedAt: 0 }
       return myPasskey()
     }),
-    action: vi.fn(async () => answers.grantFirst()),
+    action: vi.fn(async (_path: unknown, args?: Record<string, unknown>) =>
+      answers.grantFirst(args)
+    ),
     // The renewal's one-time value; other mutations answer nothing.
     mutation: vi.fn(async (fn: unknown) =>
       getFunctionName(fn as never) === 'practiceStore:renewalChallenge'
@@ -620,6 +624,134 @@ describe('the grant, when its answer is late', () => {
     // not take: the token is read afresh at the next try, within the ask.
     expect(await live.registerGiftKey()).toEqual({ ok: 'pending' })
     expect(reservation.notSent).toBe(0)
+  })
+
+  it("sends the first tip's request with the grant, and returns the server's prepare only when it has a prepare's shape", async () => {
+    const m = await load()
+    const made = {
+      prepareId: 'p1',
+      keyId: 0,
+      seq: 1,
+      amount: '100',
+      receipt: { seq: 1 },
+      leafHashes: [],
+    }
+    let answer: unknown = { txHash: 'h', ready: true, prepared: made }
+    const c = convexWith({ grantFirst: async () => answer })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const fields = {
+      requestId: 'first-tip-1',
+      articleId: 'a1',
+      amountCents: 100,
+      highlight: null,
+    }
+    const tip = { ...fields, madeAt: 1 }
+    const live = m.liveServices()
+    expect(
+      await live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
+    ).toEqual({ ok: true, prepared: made })
+    // The tip's fields alone: its page clock is never sent.
+    expect(c.convex.action.mock.calls[0]![1]).toEqual({
+      devicePublicKey: KEY,
+      extractable: false,
+      tip: fields,
+    })
+    // No prepare, or one that is not a prepare: the grant alone.
+    for (const next of [
+      { txHash: 'h', ready: false },
+      { txHash: 'h', ready: true, prepared: { prepareId: 1 } },
+      { txHash: 'h', ready: true, prepared: { ...made, prepareId: 1 } },
+      { txHash: 'h', ready: true, prepared: { ...made, keyId: '0' } },
+      { txHash: 'h', ready: true, prepared: { ...made, receipt: null } },
+      { txHash: 'h', ready: true, prepared: { ...made, leafHashes: 'x' } },
+    ]) {
+      answer = next
+      expect(
+        await live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
+      ).toEqual({ ok: true })
+    }
+  })
+
+  describe("a server from before the first tip's fields", () => {
+    const tip = {
+      requestId: 'first-tip-1',
+      articleId: 'a1',
+      amountCents: 100,
+      highlight: null,
+      madeAt: 1,
+    }
+    /** Its arguments' check refuses the field, with no code. */
+    const argumentsRefused = () =>
+      Object.assign(
+        new Error(
+          'ArgumentValidationError: Object contains extra field `tip` that is not in the validator.'
+        ),
+        { functionFailed: true }
+      )
+    const sentTip = (c: ReturnType<typeof convexWith>) =>
+      c.convex.action.mock.calls.map(
+        (call) => (call[1] as Record<string, unknown>).tip !== undefined
+      )
+
+    it('refuses the ask for it: asked once more at once without it, granted, and never sent with it again', async () => {
+      const m = await load()
+      const c = convexWith({
+        grantFirst: async (args) => {
+          if (args?.tip !== undefined) throw argumentsRefused()
+          return { txHash: 'h', ready: true }
+        },
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const live = m.liveServices()
+      expect(
+        await live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
+      ).toEqual({ ok: true })
+      expect(sentTip(c)).toEqual([true, false])
+      expect(
+        await live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
+      ).toEqual({ ok: true })
+      expect(sentTip(c)).toEqual([true, false, false])
+    })
+
+    it('a refusal with a code, or no answer: never asked again without it here', async () => {
+      const m = await load()
+      let fail: () => Error = () => refusal('PRACTICE_PAUSED')
+      const c = convexWith({
+        grantFirst: async () => {
+          throw fail()
+        },
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const live = m.liveServices()
+      await live
+        .grantGift({ extractable: false, devicePublicKey: KEY, tip })
+        .catch(() => null)
+      expect(sentTip(c)).toEqual([true])
+      fail = () => new Error('fetch failed')
+      await expect(
+        live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
+      ).rejects.toThrow('fetch failed')
+      expect(sentTip(c)).toEqual([true, true])
+    })
+
+    it('fails again without it: the failure stands, and the next ask sends it again', async () => {
+      const m = await load()
+      const c = convexWith({
+        grantFirst: async () => {
+          throw argumentsRefused()
+        },
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const live = m.liveServices()
+      await expect(
+        live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
+      ).rejects.toThrow('ArgumentValidationError')
+      expect(sentTip(c)).toEqual([true, false])
+      await expect(
+        live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
+      ).rejects.toThrow('ArgumentValidationError')
+      expect(sentTip(c)).toEqual([true, false, true, false])
+    })
   })
 
   it('waiting for the index is waiting, not a refusal', async () => {

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { IntentAmount, IntentPassage } from '@/lib/auth/intent'
+import type { FirstTipRequest } from '@/lib/payments/types'
 
 /**
  * The first tip's state and its switch, with no logic: what every page may
@@ -45,6 +46,10 @@ export type FirstTipState =
        * judged against it, never against the price when the account is
        * ready. */
       priceUsd?: number
+      /** The request the gift ask sent for this tip, with the server's
+       * prepare when it made one: the bar sends under it only if its tip
+       * is the same. */
+      first?: FirstTipRequest
     }
   /** The bar took it and its controller is sending: still not accepted,
    * so no figure moves yet. Settled by the bar on acceptance or refusal

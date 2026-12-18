@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { SignInIntent } from '@/lib/auth/intent'
-import type { Money } from '@/lib/payments/types'
+import type { FirstTipRequest, Money } from '@/lib/payments/types'
 import { holdPressedLook } from '@/shell/sheets/pressedOpener'
 import type { FirstTipState } from '@/shell/firstTipState'
 import type { TipController } from '@/hooks/read/payments'
@@ -121,7 +121,11 @@ export type FirstTipBar = {
     ready: boolean,
     tip: Pick<TipController, 'target' | 'amount' | 'setAmount'>,
     sendable: boolean,
-    send: (line: ChosenLine | null, pressPriceUsd?: number) => void,
+    send: (
+      line: ChosenLine | null,
+      pressPriceUsd?: number,
+      first?: FirstTipRequest
+    ) => void,
     onHanded: () => void,
     onSaid: (words: string) => void,
     peek: boolean,
