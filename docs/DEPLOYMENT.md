@@ -16,7 +16,9 @@ Convex deployment `tacit-salmon-216` on Stellar testnet.
 2. Merge. The Vercel Production build of `main` builds the site and pushes
    the Convex functions and schema to `tacit-salmon-216` in the same build
    (see [the backend push in the build](#the-backend-push-in-the-build)).
-   Vercel promotes the new site only when both succeed.
+   Vercel promotes the new site only when both succeed. Release only this
+   way: never promote a preview and never run `vercel --prod`
+   ([why](#where-the-keys-trust-ends)).
 3. Check that `GET /api/health` on `https://www.quilltip.me` names the
    commit, `tacit-salmon-216` and `TESTNET`. The
    [daily production check](#daily-production-check) does the same.
@@ -60,23 +62,59 @@ guard passes, that the output filter passes a self-test in the build
 image, and that the build's commit is the head of `main` on GitHub.
 The push step reads the head again just before it pushes, so a redeploy of
 an older commit fails and pushes nothing. When GitHub does not answer, the
-build fails and nothing is pushed; build again later.
+build fails and nothing is pushed; build again later. The head comes from
+GitHub's git endpoint first and its REST API second; the REST API caches
+answers for up to 60 seconds and allows 60 requests an hour per address,
+and build machines share addresses.
+
+A `CONVEX_DEPLOYMENT` value in the build must name the key's deployment
+(`type:name`, a bare name, or either with a `#` comment), or the build
+fails with `DEPLOYMENT_VAR_MISMATCH`. It is then left out of the guard's
+and the CLI's environment, so the key alone picks the target. The value
+is never printed.
+
+`next build` runs without `CONVEX_DEPLOY_KEY` (`env -u` in
+[vercel.json](../vercel.json)). Vercel documents no build-only scope for
+an environment variable: a Production variable is also given to the
+Production functions at runtime. No application code reads the key.
 
 The push runs `convex deploy` through `scripts/deploy/filtered.sh`: the
 build log shows fixed labels and counts only, never the CLI's own output.
 It succeeds only with exit 0 and the CLI's "Deployed Convex functions to"
-line. Otherwise the build fails, Vercel keeps the earlier site, and a
-failed schema push leaves the earlier functions live. When the push
-finished but the filter stopped on an address or key-shaped line, the new
-backend is live without its site: read the deploy in the Convex dashboard,
-then build the commit again.
+line naming `https://tacit-salmon-216.convex.cloud`. Otherwise the build
+fails, Vercel keeps the earlier site, and the last line names what
+happened:
 
-A new index on a large table makes the CLI ask for confirmation, which a
-build cannot answer, so the build fails. Stage such an index first.
+| Label                   | Backend                   | Next step                                                                                            |
+| ----------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `PUSH_FAILED`           | keeps its last push       | Fix the cause, then merge or build again.                                                            |
+| `PUSH_PROMPTED`         | keeps its last push       | The CLI asked a question, for example for a new index on a large table. Stage the change by hand.    |
+| `PUSH_TIMEOUT`          | may or may not have moved | The push ran past 20 minutes and was stopped. Read the deploy history in the Convex dashboard.       |
+| `PUSHED_ELSEWHERE`      | another deployment moved  | Stop releases and check which deployment the key opens.                                              |
+| `PUSHED_FILTER_STOPPED` | the new backend is live   | The old site still serves it. Build the commit again; if it stops again, revert on `main` and merge. |
 
-Set the build queue (Settings, Build and Deployment, On-Demand Concurrent
-Builds) to "Run up to one build per branch", so two builds of `main` never
-push at once.
+The check step prints `build-push: filter tools: present` or
+`build-push: filter tools: missing <count>` in every build, previews
+included. The line never fails a build.
+
+#### Where the key's trust ends
+
+The key is as safe as the people who can run code in a Production build:
+
+- members of the Vercel team, who can read and change its settings; and
+- anyone who can push to `main`.
+
+A preview promoted to Production, or a Production deploy from a local
+folder (`vercel --prod`), also runs its code with the key. Release only by
+a merge to `main`: never promote a preview, and never run `vercel --prod`.
+
+#### Build queue
+
+Set Settings, Build and Deployment, On-Demand Concurrent Builds, to "Run up
+to one build per branch", so two builds of `main` never push at once. The
+project API sets the same value (`resourceConfig.buildQueue`); the Vercel
+CLI has no command for it. Never use "Start Building Now" on a build of
+`main`: it skips the queue.
 
 ## Frontend
 
