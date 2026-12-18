@@ -933,6 +933,19 @@ describe('the start, after a sheet closed', () => {
     }
   })
 
+  it('a start on the page whose passkey made the account: no challenge is needed, and the offer is given as before', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.prepare.mockRejectedValueOnce(refusal('ALREADY_SIGNED_IN'))
+    const prepared = await live.prepare()
+    expect(prepared.mode).toBe('grant')
+    expect(prepared.create).toBe(register)
+  })
+
   it('a start that fails is "offline" only when this browser is offline', async () => {
     const m = await load()
     const c = convexWith({ grantFirst: async () => ({}) })
@@ -2212,18 +2225,26 @@ describe('the key step right after this page made the account', () => {
     const register = flows.find((f) => f.kind === 'register')!
     register.run.mockResolvedValueOnce(answer)
     const passkey = await live.createPasskey(prepared.create)
-    const account = await live.openAccount(passkey)
+    // The run that opens the account (its end).
+    const run = new AbortController()
+    const account = await live.openAccount(passkey, run.signal)
     c.convex.query.mockClear()
     vi.mocked(fetch).mockClear()
     const { deviceKeyFor } = await import('@/lib/addMoney/deviceKey')
     vi.mocked(deviceKeyFor).mockClear()
-    return { live, c, account, deviceKeyFor: vi.mocked(deviceKeyFor) }
+    return { live, c, run, account, deviceKeyFor: vi.mocked(deviceKeyFor) }
   }
+  afterEach(() => {
+    held.keys = []
+    balanceSession = null
+  })
 
   it("reads nothing: the key is made for the address the account's challenge named", async () => {
-    const { live, c, account, deviceKeyFor } = await opened(made())
+    const { live, c, run, account, deviceKeyFor } = await opened(made())
     expect(account).toMatchObject({ account: 'cred-1', user: 'reader-1' })
-    expect(await live.deviceKey({ reader: 'reader-1' })).toEqual({
+    expect(
+      await live.deviceKey({ signal: run.signal, reader: 'reader-1' })
+    ).toEqual({
       publicKey: KEY,
       extractable: false,
     })
@@ -2235,20 +2256,85 @@ describe('the key step right after this page made the account', () => {
   })
 
   it('only once: the next key step reads the account and the balance, as any other', async () => {
+    const { live, c, run } = await opened(made())
+    await live.deviceKey({ signal: run.signal, reader: 'reader-1' })
+    await live.deviceKey({ signal: run.signal, reader: 'reader-1' })
+    expect(readsOf(c).sort()).toEqual(['balance:session', 'passkeys:myPasskey'])
+  })
+
+  it("another run's key step reads, as any other: only the run that opened the account skips", async () => {
     const { live, c } = await opened(made())
     await live.deviceKey({ reader: 'reader-1' })
-    await live.deviceKey({ reader: 'reader-1' })
     expect(readsOf(c).sort()).toEqual(['balance:session', 'passkeys:myPasskey'])
+    const second = await opened(made())
+    await second.live.deviceKey({
+      signal: new AbortController().signal,
+      reader: 'reader-1',
+    })
+    expect(readsOf(second.c).sort()).toEqual([
+      'balance:session',
+      'passkeys:myPasskey',
+    ])
+  })
+
+  it('the run let go before its key step: a later press, after another tab of this browser bound the granted key, uses that key', async () => {
+    const OTHER = 'cd'.repeat(32)
+    const { live, run, deviceKeyFor } = await opened(made())
+    run.abort()
+    held.keys = [{ info: { publicKey: OTHER } }]
+    balanceSession = {
+      devices: [
+        {
+          keyId: 0,
+          publicKey: OTHER,
+          granted: true,
+          revoked: false,
+          validUntilLedger: 2000,
+        },
+      ],
+      ledger: { sequence: 1000, closedAt: Date.now() },
+    }
+    const later = new AbortController()
+    const key = await live.deviceKey({
+      signal: later.signal,
+      reader: 'reader-1',
+    })
+    expect(key.publicKey).toBe(OTHER)
+    expect(deviceKeyFor).not.toHaveBeenCalled()
+  })
+
+  it("the run let go before its key step: a later press, after the account's address was replaced, keys the server's address", async () => {
+    const { live, run, deviceKeyFor } = await opened(made())
+    run.abort()
+    await live.deviceKey({
+      signal: new AbortController().signal,
+      reader: 'reader-1',
+    })
+    expect(deviceKeyFor.mock.calls[0]![0]).toEqual({
+      tabContractId: 'CTAB',
+      readerAddress: 'CREADER',
+    })
+  })
+
+  it('a run that ended reads, even with its own signal', async () => {
+    const { live, c, run } = await opened(made())
+    run.abort()
+    await live
+      .deviceKey({ signal: run.signal, reader: 'reader-1' })
+      .catch(() => {})
+    expect(readsOf(c)).toContain('passkeys:myPasskey')
   })
 
   it('another reader, or another network: reads, as any other', async () => {
     const other = await opened(made())
-    await other.live.deviceKey({ reader: 'reader-2' }).catch(() => {})
+    await other.live
+      .deviceKey({ signal: other.run.signal, reader: 'reader-2' })
+      .catch(() => {})
     expect(readsOf(other.c)).toContain('passkeys:myPasskey')
     const net = await opened(
       made('Public Global Stellar Network ; September 2015')
     )
-    await net.live.deviceKey({ reader: 'reader-1' })
+    await net.live.deviceKey({ signal: net.run.signal, reader: 'reader-1' })
     expect(readsOf(net.c).sort()).toEqual([
       'balance:session',
       'passkeys:myPasskey',
@@ -2256,8 +2342,8 @@ describe('the key step right after this page made the account', () => {
   })
 
   it('an account made from a challenge with no address: reads, as before', async () => {
-    const { live, c } = await opened({ ok: true, credentialId: 'cred-1' })
-    await live.deviceKey({ reader: 'reader-1' })
+    const { live, c, run } = await opened({ ok: true, credentialId: 'cred-1' })
+    await live.deviceKey({ signal: run.signal, reader: 'reader-1' })
     expect(readsOf(c).sort()).toEqual(['balance:session', 'passkeys:myPasskey'])
   })
 })

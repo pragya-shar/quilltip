@@ -853,12 +853,12 @@ export function createFlow(deps: Deps) {
     view.name === 'still-opening'
 
   /** The account: one call in flight, shared by every run that needs it. */
-  const openTheAccount = (): Promise<OpenedAccount> => {
+  const openTheAccount = (run?: AbortSignal): Promise<OpenedAccount> => {
     if (account) return Promise.resolve(account)
     opening ??= (async () => {
       accountOpening = true
       try {
-        const opened = await services.openAccount(passkey!)
+        const opened = await services.openAccount(passkey!, run)
         accountOpened(opened)
         return opened
       } catch (error) {
@@ -1036,7 +1036,7 @@ export function createFlow(deps: Deps) {
     // still waiting then sends and writes nothing afterwards.
     const ended = new AbortController()
     try {
-      const opened = await openTheAccount()
+      const opened = await openTheAccount(ended.signal)
       if (id !== runId) return
       mark('qt:first-tip:account')
       // Signed in here, by this flow's own passkey step or sign-in: a reload
