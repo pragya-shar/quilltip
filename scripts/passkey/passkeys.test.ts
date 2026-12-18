@@ -270,6 +270,94 @@ describe('create a passkey account', () => {
     expect(mine?.username).toMatch(/^reader_[a-z2-9]{5}$/)
   })
 
+  it("names the account's address with its challenge, and makes the account there", async () => {
+    const t = newTest()
+    const r = await registration(t)
+    const stored = (await t.run((ctx) =>
+      ctx.db.get(r.begun.challengeId as Id<'passkeyChallenges'>)
+    ))!
+    expect(stored.accountSalt).toMatch(/^[0-9a-f]{64}$/)
+    expect(stored.accountDeployer).toBe(SPONSOR)
+    expect(r.begun.account).toEqual({
+      contractId: accountAddress(stored.accountSalt!, PASSPHRASE, SPONSOR),
+      network: PASSPHRASE,
+    })
+    // Each challenge its own salt: never two accounts at one address.
+    const other = await t.mutation(api.passkeys.beginRegistration, {
+      origin: ORIGIN,
+    })
+    expect(other.account.contractId).not.toBe(r.begun.account.contractId)
+    const result = await t.action(api.auth.signIn, {
+      provider: 'passkey',
+      params: {
+        flow: 'register',
+        challengeId: r.begun.challengeId,
+        response: JSON.stringify(r.response),
+        address: r.begun.account.contractId,
+      },
+    })
+    const { userId } = subject(
+      (result as { tokens: { token: string } }).tokens.token
+    )
+    const row = (await rowOf(t, userId as Id<'users'>))!
+    expect(row.account).toMatchObject({
+      contractId: r.begun.account.contractId,
+      salt: stored.accountSalt,
+      deployer: SPONSOR,
+      stage: 'pending',
+    })
+  })
+
+  it('makes no account for an answer that names another address, and uses its challenge up', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    const elsewhere = await t.mutation(api.passkeys.beginRegistration, {
+      origin: ORIGIN,
+    })
+    const send = (address: string) =>
+      t.action(api.auth.signIn, {
+        provider: 'passkey',
+        params: {
+          flow: 'register',
+          challengeId: r.begun.challengeId,
+          response: JSON.stringify(r.response),
+          address,
+        },
+      })
+    expect(await errorCode(send(elsewhere.account.contractId))).toBe(
+      'PASSKEY_INVALID'
+    )
+    expect(await counts(t)).toMatchObject({
+      users: 0,
+      credentials: 0,
+      deploys: 0,
+    })
+    // The challenge is used: not even its own address makes an account now.
+    expect(await errorCode(send(r.begun.account.contractId))).toBe(
+      'CHALLENGE_USED'
+    )
+    expect(await counts(t)).toMatchObject({ users: 0, credentials: 0 })
+  })
+
+  it('a challenge issued with no salt (before this release) gets a new one at the finish', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    await t.run((ctx) =>
+      ctx.db.patch(r.begun.challengeId as Id<'passkeyChallenges'>, {
+        accountSalt: undefined,
+        accountDeployer: undefined,
+      })
+    )
+    const result = await register(t, r.begun.challengeId, r.response)
+    const { userId } = subject(
+      (result as { tokens: { token: string } }).tokens.token
+    )
+    const a = (await rowOf(t, userId as Id<'users'>))!.account!
+    expect(a.salt).toMatch(/^[0-9a-f]{64}$/)
+    expect(a.contractId).not.toBe(r.begun.account.contractId)
+    expect(a.contractId).toBe(accountAddress(a.salt, PASSPHRASE, SPONSOR))
+  })
+
   it('accepts a registration answer once: a resend is refused and makes nothing', async () => {
     const t = newTest()
     const r = await registration(t)
