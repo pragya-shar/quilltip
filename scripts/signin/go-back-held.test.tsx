@@ -11,6 +11,8 @@ const h = vi.hoisted(() => ({
   bound: undefined as string | undefined,
   retired: undefined as boolean | undefined,
   stored: null as string | null,
+  keepsToken: false,
+  waits: [] as unknown[],
   pushed: [] as string[],
   left: [] as string[],
 }))
@@ -22,11 +24,23 @@ vi.mock('next/navigation', () => ({
   }),
 }))
 vi.mock('convex/react', () => ({
-  useConvex: () => ({ bound: h.bound, retired: h.retired }),
+  useConvex: () => ({
+    bound: h.bound,
+    retired: h.retired,
+    keepsToken: h.keepsToken,
+  }),
 }))
 vi.mock('@/lib/auth/accountMove', () => ({ storedAccount: () => h.stored }))
 vi.mock('@/lib/auth/leaveWhenQuiet', () => ({
-  leaveWhenQuiet: (leave: () => void) => leave(),
+  leaveWhenQuiet: (
+    leave: () => void,
+    limitMs: number,
+    _page: unknown,
+    awaitGuardMs: number
+  ) => {
+    h.waits.push({ limitMs, awaitGuardMs })
+    leave()
+  },
 }))
 
 const { useGoBack } = await import('@/components/signin/useGoBack')
@@ -36,6 +50,8 @@ beforeEach(() => {
     bound: undefined,
     retired: undefined,
     stored: null,
+    keepsToken: false,
+    waits: [],
     pushed: [],
     left: [],
   })
@@ -117,5 +133,20 @@ describe('going back after a sign-in', () => {
     })
     goBack('push')
     expect(h.left).toEqual(['assign /legacy'])
+    // It started with a stored token: the new one is refreshed first.
+    expect(h.waits).toEqual([{ limitMs: 2000, awaitGuardMs: 600 }])
+  })
+
+  it('a full load from a page that started signed out waits for no refresh, since none follows', () => {
+    h.keepsToken = true
+    const goBack = goBackWith({
+      kind: 'full-load',
+      target: '/legacy',
+      limitMs: 2000,
+      awaitGuardMs: 600,
+    })
+    goBack('push')
+    expect(h.left).toEqual(['assign /legacy'])
+    expect(h.waits).toEqual([{ limitMs: 2000, awaitGuardMs: 0 }])
   })
 })

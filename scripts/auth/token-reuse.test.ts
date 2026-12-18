@@ -132,14 +132,17 @@ async function load(
     (is) => signedIn.push(is)
   )
   await vi.waitFor(() => expect(sent()).toEqual([held]), { timeout: 5_000 })
-  return { asked, signedIn }
+  return { asked, signedIn, client }
 }
 
 const settle = (ms = 50) => new Promise((done) => setTimeout(done, ms))
 
 describe('a page that starts signed out', () => {
   it('sends the token of its sign-in once and asks for no other', async () => {
-    const { asked, signedIn } = await load(null, token('a'), () => token('b'))
+    const { asked, signedIn, client } = await load(null, token('a'), () =>
+      token('b')
+    )
+    expect(client.keepsToken).toBe(true)
     accept()
     await settle()
     expect(signedIn).toEqual([true])
@@ -174,7 +177,8 @@ describe('a page that starts with a stored token', () => {
   it('asks for a new one as soon as the server takes it', async () => {
     const held = token('a')
     const next = token('b')
-    const { asked, signedIn } = await load(held, held, () => next)
+    const { asked, signedIn, client } = await load(held, held, () => next)
+    expect(client.keepsToken).toBe(false)
     accept()
     await vi.waitFor(() => expect(sent()).toEqual([held, next]))
     expect(asked).toHaveLength(1)

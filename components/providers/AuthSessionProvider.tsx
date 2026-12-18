@@ -54,6 +54,9 @@ function startsSignedOut(): boolean {
  * finds that the session was ended on another device.
  */
 export class GatedConvexClient extends ConvexReactClient {
+  /** This page started signed out: it keeps its sign-in's token, so no
+   * request for a new one follows the sign-in. */
+  declare keepsToken: boolean
   /** The account this page load took first. */
   declare bound?: string
   /** The token last handed to the connection. */
@@ -77,7 +80,9 @@ export class GatedConvexClient extends ConvexReactClient {
   constructor(
     ...[url, options]: ConstructorParameters<typeof ConvexReactClient>
   ) {
-    super(url, { initialAuthTokenReuse: startsSignedOut(), ...options })
+    const keepsToken = startsSignedOut()
+    super(url, { initialAuthTokenReuse: keepsToken, ...options })
+    this.keepsToken = keepsToken
     if (typeof window !== 'undefined')
       window.addEventListener('storage', (event) => this.storage?.(event))
   }
