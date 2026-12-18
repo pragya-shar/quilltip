@@ -140,6 +140,13 @@ export const WARM_AGAIN_MS = 3 * 60_000
 
 let warmedAt: number | null = null
 
+/** Whether a warm-up would go out now. It measures nothing, so a sign asks
+ * this before it looks at the page. */
+function warmDue(): boolean {
+  if (!process.env.NEXT_PUBLIC_CONVEX_URL || sparing()) return false
+  return warmedAt === null || Date.now() - warmedAt >= WARM_AGAIN_MS
+}
+
 /**
  * Starts the server's processes ahead of a first tip: two warm-up calls at
  * once (`practice.warm`), so the gift ask and the account's deploy can each
@@ -150,10 +157,8 @@ let warmedAt: number | null = null
  */
 export function warmServer(fetchImpl: typeof fetch = fetch): void {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL
-  if (!url || sparing()) return
-  const now = Date.now()
-  if (warmedAt !== null && now - warmedAt < WARM_AGAIN_MS) return
-  warmedAt = now
+  if (!url || !warmDue()) return
+  warmedAt = Date.now()
   for (let i = 0; i < 2; i++)
     convexHttp(url, 'action', api.practice.warm, {}, null, fetchImpl).catch(
       () => {}
@@ -198,20 +203,29 @@ export function warmWhenIdle(
   let ended = false
   let joined = false
   let stopIdle = () => {}
+  let frame: number | undefined
   const watch = (on: boolean) => {
     const how = on ? 'addEventListener' : 'removeEventListener'
     window[how]('scroll', join, { passive: true })
     document[how]('visibilitychange', join)
   }
   // A sign of a press warms the server (`warmServer`), as long as the bar
-  // is here: again on a later sign, once a warm-up has run out.
+  // is here: again on a later sign, once a warm-up has run out. While one
+  // counts, a sign looks at nothing; a scroll measures the article at most
+  // once a frame.
+  const quiet = () =>
+    ended || document.visibilityState === 'hidden' || !warmDue()
   const sign = (event?: Event) => {
-    if (ended || document.visibilityState === 'hidden') return
-    const on =
-      event?.type === 'pointerover' || event?.type === 'focusin'
-        ? event.target instanceof Element && !!event.target.closest(BAR)
-        : nearPress()
-    if (on) warmServer()
+    if (quiet()) return
+    if (event?.type === 'pointerover' || event?.type === 'focusin') {
+      if (event.target instanceof Element && event.target.closest(BAR))
+        warmServer()
+      return
+    }
+    frame ??= requestAnimationFrame(() => {
+      frame = undefined
+      if (!quiet() && nearPress()) warmServer()
+    })
   }
   const signs = (on: boolean) => {
     const how = on ? 'addEventListener' : 'removeEventListener'
@@ -253,6 +267,7 @@ export function warmWhenIdle(
     stopIdle()
     watch(false)
     signs(false)
+    if (frame !== undefined) cancelAnimationFrame(frame)
     if (joined) onJoin(false)
   }
 }

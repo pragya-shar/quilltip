@@ -738,14 +738,22 @@ describe('the tip bar with the first tip on', () => {
     /** The warm-up calls the page made: each a POST of `practice:warm`. */
     let posts: { path: string; args: unknown; auth: boolean }[] = []
     let article: HTMLElement
+    /** How many times the article's place was measured. */
+    let measured = 0
     /** Where the article sits in the view (its top and bottom, px). */
     let place = { top: 0, bottom: 0 }
     /** The fake clock moves on 10 minutes for each test: a warm-up of an
      * earlier test never counts in the next. */
     let clock = Date.UTC(2030, 0, 1)
-    const scroll = () =>
-      act(() => void window.dispatchEvent(new Event('scroll')))
+    /** Some scroll events in one frame, and that frame drawn. */
+    const scroll = (events = 1) =>
+      act(async () => {
+        for (let i = 0; i < events; i++)
+          window.dispatchEvent(new Event('scroll'))
+        await vi.advanceTimersByTimeAsync(20)
+      })
     beforeEach(() => {
+      measured = 0
       clock += 10 * 60_000
       vi.setSystemTime(clock)
       process.env.NEXT_PUBLIC_CONVEX_URL = URL
@@ -764,7 +772,10 @@ describe('the tip bar with the first tip on', () => {
       place = { top: 0, bottom: window.innerHeight * 10 }
       article = document.createElement('article')
       article.className = 'qt-read__article'
-      article.getBoundingClientRect = () => ({ ...place }) as DOMRect
+      article.getBoundingClientRect = () => {
+        measured++
+        return { ...place } as DOMRect
+      }
       document.body.append(article)
     })
     afterEach(() => {
@@ -791,7 +802,7 @@ describe('the tip bar with the first tip on', () => {
 
     it('no line: nothing far from the end; the view past the middle of the article warms them, once in 3 minutes, again on a sign after that', async () => {
       await idle()
-      scroll()
+      await scroll()
       await flush()
       expect(warmups()).toBe(0)
       // The view's bottom passes the article's middle.
@@ -799,16 +810,16 @@ describe('the tip bar with the first tip on', () => {
         top: -window.innerHeight * 4.2,
         bottom: window.innerHeight * 5.8,
       }
-      scroll()
+      await scroll()
       await flush()
       expect(warmups()).toBe(1)
-      scroll()
+      await scroll()
       await act(async () => void (await vi.advanceTimersByTimeAsync(170_000)))
-      scroll()
+      await scroll()
       await flush()
       expect(warmups()).toBe(1)
       await act(async () => void (await vi.advanceTimersByTimeAsync(10_001)))
-      scroll()
+      await scroll()
       await flush()
       expect(warmups()).toBe(2)
     })
@@ -824,6 +835,78 @@ describe('the tip bar with the first tip on', () => {
       expect(warmups()).toBe(1)
     })
 
+    it('no line: a scroll measures the article at most once a frame, and not at all while a warm-up counts', async () => {
+      await idle()
+      measured = 0
+      await scroll(5)
+      expect(measured).toBe(1)
+      await scroll(5)
+      expect(measured).toBe(2)
+      expect(warmups()).toBe(0)
+      // The end comes near: one measure, and the warm-up.
+      place = { top: 0, bottom: window.innerHeight }
+      await scroll()
+      expect({ measured, warmups: warmups() }).toEqual({
+        measured: 3,
+        warmups: 1,
+      })
+      await scroll(5)
+      await act(async () => void (await vi.advanceTimersByTimeAsync(170_000)))
+      await scroll(5)
+      expect({ measured, warmups: warmups() }).toEqual({
+        measured: 3,
+        warmups: 1,
+      })
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)))
+      await scroll()
+      expect({ measured, warmups: warmups() }).toEqual({
+        measured: 4,
+        warmups: 2,
+      })
+    })
+
+    it('no line: a bar gone before the frame measures nothing', async () => {
+      await idle()
+      measured = 0
+      act(() => void window.dispatchEvent(new Event('scroll')))
+      act(() => root.unmount())
+      root = createRoot(host)
+      await act(async () => void (await vi.advanceTimersByTimeAsync(50)))
+      expect(measured).toBe(0)
+    })
+
+    it("the writer page's bar, with no article text around it: the code loads at idle, the offer is asked after a screen of scroll, and only the bar itself warms them", async () => {
+      article.remove()
+      warmed.code = 0
+      warmed.offer = 0
+      render({ away: true, passage: null })
+      await idle()
+      expect(warmed).toEqual({ code: 1, offer: 0 })
+      Object.defineProperty(window, 'scrollY', {
+        value: window.innerHeight * 5,
+        configurable: true,
+      })
+      try {
+        await scroll()
+        await flush()
+        expect(warmed).toEqual({ code: 1, offer: 1 })
+        expect(warmups()).toBe(0)
+        act(
+          () =>
+            void host
+              .querySelector('.qt-read__dock')!
+              .dispatchEvent(new Event('pointerover', { bubbles: true }))
+        )
+        await flush()
+        expect(warmups()).toBe(1)
+      } finally {
+        Object.defineProperty(window, 'scrollY', {
+          value: 0,
+          configurable: true,
+        })
+      }
+    })
+
     it('no line: a sign while the page is hidden warms nothing; the next sign in sight does', async () => {
       await idle()
       expect(warmups()).toBe(0)
@@ -835,13 +918,13 @@ describe('the tip bar with the first tip on', () => {
         bottom: window.innerHeight * 5.8,
       }
       try {
-        scroll()
+        await scroll()
         await flush()
         expect(warmups()).toBe(0)
       } finally {
         shown.mockRestore()
       }
-      scroll()
+      await scroll()
       await flush()
       expect(warmups()).toBe(1)
     })
