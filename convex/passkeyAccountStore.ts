@@ -44,6 +44,18 @@ export const WALLET_LINKED = 'WALLET_LINKED'
 /** Rows the sweep restarts per run. */
 const SWEEP_PAGE = 50
 /**
+ * `pending` rows the sweep restarts per run, and the gap between their
+ * runs (about one ledger): the sponsor sends from one source, and the node
+ * takes one transaction from a source at a time.
+ */
+const SWEEP_PENDING_PAGE = 5
+const SWEEP_PENDING_GAP_MS = 6_000
+/**
+ * `pending` rows older than this are not restarted: they stay as before
+ * the sweep covered `pending` rows, so the sweep never deploys a backlog.
+ */
+const SWEEP_PENDING_MAX_AGE_MS = 24 * 60 * 60_000
+/**
  * Conflicts that mean the address cannot become this passkey's account, so
  * a new salt (and the sponsor's current key) gives it another: another user
  * holds the address verified, or the sponsor's key changed before the deploy.
@@ -165,6 +177,8 @@ export const claimDeploy = internalMutation({
       ) {
         return null
       }
+      // An attempt given back once: no request claims the account again.
+      if (args.inline && a.givenBack) return null
       const stuck =
         a.stage === 'deploying' && now - a.updatedAt > DEPLOY_LEASE_MS
       if (a.stage !== 'pending' && a.stage !== 'failed' && !stuck) return null
@@ -186,23 +200,26 @@ export const claimDeploy = internalMutation({
       })
       return null
     }
+    const { inlineCheck, ...rest } = settled(a)
+    void inlineCheck
+    const check = args.inline
+      ? await ctx.scheduler.runAfter(
+          INLINE_DEPLOY_CHECK_MS,
+          internal.passkeyAccountStore.checkInlineDeploy,
+          { rowId: row._id, contractId: a.contractId, attempt: a.attempts + 1 }
+        )
+      : undefined
     await ctx.db.patch(row._id, {
       account: {
-        ...settled(a),
+        ...rest,
         stage: 'deploying',
         attempts: a.attempts + 1,
         // This attempt is the retry: none is scheduled behind it any more.
         retrying: false,
+        ...(check ? { inlineCheck: check } : {}),
         updatedAt: now,
       },
     })
-    if (args.inline) {
-      await ctx.scheduler.runAfter(
-        INLINE_DEPLOY_CHECK_MS,
-        internal.passkeyAccountStore.checkInlineDeploy,
-        { rowId: row._id, contractId: a.contractId, attempt: a.attempts + 1 }
-      )
-    }
     return {
       credentialId: row.credentialId,
       publicKeyRaw: row.publicKeyRaw,
@@ -238,6 +255,62 @@ export const checkInlineDeploy = internalMutation({
       takeover: args.attempt,
       contractId: args.contractId,
     })
+  },
+})
+
+/**
+ * Gives back the first attempt that a reader's request claimed and that
+ * ended before its deploy was signed (`passkeyDeploy.deployAccount`, when
+ * the request was refused or its first wait passed): the row is `pending`
+ * with no attempt again, its check is cancelled, and the scheduled first
+ * run starts at once. So a refused first ask costs the account no retry
+ * delay. Only while that attempt still holds the row, waits for nothing,
+ * its claim's check has not run, and no deploy of ours to this address was
+ * ever signed: an attempt that signed one is never given back, so one
+ * attempt at most signs and sends. Once per account (`givenBack`): no
+ * request claims it again, so refused asks never repeat it. If the run
+ * scheduled here is lost, the sweep restarts the account past the lease
+ * (`sweepStuckDeploys`). False, with
+ * nothing changed, otherwise: the attempt's outcome is then recorded as
+ * usual.
+ */
+export const giveBackInline = internalMutation({
+  args: { rowId: v.id('passkeyCredentials'), contractId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.rowId)
+    const a = held(row, args.contractId, 1)
+    if (!a || a.waitingUntil !== undefined) return false
+    // Only while the claim's own check has not run: once it ran, it may
+    // have scheduled a run that takes this attempt over, and a second run
+    // claiming the attempt given back could sign beside it. Read and
+    // cancelled in this one mutation, so the check cannot run in between.
+    const check = a.inlineCheck ? await ctx.db.system.get(a.inlineCheck) : null
+    if (check?.state.kind !== 'pending') return false
+    const ours = await ctx.db
+      .query('sponsoredCalls')
+      .withIndex('by_reader', (q) => q.eq('reader', args.contractId))
+      .collect()
+    if (ours.some((c) => c.call === 'deploy' && c.txHash !== undefined)) {
+      return false
+    }
+    const { inlineCheck, ...rest } = a
+    await ctx.scheduler.cancel(check._id)
+    void inlineCheck
+    await ctx.db.patch(args.rowId, {
+      account: {
+        ...rest,
+        stage: 'pending',
+        attempts: 0,
+        givenBack: true,
+        updatedAt: Date.now(),
+      },
+    })
+    await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
+      rowId: args.rowId,
+      firstOnly: true,
+    })
+    return true
   },
 })
 
@@ -288,9 +361,21 @@ export const waitingTarget = internalQuery({
 })
 
 /**
- * Restarts attempts that died while `deploying` (cron). A row whose attempts
- * reached `MAX_DEPLOY_ATTEMPTS` is not restarted: it ends `failed`
- * (`DEPLOY_STUCK`) and waits for the person's retry.
+ * Restarts deploys that no run will finish (cron):
+ *
+ * - attempts that died while `deploying`. A row whose attempts reached
+ *   `MAX_DEPLOY_ATTEMPTS` is not restarted: it ends `failed`
+ *   (`DEPLOY_STUCK`) and waits for the person's retry;
+ * - accounts still `pending` past the lease: the one run scheduled for
+ *   them (at creation, after a new address, or after a give-back) was lost
+ *   before its claim, and nothing else claims a `pending` row. A `pending`
+ *   row holds no attempt and no deploy of ours that can still land (a
+ *   give-back needs that none was signed). The restart is that same first
+ *   run (`firstOnly`): it claims only a row still `pending` with no
+ *   attempt, so a row its own late run took meanwhile is left to that run
+ *   and its outcome. A younger row is left to its own run. At most
+ *   `SWEEP_PENDING_PAGE` a run, oldest first, one ledger apart; none older
+ *   than `SWEEP_PENDING_MAX_AGE_MS`.
  */
 export const sweepStuckDeploys = internalMutation({
   args: {},
@@ -324,6 +409,23 @@ export const sweepStuckDeploys = internalMutation({
       await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
         rowId: row._id,
       })
+      restarted++
+    }
+    const lost = await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_deploy_stage', (q) =>
+        q
+          .eq('account.stage', 'pending')
+          .gt('account.updatedAt', now - SWEEP_PENDING_MAX_AGE_MS)
+          .lt('account.updatedAt', now - DEPLOY_LEASE_MS)
+      )
+      .take(SWEEP_PENDING_PAGE)
+    for (const [i, row] of lost.entries()) {
+      await ctx.scheduler.runAfter(
+        i * SWEEP_PENDING_GAP_MS,
+        internal.passkeyDeploy.deploy,
+        { rowId: row._id, firstOnly: true }
+      )
       restarted++
     }
     return restarted
