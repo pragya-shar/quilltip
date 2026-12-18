@@ -1,11 +1,11 @@
 'use client'
 
 import { useSyncExternalStore } from 'react'
-import { useQuery } from 'convex/react'
 import { useRouter } from 'next/navigation'
 import { Notice } from '@/system/components/Notice'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { buildArticlePublicPath } from '@/lib/articles/public-url'
 import { sheetStack } from '@/shell/sheetStack'
 import { TipsStep } from '../sheets/TipsStep'
@@ -34,7 +34,7 @@ export function PublishedNotice({
     publishSheetOpen,
     () => false
   )
-  const row = useQuery(api.articles.getArticleById, {
+  const row = useSteadyQuery(api.articles.getArticleById, {
     id: articleId as Id<'articles'>,
   })
   const path =

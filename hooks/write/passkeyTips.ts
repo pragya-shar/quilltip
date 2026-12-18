@@ -14,10 +14,11 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { useConvex, useMutation, useQuery } from 'convex/react'
+import { useConvex, useMutation } from 'convex/react'
 import { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useQueryState } from '@/lib/convex/useQueryState'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { useSessionQuery } from '@/hooks/write/useSessionQuery'
 import type { TipsChain } from '@/lib/passkey/tipsChain'
 import type { TurnOnTipsServer } from '@/lib/passkey/turnOnTips'
@@ -348,8 +349,8 @@ export function useTurnOnTips(input: {
   const socket = useSocketConnected()
   const connected =
     socket && !(typeof navigator !== 'undefined' && navigator.onLine === false)
-  const user = useQuery(api.users.getCurrentUser, enabled ? {} : 'skip')
-  const row = useQuery(
+  const user = useSteadyQuery(api.users.getCurrentUser, enabled ? {} : 'skip')
+  const row = useSteadyQuery(
     api.articles.getArticleById,
     enabled && closed === false ? { id: articleId as Id<'articles'> } : 'skip'
   ) as TipsArticleRow | null | undefined
