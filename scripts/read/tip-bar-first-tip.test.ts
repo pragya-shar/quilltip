@@ -31,8 +31,14 @@ vi.mock('@/components/read/firstTipNote.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {
-    Dock: ({ children }: { children: unknown }) =>
-      createElement('div', { 'data-dock': '' }, children as never),
+    Dock: ({
+      children,
+      className,
+    }: {
+      children: unknown
+      className?: string
+    }) =>
+      createElement('div', { 'data-dock': '', className }, children as never),
   }
 })
 const opened = vi.hoisted(() => ({
@@ -41,8 +47,11 @@ const opened = vi.hoisted(() => ({
 }))
 /** The line's press, made ready (null: not ready). */
 const arm = vi.hoisted(() => ({ ready: null as unknown, asked: 0 }))
+/** The first tip's code loaded ahead, and its offer asked for. */
+const warmed = vi.hoisted(() => ({ code: 0, offer: 0 }))
 vi.mock('@/shell/firstTipBar', () => ({
-  warmFirstTip: () => {},
+  preloadFirstTip: () => void (warmed.code += 1),
+  warmFirstTip: () => void (warmed.offer += 1),
   armFirstTip: async () => {
     arm.asked += 1
     return arm.ready
@@ -639,6 +648,371 @@ describe('the tip bar with the first tip on', () => {
     }).toEqual({
       pressed: { look: true, busy: 'true' },
       answered: { look: false, busy: null },
+    })
+  })
+
+  describe('with no line chosen, signed out, once the page is idle', () => {
+    const scrollTo = (y: number) =>
+      act(() => {
+        Object.defineProperty(window, 'scrollY', {
+          value: y,
+          configurable: true,
+        })
+        window.dispatchEvent(new Event('scroll'))
+      })
+    const idle = async () => {
+      render({ passage: null })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2500)))
+      await flush()
+    }
+    beforeEach(() => {
+      warmed.code = 0
+      warmed.offer = 0
+      arm.asked = 0
+      scrollTo(0)
+    })
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      scrollTo(0)
+    })
+
+    it('loads the code, asks for the offer only once the reader has scrolled a screen, and never for a challenge', async () => {
+      await idle()
+      expect(warmed).toEqual({ code: 1, offer: 0 })
+      scrollTo(window.innerHeight / 2)
+      await flush()
+      expect(warmed.offer).toBe(0)
+      scrollTo(window.innerHeight)
+      await flush()
+      scrollTo(window.innerHeight * 3)
+      await flush()
+      expect(warmed).toEqual({ code: 1, offer: 1 })
+      expect(arm.asked).toBe(0)
+    })
+
+    it('out of sight, asks for the offer only when the page is in sight again', async () => {
+      const hidden = { value: 'hidden' }
+      vi.spyOn(document, 'visibilityState', 'get').mockImplementation(
+        () => hidden.value as DocumentVisibilityState
+      )
+      await idle()
+      scrollTo(window.innerHeight * 2)
+      await flush()
+      expect(warmed.offer).toBe(0)
+      hidden.value = 'visible'
+      act(() => void document.dispatchEvent(new Event('visibilitychange')))
+      await flush()
+      expect(warmed.offer).toBe(1)
+    })
+
+    it.each([
+      ['the browser saves data', { saveData: true }],
+      ['the connection is slow', { effectiveType: '2g' }],
+    ])(
+      '%s: loads nothing ahead and asks for nothing',
+      async (_, connection) => {
+        vi.stubGlobal(
+          'navigator',
+          Object.create(navigator, { connection: { value: connection } })
+        )
+        await idle()
+        scrollTo(window.innerHeight * 2)
+        await flush()
+        expect(warmed).toEqual({ code: 0, offer: 0 })
+      }
+    )
+
+    it('a line chosen next makes its press ready as before', async () => {
+      await idle()
+      render({ passage: LINE })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(400)))
+      await flush()
+      expect(arm.asked).toBe(1)
+    })
+  })
+
+  describe("the server's processes warmed ahead of a first tip", () => {
+    const URL = 'https://warm.example.convex.cloud'
+    /** The warm-up calls the page made: each a POST of `practice:warm`. */
+    let posts: { path: string; args: unknown; auth: boolean }[] = []
+    let article: HTMLElement
+    /** How many times the article's place was measured. */
+    let measured = 0
+    /** Where the article sits in the view (its top and bottom, px). */
+    let place = { top: 0, bottom: 0 }
+    /** The fake clock moves on 10 minutes for each test: a warm-up of an
+     * earlier test never counts in the next. */
+    let clock = Date.UTC(2030, 0, 1)
+    /** Some scroll events in one frame, and that frame drawn. */
+    const scroll = (events = 1) =>
+      act(async () => {
+        for (let i = 0; i < events; i++)
+          window.dispatchEvent(new Event('scroll'))
+        await vi.advanceTimersByTimeAsync(20)
+      })
+    beforeEach(() => {
+      measured = 0
+      clock += 10 * 60_000
+      vi.setSystemTime(clock)
+      process.env.NEXT_PUBLIC_CONVEX_URL = URL
+      posts = []
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body))
+        if (url === `${URL}/api/action`)
+          posts.push({
+            path: body.path,
+            args: body.args,
+            auth: 'Authorization' in (init.headers as object),
+          })
+        return new Response(JSON.stringify({ status: 'success', value: null }))
+      })
+      // A long article, its top at the view's top.
+      place = { top: 0, bottom: window.innerHeight * 10 }
+      article = document.createElement('article')
+      article.className = 'qt-read__article'
+      article.getBoundingClientRect = () => {
+        measured++
+        return { ...place } as DOMRect
+      }
+      document.body.append(article)
+    })
+    afterEach(() => {
+      delete process.env.NEXT_PUBLIC_CONVEX_URL
+      vi.unstubAllGlobals()
+      article.remove()
+    })
+    const warmups = () => posts.length / 2
+    const idle = async () => {
+      render({ passage: null })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2500)))
+      await flush()
+    }
+
+    it('a chosen line warms them: two calls at once, with no arguments and no session', async () => {
+      render({ passage: LINE })
+      await flush()
+      expect(posts).toEqual([
+        { path: 'practice:warm', args: [{}], auth: false },
+        { path: 'practice:warm', args: [{}], auth: false },
+      ])
+    })
+
+    it('no line: nothing far from the end; the view past the middle of the article warms them, once in 3 minutes, again on a sign after that', async () => {
+      await idle()
+      await scroll()
+      await flush()
+      expect(warmups()).toBe(0)
+      // The view's bottom passes the article's middle.
+      place = {
+        top: -window.innerHeight * 4.2,
+        bottom: window.innerHeight * 5.8,
+      }
+      await scroll()
+      await flush()
+      expect(warmups()).toBe(1)
+      await scroll()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(170_000)))
+      await scroll()
+      await flush()
+      expect(warmups()).toBe(1)
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_001)))
+      await scroll()
+      await flush()
+      expect(warmups()).toBe(2)
+    })
+
+    it("no line: the article's end within a screen below the view warms them at idle", async () => {
+      // A short article low in the view: its end is within a screen below
+      // the view, and its middle is still below the view.
+      place = {
+        top: window.innerHeight * 0.9,
+        bottom: window.innerHeight * 1.9,
+      }
+      await idle()
+      expect(warmups()).toBe(1)
+    })
+
+    it('no line: a scroll measures the article at most once a frame, and not at all while a warm-up counts', async () => {
+      await idle()
+      measured = 0
+      await scroll(5)
+      expect(measured).toBe(1)
+      await scroll(5)
+      expect(measured).toBe(2)
+      expect(warmups()).toBe(0)
+      // The end comes near: one measure, and the warm-up.
+      place = { top: 0, bottom: window.innerHeight }
+      await scroll()
+      expect({ measured, warmups: warmups() }).toEqual({
+        measured: 3,
+        warmups: 1,
+      })
+      await scroll(5)
+      await act(async () => void (await vi.advanceTimersByTimeAsync(170_000)))
+      await scroll(5)
+      expect({ measured, warmups: warmups() }).toEqual({
+        measured: 3,
+        warmups: 1,
+      })
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)))
+      await scroll()
+      expect({ measured, warmups: warmups() }).toEqual({
+        measured: 4,
+        warmups: 2,
+      })
+    })
+
+    it('no line: a bar gone before the frame measures nothing', async () => {
+      await idle()
+      measured = 0
+      act(() => void window.dispatchEvent(new Event('scroll')))
+      act(() => root.unmount())
+      root = createRoot(host)
+      await act(async () => void (await vi.advanceTimersByTimeAsync(50)))
+      expect(measured).toBe(0)
+    })
+
+    it("the writer page's bar, with no article text around it: the code loads at idle, the offer is asked after a screen of scroll, and only the bar itself warms them", async () => {
+      article.remove()
+      warmed.code = 0
+      warmed.offer = 0
+      render({ away: true, passage: null })
+      await idle()
+      expect(warmed).toEqual({ code: 1, offer: 0 })
+      Object.defineProperty(window, 'scrollY', {
+        value: window.innerHeight * 5,
+        configurable: true,
+      })
+      try {
+        await scroll()
+        await flush()
+        expect(warmed).toEqual({ code: 1, offer: 1 })
+        expect(warmups()).toBe(0)
+        act(
+          () =>
+            void host
+              .querySelector('.qt-read__dock')!
+              .dispatchEvent(new Event('pointerover', { bubbles: true }))
+        )
+        await flush()
+        expect(warmups()).toBe(1)
+      } finally {
+        Object.defineProperty(window, 'scrollY', {
+          value: 0,
+          configurable: true,
+        })
+      }
+    })
+
+    it('no line: a sign while the page is hidden warms nothing; the next sign in sight does', async () => {
+      await idle()
+      expect(warmups()).toBe(0)
+      const shown = vi
+        .spyOn(document, 'visibilityState', 'get')
+        .mockReturnValue('hidden')
+      place = {
+        top: -window.innerHeight * 4.2,
+        bottom: window.innerHeight * 5.8,
+      }
+      try {
+        await scroll()
+        await flush()
+        expect(warmups()).toBe(0)
+      } finally {
+        shown.mockRestore()
+      }
+      await scroll()
+      await flush()
+      expect(warmups()).toBe(1)
+    })
+
+    it('no line: a pointer over the bar, or the focus in it, warms them; elsewhere it does not', async () => {
+      await idle()
+      act(
+        () =>
+          void document.body.dispatchEvent(
+            new Event('pointerover', { bubbles: true })
+          )
+      )
+      await flush()
+      expect(warmups()).toBe(0)
+      const bar = host.querySelector('.qt-read__dock')!
+      act(
+        () =>
+          void bar.dispatchEvent(new Event('pointerover', { bubbles: true }))
+      )
+      await flush()
+      expect(warmups()).toBe(1)
+      await act(async () => void (await vi.advanceTimersByTimeAsync(180_001)))
+      act(
+        () =>
+          void bar.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+      )
+      await flush()
+      expect(warmups()).toBe(2)
+    })
+
+    it('the press warms them when no sign came before it', async () => {
+      render({ passage: null })
+      await flush()
+      expect(warmups()).toBe(0)
+      await pressSignedOut()
+      expect(opened.calls).toBe(1)
+      expect(warmups()).toBe(1)
+    })
+
+    it('nothing with the browser saving data', async () => {
+      vi.stubGlobal(
+        'navigator',
+        Object.create(navigator, { connection: { value: { saveData: true } } })
+      )
+      place = { top: 0, bottom: 10 }
+      render({ passage: LINE })
+      await flush()
+      await idle()
+      await pressSignedOut()
+      expect(opened.calls).toBe(1)
+      expect(warmups()).toBe(0)
+    })
+
+    it('nothing for a signed-in reader with an account', async () => {
+      reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+      place = { top: 0, bottom: 10 }
+      const signedIn = live(
+        controller({ signedOut: null, unavailable: 'no-balance' })
+      )
+      render({ passage: LINE, live: signedIn })
+      await flush()
+      render({ passage: null, live: signedIn })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2500)))
+      await flush()
+      expect(warmups()).toBe(0)
+      // Its press, with its practice money on its way: the sheet opens, and
+      // still nothing is warmed.
+      act(() => {
+        document.documentElement.setAttribute('data-gift-unasked', '')
+        window.dispatchEvent(new Event('qt:gift-on-way'))
+      })
+      try {
+        render({ passage: null, live: signedIn })
+        await flush()
+        const button = host.querySelector<HTMLElement>(
+          '[data-when="held"] button'
+        )
+        act(() => button?.click())
+        await flush()
+        expect(opened.calls).toBe(1)
+        expect(warmups()).toBe(0)
+      } finally {
+        act(() => {
+          document.documentElement.removeAttribute('data-gift-unasked')
+          window.dispatchEvent(new Event('qt:gift-on-way'))
+        })
+      }
     })
   })
 

@@ -83,6 +83,7 @@ import {
   deploySendWaitMs,
 } from './lib/practiceDeployWait'
 import { noteStage, type FirstTipStage } from './lib/firstTipStages'
+import { freshProcess } from './lib/nodeProcess'
 import { deployAccount } from './passkeyDeploy'
 import type { AskBounds } from './sponsor'
 import { settlementOff } from './lib/chain/tabReadiness'
@@ -2206,6 +2207,27 @@ function tabRefusal(error: unknown): number | null {
   return m ? Number(m[1]) : null
 }
 
+/** How long a warm-up holds its process: two asked in the same moment still
+ * overlap, so they need two. Short, because every Node action shares one
+ * number of places and anyone can ask for this one. */
+const WARM_HOLD_MS = 40
+
+/**
+ * Starts server processes ahead of a first tip: the page asks for two at
+ * once on a sign that a signed-out reader is about to tip, so the gift ask
+ * and the account's deploy can each find one started. It is in this module,
+ * beside `grantFirst` (which imports the deploy's code), so it runs from the
+ * same code as both. No arguments, no read, no log line, nothing returned.
+ */
+export const warm = action({
+  args: {},
+  handler: async (): Promise<null> => {
+    freshProcess()
+    await new Promise((resolve) => setTimeout(resolve, WARM_HOLD_MS))
+    return null
+  },
+})
+
 /**
  * The first practice money, with this device's key capped at the gift. The
  * device key is taken only from a session the reader's passkey made in the
@@ -2225,7 +2247,7 @@ export const grantFirst = action({
     tip: v.optional(v.any()),
   },
   handler: async (ctx, args): Promise<GrantResult> => {
-    noteStage('grant_entered')
+    noteStage('grant_entered', freshProcess())
     // The caller, its session and the first-ask mark, asked at once. The
     // mark is asked only with a key the checks below pass, so an ask they
     // refuse never takes it; a signed-out caller is never marked.

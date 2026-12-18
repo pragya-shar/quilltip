@@ -39,7 +39,7 @@ const net = vi.hoisted(() => ({
   tab: '',
   token: '',
   simFeeDeploy: 80_000,
-  stages: [] as { stage: string; at: number }[],
+  stages: [] as { stage: string; at: number; fresh?: boolean }[],
   deployFails: false,
   /** Deploys sent before this time (ms) land only after it. */
   holdDeployUntil: 0,
@@ -151,7 +151,12 @@ vi.mock('../../convex/lib/practiceDeployWait', async (o) => {
 
 vi.mock('../../convex/lib/firstTipStages', async (o) => ({
   ...((await o()) as object),
-  noteStage: (stage: string) => void net.stages.push({ stage, at: Date.now() }),
+  noteStage: (stage: string, fresh?: boolean) =>
+    void net.stages.push({
+      stage,
+      at: Date.now(),
+      ...(fresh === undefined ? {} : { fresh }),
+    }),
 }))
 
 /** The model node takes the SDK's transactions and keys as they come. */
@@ -1276,6 +1281,21 @@ describe(
       expect(lost[0]!.at - t0).toBeGreaterThanOrEqual(1_900)
       expect(lost[0]!.at - t0).toBeLessThan(2_100)
       expect(startsSince(t0)).toHaveLength(1)
+    })
+
+    it("the gift ask's line and a scheduled run's deploy line say whether the call was its process's first; the ask's own deploy says nothing", async () => {
+      const w = await world()
+      void w.ask()
+      await run(10_000, 50)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      const line = (s: string) => net.stages.find((x) => x.stage === s)!
+      expect(typeof line('grant_entered').fresh).toBe('boolean')
+      // The ask ran this deploy itself: no line of its own process.
+      expect(line('deploy_start')).not.toHaveProperty('fresh')
+      const other = await world()
+      other.scheduled()
+      await run(10_000, 50)
+      expect(typeof line('deploy_start').fresh).toBe('boolean')
     })
 
     it('a deploy whose signature cannot be recorded is not sent, and the gift is not signed for it', async () => {

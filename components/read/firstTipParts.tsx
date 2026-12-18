@@ -23,6 +23,8 @@ import type { Asking, FirstTipBar } from './firstTipKit'
 import FirstTipHandoff from './FirstTipHandoff'
 import FirstTipView from './FirstTipView'
 import { prepareReadSignIn } from './signInPress'
+import { api } from '@/convex/_generated/api'
+import { convexHttp } from '@/components/newcomer/live/passkeyHttp'
 
 /**
  * The tip bar's half of a first tip once a press opened the sheet: loaded
@@ -83,6 +85,7 @@ export function keepReady(
   onArming: (on: boolean) => void
 ): () => void {
   bar.warmFirstTip()
+  warmServer()
   let timer: ReturnType<typeof setTimeout> | undefined
   let asked = 0
   const letGo = () => {
@@ -112,6 +115,159 @@ export function keepReady(
     document.removeEventListener('visibilitychange', follow)
     letGo()
     onArming(false)
+  }
+}
+
+/** Connections too slow to load code the reader may never use. */
+const SLOW = new Set(['slow-2g', '2g'])
+
+/** The browser asks to save data, or says its connection is slow. */
+function sparing(): boolean {
+  const connection = (
+    navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string }
+    }
+  ).connection
+  return (
+    !!connection &&
+    (connection.saveData === true || SLOW.has(connection.effectiveType ?? ''))
+  )
+}
+
+/** One warm-up of the server counts this long: none again on this page
+ * before it has passed. */
+export const WARM_AGAIN_MS = 3 * 60_000
+
+let warmedAt: number | null = null
+
+/** Whether a warm-up would go out now. It measures nothing, so a sign asks
+ * this before it looks at the page. */
+function warmDue(): boolean {
+  if (!process.env.NEXT_PUBLIC_CONVEX_URL || sparing()) return false
+  return warmedAt === null || Date.now() - warmedAt >= WARM_AGAIN_MS
+}
+
+/**
+ * Starts the server's processes ahead of a first tip: two warm-up calls at
+ * once (`practice.warm`), so the gift ask and the account's deploy can each
+ * find one started. On a sign that a signed-out reader is about to tip; it
+ * spends no challenge and no rate budget, and reads nothing. Not again on
+ * this page within WARM_AGAIN_MS; nothing with the browser saving data or
+ * on a slow connection.
+ */
+export function warmServer(fetchImpl: typeof fetch = fetch): void {
+  const url = process.env.NEXT_PUBLIC_CONVEX_URL
+  if (!url || !warmDue()) return
+  warmedAt = Date.now()
+  for (let i = 0; i < 2; i++)
+    convexHttp(url, 'action', api.practice.warm, {}, null, fetchImpl).catch(
+      () => {}
+    )
+}
+
+/** The tip bar, where a pointer or the focus is a sign of a press. */
+const BAR = '.qt-read__dock'
+/** The article: its end near, or its middle passed, is a sign too. */
+const ARTICLE = '.qt-read__article'
+
+/**
+ * Whether the reader is near a press with no line chosen: the article's
+ * end is within a screen below the view, or the view has passed the
+ * article's middle.
+ */
+function nearPress(): boolean {
+  const article = document.querySelector(ARTICLE)
+  if (!article) return false
+  const { top, bottom } = article.getBoundingClientRect()
+  const view = window.innerHeight
+  return bottom <= 2 * view || (top + bottom) / 2 <= view
+}
+
+/**
+ * A signed-out reader sees the bar with no line chosen. Once the page has
+ * loaded and the browser is idle, the first tip's code loads: files only,
+ * nothing asked of the server. Once the reader has scrolled a screen down,
+ * with the page in sight, the live services join this tab and the offer's
+ * plain reads go out (`warmFirstTip`): no challenge and no rate budget, so a
+ * press on the bar waits only for its challenge. Nothing with the browser
+ * saving data or on a slow connection. Returns the end of it.
+ */
+export function warmWhenIdle(
+  bar: Pick<
+    typeof import('@/shell/firstTipBar'),
+    'warmFirstTip' | 'preloadFirstTip'
+  >,
+  onJoin: (on: boolean) => void
+): () => void {
+  if (sparing()) return () => {}
+  let ended = false
+  let joined = false
+  let stopIdle = () => {}
+  let frame: number | undefined
+  const watch = (on: boolean) => {
+    const how = on ? 'addEventListener' : 'removeEventListener'
+    window[how]('scroll', join, { passive: true })
+    document[how]('visibilitychange', join)
+  }
+  // A sign of a press warms the server (`warmServer`), as long as the bar
+  // is here: again on a later sign, once a warm-up has run out. While one
+  // counts, a sign looks at nothing; a scroll measures the article at most
+  // once a frame.
+  const quiet = () =>
+    ended || document.visibilityState === 'hidden' || !warmDue()
+  const sign = (event?: Event) => {
+    if (quiet()) return
+    if (event?.type === 'pointerover' || event?.type === 'focusin') {
+      if (event.target instanceof Element && event.target.closest(BAR))
+        warmServer()
+      return
+    }
+    frame ??= requestAnimationFrame(() => {
+      frame = undefined
+      if (!quiet() && nearPress()) warmServer()
+    })
+  }
+  const signs = (on: boolean) => {
+    const how = on ? 'addEventListener' : 'removeEventListener'
+    window[how]('scroll', sign, { passive: true })
+    document[how]('pointerover', sign, { passive: true })
+    document[how]('focusin', sign)
+  }
+  function join() {
+    if (ended || joined || document.visibilityState === 'hidden') return
+    if (window.scrollY < window.innerHeight) return
+    joined = true
+    watch(false)
+    onJoin(true)
+    bar.warmFirstTip()
+  }
+  const loaded = () => {
+    if (ended) return
+    const go = () => {
+      if (ended) return
+      bar.preloadFirstTip()
+      watch(true)
+      join()
+      signs(true)
+      sign()
+    }
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(go, { timeout: 2000 })
+      stopIdle = () => cancelIdleCallback(id)
+    } else {
+      const id = setTimeout(go, 1)
+      stopIdle = () => clearTimeout(id)
+    }
+  }
+  if (document.readyState === 'complete') loaded()
+  else window.addEventListener('load', loaded, { once: true })
+  return () => {
+    ended = true
+    window.removeEventListener('load', loaded)
+    stopIdle()
+    watch(false)
+    signs(false)
+    if (joined) onJoin(false)
   }
 }
 
@@ -159,6 +315,7 @@ export function pressReady(
   if (asked.unasked) return false
   const { tip, toSignIn } = prepareReadSignIn(asked)
   if (!tip) return false
+  warmServer()
   // A double tap, or a held Enter: the same press. No sheet comes over the
   // passkey, unless nobody answers it (`Flow.pressNow`).
   if (underWay) {
@@ -267,6 +424,7 @@ export function openPress(
   signedIn: Parameters<FirstTipBar['open']>[5]
 ): boolean {
   pressedOn(passage)
+  if (!signedIn) warmServer()
   // `pair`: taken, whatever the step answers (`pressHere`), and started only
   // for the reader at the tap: another one signed in by then starts nothing,
   // and the bar says nothing was sent.
@@ -389,7 +547,8 @@ export function barParts(
   newcomer: FirstTipState,
   onState: (state: FirstTipState) => void,
   held: boolean,
-  /** A press here is being made ready: the live services join now. */
+  /** A press here is being made ready, or the first tip warmed
+   * (`warmWhenIdle`): the live services join now. */
   arming: boolean
 ): Pick<FirstTipBar, 'line' | 'sending' | 'opening' | 'handoff'> {
   const tipLine = lineOf(newcomer)
