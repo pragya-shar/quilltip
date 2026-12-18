@@ -23,6 +23,8 @@ import type { Asking, FirstTipBar } from './firstTipKit'
 import FirstTipHandoff from './FirstTipHandoff'
 import FirstTipView from './FirstTipView'
 import { prepareReadSignIn } from './signInPress'
+import { api } from '@/convex/_generated/api'
+import { convexHttp } from '@/components/newcomer/live/passkeyHttp'
 
 /**
  * The tip bar's half of a first tip once a press opened the sheet: loaded
@@ -83,6 +85,7 @@ export function keepReady(
   onArming: (on: boolean) => void
 ): () => void {
   bar.warmFirstTip()
+  warmServer()
   let timer: ReturnType<typeof setTimeout> | undefined
   let asked = 0
   const letGo = () => {
@@ -131,6 +134,50 @@ function sparing(): boolean {
   )
 }
 
+/** One warm-up of the server counts this long: none again on this page
+ * before it has passed. */
+export const WARM_AGAIN_MS = 3 * 60_000
+
+let warmedAt: number | null = null
+
+/**
+ * Starts the server's processes ahead of a first tip: two warm-up calls at
+ * once (`practice.warm`), so the gift ask and the account's deploy can each
+ * find one started. On a sign that a signed-out reader is about to tip; it
+ * spends no challenge and no rate budget, and reads nothing. Not again on
+ * this page within WARM_AGAIN_MS; nothing with the browser saving data or
+ * on a slow connection.
+ */
+export function warmServer(fetchImpl: typeof fetch = fetch): void {
+  const url = process.env.NEXT_PUBLIC_CONVEX_URL
+  if (!url || sparing()) return
+  const now = Date.now()
+  if (warmedAt !== null && now - warmedAt < WARM_AGAIN_MS) return
+  warmedAt = now
+  for (let i = 0; i < 2; i++)
+    convexHttp(url, 'action', api.practice.warm, {}, null, fetchImpl).catch(
+      () => {}
+    )
+}
+
+/** The tip bar, where a pointer or the focus is a sign of a press. */
+const BAR = '.qt-read__dock'
+/** The article: its end near, or its middle passed, is a sign too. */
+const ARTICLE = '.qt-read__article'
+
+/**
+ * Whether the reader is near a press with no line chosen: the article's
+ * end is within a screen below the view, or the view has passed the
+ * article's middle.
+ */
+function nearPress(): boolean {
+  const article = document.querySelector(ARTICLE)
+  if (!article) return false
+  const { top, bottom } = article.getBoundingClientRect()
+  const view = window.innerHeight
+  return bottom <= 2 * view || (top + bottom) / 2 <= view
+}
+
 /**
  * A signed-out reader sees the bar with no line chosen. Once the page has
  * loaded and the browser is idle, the first tip's code loads: files only,
@@ -156,6 +203,22 @@ export function warmWhenIdle(
     window[how]('scroll', join, { passive: true })
     document[how]('visibilitychange', join)
   }
+  // A sign of a press warms the server (`warmServer`), as long as the bar
+  // is here: again on a later sign, once a warm-up has run out.
+  const sign = (event?: Event) => {
+    if (ended || document.visibilityState === 'hidden') return
+    const on =
+      event?.type === 'pointerover' || event?.type === 'focusin'
+        ? event.target instanceof Element && !!event.target.closest(BAR)
+        : nearPress()
+    if (on) warmServer()
+  }
+  const signs = (on: boolean) => {
+    const how = on ? 'addEventListener' : 'removeEventListener'
+    window[how]('scroll', sign, { passive: true })
+    document[how]('pointerover', sign, { passive: true })
+    document[how]('focusin', sign)
+  }
   function join() {
     if (ended || joined || document.visibilityState === 'hidden') return
     if (window.scrollY < window.innerHeight) return
@@ -171,6 +234,8 @@ export function warmWhenIdle(
       bar.preloadFirstTip()
       watch(true)
       join()
+      signs(true)
+      sign()
     }
     if (typeof requestIdleCallback === 'function') {
       const id = requestIdleCallback(go, { timeout: 2000 })
@@ -187,6 +252,7 @@ export function warmWhenIdle(
     window.removeEventListener('load', loaded)
     stopIdle()
     watch(false)
+    signs(false)
     if (joined) onJoin(false)
   }
 }
@@ -235,6 +301,7 @@ export function pressReady(
   if (asked.unasked) return false
   const { tip, toSignIn } = prepareReadSignIn(asked)
   if (!tip) return false
+  warmServer()
   // A double tap, or a held Enter: the same press. No sheet comes over the
   // passkey, unless nobody answers it (`Flow.pressNow`).
   if (underWay) {
@@ -343,6 +410,7 @@ export function openPress(
   signedIn: Parameters<FirstTipBar['open']>[5]
 ): boolean {
   pressedOn(passage)
+  if (!signedIn) warmServer()
   // `pair`: taken, whatever the step answers (`pressHere`), and started only
   // for the reader at the tap: another one signed in by then starts nothing,
   // and the bar says nothing was sent.

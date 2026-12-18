@@ -31,8 +31,14 @@ vi.mock('@/components/read/firstTipNote.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {
-    Dock: ({ children }: { children: unknown }) =>
-      createElement('div', { 'data-dock': '' }, children as never),
+    Dock: ({
+      children,
+      className,
+    }: {
+      children: unknown
+      className?: string
+    }) =>
+      createElement('div', { 'data-dock': '', className }, children as never),
   }
 })
 const opened = vi.hoisted(() => ({
@@ -724,6 +730,157 @@ describe('the tip bar with the first tip on', () => {
       await act(async () => void (await vi.advanceTimersByTimeAsync(400)))
       await flush()
       expect(arm.asked).toBe(1)
+    })
+  })
+
+  describe("the server's processes warmed ahead of a first tip", () => {
+    const URL = 'https://warm.example.convex.cloud'
+    /** The warm-up calls the page made: each a POST of `practice:warm`. */
+    let posts: { path: string; args: unknown; auth: boolean }[] = []
+    let article: HTMLElement
+    /** Where the article sits in the view (its top and bottom, px). */
+    let place = { top: 0, bottom: 0 }
+    /** The fake clock moves on 10 minutes for each test: a warm-up of an
+     * earlier test never counts in the next. */
+    let clock = Date.UTC(2030, 0, 1)
+    const scroll = () =>
+      act(() => void window.dispatchEvent(new Event('scroll')))
+    beforeEach(() => {
+      clock += 10 * 60_000
+      vi.setSystemTime(clock)
+      process.env.NEXT_PUBLIC_CONVEX_URL = URL
+      posts = []
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body))
+        if (url === `${URL}/api/action`)
+          posts.push({
+            path: body.path,
+            args: body.args,
+            auth: 'Authorization' in (init.headers as object),
+          })
+        return new Response(JSON.stringify({ status: 'success', value: null }))
+      })
+      // A long article, its top at the view's top.
+      place = { top: 0, bottom: window.innerHeight * 10 }
+      article = document.createElement('article')
+      article.className = 'qt-read__article'
+      article.getBoundingClientRect = () => ({ ...place }) as DOMRect
+      document.body.append(article)
+    })
+    afterEach(() => {
+      delete process.env.NEXT_PUBLIC_CONVEX_URL
+      vi.unstubAllGlobals()
+      article.remove()
+    })
+    const warmups = () => posts.length / 2
+    const idle = async () => {
+      render({ passage: null })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2500)))
+      await flush()
+    }
+
+    it('a chosen line warms them: two calls at once, with no arguments and no session', async () => {
+      render({ passage: LINE })
+      await flush()
+      expect(posts).toEqual([
+        { path: 'practice:warm', args: [{}], auth: false },
+        { path: 'practice:warm', args: [{}], auth: false },
+      ])
+    })
+
+    it('no line: nothing far from the end; the view past the middle of the article warms them, once in 3 minutes, again on a sign after that', async () => {
+      await idle()
+      scroll()
+      await flush()
+      expect(warmups()).toBe(0)
+      // The view's bottom passes the article's middle.
+      place = {
+        top: -window.innerHeight * 4.2,
+        bottom: window.innerHeight * 5.8,
+      }
+      scroll()
+      await flush()
+      expect(warmups()).toBe(1)
+      scroll()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(170_000)))
+      scroll()
+      await flush()
+      expect(warmups()).toBe(1)
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_001)))
+      scroll()
+      await flush()
+      expect(warmups()).toBe(2)
+    })
+
+    it("no line: the article's end within a screen below the view warms them at idle", async () => {
+      place = { top: 0, bottom: window.innerHeight * 1.9 }
+      await idle()
+      expect(warmups()).toBe(1)
+    })
+
+    it('no line: a pointer over the bar, or the focus in it, warms them; elsewhere it does not', async () => {
+      await idle()
+      act(
+        () =>
+          void document.body.dispatchEvent(
+            new Event('pointerover', { bubbles: true })
+          )
+      )
+      await flush()
+      expect(warmups()).toBe(0)
+      const bar = host.querySelector('.qt-read__dock')!
+      act(
+        () =>
+          void bar.dispatchEvent(new Event('pointerover', { bubbles: true }))
+      )
+      await flush()
+      expect(warmups()).toBe(1)
+      await act(async () => void (await vi.advanceTimersByTimeAsync(180_001)))
+      act(
+        () =>
+          void bar.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+      )
+      await flush()
+      expect(warmups()).toBe(2)
+    })
+
+    it('the press warms them when no sign came before it', async () => {
+      render({ passage: null })
+      await flush()
+      expect(warmups()).toBe(0)
+      await pressSignedOut()
+      expect(opened.calls).toBe(1)
+      expect(warmups()).toBe(1)
+    })
+
+    it('nothing with the browser saving data', async () => {
+      vi.stubGlobal(
+        'navigator',
+        Object.create(navigator, { connection: { value: { saveData: true } } })
+      )
+      place = { top: 0, bottom: 10 }
+      render({ passage: LINE })
+      await flush()
+      await idle()
+      await pressSignedOut()
+      expect(opened.calls).toBe(1)
+      expect(warmups()).toBe(0)
+    })
+
+    it('nothing for a signed-in reader with an account', async () => {
+      reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+      place = { top: 0, bottom: 10 }
+      const signedIn = live(
+        controller({ signedOut: null, unavailable: 'no-balance' })
+      )
+      render({ passage: LINE, live: signedIn })
+      await flush()
+      render({ passage: null, live: signedIn })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2500)))
+      await flush()
+      expect(warmups()).toBe(0)
     })
   })
 
