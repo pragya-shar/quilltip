@@ -2,7 +2,7 @@
   "buildCommand": "export QUILLTIP_VERCEL_BUILD=1 && bun --no-env-file scripts/deploy/build-push.ts check && env -u CONVEX_DEPLOY_KEY next build && bun --no-env-file scripts/deploy/build-push.ts push",
   "outputDirectory": ".next",
   "framework": "nextjs",
-  "installCommand": "bun install --frozen-lockfile",
+  "installCommand": "env -u CONVEX_DEPLOY_KEY bun install --frozen-lockfile",
   "env": {
     "SKIP_ENV_VALIDATION": "1"
   },

@@ -123,11 +123,11 @@ export const REFUSALS = {
   MAIN_HEAD_UNREACHABLE: `The head of ${MAIN_BRANCH} could not be read from GitHub. Nothing was pushed; rebuild when GitHub answers.`,
   NOT_MAIN_HEAD: `This build's commit is not the head of ${MAIN_BRANCH}. An older commit never pushes the backend.`,
   FILTER_UNAVAILABLE:
-    'The output filter failed its self-test in this build image. Nothing was pushed.',
+    'The output filter failed its self-test in this build image (its tools, its success line, or a process group of its own for the command). Nothing was pushed.',
   PUSH_FAILED:
-    'The backend push did not finish. The site is not promoted; the live backend keeps its last push.',
+    'The push did not report success. The site is not promoted. Most failures stop before the backend changes, but a failure while the push finishes can leave the new backend live: read the deploy history in the Convex dashboard, then build this commit again.',
   PUSH_PROMPTED:
-    'The Convex CLI stopped on a question a build cannot answer (for example a new index on a large table). It asks before it changes the backend, so the live backend keeps its last push. Stage the change by hand, then build again.',
+    'The Convex CLI stopped on a question a build cannot answer (for example a new index on a large table). The CLI asks its questions before it starts a push, so the live backend keeps its last push. Stage the change by hand, then build again.',
   PUSH_TIMEOUT: `The push passed its time limit (${PUSH_TIMEOUT_MS / 60_000} minutes) and was stopped. The site is not promoted. The backend may or may not have moved: read its deploy history in the Convex dashboard, then build this commit again.`,
   PUSHED_ELSEWHERE: `The CLI reports a push to another deployment than ${SITE_URL}. The site is not promoted. Stop releases and check which deployment the key opens.`,
   PUSHED_FILTER_STOPPED:
@@ -148,6 +148,8 @@ export type PushResult = {
   summary: string[]
   /** True when the time limit stopped the command. */
   timedOut?: boolean
+  /** True when the command got no process group of its own; it was killed. */
+  noGroup?: boolean
 }
 
 export type Deps = {
@@ -275,9 +277,25 @@ export function guardEnv(env: Env, key: string): Env {
   }
 }
 
-/** The CLI's environment: the guard's, and the URL its success line must name. */
+/**
+ * The CLI's environment: a listed set, never the whole build environment
+ * (the CLI also reads variables such as CONVEX_PROVISION_HOST that would
+ * send the key elsewhere).
+ * - PATH: finds bash and the filter's tools, and node for the CLI.
+ * - TMPDIR: where the CLI bundles the functions, when the image sets it.
+ * - CONVEX_DEPLOY_KEY: the target and the credential, already checked.
+ * - DF_DEPLOY_URL: the URL filtered.sh requires in the success line.
+ * runFiltered adds HOME, an empty folder of its own, so no login or
+ * config file from the image is read.
+ */
 export function pushEnv(env: Env, key: string): Env {
-  return { ...guardEnv(env, key), DF_DEPLOY_URL: SITE_URL }
+  const listed: Env = {
+    PATH: env.PATH,
+    [DEPLOY_KEY_ENV]: key,
+    DF_DEPLOY_URL: SITE_URL,
+  }
+  if (env.TMPDIR) listed.TMPDIR = env.TMPDIR
+  return listed
 }
 
 export function toolsLine(missing: number): string {
@@ -336,8 +354,10 @@ export async function runBuildPush(step: Step, deps: Deps): Promise<Outcome> {
 export function pushFailure(result: PushResult): RefusalLabel | null {
   const has = (line: string) => result.summary.includes(line)
   if (result.timedOut) return 'PUSH_TIMEOUT'
-  if (has('CLI asked a question: yes')) return 'PUSH_PROMPTED'
-  if (!has('Deploy finished: yes')) return 'PUSH_FAILED'
+  // Only a run with no success line may say the backend kept its last push.
+  if (!has('Deploy finished: yes')) {
+    return has('CLI asked a question: yes') ? 'PUSH_PROMPTED' : 'PUSH_FAILED'
+  }
   if (!has('Deployed to expected URL: yes')) return 'PUSHED_ELSEWHERE'
   if (result.exit !== 0 || !has('Command exit: 0')) {
     return 'PUSHED_FILTER_STOPPED'
@@ -427,20 +447,31 @@ export async function readMainHead(
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 
+const STOP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const
+const SIGNAL_EXIT = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const
+
 /**
  * Runs a command through filtered.sh from the checkout root, in its own
- * process group. The command's output goes only into the filter; this
- * returns the summary. Past `timeoutMs` the whole group is killed: the
- * summary is then empty and `timedOut` is true.
+ * process group, with HOME set to an empty folder. The command's output
+ * goes only into the filter; this returns the summary.
+ * - Without a process group of its own the command is killed at once and
+ *   `noGroup` is true: nothing could stop it later.
+ * - Past `timeoutMs` the whole group is killed: the summary is then empty
+ *   and `timedOut` is true.
+ * - When this process gets SIGTERM, SIGINT or SIGHUP (a stopped build), it
+ *   kills the whole group first, then exits non-zero.
  */
 export async function runFiltered(
   env: Env,
   command: readonly string[],
   root = ROOT,
-  timeoutMs = PUSH_TIMEOUT_MS
+  timeoutMs = PUSH_TIMEOUT_MS,
+  detached = true
 ): Promise<PushResult> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-push-'))
   const summaryFile = path.join(dir, 'summary.txt')
+  const home = path.join(dir, 'home')
+  fs.mkdirSync(home)
   try {
     const child = spawn(
       'bash',
@@ -452,20 +483,43 @@ export async function runFiltered(
       ],
       {
         cwd: root,
-        env: env as NodeJS.ProcessEnv,
+        env: { ...env, HOME: home } as NodeJS.ProcessEnv,
         stdio: ['ignore', 'ignore', 'ignore'],
-        detached: true,
+        detached,
       }
     )
+    const killGroup = () => {
+      try {
+        if (child.pid) process.kill(-child.pid, 'SIGKILL')
+      } catch {
+        // The group has already ended.
+      }
+    }
+    // The group must exist now: the child is at least a zombie until it is
+    // reaped, so a missing group means the platform ignored `detached`.
+    let grouped = false
+    try {
+      if (child.pid) {
+        process.kill(-child.pid, 0)
+        grouped = true
+      }
+    } catch {
+      grouped = false
+    }
+    if (!grouped) child.kill('SIGKILL')
+    const onStop = (signal: (typeof STOP_SIGNALS)[number]) => {
+      killGroup()
+      process.stdout.write(
+        `${PREFIX} stopped by ${signal}; the command's process group was killed.\n`
+      )
+      process.exit(SIGNAL_EXIT[signal])
+    }
+    for (const signal of STOP_SIGNALS) process.on(signal, onStop)
     let timedOut = false
     const exit = await new Promise<number>((resolve) => {
       const timer = setTimeout(() => {
         timedOut = true
-        try {
-          if (child.pid) process.kill(-child.pid, 'SIGKILL')
-        } catch {
-          // The group has already ended.
-        }
+        killGroup()
       }, timeoutMs)
       child.on('error', () => {
         clearTimeout(timer)
@@ -475,7 +529,11 @@ export async function runFiltered(
         clearTimeout(timer)
         resolve(code ?? 1)
       })
+    }).finally(() => {
+      for (const signal of STOP_SIGNALS) process.off(signal, onStop)
     })
+    if (!grouped)
+      return { exit: exit === 0 ? 1 : exit, summary: [], noGroup: true }
     if (timedOut) return { exit: exit === 0 ? 1 : exit, summary: [], timedOut }
     let summary: string[] = []
     try {

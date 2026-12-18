@@ -3,6 +3,7 @@
  * script in a temporary folder; the head of main comes from a stub. These
  * tests reach no network and no backend.
  */
+import { spawn } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -21,6 +22,7 @@ import {
   deploymentVarName,
   filterSelfTest,
   filteredPush,
+  runFiltered,
   gate,
   mainHeadFromAdvertisement,
   missingTools,
@@ -435,21 +437,34 @@ describe('a build that pushes', () => {
     expect(d.calls).toEqual({ head: 1, push: [] })
   })
 
-  it('pushes with the key and both opt-ins in the CLI environment', async () => {
-    const d = deps(production())
+  it('gives the CLI only the listed variables', async () => {
+    const d = deps(
+      production({
+        CONVEX_PROVISION_HOST: 'https://elsewhere.example.test',
+        CONVEX_DEPLOYMENT: `dev:${SITE}`,
+      })
+    )
     const outcome = await runBuildPush('push', d)
     expect(outcome.exit).toBe(0)
     expect(outcome.lines.at(-1)).toBe(
       `build-push: pushed ${HEAD.slice(0, 12)} to ${SITE}.`
     )
-    expect(d.calls.push).toHaveLength(1)
-    expect(d.calls.push[0]).toMatchObject({
-      CONVEX_DEPLOY_KEY: KEY,
-      QUILLTIP_NETWORK_GUARD_OPT_IN: 'testnet',
-      QUILLTIP_SITE_BACKEND_DEPLOY: SITE,
-      DF_DEPLOY_URL: SITE_URL,
-    })
+    expect(d.calls.push).toEqual([
+      {
+        PATH: process.env.PATH,
+        CONVEX_DEPLOY_KEY: KEY,
+        DF_DEPLOY_URL: SITE_URL,
+      },
+    ])
     expect(SITE_URL).toBe(`https://${SITE}.convex.cloud`)
+    const withTmp = deps(production({ TMPDIR: '/tmp/build' }))
+    await runBuildPush('push', withTmp)
+    expect(withTmp.calls.push[0]).toEqual({
+      PATH: process.env.PATH,
+      CONVEX_DEPLOY_KEY: KEY,
+      DF_DEPLOY_URL: SITE_URL,
+      TMPDIR: '/tmp/build',
+    })
   })
 
   const without = (line: string) => CLEAN.filter((l) => l !== line)
@@ -499,9 +514,37 @@ describe('a build that pushes', () => {
       'a question the CLI could not ask',
       {
         exit: 1,
-        summary: swap('CLI asked a question: no', 'CLI asked a question: yes'),
+        summary: swap(
+          'CLI asked a question: no',
+          'CLI asked a question: yes'
+        ).map((l) =>
+          l === 'Deploy finished: yes' ? 'Deploy finished: no' : l
+        ),
       },
       'PUSH_PROMPTED',
+    ],
+    [
+      'a success line and a question',
+      {
+        exit: 1,
+        summary: swap('CLI asked a question: no', 'CLI asked a question: yes'),
+      },
+      'PUSHED_FILTER_STOPPED',
+    ],
+    [
+      'a success line for another URL and a question',
+      {
+        exit: 1,
+        summary: swap(
+          'CLI asked a question: no',
+          'CLI asked a question: yes'
+        ).map((l) =>
+          l === 'Deployed to expected URL: yes'
+            ? 'Deployed to expected URL: no'
+            : l
+        ),
+      },
+      'PUSHED_ELSEWHERE',
     ],
     [
       'the time limit',
@@ -529,8 +572,13 @@ describe('a build that pushes', () => {
   it('says which failures leave the new backend live', () => {
     expect(REFUSALS.PUSHED_FILTER_STOPPED).toContain('the new backend is live')
     expect(REFUSALS.PUSHED_FILTER_STOPPED).toContain('Build this commit again')
-    expect(REFUSALS.PUSH_FAILED).toContain('keeps its last push')
-    expect(REFUSALS.PUSH_PROMPTED).toContain('keeps its last push')
+    expect(REFUSALS.PUSH_FAILED).toContain('can leave the new backend live')
+    expect(REFUSALS.PUSH_FAILED).toContain('read the deploy history')
+    // Only a question, which the CLI asks before a push starts, claims it.
+    const claims = Object.entries(REFUSALS)
+      .filter(([, text]) => text.includes('keeps its last push'))
+      .map(([label]) => label)
+    expect(claims).toEqual(['PUSH_PROMPTED'])
     expect(REFUSALS.PUSH_TIMEOUT).toContain('may or may not have moved')
     expect(REFUSALS.PUSHED_ELSEWHERE).toContain(SITE_URL)
   })
@@ -574,7 +622,8 @@ describe('the filtered push with a stand-in CLI', () => {
       [
         '#!/bin/bash',
         `printf '%s\\n' "$*" > '${dir}/args.txt'`,
-        `printf '%s|%s|%s\\n' "\${CONVEX_DEPLOY_KEY:+key}" "\$QUILLTIP_SITE_BACKEND_DEPLOY" "\${CONVEX_DEPLOYMENT:-none}" > '${dir}/env.txt'`,
+        `printf '%s|%s|%s\\n' "\${CONVEX_DEPLOY_KEY:+key}" "\${CONVEX_DEPLOYMENT:-none}" "$(ls -A "\$HOME" | wc -l | tr -d ' ')" > '${dir}/env.txt'`,
+        `env | cut -d= -f1 | sort > '${dir}/names.txt'`,
         `cat '${dir}/output.txt'`,
         ...(sleep
           ? [
@@ -686,9 +735,26 @@ describe('the filtered push with a stand-in CLI', () => {
     expect(fs.readFileSync(path.join(dir, 'args.txt'), 'utf8').trim()).toBe(
       DEPLOY_ARGS.join(' ')
     )
+    // The key, no CONVEX_DEPLOYMENT, and an empty HOME of its own.
     expect(fs.readFileSync(path.join(dir, 'env.txt'), 'utf8').trim()).toBe(
-      `key|${SITE}|none`
+      'key|none|0'
     )
+    const names = fs
+      .readFileSync(path.join(dir, 'names.txt'), 'utf8')
+      .split('\n')
+      .filter(Boolean)
+    for (const name of ['CONVEX_DEPLOY_KEY', 'DF_DEPLOY_URL', 'HOME', 'PATH']) {
+      expect(names).toContain(name)
+    }
+    for (const name of [
+      'CONVEX_PROVISION_HOST',
+      'NEXT_PUBLIC_CONVEX_URL',
+      'VERCEL_ENV',
+      'QUILLTIP_VERCEL_BUILD',
+      'QUILLTIP_SITE_BACKEND_DEPLOY',
+    ]) {
+      expect(names).not.toContain(name)
+    }
     expect(outcome.lines).toContain(
       'build-push:   Deployed to expected URL: yes'
     )
@@ -704,7 +770,7 @@ describe('the filtered push with a stand-in CLI', () => {
     )
     expect(outcome.exit).toBe(0)
     expect(fs.readFileSync(path.join(dir, 'env.txt'), 'utf8').trim()).toBe(
-      `key|${SITE}|none`
+      'key|none|0'
     )
   })
 
@@ -729,6 +795,60 @@ describe('the filtered push with a stand-in CLI', () => {
     )
     refused(both.outcome.lines, 'PUSHED_ELSEWHERE')
   })
+
+  it('kills a command that got no process group of its own', async () => {
+    const { cli, dir } = standIn('Bundling', 0, 2)
+    const result = await runFiltered(
+      { PATH: process.env.PATH },
+      [cli],
+      ROOT,
+      60_000,
+      false
+    )
+    expect(result).toEqual({ exit: 1, summary: [], noGroup: true })
+    await new Promise((resolve) => setTimeout(resolve, 2500))
+    expect(fs.existsSync(path.join(dir, 'woke.txt'))).toBe(false)
+  })
+
+  it.each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)(
+    'kills the command when the build push gets %s',
+    async (signal) => {
+      const { cli, dir } = standIn('Bundling', 0, 3)
+      const driver = path.join(dir, 'driver.ts')
+      fs.writeFileSync(
+        driver,
+        [
+          `import { runFiltered } from ${JSON.stringify(path.join(ROOT, 'scripts/deploy/build-push.ts'))}`,
+          `await runFiltered({ PATH: process.env.PATH }, [${JSON.stringify(cli)}], ${JSON.stringify(ROOT)}, 60_000)`,
+          `console.log('returned')`,
+          '',
+        ].join('\n')
+      )
+      const child = spawn('bun', ['--no-env-file', driver], {
+        cwd: ROOT,
+        env: { PATH: process.env.PATH },
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+      let out = ''
+      child.stdout.on('data', (chunk) => (out += chunk))
+      const closed = new Promise<number | null>((resolve) =>
+        child.on('close', (code) => resolve(code))
+      )
+      const started = path.join(dir, 'started.txt')
+      for (let i = 0; i < 100 && !fs.existsSync(started); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      expect(fs.existsSync(started)).toBe(true)
+      child.kill(signal)
+      const code = await closed
+      expect(code).not.toBe(0)
+      expect(code).not.toBeNull()
+      expect(out).toContain(`build-push: stopped by ${signal}`)
+      expect(out).not.toContain('returned')
+      await new Promise((resolve) => setTimeout(resolve, 3500))
+      expect(fs.existsSync(path.join(dir, 'woke.txt'))).toBe(false)
+    }
+  )
 
   it('stops a push at the time limit and kills the whole command', async () => {
     const { outcome, dir } = await run('Bundling', 0, {
@@ -773,6 +893,8 @@ describe('the filtered push with a stand-in CLI', () => {
     for (const output of [
       '✔ Schema validation complete.',
       `✔ Would have deployed Convex functions to https://${SITE}.convex.cloud`,
+      `Not Deployed Convex functions to https://${SITE}.convex.cloud`,
+      `x ✔ Deployed Convex functions to https://${SITE}.convex.cloud`,
     ]) {
       const { outcome } = await run(output, 0)
       expect(outcome.exit).toBe(1)
@@ -870,5 +992,11 @@ describe('the Vercel build command', () => {
     ])
     // Vercel's limit for buildCommand.
     expect(vercelConfig.buildCommand.length).toBeLessThanOrEqual(256)
+  })
+
+  it('installs without the key', () => {
+    expect(vercelConfig.installCommand).toBe(
+      'env -u CONVEX_DEPLOY_KEY bun install --frozen-lockfile'
+    )
   })
 })

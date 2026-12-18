@@ -13,8 +13,10 @@
 #
 # Summary lines (every label is written by this script):
 #   Convex functions ready: yes|no
-#   Deploy finished: yes|no     ("Deployed Convex functions to", the line
-#                                `convex deploy` prints only on success)
+#   Deploy finished: yes|no     ("Deployed Convex functions to" at the start
+#                                of a line, after an optional check mark:
+#                                the line `convex deploy` prints only on
+#                                success)
 #   Deployed to expected URL: yes|no   (only when DF_DEPLOY_URL is set: yes
 #                                when every success line names exactly
 #                                that URL)
@@ -166,7 +168,9 @@ schema_text() {
     gsub(/\033\[[0-9;]*[A-Za-z]/, "")
     seen = 0
     if ($0 ~ /Convex functions ready/ || $0 ~ /Deployed Convex functions to/) { ready = 1; seen = 1 }
-    if ($0 ~ /Deployed Convex functions to/) {
+    # The success line, at the start of the line (after the colour codes are
+    # removed): only white space and the check mark of the CLI before it.
+    if ($0 ~ /^[[:space:]]*(✔[[:space:]]+)?Deployed Convex functions to /) {
       deployed = 1
       t = substr($0, index($0, "Deployed Convex functions to ") + 29)
       sub(/[[:space:]]+$/, "", t)
