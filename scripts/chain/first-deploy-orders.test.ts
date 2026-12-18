@@ -121,9 +121,10 @@ vi.mock('../../convex/practice', async (o) => {
       ) =>
       async (ref: Loose, a?: unknown) => {
         const name = getFunctionName(ref)
+        // The call runs at once; its answer comes this much later.
         const d = net.fnDelay?.(name, kind) ?? 0
-        if (d) await new Promise((r) => setTimeout(r, d))
         const got = await call(ref, a)
+        if (d) await new Promise((r) => setTimeout(r, d))
         net.fnDone.push({ name, at: Date.now() })
         return got
       }
@@ -1868,7 +1869,7 @@ describe(
     it('a mark that answers after the send starts: the send reads at once and never waits for it', async () => {
       const w = await world()
       // The mark is slow (a hosted retry, say); the reservation is not.
-      net.fnDelay = (name) => (name === 'practiceStore:markFirstAsk' ? 3000 : 0)
+      net.fnDelay = (name) => (name === 'practiceStore:markFirstAsk' ? 200 : 0)
       void w.ask()
       for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
       expect(w.answers[0]).toMatch(/^ALLOWED/)
@@ -1881,8 +1882,12 @@ describe(
       const marked = net.fnDone.find(
         (x) => x.name === 'practiceStore:markFirstAsk'
       )!.at
+      // The mark answers `first` while the send is under way, before the
+      // gift is sent: no early read is asked then, nor after.
+      expect(stageNames()).toContain('grant_marked')
       expect(marked).toBeGreaterThan(start)
-      // No early read was asked: the mark answered after the stop.
+      expect(marked).toBeLessThan(at('grant_submitted')!)
+      await run(10_000, 50)
       const gift = giftReads(w)
       expect(gift.filter((x) => x === 'entry')).toHaveLength(1)
       expect(gift.filter((x) => x === 'latest')).toHaveLength(1)
