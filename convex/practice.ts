@@ -843,27 +843,39 @@ async function indexOwnGrant(
   }
 }
 
+/** How long the waits `firstTrue` stopped may take to end. */
+const STOPPED_WAIT_MS = 2_000
+
 /**
  * True as soon as one of `waits` answers true, and the others are stopped
  * then; false once every one has answered false. None of them throws.
+ * Before it returns, it waits for the stopped ones to end at their next
+ * check, up to STOPPED_WAIT_MS: a call an action leaves running when it
+ * returns may or may not complete.
  */
-function firstTrue(
+async function firstTrue(
   waits: ((stop: AbortSignal) => Promise<boolean>)[]
 ): Promise<boolean> {
   const stop = new AbortController()
-  let left = waits.length
-  return new Promise<boolean>((resolve) => {
-    const answer = (ok: boolean) => {
-      left--
-      if (ok || left === 0) {
-        stop.abort()
-        resolve(ok)
-      }
-    }
-    for (const wait of waits) {
-      wait(stop.signal).then(answer, () => answer(false))
-    }
+  const runs = waits.map((wait) => wait(stop.signal).catch(() => false))
+  const ok = await new Promise<boolean>((resolve) => {
+    let left = runs.length
+    for (const run of runs)
+      void run.then((answer) => {
+        left--
+        if (answer || left === 0) resolve(answer)
+      })
   })
+  stop.abort()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    Promise.all(runs),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, STOPPED_WAIT_MS)
+    }),
+  ])
+  clearTimeout(timer)
+  return ok
 }
 
 /** One send's own progress: whether it signed, and the hash it signed. */

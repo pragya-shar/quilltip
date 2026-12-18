@@ -5047,8 +5047,9 @@ describe("a first grant's own events, stored as soon as it is confirmed", () => 
     expect(g.value).toMatchObject({ ready: true })
     // Well inside the read's own bound (1.5 s).
     expect(Date.now() - started).toBeLessThan(1_000)
-    await vi.waitFor(() => expect(asked).toHaveLength(1))
-    await vi.waitFor(() => expect(stopped).toEqual([true]))
+    expect(asked).toHaveLength(1)
+    // Ended before the action returned: no call of it is left running.
+    expect(stopped).toEqual([true])
     expect(ownIngest.calls).toEqual([])
   })
 
