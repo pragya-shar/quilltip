@@ -101,6 +101,7 @@ describe("the kit's loading of the first tip's code", () => {
           return true
         },
         barParts: () => ({}),
+        stopWait: () => {},
       }
     })
     const kit = await mountKit()
@@ -130,7 +131,7 @@ describe("the kit's loading of the first tip's code", () => {
     )
     vi.doMock(PARTS, async () => {
       await late
-      return {}
+      return { stopWait: () => {} }
     })
     const kit = await mountKit()
     const toSignIn = vi.fn()

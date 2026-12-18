@@ -31,8 +31,11 @@ import { refreshKey } from '@/lib/auth/rejectedToken'
 import { paymentsStore, tokenKey } from '@/lib/payments/store'
 import {
   ARM_AFTER_MS,
+  PAGE_LOOK_MS,
+  SAME_PRESS_MS,
   keepReady,
   pressReady,
+  stopWait,
 } from '@/components/read/firstTipParts'
 import type { ArmedFirstTip } from '@/shell/firstTipBar'
 import type { ChosenLine } from '@/components/read/LineEngine'
@@ -62,6 +65,8 @@ vi.mock('@/system/toast', () => ({ showToast: () => void page.toasts++ }))
 vi.mock('@/components/read/FirstTipHandoff', () => ({ default: () => null }))
 vi.mock('@/components/read/FirstTipView', () => ({ default: () => null }))
 const { armedOn } = await import('@/shell/firstTipBar')
+/** The page's address, as the stubbed `location` gives it. */
+const here = { pathname: '/w/a1' }
 
 const ORDERS = 150_000
 const STEPS = 40
@@ -109,7 +114,7 @@ beforeAll(() => {
     removeItem: (key: string) => void kept.delete(key),
   }
   vi.stubGlobal('window', { localStorage, dispatchEvent: () => true })
-  vi.stubGlobal('location', { pathname: '/w/a1' })
+  vi.stubGlobal('location', here)
   vi.stubGlobal('requestAnimationFrame', () => 0)
   vi.stubGlobal('document', {
     visibilityState: 'visible',
@@ -548,6 +553,9 @@ describe('a first tip is the one the pressed button named', () => {
       sent: 0,
       late: 0,
       double: 0,
+      followed: 0,
+      leftWaiting: 0,
+      stoppedWait: 0,
       elsewhere: 0,
       retried: 0,
       helped: 0,
@@ -575,6 +583,12 @@ describe('a first tip is the one the pressed button named', () => {
     let leftPresses = 0
     /** "Try again" on a refused tip whose session has gone: rare. */
     let afterGone = 0
+    // The bar's own clock (a double tap, a later press) is the stage's.
+    const started = Date.now()
+    let clock = () => 0
+    const dateNow = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => started + clock())
     for (let seed = 1; seed <= ORDERS; seed++) {
       firstTipWriter.set({ phase: 'idle' })
       firstTipWriter.pressing(false)
@@ -585,6 +599,7 @@ describe('a first tip is the one the pressed button named', () => {
       }
       const s = stage()
       const { flow } = s
+      clock = s.now
       const order: string[] = []
       const fault = (what: string) => wrong.push({ what, order })
       let chosen = TIPS[0]!
@@ -600,7 +615,10 @@ describe('a first tip is the one the pressed button named', () => {
       // The bar (components/read/firstTipKit.tsx): what its press asks for,
       // and the chosen line kept ready.
       let asking: unknown = false
-      const ready: { current: ArmedFirstTip | null } = { current: null }
+      let ready: { current: ArmedFirstTip | null } = { current: null }
+      /** The page the bar is on: a press answers only its own page's bar. */
+      let pageNow = 0
+      here.pathname = TIPS[0]!.path
       let letGo = null as (() => void) | null
       const keeps = () => {
         const wanted = !!chosen.passage && s.session() === null
@@ -628,7 +646,10 @@ describe('a first tip is the one the pressed button named', () => {
         pressed(waiting.named)
         waiting = null
       })
-      const tap = () =>
+      /** When the bar was last pressed, on the stage's clock. */
+      let lastTap = -Infinity
+      const tap = (bar = pageNow) => (
+        (lastTap = s.now()),
         pressReady(
           ready,
           {
@@ -648,8 +669,11 @@ describe('a first tip is the one the pressed button named', () => {
           },
           (chosen.passage ?? null) as ChosenLine | null,
           () => () => {},
-          (next) => void (asking = next)
+          (next) => {
+            if (bar === pageNow) asking = next
+          }
         )
+      )
       /** A press has ended with nothing to see: no passkey, no sheet, no
        * words, and no tip on its way. */
       const silent = (toasts: number) =>
@@ -693,7 +717,7 @@ describe('a first tip is the one the pressed button named', () => {
                     ? 7
                     : 2
             : random() < 0.1
-              ? 19 + Math.floor(random() * 3)
+              ? 19 + Math.floor(random() * 5)
               : Math.floor(random() * 19)
         /** This step presses a start whose session has left. */
         let leftStart = false
@@ -704,7 +728,8 @@ describe('a first tip is the one the pressed button named', () => {
         const signedOut = s.session() === null
         const toasts = page.toasts
         /** The bar's own press is under way: it holds its line. */
-        const held = asking === true || asking === 'made'
+        const held =
+          asking === true || asking === 'waiting' || asking === 'made'
         s.network({
           slow: random() < 0.3,
           fails: random() < 0.03,
@@ -734,6 +759,9 @@ describe('a first tip is the one the pressed button named', () => {
             (view === 'start' ||
               view === 'preparing' ||
               (view === 'refused' && refusal))
+          /** A later press while the bar's press waits: it ends the wait. */
+          const stops =
+            asking === 'waiting' && s.now() - lastTap >= SAME_PRESS_MS
           if (!held) {
             asking = false
             waiting = {
@@ -752,11 +780,22 @@ describe('a first tip is the one the pressed button named', () => {
           await settle()
           await settle()
           await settle()
-          if (s.count.unasked !== unasked)
+          if (stops) {
+            seen.stoppedWait++
+            if (typeof asking !== 'object' || asking === null)
+              fault('a wait stopped with nothing said')
+            if (s.count.passkeys !== passkeys)
+              fault('a passkey asked for by a press that stopped its wait')
+            waiting = null
+            press = { named: null, asks: 0, accounts: 0 }
+          } else if (s.count.unasked !== unasked)
             fault('a press that asked for no passkey, with its challenge used')
-          if (silent(toasts)) fault('a press that did nothing and said nothing')
+          if (!stops && silent(toasts))
+            fault('a press that did nothing and said nothing')
           const asks = s.count.passkeys - passkeys
-          if (asking === true && !s.up()) {
+          if (stops) {
+            // Ended above.
+          } else if (asking === 'waiting') {
             seen.waited++
             if (s.loading()) seen.early++
             if (!s.loading() && !s.waits()) fault('the bar waits for nothing')
@@ -915,6 +954,59 @@ describe('a first tip is the one the pressed button named', () => {
               (now.name === 'refused' && now.reason === 'sign-in-again'))
           )
             fault('the signed-in start outlived its session')
+        } else if (act === 22 && !sheet && !help && !up) {
+          // A link to another article: a new page. Its bar is a new one (the
+          // old one goes, and ends its press's wait), or, at times, the same
+          // bar stays: its wait ends as it sees the page change, within the
+          // time any page takes to show.
+          seen.followed++
+          const stays = random() < 0.5
+          const wasWaiting = asking === 'waiting'
+          const away = TIPS.filter((other) => other.path !== here.pathname)
+          chosen = away[Math.floor(random() * away.length)]!
+          if (!stays) {
+            stopWait(ready)
+            pageNow++
+            letGo?.()
+            letGo = null
+            ready = { current: null }
+            asking = false
+          }
+          here.pathname = chosen.path
+          waiting = null
+          keeps()
+          order.push(
+            `follow a link${stays ? ', the bar stays' : ''}: ${nameOf(chosen)}`
+          )
+          if (stays && wasWaiting) {
+            seen.leftWaiting++
+            s.later(PAGE_LOOK_MS)
+            await settle()
+            if (asking === 'waiting')
+              fault('a press that waits on for a page left')
+            else if (asking !== false)
+              fault('words for a press whose page was left')
+          }
+        } else if (act === 23 && asking === 'waiting') {
+          // Past a double tap, the press waits still: a later press, or
+          // Escape, ends the wait, with nothing sent and the words said.
+          s.later(SAME_PRESS_MS)
+          if (asking === 'waiting') {
+            seen.stoppedWait++
+            const escape = random() < 0.5
+            order.push(
+              escape ? 'Escape while it waits' : 'press again while it waits'
+            )
+            if (escape) stopWait()
+            else tap()
+            await settle()
+            await settle()
+            if (typeof asking !== 'object' || asking === null)
+              fault('a wait stopped with nothing said')
+            if (s.up()) fault('a passkey asked for after its wait was stopped')
+            waiting = null
+            press = { named: null, asks: 0, accounts: 0 }
+          }
         } else if (act === 21 && !s.rejected() && !s.stored()) {
           seen.rejected++
           s.storeRejected()
@@ -940,7 +1032,7 @@ describe('a first tip is the one the pressed button named', () => {
         // The hand-off has the tip: its own state holds the line.
         if (asking === 'made') asking = false
         // A press that waited too long: our sheet, or the passkey in time.
-        if (waiting && asking !== true) {
+        if (waiting && asking !== true && asking !== 'waiting') {
           if (waiting.since !== step) seen.tooLate++
           if (
             s.now() < waiting.until &&
@@ -1001,6 +1093,7 @@ describe('a first tip is the one the pressed button named', () => {
       stopSend()
       // The press under way ends with its page, for the next order's.
       letGo?.()
+      here.pathname = TIPS[0]!.path
       s.load()
       s.arrive(true)
       s.stop('cancelled')
@@ -1008,8 +1101,9 @@ describe('a first tip is the one the pressed button named', () => {
       s.later(HELD_PRESS_MS)
       await settle()
       await settle()
-      if (asking === true) fault('a bar busy for ever')
+      if (asking === true || asking === 'waiting') fault('a bar busy for ever')
     }
+    dateNow.mockRestore()
     vi.stubGlobal('setTimeout', realTimers.set)
     vi.stubGlobal('clearTimeout', realTimers.clear)
     await new Promise((done) => setTimeout(done, 0))

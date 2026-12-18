@@ -474,6 +474,84 @@ test('a double tap is one press: no sheet comes over the passkey', async ({
   expect((await passkey(page)).asked).toBe(1)
 })
 
+const WAITING = 'Getting your passkey ready. Press again to stop.'
+/** Long enough for the press's wait to have ended, had it gone on. */
+const PAST_THE_WAIT = 4_600
+
+test('a press that waits for its challenge says so, with its way out, in the bar', async ({
+  page,
+}, info) => {
+  await signedOut(page, info.testId, '&prepareMs=3000')
+  const height = (await bar(page).boundingBox())!.height
+  await tip(page).tap()
+  await expect(who(page)).toHaveText(WAITING)
+  await expect(tip(page)).toHaveAttribute('aria-busy', 'true')
+  await expect(
+    page.getByRole('status').filter({ hasText: WAITING })
+  ).toHaveCount(1)
+  expect((await bar(page).boundingBox())!.height).toBe(height)
+  await page.screenshot({ path: info.outputPath('waiting.png') })
+  // The challenge comes: the same tap asks for the passkey.
+  await expect.poll(() => asks(page)).toEqual({ prepared: 1, active: [true] })
+  await expect(who(page)).toHaveText(WHOLE)
+})
+
+for (const [how, stop] of [
+  [
+    'a second press',
+    async (page: Page) => {
+      // Past a double tap: a press of its own.
+      await page.waitForTimeout(600)
+      await tip(page).tap()
+    },
+  ],
+  ['Escape', (page: Page) => page.keyboard.press('Escape')],
+] as const)
+  test(`${how} while the press waits ends the wait: nothing asked, nothing sent`, async ({
+    page,
+  }, info) => {
+    await signedOut(page, info.testId, '&prepareMs=2000')
+    await tip(page).tap()
+    await expect(who(page)).toHaveText(WAITING)
+    await stop(page)
+    await expect(who(page)).toHaveText(NOT_MADE)
+    await expect(tip(page)).not.toHaveAttribute('aria-busy')
+    await page.waitForTimeout(PAST_THE_WAIT)
+    expect((await asks(page)).active).toEqual([])
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(await sent(page, info.testId)).toMatchObject({ accepted: [] })
+    // The same button asks again, on its own tap.
+    await tip(page).tap()
+    await expect.poll(() => asks(page)).toEqual({ prepared: 1, active: [true] })
+  })
+
+test('a double tap while the press waits is one press: it still waits, then asks on that tap', async ({
+  page,
+}, info) => {
+  await signedOut(page, info.testId, '&prepareMs=1500')
+  await tapTwice(page)
+  await expect(who(page)).toHaveText(WAITING)
+  await expect(tip(page)).toHaveAttribute('aria-busy', 'true')
+  await expect.poll(() => asks(page)).toEqual({ prepared: 1, active: [true] })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('the page changes while the press waits: its wait ends, with no passkey, sheet or words for it', async ({
+  page,
+}, info) => {
+  await signedOut(page, info.testId, '&prepareMs=2000')
+  await tip(page).tap()
+  await expect(who(page)).toHaveText(WAITING)
+  // The app's own navigation: the address changes, the bar stays.
+  await page.evaluate(() => history.pushState(null, '', '/tomas'))
+  await expect(tip(page)).not.toHaveAttribute('aria-busy')
+  await expect(who(page)).not.toHaveText(WAITING)
+  await expect(who(page)).not.toHaveText(NOT_MADE)
+  await page.waitForTimeout(PAST_THE_WAIT)
+  expect((await asks(page)).active).toEqual([])
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
 test('a passkey nobody answers: the sheet comes with where to look and a way out', async ({
   page,
 }, info) => {

@@ -97,6 +97,7 @@ vi.mock('@/components/read/firstTipParts', () => ({
     opening: () => null,
     handoff: () => null,
   }),
+  stopWait: () => {},
 }))
 vi.mock('@/components/read/liveTipLoader', async () => {
   const { useEffect } = await import('react')
