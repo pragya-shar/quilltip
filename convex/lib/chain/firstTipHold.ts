@@ -32,6 +32,17 @@ export const HELD_SEQ = 1
 
 export type HoldRow = Doc<'firstTipHolds'>
 
+/**
+ * True when `FIRST_TIP_HOLD_ENABLED=true` on this deployment. Off by
+ * default: `firstTips.hold` and `firstTips.sign` then refuse, and the
+ * scheduled checks do nothing.
+ */
+export function firstTipHoldsEnabled(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return env.FIRST_TIP_HOLD_ENABLED?.trim() === 'true'
+}
+
 /** The receipt a hold fixes. */
 export function heldReceipt(
   hold: Pick<

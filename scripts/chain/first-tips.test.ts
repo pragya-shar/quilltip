@@ -19,6 +19,7 @@ import {
   HOLD_LIFE_MS,
   HOLDS_PER_DAY,
 } from '../../convex/lib/chain/firstTipHold'
+import { CHECK_STEP_MS } from '../../convex/firstTips'
 import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
 import {
   networkIdOf,
@@ -71,6 +72,7 @@ const OTHER_PUBLIC = bytesToHex(
 )
 
 function practiceEnv() {
+  vi.stubEnv('FIRST_TIP_HOLD_ENABLED', 'true')
   vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'true')
   vi.stubEnv('PRACTICE_TREASURY_PUBLIC_KEY', TREASURY)
 }
@@ -363,6 +365,17 @@ const gift = {
     await gift.index(t, device)
     return grantId
   },
+}
+
+/**
+ * Runs the scheduled functions through a hold's whole life and a little
+ * more, the clock moving 5 s at a time, so each runs at its own time.
+ */
+async function drain(t: T) {
+  for (let ms = 0; ms <= HOLD_LIFE_MS + 60_000; ms += 5_000) {
+    vi.advanceTimersByTime(5_000)
+    await t.finishInProgressScheduledFunctions()
+  }
 }
 
 const acceptOne = (t: T, holdId: Id<'firstTipHolds'>) =>
@@ -885,26 +898,19 @@ describe('4. the grant’s own path', () => {
 })
 
 describe('5. the page leaves before the gift', () => {
-  it('the sweep accepts the hold, once', async () => {
+  it('the hold’s own checks accept it, once', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
     const h = await signed(t, n)
-    expect(await t.mutation(internal.firstTips.sweep, {})).toEqual({
-      failed: 0,
-      asked: 0,
-    })
+    // The first check finds no gift, and waits.
+    vi.advanceTimersByTime(CHECK_STEP_MS)
+    await t.finishInProgressScheduledFunctions()
+    expect((await holdRow(t, h.holdId)).status).toBe('held')
     await gift.land(t, n)
-    expect(await t.mutation(internal.firstTips.sweep, {})).toEqual({
-      failed: 0,
-      asked: 1,
-    })
-    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    await drain(t)
     expect((await holdRow(t, h.holdId)).status).toBe('accepted')
-    // The next sweep asks for nothing; a late safety-net call replays.
-    expect(await t.mutation(internal.firstTips.sweep, {})).toEqual({
-      failed: 0,
-      asked: 0,
-    })
+    expect(await receipts(t)).toHaveLength(1)
+    // A late call from the gift's own path replays the same acceptance.
     expect(
       await t.mutation(internal.firstTips.acceptFor, { userId: n.readerId })
     ).toMatchObject({ status: 'accepted', accepted: { alreadyAccepted: true } })
@@ -1173,36 +1179,12 @@ describe('9. expiry', () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
     const h = await signed(t, n)
-    const unsigned = await t.run(async (ctx) => {
-      const now = Date.now()
-      // An older unsigned hold of another user, also ended.
-      const other = await ctx.db.insert('users', {
-        username: 'gone',
-        createdAt: now,
-        updatedAt: now,
-      })
-      const row = (await ctx.db.get(h.holdId))!
-      const { _id, _creationTime, ...fields } = row
-      void _id
-      void _creationTime
-      return ctx.db.insert('firstTipHolds', {
-        ...fields,
-        userId: other,
-        requestId: 'other-press',
-        status: 'unsigned',
-        signature: undefined,
-      })
-    })
-    vi.advanceTimersByTime(HOLD_LIFE_MS + 1)
-    expect(await t.mutation(internal.firstTips.sweep, {})).toEqual({
-      failed: 2,
-      asked: 0,
-    })
+    await drain(t)
+    expect(Date.now()).toBeGreaterThan(h.expiresAt)
     expect(await holdRow(t, h.holdId)).toMatchObject({
       status: 'failed',
       failure: 'HOLD_EXPIRED',
     })
-    expect((await holdRow(t, unsigned)).status).toBe('failed')
     await t.run(async (ctx) => {
       const price = (await ctx.db.query('xlmPriceCache').first())!
       await ctx.db.patch(price._id, { fetchedAt: Date.now() })
@@ -1225,7 +1207,7 @@ describe('9. expiry', () => {
     expect(p.seq).toBe(1)
   })
 
-  it('accept itself fails a hold past its life, before the sweep', async () => {
+  it('accept itself fails a hold past its life, before its check', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
     const h = await signed(t, n)
@@ -1235,6 +1217,139 @@ describe('9. expiry', () => {
       await t.mutation(internal.firstTips.accept, { holdId: h.holdId })
     ).toEqual({ status: 'failed', failure: 'HOLD_EXPIRED' })
     expect((await holdRow(t, h.holdId)).status).toBe('failed')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 11. The switch and the scheduled checks
+
+const scheduled = (t: T) =>
+  t.run(async (ctx) =>
+    (await ctx.db.system.query('_scheduled_functions').collect()).map((f) => ({
+      name: f.name,
+      state: f.state.kind,
+    }))
+  )
+const checkRuns = async (t: T) =>
+  (await scheduled(t)).filter((f) => f.name.includes('firstTips:check'))
+
+describe('11. the switch and the checks', () => {
+  it('while off, hold and sign refuse with one code, for anyone, and store nothing', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await hold(t, n)
+    vi.stubEnv('FIRST_TIP_HOLD_ENABLED', '')
+    const args = {
+      devicePublicKey: SESSION_PUBLIC,
+      extractable: false,
+      requestId: 'off-press',
+      articleId: n.articleId,
+      amountCents: 100,
+    }
+    expect(await errorCode(t.mutation(api.firstTips.hold, args))).toBe(
+      'FIRST_TIP_HOLD_OFF'
+    )
+    expect(await errorCode(hold(t, n, { requestId: 'off-press' }))).toBe(
+      'FIRST_TIP_HOLD_OFF'
+    )
+    expect(
+      await errorCode(
+        t.mutation(api.firstTips.sign, {
+          holdId: h.holdId,
+          signature: signHeld(h),
+        })
+      )
+    ).toBe('FIRST_TIP_HOLD_OFF')
+    expect(
+      await errorCode(
+        asReader(t, n).mutation(api.firstTips.sign, {
+          holdId: h.holdId,
+          signature: signHeld(h),
+        })
+      )
+    ).toBe('FIRST_TIP_HOLD_OFF')
+    const holds = await t.run((ctx) => ctx.db.query('firstTipHolds').collect())
+    expect(holds.map((x) => x.requestId)).toEqual([
+      (await holdRow(t, h.holdId)).requestId,
+    ])
+    expect((await holdRow(t, h.holdId)).status).toBe('unsigned')
+    // The checks do nothing while off.
+    expect(
+      await t.mutation(internal.firstTips.check, { holdId: h.holdId })
+    ).toBe('ended')
+    vi.advanceTimersByTime(HOLD_LIFE_MS + 1)
+    expect(
+      await t.mutation(internal.firstTips.check, { holdId: h.holdId })
+    ).toBe('ended')
+    expect((await holdRow(t, h.holdId)).status).toBe('unsigned')
+  })
+
+  it('with no hold, nothing is scheduled', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    await gift.land(t, n)
+    expect(await scheduled(t)).toEqual([])
+  })
+
+  it('an unsigned hold makes one check, at the end of its life', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await hold(t, n)
+    expect(await checkRuns(t)).toEqual([
+      { name: 'firstTips:check', state: 'pending' },
+    ])
+    await drain(t)
+    expect(await checkRuns(t)).toEqual([
+      { name: 'firstTips:check', state: 'success' },
+    ])
+    expect(await holdRow(t, h.holdId)).toMatchObject({
+      status: 'failed',
+      failure: 'HOLD_EXPIRED',
+    })
+  })
+
+  it('a held hold whose gift never lands makes a bounded number of checks, and its end ends the chain', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    await drain(t)
+    const runs = await checkRuns(t)
+    // One at the end of the unsigned life, and the chain from the signature:
+    // every 30 s to the end of the life, and one just after it.
+    expect(runs.length).toBeLessThanOrEqual(HOLD_LIFE_MS / CHECK_STEP_MS + 2)
+    expect(runs.length).toBeGreaterThan(HOLD_LIFE_MS / CHECK_STEP_MS - 2)
+    expect(runs.every((r) => r.state === 'success')).toBe(true)
+    // No acceptance is asked while the gift has not landed.
+    expect(
+      (await scheduled(t)).filter((f) => f.name.includes('acceptOne'))
+    ).toEqual([])
+    expect(await holdRow(t, h.holdId)).toMatchObject({
+      status: 'failed',
+      failure: 'HOLD_EXPIRED',
+    })
+    // An ended hold schedules nothing more.
+    expect(
+      await t.mutation(internal.firstTips.check, { holdId: h.holdId })
+    ).toBe('ended')
+    expect((await checkRuns(t)).length).toBe(runs.length)
+    expect((await scheduled(t)).filter((f) => f.state === 'pending')).toEqual(
+      []
+    )
+  })
+
+  it('an accepted hold ends its chain at the next check', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    await gift.land(t, n)
+    await drain(t)
+    expect((await holdRow(t, h.holdId)).status).toBe('accepted')
+    // The first check asks for the acceptance, the next finds it accepted
+    // and schedules nothing more; and the run at the end of the life.
+    expect((await checkRuns(t)).length).toBe(3)
+    expect(
+      (await scheduled(t)).filter((f) => f.name.includes('acceptOne')).length
+    ).toBe(1)
   })
 })
 
@@ -1262,7 +1377,7 @@ type Step =
   | 'deploy'
   | 'notQueued'
   | 'accept'
-  | 'sweep'
+  | 'check'
   | 'reload'
   | 'secondTab'
   | 'expire'
@@ -1277,7 +1392,7 @@ const STEPS: Step[] = [
   'deploy',
   'notQueued',
   'accept',
-  'sweep',
+  'check',
   'reload',
   'secondTab',
   'expire',
@@ -1362,9 +1477,12 @@ describe('10. random orders', () => {
               .mutation(internal.firstTips.acceptFor, { userId: n.readerId })
               .catch(() => undefined)
             break
-          case 'sweep':
-            await t.mutation(internal.firstTips.sweep, {})
-            await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+          case 'check':
+            // The hold's next scheduled check, and the acceptance it asks for.
+            vi.advanceTimersByTime(CHECK_STEP_MS)
+            await t.finishInProgressScheduledFunctions()
+            vi.advanceTimersByTime(1)
+            await t.finishInProgressScheduledFunctions()
             break
           case 'secondTab': {
             const code = await errorCode(
@@ -1387,6 +1505,7 @@ describe('10. random orders', () => {
           }
           case 'expire':
             vi.advanceTimersByTime(HOLD_LIFE_MS / 2)
+            await t.finishInProgressScheduledFunctions()
             // The price and the index stay fresh; only the hold ages.
             await t.run(async (ctx) => {
               const price = (await ctx.db.query('xlmPriceCache').first())!
@@ -1422,7 +1541,7 @@ describe('10. random orders', () => {
         'deploy',
         'index',
         'accept',
-        'sweep',
+        'check',
       ] as const) {
         await run(step)
       }

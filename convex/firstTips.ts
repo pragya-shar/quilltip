@@ -10,7 +10,16 @@
  *    account's deploy is recorded, the existing `prepareTabTip` (with the
  *    hold's price and client reference) and `submitTabTip` (with the stored
  *    signature) accept it, with every rule they apply to any tip. It runs
- *    from the grant, from the check that sends the gift, and from `sweep`.
+ *    from the grant, from the check that sends the gift, and from `check`.
+ * 4. `check` (internal, scheduled): one chain per hold, started by `sign`,
+ *    every `CHECK_STEP_MS` while the hold lives, and one run at the end of
+ *    an unsigned hold's life. It fails a hold whose life ended and asks for
+ *    the acceptance of a held one whose gift has landed. No standing job:
+ *    with no hold, nothing runs.
+ *
+ * Off unless `FIRST_TIP_HOLD_ENABLED=true` (`firstTipHoldsEnabled`): then
+ * `hold` and `sign` refuse with `FIRST_TIP_HOLD_OFF` and store nothing, and
+ * `check` does nothing.
  *
  * A hold that fails is never accepted, whatever lands later. While a hold is
  * live, no other tip of the user is prepared (`TAB_FIRST_TIP_HELD`). A hold
@@ -63,6 +72,7 @@ import {
   heldPayload,
   heldReceipt,
   holdIsLive,
+  firstTipHoldsEnabled,
   liveHoldOf,
   type HoldRow,
 } from './lib/chain/firstTipHold'
@@ -73,8 +83,15 @@ import { passkeyAccountOf } from './lib/passkey/accountOf'
 import { passkeySessionCredential } from './lib/passkey/sessionCredential'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
-/** Holds read per state in one sweep. */
-export const SWEEP_PAGE = 50
+/** Between two checks of a held tip (`check`). */
+export const CHECK_STEP_MS = 30_000
+
+/** One coded refusal for every caller while the switch is off. */
+function requireOn(): void {
+  if (!firstTipHoldsEnabled()) {
+    holdError('FIRST_TIP_HOLD_OFF', 'Held first tips are not on here.')
+  }
+}
 
 function holdError(code: string, message: string): never {
   throw new ConvexError({ code, message })
@@ -200,6 +217,7 @@ export const hold = mutation({
     highlight: v.optional(v.union(highlightValidator, v.null())),
   },
   handler: async (ctx, args): Promise<HeldTip> => {
+    requireOn()
     const now = Date.now()
     const userId = await requireUserId(ctx)
     requireProtectedKey(args.extractable)
@@ -359,6 +377,14 @@ export const hold = mutation({
       createdAt: now,
       updatedAt: now,
     })
+    // One run at the end of its life, in case it is never signed.
+    await ctx.scheduler.runAt(
+      now + HOLD_LIFE_MS + 1,
+      internal.firstTips.check,
+      {
+        holdId: id,
+      }
+    )
     return heldTip((await ctx.db.get(id))!, false)
   },
 })
@@ -371,6 +397,7 @@ export const hold = mutation({
 export const sign = mutation({
   args: { holdId: v.id('firstTipHolds'), signature: v.string() },
   handler: async (ctx, args): Promise<{ status: 'held' | 'accepted' }> => {
+    requireOn()
     const now = Date.now()
     const userId = await requireUserId(ctx)
     const row = await ctx.db.get(args.holdId)
@@ -415,6 +442,10 @@ export const sign = mutation({
     })
     noteStage('hold_signed')
     if (await giftFor(ctx, row)) noteStage('hold_ready')
+    // The hold's own chain of checks, until it is accepted or ends.
+    await ctx.scheduler.runAfter(CHECK_STEP_MS, internal.firstTips.check, {
+      holdId: row._id,
+    })
     return { status: 'held' }
   },
 })
@@ -670,49 +701,44 @@ export async function acceptHold(
   }
 }
 
-/** One hold's acceptance, scheduled by `sweep` (internal). */
+/** One hold's acceptance, scheduled by `check` (internal). */
 export const acceptOne = internalAction({
   args: { holdId: v.id('firstTipHolds') },
   handler: async (ctx, args): Promise<AcceptAnswer> => acceptHold(ctx, args),
 })
 
 /**
- * Every 30 s: fails holds whose life ended, and asks for the acceptance of
- * each held one whose gift is sent and indexed and whose account is
- * recorded (`acceptOne`), so a hold is accepted when the page is gone.
- * Reads at most `SWEEP_PAGE` holds per state.
+ * One check of one hold (internal, scheduled by `hold` and `sign`). A hold
+ * past its life fails, and the chain ends. A held hold whose gift is sent
+ * and indexed and whose account is recorded is asked for acceptance
+ * (`acceptOne`). While a held hold lives, the next check is scheduled
+ * `CHECK_STEP_MS` later; the first one after its life ends the chain. With
+ * the run `hold` set at the end of its life, one hold makes at most
+ * `HOLD_LIFE_MS / CHECK_STEP_MS + 2` checks. An unsigned hold schedules
+ * nothing more. Nothing is done while the switch is off.
  */
-export const sweep = internalMutation({
-  args: {},
-  handler: async (ctx) => {
+export const check = internalMutation({
+  args: { holdId: v.id('firstTipHolds') },
+  handler: async (ctx, args): Promise<'ended' | 'next'> => {
+    if (!firstTipHoldsEnabled()) return 'ended'
     const now = Date.now()
-    let failed = 0
-    for (const status of ['unsigned', 'held'] as const) {
-      const ended = await ctx.db
-        .query('firstTipHolds')
-        .withIndex('by_status_expires', (q) =>
-          q.eq('status', status).lt('expiresAt', now)
-        )
-        .take(SWEEP_PAGE)
-      for (const row of ended) {
-        await failRow(ctx, row, 'HOLD_EXPIRED', now)
-        failed++
-      }
+    const row = await ctx.db.get(args.holdId)
+    if (!row || (row.status !== 'unsigned' && row.status !== 'held')) {
+      return 'ended'
     }
-    const held = await ctx.db
-      .query('firstTipHolds')
-      .withIndex('by_status_expires', (q) =>
-        q.eq('status', 'held').gte('expiresAt', now)
-      )
-      .take(SWEEP_PAGE)
-    let asked = 0
-    for (const row of held) {
-      if (!(await giftLanded(ctx, row))) continue
+    if (now > row.expiresAt) {
+      await failRow(ctx, row, 'HOLD_EXPIRED', now)
+      return 'ended'
+    }
+    if (row.status === 'unsigned') return 'ended'
+    if (await giftLanded(ctx, row)) {
       await ctx.scheduler.runAfter(0, internal.firstTips.acceptOne, {
         holdId: row._id,
       })
-      asked++
     }
-    return { failed, asked }
+    await ctx.scheduler.runAfter(CHECK_STEP_MS, internal.firstTips.check, {
+      holdId: row._id,
+    })
+    return 'next'
   },
 })
