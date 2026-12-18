@@ -165,6 +165,8 @@ export const claimDeploy = internalMutation({
       ) {
         return null
       }
+      // An attempt given back once: no request claims the account again.
+      if (args.inline && a.givenBack) return null
       const stuck =
         a.stage === 'deploying' && now - a.updatedAt > DEPLOY_LEASE_MS
       if (a.stage !== 'pending' && a.stage !== 'failed' && !stuck) return null
@@ -248,13 +250,15 @@ export const checkInlineDeploy = internalMutation({
  * Gives back the first attempt that a reader's request claimed and that
  * ended before its deploy was signed (`passkeyDeploy.deployAccount`, when
  * the request was refused or its first wait passed): the row is `pending`
- * with no attempt again, as if it had never been claimed, its check is
- * cancelled, and the scheduled first run starts at once. So a refused first
- * ask costs the account no retry delay. Only while that attempt still
- * holds the row, waits for nothing, and no deploy of ours to this address
- * was ever signed: an attempt that signed one is never given back, so one
- * attempt at most signs and sends. False, with nothing changed, otherwise:
- * the attempt's outcome is then recorded as usual.
+ * with no attempt again, its check is cancelled, and the scheduled first
+ * run starts at once. So a refused first ask costs the account no retry
+ * delay. Only while that attempt still holds the row, waits for nothing,
+ * its claim's check has not run, and no deploy of ours to this address was
+ * ever signed: an attempt that signed one is never given back, so one
+ * attempt at most signs and sends. Once per account (`givenBack`): no
+ * request claims it again, so refused asks never repeat it. False, with
+ * nothing changed, otherwise: the attempt's outcome is then recorded as
+ * usual.
  */
 export const giveBackInline = internalMutation({
   args: { rowId: v.id('passkeyCredentials'), contractId: v.string() },
@@ -262,7 +266,13 @@ export const giveBackInline = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.rowId)
     const a = held(row, args.contractId, 1)
-    if (!a || a.waitingUntil !== undefined) return false
+    if (!a || a.waitingUntil !== undefined || a.givenBack) return false
+    // Only while the claim's own check has not run: once it ran, it may
+    // have scheduled a run that takes this attempt over, and a second run
+    // claiming the attempt given back could sign beside it. Read and
+    // cancelled in this one mutation, so the check cannot run in between.
+    const check = a.inlineCheck ? await ctx.db.system.get(a.inlineCheck) : null
+    if (check?.state.kind !== 'pending') return false
     const ours = await ctx.db
       .query('sponsoredCalls')
       .withIndex('by_reader', (q) => q.eq('reader', args.contractId))
@@ -271,12 +281,14 @@ export const giveBackInline = internalMutation({
       return false
     }
     const { inlineCheck, ...rest } = a
-    if (inlineCheck) await ctx.scheduler.cancel(inlineCheck)
+    await ctx.scheduler.cancel(check._id)
+    void inlineCheck
     await ctx.db.patch(args.rowId, {
       account: {
         ...rest,
         stage: 'pending',
         attempts: 0,
+        givenBack: true,
         updatedAt: Date.now(),
       },
     })

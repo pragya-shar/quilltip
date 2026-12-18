@@ -49,7 +49,20 @@ const net = vi.hoisted(() => ({
   appliedAt: new Map<string, number>(),
   /** The next first waits (ms) `deploySendWaitMs` gives, in order. */
   waits: [] as number[],
+  /** Called once a claim of the deploy succeeds. */
+  onClaim: null as null | (() => void),
 }))
+
+vi.mock('../../convex/passkeyAccountStore', async (o) => {
+  const m = (await o()) as Record<string, Loose>
+  const claim = m.claimDeploy._handler
+  m.claimDeploy._handler = async (ctx: unknown, args: unknown) => {
+    const got = await claim(ctx, args)
+    if (got) net.onClaim?.()
+    return got
+  }
+  return { ...m }
+})
 
 vi.mock('../../convex/lib/practiceDeployWait', async (o) => {
   const m = (await o()) as typeof import('../../convex/lib/practiceDeployWait')
@@ -337,6 +350,7 @@ async function world(saltByte = 9) {
     poorTreasury: '',
     appliedAt: new Map(),
     waits: [],
+    onClaim: null,
     token: c(22),
     simFeeDeploy: 80_000,
   })
@@ -859,6 +873,41 @@ describe(
   }
 )
 
+/** An open alert: `reserve` refuses every grant while it is open. */
+const openAlert = (w: Awaited<ReturnType<typeof world>>) =>
+  w.t.run((ctx) =>
+    ctx.db.insert('practiceUnexplained', {
+      eventId: 'e1',
+      txHash: 'f'.repeat(64),
+      event: 'gift_granted',
+      funder: w.treasury.publicKey(),
+      reader: w.contractId,
+      amount: '1',
+      ledger: 1,
+      reason: 'no_record',
+      seenAt: Date.now(),
+    })
+  )
+/** What the account's deploy cost: claims taken, deploy runs scheduled
+ * (with the one a new account schedules), and the deploy's node calls. */
+const deployCost = async (w: Awaited<ReturnType<typeof world>>) => ({
+  claims: net.stages.filter((s) => s.stage === 'deploy_start').length,
+  runs:
+    1 +
+    (await w.t.run(
+      async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+          (f) => f.name.endsWith(':deploy')
+        ).length
+    )),
+  nodeCalls: net.calls.filter(
+    (c) =>
+      c.src === w.sponsor.publicKey() ||
+      c.step === 'instance' ||
+      c.step.endsWith('deploy')
+  ).length,
+})
+
 /** The stage lines' names, in order. */
 const stageNames = () => net.stages.map((s) => s.stage)
 /** The time (ms) of the first stage line `name`. */
@@ -1092,6 +1141,145 @@ describe(
       expect(
         stageAt('grant_signed')! - stageAt('grant_simulated')!
       ).toBeLessThanOrEqual(810)
+    })
+
+    it.each([
+      ['30 at once', 30, 0],
+      ['200 one after another', 200, 50],
+    ])(
+      'refused asks, %s: one give-back at most, and the deploy costs what one refused ask costs',
+      async (_name, n, gap) => {
+        const w = await world()
+        await openAlert(w)
+        setTimeout(w.scheduled, 1900)
+        if (gap === 0) for (let k = 0; k < n; k++) void w.ask()
+        else
+          void (async () => {
+            for (let k = 0; k < n; k++) {
+              await w.ask()
+              await new Promise((r) => setTimeout(r, gap))
+            }
+          })()
+        for (let i = 0; i < 4000 && w.answers.length < n; i++) await run(50, 50)
+        await run(30_000, 250)
+        expect(w.answers).toHaveLength(n)
+        expect(new Set(w.answers.map((a) => a.split(' ')[0]))).toEqual(
+          new Set(['PRACTICE_NOT_READY'])
+        )
+        expect(
+          net.stages.filter((s) => s.stage === 'deploy_given_back').length
+        ).toBeLessThanOrEqual(1)
+        // One refused ask: its claim and the scheduled run's, two runs, and
+        // the deploy's reads (base: 2 claims, 2 runs, 6 node calls).
+        const cost = await deployCost(w)
+        expect(cost.claims).toBeLessThanOrEqual(2)
+        expect(cost.runs).toBeLessThanOrEqual(3)
+        expect(cost.nodeCalls).toBeLessThanOrEqual(8)
+        expect(net.deploySends).toHaveLength(1)
+        expect(await w.account()).toMatchObject({
+          stage: 'deployed',
+          attempts: 1,
+        })
+      }
+    )
+
+    it('an account given back once is claimed by no request again', async () => {
+      const w = await world()
+      await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: w.rowId,
+        firstOnly: true,
+        inline: true,
+      })
+      expect(
+        await w.t.mutation(internal.passkeyAccountStore.giveBackInline, {
+          rowId: w.rowId,
+          contractId: w.contractId,
+        })
+      ).toBe(true)
+      expect(await w.account()).toMatchObject({
+        stage: 'pending',
+        attempts: 0,
+        givenBack: true,
+      })
+      // No request starts its deploy, and none claims it.
+      expect(
+        await w.t.query(internal.practiceStore.firstGrantDeployRow, {
+          userId: w.userId,
+          sessionId: w.sessionId,
+          passphrase: 'Test SDF Network ; September 2015',
+          now: Date.now(),
+        })
+      ).toBeNull()
+      expect(
+        await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+          rowId: w.rowId,
+          firstOnly: true,
+          inline: true,
+        })
+      ).toBeNull()
+      // The scheduled run claims it as usual.
+      expect(
+        await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+          rowId: w.rowId,
+          firstOnly: true,
+        })
+      ).toMatchObject({ attempts: 1 })
+    })
+
+    it("the claim's check ran while the stopped run lived on: nothing is given back, and one run alone signs and sends", async () => {
+      const w = await world()
+      net.fate = (step) => ({
+        delay: step === 'instance' || step.endsWith('deploy') ? 800 : 30,
+      })
+      // The ask's claim; its run is stopped but lives on past its check.
+      await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: w.rowId,
+        firstOnly: true,
+        inline: true,
+      })
+      await run(120_200, 100)
+      // The check ran and scheduled its takeover; the run now ends,
+      // stopped and unsigned.
+      expect(
+        await w.t.mutation(internal.passkeyAccountStore.giveBackInline, {
+          rowId: w.rowId,
+          contractId: w.contractId,
+        })
+      ).toBe(false)
+      await run(120_000, 250)
+      expect(net.deploySends).toHaveLength(1)
+      expect(await w.calls()).toHaveLength(1)
+      expect(net.contracts.size).toBe(1)
+      expect((await w.account()).stage).toBe('deployed')
+    })
+
+    it('a failure no retry can fix, while the ask stops: recorded at once, never given back', async () => {
+      const w = await world()
+      // A setting is missing, and the ask stops while its claim is taken.
+      vi.stubEnv('SPONSOR_ACCOUNT_VERIFIER', '')
+      const stops: AbortController[] = []
+      const Real = globalThis.AbortController
+      vi.stubGlobal(
+        'AbortController',
+        class extends Real {
+          constructor() {
+            super()
+            stops.push(this)
+          }
+        }
+      )
+      net.onClaim = () => {
+        net.onClaim = null
+        for (const c of stops) c.abort()
+      }
+      void w.ask()
+      await run(10_000, 100)
+      expect(stageNames()).not.toContain('deploy_given_back')
+      expect(await w.account()).toMatchObject({
+        stage: 'failed',
+        attempts: 1,
+      })
+      expect(net.deploySends).toHaveLength(0)
     })
 
     it.each([100, 300, 600])(
