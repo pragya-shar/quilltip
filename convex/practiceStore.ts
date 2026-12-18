@@ -72,9 +72,11 @@ import {
   currentLedgerEstimate,
   potsOf,
   practiceCentsLeft,
+  prepareTabTip,
   tabAccountForReader,
   tabKey,
 } from './lib/chain/tabLedger'
+import { tipFieldsValidator } from './lib/chain/tipArgs'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { passkeyAccountOf } from './lib/passkey/accountOf'
 
@@ -1162,6 +1164,24 @@ export const finish = internalMutation({
     // The cents count once, when the grant is confirmed.
     if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
   },
+})
+
+/**
+ * The first tip's prepare, run by `practice.grantFirst` once its grant is
+ * sent and indexed: the same `prepareTabTip` that `tabs.prepareTip` runs,
+ * for the same user, request id and fields, with the granted key. Any
+ * refusal throws, writes nothing, and the page prepares as before
+ * (`tabs.prepareTip`, the same request id). Only `tabs.submitTip` accepts
+ * the tip.
+ */
+export const prepareFirstTip = internalMutation({
+  args: {
+    userId: v.id('users'),
+    keyId: v.number(),
+    ...tipFieldsValidator,
+  },
+  handler: async (ctx, args) =>
+    prepareTabTip(ctx, { ...args, now: Date.now() }),
 })
 
 async function ensurePracticeCents(

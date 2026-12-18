@@ -49,6 +49,7 @@ import {
   voidEpochPairs,
 } from './lib/chain/tabLedger'
 import { requireTabReady } from './lib/chain/tabReadiness'
+import { highlightValidator } from './lib/chain/tipArgs'
 import { tipRequestStates } from './lib/chain/tipRequestState'
 import { namedExtraContract } from './lib/chain/tokens'
 import { sweepEndedPairs } from './lib/chain/settlementStore'
@@ -62,14 +63,6 @@ const receiptValidator = v.object({
   cumulativeAfter: v.string(),
   highlightId: v.union(v.string(), v.null()),
   seq: v.number(),
-})
-
-const highlightValidator = v.object({
-  text: v.string(),
-  startOffset: v.number(),
-  endOffset: v.number(),
-  startContainerPath: v.optional(v.string()),
-  endContainerPath: v.optional(v.string()),
 })
 
 const MAX_PENDING_KEYS = 8

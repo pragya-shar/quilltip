@@ -61,6 +61,8 @@ import {
 import { Buffer } from 'buffer'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { ConvexError, v } from 'convex/values'
+import type { PreparedTabTip } from './lib/chain/tabLedger'
+import { tipFieldsValidator } from './lib/chain/tipArgs'
 import { api, internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
@@ -714,6 +716,13 @@ export type GrantResult = {
    * waits on `balance.session` until the granted key and the cents show.
    */
   ready: boolean
+  /**
+   * The first tip, prepared with the granted key (`grantFirst` with `tip`),
+   * as `tabs.prepareTip` would answer it for the same request id. Absent
+   * when it was not asked, the grant is not ready, or the prepare was
+   * refused: the page then prepares as before.
+   */
+  prepared?: PreparedTabTip
 }
 
 /** How long a grant waits for the index to apply it (`PRACTICE_INDEX_WAIT_MS`). */
@@ -2072,7 +2081,16 @@ function tabRefusal(error: unknown): number | null {
  * settlement is off.
  */
 export const grantFirst = action({
-  args: { devicePublicKey: v.string(), extractable: v.optional(v.boolean()) },
+  args: {
+    devicePublicKey: v.string(),
+    extractable: v.optional(v.boolean()),
+    /**
+     * The first tip's fields, as the page would send them to
+     * `tabs.prepareTip` with this request id. Nothing is written for the
+     * tip before the grant is sent and indexed.
+     */
+    tip: v.optional(v.object(tipFieldsValidator)),
+  },
   handler: async (ctx, args): Promise<GrantResult> => {
     noteStage('grant_entered')
     // The caller, its session and the first-ask mark, asked at once. The
@@ -2095,7 +2113,7 @@ export const grantFirst = action({
     ])
     requireProtectedKey(args.extractable)
     noteStage('grant_asked')
-    return grant(ctx, userId, {
+    const granted = await grant(ctx, userId, {
       kind: 'session',
       devicePublicKey: args.devicePublicKey,
       sessionId,
@@ -2107,6 +2125,20 @@ export const grantFirst = action({
           )
         : Promise.resolve(false),
     })
+    // The first tip, prepared only once the grant is sent and indexed, for
+    // the same user and the granted key. A refusal (or any error) leaves
+    // the grant's answer as it was.
+    if (!args.tip || !granted.ready || granted.keyId === null) return granted
+    try {
+      const prepared = await ctx.runMutation(
+        internal.practiceStore.prepareFirstTip,
+        { ...args.tip, userId, keyId: granted.keyId }
+      )
+      noteStage('grant_tip_prepared')
+      return { ...granted, prepared }
+    } catch {
+      return granted
+    }
   },
 })
 

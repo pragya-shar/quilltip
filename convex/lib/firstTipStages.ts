@@ -23,6 +23,7 @@ export type FirstTipStage =
   | `grant_${SendStage}`
   | 'grant_recorded'
   | 'grant_indexed'
+  | 'grant_tip_prepared'
 
 export function noteStage(stage: FirstTipStage): void {
   console.log(JSON.stringify({ code: STAGE_LOG_CODE, stage, at: Date.now() }))

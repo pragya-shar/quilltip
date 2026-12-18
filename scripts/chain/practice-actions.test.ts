@@ -125,6 +125,15 @@ vi.mock('../../convex/lib/firstTipStages', async (importOriginal) => {
 const beforeFail = vi.hoisted(() => ({
   run: null as null | ((ctx: { db: unknown }) => Promise<void>),
 }))
+/**
+ * The first tip's prepare inside `grantFirst` (`practiceStore.
+ * prepareFirstTip`): each call with the grant rows as they stood, and what
+ * it answers (`answer`), or the real prepare when `answer` is null.
+ */
+const firstPrepare = vi.hoisted(() => ({
+  calls: [] as { args: Record<string, unknown>; grants: unknown[] }[],
+  answer: null as null | 'refuse' | Record<string, unknown>,
+}))
 const afterReserve = vi.hoisted(() => ({
   attempts: 0,
   run: null as
@@ -147,8 +156,26 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
   )._handler
   const realFail = (m.fail as { _handler: (...a: unknown[]) => unknown })
     ._handler
+  const realPrepare = (
+    m.prepareFirstTip as { _handler: (...a: unknown[]) => unknown }
+  )._handler
   return {
     ...m,
+    prepareFirstTip: internalMutation({
+      handler: async (ctx, args: Record<string, unknown>) => {
+        firstPrepare.calls.push({
+          args,
+          grants: await ctx.db.query('practiceGrants').collect(),
+        })
+        const a = firstPrepare.answer
+        if (a === 'refuse')
+          throw new (await import('convex/values')).ConvexError({
+            code: 'TAB_PRICE_UNAVAILABLE',
+          })
+        if (a) return a as never
+        return realPrepare(ctx, args) as never
+      },
+    }),
     fail: internalMutation({
       handler: async (ctx, args: never) => {
         await beforeFail.run?.(ctx as never)
@@ -4268,6 +4295,132 @@ describe('the first minute: grantFirst resolves with its cents recorded', () => 
     expect(again.value).toMatchObject({ txHash: row!.txHash, keyId: 0 })
     // Counted once.
     expect((await cents(s.t)).grantedCents).toBe(500)
+  })
+})
+
+describe("the first tip's prepare, run by grantFirst once its grant is sent and indexed", () => {
+  const TIP = {
+    requestId: 'first-tip-req-1',
+    amountCents: 100,
+    highlight: null,
+  }
+  const indexed = (t: T) =>
+    t.run(async (ctx) => {
+      const chain = readChainEnv()
+      const now = Date.now()
+      await ctx.db.insert('chainCursor', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        lastLedger: 1001,
+        lastLedgerCloseTime: Math.floor(now / 1000),
+        latestLedger: 1001,
+        oldestLedger: 1,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: now,
+      })
+    })
+  const article = (t: T) =>
+    t.run(async (ctx) => {
+      const authorId = await ctx.db.insert('users', {
+        username: 'writer',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      } as never)
+      return ctx.db.insert('articles', {
+        slug: 'words',
+        title: 'Words',
+        content: { type: 'doc', content: [] },
+        published: true,
+        authorId,
+        authorUsername: 'writer',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      } as never)
+    })
+  const ask = async (s: Awaited<ReturnType<typeof setup>>, tip?: object) =>
+    outcome(
+      s.as.action(api.practice.grantFirst, {
+        extractable: false,
+        devicePublicKey: DEVICE,
+        ...(tip ? { tip: tip as never } : {}),
+      })
+    )
+  beforeEach(() => {
+    firstPrepare.calls = []
+    firstPrepare.answer = null
+  })
+
+  it('a ready grant with the tip: prepared once, after the grant is sent, with the granted key and the fields as sent', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    const made = { prepareId: 'p1', keyId: 0, seq: 1 }
+    firstPrepare.answer = made
+    const g = await ask(s, { ...TIP, articleId })
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true, keyId: 0, prepared: made })
+    expect(firstPrepare.calls).toHaveLength(1)
+    const [call] = firstPrepare.calls
+    expect(call!.args).toEqual({
+      ...TIP,
+      articleId,
+      userId: s.id,
+      keyId: 0,
+    })
+    // Nothing for the tip before the grant was sent.
+    expect(call!.grants).toMatchObject([{ status: 'sent' }])
+  })
+
+  it('a grant the index has not applied: no prepare, and the page prepares as before', async () => {
+    const s = await setup()
+    firstPrepare.answer = { prepareId: 'p1', keyId: 0 }
+    const g = await ask(s, { ...TIP, articleId: await article(s.t) })
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: false })
+    expect(g.value).not.toHaveProperty('prepared')
+    expect(firstPrepare.calls).toHaveLength(0)
+  })
+
+  it('a refused prepare leaves the grant as it was, with no prepare', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    firstPrepare.answer = 'refuse'
+    const g = await ask(s, { ...TIP, articleId: await article(s.t) })
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true, keyId: 0 })
+    expect(g.value).not.toHaveProperty('prepared')
+    expect(firstPrepare.calls).toHaveLength(1)
+    // The real prepare, refused for this world (no tab rows): the same.
+    firstPrepare.answer = null
+    const again = await ask(s, { ...TIP, articleId: await article(s.t) })
+    expect(again.code).toBe('ALLOWED')
+    expect(again.value).not.toHaveProperty('prepared')
+    expect(await s.t.run((ctx) => ctx.db.query('tips').collect())).toHaveLength(
+      0
+    )
+  })
+
+  it('an ask with no tip prepares nothing', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const g = await ask(s)
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).not.toHaveProperty('prepared')
+    expect(firstPrepare.calls).toHaveLength(0)
+  })
+
+  it('a refused grant prepares nothing', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    alertAtSend.on = true
+    try {
+      const g = await ask(s, { ...TIP, articleId: await article(s.t) })
+      expect(g.code).not.toBe('ALLOWED')
+    } finally {
+      alertAtSend.on = false
+    }
+    expect(firstPrepare.calls).toHaveLength(0)
   })
 })
 
