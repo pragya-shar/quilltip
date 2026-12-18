@@ -369,8 +369,9 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { accountAddress } from '../../convex/lib/passkey/account'
 import deployFixture from './fixtures/sponsor-deploy.json'
+import { loadAll, loadOnce } from './loadOnce'
 
-const modules = import.meta.glob('../../convex/**/*.ts')
+const modules = loadOnce(import.meta.glob('../../convex/**/*.ts'))
 const PASS = 'Test SDF Network ; September 2015'
 const c = (n: number) => StrKey.encodeContract(Buffer.alloc(32, n))
 const WASM = 'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1'
@@ -589,10 +590,7 @@ async function world(saltByte = 9) {
   }
 }
 // Modules load in real time, before any fake clock.
-beforeAll(async () => {
-  for (const [k, load] of Object.entries(modules))
-    if (!k.includes('.test.')) await load().catch(() => {})
-}, 120_000)
+beforeAll(() => loadAll(modules), 120_000)
 
 afterEach(() => {
   vi.useRealTimers()
@@ -1113,12 +1111,6 @@ const firstAsks = (w: Awaited<ReturnType<typeof world>>) =>
 
 /** The stage lines' names, in order. */
 const stageNames = () => net.stages.map((s) => s.stage)
-/** The same time, give or take a few steps of the fake clock (5 ms each): a
- * busy machine can answer a call one step later. */
-const about = (got: number | undefined, want: number) => {
-  expect(got).toBeGreaterThanOrEqual(want - 20)
-  expect(got).toBeLessThanOrEqual(want + 20)
-}
 /** The time (ms) of the first stage line `name`. */
 const stageAt = (name: string) => net.stages.find((s) => s.stage === name)?.at
 
@@ -1968,20 +1960,22 @@ describe(
       // and the price read inside) and the send started at 250; the early
       // reads end at 570, so the send waits 320 ms for them. Without them it
       // waits the whole 450 ms, until 700.
-      about(head.marked, 120)
-      about(head.reserved, 250)
-      about(head.sendStart, 250)
-      about(head.earlyRead, 570)
-      about(head.read, 570)
-      about(without.read, 700)
+      expect(head.marked).toBe(120)
+      expect(head.reserved).toBe(250)
+      expect(head.sendStart).toBe(250)
+      expect(head.earlyRead).toBe(570)
+      expect(head.read).toBe(570)
+      expect(without.read).toBe(700)
       expect(head.marked).toBeDefined()
       expect(head.earlyRead).toBeDefined()
       // The send's reads are the early ones: the send waits only for the
       // part of them the reservation did not cover.
       expect(head.read).toBe(head.earlyRead)
-      about(head.read - head.sendStart, 450 - (head.sendStart - head.marked!))
+      expect(head.read - head.sendStart).toBe(
+        450 - (head.sendStart - head.marked!)
+      )
       // Without the early reads the send waits for all of them.
-      about(without.read - without.sendStart, 450)
+      expect(without.read - without.sendStart).toBe(450)
       expect(without.earlyRead).toBeUndefined()
     })
 
@@ -2092,7 +2086,7 @@ describe(
           name,
           answer,
         })
-        about(at('practiceStore:markFirstAsk')! - asked, 900)
+        expect(at('practiceStore:markFirstAsk')! - asked).toBe(900)
         // The wait has its bound: no answer is held past it.
         expect(Date.now() - asked).toBeLessThan(2500)
       }
@@ -2146,15 +2140,17 @@ describe(
       void w.ask()
       expect(await ended(w)).toMatch(/^ALLOWED/)
       const start = stageAt('grant_send_start')!
-      about(store('alertState')[0]!.asked, start)
-      about(store('grantSessionLive')[0]!.asked, start)
-      about(node(w, 'simulate_grant_session')[0]!.at, stageAt('grant_read')!)
+      expect(store('alertState')[0]!.asked).toBe(start)
+      expect(store('grantSessionLive')[0]!.asked).toBe(start)
+      expect(node(w, 'simulate_grant_session')[0]!.at).toBe(
+        stageAt('grant_read')!
+      )
       expect(stageAt('grant_simulated')!).toBeLessThan(
         stageAt('grant_checked')!
       )
       // Readiness is the last to answer; the claim is asked right then.
-      about(stageAt('grant_checked')! - start, 900)
-      about(store('claimToSign')[0]!.asked, stageAt('grant_checked')!)
+      expect(stageAt('grant_checked')! - start).toBe(900)
+      expect(store('claimToSign')[0]!.asked).toBe(stageAt('grant_checked')!)
       expect(net.grantSends).toHaveLength(1)
     })
 
@@ -2167,12 +2163,12 @@ describe(
         stageAt('grant_checked')!,
         stageAt('grant_simulated')!
       )
-      about(store('claimToSign')[0]!.asked, last)
+      expect(store('claimToSign')[0]!.asked).toBe(last)
       // A second claim only after a wait for the deploy. Then one account
       // read (70 ms) and the record of the hash (60 ms).
       expect(store('claimToSign').length).toBeLessThanOrEqual(2)
-      about(stageAt('grant_claimed')!, store('claimToSign').at(-1)!.at)
-      about(stageAt('grant_signed')! - stageAt('grant_claimed')!, 130)
+      expect(stageAt('grant_claimed')!).toBe(store('claimToSign').at(-1)!.at)
+      expect(stageAt('grant_signed')! - stageAt('grant_claimed')!).toBe(130)
     })
 
     it.each([
@@ -2413,7 +2409,7 @@ describe(
       void w.ask()
       expect(await ended(w)).toMatch(/^ALLOWED/)
       const reserve = store('reserve')[0]!
-      about(reserve.asked, stageAt('grant_asked')!)
+      expect(reserve.asked).toBe(stageAt('grant_asked')!)
       expect(
         net.fnDone.filter((x) => x.name.includes('getCachedXlmPrice'))
       ).toEqual([])

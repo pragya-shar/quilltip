@@ -569,17 +569,9 @@ import { renewalMessage } from '../../lib/balance/renewal'
 import { GRANT_FEE_CAP, practiceConfig } from '../../convex/practice'
 import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
 import { KEY_UNPROTECTED_MESSAGE } from '../../convex/lib/chain/keyProtection'
+import { loadOnce } from './loadOnce'
 
-// Each module is loaded once: two calls that load a mocked module at the same
-// time would give the second one the module without its mock.
-const modules = Object.fromEntries(
-  Object.entries(import.meta.glob('../../convex/**/*.ts')).map(
-    ([path, load]) => {
-      let loaded: Promise<unknown> | undefined
-      return [path, () => (loaded ??= load())]
-    }
-  )
-)
+const modules = loadOnce(import.meta.glob('../../convex/**/*.ts'))
 const PASSPHRASE = 'Test SDF Network ; September 2015'
 const TAB = StrKey.encodeContract(Buffer.alloc(32, 21))
 const READER = StrKey.encodeContract(Buffer.alloc(32, 7))
