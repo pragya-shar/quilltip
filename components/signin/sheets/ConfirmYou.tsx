@@ -2,9 +2,10 @@
 
 import '../signin.css'
 import { useRef, useState, type FormEvent } from 'react'
-import { useAction, useQuery } from 'convex/react'
+import { useAction } from 'convex/react'
 import { useAuthActions } from '@convex-dev/auth/react'
 import { api } from '@/convex/_generated/api'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { TextField } from '@/system/components/TextField'
@@ -33,7 +34,7 @@ export default function ConfirmYouBody({
 }: SheetBodyProps<ConfirmYouProps | undefined>) {
   const call = props?.call ?? 0
   const { signOut } = useAuthActions()
-  const user = useQuery(api.users.getCurrentUser, {})
+  const user = useSteadyQuery(api.users.getCurrentUser, {})
   const confirmPassword = useAction(api.confirm.confirmPassword)
   const email = typeof user?.email === 'string' ? user.email.trim() : ''
   const password = useRef<HTMLInputElement>(null)

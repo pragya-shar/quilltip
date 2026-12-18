@@ -280,6 +280,14 @@ function registrationState(): QueryState {
 }
 const PENDING: QueryState = { status: 'pending' }
 let lastState: QueryState = PENDING
+// The signed-in person's own row, as the confirm sheet reads it through the
+// steady read (lib/convex/useSteadyQuery.ts): one object while it is the same.
+let lastUser: QueryState = { status: 'success', data: null }
+function userState(): QueryState {
+  const next: QueryState = { status: 'success', data: currentUser() }
+  if (JSON.stringify(next) !== JSON.stringify(lastUser)) lastUser = next
+  return lastUser
+}
 export function useQuery_experimental({
   query,
   args,
@@ -287,20 +295,23 @@ export function useQuery_experimental({
   query: FunctionReference<'query'>
   args: unknown
 }): QueryState {
-  const wanted = (() => {
+  const name = (() => {
     try {
-      return getFunctionName(query) === 'passkeys:registrationIsOpen'
+      return getFunctionName(query)
     } catch {
-      return false
+      return null
     }
   })()
+  const wanted = name === 'passkeys:registrationIsOpen'
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
     () => {
-      if (!wanted || args === 'skip') return PENDING
+      if (args === 'skip') return PENDING
+      if (name === 'users:getCurrentUser') return userState()
+      if (!wanted) return PENDING
       const next = registrationState()
       if (JSON.stringify(next) !== JSON.stringify(lastState)) lastState = next
       return lastState

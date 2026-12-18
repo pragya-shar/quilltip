@@ -102,17 +102,19 @@ const answers = vi.hoisted(() => {
   }
 })
 
-vi.mock('convex/react', () => ({
-  useConvexAuth: () => answers.auth,
-  useQuery: (fn: unknown, args: unknown) =>
-    args === 'skip'
-      ? undefined
-      : answers.of(getFunctionName(fn as never), fake.user),
-  usePaginatedQuery: () => answers.page,
-  useMutation: () => async () => {
-    throw new Error('unused')
-  },
-}))
+vi.mock('convex/react', async () =>
+  (await import('../write/query-answers')).withSteadyReads({
+    useConvexAuth: () => answers.auth,
+    useQuery: (fn: unknown, args: unknown) =>
+      args === 'skip'
+        ? undefined
+        : answers.of(getFunctionName(fn as never), fake.user),
+    usePaginatedQuery: () => answers.page,
+    useMutation: () => async () => {
+      throw new Error('unused')
+    },
+  })
+)
 
 vi.mock('@/lib/payments/live/signer', () => ({
   createSigner: (readerAddress: string) => ({

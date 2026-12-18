@@ -152,24 +152,26 @@ const answers = vi.hoisted(() => {
   }
 })
 
-vi.mock('convex/react', () => ({
-  useConvexAuth: () => answers.auth,
-  useQuery: (fn: unknown, args: unknown) =>
-    args === 'skip'
-      ? undefined
-      : answers.of(getFunctionName(fn as never), fake.user),
-  usePaginatedQuery: () => answers.page,
-  // Asked about its own unanswered tips, the server answers each by its
-  // request id: accepted, with this tip's receipt, or still open.
-  useMutation: (fn: unknown) => {
-    const name = getFunctionName(fn as never)
-    const call = mutationOf(name)
-    return async (args: never) => {
-      fake.mutations.push(name)
-      return call(args)
-    }
-  },
-}))
+vi.mock('convex/react', async () =>
+  (await import('../write/query-answers')).withSteadyReads({
+    useConvexAuth: () => answers.auth,
+    useQuery: (fn: unknown, args: unknown) =>
+      args === 'skip'
+        ? undefined
+        : answers.of(getFunctionName(fn as never), fake.user),
+    usePaginatedQuery: () => answers.page,
+    // Asked about its own unanswered tips, the server answers each by its
+    // request id: accepted, with this tip's receipt, or still open.
+    useMutation: (fn: unknown) => {
+      const name = getFunctionName(fn as never)
+      const call = mutationOf(name)
+      return async (args: never) => {
+        fake.mutations.push(name)
+        return call(args)
+      }
+    },
+  })
+)
 
 function mutationOf(name: string) {
   return name === 'tabs:checkTipRequests'

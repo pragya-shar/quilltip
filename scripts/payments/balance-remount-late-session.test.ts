@@ -104,24 +104,26 @@ const answers = vi.hoisted(() => {
   }
 })
 
-vi.mock('convex/react', () => ({
-  useConvexAuth: () => answers.auth,
-  useQuery: (fn: unknown, args: unknown) => {
-    if (args === 'skip') return undefined
-    const name = getFunctionName(fn as never)
-    if (fake.throwAccepted && name === 'balance:acceptedRequests')
-      throw new Error('a server error on one payments query')
-    if (fake.cold && name === 'balance:session') {
-      fake.coldReads++
-      return undefined
-    }
-    return answers.of(name, fake.pair)
-  },
-  usePaginatedQuery: () => answers.page,
-  useMutation: () => async () => {
-    throw new Error('the stand-in signer never calls the server')
-  },
-}))
+vi.mock('convex/react', async () =>
+  (await import('../write/query-answers')).withSteadyReads({
+    useConvexAuth: () => answers.auth,
+    useQuery: (fn: unknown, args: unknown) => {
+      if (args === 'skip') return undefined
+      const name = getFunctionName(fn as never)
+      if (fake.throwAccepted && name === 'balance:acceptedRequests')
+        throw new Error('a server error on one payments query')
+      if (fake.cold && name === 'balance:session') {
+        fake.coldReads++
+        return undefined
+      }
+      return answers.of(name, fake.pair)
+    },
+    usePaginatedQuery: () => answers.page,
+    useMutation: () => async () => {
+      throw new Error('the stand-in signer never calls the server')
+    },
+  })
+)
 vi.mock('next/navigation', () => ({ usePathname: () => '/pocket' }))
 vi.mock('@/lib/payments/live/signer', () => ({
   createSigner: (readerAddress: string) => ({

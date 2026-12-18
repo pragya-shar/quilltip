@@ -188,6 +188,7 @@ export function useQuery_experimental({
     () => unread,
     () => unread
   )
+  const read = useAnswer(query, args)
   if (args === 'skip') return { status: 'pending' }
   switch (getFunctionName(query)) {
     case 'users:getCurrentUser':
@@ -198,7 +199,20 @@ export function useQuery_experimental({
         return { status: 'error', error: new Error('[fixture] follows:state') }
       return { status: 'success', data: state }
     default:
-      return { status: 'pending' }
+      return read
+  }
+}
+
+/** Any other read, as `useQuery` below answers it: a read that throws there
+ * is an error here, as the live client hands it back. */
+function useAnswer(query: FunctionReference<'query'>, args: unknown) {
+  try {
+    const data: unknown = useQuery(query, args)
+    return data === undefined
+      ? ({ status: 'pending' } as const)
+      : ({ status: 'success', data } as const)
+  } catch (error) {
+    return { status: 'error', error: error as Error } as const
   }
 }
 

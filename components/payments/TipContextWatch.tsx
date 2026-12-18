@@ -1,10 +1,10 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import { useQuery } from 'convex/react'
 import type { FunctionReturnType } from 'convex/server'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 
 export type TipContextValue = FunctionReturnType<typeof api.balance.tipContext>
 
@@ -18,9 +18,10 @@ export function TipContextWatch({
   enabled: boolean
   onValue(value: TipContextValue | undefined): void
 }) {
-  const value = useQuery(
+  const value = useSteadyQuery(
     api.balance.tipContext,
-    enabled ? { articleId } : 'skip'
+    enabled ? { articleId } : 'skip',
+    { lasting: 'throw' }
   )
   const report = useRef(onValue)
   report.current = onValue

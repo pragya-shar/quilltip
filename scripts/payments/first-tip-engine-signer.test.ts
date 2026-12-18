@@ -129,47 +129,49 @@ const stable = vi.hoisted(() => ({
   context: { tippable: true, reason: null, ownArticle: false },
   page: { results: [], status: 'Exhausted', loadMore: () => {} },
 }))
-vi.mock('convex/react', () => ({
-  useConvexAuth: () => stable.auth,
-  useQuery: (fn: unknown, args: unknown) => {
-    if (args === 'skip') return undefined
-    const name = getFunctionName(fn as never)
-    if (name === 'balance:session') return cachedSession
-    if (name === 'balance:acceptedRequests') return stable.accepted
-    if (name === 'balance:tipContext') return stable.context
-    return undefined
-  },
-  usePaginatedQuery: () => stable.page,
-  useMutation: (fn: unknown) => {
-    const name = getFunctionName(fn as never)
-    if (name === 'tabs:prepareTip')
-      return async (args: { amountCents: number; keyId: number }) => {
-        world.calls.prepare += 1
-        // The server prices the tip at its price now.
-        return world.server.prepare({
-          keyId: args.keyId,
-          amount: centsToBaseUnits(args.amountCents, world.priceNow),
-          writer: world.writer,
-          articleId: world.article,
-        })
-      }
-    if (name === 'tabs:submitTip')
-      return async (args: unknown) => {
-        world.calls.submit += 1
-        world.vouchers.push(JSON.stringify(args))
-        if (world.expiredSubmits > 0) {
-          world.expiredSubmits -= 1
-          throw Object.assign(new Error('TAB_PREPARE_EXPIRED'), {
-            data: { code: 'TAB_PREPARE_EXPIRED', message: 'Expired.' },
+vi.mock('convex/react', async () =>
+  (await import('../write/query-answers')).withSteadyReads({
+    useConvexAuth: () => stable.auth,
+    useQuery: (fn: unknown, args: unknown) => {
+      if (args === 'skip') return undefined
+      const name = getFunctionName(fn as never)
+      if (name === 'balance:session') return cachedSession
+      if (name === 'balance:acceptedRequests') return stable.accepted
+      if (name === 'balance:tipContext') return stable.context
+      return undefined
+    },
+    usePaginatedQuery: () => stable.page,
+    useMutation: (fn: unknown) => {
+      const name = getFunctionName(fn as never)
+      if (name === 'tabs:prepareTip')
+        return async (args: { amountCents: number; keyId: number }) => {
+          world.calls.prepare += 1
+          // The server prices the tip at its price now.
+          return world.server.prepare({
+            keyId: args.keyId,
+            amount: centsToBaseUnits(args.amountCents, world.priceNow),
+            writer: world.writer,
+            articleId: world.article,
           })
         }
-        return world.server.submit(args)
+      if (name === 'tabs:submitTip')
+        return async (args: unknown) => {
+          world.calls.submit += 1
+          world.vouchers.push(JSON.stringify(args))
+          if (world.expiredSubmits > 0) {
+            world.expiredSubmits -= 1
+            throw Object.assign(new Error('TAB_PREPARE_EXPIRED'), {
+              data: { code: 'TAB_PREPARE_EXPIRED', message: 'Expired.' },
+            })
+          }
+          return world.server.submit(args)
+        }
+      return async () => {
+        throw new Error(`not used here: ${name}`)
       }
-    return async () => {
-      throw new Error(`not used here: ${name}`)
-    }
-  },
-}))
+    },
+  })
+)
 
 const line: TipTarget = {
   kind: 'passage',

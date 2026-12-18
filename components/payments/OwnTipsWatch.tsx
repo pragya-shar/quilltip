@@ -1,9 +1,9 @@
 'use client'
 
 import { useEffect } from 'react'
-import { useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { paymentsStore } from '@/lib/payments/store'
 import { ownTipsViewOf } from '@/lib/payments/views'
 
@@ -23,9 +23,10 @@ export function OwnTipsWatch({
   enabled: boolean
   live: boolean
 }) {
-  const read = useQuery(
+  const read = useSteadyQuery(
     api.activity.mineOnArticle,
-    enabled ? { articleId } : 'skip'
+    enabled ? { articleId } : 'skip',
+    { lasting: 'throw' }
   )
   useEffect(() => {
     if (read === undefined || !live) return
