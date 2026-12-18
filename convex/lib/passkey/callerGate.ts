@@ -47,9 +47,15 @@ export const CALLER_WINDOW_MS = 60 * 60_000
  * is told so: before the sheet `PASSKEY_BUSY_NETWORK` (no passkey made);
  * after it, for answers begun together, `PASSKEY_NETWORK_FULL` (a passkey
  * was saved that cannot sign in).
+ *
+ * Many readers share one address (a mobile carrier, an office, a campus),
+ * so these leave room for them. A day's 30 stay below the practice grant
+ * fee budget at its default (50 grants a day). The practice day budgets,
+ * not these caps, are the ceiling on new readers' first gifts per day.
+ * Reviewed again before mainnet.
  */
-export const ACCOUNTS_PER_CALLER_HOUR = 3
-export const ACCOUNTS_PER_CALLER_DAY = 10
+export const ACCOUNTS_PER_CALLER_HOUR = 20
+export const ACCOUNTS_PER_CALLER_DAY = 30
 export const CALLER_DAY_MS = 24 * 60 * 60_000
 
 const enc = new TextEncoder()

@@ -434,7 +434,7 @@ describe('beginRegistration on a hosted deployment', () => {
     t.run(async (ctx) => (await ctx.db.query('users').collect()).length)
 
   it(`makes ${ACCOUNTS_PER_CALLER_HOUR} accounts per caller per hour, then refuses before the sheet`, async () => {
-    expect(ACCOUNTS_PER_CALLER_HOUR).toBe(3)
+    expect(ACCOUNTS_PER_CALLER_HOUR).toBe(20)
     hosted()
     const t = newTest()
     for (let i = 0; i < ACCOUNTS_PER_CALLER_HOUR; i++) {
@@ -459,14 +459,21 @@ describe('beginRegistration on a hosted deployment', () => {
   it('counts an account when it is made: answers begun together stop at the count', async () => {
     hosted()
     const t = newTest()
+    // The caller made all but two of its hour's accounts already.
+    const caller = await callerKey(SECRET, '203.0.113.7')
+    await t.run((ctx) =>
+      ctx.db.insert('rateLimits', {
+        key: `passkey-accounts-caller:hour:${caller}`,
+        windowStart: Date.now(),
+        count: ACCOUNTS_PER_CALLER_HOUR - 2,
+      })
+    )
     const sends = []
-    for (let i = 0; i < ACCOUNTS_PER_CALLER_HOUR + 1; i++) {
-      sends.push(await register(t, '203.0.113.7'))
-    }
+    for (let i = 0; i < 3; i++) sends.push(await register(t, '203.0.113.7'))
     for (const send of sends.slice(0, -1)) expect(await code(send())).toBeNull()
     // After the sheet: a passkey was saved, so its own code and words.
     expect(await code(sends.at(-1)!())).toBe('PASSKEY_NETWORK_FULL')
-    expect(await users(t)).toBe(ACCOUNTS_PER_CALLER_HOUR)
+    expect(await users(t)).toBe(2)
     // The refused account counted nothing against the caps for everyone.
     const all = await t.run((ctx) =>
       ctx.db
@@ -474,11 +481,11 @@ describe('beginRegistration on a hosted deployment', () => {
         .withIndex('by_key', (q) => q.eq('key', 'passkey-accounts:hour'))
         .unique()
     )
-    expect(all?.count).toBe(ACCOUNTS_PER_CALLER_HOUR)
+    expect(all?.count).toBe(2)
   })
 
   it(`allows ${ACCOUNTS_PER_CALLER_DAY} accounts per caller per day`, async () => {
-    expect(ACCOUNTS_PER_CALLER_DAY).toBe(10)
+    expect(ACCOUNTS_PER_CALLER_DAY).toBe(30)
     expect(CALLER_DAY_MS).toBe(24 * 60 * 60_000)
     hosted()
     const t = newTest()
