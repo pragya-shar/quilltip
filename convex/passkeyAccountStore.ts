@@ -266,7 +266,7 @@ export const giveBackInline = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.rowId)
     const a = held(row, args.contractId, 1)
-    if (!a || a.waitingUntil !== undefined || a.givenBack) return false
+    if (!a || a.waitingUntil !== undefined) return false
     // Only while the claim's own check has not run: once it ran, it may
     // have scheduled a run that takes this attempt over, and a second run
     // claiming the attempt given back could sign beside it. Read and

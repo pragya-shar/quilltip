@@ -51,6 +51,8 @@ const net = vi.hoisted(() => ({
   waits: [] as number[],
   /** Called once a claim of the deploy succeeds. */
   onClaim: null as null | (() => void),
+  /** How long a takeover run starts after its check (a cold start, ms). */
+  takeoverCold: 0,
 }))
 
 vi.mock('../../convex/passkeyAccountStore', async (o) => {
@@ -60,6 +62,17 @@ vi.mock('../../convex/passkeyAccountStore', async (o) => {
     const got = await claim(ctx, args)
     if (got) net.onClaim?.()
     return got
+  }
+  return { ...m }
+})
+
+vi.mock('../../convex/passkeyDeploy', async (o) => {
+  const m = (await o()) as Record<string, Loose>
+  const deploy = m.deploy._handler
+  m.deploy._handler = async (ctx: unknown, args: Loose) => {
+    if (args.takeover !== undefined && net.takeoverCold)
+      await new Promise((r) => setTimeout(r, net.takeoverCold))
+    return deploy(ctx, args)
   }
   return { ...m }
 })
@@ -351,6 +364,7 @@ async function world(saltByte = 9) {
     appliedAt: new Map(),
     waits: [],
     onClaim: null,
+    takeoverCold: 0,
     token: c(22),
     simFeeDeploy: 80_000,
   })
@@ -1231,6 +1245,8 @@ describe(
       net.fate = (step) => ({
         delay: step === 'instance' || step.endsWith('deploy') ? 800 : 30,
       })
+      // The takeover the check schedules starts 1 s later (a cold start).
+      net.takeoverCold = 1_000
       // The ask's claim; its run is stopped but lives on past its check.
       await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
         rowId: w.rowId,
@@ -1238,17 +1254,21 @@ describe(
         inline: true,
       })
       await run(120_200, 100)
-      // The check ran and scheduled its takeover; the run now ends,
-      // stopped and unsigned.
-      expect(
-        await w.t.mutation(internal.passkeyAccountStore.giveBackInline, {
-          rowId: w.rowId,
-          contractId: w.contractId,
-        })
-      ).toBe(false)
+      // The check ran and scheduled its takeover, which has not claimed
+      // yet; the run now ends, stopped and unsigned.
+      expect(await w.account()).toMatchObject({
+        stage: 'deploying',
+        attempts: 1,
+      })
+      const given = await w.t.mutation(
+        internal.passkeyAccountStore.giveBackInline,
+        { rowId: w.rowId, contractId: w.contractId }
+      )
       await run(120_000, 250)
+      // One run signed and sent: the takeover's.
       expect(net.deploySends).toHaveLength(1)
       expect(await w.calls()).toHaveLength(1)
+      expect(given).toBe(false)
       expect(net.contracts.size).toBe(1)
       expect((await w.account()).stage).toBe('deployed')
     })
