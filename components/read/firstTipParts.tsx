@@ -156,9 +156,9 @@ function warmDue(): boolean {
  * this page within WARM_AGAIN_MS; nothing with the browser saving data or
  * on a slow connection.
  *
- * When one process answered both calls, there was none, or one: two more
- * calls go out, once. That process is up by now and takes one of them, so
- * the other starts a second. Never from a press (`press`), or once one was
+ * One process may answer both calls, when none was up and both waited for
+ * the same one to start. Then two more calls go out, once: that process
+ * takes one of them, so the other starts a second. Never from a press (`press`), or once one was
  * made: its own deploy and gift ask are on their way, and need two
  * processes at once themselves.
  */
@@ -205,11 +205,12 @@ function nearPress(): boolean {
 /**
  * A signed-out reader sees the bar with no line chosen. Once the page has
  * loaded and the browser is idle, the first tip's code loads: files only,
- * nothing asked of the server. That includes the bridge as this bar loads it
- * (`loadBridge`): the sheet's own load of it is another file. Once the reader has scrolled a screen down,
- * with the page in sight, the live services join this tab and the offer's
- * plain reads go out (`warmFirstTip`): no challenge and no rate budget, so a
- * press on the bar waits only for its challenge. Nothing with the browser
+ * nothing asked of the server. The bridge is loaded the way the bar draws it
+ * (`loadBridge`), since the sheet's load of it can be another file. Once the
+ * reader has scrolled a screen down, with the page in sight, the live
+ * services join this tab and the offer's plain reads go out
+ * (`warmFirstTip`): no challenge and no rate budget, so a press on the bar
+ * waits only for its challenge. Nothing with the browser
  * saving data or on a slow connection. Returns the end of it.
  */
 export function warmWhenIdle(
