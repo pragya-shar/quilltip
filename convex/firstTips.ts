@@ -714,8 +714,8 @@ export const acceptOne = internalAction({
  * (`acceptOne`). While a held hold lives, the next check is scheduled
  * `CHECK_STEP_MS` later; the first one after its life ends the chain. With
  * the run `hold` set at the end of its life, one hold makes at most
- * `HOLD_LIFE_MS / CHECK_STEP_MS + 2` checks. An unsigned hold schedules
- * nothing more. Nothing is done while the switch is off.
+ * `HOLD_LIFE_MS / CHECK_STEP_MS + 2` checks. An unsigned hold is checked
+ * only at the end of its life. Nothing is done while the switch is off.
  */
 export const check = internalMutation({
   args: { holdId: v.id('firstTipHolds') },
@@ -730,7 +730,6 @@ export const check = internalMutation({
       await failRow(ctx, row, 'HOLD_EXPIRED', now)
       return 'ended'
     }
-    if (row.status === 'unsigned') return 'ended'
     if (await giftLanded(ctx, row)) {
       await ctx.scheduler.runAfter(0, internal.firstTips.acceptOne, {
         holdId: row._id,
