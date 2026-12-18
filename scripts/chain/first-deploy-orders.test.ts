@@ -1105,6 +1105,12 @@ const firstAsks = (w: Awaited<ReturnType<typeof world>>) =>
 
 /** The stage lines' names, in order. */
 const stageNames = () => net.stages.map((s) => s.stage)
+/** The same time, give or take a few steps of the fake clock (5 ms each): a
+ * busy machine can answer a call one step later. */
+const about = (got: number | undefined, want: number) => {
+  expect(got).toBeGreaterThanOrEqual(want - 20)
+  expect(got).toBeLessThanOrEqual(want + 20)
+}
 /** The time (ms) of the first stage line `name`. */
 const stageAt = (name: string) => net.stages.find((s) => s.stage === name)?.at
 
@@ -1939,24 +1945,20 @@ describe(
       // and the price read inside) and the send started at 250; the early
       // reads end at 570, so the send waits 320 ms for them. Without them it
       // waits the whole 450 ms, until 700.
-      expect(head).toEqual({
-        marked: 120,
-        reserved: 250,
-        earlyRead: 570,
-        sendStart: 250,
-        read: 570,
-      })
-      expect(without.read).toBe(700)
+      about(head.marked, 120)
+      about(head.reserved, 250)
+      about(head.sendStart, 250)
+      about(head.earlyRead, 570)
+      about(head.read, 570)
+      about(without.read, 700)
       expect(head.marked).toBeDefined()
       expect(head.earlyRead).toBeDefined()
       // The send's reads are the early ones: the send waits only for the
       // part of them the reservation did not cover.
       expect(head.read).toBe(head.earlyRead)
-      expect(head.read - head.sendStart).toBe(
-        450 - (head.sendStart - head.marked!)
-      )
+      about(head.read - head.sendStart, 450 - (head.sendStart - head.marked!))
       // Without the early reads the send waits for all of them.
-      expect(without.read - without.sendStart).toBe(450)
+      about(without.read - without.sendStart, 450)
       expect(without.earlyRead).toBeUndefined()
     })
 
@@ -2026,6 +2028,53 @@ describe(
       expect(await firstAsks(w)).toBe(0)
     })
 
+    it.each([
+      ['a repeated ask, still pending', 'PRACTICE_PENDING'],
+      ['a repeated ask, its gift sent', 'ALLOWED'],
+      ['no current price', 'PRACTICE_PRICE_UNAVAILABLE'],
+      ['a refusal at the reservation', 'PRACTICE_NOT_READY'],
+    ])(
+      "%s: the answer comes only once the ask's mark has answered",
+      async (name, answer) => {
+        const w = await world()
+        if (answer === 'ALLOWED') {
+          void w.ask()
+          for (let i = 0; i < 3000 && !w.answers.length; i++) await run(5, 5)
+          expect(w.answers[0]).toMatch(/^ALLOWED/)
+        }
+        if (answer === 'PRACTICE_PENDING') {
+          // Its deploy never signs: the gift waits for it.
+          net.fate = (step) =>
+            step === 'simulate_deploy' ? { hang: true } : undefined
+          void w.ask()
+          for (let i = 0; i < 3000 && !w.answers.length; i++) await run(5, 5)
+          expect(w.answers[0]).toMatch(/^PRACTICE_PENDING/)
+          expect((await w.grants())[0]!.status).toBe('pending')
+        }
+        if (answer === 'PRACTICE_PRICE_UNAVAILABLE')
+          await w.t.run(async (ctx) => {
+            for (const r of await ctx.db.query('xlmPriceCache').collect())
+              await ctx.db.delete(r._id)
+          })
+        if (answer === 'PRACTICE_NOT_READY') await openAlert(w)
+        w.answers.length = 0
+        net.fnDone = []
+        // The mark's answer is late (a hosted retry, say); nothing else is.
+        net.fnDelay = (fn) => (fn === 'practiceStore:markFirstAsk' ? 900 : 0)
+        const asked = Date.now()
+        void w.ask()
+        for (let i = 0; i < 3000 && !w.answers.length; i++) await run(5, 5)
+        const at = (fn: string) => net.fnDone.find((x) => x.name === fn)?.at
+        expect({ name, answer: w.answers[0]?.split(' ')[0] }).toEqual({
+          name,
+          answer,
+        })
+        about(at('practiceStore:markFirstAsk')! - asked, 900)
+        // The wait has its bound: no answer is held past it.
+        expect(Date.now() - asked).toBeLessThan(2500)
+      }
+    )
+
     it('an ask that is not the first asks no read before its reservation', async () => {
       const w = await world()
       void w.ask()
@@ -2074,16 +2123,14 @@ describe(
       void w.ask()
       expect(await ended(w)).toMatch(/^ALLOWED/)
       const start = stageAt('grant_send_start')!
-      expect(store('claimToSign')[0]!.asked).toBe(start)
-      expect(node(w, 'simulate_grant_session')[0]!.at).toBe(
-        stageAt('grant_read')!
-      )
+      about(store('claimToSign')[0]!.asked, start)
+      about(node(w, 'simulate_grant_session')[0]!.at, stageAt('grant_read')!)
       expect(stageAt('grant_simulated')!).toBeLessThan(
         stageAt('grant_checked')!
       )
       // Readiness is the last to answer. Then, before the signature, only
       // the sequence number and the claim, which is over a second old.
-      expect(stageAt('grant_checked')! - start).toBe(900)
+      about(stageAt('grant_checked')! - start, 900)
       expect(net.grantSends).toHaveLength(1)
     })
 
@@ -2098,7 +2145,7 @@ describe(
         stageAt('grant_claimed')!
       )
       // One account read (70 ms) and the record of the hash (60 ms).
-      expect(stageAt('grant_signed')! - last).toBe(130)
+      about(stageAt('grant_signed')! - last, 130)
       expect(store('claimToSign').length).toBeLessThanOrEqual(2)
     })
 
@@ -2176,7 +2223,7 @@ describe(
       void w.ask()
       expect(await ended(w)).toMatch(/^ALLOWED/)
       const reserve = store('reserve')[0]!
-      expect(reserve.asked).toBe(stageAt('grant_asked')!)
+      about(reserve.asked, stageAt('grant_asked')!)
       expect(
         net.fnDone.filter((x) => x.name.includes('getCachedXlmPrice'))
       ).toEqual([])

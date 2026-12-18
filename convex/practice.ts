@@ -873,7 +873,8 @@ function firstTrue(waits: ((stop: AbortSignal) => Promise<boolean>)[]): {
 const STOPPED_WAIT_MS = 2_000
 
 /**
- * Waits, up to STOPPED_WAIT_MS, for calls this action stopped to end: a
+ * Waits, up to STOPPED_WAIT_MS, for calls this action stopped, or no longer
+ * needs, to end: a
  * call an action leaves running when it returns may or may not complete.
  */
 async function endStopped(calls: Promise<unknown>[]): Promise<void> {
@@ -2261,8 +2262,10 @@ export const grantFirst = action({
     const [userId, sessionId] = caller
     noteStage('grant_key_checked')
     noteStage('grant_asked')
-    // Calls the grant stopped: waited for last, after the tip's prepare.
-    const stopped: Promise<unknown>[] = []
+    // Waited for last, after the tip's prepare, whatever the answer: the
+    // mark, which a refusal or a replay can be ready before, and the calls
+    // the grant stopped.
+    const stopped: Promise<unknown>[] = mark ? [mark.catch(() => {})] : []
     try {
       const granted = await grant(
         ctx,
