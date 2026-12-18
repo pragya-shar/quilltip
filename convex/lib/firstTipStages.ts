@@ -14,6 +14,9 @@ export type FirstTipStage =
   | 'deploy_given_back'
   | `deploy_${SendStage}`
   | 'deploy_recorded'
+  | 'grant_entered'
+  | 'grant_user_known'
+  | 'grant_key_checked'
   | 'grant_asked'
   | 'grant_reserved'
   | 'grant_send_start'

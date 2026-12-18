@@ -53,10 +53,26 @@ const net = vi.hoisted(() => ({
   onClaim: null as null | (() => void),
   /** How long a takeover run starts after its check (a cold start, ms). */
   takeoverCold: 0,
+  /** How many node calls had been asked when each reservation answered. */
+  reservedAt: [] as number[],
+  /** Called as each reservation answers. */
+  onReserved: null as null | (() => void),
   /** A scheduled deploy run the platform loses before its claim. */
   lose: null as null | ((args: { firstOnly?: boolean }) => boolean),
   lost: 0,
 }))
+
+vi.mock('../../convex/practiceStore', async (o) => {
+  const m = (await o()) as Record<string, Loose>
+  const reserve = m.reserve._handler
+  m.reserve._handler = async (ctx: unknown, args: unknown) => {
+    const got = await reserve(ctx, args)
+    net.reservedAt.push(net.calls.length)
+    net.onReserved?.()
+    return got
+  }
+  return { ...m }
+})
 
 vi.mock('../../convex/passkeyAccountStore', async (o) => {
   const m = (await o()) as Record<string, Loose>
@@ -372,6 +388,8 @@ async function world(saltByte = 9) {
     waits: [],
     onClaim: null,
     takeoverCold: 0,
+    reservedAt: [],
+    onReserved: null,
     lose: null,
     lost: 0,
     token: c(22),
@@ -1029,6 +1047,18 @@ const deployCost = async (w: Awaited<ReturnType<typeof world>>) => ({
   ).length,
 })
 
+/** The gift's node calls (the treasury's reads and the latest ledger). */
+const giftReads = (w: Awaited<ReturnType<typeof world>>) =>
+  net.calls
+    .filter((c) => c.src === w.treasury.publicKey() || c.step === 'latest')
+    .map((c) => c.step)
+    .sort()
+/** How many asks were marked as their account's first. */
+const firstAsks = (w: Awaited<ReturnType<typeof world>>) =>
+  w.t.run(
+    async (ctx) => (await ctx.db.query('practiceFirstAsks').collect()).length
+  )
+
 /** The stage lines' names, in order. */
 const stageNames = () => net.stages.map((s) => s.stage)
 /** The time (ms) of the first stage line `name`. */
@@ -1064,13 +1094,18 @@ describe(
       expect(stageNames()).toContain('deploy_start')
       expect(stageNames()).not.toContain('grant_reserved')
       expect(stageNames()).not.toContain('deploy_signed')
-      // The gift read nothing; the deploy read at most its four reads.
+      // The gift read only its three reads, asked beside the reservation as
+      // the account's first ask; the deploy read at most its four reads.
       const reads = net.calls.map((c) => c.step)
-      expect(net.calls.filter((c) => c.src === w.treasury.publicKey())).toEqual(
-        []
-      )
-      expect(reads).not.toContain('latest')
-      expect(reads.length).toBeLessThanOrEqual(4)
+      expect(
+        net.calls
+          .filter(
+            (c) => c.src === w.treasury.publicKey() || c.step === 'latest'
+          )
+          .map((c) => c.step)
+          .sort()
+      ).toEqual(['account', 'entry', 'latest'])
+      expect(reads.length).toBeLessThanOrEqual(7)
       // Nothing signed or paid by the stopped attempt: it is given back, and
       // the scheduled run takes the first attempt at once (its simulation
       // still takes 1 s), with no retry delay.
@@ -1296,6 +1331,10 @@ describe(
         expect(cost.claims).toBeLessThanOrEqual(2)
         expect(cost.runs).toBeLessThanOrEqual(3)
         expect(cost.nodeCalls).toBeLessThanOrEqual(8)
+        // The gift's reads: the first ask's three, beside its reservation,
+        // and none for any other ask (base: none at all).
+        expect(giftReads(w)).toEqual(['account', 'entry', 'latest'])
+        expect(await firstAsks(w)).toBe(1)
         expect(net.deploySends).toHaveLength(1)
         expect(await w.account()).toMatchObject({
           stage: 'deployed',
@@ -1649,6 +1688,186 @@ describe(
       reads = 0
       expect(await wait(reader)).toEqual({ waited: false })
       expect(reads).toBe(0)
+    })
+  }
+)
+
+describe(
+  "the gift's reads beside the reservation, for a new account's first ask only",
+  { timeout: 120_000 },
+  () => {
+    const mark = (w: Awaited<ReturnType<typeof world>>) =>
+      w.as.mutation(internal.practiceStore.markFirstAsk, {
+        passphrase: PASS,
+        now: Date.now(),
+      })
+
+    it('the mark: once per account, for its passkey session, whoever runs the deploy', async () => {
+      const w = await world()
+      // Signed out: never marked.
+      expect(
+        await w.t.mutation(internal.practiceStore.markFirstAsk, {
+          passphrase: PASS,
+          now: Date.now(),
+        })
+      ).toBe('no')
+      // The scheduled run took the deploy: the mark does not look at it.
+      const held = await w.account()
+      await w.t.run((ctx) =>
+        ctx.db.patch(w.rowId, {
+          account: { ...held, stage: 'deploying', attempts: 1 },
+        } as never)
+      )
+      const marks = await Promise.all([mark(w), mark(w), mark(w)])
+      expect(marks.filter((m) => m === 'first')).toHaveLength(1)
+      expect(await mark(w)).toBe('no')
+      expect(await firstAsks(w)).toBe(1)
+    })
+
+    it('the mark: not for an account made over ten minutes ago, a session its passkey did not make, or one whose first grant was asked', async () => {
+      const w = await world()
+      const fresh = () =>
+        w.t.run(async (ctx) => {
+          for (const r of await ctx.db.query('practiceFirstAsks').collect())
+            await ctx.db.delete(r._id)
+        })
+      // A session older than the passkey's last use.
+      await w.t.run((ctx) =>
+        ctx.db.patch(w.rowId, { lastUsedAt: Date.now() + 1000 } as never)
+      )
+      expect(await mark(w)).toBe('no')
+      await w.t.run(async (ctx) => {
+        const made = (await ctx.db.get(w.sessionId))!._creationTime
+        await ctx.db.patch(w.rowId, { lastUsedAt: made } as never)
+      })
+      expect(await mark(w)).toBe('first')
+      // A first grant asked before (the mark itself cleared).
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      await fresh()
+      expect(await mark(w)).toBe('no')
+      // Made over ten minutes ago, with no grant.
+      await w.t.run(async (ctx) => {
+        for (const g of await ctx.db.query('practiceGrants').collect())
+          await ctx.db.delete(g._id)
+      })
+      expect(await mark(w)).toBe('first')
+      await fresh()
+      await run(10 * 60_000 + 1000, 60_000)
+      expect(await mark(w)).toBe('no')
+    })
+
+    it('the first ask reads the treasury before its reservation answers, also when the scheduled run took the deploy, and the send reads none of it again', async () => {
+      const w = await world()
+      w.scheduled()
+      for (let i = 0; i < 100 && !stageNames().includes('deploy_start'); i++)
+        await run(5, 5)
+      expect(stageNames()).toContain('deploy_start')
+      const before = net.calls.length
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      // The deploy was the scheduled run's: the ask claimed nothing.
+      expect(net.stages.filter((x) => x.stage === 'deploy_start')).toHaveLength(
+        1
+      )
+      const asked = net.calls.slice(before, net.reservedAt[0])
+      const treasury = w.treasury.publicKey()
+      expect(
+        asked
+          .filter((c) => c.src === treasury)
+          .map((c) => c.step)
+          .sort()
+      ).toEqual(['account', 'entry'])
+      expect(asked.map((c) => c.step)).toContain('latest')
+      // The entry and the ledger are read once; the account again only
+      // right before signing (`beforeSign`), as without the early reads.
+      const gift = giftReads(w)
+      expect(gift.filter((x) => x === 'entry')).toHaveLength(1)
+      expect(gift.filter((x) => x === 'latest')).toHaveLength(1)
+      expect(gift.filter((x) => x === 'account')).toHaveLength(2)
+      expect(await firstAsks(w)).toBe(1)
+    })
+
+    it('a first ask whose account was deployed before its reservation signs with the sequence number read after it', async () => {
+      const w = await world()
+      w.scheduled()
+      for (let i = 0; i < 400 && (await w.account()).stage !== 'deployed'; i++)
+        await run(50, 50)
+      expect((await w.account()).stage).toBe('deployed')
+      // Another treasury transaction lands while the reservation answers:
+      // the early read's sequence number is old by then.
+      const treasury = w.treasury.publicKey()
+      net.onReserved = () =>
+        void net.seq.set(
+          treasury,
+          (net.seq.get(treasury) ?? BigInt(1)) + BigInt(1)
+        )
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      expect(net.grantSends.map((x) => x.answer)).toEqual(['PENDING'])
+      // Its entry and ledger came from the early reads; its account twice.
+      const gift = giftReads(w)
+      expect(gift.filter((x) => x === 'entry')).toHaveLength(1)
+      expect(gift.filter((x) => x === 'account')).toHaveLength(2)
+      expect(await firstAsks(w)).toBe(1)
+    })
+
+    it('an early read that failed is asked again at the send, once', async () => {
+      const w = await world()
+      let failed = false
+      net.fate = (step, src) => {
+        if (!failed && step === 'entry' && src === w.treasury.publicKey()) {
+          failed = true
+          return { throws: true }
+        }
+        return undefined
+      }
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      expect(giftReads(w).filter((x) => x === 'entry')).toHaveLength(2)
+      expect(net.grantSends).toHaveLength(1)
+    })
+
+    it('an ask refused for its key, or asked signed out, takes no mark and reads nothing', async () => {
+      const w = await world()
+      await expect(
+        w.as.action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          extractable: true,
+        })
+      ).rejects.toMatchObject({ data: { code: 'TAB_KEY_UNPROTECTED' } })
+      await expect(
+        w.t.action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          extractable: false,
+        })
+      ).rejects.toMatchObject({ data: { code: 'NOT_SIGNED_IN' } })
+      await run(2000, 50)
+      expect(await firstAsks(w)).toBe(0)
+      expect(giftReads(w)).toEqual([])
+      // The account's first ask is still to come.
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      expect(await firstAsks(w)).toBe(1)
+    })
+
+    it('an ask that is not the first asks no read before its reservation', async () => {
+      const w = await world()
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      // The same browser asks again: the same grant, and no gift read.
+      const reads = giftReads(w).length
+      void w.ask()
+      for (let i = 0; i < 1500 && w.answers.length < 2; i++) await run(5, 5)
+      expect(w.answers[1]).toMatch(/^ALLOWED/)
+      expect(giftReads(w)).toHaveLength(reads)
+      expect(await firstAsks(w)).toBe(1)
     })
   }
 )
