@@ -214,6 +214,16 @@ crons.interval(
   {}
 )
 
+// Held first tips (convex/firstTips.ts sweep): fails holds whose life
+// ended, and accepts held ones whose gift is sent and indexed, so a first
+// tip arrives when its page is gone. Reads nothing more while none is held.
+crons.interval(
+  'sweep held first tips',
+  { seconds: 30 },
+  internal.firstTips.sweep,
+  {}
+)
+
 // Tip counts: public figures are a daily copy of the running ones
 // (convex/counts.ts), so nothing public moves at the moment a tip is made.
 crons.daily(

@@ -39,7 +39,13 @@ import { syncPaidPart, syncReceiptMoney, type PaidPart } from './balanceFigures'
 import { syncTipCountsForReceipt } from '../counts/sync'
 import { readChainEnv, requireChainV2Enabled, type ChainEnv } from './env'
 import { BPS_DENOMINATOR, FEE_BPS } from './fees'
-import { highlightIdHex, isHexOfLength, newClientRefHex } from './ids'
+import {
+  CLIENT_REF_BYTES,
+  highlightIdHex,
+  isHexOfLength,
+  newClientRefHex,
+} from './ids'
+import { liveHoldOf } from './firstTipHold'
 import {
   canonicalPassage,
   highlightSource,
@@ -526,6 +532,63 @@ export type TipCheck = {
 }
 
 /**
+ * The rules of acceptance that read the article and its writer only, for
+ * the reader `reader`: the article registered in this epoch, no self-tip,
+ * no splits, the writer's payout address verified. `checkTabTip` runs them;
+ * a held first tip runs them before its account exists (`firstTips.hold`).
+ */
+export async function checkTipArticle(
+  ctx: QueryCtx,
+  chain: Pick<ChainEnv, 'chainEpoch' | 'passphrase'>,
+  articleId: Id<'articles'>,
+  reader: { userId: Id<'users'>; address: string }
+): Promise<{
+  article: Doc<'articles'>
+  chainArticle: Doc<'chainArticles'>
+  author: Doc<'users'>
+  writerAddress: string
+}> {
+  const article = await ctx.db.get(articleId)
+  if (!article) tabError('TAB_ARTICLE_UNKNOWN', 'Article not found.')
+  const chainArticle = (
+    await ctx.db
+      .query('chainArticles')
+      .withIndex('by_article', (q) => q.eq('articleId', articleId))
+      .take(20)
+  ).find((row) => row.chainEpoch === chain.chainEpoch)
+  if (!chainArticle || chainArticle.status !== 'REGISTERED') {
+    tabError(
+      'TAB_ARTICLE_NOT_REGISTERED',
+      'Tips are not enabled for this article.'
+    )
+  }
+  const writerAddress = chainArticle.authorAddress
+  if (article.authorId === reader.userId || writerAddress === reader.address) {
+    tabError('TAB_SELF_TIP', 'You cannot tip your own article.')
+  }
+  if (
+    chainArticle.splits.length > 1 ||
+    chainArticle.splits.some((s) => s.recipient !== writerAddress)
+  ) {
+    tabError(
+      'TAB_ARTICLE_HAS_SPLITS',
+      'This article pays several recipients. Use a direct tip instead.'
+    )
+  }
+  const author = await ctx.db.get(article.authorId)
+  if (
+    !author ||
+    verifiedStellarAddress(author, chain.passphrase) !== writerAddress
+  ) {
+    tabError(
+      'TAB_WRITER_UNVERIFIED',
+      "The writer's payout address is not verified."
+    )
+  }
+  return { article, chainArticle, author, writerAddress }
+}
+
+/**
  * Every acceptance rule except the signature. Prepare and submit both call
  * it; submit calls it again inside the accepting mutation.
  */
@@ -599,43 +662,11 @@ export async function checkTabTip(
     )
   }
 
-  const article = await ctx.db.get(args.articleId)
-  if (!article) tabError('TAB_ARTICLE_UNKNOWN', 'Article not found.')
-  const chainArticle = (
-    await ctx.db
-      .query('chainArticles')
-      .withIndex('by_article', (q) => q.eq('articleId', args.articleId))
-      .take(20)
-  ).find((row) => row.chainEpoch === chain.chainEpoch)
-  if (!chainArticle || chainArticle.status !== 'REGISTERED') {
-    tabError(
-      'TAB_ARTICLE_NOT_REGISTERED',
-      'Tips are not enabled for this article.'
-    )
-  }
-  const writerAddress = chainArticle.authorAddress
-  if (article.authorId === user._id || writerAddress === readerAddress) {
-    tabError('TAB_SELF_TIP', 'You cannot tip your own article.')
-  }
-  if (
-    chainArticle.splits.length > 1 ||
-    chainArticle.splits.some((s) => s.recipient !== writerAddress)
-  ) {
-    tabError(
-      'TAB_ARTICLE_HAS_SPLITS',
-      'This article pays several recipients. Use a direct tip instead.'
-    )
-  }
-  const author = await ctx.db.get(article.authorId)
-  if (
-    !author ||
-    verifiedStellarAddress(author, chain.passphrase) !== writerAddress
-  ) {
-    tabError(
-      'TAB_WRITER_UNVERIFIED',
-      "The writer's payout address is not verified."
-    )
-  }
+  const { article, chainArticle, author, writerAddress } =
+    await checkTipArticle(ctx, chain, args.articleId, {
+      userId: user._id,
+      address: readerAddress,
+    })
 
   const key = await tabKey(ctx, account._id, args.keyId)
   if (!key || !key.publicKey) {
@@ -768,7 +799,7 @@ export type PreparedTabTip = {
   existing: boolean
 }
 
-function validRequestId(requestId: string): boolean {
+export function validRequestId(requestId: string): boolean {
   return (
     requestId.length > 0 &&
     requestId.length <= 100 &&
@@ -975,6 +1006,45 @@ export async function tipRowByRequest(
     .first()
 }
 
+/** A held first tip's quote and reference (`prepareTabTip`'s `held`). */
+export type HeldQuote = {
+  holdId: Id<'firstTipHolds'>
+  clientRef: string
+  priceUsd: number
+  source: string
+  fetchedAt: number
+}
+
+/**
+ * The passage a tip names, in its canonical form, and its highlight key:
+ * the same for a prepare and for a held first tip's receipt.
+ */
+export async function tipPassage(
+  article: Doc<'articles'>,
+  highlight: HighlightInput
+): Promise<{
+  passage: ReturnType<typeof canonicalPassage>
+  highlightKey: string
+}> {
+  let passage: ReturnType<typeof canonicalPassage>
+  try {
+    passage = canonicalPassage(article, highlight, undefined, 'reader')
+  } catch (error) {
+    if (error instanceof ConvexError && error.data.code === 'HIGHLIGHT_INVALID')
+      tabError('INVALID_PREPARE', 'Invalid highlight.')
+    throw error
+  }
+  const highlightKey = await highlightIdHex(
+    highlightSource(
+      article.slug,
+      passage.startOffset,
+      passage.endOffset,
+      passage.highlightText
+    )
+  )
+  return { passage, highlightKey }
+}
+
 export async function prepareTabTip(
   ctx: MutationCtx,
   args: {
@@ -984,10 +1054,31 @@ export async function prepareTabTip(
     keyId: number
     amountCents: number
     highlight?: HighlightInput | null
+    /**
+     * Only a held first tip's acceptance (`firstTips.accept`): the hold it
+     * accepts, with the price and client reference the reader signed. The
+     * price must still be fresh; every other rule applies as for any tip.
+     */
+    held?: HeldQuote
     now: number
     env?: EnvLike
   }
 ): Promise<PreparedTabTip> {
+  // While the user's first tip is held, no other tip is prepared: one press,
+  // one tip, and the bar offers no second tip before it is sent.
+  const hold = await liveHoldOf(ctx, args.userId, args.now)
+  if (args.held) {
+    if (
+      !hold ||
+      hold._id !== args.held.holdId ||
+      hold.status !== 'held' ||
+      !isHexOfLength(args.held.clientRef, CLIENT_REF_BYTES)
+    ) {
+      tabError('TAB_HOLD_NOT_LIVE', 'The held tip can no longer be sent.')
+    }
+  } else if (hold) {
+    tabError('TAB_FIRST_TIP_HELD', 'Your first tip is still on its way.')
+  }
   if (!validRequestId(args.requestId)) {
     tabError(
       'INVALID_PREPARE',
@@ -1013,8 +1104,18 @@ export async function prepareTabTip(
     return prepareResponse(ctx, existing, true)
   }
 
-  const price = await ctx.db.query('xlmPriceCache').first()
-  if (!price || args.now - price.fetchedAt > TAB_PRICE_MAX_AGE_MS) {
+  const price = args.held
+    ? {
+        priceUsd: args.held.priceUsd,
+        source: args.held.source,
+        fetchedAt: args.held.fetchedAt,
+      }
+    : await ctx.db.query('xlmPriceCache').first()
+  if (
+    !price ||
+    args.now - price.fetchedAt > TAB_PRICE_MAX_AGE_MS ||
+    (args.held && !tabPriceIsFresh(price, args.now))
+  ) {
     tabError('TAB_PRICE_UNAVAILABLE', 'No current XLM price is available.')
   }
   const amount = centsToStroops(args.amountCents, price.priceUsd)
@@ -1029,7 +1130,7 @@ export async function prepareTabTip(
     env: args.env,
   })
 
-  const clientRef = newClientRefHex()
+  const clientRef = args.held?.clientRef ?? newClientRefHex()
   const tabPrepare = {
     tabAccountId: check.account._id,
     keyId: args.keyId,
@@ -1075,25 +1176,7 @@ export async function prepareTabTip(
   let rowId: Id<'tips'> | Id<'highlightTips'>
   const highlight = args.highlight
   if (highlight) {
-    let passage: ReturnType<typeof canonicalPassage>
-    try {
-      passage = canonicalPassage(check.article, highlight, undefined, 'reader')
-    } catch (error) {
-      if (
-        error instanceof ConvexError &&
-        error.data.code === 'HIGHLIGHT_INVALID'
-      )
-        tabError('INVALID_PREPARE', 'Invalid highlight.')
-      throw error
-    }
-    const highlightKey = await highlightIdHex(
-      highlightSource(
-        check.article.slug,
-        passage.startOffset,
-        passage.endOffset,
-        passage.highlightText
-      )
-    )
+    const { passage, highlightKey } = await tipPassage(check.article, highlight)
     rowId = await ctx.db.insert('highlightTips', {
       ...common,
       highlightId: highlightKey.slice(0, 28),
