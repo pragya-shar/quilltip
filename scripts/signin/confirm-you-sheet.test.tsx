@@ -2,7 +2,7 @@
 // The confirm sheet's body (components/signin/sheets/ConfirmYou.tsx), with
 // the backend's answers stood in: what it sends, when it counts as
 // confirmed, and what it says.
-import { act, createElement } from 'react'
+import { act, Component, createElement, Fragment, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getFunctionName } from 'convex/server'
@@ -46,6 +46,8 @@ vi.mock('@/shell/confirmYou', () => ({
 
 const { default: ConfirmYouBody } =
   await import('@/components/signin/sheets/ConfirmYou')
+const { useQuery } = await import('convex/react')
+const { api } = await import('@/convex/_generated/api')
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -68,11 +70,47 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  vi.restoreAllMocks()
 })
 
 function draw() {
   act(() =>
     root.render(createElement(ConfirmYouBody, { props: { call: 7 }, close }))
+  )
+}
+
+/** A plain reader of the same account read, as the navigation and the
+ * account menu are (hooks/convex/useUsers.ts): on the real client they
+ * share one subscription, so a failure reaches every reader at once. */
+let navigationDown = false
+function Navigation() {
+  useQuery(api.users.getCurrentUser, {})
+  return null
+}
+class NavigationBoundary extends Component<
+  { children: ReactNode },
+  { down: boolean }
+> {
+  override state = { down: false }
+  static getDerivedStateFromError() {
+    navigationDown = true
+    return { down: true }
+  }
+  override render() {
+    return this.state.down ? null : this.props.children
+  }
+}
+/** The sheet over a page whose navigation reads the account too. */
+function drawOnPage() {
+  act(() =>
+    root.render(
+      createElement(
+        Fragment,
+        null,
+        createElement(NavigationBoundary, null, createElement(Navigation)),
+        createElement(ConfirmYouBody, { props: { call: 7 }, close })
+      )
+    )
   )
 }
 const field = () =>
@@ -181,11 +219,14 @@ describe('the confirm sheet', () => {
     expect(form().getAttribute('aria-busy')).toBeNull()
   })
 
-  it('an account read that failed once keeps the sheet and the password typed in it', async () => {
-    draw()
+  it('an account read that failed once, for every reader of it: the navigation goes to its own boundary, as before, and the sheet keeps the email and the password typed in it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    navigationDown = false
+    drawOnPage()
     field().value = 'half of a passphra'
     backend.userFails = true
-    draw()
+    drawOnPage()
+    expect(navigationDown).toBe(true)
     backend.userFails = false
     expect(field().value).toBe('half of a passphra')
     expect(text()).toContain('Signed in as kim@example.test')
