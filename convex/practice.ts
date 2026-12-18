@@ -1575,8 +1575,7 @@ async function claimToSign(
  * This run's claim to sign the reservation, taken at once, beside the send's
  * checks and its simulation, and beside the wait for the account's deploy
  * (`deployBy`). After a wait the claim is taken again, so its own checks (the
- * alerts, the session) come after the wait. Either one's failure ends the
- * other.
+ * alerts, the session) come after the wait.
  *
  * `ready` is awaited once the send's checks have passed, right before the
  * signature: it throws when nothing may be signed here. `end` stops the wait
@@ -1599,7 +1598,6 @@ function holdToSign(
     askedAt = at
   }
   const claiming = take()
-  claiming.catch(() => endWait.abort())
   const waiting =
     o.deployBy === undefined
       ? undefined
