@@ -76,6 +76,7 @@ import {
 } from './lib/practiceDeployWait'
 import { noteStage, type FirstTipStage } from './lib/firstTipStages'
 import { deployAccount } from './passkeyDeploy'
+import type { AskBounds } from './sponsor'
 import { settlementOff } from './lib/chain/tabReadiness'
 import { acceptorPublicKeyHex } from './lib/chain/voucher'
 import {
@@ -783,6 +784,9 @@ async function grant(
  */
 type FirstDeploy = {
   stop: AbortController
+  /** The deploy's bounds: `signBy` moves to the gift's wait's end once the
+   * grant is reserved (`grantSteps`). */
+  ask: AskBounds
   /** The account's address, once the deploy is signed and recorded. */
   signed: Promise<string>
   run: Promise<unknown>
@@ -801,7 +805,10 @@ type FirstDeploy = {
  * sponsor).
  *
  * Bounded by this request: the short read bound, and nothing signed after
- * its own first wait (`signBy`) or once the ask's part ends. The ask ends it
+ * its own first wait (`signBy`, moved to the gift's wait's end once the
+ * grant is reserved) or once the ask's part ends. A first attempt stopped
+ * before it signed is given back to the scheduled run, which starts it at
+ * once (`passkeyAccountStore.giveBackInline`). The ask ends it
  * (`endFirstDeploy`) when its gift is sent, and at any refusal or failure
  * first: a deploy not signed yet is never signed, and one already sent gets
  * one last read of its transaction. If this action stops after the claim,
@@ -819,6 +826,13 @@ function startFirstDeploy(
   const stop = new AbortController()
   let onSigned: (contractId: string) => void = () => {}
   const signed = new Promise<string>((resolve) => (onSigned = resolve))
+  const ask: AskBounds = {
+    readTimeoutMs: ASK_RPC_TIMEOUT_MS,
+    sendTimeoutMs: CHECK_RPC_TIMEOUT_MS,
+    signBy,
+    stop: stop.signal,
+    onSigned: (contractId) => onSigned(contractId),
+  }
   const run = ctx
     .runQuery(internal.practiceStore.firstGrantDeployRow, {
       userId,
@@ -826,21 +840,9 @@ function startFirstDeploy(
       passphrase: readChainEnv().passphrase,
       now: Date.now(),
     })
-    .then((row) =>
-      row
-        ? deployAccount(ctx, row, {
-            ask: {
-              readTimeoutMs: ASK_RPC_TIMEOUT_MS,
-              sendTimeoutMs: CHECK_RPC_TIMEOUT_MS,
-              signBy,
-              stop: stop.signal,
-              onSigned,
-            },
-          })
-        : undefined
-    )
+    .then((row) => (row ? deployAccount(ctx, row, { ask }) : undefined))
     .catch((error) => report(ctx, error, false))
-  return { stop, signed, run }
+  return { stop, ask, signed, run }
 }
 
 /** Ends the ask's part of the first deploy, and waits for it to end. */
@@ -1044,6 +1046,10 @@ async function grantSteps(
     // come after this one, so the send goes on if this action stops; it
     // leaves a reservation signed meanwhile alone.
     const waitEnd = Date.now() + waitMs
+    // The deploy may be signed for as long as the gift waits for it.
+    if (first.deploy) {
+      first.deploy.ask.signBy = Math.max(first.deploy.ask.signBy, waitEnd)
+    }
     await ctx.scheduler.runAfter(
       waitMs + deployWaitStep(2),
       internal.practice.sendWhenDeployed,
@@ -1155,7 +1161,7 @@ const ACCOUNT_REFUSALS = {
 
 /** The account's deploy was not signed within the wait: nothing was signed
  * here either, and the reservation stays open for the next check. */
-class DeployNotSent extends Error {}
+export class DeployNotSent extends Error {}
 
 /** The reservation was signed or closed by another run meanwhile: that run
  * answers for it, and nothing was signed here. */
@@ -1199,7 +1205,7 @@ const DEPLOY_SEND_POLL_MS = 100
  * ends it (the claim beside it failed), or the refusal that closes the
  * reservation.
  */
-async function waitForDeploySend(
+export async function waitForDeploySend(
   ctx: ActionCtx,
   grantId: Id<'practiceGrants'>,
   deadline: number,
@@ -1207,9 +1213,11 @@ async function waitForDeploySend(
 ): Promise<boolean> {
   let seen = false
   let waited = false
-  const signedHere = o.signed?.then((contractId) => {
-    if (contractId === o.reader) seen = true
-  })
+  // Settles only for the reader's own deploy: a signal for another address
+  // wakes nothing, so the reads keep their pace.
+  const signedHere = o.signed?.then((contractId) =>
+    contractId === o.reader ? void (seen = true) : new Promise<void>(() => {})
+  )
   const stopped = new Promise<void>((resolve) =>
     o.stop.addEventListener('abort', () => resolve(), { once: true })
   )

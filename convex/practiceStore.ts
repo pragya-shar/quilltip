@@ -1389,7 +1389,9 @@ export const firstGrantDeployRow = internalQuery({
         r.account?.contractId === passkey.contractId &&
         r.account.network === args.passphrase &&
         r.account.stage === 'pending' &&
-        r.account.attempts === 0
+        r.account.attempts === 0 &&
+        // Given back once: the scheduled run and its retries own it.
+        !r.account.givenBack
     )
     return row?._id ?? null
   },
