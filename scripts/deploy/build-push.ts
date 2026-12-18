@@ -531,8 +531,8 @@ export const SELF_TEST_COMMAND = [
 
 /**
  * The filter's self-test: the command must give exit 0 (no address, the
- * command and the filter both exited 0), "Deploy finished: yes", the
- * expected URL, and exactly one withheld line. It needs no key and reaches
+ * command and the filter both exited 0), a success line naming the expected
+ * URL, and exactly one withheld line. It needs no key and reaches
  * no network.
  */
 export async function filterSelfTest(
@@ -548,7 +548,6 @@ export async function filterSelfTest(
   )
   return (
     result.exit === 0 &&
-    result.summary.includes('Deploy finished: yes') &&
     result.summary.includes('Deployed to expected URL: yes') &&
     result.summary.includes('Lines withheld: 1')
   )

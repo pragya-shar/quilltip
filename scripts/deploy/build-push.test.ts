@@ -576,7 +576,13 @@ describe('the filtered push with a stand-in CLI', () => {
         `printf '%s\\n' "$*" > '${dir}/args.txt'`,
         `printf '%s|%s|%s\\n' "\${CONVEX_DEPLOY_KEY:+key}" "\$QUILLTIP_SITE_BACKEND_DEPLOY" "\${CONVEX_DEPLOYMENT:-none}" > '${dir}/env.txt'`,
         `cat '${dir}/output.txt'`,
-        ...(sleep ? [`sleep ${sleep}`, `touch '${dir}/woke.txt'`] : []),
+        ...(sleep
+          ? [
+              `touch '${dir}/started.txt'`,
+              `sleep ${sleep}`,
+              `touch '${dir}/woke.txt'`,
+            ]
+          : []),
         `exit ${exit}`,
         '',
       ].join('\n'),
@@ -641,6 +647,25 @@ describe('the filtered push with a stand-in CLI', () => {
       )
     ).toBe(false)
     expect(await filterSelfTest(env, ROOT, say(done))).toBe(false)
+    // An address on a marker line, and a failed command, with all else right.
+    expect(
+      await filterSelfTest(
+        env,
+        ROOT,
+        say(
+          'Bundling',
+          done,
+          'Error GDXQ3LKJ4ZL6Y7BZ7ZQ5V4YB3XRQW2M6P6YH7K3JQ2NQ6LZ2QW3R4T5A'
+        )
+      )
+    ).toBe(false)
+    expect(
+      await filterSelfTest(env, ROOT, [
+        'bash',
+        '-c',
+        `printf '%s\\n' 'Bundling' '${done}'; exit 3`,
+      ])
+    ).toBe(false)
   })
 
   it('reports a push that finished', async () => {
@@ -672,7 +697,8 @@ describe('the filtered push with a stand-in CLI', () => {
 
   it('keeps a matching CONVEX_DEPLOYMENT out of the CLI environment', async () => {
     const { outcome, dir } = await run(
-      `✔ Deployed Convex functions to https://${SITE}.convex.cloud`,
+      // Trailing white space after the URL still matches.
+      `✔ Deployed Convex functions to https://${SITE}.convex.cloud \t `,
       0,
       { env: { CONVEX_DEPLOYMENT: `dev:${SITE} # team: t` } }
     )
@@ -693,15 +719,26 @@ describe('the filtered push with a stand-in CLI', () => {
     )
     refused(outcome.lines, 'PUSHED_ELSEWHERE')
     expect(outcome.lines.join('\n')).not.toContain(OTHER)
+    // One success line for the site and one for another deployment.
+    const both = await run(
+      [
+        `✔ Deployed Convex functions to https://${SITE}.convex.cloud`,
+        `✔ Deployed Convex functions to https://${OTHER}.convex.cloud`,
+      ].join('\n'),
+      0
+    )
+    refused(both.outcome.lines, 'PUSHED_ELSEWHERE')
   })
 
   it('stops a push at the time limit and kills the whole command', async () => {
     const { outcome, dir } = await run('Bundling', 0, {
-      sleep: 2,
-      timeoutMs: 300,
+      sleep: 3,
+      timeoutMs: 1500,
     })
     expect(outcome.exit).toBe(1)
     refused(outcome.lines, 'PUSH_TIMEOUT')
+    // The CLI had started; past its sleep it would have written woke.txt.
+    expect(fs.existsSync(path.join(dir, 'started.txt'))).toBe(true)
     await new Promise((resolve) => setTimeout(resolve, 2500))
     expect(fs.existsSync(path.join(dir, 'woke.txt'))).toBe(false)
   })
