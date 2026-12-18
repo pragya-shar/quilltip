@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 /**
  * The real PaymentsShell and PaymentsEngine over a stand-in Convex client
- * and signer (as balance-binding.test.ts). A payments query throws while a
- * tip is in flight; the boundary catches it and the shell mounts the engine
+ * and signer (as balance-binding.test.ts). A payments query fails while a
+ * tip is in flight. Failed once: the engine asks for it again and stays.
+ * Failed every time: the boundary catches it and the shell mounts the engine
  * again, for the same pair: one job per tip, and the control still says
  * "Sending".
  */
@@ -100,20 +101,22 @@ const answers = vi.hoisted(() => {
   }
 })
 
-vi.mock('convex/react', () => ({
-  useConvexAuth: () => answers.auth,
-  useQuery: (fn: unknown, args: unknown) => {
-    if (args === 'skip') return undefined
-    const name = getFunctionName(fn as never)
-    if (fake.throwAccepted && name === 'balance:acceptedRequests')
-      throw new Error('a server error on one payments query')
-    return answers.of(name, fake.pair)
-  },
-  usePaginatedQuery: () => answers.page,
-  useMutation: () => async () => {
-    throw new Error('the stand-in signer never calls the server')
-  },
-}))
+vi.mock('convex/react', async () =>
+  (await import('../write/query-answers')).withSteadyReads({
+    useConvexAuth: () => answers.auth,
+    useQuery: (fn: unknown, args: unknown) => {
+      if (args === 'skip') return undefined
+      const name = getFunctionName(fn as never)
+      if (fake.throwAccepted && name === 'balance:acceptedRequests')
+        throw new Error('a server error on one payments query')
+      return answers.of(name, fake.pair)
+    },
+    usePaginatedQuery: () => answers.page,
+    useMutation: () => async () => {
+      throw new Error('the stand-in signer never calls the server')
+    },
+  })
+)
 vi.mock('next/navigation', () => ({ usePathname: () => '/pocket' }))
 vi.mock('@/lib/payments/live/signer', () => ({
   createSigner: (readerAddress: string) => ({
@@ -138,34 +141,62 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   window.localStorage.clear()
+  fake.sends = []
+  fake.throwAccepted = false
 })
 
+/** The engine up, with one tip on its way. */
+async function tipInFlight() {
+  writeToken(A)
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await act(async () => root!.render(h(PaymentsShell)))
+  paymentsStore.register('control', { target, meta })
+  await vi.waitFor(
+    () => expect(paymentsStore.get().tips.control?.ready).toBe(true),
+    { timeout: 4000 }
+  )
+  await act(async () => paymentsStore.get().tips.control!.tip())
+  await vi.waitFor(() => expect(fake.sends).toHaveLength(1))
+}
+const pass = (ms: number) =>
+  act(async () => {
+    await new Promise((r) => setTimeout(r, ms))
+  })
+
 describe('an engine mounted again while a tip is in flight', () => {
-  it('runs one job per tip and keeps the control’s phase', async () => {
-    writeToken(A)
-    root = createRoot(document.body.appendChild(document.createElement('div')))
-    await act(async () => root!.render(h(PaymentsShell)))
-    paymentsStore.register('control', { target, meta })
-    await vi.waitFor(
-      () => expect(paymentsStore.get().tips.control?.ready).toBe(true),
-      { timeout: 4000 }
-    )
-    await act(async () => paymentsStore.get().tips.control!.tip())
-    await vi.waitFor(() => expect(fake.sends).toHaveLength(1))
-    // One payments query throws: the boundary catches it.
+  it('after one failed read and after a lasting one: one job per tip, and the control keeps its phase', async () => {
+    await tipInFlight()
+    // One payments query fails once: it is asked again, nothing reads
+    // unavailable, and the tip goes on.
+    const seen = new Set<string>()
+    const off = paymentsStore.subscribe(() => {
+      seen.add(paymentsStore.get().engine)
+    })
     fake.throwAccepted = true
     await act(async () => root!.render(h(PaymentsShell)))
+    fake.throwAccepted = false
+    await pass(1500)
+    off()
+    expect(seen).not.toContain('failed')
+    expect(paymentsStore.get().engine).toBe('ready')
+    expect(paymentsStore.get().tips.control?.state.phase).toBe('sending')
+    expect(fake.sends).toHaveLength(1)
+    // One payments query fails every time it is asked: the boundary
+    // catches it.
+    fake.throwAccepted = true
+    await act(async () => root!.render(h(PaymentsShell)))
+    for (let i = 0; i < 12 && paymentsStore.get().engine !== 'failed'; i++)
+      await pass(500)
+    expect(paymentsStore.get().engine).toBe('failed')
     fake.throwAccepted = false
     // The shell mounts the engine again after FIRST_RETRY_MS (5 s).
     await vi.waitFor(
       () => expect(paymentsStore.get().tips.control?.ready).toBe(true),
       { timeout: 9000, interval: 100 }
     )
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 1500))
-    })
+    await pass(1500)
     const after = paymentsStore.get().tips.control?.state.phase
     expect(after).toBe('sending')
     expect(fake.sends).toHaveLength(1)
-  }, 20000)
+  }, 25000)
 })

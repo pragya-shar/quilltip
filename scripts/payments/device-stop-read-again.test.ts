@@ -109,41 +109,43 @@ const answers = vi.hoisted(() => {
   }
 })
 
-vi.mock('convex/react', () => ({
-  useConvexAuth: () => answers.auth,
-  useQuery: (fn: unknown, args: unknown) =>
-    args === 'skip'
-      ? undefined
-      : answers.of(getFunctionName(fn as never), fake.user, fake.recent),
-  usePaginatedQuery: () => answers.page,
-  useMutation: (fn: unknown) => {
-    const name = getFunctionName(fn as never)
-    if (name !== 'tabs:checkTipRequests')
-      return async () => {
-        throw new Error('the stand-in signer never calls the server')
+vi.mock('convex/react', async () =>
+  (await import('../write/query-answers')).withSteadyReads({
+    useConvexAuth: () => answers.auth,
+    useQuery: (fn: unknown, args: unknown) =>
+      args === 'skip'
+        ? undefined
+        : answers.of(getFunctionName(fn as never), fake.user, fake.recent),
+    usePaginatedQuery: () => answers.page,
+    useMutation: (fn: unknown) => {
+      const name = getFunctionName(fn as never)
+      if (name !== 'tabs:checkTipRequests')
+        return async () => {
+          throw new Error('the stand-in signer never calls the server')
+        }
+      return async ({
+        requestIds,
+        prepareIds = [],
+      }: {
+        requestIds: string[]
+        prepareIds?: string[]
+      }) => {
+        fake.checks.push([
+          ...requestIds,
+          ...prepareIds.map((p) => `prepare:${p}`),
+        ])
+        fake.askedAt.push(Date.now())
+        return [...requestIds, ...prepareIds.map((p) => `prepare:${p}`)].map(
+          (requestId): RequestAnswer =>
+            (fake.answers.get(requestId) as RequestAnswer | undefined) ?? {
+              requestId,
+              state: 'none',
+            }
+        )
       }
-    return async ({
-      requestIds,
-      prepareIds = [],
-    }: {
-      requestIds: string[]
-      prepareIds?: string[]
-    }) => {
-      fake.checks.push([
-        ...requestIds,
-        ...prepareIds.map((p) => `prepare:${p}`),
-      ])
-      fake.askedAt.push(Date.now())
-      return [...requestIds, ...prepareIds.map((p) => `prepare:${p}`)].map(
-        (requestId): RequestAnswer =>
-          (fake.answers.get(requestId) as RequestAnswer | undefined) ?? {
-            requestId,
-            state: 'none',
-          }
-      )
-    }
-  },
-}))
+    },
+  })
+)
 
 vi.mock('@/lib/payments/live/signer', () => ({
   createSigner: (readerAddress: string) => ({

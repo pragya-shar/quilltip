@@ -4,6 +4,7 @@ import { useConvex, useConvexAuth, useMutation, useQuery } from 'convex/react'
 import type { GatedConvexClient } from '@/components/providers/AuthSessionProvider'
 import { storedAccount } from '@/lib/auth/accountMove'
 import { api } from '@/lib/convex/api'
+import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { formatTokenAmount } from '@/lib/payments/money'
 import { liveSource } from './liveSource'
 import type { PocketSource } from './source'
@@ -27,7 +28,9 @@ function useLiveWithdrawal(earnings: EarningsView) {
   const client = useConvex() as GatedConvexClient
   const { isAuthenticated } = useConvexAuth()
   const enabled = isAuthenticated && !client.retired
-  const identity = useQuery(api.earnings.mine, enabled ? {} : 'skip')
+  const identity = useSteadyQuery(api.earnings.mine, enabled ? {} : 'skip', {
+    lasting: 'throw',
+  })
   const mutate = useMutation(api.tabWithdraw.request)
 
   function useStatus(jobId: WithdrawalJob | null | undefined) {
