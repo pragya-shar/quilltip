@@ -25,6 +25,10 @@ export const FIRST_TIP_LOAD_LIMIT_MS = 10_000
 
 const IDLE: FirstTipState = { phase: 'idle' }
 
+/** The keys that press the bar: their repeats, while a press waits, are
+ * that press held. */
+const PRESS_KEYS = new Set(['Enter', ' '])
+
 /** This bar's press and its passkey: 'waiting' while the press waits for
  * its challenge; true while the passkey is asked for; 'made' until the
  * hand-off says the tip is opening; what to say, for the line it was made
@@ -205,12 +209,13 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
   // sent for a page no longer shown.
   useEffect(() => () => code?.stopWait(ready), [])
   // While the press waits for its challenge, Escape ends the wait with
-  // nothing sent, and a held key's repeats stay that one press.
+  // nothing sent, and a held Enter or Space repeats that one press. Other
+  // held keys (an arrow that scrolls) say nothing of a press.
   useEffect(() => {
     if (asking !== 'waiting') return
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape') code?.stopWait()
-      else if (event.repeat) code?.heldKey()
+      else if (event.repeat && PRESS_KEYS.has(event.key)) code?.heldKey()
     }
     document.addEventListener('keydown', key, true)
     return () => document.removeEventListener('keydown', key, true)
