@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  */
 
 vi.stubEnv('NEXT_PUBLIC_FIRST_TIP', 'passkey')
+vi.mock('@/components/read/firstTipNote.css', () => ({}))
 
 const loads = vi.hoisted(() => ({ bar: 0, parts: 0, opened: 0 }))
 const PARTS = '@/components/read/firstTipParts'
@@ -62,7 +63,7 @@ beforeEach(() => {
   vi.doMock(BAR, barModule)
 })
 afterEach(() => {
-  act(() => root.unmount())
+  act(() => root?.unmount())
   vi.doUnmock(PARTS)
   vi.doUnmock(BAR)
   vi.useRealTimers()
@@ -166,5 +167,50 @@ describe("the kit's loading of the first tip's code", () => {
       signedIn: { bar: 0, parts: 0 },
       signedOut: { bar: 1, parts: 1 },
     })
+  })
+})
+
+describe("the live services' bridge, ahead of a press", () => {
+  const BRIDGE = '@/components/newcomer/live/LiveBridge'
+  /** The bar with no line chosen, its page loaded, then idle. */
+  const idleAfterLoad = async () => {
+    const asked = { bridge: 0, code: 0, offer: 0 }
+    vi.doMock(BRIDGE, () => {
+      asked.bridge += 1
+      return { default: () => null }
+    })
+    const { warmWhenIdle } = await import('@/components/read/firstTipParts')
+    const end = warmWhenIdle(
+      {
+        preloadFirstTip: () => void (asked.code += 1),
+        warmFirstTip: () => void (asked.offer += 1),
+      },
+      () => {}
+    )
+    const before = { ...asked }
+    await vi.advanceTimersByTimeAsync(2500)
+    await vi.dynamicImportSettled()
+    end()
+    return { before, after: asked }
+  }
+  const NOTHING = { bridge: 0, code: 0, offer: 0 }
+  afterEach(() => {
+    vi.doUnmock(BRIDGE)
+    vi.unstubAllGlobals()
+  })
+
+  it('its code loads once the page is idle, and the offer is still not asked', async () => {
+    expect(await idleAfterLoad()).toEqual({
+      before: NOTHING,
+      after: { bridge: 1, code: 1, offer: 0 },
+    })
+  })
+
+  it('with the browser saving data: not before a press', async () => {
+    vi.stubGlobal(
+      'navigator',
+      Object.create(navigator, { connection: { value: { saveData: true } } })
+    )
+    expect(await idleAfterLoad()).toEqual({ before: NOTHING, after: NOTHING })
   })
 })

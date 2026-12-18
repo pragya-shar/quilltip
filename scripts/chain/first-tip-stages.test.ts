@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { convexTest } from 'convex-test'
 import { STAGE_LOG_CODE, noteStage } from '../../convex/lib/firstTipStages'
-import { freshProcess } from '../../convex/lib/nodeProcess'
+import { freshProcess, processMark } from '../../convex/lib/nodeProcess'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 
@@ -14,7 +14,12 @@ const modules = import.meta.glob('../../convex/**/*.ts')
 afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
-  delete (globalThis as { __firstTipCalls?: number }).__firstTipCalls
+  const scope = globalThis as {
+    __firstTipCalls?: number
+    __firstTipProcess?: string
+  }
+  delete scope.__firstTipCalls
+  delete scope.__firstTipProcess
 })
 
 function lines(run: () => void): unknown[] {
@@ -72,17 +77,19 @@ describe("a call is its process's first", () => {
 })
 
 describe('the warm-up', () => {
-  it('takes no arguments, writes nothing, logs nothing and answers null after its hold', async () => {
+  it('takes no arguments, writes nothing, logs nothing and answers its process after its hold', async () => {
     const t = convexTest(schema, modules)
     const log = vi.spyOn(console, 'log')
     const warn = vi.spyOn(console, 'warn')
     // The first call also loads the modules, which takes time of its own:
     // the hold is timed on a second call.
-    expect(await t.action(api.practice.warm, {})).toBeNull()
+    const first = await t.action(api.practice.warm, {})
+    expect(first).toEqual({ process: expect.stringMatching(/^[0-9a-f]{8}$/) })
     delete (globalThis as { __firstTipCalls?: number }).__firstTipCalls
     const timers = vi.spyOn(globalThis, 'setTimeout')
     const start = Date.now()
-    expect(await t.action(api.practice.warm, {})).toBeNull()
+    // The same process: the same mark.
+    expect(await t.action(api.practice.warm, {})).toEqual(first)
     expect(Date.now() - start).toBeGreaterThanOrEqual(38)
     // Short: the gift ask and the deploy wait for the same places.
     expect(timers.mock.calls.map(([, ms]) => ms ?? 0)).toContain(40)
@@ -106,5 +113,8 @@ describe('the warm-up', () => {
     expect(rows).toBe(0)
     // It counts as its process's call: a gift ask after it is not fresh.
     expect((globalThis as { __firstTipCalls?: number }).__firstTipCalls).toBe(1)
+    // Another process: another mark.
+    delete (globalThis as { __firstTipProcess?: string }).__firstTipProcess
+    expect(processMark()).not.toBe(first.process)
   })
 })

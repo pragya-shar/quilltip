@@ -83,7 +83,7 @@ import {
   deploySendWaitMs,
 } from './lib/practiceDeployWait'
 import { noteStage, type FirstTipStage } from './lib/firstTipStages'
-import { freshProcess } from './lib/nodeProcess'
+import { freshProcess, processMark } from './lib/nodeProcess'
 import { deployAccount } from './passkeyDeploy'
 import type { AskBounds } from './sponsor'
 import { settlementOff } from './lib/chain/tabReadiness'
@@ -2217,14 +2217,17 @@ const WARM_HOLD_MS = 40
  * once on a sign that a signed-out reader is about to tip, so the gift ask
  * and the account's deploy can each find one started. It is in this module,
  * beside `grantFirst` (which imports the deploy's code), so it runs from the
- * same code as both. No arguments, no read, no log line, nothing returned.
+ * same code as both. No arguments, no read, no log line. It answers its
+ * process's mark: while no process exists, both calls can wait for the same
+ * starting one and run in it one after the other. The page then sees one
+ * mark twice, and asks for two once more.
  */
 export const warm = action({
   args: {},
-  handler: async (): Promise<null> => {
+  handler: async (): Promise<{ process: string }> => {
     freshProcess()
     await new Promise((resolve) => setTimeout(resolve, WARM_HOLD_MS))
-    return null
+    return { process: processMark() }
   },
 })
 

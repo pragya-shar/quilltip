@@ -36,10 +36,8 @@ import { convexHttp } from '@/components/newcomer/live/passkeyHttp'
 /** The live services' hand-over from React, kept while a first tip is
  * under way on this bar: the sheet that mounted it closed at the passkey,
  * and the grant is signed in with the session's token after that. */
-const LiveBridge = dynamic(
-  () => import('@/components/newcomer/live/LiveBridge'),
-  { ssr: false }
-)
+const loadBridge = () => import('@/components/newcomer/live/LiveBridge')
+const LiveBridge = dynamic(loadBridge, { ssr: false })
 
 /** A line's place in the article, the same for the store's copy of it. */
 const placeOf = (line: { startOffset: number; endOffset: number }) =>
@@ -140,6 +138,9 @@ export const WARM_AGAIN_MS = 3 * 60_000
 
 let warmedAt: number | null = null
 
+/** First-tip presses on this page so far. */
+let presses = 0
+
 /** Whether a warm-up would go out now. It measures nothing, so a sign asks
  * this before it looks at the page. */
 function warmDue(): boolean {
@@ -154,16 +155,34 @@ function warmDue(): boolean {
  * spends no challenge and no rate budget, and reads nothing. Not again on
  * this page within WARM_AGAIN_MS; nothing with the browser saving data or
  * on a slow connection.
+ *
+ * When one process answered both calls, there was none, or one: two more
+ * calls go out, once. That process is up by now and takes one of them, so
+ * the other starts a second. Never from a press (`press`), or once one was
+ * made: its own deploy and gift ask are on their way, and need two
+ * processes at once themselves.
  */
-export function warmServer(fetchImpl: typeof fetch = fetch): void {
+export function warmServer(press = false): void {
+  if (press) presses += 1
   const url = process.env.NEXT_PUBLIC_CONVEX_URL
   if (!url || !warmDue()) return
   warmedAt = Date.now()
-  for (let i = 0; i < 2; i++)
-    convexHttp(url, 'action', api.practice.warm, {}, null, fetchImpl).catch(
-      () => {}
-    )
+  const call = () => convexHttp(url, 'action', api.practice.warm, {}, null)
+  const two = () => Promise.all([call(), call()])
+  const before = presses
+  two()
+    .then(([one, other]) => {
+      const mark = markOf(one)
+      if (!press && presses === before && mark && mark === markOf(other))
+        return two()
+    })
+    .catch(() => {})
 }
+
+/** The process that answered a warm-up; undefined from a server that does
+ * not say. */
+const markOf = (answer: unknown) =>
+  (answer as { process?: string } | null)?.process
 
 /** The tip bar, where a pointer or the focus is a sign of a press. */
 const BAR = '.qt-read__dock'
@@ -186,7 +205,8 @@ function nearPress(): boolean {
 /**
  * A signed-out reader sees the bar with no line chosen. Once the page has
  * loaded and the browser is idle, the first tip's code loads: files only,
- * nothing asked of the server. Once the reader has scrolled a screen down,
+ * nothing asked of the server. That includes the bridge as this bar loads it
+ * (`loadBridge`): the sheet's own load of it is another file. Once the reader has scrolled a screen down,
  * with the page in sight, the live services join this tab and the offer's
  * plain reads go out (`warmFirstTip`): no challenge and no rate budget, so a
  * press on the bar waits only for its challenge. Nothing with the browser
@@ -246,6 +266,7 @@ export function warmWhenIdle(
     const go = () => {
       if (ended) return
       bar.preloadFirstTip()
+      loadBridge().catch(() => {})
       watch(true)
       join()
       signs(true)
@@ -315,7 +336,7 @@ export function pressReady(
   if (asked.unasked) return false
   const { tip, toSignIn } = prepareReadSignIn(asked)
   if (!tip) return false
-  warmServer()
+  warmServer(true)
   // A double tap, or a held Enter: the same press. No sheet comes over the
   // passkey, unless nobody answers it (`Flow.pressNow`).
   if (underWay) {
@@ -424,7 +445,7 @@ export function openPress(
   signedIn: Parameters<FirstTipBar['open']>[5]
 ): boolean {
   pressedOn(passage)
-  if (!signedIn) warmServer()
+  if (!signedIn) warmServer(true)
   // `pair`: taken, whatever the step answers (`pressHere`), and started only
   // for the reader at the tap: another one signed in by then starts nothing,
   // and the bar says nothing was sent.

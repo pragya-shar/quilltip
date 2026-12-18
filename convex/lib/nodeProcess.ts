@@ -19,3 +19,14 @@ export function freshProcess(): boolean {
       : Infinity
   return calls === 0 && uptime < PROCESS_NEW_S
 }
+
+/**
+ * This server process's own mark: a random value, made once and kept on its
+ * global scope. Two answers with one mark came from one process. It says
+ * nothing else, and no log line holds it.
+ */
+export function processMark(): string {
+  const scope = globalThis as { __firstTipProcess?: string }
+  scope.__firstTipProcess ??= crypto.randomUUID().slice(0, 8)
+  return scope.__firstTipProcess
+}
