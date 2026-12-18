@@ -650,6 +650,50 @@ describe('sendAsSource', () => {
     ])
   })
 
+  it("the caller's checks run beside the simulation, and are waited for before the wait and the signature, with no second account read of their own", async () => {
+    const f = fake()
+    const order: string[] = []
+    const accounts = vi.spyOn(f.d.server, 'getAccount')
+    let pass = () => {}
+    const checks = new Promise<void>((r) => (pass = r)).then(
+      () => void order.push('checked')
+    )
+    const done = send(f, {
+      signAfter: checks,
+      onSigned: async () => void order.push('record'),
+      onStage: (stage) => order.push(stage),
+    })
+    await vi.waitFor(() => expect(order).toContain('simulated'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(order).toEqual(['simulated'])
+    expect(f.sent).toEqual([])
+    pass()
+    await done
+    expect(order.slice(0, 4)).toEqual([
+      'simulated',
+      'checked',
+      'record',
+      'signed',
+    ])
+    expect(accounts).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks that refuse leave nothing signed, recorded or sent, and the wait is not asked', async () => {
+    const f = fake()
+    const signed = vi.spyOn(f.d.sponsor, 'sign')
+    const onSigned = vi.fn(async () => {})
+    const beforeSign = vi.fn(async () => {})
+    const signAfter = Promise.reject(new Error('refused'))
+    signAfter.catch(() => {})
+    await expect(send(f, { signAfter, onSigned, beforeSign })).rejects.toThrow(
+      'refused'
+    )
+    expect(beforeSign).not.toHaveBeenCalled()
+    expect(signed).not.toHaveBeenCalled()
+    expect(onSigned).not.toHaveBeenCalled()
+    expect(f.sent).toEqual([])
+  })
+
   it('a wait that ends in a refusal leaves nothing signed, recorded or sent', async () => {
     const f = fake()
     const signed = vi.spyOn(f.d.sponsor, 'sign')

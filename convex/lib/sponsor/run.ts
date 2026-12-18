@@ -158,14 +158,17 @@ export function sendsOn(reads: rpc.Server, sends: rpc.Server): SponsorServer {
  *   nothing was sent.
  * - `onFee` reports the fee charged once the result is known (success or
  *   failure).
- * - `beforeSign` runs once the call is simulated within its cap and before
- *   anything is signed. If it throws, nothing was signed or sent. It may wait,
+ * - `signAfter`: the caller's own checks, run beside the simulation. Awaited
+ *   once the call is simulated within its cap: if it rejects, nothing was
+ *   signed or sent.
+ * - `beforeSign` runs after both, and before anything is signed. If it throws, nothing was signed or sent. It may wait,
  *   so the source's sequence number is read again after it.
  * - `onStage` is told each step as it ends, for timing only.
  */
 export type SendStage = 'simulated' | 'signed' | 'submitted' | 'confirmed'
 export type SendHooks = {
   onStage?: (stage: SendStage) => void
+  signAfter?: Promise<unknown>
   beforeSign?: () => Promise<void>
   onSigned?: (
     hash: string,
@@ -337,6 +340,7 @@ async function signSendConfirm(
   }
   let prepared = assemble(tx)
   hooks.onStage?.('simulated')
+  await hooks.signAfter
   if (hooks.beforeSign) {
     await hooks.beforeSign()
     if (rebuild) prepared = assemble(await rebuild())
