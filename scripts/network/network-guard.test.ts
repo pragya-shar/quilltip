@@ -462,11 +462,19 @@ describe("control 2: a deploy to the site's backend", () => {
     expect(
       codes(
         buildPushGuardEnv(
-          { ...build, CONVEX_DEPLOYMENT: `dev:${ALLOWED}` },
+          { ...build, CONVEX_URL: `https://${ALLOWED}.convex.cloud` },
           key(SITE)
         )
       )
     ).toEqual(['SITE_DEPLOY_OTHER_TARGET'])
+    // The build checks CONVEX_DEPLOYMENT against the key itself and leaves
+    // it out of the guard's environment.
+    expect(
+      buildPushGuardEnv(
+        { ...build, CONVEX_DEPLOYMENT: `dev:${SITE}` },
+        key(SITE)
+      )
+    ).not.toHaveProperty('CONVEX_DEPLOYMENT')
   })
 })
 

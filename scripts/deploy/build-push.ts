@@ -4,6 +4,8 @@
  *   bun --no-env-file scripts/deploy/build-push.ts check   before next build
  *   bun --no-env-file scripts/deploy/build-push.ts push    after next build
  *
+ * and runs `next build` itself without CONVEX_DEPLOY_KEY.
+ *
  * It acts only in a Vercel Production build of `main`. Every other build
  * (previews, other branches, local) prints one skip line and passes.
  *
@@ -15,21 +17,27 @@
  * Before a push, both steps require: the key names the deployment of
  * NEXT_PUBLIC_CONVEX_URL, that deployment is the site's backend
  * (SITE_CONVEX_DEPLOYMENT, never a retired live backend), the network guard
- * passes for a deploy to it, and the build's commit is the current head of
- * `main` on GitHub, and the output filter passes a self-test in this build
- * image. The push step checks again just before it pushes, so a redeploy of
+ * passes for a deploy to it, any CONVEX_DEPLOYMENT names the same
+ * deployment, the build's commit is the current head of `main` on GitHub,
+ * and the output filter passes a self-test in this build image. The push step checks again just before it pushes, so a redeploy of
  * an older commit pushes nothing and fails.
  *
  * The push runs `convex deploy` through scripts/deploy/filtered.sh, so the
  * build log gets fixed labels and counts only: a failed schema push prints
  * whole rows, and the log is readable by every member of the Vercel team.
- * Success needs the CLI's own "Deployed Convex functions to" line and exit 0;
- * anything else fails the build, so Vercel does not promote the new site.
+ * Success needs the CLI's own "Deployed Convex functions to" line naming the
+ * site's backend URL, and exit 0; anything else fails the build, so Vercel
+ * does not promote the new site. Each failure has its own fixed label, and
+ * the label says whether the backend moved. The push has a time limit well
+ * under the build's.
+ *
+ * The check step also prints, in every build, whether the filter's tools
+ * are on PATH. That line never fails a build.
  *
  * This script prints fixed lines only. It never prints the key, an error
  * message from elsewhere, or the push's own output.
  */
-import { spawnSync } from 'child_process'
+import { spawn } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -61,6 +69,27 @@ export const SWITCH_REQUIRED = 'required'
 export const RETIRED_DEPLOYMENTS: readonly string[] =
   LIVE_CONVEX_DEPLOYMENTS.filter((name) => name !== SITE_CONVEX_DEPLOYMENT)
 
+/** The site backend's URL: the CLI's success line must name it. */
+export const SITE_URL = `https://${SITE_CONVEX_DEPLOYMENT}.convex.cloud`
+
+/** The push's time limit, well under the build's 45 minutes. */
+export const PUSH_TIMEOUT_MS = 20 * 60_000
+
+/** The tools filtered.sh runs. */
+export const FILTER_TOOLS = [
+  'bash',
+  'awk',
+  'cat',
+  'chmod',
+  'grep',
+  'mktemp',
+  'mv',
+  'rm',
+  'sed',
+  'sort',
+  'tr',
+] as const
+
 /** Arguments after the Convex CLI path. */
 export const DEPLOY_ARGS = [
   'deploy',
@@ -88,6 +117,7 @@ export const REFUSALS = {
     'The key or NEXT_PUBLIC_CONVEX_URL names a retired backend. It is refused for every push.',
   KEY_URL_MISMATCH: `${DEPLOY_KEY_ENV} names another deployment than NEXT_PUBLIC_CONVEX_URL.`,
   NOT_SITE_BACKEND: `NEXT_PUBLIC_CONVEX_URL is not the site's backend (${SITE_CONVEX_DEPLOYMENT}).`,
+  DEPLOYMENT_VAR_MISMATCH: `CONVEX_DEPLOYMENT names another deployment than ${DEPLOY_KEY_ENV}. Remove it from the Production environment or set it to ${SITE_CONVEX_DEPLOYMENT}.`,
   COMMIT_UNKNOWN: 'VERCEL_GIT_COMMIT_SHA is not a full commit id.',
   GUARD: 'The network guard refused the push.',
   MAIN_HEAD_UNREACHABLE: `The head of ${MAIN_BRANCH} could not be read from GitHub. Nothing was pushed; rebuild when GitHub answers.`,
@@ -96,6 +126,12 @@ export const REFUSALS = {
     'The output filter failed its self-test in this build image. Nothing was pushed.',
   PUSH_FAILED:
     'The backend push did not finish. The site is not promoted; the live backend keeps its last push.',
+  PUSH_PROMPTED:
+    'The Convex CLI stopped on a question a build cannot answer (for example a new index on a large table). It asks before it changes the backend, so the live backend keeps its last push. Stage the change by hand, then build again.',
+  PUSH_TIMEOUT: `The push passed its time limit (${PUSH_TIMEOUT_MS / 60_000} minutes) and was stopped. The site is not promoted. The backend may or may not have moved: read its deploy history in the Convex dashboard, then build this commit again.`,
+  PUSHED_ELSEWHERE: `The CLI reports a push to another deployment than ${SITE_URL}. The site is not promoted. Stop releases and check which deployment the key opens.`,
+  PUSHED_FILTER_STOPPED:
+    'The backend push finished, so the new backend is live, but the build then stopped: the old site still serves it. Build this commit again to promote its site; if it stops again, revert on main and merge.',
   INTERNAL: 'The build push stopped on an unexpected error.',
 } as const
 
@@ -110,6 +146,8 @@ export type PushResult = {
   exit: number
   /** The summary filtered.sh wrote: fixed labels and counts. */
   summary: string[]
+  /** True when the time limit stopped the command. */
+  timedOut?: boolean
 }
 
 export type Deps = {
@@ -117,9 +155,11 @@ export type Deps = {
   /** The head of `main`, or null when no source answers. */
   mainHead: () => Promise<string | null>
   /** True when filtered.sh reports a known success line in this image. */
-  filterReady: () => boolean
+  filterReady: () => Promise<boolean>
+  /** How many of FILTER_TOOLS are not on PATH. */
+  missingTools: () => number
   /** Runs the filtered push with the key in the CLI's environment. */
-  push: (env: Env) => PushResult
+  push: (env: Env) => Promise<PushResult>
 }
 
 export type Outcome = { exit: number; lines: string[] }
@@ -185,6 +225,13 @@ export function gate(env: Env): Gate {
   if (urlName !== SITE_CONVEX_DEPLOYMENT) {
     return { kind: 'refuse', line: refusalLine('NOT_SITE_BACKEND') }
   }
+  // An old CONVEX_DEPLOYMENT may sit in the environment. It must name the
+  // key's deployment; it is then left out of the guard's and the CLI's
+  // environment. Its value is never printed.
+  const deployment = trimmed(env.CONVEX_DEPLOYMENT)
+  if (deployment !== '' && deploymentVarName(deployment) !== urlName) {
+    return { kind: 'refuse', line: refusalLine('DEPLOYMENT_VAR_MISMATCH') }
+  }
 
   const commit = trimmed(env.VERCEL_GIT_COMMIT_SHA).toLowerCase()
   if (!COMMIT.test(commit)) {
@@ -203,36 +250,67 @@ export function gate(env: Env): Gate {
 }
 
 /**
+ * The deployment name in a CONVEX_DEPLOYMENT value: "type:name", or a bare
+ * name, cut at the first space or "#" (the CLI's .env.local adds a comment).
+ */
+export function deploymentVarName(value: string): string {
+  const ref = value.trim().split(/[\s#]/)[0] ?? ''
+  return (ref.split(':').pop() ?? '').toLowerCase()
+}
+
+/**
  * The environment the guard checks and the CLI runs with: the build's own
  * Convex values, the key, the testnet opt-in and the site deploy opt-in.
- * The guard refuses any other target set beside the key.
+ * The guard refuses any other target set beside the key. CONVEX_DEPLOYMENT
+ * is left out: the gate has checked that it names the key's deployment, and
+ * the CLI must take its target from the key alone.
  */
 export function guardEnv(env: Env, key: string): Env {
+  const { CONVEX_DEPLOYMENT: _checked, ...rest } = env
   return {
-    ...env,
+    ...rest,
     [DEPLOY_KEY_ENV]: key,
     [NETWORK_GUARD_OPT_IN_ENV]: NETWORK_GUARD_OPT_IN_VALUE,
     [SITE_DEPLOY_ENV]: SITE_CONVEX_DEPLOYMENT,
   }
 }
 
+/** The CLI's environment: the guard's, and the URL its success line must name. */
+export function pushEnv(env: Env, key: string): Env {
+  return { ...guardEnv(env, key), DF_DEPLOY_URL: SITE_URL }
+}
+
+export function toolsLine(missing: number): string {
+  return missing === 0
+    ? `${PREFIX} filter tools: present`
+    : `${PREFIX} filter tools: missing ${missing}`
+}
+
 export async function runBuildPush(step: Step, deps: Deps): Promise<Outcome> {
-  const lines: string[] = []
+  // In every build, before any decision: whether the filter could run here.
+  const lines: string[] =
+    step === 'check' ? [toolsLine(deps.missingTools())] : []
   const decided = gate(deps.env)
   if (decided.kind !== 'go') {
-    return { exit: decided.kind === 'skip' ? 0 : 1, lines: [decided.line] }
+    lines.push(decided.line)
+    return { exit: decided.kind === 'skip' ? 0 : 1, lines }
   }
   const short = decided.commit.slice(0, 12)
 
   const head = await deps.mainHead()
-  if (!head) return { exit: 1, lines: [refusalLine('MAIN_HEAD_UNREACHABLE')] }
+  if (!head) {
+    lines.push(refusalLine('MAIN_HEAD_UNREACHABLE'))
+    return { exit: 1, lines }
+  }
   if (head !== decided.commit) {
-    return { exit: 1, lines: [refusalLine('NOT_MAIN_HEAD')] }
+    lines.push(refusalLine('NOT_MAIN_HEAD'))
+    return { exit: 1, lines }
   }
   // The filter's tools (bash, awk, tr, grep, sed) must work here before the
   // CLI runs, or a push could finish with no summary to prove it.
-  if (!deps.filterReady()) {
-    return { exit: 1, lines: [refusalLine('FILTER_UNAVAILABLE')] }
+  if (!(await deps.filterReady())) {
+    lines.push(refusalLine('FILTER_UNAVAILABLE'))
+    return { exit: 1, lines }
   }
 
   if (step === 'check') {
@@ -243,18 +321,28 @@ export async function runBuildPush(step: Step, deps: Deps): Promise<Outcome> {
   }
 
   lines.push(`${PREFIX} pushing ${short} to ${SITE_CONVEX_DEPLOYMENT}.`)
-  const result = deps.push(guardEnv(deps.env, decided.key))
+  const result = await deps.push(pushEnv(deps.env, decided.key))
   for (const line of result.summary) lines.push(summaryLine(line))
-  const finished =
-    result.exit === 0 &&
-    result.summary.includes('Deploy finished: yes') &&
-    result.summary.includes('Command exit: 0')
-  if (!finished) {
-    lines.push(refusalLine('PUSH_FAILED', `(filter exit ${result.exit})`))
+  const label = pushFailure(result)
+  if (label) {
+    lines.push(refusalLine(label, `(filter exit ${result.exit})`))
     return { exit: 1, lines }
   }
   lines.push(`${PREFIX} pushed ${short} to ${SITE_CONVEX_DEPLOYMENT}.`)
   return { exit: 0, lines }
+}
+
+/** Why a push did not pass, or null when it finished cleanly on the site's backend. */
+export function pushFailure(result: PushResult): RefusalLabel | null {
+  const has = (line: string) => result.summary.includes(line)
+  if (result.timedOut) return 'PUSH_TIMEOUT'
+  if (has('CLI asked a question: yes')) return 'PUSH_PROMPTED'
+  if (!has('Deploy finished: yes')) return 'PUSH_FAILED'
+  if (!has('Deployed to expected URL: yes')) return 'PUSHED_ELSEWHERE'
+  if (result.exit !== 0 || !has('Command exit: 0')) {
+    return 'PUSHED_FILTER_STOPPED'
+  }
+  return null
 }
 
 /**
@@ -340,18 +428,21 @@ export async function readMainHead(
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 
 /**
- * Runs a command through filtered.sh from the checkout root. The command's
- * output goes only into the filter; this returns the summary.
+ * Runs a command through filtered.sh from the checkout root, in its own
+ * process group. The command's output goes only into the filter; this
+ * returns the summary. Past `timeoutMs` the whole group is killed: the
+ * summary is then empty and `timedOut` is true.
  */
-export function runFiltered(
+export async function runFiltered(
   env: Env,
   command: readonly string[],
-  root = ROOT
-): PushResult {
+  root = ROOT,
+  timeoutMs = PUSH_TIMEOUT_MS
+): Promise<PushResult> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-push-'))
   const summaryFile = path.join(dir, 'summary.txt')
   try {
-    const run = spawnSync(
+    const child = spawn(
       'bash',
       [
         path.join(root, 'scripts', 'deploy', 'filtered.sh'),
@@ -363,8 +454,29 @@ export function runFiltered(
         cwd: root,
         env: env as NodeJS.ProcessEnv,
         stdio: ['ignore', 'ignore', 'ignore'],
+        detached: true,
       }
     )
+    let timedOut = false
+    const exit = await new Promise<number>((resolve) => {
+      const timer = setTimeout(() => {
+        timedOut = true
+        try {
+          if (child.pid) process.kill(-child.pid, 'SIGKILL')
+        } catch {
+          // The group has already ended.
+        }
+      }, timeoutMs)
+      child.on('error', () => {
+        clearTimeout(timer)
+        resolve(1)
+      })
+      child.on('close', (code) => {
+        clearTimeout(timer)
+        resolve(code ?? 1)
+      })
+    })
+    if (timedOut) return { exit: exit === 0 ? 1 : exit, summary: [], timedOut }
     let summary: string[] = []
     try {
       summary = fs
@@ -374,7 +486,7 @@ export function runFiltered(
     } catch {
       summary = []
     }
-    return { exit: run.status ?? 1, summary }
+    return { exit, summary }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -384,32 +496,60 @@ export function runFiltered(
 export function filteredPush(
   env: Env,
   cli = path.join(ROOT, 'node_modules', '.bin', 'convex'),
-  root = ROOT
-): PushResult {
-  return runFiltered(env, [cli, ...DEPLOY_ARGS], root)
+  root = ROOT,
+  timeoutMs = PUSH_TIMEOUT_MS
+): Promise<PushResult> {
+  return runFiltered(env, [cli, ...DEPLOY_ARGS], root, timeoutMs)
 }
+
+/** How many of FILTER_TOOLS no PATH folder holds as an executable file. */
+export function missingTools(env: Env): number {
+  const dirs = (env.PATH ?? '').split(path.delimiter).filter(Boolean)
+  return FILTER_TOOLS.filter(
+    (tool) =>
+      !dirs.some((dir) => {
+        try {
+          const file = path.join(dir, tool)
+          fs.accessSync(file, fs.constants.X_OK)
+          return fs.statSync(file).isFile()
+        } catch {
+          return false
+        }
+      })
+  ).length
+}
+
+/** The URL the self-test's success line names. */
+export const SELF_TEST_URL = 'https://self-test.convex.cloud'
 
 /** Prints one line the filter withholds and the CLI's success line. */
 export const SELF_TEST_COMMAND = [
   'bash',
   '-c',
-  "printf '%s\\n' 'Bundling the self-test' 'Deployed Convex functions to https://self-test.convex.cloud'",
+  `printf '%s\\n' 'Bundling the self-test' 'Deployed Convex functions to ${SELF_TEST_URL}'`,
 ] as const
 
 /**
  * The filter's self-test: the command must give exit 0 (no address, the
- * command and the filter both exited 0), "Deploy finished: yes" and exactly
- * one withheld line. It needs no key and reaches no network.
+ * command and the filter both exited 0), "Deploy finished: yes", the
+ * expected URL, and exactly one withheld line. It needs no key and reaches
+ * no network.
  */
-export function filterSelfTest(
+export async function filterSelfTest(
   env: Env,
   root = ROOT,
   command: readonly string[] = SELF_TEST_COMMAND
-): boolean {
-  const result = runFiltered({ PATH: env.PATH, LC_ALL: 'C' }, command, root)
+): Promise<boolean> {
+  const result = await runFiltered(
+    { PATH: env.PATH, LC_ALL: 'C', DF_DEPLOY_URL: SELF_TEST_URL },
+    command,
+    root,
+    60_000
+  )
   return (
     result.exit === 0 &&
     result.summary.includes('Deploy finished: yes') &&
+    result.summary.includes('Deployed to expected URL: yes') &&
     result.summary.includes('Lines withheld: 1')
   )
 }
@@ -427,6 +567,7 @@ async function main(argv: string[]): Promise<void> {
       env: process.env,
       mainHead: () => readMainHead(),
       filterReady: () => filterSelfTest(process.env),
+      missingTools: () => missingTools(process.env),
       push: (env) => filteredPush(env),
     })
   } catch {

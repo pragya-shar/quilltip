@@ -13,15 +13,22 @@ import vercelConfig from '../../vercel.json'
 import {
   DEPLOY_ARGS,
   REFUSALS,
+  FILTER_TOOLS,
+  SELF_TEST_URL,
+  SITE_URL,
   SKIP_NOT_MAIN,
   SKIP_NO_KEY,
+  deploymentVarName,
   filterSelfTest,
   filteredPush,
   gate,
   mainHeadFromAdvertisement,
+  missingTools,
+  pushFailure,
   readMainHead,
   runBuildPush,
   summaryLine,
+  toolsLine,
   type Deps,
   type PushResult,
   type RefusalLabel,
@@ -37,6 +44,16 @@ const KEY = `dev:${SITE}|${SECRET}`
 const HEAD = 'c387c087729a1a2edb9824e7bc10dcbcf5350726'
 const OLDER = '9523a546e0000000000000000000000000000000'
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
+const TOOLS_PRESENT = 'build-push: filter tools: present'
+
+/** The summary of a push that finished cleanly on the site's backend. */
+const CLEAN = [
+  'Convex functions ready: yes',
+  'Deploy finished: yes',
+  'Deployed to expected URL: yes',
+  'CLI asked a question: no',
+  'Command exit: 0',
+]
 
 /** A Vercel Production build of main, with a key for the site's backend. */
 function production(extra: Record<string, string | undefined> = {}) {
@@ -57,7 +74,12 @@ type Calls = { head: number; push: Array<Record<string, string | undefined>> }
 
 function deps(
   env: Record<string, string | undefined>,
-  options: { head?: string | null; push?: PushResult; filter?: boolean } = {}
+  options: {
+    head?: string | null
+    push?: PushResult
+    filter?: boolean
+    missing?: number
+  } = {}
 ): Deps & { calls: Calls } {
   const calls: Calls = { head: 0, push: [] }
   return {
@@ -67,19 +89,11 @@ function deps(
       calls.head++
       return options.head === undefined ? HEAD : options.head
     },
-    filterReady: () => options.filter ?? true,
-    push: (pushEnv) => {
+    filterReady: async () => options.filter ?? true,
+    missingTools: () => options.missing ?? 0,
+    push: async (pushEnv) => {
       calls.push.push(pushEnv)
-      return (
-        options.push ?? {
-          exit: 0,
-          summary: [
-            'Convex functions ready: yes',
-            'Deploy finished: yes',
-            'Command exit: 0',
-          ],
-        }
-      )
+      return options.push ?? { exit: 0, summary: CLEAN }
     },
   }
 }
@@ -110,8 +124,47 @@ describe('which builds act', () => {
     for (const step of ['check', 'push'] as const) {
       const d = deps(env)
       const outcome = await runBuildPush(step, d)
-      expect(outcome).toEqual({ exit: 0, lines: [SKIP_NOT_MAIN] })
+      expect(outcome).toEqual({
+        exit: 0,
+        lines:
+          step === 'check' ? [TOOLS_PRESENT, SKIP_NOT_MAIN] : [SKIP_NOT_MAIN],
+      })
       expect(d.calls).toEqual({ head: 0, push: [] })
+    }
+  })
+
+  it('prints the filter tools line in every check, and never fails on it', async () => {
+    expect(toolsLine(0)).toBe(TOOLS_PRESENT)
+    expect(toolsLine(3)).toBe('build-push: filter tools: missing 3')
+    for (const env of [
+      { PATH: process.env.PATH },
+      production({ VERCEL_ENV: 'preview' }),
+      production({ CONVEX_DEPLOY_KEY: undefined }),
+    ]) {
+      const outcome = await runBuildPush('check', deps(env, { missing: 3 }))
+      expect(outcome.exit).toBe(0)
+      expect(outcome.lines[0]).toBe('build-push: filter tools: missing 3')
+      expect(outcome.lines).toHaveLength(2)
+    }
+    const push = await runBuildPush('push', deps(production(), { missing: 3 }))
+    expect(push.lines.join('\n')).not.toContain('filter tools')
+  })
+
+  it('counts the filter tools on PATH', () => {
+    expect(missingTools({ PATH: process.env.PATH })).toBe(0)
+    expect(missingTools({ PATH: '' })).toBe(FILTER_TOOLS.length)
+    expect(missingTools({})).toBe(FILTER_TOOLS.length)
+    const bin = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'build-push-tools-'))
+    )
+    try {
+      fs.symlinkSync('/bin/bash', path.join(bin, 'bash'))
+      // A folder or a file that is not executable does not count.
+      fs.mkdirSync(path.join(bin, 'awk'))
+      fs.writeFileSync(path.join(bin, 'sed'), '', { mode: 0o644 })
+      expect(missingTools({ PATH: bin })).toBe(FILTER_TOOLS.length - 1)
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true })
     }
   })
 
@@ -236,6 +289,26 @@ describe('refusals before any push', () => {
       { VERCEL_GIT_COMMIT_SHA: HEAD.slice(0, 12) },
       'COMMIT_UNKNOWN',
     ],
+    [
+      'a CONVEX_DEPLOYMENT for another deployment',
+      { CONVEX_DEPLOYMENT: `dev:${OTHER}` },
+      'DEPLOYMENT_VAR_MISMATCH',
+    ],
+    [
+      'a CONVEX_DEPLOYMENT for the retired backend',
+      { CONVEX_DEPLOYMENT: `prod:${RETIRED} # team: t, project: p` },
+      'DEPLOYMENT_VAR_MISMATCH',
+    ],
+    [
+      'a CONVEX_DEPLOYMENT that only starts with the site name',
+      { CONVEX_DEPLOYMENT: `dev:${SITE}0` },
+      'DEPLOYMENT_VAR_MISMATCH',
+    ],
+    [
+      'a CONVEX_DEPLOYMENT without a name',
+      { CONVEX_DEPLOYMENT: '# a comment' },
+      'DEPLOYMENT_VAR_MISMATCH',
+    ],
   ]
 
   it.each(cases)('refuses %s', async (_name, extra, label) => {
@@ -243,7 +316,7 @@ describe('refusals before any push', () => {
       const d = deps(production(extra))
       const outcome = await runBuildPush(step, d)
       expect(outcome.exit).toBe(1)
-      expect(outcome.lines).toHaveLength(1)
+      expect(outcome.lines).toHaveLength(step === 'check' ? 2 : 1)
       refused(outcome.lines, label)
       expect(d.calls).toEqual({ head: 0, push: [] })
       expect(outcome.lines.join('\n')).not.toContain(SECRET)
@@ -257,8 +330,8 @@ describe('refusals before any push', () => {
       'LIVE_BACKEND_DEPLOY',
     ],
     [
-      'another target beside the key',
-      { CONVEX_DEPLOYMENT: `dev:${OTHER}` },
+      'another URL beside the key',
+      { CONVEX_URL: `https://${OTHER}.convex.cloud` },
       'SITE_DEPLOY_OTHER_TARGET',
     ],
     [
@@ -279,6 +352,38 @@ describe('refusals before any push', () => {
     expect(outcome.lines[0]).toContain(code)
     expect(outcome.lines.join('\n')).not.toContain(SECRET)
     expect(d.calls).toEqual({ head: 0, push: [] })
+  })
+
+  it.each([
+    `dev:${SITE}`,
+    `prod:${SITE}`,
+    SITE,
+    `dev:${SITE} # team: t, project: p`,
+    ` DEV:${SITE.toUpperCase()}#x`,
+  ])(
+    'pushes with a CONVEX_DEPLOYMENT of %j and keeps it from the CLI',
+    async (value) => {
+      expect(deploymentVarName(value)).toBe(SITE)
+      const d = deps(production({ CONVEX_DEPLOYMENT: value }))
+      const outcome = await runBuildPush('push', d)
+      expect(outcome.exit).toBe(0)
+      expect(d.calls.push).toHaveLength(1)
+      expect(d.calls.push[0]).not.toHaveProperty('CONVEX_DEPLOYMENT')
+    }
+  )
+
+  it('never prints a CONVEX_DEPLOYMENT value', async () => {
+    const value = `dev:${OTHER} # team: private-team-name`
+    for (const step of ['check', 'push'] as const) {
+      const outcome = await runBuildPush(
+        step,
+        deps(production({ CONVEX_DEPLOYMENT: value }))
+      )
+      refused(outcome.lines, 'DEPLOYMENT_VAR_MISMATCH')
+      const printed = outcome.lines.join('\n')
+      expect(printed).not.toContain(OTHER)
+      expect(printed).not.toContain('private-team-name')
+    }
   })
 
   it('sets the site deploy opt-in itself, whatever the environment holds', () => {
@@ -324,6 +429,7 @@ describe('a build that pushes', () => {
     const outcome = await runBuildPush('check', d)
     expect(outcome.exit).toBe(0)
     expect(outcome.lines).toEqual([
+      TOOLS_PRESENT,
       `build-push: check passed for ${HEAD.slice(0, 12)} on ${SITE}; the push runs after next build.`,
     ])
     expect(d.calls).toEqual({ head: 1, push: [] })
@@ -341,35 +447,92 @@ describe('a build that pushes', () => {
       CONVEX_DEPLOY_KEY: KEY,
       QUILLTIP_NETWORK_GUARD_OPT_IN: 'testnet',
       QUILLTIP_SITE_BACKEND_DEPLOY: SITE,
+      DF_DEPLOY_URL: SITE_URL,
     })
+    expect(SITE_URL).toBe(`https://${SITE}.convex.cloud`)
   })
 
-  it('needs the success line, not only exit 0', async () => {
-    const d = deps(production(), {
-      push: {
+  const without = (line: string) => CLEAN.filter((l) => l !== line)
+  const swap = (from: string, to: string) =>
+    CLEAN.map((l) => (l === from ? to : l))
+
+  it.each<[string, PushResult, RefusalLabel | null]>([
+    ['a clean push', { exit: 0, summary: CLEAN }, null],
+    [
+      'no success line',
+      { exit: 0, summary: swap('Deploy finished: yes', 'Deploy finished: no') },
+      'PUSH_FAILED',
+    ],
+    ['no summary at all', { exit: 1, summary: [] }, 'PUSH_FAILED'],
+    [
+      'a success line for another URL',
+      {
         exit: 0,
-        summary: [
-          'Convex functions ready: yes',
-          'Deploy finished: no',
-          'Command exit: 0',
-        ],
+        summary: swap(
+          'Deployed to expected URL: yes',
+          'Deployed to expected URL: no'
+        ),
       },
-    })
-    const outcome = await runBuildPush('push', d)
-    expect(outcome.exit).toBe(1)
-    refused(outcome.lines, 'PUSH_FAILED')
+      'PUSHED_ELSEWHERE',
+    ],
+    [
+      'no URL line',
+      { exit: 0, summary: without('Deployed to expected URL: yes') },
+      'PUSHED_ELSEWHERE',
+    ],
+    [
+      'a finished push the filter stopped (exit 7)',
+      { exit: 7, summary: CLEAN },
+      'PUSHED_FILTER_STOPPED',
+    ],
+    [
+      'a finished push whose CLI then failed',
+      { exit: 0, summary: swap('Command exit: 0', 'Command exit: 1') },
+      'PUSHED_FILTER_STOPPED',
+    ],
+    [
+      'a finished push without its command exit',
+      { exit: 0, summary: without('Command exit: 0') },
+      'PUSHED_FILTER_STOPPED',
+    ],
+    [
+      'a question the CLI could not ask',
+      {
+        exit: 1,
+        summary: swap('CLI asked a question: no', 'CLI asked a question: yes'),
+      },
+      'PUSH_PROMPTED',
+    ],
+    [
+      'the time limit',
+      { exit: 1, summary: [], timedOut: true },
+      'PUSH_TIMEOUT',
+    ],
+    [
+      'the time limit after a success line',
+      { exit: 1, summary: CLEAN, timedOut: true },
+      'PUSH_TIMEOUT',
+    ],
+  ])('labels %s', async (_name, result, label) => {
+    expect(pushFailure(result)).toBe(label)
+    const outcome = await runBuildPush(
+      'push',
+      deps(production(), { push: result })
+    )
+    expect(outcome.exit).toBe(label ? 1 : 0)
+    if (label) {
+      refused(outcome.lines, label)
+      expect(outcome.lines.at(-1)).toContain(`(filter exit ${result.exit})`)
+    }
   })
 
-  it('needs the command exit 0 in the summary too', async () => {
-    const d = deps(production(), {
-      push: {
-        exit: 0,
-        summary: ['Deploy finished: yes', 'Command exit: 1'],
-      },
-    })
-    const outcome = await runBuildPush('push', d)
-    expect(outcome.exit).toBe(1)
-    refused(outcome.lines, 'PUSH_FAILED')
+  it('says which failures leave the new backend live', () => {
+    expect(REFUSALS.PUSHED_FILTER_STOPPED).toContain('the new backend is live')
+    expect(REFUSALS.PUSHED_FILTER_STOPPED).toContain('Build this commit again')
+    expect(REFUSALS.PUSH_FAILED).toContain('keeps its last push')
+    expect(REFUSALS.PUSH_PROMPTED).toContain('keeps its last push')
+    expect(REFUSALS.PUSH_TIMEOUT).toContain('may or may not have moved')
+    expect(REFUSALS.PUSHED_ELSEWHERE).toContain(SITE_URL)
   })
 
   it('withholds a summary line that is not a fixed label', () => {
@@ -399,7 +562,7 @@ describe('the filtered push with a stand-in CLI', () => {
   })
 
   /** A stand-in for the Convex CLI: prints `output`, records its call. */
-  function standIn(output: string, exit: number) {
+  function standIn(output: string, exit: number, sleep = 0) {
     const dir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'build-push-cli-'))
     )
@@ -411,8 +574,9 @@ describe('the filtered push with a stand-in CLI', () => {
       [
         '#!/bin/bash',
         `printf '%s\\n' "$*" > '${dir}/args.txt'`,
-        `printf '%s|%s\\n' "\${CONVEX_DEPLOY_KEY:+key}" "\$QUILLTIP_SITE_BACKEND_DEPLOY" > '${dir}/env.txt'`,
+        `printf '%s|%s|%s\\n' "\${CONVEX_DEPLOY_KEY:+key}" "\$QUILLTIP_SITE_BACKEND_DEPLOY" "\${CONVEX_DEPLOYMENT:-none}" > '${dir}/env.txt'`,
         `cat '${dir}/output.txt'`,
+        ...(sleep ? [`sleep ${sleep}`, `touch '${dir}/woke.txt'`] : []),
         `exit ${exit}`,
         '',
       ].join('\n'),
@@ -421,38 +585,53 @@ describe('the filtered push with a stand-in CLI', () => {
     return { cli, dir }
   }
 
-  async function run(output: string, exit: number) {
-    const { cli, dir } = standIn(output, exit)
-    const d = deps(production())
+  async function run(
+    output: string,
+    exit: number,
+    options: {
+      sleep?: number
+      timeoutMs?: number
+      env?: Record<string, string>
+    } = {}
+  ) {
+    const { cli, dir } = standIn(output, exit, options.sleep)
+    const d = deps(production(options.env))
     const outcome = await runBuildPush('push', {
       ...d,
-      push: (env) => filteredPush(env, cli, ROOT),
+      push: (env) => filteredPush(env, cli, ROOT, options.timeoutMs),
     })
     return { outcome, dir }
   }
 
-  it('passes the filter self-test here, and fails it without the tools', () => {
-    expect(filterSelfTest({ PATH: process.env.PATH }, ROOT)).toBe(true)
+  it('passes the filter self-test here, and fails it without the tools', async () => {
+    expect(await filterSelfTest({ PATH: process.env.PATH }, ROOT)).toBe(true)
     const bin = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'build-push-bin-'))
     )
     dirs.push(bin)
     fs.symlinkSync('/bin/bash', path.join(bin, 'bash'))
-    expect(filterSelfTest({ PATH: bin }, ROOT)).toBe(false)
+    expect(await filterSelfTest({ PATH: bin }, ROOT)).toBe(false)
   })
 
-  it('fails the self-test without the success line, on an address, or when nothing is withheld', () => {
+  it('fails the self-test without the success line, on another URL, on an address, or when nothing is withheld', async () => {
     const env = { PATH: process.env.PATH }
     const say = (...lines: string[]) => [
       'bash',
       '-c',
       `printf '%s\\n' ${lines.map((line) => `'${line}'`).join(' ')}`,
     ]
-    const done = `Deployed Convex functions to https://${SITE}.convex.cloud`
-    expect(filterSelfTest(env, ROOT, say('Bundling', done))).toBe(true)
-    expect(filterSelfTest(env, ROOT, say('Bundling'))).toBe(false)
+    const done = `Deployed Convex functions to ${SELF_TEST_URL}`
+    expect(await filterSelfTest(env, ROOT, say('Bundling', done))).toBe(true)
+    expect(await filterSelfTest(env, ROOT, say('Bundling'))).toBe(false)
     expect(
-      filterSelfTest(
+      await filterSelfTest(
+        env,
+        ROOT,
+        say('Bundling', `Deployed Convex functions to ${SITE_URL}`)
+      )
+    ).toBe(false)
+    expect(
+      await filterSelfTest(
         env,
         ROOT,
         say(
@@ -461,7 +640,7 @@ describe('the filtered push with a stand-in CLI', () => {
         )
       )
     ).toBe(false)
-    expect(filterSelfTest(env, ROOT, say(done))).toBe(false)
+    expect(await filterSelfTest(env, ROOT, say(done))).toBe(false)
   })
 
   it('reports a push that finished', async () => {
@@ -483,9 +662,48 @@ describe('the filtered push with a stand-in CLI', () => {
       DEPLOY_ARGS.join(' ')
     )
     expect(fs.readFileSync(path.join(dir, 'env.txt'), 'utf8').trim()).toBe(
-      `key|${SITE}`
+      `key|${SITE}|none`
+    )
+    expect(outcome.lines).toContain(
+      'build-push:   Deployed to expected URL: yes'
     )
     expect(outcome.lines.join('\n')).not.toContain('convex.cloud')
+  })
+
+  it('keeps a matching CONVEX_DEPLOYMENT out of the CLI environment', async () => {
+    const { outcome, dir } = await run(
+      `✔ Deployed Convex functions to https://${SITE}.convex.cloud`,
+      0,
+      { env: { CONVEX_DEPLOYMENT: `dev:${SITE} # team: t` } }
+    )
+    expect(outcome.exit).toBe(0)
+    expect(fs.readFileSync(path.join(dir, 'env.txt'), 'utf8').trim()).toBe(
+      `key|${SITE}|none`
+    )
+  })
+
+  it('labels a finished push to another deployment, printing neither URL', async () => {
+    const { outcome } = await run(
+      `✔ Deployed Convex functions to https://${OTHER}.convex.cloud`,
+      0
+    )
+    expect(outcome.exit).toBe(1)
+    expect(outcome.lines).toContain(
+      'build-push:   Deployed to expected URL: no'
+    )
+    refused(outcome.lines, 'PUSHED_ELSEWHERE')
+    expect(outcome.lines.join('\n')).not.toContain(OTHER)
+  })
+
+  it('stops a push at the time limit and kills the whole command', async () => {
+    const { outcome, dir } = await run('Bundling', 0, {
+      sleep: 2,
+      timeoutMs: 300,
+    })
+    expect(outcome.exit).toBe(1)
+    refused(outcome.lines, 'PUSH_TIMEOUT')
+    await new Promise((resolve) => setTimeout(resolve, 2500))
+    expect(fs.existsSync(path.join(dir, 'woke.txt'))).toBe(false)
   })
 
   it('fails the build and prints nothing of a failed schema push', async () => {
@@ -526,7 +744,7 @@ describe('the filtered push with a stand-in CLI', () => {
     }
   })
 
-  it('fails the build when a finished push printed an address', async () => {
+  it('says the backend moved when a finished push printed an address', async () => {
     const { outcome } = await run(
       [
         'GDXQ3LKJ4ZL6Y7BZ7ZQ5V4YB3XRQW2M6P6YH7K3JQ2NQ6LZ2QW3R4T5A',
@@ -536,16 +754,19 @@ describe('the filtered push with a stand-in CLI', () => {
     )
     expect(outcome.exit).toBe(1)
     expect(outcome.lines.join('\n')).toContain('Withheld address: 1')
-    refused(outcome.lines, 'PUSH_FAILED')
+    refused(outcome.lines, 'PUSHED_FILTER_STOPPED')
+    expect(outcome.lines.at(-1)).toContain('(filter exit 7)')
+    expect(outcome.lines.join('\n')).not.toContain('GDXQ3')
   })
 
-  it('fails the build when the CLI asks a question it cannot', async () => {
+  it('labels a question the CLI cannot ask in a build', async () => {
     const { outcome } = await run(
-      'Cannot prompt for input in non-interactive terminals. (Do you want to continue?)',
+      '✖ Cannot prompt for input in non-interactive terminals. (Do you want to continue?)',
       1
     )
     expect(outcome.exit).toBe(1)
-    refused(outcome.lines, 'PUSH_FAILED')
+    expect(outcome.lines).toContain('build-push:   CLI asked a question: yes')
+    refused(outcome.lines, 'PUSH_PROMPTED')
   })
 })
 
@@ -602,13 +823,15 @@ describe('the head of main', () => {
 })
 
 describe('the Vercel build command', () => {
-  it('checks before next build and pushes after it', () => {
+  it('checks before next build, hides the key from it, and pushes after it', () => {
     const steps = vercelConfig.buildCommand.split(' && ')
     expect(steps).toEqual([
       'export QUILLTIP_VERCEL_BUILD=1',
       'bun --no-env-file scripts/deploy/build-push.ts check',
-      'next build',
+      'env -u CONVEX_DEPLOY_KEY next build',
       'bun --no-env-file scripts/deploy/build-push.ts push',
     ])
+    // Vercel's limit for buildCommand.
+    expect(vercelConfig.buildCommand.length).toBeLessThanOrEqual(256)
   })
 })
