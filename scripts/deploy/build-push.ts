@@ -37,7 +37,7 @@
  * This script prints fixed lines only. It never prints the key, an error
  * message from elsewhere, or the push's own output.
  */
-import { spawn } from 'child_process'
+import { spawn, type ChildProcess } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -160,8 +160,8 @@ export type Deps = {
   filterReady: () => Promise<boolean>
   /** How many of FILTER_TOOLS are not on PATH. */
   missingTools: () => number
-  /** Runs the filtered push with the key in the CLI's environment. */
-  push: (env: Env) => Promise<PushResult>
+  /** Runs the filtered push of `commit` with the key in the CLI's environment. */
+  push: (env: Env, commit: string) => Promise<PushResult>
 }
 
 export type Outcome = { exit: number; lines: string[] }
@@ -339,7 +339,7 @@ export async function runBuildPush(step: Step, deps: Deps): Promise<Outcome> {
   }
 
   lines.push(`${PREFIX} pushing ${short} to ${SITE_CONVEX_DEPLOYMENT}.`)
-  const result = await deps.push(pushEnv(deps.env, decided.key))
+  const result = await deps.push(pushEnv(deps.env, decided.key), decided.commit)
   for (const line of result.summary) lines.push(summaryLine(line))
   const label = pushFailure(result)
   if (label) {
@@ -448,6 +448,11 @@ export async function readMainHead(
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 
 const STOP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const
+
+/** The line printed when a stop signal ends the build push. */
+export function stopLine(signal: string): string {
+  return `${PREFIX} stopped by ${signal}; the command's process group was killed. The backend may or may not have moved: read the deploy history in the Convex dashboard, then build the newest commit of ${MAIN_BRANCH} again.`
+}
 const SIGNAL_EXIT = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const
 
 /**
@@ -472,9 +477,27 @@ export async function runFiltered(
   const summaryFile = path.join(dir, 'summary.txt')
   const home = path.join(dir, 'home')
   fs.mkdirSync(home)
+  let child: ChildProcess | undefined
+  const killGroup = () => {
+    if (!child?.pid) return
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      // No group left (or none was made): kill the command itself.
+      child.kill('SIGKILL')
+    }
+  }
+  // Registered before the spawn, so no stop signal can end this process
+  // while the command runs without being stopped with it.
+  const onStop = (signal: (typeof STOP_SIGNALS)[number]) => {
+    killGroup()
+    process.stdout.write(`${stopLine(signal)}\n`)
+    process.exit(SIGNAL_EXIT[signal])
+  }
+  for (const signal of STOP_SIGNALS) process.on(signal, onStop)
   try {
     const childEnv: Env = { ...env, HOME: home }
-    const child = spawn(
+    const started = spawn(
       'bash',
       [
         path.join(root, 'scripts', 'deploy', 'filtered.sh'),
@@ -489,49 +512,33 @@ export async function runFiltered(
         detached,
       }
     )
-    const killGroup = () => {
-      try {
-        if (child.pid) process.kill(-child.pid, 'SIGKILL')
-      } catch {
-        // The group has already ended.
-      }
-    }
+    child = started
     // The group must exist now: the child is at least a zombie until it is
     // reaped, so a missing group means the platform ignored `detached`.
     let grouped = false
     try {
-      if (child.pid) {
-        process.kill(-child.pid, 0)
+      if (started.pid) {
+        process.kill(-started.pid, 0)
         grouped = true
       }
     } catch {
       grouped = false
     }
-    if (!grouped) child.kill('SIGKILL')
-    const onStop = (signal: (typeof STOP_SIGNALS)[number]) => {
-      killGroup()
-      process.stdout.write(
-        `${PREFIX} stopped by ${signal}; the command's process group was killed.\n`
-      )
-      process.exit(SIGNAL_EXIT[signal])
-    }
-    for (const signal of STOP_SIGNALS) process.on(signal, onStop)
+    if (!grouped) started.kill('SIGKILL')
     let timedOut = false
     const exit = await new Promise<number>((resolve) => {
       const timer = setTimeout(() => {
         timedOut = true
         killGroup()
       }, timeoutMs)
-      child.on('error', () => {
+      started.on('error', () => {
         clearTimeout(timer)
         resolve(1)
       })
-      child.on('close', (code) => {
+      started.on('close', (code) => {
         clearTimeout(timer)
         resolve(code ?? 1)
       })
-    }).finally(() => {
-      for (const signal of STOP_SIGNALS) process.off(signal, onStop)
     })
     if (!grouped)
       return { exit: exit === 0 ? 1 : exit, summary: [], noGroup: true }
@@ -547,18 +554,31 @@ export async function runFiltered(
     }
     return { exit, summary }
   } finally {
+    for (const signal of STOP_SIGNALS) process.off(signal, onStop)
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }
 
-/** `<cli> deploy ...` through filtered.sh. */
+/**
+ * `<cli> deploy ... --message <commit>` through filtered.sh. The message
+ * goes into the deployment's history in the Convex dashboard, so a push
+ * there names its commit. The CLI sends it with the push and does not
+ * print it. `commit` is a full commit id (checked by the gate).
+ */
 export function filteredPush(
   env: Env,
+  commit: string,
   cli = path.join(ROOT, 'node_modules', '.bin', 'convex'),
   root = ROOT,
   timeoutMs = PUSH_TIMEOUT_MS
 ): Promise<PushResult> {
-  return runFiltered(env, [cli, ...DEPLOY_ARGS], root, timeoutMs)
+  if (!COMMIT.test(commit)) throw new Error('filteredPush needs a commit id')
+  return runFiltered(
+    env,
+    [cli, ...DEPLOY_ARGS, '--message', commit],
+    root,
+    timeoutMs
+  )
 }
 
 /** How many of FILTER_TOOLS no PATH folder holds as an executable file. */
@@ -626,7 +646,7 @@ async function main(argv: string[]): Promise<void> {
       mainHead: () => readMainHead(),
       filterReady: () => filterSelfTest(process.env),
       missingTools: () => missingTools(process.env),
-      push: (env) => filteredPush(env),
+      push: (env, commit) => filteredPush(env, commit),
     })
   } catch {
     outcome = { exit: 1, lines: [refusalLine('INTERNAL')] }

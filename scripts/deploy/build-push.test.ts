@@ -29,6 +29,7 @@ import {
   pushFailure,
   readMainHead,
   runBuildPush,
+  stopLine,
   summaryLine,
   toolsLine,
   type Deps,
@@ -72,7 +73,11 @@ function production(extra: Record<string, string | undefined> = {}) {
   }
 }
 
-type Calls = { head: number; push: Array<Record<string, string | undefined>> }
+type Calls = {
+  head: number
+  push: Array<Record<string, string | undefined>>
+  commits: string[]
+}
 
 function deps(
   env: Record<string, string | undefined>,
@@ -83,7 +88,7 @@ function deps(
     missing?: number
   } = {}
 ): Deps & { calls: Calls } {
-  const calls: Calls = { head: 0, push: [] }
+  const calls: Calls = { head: 0, push: [], commits: [] }
   return {
     calls,
     env,
@@ -93,8 +98,9 @@ function deps(
     },
     filterReady: async () => options.filter ?? true,
     missingTools: () => options.missing ?? 0,
-    push: async (pushEnv) => {
+    push: async (pushEnv, commit) => {
       calls.push.push(pushEnv)
+      calls.commits.push(commit)
       return options.push ?? { exit: 0, summary: CLEAN }
     },
   }
@@ -131,7 +137,7 @@ describe('which builds act', () => {
         lines:
           step === 'check' ? [TOOLS_PRESENT, SKIP_NOT_MAIN] : [SKIP_NOT_MAIN],
       })
-      expect(d.calls).toEqual({ head: 0, push: [] })
+      expect(d.calls).toEqual({ head: 0, push: [], commits: [] })
     }
   })
 
@@ -190,7 +196,7 @@ describe('the switch', () => {
         exit: 0,
         lines: [SKIP_NO_KEY],
       })
-      expect(d.calls).toEqual({ head: 0, push: [] })
+      expect(d.calls).toEqual({ head: 0, push: [], commits: [] })
     }
   })
 
@@ -320,7 +326,7 @@ describe('refusals before any push', () => {
       expect(outcome.exit).toBe(1)
       expect(outcome.lines).toHaveLength(step === 'check' ? 2 : 1)
       refused(outcome.lines, label)
-      expect(d.calls).toEqual({ head: 0, push: [] })
+      expect(d.calls).toEqual({ head: 0, push: [], commits: [] })
       expect(outcome.lines.join('\n')).not.toContain(SECRET)
     }
   })
@@ -353,7 +359,7 @@ describe('refusals before any push', () => {
     refused(outcome.lines, 'GUARD')
     expect(outcome.lines[0]).toContain(code)
     expect(outcome.lines.join('\n')).not.toContain(SECRET)
-    expect(d.calls).toEqual({ head: 0, push: [] })
+    expect(d.calls).toEqual({ head: 0, push: [], commits: [] })
   })
 
   it.each([
@@ -434,7 +440,7 @@ describe('a build that pushes', () => {
       TOOLS_PRESENT,
       `build-push: check passed for ${HEAD.slice(0, 12)} on ${SITE}; the push runs after next build.`,
     ])
-    expect(d.calls).toEqual({ head: 1, push: [] })
+    expect(d.calls).toEqual({ head: 1, push: [], commits: [] })
   })
 
   it('gives the CLI only the listed variables', async () => {
@@ -449,6 +455,7 @@ describe('a build that pushes', () => {
     expect(outcome.lines.at(-1)).toBe(
       `build-push: pushed ${HEAD.slice(0, 12)} to ${SITE}.`
     )
+    expect(d.calls.commits).toEqual([HEAD])
     expect(d.calls.push).toEqual([
       {
         PATH: process.env.PATH,
@@ -653,7 +660,8 @@ describe('the filtered push with a stand-in CLI', () => {
     const d = deps(production(options.env))
     const outcome = await runBuildPush('push', {
       ...d,
-      push: (env) => filteredPush(env, cli, ROOT, options.timeoutMs),
+      push: (env, commit) =>
+        filteredPush(env, commit, cli, ROOT, options.timeoutMs),
     })
     return { outcome, dir }
   }
@@ -733,7 +741,7 @@ describe('the filtered push with a stand-in CLI', () => {
       `build-push: pushed ${HEAD.slice(0, 12)} to ${SITE}.`
     )
     expect(fs.readFileSync(path.join(dir, 'args.txt'), 'utf8').trim()).toBe(
-      DEPLOY_ARGS.join(' ')
+      [...DEPLOY_ARGS, '--message', HEAD].join(' ')
     )
     // The key, no CONVEX_DEPLOYMENT, and an empty HOME of its own.
     expect(fs.readFileSync(path.join(dir, 'env.txt'), 'utf8').trim()).toBe(
@@ -796,6 +804,15 @@ describe('the filtered push with a stand-in CLI', () => {
     refused(both.outcome.lines, 'PUSHED_ELSEWHERE')
   })
 
+  it('names the commit in the push message, and takes nothing else there', async () => {
+    const { cli } = standIn('', 0)
+    for (const bad of ['', HEAD.slice(0, 12), `${HEAD} --typecheck enable`]) {
+      expect(() =>
+        filteredPush({ PATH: process.env.PATH }, bad, cli, ROOT)
+      ).toThrow()
+    }
+  })
+
   it('kills a command that got no process group of its own', async () => {
     const { cli, dir } = standIn('Bundling', 0, 2)
     const result = await runFiltered(
@@ -846,7 +863,8 @@ describe('the filtered push with a stand-in CLI', () => {
       const code = await closed
       expect(code).not.toBe(0)
       expect(code).not.toBeNull()
-      expect(out).toContain(`build-push: stopped by ${signal}`)
+      expect(out).toContain(stopLine(signal))
+      expect(stopLine(signal)).toContain('may or may not have moved')
       expect(out).not.toContain('returned')
       await new Promise((resolve) => setTimeout(resolve, 3500))
       expect(fs.existsSync(path.join(dir, 'woke.txt'))).toBe(false)
