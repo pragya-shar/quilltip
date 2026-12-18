@@ -50,6 +50,11 @@ export const firstTipTables = {
     highlightId: v.union(v.string(), v.null()),
     /** The passage as the page sent it, for the acceptance's prepare. */
     highlight: v.optional(v.union(highlightValidator, v.null())),
+    /**
+     * The passkey session the hold was made from: a gift the node did not
+     * queue is asked again under it while the hold lives.
+     */
+    sessionId: v.optional(v.id('authSessions')),
     /** The voucher signature (hex), once `held`. */
     signature: v.optional(v.string()),
     /** UTC `YYYY-MM-DD` of the hold, for the daily limit. */

@@ -353,6 +353,7 @@ export const hold = mutation({
       articleKey: chainArticle.articleKey,
       highlightId,
       ...(args.highlight !== undefined ? { highlight: args.highlight } : {}),
+      ...(sessionId ? { sessionId } : {}),
       day,
       expiresAt: now + HOLD_LIFE_MS,
       createdAt: now,

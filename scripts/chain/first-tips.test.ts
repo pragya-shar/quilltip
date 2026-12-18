@@ -414,6 +414,7 @@ describe('1. the hold', () => {
     })
     expect(h.receipt.highlightId).toMatch(/^[0-9a-f]{64}$/)
     expect(h.expiresAt).toBe(Date.now() + HOLD_LIFE_MS)
+    expect((await holdRow(t, h.holdId)).sessionId).toBe(n.sessionId)
     // Nothing anywhere else: no tip row, no receipt, no account.
     expect(await tipRows(t)).toEqual([])
     expect(await receipts(t)).toEqual([])
