@@ -428,7 +428,13 @@ function useLiveReading(
 ): Reading | undefined {
   const session = useSteadyQuery(api.balance.session, {}, { lasting: 'throw' })
   const tab = useSteadyQuery(api.tabs.getMyTab, {}, { lasting: 'throw' })
-  const passkey = useSteadyQuery(api.sponsorStore.passkeyTipAvailable, {})
+  // Whether the sponsor can pay for a first tip changes; a kept answer must
+  // not stand once every ask has failed.
+  const passkey = useSteadyQuery(
+    api.sponsorStore.passkeyTipAvailable,
+    {},
+    { lasting: 'throw' }
+  )
   const address = session?.wallet?.address ?? null
   const ledger = session?.ledger ?? null
   const serverKeys = tab === undefined ? undefined : (tab?.keys ?? [])
@@ -709,8 +715,12 @@ export function createLiveServices(
   return {
     signer: 'wallet',
     useReading: () => useLiveReading(deps, convex),
+    // Not yet (null) until the index applies the deposit: once every ask
+    // has failed, the sheet says so rather than "still checking" for ever.
     useDepositReceipt: (txHash) =>
-      useSteadyQuery(api.balance.depositReceipt, txHash ? { txHash } : 'skip'),
+      useSteadyQuery(api.balance.depositReceipt, txHash ? { txHash } : 'skip', {
+        lasting: 'throw',
+      }),
     facts: (address) => deps.facts(address, deps.config()),
     async wallets() {
       const options = await wallet.listWallets()
