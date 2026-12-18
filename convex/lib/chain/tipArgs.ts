@@ -23,16 +23,46 @@ export const tipFieldsValidator = {
 
 export type TipFields = ObjectType<typeof tipFieldsValidator>
 
+/** `Object.hasOwn`, which the Convex functions' ES2021 library lacks. */
+const hasOwn = (object: object, key: string) =>
+  Object.prototype.hasOwnProperty.call(object, key)
+
+/**
+ * The own fields of `value`, or null when it is not a plain object or has
+ * a field not in `known`. A `__proto__` key in the arguments' JSON sets
+ * the object's prototype: refused, so no field is ever read through it.
+ */
+function ownFields(
+  value: unknown,
+  known: readonly string[]
+): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const proto: unknown = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return null
+  const keys = Reflect.ownKeys(value)
+  if (keys.some((k) => typeof k !== 'string' || !known.includes(k))) {
+    return null
+  }
+  const out: Record<string, unknown> = Object.create(null)
+  for (const k of known) {
+    if (hasOwn(value, k)) out[k] = (value as Record<string, unknown>)[k]
+  }
+  return out
+}
+
 /**
  * `value` as a tip's fields, or null when any field has the wrong type or
  * a field is unknown. The article id is checked only as a string here: the
  * prepare that takes the fields checks it is an article's id.
  */
 export function parseTipFields(value: unknown): TipFields | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const t = value as Record<string, unknown>
-  const known = ['requestId', 'articleId', 'amountCents', 'highlight']
-  if (Object.keys(t).some((k) => !known.includes(k))) return null
+  const t = ownFields(value, [
+    'requestId',
+    'articleId',
+    'amountCents',
+    'highlight',
+  ])
+  if (!t) return null
   if (typeof t.requestId !== 'string' || typeof t.articleId !== 'string') {
     return null
   }
@@ -52,16 +82,14 @@ type Highlight = Infer<typeof highlightValidator>
 /** A passage, null or absent as given; false when malformed. */
 function parseHighlight(value: unknown): Highlight | null | undefined | false {
   if (value === undefined || value === null) return value
-  if (typeof value !== 'object' || Array.isArray(value)) return false
-  const h = value as Record<string, unknown>
-  const known = [
+  const h = ownFields(value, [
     'text',
     'startOffset',
     'endOffset',
     'startContainerPath',
     'endContainerPath',
-  ]
-  if (Object.keys(h).some((k) => !known.includes(k))) return false
+  ])
+  if (!h) return false
   if (
     typeof h.text !== 'string' ||
     typeof h.startOffset !== 'number' ||
