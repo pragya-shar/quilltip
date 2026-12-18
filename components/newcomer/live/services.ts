@@ -362,18 +362,31 @@ export function liveServices(): NewcomerServices {
   }
 
   /** The created passkey's outcome as the account step reads it. */
-  const accountOf = (result: PasskeyResult): OpenedAccount => {
+  const accountOf = (
+    result: PasskeyResult,
+    /** The run that opened it, when it may skip its key step's reads. */
+    run?: AbortSignal
+  ): OpenedAccount => {
     if (result.ok) {
       const opened = {
         account: result.credentialId ?? 'passkey',
         ...signedInUser(),
       }
       // Made just now by this page's own passkey, at the address its
-      // challenge named (the server made it there or made nothing).
+      // challenge named (the server made it there or made nothing), for
+      // the run that opened it only, while that run lasts.
       justMade =
-        result.account && opened.user
-          ? { ...result.account, user: opened.user }
+        result.account && opened.user && run && !run.aborted
+          ? { ...result.account, user: opened.user, run }
           : null
+      const kept = justMade
+      run?.addEventListener(
+        'abort',
+        () => {
+          if (justMade === kept) justMade = null
+        },
+        { once: true }
+      )
       return opened
     }
     const failure = result.failure
@@ -401,13 +414,19 @@ export function liveServices(): NewcomerServices {
   let grantedHere: string | null = null
   /**
    * The account this page's own passkey has just made, with the address
-   * its challenge named and the user it signed in as, until the next key
-   * step for that user takes it. That account is new: no key of any
-   * browser and no grant can be held for its address yet, so that one step
-   * reads neither, and the grant's ask leaves at once.
+   * its challenge named, the user it signed in as and the run that opened
+   * it, until that run's key step takes it or the run ends. That account
+   * is new: no key of any browser and no grant can be held for its address
+   * yet, so that one step reads neither, and the grant's ask leaves at
+   * once. Any other step reads: a later run's could follow another tab's
+   * grant or a new address.
    */
-  let justMade: { contractId: string; network: string; user: string } | null =
-    null
+  let justMade: {
+    contractId: string
+    network: string
+    user: string
+    run: AbortSignal
+  } | null = null
   /** This browser's practice key for the signed-in account: none held, or
    * held with its end. */
   const heldGiftKey = async (
@@ -539,6 +558,9 @@ export function liveServices(): NewcomerServices {
           // Passkey sign-up closed since the offer was read: the same
           // start as no gift.
           if (codeOf(error) === 'PASSKEY_UNAVAILABLE') return true
+          // This page's passkey made its account: no challenge is needed,
+          // and a signed-in start uses the offer as before.
+          if (codeOf(error) === ALREADY_SIGNED_IN) return false
           throw notPrepared(error)
         }
       )
@@ -606,16 +628,16 @@ export function liveServices(): NewcomerServices {
       })
     },
 
-    async openAccount(passkey): Promise<OpenedAccount> {
+    async openAccount(passkey, run): Promise<OpenedAccount> {
       const made = passkey.passkey as Made | { lost: string }
       if ('lost' in made) throw new NewcomerError('network')
       // The first answer is the press's own; a second call is the one
       // resend while the challenge lasts (the flow's own rule).
       if (made.result.ok || made.result.failure.kind !== 'unknown')
-        return accountOf(made.result)
+        return accountOf(made.result, run)
       if (!openedOnce.has(made)) {
         openedOnce.add(made)
-        return accountOf(made.result)
+        return accountOf(made.result, run)
       }
       const again = made.flow.run()
       if (!again) throw new NewcomerError('network')
@@ -629,7 +651,7 @@ export function liveServices(): NewcomerServices {
       )
         return accountOf(answer)
       made.result = answer
-      return accountOf(made.result)
+      return accountOf(made.result, run)
     },
 
     signInWithPasskey(passkey): Promise<OpenedAccount> {
@@ -796,11 +818,14 @@ export function liveServices(): NewcomerServices {
     async deviceKey({ signal, reader } = {}) {
       const mine = callGuard(signal, reader)
       const heldBefore = mine()
-      // The account just made for this reader, on this build's network:
-      // its address is known, and nothing can be held for it yet. Taken
-      // once; any later step reads.
+      // The account just made for this reader, on this build's network, by
+      // this run: its address is known, and nothing can be held for it yet.
+      // Taken once; any other step reads.
       const made =
         justMade &&
+        signal !== undefined &&
+        justMade.run === signal &&
+        !signal.aborted &&
         justMade.user === mine.reader &&
         justMade.network === tabConfig().networkPassphrase
           ? justMade
