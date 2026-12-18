@@ -41,8 +41,11 @@ const opened = vi.hoisted(() => ({
 }))
 /** The line's press, made ready (null: not ready). */
 const arm = vi.hoisted(() => ({ ready: null as unknown, asked: 0 }))
+/** The first tip's code loaded ahead, and its offer asked for. */
+const warmed = vi.hoisted(() => ({ code: 0, offer: 0 }))
 vi.mock('@/shell/firstTipBar', () => ({
-  warmFirstTip: () => {},
+  preloadFirstTip: () => void (warmed.code += 1),
+  warmFirstTip: () => void (warmed.offer += 1),
   armFirstTip: async () => {
     arm.asked += 1
     return arm.ready
@@ -639,6 +642,88 @@ describe('the tip bar with the first tip on', () => {
     }).toEqual({
       pressed: { look: true, busy: 'true' },
       answered: { look: false, busy: null },
+    })
+  })
+
+  describe('with no line chosen, signed out, once the page is idle', () => {
+    const scrollTo = (y: number) =>
+      act(() => {
+        Object.defineProperty(window, 'scrollY', {
+          value: y,
+          configurable: true,
+        })
+        window.dispatchEvent(new Event('scroll'))
+      })
+    const idle = async () => {
+      render({ passage: null })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2500)))
+      await flush()
+    }
+    beforeEach(() => {
+      warmed.code = 0
+      warmed.offer = 0
+      arm.asked = 0
+      scrollTo(0)
+    })
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      scrollTo(0)
+    })
+
+    it('loads the code, asks for the offer only once the reader has scrolled a screen, and never for a challenge', async () => {
+      await idle()
+      expect(warmed).toEqual({ code: 1, offer: 0 })
+      scrollTo(window.innerHeight / 2)
+      await flush()
+      expect(warmed.offer).toBe(0)
+      scrollTo(window.innerHeight)
+      await flush()
+      scrollTo(window.innerHeight * 3)
+      await flush()
+      expect(warmed).toEqual({ code: 1, offer: 1 })
+      expect(arm.asked).toBe(0)
+    })
+
+    it('out of sight, asks for the offer only when the page is in sight again', async () => {
+      const hidden = { value: 'hidden' }
+      vi.spyOn(document, 'visibilityState', 'get').mockImplementation(
+        () => hidden.value as DocumentVisibilityState
+      )
+      await idle()
+      scrollTo(window.innerHeight * 2)
+      await flush()
+      expect(warmed.offer).toBe(0)
+      hidden.value = 'visible'
+      act(() => void document.dispatchEvent(new Event('visibilitychange')))
+      await flush()
+      expect(warmed.offer).toBe(1)
+    })
+
+    it.each([
+      ['the browser saves data', { saveData: true }],
+      ['the connection is slow', { effectiveType: '2g' }],
+    ])(
+      '%s: loads nothing ahead and asks for nothing',
+      async (_, connection) => {
+        vi.stubGlobal(
+          'navigator',
+          Object.create(navigator, { connection: { value: connection } })
+        )
+        await idle()
+        scrollTo(window.innerHeight * 2)
+        await flush()
+        expect(warmed).toEqual({ code: 0, offer: 0 })
+      }
+    )
+
+    it('a line chosen next makes its press ready as before', async () => {
+      await idle()
+      render({ passage: LINE })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(400)))
+      await flush()
+      expect(arm.asked).toBe(1)
     })
   })
 

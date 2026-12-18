@@ -115,6 +115,82 @@ export function keepReady(
   }
 }
 
+/** Connections too slow to load code the reader may never use. */
+const SLOW = new Set(['slow-2g', '2g'])
+
+/** The browser asks to save data, or says its connection is slow. */
+function sparing(): boolean {
+  const connection = (
+    navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string }
+    }
+  ).connection
+  return (
+    !!connection &&
+    (connection.saveData === true || SLOW.has(connection.effectiveType ?? ''))
+  )
+}
+
+/**
+ * A signed-out reader sees the bar with no line chosen. Once the page has
+ * loaded and the browser is idle, the first tip's code loads: files only,
+ * nothing asked of the server. Once the reader has scrolled a screen down,
+ * with the page in sight, the live services join this tab and the offer's
+ * plain reads go out (`warmFirstTip`): no challenge and no rate budget, so a
+ * press on the bar waits only for its challenge. Nothing with the browser
+ * saving data or on a slow connection. Returns the end of it.
+ */
+export function warmWhenIdle(
+  bar: Pick<
+    typeof import('@/shell/firstTipBar'),
+    'warmFirstTip' | 'preloadFirstTip'
+  >,
+  onJoin: (on: boolean) => void
+): () => void {
+  if (sparing()) return () => {}
+  let ended = false
+  let joined = false
+  let stopIdle = () => {}
+  const watch = (on: boolean) => {
+    const how = on ? 'addEventListener' : 'removeEventListener'
+    window[how]('scroll', join, { passive: true })
+    document[how]('visibilitychange', join)
+  }
+  function join() {
+    if (ended || joined || document.visibilityState === 'hidden') return
+    if (window.scrollY < window.innerHeight) return
+    joined = true
+    watch(false)
+    onJoin(true)
+    bar.warmFirstTip()
+  }
+  const loaded = () => {
+    if (ended) return
+    const go = () => {
+      if (ended) return
+      bar.preloadFirstTip()
+      watch(true)
+      join()
+    }
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(go, { timeout: 2000 })
+      stopIdle = () => cancelIdleCallback(id)
+    } else {
+      const id = setTimeout(go, 1)
+      stopIdle = () => clearTimeout(id)
+    }
+  }
+  if (document.readyState === 'complete') loaded()
+  else window.addEventListener('load', loaded, { once: true })
+  return () => {
+    ended = true
+    window.removeEventListener('load', loaded)
+    stopIdle()
+    watch(false)
+    if (joined) onJoin(false)
+  }
+}
+
 /** What the bar says of a press that made no passkey. */
 const pressNotes: Partial<Record<StartNote, string>> = {
   cancelled: words.cancelled,
@@ -389,7 +465,8 @@ export function barParts(
   newcomer: FirstTipState,
   onState: (state: FirstTipState) => void,
   held: boolean,
-  /** A press here is being made ready: the live services join now. */
+  /** A press here is being made ready, or the first tip warmed
+   * (`warmWhenIdle`): the live services join now. */
   arming: boolean
 ): Pick<FirstTipBar, 'line' | 'sending' | 'opening' | 'handoff'> {
   const tipLine = lineOf(newcomer)
