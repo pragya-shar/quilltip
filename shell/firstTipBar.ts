@@ -9,6 +9,8 @@ import {
 import { firstTipTitle } from '@/components/newcomer/title'
 import type { Flow, PressEnd } from '@/components/newcomer/flow'
 import { knownSheet, sheetStack } from './sheetStack'
+import { SheetLayerPart } from './sheetLayerPart'
+import { preloadSheet } from './sheets/loadSheet'
 import { crossTabLockName, withCrossTabLock } from '@/lib/browser/crossTabLock'
 
 /**
@@ -86,6 +88,23 @@ export function openFirstTip(
 }
 
 export { useFirstTip } from './firstTipState'
+
+/**
+ * The first tip's code, ahead of a press, with nothing asked of the
+ * server: the sheet and its layer, the page's flow and the live services
+ * (made, not joined). A failure is loaded again by the press.
+ */
+export function preloadFirstTip(): void {
+  if (!firstTip.enabled() || firstTipUnderWay()) return
+  SheetLayerPart.preload()
+  void preloadSheet(FIRST_TIP_SHEET)?.catch(() => {})
+  Promise.all([
+    import('@/components/newcomer/services'),
+    import('@/components/newcomer/pageFlow'),
+  ])
+    .then(([services]) => services.newcomerServices())
+    .catch(() => {})
+}
 
 /**
  * A signed-out reader chose a line: the first tip's code loads, and the

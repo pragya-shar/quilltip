@@ -213,11 +213,17 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
     let letGo = () => {}
     load()
       .then(([bar, p]) => {
-        if (gone || !chosen) return
-        letGo = p.keepReady(bar, ready, (on) => {
+        if (gone) return
+        const join = (on: boolean) => {
           if (on) setParts(() => p)
           setArming(on)
-        })
+        }
+        // With no line chosen, the first tip warms once the page is idle
+        // and the reader reads on (`warmWhenIdle`): a press then asks only
+        // for its challenge.
+        letGo = chosen
+          ? p.keepReady(bar, ready, join)
+          : p.warmWhenIdle(bar, join)
       })
       .catch(() => {})
     return () => {
