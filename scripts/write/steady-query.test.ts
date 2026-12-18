@@ -1,0 +1,268 @@
+// @vitest-environment happy-dom
+/**
+ * A read that outlives a failed answer (lib/convex/useSteadyQuery.ts), over
+ * convex's real React hooks and a stand-in client that behaves as the real
+ * one does: every reader of a query shares one subscription, a subscription
+ * the server failed stays failed until the last reader lets it go, and the
+ * failed answer stays with the client until the server confirms that.
+ */
+import { act, Component, createElement, type ReactNode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ConvexProvider, type ConvexReactClient } from 'convex/react'
+import { makeFunctionReference } from 'convex/server'
+import {
+  ASK_AGAIN_MS,
+  KEEP_MS,
+  useSteadyQuery,
+} from '@/lib/convex/useSteadyQuery'
+
+const QUERY = makeFunctionReference<'query', Record<string, never>, string>(
+  'passkeys:myPasskey'
+)
+const TIMED_OUT = new Error(
+  'Function execution timed out (maximum duration: 1s)'
+)
+
+let held: { error: Error } | { value: string } | undefined
+let readers: Set<() => void>
+let asks: number
+/** The server confirms a dropped query by itself, or when the test says. */
+let confirms: boolean
+const client = {
+  watchQuery: () => ({
+    onUpdate: (changed: () => void) => {
+      if (readers.size === 0) asks += 1
+      readers.add(changed)
+      return () => {
+        readers.delete(changed)
+        if (readers.size === 0 && confirms) held = undefined
+      }
+    },
+    localQueryResult: () => {
+      if (held && 'error' in held) throw held.error
+      return held?.value
+    },
+    journal: () => undefined,
+  }),
+} as unknown as ConvexReactClient
+
+/** The server's answer to the query as it is followed now. A query nobody
+ * follows gets none: the client removed it. */
+const answer = (next: typeof held) =>
+  act(async () => {
+    if (readers.size === 0) return
+    held = next
+    for (const changed of [...readers]) changed()
+  })
+const wait = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+
+let seen: Record<string, string | undefined>
+let caught: Error | null
+function Reader({ name }: { name: string }) {
+  seen[name] = useSteadyQuery(QUERY, {})
+  return null
+}
+class Boundary extends Component<{ children: ReactNode }, { down: boolean }> {
+  override state = { down: false }
+  static getDerivedStateFromError() {
+    return { down: true }
+  }
+  override componentDidCatch(error: Error) {
+    caught = error
+  }
+  override render() {
+    return this.state.down ? null : this.props.children
+  }
+}
+
+let root: Root
+let attempt = 0
+const draw = (names: string[]) =>
+  act(async () => {
+    root.render(
+      createElement(
+        ConvexProvider,
+        { client },
+        createElement(
+          Boundary,
+          { key: attempt, children: null },
+          ...names.map((name) => createElement(Reader, { key: name, name }))
+        )
+      )
+    )
+  })
+
+beforeEach(() => {
+  ;(
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true
+  vi.useFakeTimers()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  held = undefined
+  readers = new Set()
+  asks = 0
+  confirms = true
+  seen = {}
+  caught = null
+  attempt += 1
+  root = createRoot(document.createElement('div'))
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  // What nobody reads is kept for a while: let it go before the next test.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000)
+  })
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('a read that outlives a failed answer', () => {
+  it('a first answer that failed is asked for again, for every reader at once, and nothing throws', async () => {
+    await draw(['sheet', 'tips'])
+    expect(asks).toBe(1)
+    await answer({ error: TIMED_OUT })
+    expect(seen).toEqual({ sheet: undefined, tips: undefined })
+    await wait(ASK_AGAIN_MS[0]! - 1)
+    expect(asks).toBe(1)
+    await wait(1)
+    expect(asks).toBe(2)
+    await answer({ value: 'ready' })
+    expect(seen).toEqual({ sheet: 'ready', tips: 'ready' })
+    expect(caught).toBeNull()
+  })
+
+  it('a later answer that failed: the last answer stands, and a reader that joins has it too', async () => {
+    await draw(['sheet'])
+    await answer({ value: 'setting-up' })
+    await answer({ error: TIMED_OUT })
+    expect(seen.sheet).toBe('setting-up')
+    await draw(['sheet', 'tips'])
+    expect(seen.tips).toBe('setting-up')
+    await wait(ASK_AGAIN_MS[0]!)
+    expect(asks).toBe(2)
+    await answer({ value: 'ready' })
+    expect(seen).toEqual({ sheet: 'ready', tips: 'ready' })
+    expect(caught).toBeNull()
+  })
+
+  it('never answered and failed every time: thrown, after two more asks; a new try asks afresh', async () => {
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[0]!)
+    await answer({ error: TIMED_OUT })
+    expect(caught).toBeNull()
+    await wait(ASK_AGAIN_MS[1]!)
+    expect(asks).toBe(3)
+    expect(caught).toBeNull()
+    await answer({ error: TIMED_OUT })
+    expect(caught).toBe(TIMED_OUT)
+    // Try again: the boundary draws the screen afresh.
+    caught = null
+    attempt += 1
+    await draw(['sheet'])
+    expect(asks).toBe(4)
+    await answer({ error: TIMED_OUT })
+    expect(caught).toBeNull()
+    await wait(ASK_AGAIN_MS[0]!)
+    await answer({ value: 'ready' })
+    expect(seen.sheet).toBe('ready')
+  })
+
+  it('answered before, then failing for good: the last answer stands, no more than two new asks, and a later answer is taken', async () => {
+    await draw(['sheet'])
+    await answer({ value: 'setting-up' })
+    for (let failure = 1; failure <= 3; failure++) {
+      await answer({ error: TIMED_OUT })
+      await wait(60_000)
+    }
+    expect(asks).toBe(3)
+    expect(seen.sheet).toBe('setting-up')
+    expect(caught).toBeNull()
+    await answer({ value: 'ready' })
+    expect(seen.sheet).toBe('ready')
+  })
+
+  it('is not asked again while the client still holds the failed answer', async () => {
+    confirms = false
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[0]! + 2_000)
+    expect(asks).toBe(1)
+    held = undefined
+    await wait(250)
+    expect(asks).toBe(2)
+    await answer({ value: 'ready' })
+    expect(seen.sheet).toBe('ready')
+  })
+
+  it('keeps no answer once nobody has read it for a while', async () => {
+    await draw(['sheet'])
+    await answer({ value: 'the first account' })
+    await draw([])
+    await wait(KEEP_MS)
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    expect(seen.sheet).toBeUndefined()
+  })
+
+  it("readers that change places in one commit (a sheet's next step) share the rest: still three asks, then thrown", async () => {
+    await draw(['sheet'])
+    await answer({ error: TIMED_OUT })
+    // The sheet's step changes while the read rests: every reader goes and
+    // new ones come, in one commit.
+    await draw(['next step'])
+    expect(asks).toBe(1)
+    await wait(ASK_AGAIN_MS[0]!)
+    expect(asks).toBe(2)
+    await answer({ error: TIMED_OUT })
+    await draw(['last step'])
+    await wait(ASK_AGAIN_MS[1]!)
+    expect(asks).toBe(3)
+    await answer({ error: TIMED_OUT })
+    expect(asks).toBe(3)
+    expect(caught).toBe(TIMED_OUT)
+  })
+
+  it('readers that change places in one commit keep the last answer', async () => {
+    await draw(['sheet'])
+    await answer({ value: 'setting-up' })
+    await answer({ error: TIMED_OUT })
+    await draw(['next step'])
+    expect(seen['next step']).toBe('setting-up')
+    expect(asks).toBe(1)
+  })
+
+  it('readers that all go before the first answer and come back: the answer that came meanwhile counts, three asks in all, then thrown', async () => {
+    await draw(['sheet'])
+    expect(asks).toBe(1)
+    // The sheet closes before the server answers, and opens again later.
+    await draw([])
+    await answer({ error: TIMED_OUT })
+    await wait(1_500)
+    // Nobody read it after the rest: nothing was asked.
+    expect(asks).toBe(1)
+    await draw(['sheet again'])
+    expect(asks).toBe(2)
+    await answer({ error: TIMED_OUT })
+    await wait(ASK_AGAIN_MS[1]!)
+    expect(asks).toBe(3)
+    await answer({ error: TIMED_OUT })
+    expect(asks).toBe(3)
+    expect(caught).toBe(TIMED_OUT)
+  })
+
+  it('a sheet that closes and opens again within the while shows the last answer and asks nothing', async () => {
+    await draw(['sheet'])
+    await answer({ value: 'setting-up' })
+    await draw([])
+    await wait(KEEP_MS - 1)
+    await draw(['sheet again'])
+    expect(seen['sheet again']).toBe('setting-up')
+    expect(asks).toBe(1)
+  })
+})

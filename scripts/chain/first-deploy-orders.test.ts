@@ -47,7 +47,51 @@ const net = vi.hoisted(() => ({
   poorTreasury: '',
   /** When each transaction was applied (ms), by hash. */
   appliedAt: new Map<string, number>(),
+  /** The next first waits (ms) `deploySendWaitMs` gives, in order. */
+  waits: [] as number[],
+  /** Called once a claim of the deploy succeeds. */
+  onClaim: null as null | (() => void),
+  /** How long a takeover run starts after its check (a cold start, ms). */
+  takeoverCold: 0,
+  /** A scheduled deploy run the platform loses before its claim. */
+  lose: null as null | ((args: { firstOnly?: boolean }) => boolean),
+  lost: 0,
 }))
+
+vi.mock('../../convex/passkeyAccountStore', async (o) => {
+  const m = (await o()) as Record<string, Loose>
+  const claim = m.claimDeploy._handler
+  m.claimDeploy._handler = async (ctx: unknown, args: unknown) => {
+    const got = await claim(ctx, args)
+    if (got) net.onClaim?.()
+    return got
+  }
+  return { ...m }
+})
+
+vi.mock('../../convex/passkeyDeploy', async (o) => {
+  const m = (await o()) as Record<string, Loose>
+  const deploy = m.deploy._handler
+  m.deploy._handler = async (ctx: unknown, args: Loose) => {
+    if (net.lose?.(args)) {
+      net.lost++
+      throw new Error('the run was lost before its claim')
+    }
+    if (args.takeover !== undefined && net.takeoverCold)
+      await new Promise((r) => setTimeout(r, net.takeoverCold))
+    return deploy(ctx, args)
+  }
+  return { ...m }
+})
+
+vi.mock('../../convex/lib/practiceDeployWait', async (o) => {
+  const m = (await o()) as typeof import('../../convex/lib/practiceDeployWait')
+  return {
+    ...m,
+    deploySendWaitMs: (env?: Record<string, string | undefined>) =>
+      net.waits.length ? net.waits.shift()! : m.deploySendWaitMs(env),
+  }
+})
 
 vi.mock('../../convex/lib/firstTipStages', async (o) => ({
   ...((await o()) as object),
@@ -325,6 +369,11 @@ async function world(saltByte = 9) {
     holdDeployUntil: 0,
     poorTreasury: '',
     appliedAt: new Map(),
+    waits: [],
+    onClaim: null,
+    takeoverCold: 0,
+    lose: null,
+    lost: 0,
     token: c(22),
     simFeeDeploy: 80_000,
   })
@@ -814,7 +863,7 @@ describe(
       expect(net.grants.size).toBe(1)
     })
 
-    it("signs nothing for the deploy after the ask's first wait: a late attempt is left to its retry", async () => {
+    it("signs nothing for the deploy after the ask's first wait: the late attempt is given back, and the scheduled run sends it at once", async () => {
       vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '1000')
       const w = await world()
       // The deploy's simulation is slow, inside the read bound.
@@ -827,16 +876,158 @@ describe(
       for (let i = 0; i < 200 && !w.answers.length; i++) await run(50)
       expect(w.answers[0]).toMatch(/^PRACTICE_PENDING/)
       expect(net.deploySends).toHaveLength(0)
+      const answered = Date.now()
+      let sentAt = 0
+      for (let i = 0; i < 400 && !sentAt; i++) {
+        await run(25, 25)
+        if (net.deploySends.length) sentAt = Date.now()
+      }
+      // No retry delay: the given-back attempt is the scheduled run's first.
+      expect(sentAt - answered).toBeLessThan(1_000)
+      expect(stageNames()).toContain('deploy_given_back')
       await run(60_000)
       expect(net.deploySends).toHaveLength(1)
       expect(await w.account()).toMatchObject({
         stage: 'deployed',
-        attempts: 2,
+        attempts: 1,
       })
       expect(net.contracts.size).toBe(1)
     })
+
+    it('the run a new account scheduled is lost and no ask comes: the sweep deploys it past the lease, not under its own run', async () => {
+      const w = await world()
+      net.lose = (args) => Boolean(args.firstOnly) && net.lost === 0
+      w.scheduled()
+      await run(1_000)
+      expect(net.lost).toBe(1)
+      await run(10 * 60_000, 1_000)
+      await w.crons()
+      await run(60_000, 1_000)
+      expect(net.deploySends).toHaveLength(0)
+      expect(await w.account()).toMatchObject({ stage: 'pending' })
+      await run(10 * 60_000, 1_000)
+      await w.crons()
+      await run(60_000)
+      expect(net.deploySends).toHaveLength(1)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 1,
+      })
+    })
+
+    it("the run a give-back scheduled is lost: the sweep deploys the account past the lease with one send, and the reader's next ask gets the gift", async () => {
+      vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '1000')
+      const w = await world()
+      // The deploy's simulation is slow, inside the read bound, for the ask.
+      net.fate = (step) =>
+        step === 'simulate_deploy' && !w.answers.length
+          ? { delay: 1_200 }
+          : undefined
+      // The run the give-back schedules is lost before its claim.
+      net.lose = (args) =>
+        Boolean(args.firstOnly) &&
+        stageNames().includes('deploy_given_back') &&
+        net.lost === 0
+      // The creation run starts while the ask holds attempt 1.
+      setTimeout(w.scheduled, 800)
+      void w.ask()
+      for (let i = 0; i < 200 && !w.answers.length; i++) await run(50)
+      expect(w.answers[0]).toMatch(/^PRACTICE_PENDING/)
+      expect(stageNames()).toContain('deploy_claim_lost')
+      expect(stageNames()).toContain('deploy_given_back')
+      await run(1_000)
+      expect(net.lost).toBe(1)
+      expect(await w.account()).toMatchObject({
+        stage: 'pending',
+        attempts: 0,
+        givenBack: true,
+      })
+      // An ask and a cron round before the lease: nothing deploys it.
+      await run(5 * 60_000, 1_000)
+      void w.ask()
+      await run(5 * 60_000, 1_000)
+      expect(w.answers[1]).toMatch(/^PRACTICE_PENDING/)
+      await w.crons()
+      await run(60_000, 1_000)
+      expect(net.deploySends).toHaveLength(0)
+      expect(await w.account()).toMatchObject({ stage: 'pending' })
+      // The round past the lease restarts it.
+      await run(10 * 60_000, 1_000)
+      await w.crons()
+      await run(60_000)
+      expect(net.deploySends).toHaveLength(1)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 1,
+        givenBack: true,
+      })
+      expect(net.contracts.size).toBe(1)
+      // The reader signs in again with the passkey: the session the first
+      // ask came from is past its key window by now.
+      const sessionId = await w.t.run(async (ctx) => {
+        await ctx.db.patch(w.rowId, { lastUsedAt: Date.now() })
+        return ctx.db.insert('authSessions', {
+          userId: w.userId,
+          expirationTime: Date.now() + 864e5,
+        })
+      })
+      let answer = ''
+      void w.t
+        .withIdentity({ subject: `${w.userId}|${sessionId}` })
+        .action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          extractable: false,
+        })
+        .then(
+          () => void (answer = 'ALLOWED'),
+          (e: Loose) => void (answer = String(e?.data?.code ?? e))
+        )
+      for (let i = 0; i < 400 && !answer; i++) await run(50)
+      expect(answer).toBe('ALLOWED')
+      await run(30_000)
+      expect(net.grantSends).toHaveLength(1)
+      expect(
+        (await w.grants()).filter((g) => g.status !== 'failed')
+      ).toHaveLength(1)
+      expect(net.deploySends).toHaveLength(1)
+    })
   }
 )
+
+/** An open alert: `reserve` refuses every grant while it is open. */
+const openAlert = (w: Awaited<ReturnType<typeof world>>) =>
+  w.t.run((ctx) =>
+    ctx.db.insert('practiceUnexplained', {
+      eventId: 'e1',
+      txHash: 'f'.repeat(64),
+      event: 'gift_granted',
+      funder: w.treasury.publicKey(),
+      reader: w.contractId,
+      amount: '1',
+      ledger: 1,
+      reason: 'no_record',
+      seenAt: Date.now(),
+    })
+  )
+/** What the account's deploy cost: claims taken, deploy runs scheduled
+ * (with the one a new account schedules), and the deploy's node calls. */
+const deployCost = async (w: Awaited<ReturnType<typeof world>>) => ({
+  claims: net.stages.filter((s) => s.stage === 'deploy_start').length,
+  runs:
+    1 +
+    (await w.t.run(
+      async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+          (f) => f.name.endsWith(':deploy')
+        ).length
+    )),
+  nodeCalls: net.calls.filter(
+    (c) =>
+      c.src === w.sponsor.publicKey() ||
+      c.step === 'instance' ||
+      c.step.endsWith('deploy')
+  ).length,
+})
 
 /** The stage lines' names, in order. */
 const stageNames = () => net.stages.map((s) => s.stage)
@@ -847,7 +1038,7 @@ describe(
   'the first deploy, started by the ask before its reservation',
   { timeout: 120_000 },
   () => {
-    it('a refusal at the reservation stops the deploy before it signs: nothing signed or paid, and the retry opens the account', async () => {
+    it('a refusal at the reservation stops the deploy before it signs: nothing signed or paid by it, and the attempt given back opens the account at once', async () => {
       const w = await world()
       // An open alert: `reserve` refuses, after the deploy has started.
       await w.t.run((ctx) =>
@@ -880,16 +1071,25 @@ describe(
       )
       expect(reads).not.toContain('latest')
       expect(reads.length).toBeLessThanOrEqual(4)
-      // Nothing signed for the deploy until its retry (5 s after the
-      // stopped attempt), which opens the account.
-      await run(4_000)
+      // Nothing signed or paid by the stopped attempt: it is given back, and
+      // the scheduled run takes the first attempt at once (its simulation
+      // still takes 1 s), with no retry delay.
       expect(net.deploySends).toEqual([])
       expect(net.fees.size).toBe(0)
+      expect(stageNames()).toContain('deploy_given_back')
+      const answered = Date.now()
+      let sentAt = 0
+      for (let i = 0; i < 400 && !sentAt; i++) {
+        await run(25, 25)
+        if (net.deploySends.length) sentAt = Date.now()
+      }
+      expect(sentAt).toBeGreaterThan(0)
+      expect(sentAt - answered).toBeLessThan(2_000)
       await run(60_000, 250)
       expect(net.deploySends).toHaveLength(1)
       expect(await w.account()).toMatchObject({
         stage: 'deployed',
-        attempts: 2,
+        attempts: 1,
       })
       expect(net.grants.size).toBe(0)
     })
@@ -1062,6 +1262,393 @@ describe(
       expect(
         stageAt('grant_signed')! - stageAt('grant_simulated')!
       ).toBeLessThanOrEqual(810)
+    })
+
+    it.each([
+      ['30 at once', 30, 0],
+      ['200 one after another', 200, 50],
+    ])(
+      'refused asks, %s: one give-back at most, and the deploy costs what one refused ask costs',
+      async (_name, n, gap) => {
+        const w = await world()
+        await openAlert(w)
+        setTimeout(w.scheduled, 1900)
+        if (gap === 0) for (let k = 0; k < n; k++) void w.ask()
+        else
+          void (async () => {
+            for (let k = 0; k < n; k++) {
+              await w.ask()
+              await new Promise((r) => setTimeout(r, gap))
+            }
+          })()
+        for (let i = 0; i < 4000 && w.answers.length < n; i++) await run(50, 50)
+        await run(30_000, 250)
+        expect(w.answers).toHaveLength(n)
+        expect(new Set(w.answers.map((a) => a.split(' ')[0]))).toEqual(
+          new Set(['PRACTICE_NOT_READY'])
+        )
+        expect(
+          net.stages.filter((s) => s.stage === 'deploy_given_back').length
+        ).toBeLessThanOrEqual(1)
+        // One refused ask: its claim and the scheduled run's, two runs, and
+        // the deploy's reads (base: 2 claims, 2 runs, 6 node calls).
+        const cost = await deployCost(w)
+        expect(cost.claims).toBeLessThanOrEqual(2)
+        expect(cost.runs).toBeLessThanOrEqual(3)
+        expect(cost.nodeCalls).toBeLessThanOrEqual(8)
+        expect(net.deploySends).toHaveLength(1)
+        expect(await w.account()).toMatchObject({
+          stage: 'deployed',
+          attempts: 1,
+        })
+      }
+    )
+
+    it('an account given back once is claimed by no request again', async () => {
+      const w = await world()
+      await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: w.rowId,
+        firstOnly: true,
+        inline: true,
+      })
+      expect(
+        await w.t.mutation(internal.passkeyAccountStore.giveBackInline, {
+          rowId: w.rowId,
+          contractId: w.contractId,
+        })
+      ).toBe(true)
+      expect(await w.account()).toMatchObject({
+        stage: 'pending',
+        attempts: 0,
+        givenBack: true,
+      })
+      // No request starts its deploy, and none claims it.
+      expect(
+        await w.t.query(internal.practiceStore.firstGrantDeployRow, {
+          userId: w.userId,
+          sessionId: w.sessionId,
+          passphrase: 'Test SDF Network ; September 2015',
+          now: Date.now(),
+        })
+      ).toBeNull()
+      expect(
+        await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+          rowId: w.rowId,
+          firstOnly: true,
+          inline: true,
+        })
+      ).toBeNull()
+      // The scheduled run claims it as usual.
+      expect(
+        await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+          rowId: w.rowId,
+          firstOnly: true,
+        })
+      ).toMatchObject({ attempts: 1 })
+    })
+
+    it("the claim's check ran while the stopped run lived on: nothing is given back, and one run alone signs and sends", async () => {
+      const w = await world()
+      net.fate = (step) => ({
+        delay: step === 'instance' || step.endsWith('deploy') ? 800 : 30,
+      })
+      // The takeover the check schedules starts 1 s later (a cold start).
+      net.takeoverCold = 1_000
+      // The ask's claim; its run is stopped but lives on past its check.
+      await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: w.rowId,
+        firstOnly: true,
+        inline: true,
+      })
+      await run(120_200, 100)
+      // The check ran and scheduled its takeover, which has not claimed
+      // yet; the run now ends, stopped and unsigned.
+      expect(await w.account()).toMatchObject({
+        stage: 'deploying',
+        attempts: 1,
+      })
+      const given = await w.t.mutation(
+        internal.passkeyAccountStore.giveBackInline,
+        { rowId: w.rowId, contractId: w.contractId }
+      )
+      await run(120_000, 250)
+      // One run signed and sent: the takeover's.
+      expect(net.deploySends).toHaveLength(1)
+      expect(await w.calls()).toHaveLength(1)
+      expect(given).toBe(false)
+      expect(net.contracts.size).toBe(1)
+      expect((await w.account()).stage).toBe('deployed')
+    })
+
+    it('a failure no retry can fix, while the ask stops: recorded at once, never given back', async () => {
+      const w = await world()
+      // A setting is missing, and the ask stops while its claim is taken.
+      vi.stubEnv('SPONSOR_ACCOUNT_VERIFIER', '')
+      const stops: AbortController[] = []
+      const Real = globalThis.AbortController
+      vi.stubGlobal(
+        'AbortController',
+        class extends Real {
+          constructor() {
+            super()
+            stops.push(this)
+          }
+        }
+      )
+      net.onClaim = () => {
+        net.onClaim = null
+        for (const c of stops) c.abort()
+      }
+      void w.ask()
+      await run(10_000, 100)
+      expect(stageNames()).not.toContain('deploy_given_back')
+      expect(await w.account()).toMatchObject({
+        stage: 'failed',
+        attempts: 1,
+      })
+      expect(net.deploySends).toHaveLength(0)
+    })
+
+    it.each([100, 300, 600])(
+      'parallel asks: ask A claims the deploy, ask B reserves, A is refused %i ms later: the attempt given back is sent at once, and B answers allowed',
+      async (stopAfter) => {
+        const w = await world()
+        // Ask A's claim; B, asking beside it, finds the attempt taken and
+        // starts no deploy of its own.
+        expect(
+          await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+            rowId: w.rowId,
+            firstOnly: true,
+            inline: true,
+          })
+        ).toMatchObject({ attempts: 1 })
+        setTimeout(w.scheduled, 1900)
+        void w.ask()
+        await run(stopAfter, 10)
+        expect(await w.grants()).toHaveLength(1)
+        expect(net.grantSends).toEqual([])
+        // A is refused before it signs: what its stopped attempt does.
+        expect(
+          await w.t.mutation(internal.passkeyAccountStore.giveBackInline, {
+            rowId: w.rowId,
+            contractId: w.contractId,
+          })
+        ).toBe(true)
+        expect(await w.account()).toMatchObject({
+          stage: 'pending',
+          attempts: 0,
+        })
+        for (let i = 0; i < 1500 && !w.answers.length; i++) await run(10, 10)
+        expect(w.answers[0]).toMatch(/^ALLOWED/)
+        // The base answers in about 3.2 s with no claim before it.
+        expect(answeredIn(w.answers)).toBeLessThan(4.5)
+        // The claim's check was cancelled with the attempt it watched.
+        await run(150_000, 250)
+        expect(net.deploySends).toHaveLength(1)
+        expect(net.grants.size).toBe(1)
+        expect(await w.account()).toMatchObject({
+          stage: 'deployed',
+          attempts: 1,
+        })
+        expect(net.contracts.size).toBe(1)
+      }
+    )
+
+    it("an attempt given back takes its claim's check with it: the check never takes over the next first attempt", async () => {
+      const w = await world()
+      await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: w.rowId,
+        firstOnly: true,
+        inline: true,
+      })
+      expect(
+        await w.t.mutation(internal.passkeyAccountStore.giveBackInline, {
+          rowId: w.rowId,
+          contractId: w.contractId,
+        })
+      ).toBe(true)
+      // The next first attempt, claimed by a run that then stops and
+      // records nothing: the run the give-back scheduled finds it taken.
+      expect(
+        await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+          rowId: w.rowId,
+          firstOnly: true,
+        })
+      ).toMatchObject({ attempts: 1 })
+      await run(130_000, 250)
+      expect(net.deploySends).toHaveLength(0)
+      expect(await w.account()).toMatchObject({
+        stage: 'deploying',
+        attempts: 1,
+      })
+      const checks = await w.t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect())
+          .filter((f) => f.name.endsWith(':checkInlineDeploy'))
+          .map((f) => f.state.kind)
+      )
+      expect(checks).toEqual(['canceled'])
+    })
+
+    it('an attempt is given back only while it is the first, holds the row, waits for nothing, and signed nothing', async () => {
+      const w = await world()
+      const giveBack = () =>
+        w.t.mutation(internal.passkeyAccountStore.giveBackInline, {
+          rowId: w.rowId,
+          contractId: w.contractId,
+        })
+      const claim = () =>
+        w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+          rowId: w.rowId,
+          firstOnly: true,
+          inline: true,
+        })
+      // Not claimed.
+      expect(await giveBack()).toBe(false)
+      await claim()
+      // Another address: the row is not held at it.
+      expect(
+        await w.t.mutation(internal.passkeyAccountStore.giveBackInline, {
+          rowId: w.rowId,
+          contractId: 'C'.padEnd(56, 'A'),
+        })
+      ).toBe(false)
+      // Waiting for a deploy of its own that can still land.
+      const account = await w.account()
+      await w.t.run((ctx) =>
+        ctx.db.patch(w.rowId, {
+          account: { ...account, waitingUntil: Date.now() + 60_000 },
+        })
+      )
+      expect(await giveBack()).toBe(false)
+      await w.t.run((ctx) => ctx.db.patch(w.rowId, { account }))
+      // A deploy of ours to this address was signed.
+      const now = Date.now()
+      const signedId = await w.t.run((ctx) =>
+        ctx.db.insert('sponsoredCalls', {
+          requestId: 'r1',
+          reader: w.contractId,
+          call: 'deploy',
+          amount: '0',
+          key: null,
+          keyId: null,
+          status: 'pending',
+          entries: [],
+          maxExpiration: 0,
+          feeStroops: '0',
+          txHash: 'a'.repeat(64),
+          day: new Date(now).toISOString().slice(0, 10),
+          expiresAt: now + 60_000,
+          createdAt: now,
+          updatedAt: now,
+        })
+      )
+      expect(await giveBack()).toBe(false)
+      expect(await w.account()).toMatchObject({
+        stage: 'deploying',
+        attempts: 1,
+      })
+      // A deploy of ours reserved and never signed: given back.
+      await w.t.run(async (ctx) => {
+        const { txHash, ...rest } = (await ctx.db.get(signedId))!
+        void txHash
+        await ctx.db.replace(signedId, { ...rest, status: 'failed' })
+      })
+      expect(await giveBack()).toBe(true)
+      // A later attempt: never given back.
+      await w.t.run(async (ctx) => {
+        for (const f of await ctx.db.system
+          .query('_scheduled_functions')
+          .collect())
+          if (f.state.kind === 'pending') await ctx.scheduler.cancel(f._id)
+      })
+      await w.t.run((ctx) =>
+        ctx.db.patch(w.rowId, {
+          account: { ...account, stage: 'pending', attempts: 1 },
+        })
+      )
+      expect(
+        await w.t.mutation(internal.passkeyAccountStore.claimDeploy, {
+          rowId: w.rowId,
+        })
+      ).toMatchObject({ attempts: 2 })
+      expect(
+        await w.t.mutation(internal.passkeyAccountStore.giveBackInline, {
+          rowId: w.rowId,
+          contractId: w.contractId,
+        })
+      ).toBe(false)
+    })
+
+    it("the deploy may be signed for as long as the gift waits for it: a reservation later than the ask's start moves the deploy's bound", async () => {
+      // The ask's own first wait is 1 s; the gift's, from its reservation,
+      // ends 2 s later (as when the reservation comes late).
+      const w = await world()
+      net.waits = [1_000, 3_000]
+      // The deploy is ready to sign 1.5 s after the ask: past the ask's
+      // own bound, inside the gift's wait.
+      net.fate = (step) =>
+        step === 'simulate_deploy' ? { delay: 1_500 } : undefined
+      setTimeout(w.scheduled, 1900)
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(10, 10)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      expect(stageNames()).not.toContain('deploy_given_back')
+      expect(stageAt('deploy_signed')!).toBeLessThan(stageAt('grant_signed')!)
+      await run(60_000, 250)
+      expect(net.deploySends).toHaveLength(1)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 1,
+      })
+    })
+
+    it('the gift waits for its own account only: a signed deploy of another address reads on until the deadline', async () => {
+      await world()
+      const practice = (await modules[
+        '../../convex/practice.ts'
+      ]!()) as typeof import('../../convex/practice')
+      const reader = 'C'.padEnd(56, 'B')
+      let reads = 0
+      const ctx = {
+        runQuery: async () => {
+          reads++
+          return {
+            gone: false,
+            failed: false,
+            feeOverCap: false,
+            deployed: false,
+            deploySent: false,
+          }
+        },
+      } as never
+      const wait = (signed: string) => {
+        const stop = new AbortController()
+        const deadline = Date.now() + 1_000
+        const result = practice
+          .waitForDeploySend(ctx, 'g' as never, deadline, {
+            reader,
+            signed: Promise.resolve(signed),
+            stop: stop.signal,
+          })
+          .then(
+            (waited) => ({ waited }),
+            (error: unknown) => ({ error })
+          )
+        return result
+      }
+      // Another address signed: the gift reads until its deadline, and
+      // signs nothing.
+      const other = wait('C'.padEnd(56, 'D'))
+      await run(1_200, 10)
+      const o = await other
+      expect('error' in o && o.error).toBeInstanceOf(practice.DeployNotSent)
+      // One read per poll (100 ms), no faster.
+      expect(reads).toBeGreaterThanOrEqual(9)
+      expect(reads).toBeLessThanOrEqual(12)
+      // Its own address signed: no read, no wait.
+      reads = 0
+      expect(await wait(reader)).toEqual({ waited: false })
+      expect(reads).toBe(0)
     })
   }
 )

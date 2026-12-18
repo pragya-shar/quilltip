@@ -11,6 +11,10 @@ import { toAccountRow } from '@/hooks/write/accountPort'
  * Follows the account's copy of the open draft and hands each version to
  * the saving model, which reconciles it with this device's copy and
  * notices a change made somewhere else. Renders nothing.
+ *
+ * A failed read throws at once (not through useSteadyQuery): the editor's
+ * RowBoundary takes it, says so and asks again in its own time, and an
+ * address that is not a draft id is "not here" without a wait.
  */
 export function AccountRowWatch({
   serverId,

@@ -29,7 +29,8 @@ crons.interval(
   {}
 )
 
-// Restart passkey account deploys whose attempt died while it held the row.
+// Restart passkey account deploys whose attempt died while it held the row,
+// or whose one scheduled run was lost before it claimed the account.
 crons.interval(
   'sweep stuck passkey deploys',
   { minutes: 10 },

@@ -328,6 +328,23 @@ export async function deployAccount(
       retry: !config,
     }
   }
+  // A first attempt that the request's end stopped before it signed is given
+  // back, so the scheduled run starts it again at once with no retry delay.
+  // The mutation gives it back only while no deploy of ours to this address
+  // was signed; otherwise the outcome is recorded as usual.
+  if (
+    opts.ask &&
+    outcome.kind === 'failed' &&
+    outcome.retry &&
+    (opts.ask.stop.aborted || Date.now() >= opts.ask.signBy) &&
+    (await ctx.runMutation(internal.passkeyAccountStore.giveBackInline, {
+      rowId,
+      contractId: target.contractId,
+    }))
+  ) {
+    noteStage('deploy_given_back')
+    return
+  }
   await finish(ctx, rowId, target, outcome, code)
 }
 

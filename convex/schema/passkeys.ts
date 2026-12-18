@@ -110,6 +110,18 @@ export const passkeyTables = {
          */
         waitingUntil: v.optional(v.number()),
         /**
+         * The check scheduled by an attempt claimed inside a reader's
+         * request (`checkInlineDeploy`), so that the attempt can be given
+         * back with its check (`giveBackInline`).
+         */
+        inlineCheck: v.optional(v.id('_scheduled_functions')),
+        /**
+         * The first attempt of a reader's request was given back once
+         * (`giveBackInline`): no request claims this account again, and the
+         * scheduled run and its retries own it.
+         */
+        givenBack: v.optional(v.boolean()),
+        /**
          * Addresses this passkey had before a proven conflict gave it a new
          * salt (`passkeyAccountStore.replaceAddress`). Never used again.
          */

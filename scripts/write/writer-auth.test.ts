@@ -16,11 +16,14 @@ const h = vi.hoisted(() => ({
   auth: { isLoading: true, isAuthenticated: false },
   user: undefined as { _id: string } | null | undefined,
 }))
-vi.mock('convex/react', () => ({
-  useConvexAuth: () => h.auth,
-  useQuery: (_ref: unknown, args: unknown) =>
-    args === 'skip' ? undefined : h.user,
-}))
+vi.mock('convex/react', async () => {
+  const { answeredBy, followable } = await import('./query-answers')
+  return {
+    useConvex: () => followable({}),
+    useConvexAuth: () => h.auth,
+    useQuery_experimental: answeredBy(() => h.user),
+  }
+})
 
 function Probe() {
   useWriterAuth()

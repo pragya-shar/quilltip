@@ -1205,6 +1205,127 @@ describe('the deploy record', () => {
     expect(now.at(-1)!.args[0]).toEqual({ rowId: a.row._id })
   })
 
+  it('restarts an account still pending past the lease, whose one scheduled run was lost, and not a younger one', async () => {
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    // `a` was made long ago and its run never claimed it; `b` was given
+    // back long ago and its run was lost too; `c` is new, its run to come.
+    const a = await fresh(t)
+    const b = await fresh(t)
+    await t.run((ctx) =>
+      ctx.db.patch(b.row._id, {
+        account: { ...b.row.account!, givenBack: true },
+      })
+    )
+    vi.setSystemTime(Date.now() + DEPLOY_LEASE_MS + 1_000)
+    const c = await fresh(t)
+    const before = (await scheduledDeploys(t)).length
+    expect(
+      await t.mutation(internal.passkeyAccountStore.sweepStuckDeploys, {})
+    ).toBe(2)
+    const now = await scheduledDeploys(t)
+    expect(now.length).toBe(before + 2)
+    // The restart is the row's own first run, scheduled again.
+    expect(now.slice(-2).map((f) => f.args[0])).toEqual([
+      { rowId: a.row._id, firstOnly: true },
+      { rowId: b.row._id, firstOnly: true },
+    ])
+    // It takes attempt 1 through the usual claim, so a run scheduled
+    // before it that starts late finds the account taken.
+    expect(
+      await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: b.row._id,
+        firstOnly: true,
+      })
+    ).toMatchObject({ attempts: 1 })
+    expect(
+      await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: b.row._id,
+        firstOnly: true,
+      })
+    ).toBeNull()
+    expect((await rowOf(t, b.made.userId))!.account).toMatchObject({
+      stage: 'deploying',
+      attempts: 1,
+      givenBack: true,
+    })
+    expect((await rowOf(t, c.made.userId))!.account).toMatchObject({
+      stage: 'pending',
+      attempts: 0,
+    })
+  })
+
+  it('restarts at most five pending accounts a run, oldest first, one ledger apart, and none pending for over a day', async () => {
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    const start = Date.now()
+    const made: Awaited<ReturnType<typeof fresh>>[] = []
+    for (let i = 0; i < 8; i++) made.push(await fresh(t))
+    // Row 0 has waited over a day; rows 1 to 7 are past the lease, row 7
+    // the oldest of them.
+    const now = start + 25 * 60 * 60_000
+    const age = [
+      25 * 60 * 60_000,
+      ...[1, 2, 3, 4, 5, 6, 7].map((i) => DEPLOY_LEASE_MS + i * 60_000),
+    ]
+    for (const [i, m] of made.entries())
+      await t.run((ctx) =>
+        ctx.db.patch(m.row._id, {
+          account: { ...m.row.account!, updatedAt: now - age[i]! - 1_000 },
+        })
+      )
+    vi.setSystemTime(now)
+    const before = (await scheduledDeploys(t)).length
+    expect(
+      await t.mutation(internal.passkeyAccountStore.sweepStuckDeploys, {})
+    ).toBe(5)
+    const runs = (await scheduledDeploys(t)).slice(before)
+    expect(runs.map((f) => f.args[0])).toEqual(
+      [7, 6, 5, 4, 3].map((i) => ({
+        rowId: made[i]!.row._id,
+        firstOnly: true,
+      }))
+    )
+    expect(runs.map((f) => f.scheduledTime - runs[0]!.scheduledTime)).toEqual([
+      0, 6_000, 12_000, 18_000, 24_000,
+    ])
+    // The row over a day old stays as it was: pending, with no attempt.
+    expect((await rowOf(t, made[0]!.made.userId))!.account).toMatchObject({
+      stage: 'pending',
+      attempts: 0,
+    })
+  })
+
+  it("a restart finds a row its own late run took and failed: it claims nothing, and the failure waits for the person's retry", async () => {
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    const { made, row, address } = await fresh(t)
+    vi.setSystemTime(Date.now() + DEPLOY_LEASE_MS + 1_000)
+    await t.mutation(internal.passkeyAccountStore.sweepStuckDeploys, {})
+    // The row's own run, late, claims first and fails with no retry.
+    await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+      rowId: row._id,
+      firstOnly: true,
+    })
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'SPONSOR_DISABLED',
+      retry: false,
+    })
+    // The restart's run claims as the first run does.
+    expect(
+      await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: row._id,
+        firstOnly: true,
+      })
+    ).toBeNull()
+    expect((await rowOf(t, made.userId))!.account).toMatchObject({
+      stage: 'failed',
+      error: 'SPONSOR_DISABLED',
+      attempts: 1,
+    })
+  })
+
   it('records a deploy and makes the address the verified one', async () => {
     const t = newTest()
     const { made, row, address } = await fresh(t)
