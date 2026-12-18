@@ -1057,12 +1057,12 @@ describe('7. other tips while a hold is live', () => {
         status: 'failed',
       })
     })
-    expect(await prepareHeld(other)).toBe('TAB_HOLD_NOT_LIVE')
+    expect(await prepareHeld(other)).toBe('HOLD_NOT_LIVE')
     await t.mutation(internal.firstTips.failHold, {
       holdId: h.holdId,
       failure: 'TEST',
     })
-    expect(await prepareHeld(h.holdId)).toBe('TAB_HOLD_NOT_LIVE')
+    expect(await prepareHeld(h.holdId)).toBe('HOLD_NOT_LIVE')
     expect(await tipRows(t)).toEqual([])
   })
 

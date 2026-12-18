@@ -1074,7 +1074,7 @@ export async function prepareTabTip(
       hold.status !== 'held' ||
       !isHexOfLength(args.held.clientRef, CLIENT_REF_BYTES)
     ) {
-      tabError('TAB_HOLD_NOT_LIVE', 'The held tip can no longer be sent.')
+      tabError('HOLD_NOT_LIVE', 'The held tip can no longer be sent.')
     }
   } else if (hold) {
     tabError('TAB_FIRST_TIP_HELD', 'Your first tip is still on its way.')
