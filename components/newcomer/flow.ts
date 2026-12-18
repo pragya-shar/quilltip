@@ -1116,6 +1116,7 @@ export function createFlow(deps: Deps) {
         articleId: intent!.articleId,
         amountCents: intent!.amount.cents,
         highlight: intent!.passage ?? null,
+        madeAt: performance.now(),
       }
       const askGift = (): Promise<GiftResult> => {
         const asked = services

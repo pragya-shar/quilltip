@@ -202,6 +202,11 @@ export function liveServices(): NewcomerServices {
   // ask for the same key sends through it again (the server answers the
   // same grant), never a second key.
   let grant: { key: string; maxTime: number; setup: KeySetup } | null = null
+  /**
+   * The server refused a gift ask for its first tip's fields (one from
+   * before them): later asks from this page go without them.
+   */
+  let tipFieldsRefused = false
   /** The address the last key step read, for its run's first ask. */
   let keyStepScope: { signal: AbortSignal; scope: SessionKeyScope } | null =
     null
@@ -981,17 +986,57 @@ export function liveServices(): NewcomerServices {
           }
           // The request leaves now: from here the grant may land.
           leaving?.()
-          const granted = await convexHttp(
-            convex.url,
-            'action',
-            api.practice.grantFirst,
-            { devicePublicKey, extractable, ...(tip ? { tip } : {}) },
-            bearer
-          )
+          // The tip's fields alone, as the server takes them.
+          const fields =
+            tip && !tipFieldsRefused
+              ? {
+                  requestId: tip.requestId,
+                  articleId: tip.articleId,
+                  amountCents: tip.amountCents,
+                  highlight: tip.highlight,
+                }
+              : null
+          const grantFirst = (withTip: boolean) =>
+            convexHttp(
+              convex.url,
+              'action',
+              api.practice.grantFirst,
+              {
+                devicePublicKey,
+                extractable,
+                ...(withTip && fields ? { tip: fields } : {}),
+              },
+              bearer
+            )
+          let granted: unknown
+          try {
+            granted = await grantFirst(true)
+          } catch (error) {
+            // A server from before the first tip's fields refuses the
+            // whole ask for its arguments: a failure with no code (its
+            // text may be hidden). Asked once more at once without them;
+            // once that is answered, this page never sends them again.
+            // The same key's grant is one grant, so this adds none.
+            if (
+              !fields ||
+              codeOf(error) !== null ||
+              (error as { functionFailed?: unknown }).functionFailed !== true ||
+              !mine()
+            ) {
+              throw error
+            }
+            try {
+              granted = await grantFirst(false)
+            } catch (again) {
+              if (codeOf(again) !== null) tipFieldsRefused = true
+              throw again
+            }
+            tipFieldsRefused = true
+          }
           // Granted: the setup ends when the key is bound here.
           setup?.leave()
           done()
-          const prepared = tip ? preparedOf(granted) : null
+          const prepared = fields ? preparedOf(granted) : null
           return prepared ? { ok: true, prepared } : { ok: true }
         } catch (error) {
           const code = codeOf(error)

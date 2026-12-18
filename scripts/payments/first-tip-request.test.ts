@@ -4,7 +4,12 @@
  * prepare goes to one prepare of that id with the granted key.
  */
 import { describe, expect, it } from 'vitest'
-import { firstPrepares, sameFirstTip } from '../../lib/payments/firstTipRequest'
+import {
+  FIRST_TIP_FOR_MS,
+  firstPrepares,
+  firstTipFor,
+  sameFirstTip,
+} from '../../lib/payments/firstTipRequest'
 import type { FirstTipRequest, TipTarget } from '../../lib/payments/types'
 import type { PreparedTabTip } from '../../lib/stellar/v2/tab/voucher'
 
@@ -15,6 +20,7 @@ const request = (over: Partial<FirstTipRequest> = {}): FirstTipRequest => ({
   articleId: ARTICLE,
   amountCents: 100,
   highlight: null,
+  madeAt: 1_000,
   ...over,
 })
 const prepared = (keyId = 0) => ({ prepareId: 'p1', keyId }) as PreparedTabTip
@@ -57,6 +63,28 @@ describe('a send is the first tip only when it is the same tip', () => {
     expect(
       sameFirstTip(ask, { kind: 'article', articleId: ARTICLE }, 100)
     ).toBe(false)
+  })
+})
+
+describe('a send uses the request only while its prepare lasts', () => {
+  const target = { kind: 'article', articleId: ARTICLE } as const
+  it('the same tip, inside the time from when the request was made: the request', () => {
+    expect(firstTipFor(request(), target, 100, 1_000)).toEqual(request())
+    expect(
+      firstTipFor(request(), target, 100, 1_000 + FIRST_TIP_FOR_MS - 1)
+    ).toEqual(request())
+  })
+
+  it('later than that: a new request, so a prepare past its 5 minutes is never sent', () => {
+    expect(FIRST_TIP_FOR_MS).toBeLessThan(5 * 60_000)
+    expect(
+      firstTipFor(request(), target, 100, 1_000 + FIRST_TIP_FOR_MS)
+    ).toBeNull()
+  })
+
+  it("a clock before the request (another page's), or another tip: a new request", () => {
+    expect(firstTipFor(request(), target, 100, 999)).toBeNull()
+    expect(firstTipFor(request(), target, 200, 1_000)).toBeNull()
   })
 })
 

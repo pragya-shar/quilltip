@@ -42,14 +42,21 @@ export type PassageRef = {
  * A first tip's request, as its gift ask sent it (`practice.grantFirst`
  * with `tip`): the request id, the tip's fields, and the prepare the
  * server made with the granted key, when it made one. A send uses the id
- * and the prepare only for exactly these fields; any other tip gets a new
- * id and prepares as usual.
+ * and the prepare only for exactly these fields, and only while the
+ * server's prepare for the id can still be submitted (`madeAt`); any other
+ * tip gets a new id and prepares as usual.
  */
 export type FirstTipRequest = {
   requestId: string
   articleId: string
   amountCents: number
   highlight: PassageRef | null
+  /**
+   * The page's own clock (`performance.now()`) when the run made the
+   * request, before any ask left with it: earlier than any prepare the
+   * server makes for it. Never sent.
+   */
+  madeAt: number
   prepared?: PreparedTabTip
 }
 

@@ -45,7 +45,7 @@ import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import { bindingHolds, pairOf, paymentsStore } from '@/lib/payments/store'
 import { bindSignOutStop } from '@/lib/payments/signOutStop'
 import { targetKey } from '@/lib/payments/target'
-import { firstPrepares, sameFirstTip } from '@/lib/payments/firstTipRequest'
+import { firstPrepares, firstTipFor } from '@/lib/payments/firstTipRequest'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import { tipAmount } from '@/lib/payments/money'
 import {
@@ -1409,11 +1409,11 @@ export function PaymentsEngine() {
           return
         }
         // A first tip sends under its gift ask's request id, with that
-        // ask's prepare, only if it is that same tip.
-        const first =
-          options?.first && sameFirstTip(options.first, reg.target, cents)
-            ? options.first
-            : null
+        // ask's prepare, only if it is that same tip and the prepare still
+        // lasts: otherwise a new id, prepared as any tip.
+        const first = options?.first
+          ? firstTipFor(options.first, reg.target, cents, performance.now())
+          : null
         const requestId = first?.requestId ?? crypto.randomUUID()
         // Decided and recorded synchronously: a second tap is ignored.
         const decision = tapOnce(

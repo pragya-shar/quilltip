@@ -20,6 +20,7 @@ import {
   forgetEngineMemory,
 } from '../../components/payments/PaymentsEngine'
 import { paymentsStore } from '../../lib/payments/store'
+import { FIRST_TIP_FOR_MS } from '../../lib/payments/firstTipRequest'
 import { centsToBaseUnits } from '../../lib/payments/money'
 import type {
   FirstTipRequest,
@@ -255,6 +256,7 @@ const askedFor =
       articleId: ARTICLE,
       amountCents: tip.amount!.cents,
       highlight: line.kind === 'passage' ? line.passage : null,
+      madeAt: performance.now(),
       ...over,
       ...(prepare
         ? {
@@ -309,6 +311,20 @@ describe('a handed first tip, through the engine and the real signer', () => {
 
   it("a request for another amount: a new request id, and the bar's own prepare", async () => {
     await handFirstTip(PRESSED * 1.05, askedFor({ amountCents: 1 }, true))
+    await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
+      timeout: 5000,
+    })
+    expect(world.calls).toEqual({ prepare: 1, submit: 1 })
+    expect((phaseOf() as { requestId?: string }).requestId).not.toBe(
+      'first-tip-1'
+    )
+  })
+
+  it("the gift ask's prepare, made longer ago than it lasts: a new request id, and the bar's own prepare", async () => {
+    await handFirstTip(
+      PRESSED * 1.05,
+      askedFor({ madeAt: performance.now() - FIRST_TIP_FOR_MS - 1 })
+    )
     await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
       timeout: 5000,
     })
