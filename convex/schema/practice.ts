@@ -145,6 +145,17 @@ export const practiceTables = {
   }).index('by_user', ['userId']),
 
   /**
+   * A new passkey account's first ask for practice money, marked once
+   * (`practiceStore.markFirstAsk`): only that ask reads the treasury beside
+   * its reservation. One row per account address.
+   */
+  practiceFirstAsks: defineTable({
+    reader: v.string(),
+    userId: v.id('users'),
+    at: v.number(),
+  }).index('by_reader', ['reader']),
+
+  /**
    * Practice money the treasury committed in all (base units): one row,
    * `scope` `all`. Pending and sent grants count; a failed one is returned.
    */
