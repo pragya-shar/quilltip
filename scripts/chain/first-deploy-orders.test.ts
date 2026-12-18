@@ -60,6 +60,14 @@ const net = vi.hoisted(() => ({
   /** A scheduled deploy run the platform loses before its claim. */
   lose: null as null | ((args: { firstOnly?: boolean }) => boolean),
   lost: 0,
+  /** How long each backend call of a first grant's ask takes (ms), by
+   * function name: the hosted backend's latency, which the test backend
+   * does not have. */
+  fnDelay: null as
+    | null
+    | ((name: string, kind: 'query' | 'mutation') => number),
+  /** When each delayed backend call answered, by function name. */
+  fnDone: [] as { name: string; at: number }[],
 }))
 
 vi.mock('../../convex/practiceStore', async (o) => {
@@ -96,6 +104,37 @@ vi.mock('../../convex/passkeyDeploy', async (o) => {
     if (args.takeover !== undefined && net.takeoverCold)
       await new Promise((r) => setTimeout(r, net.takeoverCold))
     return deploy(ctx, args)
+  }
+  return { ...m }
+})
+
+vi.mock('../../convex/practice', async (o) => {
+  const m = (await o()) as Record<string, Loose>
+  const { getFunctionName } = await import('convex/server')
+  const grantFirst = m.grantFirst._handler
+  m.grantFirst._handler = (ctx: Loose, args: unknown) => {
+    if (!net.fnDelay) return grantFirst(ctx, args)
+    const slow =
+      (
+        kind: 'query' | 'mutation',
+        call: (ref: Loose, a?: unknown) => Promise<unknown>
+      ) =>
+      async (ref: Loose, a?: unknown) => {
+        const name = getFunctionName(ref)
+        const d = net.fnDelay?.(name, kind) ?? 0
+        if (d) await new Promise((r) => setTimeout(r, d))
+        const got = await call(ref, a)
+        net.fnDone.push({ name, at: Date.now() })
+        return got
+      }
+    return grantFirst(
+      {
+        ...ctx,
+        runQuery: slow('query', (r, a) => ctx.runQuery(r, a)),
+        runMutation: slow('mutation', (r, a) => ctx.runMutation(r, a)),
+      },
+      args
+    )
   }
   return { ...m }
 })
@@ -392,6 +431,8 @@ async function world(saltByte = 9) {
     onReserved: null,
     lose: null,
     lost: 0,
+    fnDelay: null,
+    fnDone: [],
     token: c(22),
     simFeeDeploy: 80_000,
   })
@@ -1747,12 +1788,13 @@ describe(
       expect(w.answers[0]).toMatch(/^ALLOWED/)
       await fresh()
       expect(await mark(w)).toBe('no')
-      // Made over ten minutes ago, with no grant.
+      // Made over ten minutes ago, with no grant. (The ask deployed the
+      // account: its first ask now reads no account early.)
       await w.t.run(async (ctx) => {
         for (const g of await ctx.db.query('practiceGrants').collect())
           await ctx.db.delete(g._id)
       })
-      expect(await mark(w)).toBe('first')
+      expect(await mark(w)).toBe('first_deployed')
       await fresh()
       await run(10 * 60_000 + 1000, 60_000)
       expect(await mark(w)).toBe('no')
@@ -1790,7 +1832,7 @@ describe(
       expect(await firstAsks(w)).toBe(1)
     })
 
-    it('a first ask whose account was deployed before its reservation signs with the sequence number read after it', async () => {
+    it('a first ask whose account was deployed before its reservation signs with the sequence number read after it, and reads that account once', async () => {
       const w = await world()
       w.scheduled()
       for (let i = 0; i < 400 && (await w.account()).stage !== 'deployed'; i++)
@@ -1808,11 +1850,106 @@ describe(
       for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
       expect(w.answers[0]).toMatch(/^ALLOWED/)
       expect(net.grantSends.map((x) => x.answer)).toEqual(['PENDING'])
-      // Its entry and ledger came from the early reads; its account twice.
+      // Its entry and ledger came from the early reads. The mark saw the
+      // account deployed, so the treasury's account was not read early: the
+      // send reads it once, after the reservation.
       const gift = giftReads(w)
       expect(gift.filter((x) => x === 'entry')).toHaveLength(1)
-      expect(gift.filter((x) => x === 'account')).toHaveLength(2)
+      expect(gift.filter((x) => x === 'latest')).toHaveLength(1)
+      expect(gift.filter((x) => x === 'account')).toHaveLength(1)
+      const asked = net.calls.slice(0, net.reservedAt[0])
+      expect(
+        asked.filter((c) => c.src === treasury).map((c) => c.step)
+      ).toEqual(['entry'])
+      expect(stageNames()).toContain('grant_marked')
       expect(await firstAsks(w)).toBe(1)
+    })
+
+    it('a mark that answers after the send starts: the send reads at once and never waits for it', async () => {
+      const w = await world()
+      // The mark is slow (a hosted retry, say); the reservation is not.
+      net.fnDelay = (name) => (name === 'practiceStore:markFirstAsk' ? 3000 : 0)
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      const at = (s: string) => net.stages.find((x) => x.stage === s)?.at
+      const start = at('grant_send_start')!
+      // Given up at the send's start; the send's reads are its own, asked at
+      // once, as without the early reads.
+      expect(at('grant_early_given_up')).toBe(start)
+      expect(at('grant_read')! - start).toBe(60)
+      const marked = net.fnDone.find(
+        (x) => x.name === 'practiceStore:markFirstAsk'
+      )!.at
+      expect(marked).toBeGreaterThan(start)
+      // No early read was asked: the mark answered after the stop.
+      const gift = giftReads(w)
+      expect(gift.filter((x) => x === 'entry')).toHaveLength(1)
+      expect(gift.filter((x) => x === 'latest')).toHaveLength(1)
+      expect(stageNames()).not.toContain('grant_early_read')
+      expect(net.grantSends).toHaveLength(1)
+    })
+
+    it('with hosted latencies, the early reads end before the send needs them, and the send waits only for what is left', async () => {
+      // Walk-like latencies: a query 40 ms, a mutation 120 ms, the
+      // reservation 250 ms, and each of the gift's node reads 450 ms.
+      const timeline = async (first: boolean) => {
+        const w = await world()
+        if (!first)
+          // The account's first ask was marked already: no early reads.
+          await w.as.mutation(internal.practiceStore.markFirstAsk, {
+            passphrase: PASS,
+            now: Date.now(),
+          })
+        net.fnDelay = (name, kind) =>
+          name === 'practiceStore:reserve'
+            ? 250
+            : kind === 'mutation'
+              ? 120
+              : 40
+        const treasury = w.treasury.publicKey()
+        net.fate = (step, src) =>
+          src === treasury || step === 'latest' ? { delay: 450 } : undefined
+        const t0 = Date.now()
+        void w.ask()
+        for (let i = 0; i < 3000 && !w.answers.length; i++) await run(5, 5)
+        expect(w.answers[0]).toMatch(/^ALLOWED/)
+        const at = (s: string) => {
+          const x = net.stages.find((y) => y.stage === s)?.at
+          return x === undefined ? undefined : x - t0
+        }
+        return {
+          marked: at('grant_marked'),
+          reserved: at('grant_reserved')!,
+          earlyRead: at('grant_early_read'),
+          sendStart: at('grant_send_start')!,
+          read: at('grant_read')!,
+        }
+      }
+      const head = await timeline(true)
+      const without = await timeline(false)
+      // From the ask's start (ms): marked at 120, reserved and the send
+      // started at 290; the early reads end at 570, so the send waits 280
+      // ms for them. Without them it waits the whole 450 ms, until 740.
+      expect(head).toEqual({
+        marked: 120,
+        reserved: 290,
+        earlyRead: 570,
+        sendStart: 290,
+        read: 570,
+      })
+      expect(without.read).toBe(740)
+      expect(head.marked).toBeDefined()
+      expect(head.earlyRead).toBeDefined()
+      // The send's reads are the early ones: the send waits only for the
+      // part of them the reservation did not cover.
+      expect(head.read).toBe(head.earlyRead)
+      expect(head.read - head.sendStart).toBe(
+        450 - (head.sendStart - head.marked!)
+      )
+      // Without the early reads the send waits for all of them.
+      expect(without.read - without.sendStart).toBe(450)
+      expect(without.earlyRead).toBeUndefined()
     })
 
     it('an early read that failed is asked again at the send, once', async () => {
@@ -1854,6 +1991,31 @@ describe(
       for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
       expect(w.answers[0]).toMatch(/^ALLOWED/)
       expect(await firstAsks(w)).toBe(1)
+    })
+
+    it('a signed-out caller is answered only once its mark has answered', async () => {
+      const w = await world()
+      net.fnDelay = (name) => (name === 'practiceStore:markFirstAsk' ? 800 : 0)
+      const t0 = Date.now()
+      let answeredAt = 0
+      const refused = w.t
+        .action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          extractable: false,
+        })
+        .catch((e: unknown) => {
+          answeredAt = Date.now()
+          return e
+        })
+      for (let i = 0; i < 400 && !answeredAt; i++) await run(5, 5)
+      expect(await refused).toMatchObject({ data: { code: 'NOT_SIGNED_IN' } })
+      const marked = net.fnDone.find(
+        (x) => x.name === 'practiceStore:markFirstAsk'
+      )
+      expect(marked).toBeDefined()
+      expect(answeredAt).toBeGreaterThanOrEqual(marked!.at)
+      expect(answeredAt - t0).toBeGreaterThanOrEqual(800)
+      expect(await firstAsks(w)).toBe(0)
     })
 
     it('an ask that is not the first asks no read before its reservation', async () => {

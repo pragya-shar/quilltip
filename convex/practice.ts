@@ -674,10 +674,10 @@ type GrantArgs =
       devicePublicKey: string
       /** The caller's session: `reserve` checks the passkey made it. */
       sessionId: Id<'authSessions'> | null
-      /** True for a new account's first ask, once per account
-       * (`practiceStore.markFirstAsk`): its gift's reads start beside the
+      /** The mark's answer: a new account's first ask, once per account
+       * (`practiceStore.markFirstAsk`), starts its gift's reads beside the
        * reservation (`earlyTreasuryReads`). */
-      firstAsk?: Promise<boolean>
+      firstAsk?: Promise<FirstAsk>
     }
   | {
       kind: 'gift'
@@ -788,54 +788,88 @@ async function grant(
     throw await report(ctx, error, state.signed)
   } finally {
     // Any answer, a refusal's too, ends the first deploy's part here, and
-    // stops the gift's early reads (none starts after this).
+    // stops waiting for the gift's early reads (none starts after this; a
+    // read already asked goes on at the node, under its own timeout).
     first.reads?.stop.abort()
     await endFirstDeploy(first.deploy)
   }
 }
 
-/** The treasury reads a reserved grant's send needs (`sendGrant`). */
+/** The answer of `practiceStore.markFirstAsk`. */
+type FirstAsk = 'first' | 'first_deployed' | 'no'
+
+/** The treasury reads a reserved grant's send needs (`sendGrant`). No
+ * `source`: not read early (the account is deployed, and the send reads
+ * the treasury's account again itself). */
 type TreasuryReads = {
   latest: ReturnType<rpc.Server['getLatestLedger']>
   entry: ReturnType<rpc.Server['getAccountEntry']>
-  source: ReturnType<rpc.Server['getAccount']>
+  source?: ReturnType<rpc.Server['getAccount']>
 }
 
 /** A first ask's treasury reads, asked beside its reservation, and what
- * stops them. Null reads: none were asked (not the account's first ask). */
+ * ends the wait for them. Null reads: none were asked (not the account's
+ * first ask). `answered`: the mark has answered. */
 type EarlyReads = {
   stop: AbortController
+  answered: boolean
   reads: Promise<TreasuryReads | null>
 }
 
 /**
- * The gift's three reads of the treasury (its entry, its account and the
- * latest ledger), asked as soon as this ask is known to be the account's
- * first (`firstAsk`), beside the reservation. Reads only: nothing is
- * claimed, signed or counted. The ask's answer stops them, and none starts
- * after that (`grant`). `sendGrant` reads again any that failed.
+ * The gift's reads of the treasury (its entry, the latest ledger and, for
+ * an account not yet deployed, the treasury's account), asked as soon as
+ * this ask is known to be the account's first (`firstAsk`), beside the
+ * reservation. Reads only: nothing is claimed, signed or counted. After the
+ * ask's answer none starts, and nothing waits for one already asked
+ * (`grant`). `sendGrant` reads again any that failed.
  */
 function earlyTreasuryReads(
   cfg: Config,
-  firstAsk: Promise<boolean>
+  firstAsk: Promise<FirstAsk>
 ): EarlyReads {
   const stop = new AbortController()
-  const reads = firstAsk.then((yes): TreasuryReads | null => {
-    if (!yes || stop.signal.aborted) return null
-    const server = stoppable(
-      rpcServer(readChainEnv().rpcUrl, ASK_RPC_TIMEOUT_MS),
-      stop.signal
-    )
-    const r: TreasuryReads = {
-      latest: server.getLatestLedger(),
-      entry: server.getAccountEntry(cfg.treasuryPublicKey),
-      source: server.getAccount(cfg.treasuryPublicKey),
-    }
-    for (const p of [r.latest, r.entry, r.source]) p.catch(() => {})
-    return r
-  })
-  reads.catch(() => {})
-  return { stop, reads }
+  const early: EarlyReads = {
+    stop,
+    answered: false,
+    reads: firstAsk.then((answer): TreasuryReads | null => {
+      early.answered = true
+      noteStage(answer === 'no' ? 'grant_not_marked' : 'grant_marked')
+      if (answer === 'no' || stop.signal.aborted) return null
+      const server = stoppable(
+        rpcServer(readChainEnv().rpcUrl, ASK_RPC_TIMEOUT_MS),
+        stop.signal
+      )
+      const r: TreasuryReads = {
+        latest: server.getLatestLedger(),
+        entry: server.getAccountEntry(cfg.treasuryPublicKey),
+        ...(answer === 'first'
+          ? { source: server.getAccount(cfg.treasuryPublicKey) }
+          : {}),
+      }
+      const asked = [r.latest, r.entry, r.source]
+      for (const p of asked) p?.catch(() => {})
+      void Promise.allSettled(asked).then(() => noteStage('grant_early_read'))
+      return r
+    }),
+  }
+  early.reads.catch(() => {})
+  return early
+}
+
+/**
+ * The early reads for the send, only if the mark had answered when the send
+ * starts: the send never waits for the mark. Otherwise they are given up
+ * (none starts after this) and the send reads as it would without them.
+ */
+function earlyIfAnswered(
+  early: EarlyReads | undefined
+): Promise<TreasuryReads | null> | undefined {
+  if (!early) return undefined
+  if (early.answered) return early.reads
+  early.stop.abort()
+  noteStage('grant_early_given_up')
+  return undefined
 }
 
 /**
@@ -1148,7 +1182,7 @@ async function grantSteps(
             ...(first.deploy ? { deploySigned: first.deploy.signed } : {}),
           },
         },
-        first.reads?.reads
+        earlyIfAnswered(first.reads)
       )
     } catch (error) {
       await endFirstDeploy(first.deploy)
@@ -1178,7 +1212,14 @@ async function grantSteps(
     }
     return sent
   }
-  return sendGrant(ctx, cfg, reservation, state, undefined, first.reads?.reads)
+  return sendGrant(
+    ctx,
+    cfg,
+    reservation,
+    state,
+    undefined,
+    earlyIfAnswered(first.reads)
+  )
 }
 
 /**
@@ -1969,14 +2010,24 @@ export const grantFirst = action({
           })
         : null
     mark?.catch(() => {})
-    const [userId, sessionId] = await Promise.all([
-      requireUser(ctx).then((user) => {
-        noteStage('grant_user_known')
-        return user
-      }),
-      getAuthSessionId(ctx),
-    ])
-    requireProtectedKey(args.extractable)
+    let caller: [Id<'users'>, Id<'authSessions'> | null]
+    try {
+      caller = await Promise.all([
+        requireUser(ctx).then((user) => {
+          noteStage('grant_user_known')
+          return user
+        }),
+        getAuthSessionId(ctx),
+      ])
+      requireProtectedKey(args.extractable)
+    } catch (error) {
+      // A refused caller answers once its mark has: no mutation of this
+      // ask outlives its answer (for a signed-out caller the mark reads
+      // nothing and answers `no`).
+      await mark?.catch(() => {})
+      throw error
+    }
+    const [userId, sessionId] = caller
     noteStage('grant_key_checked')
     noteStage('grant_asked')
     return grant(ctx, userId, {
@@ -1985,11 +2036,8 @@ export const grantFirst = action({
       sessionId,
       // A mark that failed only means no early reads.
       firstAsk: mark
-        ? mark.then(
-            (m) => m === 'first',
-            () => false
-          )
-        : Promise.resolve(false),
+        ? mark.catch((): FirstAsk => 'no')
+        : Promise.resolve<FirstAsk>('no'),
     })
   },
 })
