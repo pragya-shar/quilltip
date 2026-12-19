@@ -998,7 +998,6 @@ export const reserve = internalMutation({
     // after it says so at its signature, `firstTips.sign`).
     if (
       args.kind === 'session' &&
-      newKey &&
       args.devicePublicKey &&
       (await signedHoldOfGift(ctx, {
         userId: args.userId,

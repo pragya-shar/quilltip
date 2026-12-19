@@ -3460,6 +3460,18 @@ describe('a first tip signed before its gift is reserved', () => {
     ).toBe(0)
   })
 
+  it('a key for a started reader is no first gift', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const key = device()
+    await holdOf(t, id, key)
+    expect(
+      await readyLines(() =>
+        reserve(t, args(id, { kind: 'key', devicePublicKey: key }))
+      )
+    ).toBe(0)
+  })
+
   it('a hold of another reader is not ready at this reservation', async () => {
     const t = convexTest(schema, modules)
     await cursor(t)
