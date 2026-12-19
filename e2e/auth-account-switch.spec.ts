@@ -914,10 +914,10 @@ test('a refresh under way when another tab signs out, answered once the page has
   let loads = 0
   page.on('load', () => (loads += 1))
   const wire = await watchWire(page)
-  // Once the server confirms the sign-in's token, the client fetches a
-  // fresh one: the auth library's refresh, over HTTP, inside its refresh
-  // lock. The first is held until the test lets it go; any later one is
-  // counted.
+  // On a page that starts with a stored token, the client fetches a fresh
+  // one once the server confirms it: the auth library's refresh, over HTTP,
+  // inside its refresh lock. The first is held until the test lets it go;
+  // any later one is counted.
   let reached!: () => void
   let release!: () => void
   const held = new Promise<void>((done) => (reached = done))
@@ -952,6 +952,10 @@ test('a refresh under way when another tab signs out, answered once the page has
   await signInWithForm(page, X)
   await page.waitForURL((url) => url.pathname === '/pocket')
   const x = named(await storedAccount(page), 'X')
+  // The page of the sign-in keeps its token. A load of it starts with that
+  // token stored, and refreshes.
+  expect(refreshes).toBe(0)
+  await page.reload()
   await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(x))
   await held
   // Another page of this browser notes every session stored from now on.
