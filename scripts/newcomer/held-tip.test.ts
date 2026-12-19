@@ -1,0 +1,434 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getFunctionName } from 'convex/server'
+
+const sign = vi.hoisted(() => ({
+  answer: null as unknown,
+  calls: [] as { prepared: unknown; deps: Record<string, unknown> }[],
+}))
+const bounds = vi.hoisted(() => ({
+  answer: null as unknown,
+  token: 'CTOKEN' as string | undefined,
+  calls: [] as unknown[][],
+}))
+vi.mock('@/lib/stellar/v2/tab/sign-tip', () => ({
+  signTabTip: vi.fn(
+    async (prepared: unknown, deps: Record<string, unknown>) => {
+      sign.calls.push({ prepared, deps })
+      if (sign.answer === 'throw') throw new Error('bad prepare')
+      return sign.answer
+    }
+  ),
+}))
+vi.mock('@/lib/stellar/v2/tab/merkle', () => ({
+  receiptLeafHex: () => 'leaf-1',
+}))
+vi.mock('@/lib/payments/signBounds', () => ({
+  buildTokenContractId: () => bounds.token,
+  readPriceMemory: () => null,
+  signingBounds: (...args: unknown[]) => {
+    bounds.calls.push(args)
+    return bounds.answer
+  },
+}))
+
+import {
+  HELD_FAST_READS_FOR_MS,
+  HELD_READ_MS,
+  HELD_SLOW_READ_MS,
+  heldEnd,
+  holdFirstTip,
+  releaseHeld,
+  type HeldFirstTip,
+  type HeldTipDeps,
+} from '@/components/newcomer/live/heldTip'
+
+const SCOPE = { tabContractId: 'CTAB', readerAddress: 'GREADER' }
+const TIP = {
+  requestId: 'req-1',
+  articleId: 'a1',
+  amountCents: 100,
+  highlight: null,
+  madeAt: { steady: 0, wall: 0 },
+}
+const HOLD = {
+  holdId: 'h1',
+  status: 'unsigned',
+  writer: 'GWRITER',
+  receipt: { seq: 1 },
+  expiresAt: 600_000,
+}
+const refused = (code: string) =>
+  Object.assign(new Error(code), { data: { code } })
+
+type Answer = unknown | ((args: Record<string, unknown>) => unknown)
+
+/** The server as the page calls it: one answer (or list of answers) per
+ * function, every call kept. */
+function rig(answers: Record<string, Answer | Answer[]> = {}) {
+  const calls: { fn: string; args: Record<string, unknown> }[] = []
+  const queues = new Map(
+    Object.entries(answers).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])
+  )
+  let clock = 0
+  const forgotten: unknown[][] = []
+  const deps: HeldTipDeps = {
+    call: async (_kind, fn, args) => {
+      const name = getFunctionName(fn as never)
+      calls.push({ fn: name, args })
+      const queue = queues.get(name)
+      const next = Array.isArray(queue)
+        ? queue.length > 1
+          ? queue.shift()
+          : queue[0]
+        : queue
+      const value = typeof next === 'function' ? next(args) : next
+      if (value instanceof Error) throw value
+      return value
+    },
+    scope: Promise.resolve(SCOPE),
+    networkPassphrase: 'Test SDF Network ; September 2015',
+    keys: {
+      getByPublicKey: vi.fn(async () => ({ id: 'device-key' })),
+    } as never,
+    ledger: {
+      forgetPending: vi.fn(async (...args: unknown[]) => {
+        forgotten.push(args)
+      }),
+    } as never,
+    now: () => clock,
+    sleep: vi.fn(async (ms: number) => {
+      clock += ms
+    }),
+  }
+  return {
+    deps,
+    calls,
+    forgotten,
+    names: () => calls.map((c) => c.fn),
+    at: (ms: number) => (clock = ms),
+  }
+}
+
+const input = (over: Partial<Parameters<typeof holdFirstTip>[1]> = {}) => ({
+  tip: TIP,
+  devicePublicKey: 'ab'.repeat(32),
+  extractable: false,
+  priceUsd: 0.12,
+  payTo: 'GWRITER',
+  mine: () => true,
+  ...over,
+})
+
+beforeEach(() => {
+  sign.answer = { kind: 'signed', submit: { signature: 'sig-1' } }
+  sign.calls.length = 0
+  bounds.answer = {
+    maxAmount: BigInt(10),
+    minAmount: BigInt(8),
+    writer: 'GWRITER',
+  }
+  bounds.token = 'CTOKEN'
+  bounds.calls.length = 0
+})
+afterEach(() => vi.clearAllMocks())
+
+describe('holdFirstTip', () => {
+  it('holds, signs within the page’s bounds, and hands the signature over', async () => {
+    const r = rig({
+      'firstTips:hold': HOLD,
+      'firstTips:sign': { status: 'held' },
+    })
+    const held = await holdFirstTip(r.deps, input())
+    expect(held).toEqual({
+      holdId: 'h1',
+      requestId: 'req-1',
+      expiresAt: 600_000,
+      writer: 'GWRITER',
+      leafHash: 'leaf-1',
+    })
+    expect(r.names()).toEqual(['firstTips:hold', 'firstTips:sign'])
+    expect(r.calls[0]!.args).toEqual({
+      devicePublicKey: 'ab'.repeat(32),
+      extractable: false,
+      requestId: 'req-1',
+      articleId: 'a1',
+      amountCents: 100,
+      highlight: null,
+    })
+    expect(r.calls[1]!.args).toEqual({ holdId: 'h1', signature: 'sig-1' })
+    // Bound as any tip: the press's price, this build's token, the page's
+    // writer.
+    expect(bounds.calls[0]!.slice(0, 2)).toEqual([
+      {
+        amountCents: 100,
+        priceUsd: 0.12,
+        priceToken: 'CTOKEN',
+        payTo: 'GWRITER',
+      },
+      { tokenContractId: 'CTOKEN' },
+    ])
+    const deps = sign.calls[0]!.deps
+    expect({
+      prepareId: (sign.calls[0]!.prepared as { prepareId: string }).prepareId,
+      maxAmount: deps.maxAmount,
+      minAmount: deps.minAmount,
+      writer: deps.writer,
+      keyId: deps.keyId,
+      tab: deps.tabContractId,
+      reader: deps.readerAddress,
+    }).toEqual({
+      prepareId: 'h1',
+      maxAmount: BigInt(10),
+      minAmount: BigInt(8),
+      writer: 'GWRITER',
+      keyId: 0,
+      tab: 'CTAB',
+      reader: 'GREADER',
+    })
+  })
+
+  it('asks for nothing with no price, payee or token, or once the run ended', async () => {
+    for (const over of [
+      { priceUsd: null },
+      { priceUsd: 0 },
+      { payTo: null },
+      { mine: () => false },
+    ]) {
+      const r = rig({ 'firstTips:hold': HOLD })
+      expect(await holdFirstTip(r.deps, input(over))).toBeNull()
+      expect(r.calls).toEqual([])
+    }
+    bounds.token = undefined
+    const r = rig({ 'firstTips:hold': HOLD })
+    expect(await holdFirstTip(r.deps, input())).toBeNull()
+    expect(r.calls).toEqual([])
+  })
+
+  it('a refused hold, or a server without holds, is no hold, and nothing is let go', async () => {
+    for (const answer of [
+      refused('HOLD_LIVE'),
+      refused('HOLD_OFF'),
+      Object.assign(new Error('Could not find public function'), {
+        data: { code: 'NOT_FOUND' },
+      }),
+    ]) {
+      const r = rig({ 'firstTips:hold': answer })
+      expect(await holdFirstTip(r.deps, input())).toBeNull()
+      expect(r.names()).toEqual(['firstTips:hold'])
+    }
+  })
+
+  it('a hold with no answer is looked up and let go when the server made it', async () => {
+    const r = rig({
+      'firstTips:hold': new Error('timeout'),
+      'firstTips:state': { holdId: 'h9', status: 'unsigned' },
+      'firstTips:release': { status: 'failed' },
+    })
+    expect(await holdFirstTip(r.deps, input())).toBeNull()
+    expect(r.names()).toEqual([
+      'firstTips:hold',
+      'firstTips:state',
+      'firstTips:release',
+    ])
+    expect(r.calls[1]!.args).toEqual({ requestId: 'req-1' })
+    expect(r.calls[2]!.args).toEqual({ holdId: 'h9' })
+  })
+
+  it('a hold with no answer that the server never made, or that is no longer unsigned, is left', async () => {
+    for (const state of [null, { holdId: 'h9', status: 'failed' }]) {
+      const r = rig({
+        'firstTips:hold': new Error('timeout'),
+        'firstTips:state': state,
+      })
+      expect(await holdFirstTip(r.deps, input())).toBeNull()
+      expect(r.names()).toEqual(['firstTips:hold', 'firstTips:state'])
+    }
+  })
+
+  it('the same press asked again: held or accepted already, nothing signed again', async () => {
+    for (const status of ['held', 'accepted']) {
+      const r = rig({ 'firstTips:hold': { ...HOLD, status } })
+      expect((await holdFirstTip(r.deps, input()))?.holdId).toBe('h1')
+      expect(r.names()).toEqual(['firstTips:hold'])
+      expect(sign.calls).toEqual([])
+    }
+    const r = rig({ 'firstTips:hold': { ...HOLD, status: 'failed' } })
+    expect(await holdFirstTip(r.deps, input())).toBeNull()
+  })
+
+  it('a signature this browser will not make lets the hold go', async () => {
+    const cases: [string, () => void][] = [
+      ['bounds', () => (bounds.answer = { refused: 'price-moved' })],
+      ['refused', () => (sign.answer = { kind: 'stopped', reason: 'x' })],
+      ['throws', () => (sign.answer = 'throw')],
+    ]
+    for (const [, set] of cases) {
+      set()
+      const r = rig({
+        'firstTips:hold': HOLD,
+        'firstTips:release': { status: 'failed' },
+      })
+      expect(await holdFirstTip(r.deps, input())).toBeNull()
+      expect(r.names()).toEqual(['firstTips:hold', 'firstTips:release'])
+      sign.answer = { kind: 'signed', submit: { signature: 'sig-1' } }
+      bounds.answer = {
+        maxAmount: BigInt(10),
+        minAmount: BigInt(8),
+        writer: 'GWRITER',
+      }
+    }
+  })
+
+  it('no device key here, or the run ended while signing, lets the hold go', async () => {
+    const r = rig({
+      'firstTips:hold': HOLD,
+      'firstTips:release': { status: 'failed' },
+    })
+    ;(r.deps.keys.getByPublicKey as ReturnType<typeof vi.fn>).mockResolvedValue(
+      null
+    )
+    expect(await holdFirstTip(r.deps, input())).toBeNull()
+    expect(r.names()).toEqual(['firstTips:hold', 'firstTips:release'])
+
+    const s = rig({
+      'firstTips:hold': HOLD,
+      'firstTips:release': { status: 'failed' },
+    })
+    // The run goes on until the signature is made.
+    const signing = holdFirstTip(
+      s.deps,
+      input({ mine: () => !sign.calls.length })
+    )
+    expect(await signing).toBeNull()
+    expect(s.names()).toEqual(['firstTips:hold', 'firstTips:release'])
+  })
+
+  it('a refused signature lets the hold go; one with no answer is kept for the wait', async () => {
+    const r = rig({
+      'firstTips:hold': HOLD,
+      'firstTips:sign': refused('HOLD_INVALID'),
+      'firstTips:release': { status: 'failed' },
+    })
+    expect(await holdFirstTip(r.deps, input())).toBeNull()
+    expect(r.names()).toEqual([
+      'firstTips:hold',
+      'firstTips:sign',
+      'firstTips:release',
+    ])
+    // Let go: its leaf, written ahead, is never promoted.
+    expect(r.forgotten).toEqual([
+      [SCOPE, 0, 'GWRITER', 'h1', { seq: 1, leafHash: 'leaf-1' }],
+    ])
+    const s = rig({
+      'firstTips:hold': HOLD,
+      'firstTips:sign': new Error('timeout'),
+    })
+    expect((await holdFirstTip(s.deps, input()))?.holdId).toBe('h1')
+    expect(s.forgotten).toEqual([])
+  })
+})
+
+describe('releaseHeld', () => {
+  const held = { holdId: 'h1', writer: 'GWRITER', leafHash: 'leaf-1' }
+
+  it('answers what the server did, and forgets the leaf only of a hold never accepted', async () => {
+    const cases: [unknown, string, number][] = [
+      [{ status: 'failed' }, 'released', 1],
+      [refused('HOLD_NOT_FOUND'), 'released', 1],
+      [{ status: 'accepted' }, 'accepted', 0],
+      [new Error('timeout'), 'unknown', 0],
+      [refused('UNAUTHENTICATED'), 'unknown', 0],
+      [{ status: 'held' }, 'unknown', 0],
+    ]
+    for (const [answer, end, forgot] of cases) {
+      const r = rig({ 'firstTips:release': answer })
+      expect(await releaseHeld(r.deps, held)).toBe(end)
+      expect(r.forgotten).toHaveLength(forgot)
+    }
+  })
+})
+
+describe('heldEnd', () => {
+  const held: HeldFirstTip = {
+    holdId: 'h1',
+    requestId: 'req-1',
+    expiresAt: 600_000,
+    writer: 'GWRITER',
+    leafHash: 'leaf-1',
+  }
+
+  it('reads until accepted, often at first and then less', async () => {
+    const r = rig({
+      'firstTips:state': (_: unknown) =>
+        r.calls.length > 30 ? { status: 'accepted' } : { status: 'held' },
+    })
+    expect(await heldEnd(r.deps, held)).toBe('accepted')
+    const steps = (r.deps.sleep as ReturnType<typeof vi.fn>).mock.calls.map(
+      (c) => c[0]
+    )
+    const fast = HELD_FAST_READS_FOR_MS / HELD_READ_MS
+    expect(steps.slice(0, fast)).toEqual(Array(fast).fill(HELD_READ_MS))
+    expect(steps.slice(fast)).toEqual(
+      Array(steps.length - fast).fill(HELD_SLOW_READ_MS)
+    )
+  })
+
+  it('failed, or gone, is failed', async () => {
+    for (const state of [{ status: 'failed' }, null]) {
+      const r = rig({ 'firstTips:state': state })
+      expect(await heldEnd(r.deps, held)).toBe('failed')
+    }
+  })
+
+  it('no answer is read again', async () => {
+    const r = rig({
+      'firstTips:state': [new Error('timeout'), { status: 'accepted' }],
+    })
+    expect(await heldEnd(r.deps, held)).toBe('accepted')
+    expect(r.names()).toEqual(['firstTips:state', 'firstTips:state'])
+  })
+
+  it('still unsigned: let go, or accepted first', async () => {
+    const r = rig({
+      'firstTips:state': { status: 'unsigned' },
+      'firstTips:release': { status: 'failed' },
+    })
+    expect(await heldEnd(r.deps, held)).toBe('failed')
+    const s = rig({
+      'firstTips:state': { status: 'unsigned' },
+      'firstTips:release': { status: 'accepted' },
+    })
+    expect(await heldEnd(s.deps, held)).toBe('accepted')
+    const u = rig({
+      'firstTips:state': [{ status: 'unsigned' }, { status: 'accepted' }],
+      'firstTips:release': new Error('timeout'),
+    })
+    expect(await heldEnd(u.deps, held)).toBe('accepted')
+  })
+
+  it('ended once this page’s clock passes the hold’s end, read or not', async () => {
+    const r = rig({ 'firstTips:state': { status: 'held' } })
+    expect(await heldEnd(r.deps, held)).toBe('ended')
+    const steps = (r.deps.sleep as ReturnType<typeof vi.fn>).mock.calls
+    // The last wait stops just past the end.
+    expect(steps.reduce((sum, [ms]) => sum + (ms as number), 0)).toBe(
+      held.expiresAt + 1
+    )
+    const s = rig({ 'firstTips:state': { status: 'held' } })
+    s.at(held.expiresAt + 1)
+    expect(await heldEnd(s.deps, held)).toBe('ended')
+    expect(s.calls).toEqual([])
+  })
+
+  it('a run that ended stops the wait', async () => {
+    const stop = new AbortController()
+    const r = rig({
+      'firstTips:state': () => {
+        stop.abort()
+        return { status: 'held' }
+      },
+    })
+    expect(await heldEnd(r.deps, held, stop.signal)).toBe('ended')
+    expect(r.calls).toHaveLength(1)
+  })
+})

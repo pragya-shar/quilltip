@@ -541,6 +541,7 @@ export const state = query({
       (row.status === 'unsigned' || row.status === 'held')
     ) {
       return {
+        holdId: row._id,
         status: 'failed' as const,
         ready: false,
         failure: 'HOLD_OFF',
@@ -548,6 +549,7 @@ export const state = query({
       }
     }
     return {
+      holdId: row._id,
       status: row.status,
       ready: row.status === 'held' && (await giftFor(ctx, row)) !== null,
       failure: row.failure ?? null,

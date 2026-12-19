@@ -1,6 +1,7 @@
 import { hasWebAuthn } from '@/lib/passkey/support'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
+import type { HeldEnd, HeldFirstTip } from './live/heldTip'
 
 /**
  * What the first-tip sheet needs from the pieces under it. Each part has
@@ -113,8 +114,14 @@ export type GiftRefusal =
 
 export type GiftResult =
   /** `prepared`: the first tip, prepared with the granted key, when the
-   * ask sent its `tip` and the server made it. */
-  | { ok: true; prepared?: PreparedTabTip }
+   * ask sent its `tip` and the server made it. `hold`: the press's held
+   * tip as the server's answer left it (`accepted`, `waiting`, `failed`),
+   * when there is one. */
+  | {
+      ok: true
+      prepared?: PreparedTabTip
+      hold?: 'accepted' | 'waiting' | 'failed'
+    }
   /** Sent and not yet confirmed: keep waiting, and ask again.
    * `account`: the server last said the account is not open yet. */
   | { ok: 'pending'; account?: 'not-open' }
@@ -275,6 +282,31 @@ export interface NewcomerServices extends PracticeKeyServices {
      * sent and indexed, and nothing for it before. */
     tip?: Omit<FirstTipRequest, 'prepared'>
   }): Promise<GiftResult>
+  /**
+   * The first tip held by Quilltip for this press, asked for beside the
+   * gift and signed here with the device key under this browser's signing
+   * bounds. The server accepts it once the gift lands, with or without this
+   * page. Null when there is none (the server has no held tips, refused
+   * it, or this browser would not sign it): nothing is held then, and the
+   * press goes on as before.
+   */
+  holdFirstTip?(input: {
+    tip: Omit<FirstTipRequest, 'prepared'>
+    devicePublicKey: string
+    extractable: boolean
+    /** The press's price: the signing bound. */
+    priceUsd: Promise<number | null>
+    /** The payout address the article page was rendered with. */
+    payTo: string | null
+    signal?: AbortSignal
+    reader?: string | null
+  }): Promise<HeldFirstTip | null>
+  /** Waits for the held tip to be accepted or to fail on the server, or
+   * for its end by this page's clock, or for the run's end (`signal`). */
+  heldEnd?(held: HeldFirstTip, signal?: AbortSignal): Promise<HeldEnd>
+  /** Lets the held tip go, so it is never accepted: 'accepted' when it
+   * already was, 'unknown' with no answer. */
+  releaseHeld?(held: HeldFirstTip): Promise<'accepted' | 'released' | 'unknown'>
 }
 
 /**

@@ -111,6 +111,15 @@ function reasonFor(
     case 'TAB_STALE_PREPARE':
     case 'TAB_RETRY_EXHAUSTED':
       return { words: 'Your tip took too long to send.' }
+    // A first tip Quilltip holds for this reader is still being accepted:
+    // no other tip goes until it ends. The hold's own refusals (`HOLD_*`)
+    // never reach the bar: each is answered by the press's usual send.
+    case 'TAB_FIRST_TIP_HELD':
+    case 'HOLD_LIVE':
+      return {
+        words: 'Your first tip is still on its way.',
+        leave: KEEP_READING,
+      }
     case 'TAB_RECONCILE_PENDING':
     case 'TAB_ACCEPTOR_UNAVAILABLE':
     case 'TAB_CHAIN_STATE_UNKNOWN':

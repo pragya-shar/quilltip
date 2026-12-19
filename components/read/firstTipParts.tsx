@@ -381,6 +381,7 @@ export function pressReady(
   }
   const details = {
     articleTitle: asked.article.title,
+    payTo: asked.article.writer.payTo,
     ...(passage?.anchor ? { anchor: passage.anchor } : {}),
   }
   const press = () => !!mine.current?.press(tip, { ...details, done })
@@ -497,7 +498,7 @@ export function openPress(
   >,
   intent: SignInIntent,
   passage: ChosenLine | null,
-  title: string,
+  article: Parameters<FirstTipBar['open']>[2],
   toSignIn: () => void,
   signedIn: Parameters<FirstTipBar['open']>[5]
 ): boolean {
@@ -514,7 +515,8 @@ export function openPress(
       )
     : bar.openFirstTip(intent, {
         anchor: passage?.anchor ?? null,
-        articleTitle: title,
+        articleTitle: article.title,
+        payTo: article.payTo,
         ...(signedIn ? { signedIn: true } : {}),
       })
 }

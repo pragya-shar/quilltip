@@ -22,7 +22,11 @@ export type Shown = {
   line: PendingLine | null
 }
 
-type Options = { anchor?: string | null; articleTitle?: string }
+type Options = {
+  anchor?: string | null
+  articleTitle?: string
+  payTo?: string | null
+}
 type Here =
   | { status: 'loading' }
   | { status: 'none' }
@@ -210,6 +214,7 @@ export function PasskeyHere({
     flow.open(intent, {
       ...(options.articleTitle ? { articleTitle: options.articleTitle } : {}),
       ...(options.anchor ? { anchor: options.anchor } : {}),
+      ...(options.payTo ? { payTo: options.payTo } : {}),
     })
     const token = {}
     flow.sheetShown(token)
@@ -368,6 +373,7 @@ export function PasskeyHere({
                 ? { articleTitle: options.articleTitle }
                 : {}),
               ...(options.anchor ? { anchor: options.anchor } : {}),
+              ...(options.payTo ? { payTo: options.payTo } : {}),
             })
           const now = flow.intent()
           if (!now || !bound(now, shown)) return

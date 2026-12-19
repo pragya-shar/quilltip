@@ -1409,6 +1409,7 @@ describe('12. turning held tips off releases every live hold', () => {
     await gift.land(t, n)
     // State says so at once, before any check has run.
     expect(await holdState(t, n, requestId)).toEqual({
+      holdId: h.holdId,
       status: 'failed',
       ready: false,
       failure: 'HOLD_OFF',
@@ -1618,6 +1619,7 @@ describe('14. what the server says, and when acceptance waits', () => {
     await drain(t)
     expect(Date.now()).toBeGreaterThan(h.expiresAt)
     expect(await holdState(t, n, requestId)).toEqual({
+      holdId: h.holdId,
       status: 'failed',
       ready: false,
       failure: 'HOLD_EXPIRED',

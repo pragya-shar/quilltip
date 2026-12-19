@@ -2772,3 +2772,209 @@ describe('one press, one tip: the sheet names the tip Try again sends', () => {
     })
   })
 })
+
+describe('a first tip Quilltip holds', () => {
+  const HELD = {
+    holdId: 'h1',
+    requestId: 'req',
+    expiresAt: 0,
+    writer: 'GWRITER',
+    leafHash: 'aa',
+  }
+  /** A press to its end, with these services. */
+  const press = async (over: Partial<NewcomerServices>) => {
+    const r = rig(over)
+    r.flow.open(one, { payTo: 'GWRITER' })
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 6; i++) await flush()
+    return r
+  }
+  const readyFirst = () => {
+    const s = firstTip.get()
+    return s.phase === 'ready' ? s.first : undefined
+  }
+
+  it('asked for beside the gift, with the press’s price and payee', async () => {
+    const holdFirstTip = vi.fn(async (_input: unknown) => HELD)
+    const r = await press({
+      holdFirstTip,
+      grantGift: vi.fn(async () => ({ ok: true, hold: 'accepted' }) as const),
+    })
+    expect(holdFirstTip).toHaveBeenCalledTimes(1)
+    const asked = holdFirstTip.mock.calls[0]![0] as unknown as {
+      tip: { requestId: string }
+      devicePublicKey: string
+      payTo: string
+      priceUsd: Promise<number>
+    }
+    const grantAsk = r.services.grantGift.mock.calls[0]![0] as {
+      tip: { requestId: string }
+    }
+    expect({
+      sameTip: asked.tip.requestId === grantAsk.tip.requestId,
+      device: asked.devicePublicKey,
+      payTo: asked.payTo,
+      price: await asked.priceUsd,
+    }).toEqual({
+      sameTip: true,
+      device: 'dev-1',
+      payTo: 'GWRITER',
+      price: 0.12,
+    })
+  })
+
+  it('accepted with the gift: handed under the press’s own id, with no prepare and no wait', async () => {
+    const heldEnd = vi.fn()
+    const releaseHeld = vi.fn()
+    const before = Date.now()
+    vi.advanceTimersByTime(5 * 60_000)
+    const r = await press({
+      holdFirstTip: vi.fn(async () => HELD),
+      heldEnd,
+      releaseHeld,
+      grantGift: vi.fn(async () => ({ ok: true, hold: 'accepted' }) as const),
+    })
+    const grantAsk = r.services.grantGift.mock.calls[0]![0] as {
+      tip: { requestId: string; madeAt: { wall: number } }
+    }
+    const first = readyFirst()
+    expect({
+      phase: firstTip.get().phase,
+      requestId: first?.requestId === grantAsk.tip.requestId,
+      prepared: first && 'prepared' in first,
+      fresh: (first?.madeAt?.wall ?? 0) >= before + 5 * 60_000,
+      waited: heldEnd.mock.calls.length,
+      released: releaseHeld.mock.calls.length,
+    }).toEqual({
+      phase: 'ready',
+      requestId: true,
+      prepared: false,
+      fresh: true,
+      waited: 0,
+      released: 0,
+    })
+  })
+
+  it('still held when the gift lands: nothing handed until the hold ends', async () => {
+    const end = manual<'accepted' | 'failed' | 'ended'>()
+    const r = await press({
+      holdFirstTip: vi.fn(async () => HELD),
+      heldEnd: end.fn as never,
+      releaseHeld: vi.fn(),
+      grantGift: vi.fn(async () => ({ ok: true, hold: 'waiting' }) as const),
+    })
+    expect(end.fn).toHaveBeenCalledTimes(1)
+    expect(firstTip.get().phase).toBe('opening')
+    end.calls[0]!.resolve('accepted')
+    for (let i = 0; i < 4; i++) await flush()
+    expect(firstTip.get().phase).toBe('ready')
+    expect(readyFirst()?.requestId).toBe(
+      (r.services.grantGift.mock.calls[0]![0] as { tip: { requestId: string } })
+        .tip.requestId
+    )
+    expect(r.services.releaseHeld).not.toHaveBeenCalled()
+  })
+
+  it('a hold that failed with the gift: the server’s own prepare is handed, with no wait', async () => {
+    const prepared = { prepareId: 'p1' } as never
+    const heldEnd = vi.fn()
+    await press({
+      holdFirstTip: vi.fn(async () => HELD),
+      heldEnd,
+      grantGift: vi.fn(
+        async () => ({ ok: true, hold: 'failed', prepared }) as const
+      ),
+    })
+    expect(heldEnd).not.toHaveBeenCalled()
+    expect(readyFirst()?.prepared).toBe(prepared)
+  })
+
+  it('no hold (refused, or a server without them): the press goes on as before', async () => {
+    const prepared = { prepareId: 'p1' } as never
+    const heldEnd = vi.fn()
+    const releaseHeld = vi.fn()
+    await press({
+      holdFirstTip: vi.fn(async () => null),
+      heldEnd,
+      releaseHeld,
+      grantGift: vi.fn(async () => ({ ok: true, prepared }) as const),
+    })
+    expect(readyFirst()?.prepared).toBe(prepared)
+    expect(heldEnd).not.toHaveBeenCalled()
+    expect(releaseHeld).not.toHaveBeenCalled()
+  })
+
+  it('a hold that throws is no hold', async () => {
+    await press({
+      holdFirstTip: vi.fn(async () => {
+        throw new Error('no answer')
+      }),
+      heldEnd: vi.fn(),
+    })
+    expect(firstTip.get().phase).toBe('ready')
+  })
+
+  it('a gift refused for good lets its held tip go: not sent', async () => {
+    const releaseHeld = vi.fn(async () => 'released' as const)
+    const r = await press({
+      holdFirstTip: vi.fn(async () => HELD),
+      releaseHeld,
+      grantGift: vi.fn(async () => ({ ok: false, reason: 'paused' }) as const),
+    })
+    expect(releaseHeld).toHaveBeenCalledTimes(1)
+    expect(firstTip.get().phase).not.toBe('ready')
+    expect(r.flow.get()).toEqual({ name: 'refused', reason: 'paused' })
+  })
+
+  it('a gift refused while Quilltip accepted the held tip: sent, handed as granted', async () => {
+    const releaseHeld = vi.fn(async () => 'accepted' as const)
+    await press({
+      holdFirstTip: vi.fn(async () => HELD),
+      releaseHeld,
+      heldEnd: vi.fn(),
+      grantGift: vi.fn(async () => ({ ok: false, reason: 'paused' }) as const),
+    })
+    expect(releaseHeld).toHaveBeenCalledTimes(1)
+    expect(firstTip.get().phase).toBe('ready')
+    expect(giftMark.had('acct')).toBe(true)
+  })
+
+  it('a release with no answer is asked again as the run ends', async () => {
+    const releaseHeld = vi.fn(async () => 'unknown' as const)
+    await press({
+      holdFirstTip: vi.fn(async () => HELD),
+      releaseHeld,
+      grantGift: vi.fn(async () => ({ ok: false, reason: 'paused' }) as const),
+    })
+    await flush()
+    expect(releaseHeld).toHaveBeenCalledTimes(2)
+  })
+
+  it('a run that fails after the hold lets it go', async () => {
+    const releaseHeld = vi.fn(async () => 'released' as const)
+    await press({
+      holdFirstTip: vi.fn(async () => HELD),
+      releaseHeld,
+      grantGift: vi.fn(async () => {
+        throw new NewcomerError('failed', 'device')
+      }),
+    })
+    await flush()
+    expect(releaseHeld).toHaveBeenCalledTimes(1)
+    expect(firstTip.get().phase).not.toBe('ready')
+  })
+
+  it('a handed tip is never let go', async () => {
+    const releaseHeld = vi.fn()
+    await press({
+      holdFirstTip: vi.fn(async () => HELD),
+      releaseHeld,
+      heldEnd: vi.fn(async () => 'ended' as const),
+      grantGift: vi.fn(async () => ({ ok: true, hold: 'waiting' }) as const),
+    })
+    await flush()
+    expect(firstTip.get().phase).toBe('ready')
+    expect(releaseHeld).not.toHaveBeenCalled()
+  })
+})

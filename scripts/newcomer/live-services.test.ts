@@ -672,6 +672,51 @@ describe('the grant, when its answer is late', () => {
     }
   })
 
+  it('passes on what the server did with the press’s held tip, only in its own words', async () => {
+    const m = await load()
+    const made = {
+      prepareId: 'p1',
+      keyId: 0,
+      seq: 1,
+      amount: '100',
+      receipt: { seq: 1 },
+      leafHashes: [],
+    }
+    let answer: unknown = null
+    const c = convexWith({ grantFirst: async () => answer })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const tip = {
+      requestId: 'first-tip-1',
+      articleId: 'a1',
+      amountCents: 100,
+      highlight: null,
+      madeAt: { steady: 1, wall: 1 },
+    }
+    const live = m.liveServices()
+    const cases: [unknown, unknown][] = [
+      [
+        { txHash: 'h', ready: true, hold: 'waiting' },
+        { ok: true, hold: 'waiting' },
+      ],
+      [
+        { txHash: 'h', ready: true, hold: 'accepted', prepared: made },
+        { ok: true, hold: 'accepted', prepared: made },
+      ],
+      [
+        { txHash: 'h', ready: true, hold: 'failed', prepared: made },
+        { ok: true, hold: 'failed', prepared: made },
+      ],
+      [{ txHash: 'h', ready: true, hold: 'held' }, { ok: true }],
+      [{ txHash: 'h', ready: true, hold: 1 }, { ok: true }],
+    ]
+    for (const [next, result] of cases) {
+      answer = next
+      expect(
+        await live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
+      ).toEqual(result)
+    }
+  })
+
   describe("a server from before the first tip's fields", () => {
     const tip = {
       requestId: 'first-tip-1',

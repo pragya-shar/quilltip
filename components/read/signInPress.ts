@@ -81,8 +81,11 @@ export function answerPress(
   signedIn: Parameters<FirstTipBar['open']>[5]
 ) {
   const { tip, toSignIn } = prepareReadSignIn(asked)
-  const title = asked.article.title
-  if (tip && newcomer?.open(tip, passage, title, toSignIn, release, signedIn))
+  const article = {
+    title: asked.article.title,
+    payTo: asked.article.writer.payTo,
+  }
+  if (tip && newcomer?.open(tip, passage, article, toSignIn, release, signedIn))
     return
   release()
   toSignIn()
