@@ -6,6 +6,7 @@ import { chainTables, tabTables, tipChainFields } from './lib/chain/schema'
 import { lifetimeTotalsFields } from './lib/lifetimeTotalsFields'
 import { confirmationTables } from './schema/confirmations'
 import { countsTables } from './schema/counts'
+import { firstTipTables } from './schema/firstTips'
 import { loopTables } from './schema/loop'
 import { nftAutoMintTables } from './schema/nftAutoMints'
 import { passagesTables } from './schema/passages'
@@ -918,6 +919,7 @@ export default defineSchema({
   ...loopTables,
   ...sponsorTables,
   ...practiceTables,
+  ...firstTipTables,
   ...tokensTables,
   ...writeTables,
 })

@@ -46,6 +46,7 @@ const outcomes = {
   TAB_SELF_TIP: 'refused',
   TAB_PRICE_UNAVAILABLE: 'refused',
   TAB_RECONCILE_PENDING: 'refused',
+  TAB_FIRST_TIP_HELD: 'refused',
   TAB_PREPARE_EXPIRED: 'refused',
   TAB_PREPARE_NOT_FOUND: 'refused',
   TAB_STALE_PREPARE: 'refused',
