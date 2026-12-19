@@ -5,8 +5,7 @@ on:
   # the jobs its changed files reach, so this run checks the filter: a merge
   # it judged wrongly fails here. Main's own commits get no run of their own.
   # GitHub runs a schedule only from main, may start it late, and notifies
-  # the account that last changed the cron line when it fails. It ends
-  # before the production check (06:17).
+  # the account that last changed the cron line when it fails.
   schedule:
     - cron: '41 4 * * *'
   pull_request:
