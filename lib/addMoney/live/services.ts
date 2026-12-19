@@ -17,7 +17,12 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import type { ConvexReactClient } from 'convex/react'
-import { TransactionBuilder, rpc, type Transaction } from '@stellar/stellar-sdk'
+import {
+  TransactionBuilder,
+  rpc,
+  scValToNative,
+  type Transaction,
+} from '@stellar/stellar-sdk'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
@@ -115,6 +120,9 @@ export type LiveDeps = {
     signal: AbortSignal,
     c: SiteConfig
   ): Promise<'SUCCESS' | 'FAILED' | 'TIMEOUT'>
+  /** The return value of a confirmed transaction, as a native value, or
+   * null when it has none or is not confirmed. */
+  returned(hash: string, c: SiteConfig): Promise<unknown>
   facts(address: string, c: SiteConfig): Promise<ChainFacts>
   wallet: typeof walletKit
   keys(): SessionKeyStore
@@ -199,6 +207,11 @@ export function liveDeps(): LiveDeps {
     },
     poll(hash, maxTime, signal, c) {
       return pollTransaction({ server: rpcServer(c) }, hash, maxTime, signal)
+    },
+    async returned(hash, c) {
+      const res = await rpcServer(c).getTransaction(hash)
+      if (res.status !== rpc.Api.GetTransactionStatus.SUCCESS) return null
+      return res.returnValue ? scValToNative(res.returnValue) : null
     },
     async facts(address, c) {
       const [funds, limits] = await Promise.all([
@@ -1082,6 +1095,17 @@ export function createLiveServices(
       if (result === 'FAILED' && !signal.aborted)
         requestFailed(deps, c.tabContractId, hash)
       return result
+    },
+    async withdrawnAmount(hash) {
+      // `Tab.withdraw` returns the i128 it paid: a bigint here.
+      try {
+        const value = await deps.returned(hash, deps.config())
+        return typeof value === 'bigint' && value >= BigInt(0)
+          ? value.toString()
+          : null
+      } catch {
+        return null
+      }
     },
     now: () => deps.now(),
   }

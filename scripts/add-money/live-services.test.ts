@@ -82,6 +82,8 @@ function harness(
     connected?: string | null
     send?: { status: string; hash?: string }
     poll?: 'SUCCESS' | 'FAILED' | 'TIMEOUT'
+    /** A confirmed transaction's return value; a throw when an Error. */
+    returned?: unknown
     refuse?: Record<string, { code: string; message: string }>
     /** Two tabs of one browser share these. */
     store?: ReturnType<typeof createSessionKeyStore>
@@ -150,6 +152,10 @@ function harness(
       return o.send ?? { status: 'PENDING', hash: 'aa'.repeat(32) }
     },
     poll: async () => o.poll ?? 'SUCCESS',
+    returned: async () => {
+      if (o.returned instanceof Error) throw o.returned
+      return o.returned ?? null
+    },
     facts: async () => ({ spendable: null, limits: null }),
     wallet: {
       getConnection: () =>
@@ -318,6 +324,20 @@ describe('the reader’s balance withdrawal (Tab.withdraw)', () => {
     const signed = await h.services.approve(prepared, READER)
     await h.services.submit(signed, prepared)
     expect(h.sent).toEqual(['SIGNED'])
+  })
+
+  it('reads what a confirmed withdrawal paid from its own return value, or says it is not known', async () => {
+    const hash = 'cc'.repeat(32)
+    const paid = (returned: unknown) =>
+      harness({ returned }).services.withdrawnAmount!(hash)
+    expect(await paid(BigInt(170_000_000))).toBe('170000000')
+    // The contract paid nothing: only the withdrawal ended.
+    expect(await paid(BigInt(0))).toBe('0')
+    // Not confirmed, no value, an unexpected shape, or the node erred.
+    expect(await paid(null)).toBeNull()
+    expect(await paid('170000000')).toBeNull()
+    expect(await paid(BigInt(-1))).toBeNull()
+    expect(await paid(new Error('the node could not be reached'))).toBeNull()
   })
 })
 

@@ -212,21 +212,72 @@ describe('the Pocket words for a closing balance', () => {
     })
   })
 
-  it('once unlocked, says when only practice money or nothing is left', () => {
-    expect(closingWords(closing({ ready: true }), 'practice')).toEqual({
+  it('once unlocked with nothing of the reader’s own, says ending it sends nothing and costs a fee', () => {
+    const FEE =
+      'Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee.'
+    // Practice money: a practice reader cannot add money, so it is not named.
+    expect(
+      closingWords(closing({ ready: true }), {
+        left: 'practice',
+        canAdd: false,
+      })
+    ).toEqual({
       form: 'unlocked',
       title: 'Unlocked',
-      body: 'Nothing of your own is left to withdraw, only practice money. Ending the withdrawal sends nothing to your wallet, and you can tip again. Adding money cancels the withdrawal.',
+      body: `Nothing of your own is left to withdraw, only practice money. ${FEE} After that you can tip with your practice money again.`,
     })
-    expect(closingWords(closing({ ready: true }), 'nothing')).toEqual({
+    // Nothing at all, for a reader who can add money.
+    expect(
+      closingWords(closing({ ready: true }), { left: 'nothing', canAdd: true })
+    ).toEqual({
       form: 'unlocked',
       title: 'Unlocked',
-      body: 'Nothing is left in your balance to withdraw, so nothing would be sent. Adding money cancels the withdrawal.',
+      body: `Nothing is left in your balance to withdraw. ${FEE} Adding money cancels the withdrawal.`,
     })
+    // Nothing at all, for a practice reader: ending it is the way out.
+    expect(
+      closingWords(closing({ ready: true }), {
+        left: 'nothing',
+        canAdd: false,
+        grantsOn: true,
+      }).body
+    ).toBe(
+      `Nothing is left in your balance to withdraw. ${FEE} Until it ends, no new practice money can reach your balance.`
+    )
+    // With grants off, no practice money is named.
+    expect(
+      closingWords(closing({ ready: true }), {
+        left: 'nothing',
+        canAdd: false,
+      }).body
+    ).toBe(`Nothing is left in your balance to withdraw. ${FEE}`)
     // Before the unlock what is left changes nothing.
-    expect(closingWords(closing({}), 'nothing')).toEqual(
+    expect(closingWords(closing({}), { left: 'nothing' })).toEqual(
       closingWords(closing({}))
     )
+  })
+
+  it('never names adding money to a reader who cannot add it, nor a control to a passkey account', () => {
+    for (const c of [
+      closing({}),
+      closing({ overdue: true }),
+      closing({ unlocksAt: null, unlocksAround: null }),
+      closing({ ready: true }),
+    ])
+      for (const left of ['own', 'practice', 'nothing'] as const)
+        expect(
+          closingWords(c, { left, canAdd: false }).body,
+          `${left} ${JSON.stringify(c)}`
+        ).not.toMatch(/Adding money/)
+    const passkey = closingWords(closing({ ready: true }), {
+      left: 'own',
+      canAdd: false,
+      passkey: true,
+    })
+    expect(passkey.body).toBe(
+      'Your balance has unlocked. Withdrawing or ending it is not offered for a passkey account here, so tipping stays paused.'
+    )
+    expect(passkey.body).not.toMatch(/to your wallet|Ending the withdrawal/)
   })
 
   it('with no estimate, says the wait the contract sets', () => {
@@ -258,6 +309,9 @@ describe('what an unlocked balance has to withdraw', () => {
     expect(unlockedLeft(closingView('closing-ready-empty', NOW))).toBe(
       'nothing'
     )
+    const spent = closingView('closing-ready-practice-spent', NOW)
+    expect(spent.holds).toBe('practice')
+    expect(unlockedLeft(spent)).toBe('nothing')
   })
 
   it('counts own money with no dollar value, and both kinds as own', () => {

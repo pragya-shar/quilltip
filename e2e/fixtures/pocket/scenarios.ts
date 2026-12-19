@@ -16,7 +16,8 @@
  *   layer's own view (./closingSessions): a day, "soon", unlocked, and an
  *   older deployment's answer with no unlock ledger;
  *   `closing-ready-practice` and `closing-ready-empty`: unlocked, with
- *   only practice money left, and with nothing left.
+ *   only practice money left, and with nothing left;
+ *   `closing-ready-practice-spent`: nothing left for a practice reader.
  *
  * `role` shows one side only, as the fake's own option does.
  */
@@ -60,6 +61,7 @@ const EXTRAS = [
   'closing-no-day',
   'closing-ready-practice',
   'closing-ready-empty',
+  'closing-ready-practice-spent',
 ] as const
 /** The fake's scenarios that render a signed-in balance, then the extras. */
 export const SCENARIOS = [
@@ -199,7 +201,8 @@ export function scenario(
     case 'closing-ready':
     case 'closing-no-day':
     case 'closing-ready-practice':
-    case 'closing-ready-empty': {
+    case 'closing-ready-empty':
+    case 'closing-ready-practice-spent': {
       // A reader's own money being withdrawn, nothing earned.
       const v = fromFake('ready', now, 'reader')
       return { ...v, balance: closingView(name, now) }

@@ -230,6 +230,12 @@ export type AddMoneyServices = {
     maxTime: number,
     signal: AbortSignal
   ): Promise<'SUCCESS' | 'FAILED' | 'TIMEOUT'>
+  /**
+   * What a confirmed `withdraw` paid to the wallet, in stroops, read from
+   * the transaction's own return value (the contract returns the amount
+   * it paid). Null when it cannot be read. Reads only; never throws.
+   */
+  withdrawnAmount?(hash: string): Promise<string | null>
   /** Quilltip stops accepting tips under the key at once, before the
    * wallet confirms it on the network; this browser deletes the key if it
    * holds it. Throws `StepError`. */

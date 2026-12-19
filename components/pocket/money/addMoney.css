@@ -341,6 +341,11 @@
   .qt-add[data-sheet='balance-withdraw'] .qt-add__fact {
     flex-wrap: wrap;
   }
+  /* A long label ("Sent to your wallet") wraps rather than overflow. */
+  .qt-add[data-sheet='balance-withdraw'] .qt-add__fact dt {
+    flex-shrink: 1;
+    min-width: 0;
+  }
   .qt-add[data-sheet='balance-withdraw'] .qt-add__fact dd {
     margin-inline-start: auto;
     overflow-wrap: normal;
@@ -358,8 +363,10 @@
     vertical-align: -0.2em;
     margin-inline-end: var(--qt-space-2);
   }
+  /* Narrow side padding: "withdrawal" in "End the withdrawal" needs the
+   * whole width of a 320 px sheet at 200% text in a wide font. */
   .qt-add[data-sheet='balance-withdraw'] .qt-add__actions > .qt-button {
-    padding-inline: var(--qt-space-2);
+    padding-inline: var(--qt-space-1);
     white-space: normal;
     text-wrap: balance;
   }

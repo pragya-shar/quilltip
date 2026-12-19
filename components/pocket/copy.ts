@@ -202,16 +202,16 @@ const CANCELS = 'Adding money cancels the withdrawal.'
  * sheet. Never the writer's "Withdraw" of earnings. */
 export const BALANCE_WITHDRAW_LABEL = 'Withdraw to your wallet'
 
-/** The control under an unlocked balance that holds only practice money:
- * the contract's withdraw then sends nothing and ends the withdrawal, so
- * the practice money can be tipped again. Same sheet. */
+/** The control under an unlocked balance with nothing of the reader's own
+ * in it (only practice money, or nothing at all): the contract's withdraw
+ * then sends nothing and ends the withdrawal. Same sheet. */
 export const BALANCE_END_WITHDRAWAL_LABEL = 'End the withdrawal'
 
 /**
  * What an unlocked balance has to withdraw, from its view: the reader's
- * own money (`own`); only practice money (`practice`: withdrawing sends
- * nothing and ends the withdrawal); or nothing at all (`nothing`: no
- * control, since a withdraw would do nothing that adding money does not).
+ * own money (`own`); only practice money (`practice`); or nothing at all
+ * (`nothing`). For the last two, withdrawing sends nothing and only ends
+ * the withdrawal.
  */
 export function unlockedLeft(
   balance: Pick<BalanceView, 'holds' | 'available' | 'exact' | 'practiceLeft'>
@@ -234,43 +234,76 @@ export function unlockedLeft(
   return (balance.available?.cents ?? 0) > 0 ? 'own' : 'nothing'
 }
 
+/** Who this balance belongs to, for the words a closing balance gets. */
+export type ClosingReader = {
+  /** What an unlocked balance has to withdraw (`unlockedLeft`). */
+  left?: 'own' | 'practice' | 'nothing'
+  /** The reader can add money now (`addMoneyWay` is `add`): only then do
+   * the words say that adding money cancels the withdrawal. */
+  canAdd?: boolean
+  /** A passkey account: offered no wallet step, so no control is named. */
+  passkey?: boolean
+  /** Practice grants are on: only then is new practice money named. */
+  grantsOn?: boolean
+}
+
+const ENDS_FOR_A_FEE =
+  'Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee.'
+
 /**
- * A closing balance (#671): when it unlocks and what adding money does.
+ * A closing balance (#671): when it unlocks and what the reader can do.
  * The day is an estimate from Stellar testnet ledgers, so it says "around";
  * once that day has passed without the unlock it says "soon", never a date
  * in the past; with no estimate it says the 3 days the contract waits.
- * Nothing here names a control the balance does not offer.
+ * Nothing here names a control the balance does not offer: adding money
+ * only for a reader who can add it, and no wallet step for a passkey
+ * account. Once unlocked with nothing of the reader's own left, the
+ * withdrawal can be ended: it sends nothing, and the wallet pays the fee.
  */
 export function closingWords(
   closing: BalanceView['closing'],
-  left: 'own' | 'practice' | 'nothing' = 'own'
+  reader: ClosingReader = {}
 ): ClosingWords {
+  const {
+    left = 'own',
+    canAdd = true,
+    passkey = false,
+    grantsOn = false,
+  } = reader
+  const cancels = canAdd ? ` ${CANCELS}` : ''
   if (closing?.ready)
     return {
       form: 'unlocked',
       title: 'Unlocked',
-      body:
-        left === 'practice'
-          ? `Nothing of your own is left to withdraw, only practice money. Ending the withdrawal sends nothing to your wallet, and you can tip again. ${CANCELS}`
+      body: passkey
+        ? `Your balance has unlocked. Withdrawing or ending it is not offered for a passkey account here, so tipping stays paused.${cancels}`
+        : left === 'practice'
+          ? `Nothing of your own is left to withdraw, only practice money. ${ENDS_FOR_A_FEE} After that you can tip with your practice money again.${cancels}`
           : left === 'nothing'
-            ? `Nothing is left in your balance to withdraw, so nothing would be sent. ${CANCELS}`
-            : `Your balance can now be withdrawn to your wallet. Tipping stays paused. ${CANCELS}`,
+            ? `Nothing is left in your balance to withdraw. ${ENDS_FOR_A_FEE}${
+                canAdd
+                  ? cancels
+                  : grantsOn
+                    ? ' Until it ends, no new practice money can reach your balance.'
+                    : ''
+              }`
+            : `Your balance can now be withdrawn to your wallet. Tipping stays paused.${cancels}`,
     }
   if (closing?.overdue)
     return {
       form: 'soon',
       title: 'Unlocks soon',
-      body: `Your balance is being withdrawn. The estimated day has passed. It unlocks as soon as Stellar testnet confirms the wait is over. Tipping is paused until then. ${CANCELS}`,
+      body: `Your balance is being withdrawn. The estimated day has passed. It unlocks as soon as Stellar testnet confirms the wait is over. Tipping is paused until then.${cancels}`,
     }
   if (closing?.unlocksAround)
     return {
       form: 'day',
       title: `Unlocks around ${closing.unlocksAround}`,
-      body: `Your balance is being withdrawn. The day is an estimate from Stellar testnet ledgers. Tipping is paused until then. ${CANCELS}`,
+      body: `Your balance is being withdrawn. The day is an estimate from Stellar testnet ledgers. Tipping is paused until then.${cancels}`,
     }
   return {
     form: 'no-day',
     title: 'Unlocks about 3 days after the withdrawal started',
-    body: `Your balance is being withdrawn. Tipping is paused until then. ${CANCELS}`,
+    body: `Your balance is being withdrawn. Tipping is paused until then.${cancels}`,
   }
 }

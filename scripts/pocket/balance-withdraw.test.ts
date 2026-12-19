@@ -115,10 +115,12 @@ describe('when the wallet step is offered', () => {
       })
   })
 
-  it('offers no wallet step when nothing at all is left to withdraw', () => {
+  it('ends the withdrawal, sending nothing, when nothing at all is left', () => {
+    // The contract accepts a withdraw of nothing and ends the withdrawal:
+    // the one way out for a reader who cannot add money.
     expect(
       balanceWithdrawState(reading({ confirmed: '0', available: '0' }), NOW)
-    ).toEqual({ kind: 'nothing-left' })
+    ).toEqual({ kind: 'ready', amount: '0', stays: '0' })
     // Still locked first: the day is said before anything else.
     expect(
       balanceWithdrawState(
@@ -327,17 +329,30 @@ describe('a withdrawal this tab sent', () => {
       maxTime,
       nothingSent: true,
     })
-    // What a reload reads back; a note without the flag sends money.
+    // What a reload reads back, the flag with it.
     storage.items.set(
       SENT_WITHDRAWAL_KEY,
-      JSON.stringify({ address: ADDRESS, hash: 'h4', maxTime })
+      JSON.stringify({
+        address: ADDRESS,
+        hash: 'h4',
+        maxTime,
+        nothingSent: true,
+      })
     )
     expect(sentWithdrawal(ADDRESS, NOW, storage)).toEqual({
       address: ADDRESS,
       hash: 'h4',
       maxTime,
-      nothingSent: false,
+      nothingSent: true,
     })
+    // A note without the flag, or with anything but true, sends money.
+    for (const nothingSent of [undefined, 'true', 1]) {
+      storage.items.set(
+        SENT_WITHDRAWAL_KEY,
+        JSON.stringify({ address: ADDRESS, hash: 'h4', maxTime, nothingSent })
+      )
+      expect(sentWithdrawal(ADDRESS, NOW, storage)?.nothingSent).toBe(false)
+    }
     // Something unreadable there: the page's own note answers.
     storage.items.set(SENT_WITHDRAWAL_KEY, '{')
     expect(sentWithdrawal(ADDRESS, NOW, storage)?.hash).toBe('h3')
@@ -423,16 +438,49 @@ describe('sending a withdrawal', () => {
   const send = (
     storage: ReturnType<typeof memoryStorage>,
     submit: () => Promise<string>,
-    preparedHash: string | null = 'tx-1'
+    preparedHash: string | null = 'tx-1',
+    nothingSent = false
   ) =>
     sendNotedWithdrawal({
       address: ADDRESS,
       preparedHash,
       maxTime,
-      nothingSent: false,
+      nothingSent,
       submit,
       storage,
     })
+
+  it('notes whether it sends nothing, before it is sent and after, for a reload to read', async () => {
+    for (const nothingSent of [true, false]) {
+      const storage = memoryStorage()
+      let whileSending: boolean | null = null
+      await send(
+        storage,
+        async () => {
+          whileSending = JSON.parse(
+            storage.items.get(SENT_WITHDRAWAL_KEY)!
+          ).nothingSent
+          return 'tx-1'
+        },
+        'tx-1',
+        nothingSent
+      )
+      expect(whileSending).toBe(nothingSent)
+      expect(
+        JSON.parse(storage.items.get(SENT_WITHDRAWAL_KEY)!).nothingSent
+      ).toBe(nothingSent)
+      expect(sentWithdrawal(ADDRESS, NOW, storage)?.nothingSent).toBe(
+        nothingSent
+      )
+      // A different hash from the network keeps the flag.
+      clearSentWithdrawal('tx-1', storage)
+      await send(storage, async () => 'tx-other', 'tx-1', nothingSent)
+      expect(sentWithdrawal(ADDRESS, NOW, storage)?.nothingSent).toBe(
+        nothingSent
+      )
+      clearSentWithdrawal('tx-other', storage)
+    }
+  })
 
   it('notes the withdrawal before it is sent', async () => {
     const storage = memoryStorage()

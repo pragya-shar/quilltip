@@ -80,11 +80,17 @@ type Step =
       /** The network's own answer for this request; Withdrawn also waits
        * for the balance read back to show it. */
       polled: 'SUCCESS' | null
+      /** Stroops the contract paid, from the confirmed transaction's own
+       * return value; null until read, or when it cannot be read. */
+      paid: string | null
       slow: boolean
     }
-  /** Confirmed and read back. No figure: a tip settled meanwhile can
-   * change what was paid, and the network's answer does not say it. */
-  | { at: 'done'; nothingSent: boolean }
+  /** Confirmed and read back. `sent`: what reached the wallet, by what the
+   * contract paid (`paid`), not by the review: a tip settled meanwhile can
+   * change it. When that cannot be read, a request reviewed as sending
+   * nothing sent nothing (the balance only falls while closing), and one
+   * reviewed with money says only that the wallet shows what came. */
+  | { at: 'done'; sent: 'money' | 'nothing' | 'unknown' }
   | { at: 'problem'; view: FailureView }
 
 /** Steps that wait on the reader, where the balance read decides first. */
@@ -108,9 +114,13 @@ const BEFORE_SEND = new Set<Step['at']>([
 export function BalanceWithdrawFlow({
   services,
   close,
+  loadingSaid = false,
 }: {
   services: AddMoneyServices
   close: () => void
+  /** The sheet has just said "Checking your balance." while the services
+   * loaded, so this flow does not say it again. */
+  loadingSaid?: boolean
 }) {
   const reading = services.useReading()
   const [step, setStep] = useState<Step>({ at: 'checking' })
@@ -190,11 +200,15 @@ export function BalanceWithdrawFlow({
     (hash: string, maxTime: number) => {
       services
         .poll(hash, maxTime, new AbortController().signal)
-        .then((result) => {
+        .then(async (result) => {
           if (result === 'SUCCESS') {
+            // What it paid, read back from the transaction itself.
+            const paid = services.withdrawnAmount
+              ? await services.withdrawnAmount(hash).catch(() => null)
+              : null
             if (!left.current)
               setStep((s) =>
-                s.at === 'sending' ? { ...s, polled: 'SUCCESS' } : s
+                s.at === 'sending' ? { ...s, polled: 'SUCCESS', paid } : s
               )
             return
           }
@@ -224,6 +238,7 @@ export function BalanceWithdrawFlow({
         nothingSent: earlier.nothingSent,
         hash: earlier.hash,
         polled: null,
+        paid: null,
         slow: false,
       })
       follow(earlier.hash, earlier.maxTime)
@@ -249,6 +264,7 @@ export function BalanceWithdrawFlow({
             nothingSent,
             hash: null,
             polled: null,
+            paid: null,
             slow: false,
           })
           // Noted before it is sent (lib/pocket/balanceWithdraw.ts).
@@ -288,7 +304,17 @@ export function BalanceWithdrawFlow({
     if (step.at !== 'sending' || step.polled !== 'SUCCESS' || !reading) return
     if (reading.status === 'closing') return
     if (step.hash) clearSentWithdrawal(step.hash)
-    setStep({ at: 'done', nothingSent: step.nothingSent })
+    setStep({
+      at: 'done',
+      sent:
+        step.paid !== null
+          ? BigInt(step.paid) > BigInt(0)
+            ? 'money'
+            : 'nothing'
+          : step.nothingSent
+            ? 'nothing'
+            : 'unknown',
+    })
   }, [step, reading])
 
   const slow = step.at === 'sending' && step.slow
@@ -362,7 +388,11 @@ export function BalanceWithdrawFlow({
               at: 'review',
               prepared,
               preparedAt,
-              note: `${c.walletName} is connected. Tap Withdraw to approve it there.`,
+              note: `${c.walletName} is connected. Tap ${
+                gate.kind === 'ready' && gate.amount === '0'
+                  ? BALANCE_END_WITHDRAWAL_LABEL
+                  : 'Withdraw'
+              } to approve it there.`,
             })
         })
         .catch((error) => {
@@ -417,10 +447,14 @@ export function BalanceWithdrawFlow({
 
   let body: ReactNode = null
   if (blocked && gate.kind === 'loading') {
-    // Not a live region: the sheet's own loading line (sheets/
-    // BalanceWithdraw.tsx) has just said these words.
+    // A live region unless the sheet's own loading line (sheets/
+    // BalanceWithdraw.tsx) has just said these words: on a reopen, with
+    // the services already loaded, this is the only one.
     body = (
-      <p className="qt-add__body qt-add__status">
+      <p
+        className="qt-add__body qt-add__status"
+        role={loadingSaid ? undefined : 'status'}
+      >
         <Spinner /> Checking your balance.
       </p>
     )
@@ -463,17 +497,6 @@ export function BalanceWithdrawFlow({
         {closeButton()}
       </>
     )
-  } else if (blocked && gate.kind === 'nothing-left') {
-    body = (
-      <>
-        <p className="qt-add__body" role="status">
-          Nothing is left in your balance to withdraw, so nothing would be sent.
-          Adding money cancels the withdrawal, and you can tip with your balance
-          again.
-        </p>
-        {closeButton()}
-      </>
-    )
   } else if (blocked && gate.kind === 'locked') {
     const words = closingWords({
       ready: false,
@@ -502,20 +525,31 @@ export function BalanceWithdrawFlow({
     gate.kind === 'ready' &&
     gate.amount === '0'
   ) {
-    // Nothing of the reader's own is left, only practice money: the
-    // contract's withdraw then sends nothing and ends the withdrawal, so
-    // the practice money can be tipped again.
+    // Nothing of the reader's own is left: the contract's withdraw then
+    // sends nothing and ends the withdrawal. Practice money left can be
+    // tipped again; with nothing left, the balance is no longer held.
     const { prepared } = step
     const feeCents = price
       ? (Number(prepared.fee.stroops) / 1e7) * price * 100
       : null
     body = (
       <div className="qt-add__step">
-        <p className="qt-add__lead">End the withdrawal.</p>
+        {/* Short words: the lead is large, and "withdrawal." alone is
+            wider than a 320 px sheet at 200% text in a wide font. */}
+        <p className="qt-add__lead">
+          {BigInt(gate.stays) > BigInt(0)
+            ? 'Nothing of yours to withdraw.'
+            : 'Nothing left to withdraw.'}
+        </p>
         <p className="qt-add__body">
-          Nothing of your own is left in your balance to withdraw. Ending the
-          withdrawal sends nothing to your wallet, and the practice money left
-          in your balance can be tipped again.
+          {BigInt(gate.stays) > BigInt(0)
+            ? 'Nothing of your own is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and the practice money left in your balance can be tipped again.'
+            : 'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your balance is no longer held for it.'}
+        </p>
+        <p className="qt-add__body">
+          {prepared.fee.paidBy === 'quilltip'
+            ? 'Quilltip pays the small Stellar testnet network fee, and your wallet receives nothing.'
+            : 'Your wallet pays a small Stellar testnet network fee for this and receives nothing.'}
         </p>
         <Rows
           rows={[
@@ -707,13 +741,16 @@ export function BalanceWithdrawFlow({
       <div className="qt-add__step">
         <p className="qt-add__done" role="status">
           <Icon icon={DoneIcon} size={20} />{' '}
-          {step.nothingSent
-            ? 'The withdrawal has ended. Nothing was sent to your wallet.'
-            : 'Withdrawn. The money is in your wallet.'}
+          {step.sent === 'money'
+            ? 'Withdrawn. The money is in your wallet.'
+            : step.sent === 'nothing'
+              ? 'The withdrawal has ended. Nothing was sent to your wallet.'
+              : 'The withdrawal has ended. Your wallet shows what was sent to it.'}
         </p>
-        {address && !step.nothingSent ? (
+        {address && step.sent !== 'nothing' ? (
           <p className="qt-add__fine">
-            It went to your wallet {whole(address)} on {network}.
+            {step.sent === 'money' ? 'It went' : 'Anything sent went'} to your
+            wallet {whole(address)} on {network}.
           </p>
         ) : null}
         <p className="qt-add__fine">

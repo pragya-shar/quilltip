@@ -14,7 +14,11 @@
  *   `withdrawUnlockLedger` at all: no estimate, the 3-day wait.
  * - `closing-ready-practice`: unlocked, with none of the reader's own
  *   money and 3 XLM of practice money counted in cents ($0.38).
- * - `closing-ready-empty`: unlocked, with nothing left at all.
+ * - `closing-ready-empty`: unlocked, with nothing left at all, for a
+ *   reader who never had practice money (a wallet account can add money).
+ * - `closing-ready-practice-spent`: unlocked, nothing left, for a practice
+ *   reader: practice money started and is spent, so adding money comes
+ *   later.
  *
  * Otherwise 20 XLM of the reader's own money at 0.127328 USD per XLM
  * (≈$2.54), no practice money.
@@ -29,6 +33,7 @@ export type ClosingKind =
   | 'closing-no-day'
   | 'closing-ready-practice'
   | 'closing-ready-empty'
+  | 'closing-ready-practice-spent'
 
 const PRICE = 0.127328
 const UNITS = BigInt(200_000_000)
@@ -50,6 +55,7 @@ function clockFor(
     case 'closing-ready':
     case 'closing-ready-practice':
     case 'closing-ready-empty':
+    case 'closing-ready-practice-spent':
       return { sequence: UNLOCK_LEDGER, closedAt: now }
     case 'closing-no-day':
       // A fresh read: the missing unlock ledger alone leaves no estimate.
@@ -61,10 +67,10 @@ export function closingSession(
   kind: ClosingKind,
   now: number
 ): NonNullable<SessionRead> {
+  const practiceReader =
+    kind === 'closing-ready-practice' || kind === 'closing-ready-practice-spent'
   const ownUnits =
-    kind === 'closing-ready-practice' || kind === 'closing-ready-empty'
-      ? BigInt(0)
-      : UNITS
+    practiceReader || kind === 'closing-ready-empty' ? BigInt(0) : UNITS
   const giftUnits = kind === 'closing-ready-practice' ? GIFT_UNITS : BigInt(0)
   const own = {
     available: ownUnits.toString(),
@@ -72,14 +78,13 @@ export function closingSession(
     converted: true,
   }
   // Practice money is counted in cents, never converted.
-  const gift =
-    giftUnits > BigInt(0)
-      ? {
-          available: giftUnits.toString(),
-          availableCents: Math.floor((Number(giftUnits) * PRICE * 100) / 1e7),
-          converted: false,
-        }
-      : { available: '0', availableCents: 0, converted: true }
+  const gift = practiceReader
+    ? {
+        available: giftUnits.toString(),
+        availableCents: Math.floor((Number(giftUnits) * PRICE * 100) / 1e7),
+        converted: false,
+      }
+    : { available: '0', availableCents: 0, converted: true }
   const total = ownUnits + giftUnits
   return {
     userId: 'reader' as never,
@@ -113,7 +118,7 @@ export function closingSession(
     recentRequestIds: [],
     onChain: true,
     practice: {
-      started: giftUnits > BigInt(0),
+      started: practiceReader,
       keyHere: false,
       grantsOn: true,
       grantWaiting: false,

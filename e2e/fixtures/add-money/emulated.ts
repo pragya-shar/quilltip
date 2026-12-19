@@ -41,7 +41,11 @@
  * deposit from elsewhere that cancels a withdrawal under way;
  * `pollUnanswered` makes the next confirmation fail to arrive (the network
  * could not be reached), and `withdrawnElsewhere()` applies a withdrawal
- * sent before a reload, as the index would.
+ * sent before a reload, as the index would. A withdrawal records what the
+ * contract paid when it runs (its return value, `withdrawnAmount`):
+ * `spendAtSend` spends the reader's own money just before the next one
+ * runs (a tip that settles between the review and the signature), and
+ * `paidUnread` makes what it paid unreadable.
  */
 import type { DeviceKind } from '../../../lib/addMoney/plan'
 import {
@@ -130,6 +134,8 @@ declare global {
       cancelWithdrawal: () => void
       pollUnanswered: boolean
       withdrawnElsewhere: () => void
+      spendAtSend: boolean
+      paidUnread: boolean
     }
   }
 }
@@ -273,6 +279,16 @@ function applyWithdraw() {
     gift: left > BigInt(0) ? left.toString() : undefined,
   })
 }
+/** What each withdrawal paid when the contract ran it, by hash. */
+const paidOnChain = new Map<string, string>()
+/** What `Tab.withdraw` pays now: the balance less the unspent practice
+ * money, never below zero. */
+function paidNow(): string {
+  const confirmed = BigInt(reading.confirmed)
+  const gift = BigInt(reading.gift ?? '0')
+  const paid = confirmed - (gift < confirmed ? gift : confirmed)
+  return (paid > BigInt(0) ? paid : BigInt(0)).toString()
+}
 /** Confirmed requests the index has not applied yet (`withhold`). */
 const withheld: Array<() => void> = []
 /** Confirmations held back (`holdPoll`). */
@@ -337,8 +353,11 @@ window.__chain = {
   },
   pollUnanswered: false,
   withdrawnElsewhere() {
+    paidOnChain.set('tx-withdraw', paidNow())
     applyWithdraw()
   },
+  spendAtSend: false,
+  paidUnread: false,
   move(stroops, reader = 'same') {
     const by = BigInt(stroops)
     set({
@@ -581,6 +600,15 @@ export const emulatedServices: AddMoneyServices = {
         failNextPoll = true
         return hash
       }
+      if (window.__chain.spendAtSend) {
+        // A tip accepted earlier settles first and spends the own money.
+        window.__chain.spendAtSend = false
+        const gift = BigInt(reading.gift ?? '0')
+        const confirmed = BigInt(reading.confirmed)
+        const left = confirmed < gift ? confirmed : gift
+        set({ confirmed: left.toString(), available: left.toString() })
+      }
+      paidOnChain.set(hash, paidNow())
       setTimeout(
         () =>
           window.__chain.withhold
@@ -675,6 +703,9 @@ export const emulatedServices: AddMoneyServices = {
       return 'FAILED'
     }
     return 'SUCCESS'
+  },
+  async withdrawnAmount(hash) {
+    return window.__chain.paidUnread ? null : (paidOnChain.get(hash) ?? null)
   },
   drop() {},
   async retireAfterBind() {

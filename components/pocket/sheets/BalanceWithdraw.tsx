@@ -1,6 +1,7 @@
 'use client'
 
 import '../money/addMoney.css'
+import { useState } from 'react'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { BalanceWithdrawFlow } from '../money/BalanceWithdrawFlow'
 import { useAddMoneyServices } from '../money/services'
@@ -16,6 +17,9 @@ export default function BalanceWithdrawSheet({
   close,
 }: SheetBodyProps<unknown>) {
   const loaded = useAddMoneyServices()
+  // Whether this sheet opened by saying "Checking your balance." while the
+  // services loaded: the flow then does not say it again.
+  const [saidLoading] = useState(() => loaded.status === 'loading')
   if (loaded.status === 'failed')
     return (
       <p className="qt-add__body">
@@ -29,5 +33,11 @@ export default function BalanceWithdrawSheet({
         Checking your balance.
       </p>
     )
-  return <BalanceWithdrawFlow services={loaded.services} close={close} />
+  return (
+    <BalanceWithdrawFlow
+      services={loaded.services}
+      close={close}
+      loadingSaid={saidLoading}
+    />
+  )
 }

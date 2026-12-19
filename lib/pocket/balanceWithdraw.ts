@@ -37,18 +37,14 @@ export type BalanceWithdrawState =
   /** Closing, and the unlock ledger is not reached yet. */
   | { kind: 'locked'; unlock: WithdrawUnlock }
   /**
-   * Closing and unlocked, with nothing at all left in the balance (tips
-   * settled while it waited): nothing to send, so no wallet step. Adding
-   * money cancels the withdrawal, as at any time.
-   */
-  | { kind: 'nothing-left' }
-  /**
    * Closing and unlocked. `amount`: stroops the contract pays to the
    * wallet. `stays`: stroops of practice money that stay in the balance.
-   * An `amount` of "0" with practice money left still has a use: the
-   * withdrawal ends, nothing is sent, and the practice money, which a
-   * closing balance cannot tip (the server refuses, `TAB_CLOSING`), can be
-   * tipped again.
+   * An `amount` of "0" still has a use: the withdrawal ends and nothing is
+   * sent. Practice money left, which a closing balance cannot tip (the
+   * server refuses, `TAB_CLOSING`), can be tipped again; with nothing left
+   * at all, it is the one way out of the closing state for a reader who
+   * cannot add money, and the contract refuses new practice money until
+   * it ends (`WithdrawPending`).
    */
   | { kind: 'ready'; amount: string; stays: string }
 
@@ -87,7 +83,6 @@ export function balanceWithdrawState(
     now,
   })
   if (!unlock.ready) return { kind: 'locked', unlock }
-  if (BigInt(reading.confirmed) <= BigInt(0)) return { kind: 'nothing-left' }
   return { kind: 'ready', ...withdrawAmount(reading) }
 }
 

@@ -50,9 +50,11 @@ import {
  * `closingWords`) and that adding money cancels the withdrawal, and quick
  * tips are not offered. Once unlocked, a wallet account withdraws it to its
  * wallet from here (the balance withdraw sheet); a passkey account is
- * offered no wallet step. With only practice money left the control ends
- * the withdrawal instead (it sends nothing), and with nothing left there is
- * no control (`unlockedLeft`).
+ * offered no wallet step and is told so. With nothing of the reader's own
+ * left (only practice money, or nothing at all) the control ends the
+ * withdrawal instead: it sends nothing (`unlockedLeft`). While closing,
+ * adding money is named only for a reader who can add it, and the
+ * practice money lines are not shown, so no two lines disagree.
  *
  * `quiet`: a writer whose tip balance is empty, below their earnings. No
  * figure: one line about adding money, only one that is true for this
@@ -103,15 +105,24 @@ export function SpendableSection({
     status === 'ready' && balance.pending && balance.pending.cents > 0
       ? balance.pending
       : null
-  // Being withdrawn: when it unlocks, in the Pocket's words (#671).
-  // Once unlocked, what is left to withdraw decides the words and the
-  // control: own money, only practice money (ending the withdrawal sends
-  // nothing), or nothing (no control).
+  // Being withdrawn: when it unlocks, in the Pocket's words (#671). Once
+  // unlocked, what is left to withdraw decides the words and the control:
+  // own money (Withdraw), or nothing of the reader's own (End, which sends
+  // nothing).
   const left = balance.status === 'closing' ? unlockedLeft(balance) : 'own'
   const closing =
-    balance.status === 'closing' ? closingWords(balance.closing, left) : null
-  // Practice money and nothing of the reader's own.
-  const practiceOnly = status === 'ready' && balance.holds === 'practice'
+    balance.status === 'closing'
+      ? closingWords(balance.closing, {
+          left,
+          canAdd: way === 'add',
+          passkey: passkey === true,
+          grantsOn: balance.practice?.grantsOn === true,
+        })
+      : null
+  // Practice money and nothing of the reader's own. While the balance is
+  // being withdrawn the closing words alone say what it can do.
+  const practiceOnly =
+    status === 'ready' && balance.holds === 'practice' && !closing
   const practiceIn =
     status === 'ready' &&
     balance.holds === 'both' &&
@@ -199,17 +210,15 @@ export function SpendableSection({
         <div className="qt-pocket__closing" data-closing={closing.form}>
           <p className="qt-pocket__closing-title">{closing.title}</p>
           <p className="qt-pocket__fine">{closing.body}</p>
-          {closing.form === 'unlocked' &&
-          passkey === false &&
-          left !== 'nothing' ? (
+          {closing.form === 'unlocked' && passkey === false ? (
             <Button
               variant="primary"
               {...warmSheet(BALANCE_WITHDRAW_SHEET)}
               onClick={() => sheetStack.open(BALANCE_WITHDRAW_SHEET)}
             >
-              {left === 'practice'
-                ? BALANCE_END_WITHDRAWAL_LABEL
-                : BALANCE_WITHDRAW_LABEL}
+              {left === 'own'
+                ? BALANCE_WITHDRAW_LABEL
+                : BALANCE_END_WITHDRAWAL_LABEL}
             </Button>
           ) : null}
         </div>
@@ -249,8 +258,9 @@ export function SpendableSection({
           </p>
           <AddMoneyLink>Add testnet money</AddMoneyLink>
         </div>
-      ) : status === 'ready' && way === 'later' ? (
-        // A passkey account: no wallet line and no way to its page.
+      ) : status === 'ready' && way === 'later' && !closing ? (
+        // A passkey account: no wallet line and no way to its page. Not
+        // while closing: the closing words say what it can do then.
         <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
       ) : null}
       {/* Quick tips are off while a balance is being withdrawn. */}

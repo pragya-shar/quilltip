@@ -354,21 +354,48 @@ const SCENARIOS: Record<string, Expect> = {
     earnings: null,
     texts: [
       /^Unlocked$/m,
-      'Nothing of your own is left to withdraw, only practice money.',
-      'Adding money cancels the withdrawal.',
+      'Nothing of your own is left to withdraw, only practice money. Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee. After that you can tip with your practice money again.',
     ],
-    absent: [/Ready to tip/, /can now be withdrawn/],
+    // One set of words: none of the practice lines that say otherwise.
+    absent: [
+      /Ready to tip/,
+      /can now be withdrawn/,
+      /Adding money/,
+      /comes later/,
+      /can only be tipped/,
+      /Practice money from Quilltip/,
+    ],
     end: true,
   },
-  // Nothing left at all: no control.
+  // Nothing left at all, for a wallet reader who can add money: ending it
+  // or adding money both end the withdrawal.
   'closing-ready-empty': {
     earnings: null,
     texts: [
       /^Unlocked$/m,
-      'Nothing is left in your balance to withdraw, so nothing would be sent.',
-      'Adding money cancels the withdrawal.',
+      'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee. Adding money cancels the withdrawal.',
+      'Add testnet money',
     ],
-    absent: [/Ready to tip/, /can now be withdrawn/],
+    absent: [/Ready to tip/, /can now be withdrawn/, /comes later/],
+    end: true,
+  },
+  // Nothing left for a practice reader, who cannot add money: ending it is
+  // the way out, and adding money is never named.
+  'closing-ready-practice-spent': {
+    earnings: null,
+    texts: [
+      /^Unlocked$/m,
+      'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee. Until it ends, no new practice money can reach your balance.',
+    ],
+    absent: [
+      /Ready to tip/,
+      /can now be withdrawn/,
+      /Adding money/,
+      /comes later/,
+      /can only be tipped/,
+      /Add testnet money/,
+    ],
+    end: true,
   },
 }
 
@@ -876,16 +903,20 @@ test.describe('a balance being withdrawn', () => {
       notice(root).getByRole('button', { name: 'Withdraw to your wallet' })
     ).toBeVisible()
     await expect(root.getByRole('button', { name: /Withdraw/ })).toHaveCount(1)
-    // A passkey account is offered no wallet step.
+    // A passkey account is offered no wallet step, is told so, and is not
+    // told to add money it cannot add.
     await page.goto('/pocket?scenario=closing-ready&passkey')
+    const passkeyRoot = page.locator('.qt-pocket:visible')
+    await expect(passkeyRoot.locator('.qt-pocket__closing-title')).toHaveText(
+      'Unlocked'
+    )
+    await expect(notice(passkeyRoot).locator('.qt-pocket__fine')).toHaveText(
+      'Your balance has unlocked. Withdrawing or ending it is not offered for a passkey account here, so tipping stays paused.'
+    )
     await expect(
-      page.locator('.qt-pocket:visible').locator('.qt-pocket__closing-title')
-    ).toHaveText('Unlocked')
-    await expect(
-      page.locator('.qt-pocket:visible').getByRole('button', {
-        name: /Withdraw/,
-      })
+      passkeyRoot.getByRole('button', { name: /Withdraw|End the withdrawal/ })
     ).toHaveCount(0)
+    await expect(passkeyRoot).not.toContainText(/Adding money|comes later/)
   })
 
   for (const scale of [100, 200])
@@ -911,6 +942,7 @@ test.describe('a balance being withdrawn', () => {
           'closing-no-day',
           'closing-ready-practice',
           'closing-ready-empty',
+          'closing-ready-practice-spent',
         ])
           for (const width of [320, 375, 1440]) {
             const at = `${scenario} at ${width}`
@@ -1341,9 +1373,13 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
     await press(root(page).getByRole('button', { name: 'End the withdrawal' }))
     const sheet = sheetOf(page)
-    await expect(sheet).toContainText('End the withdrawal.')
+    await expect(sheet).toContainText('Nothing of yours to withdraw.')
     await expect(sheet).toContainText(
       'Nothing of your own is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and the practice money left in your balance can be tipped again.'
+    )
+    // Before the wallet opens: who pays the fee, and that nothing comes.
+    await expect(sheet).toContainText(
+      'Your wallet pays a small Stellar testnet network fee for this and receives nothing.'
     )
     const facts = sheet.locator('.qt-add__facts')
     await expect(facts).toContainText('Sent to your wallet')
@@ -1378,32 +1414,150 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     ).toBeNull()
   })
 
-  test('with nothing left, no control is offered and the sheet says nothing would be sent', async ({
+  test('with nothing left, the control ends the withdrawal, nothing is sent, and the balance is empty', async ({
     page,
   }) => {
     await page.goto(
-      '/pocket?scenario=closing-ready-empty&closing&balance=0&connected'
+      '/pocket?scenario=closing-ready-practice-spent&closing&balance=0&connected'
     )
-    await expect(root(page).locator('.qt-pocket__closing')).toContainText(
-      'Nothing is left in your balance to withdraw, so nothing would be sent.'
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    await press(root(page).getByRole('button', { name: 'End the withdrawal' }))
+    const sheet = sheetOf(page)
+    await expect(sheet).toContainText('Nothing left to withdraw.')
+    await expect(sheet).toContainText(
+      'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your balance is no longer held for it.'
+    )
+    await expect(sheet).toContainText(
+      'Your wallet pays a small Stellar testnet network fee for this and receives nothing.'
+    )
+    await expect(sheet).not.toContainText(/practice money|Adding money/)
+    await settledPress(
+      sheet.getByRole('button', { name: 'End the withdrawal' })
     )
     await expect(
-      root(page).getByRole('button', { name: /Withdraw|End the withdrawal/ })
-    ).toHaveCount(0)
-    // Opened anyway, as a later caller might: the same plain words.
-    await page.goto(
-      '/pocket?scenario=closing-ready-empty&closing&balance=0&connected&open=balance-withdraw'
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText(
+      'The withdrawal has ended. Nothing was sent to your wallet.'
     )
+    await expect(sheet).toContainText('Your Quilltip balance is empty now.')
+    await expect(sheet).not.toContainText('The money is in your wallet')
+    expect(await log(page)).toMatchObject({
+      signed: ['withdraw'],
+      sent: ['withdraw'],
+    })
+    // Behind the sheet the balance is no longer being withdrawn.
+    await settledPress(sheet.getByRole('button', { name: 'Done' }))
+    await expect(root(page).locator('.qt-pocket__closing')).toHaveCount(0)
+  })
+
+  test('a web wallet that connects for an End names the End control', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/pocket?scenario=closing-ready-practice&closing&balance=3&gift=3'
+    )
+    await press(root(page).getByRole('button', { name: 'End the withdrawal' }))
     const sheet = sheetOf(page)
+    await settledPress(
+      sheet.getByRole('button', { name: 'End the withdrawal' })
+    )
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
     await expect(
       sheet.locator('.qt-add__content').getByRole('status')
     ).toHaveText(
-      'Nothing is left in your balance to withdraw, so nothing would be sent. Adding money cancels the withdrawal, and you can tip with your balance again.'
+      'Albedo is connected. Tap End the withdrawal to approve it there.'
+    )
+    expect((await log(page)).signed).toEqual([])
+  })
+
+  test('an End followed after a reload still says nothing was sent, even when what it paid cannot be read', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/pocket?scenario=closing-ready-practice&closing&balance=3&gift=3&connected'
+    )
+    await press(root(page).getByRole('button', { name: 'End the withdrawal' }))
+    const sheet = sheetOf(page)
+    await page.evaluate(() => {
+      window.__chain.holdPoll = true
+      window.__chain.withhold = true
+    })
+    await settledPress(
+      sheet.getByRole('button', { name: 'End the withdrawal' })
     )
     await expect(
-      sheet.getByRole('button', { name: /Withdraw|End the withdrawal/ })
-    ).toHaveCount(0)
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Ending the withdrawal.')
+    expect(
+      JSON.parse(
+        (await page.evaluate(() =>
+          sessionStorage.getItem('quilltip-balance-withdraw-sent')
+        ))!
+      )
+    ).toMatchObject({ hash: 'tx-withdraw', nothingSent: true })
+    await page.reload()
+    await page.evaluate(() => {
+      window.__chain.holdPoll = true
+      window.__chain.paidUnread = true
+    })
+    await press(root(page).getByRole('button', { name: 'End the withdrawal' }))
+    const again = sheetOf(page)
+    // The note says it sends nothing: never "Withdrawing your balance".
+    await expect(
+      again.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Ending the withdrawal.')
+    await page.evaluate(() => {
+      window.__chain.withdrawnElsewhere()
+      window.__chain.answerPoll()
+    })
+    await expect(
+      again.locator('.qt-add__content').getByRole('status')
+    ).toContainText(
+      'The withdrawal has ended. Nothing was sent to your wallet.'
+    )
+    await expect(again).not.toContainText('The money is in your wallet')
+    await expect(again).not.toContainText('Your wallet shows what was sent')
     expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+  })
+
+  test('the done step follows what the contract paid, not the review', async ({
+    page,
+  }) => {
+    // A tip accepted earlier settles between the review and the signature
+    // and spends the own money: the contract pays nothing.
+    const sheet = await openSheet(page, '&connected&gift=3')
+    await page.evaluate(() => {
+      window.__chain.spendAtSend = true
+    })
+    await settledPress(sheet.getByRole('button', { name: 'Withdraw 17 XLM' }))
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText(
+      'The withdrawal has ended. Nothing was sent to your wallet.'
+    )
+    await expect(sheet).not.toContainText('The money is in your wallet')
+    await expect(sheet).toContainText(
+      'The practice money left in your balance stays there and can still be tipped.'
+    )
+  })
+
+  test('when what it paid cannot be read, the done step claims no money', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.paidUnread = true
+    })
+    await settledPress(withdrawButton(sheet))
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText(
+      'The withdrawal has ended. Your wallet shows what was sent to it.'
+    )
+    await expect(sheet).toContainText(
+      'Anything sent went to your wallet GABC…WXYZ on Stellar testnet.'
+    )
+    await expect(sheet).not.toContainText('The money is in your wallet')
   })
 
   for (const [next, words, action] of [
@@ -1540,36 +1694,74 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
             document.documentElement.style.fontSize = `${scale}%`
           })
         }, scale)
-        for (const width of [320, 375, 1440]) {
-          const at = `review at ${width}`
-          await page.setViewportSize({ width, height: 844 })
-          await page.goto(`${READY}&connected&gift=3&open=balance-withdraw`)
-          if (wideFont) await setInAWideFont(page)
-          const sheet = sheetOf(page)
-          const button = sheet.getByRole('button', { name: 'Withdraw 17 XLM' })
-          await expect(button, at).toBeVisible()
-          await settled(page)
-          expect(await brokenOrWide(sheet.locator('.qt-add')), at).toEqual([])
-          const overflow = await horizontalOverflow(page)
-          expect(
-            overflow.scrollWidth,
-            `${at}: ${overflow.offenders}`
-          ).toBeLessThanOrEqual(overflow.width)
-          // Withdrawn, with the practice money line: the longest end.
-          const done = `done at ${width}`
-          await settledPress(button)
-          await expect(
-            sheet.locator('.qt-add__content').getByRole('status'),
-            done
-          ).toContainText('Withdrawn.')
-          await settled(page)
-          expect(await brokenOrWide(sheet.locator('.qt-add')), done).toEqual([])
-          const after = await horizontalOverflow(page)
-          expect(
-            after.scrollWidth,
-            `${done}: ${after.offenders}`
-          ).toBeLessThanOrEqual(after.width)
-        }
+        // Own money; ending with practice money left; ending with nothing
+        // left; and own money whose payment cannot be read back.
+        const cases = [
+          {
+            name: 'withdraw',
+            url: `${READY}&connected&gift=3&open=balance-withdraw`,
+            press: 'Withdraw 17 XLM',
+            done: 'Withdrawn.',
+            unread: false,
+          },
+          {
+            name: 'end with practice money',
+            url: '/pocket?scenario=closing-ready-practice&closing&balance=3&gift=3&connected&open=balance-withdraw',
+            press: 'End the withdrawal',
+            done: 'The withdrawal has ended.',
+            unread: false,
+          },
+          {
+            name: 'end with nothing',
+            url: '/pocket?scenario=closing-ready-practice-spent&closing&balance=0&connected&open=balance-withdraw',
+            press: 'End the withdrawal',
+            done: 'The withdrawal has ended.',
+            unread: false,
+          },
+          {
+            name: 'paid not read',
+            url: `${READY}&connected&open=balance-withdraw`,
+            press: 'Withdraw 20 XLM',
+            done: 'Your wallet shows what was sent to it.',
+            unread: true,
+          },
+        ]
+        for (const c of cases)
+          for (const width of [320, 375, 1440]) {
+            const at = `${c.name} review at ${width}`
+            await page.setViewportSize({ width, height: 844 })
+            await page.goto(c.url)
+            if (wideFont) await setInAWideFont(page)
+            const sheet = sheetOf(page)
+            const button = sheet.getByRole('button', { name: c.press })
+            await expect(button, at).toBeVisible()
+            await settled(page)
+            expect(await brokenOrWide(sheet.locator('.qt-add')), at).toEqual([])
+            const overflow = await horizontalOverflow(page)
+            expect(
+              overflow.scrollWidth,
+              `${at}: ${overflow.offenders}`
+            ).toBeLessThanOrEqual(overflow.width)
+            if (c.unread)
+              await page.evaluate(() => {
+                window.__chain.paidUnread = true
+              })
+            const done = `${c.name} done at ${width}`
+            await settledPress(button)
+            await expect(
+              sheet.locator('.qt-add__content').getByRole('status'),
+              done
+            ).toContainText(c.done)
+            await settled(page)
+            expect(await brokenOrWide(sheet.locator('.qt-add')), done).toEqual(
+              []
+            )
+            const after = await horizontalOverflow(page)
+            expect(
+              after.scrollWidth,
+              `${done}: ${after.offenders}`
+            ).toBeLessThanOrEqual(after.width)
+          }
       })
 })
 
