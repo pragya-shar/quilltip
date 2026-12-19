@@ -23,8 +23,7 @@ import { keySupport } from '../keySupport'
 import { RENEW_AHEAD_MS } from '../renewAhead'
 import { scopeOnThisNetwork, type ServerKeyScope } from './keyScope'
 import { convexHttp, passkeyMutation } from './passkeyHttp'
-import * as heldTip from './heldTip'
-import { createLocalLedger } from '@/lib/stellar/v2/tab/local-ledger'
+import type { HeldFirstTip, HeldTipDeps } from './heldTip'
 import {
   NewcomerError,
   detectSupport,
@@ -67,7 +66,17 @@ const READ_LIMIT_MS = 5_000
  * answer. */
 const HELD_CALL_LIMIT_MS = 15_000
 /** Each held first tip's calls, for the run that asked for it. */
-const heldRuns = new WeakMap<heldTip.HeldFirstTip, heldTip.HeldTipDeps>()
+const heldRuns = new WeakMap<
+  HeldFirstTip,
+  { run: HeldTipDeps; held: typeof import('./heldTip') }
+>()
+/** The held tip's code (its signing and ledger), loaded at its first press
+ * only: no other step of these services needs it. */
+const heldCode = () =>
+  Promise.all([
+    import('./heldTip'),
+    import('@/lib/stellar/v2/tab/local-ledger'),
+  ])
 
 let joined: LiveDeps | null = null
 let whenJoined: ((deps: LiveDeps) => void) | null = null
@@ -954,7 +963,8 @@ export function liveServices(): NewcomerServices {
       // The key's scope is read beside the hold: only the signature needs it.
       const scope = scopeOf(mine.reader, bearer)
       scope.catch(() => {})
-      const run: heldTip.HeldTipDeps = {
+      const [heldTip, { createLocalLedger }] = await heldCode()
+      const run: HeldTipDeps = {
         call: (kind, fn, args) =>
           convexHttp(convex.url, kind, fn, args, bearer, fetch, {
             timeoutMs: HELD_CALL_LIMIT_MS,
@@ -972,21 +982,21 @@ export function liveServices(): NewcomerServices {
         payTo,
         mine,
       })
-      if (held) heldRuns.set(held, run)
+      if (held) heldRuns.set(held, { run, held: heldTip })
       return held
     },
 
     heldEnd(held, signal) {
-      const run = heldRuns.get(held)
-      return run
-        ? heldTip.heldEnd(run, held, signal)
+      const its = heldRuns.get(held)
+      return its
+        ? its.held.heldEnd(its.run, held, signal)
         : Promise.resolve('ended' as const)
     },
 
     releaseHeld(held) {
-      const run = heldRuns.get(held)
-      return run
-        ? heldTip.releaseHeld(run, held)
+      const its = heldRuns.get(held)
+      return its
+        ? its.held.releaseHeld(its.run, held)
         : Promise.resolve('unknown' as const)
     },
 
