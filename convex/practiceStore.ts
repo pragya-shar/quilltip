@@ -1672,8 +1672,9 @@ export const STUCK_CLOSE_MARGIN_S = 10 * 60
  * It closes as failed with an unknown outcome (`PRACTICE_CLOSED_UNKNOWN`)
  * and counts as landed everywhere: its amount stays in the caps, the day's
  * budget and the totals, and the next top-up counts its tokens. Its cents
- * are not credited. It ends the reader's wait. If its event is indexed
- * later, the indexer reopens it as sent and credits only its cents.
+ * are not credited. It ends the reader's wait, and fails the first tip held
+ * for its device key. If its event is indexed later, the indexer reopens it
+ * as sent and credits only its cents; the failed hold stays failed.
  *
  *   bunx convex run practiceStore:closeStuckGrant '{"txHash":"…","note":"…"}'
  */
@@ -1724,6 +1725,17 @@ export const closeStuckGrant = internalMutation({
       alertNote: note,
       updatedAt: now,
     })
+    // Closed for good, as any refused first gift: the first tip held for
+    // its device key fails now, and Quilltip never asks for another first
+    // gift on its own (`firstTips.check` asks only for a held hold).
+    if (row.kind === 'session' && row.devicePublicKey) {
+      await failHoldsOfGift(ctx, {
+        userId: row.userId,
+        devicePublicKey: row.devicePublicKey,
+        failure: 'PRACTICE_CLOSED_UNKNOWN',
+        now,
+      })
+    }
     console.log(
       JSON.stringify({
         code: 'PRACTICE_GRANT_CLOSED_UNKNOWN',

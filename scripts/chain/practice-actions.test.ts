@@ -5327,7 +5327,21 @@ describe('a held first tip, from the gift’s own path', () => {
     expect(firstPrepare.calls).toHaveLength(1)
   })
 
-  it('grantFirst: a hold still waiting is said so, and nothing is prepared for the press', async () => {
+  it('grantFirst: a signed hold still waiting is said so, and nothing is prepared for the press', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    await holdFor(s, articleId, { status: 'held' })
+    heldAccept.answer = { status: 'waiting', why: 'gift' }
+    firstPrepare.answer = made
+    const g = await ask(s, { ...TIP, articleId })
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true, hold: 'waiting' })
+    expect(g.value).not.toHaveProperty('prepared')
+    expect(firstPrepare.calls).toHaveLength(0)
+  })
+
+  it('grantFirst: a hold the page never signed blocks nothing: the press is prepared as today, and no acceptance is asked for', async () => {
     const s = await setup()
     await indexed(s.t)
     const articleId = await article(s.t)
@@ -5336,9 +5350,10 @@ describe('a held first tip, from the gift’s own path', () => {
     firstPrepare.answer = made
     const g = await ask(s, { ...TIP, articleId })
     expect(g.code).toBe('ALLOWED')
-    expect(g.value).toMatchObject({ ready: true, hold: 'waiting' })
-    expect(g.value).not.toHaveProperty('prepared')
-    expect(firstPrepare.calls).toHaveLength(0)
+    expect(g.value).toMatchObject({ ready: true, prepared: made })
+    expect(g.value).not.toHaveProperty('hold')
+    expect(heldAccept.calls).toEqual([])
+    expect(firstPrepare.calls).toHaveLength(1)
   })
 
   it('grantFirst: a hold the acceptance failed is said failed, and the press is prepared as any tip', async () => {

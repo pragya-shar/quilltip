@@ -34,8 +34,11 @@
  *
  * A hold is for the account's first tip only (`notFirstTip`).
  *
- * A hold that fails is never accepted, whatever lands later. While a hold is
- * live, no other tip of the user is prepared (`TAB_FIRST_TIP_HELD`). A hold
+ * A hold that fails is never accepted, whatever lands later. While a signed
+ * hold is live, no other tip of the user is prepared (`TAB_FIRST_TIP_HELD`).
+ * An unsigned hold blocks nothing: once another tip exists for its press or
+ * the user, `sign` refuses it (`HOLD_NOT_FIRST`). Nothing is asked again
+ * under a session that ended (sign-out). A hold
  * has no `tips` row, no count, no writer screen and no settlement candidate
  * until it is accepted.
  */
@@ -137,11 +140,17 @@ export type HeldTip = {
   /** Leaf hashes of the receipts before this one: none. */
   leafHashes: string[]
   expiresAt: number
+  /**
+   * How long the hold has left, as of this answer: the page counts it on
+   * its own clock from the answer's arrival, never comparing its clock
+   * with `expiresAt`.
+   */
+  lifeMs: number
   /** True when an earlier call with this request id made the hold. */
   existing: boolean
 }
 
-function heldTip(hold: HoldRow, existing: boolean): HeldTip {
+function heldTip(hold: HoldRow, existing: boolean, now: number): HeldTip {
   return {
     holdId: hold._id,
     status: hold.status,
@@ -155,6 +164,7 @@ function heldTip(hold: HoldRow, existing: boolean): HeldTip {
     receipt: heldReceipt(hold),
     leafHashes: [],
     expiresAt: hold.expiresAt,
+    lifeMs: Math.max(0, hold.expiresAt - now),
     existing,
   }
 }
@@ -284,7 +294,7 @@ export const hold = mutation({
       ) {
         holdError('HOLD_INVALID', 'requestId belongs to another request.')
       }
-      return heldTip(same, true)
+      return heldTip(same, true, now)
     }
     if (await tipRowByRequest(ctx, args.requestId)) {
       holdError('HOLD_INVALID', 'requestId belongs to another request.')
@@ -424,7 +434,7 @@ export const hold = mutation({
         holdId: id,
       }
     )
-    return heldTip((await ctx.db.get(id))!, false)
+    return heldTip((await ctx.db.get(id))!, false, now)
   },
 })
 
@@ -463,6 +473,22 @@ export const sign = mutation({
       row.chainEpoch !== chain.chainEpoch
     ) {
       holdError('HOLD_FAILED', 'This tip did not go through.')
+    }
+    // Another tip came first (the page gave up on this hold and sent the
+    // press, or any tip, through today's path): this one is never signed,
+    // so it never blocks a tip and is never accepted. Nothing is written;
+    // the page lets it go, or its end fails it.
+    if (
+      (await tipRowByRequest(ctx, row.requestId)) ||
+      (await notFirstTip(ctx, {
+        userId: row.userId,
+        reader: row.reader,
+        devicePublicKey: row.devicePublicKey,
+        tabContractId: chain.tabContractId,
+        chainEpoch: chain.chainEpoch,
+      }))
+    ) {
+      holdError('HOLD_NOT_FIRST', 'This is not a first tip.')
     }
     if (
       !verifyEd25519(
@@ -852,7 +878,9 @@ export const giftAsk = internalQuery({
       !row ||
       row.status !== 'held' ||
       !holdIsLive(row, Date.now()) ||
-      !row.sessionId
+      !row.sessionId ||
+      // Signed out since: nothing is asked under a session that ended.
+      !(await ctx.db.get(row.sessionId))
     ) {
       return null
     }
@@ -970,6 +998,8 @@ export const check = internalMutation({
       row.status === 'held' &&
       row.sessionId &&
       (row.giftAsks ?? 0) < HOLD_GIFT_ASKS &&
+      // Signed out since: no gift is asked for a session that ended.
+      (await ctx.db.get(row.sessionId)) &&
       (await giftNotQueued(ctx, row))
     ) {
       // Asked again by Quilltip, as an open page asks: under the hold's own

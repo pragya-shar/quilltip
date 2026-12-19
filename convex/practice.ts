@@ -2410,7 +2410,9 @@ export const grantFirst = action({
         requestId: tip.requestId,
       })
       let hold: GrantResult['hold']
-      if (held && held.status !== 'failed') {
+      // A hold the page has not signed blocks nothing: the press's tip is
+      // prepared as today, and a later signature of that hold is refused.
+      if (held && held.status !== 'failed' && held.status !== 'unsigned') {
         // No answer is waiting: the hold's own check asks again.
         const answer = await acceptHold(ctx, { holdId: held.holdId }).catch(
           (): AcceptAnswer => ({ status: 'waiting', why: 'error' })
@@ -2418,7 +2420,7 @@ export const grantFirst = action({
         hold = answer.status === 'none' ? undefined : answer.status
         // Still held: nothing is prepared for the press.
         if (hold === 'waiting') return { ...granted, hold }
-      } else if (held) {
+      } else if (held?.status === 'failed') {
         hold = 'failed'
       }
       // The first tip, prepared only once the grant is sent and indexed, for
