@@ -150,6 +150,28 @@ describe('the account a page load takes', () => {
     expect(gate.retired).toBeUndefined()
   })
 
+  it('goes on with the new session another tab stored, though the auth library still holds the one before', async () => {
+    const { gate, swaps } = await client()
+    localStorage.setItem(KEY, token('x|s1'))
+    // The library has not read the other tab's write yet.
+    gate.setAuth(async () => token('x|s1'))
+    await vi.waitFor(() => expect(gate.handed).toBe(token('x|s1')))
+    storedElsewhere(token('x|s2'))
+    await vi.waitFor(() => expect(gate.handed).toBe(token('x|s2')))
+    expect(swaps).toEqual([])
+    expect(gate.retired).toBeUndefined()
+  })
+
+  it('is kept when another account is stored and no event has said so yet', async () => {
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    localStorage.setItem(KEY, token('y|s9'))
+    const answer = await move.checked(gate, [async () => token('x|s1')], {
+      forceRefreshToken: false,
+    })
+    expect(answer).toBe(token('x|s1'))
+  })
+
   it('is never one whose token does not read', async () => {
     const { gate } = await client()
     const answer = await move.checked(gate, [async () => 'not a token'], {
