@@ -155,6 +155,9 @@ export type NewcomerFailure =
    * server saw one): a signed-in reader makes no new account. Nothing was
    * sent. */
   | 'signed-in'
+  /** After the prompt: this reader's flow was let go (a sign-out) before
+   * its answer was sent. Nothing was sent; nobody is told. */
+  | 'stopped'
   | 'failed' // anything else
 
 /** Which limit made `busy`: this network's accounts, this network's
@@ -193,8 +196,13 @@ export interface NewcomerServices extends PracticeKeyServices {
    * Resolves once a passkey exists, also when the answer to its
    * registration was lost: openAccount then rejects 'network', and the
    * flow signs in with this passkey. Never 'network' once a passkey
-   * exists: a later press would make no new passkey. */
-  createPasskey(prepared: Prepared['create']): Promise<CreatedPasskey>
+   * exists: a later press would make no new passkey. `stopped`: read
+   * once the device has answered; true then sends nothing, and the call
+   * rejects 'stopped' (no account, no session). */
+  createPasskey(
+    prepared: Prepared['create'],
+    stopped?: () => boolean
+  ): Promise<CreatedPasskey>
   /** Each prompt uses its challenge, and the next one is asked for when it
    * ends: null with one here for a press now, else the wait for it. */
   nextChallenge?(prepared: Prepared['create']): Promise<unknown> | null
