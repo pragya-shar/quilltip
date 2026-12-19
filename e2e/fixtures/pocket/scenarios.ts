@@ -11,9 +11,10 @@
  *   Quilltip, as the server sends it, through the money layer's own view
  *   (./practiceSessions);
  * - `writer-zero`: a writer with earnings and no balance to tip with;
- * - `closing`, `closing-overdue`, `closing-ready`: a balance being
- *   withdrawn, as the server sends it, through the money layer's own view
- *   (./closingSessions): a day, "soon", unlocked.
+ * - `closing`, `closing-overdue`, `closing-ready`, `closing-no-day`: a
+ *   balance being withdrawn, as the server sends it, through the money
+ *   layer's own view (./closingSessions): a day, "soon", unlocked, and an
+ *   older deployment's answer with no unlock ledger.
  *
  * `role` shows one side only, as the fake's own option does.
  */
@@ -54,6 +55,7 @@ const EXTRAS = [
   'closing',
   'closing-overdue',
   'closing-ready',
+  'closing-no-day',
 ] as const
 /** The fake's scenarios that render a signed-in balance, then the extras. */
 export const SCENARIOS = [
@@ -190,7 +192,8 @@ export function scenario(
     }
     case 'closing':
     case 'closing-overdue':
-    case 'closing-ready': {
+    case 'closing-ready':
+    case 'closing-no-day': {
       // A reader's own money being withdrawn, nothing earned.
       const v = fromFake('ready', now, 'reader')
       return { ...v, balance: closingView(name, now) }

@@ -188,10 +188,14 @@ describe('the Pocket words for a closing balance', () => {
     const words = closingWords(
       closing({ overdue: true, unlocksAround: 'Saturday 19 December' })
     )
-    expect(words.title).toBe('Unlocks soon')
+    expect(words).toEqual({
+      form: 'soon',
+      title: 'Unlocks soon',
+      body: 'Your balance is being withdrawn. The estimated day has passed. It unlocks as soon as Stellar testnet confirms the wait is over. Tipping is paused until then. Adding money cancels the withdrawal.',
+    })
     expect(`${words.title} ${words.body}`).not.toContain('19 December')
-    expect(words.body).toContain('Adding money cancels the withdrawal.')
-    expect(words.form).toBe('soon')
+    // Plain words: no ledgers named.
+    expect(words.body).not.toMatch(/ledger/i)
   })
 
   it('says it can be withdrawn once unlocked, with no day', () => {

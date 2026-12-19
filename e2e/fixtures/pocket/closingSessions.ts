@@ -10,6 +10,8 @@
  * - `closing-overdue`: the ledger read is two days old and still short of
  *   the unlock ledger, so its estimate is in the past: "soon".
  * - `closing-ready`: the latest ledger read is at the unlock ledger.
+ * - `closing-no-day`: an older deployment's answer, with no
+ *   `withdrawUnlockLedger` at all: no estimate, the 3-day wait.
  *
  * 20 XLM of the reader's own money at 0.127328 USD per XLM (≈$2.54), no
  * practice money.
@@ -17,7 +19,11 @@
 import { balanceViewOf, type SessionRead } from '../../../lib/payments/views'
 import type { BalanceView } from '../../../lib/payments/types'
 
-export type ClosingKind = 'closing' | 'closing-overdue' | 'closing-ready'
+export type ClosingKind =
+  | 'closing'
+  | 'closing-overdue'
+  | 'closing-ready'
+  | 'closing-no-day'
 
 const PRICE = 0.127328
 const UNITS = BigInt(200_000_000)
@@ -37,6 +43,9 @@ function clockFor(
       return { sequence: UNLOCK_LEDGER - 100, closedAt: now - 2 * DAY_MS }
     case 'closing-ready':
       return { sequence: UNLOCK_LEDGER, closedAt: now }
+    case 'closing-no-day':
+      // A fresh read: the missing unlock ledger alone leaves no estimate.
+      return { sequence: UNLOCK_LEDGER - 2 * DAY_LEDGERS, closedAt: now }
   }
 }
 
@@ -60,7 +69,8 @@ export function closingSession(
     ledger: clockFor(kind, now),
     settlement: { enabled: true, expectedWithinMs: 75_000 },
     status: 'closing',
-    withdrawUnlockLedger: UNLOCK_LEDGER,
+    // An older deployment sends no such field.
+    ...(kind !== 'closing-no-day' && { withdrawUnlockLedger: UNLOCK_LEDGER }),
     tokens: [
       {
         token: 'xlm',

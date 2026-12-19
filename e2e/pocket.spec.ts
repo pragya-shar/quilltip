@@ -324,6 +324,15 @@ const SCENARIOS: Record<string, Expect> = {
     texts: ['Unlocks soon', 'Adding money cancels the withdrawal.'],
     absent: [/Ready to tip/, /Unlocks around/, /^Unlocked$/m],
   },
+  // An older deployment's answer, with no unlock ledger: the 3-day wait.
+  'closing-no-day': {
+    earnings: null,
+    texts: [
+      'Unlocks about 3 days after the withdrawal started',
+      'Adding money cancels the withdrawal.',
+    ],
+    absent: [/Ready to tip/, /Unlocks around/, /Unlocks soon/, /^Unlocked$/m],
+  },
   'closing-ready': {
     earnings: null,
     texts: [
@@ -794,9 +803,25 @@ test.describe('a balance being withdrawn', () => {
     const past = await dayIn(page, AT.getTime() - 2 * DAY_MS)
     await expect(root).not.toContainText(past)
     expect(await notice(root).innerText()).not.toMatch(WEEKDAY)
-    await expect(notice(root)).toContainText(
-      'Adding money cancels the withdrawal.'
+    await expect(notice(root).locator('.qt-pocket__fine')).toHaveText(
+      'Your balance is being withdrawn. The estimated day has passed. It unlocks as soon as Stellar testnet confirms the wait is over. Tipping is paused until then. Adding money cancels the withdrawal.'
     )
+  })
+
+  test('an answer without the unlock ledger says the 3-day wait, never a day', async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(AT)
+    await page.goto('/pocket?scenario=closing-no-day')
+    const root = page.locator('.qt-pocket:visible')
+    await expect(notice(root).locator('.qt-pocket__closing-title')).toHaveText(
+      'Unlocks about 3 days after the withdrawal started'
+    )
+    await expect(notice(root).locator('.qt-pocket__fine')).toHaveText(
+      'Your balance is being withdrawn. Tipping is paused until then. Adding money cancels the withdrawal.'
+    )
+    expect(await notice(root).innerText()).not.toMatch(WEEKDAY)
+    await expect(digits(root, 'Comes back to you')).toHaveText('≈$2.54')
   })
 
   test('an unlocked balance says it can be withdrawn', async ({ page }) => {
@@ -830,7 +855,12 @@ test.describe('a balance being withdrawn', () => {
             document.documentElement.style.fontSize = `${scale}%`
           })
         }, scale)
-        for (const scenario of ['closing', 'closing-overdue', 'closing-ready'])
+        for (const scenario of [
+          'closing',
+          'closing-overdue',
+          'closing-ready',
+          'closing-no-day',
+        ])
           for (const width of [320, 375, 1440]) {
             const at = `${scenario} at ${width}`
             await page.setViewportSize({ width, height: 844 })
@@ -861,7 +891,12 @@ test.describe('a balance being withdrawn', () => {
         name: 'Quick tips',
       })
     ).toBeVisible()
-    for (const scenario of ['closing', 'closing-overdue', 'closing-ready']) {
+    for (const scenario of [
+      'closing',
+      'closing-overdue',
+      'closing-ready',
+      'closing-no-day',
+    ]) {
       await page.goto(`/pocket?scenario=${scenario}`)
       const root = page.locator('.qt-pocket:visible')
       await expect(

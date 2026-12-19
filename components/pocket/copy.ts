@@ -216,7 +216,7 @@ export function closingWords(closing: BalanceView['closing']): ClosingWords {
     return {
       form: 'soon',
       title: 'Unlocks soon',
-      body: `Your balance is being withdrawn. It unlocks when Stellar testnet reaches the ledger the withdrawal waits for. Tipping is paused until then. ${CANCELS}`,
+      body: `Your balance is being withdrawn. The estimated day has passed. It unlocks as soon as Stellar testnet confirms the wait is over. Tipping is paused until then. ${CANCELS}`,
     }
   if (closing?.unlocksAround)
     return {
