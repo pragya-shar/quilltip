@@ -772,6 +772,9 @@ jobs:
           AUTH_E2E_SECRETS_FILE: ${{ runner.temp }}/auth-e2e-secrets.json
           # Outside the workspace; nothing uploads from here.
           AUTH_E2E_OUTPUT_DIR: ${{ runner.temp }}/auth-e2e-output
+          # Everything the local backend prints, the suite's time included;
+          # uploaded only through the copy below.
+          AUTH_E2E_BACKEND_LOG: ${{ runner.temp }}/auth-e2e-backend.log
 
       # Copies each failure note, and its trace, to its own folder once it
       # finds in them none of the run's password, its signing key and
@@ -789,9 +792,10 @@ jobs:
           "$RUNNER_TEMP/auth-e2e-output"
           "$RUNNER_TEMP/auth-e2e-failure-notes"
           "$RUNNER_TEMP/auth-e2e-secrets.json"
+          "$RUNNER_TEMP/auth-e2e-backend.log"
 
-      # The page as each failed test left it (a text snapshot), and its
-      # trace, both as the step above copied them.
+      # The page as each failed test left it (a text snapshot), its trace,
+      # and the backend's log, all as the step above copied them.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && steps.scrub.outcome == 'success'
         with:
@@ -799,6 +803,7 @@ jobs:
           path: |
             ${{ runner.temp }}/auth-e2e-failure-notes/**/error-context.md
             ${{ runner.temp }}/auth-e2e-failure-notes/**/trace.zip
+            ${{ runner.temp }}/auth-e2e-failure-notes/backend.log
           if-no-files-found: ignore
           retention-days: 3
 
@@ -806,9 +811,13 @@ jobs:
   # authenticator (e2e/passkey-account.spec.ts). Playwright's WebKit on Linux
   # has no WebAuthn, so there the page offers email only and the Linux job
   # checks that fallback; WebKit on macOS has WebAuthn, as Safari does.
+  # The arm64 image, not Intel: on the Intel image this job took about twice
+  # as long and failed its first attempt about eight times as often, its
+  # backend running functions past their 1 s limit. About one arm64 job in
+  # ten gets no runner and is cancelled with no step run; rerun it.
   e2e-auth-webkit:
     name: Playwright (local auth, WebKit passkeys)
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 30
     permissions:
       contents: read
@@ -838,6 +847,7 @@ jobs:
           NODE_OPTIONS: '--max-old-space-size=4096'
           AUTH_E2E_SECRETS_FILE: ${{ runner.temp }}/auth-e2e-secrets.json
           AUTH_E2E_OUTPUT_DIR: ${{ runner.temp }}/auth-e2e-output
+          AUTH_E2E_BACKEND_LOG: ${{ runner.temp }}/auth-e2e-backend.log
 
       # As in the Linux job: only failure notes and traces in which the step
       # finds none of the run's password, its signing key and JWT-shaped
@@ -850,6 +860,7 @@ jobs:
           "$RUNNER_TEMP/auth-e2e-output"
           "$RUNNER_TEMP/auth-e2e-failure-notes"
           "$RUNNER_TEMP/auth-e2e-secrets.json"
+          "$RUNNER_TEMP/auth-e2e-backend.log"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && steps.scrub.outcome == 'success'
@@ -858,6 +869,7 @@ jobs:
           path: |
             ${{ runner.temp }}/auth-e2e-failure-notes/**/error-context.md
             ${{ runner.temp }}/auth-e2e-failure-notes/**/trace.zip
+            ${{ runner.temp }}/auth-e2e-failure-notes/backend.log
           if-no-files-found: ignore
           retention-days: 3
 

@@ -34,7 +34,7 @@
     overwrite any file the runner user can write before the install runs. A
     cache entry is therefore as trusted as the push job that saved it.
 - The sign-in jobs (`e2e-auth`, `e2e-auth-webkit` in `ci.yml`) upload a
-  failed test's trace. Their scrub step removes the run's password, its
+  failed test's trace, and the local backend's log of the run. Their scrub step removes the run's password, its
   signing key and JWT-shaped values, not every credential a trace can hold.
   So the upload is safe only while these jobs read no repository secret, use
   no environment, and use a backend that exists only inside the job (the
