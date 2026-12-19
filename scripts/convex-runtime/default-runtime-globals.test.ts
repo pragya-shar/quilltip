@@ -6,7 +6,11 @@
  * in Node or the edge runtime gets away with throws there.
  *
  * The scan covers the dependencies too (`@stellar/stellar-sdk`, Convex Auth),
- * and every function body, not only the code that runs on import.
+ * and every function body, not only the code that runs on import. A
+ * `node:` import fails the bundle itself.
+ *
+ * It also reports the text encoding `base64url`: Node's Buffer has it, and
+ * the `buffer` package, which the bundle carries, does not.
  */
 import { readdirSync, readFileSync, statSync } from 'fs'
 import { basename, join, relative, resolve } from 'path'
@@ -103,6 +107,16 @@ type Finding = {
   at: number
 }
 
+/** Methods of a Buffer, or of its constructor, that take an encoding. */
+const TAKES_ENCODING = new Set([
+  'toString',
+  'from',
+  'write',
+  'byteLength',
+  'alloc',
+  'fill',
+])
+
 /** `typeof X` anywhere in `node`. */
 function mentionsTypeof(node: Rule.Node | null | undefined, name: string) {
   let found = false
@@ -172,6 +186,18 @@ function scan(file: string, text: string): Finding[] {
   const rule: Rule.RuleModule = {
     create(context) {
       return {
+        CallExpression(node) {
+          const { callee } = node
+          if (
+            callee.type === 'MemberExpression' &&
+            callee.property.type === 'Identifier' &&
+            TAKES_ENCODING.has(callee.property.name) &&
+            node.arguments.some(
+              (a) => a.type === 'Literal' && a.value === 'base64url'
+            )
+          )
+            at(node as Rule.Node, 'base64url')
+        },
         'Program:exit'() {
           const scope = context.sourceCode.scopeManager.globalScope!
           // Unresolved names, and names that resolve to a built-in global
@@ -239,6 +265,7 @@ function scan(file: string, text: string): Finding[] {
 let entries: string[]
 let findings: Finding[]
 let outputs: number
+let inputs: string[]
 
 beforeAll(async () => {
   entries = defaultRuntimeEntries(CONVEX)
@@ -254,6 +281,7 @@ beforeAll(async () => {
     outbase: CONVEX,
     conditions: ['convex', 'module'],
     write: false,
+    metafile: true,
     splitting: true,
     logLevel: 'silent',
     plugins: [
@@ -275,6 +303,7 @@ beforeAll(async () => {
     ],
   })
   outputs = result.outputFiles.length
+  inputs = Object.keys(result.metafile.inputs)
   findings = result.outputFiles.flatMap((f) =>
     scan(relative(ROOT, f.path), f.text)
   )
@@ -287,6 +316,24 @@ describe('Convex default runtime bundle', () => {
     expect(rel).toContain('lib/chain/voucher.ts')
     expect(rel).not.toContain('tabSettler.ts')
     expect(outputs).toBeGreaterThan(entries.length - 1)
+  })
+
+  it('holds the gift, the fee sponsor and the account deploy, which wait for no server process', () => {
+    const rel = entries.map((e) => relative(CONVEX, e))
+    for (const name of ['practice.ts', 'sponsor.ts', 'passkeyDeploy.ts'])
+      expect(rel).toContain(name)
+  })
+
+  it('holds no file that asks for Node', () => {
+    const own = inputs.filter(
+      (path) => /\.[cm]?[jt]sx?$/.test(path) && !path.includes(':')
+    )
+    expect(own).toContain('convex/lib/webCrypto.ts')
+    expect(
+      own.filter((path) =>
+        USE_NODE.test(readFileSync(join(ROOT, path), 'utf8'))
+      )
+    ).toEqual([])
   })
 
   const reviewed = (f: Finding) =>
@@ -326,6 +373,17 @@ describe('the scan', () => {
       'global',
       'setImmediate',
     ])
+  })
+
+  it('reports the encoding that only Node has', () => {
+    expect(
+      names(`
+        export const a = (x) => x.toString('base64url')
+        export const b = (x, B) => B.from(x, 'base64url')
+        export const c = (x) => x.toString('base64')
+        export const d = { base64url: 1 }
+      `)
+    ).toEqual(['base64url', 'base64url'])
   })
 
   it('allows process.env, typeof checks and guarded reads', () => {

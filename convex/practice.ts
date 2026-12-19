@@ -1,4 +1,3 @@
-'use node'
 /**
  * Testnet practice money from the practice treasury, through the Tab's grant
  * entry points (the treasury holds the Tab's `grantor` role).
@@ -59,7 +58,6 @@ import {
   xdr,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { ConvexError, v } from 'convex/values'
 import type { PreparedTabTip } from './lib/chain/tabLedger'
 import { parseTipFields } from './lib/chain/tipArgs'
@@ -67,6 +65,7 @@ import { api, internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
+import { bytesToHex } from './lib/chain/ids'
 import { latestLedger } from './lib/chain/latestLedger'
 import { createRpcClient, withinMs, type RpcFetch } from './lib/chain/rpc'
 import {
@@ -84,7 +83,6 @@ import {
   deploySendWaitMs,
 } from './lib/practiceDeployWait'
 import { noteStage, type FirstTipStage } from './lib/firstTipStages'
-import { freshProcess, processMark, takeFirstWork } from './lib/nodeProcess'
 import { deployAccount } from './passkeyDeploy'
 import type { AskBounds } from './sponsor'
 import { settlementOff } from './lib/chain/tabReadiness'
@@ -106,6 +104,7 @@ import {
   stoppable,
   type SendHooks,
 } from './lib/sponsor/run'
+import { randomBytes, sha256Hex } from './lib/webCrypto'
 
 /** What the newcomer sheet shows for each refusal: never a dead end. */
 export const PRACTICE_REFUSALS = [
@@ -336,20 +335,18 @@ function fingerprint(
   rpcUrl: string,
   derived: string | null
 ): string {
-  return createHash('sha256')
-    .update(
-      JSON.stringify({
-        tab: cfg.tabContractId,
-        publicKey: cfg.treasuryPublicKey,
-        floor: cfg.minTreasury.toString(),
-        ceiling: cfg.maxTreasury.toString(),
-        gift: cfg.giftCents,
-        margin: cfg.marginPct,
-        rpc: rpcUrl,
-        key: derived ?? 'invalid',
-      })
-    )
-    .digest('hex')
+  return sha256Hex(
+    JSON.stringify({
+      tab: cfg.tabContractId,
+      publicKey: cfg.treasuryPublicKey,
+      floor: cfg.minTreasury.toString(),
+      ceiling: cfg.maxTreasury.toString(),
+      gift: cfg.giftCents,
+      margin: cfg.marginPct,
+      rpc: rpcUrl,
+      key: derived ?? 'invalid',
+    })
+  )
 }
 
 /** The first grant's call: the key may spend the whole gift, and only it. */
@@ -571,7 +568,7 @@ async function checkTreasury(
       firstGrantOp(cfg, {
         reader: StrKey.encodeContract(randomBytes(32)),
         amount: tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct),
-        devicePublicKey: randomBytes(32).toString('hex'),
+        devicePublicKey: bytesToHex(randomBytes(32)),
         validUntil: latestLedger + cfg.keyDays * DAY_LEDGERS,
       }),
       GRANT_FEE_CAP
@@ -1035,8 +1032,8 @@ type FirstDeploy = {
 /**
  * Starts the account's first deploy in this action, before the grant's
  * reservation, when no run has claimed it yet (the scheduled one can start
- * late: a Node action's cold start). Only for an ask `reserve` would take
- * on who asks, and not for a replay (`practiceStore.firstGrantDeployRow`):
+ * late). Only for an ask `reserve` would take on who asks, and not for a
+ * replay (`practiceStore.firstGrantDeployRow`):
  * that is the deploy the scheduled run sends anyway, and it claims the
  * first attempt only, so the scheduled run then does nothing. A failure
  * here is retried by its own scheduled retry, at the usual backoff. The
@@ -1655,7 +1652,7 @@ async function sendGrant(
     if (r.kind === 'session') noteStage(name)
   }
   stage('grant_send_start')
-  const claim = opts ? randomUUID() : undefined
+  const claim = opts ? crypto.randomUUID() : undefined
   let validUntil: number | undefined
   let claimed = false
   const hooks: SendHooks = {
@@ -2208,61 +2205,17 @@ function tabRefusal(error: unknown): number | null {
   return m ? Number(m[1]) : null
 }
 
-/** How long a warm-up holds its process: two asked in the same moment still
- * overlap, so they need two. Short, because every Node action shares one
- * number of places and anyone can ask for this one. */
-const WARM_HOLD_MS = 40
-
-/** The most a process's first warm-up takes, its first work included; and,
- * inside it, the most its read of the node takes (that request is aborted
- * then). */
-const WARM_FIRST_MS = 950
-const WARM_FIRST_READ_MS = 900
-
 /**
- * A process's first work, so the first gift in it does not wait for it: one
- * plain query and one read of the node, through the same two clients a gift
- * uses. Their first use is what costs, not their answers, which are not
- * looked at. Reads only: nothing is written, scheduled or signed. Never
- * throws, and never waits past WARM_FIRST_MS.
- */
-async function firstWork(ctx: ActionCtx): Promise<void> {
-  const start = Date.now()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<false>((end) => {
-    timer = setTimeout(end, WARM_FIRST_MS, false)
-  })
-  const reads = Promise.allSettled([
-    ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {}),
-    (async () =>
-      rpcServer(readChainEnv().rpcUrl, WARM_FIRST_READ_MS).getHealth())(),
-  ]).then((ends) => ends.every((end) => end.status === 'fulfilled'))
-  const ok = await Promise.race([reads, late])
-  clearTimeout(timer)
-  noteStage('warm_first_work', undefined, { ok, ms: Date.now() - start })
-}
-
-/**
- * Starts server processes ahead of a first tip: the page asks for two at
- * once on a sign that a signed-out reader is about to tip, so the gift ask
- * and the account's deploy can each find one started. It is in this module,
- * beside `grantFirst` (which imports the deploy's code), so it runs from the
- * same code as both. No arguments, and nothing written. The first call in a
- * process also does that process's first work (`firstWork`), once; every
- * other call only holds. It answers its process's mark: while no process
- * exists, both calls can wait for the same starting one and run in it one
- * after the other. The page then sees one mark twice, and asks for two once
- * more.
+ * Does nothing. Pages call it, two at a time, to start server processes
+ * ahead of a first tip; the gift and the deploy now run in Convex's default
+ * runtime, which has none to start. A page that reads one mark twice asks
+ * for two more, so every answer has a mark of its own.
  */
 export const warm = action({
   args: {},
-  handler: async (ctx): Promise<{ process: string }> => {
-    freshProcess()
-    const held = new Promise((resolve) => setTimeout(resolve, WARM_HOLD_MS))
-    if (takeFirstWork()) await firstWork(ctx)
-    await held
-    return { process: processMark() }
-  },
+  handler: async (): Promise<{ process: string }> => ({
+    process: crypto.randomUUID().slice(0, 8),
+  }),
 })
 
 /**
@@ -2284,7 +2237,7 @@ export const grantFirst = action({
     tip: v.optional(v.any()),
   },
   handler: async (ctx, args): Promise<GrantResult> => {
-    noteStage('grant_entered', freshProcess())
+    noteStage('grant_entered')
     // The caller, its session and the first-ask mark, asked at once. The
     // mark is asked only with a key the checks below pass, so an ask they
     // refuse never takes it; a signed-out caller is never marked.
