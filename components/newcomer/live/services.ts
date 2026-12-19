@@ -23,6 +23,7 @@ import { keySupport } from '../keySupport'
 import { RENEW_AHEAD_MS } from '../renewAhead'
 import { scopeOnThisNetwork, type ServerKeyScope } from './keyScope'
 import { convexHttp, passkeyMutation } from './passkeyHttp'
+import type { HeldFirstTip, HeldTipDeps } from './heldTip'
 import {
   NewcomerError,
   detectSupport,
@@ -61,6 +62,21 @@ const KEY_REQUEST_LIMIT_MS = 60_000
 /** The longest a reader's read over HTTP (`readerQuery`) may take before
  * the page's client reads it instead. */
 const READ_LIMIT_MS = 5_000
+/** A held first tip's calls (`heldTip`): given up after this, as no
+ * answer. */
+const HELD_CALL_LIMIT_MS = 15_000
+/** Each held first tip's calls, for the run that asked for it. */
+const heldRuns = new WeakMap<
+  HeldFirstTip,
+  { run: HeldTipDeps; held: typeof import('./heldTip') }
+>()
+/** The held tip's code (its signing and ledger), loaded at its first press
+ * only: no other step of these services needs it. */
+const heldCode = () =>
+  Promise.all([
+    import('./heldTip'),
+    import('@/lib/stellar/v2/tab/local-ledger'),
+  ])
 
 let joined: LiveDeps | null = null
 let whenJoined: ((deps: LiveDeps) => void) | null = null
@@ -105,6 +121,12 @@ function preparedOf(granted: unknown): PreparedTabTip | null {
     Array.isArray(p.leafHashes)
     ? (p as PreparedTabTip)
     : null
+}
+
+/** The press's held tip in a grant's answer, when it names one. */
+function holdOf(granted: unknown): 'accepted' | 'waiting' | 'failed' | null {
+  const h = (granted as { hold?: unknown } | null)?.hold
+  return h === 'accepted' || h === 'waiting' || h === 'failed' ? h : null
 }
 
 function codeOf(error: unknown): string | null {
@@ -921,6 +943,66 @@ export function liveServices(): NewcomerServices {
       )
     },
 
+    async holdFirstTip({
+      tip,
+      devicePublicKey,
+      extractable,
+      priceUsd,
+      payTo,
+      signal,
+      reader: runReader,
+      onHold,
+    }) {
+      // As the gift's ask: for the run's reader only, over plain HTTP with
+      // that reader's own token, read once now.
+      const mine = callGuard(signal, runReader)
+      const { convex, token } = await deps()
+      const read = readerTokenNow(token)
+      const readerNow = runReader ?? signedInUser().user ?? null
+      const bearer =
+        read && readerNow && tokenUser(read) === readerNow ? read : null
+      if (!bearer || !mine()) return null
+      // The key's scope is read beside the hold: only the signature needs it.
+      const scope = scopeOf(mine.reader, bearer)
+      scope.catch(() => {})
+      const [heldTip, { createLocalLedger }] = await heldCode()
+      const run: HeldTipDeps = {
+        call: (kind, fn, args) =>
+          convexHttp(convex.url, kind, fn, args, bearer, fetch, {
+            timeoutMs: HELD_CALL_LIMIT_MS,
+          }),
+        scope,
+        networkPassphrase: tabConfig().networkPassphrase,
+        keys: deviceKeyStore(),
+        ledger: createLocalLedger(),
+      }
+      const held = await heldTip.holdFirstTip(run, {
+        tip,
+        devicePublicKey,
+        extractable,
+        priceUsd: await priceUsd.catch(() => null),
+        payTo,
+        mine,
+        onHold,
+      })
+      if (held) heldRuns.set(held, { run, held: heldTip })
+      return held
+    },
+
+    heldEnd(held, signal) {
+      const its = heldRuns.get(held)
+      return its
+        ? its.held.heldEnd(its.run, held, signal)
+        : Promise.resolve('ended' as const)
+    },
+
+    releaseHeld(held) {
+      const its = heldRuns.get(held)
+      return its
+        ? its.held.releaseHeld(its.run, held)
+        : Promise.resolve('unknown' as const)
+    },
+
     async grantGift({
       devicePublicKey,
       extractable,
@@ -1041,7 +1123,12 @@ export function liveServices(): NewcomerServices {
           setup?.leave()
           done()
           const prepared = fields ? preparedOf(granted) : null
-          return prepared ? { ok: true, prepared } : { ok: true }
+          const hold = fields ? holdOf(granted) : null
+          return {
+            ok: true,
+            ...(prepared ? { prepared } : {}),
+            ...(hold ? { hold } : {}),
+          }
         } catch (error) {
           const code = codeOf(error)
           if (code && WAITING.has(code)) {

@@ -84,6 +84,7 @@ import {
   deploySendWaitMs,
 } from './lib/practiceDeployWait'
 import { noteStage, type FirstTipStage } from './lib/firstTipStages'
+import { acceptHold, type AcceptAnswer } from './firstTips'
 import { freshProcess, processMark, takeFirstWork } from './lib/nodeProcess'
 import { deployAccount } from './passkeyDeploy'
 import type { AskBounds } from './sponsor'
@@ -729,7 +730,26 @@ export type GrantResult = {
    * refused: the page then prepares as before.
    */
   prepared?: PreparedTabTip
+  /**
+   * The press's held first tip (`firstTips`), as the hold's row stands
+   * after this answer's acceptance: `accepted`, still `waiting`, or
+   * `failed` (never accepted). Absent with no hold for the press.
+   */
+  hold?: 'accepted' | 'waiting' | 'failed'
 }
+
+/**
+ * Answers to a first gift's ask that leave its held tip to the gift: it may
+ * still land, or another ask answers for it. The page asks again on these
+ * too (`components/newcomer/live/services.ts`).
+ */
+const GIFT_WAIT_CODES = new Set([
+  'PRACTICE_PENDING',
+  'PRACTICE_ACCOUNT_WAITING',
+  'PRACTICE_INDEX_WAITING',
+  'PRACTICE_BAD_STATE',
+  'NOT_SIGNED_IN',
+])
 
 /** How long a grant waits for the index to apply it (`PRACTICE_INDEX_WAIT_MS`). */
 function indexWaitMs(env: EnvLike = process.env): number {
@@ -2148,6 +2168,11 @@ export const sendWhenDeployed = internalAction({
           },
         }
       )
+      // Sent and indexed: the first tip held for this gift is accepted now
+      // (it waits for the account's record if that is still to come).
+      if (r.kind === 'session' && r.devicePublicKey) {
+        await acceptGiftHold(ctx, r.userId, r.devicePublicKey)
+      }
     } catch (error) {
       // Not on its way yet, or claimed by the first check, which can still
       // stop before it signs: the next check looks again.
@@ -2161,6 +2186,61 @@ export const sendWhenDeployed = internalAction({
       if (!state.signed) await fail(codeOf(error) ?? 'PRACTICE_FAILED')
       await report(ctx, error, state.signed)
     }
+  },
+})
+
+/**
+ * The first tip held for a first gift now sent and indexed: accepted now.
+ * Never changes the gift's own answer: a hold not accepted here is asked
+ * again by its own check.
+ */
+async function acceptGiftHold(
+  ctx: ActionCtx,
+  userId: Id<'users'>,
+  devicePublicKey: string
+): Promise<void> {
+  try {
+    const holdId = await ctx.runQuery(internal.firstTips.holdForGift, {
+      userId,
+      devicePublicKey,
+    })
+    if (holdId) await acceptHold(ctx, { holdId })
+  } catch {
+    // The hold's check accepts it within its life.
+  }
+}
+
+/**
+ * Asks again for the first gift of a held first tip whose gift the network
+ * did not queue, as an open page asks (internal, scheduled by
+ * `firstTips.check` a bounded number of times): under the hold's own
+ * session and device key, through the same reservation, which answers the
+ * same grant to every ask. Sent and indexed, the hold is accepted; refused
+ * for good, it fails. Anything else leaves it to its next check.
+ */
+export const askGiftAgain = internalAction({
+  args: { holdId: v.id('firstTipHolds') },
+  handler: async (ctx, args): Promise<void> => {
+    const ask = await ctx.runQuery(internal.firstTips.giftAsk, args)
+    if (!ask) return
+    let granted: GrantResult
+    try {
+      granted = await grant(ctx, ask.userId, {
+        kind: 'session',
+        devicePublicKey: ask.devicePublicKey,
+        sessionId: ask.sessionId,
+      })
+    } catch (error) {
+      const code = codeOf(error)
+      if (code !== null && !GIFT_WAIT_CODES.has(code)) {
+        await ctx.runMutation(internal.firstTips.failHold, {
+          holdId: args.holdId,
+          failure: code,
+        })
+      }
+      return
+    }
+    if (granted.ready) await acceptHold(ctx, args)
   },
 })
 
@@ -2323,35 +2403,86 @@ export const grantFirst = action({
     // mark, which a refusal or a replay can be ready before, and the calls
     // the grant stopped.
     const stopped: Promise<unknown>[] = mark ? [mark.catch(() => {})] : []
+    const tip = parseTipFields(args.tip)
     try {
-      const granted = await grant(
-        ctx,
+      let granted: GrantResult
+      try {
+        granted = await grant(
+          ctx,
+          userId,
+          {
+            kind: 'session',
+            devicePublicKey: args.devicePublicKey,
+            sessionId,
+            // A mark that failed only means no early reads.
+            firstAsk: mark
+              ? mark.catch((): FirstAsk => 'no')
+              : Promise.resolve<FirstAsk>('no'),
+          },
+          stopped
+        )
+      } catch (error) {
+        // Refused for good: the first tip held for this press can never be
+        // backed, so it fails now. An answer that says "wait", or none,
+        // leaves it to the gift.
+        const code = codeOf(error)
+        if (tip && code !== null && !GIFT_WAIT_CODES.has(code)) {
+          await ctx
+            .runQuery(internal.firstTips.holdOf, {
+              userId,
+              requestId: tip.requestId,
+            })
+            .then(
+              (held) =>
+                held &&
+                ctx.runMutation(internal.firstTips.failHold, {
+                  holdId: held.holdId,
+                  failure: code,
+                })
+            )
+            // Its own check ends it within its life.
+            .catch(() => {})
+        }
+        throw error
+      }
+      if (!tip) return granted
+      // The first tip held for this press: accepted here, now that the
+      // grant is sent and indexed. The page then sends under the same
+      // request id, which the prepare and the submit answer with that
+      // acceptance.
+      const held = await ctx.runQuery(internal.firstTips.holdOf, {
         userId,
-        {
-          kind: 'session',
-          devicePublicKey: args.devicePublicKey,
-          sessionId,
-          // A mark that failed only means no early reads.
-          firstAsk: mark
-            ? mark.catch((): FirstAsk => 'no')
-            : Promise.resolve<FirstAsk>('no'),
-        },
-        stopped
-      )
+        requestId: tip.requestId,
+      })
+      let hold: GrantResult['hold']
+      // A hold the page has not signed blocks nothing: the press's tip is
+      // prepared as today, and a later signature of that hold is refused.
+      if (held && held.status !== 'failed' && held.status !== 'unsigned') {
+        // No answer is waiting: the hold's own check asks again.
+        const answer = await acceptHold(ctx, { holdId: held.holdId }).catch(
+          (): AcceptAnswer => ({ status: 'waiting', why: 'error' })
+        )
+        hold = answer.status === 'none' ? undefined : answer.status
+        // Still held: nothing is prepared for the press.
+        if (hold === 'waiting') return { ...granted, hold }
+      } else if (held?.status === 'failed') {
+        hold = 'failed'
+      }
       // The first tip, prepared only once the grant is sent and indexed, for
-      // the same user and the granted key. A refusal (or any error) leaves
-      // the grant's answer as it was.
-      const tip = parseTipFields(args.tip)
-      if (!tip || !granted.ready || granted.keyId === null) return granted
+      // the same user and the granted key: the held tip's own prepare once
+      // it is accepted. A refusal (or any error) leaves the grant's answer
+      // as it was.
+      const withHold = hold ? { ...granted, hold } : granted
+      if (!granted.ready || granted.keyId === null) return withHold
       try {
         const prepared = await ctx.runMutation(
           internal.practiceStore.prepareFirstTip,
           { ...tip, userId, keyId: granted.keyId }
         )
         noteStage('grant_tip_prepared')
-        return { ...granted, prepared }
+        return { ...withHold, prepared }
       } catch {
-        return granted
+        return withHold
       }
     } finally {
       await endStopped(stopped)

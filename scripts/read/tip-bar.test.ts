@@ -507,6 +507,14 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(failed.tip).toHaveBeenCalledTimes(1)
   })
 
+  it('a first tip Quilltip still holds: its own words, never "not charged" (it can still be accepted), and no press that meets it again', () => {
+    for (const code of ['TAB_FIRST_TIP_HELD', 'HOLD_LIVE'])
+      expect(refusal(code)).toEqual({
+        words: 'Your first tip is still on its way.',
+        leave: 'Keep reading',
+      })
+  })
+
   it('today’s limit: said once, one way on, and the same refusal is not met again', () => {
     const words = { daily: 'You have reached today’s tipping limit' }
     const failed = failedAfter('TAB_DAILY_LIMIT')
