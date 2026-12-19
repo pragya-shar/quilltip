@@ -101,6 +101,8 @@ function rig(
     sessionUser?: () => string | null
     /** This tab's Web Lock manager (none: the stamp). */
     locks?: Parameters<typeof tabLock>[3]
+    /** Whether a sign-out is under way in this browser (none: never). */
+    signingOut?: () => boolean
   } = {}
 ) {
   const services = {
@@ -173,6 +175,7 @@ function rig(
     // Signed in as the account's user, as the page reads its session (a
     // test names another reader, or none, itself).
     sessionUser: opts.sessionUser ?? (() => 'acct'),
+    signingOut: opts.signingOut,
   })
   return { flow, services, ui, storage }
 }
@@ -1612,6 +1615,111 @@ describe('a flow let go while its passkey is made', () => {
       view: r.flow.get(),
       phase: firstTip.get().phase,
     }).toEqual({ accounts: 0, view: left, phase: 'idle' })
+  })
+})
+
+describe('a sign-out under way in this browser, before the passkey answers', () => {
+  /** A press whose passkey is asked for, and the check it hands the step. */
+  const pressed = async (signingOut: () => boolean) => {
+    const made = manual<CreatedPasskey>()
+    const r = rig({ createPasskey: made.fn }, { signingOut })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    const stopped = r.services.createPasskey.mock.calls[0]![1] as () => boolean
+    return { r, made, stopped }
+  }
+
+  it('begun here, not yet answered by the server: the press sends nothing', async () => {
+    let out = false
+    const { r, stopped } = await pressed(() => out)
+    const before = stopped()
+    // This tab's sign-out starts; the flow is not let go until it ends.
+    out = true
+    expect({ before, after: stopped(), view: r.flow.get().name }).toEqual({
+      before: false,
+      after: true,
+      view: 'prompting',
+    })
+  })
+
+  it('begun in another tab: heard on the change to storage, and still stopped once that sign-out has ended', async () => {
+    let out = false
+    const { r, stopped } = await pressed(() => out)
+    // The other tab erases the session while its marker is stored ...
+    out = true
+    r.flow.sessionChanged()
+    // ... and then removes the marker: nothing reads as under way now.
+    out = false
+    r.flow.sessionChanged()
+    expect(stopped()).toBe(true)
+  })
+
+  it('no sign-out: the press goes on', async () => {
+    const { r, stopped } = await pressed(() => false)
+    r.flow.sessionChanged()
+    expect(stopped()).toBe(false)
+  })
+
+  it('a mark left under way before the press (an unfinished sign-out) stops nothing of it', async () => {
+    const { r, stopped } = await pressed(() => true)
+    r.flow.sessionChanged()
+    expect(stopped()).toBe(false)
+  })
+
+  it('stopped so, the answer ends quietly: the start sheet with no note, and no account', async () => {
+    let out = false
+    const { r, made } = await pressed(() => out)
+    out = true
+    made.calls[0]!.reject(new NewcomerError('stopped'))
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      view: r.flow.get(),
+      accounts: r.services.openAccount.mock.calls.length,
+    }).toMatchObject({
+      view: { name: 'start', note: null },
+      accounts: 0,
+    })
+  })
+})
+
+describe("the page's flow reads the shell's sign-out", () => {
+  const press = async () => {
+    const made = manual<CreatedPasskey>()
+    const r = rig({ createPasskey: made.fn })
+    installNewcomerServices(r.services as never)
+    resetPageFlow()
+    const flow = pageFlow(r.services as never)
+    flow.open(one)
+    await flush()
+    flow.create()
+    await flush()
+    return r.services.createPasskey.mock.calls[0]![1] as () => boolean
+  }
+  afterEach(async () => {
+    const { setSigningOut } = await import('@/shell/signOut/state')
+    setSigningOut(false)
+    resetPageFlow()
+  })
+
+  it("this tab's sign-out, from its start", async () => {
+    const stopped = await press()
+    const before = stopped()
+    const { setSigningOut } = await import('@/shell/signOut/state')
+    setSigningOut(true)
+    expect({ before, after: stopped() }).toEqual({ before: false, after: true })
+  })
+
+  it("another tab's: the session erased while the signed-in mark is stored", async () => {
+    const stopped = await press()
+    const before = stopped()
+    const { SIGNED_IN_MARKER } = await import('@/shell/signOut/state')
+    ;(window as unknown as { localStorage: Storage }).localStorage.setItem(
+      SIGNED_IN_MARKER,
+      '1'
+    )
+    expect({ before, after: stopped() }).toEqual({ before: false, after: true })
   })
 })
 

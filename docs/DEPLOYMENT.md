@@ -21,7 +21,7 @@ Convex deployment `tacit-salmon-216` on Stellar testnet.
    ([why](#where-the-keys-trust-ends)).
 3. Check that `GET /api/health` on `https://www.quilltip.me` names the
    commit, `tacit-salmon-216` and `TESTNET`. The
-   [daily production check](#daily-production-check) does the same.
+   [hourly production check](#hourly-production-check) does the same.
 
 Nobody acts by hand in the normal case. Until `CONVEX_DEPLOY_KEY` is set
 for Production, the build skips the push and a person runs the
@@ -155,15 +155,22 @@ connected deployment; inspect the resulting deployment and real app flow.
 network, and Convex reachability. It returns 200 when the backend answers and 503
 otherwise. Use it to confirm which commit a deployment serves.
 
-### Daily production check
+### Hourly production check
 
-[production-check.yml](../.github/workflows/production-check.yml) runs once a
-day and on demand from `main`. It reads public data only and needs no secret.
-It fails when:
+[production-check.yml](../.github/workflows/production-check.yml) runs every
+hour at 17 past, and on demand from `main`. GitHub may start a scheduled run
+late or skip it when its runners are busy. It reads public data only and
+needs no secret. It fails when:
 
 - `GET /api/health` is not production on testnet with the backend
   `tacit-salmon-216`, or does not name the head of `main` more than 30 minutes
-  after that commit; or
+  after that commit, or answers `tabReady: false` (tab tips cannot be
+  offered; an unknown `null` passes);
+- the public practice offer (`practiceOffer:offer`, the query the signed-out
+  first-tip sheet calls) answers `none`: newcomers get no practice money.
+  [Practice money](operations/practice-money.md#the-signed-out-offer) lists
+  what makes it `none`, a used-up budget among them. The check prints only
+  what the offer answers, so no figure about the treasury; or
 - the instance or code entry of the Core, Tab or NFT contract expires within 21
   days. The routine extension acts below 30 days, so it comes first. The contract ids come from the
   [deployment record](contracts/v3-testnet-deployment.md), so update that record

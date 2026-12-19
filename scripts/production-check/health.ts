@@ -30,6 +30,10 @@ export function healthProblems(
         `${field} is ${show(report[field])}, expected "${expected}"`
       )
   }
+  // False: the backend answered that tab tips cannot be offered now. Null or
+  // missing is unknown (a slow read), and stays quiet.
+  if (report.tabReady === false)
+    problems.push('tabReady is false: tab tips cannot be offered')
   if (report.commit !== head.commit) {
     const ageMs = now.getTime() - head.committedAt.getTime()
     // An unreadable date gives NaN, which must fail too.

@@ -2,6 +2,7 @@ import { FIRST_TIP_SHEET } from '@/shell/firstTip'
 import { paymentsStore } from '@/lib/payments/store'
 import { signedInHere } from '@/lib/passkey/signedInHere'
 import { sheetStack } from '@/shell/sheetStack'
+import { isSigningOut } from '@/shell/signOut/state'
 import { firstTipTitle } from './title'
 import { createFlow, type Flow } from './flow'
 import type { NewcomerServices } from './services'
@@ -64,6 +65,7 @@ export function pageFlow(services: NewcomerServices): Flow {
       return paymentsStore.get().session?.split('|')[0] ?? null
     },
     signedIn: signedInHere,
+    signingOut: () => isSigningOut(storage()),
     mark: (name) => {
       try {
         performance.mark(name)
