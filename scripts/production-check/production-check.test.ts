@@ -231,6 +231,7 @@ describe('offerResult', () => {
       null,
       'grant',
       { status: 'error', errorMessage: 'x'.repeat(500) },
+      { status: 'error', value: { mode: 'grant', giftCents: 500 } },
       { status: 'success', value: { mode: 'grant', giftCents: 0 } },
       { status: 'success', value: { mode: 'grant' } },
       { status: 'success', value: { mode: 'maybe' } },
