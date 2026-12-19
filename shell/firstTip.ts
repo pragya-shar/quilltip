@@ -669,7 +669,7 @@ async function readHold(
  * - no answer: the bar says it is checking, with no press, until the
  *   server answers or the hold's life has passed on this page's count;
  *   then nothing is said either way.
- * Count down on a monotonic clock, first from the saved estimate and then
+ * Count down on a monotonic clock, first from a full hold and then
  * from the server's first timed answer. Past that count, a live hold is read
  * on for HELD_PAST_READ_MS, then the reader is asked to check their tips.
  * Ends at once, saying nothing more, when the record goes or another reader
@@ -707,15 +707,9 @@ async function restoreHeld(
   const stop = () => {
     if (own()) set(IDLE)
   }
-  // A clock change can put the press in the future or the end in the
-  // past. In either case allow a full hold for the server to answer.
-  const loadedAt = Date.now()
-  const left = held.until - loadedAt
-  const fallback =
-    left <= 0 || loadedAt < started.at
-      ? HELD_LIFE_LIMIT_MS
-      : Math.min(HELD_LIFE_LIMIT_MS, left)
-  let lifeEnd = sinceLoad() + fallback + HELD_END_MARGIN_MS
+  // A clock jump can leave a plausible but early saved end. Allow a full
+  // hold until the server tells us how much time remains.
+  let lifeEnd = sinceLoad() + HELD_LIFE_LIMIT_MS + HELD_END_MARGIN_MS
   let readEnd = lifeEnd + HELD_PAST_READ_MS
   let anchored = false
   show('Checking', 'Your first tip')

@@ -725,9 +725,10 @@ describe(
       await pressedAndHeld()
       server({ 'firstTips:state': [NO_ANSWER] })
       const r = await reloaded()
-      await r.step(LIFE - 1_000)
+      await r.step(604_999)
       const late = r.after.firstTip.get()
-      await r.step(r.after.HELD_END_MARGIN_MS + 5_000)
+      expect(record()).not.toBeNull()
+      await r.step(1)
       expect({
         late: late.phase === 'opening' ? late.words : late.phase,
         said: [...new Set(r.said)],
@@ -839,6 +840,33 @@ describe(
         expect(record()).toBeNull()
       }
     )
+
+    it('a seven-minute jump leaves one apparent minute but the hold survives a 90-second outage', async () => {
+      await pressedAndHeld()
+      vi.advanceTimersByTime(120_000)
+      vi.setSystemTime(Date.now() + 7 * 60_000)
+      const offline = server({ 'firstTips:state': [NO_ANSWER] })
+      const r = await reloaded()
+      await r.step(65_001)
+      expect(r.said.at(-1)).toBe('Checking: Your first tip')
+      expect(record()).not.toBeNull()
+      await r.step(24_998)
+      expect(offline).toHaveLength(30)
+      expect(r.said.at(-1)).toBe('Checking: Your first tip')
+
+      // At 90 seconds the server has 390 of its original 480 seconds left.
+      server({ 'firstTips:state': [{ status: 'held', lifeMs: 390_000 }] })
+      await r.step(1)
+      expect(r.said.at(-1)).toBe('Sending: Your first tip is still on its way.')
+      await r.step(29_999)
+      expect(r.toasts()).toEqual([])
+      expect(record()).not.toBeNull()
+      server({ 'firstTips:state': [{ status: 'accepted' }] })
+      await r.step(1)
+      expect(r.said.at(-1)).toBe('idle')
+      expect(r.toasts()).toEqual(['Sent $1 to Deniz Kaya.'])
+      expect(record()).toBeNull()
+    })
 
     it.each([11, 15, 30])(
       'a %i minute jump before reload still gets the receipt two minutes later',
@@ -1041,9 +1069,11 @@ describe(
       })
       server({ 'firstTips:state': [NO_ANSWER] })
       const r = await reloaded()
-      await r.step(
-        r.after.HELD_LIFE_LIMIT_MS + r.after.HELD_END_MARGIN_MS + 5_000
-      )
+      await r.step(604_999)
+      expect(r.said.at(-1)).toBe('Checking: Your first tip')
+      expect(record()).not.toBeNull()
+      await r.step(1)
+      expect(r.toasts()).toEqual([])
       expect({ end: r.after.firstTip.get().phase, record: record() }).toEqual({
         end: 'idle',
         record: null,
