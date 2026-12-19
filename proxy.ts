@@ -52,13 +52,14 @@ type RouteCheck =
   | { kind: 'moved'; username: string }
   // /articles: the backend answered its list state.
   | { kind: 'list' }
-  // The check and its retry failed, or an outage is remembered (noteFailedCheck).
+  // The check and its retry failed, or an outage is remembered
+  // (noteFailedCheck).
   | { kind: 'outage' }
 
 /**
  * Outage memory, per server instance (#609). Once a failed check is
- * remembered (noteFailedCheck), every public reading request answers 503 at once, with no backend read,
- * until this time. The proxy cannot tell a prefetch from a document load
+ * remembered (noteFailedCheck), every public reading request answers 503 at
+ * once, with no backend read, until this time. The proxy cannot tell a prefetch from a document load
  * (Next.js removes the flight headers before it runs), so this bounds an
  * outage to one two-limit check per 5 s however many links are prefetched.
  *
@@ -75,18 +76,29 @@ let outageUntil = 0
  * A check that failed by time limits only, with no network error and no
  * 5xx, is what a backend shows for a moment after a push (its first reads
  * load new code). Alone it answers its own request 503 but is not
- * remembered; a second failed check on this instance within this window is,
- * so a backend that only hangs is still remembered.
+ * remembered. A second one is: a check that started after a failed check
+ * was noted, and failed within this window of it. Checks that ran at the
+ * same time (two readers right after a push) fail as one event, and a
+ * backend that only hangs is remembered from the next round of checks.
  */
 const TIMEOUTS_ONLY_WINDOW_MS = 10_000
+/** When the last failed check that began a round was noted. */
 let lastFailedCheckAt = -Infinity
 
-/** Records a failed check: the outage memory starts, or waits for a second. */
-function noteFailedCheck(timeoutsOnly: boolean) {
+/**
+ * Records a failed check that started at `startedAt`: the outage memory
+ * starts, or waits for a second. A failure whose check started before the
+ * last noted one ran alongside it, so it neither counts nor moves that note.
+ */
+function noteFailedCheck(timeoutsOnly: boolean, startedAt: number) {
   const now = Date.now()
-  if (!timeoutsOnly || now - lastFailedCheckAt <= TIMEOUTS_ONLY_WINDOW_MS)
+  const afterTheLast = lastFailedCheckAt <= startedAt
+  if (
+    !timeoutsOnly ||
+    (afterTheLast && now - lastFailedCheckAt <= TIMEOUTS_ONLY_WINDOW_MS)
+  )
     outageUntil = now + OUTAGE_MEMORY_MS
-  lastFailedCheckAt = now
+  if (afterTheLast) lastFailedCheckAt = now
 }
 
 /** The backend is down: a timeout, a network failure or a 5xx. */
@@ -116,6 +128,7 @@ async function attempt<T>(
 async function checkWithRetry<T>(
   read: () => Promise<T>
 ): Promise<T | typeof FAILED | typeof WRONG> {
+  const startedAt = Date.now()
   let timedOut = true
   const once = () =>
     read().catch((error: unknown) => {
@@ -125,7 +138,7 @@ async function checkWithRetry<T>(
   const first = await attempt(once)
   if (first !== FAILED) return first
   const second = await attempt(once)
-  if (second === FAILED) noteFailedCheck(timedOut)
+  if (second === FAILED) noteFailedCheck(timedOut, startedAt)
   return second
 }
 
@@ -145,6 +158,7 @@ async function hedgedRouteRead(target: {
   username: string
   slug?: string
 }): Promise<RouteCheck> {
+  const startedAt = Date.now()
   // The reads still running, each stoppable on its own.
   const open = new Set<AbortController>()
   const read = (limitMs: number) => {
@@ -187,7 +201,10 @@ async function hedgedRouteRead(target: {
     })
   } catch (error) {
     if (errors.length > 0 && errors.every(countsAsOutage))
-      noteFailedCheck(errors.every((e) => e instanceof ReadTimeout))
+      noteFailedCheck(
+        errors.every((e) => e instanceof ReadTimeout),
+        startedAt
+      )
     throw errors.find((e) => !countsAsOutage(e)) ?? error
   } finally {
     clearTimeout(timer)

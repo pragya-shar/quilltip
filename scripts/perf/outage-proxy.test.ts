@@ -752,6 +752,54 @@ describe('right after a backend push: slow first reads and the outage memory', (
     await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
   })
 
+  it('two paths whose checks fail together are one event: not remembered; the next round is', async () => {
+    backend.mode = 'silent'
+    // Two readers right after a push, on two articles, at the same moment.
+    const both = [send(PATH), send(CHECKED)]
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    for (const one of both) {
+      expect(answerOf(one).response.status).toBe(503)
+      expect(answerOf(one).at).toBe(2 * PUBLIC_READ_TIMEOUT_MS)
+    }
+    expect(backend.reads).toBe(4)
+    // Not remembered: the next request checks again.
+    const next = send(PATH)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(next.response, 'checked again, not answered at once').toBeUndefined()
+    // That check started after the failure was noted: when it fails too, by
+    // the end of this second round, the hanging backend is remembered.
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    expect(answerOf(next).response.status).toBe(503)
+    expect(answerOf(next).at).toBe(4 * PUBLIC_READ_TIMEOUT_MS)
+    expect(backend.reads).toBe(6)
+    const after = send('/fixture-writer')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answerOf(after).response.status).toBe(503)
+    expect(backend.reads).toBe(6)
+  })
+
+  it('a check that started after a noted failure counts, though a failure that ran alongside that one was noted later', async () => {
+    backend.mode = 'silent'
+    const a = send(PATH) // fails at 3000: noted
+    await vi.advanceTimersByTimeAsync(1000)
+    const b = send(CHECKED) // ran alongside A; fails at 4000
+    await vi.advanceTimersByTimeAsync(2500)
+    // At 3500: A's failure is noted, B's is not yet.
+    expect(answerOf(a).response.status).toBe(503)
+    expect(b.response).toBeUndefined()
+    const c = send('/fixture-writer/the-third') // starts after A's note
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    expect(answerOf(b).response.status).toBe(503)
+    expect(answerOf(c).response.status).toBe(503)
+    expect(answerOf(c).at).toBe(3500 + 2 * PUBLIC_READ_TIMEOUT_MS)
+    // C is a second failure after A's note: remembered.
+    const readsBefore = backend.reads
+    const after = send(PATH)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answerOf(after).response.status).toBe(503)
+    expect(backend.reads).toBe(readsBefore)
+  })
+
   it.each(['refused', 'failing'] as const)(
     '%s (no answer, or a 5xx): remembered at once, as before',
     async (mode) => {
