@@ -651,16 +651,17 @@ export function liveServices(): NewcomerServices {
       )
     },
 
-    createPasskey(create): Promise<CreatedPasskey> {
+    createPasskey(create, stopped): Promise<CreatedPasskey> {
       const flow = create as PasskeyFlow
       // The system prompt: the first thing this call does.
-      const started = flow.run()
+      const started = flow.run(stopped ? { stopped } : undefined)
       if (!started) return Promise.reject(new NewcomerError('expired'))
       return started.then((result): CreatedPasskey => {
         if (result.ok || result.failure.kind === 'unknown')
           return { passkey: { result, flow } satisfies Made }
         const failure = result.failure
         if (failure.kind === 'cancelled') throw new NewcomerError('cancelled')
+        if (failure.kind === 'stopped') throw new NewcomerError('stopped')
         if (failure.kind === 'unsupported')
           throw new NewcomerError('unsupported')
         if (failure.kind === 'offline') throw new NewcomerError('network')

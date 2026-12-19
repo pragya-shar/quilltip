@@ -1574,6 +1574,45 @@ describe('a flow let go while its passkey is made', () => {
     for (let i = 0; i < 4; i++) await flush()
     expect(r.flow.get()).toEqual({ name: 'start', note: null })
   })
+  it('the passkey step is told of the sign-out: its check reads false until the flow is let go, then true', async () => {
+    const made = manual<CreatedPasskey>()
+    const r = rig({ createPasskey: made.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    const stopped = r.services.createPasskey.mock.calls[0]![1] as
+      | (() => boolean)
+      | undefined
+    const before = stopped?.()
+    r.flow.open(one)
+    const reopened = stopped?.()
+    r.flow.stop()
+    expect({ before, reopened, after: stopped?.() }).toEqual({
+      before: false,
+      reopened: false,
+      after: true,
+    })
+  })
+
+  it('a passkey step that sent nothing because of the sign-out ends quietly: no words, no account, no failure', async () => {
+    const made = manual<CreatedPasskey>()
+    const r = rig({ createPasskey: made.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    r.flow.stop()
+    const left = r.flow.get()
+    made.calls[0]!.reject(new NewcomerError('stopped'))
+    for (let i = 0; i < 4; i++) await flush()
+    // The view the sign-out left, unchanged by the answer: nothing said.
+    expect({
+      accounts: r.services.openAccount.mock.calls.length,
+      view: r.flow.get(),
+      phase: firstTip.get().phase,
+    }).toEqual({ accounts: 0, view: left, phase: 'idle' })
+  })
 })
 
 describe('"another tab" after an account was made here', () => {

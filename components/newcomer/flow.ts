@@ -1793,9 +1793,14 @@ export function createFlow(deps: Deps) {
         void runGrant(runId)
         return
       }
-      // The system prompt: first, with nothing awaited before it.
-      const making = services.createPasskey(prepared.create)
       const stopsAtPress = stops
+      // The system prompt: first, with nothing awaited before it. Let go
+      // (a sign-out) before its answer is sent: nothing is sent, so no
+      // account and no session come of it (lib/passkey/ceremony.ts).
+      const making = services.createPasskey(
+        prepared.create,
+        () => stops !== stopsAtPress
+      )
       // This press's price, right after its prompt started.
       notePrice()
       promptUp(true)
