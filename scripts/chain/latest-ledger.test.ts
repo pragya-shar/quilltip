@@ -54,6 +54,46 @@ describe("the node's latest ledger number", () => {
     expect(asked).toEqual(['getHealth', 'getLatestLedger'])
   })
 
+  it.each([404, 405, 503])(
+    "the SDK's own client: a gateway that answers the health read with HTTP %i: the ledger read gives the number",
+    async (status) => {
+      const asked: string[] = []
+      vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
+        const { method } = JSON.parse(String(init.body))
+        asked.push(method)
+        const json = { headers: { 'content-type': 'application/json' } }
+        return method === 'getHealth'
+          ? new Response('{}', { ...json, status })
+          : new Response(
+              JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 41 } }),
+              json
+            )
+      })
+      const server = new rpc.Server('http://127.0.0.1:9', { allowHttp: true })
+      // The ledger read's own answer comes through (here, its refusal).
+      await expect(latestLedger(server)).rejects.toMatchObject({ code: 41 })
+      expect(asked).toEqual(['getHealth', 'getLatestLedger'])
+    }
+  )
+
+  it('a request out of its time fails, with no second request', async () => {
+    const fetch = vi.fn(
+      (_url: unknown, init: RequestInit) =>
+        new Promise<Response>((_, fail) =>
+          init.signal!.addEventListener('abort', () =>
+            fail(init.signal!.reason)
+          )
+        )
+    )
+    vi.stubGlobal('fetch', fetch)
+    const server = new rpc.Server('http://127.0.0.1:9', {
+      allowHttp: true,
+      timeout: 20,
+    })
+    await expect(latestLedger(server)).rejects.toThrow()
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   it('a request with no answer fails at once, with no second request', async () => {
     const fetch = vi.fn(async () => Promise.reject(new TypeError('[test]')))
     vi.stubGlobal('fetch', fetch)
