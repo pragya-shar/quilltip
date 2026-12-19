@@ -325,6 +325,16 @@ describe('a return path keeps the fragment, and the fragment widens nothing (#83
     }
   })
 
+  it('adds nothing to a path the checks would change, even when the joined path would pass', () => {
+    // The checks trim "/pocket " to "/pocket": not accepted as it is, so no
+    // fragment is added, although "/pocket #x" itself passes both checks.
+    expect(sameSitePath(getSafeReturnPath('/pocket #x'), '')).toBe('/pocket #x')
+    expect(withFragment('/pocket ', '#x')).toBe('/pocket ')
+    expect(buildLoginHref(withFragment('/pocket ', '#x'))).toBe(
+      '/login?returnTo=%2Fpocket'
+    )
+  })
+
   it('adds no second fragment, and a fragment does not unlock the sign-in page', () => {
     expect(withFragment('/pocket#a', '#b')).toBe('/pocket#a')
     for (const returnTo of ['/signin#x', '/signin/reset#x', '/./signin#x'])

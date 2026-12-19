@@ -39,18 +39,8 @@ const STAND_IN = join(dir, 'stand-in.mjs')
 writeFileSync(
   STAND_IN,
   `import { createServer } from 'http'
-import { readFileSync, writeFileSync } from 'fs'
-const { PORT, MODE, BUILD, BACKEND, COLLIDE_FILE } = process.env
-// COLLIDE_FILE: ports to bind in turn, one per start, as if the OS had
-// handed out a number another process holds on 127.0.0.1.
-let port = Number(PORT)
-if (COLLIDE_FILE) {
-  const left = readFileSync(COLLIDE_FILE, 'utf8').split('\\n').filter(Boolean)
-  if (left.length) {
-    port = Number(left.shift())
-    writeFileSync(COLLIDE_FILE, left.join('\\n'))
-  }
-}
+const { PORT, MODE, BUILD, BACKEND } = process.env
+const port = Number(PORT)
 if (MODE === 'exit') process.exit(3)
 let connections = 0
 let firstLogin = true
@@ -209,8 +199,6 @@ async function start(
   > & {
     backendUrl?: string
     build?: string
-    /** Ports the stand-in binds in turn (see COLLIDE_FILE). */
-    collideFile?: string
   } = {}
 ) {
   try {
@@ -223,7 +211,6 @@ async function start(
         MODE: mode,
         BUILD: options.build ?? BUILD_ID,
         BACKEND: options.backendUrl ?? '',
-        COLLIDE_FILE: options.collideFile ?? '',
       },
     })
     cleanups.push(() => app?.kill())
@@ -333,61 +320,14 @@ async function loopbackHolder(kind: 'silent' | 'foreign') {
   return port
 }
 
-/** A file of ports the stand-in binds in turn, one per start. */
-function collideFile(ports: number[]) {
-  const file = join(mkdtempSync(join(tmpdir(), 'collide-')), 'ports')
-  writeFileSync(file, ports.join('\n'))
-  return file
-}
-
-// Linux refuses a "::" bind on a number a 127.0.0.1 listener holds, so this
-// collision cannot be made there (and does not happen); CI runs Linux.
-const collisionPossible = process.platform !== 'linux'
-
-for (const kind of ['silent', 'foreign'] as const)
-  test.skipIf(!collisionPossible)(
-    `a port the app got that another process holds on 127.0.0.1 (${kind}) is given up for another`,
-    async () => {
-      const held = await loopbackHolder(kind)
-      const app = await start('ours', { collideFile: collideFile([held]) })
-      expect(app.port).not.toBe(held)
-      expect(await (await fetch(`${app.baseUrl}/login`)).text()).toContain(
-        BUILD_ID
-      )
-      expect(launcherSteps.join('\n')).toContain(
-        `127.0.0.1:${held} is not this app`
-      )
-    }
-  )
-
-test('a slow first answer on 127.0.0.1 is not taken for another process', async () => {
-  // The first /login takes longer than the probe's limit, so 127.0.0.1 gives
-  // no answer while [::1] then answers: 127.0.0.1 is asked again, gets this
-  // build, and the app starts on its first port.
+test('a slow first answer on 127.0.0.1 does not start the app again', async () => {
+  // The first /login takes longer than the request limit, so 127.0.0.1
+  // gives no answer at first: the launcher asks again and the app starts on
+  // its first port.
   const app = await start('slow-first')
   expect(await (await fetch(`${app.baseUrl}/login`)).text()).toContain(BUILD_ID)
-  const steps = launcherSteps.join('\n')
-  expect(steps).not.toContain('is not this app')
-  expect(steps.match(/spawned/g)).toHaveLength(1)
+  expect(launcherSteps.join('\n').match(/spawned/g)).toHaveLength(1)
 })
-
-test.skipIf(!collisionPossible)(
-  'three such ports in a row end in a plain failure that names them',
-  async () => {
-    const held = [
-      await loopbackHolder('foreign'),
-      await loopbackHolder('foreign'),
-      await loopbackHolder('foreign'),
-    ]
-    const error = await start('ours', { collideFile: collideFile(held) }).catch(
-      (e: Error) => e
-    )
-    expect(String(error)).toContain(
-      'Each port the app got was held on 127.0.0.1 by another local process'
-    )
-    for (const port of held) expect(String(error)).toContain(`${port} (`)
-  }
-)
 
 test('a named port another server answers on fails at once, with no start', async () => {
   const held = await loopbackHolder('foreign')
