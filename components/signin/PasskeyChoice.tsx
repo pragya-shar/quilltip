@@ -23,6 +23,8 @@ export function passkeySignInFailure(
   })
   switch (failure.kind) {
     case 'cancelled':
+    // Only a creating run that its caller stopped ends so: never here.
+    case 'stopped':
       return null
     case 'unsupported':
       return fail(
