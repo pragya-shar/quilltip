@@ -328,7 +328,7 @@ export function shardSuiteNames(
 
 /** The run the workflow is planning, as GitHub describes it. */
 export type RunEvent = {
-  /** `github.event_name`: `push`, `pull_request`, ... */
+  /** `github.event_name`: `pull_request`, `schedule`, ... */
   event: string
   /** The pull request is a draft (false for any other event). */
   draft: boolean
@@ -345,7 +345,8 @@ export type Mode =
   | { kind: 'changes' }
 
 /**
- * Which plan a run gets. A push runs everything. On a pull request: the
+ * Which plan a run gets. Any run that is not a pull request's (the daily
+ * run on main, a run started by hand) runs everything. On a pull request: the
  * `ci-full` label runs everything, a draft runs only the jobs no plan can
  * turn off (What changed, Lint & Typecheck, Dependency Audit), a re-run of
  * every job runs everything, and otherwise the changed files decide. Marking

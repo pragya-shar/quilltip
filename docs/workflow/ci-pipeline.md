@@ -1,8 +1,8 @@
 # How CI decides what to run
 
-[CI](../../.github/workflows/ci.yml) runs every job on pushes to `main` and the
-overhaul branches. On a pull request, a first job, **What changed**
-([scripts/ci/plan.ts](../../scripts/ci/plan.ts)), reads the files that the
+[CI](../../.github/workflows/ci.yml) runs every job once a day on `main`'s
+latest commit (04:41 UTC, the daily run). On a pull request, a first job,
+**What changed** ([scripts/ci/plan.ts](../../scripts/ci/plan.ts)), reads the files that the
 pull request's merge commit changes against its base (`HEAD^1..HEAD`) and turns
 on only the jobs those files can affect. Its job summary lists each job, whether
 it runs, and the changed file that made it run.
@@ -62,8 +62,13 @@ The inputs come from the code, computed on every run:
   (its server or specs do not build, Playwright cannot list it), that suite
   runs. A deleted file that a remaining file still imports makes the importer's
   bundle fail, so its suite runs.
-- Pushes to `main` and the overhaul branches run everything, so a merge that
-  the filter judged wrongly shows on the branch's own run.
+- The daily run on `main` runs everything, so a merge that the filter judged
+  wrongly shows on the next daily run. A merge gets no run of its own: the
+  pull request's run tested the same tree, and the production deploy starts
+  at the merge without waiting for any run.
+- The daily run is read each day, and a red daily run is treated as a red
+  `main` was. GitHub notifies only the account that last changed its cron
+  line, so reading it is a task, not an alert.
 
 ## Draft pull requests
 
@@ -109,8 +114,8 @@ The inputs come from the code, computed on every run:
   page-load budget, font fallbacks, both local-auth jobs, every fixture shard
   and both contracts jobs. They run once the pull request is marked ready, or
   with the `ci-full` label and a push.
-- The choice is `modeFor` in `scripts/ci/plan.ts`; a push to `main` or an
-  overhaul branch still runs everything.
+- The choice is `modeFor` in `scripts/ci/plan.ts`; the daily run and a run
+  started by hand still run everything.
 
 ## A full run on a pull request
 
@@ -124,8 +129,8 @@ The inputs come from the code, computed on every run:
 
 Recommended practice: use a full run before merging a pull request that
 changes `proxy.ts`, a routing registry, or the shell's sheet and focus code,
-and one whose filtered runs passed while a job it skipped failed on the base
-branch's push run.
+and one whose filtered runs passed while a job it skipped failed on the daily
+run.
 
 ## A full run on a branch, without a pull request
 
@@ -206,7 +211,7 @@ from `import.meta.url`, a template `import()`, a child process.
   `dpkg --configure -a` and `apt-get clean`. A try is never stopped part way,
   so no apt process is left holding the package lock. The system packages apt
   downloads (139 MB for WebKit, 22 MB for Chromium alone) are kept in the
-  Actions cache, saved only from push runs and keyed on the runner image, the
+  Actions cache, saved only from the daily run and keyed on the runner image, the
   Playwright version and the browsers. Before an install, the script refreshes
   the signed package index and copies into apt's archive folder only the cached
   files whose SHA256 matches it, because apt would reuse a file there on its

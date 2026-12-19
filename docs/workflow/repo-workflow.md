@@ -73,8 +73,8 @@ reach: the app jobs for any app file, the contract jobs for contract files,
 and each fixture shard whose suites' bundles or specs, or the shared inputs
 (the proxy and routing registries, the Next config, the CSP module, the
 configs, the fixture runner), include a changed file. Lint & Typecheck and
-Dependency Audit always run. Everything runs on pushes to `main` and the
-overhaul branches, for a change to `package.json`, `bun.lock`, the workflow,
+Dependency Audit always run. Everything runs in the daily run on `main`, for
+a change to `package.json`, `bun.lock`, the workflow,
 `scripts/ci/` or `patches/`, for a path under a new top-level folder, and when What
 changed fails. `Required` always reports, and fails when a job fails, is
 cancelled or is skipped without a plan to skip it, or when What changed
@@ -100,7 +100,7 @@ To run the full CI on a branch before you open a pull request, push the branch,
 then run `gh workflow run ci.yml --ref <branch>`. This needs write access to
 the repository. `gh run list --workflow ci.yml --branch <branch> --event workflow_dispatch`
 finds the run, and `gh run watch <id>` follows it. The run plans every job,
-as a push to `main` does, and tests the branch head, not a merge with `main`:
+as the daily run on `main` does, and tests the branch head, not a merge with `main`:
 merge `origin/main` first. Its summary check is named `Required (branch run)`,
 so it never counts as a pull request's `Required`. These runs share the
 runner limit with pull request runs: start one when a branch is ready for
