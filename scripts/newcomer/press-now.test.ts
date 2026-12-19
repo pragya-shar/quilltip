@@ -114,7 +114,10 @@ describe('a press that is ready', () => {
     const s = await armed()
     const done = vi.fn()
     expect(s.flow.pressNow(ONE, { done })).toBe(true)
-    expect(s.services.createPasskey).toHaveBeenCalledWith('challenge')
+    expect(s.services.createPasskey).toHaveBeenCalledWith(
+      'challenge',
+      expect.any(Function)
+    )
     expect(s.ui.open).not.toHaveBeenCalled()
     expect(done).not.toHaveBeenCalled()
   })
