@@ -516,10 +516,12 @@ async function restoreStarted() {
   // signed out; the page went away before its passkey step's session was
   // seen here) speaks only to a signed-out page: on a shared device the
   // next person signed in is not told of it.
-  const heldLives =
-    started.held !== undefined &&
-    Date.now() <= started.held.until + HELD_END_MARGIN_MS
-  if (started.user !== now || age < 0 || (age > GIFT_WAIT_MS && !heldLives)) {
+  // The device clock may have changed since the press. Only the server
+  // can settle a hold, even when the record looks old or in the future.
+  if (
+    started.user !== now ||
+    (!started.held && (age < 0 || age > GIFT_WAIT_MS))
+  ) {
     forgetStarted(started.id)
     return
   }
@@ -614,8 +616,9 @@ function tokenReader(token: string): string | null {
  * signs it any more, so only that release's answer counts. */
 async function readHold(
   requestId: string,
-  user: string
-): Promise<'held' | 'accepted' | 'failed' | undefined> {
+  user: string,
+  loadedAt: number
+): Promise<'held' | 'accepted' | 'failed' | 'stale' | undefined> {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL
   const token = sessionToken()
   if (!url || !token || tokenReader(token) !== user) return undefined
@@ -626,12 +629,18 @@ async function readHold(
   try {
     const found = (await call('query', api.firstTips.state, {
       requestId,
-    })) as { holdId?: unknown; status?: unknown } | null
+    })) as { holdId?: unknown; status?: unknown; expiresAt?: unknown } | null
     // No hold for this press here: nothing was held, so nothing was sent.
     if (found === null) return 'failed'
     if (found.status === 'held' || found.status === 'accepted')
       return found.status
-    if (found.status === 'failed') return 'failed'
+    // Only a confirmed failure can be too old to announce. Allow another
+    // hold's lifetime after expiry for a reader returning to the page.
+    if (found.status === 'failed')
+      return typeof found.expiresAt === 'number' &&
+        loadedAt - found.expiresAt > HELD_LIFE_LIMIT_MS
+        ? 'stale'
+        : 'failed'
     if (found.status !== 'unsigned' || typeof found.holdId !== 'string')
       return undefined
     const after = (await call('mutation', api.firstTips.release, {
@@ -653,14 +662,14 @@ async function readHold(
  * - held: "Your first tip is still on its way.", with no press on its bar
  *   (the bar shows the tip as sending), read again until it ends;
  * - accepted: it was sent, and the page says so;
- * - failed: today's "not sent", which is then true;
+ * - failed: "not sent", unless it expired long before this load;
  * - no answer: the bar says it is checking, with no press, until the
  *   server answers or the hold's life has passed on this page's count;
  *   then nothing is said either way.
  * The hold's life is counted from the load on a clock the device's time
  * does not move (a clock set forward or back during the wait changes
  * nothing). Past that count, a hold the server still reads held is read
- * on for HELD_PAST_READ_MS, for its end; with none, nothing is said.
+ * on for HELD_PAST_READ_MS, then the reader is asked to check their tips.
  * Ends at once, saying nothing more, when the record goes or another reader
  * is signed in here.
  */
@@ -698,14 +707,15 @@ async function restoreHeld(
   }
   // The life left as the record has it, counted from here on a clock the
   // device's time does not move, and never more than a hold's life.
+  const loadedAt = Date.now()
   const lifeEnd =
     sinceLoad() +
-    Math.min(HELD_LIFE_LIMIT_MS, Math.max(0, held.until - Date.now())) +
+    Math.min(HELD_LIFE_LIMIT_MS, Math.max(0, held.until - loadedAt)) +
     HELD_END_MARGIN_MS
   const readEnd = lifeEnd + HELD_PAST_READ_MS
   show('Checking', 'Your first tip')
   for (;;) {
-    const answer = await readHold(held.requestId, user)
+    const answer = await readHold(held.requestId, user, loadedAt)
     if (!stillOurs()) return stop()
     const past = sinceLoad() > lifeEnd
     if (answer === 'accepted') {
@@ -722,12 +732,17 @@ async function restoreHeld(
     }
     if (answer === 'failed') return sayNotSent(started, user)
     if (
+      answer === 'stale' ||
       (answer === undefined && past) ||
       (answer === 'held' && sinceLoad() > readEnd)
     ) {
-      // Not known either way: nothing is said, and the record goes.
       set(IDLE)
       forgetStarted(started.id)
+      if (answer === 'held')
+        showToast({
+          title:
+            'We could not confirm your first tip. Check your tips before you send another.',
+        })
       return
     }
     if (answer === 'held')

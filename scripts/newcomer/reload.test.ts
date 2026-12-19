@@ -762,7 +762,22 @@ describe(
       })
     })
 
-    it("still held for a while past its life: then nothing is said, and the press is the reader's again", async () => {
+    it('keeps three seconds between reads in the extra minute after the hold expires', async () => {
+      await pressedAndHeld()
+      const calls = server({
+        'firstTips:state': [{ holdId: 'h1', status: 'held' }],
+      })
+      const r = await reloaded()
+      // The first regular read after the five-second margin is at 606 s.
+      await r.step(LIFE + 6_000)
+      const reads = calls.length
+      await r.step(2_999)
+      expect(calls).toHaveLength(reads)
+      await r.step(1)
+      expect(calls).toHaveLength(reads + 1)
+    })
+
+    it('still held after the extra minute: ask the reader to check their tips once', async () => {
       await pressedAndHeld()
       server({ 'firstTips:state': [{ holdId: 'h1', status: 'held' }] })
       const r = await reloaded()
@@ -780,9 +795,55 @@ describe(
         late: 'opening',
         said: ['Sending: Your first tip is still on its way.', 'idle'],
         record: null,
-        toasts: [],
+        toasts: [
+          'We could not confirm your first tip. Check your tips before you send another.',
+        ],
       })
     })
+
+    it.each([11, -1])(
+      'the device clock moves %i minutes before reload: read the hold and follow its acceptance',
+      async (minutes) => {
+        await pressedAndHeld()
+        vi.setSystemTime(Date.now() + minutes * 60_000)
+        const calls = server({
+          'firstTips:state': [
+            { holdId: 'h1', status: 'held' },
+            { holdId: 'h1', status: 'accepted' },
+          ],
+        })
+        const r = await reloaded()
+        expect(calls).toEqual(['firstTips:state'])
+        expect(r.said).toEqual(['Sending: Your first tip is still on its way.'])
+        await r.step(3_000)
+        expect(r.said).toEqual([
+          'Sending: Your first tip is still on its way.',
+          'idle',
+        ])
+        expect(r.toasts()).toEqual(['Sent $1 to Deniz Kaya.'])
+        expect(record()).toBeNull()
+      }
+    )
+
+    it.each([
+      { minutes: 1, end: 'not sent' },
+      { minutes: 2 * 24 * 60, end: 'idle' },
+    ])(
+      'a failed hold that expired $minutes minutes before reload: $end',
+      async ({ minutes, end }) => {
+        await pressedAndHeld()
+        const expiresAt = Date.now() + LIFE
+        vi.setSystemTime(expiresAt + minutes * 60_000)
+        const calls = server({
+          'firstTips:state': [{ holdId: 'h1', status: 'failed', expiresAt }],
+        })
+        const r = await reloaded()
+        expect(calls).toEqual(['firstTips:state'])
+        expect(r.said).toEqual([end])
+        expect(r.toasts()).toEqual([])
+        expect(record()).toBeNull()
+      }
+    )
 
     it('the device clock set forward during the wait: no "not sent" while the server holds it, and the receipt when it is accepted', async () => {
       await pressedAndHeld()
