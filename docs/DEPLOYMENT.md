@@ -11,18 +11,138 @@ backend are separate results.
 Convex deployment `tacit-salmon-216` on Stellar testnet.
 
 1. Land each change on `main` by pull request. The checks `Required` and
-   `PR Hygiene Required` must pass.
-2. Merge. Vercel builds production from `main`; do not redeploy it by hand.
-3. If the release changes Convex functions or schema, push them to
-   `tacit-salmon-216` from a clean checkout of the merged commit with the
-   [backend release push](#convex). Read only its summary.
-4. Check that `GET /api/health` on `https://www.quilltip.me` names the
-   commit, `tacit-salmon-216` and `TESTNET`.
+   `PR Hygiene Required` must pass. Vercel does not wait for them: merge only
+   a green PR.
+2. Merge. The Vercel Production build of `main` builds the site and pushes
+   the Convex functions and schema to `tacit-salmon-216` in the same build
+   (see [the backend push in the build](#the-backend-push-in-the-build)).
+   Vercel promotes the new site only when both succeed. Release only this
+   way: never promote a preview and never run `vercel --prod`
+   ([why](#where-the-keys-trust-ends)).
+3. Check that `GET /api/health` on `https://www.quilltip.me` names the
+   commit, `tacit-salmon-216` and `TESTNET`. The
+   [daily production check](#daily-production-check) does the same.
 
-The site and the backend do not change at the same moment, and open tabs keep
-the earlier site for longer. Change a public function in two releases: add the
-new shape first, and remove the old one in a later release. To undo a release,
-revert the commit on `main` and release again.
+Nobody acts by hand in the normal case. Until `CONVEX_DEPLOY_KEY` is set
+for Production, the build skips the push and a person runs the
+[backend release push](#convex) after a release that changes `convex/`.
+
+The backend goes live shortly before Vercel promotes the new site,
+and open tabs keep the earlier site for longer. In that time the old site
+calls the new functions. Change a public function in two releases: add the
+new shape first, and remove the old one in a later release.
+
+To undo a release, revert the commit on `main` and merge: the build pushes
+the reverted backend and the reverted site together. Vercel's Instant
+Rollback restores the site only, not the backend, and stops automatic
+promotion until someone undoes it: while it holds, a merge to `main` still
+pushes the backend but does not promote its site. Undo the rollback before
+the next merge. A revert does not restore data: take a manual Convex backup
+before a risky data change.
+
+### The backend push in the build
+
+[vercel.json](../vercel.json) runs
+[scripts/deploy/build-push.ts](../scripts/deploy/build-push.ts) twice:
+`check` before `next build` and `push` after it. It acts only in a Vercel
+Production build of `main`; every other build prints one skip line.
+
+Two Production settings control it:
+
+- `CONVEX_DEPLOY_KEY`: a deploy key for `tacit-salmon-216` with only
+  `deployment:deploy` enabled, marked Sensitive. It must be the development
+  type for that deployment: it starts with `dev:tacit-salmon-216|`. The
+  network guard refuses a production-type key (`prod:`), which fails every
+  Production build. Without a key the push is skipped with one line and
+  the build passes.
+- `QUILLTIP_BACKEND_PUSH=required`: a missing key then fails the build. Set
+  it once the key works. Any other value fails the build.
+
+Before it pushes, each step requires that the key names the same deployment
+as `NEXT_PUBLIC_CONVEX_URL`, that the deployment is `tacit-salmon-216`
+(`upbeat-mockingbird-579` is refused for every push), that the network
+guard passes, that the output filter passes a self-test in the build
+image, and that the build's commit is the head of `main` on GitHub.
+The push step reads the head again just before it pushes, so a redeploy of
+an older commit fails and pushes nothing. When GitHub does not answer, the
+build fails and nothing is pushed; build again later. The head comes from
+GitHub's git endpoint first and its REST API second; the REST API caches
+answers for up to 60 seconds and allows 60 requests an hour per address,
+and build machines share addresses.
+
+A `CONVEX_DEPLOYMENT` value in the build must name the key's deployment
+(`type:name`, a bare name, or either with a `#` comment), or the build
+fails with `DEPLOYMENT_VAR_MISMATCH`. It is then left out of the guard's
+and the CLI's environment, so the key alone picks the target. The value
+is never printed.
+
+The install step and `next build` run without `CONVEX_DEPLOY_KEY`
+(`env -u` in [vercel.json](../vercel.json)). Vercel documents no
+build-only scope for an environment variable: a Production variable is
+also given to the Production functions at runtime. No application code
+reads the key.
+
+The CLI gets a listed set of variables only (`PATH`, `TMPDIR`, the key,
+and the URL the filter checks) and an empty `HOME`, not the whole build
+environment. It runs in a process group of its own; the self-test fails
+when the image does not give it one. When the build stops the script
+(SIGTERM, SIGINT or SIGHUP), the script kills that group before it exits.
+
+The push runs `convex deploy` through `scripts/deploy/filtered.sh`: the
+build log shows fixed labels and counts only, never the CLI's own output.
+It succeeds only with exit 0 and the CLI's "Deployed Convex functions to"
+line naming `https://tacit-salmon-216.convex.cloud`. Otherwise the build
+fails, Vercel keeps the earlier site, and the last line names what
+happened:
+
+| Label                   | Backend                   | Next step                                                                                                                                                        |
+| ----------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUSH_FAILED`           | may or may not have moved | No success line. A failure while the push finishes can leave the new backend live. Read the deploy history in the Convex dashboard, then build the commit again. |
+| `PUSH_PROMPTED`         | keeps its last push       | The CLI asked a question, for example for a new index on a large table; it asks before a push starts. Stage the change by hand.                                  |
+| `PUSH_TIMEOUT`          | may or may not have moved | The push ran past 20 minutes and was stopped. Read the deploy history in the Convex dashboard.                                                                   |
+| `PUSHED_ELSEWHERE`      | another deployment moved  | Stop releases and check which deployment the key opens.                                                                                                          |
+| `PUSHED_FILTER_STOPPED` | the new backend is live   | The old site still serves it. Build the commit again; if it stops again, revert on `main` and merge.                                                             |
+| `stopped by <signal>`   | may or may not have moved | The build stopped the script (SIGTERM, SIGINT or SIGHUP), and the script killed the push. Read the deploy history, then build the newest commit of `main` again. |
+
+The push names its commit in the Convex deploy history (`--message`
+with the full commit id), so the history shows which commit each push
+came from.
+
+A stop the script cannot see leaves the push running: a SIGKILL of the
+script, or a stop signal that reaches only the build shell. Then
+`filtered.sh`, the Convex CLI and its children run on until they end,
+and the build log shows nothing about it. A cancelled build's push can
+therefore land after the cancel, even after a newer build has pushed.
+The deploy history shows such a push with its commit. If it is not the
+newest commit of `main`, build the newest commit again.
+
+If the filter's self-test fails on Vercel's image, every Production build
+fails with `FILTER_UNAVAILABLE` while the key is set. To get the release
+path back, delete `CONVEX_DEPLOY_KEY` (and `QUILLTIP_BACKEND_PUSH`): the
+build then skips the push again.
+
+The check step prints `build-push: filter tools: present` or
+`build-push: filter tools: missing <count>` in every build, previews
+included. The line never fails a build.
+
+#### Where the key's trust ends
+
+The key is as safe as the people who can run code in a Production build:
+
+- members of the Vercel team, who can read and change its settings; and
+- anyone who can push to `main`.
+
+A preview promoted to Production, or a Production deploy from a local
+folder (`vercel --prod`), also runs its code with the key. Release only by
+a merge to `main`: never promote a preview, and never run `vercel --prod`.
+
+#### Build queue
+
+Set Settings, Build and Deployment, On-Demand Concurrent Builds, to "Run up
+to one build per branch", so two builds of `main` never push at once. The
+project API sets the same value (`resourceConfig.buildQueue`); the Vercel
+CLI has no command for it. Never use "Start Building Now" on a build of
+`main`: it skips the queue.
 
 ## Frontend
 
@@ -108,8 +228,9 @@ every balance tip before it is signed.
 The Convex CLI selects the project's production deployment by default.
 `tacit-salmon-216` and `upbeat-mockingbird-579` are live deployments
 (`LIVE_CONVEX_DEPLOYMENTS` in `convex/lib/networkGuard.ts`): guarded tools
-refuse them. The one way to push to the site's backend is the backend release
-push:
+refuse them. Two paths push to the site's backend: the
+[push in the build](#the-backend-push-in-the-build), and the backend
+release push by hand:
 
 ```bash
 CONVEX_DEPLOYMENT=dev:tacit-salmon-216 QUILLTIP_NETWORK_GUARD_OPT_IN=testnet \

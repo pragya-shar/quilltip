@@ -1481,6 +1481,188 @@ describe('the tab lock', () => {
   })
 })
 
+describe('the Web Lock let go while it is asked for', () => {
+  it('let go before its request was answered: the lock it is then given goes back at once', async () => {
+    const locks = browserLocks({ grantLater: true })
+    const a = tabLock(null, 'tab-a', Date.now, locks)
+    const b = tabLock(null, 'tab-b', Date.now, locks)
+    void a.prime()
+    a.drop()
+    await flush()
+    await b.prime()
+    expect({ b: b.take(), a: a.take() }).toEqual({ b: true, a: false })
+  })
+
+  it('let go, then asked for again before the answer: it is held', async () => {
+    const locks = browserLocks({ grantLater: true })
+    const a = tabLock(null, 'tab-a', Date.now, locks)
+    void a.prime()
+    a.drop()
+    void a.prime()
+    await flush()
+    expect(a.take()).toBe(true)
+  })
+
+  it('a wait let go whose grant comes anyway (it was on its way): given back at once', async () => {
+    const grants: ((lock: unknown) => unknown)[] = []
+    const a = tabLock(null, 'tab-a', Date.now, () => ({
+      request: (
+        _name: string,
+        options: { ifAvailable?: boolean },
+        callback: (lock: unknown) => unknown
+      ) =>
+        // Another tab holds it: asked if free, no; then a wait.
+        options.ifAvailable
+          ? Promise.resolve(callback(null))
+          : new Promise((done) => grants.push((lock) => done(callback(lock)))),
+    }))
+    await a.prime()
+    a.drop()
+    const kept = grants[0]!({ name: 'lock' })
+    expect({ kept, held: a.take() }).toEqual({ kept: undefined, held: false })
+  })
+})
+
+describe('a flow let go while its passkey is made', () => {
+  it('the passkey answered after a sign-out let the flow go: no account opens, and nothing is sent', async () => {
+    const made = manual<CreatedPasskey>()
+    const r = rig({ createPasskey: made.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    r.flow.stop()
+    made.calls[0]!.resolve({ passkey: 'pk' })
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      accounts: r.services.openAccount.mock.calls.length,
+      grants: r.services.grantGift.mock.calls.length,
+      phase: firstTip.get().phase,
+    }).toEqual({ accounts: 0, grants: 0, phase: 'idle' })
+  })
+
+  it('also when the flow opened again for another tip before the answer', async () => {
+    const made = manual<CreatedPasskey>()
+    const r = rig({ createPasskey: made.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    r.flow.stop()
+    r.flow.open(two)
+    await flush()
+    made.calls[0]!.resolve({ passkey: 'pk' })
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      accounts: r.services.openAccount.mock.calls.length,
+      grants: r.services.grantGift.mock.calls.length,
+      view: r.flow.get().name,
+    }).toEqual({ accounts: 0, grants: 0, view: 'start' })
+  })
+
+  it('a passkey that failed after the flow was let go says nothing to the next one', async () => {
+    const made = manual<CreatedPasskey>()
+    const r = rig({ createPasskey: made.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    r.flow.stop()
+    r.flow.open(two)
+    await flush()
+    made.calls[0]!.reject(new NewcomerError('cancelled'))
+    for (let i = 0; i < 4; i++) await flush()
+    expect(r.flow.get()).toEqual({ name: 'start', note: null })
+  })
+  it('the passkey step is told of the sign-out: its check reads false until the flow is let go, then true', async () => {
+    const made = manual<CreatedPasskey>()
+    const r = rig({ createPasskey: made.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    const stopped = r.services.createPasskey.mock.calls[0]![1] as
+      | (() => boolean)
+      | undefined
+    const before = stopped?.()
+    r.flow.open(one)
+    const reopened = stopped?.()
+    r.flow.stop()
+    expect({ before, reopened, after: stopped?.() }).toEqual({
+      before: false,
+      reopened: false,
+      after: true,
+    })
+  })
+
+  it('a passkey step that sent nothing because of the sign-out ends quietly: no words, no account, no failure', async () => {
+    const made = manual<CreatedPasskey>()
+    const r = rig({ createPasskey: made.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    r.flow.stop()
+    const left = r.flow.get()
+    made.calls[0]!.reject(new NewcomerError('stopped'))
+    for (let i = 0; i < 4; i++) await flush()
+    // The view the sign-out left, unchanged by the answer: nothing said.
+    expect({
+      accounts: r.services.openAccount.mock.calls.length,
+      view: r.flow.get(),
+      phase: firstTip.get().phase,
+    }).toEqual({ accounts: 0, view: left, phase: 'idle' })
+  })
+})
+
+describe('"another tab" after an account was made here', () => {
+  it('Try again told "another tab", then that tab lets go: the same sign-in again, never a new passkey', async () => {
+    const locks = browserLocks()
+    let reader: string | null = 'acct'
+    const a = rig(
+      {
+        grantGift: vi.fn(async () => ({
+          ok: false as const,
+          reason: 'network' as const,
+        })),
+      },
+      { tab: 'tab-a', locks, sessionUser: () => reader }
+    )
+    const b = rig({}, { tab: 'tab-b', locks })
+    a.flow.open(one)
+    await flush()
+    a.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    const refused = a.flow.get()
+    // Tab a's sheet closes, so its lock goes; tab b's sheet opens on it.
+    a.flow.dismiss()
+    await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
+    b.flow.open(one)
+    await flush()
+    // Signed out in another tab, with no event heard here; Try again.
+    reader = null
+    a.flow.open(one)
+    await flush()
+    a.flow.retry()
+    await flush()
+    const told = a.flow.get().name
+    // Tab b lets go.
+    b.flow.dismiss()
+    await vi.advanceTimersByTimeAsync(DISPOSE_AFTER_MS)
+    expect({
+      refused,
+      told,
+      after: a.flow.get(),
+      passkeys: a.services.createPasskey.mock.calls.length,
+    }).toEqual({
+      refused: { name: 'refused', reason: 'network' },
+      told: 'other-tab',
+      after: { name: 'refused', reason: 'sign-in-again', why: 'signed-out' },
+      passkeys: 1,
+    })
+  })
+})
+
 /** Web Locks shared by the tabs of one browser: a lock is held until its
  * holder's promise settles, and a request that waits is granted then, as a
  * browser does. `grantLater`: a free lock is granted after the request

@@ -25,6 +25,7 @@ import {
   type PasskeyKind,
   type PasskeyResult,
   type Prepared,
+  type RunOptions,
 } from './ceremony'
 import {
   CHALLENGE_LIFE_MS,
@@ -91,7 +92,9 @@ export type PasskeyFlow = {
    * server cannot tell. Null when no passkey is lost.
    */
   checkLost(): Promise<LostOutcome | null>
-  run(): Promise<PasskeyResult> | null
+  /** `options.stopped`: creating, see `RunOptions` (nothing is sent once
+   * it says true after the device answered). */
+  run(options?: RunOptions): Promise<PasskeyResult> | null
   /** Whether the system sheet is up (nothing answered or sent yet). */
   atDevice(): boolean
   /** Closes the system sheet: the run ends `cancelled`. False once the
@@ -175,8 +178,8 @@ export function createPasskeyFlow(
       )) as ServerOutcome
       return { credentialId, ...answer }
     },
-    run() {
-      const started = ceremony.run()
+    run(options) {
+      const started = ceremony.run(options)
       if (!started) return null
       return started.then((result) => {
         if (result.ok) signInSession.markSignedIn()

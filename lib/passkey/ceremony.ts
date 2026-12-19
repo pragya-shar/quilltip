@@ -79,6 +79,13 @@ export type PasskeyFailure =
    * account. Not "nothing was created": sign in with `credentialId`.
    */
   | { kind: 'unknown' }
+  /**
+   * Creating: the caller let this run go (`RunOptions.stopped`) after the
+   * device answered and before anything was sent. No account was made and
+   * nothing is kept: the device holds a passkey that no account knows. Not a
+   * failure to tell anyone of; the caller that stopped it says nothing.
+   */
+  | { kind: 'stopped' }
 
 /**
  * `credentialId`: the passkey the run used, when one was made or chosen
@@ -114,6 +121,18 @@ export type PasskeyResult =
       notYet?: true
       retryAt?: number
     }
+
+/** What one run may be told by its caller. */
+export type RunOptions = {
+  /**
+   * Creating: read once the device has answered, before the answer is
+   * sent. True: nothing is sent, so the server makes no account and no
+   * session is stored, and the run ends `stopped`. Not read for a lost
+   * answer's resend, and once the send has started the run goes on as
+   * without it. Absent: the run is as it always was.
+   */
+  stopped?: () => boolean
+}
 
 /**
  * Adding: the device's answer, for the add's own `finish`. `answerExpiresAt`
@@ -551,7 +570,7 @@ export function createCeremony(
    * returns `unknown` with the passkey to sign in with, and no run ever
    * makes another passkey.
    */
-  function run(): Promise<PasskeyResult> | null {
+  function run(options?: RunOptions): Promise<PasskeyResult> | null {
     if (running) return null
     // Before anything is sent or shown, a lost answer's resend included.
     if (retiredHere()) {
@@ -600,8 +619,21 @@ export function createCeremony(
       }
     })
     return Promise.race([start(ready), ended]).then(
-      (r) => {
+      (r): PasskeyResult | Promise<PasskeyResult> => {
         endDevice = null
+        // Let go while the device answered (a sign-out): the answer is not
+        // sent, so no account and no session come of it, in any tab. Limit:
+        // once `send` has started, the sign-in goes on, and every tab of
+        // this browser takes its session.
+        if (kind === 'register' && options?.stopped?.() === true) {
+          running = false
+          fetchAhead()
+          return {
+            ok: false,
+            failure: { kind: 'stopped' },
+            ...(typeof r.id === 'string' ? { credentialId: r.id } : {}),
+          }
+        }
         return send(
           {
             p: ready,
@@ -695,7 +727,7 @@ export function createCeremony(
 
 export type Ceremony = {
   prepare(): Promise<Prepared>
-  run(): Promise<PasskeyResult> | null
+  run(options?: RunOptions): Promise<PasskeyResult> | null
   dispose(): void
   isRunning(): boolean
   atDevice(): boolean
