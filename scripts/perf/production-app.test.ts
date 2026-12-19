@@ -5,7 +5,6 @@ import { createServer, type Server } from 'http'
 import { createServer as createTcpServer } from 'net'
 import { loadavg, tmpdir } from 'os'
 import { join } from 'path'
-import { lookup } from 'dns/promises'
 import { listenOnFreePort } from './listen-on-free-port'
 import { waitUntilGone } from './port-state'
 import {
@@ -287,6 +286,9 @@ test("the installed Next.js prints the '- Local:' line the launcher reads", () =
     64397
   )
   expect(portFromLocalLine('- Local:         http://[::1]:64397')).toBe(64397)
+  expect(portFromLocalLine('- Local:         http://127.0.0.1:64397')).toBe(
+    64397
+  )
   expect(portFromLocalLine('- Local:         http://localhost')).toBeUndefined()
 })
 
@@ -504,20 +506,23 @@ test('it stops when another server already answers on the port', async () => {
   ).rejects.toThrow('Another server already answers')
 })
 
-test('next start listens on all interfaces', () => {
-  const args = nextStartCommand(4000)
-  expect(args).not.toContain('-H')
-  expect(args).not.toContain('--hostname')
+test('next start is bound to 127.0.0.1, where the checks ask (#542)', () => {
+  expect(nextStartCommand(4000)).toEqual([
+    'bunx',
+    'next',
+    'start',
+    '-p',
+    '4000',
+    '-H',
+    '127.0.0.1',
+  ])
 })
 
-const localhostFirst = await lookup('localhost')
-test.skipIf(localhostFirst.family !== 6)(
-  'it stops when the server does not answer at localhost (::1)',
-  async () => {
-    await expect(start('ipv4-only')).rejects.toThrow('not at localhost')
-    await expectGone(lastPort)
-  }
-)
+test('an app that listens on 127.0.0.1 alone starts, wherever localhost leads', async () => {
+  const app = await start('ipv4-only')
+  expect(app.baseUrl).toBe(`http://127.0.0.1:${app.port}`)
+  expect(await (await fetch(`${app.baseUrl}/login`)).text()).toContain(BUILD_ID)
+})
 
 test('it stops when the server exits before it answers', async () => {
   await expect(start('exit')).rejects.toThrow('exited (code 3)')

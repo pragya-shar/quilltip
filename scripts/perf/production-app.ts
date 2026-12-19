@@ -16,7 +16,6 @@
 //   NEXT_PUBLIC_CONVEX_URL, so the build and the check must agree on it.
 
 import { execFileSync, spawn, type ChildProcess } from 'child_process'
-import { promises as dns } from 'dns'
 import { readFileSync } from 'fs'
 import type { Server } from 'http'
 import { createServer } from 'net'
@@ -441,8 +440,7 @@ async function startOnce(
         stop(
           `The server on ${baseUrl} serves another build than .next/BUILD_ID (${buildId}).`
         )
-      trace('build id matches; checking localhost')
-      await expectLocalhost(port, baseUrl, stop)
+      trace('build id matches')
       if (options.backend) {
         trace('checking the fixture backend')
         await expectBackend(baseUrl, backendRequests, stop)
@@ -460,27 +458,12 @@ async function startOnce(
 }
 
 /**
- * `next start` on all interfaces. Next.js serves a rewrite (the proxy's 404
- * for a missing writer or article) by requesting it from itself at
- * localhost, which resolves to ::1 first on Linux runners; bound to
- * 127.0.0.1 alone, those answers fail with 500.
+ * `next start` bound to 127.0.0.1, the address every check requests. A
+ * missing writer, article or page answers 404 there as on all interfaces
+ * (#542): e2e/not-found-pages.spec.ts runs against this server.
  */
 export function nextStartCommand(port: number): [string, ...string[]] {
-  return ['bunx', 'next', 'start', '-p', String(port)]
-}
-
-/** The app must also answer at the address localhost resolves to first. */
-async function expectLocalhost(
-  port: number,
-  baseUrl: string,
-  stop: (reason: string) => never
-) {
-  const { address, family } = await dns.lookup('localhost')
-  const host = family === 6 ? `[${address}]` : address
-  if (!(await answers(`http://${host}:${port}/login`)))
-    stop(
-      `The app answers on ${baseUrl} but not at localhost (${address}), where Next.js requests its own rewrites. Start it on all interfaces.`
-    )
+  return ['bunx', 'next', 'start', '-p', String(port), '-H', '127.0.0.1']
 }
 
 /**
