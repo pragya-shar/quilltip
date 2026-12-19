@@ -138,7 +138,10 @@ describe('the start sheet', () => {
     const s = await opened(setup())
     s.flow.create()
     // Synchronously, inside the tap.
-    expect(s.services.createPasskey).toHaveBeenCalledWith('challenge')
+    expect(s.services.createPasskey).toHaveBeenCalledWith(
+      'challenge',
+      expect.any(Function)
+    )
     expect(s.flow.get()).toEqual({ name: 'prompting' })
   })
 
@@ -1256,7 +1259,10 @@ describe('a press while the sheet prepares', () => {
     p.wait(1_800)
     await p.ready()
     expect(p.services.createPasskey).toHaveBeenCalledTimes(1)
-    expect(p.services.createPasskey).toHaveBeenCalledWith('challenge')
+    expect(p.services.createPasskey).toHaveBeenCalledWith(
+      'challenge',
+      expect.any(Function)
+    )
   })
 
   it('pressed again while it waits: still one prompt', async () => {

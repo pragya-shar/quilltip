@@ -70,6 +70,9 @@ export function passkeyPublishFailure(failure: PasskeyFailure): string {
   const w = PASSKEY_PUBLISH_WORDS
   switch (failure.kind) {
     case 'cancelled':
+    // Only a run its caller stopped ends so, and this sheet stops none;
+    // nothing was sent, as with a closed sheet.
+    case 'stopped':
       return w.cancelled
     case 'unsupported':
       return w.unsupported
