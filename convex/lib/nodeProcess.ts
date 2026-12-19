@@ -19,3 +19,26 @@ export function freshProcess(): boolean {
       : Infinity
   return calls === 0 && uptime < PROCESS_NEW_S
 }
+
+/**
+ * Whether this call is to do its process's first work (`practice.warm`):
+ * true once for each process. Taken before the work starts, so of two calls
+ * in one process one does it, and a failure is not tried again.
+ */
+export function takeFirstWork(): boolean {
+  const scope = globalThis as { __firstTipWorked?: boolean }
+  if (scope.__firstTipWorked) return false
+  scope.__firstTipWorked = true
+  return true
+}
+
+/**
+ * This server process's own mark: a random value, made once and kept on its
+ * global scope. Two answers with one mark came from one process. It says
+ * nothing else, and no log line holds it.
+ */
+export function processMark(): string {
+  const scope = globalThis as { __firstTipProcess?: string }
+  scope.__firstTipProcess ??= crypto.randomUUID().slice(0, 8)
+  return scope.__firstTipProcess
+}

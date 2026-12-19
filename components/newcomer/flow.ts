@@ -172,6 +172,11 @@ type Deps = {
   /** Whether this page holds a session now (lib/passkey/signedInHere.ts):
    * read to let a refusal's signed-in start go once the session has. */
   signedIn?: () => boolean
+  /** Whether a sign-out is under way in this browser now, here or in
+   * another tab (shell/signOut/state.ts `isSigningOut`): read at a press,
+   * on each change to storage, and as its passkey answers. One that
+   * begins after the press sends nothing of it. */
+  signingOut?: () => boolean
 }
 
 export { FLOW_LIMIT_MS }
@@ -312,6 +317,17 @@ export function createFlow(deps: Deps) {
   /** How many times the flow was let go (`stop`): an answer to a press made
    * before then is nobody's now. */
   let stops = 0
+  /** Sign-outs seen beginning in this browser (`signingOut` turning true),
+   * and whether one was under way at the last look. */
+  let signOutsBegun = 0
+  let signingOutNow = false
+  /** Looks at `signingOut`: true now, and counted if it just began. */
+  const lookSigningOut = () => {
+    const now = deps.signingOut?.() === true
+    if (now && !signingOutNow) signOutsBegun += 1
+    signingOutNow = now
+    return now
+  }
   /** What "another tab" stands over when this tab has an account under way
    * (a passkey made, or a signed-in start): that tab letting go brings it
    * back, never the start that makes a new passkey. */
@@ -1619,6 +1635,9 @@ export function createFlow(deps: Deps) {
      * start again, with nothing sent.
      */
     sessionChanged() {
+      // A sign-out beginning in another tab: a press under way sends
+      // nothing (`createPasskey`'s check).
+      lookSigningOut()
       // Also with the sheet closed: the wallet help may still show it.
       if (view.name === 'start' && sessionLeft()) showStart(null)
       // Its press was refused as well: that sheet has nothing else to offer.
@@ -1816,12 +1835,21 @@ export function createFlow(deps: Deps) {
         return
       }
       const stopsAtPress = stops
+      // A sign-out under way at the press (or a mark it left unfinished)
+      // stops nothing of it; one that begins after it does.
+      lookSigningOut()
+      const begunAtPress = signOutsBegun
       // The system prompt: first, with nothing awaited before it. Let go
       // (a sign-out) before its answer is sent: nothing is sent, so no
       // account and no session come of it (lib/passkey/ceremony.ts).
+      // Also when a sign-out began in this browser, here or in another
+      // tab, before this flow was let go: read as the device answers, and
+      // heard on each change to storage meanwhile.
       const making = services.createPasskey(
         prepared.create,
-        () => stops !== stopsAtPress
+        () =>
+          stops !== stopsAtPress ||
+          (lookSigningOut(), signOutsBegun !== begunAtPress)
       )
       // This press's price, right after its prompt started.
       notePrice()
@@ -1859,6 +1887,14 @@ export function createFlow(deps: Deps) {
           // no failure to show; the load shows the account.
           if (isMoved(error)) return
           const kind = failureOf(error)
+          if (kind === 'stopped') {
+            // A sign-out began before the answer was sent: nothing was
+            // sent, and nothing is said. The sheet starts over, with no
+            // note; the sign-out lets the flow go once it ends.
+            againAt = null
+            showStart(null)
+            return
+          }
           const again = againAt
           againAt = null
           if (again && kind === 'cancelled' && !closed) {

@@ -389,9 +389,9 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
       }
       return { balance: node.balance }
     }
-    async getLatestLedger() {
+    async getHealth() {
       node.ledgerReads += 1
-      return { sequence: 1000 }
+      return { status: 'healthy', latestLedger: 1000 }
     }
     async simulateTransaction(tx: { operations: { func?: unknown }[] }) {
       const func = tx.operations[0]?.func as Union | undefined
