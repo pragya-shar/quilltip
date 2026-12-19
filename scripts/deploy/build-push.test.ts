@@ -634,7 +634,7 @@ describe('the filtered push with a stand-in CLI', () => {
         `cat '${dir}/output.txt'`,
         ...(sleep
           ? [
-              `touch '${dir}/started.txt'`,
+              `echo $$ > '${dir}/started.txt'`,
               `sleep ${sleep}`,
               `touch '${dir}/woke.txt'`,
             ]
@@ -872,15 +872,30 @@ describe('the filtered push with a stand-in CLI', () => {
   )
 
   it('stops a push at the time limit and kills the whole command', async () => {
+    // A limit with room for a slow start; the stand-in would sleep far past it.
     const { outcome, dir } = await run('Bundling', 0, {
-      sleep: 3,
-      timeoutMs: 1500,
+      sleep: 60,
+      timeoutMs: 6000,
     })
     expect(outcome.exit).toBe(1)
     refused(outcome.lines, 'PUSH_TIMEOUT')
-    // The CLI had started; past its sleep it would have written woke.txt.
-    expect(fs.existsSync(path.join(dir, 'started.txt'))).toBe(true)
-    await new Promise((resolve) => setTimeout(resolve, 2500))
+    // The CLI had started, and its process is gone, not left sleeping.
+    const pid = Number(
+      fs.readFileSync(path.join(dir, 'started.txt'), 'utf8').trim()
+    )
+    expect(pid).toBeGreaterThan(0)
+    const alive = () => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    for (let i = 0; i < 50 && alive(); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    expect(alive()).toBe(false)
     expect(fs.existsSync(path.join(dir, 'woke.txt'))).toBe(false)
   })
 
