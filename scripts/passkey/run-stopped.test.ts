@@ -133,6 +133,26 @@ describe('a creating run let go by its caller', () => {
     expect(signIn.mock.calls[0]![1]).toMatchObject({ challengeId: 'c2' })
   })
 
+  it('after a stop the next challenge is fetched by itself, so the next press opens its prompt inside the tap', async () => {
+    const device = later<unknown>()
+    startRegistration.mockReturnValueOnce(device.promise)
+    const flow = creating()
+    await flow.prepare()
+    let stop = false
+    const run = flow.run({ stopped: () => stop })!
+    await ticks()
+    stop = true
+    device.settle({ id: ID, rawId: ID })
+    await run
+    // No prepare() from the caller: the run itself asked for the next one.
+    await vi.waitFor(() => expect(beginRegistration).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(flow.hasFresh()).toBe(true))
+    const next = flow.run()
+    expect(next).not.toBeNull()
+    expect(await next).toMatchObject({ ok: true })
+    expect(signIn.mock.calls[0]![1]).toMatchObject({ challengeId: 'c2' })
+  })
+
   it('stopped as the device answers, before the send: nothing is sent', async () => {
     const device = later<unknown>()
     startRegistration.mockReturnValueOnce(device.promise)
