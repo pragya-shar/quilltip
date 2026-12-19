@@ -977,6 +977,8 @@ export function TipBar({
   // The last press made no passkey: said in the first row, for its line.
   const unmade = newcomer?.stopped
   const notMade = unmade && unmade.line === passage ? unmade.words : null
+  // A press waiting for its passkey's challenge: said there, with its way out.
+  const firstRow = notMade ?? newcomer?.waiting
   const label =
     passage && cold !== 'on'
       ? 'Tip this line'
@@ -1478,7 +1480,7 @@ export function TipBar({
     else button.removeAttribute('aria-describedby')
   })
   // So is a press that made no passkey.
-  const once = stopShown ? offSaid : notMade
+  const once = stopShown ? offSaid : firstRow
   useEffect(() => {
     if (!once) return
     setSaid(once)
@@ -1619,8 +1621,8 @@ export function TipBar({
       <div className="qt-read__top">
         <div className="qt-read__note">
           {cold ? (
-            <p className="qt-read__who" data-said={notMade ? '' : undefined}>
-              {notMade ?? (
+            <p className="qt-read__who" data-said={firstRow ? '' : undefined}>
+              {firstRow || (
                 <>
                   <bdi>{article.writer.name}</bdi> wrote this{' '}
                   {passage ? 'line' : 'article'}.
