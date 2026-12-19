@@ -16,7 +16,12 @@ const world = vi.hoisted(() => {
   return {
     signIn: [] as unknown[],
     pushed: [] as string[],
-    opened: [] as { articleId: string; path: string; title?: string }[],
+    opened: [] as {
+      articleId: string
+      path: string
+      title?: string
+      payTo?: string | null
+    }[],
   }
 })
 
@@ -74,12 +79,13 @@ vi.mock('@/components/writer/useOwnPage', () => ({ useOwnPage: () => false }))
 vi.mock('@/shell/firstTipBar', () => ({
   openFirstTip: (
     intent: { articleId: string; path: string },
-    options: { articleTitle?: string }
+    options: { articleTitle?: string; payTo?: string | null }
   ) => {
     world.opened.push({
       articleId: intent.articleId,
       path: intent.path,
       title: options.articleTitle,
+      payTo: options.payTo,
     })
     return true
   },
@@ -89,8 +95,13 @@ vi.mock('@/components/read/firstTipParts', () => ({
     bar: typeof import('@/shell/firstTipBar'),
     intent: Parameters<typeof bar.openFirstTip>[0],
     _passage: unknown,
-    articleTitle: string
-  ) => bar.openFirstTip(intent, { anchor: null, articleTitle }),
+    article: { title: string; payTo: string | null }
+  ) =>
+    bar.openFirstTip(intent, {
+      anchor: null,
+      articleTitle: article.title,
+      payTo: article.payTo,
+    }),
   barParts: () => ({
     line: (shown: unknown) => shown,
     sending: () => null,
@@ -240,6 +251,8 @@ describe("the writer page's dock, signed out, with the first-tip path on", () =>
         articleId: PROPS.article.id,
         path: '/noor/noor-piece',
         title: "Noor's piece",
+        // The payee the page shows goes with the press.
+        payTo: 'GNOORPAYOUT',
       },
     ])
     expect(world.signIn).toEqual([])

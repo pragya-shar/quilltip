@@ -6,7 +6,8 @@
  *
  * 1. **Signed as any tip is.** Nothing is held that this browser would not
  *    sign: the press's price, this build's token and the writer the page was
- *    rendered with bound it (`signingBounds`), and `signTabTip` checks the
+ *    rendered with bound it (`signingBounds`), with the article id derived
+ *    for that writer, and `signTabTip` checks the
  *    receipt and writes it ahead in the local ledger before the signature
  *    leaves. A tip the server accepts while the page is closed is then this
  *    browser's own on its next tip.
@@ -34,6 +35,8 @@ import type {
   SessionKeyStore,
 } from '@/lib/stellar/v2/tab/session-key'
 import { receiptLeafHex } from '@/lib/stellar/v2/tab/merkle'
+import { bytesToHex } from '@/lib/stellar/v2/tab/bytes'
+import { articleId, articleRef } from '@/lib/stellar/v2/ids'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 
 /** The press's held tip, as the page keeps it while it waits. */
@@ -217,6 +220,13 @@ export async function holdFirstTip(
     now()
   )
   if ('refused' in bounds) return letGo()
+  // The receipt's article, as Core derives it for the page's writer.
+  let article: string
+  try {
+    article = bytesToHex(articleId(bounds.writer, articleRef(tip.articleId)))
+  } catch {
+    return letGo()
+  }
   const key = await deps.keys
     .getByPublicKey(scope, input.devicePublicKey)
     .catch(() => null)
@@ -234,6 +244,7 @@ export async function holdFirstTip(
       minAmount: bounds.minAmount,
       writer: bounds.writer,
       keyId: 0,
+      articleId: article,
     })
   } catch {
     return letGo()

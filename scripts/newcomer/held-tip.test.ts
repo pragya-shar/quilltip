@@ -19,6 +19,15 @@ vi.mock('@/lib/stellar/v2/tab/sign-tip', () => ({
     }
   ),
 }))
+const ids = vi.hoisted(() => ({ calls: [] as unknown[][], fail: false }))
+vi.mock('@/lib/stellar/v2/ids', () => ({
+  articleRef: (id: string) => `ref:${id}`,
+  articleId: (...args: unknown[]) => {
+    ids.calls.push(args)
+    if (ids.fail) throw new Error('bad writer')
+    return new Uint8Array([0xab, 0x01])
+  },
+}))
 vi.mock('@/lib/stellar/v2/tab/merkle', () => ({
   receiptLeafHex: () => 'leaf-1',
 }))
@@ -129,6 +138,8 @@ beforeEach(() => {
   }
   bounds.token = 'CTOKEN'
   bounds.calls.length = 0
+  ids.calls.length = 0
+  ids.fail = false
 })
 afterEach(() => vi.clearAllMocks())
 
@@ -156,6 +167,8 @@ describe('holdFirstTip', () => {
       highlight: null,
     })
     expect(r.calls[1]!.args).toEqual({ holdId: 'h1', signature: 'sig-1' })
+    // The receipt's article, as derived for the page's writer.
+    expect(ids.calls).toEqual([['GWRITER', 'ref:a1']])
     // Bound as any tip: the press's price, this build's token, the page's
     // writer.
     expect(bounds.calls[0]!.slice(0, 2)).toEqual([
@@ -174,6 +187,7 @@ describe('holdFirstTip', () => {
       minAmount: deps.minAmount,
       writer: deps.writer,
       keyId: deps.keyId,
+      article: deps.articleId,
       tab: deps.tabContractId,
       reader: deps.readerAddress,
     }).toEqual({
@@ -182,6 +196,7 @@ describe('holdFirstTip', () => {
       minAmount: BigInt(8),
       writer: 'GWRITER',
       keyId: 0,
+      article: 'ab01',
       tab: 'CTAB',
       reader: 'GREADER',
     })
@@ -261,6 +276,7 @@ describe('holdFirstTip', () => {
       ['bounds', () => (bounds.answer = { refused: 'price-moved' })],
       ['refused', () => (sign.answer = { kind: 'stopped', reason: 'x' })],
       ['throws', () => (sign.answer = 'throw')],
+      ['no article', () => (ids.fail = true)],
     ]
     for (const [, set] of cases) {
       set()
@@ -271,6 +287,7 @@ describe('holdFirstTip', () => {
       expect(await holdFirstTip(r.deps, input())).toBeNull()
       expect(r.names()).toEqual(['firstTips:hold', 'firstTips:release'])
       sign.answer = { kind: 'signed', submit: { signature: 'sig-1' } }
+      ids.fail = false
       bounds.answer = {
         maxAmount: BigInt(10),
         minAmount: BigInt(8),
