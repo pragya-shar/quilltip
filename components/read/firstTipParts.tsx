@@ -158,9 +158,10 @@ function warmDue(): boolean {
  *
  * One process may answer both calls, when none was up and both waited for
  * the same one to start. Then two more calls go out, once: that process
- * takes one of them, so the other starts a second. Never from a press (`press`), or once one was
- * made: its own deploy and gift ask are on their way, and need two
- * processes at once themselves.
+ * takes one of them, so the other starts a second. Never from a press
+ * (`press`), or once one was made: its own deploy and gift ask are on their
+ * way, and need two processes at once themselves. Nor for a page left, or
+ * out of sight, by then.
  */
 export function warmServer(press = false): void {
   if (press) presses += 1
@@ -170,11 +171,16 @@ export function warmServer(press = false): void {
   const call = () => convexHttp(url, 'action', api.practice.warm, {}, null)
   const two = () => Promise.all([call(), call()])
   const before = presses
+  const page = location.pathname
+  const stillDue = () =>
+    !press &&
+    presses === before &&
+    location.pathname === page &&
+    document.visibilityState !== 'hidden'
   two()
     .then(([one, other]) => {
       const mark = markOf(one)
-      if (!press && presses === before && mark && mark === markOf(other))
-        return two()
+      if (mark && mark === markOf(other) && stillDue()) return two()
     })
     .catch(() => {})
 }

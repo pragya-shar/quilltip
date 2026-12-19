@@ -848,6 +848,42 @@ describe('the tip bar with the first tip on', () => {
       expect(posts).toHaveLength(2)
     })
 
+    it.each([
+      [
+        'the page is left',
+        () => {
+          const here = window.location.pathname
+          window.history.pushState(null, '', '/another-page')
+          return () => window.history.replaceState(null, '', here)
+        },
+      ],
+      [
+        'the page goes out of sight',
+        () => {
+          const seen = vi
+            .spyOn(document, 'visibilityState', 'get')
+            .mockReturnValue('hidden')
+          return () => seen.mockRestore()
+        },
+      ],
+    ])(
+      '%s before the answers: no more calls, with one process for both',
+      async (_case, leave) => {
+        let answer = (_: unknown) => {}
+        const held = new Promise((done) => (answer = done))
+        answers = [held, held, ...Array(4).fill({ process: 'a' })]
+        render({ passage: LINE })
+        await flush()
+        expect(posts).toHaveLength(2)
+        const back = leave()
+        answer({ process: 'a' })
+        await flush()
+        await act(async () => void (await vi.advanceTimersByTimeAsync(1000)))
+        back()
+        expect(posts).toHaveLength(2)
+      }
+    )
+
     it('warmed by the press itself: no more calls, with one process for both', async () => {
       answers = Array(8).fill({ process: 'a' })
       render({ passage: null })
