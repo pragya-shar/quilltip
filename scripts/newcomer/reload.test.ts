@@ -793,6 +793,51 @@ describe(
       })
     })
 
+    it("a hold made late in the press's window is still read after that window, until the hold's own end", async () => {
+      // The hold's end is past the press's ten minutes (made 30 s after it).
+      const before = await page()
+      before.firstTipWriter.set({ ...opening(), about: ABOUT })
+      await signIn(before, 'reader-1')
+      before.firstTipWriter.accountOpened('run-1', 'reader-1')
+      before.firstTipWriter.grantAsked('run-1')
+      before.firstTipWriter.heldTip('run-1', {
+        requestId: 'req-1',
+        endsAt: Date.now() + LIFE + 30_000,
+      })
+      vi.advanceTimersByTime(before.GIFT_WAIT_MS + 10_000)
+      const calls = server({
+        'firstTips:state': [{ holdId: 'h1', status: 'accepted' }],
+      })
+      const r = await reloaded()
+      expect({ calls, toasts: r.toasts() }).toEqual({
+        calls: ['firstTips:state'],
+        toasts: ['Sent $1 to Deniz Kaya.'],
+      })
+    })
+
+    it('another reader signed in here while it waits: the bar lets go of it, reads no more and says nothing', async () => {
+      await pressedAndHeld()
+      const calls = server({
+        'firstTips:state': [{ holdId: 'h1', status: 'held' }],
+      })
+      const r = await reloaded()
+      const readsBefore = calls.length
+      writeToken('reader-2|s2')
+      await r.step(3_000)
+      await r.step(3_000)
+      expect({
+        end: r.after.firstTip.get().phase,
+        said: [...new Set(r.said)],
+        reads: calls.length - readsBefore,
+        toasts: r.toasts(),
+      }).toEqual({
+        end: 'idle',
+        said: ['Sending: Your first tip is still on its way.', 'idle'],
+        reads: 0,
+        toasts: [],
+      })
+    })
+
     it('a sign-out while it waits: the bar lets go of it and says nothing more', async () => {
       await pressedAndHeld()
       server({ 'firstTips:state': [{ holdId: 'h1', status: 'held' }] })
