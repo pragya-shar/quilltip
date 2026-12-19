@@ -5419,6 +5419,20 @@ describe('a held first tip, from the gift’s own path', () => {
     expect(heldAccept.calls).toEqual([])
   })
 
+  it('grantFirst refused before any gift is made: the press’s hold fails with that code', async () => {
+    const s = await setup({ SETTLEMENT_ENABLED: 'false' })
+    const articleId = await article(s.t)
+    const holdId = await holdFor(s, articleId)
+    const g = await ask(s, { ...TIP, articleId })
+    expect(g.code).toBe('PRACTICE_PAUSED')
+    expect(await grants(s.t)).toEqual([])
+    expect(await holdOf(s.t, holdId)).toMatchObject({
+      status: 'failed',
+      failure: 'PRACTICE_PAUSED',
+    })
+    expect(heldAccept.calls).toEqual([])
+  })
+
   it('grantFirst answered "wait" (the send had no answer): the hold stays held', async () => {
     const s = await setup()
     const articleId = await article(s.t)
@@ -5501,6 +5515,19 @@ describe('a held first tip, from the gift’s own path', () => {
     }
     expect((await holdOf(s.t, refused)).status).toBe('failed')
     expect(heldAccept.calls).toEqual([])
+
+    // Refused before any gift is made: failed with that code too.
+    const s1 = await setup({
+      FIRST_TIP_HOLD_ENABLED: 'true',
+      SETTLEMENT_ENABLED: 'false',
+    })
+    const paused = await holdFor(s1, await article(s1.t))
+    await s1.t.action(internal.practice.askGiftAgain, { holdId: paused })
+    expect(await grants(s1.t)).toEqual([])
+    expect(await holdOf(s1.t, paused)).toMatchObject({
+      status: 'failed',
+      failure: 'PRACTICE_PAUSED',
+    })
 
     const s2 = await setup({ FIRST_TIP_HOLD_ENABLED: 'true' })
     const waiting = await holdFor(s2, await article(s2.t))

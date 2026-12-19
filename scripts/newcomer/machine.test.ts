@@ -2866,9 +2866,14 @@ describe('a first tip Quilltip holds', () => {
     })
     expect(end.fn).toHaveBeenCalledTimes(1)
     expect(firstTip.get().phase).toBe('opening')
+    // The hold lives on for minutes: the press's tip is handed as made now,
+    // so the bar's age rule never sends it under a new id.
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    const endedAt = Date.now()
     end.calls[0]!.resolve('accepted')
     for (let i = 0; i < 4; i++) await flush()
     expect(firstTip.get().phase).toBe('ready')
+    expect(readyFirst()?.madeAt.wall).toBeGreaterThanOrEqual(endedAt)
     expect(readyFirst()?.requestId).toBe(
       (r.services.grantGift.mock.calls[0]![0] as { tip: { requestId: string } })
         .tip.requestId
