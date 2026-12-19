@@ -4,6 +4,13 @@ import path from 'node:path'
 
 import { KEY_STEP_LIMIT_MS } from '../lib/tab-ui/key-step'
 import { expectFixtureReady } from './fixtures/tab-ui/ready'
+import {
+  forwardKeygenLines,
+  rejectFirstEd25519KeyGeneration,
+} from './fixtures/keygen-console'
+
+// Counts the fixtures' retried Ed25519 support checks (#658).
+test.beforeEach(({ context }) => forwardKeygenLines(context))
 
 const SHOTS = process.env.TAB_UI_SCREENSHOTS
 
@@ -64,6 +71,27 @@ test('tips with no wallet prompt: accepted, then settled', async ({ page }) => {
   await expect(
     page.getByRole('link', { name: /View the transaction/ })
   ).toBeVisible()
+  expect(errors).toEqual([])
+})
+
+test('the fixture start tries the engine’s rejected key support check again and counts it (#658)', async ({
+  page,
+}) => {
+  await page.addInitScript(rejectFirstEd25519KeyGeneration)
+  const lines: string[] = []
+  page.on('console', (m) => {
+    if (m.text().startsWith('FIXTURE-KEYGEN-')) lines.push(m.text())
+  })
+  const errors = await open(page, 'tip-ready')
+  // The injected rejection first; the engine may add one of its own.
+  expect(lines[0]).toBe(
+    'FIXTURE-KEYGEN-CHECK-RETRIED attempt=1 error=OperationError'
+  )
+  expect(
+    lines.filter((l) => l.startsWith('FIXTURE-KEYGEN-CHECK-FAILED'))
+  ).toEqual([])
+  await tip(page)
+  await expect(text(page, 'Tip sent from your tab')).toBeVisible()
   expect(errors).toEqual([])
 })
 

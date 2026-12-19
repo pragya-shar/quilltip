@@ -22,6 +22,10 @@ import {
   SEND_TIP_FROM_WALLET,
 } from './helpers/sendButton'
 import { ESTIMATE, quoteCopy } from '../lib/copy/payment-states'
+import { forwardKeygenLines } from './fixtures/keygen-console'
+
+// Counts the fixtures' retried Ed25519 support checks (#658).
+test.beforeEach(({ context }) => forwardKeygenLines(context))
 
 /**
  * The tab tip section of the article and passage tip dialogs (issue #546),
