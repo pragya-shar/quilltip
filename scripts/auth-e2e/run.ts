@@ -17,13 +17,20 @@
  *    (scripts/perf/production-app.ts).
  * 4. Runs the suite in WebKit and Chromium at phone viewports.
  *
+ * AUTH_E2E_BACKEND_LOG, when set, names a file that gets everything the
+ * backend prints, the suite's time included (its function logs and errors).
+ * The job log shows the backend's lines only until the suite starts; CI
+ * uploads the file only through the scrub step (scrub-failure-notes.ts).
+ *
  * Only local backends are used. The run refuses when .env.local selects any
  * other deployment, because `convex dev` would rewrite that file. The backend
- * and the app stop with this process, also on SIGINT or SIGTERM; a signal
- * that comes during the build or the suite takes effect when that step ends.
+ * and the app stop with this process, also on SIGINT or SIGTERM, and the
+ * suite with them; a signal that comes during the build takes effect when
+ * the build ends.
  */
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -111,7 +118,11 @@ export function startUntil(
   args: string[],
   env: NodeJS.ProcessEnv,
   ready: RegExp,
-  label: string
+  label: string,
+  // Where its output goes: the job log, with its label, unless the caller
+  // says otherwise.
+  write: (text: string) => void = (text) =>
+    process.stdout.write(`[${label}] ${text}`)
 ): Promise<ChildProcess> {
   return new Promise((done, reject) => {
     // The end of the output, kept so a caller can tell why a start failed.
@@ -130,7 +141,7 @@ export function startUntil(
     }, READY_TIMEOUT_MS)
     const onData = (chunk: Buffer) => {
       const text = chunk.toString()
-      process.stdout.write(`[${label}] ${text}`)
+      write(text)
       tail = (tail + text).slice(-OUTPUT_TAIL_CHARS)
       if (ready.test(text)) {
         clearTimeout(timer)
@@ -374,22 +385,26 @@ async function createAccount(
  * AUTH_E2E_SECRETS_FILE (when set), for CI's copy of the failure notes
  * without them (scrub-failure-notes.ts). With AUTH_E2E_OUTPUT_DIR set,
  * Playwright writes its results there instead of test-results.
+ *
+ * The suite runs beside this process, not in its place: the backend's
+ * output is still read while it runs (AUTH_E2E_BACKEND_LOG). The suite
+ * stops when this process exits.
  */
-export function runSuite(
+export async function runSuite(
   playwrightArgs: string[],
   env: NodeJS.ProcessEnv,
   secrets: SuiteSecrets,
   options: {
     secretsFile?: string
     outputDir?: string
-    run?: typeof spawnSync
+    run?: typeof spawn
   } = {}
-): number {
+): Promise<number> {
   const secretsFile = options.secretsFile ?? process.env.AUTH_E2E_SECRETS_FILE
   const outputDir = options.outputDir ?? process.env.AUTH_E2E_OUTPUT_DIR
   if (secretsFile)
     writeFileSync(secretsFile, JSON.stringify(secrets), { mode: 0o600 })
-  const result = (options.run ?? spawnSync)(
+  const suite = (options.run ?? spawn)(
     process.execPath,
     [
       'x',
@@ -402,7 +417,18 @@ export function runSuite(
     ],
     { cwd: repoRoot, stdio: 'inherit', env }
   )
-  return result.status ?? 1
+  const stopSuite = () => {
+    suite.kill()
+  }
+  process.once('exit', stopSuite)
+  try {
+    return await new Promise<number>((done) => {
+      suite.once('error', () => done(1))
+      suite.once('exit', (code) => done(code ?? 1))
+    })
+  } finally {
+    process.off('exit', stopSuite)
+  }
 }
 
 async function main(): Promise<number> {
@@ -431,6 +457,16 @@ async function main(): Promise<number> {
   assertScriptConvexDeployAllowed('auth e2e backend', convexEnv)
   await ensurePinnedLocalBackend()
 
+  // Everything the backend prints goes to AUTH_E2E_BACKEND_LOG (when set);
+  // the job log shows it only until the suite starts.
+  const backendLog = process.env.AUTH_E2E_BACKEND_LOG
+  if (backendLog) writeFileSync(backendLog, '', { mode: 0o600 })
+  let suiteRunning = false
+  const writeBackend = (text: string) => {
+    if (backendLog) appendFileSync(backendLog, text)
+    if (!suiteRunning) process.stdout.write(`[convex] ${text}`)
+  }
+
   const children: ChildProcess[] = []
   try {
     children.push(
@@ -458,7 +494,8 @@ async function main(): Promise<number> {
           ],
           convexEnv,
           /Convex functions ready/,
-          'convex'
+          'convex',
+          writeBackend
         )
       )
     )
@@ -517,7 +554,8 @@ async function main(): Promise<number> {
       convexEnv
     )
 
-    return runSuite(
+    suiteRunning = true
+    return await runSuite(
       playwrightArgs,
       {
         ...process.env,

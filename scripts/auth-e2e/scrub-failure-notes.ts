@@ -4,7 +4,7 @@
  * it finds in them none of the run's password, its signing key and
  * JWT-shaped values:
  *
- *   bun scripts/auth-e2e/scrub-failure-notes.ts <output dir> <clean dir> <secrets file>
+ *   bun scripts/auth-e2e/scrub-failure-notes.ts <output dir> <clean dir> <secrets file> [<backend log>]
  *
  * A note holds the page snapshot, which lists the value of every input, a
  * password input too, and the error messages, which can quote a stored token.
@@ -47,6 +47,11 @@
  * - A trace that is not a regular file, does not open, or holds anything
  *   but folders and regular files is not copied. A trace that is not copied
  *   leaves its note's copy as it is: it never stops the step.
+ *
+ * Then the backend's log (run.ts writes it to AUTH_E2E_BACKEND_LOG), when
+ * one is named: its function logs and errors, the suite's time included.
+ * It gets the notes' removals and checks and is written as backend.log in
+ * the clean folder, or withheld. Only a regular file is read.
  */
 import { spawnSync } from 'child_process'
 import {
@@ -257,11 +262,32 @@ export function copyCleanTraces(
   return counts
 }
 
+/** Copies the backend's log, clean, to backend.log in the clean folder.
+ * Run after copyCleanNotes, which needs the clean folder new or empty. */
+export function copyCleanLog(
+  log: string,
+  cleanDir: string,
+  secrets: SuiteSecrets | null
+): 'copied' | 'withheld' | 'none' {
+  if (!existsSync(log) || !lstatSync(log).isFile()) return 'none'
+  if (!secrets) return 'withheld'
+  const copy = scrubText(readFileSync(log, 'utf8'), secrets)
+  if (!isClean(copy, secrets)) return 'withheld'
+  mkdirSync(cleanDir, { recursive: true })
+  const target = join(cleanDir, 'backend.log')
+  writeFileSync(target, copy, { flag: 'wx' })
+  if (!isClean(readFileSync(target, 'utf8'), secrets)) {
+    rmSync(target, { force: true })
+    throw new Error('The copied backend log changed after it was checked')
+  }
+  return 'copied'
+}
+
 if (import.meta.main) {
-  const [outputDir, cleanDir, secretsFile] = process.argv.slice(2)
+  const [outputDir, cleanDir, secretsFile, backendLog] = process.argv.slice(2)
   if (!outputDir || !cleanDir || !secretsFile) {
     console.error(
-      'usage: bun scripts/auth-e2e/scrub-failure-notes.ts <output dir> <clean dir> <secrets file>'
+      'usage: bun scripts/auth-e2e/scrub-failure-notes.ts <output dir> <clean dir> <secrets file> [<backend log>]'
     )
     process.exit(2)
   }
@@ -276,6 +302,10 @@ if (import.meta.main) {
     console.log(
       `Traces: ${traces.copied} copied clean, ${traces.withheld} withheld.`
     )
+    if (backendLog)
+      console.log(
+        `Backend log: ${copyCleanLog(backendLog, cleanDir, secrets)}.`
+      )
   } catch (error) {
     // The code alone: a message could quote a path or a value.
     const code = (error as NodeJS.ErrnoException).code ?? 'error'
