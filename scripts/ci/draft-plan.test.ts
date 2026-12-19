@@ -42,6 +42,13 @@ describe('which plan a run gets', () => {
     expect(modeFor({ ...pr({ draft: true }), event: 'push' }).kind).toBe('full')
   })
 
+  it('a run started by hand on a branch runs everything', () => {
+    expect(modeFor({ ...pr(), event: 'workflow_dispatch' })).toEqual({
+      kind: 'full',
+      reason: 'workflow_dispatch',
+    })
+  })
+
   it('a ready pull request plans from its changes', () => {
     expect(modeFor(pr())).toEqual({ kind: 'changes' })
   })
@@ -358,6 +365,25 @@ describe('ci.yml', () => {
       'EVENT_DRAFT: ${{ github.event.pull_request.draft == true }}'
     )
     expect(required).not.toMatch(/\bDRAFT: \$\{\{/)
+  })
+
+  it('starts by hand on a branch without standing in for a pull request', () => {
+    const on = ci.slice(ci.indexOf('\non:\n'), ci.indexOf('\nconcurrency:\n'))
+    expect(on).toMatch(/\n {2}workflow_dispatch:\n/)
+    // Grouped by branch, and only pull request runs cancel: a run by hand
+    // and the branch's pull request runs never stop each other.
+    expect(ci).toContain(
+      'group: ci-${{ github.event.pull_request.number || github.ref }}'
+    )
+    expect(ci).toContain(
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+    )
+    // Branch protection requires the check named Required; a run by hand
+    // reports under another name on the same commit.
+    const required = ci.slice(ci.indexOf('  required:'))
+    expect(required).toMatch(
+      /^ {2}required:\n {4}name: \$\{\{ github\.event_name == 'workflow_dispatch' && 'Required \(branch run\)' \|\| 'Required' \}\}\n/
+    )
   })
 })
 
