@@ -1411,12 +1411,15 @@ describe('12. turning held tips off releases every live hold', () => {
     vi.stubEnv('FIRST_TIP_HOLD_ENABLED', 'false')
     await gift.land(t, n)
     // State says so at once, before any check has run.
+    vi.advanceTimersByTime(100)
     expect(await holdState(t, n, requestId)).toEqual({
       holdId: h.holdId,
       status: 'failed',
       ready: false,
       failure: 'HOLD_OFF',
       expiresAt: h.expiresAt,
+      lifeMs: HOLD_LIFE_MS - 100,
+      expiredMs: 0,
     })
     expect(await pagePrepare(t, n, 'today-page')).toMatchObject({
       seq: 1,
@@ -1610,6 +1613,34 @@ describe('13. a hold is for the first tip only', () => {
 })
 
 describe('14. what the server says, and when acceptance waits', () => {
+  it('measures time from expiry even when a hold fails early', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    const { requestId } = await holdRow(t, h.holdId)
+    expect(await t.query(api.firstTips.state, { requestId })).toBeNull()
+    const other = t.withIdentity({ subject: 'another-reader|session' })
+    expect(await other.query(api.firstTips.state, { requestId })).toBeNull()
+    vi.setSystemTime(h.expiresAt - 480_000)
+    expect(await holdState(t, n, requestId)).toMatchObject({
+      status: 'held',
+      lifeMs: 480_000,
+      expiredMs: 0,
+    })
+    await asReader(t, n).mutation(api.firstTips.release, { holdId: h.holdId })
+    expect(await holdState(t, n, requestId)).toMatchObject({
+      status: 'failed',
+      lifeMs: 480_000,
+      expiredMs: 0,
+    })
+    vi.setSystemTime(h.expiresAt + 25 * 60_000)
+    expect(await holdState(t, n, requestId)).toMatchObject({
+      status: 'failed',
+      lifeMs: 0,
+      expiredMs: 25 * 60_000,
+    })
+  })
+
   it('past its life a hold reads as failed once its end-of-life run is done', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
@@ -1627,6 +1658,8 @@ describe('14. what the server says, and when acceptance waits', () => {
       ready: false,
       failure: 'HOLD_EXPIRED',
       expiresAt: h.expiresAt,
+      lifeMs: 0,
+      expiredMs: Date.now() - h.expiresAt,
     })
   })
 

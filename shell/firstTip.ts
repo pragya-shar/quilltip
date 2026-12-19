@@ -586,8 +586,7 @@ export const HELD_READ_MS = 3_000
 export const HELD_END_MARGIN_MS = 5_000
 /** One read of the hold gets this long. */
 const HELD_READ_LIMIT_MS = 10_000
-/** A hold's whole life: a reloaded page never waits on one longer, whatever
- * its clock said when the record was made. */
+/** Upper bound on remaining life, both at reload and at the first timed answer. */
 export const HELD_LIFE_LIMIT_MS = 10 * 60_000
 /** Still held past its life on this page's count: the server fails a hold
  * at its own end, within one check's step. Read on this long for that
@@ -616,9 +615,8 @@ function tokenReader(token: string): string | null {
  * signs it any more, so only that release's answer counts. */
 async function readHold(
   requestId: string,
-  user: string,
-  loadedAt: number
-): Promise<'held' | 'accepted' | 'failed' | 'stale' | undefined> {
+  user: string
+): Promise<{ lifeMs: unknown } | 'accepted' | 'failed' | 'stale' | undefined> {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL
   const token = sessionToken()
   if (!url || !token || tokenReader(token) !== user) return undefined
@@ -629,16 +627,21 @@ async function readHold(
   try {
     const found = (await call('query', api.firstTips.state, {
       requestId,
-    })) as { holdId?: unknown; status?: unknown; expiresAt?: unknown } | null
+    })) as {
+      holdId?: unknown
+      status?: unknown
+      lifeMs?: unknown
+      expiredMs?: unknown
+    } | null
     // No hold for this press here: nothing was held, so nothing was sent.
     if (found === null) return 'failed'
-    if (found.status === 'held' || found.status === 'accepted')
-      return found.status
+    if (found.status === 'held') return { lifeMs: found.lifeMs }
+    if (found.status === 'accepted') return 'accepted'
     // Only a confirmed failure can be too old to announce. Allow another
     // hold's lifetime after expiry for a reader returning to the page.
     if (found.status === 'failed')
-      return typeof found.expiresAt === 'number' &&
-        loadedAt - found.expiresAt > HELD_LIFE_LIMIT_MS
+      return typeof found.expiredMs === 'number' &&
+        found.expiredMs > HELD_LIFE_LIMIT_MS
         ? 'stale'
         : 'failed'
     if (found.status !== 'unsigned' || typeof found.holdId !== 'string')
@@ -666,9 +669,8 @@ async function readHold(
  * - no answer: the bar says it is checking, with no press, until the
  *   server answers or the hold's life has passed on this page's count;
  *   then nothing is said either way.
- * The hold's life is counted from the load on a clock the device's time
- * does not move (a clock set forward or back during the wait changes
- * nothing). Past that count, a hold the server still reads held is read
+ * Count down on a monotonic clock, first from the saved estimate and then
+ * from the server's first timed answer. Past that count, a live hold is read
  * on for HELD_PAST_READ_MS, then the reader is asked to check their tips.
  * Ends at once, saying nothing more, when the record goes or another reader
  * is signed in here.
@@ -705,19 +707,21 @@ async function restoreHeld(
   const stop = () => {
     if (own()) set(IDLE)
   }
-  // The life left as the record has it, counted from here on a clock the
-  // device's time does not move, and never more than a hold's life.
+  // A clock change can put the press in the future or the end in the
+  // past. In either case allow a full hold for the server to answer.
   const loadedAt = Date.now()
-  const lifeEnd =
-    sinceLoad() +
-    Math.min(HELD_LIFE_LIMIT_MS, Math.max(0, held.until - loadedAt)) +
-    HELD_END_MARGIN_MS
-  const readEnd = lifeEnd + HELD_PAST_READ_MS
+  const left = held.until - loadedAt
+  const fallback =
+    left <= 0 || loadedAt < started.at
+      ? HELD_LIFE_LIMIT_MS
+      : Math.min(HELD_LIFE_LIMIT_MS, left)
+  let lifeEnd = sinceLoad() + fallback + HELD_END_MARGIN_MS
+  let readEnd = lifeEnd + HELD_PAST_READ_MS
+  let anchored = false
   show('Checking', 'Your first tip')
   for (;;) {
-    const answer = await readHold(held.requestId, user, loadedAt)
+    const answer = await readHold(held.requestId, user)
     if (!stillOurs()) return stop()
-    const past = sinceLoad() > lifeEnd
     if (answer === 'accepted') {
       set(IDLE)
       endGiftWait()
@@ -731,27 +735,34 @@ async function restoreHeld(
       return
     }
     if (answer === 'failed') return sayNotSent(started, user)
-    if (
-      answer === 'stale' ||
-      (answer === undefined && past) ||
-      (answer === 'held' && sinceLoad() > readEnd)
-    ) {
+    // Only a held answer carries remaining life. A repeated answer must
+    // never move the deadline again.
+    const watching = typeof answer === 'object'
+    const lifeMs = watching ? answer.lifeMs : undefined
+    if (!anchored && typeof lifeMs === 'number' && Number.isFinite(lifeMs)) {
+      anchored = true
+      lifeEnd =
+        sinceLoad() +
+        Math.min(HELD_LIFE_LIMIT_MS, Math.max(0, lifeMs)) +
+        HELD_END_MARGIN_MS
+      readEnd = lifeEnd + HELD_PAST_READ_MS
+    }
+    const until = watching ? readEnd : lifeEnd
+    if (answer === 'stale' || sinceLoad() >= until) {
       set(IDLE)
       forgetStarted(started.id)
-      if (answer === 'held')
+      if (watching)
         showToast({
           title:
             'We could not confirm your first tip. Check your tips before you send another.',
         })
       return
     }
-    if (answer === 'held')
-      show(undefined, 'Your first tip is still on its way.')
-    const until = answer === 'held' ? readEnd : lifeEnd
+    if (watching) show(undefined, 'Your first tip is still on its way.')
     await new Promise((resolve) =>
       setTimeout(
         resolve,
-        Math.max(0, Math.min(HELD_READ_MS, until + 1 - sinceLoad()))
+        Math.max(0, Math.min(HELD_READ_MS, until - sinceLoad()))
       )
     )
     if (!stillOurs()) return stop()

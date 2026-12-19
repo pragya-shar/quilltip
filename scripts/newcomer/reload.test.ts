@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { writeToken } from '../payments/sessionToken'
+import { deploymentKey, writeToken } from '../payments/sessionToken'
 
 /**
  * A first tip opening when the page is reloaded: the new page knows it (a
@@ -578,7 +578,7 @@ describe(
 
     /** The press, its account, its grant's send and its signed hold; then
      * the page goes away. */
-    async function pressedAndHeld(user = 'reader-1') {
+    async function pressedAndHeld(user = 'reader-1', lifeMs = LIFE) {
       const before = await page()
       before.firstTipWriter.set({ ...opening(), about: ABOUT })
       await signIn(before, user)
@@ -586,7 +586,7 @@ describe(
       before.firstTipWriter.grantAsked('run-1')
       before.firstTipWriter.heldTip('run-1', {
         requestId: 'req-1',
-        endsAt: Date.now() + LIFE,
+        endsAt: Date.now() + lifeMs,
       })
     }
 
@@ -825,8 +825,168 @@ describe(
       }
     )
 
+    it.each([-1, 10, 30])(
+      'a %i minute clock change invalidating the saved times allows one full hold without server timing',
+      async (minutes) => {
+        await pressedAndHeld('reader-1', minutes < 0 ? 30_000 : LIFE)
+        vi.setSystemTime(Date.now() + minutes * 60_000)
+        server({ 'firstTips:state': [{ status: 'held' }] })
+        const r = await reloaded()
+        await r.step(LIFE + 64_999)
+        expect(r.after.firstTip.get().phase).toBe('opening')
+        await r.step(1)
+        expect(r.said.at(-1)).toBe('idle')
+        expect(record()).toBeNull()
+      }
+    )
+
+    it.each([11, 15, 30])(
+      'a %i minute jump before reload still gets the receipt two minutes later',
+      async (minutes) => {
+        await pressedAndHeld()
+        vi.setSystemTime(Date.now() + minutes * 60_000)
+        const calls = server({
+          'firstTips:state': [{ status: 'held', lifeMs: 480_000 }],
+        })
+        const r = await reloaded()
+        await r.step(119_999)
+        expect(calls).toHaveLength(40)
+        expect(r.after.firstTip.get().phase).toBe('opening')
+        expect(record()).not.toBeNull()
+        expect(r.toasts()).toEqual([])
+        server({ 'firstTips:state': [{ status: 'accepted' }] })
+        await r.step(1)
+        expect(r.said.at(-1)).toBe('idle')
+        expect(r.toasts()).toEqual(['Sent $1 to Deniz Kaya.'])
+        expect(record()).toBeNull()
+      }
+    )
+
+    it.each([
+      { lifeMs: -1_000, deadline: 65_000 },
+      { lifeMs: 2 * LIFE, deadline: LIFE + 65_000 },
+    ])('bounds a reported life of $lifeMs ms', async ({ lifeMs, deadline }) => {
+      await pressedAndHeld()
+      server({ 'firstTips:state': [{ status: 'held', lifeMs }] })
+      const r = await reloaded()
+      await r.step(deadline - 1)
+      expect(r.after.firstTip.get().phase).toBe('opening')
+      await r.step(1)
+      expect(r.said.at(-1)).toBe('idle')
+      expect(r.toasts()).toHaveLength(1)
+    })
+
+    it('uses the first remaining life once and keeps polling every three seconds across its end', async () => {
+      await pressedAndHeld()
+      vi.setSystemTime(Date.now() + 30 * 60_000)
+      const calls = server({
+        'firstTips:state': [{ status: 'held', lifeMs: 480_000 }],
+      })
+      const r = await reloaded()
+      await r.step(485_999)
+      expect(calls).toHaveLength(162)
+      await r.step(1)
+      expect(calls).toHaveLength(163)
+      await r.step(58_999)
+      expect(r.after.firstTip.get().phase).toBe('opening')
+      expect(r.toasts()).toEqual([])
+      await r.step(1)
+      expect(r.said.at(-1)).toBe('idle')
+      expect(record()).toBeNull()
+      expect(r.toasts()).toEqual([
+        'We could not confirm your first tip. Check your tips before you send another.',
+      ])
+      const reads = calls.length
+      await r.step(3_000)
+      expect(calls).toHaveLength(reads)
+    })
+
+    it('waits for a fresh session token after a forward jump without sending the expired one', async () => {
+      await pressedAndHeld()
+      const sub = 'reader-1|s1'
+      const exp = Date.now() / 1000 + 18 * 60
+      const payload = btoa(JSON.stringify({ sub, exp }))
+      localStorage.setItem(deploymentKey(), `x.${payload}.y`)
+      vi.setSystemTime(Date.now() + 30 * 60_000)
+      const calls = server({ 'firstTips:state': [{ status: 'accepted' }] })
+      vi.resetModules()
+      const { firstTip } = await import('@/shell/firstTip')
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(calls).toEqual([])
+      expect(firstTip.get()).toMatchObject({
+        phase: 'opening',
+        words: 'Checking',
+      })
+      expect(record()).not.toBeNull()
+      // Simulate the provider storing a replacement for the same reader.
+      writeToken(sub)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(calls).toEqual(['firstTips:state'])
+      expect(firstTip.get().phase).toBe('idle')
+      expect(record()).toBeNull()
+    })
+
+    it('waits through missing answers after a clock jump and counts from the first usable life', async () => {
+      await pressedAndHeld()
+      vi.setSystemTime(Date.now() + 30 * 60_000)
+      server({ 'firstTips:state': [NO_ANSWER] })
+      const r = await reloaded()
+      await r.step(90_000)
+      expect(r.said.at(-1)).toBe('Checking: Your first tip')
+      server({
+        'firstTips:state': [
+          { status: 'held' },
+          { status: 'held', lifeMs: NaN },
+          { status: 'held', lifeMs: 1_000 },
+        ],
+      })
+      // First usable life at 99 s, plus 1 s of life and 65 s of margin and reads.
+      await r.step(74_999)
+      expect(r.after.firstTip.get().phase).toBe('opening')
+      await r.step(1)
+      expect(r.said.at(-1)).toBe('idle')
+      expect(r.toasts()).toHaveLength(1)
+    })
+
+    it.each([
+      { offset: 30, steady: false, failure: 'HOLD_RELEASED' },
+      { offset: 30, steady: true, failure: 'HOLD_RELEASED' },
+      { offset: 30, steady: false, failure: 'HOLD_OFF' },
+    ])(
+      'a fresh $failure with a device $offset minutes ahead (steady: $steady) is announced',
+      async ({ offset, steady, failure }) => {
+        const now = Date.now()
+        if (steady) vi.setSystemTime(now + offset * 60_000)
+        await pressedAndHeld()
+        vi.setSystemTime(now + (offset + 1) * 60_000)
+        server({
+          'firstTips:state': [
+            { status: 'failed', failure, expiresAt: now + LIFE, expiredMs: 0 },
+          ],
+        })
+        const r = await reloaded()
+        expect(r.said).toEqual(['not sent'])
+        expect(r.toasts()).toEqual([])
+      }
+    )
+
+    it('silently drops a failure 25 minutes past expiry on a device 30 minutes behind', async () => {
+      await pressedAndHeld()
+      const expiresAt = Date.now() + LIFE
+      const expiredMs = 25 * 60_000
+      vi.setSystemTime(expiresAt + expiredMs - 30 * 60_000)
+      server({
+        'firstTips:state': [{ status: 'failed', expiresAt, expiredMs }],
+      })
+      const r = await reloaded()
+      expect(r.said).toEqual(['idle'])
+      expect(r.toasts()).toEqual([])
+      expect(record()).toBeNull()
+    })
+
     it.each([
       { minutes: 1, end: 'not sent' },
+      { minutes: 10, end: 'not sent' },
       { minutes: 2 * 24 * 60, end: 'idle' },
     ])(
       'a failed hold that expired $minutes minutes before reload: $end',
@@ -835,7 +995,9 @@ describe(
         const expiresAt = Date.now() + LIFE
         vi.setSystemTime(expiresAt + minutes * 60_000)
         const calls = server({
-          'firstTips:state': [{ holdId: 'h1', status: 'failed', expiresAt }],
+          'firstTips:state': [
+            { status: 'failed', expiresAt, expiredMs: minutes * 60_000 },
+          ],
         })
         const r = await reloaded()
         expect(calls).toEqual(['firstTips:state'])

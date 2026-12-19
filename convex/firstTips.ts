@@ -548,9 +548,9 @@ export const release = mutation({
  * The caller's hold for a press: its state, and whether its gift is
  * reserved or sent (`ready`). Null when there is none. While the switch is
  * off no hold is live: an unsigned or held one reads as failed
- * (`HOLD_OFF`). A read has no clock, so the page treats a hold as ended
- * once its own clock passes `expiresAt`; the run at the end of the hold's
- * life (`check`) fails the row itself.
+ * (`HOLD_OFF`). Remaining life and time past expiry are measured against
+ * the same server clock at read time, even while off. Expiry alone does
+ * not change the row's status here; `check` fails it at the end of its life.
  */
 export const state = query({
   args: { requestId: v.string() },
@@ -562,6 +562,12 @@ export const state = query({
       .withIndex('by_request', (q) => q.eq('requestId', args.requestId))
       .first()
     if (!row || row.userId !== userId) return null
+    const now = Date.now()
+    const timing = {
+      expiresAt: row.expiresAt,
+      lifeMs: Math.max(0, row.expiresAt - now),
+      expiredMs: Math.max(0, now - row.expiresAt),
+    }
     if (
       !firstTipHoldsEnabled() &&
       (row.status === 'unsigned' || row.status === 'held')
@@ -571,7 +577,7 @@ export const state = query({
         status: 'failed' as const,
         ready: false,
         failure: 'HOLD_OFF',
-        expiresAt: row.expiresAt,
+        ...timing,
       }
     }
     return {
@@ -579,7 +585,7 @@ export const state = query({
       status: row.status,
       ready: row.status === 'held' && (await giftFor(ctx, row)) !== null,
       failure: row.failure ?? null,
-      expiresAt: row.expiresAt,
+      ...timing,
     }
   },
 })
