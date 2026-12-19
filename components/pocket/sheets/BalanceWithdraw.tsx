@@ -24,6 +24,10 @@ export default function BalanceWithdrawSheet({
       </p>
     )
   if (loaded.status === 'loading')
-    return <p className="qt-add__body qt-add__status">Checking your balance.</p>
+    return (
+      <p className="qt-add__body qt-add__status" role="status">
+        Checking your balance.
+      </p>
+    )
   return <BalanceWithdrawFlow services={loaded.services} close={close} />
 }

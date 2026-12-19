@@ -38,7 +38,10 @@
  * through and nothing else; `move(stroops, reader)` changes the
  * balance by something that is not this sheet's request (a tip or another
  * deposit, or another reader signing in here); `cancelWithdrawal()` is a
- * deposit from elsewhere that cancels a withdrawal under way.
+ * deposit from elsewhere that cancels a withdrawal under way;
+ * `pollUnanswered` makes the next confirmation fail to arrive (the network
+ * could not be reached), and `withdrawnElsewhere()` applies a withdrawal
+ * sent before a reload, as the index would.
  */
 import type { DeviceKind } from '../../../lib/addMoney/plan'
 import {
@@ -125,6 +128,8 @@ declare global {
       tipBalance: (cents: number | null) => void
       move: (stroops: number, reader?: 'same' | 'other') => void
       cancelWithdrawal: () => void
+      pollUnanswered: boolean
+      withdrawnElsewhere: () => void
     }
   }
 }
@@ -213,8 +218,8 @@ let reading: Reading = {
   device,
   deviceKeyId: device === 'ready' ? 0 : null,
   ledger,
-  // A withdrawal's unlock, as the server indexed it, and the practice
-  // money it leaves (only while closing, as the live reading).
+  // A withdrawal's unlock, as the server indexed it (only while closing,
+  // as the live reading), and the practice money in any balance.
   ...(params.has('closing') && {
     withdrawUnlockLedger:
       params.get('unlock') === 'none'
@@ -222,8 +227,8 @@ let reading: Reading = {
         : params.get('unlock') === 'later'
           ? ledger.sequence + 2 * DAY
           : ledger.sequence - 10,
-    gift,
   }),
+  ...((params.has('closing') || BigInt(balance) > BigInt(0)) && { gift }),
   passkeyTipAvailable: params.has('passkey'),
   // `device=storage-unavailable&cause=no-lock`: a browser without Web Locks.
   ...(device === 'storage-unavailable'
@@ -254,6 +259,19 @@ function useReceipt(txHash: string | null): DepositReceipt | null | undefined {
   if (!txHash) return undefined
   const receipt = receipts.get(txHash) ?? null
   return receipt && receipt.address === r.address ? receipt : null
+}
+/** A paid withdrawal as the index applies it: the balance less the
+ * unspent practice money, which stays in an open balance (none left: no
+ * balance), as convex/lib/chain/tabEventHandlers.ts `withdrawn` does. */
+function applyWithdraw() {
+  const left = BigInt(reading.gift ?? '0')
+  set({
+    confirmed: left.toString(),
+    available: left.toString(),
+    status: left > BigInt(0) ? 'open' : 'none',
+    withdrawUnlockLedger: undefined,
+    gift: left > BigInt(0) ? left.toString() : undefined,
+  })
 }
 /** Confirmed requests the index has not applied yet (`withhold`). */
 const withheld: Array<() => void> = []
@@ -315,8 +333,11 @@ window.__chain = {
       confirmed: (BigInt(reading.confirmed) + by).toString(),
       available: (BigInt(reading.available) + by).toString(),
       withdrawUnlockLedger: undefined,
-      gift: undefined,
     })
+  },
+  pollUnanswered: false,
+  withdrawnElsewhere() {
+    applyWithdraw()
   },
   move(stroops, reader = 'same') {
     const by = BigInt(stroops)
@@ -461,7 +482,8 @@ export const emulatedServices: AddMoneyServices = {
         clock: ledger,
         fee: { stroops: '187654', paidBy: 'wallet' },
         maxTime: Math.floor(now() / 1000) + 300,
-        payload: { kind: 'tx', xdr: 'withdraw', hash: 'hash-withdraw' },
+        // The hash it is sent under, as live (the signed copy matches it).
+        payload: { kind: 'tx', xdr: 'withdraw', hash: 'tx-withdraw' },
       } satisfies PreparedRequest
     }
     const key =
@@ -559,18 +581,6 @@ export const emulatedServices: AddMoneyServices = {
         failNextPoll = true
         return hash
       }
-      // Paid less the unspent practice money, which stays in an open
-      // balance (none left: no balance).
-      const applyWithdraw = () => {
-        const left = BigInt(reading.gift ?? '0')
-        set({
-          confirmed: left.toString(),
-          available: left.toString(),
-          status: left > BigInt(0) ? 'open' : 'none',
-          withdrawUnlockLedger: undefined,
-          gift: undefined,
-        })
-      }
       setTimeout(
         () =>
           window.__chain.withhold
@@ -656,6 +666,10 @@ export const emulatedServices: AddMoneyServices = {
     await pause(params.has('slow') ? 26_000 : 500)
     if (window.__chain.holdPoll)
       await new Promise<void>((done) => heldPolls.push(done))
+    if (window.__chain.pollUnanswered) {
+      window.__chain.pollUnanswered = false
+      throw new Error('the network could not be reached')
+    }
     if (failNextPoll) {
       failNextPoll = false
       return 'FAILED'

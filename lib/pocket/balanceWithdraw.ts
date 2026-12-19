@@ -21,11 +21,18 @@ export type BalanceWithdrawState =
   /** No wallet is linked to the account on this network. */
   | { kind: 'no-wallet' }
   /**
-   * Nothing is being withdrawn. `open`: a deposit cancelled the
-   * withdrawal, so the balance tips again. `none`: no balance, or it was
-   * withdrawn already.
+   * Nothing is being withdrawn. `none`: no balance, or it was withdrawn
+   * already. `open`, told apart by the server's own figures (`left`):
+   * `own-money`, a deposit cancelled the withdrawal; `practice-only`, it
+   * was withdrawn and only practice money stays, or nothing of the
+   * reader's own is left in it; `unknown`, an answer without the gift.
    */
-  | { kind: 'not-closing'; status: 'open' | 'none' }
+  | { kind: 'not-closing'; status: 'none' }
+  | {
+      kind: 'not-closing'
+      status: 'open'
+      left: 'own-money' | 'practice-only' | 'unknown'
+    }
   /** Closing, and the unlock ledger is not reached yet. */
   | { kind: 'locked'; unlock: WithdrawUnlock }
   /**
@@ -60,8 +67,9 @@ export function balanceWithdrawState(
   if (reading === undefined) return { kind: 'loading' }
   if (!reading.userId) return { kind: 'signed-out' }
   if (!reading.address) return { kind: 'no-wallet' }
-  if (reading.status !== 'closing')
-    return { kind: 'not-closing', status: reading.status }
+  if (reading.status === 'none') return { kind: 'not-closing', status: 'none' }
+  if (reading.status === 'open')
+    return { kind: 'not-closing', status: 'open', left: openLeft(reading) }
   const unlock = withdrawUnlock({
     unlockLedger: reading.withdrawUnlockLedger ?? null,
     clock: reading.ledger,
@@ -69,6 +77,24 @@ export function balanceWithdrawState(
   })
   if (!unlock.ready) return { kind: 'locked', unlock }
   return { kind: 'ready', ...withdrawAmount(reading) }
+}
+
+/**
+ * What an open balance holds once no withdrawal is waiting, from the
+ * server's balance session (`tokens[0].confirmed` and `tokens[0].gift`).
+ * A paid withdrawal leaves exactly the unspent practice money: the indexer
+ * sets the balance to the gift (convex/lib/chain/tabEventHandlers.ts,
+ * `withdrawn`). A deposit that cancels one adds money of the reader's own
+ * on top of it. So money of the reader's own means a deposit, never a
+ * paid withdrawal.
+ */
+function openLeft(
+  reading: Pick<Reading, 'confirmed' | 'gift'>
+): 'own-money' | 'practice-only' | 'unknown' {
+  if (reading.gift === undefined) return 'unknown'
+  return BigInt(reading.confirmed) > BigInt(reading.gift)
+    ? 'own-money'
+    : 'practice-only'
 }
 
 /** The server's prepare says the unlock ledger is not reached yet. */
@@ -137,42 +163,99 @@ export function withdrawFailureView(
   }
 }
 
-/** The withdrawal this page sent and has not seen settled, per reader. */
+/** The withdrawal this browser tab sent and has not seen settled. */
 export type SentWithdrawal = {
+  /** The reader's wallet address. */
   address: string
+  /** The transaction hash, known from the prepared request before it is
+   * sent (the wallet's signed copy must match it). */
   hash: string
   /** Unix seconds: the request's time bound. */
   maxTime: number
-  /** Stroops it pays. */
-  amount: string
 }
 
-/**
- * Kept for this page only: reopening the sheet while a withdrawal is on
- * its way follows that one and never asks the wallet again. Another tab
- * or a reload that signs a second one is refused by the contract (no
- * withdrawal is pending once the first lands), and the sheet then reads
- * the balance.
- */
-let sent: SentWithdrawal | null = null
+export type NoteStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
-export function noteSentWithdrawal(note: SentWithdrawal): void {
-  sent = note
+/**
+ * One note per browser tab, in session storage, as the Tab page keeps its
+ * operation in flight (lib/tab-ui/device-memory.ts): a reload or a
+ * reopened sheet follows the withdrawal on its way and never asks the
+ * wallet again. It holds the address, the hash and the time bound: no key
+ * and nothing that confirms a payment (the network and the balance read
+ * back decide that). It is cleared when the withdrawal ends: confirmed,
+ * refused, or past its time bound. Another tab has its own session: a
+ * second request there is refused by the contract once the first lands.
+ */
+export const SENT_WITHDRAWAL_KEY = 'quilltip-balance-withdraw-sent'
+
+/** Kept here too, for a browser whose storage is blocked. */
+let inPage: SentWithdrawal | null = null
+
+function sessionNotes(): NoteStorage | null {
+  try {
+    return globalThis.sessionStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+function stored(storage: NoteStorage | null): SentWithdrawal | null {
+  if (!storage) return null
+  try {
+    const raw = storage.getItem(SENT_WITHDRAWAL_KEY)
+    const value = raw ? (JSON.parse(raw) as Partial<SentWithdrawal>) : null
+    return value &&
+      typeof value.address === 'string' &&
+      typeof value.hash === 'string' &&
+      typeof value.maxTime === 'number'
+      ? { address: value.address, hash: value.hash, maxTime: value.maxTime }
+      : null
+  } catch {
+    return null
+  }
+}
+
+function store(storage: NoteStorage | null, note: SentWithdrawal | null) {
+  inPage = note
+  if (!storage) return
+  try {
+    if (note) storage.setItem(SENT_WITHDRAWAL_KEY, JSON.stringify(note))
+    else storage.removeItem(SENT_WITHDRAWAL_KEY)
+  } catch {
+    // Quota or a blocked store: the note in this page still holds.
+  }
+}
+
+export function noteSentWithdrawal(
+  note: SentWithdrawal,
+  storage: NoteStorage | null = sessionNotes()
+): void {
+  store(storage, {
+    address: note.address,
+    hash: note.hash,
+    maxTime: note.maxTime,
+  })
 }
 
 /** The note for `address`, while its time bound (and a minute) lasts. */
 export function sentWithdrawal(
   address: string | null,
-  now: number
+  now: number,
+  storage: NoteStorage | null = sessionNotes()
 ): SentWithdrawal | null {
-  if (!sent || !address || sent.address !== address) return null
-  if (now > sent.maxTime * 1000 + 60_000) {
-    sent = null
+  const note = stored(storage) ?? inPage
+  if (!note || !address || note.address !== address) return null
+  if (now > note.maxTime * 1000 + 60_000) {
+    store(storage, null)
     return null
   }
-  return sent
+  return note
 }
 
-export function clearSentWithdrawal(hash: string): void {
-  if (sent?.hash === hash) sent = null
+export function clearSentWithdrawal(
+  hash: string,
+  storage: NoteStorage | null = sessionNotes()
+): void {
+  const note = stored(storage) ?? inPage
+  if (note?.hash === hash) store(storage, null)
 }

@@ -73,8 +73,8 @@ export type Reading = {
   /** Only while `closing`: the ledger at which the withdrawal unlocks, as
    * the server indexed it; null when the index has none. */
   withdrawUnlockLedger?: number | null
-  /** Only while `closing`: the unspent practice money in `confirmed`, in
-   * stroops. `Tab.withdraw` pays `confirmed` less this; it stays. */
+  /** While there is a balance: the unspent practice money in `confirmed`,
+   * in stroops. `Tab.withdraw` pays `confirmed` less this; it stays. */
   gift?: string
   /** A first tip with a passkey (no wallet) can go through now: the one
    * public answer the newcomer sheet reads too. */

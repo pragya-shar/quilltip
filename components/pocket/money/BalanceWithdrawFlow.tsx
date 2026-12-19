@@ -66,15 +66,17 @@ type Step =
   | { at: 'elsewhere' }
   | {
       at: 'sending'
-      /** Stroops it pays, as reviewed. */
-      amount: string
+      /** Stroops it pays, as reviewed; null when followed after a reload. */
+      amount: string | null
       hash: string | null
       /** The network's own answer for this request; Withdrawn also waits
        * for the balance read back to show it. */
       polled: 'SUCCESS' | null
       slow: boolean
     }
-  | { at: 'done'; amount: string }
+  /** Confirmed and read back. No figure: a tip settled meanwhile can
+   * change what was paid, and the network's answer does not say it. */
+  | { at: 'done' }
   | { at: 'problem'; view: FailureView }
 
 /** Steps that wait on the reader, where the balance read decides first. */
@@ -116,9 +118,12 @@ export function BalanceWithdrawFlow({
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
   const gate = balanceWithdrawState(reading, services.now())
   const address = reading?.address ?? null
+  // A withdrawal this tab sent and has not seen end (session storage).
+  const pending = sentWithdrawal(address, services.now())
   // The balance read decides while nothing is sent: a deposit that
   // cancels the withdrawal, or an unlock not reached, ends the review.
-  const blocked = BEFORE_SEND.has(step.at) && gate.kind !== 'ready'
+  // Not while a sent one is followed: its own answer decides.
+  const blocked = BEFORE_SEND.has(step.at) && gate.kind !== 'ready' && !pending
   const shown = blocked ? `gate-${gate.kind}` : step.at
 
   useStepFocus(shown, message)
@@ -197,15 +202,16 @@ export function BalanceWithdrawFlow({
     [services, fail]
   )
 
-  // Checking: a withdrawal this page sent is followed, never sent again;
-  // otherwise the request is built and its fee read before the review.
+  // Checking: a withdrawal this tab sent is followed, never sent again,
+  // whatever the balance read says meanwhile; otherwise, once ready, the
+  // request is built and its fee read before the review.
   useEffect(() => {
-    if (step.at !== 'checking' || gate.kind !== 'ready') return
+    if (step.at !== 'checking') return
     const earlier = sentWithdrawal(address, services.now())
     if (earlier) {
       setStep({
         at: 'sending',
-        amount: earlier.amount,
+        amount: null,
         hash: earlier.hash,
         polled: null,
         slow: false,
@@ -213,7 +219,7 @@ export function BalanceWithdrawFlow({
       follow(earlier.hash, earlier.maxTime)
       return
     }
-    prepare()
+    if (gate.kind === 'ready') prepare()
   }, [step.at, gate.kind, address, services, prepare, follow])
 
   const sign = useCallback(
@@ -233,13 +239,28 @@ export function BalanceWithdrawFlow({
             polled: null,
             slow: false,
           })
-          const hash = await services.submit(signed, prepared)
-          noteSentWithdrawal({
-            address,
-            hash,
-            maxTime: prepared.maxTime,
-            amount,
-          })
+          // Noted before it is sent, so a reload while it is sent follows
+          // it: the hash is the prepared one (the wallet's copy matched it).
+          const noted =
+            prepared.payload.kind === 'tx' ? prepared.payload.hash : null
+          if (noted)
+            noteSentWithdrawal({
+              address,
+              hash: noted,
+              maxTime: prepared.maxTime,
+            })
+          let hash: string
+          try {
+            hash = await services.submit(signed, prepared)
+          } catch (error) {
+            // Refused before the network took it: nothing to follow.
+            if (noted) clearSentWithdrawal(noted)
+            throw error
+          }
+          if (hash !== noted) {
+            if (noted) clearSentWithdrawal(noted)
+            noteSentWithdrawal({ address, hash, maxTime: prepared.maxTime })
+          }
           setStep((s) => (s.at === 'sending' ? { ...s, hash } : s))
           follow(hash, prepared.maxTime)
         })
@@ -268,7 +289,7 @@ export function BalanceWithdrawFlow({
     if (step.at !== 'sending' || step.polled !== 'SUCCESS' || !reading) return
     if (reading.status === 'closing') return
     if (step.hash) clearSentWithdrawal(step.hash)
-    setStep({ at: 'done', amount: step.amount })
+    setStep({ at: 'done' })
   }, [step, reading])
 
   const slow = step.at === 'sending' && step.slow
@@ -425,9 +446,13 @@ export function BalanceWithdrawFlow({
     body = (
       <>
         <p className="qt-add__body" role="status">
-          {gate.status === 'open'
-            ? 'No withdrawal is waiting. Money was added to your balance, which cancelled it, so you can tip with your balance again.'
-            : 'No withdrawal is waiting on your balance. If you withdrew it, the money is in your wallet.'}
+          {gate.status === 'none'
+            ? 'No withdrawal is waiting on your balance. If you withdrew it, the money is in your wallet.'
+            : gate.left === 'own-money'
+              ? 'No withdrawal is waiting. Money was added to your balance, which cancelled it, so you can tip with your balance again.'
+              : gate.left === 'practice-only'
+                ? 'No withdrawal is waiting on your balance. If you withdrew it, the money is in your wallet. The practice money left in your balance stays there and can still be tipped.'
+                : 'No withdrawal is waiting on your balance. If you withdrew it, the money is in your wallet. Adding money cancels a withdrawal.'}
         </p>
         {closeButton()}
       </>
@@ -591,7 +616,7 @@ export function BalanceWithdrawFlow({
             ? ` Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.`
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. If it went through, your balance shows it.'
-              : ` Withdrawing ${tokens(step.amount)}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
+              : ` Withdrawing ${step.amount ? tokens(step.amount) : 'your balance'}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close
@@ -602,12 +627,18 @@ export function BalanceWithdrawFlow({
     body = (
       <div className="qt-add__step">
         <p className="qt-add__done" role="status">
-          <Icon icon={DoneIcon} size={20} /> Withdrawn. {tokens(step.amount)} is
-          in your wallet
-          {address ? <> {whole(address)}</> : null}.
+          <Icon icon={DoneIcon} size={20} /> Withdrawn. The money is in your
+          wallet.
         </p>
+        {address ? (
+          <p className="qt-add__fine">
+            It went to your wallet {whole(address)} on {network}.
+          </p>
+        ) : null}
         <p className="qt-add__fine">
-          Your balance no longer holds it, and tipping from it has ended.
+          {BigInt(reading?.confirmed ?? '0') > BigInt(0)
+            ? 'The practice money left in your balance stays there and can still be tipped.'
+            : 'Your Quilltip balance is empty now.'}
         </p>
         {closeButton('Done')}
       </div>

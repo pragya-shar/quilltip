@@ -55,12 +55,19 @@ export function readingFromSession(
     device: input.address ? input.device : null,
     deviceKeyId: input.deviceKeyId,
     ledger: session.ledger,
-    // A withdrawal's unlock and the practice money it leaves: only while
-    // closing, so every other reading is unchanged.
+    // A withdrawal's unlock, only while closing. The unspent practice
+    // money in the balance, whenever there is a balance: what a withdrawal
+    // leaves, and how an open balance tells a paid withdrawal from a
+    // deposit that cancelled it.
     ...(session.status === 'closing' && {
       withdrawUnlockLedger: session.withdrawUnlockLedger ?? null,
       gift: session.tokens[0]?.gift ?? '0',
     }),
+    // An older answer without the gift leaves it out: not known.
+    ...(session.status === 'open' &&
+      session.tokens[0]?.gift !== undefined && {
+        gift: session.tokens[0].gift,
+      }),
   }
 }
 

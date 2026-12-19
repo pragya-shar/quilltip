@@ -1026,7 +1026,11 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await settledPress(withdrawButton(sheet))
     await expect(
       sheet.locator('.qt-add__content').getByRole('status')
-    ).toContainText('Withdrawn. 20 XLM is in your wallet GABC')
+    ).toContainText('Withdrawn. The money is in your wallet.')
+    await expect(sheet).toContainText(
+      'It went to your wallet GABC…WXYZ on Stellar testnet.'
+    )
+    await expect(sheet).toContainText('Your Quilltip balance is empty now.')
     expect(await log(page)).toMatchObject({
       signed: ['withdraw'],
       sent: ['withdraw'],
@@ -1118,7 +1122,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await settledPress(root(page).getByRole('button', { name: LABEL }))
     await expect(
       sheetOf(page).locator('.qt-add__content').getByRole('status')
-    ).toContainText('Withdrawing 20 XLM.')
+    ).toContainText('Withdrawing your balance.')
     await expect(withdrawButton(sheetOf(page))).toHaveCount(0)
     await page.evaluate(() => window.__chain.release())
     await expect(
@@ -1144,6 +1148,126 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await expect(withdrawButton(sheet)).toHaveCount(0)
     await expect(root(page).getByText('Ready to tip')).toBeVisible()
     expect((await log(page)).signed).toEqual([])
+  })
+
+  test('Withdrawn waits for the balance read back after the network confirms', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    // Confirmed by the network, not yet in the balance the server reads.
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await settledPress(withdrawButton(sheet))
+    const status = sheet.locator('.qt-add__content').getByRole('status')
+    await expect(status).toHaveText(
+      'Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.'
+    )
+    await page.waitForTimeout(1_500)
+    await expect(status).not.toContainText('Withdrawn.')
+    await expect(root(page).getByText('Comes back to you')).toBeVisible()
+    await page.evaluate(() => window.__chain.release())
+    await expect(status).toContainText('Withdrawn.')
+  })
+
+  test('with practice money left, a paid withdrawal whose answer was lost says Withdrawn, never that a deposit cancelled it', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected&gift=3')
+    const content = sheet.locator('.qt-add__content')
+    // The network's answer never arrives; the index applies the withdrawal
+    // anyway, leaving the practice money in an open balance.
+    await page.evaluate(() => {
+      window.__chain.pollUnanswered = true
+    })
+    await settledPress(sheet.getByRole('button', { name: 'Withdraw 17 XLM' }))
+    await expect(content.getByRole('alert')).toContainText('This timed out.')
+    await expect(root(page).getByText('Ready to tip')).toBeVisible()
+    await expect(content.getByRole('alert')).toContainText('This timed out.')
+    await expect(sheet).not.toContainText('Money was added')
+    // Try again follows the same request: confirmed, and read back.
+    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    await expect(content.getByRole('status')).toContainText(
+      'Withdrawn. The money is in your wallet.'
+    )
+    await expect(sheet).toContainText(
+      'The practice money left in your balance stays there and can still be tipped.'
+    )
+    expect(await log(page)).toMatchObject({
+      signed: ['withdraw'],
+      sent: ['withdraw'],
+    })
+    expect(
+      await page.evaluate(() =>
+        sessionStorage.getItem('quilltip-balance-withdraw-sent')
+      )
+    ).toBeNull()
+  })
+
+  test('a withdrawal on its way is followed after a reload, never signed again', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected&gift=3')
+    await page.evaluate(() => {
+      window.__chain.holdPoll = true
+      window.__chain.withhold = true
+    })
+    await settledPress(sheet.getByRole('button', { name: 'Withdraw 17 XLM' }))
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Withdrawing 17 XLM.')
+    // What this tab keeps: the address, the hash and the time bound.
+    const note = JSON.parse(
+      (await page.evaluate(() =>
+        sessionStorage.getItem('quilltip-balance-withdraw-sent')
+      ))!
+    )
+    expect(Object.keys(note).sort()).toEqual(['address', 'hash', 'maxTime'])
+    expect(note.hash).toBe('tx-withdraw')
+    await page.reload()
+    await page.evaluate(() => {
+      window.__chain.holdPoll = true
+    })
+    // Still closing in the new page: the sheet follows the one sent.
+    await press(root(page).getByRole('button', { name: LABEL }))
+    const again = sheetOf(page)
+    await expect(
+      again.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Withdrawing your balance.')
+    await expect(again.getByRole('button', { name: /^Withdraw / })).toHaveCount(
+      0
+    )
+    // The network answers and the index applies it: Withdrawn, with
+    // nothing signed in this page.
+    await page.evaluate(() => {
+      window.__chain.withdrawnElsewhere()
+      window.__chain.answerPoll()
+    })
+    await expect(
+      again.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Withdrawn.')
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+    expect(
+      await page.evaluate(() =>
+        sessionStorage.getItem('quilltip-balance-withdraw-sent')
+      )
+    ).toBeNull()
+  })
+
+  test('an open balance holding only practice money never says a deposit cancelled the withdrawal', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/pocket?scenario=closing-ready&balance=3&gift=3&connected&open=balance-withdraw'
+    )
+    const sheet = sheetOf(page)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toHaveText(
+      'No withdrawal is waiting on your balance. If you withdrew it, the money is in your wallet. The practice money left in your balance stays there and can still be tipped.'
+    )
+    await expect(sheet).not.toContainText('Money was added')
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
   })
 
   for (const [next, words, action] of [
@@ -1271,10 +1395,11 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
         for (const width of [320, 375, 1440]) {
           const at = `review at ${width}`
           await page.setViewportSize({ width, height: 844 })
-          await page.goto(`${READY}&connected&open=balance-withdraw`)
+          await page.goto(`${READY}&connected&gift=3&open=balance-withdraw`)
           if (wideFont) await setInAWideFont(page)
           const sheet = sheetOf(page)
-          await expect(withdrawButton(sheet), at).toBeVisible()
+          const button = sheet.getByRole('button', { name: 'Withdraw 17 XLM' })
+          await expect(button, at).toBeVisible()
           await settled(page)
           expect(await brokenOrWide(sheet.locator('.qt-add')), at).toEqual([])
           const overflow = await horizontalOverflow(page)
@@ -1282,6 +1407,20 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
             overflow.scrollWidth,
             `${at}: ${overflow.offenders}`
           ).toBeLessThanOrEqual(overflow.width)
+          // Withdrawn, with the practice money line: the longest end.
+          const done = `done at ${width}`
+          await settledPress(button)
+          await expect(
+            sheet.locator('.qt-add__content').getByRole('status'),
+            done
+          ).toContainText('Withdrawn.')
+          await settled(page)
+          expect(await brokenOrWide(sheet.locator('.qt-add')), done).toEqual([])
+          const after = await horizontalOverflow(page)
+          expect(
+            after.scrollWidth,
+            `${done}: ${after.offenders}`
+          ).toBeLessThanOrEqual(after.width)
         }
       })
 })

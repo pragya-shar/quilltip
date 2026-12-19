@@ -5,13 +5,16 @@
  * "Unlocked" with, never a ledger early; the amount is what `Tab.withdraw`
  * pays (practice money stays); every refusal and failure is in the
  * reader's words and says nothing moved; a withdrawal this page sent is
- * followed, never sent again. And the reading carries the unlock only
- * while closing.
+ * followed from the tab's session storage, never sent again; and an open
+ * balance tells a cancelling deposit from a paid withdrawal by the
+ * server's own figures. And the reading carries the unlock only while
+ * closing.
  */
 import { describe, expect, it } from 'vitest'
 import {
   NOT_UNLOCKED,
   NO_WITHDRAWAL,
+  SENT_WITHDRAWAL_KEY,
   WITHDRAW_PAUSED,
   WITHDRAW_REFUSAL_CODES,
   balanceWithdrawState,
@@ -69,14 +72,37 @@ describe('when the wallet step is offered', () => {
     })
   })
 
-  it('offers nothing once a deposit cancelled it, or with no withdrawal', () => {
-    expect(balanceWithdrawState(reading({ status: 'open' }), NOW)).toEqual({
-      kind: 'not-closing',
-      status: 'open',
-    })
+  it('offers nothing with no withdrawal waiting', () => {
     expect(balanceWithdrawState(reading({ status: 'none' }), NOW)).toEqual({
       kind: 'not-closing',
       status: 'none',
+    })
+  })
+
+  it('tells a deposit that cancelled it from a paid withdrawal by the server’s figures', () => {
+    const open = (over: Partial<Reading>) =>
+      balanceWithdrawState(
+        reading({ status: 'open', withdrawUnlockLedger: undefined, ...over }),
+        NOW
+      )
+    // A deposit adds money of the reader's own on top of the practice money.
+    expect(
+      open({ confirmed: String(23 * XLM), gift: String(3 * XLM) })
+    ).toEqual({ kind: 'not-closing', status: 'open', left: 'own-money' })
+    expect(open({ confirmed: String(20 * XLM), gift: '0' })).toEqual({
+      kind: 'not-closing',
+      status: 'open',
+      left: 'own-money',
+    })
+    // A paid withdrawal leaves exactly the practice money.
+    expect(open({ confirmed: String(3 * XLM), gift: String(3 * XLM) })).toEqual(
+      { kind: 'not-closing', status: 'open', left: 'practice-only' }
+    )
+    // An answer without the gift cannot tell.
+    expect(open({ confirmed: String(3 * XLM), gift: undefined })).toEqual({
+      kind: 'not-closing',
+      status: 'open',
+      left: 'unknown',
     })
   })
 
@@ -200,7 +226,7 @@ describe('refusals and failures in the reader’s words', () => {
     expect(view?.body).toMatch(/Switch your wallet to Testnet\./)
   })
 
-  it('offers no Try again for a refusal that cannot change', () => {
+  it('offers Try again for a refusal that can change, and none for one that cannot', () => {
     expect(
       withdrawFailureView({ kind: 'refused', message: NOT_UNLOCKED })
     ).toEqual({
@@ -214,25 +240,84 @@ describe('refusals and failures in the reader’s words', () => {
   })
 })
 
-describe('a withdrawal this page sent', () => {
+describe('a withdrawal this tab sent', () => {
+  /** A session store as the browser keeps it, one per tab. */
+  function memoryStorage() {
+    const items = new Map<string, string>()
+    return {
+      items,
+      getItem: (k: string) => items.get(k) ?? null,
+      setItem: (k: string, v: string) => void items.set(k, v),
+      removeItem: (k: string) => void items.delete(k),
+    }
+  }
+  const maxTime = Math.floor(NOW / 1000) + 300
+
   it('is followed for the same reader until its time bound passes', () => {
-    const maxTime = Math.floor(NOW / 1000) + 300
-    noteSentWithdrawal({ address: ADDRESS, hash: 'h1', maxTime, amount: '5' })
-    expect(sentWithdrawal(ADDRESS, NOW)?.hash).toBe('h1')
-    expect(sentWithdrawal('GOTHER', NOW)).toBeNull()
-    expect(sentWithdrawal(null, NOW)).toBeNull()
+    const storage = memoryStorage()
+    noteSentWithdrawal({ address: ADDRESS, hash: 'h1', maxTime }, storage)
+    expect(sentWithdrawal(ADDRESS, NOW, storage)?.hash).toBe('h1')
+    expect(sentWithdrawal('GOTHER', NOW, storage)).toBeNull()
+    expect(sentWithdrawal(null, NOW, storage)).toBeNull()
     // A minute past its bound it can no longer land.
-    expect(sentWithdrawal(ADDRESS, maxTime * 1000 + 61_000)).toBeNull()
-    expect(sentWithdrawal(ADDRESS, NOW)).toBeNull()
+    expect(sentWithdrawal(ADDRESS, maxTime * 1000 + 61_000, storage)).toBeNull()
+    expect(sentWithdrawal(ADDRESS, NOW, storage)).toBeNull()
+    expect(storage.items.size).toBe(0)
+  })
+
+  it('is kept in the tab’s session storage: the address, the hash and the time bound only', () => {
+    const storage = memoryStorage()
+    noteSentWithdrawal(
+      { address: ADDRESS, hash: 'h3', maxTime, amount: '5' } as never,
+      storage
+    )
+    expect([...storage.items.keys()]).toEqual([SENT_WITHDRAWAL_KEY])
+    expect(SENT_WITHDRAWAL_KEY).toBe('quilltip-balance-withdraw-sent')
+    expect(JSON.parse(storage.items.get(SENT_WITHDRAWAL_KEY)!)).toEqual({
+      address: ADDRESS,
+      hash: 'h3',
+      maxTime,
+    })
+    // What a reload reads back.
+    storage.items.set(
+      SENT_WITHDRAWAL_KEY,
+      JSON.stringify({ address: ADDRESS, hash: 'h4', maxTime })
+    )
+    expect(sentWithdrawal(ADDRESS, NOW, storage)?.hash).toBe('h4')
+    // Something unreadable there: the page's own note answers.
+    storage.items.set(SENT_WITHDRAWAL_KEY, '{')
+    expect(sentWithdrawal(ADDRESS, NOW, storage)?.hash).toBe('h3')
+    clearSentWithdrawal('h3', storage)
+    expect(storage.items.size).toBe(0)
+    expect(sentWithdrawal(ADDRESS, NOW, storage)).toBeNull()
   })
 
   it('is forgotten by its own hash only', () => {
-    const maxTime = Math.floor(NOW / 1000) + 300
-    noteSentWithdrawal({ address: ADDRESS, hash: 'h2', maxTime, amount: '5' })
-    clearSentWithdrawal('other')
-    expect(sentWithdrawal(ADDRESS, NOW)?.hash).toBe('h2')
-    clearSentWithdrawal('h2')
-    expect(sentWithdrawal(ADDRESS, NOW)).toBeNull()
+    const storage = memoryStorage()
+    noteSentWithdrawal({ address: ADDRESS, hash: 'h2', maxTime }, storage)
+    clearSentWithdrawal('other', storage)
+    expect(sentWithdrawal(ADDRESS, NOW, storage)?.hash).toBe('h2')
+    clearSentWithdrawal('h2', storage)
+    expect(sentWithdrawal(ADDRESS, NOW, storage)).toBeNull()
+    expect(storage.items.size).toBe(0)
+  })
+
+  it('still holds in the page when storage is blocked', () => {
+    const blocked = {
+      getItem: () => {
+        throw new Error('blocked')
+      },
+      setItem: () => {
+        throw new Error('blocked')
+      },
+      removeItem: () => {
+        throw new Error('blocked')
+      },
+    }
+    noteSentWithdrawal({ address: ADDRESS, hash: 'h5', maxTime }, blocked)
+    expect(sentWithdrawal(ADDRESS, NOW, blocked)?.hash).toBe('h5')
+    clearSentWithdrawal('h5', blocked)
+    expect(sentWithdrawal(ADDRESS, NOW, blocked)).toBeNull()
   })
 })
 
@@ -268,8 +353,27 @@ describe('the reading', () => {
     expect(balanceWithdrawState(older, NOW).kind).toBe('locked')
   })
 
-  it('leaves every other reading as it was', () => {
+  it('carries the practice money of an open balance, and no unlock', () => {
     const r = readingFromSession(session({}), input, NOW)
+    expect('withdrawUnlockLedger' in r).toBe(false)
+    expect(r.gift).toBe(String(XLM))
+    // An older answer without the gift: not known, never taken as none.
+    const older = readingFromSession(
+      session({
+        tokens: [{ confirmed: String(20 * XLM), available: String(20 * XLM) }],
+      }),
+      input,
+      NOW
+    )
+    expect('gift' in older).toBe(false)
+  })
+
+  it('leaves a reading with no balance as it was', () => {
+    const r = readingFromSession(
+      session({ status: 'none', tokens: [] }),
+      input,
+      NOW
+    )
     expect('withdrawUnlockLedger' in r).toBe(false)
     expect('gift' in r).toBe(false)
   })
