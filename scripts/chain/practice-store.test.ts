@@ -3356,3 +3356,120 @@ describe('asking again for a sent first grant', () => {
     expect(replay?.account).toBe('failed')
   })
 })
+
+describe('a first tip signed before its gift is reserved', () => {
+  /** A first-tip hold of the reader on `devicePublicKey`, made at `NOW`. */
+  async function holdOf(
+    t: T,
+    userId: Id<'users'>,
+    devicePublicKey: string,
+    o: { status?: 'unsigned' | 'held' | 'failed'; expiresAt?: number } = {}
+  ) {
+    await t.run(async (ctx) => {
+      const authorId = await ctx.db.insert('users', {
+        username: `w${Math.random().toString(16).slice(2, 10)}`,
+        email: `${Math.random().toString(16).slice(2)}@example.test`,
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      const articleId = await ctx.db.insert('articles', {
+        slug: 'held',
+        title: 'held',
+        content: { type: 'doc', content: [] },
+        published: true,
+        authorId,
+        authorUsername: 'held',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      await ctx.db.insert('firstTipHolds', {
+        userId,
+        requestId: `press-${Math.random().toString(16).slice(2)}`,
+        status: o.status ?? 'held',
+        devicePublicKey,
+        reader: 'C'.padEnd(56, 'A'),
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        tabContractId: StrKey.encodeContract(Buffer.alloc(32, 7)),
+        articleId,
+        writerAddress: 'G'.padEnd(56, 'A'),
+        amountCents: 100,
+        amount: '1',
+        priceUsd: 0.2,
+        priceSource: 'test',
+        priceFetchedAt: NOW,
+        clientRef: '00'.repeat(16),
+        contentHash: '00'.repeat(32),
+        articleKey: '00'.repeat(32),
+        highlightId: null,
+        signature: o.status === 'unsigned' ? undefined : 'ab'.repeat(64),
+        day: '2026-11-28',
+        expiresAt: o.expiresAt ?? NOW + 10 * 60_000,
+        createdAt: NOW - 1_000,
+        updatedAt: NOW,
+      })
+    })
+  }
+
+  /** The `hold_ready` stage lines the call logged. */
+  async function readyLines(call: () => Promise<unknown>) {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      await call()
+      return log.mock.calls.filter((c) => {
+        try {
+          const line = JSON.parse(String(c[0]))
+          return line.code === 'FIRST_TIP_STAGE' && line.stage === 'hold_ready'
+        } catch {
+          return false
+        }
+      }).length
+    } finally {
+      log.mockRestore()
+    }
+  }
+
+  it('a signed hold is ready when its gift is reserved', async () => {
+    const t = convexTest(schema, modules)
+    await cursor(t)
+    const id = await user(t)
+    const key = device()
+    await holdOf(t, id, key)
+    expect(
+      await readyLines(() =>
+        reserve(t, args(id, { kind: 'session', devicePublicKey: key }))
+      )
+    ).toBe(1)
+  })
+
+  it.each([
+    ['an unsigned hold', { status: 'unsigned' as const }, false],
+    ['a failed hold', { status: 'failed' as const }, false],
+    ['an expired hold', { expiresAt: NOW - 1 }, false],
+    ['a hold on another key', {}, true],
+  ])('%s is not ready at the reservation', async (_name, o, other) => {
+    const t = convexTest(schema, modules)
+    await cursor(t)
+    const id = await user(t)
+    const key = device()
+    await holdOf(t, id, other ? device() : key, o)
+    expect(
+      await readyLines(() =>
+        reserve(t, args(id, { kind: 'session', devicePublicKey: key }))
+      )
+    ).toBe(0)
+  })
+
+  it('a hold of another reader is not ready at this reservation', async () => {
+    const t = convexTest(schema, modules)
+    await cursor(t)
+    const id = await user(t)
+    const key = device()
+    await holdOf(t, await user(t), key)
+    expect(
+      await readyLines(() =>
+        reserve(t, args(id, { kind: 'session', devicePublicKey: key }))
+      )
+    ).toBe(0)
+  })
+})

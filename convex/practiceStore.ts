@@ -78,7 +78,8 @@ import {
   tabKey,
 } from './lib/chain/tabLedger'
 import { tipFieldsValidator } from './lib/chain/tipArgs'
-import { failHoldsOfGift } from './lib/chain/firstTipHold'
+import { failHoldsOfGift, signedHoldOfGift } from './lib/chain/firstTipHold'
+import { noteStage } from './lib/firstTipStages'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { passkeyAccountOf } from './lib/passkey/accountOf'
 
@@ -993,6 +994,19 @@ export const reserve = internalMutation({
       createdAt: args.now,
       updatedAt: args.now,
     })
+    // A hold signed before its gift is reserved is ready now (a hold signed
+    // after it says so at its signature, `firstTips.sign`).
+    if (
+      args.kind === 'session' &&
+      newKey &&
+      args.devicePublicKey &&
+      (await signedHoldOfGift(ctx, {
+        userId: args.userId,
+        devicePublicKey: args.devicePublicKey,
+        now: args.now,
+      }))
+    )
+      noteStage('hold_ready')
     return {
       grantId,
       reader,

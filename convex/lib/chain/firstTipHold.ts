@@ -125,6 +125,29 @@ export async function liveHoldOf(
 }
 
 /**
+ * Whether the user has a signed hold, still within its life, for the first
+ * gift of this device key: the gift reserved now makes it ready
+ * (`hold_ready`).
+ */
+export async function signedHoldOfGift(
+  ctx: QueryCtx,
+  gift: { userId: Id<'users'>; devicePublicKey: string; now: number }
+): Promise<boolean> {
+  const recent = await ctx.db
+    .query('firstTipHolds')
+    .withIndex('by_user_created', (q) =>
+      q.eq('userId', gift.userId).gte('createdAt', gift.now - HOLD_LIFE_MS)
+    )
+    .take(HOLDS_PER_DAY + 1)
+  return recent.some(
+    (hold) =>
+      hold.status === 'held' &&
+      gift.now <= hold.expiresAt &&
+      hold.devicePublicKey === gift.devicePublicKey.toLowerCase()
+  )
+}
+
+/**
  * Fails the user's holds that are not accepted yet and wait on the first
  * gift for this device key: that gift was refused for good, so it can
  * never back them. A failed hold is never accepted. Runs in the mutation
