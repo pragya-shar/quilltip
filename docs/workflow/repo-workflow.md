@@ -96,6 +96,16 @@ On a machine shared by several people or agents, run one heavy selection at a
 time.
 Local success does not establish remote CI or deployment success.
 
+To run the full CI on a branch before you open a pull request, push the branch,
+then run `gh workflow run ci.yml --ref <branch>`. This needs write access to
+the repository. `gh run list --workflow ci.yml --branch <branch> --event workflow_dispatch`
+finds the run, and `gh run watch <id>` follows it. The run plans every job,
+as a push to `main` does, and tests the branch head, not a merge with `main`:
+merge `origin/main` first. Its summary check is named `Required (branch run)`,
+so it never counts as a pull request's `Required`. These runs share the
+runner limit with pull request runs: start one when a branch is ready for
+review, not after every edit.
+
 ## Using Codex and Claude Code
 
 - Give the agent an outcome and evidence: a route, error, reproduction, expected

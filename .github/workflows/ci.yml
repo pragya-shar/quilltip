@@ -8,11 +8,18 @@ on:
     # The default three, and a draft marked ready: that run plans from the
     # changes on the same head, and is the one Required can pass.
     types: [opened, synchronize, reopened, ready_for_review]
+  # A full run on any branch, started by someone with write access
+  # (gh workflow run ci.yml --ref <branch>). It plans everything, as a push
+  # does, and its Required check has another name, so it never stands in
+  # for a pull request's Required on the same commit.
+  workflow_dispatch:
 
 # A new push to a pull request stops its older run. A push to a branch never
 # stops a run in progress, and at most one more waits behind it; a newer push
 # replaces the one waiting. With three merges close together, the first and
 # the last get a full run and the middle one does not; the last covers it.
+# A run started by hand is grouped by its branch, like a push, so it and the
+# branch's pull request runs never cancel each other.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -856,9 +863,11 @@ jobs:
 
   # Passes when every job passed, or was skipped because What changed found
   # nothing it could affect. Fails when What changed itself did not pass, and
-  # on every draft pull request.
+  # on every draft pull request. A run started by hand reports it under
+  # another name: two checks named Required on one commit would leave branch
+  # protection to pick one.
   required:
-    name: Required
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Required (branch run)' || 'Required' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs:
