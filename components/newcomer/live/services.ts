@@ -951,6 +951,7 @@ export function liveServices(): NewcomerServices {
       payTo,
       signal,
       reader: runReader,
+      onHold,
     }) {
       // As the gift's ask: for the run's reader only, over plain HTTP with
       // that reader's own token, read once now.
@@ -982,6 +983,7 @@ export function liveServices(): NewcomerServices {
         priceUsd: await priceUsd.catch(() => null),
         payTo,
         mine,
+        onHold,
       })
       if (held) heldRuns.set(held, { run, held: heldTip })
       return held

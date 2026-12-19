@@ -1192,7 +1192,19 @@ export function createFlow(deps: Deps) {
       // The first tip, held by Quilltip: asked for and signed beside the
       // gift's ask, so the server accepts it once the gift lands, with or
       // without this page. None: the press goes on as before.
-      if (services.holdFirstTip)
+      if (services.holdFirstTip) {
+        // A reload from the hold's answer on reads the hold before it says
+        // anything of this tip: Quilltip may accept it with no page, and
+        // the signature may be with the server before its answer is here.
+        let noted = false
+        const noteHeld = (held: { requestId: string; endsAt: number }) => {
+          if (id !== runId) return
+          noted = true
+          firstTipWriter.heldTip?.(tipId(), {
+            requestId: held.requestId,
+            endsAt: held.endsAt,
+          })
+        }
         holding = services
           .holdFirstTip({
             tip: firstRequest,
@@ -1202,18 +1214,18 @@ export function createFlow(deps: Deps) {
             payTo: intentPayTo,
             signal: ended.signal,
             reader: runReader,
+            onHold: noteHeld,
           })
           .then((held) => {
-            // A reload from now reads the hold before it says anything of
-            // this tip: Quilltip may accept it with no page.
-            if (held && id === runId)
-              firstTipWriter.heldTip?.(tipId(), {
-                requestId: held.requestId,
-                endsAt: held.endsAt,
-              })
+            if (held) noteHeld(held)
+            // Let go unsigned (or refused): nothing of it can be accepted,
+            // so a reload says what it said before holds.
+            else if (noted && id === runId)
+              firstTipWriter.heldTip?.(tipId(), null)
             return held
           })
           .catch(() => null)
+      }
       // The reader's money state, watched for the whole wait (one watch),
       // and let go when the run ends.
       const watch = services.grantWatch?.() ?? null

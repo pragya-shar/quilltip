@@ -2878,6 +2878,38 @@ describe('a first tip Quilltip holds', () => {
     noted.mockRestore()
   })
 
+  it('written in the reload record when the hold answers, before its signature’s answer: a reload while the sign is on its way reads the hold', async () => {
+    const noted = vi.spyOn(firstTipWriter, 'heldTip')
+    let atTold: unknown[] = []
+    await press({
+      holdFirstTip: vi.fn(async (input) => {
+        input.onHold?.({ requestId: 'req', endsAt: 222_000 })
+        // The sign is on its way here: its answer has not come.
+        atTold = noted.mock.calls.map((c) => c[1])
+        return { ...HELD, endsAt: 222_000 }
+      }),
+      grantGift: vi.fn(async () => ({ ok: true, hold: 'accepted' }) as const),
+    })
+    expect(atTold).toEqual([{ requestId: 'req', endsAt: 222_000 }])
+    noted.mockRestore()
+  })
+
+  it('a hold told and then let go unsigned leaves the record: a reload says what it said before holds', async () => {
+    const noted = vi.spyOn(firstTipWriter, 'heldTip')
+    await press({
+      holdFirstTip: vi.fn(async (input) => {
+        input.onHold?.({ requestId: 'req', endsAt: 222_000 })
+        return null
+      }),
+      grantGift: vi.fn(async () => ({ ok: true }) as const),
+    })
+    expect(noted.mock.calls.map((c) => c[1])).toEqual([
+      { requestId: 'req', endsAt: 222_000 },
+      null,
+    ])
+    noted.mockRestore()
+  })
+
   it('no hold: nothing is written of one', async () => {
     const noted = vi.spyOn(firstTipWriter, 'heldTip')
     await press({

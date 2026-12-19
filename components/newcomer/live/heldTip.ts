@@ -162,6 +162,10 @@ export async function holdFirstTip(
     priceUsd: number | null
     payTo: string | null
     mine: () => boolean
+    /** The hold answered with a life: told before anything is signed, so
+     * a reload from then on reads the hold from the server first, even
+     * while the signature is on its way or its answer is lost. */
+    onHold?: (held: { requestId: string; endsAt: number }) => void
   }
 ): Promise<HeldFirstTip | null> {
   const now = deps.now ?? Date.now
@@ -206,6 +210,12 @@ export async function holdFirstTip(
     writer: held.writer,
     leafHash,
   }
+  const live =
+    held.status === 'unsigned' ||
+    held.status === 'held' ||
+    held.status === 'accepted'
+  if (live && ref.endsAt > answeredAt && input.mine())
+    input.onHold?.({ requestId: ref.requestId, endsAt: ref.endsAt })
   // The same press asked again: its signature is with the server already.
   if (held.status === 'held' || held.status === 'accepted') return ref
   if (held.status !== 'unsigned') return null

@@ -308,6 +308,9 @@ export interface NewcomerServices extends PracticeKeyServices {
     payTo: string | null
     signal?: AbortSignal
     reader?: string | null
+    /** The hold answered, before its signature leaves: its request id and
+     * its end on this page's clock. */
+    onHold?: (held: { requestId: string; endsAt: number }) => void
   }): Promise<HeldFirstTip | null>
   /** Waits for the held tip to be accepted or to fail on the server, or
    * for its end by this page's clock, or for the run's end (`signal`). */

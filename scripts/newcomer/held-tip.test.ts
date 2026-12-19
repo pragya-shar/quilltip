@@ -346,6 +346,63 @@ describe('holdFirstTip', () => {
   })
 })
 
+describe('the hold is told to the page before its signature leaves', () => {
+  it('with the hold’s answer: before the sign is sent, and so while its answer is on the way or lost', async () => {
+    for (const signAnswer of [
+      { status: 'held' },
+      new Error('timeout'),
+      refused('HOLD_INVALID'),
+    ]) {
+      const order: string[] = []
+      const r = rig({
+        'firstTips:hold': { ...HOLD, lifeMs: 400_000 },
+        'firstTips:sign': () => {
+          order.push('sign sent')
+          return signAnswer
+        },
+        'firstTips:release': { status: 'failed' },
+      })
+      r.at(1_000)
+      const told: unknown[] = []
+      await holdFirstTip(
+        r.deps,
+        input({
+          onHold: (held) => {
+            order.push('told')
+            told.push(held)
+          },
+        })
+      )
+      expect(order).toEqual(['told', 'sign sent'])
+      expect(told).toEqual([{ requestId: 'req-1', endsAt: 401_000 }])
+    }
+  })
+
+  it('a hold asked again (held or accepted already) is told; none, a refused one, a spent one or one after the run is not', async () => {
+    for (const status of ['held', 'accepted']) {
+      const onHold = vi.fn()
+      const r = rig({ 'firstTips:hold': { ...HOLD, status } })
+      await holdFirstTip(r.deps, input({ onHold }))
+      expect(onHold).toHaveBeenCalledTimes(1)
+    }
+    const cases: [Answer, boolean][] = [
+      [refused('HOLD_LIVE'), true],
+      [{ ...HOLD, status: 'failed' }, true],
+      [{ ...HOLD, lifeMs: 0 }, true],
+      [HOLD, false],
+    ]
+    for (const [hold, mine] of cases) {
+      const onHold = vi.fn()
+      const r = rig({
+        'firstTips:hold': hold,
+        'firstTips:release': { status: 'failed' },
+      })
+      await holdFirstTip(r.deps, input({ onHold, mine: () => mine }))
+      expect(onHold).not.toHaveBeenCalled()
+    }
+  })
+})
+
 describe('releaseHeld', () => {
   const held = { holdId: 'h1', writer: 'GWRITER', leafHash: 'leaf-1' }
 
