@@ -1891,6 +1891,35 @@ describe(
       }
     )
 
+    it("a node that refuses its health late, then never gives the ledger: each ledger read ends at one request's limit, and the gift still lands once", async () => {
+      const w = await world()
+      net.behind = true
+      net.fate = (step) =>
+        step === 'latest'
+          ? { delay: 1000 }
+          : step === 'latest_full'
+            ? { hang: true }
+            : undefined
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+      expect(w.answers[0]).toMatch(/^PRACTICE_PENDING/)
+      const at = (name: string) => net.stages.find((x) => x.stage === name)!.at
+      const asked = net.calls.filter((c) => c.step === 'latest')
+      // The read beside the reservation, then the send's own: 1.5 s each.
+      expect([
+        at('grant_early_read') - asked[0]!.at,
+        at('grant_read') - asked[1]!.at,
+      ]).toEqual([1500, 1500])
+      expect(net.grantSends).toHaveLength(0)
+      // The node catches up: a later check sends the gift, once.
+      net.behind = false
+      net.fate = null
+      for (let i = 0; i < 2000 && !net.grantSends.length; i++)
+        await run(100, 50)
+      await run(30_000, 50)
+      expect(net.grantSends.map((x) => x.answer)).toEqual(['PENDING'])
+    })
+
     it('a first ask whose account was deployed before its reservation signs with the sequence number read after it, and reads that account once', async () => {
       const w = await world()
       w.scheduled()

@@ -4,9 +4,15 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { rpc } from '@stellar/stellar-sdk'
-import { latestLedger } from '../../convex/lib/chain/latestLedger'
+import {
+  LEDGER_LEFT_MS,
+  latestLedger,
+} from '../../convex/lib/chain/latestLedger'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 const ledger = () => ({
   getLatestLedger: vi.fn(async () => ({ sequence: 41 }) as never),
@@ -100,5 +106,87 @@ describe("the node's latest ledger number", () => {
     const server = new rpc.Server('http://127.0.0.1:9', { allowHttp: true })
     await expect(latestLedger(server)).rejects.toThrow()
     expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("both requests keep to one request's time", () => {
+  const LIMIT = 1_500
+  /** A node that refuses its health after `refusedAt`, then answers the
+   * ledger read `ledgerTakes` later (never, with null); each client's
+   * requests end at that client's limit, as the SDK's do. */
+  function node(refusedAt: number, ledgerTakes: number | null) {
+    const limits: number[] = []
+    const after = <T>(ms: number, answer: () => T) =>
+      new Promise<T>((done, fail) =>
+        setTimeout(() => {
+          try {
+            done(answer())
+          } catch (error) {
+            fail(error)
+          }
+        }, ms)
+      )
+    const within = (limitMs: number) => ({
+      getHealth: () =>
+        after(refusedAt, () => {
+          throw { code: -32603, message: 'latency is too high' }
+        }),
+      getLatestLedger: () => {
+        limits.push(limitMs)
+        return Promise.race([
+          after(ledgerTakes ?? 60_000, () => ({ sequence: 41 }) as never),
+          after(limitMs, () => {
+            throw new Error('[test] out of its time')
+          }),
+        ])
+      },
+    })
+    return { limits, bound: { limitMs: LIMIT, within } }
+  }
+  /** What the read gives, and how long it took. */
+  async function read(at: ReturnType<typeof node>) {
+    vi.useFakeTimers()
+    const started = Date.now()
+    const end = latestLedger(at.bound.within(LIMIT) as never, {
+      ...at.bound,
+      within: at.bound.within as never,
+    }).then(
+      (ledger) => ({ ledger, ms: Date.now() - started }),
+      (error: Error) => ({ error: error.message, ms: Date.now() - started })
+    )
+    await vi.advanceTimersByTimeAsync(10_000)
+    return end
+  }
+
+  it('refused early: the ledger read gets the time that is left, and answers', async () => {
+    const at = node(100, 300)
+    expect(await read(at)).toEqual({ ledger: 41, ms: 400 })
+    expect(at.limits).toEqual([LIMIT - 100])
+  })
+
+  it('refused late, then answered late: cut at the one limit', async () => {
+    const at = node(1_000, null)
+    expect(await read(at)).toEqual({
+      error: '[test] out of its time',
+      ms: LIMIT,
+    })
+    expect(at.limits).toEqual([LIMIT - 1_000])
+  })
+
+  it('refused with too little left: no second request, and it fails at once', async () => {
+    const at = node(LIMIT - LEDGER_LEFT_MS + 1, 10)
+    expect(await read(at)).toEqual({
+      error: "The node's latest ledger was not read in time.",
+      ms: LIMIT - LEDGER_LEFT_MS + 1,
+    })
+    expect(at.limits).toEqual([])
+  })
+
+  it('refused with just enough left: the second request goes out', async () => {
+    const at = node(LIMIT - LEDGER_LEFT_MS, 10)
+    expect(await read(at)).toEqual({
+      ledger: 41,
+      ms: LIMIT - LEDGER_LEFT_MS + 10,
+    })
   })
 })

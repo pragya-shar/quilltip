@@ -983,12 +983,11 @@ function earlyTreasuryReads(
       early.answered = true
       noteStage(answer === 'no' ? 'grant_not_marked' : 'grant_marked')
       if (answer === 'no' || stop.signal.aborted) return null
-      const server = stoppable(
-        rpcServer(readChainEnv().rpcUrl, ASK_RPC_TIMEOUT_MS),
-        stop.signal
-      )
+      const within = (limitMs: number) =>
+        stoppable(rpcServer(readChainEnv().rpcUrl, limitMs), stop.signal)
+      const server = within(ASK_RPC_TIMEOUT_MS)
       const r: TreasuryReads = {
-        latest: latestLedger(server),
+        latest: latestLedger(server, { limitMs: ASK_RPC_TIMEOUT_MS, within }),
         entry: server.getAccountEntry(cfg.treasuryPublicKey),
         ...(answer === 'first'
           ? { source: server.getAccount(cfg.treasuryPublicKey) }
@@ -1732,7 +1731,8 @@ async function sendGrant(
     if (preGrantWasmSet() || sharedKey(cfg.treasuryPublicKey)) {
       refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
     }
-    const server = rpcServer(chain.rpcUrl, opts?.claim.rpcTimeoutMs)
+    const readLimitMs = opts?.claim.rpcTimeoutMs
+    const server = rpcServer(chain.rpcUrl, readLimitMs)
     // The network reads the checks below need, all asked for now, and the
     // backend's own checks beside them. The refusals keep their order: the
     // alerts and the session first, then readiness, then the balance floor,
@@ -1746,7 +1746,17 @@ async function sendGrant(
     const pre = early ? await early.catch(() => null) : null
     const or = <T>(asked: Promise<T> | undefined, read: () => Promise<T>) =>
       asked ? asked.catch(() => read()) : read()
-    const latest = newKey ? or(pre?.latest, () => latestLedger(server)) : null
+    const ledger = () =>
+      latestLedger(
+        server,
+        readLimitMs === undefined
+          ? undefined
+          : {
+              limitMs: readLimitMs,
+              within: (limitMs) => rpcServer(chain.rpcUrl, limitMs),
+            }
+      )
+    const latest = newKey ? or(pre?.latest, ledger) : null
     const entry = or(pre?.entry, () =>
       server.getAccountEntry(cfg.treasuryPublicKey)
     )
