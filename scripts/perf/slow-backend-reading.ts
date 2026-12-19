@@ -13,7 +13,8 @@
 // - silent, slower than the limit, failing (5xx), or paused (HTTP 200 with
 //   the paused error body): a writer page and an article answer 503 within
 //   two read limits plus a margin, and at once while the outage is
-//   remembered; with JavaScript off, in Chromium and WebKit, the 503 shows a
+//   remembered (a check that failed by time limits only is remembered when
+//   another failed in the 10 s before it); with JavaScript off, in Chromium and WebKit, the 503 shows a
 //   heading, "Try again" and the way home; a HEAD request gets the same
 //   status; no request to the backend stays open;
 // - silent: Today answers 200 with its fallback, a heading, "Try again" and
@@ -22,8 +23,8 @@
 //   until a checked path has declared the outage, then 503;
 // - an article link pressed on Today during an outage ends, by a document
 //   load, on the readable 503, with no page error;
-// - with Today open during an outage, prefetches cost at most one check (two
-//   reads) per 5 s;
+// - with Today open during an outage, prefetches cost at most two checks
+//   (four reads) before the outage is remembered, then one per 5 s;
 // - answering wrongly (a function that threw): no outage; every page renders
 //   and shows its readable 200 fallback;
 // - slow once (the first attempt runs out, the retry answers): the page;
@@ -42,7 +43,7 @@ import { OPENED_COOKIE } from '../../components/today/finished'
 
 /** Rendering and CI noise on top of the read limits. */
 const MARGIN_MS = 1000
-/** The outage bound: the proxy's check and its one retry. */
+/** The outage bound: the proxy's check and its retry, both ended by two limits. */
 const OUTAGE_BOUND_MS = 2 * PUBLIC_READ_TIMEOUT_MS + MARGIN_MS
 /** proxy.ts: how long one instance remembers a declared outage. */
 const OUTAGE_MEMORY_MS = 5000
@@ -151,11 +152,17 @@ function expectTodayFallback(
 /**
  * Declares the outage afresh, so a full 5 s memory starts now. An answer from
  * the memory does not lengthen it, so while one comes back (within the
- * margin), this waits for the memory to end and asks again.
+ * margin), this waits for the memory to end and asks again. A check that
+ * failed by time limits only is remembered only when another failed in the
+ * 10 s before it, so one more request follows: it is answered from the
+ * memory, or makes that second check.
  */
 async function declareOutage() {
   for (let tries = 0; tries < 10; tries++) {
-    if ((await timedFetch(READING.article)).whole > MARGIN_MS) return
+    if ((await timedFetch(READING.article)).whole > MARGIN_MS) {
+      await timedFetch(READING.article)
+      return
+    }
     await sleep(1000)
   }
   fail('the outage could not be declared afresh in 10 tries')
@@ -277,11 +284,23 @@ async function main() {
     )
     if (gap.response.status !== 200 || !gap.body.includes(FALLBACK_TEXT))
       fail('writer page inside its found window: expected its 200 fallback')
+    // The first check fails by time limits only: 503, not remembered, so
+    // the next request checks again; that second failed check is.
     expectOutage(
-      'silent backend, an article (declares the outage)',
+      'silent backend, an article (first failed check)',
       await timedFetch(READING.article),
       OUTAGE_BOUND_MS
     )
+    const second = await timedFetch(READING.article)
+    expectOutage(
+      'silent backend, an article (second failed check, declares the outage)',
+      second,
+      OUTAGE_BOUND_MS
+    )
+    if (second.whole <= MARGIN_MS)
+      fail(
+        `one failed check by time limits only was remembered: the next request was answered in ${Math.round(second.whole)} ms`
+      )
     for (const { path } of OUTAGE_PAGES)
       expectOutage(
         `silent backend, ${path} (remembered)`,
@@ -350,7 +369,8 @@ async function main() {
         `outage, ${engine}, backend reads by prefetches in 6 s`,
         `${prefetchReads}`
       )
-      // One check (two reads) per 5 s of memory: at most two windows here.
+      // Two failed checks (four reads) before the outage is remembered, as
+      // the first fails by time limits only; then none for 5 s.
       if (prefetchReads > 4)
         fail(`${engine}: prefetches made ${prefetchReads} backend reads in 6 s`)
       let documentStatus: number | null = null
@@ -394,11 +414,12 @@ async function main() {
       await recover()
     }
 
-    // 4. Failing (5xx), slower than the limit, and paused (HTTP 200 with an
-    //    error body: the text decides).
+    // 4. Failing (5xx), slower than the check's two limits (its first read
+    //    may run both), and paused (HTTP 200 with an error body: the text
+    //    decides).
     for (const mode of ['error', 'slow', 'paused'] as const) {
       fixtureBackendBehaviour.mode = mode
-      fixtureBackendBehaviour.delayMs = 2 * PUBLIC_READ_TIMEOUT_MS
+      fixtureBackendBehaviour.delayMs = 3 * PUBLIC_READ_TIMEOUT_MS
       fixtureBackendBehaviour.slowPaths = undefined
       const name = { error: 'failing', slow: 'slow', paused: 'paused' }[mode]
       expectOutage(
