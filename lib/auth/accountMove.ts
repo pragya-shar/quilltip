@@ -231,6 +231,24 @@ function watch(gate: Gate) {
   })
 }
 
+/**
+ * The token to go on with: `held`, what the auth library holds, unless this
+ * browser stores a newer session of the page's own account. The library
+ * reads another tab's write after this page does (`watch`), so until then
+ * what it holds is of a session that may have ended. A stored session of
+ * another account is never taken here: `reconcile` retires the page for it.
+ */
+function ownNewest(gate: Gate, held: string): string {
+  const stored = storedToken(gate)
+  return stored &&
+    gate.bound &&
+    tokenAccount(stored) === gate.bound &&
+    tokenAccount(held) === gate.bound &&
+    tokenSubject(stored) !== tokenSubject(held)
+    ? stored
+    : held
+}
+
 /** The connection's token fetch, checked: the provider's fetcher, then
  * the account rule. Keeps what the provider gave, to fetch again with. */
 export async function checked(
@@ -241,9 +259,10 @@ export async function checked(
   if (gate.retired) return gate.retiring ?? null
   gate.config = config
   watch(gate)
-  const token = await config[0](args)
+  const held = await config[0](args)
   if (gate.retired) return gate.retiring ?? null
-  if (!token) return token
+  if (!held) return held
+  const token = ownNewest(gate, held)
   const account = tokenAccount(token)
   if (!gate.bound) {
     if (!account) return null

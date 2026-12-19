@@ -737,6 +737,9 @@ describe('the tip bar with the first tip on', () => {
     const URL = 'https://warm.example.convex.cloud'
     /** The warm-up calls the page made: each a POST of `practice:warm`. */
     let posts: { path: string; args: unknown; auth: boolean }[] = []
+    /** What each call answers, in order (null: a server that does not name
+     * its process), or an answer held back. */
+    let answers: unknown[] = []
     let article: HTMLElement
     /** How many times the article's place was measured. */
     let measured = 0
@@ -758,6 +761,7 @@ describe('the tip bar with the first tip on', () => {
       vi.setSystemTime(clock)
       process.env.NEXT_PUBLIC_CONVEX_URL = URL
       posts = []
+      answers = []
       vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
         const body = JSON.parse(String(init.body))
         if (url === `${URL}/api/action`)
@@ -766,7 +770,8 @@ describe('the tip bar with the first tip on', () => {
             args: body.args,
             auth: 'Authorization' in (init.headers as object),
           })
-        return new Response(JSON.stringify({ status: 'success', value: null }))
+        const value = (await answers.shift()) ?? null
+        return new Response(JSON.stringify({ status: 'success', value }))
       })
       // A long article, its top at the view's top.
       place = { top: 0, bottom: window.innerHeight * 10 }
@@ -798,6 +803,143 @@ describe('the tip bar with the first tip on', () => {
         { path: 'practice:warm', args: [{}], auth: false },
         { path: 'practice:warm', args: [{}], auth: false },
       ])
+    })
+
+    it('one process answered both calls: two more go out, once, whatever answers those', async () => {
+      answers = Array(8).fill({ process: 'a' })
+      render({ passage: LINE })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)))
+      expect(posts).toEqual(
+        Array(4).fill({ path: 'practice:warm', args: [{}], auth: false })
+      )
+    })
+
+    it.each([
+      ['two processes answered', [{ process: 'a' }, { process: 'b' }]],
+      ['a server that does not name its process', [null, null]],
+      ['an answer of another shape', [{}, {}]],
+    ])('%s: no more calls', async (_case, given) => {
+      answers = given
+      render({ passage: LINE })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)))
+      expect(posts).toHaveLength(2)
+    })
+
+    it('a call that fails: no more calls, and nothing is thrown', async () => {
+      answers = [{ process: 'a' }, Promise.reject(new Error('[test] down'))]
+      render({ passage: LINE })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)))
+      expect(posts).toHaveLength(2)
+    })
+
+    it('a press before the answers: no more calls, its own asks are on their way', async () => {
+      let answer = (_: unknown) => {}
+      const held = new Promise((done) => (answer = done))
+      answers = [held, held]
+      render({ passage: LINE })
+      await flush()
+      await pressSignedOut()
+      answer({ process: 'a' })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1000)))
+      expect(posts).toHaveLength(2)
+    })
+
+    it.each([
+      [
+        'the page is left',
+        () => {
+          const here = window.location.pathname
+          window.history.pushState(null, '', '/another-page')
+          return () => window.history.replaceState(null, '', here)
+        },
+      ],
+      [
+        'the page goes out of sight',
+        () => {
+          const seen = vi
+            .spyOn(document, 'visibilityState', 'get')
+            .mockReturnValue('hidden')
+          return () => seen.mockRestore()
+        },
+      ],
+      [
+        'the reader signs in elsewhere',
+        () => {
+          const read = vi.spyOn(paymentsStore, 'get').mockReturnValue({
+            ...paymentsStore.get(),
+            auth: 'signed-in',
+          })
+          return () => read.mockRestore()
+        },
+      ],
+    ])(
+      '%s before the answers: no more calls, with one process for both',
+      async (_case, leave) => {
+        let answer = (_: unknown) => {}
+        const held = new Promise((done) => (answer = done))
+        answers = [held, held, ...Array(4).fill({ process: 'a' })]
+        render({ passage: LINE })
+        await flush()
+        expect(posts).toHaveLength(2)
+        const back = leave()
+        answer({ process: 'a' })
+        await flush()
+        await act(async () => void (await vi.advanceTimersByTimeAsync(1000)))
+        back()
+        expect(posts).toHaveLength(2)
+      }
+    )
+
+    it('warmed by the press itself: no more calls, with one process for both', async () => {
+      answers = Array(8).fill({ process: 'a' })
+      render({ passage: null })
+      await flush()
+      await pressSignedOut()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1000)))
+      expect(posts).toHaveLength(2)
+    })
+
+    it('warmed by a press whose code came late: no more calls, with one process for both', async () => {
+      answers = Array(8).fill({ process: 'a' })
+      const { openPress } = await import('@/components/read/firstTipParts')
+      const bar = {
+        openFirstTip: () => true,
+        tipFromPracticeHere: () => true,
+      }
+      const tip = { kind: 'tip' } as never
+      openPress(bar, tip, null, 'The Ledger', () => {}, false)
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1000)))
+      expect(posts).toHaveLength(2)
+    })
+
+    it('a second pair a minute after the first: no more calls until 3 minutes after it', async () => {
+      const later = async (ms: number) => {
+        await act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+        await scroll()
+        await flush()
+      }
+      let answer = (_: unknown) => {}
+      const held = new Promise((done) => (answer = done))
+      answers = [held, held]
+      // The article's end is near: each scroll is a sign of a press.
+      place = { top: -window.innerHeight * 9, bottom: window.innerHeight }
+      await idle()
+      await scroll()
+      await flush()
+      expect(posts).toHaveLength(2)
+      await later(60_000)
+      answer({ process: 'a' })
+      await flush()
+      expect(posts).toHaveLength(4)
+      // 3 minutes and more after the first pair, not yet after the second.
+      await later(130_000)
+      expect(posts).toHaveLength(4)
+      await later(60_000)
+      expect(posts).toHaveLength(6)
     })
 
     it('no line: nothing far from the end; the view past the middle of the article warms them, once in 3 minutes, again on a sign after that', async () => {

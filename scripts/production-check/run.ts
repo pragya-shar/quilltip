@@ -4,8 +4,9 @@
  *   bun --no-env-file scripts/production-check/run.ts
  *
  * Reads public data only: `GET /api/health`, the head of `main` from the
- * checkout's `origin/main`, and ledger entries from the public Stellar
- * testnet RPC. It needs no key and changes nothing. Exits 1 on a problem.
+ * checkout's `origin/main`, the public practice offer query, and ledger
+ * entries from the public Stellar testnet RPC. It needs no key and changes
+ * nothing. Exits 1 on a problem.
  */
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -14,6 +15,7 @@ import { rpc, xdr } from '@stellar/stellar-sdk'
 
 import { codeEntry, instanceEntry } from '../contracts/ops-v2/ledger'
 import { healthProblems, parseMainHead, readHealth } from './health'
+import { OFFER_QUERY_URL, OFFER_REQUEST, offerResult } from './offer'
 import {
   CONTRACT_NAMES,
   CONTRACT_RECORD,
@@ -70,6 +72,26 @@ async function checkHealth(): Promise<string[]> {
   return problems
 }
 
+async function checkOffer(): Promise<string[]> {
+  const body = await retry(async () => {
+    const response = await fetch(OFFER_QUERY_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(OFFER_REQUEST),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return (await response.json()) as unknown
+  })
+  const result = offerResult(body)
+  if ('ok' in result) {
+    console.log(`ok   ${result.ok}`)
+    return []
+  }
+  return [result.problem]
+}
+
 async function checkTtls(): Promise<string[]> {
   const ids = parseContractIds(
     readFileSync(path.join(ROOT, CONTRACT_RECORD), 'utf8')
@@ -122,6 +144,7 @@ async function settle(name: string, check: () => Promise<string[]>) {
 
 const problems = [
   ...(await settle('health', checkHealth)),
+  ...(await settle('practice offer', checkOffer)),
   ...(await settle('contract', checkTtls)),
 ]
 for (const problem of problems) console.error(`FAIL ${problem}`)

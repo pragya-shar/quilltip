@@ -13,11 +13,13 @@ import type { GoBackPlan } from './goBack'
  * load retired or bound to another account takes a full load
  * (lib/auth/accountMove.ts). Anything else (a legacy page, with its own layout and client, or a path
  * the build does not name) takes a full page load. That load waits until
- * the auth library's refresh of the new token has begun and ended
- * (`leaveWhenQuiet`, which asks the page with a marked `beforeunload`),
- * since the library asks "Leave page?" while it runs. If the refresh has
- * not begun within 600 ms, or not ended within 2 s, the page leaves anyway
- * and the browser may still ask.
+ * nothing on the page would ask "Leave page?" (`leaveWhenQuiet`, which asks
+ * the page with a marked `beforeunload`). On a page that started with a
+ * stored token, the auth library refreshes the new token and asks while it
+ * does: there the load also waits for that refresh to begin. If the refresh
+ * has not begun within 600 ms, or the page is not quiet within 2 s, the page
+ * leaves anyway and the browser may still ask. A page that started signed
+ * out keeps its token (`keepsToken`), so there is no refresh to wait for.
  */
 export function useGoBack(plan: GoBackPlan) {
   const router = useRouter()
@@ -33,7 +35,7 @@ export function useGoBack(plan: GoBackPlan) {
           leave,
           plan.limitMs,
           window,
-          plan.awaitGuardMs
+          convex.keepsToken ? 0 : plan.awaitGuardMs
         )
       if (!convex.bound) return router[how](plan.target)
       // This page load already holds an account: it goes on inside the app

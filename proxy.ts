@@ -14,7 +14,11 @@ import {
   formatArticleRoute,
   formatWriterRoute,
 } from '@/lib/seo/articleRoute'
-import { countsAsOutage, publicQuery, ReadTimeout } from '@/lib/seo/publicQuery'
+import {
+  countsAsOutage,
+  publicQueryUntil,
+  ReadTimeout,
+} from '@/lib/seo/publicQuery'
 import { oneReadAtATime } from '@/lib/seo/oneReadAtATime'
 import { readingListState } from '@/lib/seo/readingListState'
 import {
@@ -48,24 +52,65 @@ type RouteCheck =
   | { kind: 'moved'; username: string }
   // /articles: the backend answered its list state.
   | { kind: 'list' }
-  // The check failed twice, or an outage was declared within the last 5 s.
+  // The check and its retry failed, or an outage is remembered
+  // (noteFailedCheck).
   | { kind: 'outage' }
 
 /**
- * Outage memory, per server instance (#609). Once a check has failed twice,
- * every public reading request answers 503 at once, with no backend read,
- * until this time. The proxy cannot tell a prefetch from a document load
- * (Next.js removes the flight headers before it runs), so this bounds an
- * outage to one two-limit check per 5 s however many links are prefetched.
+ * Outage memory, per server instance (#609). Once a failed check is
+ * remembered (noteFailedCheck), every public reading request answers 503 at
+ * once, with no backend read, until this time. The proxy cannot tell a
+ * prefetch from a document load (Next.js removes the flight headers before
+ * it runs), so this bounds an outage to one two-limit check per 5 s however
+ * many links are prefetched.
  *
- * Only a twice-failed check sets it; a 503 served from it never renews it.
- * After it expires the next request checks again, and the first good answer
- * ends the outage. The cost: one check that fails twice on one path makes
+ * Only a failed check sets it (noteFailedCheck); a 503 served from it never
+ * renews it. After it expires the next request checks again, and the first
+ * good answer ends the outage. The cost: one failed check on one path makes
  * this instance answer 503 on every checked path for up to 5 s. The 503
  * response itself is `no-store`.
  */
 const OUTAGE_MEMORY_MS = 5000
 let outageUntil = 0
+
+/**
+ * A check that failed by time limits only, with no network error and no
+ * 5xx, is what a backend shows for a moment after a push (its first reads
+ * load new code). Alone it answers its own request 503 but is not
+ * remembered. A second one is: a check that started after a failed check
+ * was noted, and failed within this window of it. Checks that ran at the
+ * same time (two readers right after a push) fail as one event, and a
+ * backend that only hangs is remembered from the next round of checks.
+ * While the outage is remembered, every failed check renews it, as before.
+ */
+const TIMEOUTS_ONLY_WINDOW_MS = 10_000
+/**
+ * When the last failed check that began a round, or renewed the memory, was
+ * noted.
+ */
+let lastFailedCheckAt = -Infinity
+
+/**
+ * Records a failed check that started at `startedAt`: the outage memory
+ * starts or is renewed, or waits for a second failure. A failure whose check
+ * started before the last noted one ran alongside it: while nothing is
+ * remembered it neither counts nor moves that note. While the outage is
+ * remembered, any failed check renews it and moves the note, so a backend
+ * that hangs stays remembered as long as checks that were already running
+ * keep failing (as before this rule), and the next round counts.
+ */
+function noteFailedCheck(timeoutsOnly: boolean, startedAt: number) {
+  const now = Date.now()
+  const afterTheLast = lastFailedCheckAt <= startedAt
+  const remembered = now < outageUntil
+  if (
+    !timeoutsOnly ||
+    remembered ||
+    (afterTheLast && now - lastFailedCheckAt <= TIMEOUTS_ONLY_WINDOW_MS)
+  )
+    outageUntil = now + OUTAGE_MEMORY_MS
+  if (afterTheLast || remembered) lastFailedCheckAt = now
+}
 
 /** The backend is down: a timeout, a network failure or a 5xx. */
 const FAILED = Symbol('failed')
@@ -87,18 +132,95 @@ async function attempt<T>(
 }
 
 /**
- * The proxy's own check, retried once: a single slow or failed query against
- * a healthy backend still gives the page. Two failures declare the outage.
+ * The list check, retried once: a single slow or failed query against a
+ * healthy backend still gives the page. Two failures make the check fail.
  * The retry touches only this check, never the page's reads.
  */
 async function checkWithRetry<T>(
   read: () => Promise<T>
 ): Promise<T | typeof FAILED | typeof WRONG> {
-  const first = await attempt(read)
+  const startedAt = Date.now()
+  let timedOut = true
+  const once = () =>
+    read().catch((error: unknown) => {
+      if (!(error instanceof ReadTimeout)) timedOut = false
+      throw error
+    })
+  const first = await attempt(once)
   if (first !== FAILED) return first
-  const second = await attempt(read)
-  if (second === FAILED) outageUntil = Date.now() + OUTAGE_MEMORY_MS
+  const second = await attempt(once)
+  if (second === FAILED) noteFailedCheck(timedOut, startedAt)
   return second
+}
+
+/**
+ * One route read, with its retry started alongside (#609): the first read
+ * may run two limits, and the retry starts after one limit (or at once, when
+ * the first fails sooner with the backend down) with one limit, so both end
+ * by the second limit, as two reads in turn did. The first answer wins and
+ * the other read is aborted. A first read that is only slow, as a backend's
+ * first reads after a push are, still gives the page. A wrong answer
+ * (a function that threw, a 4xx) is no outage and gets no retry.
+ *
+ * When both fail, it records one failed check (noteFailedCheck), however
+ * many requests wait for this read.
+ */
+async function hedgedRouteRead(target: {
+  username: string
+  slug?: string
+}): Promise<RouteCheck> {
+  const startedAt = Date.now()
+  // The reads still running, each stoppable on its own.
+  const open = new Set<AbortController>()
+  const read = (limitMs: number) => {
+    const stop = new AbortController()
+    open.add(stop)
+    return publicQueryUntil(
+      stop.signal,
+      limitMs,
+      api.publicRoutes.resolvePublicRoute,
+      target
+    ).finally(() => open.delete(stop))
+  }
+  const errors: unknown[] = []
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const first = read(2 * ROUTE_CHECK_TIMEOUT_MS)
+    const early = await Promise.race([
+      first.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error })
+      ),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), ROUTE_CHECK_TIMEOUT_MS)
+      }),
+    ])
+    if (early && 'value' in early) return early.value
+    if (early) {
+      if (!countsAsOutage(early.error)) throw early.error
+      errors.push(early.error)
+    }
+    const rivals = [read(ROUTE_CHECK_TIMEOUT_MS)]
+    if (!early) rivals.push(first)
+    return await new Promise<RouteCheck>((resolve, reject) => {
+      let left = rivals.length
+      for (const rival of rivals)
+        rival.then(resolve, (error: unknown) => {
+          errors.push(error)
+          if (--left === 0) reject(error)
+        })
+    })
+  } catch (error) {
+    if (errors.length > 0 && errors.every(countsAsOutage))
+      noteFailedCheck(
+        errors.every((e) => e instanceof ReadTimeout),
+        startedAt
+      )
+    throw errors.find((e) => !countsAsOutage(e)) ?? error
+  } finally {
+    clearTimeout(timer)
+    for (const stop of open) stop.abort()
+  }
 }
 
 /**
@@ -152,10 +274,10 @@ const routeChecks = oneReadAtATime<RouteCheck>()
 
 /**
  * How long the proxy may spend on one request's route check: two read limits
- * (the check and its one retry, #609) and a small margin, so that a read's
- * own time limit always ends it first. Measured from the request's arrival,
- * and shared by both attempts, so time spent waiting for another request's
- * read (#630) counts too.
+ * (the check and its retry, which both end by the second limit,
+ * hedgedRouteRead) and a small margin, so that the reads' own time limits
+ * always end them first. Measured from the request's arrival, so time spent
+ * waiting for another request's read (#630) counts too.
  */
 const ROUTE_CHECK_BUDGET_MS = 2 * ROUTE_CHECK_TIMEOUT_MS + 50
 
@@ -179,11 +301,7 @@ function routeCheckAttempt(
   deadline: number
 ): Promise<RouteCheck> {
   const { result, first } = routeChecks(foundKey(target), () =>
-    publicQuery(
-      ROUTE_CHECK_TIMEOUT_MS,
-      api.publicRoutes.resolvePublicRoute,
-      target
-    )
+    hedgedRouteRead(target)
   )
   // Other waiters may still use this read; this attempt has stopped waiting.
   result.catch(() => {})
@@ -233,7 +351,8 @@ async function checkPublicContent(
 
   // A monotonic clock: the budget must not move with the wall clock.
   const deadline = performance.now() + ROUTE_CHECK_BUDGET_MS
-  const check = await checkWithRetry(() => routeCheckAttempt(target, deadline))
+  // The read carries its own retry (hedgedRouteRead): one attempt.
+  const check = await attempt(() => routeCheckAttempt(target, deadline))
   if (check === WRONG) return null
   if (check === FAILED) return { kind: 'outage' }
   if (key && check.kind === 'found') rememberFound(key)

@@ -43,6 +43,8 @@ const net = vi.hoisted(() => ({
   deployFails: false,
   /** Deploys sent before this time (ms) land only after it. */
   holdDeployUntil: 0,
+  /** The node is behind the network: it refuses its health. */
+  behind: false,
   /** An account whose entry reads an empty balance. */
   poorTreasury: '',
   /** When each transaction was applied (ms), by hash. */
@@ -218,8 +220,17 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
         balance: id === net.poorTreasury ? '1' : '100000000000',
       }))
     }
+    async getHealth() {
+      const answer = await this.go('latest', '', () => ({
+        status: 'healthy',
+        latestLedger: net.ledger,
+      }))
+      // A node behind the network refuses, as a JSON-RPC error.
+      if (net.behind) throw { code: -32603, message: 'latency is too high' }
+      return answer
+    }
     getLatestLedger() {
-      return this.go('latest', '', () => ({ sequence: net.ledger }))
+      return this.go('latest_full', '', () => ({ sequence: net.ledger }))
     }
     getLedgerEntries(key: Loose) {
       if (key.type === 'contractCode')
@@ -368,6 +379,7 @@ import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { accountAddress } from '../../convex/lib/passkey/account'
+import { practiceConfig } from '../../convex/lib/practiceConfig'
 import deployFixture from './fixtures/sponsor-deploy.json'
 import { loadAll, loadOnce } from './loadOnce'
 
@@ -434,6 +446,7 @@ async function world(saltByte = 9) {
     stages: [],
     deployFails: false,
     holdDeployUntil: 0,
+    behind: false,
     poorTreasury: '',
     appliedAt: new Map(),
     waits: [],
@@ -1854,6 +1867,57 @@ describe(
       expect(gift.filter((x) => x === 'latest')).toHaveLength(1)
       expect(gift.filter((x) => x === 'account')).toHaveLength(2)
       expect(await firstAsks(w)).toBe(1)
+    })
+
+    it.each([
+      ['a healthy node', false, ['latest']],
+      ['a node behind the network', true, ['latest', 'latest_full']],
+    ])(
+      "%s: the key's life counts from the node's latest ledger",
+      async (_case, behind, reads) => {
+        const w = await world()
+        net.behind = behind
+        void w.ask()
+        for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+        expect(w.answers[0]).toMatch(/^ALLOWED/)
+        expect(
+          net.calls
+            .map((c) => c.step)
+            .filter((step) => step.startsWith('latest'))
+        ).toEqual(reads)
+        const [row] = (await w.grants()) as Loose[]
+        // Read before the first ledger closes in this world: ledger 1000.
+        expect(row.validUntil).toBe(1000 + practiceConfig().keyDays * 17_280)
+      }
+    )
+
+    it("a node that refuses its health late, then never gives the ledger: each ledger read ends at one request's limit, and the gift still lands once", async () => {
+      const w = await world()
+      net.behind = true
+      net.fate = (step) =>
+        step === 'latest'
+          ? { delay: 1000 }
+          : step === 'latest_full'
+            ? { hang: true }
+            : undefined
+      void w.ask()
+      for (let i = 0; i < 1500 && !w.answers.length; i++) await run(5, 5)
+      expect(w.answers[0]).toMatch(/^PRACTICE_PENDING/)
+      const at = (name: string) => net.stages.find((x) => x.stage === name)!.at
+      const asked = net.calls.filter((c) => c.step === 'latest')
+      // The read beside the reservation, then the send's own: 1.5 s each.
+      expect([
+        at('grant_early_read') - asked[0]!.at,
+        at('grant_read') - asked[1]!.at,
+      ]).toEqual([1500, 1500])
+      expect(net.grantSends).toHaveLength(0)
+      // The node catches up: a later check sends the gift, once.
+      net.behind = false
+      net.fate = null
+      for (let i = 0; i < 2000 && !net.grantSends.length; i++)
+        await run(100, 50)
+      await run(30_000, 50)
+      expect(net.grantSends.map((x) => x.answer)).toEqual(['PENDING'])
     })
 
     it('a first ask whose account was deployed before its reservation signs with the sequence number read after it, and reads that account once', async () => {
