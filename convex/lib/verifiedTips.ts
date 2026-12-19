@@ -14,8 +14,6 @@ export const CONFIRMED_TIP_STATUS = 'CONFIRMED'
 // Status for legacy rows that were marked CONFIRMED before server
 // verification existed. The row stays readable in the tipper's own history.
 export const UNVERIFIED_TIP_STATUS = 'UNVERIFIED'
-export const LEGACY_UNVERIFIED_TIP_REASON =
-  'Recorded before server verification. Not counted in totals.'
 
 type TipLike = { status: string; verifiedAt?: number }
 
