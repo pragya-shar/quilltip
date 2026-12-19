@@ -45,9 +45,11 @@
 
 ## 2. Automated Verification
 
-The commands below record the run of 2026-06-11. The v1 payment test files
-that were removed in the payments v2 work are left out of them, so a file count
-in a note can be higher than the files listed.
+The commands below record the run of 2026-06-11. Their test paths are
+historical: none of these test files exists on main, because the unit test
+suites were removed on 2026-10-23. Four v1 payment test files from that run are
+left out of the commands, so a file count in a note can be higher than the
+files listed.
 
 | Status | Area                          | Exact action                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Expected result                                                                      | UI watch | Console/network watch                    | Dev server watch    | Note                                                                                            |
 | ------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | -------- | ---------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------- |
