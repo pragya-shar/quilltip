@@ -78,6 +78,7 @@ import {
   tabKey,
 } from './lib/chain/tabLedger'
 import { tipFieldsValidator } from './lib/chain/tipArgs'
+import { failHoldsOfGift } from './lib/chain/firstTipHold'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { passkeyAccountOf } from './lib/passkey/accountOf'
 
@@ -1271,6 +1272,18 @@ export const fail = internalMutation({
       error: args.error.slice(0, 200),
       updatedAt: args.now,
     })
+    // A first gift refused for good can never back the first tip held for
+    // its device key: that hold fails now, so the reader is not kept
+    // waiting. One the node did not queue may still be asked again, so its
+    // hold waits (`firstTips.check`).
+    if (row.kind === 'session' && row.devicePublicKey && !args.noFee) {
+      await failHoldsOfGift(ctx, {
+        userId: row.userId,
+        devicePublicKey: row.devicePublicKey,
+        failure: args.error,
+        now: args.now,
+      })
+    }
   },
 })
 

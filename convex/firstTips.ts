@@ -10,12 +10,20 @@
  *    account's deploy is recorded, the existing `prepareTabTip` (with the
  *    hold's price and client reference) and `submitTabTip` (with the stored
  *    signature) accept it, with every rule they apply to any tip. It runs
- *    from `check`, and is meant to run from the gift's own path too.
+ *    from the gift's own path (`practice.grantFirst` and the scheduled send,
+ *    after their index wait), from `sign` when the gift landed first, and
+ *    from `check`.
  * 4. `check` (internal, scheduled): one chain per hold, started by `sign`,
  *    every `CHECK_STEP_MS` while the hold lives, and one run at the end of
- *    every hold's life. It fails a hold whose life ended and asks for the
- *    acceptance of a held one whose gift has landed. No standing job: with
- *    no hold, nothing runs.
+ *    every hold's life. It fails a hold whose life ended or whose account
+ *    cannot open, asks for the acceptance of a held one whose gift has
+ *    landed, and asks again for a gift the network did not queue (at most
+ *    `HOLD_GIFT_ASKS` times). No standing job: with no hold, nothing runs.
+ * 5. `release`: the page lets go of a hold it could not sign, or of a press
+ *    it ends unsent. The hold fails.
+ *
+ * A first gift refused for good fails its hold at once
+ * (`practiceStore.fail`, `failHoldsOfGift`).
  *
  * Off unless `FIRST_TIP_HOLD_ENABLED=true` (`firstTipHoldsEnabled`). While
  * off, no hold is live anywhere: `hold` and `sign` refuse with
@@ -78,6 +86,7 @@ import {
   HELD_SEQ,
   HELD_TIP_CENTS,
   HOLDS_PER_DAY,
+  HOLD_GIFT_ASKS,
   HOLD_LIFE_MS,
   heldPayload,
   heldReceipt,
@@ -476,7 +485,36 @@ export const sign = mutation({
     await ctx.scheduler.runAfter(CHECK_STEP_MS, internal.firstTips.check, {
       holdId: row._id,
     })
+    // The gift landed before the signature: accepted now, not at the
+    // first check.
+    if (await giftLanded(ctx, row)) {
+      await ctx.scheduler.runAfter(0, internal.firstTips.acceptOne, {
+        holdId: row._id,
+      })
+    }
     return { status: 'held' }
+  },
+})
+
+/**
+ * Lets go of the caller's hold that is not accepted yet: the page could not
+ * sign it, or ends its press unsent. The hold fails (`HOLD_RELEASED`) and is
+ * never accepted. Answers the row's status after that: `accepted` when
+ * Quilltip accepted it first.
+ */
+export const release = mutation({
+  args: { holdId: v.id('firstTipHolds') },
+  handler: async (ctx, args): Promise<{ status: HoldRow['status'] }> => {
+    const userId = await requireUserId(ctx)
+    const row = await ctx.db.get(args.holdId)
+    if (!row || row.userId !== userId) {
+      holdError('HOLD_NOT_FOUND', 'Held tip not found.')
+    }
+    if (row.status === 'unsigned' || row.status === 'held') {
+      await failRow(ctx, row, 'HOLD_RELEASED', Date.now())
+      return { status: 'failed' }
+    }
+    return { status: row.status }
   },
 })
 
@@ -555,6 +593,44 @@ async function giftLanded(ctx: QueryCtx, row: HoldRow): Promise<boolean> {
   const user = await ctx.db.get(row.userId)
   const chain = requireTabChain()
   return verifiedStellarAddress(user, chain.passphrase) === row.reader
+}
+
+/**
+ * Why the hold's account can never open at its address, as the gift's own
+ * answer names it; null while it is open or may still open. The same
+ * reading as a first grant's replay (`practiceStore.deviceReplay`).
+ */
+async function accountWillNotOpen(
+  ctx: QueryCtx,
+  row: HoldRow
+): Promise<string | null> {
+  const chain = requireTabChain()
+  const account = await passkeyAccountOf(ctx, row.userId, chain.passphrase)
+  if (!account || account.contractId !== row.reader) {
+    return 'PRACTICE_NOT_PASSKEY'
+  }
+  if (account.deployed) return null
+  if (account.feeOverCap) return 'PRACTICE_ACCOUNT_FEE'
+  if (account.stage === 'failed' && !account.willRetry) {
+    return 'PRACTICE_ACCOUNT_FAILED'
+  }
+  return null
+}
+
+/**
+ * Whether the hold's first gift was asked for and closed with nothing
+ * sent, with no other ask open: the node did not queue it (any other close
+ * fails the hold, `failHoldsOfGift`), so it may be asked again.
+ */
+async function giftNotQueued(ctx: QueryCtx, row: HoldRow): Promise<boolean> {
+  const grants = await ctx.db
+    .query('practiceGrants')
+    .withIndex('by_user', (q) => q.eq('userId', row.userId))
+    .collect()
+  const mine = grants.filter(
+    (g) => g.kind === 'session' && g.devicePublicKey === row.devicePublicKey
+  )
+  return mine.length > 0 && mine.every((g) => g.status === 'failed')
 }
 
 /**
@@ -716,13 +792,73 @@ export const failHold = internalMutation({
   },
 })
 
-/** `failHold` for the user's live hold, if any (internal). */
-export const failLiveHold = internalMutation({
-  args: { userId: v.id('users'), failure: v.string() },
+/** The user's hold for a press (internal), if any, and its status. */
+export const holdOf = internalQuery({
+  args: { userId: v.id('users'), requestId: v.string() },
+  handler: async (
+    ctx,
+    args
+  ): Promise<{
+    holdId: Id<'firstTipHolds'>
+    status: HoldRow['status']
+  } | null> => {
+    const row = await ctx.db
+      .query('firstTipHolds')
+      .withIndex('by_request', (q) => q.eq('requestId', args.requestId))
+      .first()
+    return row && row.userId === args.userId
+      ? { holdId: row._id, status: row.status }
+      : null
+  },
+})
+
+/**
+ * The user's newest hold that waits on the first gift for this device key
+ * (internal): not accepted or failed yet. Null otherwise.
+ */
+export const holdForGift = internalQuery({
+  args: { userId: v.id('users'), devicePublicKey: v.string() },
+  handler: async (ctx, args): Promise<Id<'firstTipHolds'> | null> => {
+    const recent = await ctx.db
+      .query('firstTipHolds')
+      .withIndex('by_user_created', (q) =>
+        q.eq('userId', args.userId).gte('createdAt', Date.now() - HOLD_LIFE_MS)
+      )
+      .order('desc')
+      .take(HOLDS_PER_DAY + 1)
+    const device = args.devicePublicKey.toLowerCase()
+    const row = recent.find(
+      (h) =>
+        (h.status === 'unsigned' || h.status === 'held') &&
+        h.devicePublicKey === device
+    )
+    return row?._id ?? null
+  },
+})
+
+/**
+ * What asking again for a held hold's first gift needs (internal): the
+ * user, the device key and the session the hold was made from. Null unless
+ * the switch is on and the hold is held and live.
+ */
+export const giftAsk = internalQuery({
+  args: { holdId: v.id('firstTipHolds') },
   handler: async (ctx, args) => {
-    const now = Date.now()
-    const row = await liveHoldOf(ctx, args.userId, now)
-    if (row) await failRow(ctx, row, args.failure, now)
+    const row = await ctx.db.get(args.holdId)
+    if (
+      !firstTipHoldsEnabled() ||
+      !row ||
+      row.status !== 'held' ||
+      !holdIsLive(row, Date.now()) ||
+      !row.sessionId
+    ) {
+      return null
+    }
+    return {
+      userId: row.userId,
+      devicePublicKey: row.devicePublicKey,
+      sessionId: row.sessionId,
+    }
   },
 })
 
@@ -791,9 +927,11 @@ export const acceptOne = internalAction({
 
 /**
  * One check of one hold (internal, scheduled by `hold` and `sign`). A hold
- * past its life fails, and the chain ends. A held hold whose gift is sent
- * and indexed and whose account is recorded is asked for acceptance
- * (`acceptOne`). While a held hold lives, the next check is scheduled
+ * past its life, or whose account cannot open, fails, and the chain ends.
+ * A held hold whose gift is sent and indexed and whose account is recorded
+ * is asked for acceptance (`acceptOne`); one whose gift the node did not
+ * queue has it asked again (`practice.askGiftAgain`), at most
+ * `HOLD_GIFT_ASKS` times. While a held hold lives, the next check is scheduled
  * `CHECK_STEP_MS` later; the first one after its life ends the chain. With
  * the run `hold` set at the end of its life, one hold makes at most
  * `HOLD_LIFE_MS / CHECK_STEP_MS + 2` checks. An unsigned hold is checked
@@ -816,8 +954,29 @@ export const check = internalMutation({
       await failRow(ctx, row, 'HOLD_EXPIRED', now)
       return 'ended'
     }
+    // The account cannot open at its address: no gift can back the hold.
+    const closed = await accountWillNotOpen(ctx, row)
+    if (closed) {
+      await failRow(ctx, row, closed, now)
+      return 'ended'
+    }
     if (await giftLanded(ctx, row)) {
       await ctx.scheduler.runAfter(0, internal.firstTips.acceptOne, {
+        holdId: row._id,
+      })
+    } else if (
+      row.status === 'held' &&
+      row.sessionId &&
+      (row.giftAsks ?? 0) < HOLD_GIFT_ASKS &&
+      (await giftNotQueued(ctx, row))
+    ) {
+      // Asked again by Quilltip, as an open page asks: under the hold's own
+      // session, a bounded number of times.
+      await ctx.db.patch(row._id, {
+        giftAsks: (row.giftAsks ?? 0) + 1,
+        updatedAt: now,
+      })
+      await ctx.scheduler.runAfter(0, internal.practice.askGiftAgain, {
         holdId: row._id,
       })
     }
