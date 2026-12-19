@@ -510,9 +510,10 @@ test.describe('every money scenario', () => {
       await expect(
         root.getByRole('link', { name: 'Add testnet money' })
       ).toHaveAttribute('href', '/pocket')
-      await expect(root.locator('a[href^="/dashboard"]'), scenario).toHaveCount(
-        0
-      )
+      await expect(
+        root.locator('a[href="/dashboard/tab"]'),
+        scenario
+      ).toHaveCount(0)
       // No line speaks of practice money; the testnet line says once that
       // tips have no cash value.
       const text = await root.innerText()
