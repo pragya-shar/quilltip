@@ -262,9 +262,14 @@ describe('a return path keeps the fragment, and the fragment widens nothing (#83
     ).searchParams.get('returnTo')
     expect(legacyReturnPathFrom(params({ returnTo: returnTo! }))).toBe(back)
     expect(returnPathFrom(params({ returnTo: returnTo! }))).toBe(back)
-    expect(goBackPlan(back, () => true)).toEqual({
-      kind: 'in-app',
+    // By a full load, where the browser keeps the fragment as it is.
+    expect(goBackPlan(back, () => true)).toMatchObject({
+      kind: 'full-load',
       target: back,
+    })
+    expect(goBackPlan('/pocket', () => true)).toEqual({
+      kind: 'in-app',
+      target: '/pocket',
     })
   })
 
