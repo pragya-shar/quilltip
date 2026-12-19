@@ -1,0 +1,141 @@
+/**
+ * The pairs of a reader's tab answer: every pair of a live key is listed
+ * however many older pairs the tab holds, with the newest keys' pairs for
+ * their history, and the read stays bounded.
+ */
+import { convexTest } from 'convex-test'
+import { describe, expect, it } from 'vitest'
+import schema from '../../convex/schema'
+import { api } from '../../convex/_generated/api'
+import type { Id } from '../../convex/_generated/dataModel'
+import {
+  EPOCH,
+  LEDGER,
+  READER,
+  TAB,
+  TOKEN,
+  as,
+  ev,
+  ingest,
+  modules,
+  seed,
+  withTabEnv,
+  type T,
+} from './tab-kit'
+
+withTabEnv()
+
+const writerOf = (i: number) => `W${String(i).padStart(4, '0')}`
+
+/** Registers keys `from` to `to`; `ended` keys end before the indexer's ledger. */
+async function register(
+  t: T,
+  from: number,
+  to: number,
+  ended: (keyId: number) => boolean
+) {
+  for (let keyId = from; keyId <= to; keyId++)
+    await ingest(
+      t,
+      ended(keyId)
+        ? ev.keyRegistered(READER, keyId, LEDGER - 10, undefined, {
+            ledger: LEDGER - 1_000 + keyId,
+          })
+        : ev.keyRegistered(READER, keyId, undefined, undefined, {
+            ledger: LEDGER + keyId,
+          })
+    )
+}
+
+/** Inserts `count` pairs on `keyId`, one per writer. */
+async function pairs(
+  t: T,
+  authorId: Id<'users'>,
+  keyId: number,
+  count: number
+) {
+  await t.run(async (ctx) => {
+    const account = (await ctx.db.query('tabAccounts').first())!
+    const now = Date.now()
+    for (let i = 0; i < count; i++)
+      await ctx.db.insert('tabVouchers', {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        tabAccountId: account._id,
+        tabContractId: TAB,
+        tokenContractId: TOKEN,
+        readerAddress: READER,
+        keyId,
+        writerAddress: writerOf(i),
+        authorId,
+        cumulative: '100000',
+        receiptsRoot: '',
+        leafHashes: [],
+        signature: '',
+        acceptance: { acceptor: '', signature: '' },
+        seq: 1,
+        paidOnChain: '0',
+        unsettled: true,
+        state: 'ACTIVE',
+        settleQueue: 'ready',
+        earnedNet: '0',
+        pendingNet: '0',
+        acceptedAt: now,
+        updatedAt: now,
+      })
+  })
+}
+
+const listed = async (t: T, readerId: Id<'users'>) =>
+  (await as(t, readerId).query(api.tabs.getMyTab, {}))!.pairs.map(
+    (p) => `${p.keyId}:${p.writer}`
+  )
+
+const ids = (keyId: number, count: number) =>
+  Array.from({ length: count }, (_, i) => `${keyId}:${writerOf(i)}`)
+
+describe('the pairs of a tab', () => {
+  it('lists every pair of a live key, beyond 500 pairs, with the newest keys’ pairs', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    // Key 0 (the seed's) and key 5 are live; keys 1 to 4 ended.
+    await register(t, 1, 5, (keyId) => keyId <= 4)
+    await pairs(t, s.authorId, 0, 20)
+    for (let keyId = 1; keyId <= 4; keyId++)
+      await pairs(t, s.authorId, keyId, 130)
+    await pairs(t, s.authorId, 5, 20)
+    const total = await t.run(
+      async (ctx) => (await ctx.db.query('tabVouchers').collect()).length
+    )
+    expect(total).toBe(560)
+    const got = await listed(t, s.readerId)
+    // Both live keys' pairs: the oldest key's and the newest key's.
+    for (const id of [...ids(0, 20), ...ids(5, 20)]) expect(got).toContain(id)
+    // The newest 200 pairs for history: key 5's, key 4's and key 3's last 50.
+    expect(got).toEqual([
+      ...ids(0, 20),
+      ...ids(3, 130).slice(80),
+      ...ids(4, 130),
+      ...ids(5, 20),
+    ])
+  })
+
+  it('reads at most 400 pairs of live keys, newest key first', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    // Keys 0 and 1 are live; key 2 is turned off and holds the newest 200
+    // pairs.
+    await register(t, 1, 2, () => false)
+    await t.run(async (ctx) => {
+      const key = (await ctx.db.query('tabSessionKeys').collect()).find(
+        (k) => k.keyId === 2
+      )!
+      await ctx.db.patch(key._id, { revoked: true })
+    })
+    await pairs(t, s.authorId, 0, 10)
+    await pairs(t, s.authorId, 1, 400)
+    await pairs(t, s.authorId, 2, 200)
+    const got = await listed(t, s.readerId)
+    expect(got).toEqual([...ids(1, 400), ...ids(2, 200)])
+  })
+})
