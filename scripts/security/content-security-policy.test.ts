@@ -6,11 +6,14 @@ import {
   NONCE_HEADER,
 } from '@/lib/security/contentSecurityPolicy'
 
-// The proxy's backend checks (#609) go through publicQuery.
+// The proxy's backend checks (#609) go through publicQuery, and its route
+// check through publicQueryUntil (the same read, stoppable): one stand-in.
 const publicQuery = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/seo/publicQuery', async (original) => ({
   ...(await original<typeof import('@/lib/seo/publicQuery')>()),
   publicQuery,
+  publicQueryUntil: (_stop: AbortSignal | undefined, ...rest: unknown[]) =>
+    publicQuery(...rest),
 }))
 
 const { proxy } = await import('../../proxy')
