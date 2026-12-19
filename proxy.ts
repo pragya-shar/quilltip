@@ -59,9 +59,10 @@ type RouteCheck =
 /**
  * Outage memory, per server instance (#609). Once a failed check is
  * remembered (noteFailedCheck), every public reading request answers 503 at
- * once, with no backend read, until this time. The proxy cannot tell a prefetch from a document load
- * (Next.js removes the flight headers before it runs), so this bounds an
- * outage to one two-limit check per 5 s however many links are prefetched.
+ * once, with no backend read, until this time. The proxy cannot tell a
+ * prefetch from a document load (Next.js removes the flight headers before
+ * it runs), so this bounds an outage to one two-limit check per 5 s however
+ * many links are prefetched.
  *
  * Only a failed check sets it (noteFailedCheck); a 503 served from it never
  * renews it. After it expires the next request checks again, and the first
@@ -80,25 +81,35 @@ let outageUntil = 0
  * was noted, and failed within this window of it. Checks that ran at the
  * same time (two readers right after a push) fail as one event, and a
  * backend that only hangs is remembered from the next round of checks.
+ * While the outage is remembered, every failed check renews it, as before.
  */
 const TIMEOUTS_ONLY_WINDOW_MS = 10_000
-/** When the last failed check that began a round was noted. */
+/**
+ * When the last failed check that began a round, or renewed the memory, was
+ * noted.
+ */
 let lastFailedCheckAt = -Infinity
 
 /**
  * Records a failed check that started at `startedAt`: the outage memory
- * starts, or waits for a second. A failure whose check started before the
- * last noted one ran alongside it, so it neither counts nor moves that note.
+ * starts or is renewed, or waits for a second failure. A failure whose check
+ * started before the last noted one ran alongside it: while nothing is
+ * remembered it neither counts nor moves that note. While the outage is
+ * remembered, any failed check renews it and moves the note, so a backend
+ * that hangs stays remembered as long as checks that were already running
+ * keep failing (as before this rule), and the next round counts.
  */
 function noteFailedCheck(timeoutsOnly: boolean, startedAt: number) {
   const now = Date.now()
   const afterTheLast = lastFailedCheckAt <= startedAt
+  const remembered = now < outageUntil
   if (
     !timeoutsOnly ||
+    remembered ||
     (afterTheLast && now - lastFailedCheckAt <= TIMEOUTS_ONLY_WINDOW_MS)
   )
     outageUntil = now + OUTAGE_MEMORY_MS
-  if (afterTheLast) lastFailedCheckAt = now
+  if (afterTheLast || remembered) lastFailedCheckAt = now
 }
 
 /** The backend is down: a timeout, a network failure or a 5xx. */

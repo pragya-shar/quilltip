@@ -64,6 +64,12 @@ const backend = {
   startedAt: [] as number[],
   /** The signal each read was given. */
   signals: [] as (AbortSignal | undefined)[],
+  /**
+   * What the next reads do, one entry per read, before `mode` applies:
+   * hang until aborted, a 5xx, a function that threw (560), or an answer
+   * after `delayMs`.
+   */
+  next: [] as ('hang' | '5xx' | 'threw' | { delayMs: number })[],
 }
 
 function answer(path: string, args: { username?: string; slug?: string }) {
@@ -90,6 +96,35 @@ function stubBackend(input: RequestInfo | URL, init?: RequestInit) {
     new Promise<Response>((_, reject) =>
       signal?.addEventListener('abort', () => reject(signal.reason))
     )
+  const step = backend.next.shift()
+  if (step === 'hang') return hang()
+  if (step === '5xx')
+    return Promise.resolve(new Response('backend error', { status: 500 }))
+  if (step === 'threw')
+    return Promise.resolve(
+      Response.json(
+        { status: 'error', errorMessage: 'Uncaught Error: stand-in' },
+        { status: 560 }
+      )
+    )
+  if (step) {
+    const { path, args } = JSON.parse(String(init?.body)) as {
+      path: string
+      args: [{ username?: string; slug?: string }]
+    }
+    const value = answer(path, args[0])
+    return new Promise<Response>((resolve, reject) => {
+      const timer = setTimeout(
+        () =>
+          resolve(Response.json({ status: 'success', value, logLines: [] })),
+        step.delayMs
+      )
+      signal?.addEventListener('abort', () => {
+        clearTimeout(timer)
+        reject(signal.reason)
+      })
+    })
+  }
   if (backend.mode === 'silent') return hang()
   if (backend.mode === 'slow-once' && !backend.slowOnceUsed) {
     backend.slowOnceUsed = true
@@ -216,6 +251,7 @@ beforeEach(async () => {
     events: [],
     startedAt: [],
     signals: [],
+    next: [],
   })
   // A fresh module: the outage memory and the "found" reuse start empty.
   vi.resetModules()
@@ -827,4 +863,94 @@ describe('right after a backend push: slow first reads and the outage memory', (
     expect(at).toBe(2 * PUBLIC_READ_TIMEOUT_MS)
     expect(backend.startedAt).toEqual([0, PUBLIC_READ_TIMEOUT_MS])
   })
+})
+
+describe('mixed failures, and a backend that hangs for a minute', () => {
+  const PATH = '/fixture-writer/the-lamp'
+
+  it('the first read hangs and the retry gets a 5xx: 503 when the first read ends, remembered at once', async () => {
+    backend.next = ['hang', '5xx']
+    const sent = send(PATH)
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    expect(answerOf(sent).response.status).toBe(503)
+    expect(answerOf(sent).at).toBe(2 * PUBLIC_READ_TIMEOUT_MS)
+    const next = send(CHECKED)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answerOf(next).response.status).toBe(503)
+    expect(backend.reads).toBe(2)
+  })
+
+  it('the first read gets a 5xx and the retry hangs: 503 at one limit, remembered at once', async () => {
+    backend.next = ['5xx', 'hang']
+    const sent = send(PATH)
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    expect(answerOf(sent).response.status).toBe(503)
+    expect(answerOf(sent).at).toBe(PUBLIC_READ_TIMEOUT_MS)
+    const next = send(CHECKED)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answerOf(next).response.status).toBe(503)
+    expect(backend.reads).toBe(2)
+  })
+
+  it('the retry gets a wrong answer while the first read hangs: unchecked, never 503, and not remembered', async () => {
+    backend.next = ['hang', 'threw']
+    const sent = send(PATH)
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    // The wrong answer decides once the first read has ended: the backend
+    // answered, so the page renders and reads for itself.
+    expect(answerOf(sent).response.status).toBe(200)
+    expect(forwarded(answerOf(sent).response, ARTICLE_ROUTE_HEADER)).toBe(
+      'unknown'
+    )
+    expect(answerOf(sent).at).toBe(2 * PUBLIC_READ_TIMEOUT_MS)
+    const next = send(CHECKED)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answerOf(next).response.status).toBe(200)
+    expect(backend.reads).toBe(3)
+  })
+
+  it('the retry gets a wrong answer while the first read still runs: the first read answers', async () => {
+    backend.next = [{ delayMs: 2500 }, 'threw']
+    const sent = send(PATH)
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(answerOf(sent).response.status).toBe(200)
+    expect(forwarded(answerOf(sent).response, ARTICLE_ROUTE_HEADER)).toBe(
+      'found a1:1'
+    )
+    expect(answerOf(sent).at).toBe(2500)
+  })
+
+  /**
+   * A backend silent for 60 s, with a new writer path every `everyMs`, so no
+   * request shares another's read. Counts the requests that waited the full
+   * check (503 after about 3 s; the rest got 503 at once from the memory)
+   * and the backend reads.
+   */
+  async function hangForAMinute(everyMs: number) {
+    backend.mode = 'silent'
+    const sent: { one: ReturnType<typeof send>; at: number }[] = []
+    for (let t = 0; t < 60_000; t += everyMs) {
+      sent.push({ one: send(`/w${t}`), at: performance.now() })
+      await vi.advanceTimersByTimeAsync(everyMs)
+    }
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    for (const { one } of sent) expect(answerOf(one).response.status).toBe(503)
+    const waited = sent.filter(
+      ({ one, at }) => answerOf(one).at - at >= 2 * PUBLIC_READ_TIMEOUT_MS - 100
+    ).length
+    return { waited, reads: backend.reads }
+  }
+
+  // The same steady state as before the timeouts-only rule (bcc80fbb1: 18
+  // waits and 36 reads at 1/s; 180 and 360 at 10/s): the checks that were
+  // already running when the outage was declared renew it as they fail. The
+  // rule's one cost is the extra first round of waits at the start. Without
+  // renewal it was 25 and 50, and 250 and 500.
+  it('one request a second: about as many full waits and reads as before the rule', async () => {
+    expect(await hangForAMinute(1000)).toEqual({ waited: 21, reads: 42 })
+  })
+
+  it('ten requests a second: about as many full waits and reads as before the rule', async () => {
+    expect(await hangForAMinute(100)).toEqual({ waited: 205, reads: 410 })
+  }, 60_000)
 })
