@@ -14,7 +14,9 @@
  * - `closing`, `closing-overdue`, `closing-ready`, `closing-no-day`: a
  *   balance being withdrawn, as the server sends it, through the money
  *   layer's own view (./closingSessions): a day, "soon", unlocked, and an
- *   older deployment's answer with no unlock ledger.
+ *   older deployment's answer with no unlock ledger;
+ *   `closing-ready-practice` and `closing-ready-empty`: unlocked, with
+ *   only practice money left, and with nothing left.
  *
  * `role` shows one side only, as the fake's own option does.
  */
@@ -56,6 +58,8 @@ const EXTRAS = [
   'closing-overdue',
   'closing-ready',
   'closing-no-day',
+  'closing-ready-practice',
+  'closing-ready-empty',
 ] as const
 /** The fake's scenarios that render a signed-in balance, then the extras. */
 export const SCENARIOS = [
@@ -193,7 +197,9 @@ export function scenario(
     case 'closing':
     case 'closing-overdue':
     case 'closing-ready':
-    case 'closing-no-day': {
+    case 'closing-no-day':
+    case 'closing-ready-practice':
+    case 'closing-ready-empty': {
       // A reader's own money being withdrawn, nothing earned.
       const v = fromFake('ready', now, 'reader')
       return { ...v, balance: closingView(name, now) }

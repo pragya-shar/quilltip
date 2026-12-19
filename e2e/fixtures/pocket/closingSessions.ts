@@ -12,9 +12,12 @@
  * - `closing-ready`: the latest ledger read is at the unlock ledger.
  * - `closing-no-day`: an older deployment's answer, with no
  *   `withdrawUnlockLedger` at all: no estimate, the 3-day wait.
+ * - `closing-ready-practice`: unlocked, with none of the reader's own
+ *   money and 3 XLM of practice money counted in cents ($0.38).
+ * - `closing-ready-empty`: unlocked, with nothing left at all.
  *
- * 20 XLM of the reader's own money at 0.127328 USD per XLM (≈$2.54), no
- * practice money.
+ * Otherwise 20 XLM of the reader's own money at 0.127328 USD per XLM
+ * (≈$2.54), no practice money.
  */
 import { balanceViewOf, type SessionRead } from '../../../lib/payments/views'
 import type { BalanceView } from '../../../lib/payments/types'
@@ -24,9 +27,12 @@ export type ClosingKind =
   | 'closing-overdue'
   | 'closing-ready'
   | 'closing-no-day'
+  | 'closing-ready-practice'
+  | 'closing-ready-empty'
 
 const PRICE = 0.127328
 const UNITS = BigInt(200_000_000)
+const GIFT_UNITS = BigInt(30_000_000)
 /** Ledgers in a day at 5 seconds a ledger (lib/payments/format.ts). */
 const DAY_LEDGERS = 17_280
 const DAY_MS = 86_400_000
@@ -42,6 +48,8 @@ function clockFor(
     case 'closing-overdue':
       return { sequence: UNLOCK_LEDGER - 100, closedAt: now - 2 * DAY_MS }
     case 'closing-ready':
+    case 'closing-ready-practice':
+    case 'closing-ready-empty':
       return { sequence: UNLOCK_LEDGER, closedAt: now }
     case 'closing-no-day':
       // A fresh read: the missing unlock ledger alone leaves no estimate.
@@ -53,11 +61,26 @@ export function closingSession(
   kind: ClosingKind,
   now: number
 ): NonNullable<SessionRead> {
+  const ownUnits =
+    kind === 'closing-ready-practice' || kind === 'closing-ready-empty'
+      ? BigInt(0)
+      : UNITS
+  const giftUnits = kind === 'closing-ready-practice' ? GIFT_UNITS : BigInt(0)
   const own = {
-    available: UNITS.toString(),
-    availableCents: Math.floor((Number(UNITS) * PRICE * 100) / 1e7),
+    available: ownUnits.toString(),
+    availableCents: Math.floor((Number(ownUnits) * PRICE * 100) / 1e7),
     converted: true,
   }
+  // Practice money is counted in cents, never converted.
+  const gift =
+    giftUnits > BigInt(0)
+      ? {
+          available: giftUnits.toString(),
+          availableCents: Math.floor((Number(giftUnits) * PRICE * 100) / 1e7),
+          converted: false,
+        }
+      : { available: '0', availableCents: 0, converted: true }
+  const total = ownUnits + giftUnits
   return {
     userId: 'reader' as never,
     sessionId: 'session' as never,
@@ -75,25 +98,22 @@ export function closingSession(
       {
         token: 'xlm',
         contractId: 'CTOKEN',
-        confirmed: UNITS.toString(),
+        confirmed: total.toString(),
         outstanding: '0',
-        available: UNITS.toString(),
-        availableCents: own.availableCents,
-        gift: '0',
-        pots: {
-          gift: { available: '0', availableCents: 0, converted: true },
-          own,
-        },
+        available: total.toString(),
+        availableCents: own.availableCents + gift.availableCents,
+        gift: giftUnits.toString(),
+        pots: { gift, own },
       },
     ],
-    availableCents: own.availableCents,
+    availableCents: own.availableCents + gift.availableCents,
     pendingCents: 0,
     limits: null,
     devices: [],
     recentRequestIds: [],
     onChain: true,
     practice: {
-      started: false,
+      started: giftUnits > BigInt(0),
       keyHere: false,
       grantsOn: true,
       grantWaiting: false,

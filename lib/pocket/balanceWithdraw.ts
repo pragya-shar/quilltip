@@ -25,19 +25,30 @@ export type BalanceWithdrawState =
    * already. `open`, told apart by the server's own figures (`left`):
    * `own-money`, a deposit cancelled the withdrawal; `practice-only`, it
    * was withdrawn and only practice money stays, or nothing of the
-   * reader's own is left in it; `unknown`, an answer without the gift.
+   * reader's own is left in it; `empty`, nothing at all is left in it;
+   * `unknown`, an answer without the gift.
    */
   | { kind: 'not-closing'; status: 'none' }
   | {
       kind: 'not-closing'
       status: 'open'
-      left: 'own-money' | 'practice-only' | 'unknown'
+      left: 'own-money' | 'practice-only' | 'empty' | 'unknown'
     }
   /** Closing, and the unlock ledger is not reached yet. */
   | { kind: 'locked'; unlock: WithdrawUnlock }
   /**
+   * Closing and unlocked, with nothing at all left in the balance (tips
+   * settled while it waited): nothing to send, so no wallet step. Adding
+   * money cancels the withdrawal, as at any time.
+   */
+  | { kind: 'nothing-left' }
+  /**
    * Closing and unlocked. `amount`: stroops the contract pays to the
    * wallet. `stays`: stroops of practice money that stay in the balance.
+   * An `amount` of "0" with practice money left still has a use: the
+   * withdrawal ends, nothing is sent, and the practice money, which a
+   * closing balance cannot tip (the server refuses, `TAB_CLOSING`), can be
+   * tipped again.
    */
   | { kind: 'ready'; amount: string; stays: string }
 
@@ -76,6 +87,7 @@ export function balanceWithdrawState(
     now,
   })
   if (!unlock.ready) return { kind: 'locked', unlock }
+  if (BigInt(reading.confirmed) <= BigInt(0)) return { kind: 'nothing-left' }
   return { kind: 'ready', ...withdrawAmount(reading) }
 }
 
@@ -90,7 +102,8 @@ export function balanceWithdrawState(
  */
 function openLeft(
   reading: Pick<Reading, 'confirmed' | 'gift'>
-): 'own-money' | 'practice-only' | 'unknown' {
+): 'own-money' | 'practice-only' | 'empty' | 'unknown' {
+  if (BigInt(reading.confirmed) <= BigInt(0)) return 'empty'
   if (reading.gift === undefined) return 'unknown'
   return BigInt(reading.confirmed) > BigInt(reading.gift)
     ? 'own-money'
@@ -172,6 +185,8 @@ export type SentWithdrawal = {
   hash: string
   /** Unix seconds: the request's time bound. */
   maxTime: number
+  /** It sends nothing to the wallet: it only ends the withdrawal. */
+  nothingSent: boolean
 }
 
 export type NoteStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
@@ -180,7 +195,8 @@ export type NoteStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
  * One note per browser tab, in session storage, as the Tab page keeps its
  * operation in flight (lib/tab-ui/device-memory.ts): a reload or a
  * reopened sheet follows the withdrawal on its way and never asks the
- * wallet again. It holds the address, the hash and the time bound: no key
+ * wallet again. It holds the address, the hash, the time bound and whether
+ * it sends anything: no key
  * and nothing that confirms a payment (the network and the balance read
  * back decide that). It is cleared when the withdrawal ends: confirmed,
  * refused, or past its time bound. Another tab has its own session: a
@@ -208,7 +224,12 @@ function stored(storage: NoteStorage | null): SentWithdrawal | null {
       typeof value.address === 'string' &&
       typeof value.hash === 'string' &&
       typeof value.maxTime === 'number'
-      ? { address: value.address, hash: value.hash, maxTime: value.maxTime }
+      ? {
+          address: value.address,
+          hash: value.hash,
+          maxTime: value.maxTime,
+          nothingSent: value.nothingSent === true,
+        }
       : null
   } catch {
     return null
@@ -234,10 +255,29 @@ export function noteSentWithdrawal(
     address: note.address,
     hash: note.hash,
     maxTime: note.maxTime,
+    nothingSent: note.nothingSent,
   })
 }
 
-/** The note for `address`, while its time bound (and a minute) lasts. */
+/** Past its time bound and a minute, a request can no longer land. */
+const expired = (note: SentWithdrawal, now: number) =>
+  now > note.maxTime * 1000 + 60_000
+
+/**
+ * The note for `address`, while its time bound (and a minute) lasts. Reads
+ * only: safe during a render. `sentWithdrawal` also forgets an expired one.
+ */
+export function peekSentWithdrawal(
+  address: string | null,
+  now: number,
+  storage: NoteStorage | null = sessionNotes()
+): SentWithdrawal | null {
+  const note = stored(storage) ?? inPage
+  if (!note || !address || note.address !== address) return null
+  return expired(note, now) ? null : note
+}
+
+/** As `peekSentWithdrawal`, and an expired note is forgotten. */
 export function sentWithdrawal(
   address: string | null,
   now: number,
@@ -245,7 +285,7 @@ export function sentWithdrawal(
 ): SentWithdrawal | null {
   const note = stored(storage) ?? inPage
   if (!note || !address || note.address !== address) return null
-  if (now > note.maxTime * 1000 + 60_000) {
+  if (expired(note, now)) {
     store(storage, null)
     return null
   }
@@ -258,4 +298,47 @@ export function clearSentWithdrawal(
 ): void {
   const note = stored(storage) ?? inPage
   if (note?.hash === hash) store(storage, null)
+}
+
+/**
+ * Sends a signed withdrawal, noted first: the note is written before the
+ * request leaves, so a reload while it is sent follows it and never asks
+ * the wallet again. The hash is the prepared one (the wallet's signed copy
+ * must match it). A send refused before the network took it leaves
+ * nothing to follow, so its note is cleared; live, a send that may have
+ * reached the network returns its hash rather than throwing.
+ */
+export async function sendNotedWithdrawal(input: {
+  address: string
+  preparedHash: string | null
+  maxTime: number
+  nothingSent: boolean
+  submit: () => Promise<string>
+  storage?: NoteStorage | null
+}): Promise<string> {
+  const storage = input.storage === undefined ? sessionNotes() : input.storage
+  const note = (hash: string) =>
+    noteSentWithdrawal(
+      {
+        address: input.address,
+        hash,
+        maxTime: input.maxTime,
+        nothingSent: input.nothingSent,
+      },
+      storage
+    )
+  const noted = input.preparedHash
+  if (noted) note(noted)
+  let hash: string
+  try {
+    hash = await input.submit()
+  } catch (error) {
+    if (noted) clearSentWithdrawal(noted, storage)
+    throw error
+  }
+  if (hash !== noted) {
+    if (noted) clearSentWithdrawal(noted, storage)
+    note(hash)
+  }
+  return hash
 }

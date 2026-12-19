@@ -10,7 +10,12 @@ import { describe, expect, it } from 'vitest'
 import { LEDGER_SECONDS, withdrawUnlock } from '../../lib/payments/format'
 import { balanceViewOf, type SessionRead } from '../../lib/payments/views'
 import type { BalanceView } from '../../lib/payments/types'
-import { CLOSING_LABEL, closingWords } from '../../components/pocket/copy'
+import {
+  CLOSING_LABEL,
+  closingWords,
+  unlockedLeft,
+} from '../../components/pocket/copy'
+import { closingView } from '../../e2e/fixtures/pocket/closingSessions'
 
 const DAY_MS = 86_400_000
 const DAY_LEDGERS = DAY_MS / (LEDGER_SECONDS * 1000)
@@ -207,6 +212,23 @@ describe('the Pocket words for a closing balance', () => {
     })
   })
 
+  it('once unlocked, says when only practice money or nothing is left', () => {
+    expect(closingWords(closing({ ready: true }), 'practice')).toEqual({
+      form: 'unlocked',
+      title: 'Unlocked',
+      body: 'Nothing of your own is left to withdraw, only practice money. Ending the withdrawal sends nothing to your wallet, and you can tip again. Adding money cancels the withdrawal.',
+    })
+    expect(closingWords(closing({ ready: true }), 'nothing')).toEqual({
+      form: 'unlocked',
+      title: 'Unlocked',
+      body: 'Nothing is left in your balance to withdraw, so nothing would be sent. Adding money cancels the withdrawal.',
+    })
+    // Before the unlock what is left changes nothing.
+    expect(closingWords(closing({}), 'nothing')).toEqual(
+      closingWords(closing({}))
+    )
+  })
+
   it('with no estimate, says the wait the contract sets', () => {
     for (const c of [
       null,
@@ -224,5 +246,58 @@ describe('the Pocket words for a closing balance', () => {
 
   it('labels the figure as what comes back, not what can be tipped', () => {
     expect(CLOSING_LABEL).toBe('Comes back to you')
+  })
+})
+
+describe('what an unlocked balance has to withdraw', () => {
+  it('reads the money layer’s own view', () => {
+    expect(unlockedLeft(closingView('closing-ready', NOW))).toBe('own')
+    expect(unlockedLeft(closingView('closing-ready-practice', NOW))).toBe(
+      'practice'
+    )
+    expect(unlockedLeft(closingView('closing-ready-empty', NOW))).toBe(
+      'nothing'
+    )
+  })
+
+  it('counts own money with no dollar value, and both kinds as own', () => {
+    const money = (cents: number) => ({
+      cents,
+      display: '$' + (cents / 100).toFixed(2),
+      converted: true,
+    })
+    // No price: the exact amount decides.
+    expect(
+      unlockedLeft({
+        holds: 'own',
+        available: null,
+        exact: { token: 'XLM', available: '5' },
+        practiceLeft: null,
+      })
+    ).toBe('own')
+    expect(
+      unlockedLeft({
+        holds: 'own',
+        available: money(0),
+        exact: { token: 'XLM', available: '0' },
+        practiceLeft: null,
+      })
+    ).toBe('nothing')
+    expect(
+      unlockedLeft({
+        holds: 'both',
+        available: money(300),
+        exact: null,
+        practiceLeft: money(38),
+      })
+    ).toBe('own')
+    expect(
+      unlockedLeft({
+        holds: 'practice',
+        available: money(0),
+        exact: null,
+        practiceLeft: money(0),
+      })
+    ).toBe('nothing')
   })
 })

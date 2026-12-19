@@ -15,7 +15,13 @@ import { usePocketSource } from '@/lib/pocket/source'
 import { AddMoneyLink } from './money/AddMoneyLink'
 import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
-import { BALANCE_WITHDRAW_LABEL, CLOSING_LABEL, closingWords } from './copy'
+import {
+  BALANCE_END_WITHDRAWAL_LABEL,
+  BALANCE_WITHDRAW_LABEL,
+  CLOSING_LABEL,
+  closingWords,
+  unlockedLeft,
+} from './copy'
 import type { BalanceView } from '@/lib/pocket/types'
 import { PRICE_PAUSE_BALANCE_WORDS } from '@/lib/payments/pricePause'
 import {
@@ -44,7 +50,9 @@ import {
  * `closingWords`) and that adding money cancels the withdrawal, and quick
  * tips are not offered. Once unlocked, a wallet account withdraws it to its
  * wallet from here (the balance withdraw sheet); a passkey account is
- * offered no wallet step.
+ * offered no wallet step. With only practice money left the control ends
+ * the withdrawal instead (it sends nothing), and with nothing left there is
+ * no control (`unlockedLeft`).
  *
  * `quiet`: a writer whose tip balance is empty, below their earnings. No
  * figure: one line about adding money, only one that is true for this
@@ -96,8 +104,12 @@ export function SpendableSection({
       ? balance.pending
       : null
   // Being withdrawn: when it unlocks, in the Pocket's words (#671).
+  // Once unlocked, what is left to withdraw decides the words and the
+  // control: own money, only practice money (ending the withdrawal sends
+  // nothing), or nothing (no control).
+  const left = balance.status === 'closing' ? unlockedLeft(balance) : 'own'
   const closing =
-    balance.status === 'closing' ? closingWords(balance.closing) : null
+    balance.status === 'closing' ? closingWords(balance.closing, left) : null
   // Practice money and nothing of the reader's own.
   const practiceOnly = status === 'ready' && balance.holds === 'practice'
   const practiceIn =
@@ -187,13 +199,17 @@ export function SpendableSection({
         <div className="qt-pocket__closing" data-closing={closing.form}>
           <p className="qt-pocket__closing-title">{closing.title}</p>
           <p className="qt-pocket__fine">{closing.body}</p>
-          {closing.form === 'unlocked' && passkey === false ? (
+          {closing.form === 'unlocked' &&
+          passkey === false &&
+          left !== 'nothing' ? (
             <Button
               variant="primary"
               {...warmSheet(BALANCE_WITHDRAW_SHEET)}
               onClick={() => sheetStack.open(BALANCE_WITHDRAW_SHEET)}
             >
-              {BALANCE_WITHDRAW_LABEL}
+              {left === 'practice'
+                ? BALANCE_END_WITHDRAWAL_LABEL
+                : BALANCE_WITHDRAW_LABEL}
             </Button>
           ) : null}
         </div>

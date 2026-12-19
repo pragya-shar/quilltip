@@ -202,6 +202,38 @@ const CANCELS = 'Adding money cancels the withdrawal.'
  * sheet. Never the writer's "Withdraw" of earnings. */
 export const BALANCE_WITHDRAW_LABEL = 'Withdraw to your wallet'
 
+/** The control under an unlocked balance that holds only practice money:
+ * the contract's withdraw then sends nothing and ends the withdrawal, so
+ * the practice money can be tipped again. Same sheet. */
+export const BALANCE_END_WITHDRAWAL_LABEL = 'End the withdrawal'
+
+/**
+ * What an unlocked balance has to withdraw, from its view: the reader's
+ * own money (`own`); only practice money (`practice`: withdrawing sends
+ * nothing and ends the withdrawal); or nothing at all (`nothing`: no
+ * control, since a withdraw would do nothing that adding money does not).
+ */
+export function unlockedLeft(
+  balance: Pick<BalanceView, 'holds' | 'available' | 'exact' | 'practiceLeft'>
+): 'own' | 'practice' | 'nothing' {
+  const units = (value: string | undefined) => {
+    try {
+      return BigInt(value ?? '0') > BigInt(0)
+    } catch {
+      return false
+    }
+  }
+  if (balance.holds === 'both') return 'own'
+  if (balance.holds === 'practice')
+    return (balance.practiceLeft?.cents ?? 0) > 0 ||
+      (balance.available?.cents ?? 0) > 0 ||
+      units(balance.exact?.available)
+      ? 'practice'
+      : 'nothing'
+  if (balance.exact) return units(balance.exact.available) ? 'own' : 'nothing'
+  return (balance.available?.cents ?? 0) > 0 ? 'own' : 'nothing'
+}
+
 /**
  * A closing balance (#671): when it unlocks and what adding money does.
  * The day is an estimate from Stellar testnet ledgers, so it says "around";
@@ -209,12 +241,20 @@ export const BALANCE_WITHDRAW_LABEL = 'Withdraw to your wallet'
  * in the past; with no estimate it says the 3 days the contract waits.
  * Nothing here names a control the balance does not offer.
  */
-export function closingWords(closing: BalanceView['closing']): ClosingWords {
+export function closingWords(
+  closing: BalanceView['closing'],
+  left: 'own' | 'practice' | 'nothing' = 'own'
+): ClosingWords {
   if (closing?.ready)
     return {
       form: 'unlocked',
       title: 'Unlocked',
-      body: `Your balance can now be withdrawn to your wallet. Tipping stays paused. ${CANCELS}`,
+      body:
+        left === 'practice'
+          ? `Nothing of your own is left to withdraw, only practice money. Ending the withdrawal sends nothing to your wallet, and you can tip again. ${CANCELS}`
+          : left === 'nothing'
+            ? `Nothing is left in your balance to withdraw, so nothing would be sent. ${CANCELS}`
+            : `Your balance can now be withdrawn to your wallet. Tipping stays paused. ${CANCELS}`,
     }
   if (closing?.overdue)
     return {

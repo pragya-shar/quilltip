@@ -20,6 +20,8 @@ import {
   balanceWithdrawState,
   clearSentWithdrawal,
   noteSentWithdrawal,
+  peekSentWithdrawal,
+  sendNotedWithdrawal,
   sentWithdrawal,
   withdrawAmount,
   withdrawFailureView,
@@ -104,6 +106,30 @@ describe('when the wallet step is offered', () => {
       status: 'open',
       left: 'unknown',
     })
+    // Nothing at all left, practice or own: never "practice money stays".
+    for (const gift of ['0', undefined, String(3 * XLM)])
+      expect(open({ confirmed: '0', available: '0', gift })).toEqual({
+        kind: 'not-closing',
+        status: 'open',
+        left: 'empty',
+      })
+  })
+
+  it('offers no wallet step when nothing at all is left to withdraw', () => {
+    expect(
+      balanceWithdrawState(reading({ confirmed: '0', available: '0' }), NOW)
+    ).toEqual({ kind: 'nothing-left' })
+    // Still locked first: the day is said before anything else.
+    expect(
+      balanceWithdrawState(
+        reading({
+          confirmed: '0',
+          available: '0',
+          ledger: { sequence: UNLOCK - 1, closedAt: NOW },
+        }),
+        NOW
+      ).kind
+    ).toBe('locked')
   })
 
   it('is ready at the unlock ledger itself, never one ledger before', () => {
@@ -175,6 +201,19 @@ describe('the amount', () => {
         reading({ confirmed: String(2 * XLM), gift: String(3 * XLM) })
       )
     ).toEqual({ amount: '0', stays: String(2 * XLM) })
+  })
+
+  it('is nothing with only practice money left: the withdraw only ends the withdrawal', () => {
+    expect(
+      balanceWithdrawState(
+        reading({
+          confirmed: String(3 * XLM),
+          available: String(3 * XLM),
+          gift: String(3 * XLM),
+        }),
+        NOW
+      )
+    ).toEqual({ kind: 'ready', amount: '0', stays: String(3 * XLM) })
   })
 })
 
@@ -255,7 +294,10 @@ describe('a withdrawal this tab sent', () => {
 
   it('is followed for the same reader until its time bound passes', () => {
     const storage = memoryStorage()
-    noteSentWithdrawal({ address: ADDRESS, hash: 'h1', maxTime }, storage)
+    noteSentWithdrawal(
+      { address: ADDRESS, hash: 'h1', maxTime, nothingSent: false },
+      storage
+    )
     expect(sentWithdrawal(ADDRESS, NOW, storage)?.hash).toBe('h1')
     expect(sentWithdrawal('GOTHER', NOW, storage)).toBeNull()
     expect(sentWithdrawal(null, NOW, storage)).toBeNull()
@@ -265,10 +307,16 @@ describe('a withdrawal this tab sent', () => {
     expect(storage.items.size).toBe(0)
   })
 
-  it('is kept in the tab’s session storage: the address, the hash and the time bound only', () => {
+  it('is kept in the tab’s session storage: the address, the hash, the time bound and whether it sends nothing, only', () => {
     const storage = memoryStorage()
     noteSentWithdrawal(
-      { address: ADDRESS, hash: 'h3', maxTime, amount: '5' } as never,
+      {
+        address: ADDRESS,
+        hash: 'h3',
+        maxTime,
+        nothingSent: true,
+        amount: '5',
+      } as never,
       storage
     )
     expect([...storage.items.keys()]).toEqual([SENT_WITHDRAWAL_KEY])
@@ -277,13 +325,19 @@ describe('a withdrawal this tab sent', () => {
       address: ADDRESS,
       hash: 'h3',
       maxTime,
+      nothingSent: true,
     })
-    // What a reload reads back.
+    // What a reload reads back; a note without the flag sends money.
     storage.items.set(
       SENT_WITHDRAWAL_KEY,
       JSON.stringify({ address: ADDRESS, hash: 'h4', maxTime })
     )
-    expect(sentWithdrawal(ADDRESS, NOW, storage)?.hash).toBe('h4')
+    expect(sentWithdrawal(ADDRESS, NOW, storage)).toEqual({
+      address: ADDRESS,
+      hash: 'h4',
+      maxTime,
+      nothingSent: false,
+    })
     // Something unreadable there: the page's own note answers.
     storage.items.set(SENT_WITHDRAWAL_KEY, '{')
     expect(sentWithdrawal(ADDRESS, NOW, storage)?.hash).toBe('h3')
@@ -294,7 +348,10 @@ describe('a withdrawal this tab sent', () => {
 
   it('is forgotten by its own hash only', () => {
     const storage = memoryStorage()
-    noteSentWithdrawal({ address: ADDRESS, hash: 'h2', maxTime }, storage)
+    noteSentWithdrawal(
+      { address: ADDRESS, hash: 'h2', maxTime, nothingSent: false },
+      storage
+    )
     clearSentWithdrawal('other', storage)
     expect(sentWithdrawal(ADDRESS, NOW, storage)?.hash).toBe('h2')
     clearSentWithdrawal('h2', storage)
@@ -314,10 +371,112 @@ describe('a withdrawal this tab sent', () => {
         throw new Error('blocked')
       },
     }
-    noteSentWithdrawal({ address: ADDRESS, hash: 'h5', maxTime }, blocked)
+    noteSentWithdrawal(
+      { address: ADDRESS, hash: 'h5', maxTime, nothingSent: false },
+      blocked
+    )
     expect(sentWithdrawal(ADDRESS, NOW, blocked)?.hash).toBe('h5')
     clearSentWithdrawal('h5', blocked)
     expect(sentWithdrawal(ADDRESS, NOW, blocked)).toBeNull()
+  })
+
+  it('is read without being written when peeked, as during a render', () => {
+    const storage = memoryStorage()
+    noteSentWithdrawal(
+      { address: ADDRESS, hash: 'h6', maxTime, nothingSent: false },
+      storage
+    )
+    const late = maxTime * 1000 + 61_000
+    const writes: string[] = []
+    const watched = {
+      getItem: storage.getItem,
+      setItem: (k: string, v: string) => {
+        writes.push(`set ${k}`)
+        storage.setItem(k, v)
+      },
+      removeItem: (k: string) => {
+        writes.push(`remove ${k}`)
+        storage.removeItem(k)
+      },
+    }
+    expect(peekSentWithdrawal(ADDRESS, NOW, watched)?.hash).toBe('h6')
+    expect(peekSentWithdrawal(ADDRESS, late, watched)).toBeNull()
+    expect(writes).toEqual([])
+    expect(storage.items.size).toBe(1)
+    // Only `sentWithdrawal` forgets the expired note.
+    expect(sentWithdrawal(ADDRESS, late, watched)).toBeNull()
+    expect(writes).toEqual([`remove ${SENT_WITHDRAWAL_KEY}`])
+  })
+})
+
+describe('sending a withdrawal', () => {
+  function memoryStorage() {
+    const items = new Map<string, string>()
+    return {
+      items,
+      getItem: (k: string) => items.get(k) ?? null,
+      setItem: (k: string, v: string) => void items.set(k, v),
+      removeItem: (k: string) => void items.delete(k),
+    }
+  }
+  const maxTime = Math.floor(NOW / 1000) + 300
+  const send = (
+    storage: ReturnType<typeof memoryStorage>,
+    submit: () => Promise<string>,
+    preparedHash: string | null = 'tx-1'
+  ) =>
+    sendNotedWithdrawal({
+      address: ADDRESS,
+      preparedHash,
+      maxTime,
+      nothingSent: false,
+      submit,
+      storage,
+    })
+
+  it('notes the withdrawal before it is sent', async () => {
+    const storage = memoryStorage()
+    let seenWhileSending: string | null = null
+    const hash = await send(storage, async () => {
+      // A reload at this moment reads the note.
+      seenWhileSending = sentWithdrawal(ADDRESS, NOW, storage)?.hash ?? null
+      return 'tx-1'
+    })
+    expect(seenWhileSending).toBe('tx-1')
+    expect(hash).toBe('tx-1')
+    expect(sentWithdrawal(ADDRESS, NOW, storage)?.hash).toBe('tx-1')
+  })
+
+  it('clears the note when the send throws, and passes the error on', async () => {
+    const storage = memoryStorage()
+    const refused = new Error('refused before the network took it')
+    await expect(
+      send(storage, async () => {
+        throw refused
+      })
+    ).rejects.toBe(refused)
+    expect(storage.items.size).toBe(0)
+    expect(sentWithdrawal(ADDRESS, NOW, storage)).toBeNull()
+  })
+
+  it('follows the hash the network returned when it differs, or when none was prepared', async () => {
+    const storage = memoryStorage()
+    await send(storage, async () => 'tx-other')
+    expect(sentWithdrawal(ADDRESS, NOW, storage)?.hash).toBe('tx-other')
+    // Settled: the page's own copy of the note goes too.
+    clearSentWithdrawal('tx-other', storage)
+    const later = memoryStorage()
+    let seen: unknown = 'unset'
+    await send(
+      later,
+      async () => {
+        seen = sentWithdrawal(ADDRESS, NOW, later)
+        return 'tx-2'
+      },
+      null
+    )
+    expect(seen).toBeNull()
+    expect(sentWithdrawal(ADDRESS, NOW, later)?.hash).toBe('tx-2')
   })
 })
 
