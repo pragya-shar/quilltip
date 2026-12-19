@@ -874,8 +874,9 @@ function firstTrue(waits: ((stop: AbortSignal) => Promise<boolean>)[]): {
 const STOPPED_WAIT_MS = 2_000
 
 /**
- * Waits, up to STOPPED_WAIT_MS, for calls this action stopped to end: a
- * call an action leaves running when it returns may or may not complete.
+ * Waits, up to STOPPED_WAIT_MS, for calls this action stopped, or no longer
+ * needs, to end: a call an action leaves running when it returns may or may
+ * not complete.
  */
 async function endStopped(calls: Promise<unknown>[]): Promise<void> {
   if (calls.length === 0) return
@@ -1156,68 +1157,19 @@ async function grantSteps(
   if (g.kind === 'session' && g.firstAsk && !first.reads) {
     first.reads = earlyTreasuryReads(cfg, g.firstAsk)
   }
-  // The same browser asking again gets that grant, or "still pending";
-  // another device key for the first grant is refused by `reserve`. The
-  // price is read beside it.
-  const [replay, price] = await Promise.all([
-    device
-      ? ctx.runQuery(internal.practiceStore.deviceReplay, {
-          userId,
-          devicePublicKey: device,
-          kind: g.kind,
-          day: new Date().toISOString().slice(0, 10),
-          passphrase: readChainEnv().passphrase,
-        })
-      : null,
-    g.kind !== 'key' ? ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {}) : null,
-  ])
-  if (device) {
-    if (replay?.status === 'sent' && replay.txHash) {
-      // The gift landed and its account did not open: the same answers as
-      // before a grant (`practiceStore.reserve`). The gift stays with the
-      // address, for the retry that opens it.
-      if (replay.account === 'fee' || replay.account === 'failed') {
-        throw new ConvexError(ACCOUNT_REFUSALS[replay.account])
-      }
-      if (replay.account === 'opening') {
-        throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
-      }
-      return {
-        txHash: replay.txHash,
-        ledger: replay.ledger ?? 0,
-        amount: replay.amount,
-        keyId: replay.keyId ?? (replay.kind === 'session' ? 0 : null),
-        spendLimit: replay.kind === 'session' ? replay.amount : null,
-        validUntil: replay.validUntil,
-        ready: await waitForIndex(ctx, replay.ledger ?? 0),
-      }
-    }
-    if (replay?.status === 'pending') {
-      throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
-    }
-  }
-  let priceUsd = 0
-  if (g.kind !== 'key') {
-    if (!price)
-      throw new ConvexError({
-        code: 'PRACTICE_PRICE_UNAVAILABLE',
-        message: 'No current XLM price.',
-      })
-    priceUsd = price.priceUsd
-  }
   const chain = readChainEnv()
   // Every limit before any network read, except the reads of a new
   // account's first ask, at most once per account: its gift's three reads
   // of the treasury (`earlyTreasuryReads`, only for an ask
   // `practiceStore.markFirstAsk` marked first) run beside this reservation.
   // They claim, sign and count nothing, and a refusal stops them. The
-  // grant's tokens are the cents plus the margin at this price, reusing the
-  // tokens already there.
+  // reservation first answers the same browser asking again, then needs a
+  // current price: the grant's tokens are the cents plus the margin at that
+  // price, reusing the tokens already there.
   const reserved = await ctx.runMutation(internal.practiceStore.reserve, {
     userId,
     kind: g.kind,
     cents: g.kind === 'key' ? 0 : cfg.giftCents,
-    priceUsd,
     marginPct: cfg.marginPct,
     minGrantStroops: cfg.minGrantStroops.toString(),
     ...(device ? { devicePublicKey: device } : {}),
@@ -1235,6 +1187,30 @@ async function grantSteps(
     keyDays: cfg.keyDays,
     now: Date.now(),
   })
+  if ('replay' in reserved) {
+    const { replay } = reserved
+    if (replay.status !== 'sent' || !replay.txHash) {
+      throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
+    }
+    // The gift landed and its account did not open: the same answers as
+    // before a grant (`practiceStore.reserve`). The gift stays with the
+    // address, for the retry that opens it.
+    if (replay.account === 'fee' || replay.account === 'failed') {
+      throw new ConvexError(ACCOUNT_REFUSALS[replay.account])
+    }
+    if (replay.account === 'opening') {
+      throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
+    }
+    return {
+      txHash: replay.txHash,
+      ledger: replay.ledger ?? 0,
+      amount: replay.amount,
+      keyId: replay.keyId ?? (replay.kind === 'session' ? 0 : null),
+      spendLimit: replay.kind === 'session' ? replay.amount : null,
+      validUntil: replay.validUntil,
+      ready: await waitForIndex(ctx, replay.ledger ?? 0),
+    }
+  }
   if ('refused' in reserved) {
     throw new ConvexError({
       code: reserved.refused,
@@ -1591,11 +1567,16 @@ async function claimToSign(
   )
 }
 
-/** No open alert, and the session the grant was asked from still there. */
+/** No open alert, and the session the grant was asked from still there: both
+ * asked at once, and an alert refuses first. */
 async function requireGrantable(
   ctx: ActionCtx,
   grantId: Id<'practiceGrants'>
 ): Promise<void> {
+  const live = ctx.runQuery(internal.practiceStore.grantSessionLive, {
+    grantId,
+  })
+  live.catch(() => {})
   // Open alerts, read now: readiness can come from a row checked up to
   // `READINESS_TTL_MS` ago, before an alert opened.
   const alerts = await ctx.runQuery(internal.practiceStore.alertState, {
@@ -1607,9 +1588,7 @@ async function requireGrantable(
   // The session the grant was asked from, still there: a reader who
   // signed out meanwhile has no device key left in that browser. The gift
   // comes with a new key at their next passkey sign-in.
-  if (
-    !(await ctx.runQuery(internal.practiceStore.grantSessionLive, { grantId }))
-  ) {
+  if (!(await live)) {
     refuse('SIGN_IN_AGAIN', 'Sign in again with your passkey.')
   }
 }
@@ -1648,10 +1627,13 @@ type SendOptions = {
 }
 
 /**
- * Sends a reserved grant: the key's life, readiness, then the treasury's
- * signed call. With `opts.claim` the call is prepared at once, and signed
- * only once this run has claimed it; with `deployBy` also only after the
- * account's deploy is signed (`waitForDeploySend`).
+ * Sends a reserved grant. Its checks (the alerts and the session, readiness,
+ * the balance floor) and the call's simulation start at once. With
+ * `opts.claim` this run claims the reservation only after both have passed,
+ * whose own checks (the alerts and the session, again) are then the last
+ * before the signature; with `deployBy` it signs only after the account's
+ * deploy is signed (`waitForDeploySend`). The call's hash is recorded
+ * (`markSigned`) before it is sent.
  */
 async function sendGrant(
   ctx: ActionCtx,
@@ -1674,6 +1656,7 @@ async function sendGrant(
   }
   stage('grant_send_start')
   const claim = opts ? randomUUID() : undefined
+  let validUntil: number | undefined
   let claimed = false
   const hooks: SendHooks = {
     onStage: (name) => stage(`grant_${name}`),
@@ -1681,6 +1664,8 @@ async function sendGrant(
       ? {
           beforeSign: async () => {
             const { deployBy, claimBy, deploySigned } = opts.claim
+            // Asked for only now, after the checks and the simulation: the
+            // claim's own checks are the last before the signature.
             // Claimed beside the first look at the deploy: a deploy already
             // signed leaves nothing to wait for. After a wait the claim is
             // taken again, so its checks (the alerts, the session) still
@@ -1706,6 +1691,7 @@ async function sendGrant(
                 throw new DeployNotSent()
               }
               if (waited) await claimToSign(ctx, grantId, claim)
+              stage('grant_claimed')
             } catch (error) {
               // Nothing signed here: a claim taken beside the wait is given
               // back, so the next check need not wait for it to age.
@@ -1730,6 +1716,7 @@ async function sendGrant(
         grantId,
         txHash: hash,
         maxTime,
+        ...(validUntil !== undefined ? { validUntil } : {}),
         ...(claim ? { claim } : {}),
         now: Date.now(),
       })
@@ -1737,7 +1724,6 @@ async function sendGrant(
       state.hash = hash
     },
   }
-  let validUntil: number | undefined
   try {
     // Again at the send: a send deferred until the deploy
     // (`sendWhenDeployed`) runs minutes after the reservation's checks.
@@ -1748,7 +1734,8 @@ async function sendGrant(
     const server = rpcServer(chain.rpcUrl, opts?.claim.rpcTimeoutMs)
     // The network reads the checks below need, all asked for now, and the
     // backend's own checks beside them. The refusals keep their order: the
-    // alerts and the session first, then readiness, then the balance floor.
+    // alerts and the session first, then readiness, then the balance floor,
+    // then the simulation's, then the claim's.
     const grantable = requireGrantable(ctx, grantId)
     const readiness = requireReady(ctx, cfg)
     // A first ask's reads, asked beside its reservation
@@ -1773,67 +1760,72 @@ async function sendGrant(
     void Promise.allSettled([latest, entry, source]).then(() =>
       stage('grant_read')
     )
-    await grantable
-    if (latest) {
-      const latestLedger = (await latest).sequence
-      validUntil = latestLedger + cfg.keyDays * DAY_LEDGERS
-      await ctx.runMutation(internal.practiceStore.setValidUntil, {
-        grantId,
-        validUntil,
-        now: Date.now(),
-      })
-    }
-    const warnings = await readiness
-    // A gift below the Tab's minimum deposit is refused; a new key for an
-    // unspent gift moves no money, so it goes on.
-    if (g.kind !== 'key' && warnings.includes('gift_below_min_deposit')) {
-      refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
-    }
-    const treasury = Keypair.fromSecret(
-      process.env.PRACTICE_TREASURY_SECRET?.trim() ?? ''
-    )
-    // Readiness has checked that the key and the configured address match.
-    const balance = BigInt(
-      String(((await entry) as unknown as { balance: unknown }).balance)
-    )
-    if (balance < cfg.minTreasury) {
-      // The figures are for operators (the scheduled log), never the caller.
-      refuse(
-        'PRACTICE_EMPTY',
-        `Treasury balance ${balance} is below the floor ${cfg.minTreasury}.`
+    const checks = (async () => {
+      await grantable
+      await latest
+      const warnings = await readiness
+      // A gift below the Tab's minimum deposit is refused; a new key for an
+      // unspent gift moves no money, so it goes on.
+      if (g.kind !== 'key' && warnings.includes('gift_below_min_deposit')) {
+        refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+      }
+      const balance = BigInt(
+        String(((await entry) as unknown as { balance: unknown }).balance)
       )
-    }
-    stage('grant_checked')
-    const op =
-      g.kind === 'session'
-        ? firstGrantOp(cfg, {
-            reader,
-            amount,
-            devicePublicKey: g.devicePublicKey,
-            validUntil,
-          })
-        : Operation.invokeContractFunction({
-            contract: cfg.tabContractId,
-            function: 'grant_gift',
-            args: [
-              new Address(treasury.publicKey()).toScVal(),
-              new Address(reader).toScVal(),
-              nativeToScVal(amount, { type: 'i128' }),
-              giftKeyVal(raiseKeyId, device, validUntil),
-            ],
-          })
-    const result = await sendAsSource(
-      opts
-        ? sendsOn(server, rpcServer(chain.rpcUrl, CHECK_RPC_TIMEOUT_MS))
-        : server,
-      chain.passphrase,
-      treasury,
-      op,
-      GRANT_FEE_CAP,
-      hooks,
-      await source,
-      { confirmUnknownSend: opts !== undefined }
-    )
+      if (balance < cfg.minTreasury) {
+        // The figures are for operators (the scheduled log), never the caller.
+        refuse(
+          'PRACTICE_EMPTY',
+          `Treasury balance ${balance} is below the floor ${cfg.minTreasury}.`
+        )
+      }
+      stage('grant_checked')
+    })()
+    checks.catch(() => {})
+    const sending = (async () => {
+      if (latest) {
+        validUntil = (await latest).sequence + cfg.keyDays * DAY_LEDGERS
+      }
+      const treasury = Keypair.fromSecret(
+        process.env.PRACTICE_TREASURY_SECRET?.trim() ?? ''
+      )
+      const op =
+        g.kind === 'session'
+          ? firstGrantOp(cfg, {
+              reader,
+              amount,
+              devicePublicKey: g.devicePublicKey,
+              validUntil,
+            })
+          : Operation.invokeContractFunction({
+              contract: cfg.tabContractId,
+              function: 'grant_gift',
+              args: [
+                new Address(treasury.publicKey()).toScVal(),
+                new Address(reader).toScVal(),
+                nativeToScVal(amount, { type: 'i128' }),
+                giftKeyVal(raiseKeyId, device, validUntil),
+              ],
+            })
+      return sendAsSource(
+        opts
+          ? sendsOn(server, rpcServer(chain.rpcUrl, CHECK_RPC_TIMEOUT_MS))
+          : server,
+        chain.passphrase,
+        treasury,
+        op,
+        GRANT_FEE_CAP,
+        // Readiness, one of the checks, also says that the key signing here
+        // and the configured address match.
+        { ...hooks, signAfter: checks },
+        await source,
+        { confirmUnknownSend: opts !== undefined }
+      )
+    })()
+    sending.catch(() => {})
+    // A refusal by the checks comes before one by the simulation.
+    await checks
+    const result = await sending
     // The grant is confirmed: `finish` marks it sent and records its cents
     // in one step, before anything returns. Both calls return the granted
     // key's id. `grant_session` lands only on
@@ -2282,8 +2274,10 @@ export const grantFirst = action({
     const [userId, sessionId] = caller
     noteStage('grant_key_checked')
     noteStage('grant_asked')
-    // Calls the grant stopped: waited for last, after the tip's prepare.
-    const stopped: Promise<unknown>[] = []
+    // Waited for last, after the tip's prepare, whatever the answer: the
+    // mark, which a refusal or a replay can be ready before, and the calls
+    // the grant stopped.
+    const stopped: Promise<unknown>[] = mark ? [mark.catch(() => {})] : []
     try {
       const granted = await grant(
         ctx,
