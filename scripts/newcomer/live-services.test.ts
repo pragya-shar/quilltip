@@ -2579,7 +2579,7 @@ describe('a held first tip', () => {
       createLocalLedger: () => ({}),
     }))
     const m = await load()
-    const c = convexWith({})
+    const c = convexWith({ grantFirst: async () => null })
     m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
     const held = await m.liveServices().holdFirstTip!({
       tip: {
