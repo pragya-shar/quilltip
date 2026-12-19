@@ -4,7 +4,8 @@
 // with a fake socket the test answers for the server. A page that starts
 // signed out keeps the token of its own sign-in until shortly before it
 // ends. A page that starts with a stored token asks for a new one at once,
-// which is how it finds that its session was ended on another device.
+// which is how it finds that its session was ended on another device. So does
+// a page whose storage cannot be read: it cannot tell how it started.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GatedConvexClient } from '@/components/providers/AuthSessionProvider'
 
@@ -90,6 +91,9 @@ const refuse = () =>
   })
 
 const clients: GatedConvexClient[] = []
+/** What a page that lets its account go replaces
+ * (lib/auth/retiredSessionWrites.ts). */
+const setItem = Storage.prototype.setItem
 beforeEach(async () => {
   vi.resetModules()
   sockets = []
@@ -98,8 +102,29 @@ beforeEach(async () => {
   await import('@/shell/signOut/session')
 }, 20_000)
 afterEach(async () => {
-  for (const client of clients.splice(0)) await client.close()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  Storage.prototype.setItem = setItem
+  for (const client of clients.splice(0)) {
+    // Its listener stays on the window: it hears nothing of a later test.
+    client.storage = undefined
+    await client.close()
+  }
 })
+
+/** A page's client, its socket the fake one. */
+async function open() {
+  const { GatedConvexClient } =
+    await import('@/components/providers/AuthSessionProvider')
+  const client = new GatedConvexClient(ADDRESS, {
+    webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+    unsavedChangesWarning: false,
+    logger: false,
+  })
+  clients.push(client)
+  return client
+}
 
 /**
  * A page load with `stored` in storage, then `held` as its session (the
@@ -109,17 +134,10 @@ afterEach(async () => {
 async function load(
   stored: string | null,
   held: string,
-  renewed: () => string | null
+  renewed: () => string | null | Promise<string | null>
 ) {
   if (stored) localStorage.setItem(KEY, stored)
-  const { GatedConvexClient } =
-    await import('@/components/providers/AuthSessionProvider')
-  const client = new GatedConvexClient(ADDRESS, {
-    webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
-    unsavedChangesWarning: false,
-    logger: false,
-  })
-  clients.push(client)
+  const client = await open()
   localStorage.setItem(KEY, held)
   const asked: number[] = []
   const signedIn: boolean[] = []
@@ -133,6 +151,15 @@ async function load(
   )
   await vi.waitFor(() => expect(sent()).toEqual([held]), { timeout: 5_000 })
   return { asked, signedIn, client }
+}
+
+/** Time on a moved clock, on a connection the server keeps up: the client
+ * reconnects when it hears nothing for a while. */
+async function pass(ms: number) {
+  for (let left = ms; left > 0; left -= 10_000) {
+    await vi.advanceTimersByTimeAsync(Math.min(left, 10_000))
+    say({ type: 'Ping' })
+  }
 }
 
 const settle = (ms = 50) => new Promise((done) => setTimeout(done, ms))
@@ -170,6 +197,72 @@ describe('a page that starts signed out', () => {
     refuse()
     await vi.waitFor(() => expect(sent()).toContain(next))
     expect(asked).toHaveLength(1)
+  })
+
+  it('whose one refresh, just before the hour, is under way when another tab signs out: the answer is neither stored nor sent, and the page loads once', async () => {
+    vi.useFakeTimers()
+    const reload = vi
+      .spyOn(window.location, 'reload')
+      .mockImplementation(() => {})
+    let release!: () => void
+    const free = new Promise<void>((done) => (release = done))
+    const next = token('b')
+    let stored = 0
+    const held = token('a')
+    const { asked, client } = await load(null, held, async () => {
+      await free
+      // The auth library stores a refresh's answer before it hands it on.
+      Storage.prototype.setItem.call(localStorage, KEY, next)
+      stored += 1
+      return next
+    })
+    accept()
+    await pass(59 * 60_000)
+    expect(asked).toEqual([])
+    await pass(60_000 - LEEWAY_SECONDS * 1000)
+    expect(asked).toHaveLength(1)
+
+    localStorage.removeItem(KEY)
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: null,
+        storageArea: localStorage,
+      })
+    )
+    expect(client.retired).toBe(true)
+    release()
+    await vi.waitFor(() => expect(stored).toBe(1))
+    await vi.advanceTimersByTimeAsync(2 * 3_600_000)
+    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(sent()).toEqual([held])
+    expect(sockets).toHaveLength(1)
+    expect(asked).toHaveLength(1)
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a page that cannot tell how it started', () => {
+  it('asks for a new token as soon as the server takes the one it holds, where the browser refuses storage', async () => {
+    const refused = vi
+      .spyOn(window, 'localStorage', 'get')
+      .mockImplementationOnce(() => {
+        throw new DOMException('refused', 'SecurityError')
+      })
+    const held = token('a')
+    const next = token('b')
+    const { asked, client } = await load(null, held, () => next)
+    expect(refused).toHaveBeenCalled()
+    expect(client.keepsToken).toBe(false)
+    accept()
+    await vi.waitFor(() => expect(sent()).toEqual([held, next]))
+    expect(asked).toHaveLength(1)
+  })
+
+  it('keeps no token on the server, where there is no window', async () => {
+    await import('@/components/providers/AuthSessionProvider')
+    vi.stubGlobal('window', undefined)
+    expect((await open()).keepsToken).toBe(false)
   })
 })
 
