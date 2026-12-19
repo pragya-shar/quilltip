@@ -1212,6 +1212,34 @@ describe('a page another account signed out (retired)', () => {
       kind: 'signed-in',
     })
   })
+  it("a press let go before its answer was sent: the check reaches the run, and the end is 'stopped', never a failure", async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockReturnValueOnce(
+      Promise.resolve({ ok: false, failure: { kind: 'stopped' } })
+    )
+    const stopped = () => true
+    await expect(
+      live.createPasskey(prepared.create!, stopped)
+    ).rejects.toMatchObject({ kind: 'stopped' })
+    expect(register.run).toHaveBeenLastCalledWith({ stopped })
+  })
+
+  it('a press with no check runs as it always did', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockReturnValueOnce(Promise.resolve({ ok: true }))
+    await live.createPasskey(prepared.create!)
+    expect(register.run).toHaveBeenLastCalledWith(undefined)
+  })
 })
 
 describe('the watch beside a pending grant', () => {
