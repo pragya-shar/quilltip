@@ -15,6 +15,8 @@
 //   found or fails as a function that threw (560), while every other read
 //   for H answers as before; `off` removes it. Scoped to one handle, so
 //   tests running at the same time are not affected.
+// - `GET /__route?username=H`: `{ "reads": n }`, the route checks asked for
+//   handle H so far, whoever asked (the proxy or the page's moved lookup).
 
 import { spawnSync } from 'child_process'
 import { createHash } from 'crypto'
@@ -80,8 +82,15 @@ export function startFixtureBackend(port: number): Server {
   let delayMs = 0
   let failing = false
   const routeAnswers = new Map<string, 'found' | 'fail'>()
+  const routeReads = new Map<string, number>()
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    if (request.method === 'GET' && url.pathname === '/__route') {
+      const reads = routeReads.get(url.searchParams.get('username') ?? '') ?? 0
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ reads }))
+      return
+    }
     if (request.method === 'POST' && url.pathname === '/__route') {
       const username = url.searchParams.get('username')
       const answer = url.searchParams.get('answer')
@@ -171,11 +180,15 @@ export function startFixtureBackend(port: number): Server {
         return
       }
       const args = Array.isArray(body.args) ? (body.args[0] ?? {}) : body.args
-      const routeAnswer =
+      const routeHandle =
         body.path === 'publicRoutes:resolvePublicRoute' &&
         typeof args.username === 'string'
-          ? routeAnswers.get(args.username)
+          ? args.username
           : undefined
+      if (routeHandle !== undefined)
+        routeReads.set(routeHandle, (routeReads.get(routeHandle) ?? 0) + 1)
+      const routeAnswer =
+        routeHandle !== undefined ? routeAnswers.get(routeHandle) : undefined
       const answer =
         failing || routeAnswer === 'fail'
           ? undefined

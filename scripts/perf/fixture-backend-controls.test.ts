@@ -82,4 +82,10 @@ test('the route control answers the route check for one handle only, until it is
     kind: 'missing',
   })
   expect((await control('qzz-route-a', 'maybe')).status).toBe(400)
+  // Every route check for the handle was counted, the other handle's apart.
+  const reads = async (username: string) =>
+    (await (await fetch(`${base}/__route?username=${username}`)).json()).reads
+  expect(await reads('qzz-route-a')).toBe(3)
+  expect(await reads('qzz-route-b')).toBe(1)
+  expect(await reads('qzz-route-none')).toBe(0)
 })

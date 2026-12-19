@@ -176,6 +176,14 @@ async function routeAnswer(username: string, answer: 'found' | 'fail' | 'off') {
   expect(response.status).toBe(204)
 }
 
+/** The route checks asked for one handle so far (the proxy's and the page's). */
+async function routeReads(username: string): Promise<number> {
+  const backend = process.env.NEXT_PUBLIC_CONVEX_URL
+  const query = new URLSearchParams({ username })
+  const response = await fetch(`${backend}/__route?${query}`)
+  return ((await response.json()) as { reads: number }).reads
+}
+
 test('an in-app navigation to an unknown writer ends on the writer not-found screen and title', async ({
   page,
 }) => {
@@ -245,19 +253,21 @@ test('a writer gone inside the route check’s found window: 404, the writer not
 }) => {
   const handle = `qzz-gone-writer-${browserName}`
   // The route check finds the writer, so the proxy keeps "found" for 60 s.
+  // The page's own read finds no writer: 404.
   await routeAnswer(handle, 'found')
   try {
     const first = await page.goto(`/${handle}`)
-    console.log(
-      `writer found by the route check, first load: ${first?.status()}`
-    )
+    expect(first?.status()).toBe(404)
+    // Inside the window the proxy does not ask again: the only route check
+    // of the second load is the page's own moved-handle lookup, after its
+    // read found no writer. A proxy that asked again would add its own.
+    const before = await routeReads(handle)
+    const response = await page.goto(`/${handle}`)
+    expect(response?.status()).toBe(404)
+    expect(await routeReads(handle)).toBe(before + 1)
   } finally {
     await routeAnswer(handle, 'off')
   }
-  // Inside the window the proxy does not ask again; the page's own read
-  // finds no writer.
-  const response = await page.goto(`/${handle}`)
-  expect(response?.status()).toBe(404)
   const main = page.getByRole('main')
   await expect(
     main.getByRole('heading', { level: 1, name: 'This page is not here' })
