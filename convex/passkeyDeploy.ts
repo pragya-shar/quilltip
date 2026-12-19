@@ -1,4 +1,3 @@
-'use node'
 /**
  * Deploys a verified passkey's account (scheduled by `passkeys.createAccount`
  * and `passkeys.attachPasskey`, by a retry, by the check of a first attempt
@@ -22,6 +21,7 @@ import {
   type FeeBumpTransaction,
   type Transaction,
 } from '@stellar/stellar-sdk'
+import { Buffer } from 'buffer'
 import { v } from 'convex/values'
 import { internal } from './_generated/api'
 import { internalAction, type ActionCtx } from './_generated/server'
@@ -29,7 +29,6 @@ import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import { sponsorAccountDeploy, type AskBounds } from './sponsor'
 import { noteStage } from './lib/firstTipStages'
-import { freshProcess } from './lib/nodeProcess'
 import {
   constructorArgsHash,
   newAccountSalt,
@@ -196,9 +195,7 @@ export const deploy = internalAction({
     contractId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const fresh = freshProcess()
     await deployAccount(ctx, args.rowId, {
-      fresh,
       firstOnly: args.firstOnly,
       ...(args.takeover !== undefined
         ? { takeover: { attempt: args.takeover, contractId: args.contractId } }
@@ -271,8 +268,6 @@ export async function deployAccount(
     firstOnly?: boolean
     takeover?: { attempt: number; contractId?: string }
     ask?: AskBounds
-    /** A scheduled run: whether it is its process's first call. */
-    fresh?: boolean
   } = {}
 ): Promise<void> {
   // The request ended before this run began: the scheduled run claims it.
@@ -296,11 +291,11 @@ export async function deployAccount(
   if (!target) {
     // The scheduled first run found the attempt taken (by the first grant's
     // ask, which starts it at once), or the row gone or linked to a wallet.
-    // Its time shows when that run began, its cold start included.
+    // Its time shows when that run began.
     if (opts.firstOnly) noteStage('deploy_claim_lost')
     return
   }
-  noteStage('deploy_start', opts.fresh)
+  noteStage('deploy_start')
   let outcome: DeployOutcome
   let code: AccountCode | null = null
   try {

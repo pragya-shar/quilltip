@@ -1,4 +1,3 @@
-'use node'
 /**
  * The fee sponsor: the transaction source and fee payer for calls that a
  * passkey account (a contract address, which cannot be a source) authorizes
@@ -56,8 +55,8 @@ import {
   scValToNative,
   xdr,
 } from '@stellar/stellar-sdk'
+import { isoBase64URL } from '@simplewebauthn/server/helpers'
 import { Buffer } from 'buffer'
-import { createHash, randomBytes } from 'node:crypto'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
@@ -102,6 +101,7 @@ import {
   type SendHooks,
   type SponsorDeps,
 } from './lib/sponsor/run'
+import { randomBytes, sha256Hex } from './lib/webCrypto'
 
 /** Codes whose own sentences were written for the client (store refusals). */
 const STORE_CODES = new Set([
@@ -206,20 +206,18 @@ function derivedPublicKey(): string | null {
  * address). No digest of the secret itself is stored anywhere.
  */
 function fingerprint(s: Settings, derived: string | null): string {
-  return createHash('sha256')
-    .update(
-      JSON.stringify({
-        tab: s.cfg.tabContractId,
-        token: s.cfg.tokenContractId,
-        wasm: s.cfg.accountWasmHash,
-        verifier: s.cfg.accountVerifier,
-        publicKey: s.cfg.publicKey,
-        floor: s.cfg.minBalanceStroops.toString(),
-        rpc: s.rpcUrl,
-        key: derived ?? 'invalid',
-      })
-    )
-    .digest('hex')
+  return sha256Hex(
+    JSON.stringify({
+      tab: s.cfg.tabContractId,
+      token: s.cfg.tokenContractId,
+      wasm: s.cfg.accountWasmHash,
+      verifier: s.cfg.accountVerifier,
+      publicKey: s.cfg.publicKey,
+      floor: s.cfg.minBalanceStroops.toString(),
+      rpc: s.rpcUrl,
+      key: derived ?? 'invalid',
+    })
+  )
 }
 
 /** Any valid P-256 public key (the curve's base point), for the probe only. */
@@ -233,7 +231,7 @@ function probeDeploy(s: Settings) {
     {
       // As long as the longest credential ids in common use: the fee grows
       // with the id's length.
-      credentialId: randomBytes(64).toString('base64url'),
+      credentialId: isoBase64URL.fromBuffer(randomBytes(64)),
       publicKeyRaw: PROBE_PUBLIC_KEY,
       salt: newAccountSalt(),
       deployer: s.cfg.publicKey,

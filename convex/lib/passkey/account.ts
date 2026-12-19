@@ -17,6 +17,7 @@ import { Address, StrKey, hash, xdr } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import { isoBase64URL } from '@simplewebauthn/server/helpers'
 import { accountConstructorArgs } from '../sponsor/policy'
+import { randomBytes } from '../webCrypto'
 
 export type AccountCode = {
   /** Allowlisted account WASM hash, hex. */
@@ -164,12 +165,6 @@ export function deployPayload(
     contractId: accountAddress(seed.salt, code.passphrase, seed.deployer),
     signerKey: signerKey(seed.credentialId, seed.publicKeyRaw),
   }
-}
-
-function randomBytes(n: number): Uint8Array {
-  const b = new Uint8Array(n)
-  crypto.getRandomValues(b)
-  return b
 }
 
 type Union<T> = { type: string; value: T }

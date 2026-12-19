@@ -94,6 +94,11 @@ export const UNDEPLOYED_ACCOUNT_MS = 10 * 60_000
  * yet, so accounts whose deploy fails or stalls cannot hold the day's
  * budget: with the default budget (about 12 gifts) at least 9 stay for
  * deployed readers. Past it, `PRACTICE_ACCOUNT_WAITING`, and nothing is held.
+ *
+ * It also bounds the places these readers take in the deployment: each can
+ * hold two actions (the gift and the deploy) for several seconds, and the
+ * default runtime's limit of parallel actions is shared with sign-in and the
+ * indexer. Read that limit before raising this.
  */
 export const UNDEPLOYED_RESERVATIONS = 3
 const ACCOUNT_WAIT = 'Your account is still being set up.'

@@ -7,6 +7,7 @@
  * lands. Stellar testnet settings throughout.
  */
 import { setTimeout as realSetTimeout } from 'node:timers'
+import { inspect } from 'node:util'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -39,7 +40,7 @@ const net = vi.hoisted(() => ({
   tab: '',
   token: '',
   simFeeDeploy: 80_000,
-  stages: [] as { stage: string; at: number; fresh?: boolean }[],
+  stages: [] as { stage: string; at: number }[],
   deployFails: false,
   /** Deploys sent before this time (ms) land only after it. */
   holdDeployUntil: 0,
@@ -158,12 +159,7 @@ vi.mock('../../convex/lib/practiceDeployWait', async (o) => {
 
 vi.mock('../../convex/lib/firstTipStages', async (o) => ({
   ...((await o()) as object),
-  noteStage: (stage: string, fresh?: boolean) =>
-    void net.stages.push({
-      stage,
-      at: Date.now(),
-      ...(fresh === undefined ? {} : { fresh }),
-    }),
+  noteStage: (stage: string) => void net.stages.push({ stage, at: Date.now() }),
 }))
 
 /** The model node takes the SDK's transactions and keys as they come. */
@@ -375,7 +371,9 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
   return { ...m, rpc: { ...m.rpc, Server } }
 })
 
+import { isoBase64URL } from '@simplewebauthn/server/helpers'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
+import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { accountAddress } from '../../convex/lib/passkey/account'
@@ -388,8 +386,8 @@ const PASS = 'Test SDF Network ; September 2015'
 const c = (n: number) => StrKey.encodeContract(Buffer.alloc(32, n))
 const WASM = 'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1'
 const KEY = deployFixture.signerKey.slice(0, 130)
-const CRED = Buffer.from(deployFixture.signerKey.slice(130), 'hex').toString(
-  'base64url'
+const CRED = isoBase64URL.fromBuffer(
+  new Uint8Array(Buffer.from(deployFixture.signerKey.slice(130), 'hex'))
 )
 const DEVICE = 'ab'.repeat(32)
 let T0 = 0
@@ -602,6 +600,7 @@ async function world(saltByte = 9) {
     ...ids,
   }
 }
+type World = Awaited<ReturnType<typeof world>>
 // Modules load in real time, before any fake clock.
 beforeAll(() => loadAll(modules), 120_000)
 
@@ -1297,21 +1296,6 @@ describe(
       expect(lost[0]!.at - t0).toBeGreaterThanOrEqual(1_900)
       expect(lost[0]!.at - t0).toBeLessThan(2_100)
       expect(startsSince(t0)).toHaveLength(1)
-    })
-
-    it("the gift ask's line and a scheduled run's deploy line say whether the call was its process's first; the ask's own deploy says nothing", async () => {
-      const w = await world()
-      void w.ask()
-      await run(10_000, 50)
-      expect(w.answers[0]).toMatch(/^ALLOWED/)
-      const line = (s: string) => net.stages.find((x) => x.stage === s)!
-      expect(typeof line('grant_entered').fresh).toBe('boolean')
-      // The ask ran this deploy itself: no line of its own process.
-      expect(line('deploy_start')).not.toHaveProperty('fresh')
-      const other = await world()
-      other.scheduled()
-      await run(10_000, 50)
-      expect(typeof line('deploy_start').fresh).toBe('boolean')
     })
 
     it('a deploy whose signature cannot be recorded is not sent, and the gift is not signed for it', async () => {
@@ -2481,5 +2465,209 @@ describe(
         []
       )
     })
+  }
+)
+
+describe(
+  'a failure at any step of the gift and the deploy says nothing of a key',
+  { timeout: 120_000 },
+  () => {
+    /** Each way a key's 32 secret bytes could be written. */
+    const forms = (key: Keypair): string[] => {
+      const seed = Buffer.from(StrKey.decodeEd25519SecretSeed(key.secret()))
+      const hex = seed.toString('hex')
+      const base64 = seed.toString('base64').replace(/=+$/, '')
+      return [
+        // Also a key cut short or with its end changed.
+        key.secret().slice(0, 40),
+        hex,
+        hex.match(/../g)!.join(' '),
+        base64,
+        base64.replace(/\+/g, '-').replace(/\//g, '_'),
+        [...seed].join(','),
+        [...seed].join(', '),
+      ]
+    }
+    const text = (value: unknown) =>
+      inspect(value, {
+        depth: 12,
+        showHidden: true,
+        breakLength: Infinity,
+        maxArrayLength: null,
+        maxStringLength: null,
+      })
+    const MARK = 'MARKED-STAND-IN-KEY'
+
+    /**
+     * One newcomer's gift and deploy with a fault for the first 8 s, then the
+     * crons. Answers the caller's error, every line logged, and every row and
+     * scheduled call left behind, as text.
+     */
+    const story = async (fault: (w: World) => void) => {
+      const w = await world()
+      const said = (['debug', 'info', 'log', 'warn', 'error'] as const).map(
+        (level) => vi.spyOn(console, level).mockImplementation(() => {})
+      )
+      said.forEach((level) => level.mockClear())
+      const thrown: unknown[] = []
+      const keep = (e: unknown) => void thrown.push(e)
+      fault(w)
+      setTimeout(() => {
+        net.fate = null
+        net.fnDelay = null
+      }, 8_000)
+      setTimeout(
+        () =>
+          void w.t
+            .action(internal.passkeyDeploy.deploy, {
+              rowId: w.rowId,
+              firstOnly: true,
+            })
+            .catch(keep),
+        1_900
+      )
+      void w.as
+        .action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          extractable: false,
+        })
+        .catch(keep)
+      await run(20_000, 100)
+      for (const job of [
+        internal.sponsor.reconcile,
+        internal.practice.reconcile,
+        internal.sponsor.checkReadiness,
+        internal.practice.checkReadiness,
+      ])
+        void w.t.action(job, {}).catch(keep)
+      await run(20_000, 250)
+      const left = await w.t.run(async (ctx) => {
+        const rows: unknown[] = await ctx.db.system
+          .query('_scheduled_functions')
+          .collect()
+        for (const name of Object.keys(schema.tables))
+          rows.push(...(await ctx.db.query(name as never).collect()))
+        return rows
+      })
+      const all = [
+        ...thrown.map(text),
+        ...said.flatMap((level) => level.mock.calls.map(text)),
+        text(left),
+      ].join('\n')
+      return { w, thrown, all }
+    }
+    const holds = (all: string, w: World) =>
+      [MARK, ...forms(w.sponsor), ...forms(w.treasury)].filter((form) =>
+        all.toLowerCase().includes(form.toLowerCase())
+      )
+
+    /** Every read and send of the node, and every backend call, that a first
+     * gift with its deploy makes: the first test below keeps them whole. */
+    const NODE_STEPS = [
+      'account',
+      'entry',
+      'get',
+      'instance',
+      'latest',
+      'send_deploy',
+      'send_grant_session',
+      'simulate_deploy',
+      'simulate_grant_session',
+    ]
+    const STORE_STEPS = [
+      'passkeyAccountStore:claimDeploy',
+      'passkeyAccountStore:finishDeploy',
+      'passkeyAccountStore:ourDeploys',
+      'practiceStore:alertState',
+      'practiceStore:claimToSign',
+      'practiceStore:deviceReplay',
+      'practiceStore:finish',
+      'practiceStore:firstGrantDeployRow',
+      'practiceStore:grantSessionLive',
+      'practiceStore:indexedThrough',
+      'practiceStore:markFirstAsk',
+      'practiceStore:markSigned',
+      'practiceStore:reserve',
+      'practiceStore:reservedGrant',
+      'sponsorStore:finish',
+      'sponsorStore:markSigned',
+      'sponsorStore:readiness',
+      'sponsorStore:reserveDeploy',
+    ]
+
+    it('the steps tried below are all the steps of a first gift', async () => {
+      const w = await world()
+      net.fnDelay = () => 0
+      void w.ask()
+      await run(20_000, 100)
+      expect(w.answers[0]).toMatch(/^ALLOWED/)
+      expect([...new Set(net.calls.map((c) => c.step))].sort()).toEqual(
+        NODE_STEPS
+      )
+      expect([...new Set(net.fnDone.map((c) => c.name))].sort()).toEqual(
+        STORE_STEPS
+      )
+    })
+
+    it('a key in a log line, a row or an error would be seen', async () => {
+      const { w, all } = await story(() => {})
+      expect(holds(all, w)).toEqual([])
+      for (const form of [...forms(w.sponsor), ...forms(w.treasury)])
+        expect(holds(all + text(new Error(`x ${form} y`)), w)).toContain(form)
+      expect(
+        holds(
+          text(Buffer.from(StrKey.decodeEd25519SecretSeed(w.sponsor.secret()))),
+          w
+        )
+      ).not.toEqual([])
+    })
+
+    it.each(NODE_STEPS)('the node fails at %s', async (at) => {
+      const { w, all } = await story(() => {
+        net.fate = (step) => (step === at ? { throws: true } : undefined)
+      })
+      expect(net.calls.some((c) => c.step === at)).toBe(true)
+      expect(holds(all, w)).toEqual([])
+    })
+
+    it.each(STORE_STEPS)('the backend call %s fails', async (at) => {
+      let failed = 0
+      const { w, all } = await story(() => {
+        net.fnDelay = (name) => {
+          if (name !== at) return 0
+          failed++
+          throw new Error('[test] no store')
+        }
+      })
+      expect(failed).toBeGreaterThan(0)
+      expect(holds(all, w)).toEqual([])
+    })
+
+    const SPOILED = {
+      'is no key': (secret: string) => `${MARK}${secret}`,
+      'has its last letter wrong': (secret: string) =>
+        secret.slice(0, -1) + (secret.endsWith('A') ? 'B' : 'A'),
+    }
+    it.each(
+      (['SPONSOR_SECRET', 'PRACTICE_TREASURY_SECRET'] as const).flatMap(
+        (name) =>
+          (Object.keys(SPOILED) as (keyof typeof SPOILED)[]).map(
+            (how) => [name, how] as const
+          )
+      )
+    )(
+      '%s %s: nothing lands with it, and nothing is said of it',
+      async (name, how) => {
+        const { w, thrown, all } = await story((w) => {
+          const key = name === 'SPONSOR_SECRET' ? w.sponsor : w.treasury
+          vi.stubEnv(name, SPOILED[how](key.secret()))
+        })
+        expect(
+          name === 'SPONSOR_SECRET' ? net.contracts.size : net.grants.size
+        ).toBe(0)
+        expect(thrown.length).toBeGreaterThan(0)
+        expect(holds(all, w)).toEqual([])
+      }
+    )
   }
 )

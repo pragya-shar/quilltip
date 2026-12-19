@@ -32,6 +32,9 @@ choices rather than imposing a different component library.
   confirmed/accounted tip; inspect backend state and the ledger when relevant.
 - `convex/crons.ts` schedules recovery, reconciliation, intent cleanup, and price
   refresh. Inspect each action's flags before invoking it manually.
+- Practice-money gifts, the fee sponsor and the account deploy run in Convex's
+  default runtime and share its limit of parallel actions with sign-in and the
+  indexer. The settler, minting and uploads run in Node, which has its own limit.
 - Arweave publication schedules a backend upload and later verification. Review
   the actual enablement and wallet configuration before testing this path.
 
