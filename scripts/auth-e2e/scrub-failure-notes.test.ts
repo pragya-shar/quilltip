@@ -460,3 +460,80 @@ test("a withheld note's trace is not copied", () => {
     withheld: 0,
   })
 })
+
+/** The CI step with the backend's log as its fourth argument. */
+function stepWithLog(
+  output: string,
+  clean: string,
+  secretsFile: string,
+  log: string
+) {
+  const run = spawnSync('bun', [SCRIPT, output, clean, secretsFile, log], {
+    encoding: 'utf8',
+    timeout: 10_000,
+  })
+  if (run.error) throw run.error
+  const copy = join(clean, 'backend.log')
+  return {
+    status: run.status,
+    log: run.stdout + run.stderr,
+    uploaded:
+      run.status === 0 && existsSync(copy) ? readFileSync(copy, 'utf8') : null,
+  }
+}
+
+test("the backend's log is copied as backend.log, scrubbed", () => {
+  const secrets = suiteSecrets()
+  const { root, output, clean, secretsFile } = setup('- note', secrets)
+  const log = join(root, 'backend.log')
+  writeFileSync(
+    log,
+    [
+      '[CONVEX A(auth:signIn)] Uncaught Error: Function execution timed out (maximum duration: 1s)',
+      `[CONVEX M(auth:store)] password ${secrets.password}, token ${JWT}`,
+      multiLinePem(secrets.privateKey),
+    ].join('\n')
+  )
+  const run = stepWithLog(output, clean, secretsFile, log)
+  expect(run.status).toBe(0)
+  expect(run.log).toContain('Backend log: copied.')
+  expect(run.uploaded).toContain('Function execution timed out')
+  expectNoSecret(run.uploaded!, secrets)
+  expectNoSecret(run.log, secrets)
+  // The raw log stays where it was.
+  expect(readFileSync(log, 'utf8')).toContain(secrets.password)
+})
+
+test('a missing or linked backend log copies nothing and does not stop the step', () => {
+  const secrets = suiteSecrets()
+  const { root, output, clean, secretsFile } = setup('- note', secrets)
+  const missing = stepWithLog(
+    output,
+    clean,
+    secretsFile,
+    join(root, 'none.log')
+  )
+  expect(missing.status).toBe(0)
+  expect(missing.log).toContain('Backend log: none.')
+  expect(missing.uploaded).toBeNull()
+
+  const again = setup('- note', secrets)
+  const real = join(again.root, 'real.log')
+  writeFileSync(real, 'a line')
+  const linked = join(again.root, 'linked.log')
+  symlinkSync(real, linked)
+  const run = stepWithLog(again.output, again.clean, again.secretsFile, linked)
+  expect(run.status).toBe(0)
+  expect(run.log).toContain('Backend log: none.')
+  expect(run.uploaded).toBeNull()
+})
+
+test('without the secrets, the backend log is withheld', () => {
+  const { root, output, clean } = setup('- note')
+  const log = join(root, 'backend.log')
+  writeFileSync(log, 'a line')
+  const run = stepWithLog(output, clean, join(root, 'no-secrets.json'), log)
+  expect(run.status).toBe(0)
+  expect(run.log).toContain('Backend log: withheld.')
+  expect(run.uploaded).toBeNull()
+})

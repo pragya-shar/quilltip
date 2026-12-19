@@ -1022,6 +1022,29 @@ test.describe('a returning reader with an expired token', () => {
   })
 })
 
+// The token still has most of its hour, so the backend takes it. Only the
+// request for a new one finds that the session is gone, which is why a page
+// that starts with a stored token asks at once.
+test('a session ended on another device is signed out on the next load', async ({
+  page,
+  context,
+}) => {
+  const refreshes = countRefreshes(context)
+  await page.goto(loginUrl('/dashboard/stats'))
+  await signIn(page)
+  await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+  await expect.poll(refreshes).toBeGreaterThan(0)
+  const token = await storedToken(page)
+  expect(token).not.toBeNull()
+  // The other device: the same session, signed out with the backend.
+  const elsewhere = new ConvexHttpClient(CONVEX_URL!)
+  elsewhere.setAuth(token!)
+  await elsewhere.action(api.auth.signOut, {})
+  await page.reload()
+  await expect(signInButton(page)).toBeVisible({ timeout: PROMPT_MS })
+  expect(await storedToken(page)).toBeNull()
+})
+
 /** How long the sign-out's own load of /signin is held (#608). */
 const SIGN_OUT_NAVIGATION_HOLD_MS = 3_000
 
@@ -1194,10 +1217,10 @@ test.describe('no page ever asks "Leave page?"', () => {
     return seen
   }
 
-  // After the sign-in's answer the auth library refreshes the new token
-  // once, and asks "Leave page?" while that runs. A page of the shell is
-  // reached inside the app, with no unload at all; a legacy page is a full
-  // page load, which must start only once the refresh has ended.
+  // The auth library asks "Leave page?" while it refreshes a token. The
+  // sign-in page started signed out, so it keeps the token of the sign-in
+  // and asks for no other. A page of the shell is reached inside the app,
+  // with no unload at all; a legacy page is a full page load.
   for (const { back, legacy } of [
     { back: '/pocket', legacy: false },
     { back: '/dashboard/stats', legacy: true },
@@ -1246,10 +1269,12 @@ test.describe('no page ever asks "Leave page?"', () => {
         // whether one was running when the full page load began.
         let unloaded = 0
         let running = 0
+        let refreshed = 0
         let runningAtUnload = false
         page.on('request', (request) => {
           if (answered && !unloaded && isRefresh(request)) {
             running += 1
+            refreshed += 1
             after.push(`token refresh started at ${at()}`)
           }
           if (
@@ -1276,6 +1301,7 @@ test.describe('no page ever asks "Leave page?"', () => {
           `${test.info().project.name} ${back} run ${run + 1}: ${after.join('; ')}`
         )
         expect(seen).toEqual([])
+        expect(refreshed, 'refreshes on the page of the sign-in').toBe(0)
         if (legacy) {
           expect(unloaded, 'a full page load').toBeGreaterThan(0)
           expect(runningAtUnload, 'a refresh running at the unload').toBe(false)

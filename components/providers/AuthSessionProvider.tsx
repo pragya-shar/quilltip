@@ -18,8 +18,19 @@ import {
   type ConvexAuthSnapshot,
 } from '@/lib/auth/sessionConfirmation'
 import { TokenConfirmed } from '@/lib/auth/tokenConfirmed'
+import { hasAuthToken } from '@/shell/prePaint'
 
 export type AuthConfig = Parameters<ConvexReactClient['setAuth']>
+
+/** Whether the page starts with no session stored in this browser. False
+ * on the server and in a browser that refuses storage. */
+function startsSignedOut(): boolean {
+  try {
+    return !hasAuthToken(window.localStorage)
+  } catch {
+    return false
+  }
+}
 
 /**
  * The Convex client of every page. Each token it hands its connection is
@@ -35,8 +46,17 @@ export type AuthConfig = Parameters<ConvexReactClient['setAuth']>
  * compares the storage object; and the library is used as published. The
  * check loads with the first session, so a page with no session carries
  * only these lines and the provider's state that can swap it.
+ *
+ * A page that starts signed out keeps the token of a sign-in made on it
+ * until shortly before that token ends (`initialAuthTokenReuse`): it was
+ * issued a moment ago. A page that starts with a stored token asks for a new
+ * one as soon as the server takes that token, because only that request
+ * finds that the session was ended on another device.
  */
 export class GatedConvexClient extends ConvexReactClient {
+  /** This page started signed out: it keeps its sign-in's token, so no
+   * request for a new one follows the sign-in. */
+  declare keepsToken: boolean
   /** The account this page load took first. */
   declare bound?: string
   /** The token last handed to the connection. */
@@ -57,8 +77,12 @@ export class GatedConvexClient extends ConvexReactClient {
    * (the auth library's) acts on the change at once, through React. */
   declare storage?: (event: StorageEvent) => void
 
-  constructor(...args: ConstructorParameters<typeof ConvexReactClient>) {
-    super(...args)
+  constructor(
+    ...[url, options]: ConstructorParameters<typeof ConvexReactClient>
+  ) {
+    const keepsToken = startsSignedOut()
+    super(url, { initialAuthTokenReuse: keepsToken, ...options })
+    this.keepsToken = keepsToken
     if (typeof window !== 'undefined')
       window.addEventListener('storage', (event) => this.storage?.(event))
   }

@@ -153,22 +153,27 @@ setInterval(() => {}, 1000)
   await expectGone(appPort)
 }, 30_000)
 
-test('the run writes its secrets for CI before the suite starts', () => {
+test('the run writes its secrets for CI before the suite starts', async () => {
   const secretsFile = join(dir, 'secrets.json')
   const secrets = { password: 'Aa1abcdef0123456789', privateKey: 'key' }
   const seen: { args?: readonly string[]; secrets?: unknown } = {}
-  const status = runSuite(['--grep', 'sign'], { ...process.env }, secrets, {
-    secretsFile,
-    outputDir: '/runner/temp/auth-e2e-output',
-    // The suite, as spawnSync would start it.
-    run: ((_file: string, args: readonly string[]) => {
-      seen.args = args
-      seen.secrets = existsSync(secretsFile)
-        ? JSON.parse(readFileSync(secretsFile, 'utf8'))
-        : undefined
-      return { status: 0 }
-    }) as never,
-  })
+  const status = await runSuite(
+    ['--grep', 'sign'],
+    { ...process.env },
+    secrets,
+    {
+      secretsFile,
+      outputDir: '/runner/temp/auth-e2e-output',
+      // The suite, as spawn would start it: a process that exits with 0.
+      run: ((_file: string, args: readonly string[]) => {
+        seen.args = args
+        seen.secrets = existsSync(secretsFile)
+          ? JSON.parse(readFileSync(secretsFile, 'utf8'))
+          : undefined
+        return spawn(process.execPath, ['-e', 'process.exit(0)'])
+      }) as never,
+    }
+  )
   expect(status).toBe(0)
   expect(seen.secrets).toEqual(secrets)
   // Playwright writes outside the workspace; CI uploads only clean copies.
@@ -176,6 +181,48 @@ test('the run writes its secrets for CI before the suite starts', () => {
     expect.arrayContaining(['--output', '/runner/temp/auth-e2e-output'])
   )
   expect(seen.args?.slice(-2)).toEqual(['--grep', 'sign'])
+})
+
+test('the suite answers its exit code, and 1 when a signal stopped it', async () => {
+  const secrets = { password: 'Aa1abcdef0123456789', privateKey: 'key' }
+  const runWith = (code: string) =>
+    runSuite([], { ...process.env }, secrets, {
+      run: (() => spawn(process.execPath, ['-e', code])) as never,
+    })
+  await expect(runWith('process.exit(3)')).resolves.toBe(3)
+  await expect(runWith("process.kill(process.pid, 'SIGKILL')")).resolves.toBe(1)
+})
+
+test("the backend's output is still read while the suite runs", async () => {
+  // A backend that prints a line every 50 ms once it is ready, and a suite
+  // that waits 600 ms: lines printed during the suite reach the writer.
+  const backend = join(dir, 'talking-backend.mjs')
+  writeFileSync(
+    backend,
+    `console.log('READY')\nlet n = 0\nsetInterval(() => console.log('during ' + n++), 50)\n`
+  )
+  const lines: string[] = []
+  const child = await startUntil(
+    [backend],
+    process.env,
+    /READY/,
+    'convex',
+    (text) => {
+      lines.push(text)
+    }
+  )
+  cleanups.push(() => child.kill())
+  const secrets = { password: 'Aa1abcdef0123456789', privateKey: 'key' }
+  const status = await runSuite([], { ...process.env }, secrets, {
+    run: (() =>
+      spawn(process.execPath, [
+        '-e',
+        'setTimeout(() => process.exit(0), 600)',
+      ])) as never,
+  })
+  child.kill()
+  expect(status).toBe(0)
+  expect(lines.join('')).toMatch(/during [3-9]/)
 })
 
 /**

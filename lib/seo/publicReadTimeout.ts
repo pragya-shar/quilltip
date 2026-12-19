@@ -6,10 +6,10 @@
  * limit.
  *
  * Since #609 the proxy checks `/articles`, writer and article pages first
- * (each attempt within this limit, retried once) and stamps a request
+ * (a read and its retry, both ended by the second limit) and stamps a request
  * deadline of two limits; the page's reads get what is left, at least
  * 500 ms (lib/seo/readDeadline.ts). So the worst-case first byte is:
- * - an outage (the check failed twice): 3 s, the 503 outage response, or at
+ * - an outage (the check and its retry failed): 3 s, the 503 outage response, or at
  *   once while the outage is remembered;
  * - a page whose check succeeded: within the 3 s budget, or 3.5 s when the
  *   retry answered at the very end and the page's reads use their 500 ms;

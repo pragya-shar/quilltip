@@ -4,10 +4,11 @@
  *
  * Code on the page may warn before it unloads while something of its own
  * is on its way: the backend client while one of its requests is pending,
- * and the auth library while it refreshes the session token. It refreshes
- * once on each page, a few milliseconds after the backend confirms the
- * token the page holds: after a sign-in, and on a page load with a stored
- * token. The sign-in page therefore asks the page itself whether leaving
+ * and the auth library while it refreshes the session token. On a page that
+ * starts with a stored token it refreshes once, a few milliseconds after the
+ * backend confirms the token the page holds. A page that starts signed out
+ * keeps the token of its sign-in (components/providers/AuthSessionProvider.tsx
+ * `keepsToken`) and refreshes it only shortly before it ends. The sign-in page therefore asks the page itself whether leaving
  * now would warn: it dispatches a `beforeunload` that can be cancelled and
  * looks whether any listener cancelled it. It asks again every
  * PROBE_EVERY_MS. With `awaitGuardMs`, a page that is quiet so far waits

@@ -50,14 +50,31 @@ export const PERF_RUN_HEADER = 'x-quilltip-perf-run'
  * Used by the proxy's checks and by the public pages' server reads. The
  * client sends no auth token, so it sees only what any reader can see.
  */
-export async function publicQuery<Query extends FunctionReference<'query'>>(
+export function publicQuery<Query extends FunctionReference<'query'>>(
+  limitMs: number,
+  query: Query,
+  ...args: OptionalRestArgs<Query>
+): Promise<FunctionReturnType<Query>> {
+  return publicQueryUntil(undefined, limitMs, query, ...args)
+}
+
+/**
+ * publicQuery that a caller can also stop early through `stop` (the proxy's
+ * route check aborts the read that lost to its retry). A stopped read
+ * rejects; only the time limit makes it a ReadTimeout.
+ */
+export async function publicQueryUntil<
+  Query extends FunctionReference<'query'>,
+>(
+  stop: AbortSignal | undefined,
   limitMs: number,
   query: Query,
   ...args: OptionalRestArgs<Query>
 ): Promise<FunctionReturnType<Query>> {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL
   if (!url) throw new Error('NEXT_PUBLIC_CONVEX_URL is not set')
-  const signal = AbortSignal.timeout(Math.max(1, Math.round(limitMs)))
+  const limit = AbortSignal.timeout(Math.max(1, Math.round(limitMs)))
+  const signal = stop ? AbortSignal.any([limit, stop]) : limit
   let status: number | undefined
   const client = new ConvexHttpClient(url, {
     // Local and fixture backends run on 127.0.0.1.
@@ -77,7 +94,8 @@ export async function publicQuery<Query extends FunctionReference<'query'>>(
   try {
     return await client.query(query, ...args)
   } catch (error) {
-    if (signal.aborted) throw new ReadTimeout(limitMs)
+    if (limit.aborted) throw new ReadTimeout(limitMs)
+    if (stop?.aborted) throw error
     if (status === undefined) throw new BackendUnavailable('no response')
     if (status >= 500 && status !== FUNCTION_FAILED_STATUS)
       throw new BackendUnavailable(`status ${status}`)
