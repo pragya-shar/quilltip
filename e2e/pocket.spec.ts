@@ -522,6 +522,20 @@ test.describe('every money scenario', () => {
     }
   })
 
+  test('Add testnet money on the balance opens the sheet and stays on the page', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=empty&role=reader')
+    const add = page
+      .locator('.qt-pocket:visible')
+      .getByRole('link', { name: 'Add testnet money' })
+    await expect(add).toBeVisible()
+    const stay = await stayingPut(page)
+    await press(add)
+    await expect(page.getByRole('dialog', { name: 'Add money' })).toBeVisible()
+    await stay()
+  })
+
   test('Your tips and Tips to you are two labelled lists', async ({ page }) => {
     await page.goto('/pocket?scenario=ready')
     const titles = page.locator('.qt-pocket__list-title')
@@ -707,6 +721,27 @@ test.describe('every money scenario', () => {
     ).toHaveCount(1)
   })
 })
+
+/**
+ * Marks the page before a press; the returned check fails if the press
+ * navigated: a full load drops the mark, and a client-side one changes the
+ * address (to `/pocket` with no query). Opening a sheet adds a history
+ * entry by design (Back closes it), so the entry count says nothing here.
+ */
+async function stayingPut(page: Page) {
+  const url = page.url()
+  await page.evaluate(() => {
+    ;(window as unknown as { __stay?: true }).__stay = true
+  })
+  return async () => {
+    expect(page.url()).toBe(url)
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __stay?: true }).__stay === true
+      )
+    ).toBe(true)
+  }
+}
 
 /** Opens Add money the way the tip bar does: a tip the balance cannot cover. */
 async function openAddMoney(page: Page) {
@@ -901,9 +936,10 @@ test.describe('receipts and money sheets', () => {
       )
     ).toHaveCount(1)
     // A press opens Add money over the receipt, on the same page.
+    const stay = await stayingPut(page)
     await press(add)
     await expect(page.getByRole('dialog', { name: 'Add money' })).toBeVisible()
-    expect(new URL(page.url()).pathname).toBe('/pocket')
+    await stay()
   })
 
   test('a passkey account: its receipt for a tip waiting for balance offers no wallet', async ({

@@ -192,7 +192,7 @@ export function SpendableSection({
         </Button>
       ) : status === 'ready' && way === 'add' ? (
         // How money arrives, at a zero balance too: a press opens the Add
-        // money sheet (no script: the link stays on this page).
+        // money sheet (the link's address is only a fallback).
         // One sentence and one control at full height (44 px), not a
         // sentence and an inline link that repeat each other.
         <div className="qt-pocket__add">
