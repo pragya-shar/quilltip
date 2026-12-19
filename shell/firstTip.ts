@@ -319,17 +319,24 @@ function noteReader(id: string, user: string, credentialId?: string) {
   writeStarted({ ...kept, user, ...(credentialId ? { credentialId } : {}) })
 }
 
-/** Quilltip holds this tip's signed first tip: a reload from now reads it
- * from the server before it says anything (`restoreHeld`). */
-function noteHeld(id: string, held: { requestId: string; endsAt: number }) {
+/** Quilltip holds this tip's first tip: a reload from now reads it from
+ * the server before it says anything (`restoreHeld`). Null: the hold was
+ * let go unsigned, and the record speaks of it no more. */
+function noteHeld(
+  id: string,
+  held: { requestId: string; endsAt: number } | null
+) {
   const started = readStarted()
   if (!started || started.id !== id) return
   const kept = stillReaders(started)
-  if (kept)
+  if (!kept) return
+  if (held)
     writeStarted({
       ...kept,
       held: { requestId: held.requestId, until: held.endsAt },
     })
+  // Written without it (JSON drops an undefined field).
+  else if (kept.held) writeStarted({ ...kept, held: undefined })
 }
 
 /** The flow sent this tip's grant: from now its practice money may land,
@@ -577,6 +584,17 @@ export const HELD_READ_MS = 3_000
 export const HELD_END_MARGIN_MS = 5_000
 /** One read of the hold gets this long. */
 const HELD_READ_LIMIT_MS = 10_000
+/** A hold's whole life: a reloaded page never waits on one longer, whatever
+ * its clock said when the record was made. */
+export const HELD_LIFE_LIMIT_MS = 10 * 60_000
+/** Still held past its life on this page's count: the server fails a hold
+ * at its own end, within one check's step. Read on this long for that
+ * answer; the page's count alone never says "not sent". */
+export const HELD_PAST_READ_MS = 60_000
+
+/** A clock no change of the device's time moves. */
+const sinceLoad = () =>
+  typeof performance !== 'undefined' ? performance.now() : Date.now()
 
 /** The `<userId>` of a stored session token (`sessionToken`). */
 function tokenReader(token: string): string | null {
@@ -635,11 +653,14 @@ async function readHold(
  * - held: "Your first tip is still on its way.", with no press on its bar
  *   (the bar shows the tip as sending), read again until it ends;
  * - accepted: it was sent, and the page says so;
- * - failed, or still held past its life on this page's own count (never
- *   accepted then): today's "not sent", which is then true;
+ * - failed: today's "not sent", which is then true;
  * - no answer: the bar says it is checking, with no press, until the
  *   server answers or the hold's life has passed on this page's count;
  *   then nothing is said either way.
+ * The hold's life is counted from the load on a clock the device's time
+ * does not move (a clock set forward or back during the wait changes
+ * nothing). Past that count, a hold the server still reads held is read
+ * on for HELD_PAST_READ_MS, for its end; with none, nothing is said.
  * Ends at once, saying nothing more, when the record goes or another reader
  * is signed in here.
  */
@@ -675,11 +696,18 @@ async function restoreHeld(
   const stop = () => {
     if (own()) set(IDLE)
   }
+  // The life left as the record has it, counted from here on a clock the
+  // device's time does not move, and never more than a hold's life.
+  const lifeEnd =
+    sinceLoad() +
+    Math.min(HELD_LIFE_LIMIT_MS, Math.max(0, held.until - Date.now())) +
+    HELD_END_MARGIN_MS
+  const readEnd = lifeEnd + HELD_PAST_READ_MS
   show('Checking', 'Your first tip')
   for (;;) {
     const answer = await readHold(held.requestId, user)
     if (!stillOurs()) return stop()
-    const past = Date.now() > held.until + HELD_END_MARGIN_MS
+    const past = sinceLoad() > lifeEnd
     if (answer === 'accepted') {
       set(IDLE)
       endGiftWait()
@@ -692,9 +720,11 @@ async function restoreHeld(
       })
       return
     }
-    if (answer === 'failed' || (answer === 'held' && past))
-      return sayNotSent(started, user)
-    if (answer === undefined && past) {
+    if (answer === 'failed') return sayNotSent(started, user)
+    if (
+      (answer === undefined && past) ||
+      (answer === 'held' && sinceLoad() > readEnd)
+    ) {
       // Not known either way: nothing is said, and the record goes.
       set(IDLE)
       forgetStarted(started.id)
@@ -702,16 +732,11 @@ async function restoreHeld(
     }
     if (answer === 'held')
       show(undefined, 'Your first tip is still on its way.')
+    const until = answer === 'held' ? readEnd : lifeEnd
     await new Promise((resolve) =>
       setTimeout(
         resolve,
-        Math.max(
-          0,
-          Math.min(
-            HELD_READ_MS,
-            held.until + HELD_END_MARGIN_MS + 1 - Date.now()
-          )
-        )
+        Math.max(0, Math.min(HELD_READ_MS, until + 1 - sinceLoad()))
       )
     )
     if (!stillOurs()) return stop()
@@ -862,9 +887,10 @@ export const firstTipWriter = {
     if (state.phase !== 'opening' || state.id !== id) return
     armUntaken(state)
   },
-  /** Quilltip holds the run's signed first tip, until `endsAt` on this
-   * page's clock: a reload from now reads it before saying anything. */
-  heldTip(id: string, held: { requestId: string; endsAt: number }) {
+  /** Quilltip holds the run's first tip, until `endsAt` on this page's
+   * clock: a reload from now reads it before saying anything. Null: let go
+   * unsigned, never to be accepted. */
+  heldTip(id: string, held: { requestId: string; endsAt: number } | null) {
     noteHeld(id, held)
   },
   /** The run's grant was sent (its first ask): a reload from now holds
