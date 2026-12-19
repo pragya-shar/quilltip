@@ -866,6 +866,16 @@ describe('the tip bar with the first tip on', () => {
           return () => seen.mockRestore()
         },
       ],
+      [
+        'the reader signs in elsewhere',
+        () => {
+          const read = vi.spyOn(paymentsStore, 'get').mockReturnValue({
+            ...paymentsStore.get(),
+            auth: 'signed-in',
+          })
+          return () => read.mockRestore()
+        },
+      ],
     ])(
       '%s before the answers: no more calls, with one process for both',
       async (_case, leave) => {
@@ -904,6 +914,32 @@ describe('the tip bar with the first tip on', () => {
       openPress(bar, tip, null, 'The Ledger', () => {}, false)
       await act(async () => void (await vi.advanceTimersByTimeAsync(1000)))
       expect(posts).toHaveLength(2)
+    })
+
+    it('a second pair a minute after the first: no more calls until 3 minutes after it', async () => {
+      const later = async (ms: number) => {
+        await act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+        await scroll()
+        await flush()
+      }
+      let answer = (_: unknown) => {}
+      const held = new Promise((done) => (answer = done))
+      answers = [held, held]
+      // The article's end is near: each scroll is a sign of a press.
+      place = { top: -window.innerHeight * 9, bottom: window.innerHeight }
+      await idle()
+      await scroll()
+      await flush()
+      expect(posts).toHaveLength(2)
+      await later(60_000)
+      answer({ process: 'a' })
+      await flush()
+      expect(posts).toHaveLength(4)
+      // 3 minutes and more after the first pair, not yet after the second.
+      await later(130_000)
+      expect(posts).toHaveLength(4)
+      await later(60_000)
+      expect(posts).toHaveLength(6)
     })
 
     it('no line: nothing far from the end; the view past the middle of the article warms them, once in 3 minutes, again on a sign after that', async () => {

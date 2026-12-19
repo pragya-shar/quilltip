@@ -161,7 +161,8 @@ function warmDue(): boolean {
  * takes one of them, so the other starts a second. Never from a press
  * (`press`), or once one was made: its own deploy and gift ask are on their
  * way, and need two processes at once themselves. Nor for a page left, or
- * out of sight, by then.
+ * out of sight, or a reader signed in by then. The second pair starts the
+ * WARM_AGAIN_MS anew, so no such span holds more than four calls.
  */
 export function warmServer(press = false): void {
   if (press) presses += 1
@@ -176,11 +177,14 @@ export function warmServer(press = false): void {
     !press &&
     presses === before &&
     location.pathname === page &&
-    document.visibilityState !== 'hidden'
+    document.visibilityState !== 'hidden' &&
+    paymentsStore.get().auth !== 'signed-in'
   two()
     .then(([one, other]) => {
       const mark = markOf(one)
-      if (mark && mark === markOf(other) && stillDue()) return two()
+      if (!mark || mark !== markOf(other) || !stillDue()) return
+      warmedAt = Date.now()
+      return two()
     })
     .catch(() => {})
 }
