@@ -45,7 +45,10 @@
  * contract paid when it runs (its return value, `withdrawnAmount`):
  * `spendAtSend` spends the reader's own money just before the next one
  * runs (a tip that settles between the review and the signature), and
- * `paidUnread` makes what it paid unreadable.
+ * `paidUnread` makes what it paid unreadable. A start of a withdrawal
+ * (`withdraw_start`) applies as the index would: the balance is being
+ * withdrawn, unlocking 3 days of ledgers ahead; `startedElsewhere()` is
+ * one started from another device.
  */
 import type { DeviceKind } from '../../../lib/addMoney/plan'
 import {
@@ -66,6 +69,7 @@ import {
   NO_WITHDRAWAL,
   WITHDRAW_PAUSED,
 } from '../../../lib/pocket/balanceWithdraw'
+import { startRefusal } from '../../../lib/pocket/startWithdrawal'
 
 const XLM = BigInt(10_000_000)
 const DAY = 17_280
@@ -136,6 +140,7 @@ declare global {
       withdrawnElsewhere: () => void
       spendAtSend: boolean
       paidUnread: boolean
+      startedElsewhere: () => void
     }
   }
 }
@@ -279,6 +284,23 @@ function applyWithdraw() {
     gift: left > BigInt(0) ? left.toString() : undefined,
   })
 }
+/** A started withdrawal as the index applies it (`WithdrawStarted`): the
+ * balance is being withdrawn and unlocks 3 days of ledgers ahead. */
+function applyStart() {
+  set({
+    status: 'closing',
+    withdrawUnlockLedger: ledger.sequence + 3 * DAY,
+    gift: reading.gift ?? '0',
+  })
+}
+/** The contract's refusal of a start, from the balance as it is now
+ * (`WithdrawPending`, `NothingToWithdraw`): the rule the live services
+ * check before the wallet. */
+const startRefused = () =>
+  startRefusal({
+    status: reading.status,
+    tokens: [{ confirmed: reading.confirmed, gift: reading.gift }],
+  })
 /** What each withdrawal paid when the contract ran it, by hash. */
 const paidOnChain = new Map<string, string>()
 /** What `Tab.withdraw` pays now: the balance less the unspent practice
@@ -358,6 +380,7 @@ window.__chain = {
   },
   spendAtSend: false,
   paidUnread: false,
+  startedElsewhere: applyStart,
   move(stroops, reader = 'same') {
     const by = BigInt(stroops)
     set({
@@ -485,6 +508,26 @@ export const emulatedServices: AddMoneyServices = {
       window.__wallet.next = 'approve'
       throw new StepError({ kind: 'refused', message: WITHDRAW_PAUSED })
     }
+    if (op.kind === 'withdraw-start') {
+      // As the live services refuse it, from the server's balance.
+      const refused = startRefused()
+      if (refused) throw new StepError({ kind: 'refused', message: refused })
+      return {
+        requestId: `request-start-${nextKey++}`,
+        call: 'withdraw_start',
+        contractId: 'CB2O'.padEnd(52, 'A') + 'TLFK',
+        amount: '0',
+        key: null,
+        clock: ledger,
+        fee: { stroops: '143210', paidBy: 'wallet' },
+        maxTime: Math.floor(now() / 1000) + 300,
+        payload: {
+          kind: 'tx',
+          xdr: 'withdraw_start',
+          hash: 'tx-withdraw_start',
+        },
+      } satisfies PreparedRequest
+    }
     if (op.kind === 'withdraw') {
       // As the server and the live services refuse it.
       if (reading.status !== 'closing')
@@ -593,6 +636,20 @@ export const emulatedServices: AddMoneyServices = {
     // The indexer reads it back a moment later (or much later with ?slow),
     // unless the test withholds it.
     const hash = `tx-${xdr}`
+    if (xdr === 'withdraw_start') {
+      // The contract refuses it once a withdrawal is under way or nothing
+      // of the reader's own is left: sent, then failed, nothing changes.
+      if (startRefused()) {
+        failNextPoll = true
+        return hash
+      }
+      setTimeout(
+        () =>
+          window.__chain.withhold ? withheld.push(applyStart) : applyStart(),
+        params.has('slow') ? 25_000 : 600
+      )
+      return hash
+    }
     if (xdr === 'withdraw') {
       // The contract refuses it once nothing is pending (a deposit
       // cancelled it): sent, then failed, and nothing moves.

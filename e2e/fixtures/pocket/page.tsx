@@ -46,6 +46,7 @@ import { ArticleStandIn } from './ArticleStandIn'
 import { ElsewherePage } from './ElsewherePage'
 import { TodayStandIn } from './TodayStandIn'
 import { withdrawalFixture } from './withdrawal'
+import { chainView } from './closingSessions'
 import { holdReceipts } from './convex-react'
 
 // The balance inside the real application shell, on the money layer's own
@@ -84,6 +85,12 @@ import { holdReceipts } from './convex-react'
 //               chain (../add-money/emulated, which starts closing too), so
 //               a withdrawal or a deposit that ends it shows without a
 //               reload
+//   ?start      the balance is the emulated chain's own, open or closing
+//               (./closingSessions `chainView`; `?balance=`, `?gift=` set
+//               it), so a withdrawal started in the sheet shows its day
+//               without a reload
+//   ?open-start with ?open=balance-withdraw: the sheet at its first step,
+//               the start of the withdrawal
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
 // fixture's server, so they survive a reload the way the server's do.
 
@@ -281,8 +288,10 @@ const afterClosing = {
   none: scenario('none', NOW, 'reader').balance,
   open: scenario('ready', NOW, 'reader').balance,
 }
+const startsOpen = params.has('start')
 function useFixtureBalance() {
   const chain = useSyncExternalStore(subscribeChain, readingNow)
+  if (startsOpen) return chainView(chain, NOW) ?? afterClosing.none
   if (!followsChain || chain.status === 'closing') return views.balance
   return afterClosing[chain.status]
 }
@@ -362,4 +371,12 @@ createRoot(document.getElementById('root')!).render(
 
 // `?open=`: a declared sheet opened directly, after the page has rendered.
 const openOnLoad = params.get('open')
-if (openOnLoad) window.setTimeout(() => sheetStack.open(openOnLoad), 300)
+if (openOnLoad)
+  window.setTimeout(
+    () =>
+      sheetStack.open(
+        openOnLoad,
+        params.has('open-start') ? { start: true } : undefined
+      ),
+    300
+  )
