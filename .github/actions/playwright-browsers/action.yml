@@ -48,10 +48,12 @@ runs:
         bash scripts/ci/install-playwright-browsers.sh "${engines[@]}"
 
     # Only after a passing install (no always()), only when the exact key
-    # missed, and only from a push run: pull request runs then neither fill
-    # the repository's cache limit nor write what other runs restore.
+    # missed, and only from the daily run on main: pull request runs and runs
+    # started by hand then neither fill the repository's cache limit nor
+    # write what other runs restore. Until that run saves a new image's key,
+    # the prefix restores the last image's packages.
     - name: Save the system packages
-      if: github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
+      if: github.event_name == 'schedule' && steps.restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/playwright-apt

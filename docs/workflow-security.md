@@ -16,10 +16,11 @@
 - Actions caches: `oven-sh/setup-bun` caches the Bun binary (its default), and
   `.github/actions/playwright-browsers` caches the `.deb` files of the
   browsers' system packages.
-  - Who writes: that action saves only from push runs, so only code that runs
-    in a push job on `main` or an overhaul branch writes what later runs
-    restore. A cache saved by a pull request run would be visible only to that
-    pull request; this action saves none.
+  - Who writes: that action saves only from the daily scheduled run, which
+    GitHub starts only on `main`, so only code that runs in a job of that run
+    writes what later runs restore. A cache saved by a pull request run would
+    be visible only to that pull request; this action saves none, nor does a
+    run started by hand.
   - What verifies a file: apt itself does not. A `.deb` already in apt's
     archive folder is used when its size matches the package index, without a
     hash check. So `scripts/ci/install-playwright-browsers.sh` refreshes the
@@ -30,9 +31,9 @@
     version and architecture. apt downloads every other package.
   - What the hash check does not cover: it protects only what apt installs.
     Restoring a cache entry is a `tar` extraction that keeps absolute paths
-    (`-P` in `@actions/cache`'s `tar.ts`), so an entry saved by a push job could
+    (`-P` in `@actions/cache`'s `tar.ts`), so an entry saved by a daily-run job could
     overwrite any file the runner user can write before the install runs. A
-    cache entry is therefore as trusted as the push job that saved it.
+    cache entry is therefore as trusted as the daily-run job that saved it.
 - The sign-in jobs (`e2e-auth`, `e2e-auth-webkit` in `ci.yml`) upload a
   failed test's trace, and the local backend's log of the run. Their scrub step removes the run's password, its
   signing key and JWT-shaped values, not every credential a trace can hold.

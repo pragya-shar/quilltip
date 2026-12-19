@@ -1,25 +1,29 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  # Once a day, every job on main's latest commit. A pull request runs only
+  # the jobs its changed files reach, so this run checks the filter: a merge
+  # it judged wrongly fails here. Main's own commits get no run of their own.
+  # GitHub runs a schedule only from main, may start it late, and notifies
+  # the account that last changed the cron line when it fails. It ends
+  # before the production check (06:17).
+  schedule:
+    - cron: '41 4 * * *'
   pull_request:
     branches: [main]
     # The default three, and a draft marked ready: that run plans from the
     # changes on the same head, and is the one Required can pass.
     types: [opened, synchronize, reopened, ready_for_review]
   # A full run on any branch, started by someone with write access
-  # (gh workflow run ci.yml --ref <branch>). It plans everything, as a push
-  # does, and its Required check has another name, so it never stands in
-  # for a pull request's Required on the same commit.
+  # (gh workflow run ci.yml --ref <branch>). It plans everything, as the
+  # daily run does, and its Required check has another name, so it never
+  # stands in for a pull request's Required on the same commit.
   workflow_dispatch:
 
-# A new push to a pull request stops its older run. A push to a branch never
-# stops a run in progress, and at most one more waits behind it; a newer push
-# replaces the one waiting. With three merges close together, the first and
-# the last get a full run and the middle one does not; the last covers it.
-# A run started by hand is grouped by its branch, like a push, so it and the
-# branch's pull request runs never cancel each other.
+# A new push to a pull request stops its older run. A daily run or a run
+# started by hand is grouped by its branch and never stops a run in progress;
+# at most one more waits behind it. So such a run and the branch's pull
+# request runs never cancel each other.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -29,8 +33,8 @@ permissions: {}
 jobs:
   # Which jobs this change can affect (scripts/ci/plan.ts,
   # docs/workflow/ci-pipeline.md). Pull requests run what their changed files
-  # reach, drafts only the jobs no plan turns off; pushes to main and the
-  # overhaul branches run everything. Required fails when this job does not
+  # reach, drafts only the jobs no plan turns off; the daily run on main and
+  # a run started by hand run everything. Required fails when this job does not
   # succeed.
   changes:
     name: What changed
@@ -92,11 +96,12 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      # Everything runs for a push, for a pull request with the "ci-full"
-      # label, and when every job is re-run (attempt 2 and later). A draft
-      # pull request runs only the jobs no plan turns off. Otherwise the
-      # changed files decide (scripts/ci/plan.ts, modeFor). A planning
-      # failure or timeout leaves the full plan in place.
+      # Everything runs for the daily run, a run started by hand, a pull
+      # request with the "ci-full" label, and when every job is re-run
+      # (attempt 2 and later). A draft pull request runs only the jobs no
+      # plan turns off. Otherwise the changed files decide
+      # (scripts/ci/plan.ts, modeFor). A planning failure or timeout leaves
+      # the full plan in place.
       # The draft state is the API's answer from the first step, or the
       # event's flag when it gave none.
       - name: Plan the jobs this change reaches
