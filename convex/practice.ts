@@ -2249,9 +2249,10 @@ async function firstWork(ctx: ActionCtx): Promise<void> {
  * beside `grantFirst` (which imports the deploy's code), so it runs from the
  * same code as both. No arguments, and nothing written. The first call in a
  * process also does that process's first work (`firstWork`), once; every
- * other call only holds. It answers its process's mark: while no process exists, both calls can wait for the same
- * starting one and run in it one after the other. The page then sees one
- * mark twice, and asks for two once more.
+ * other call only holds. It answers its process's mark: while no process
+ * exists, both calls can wait for the same starting one and run in it one
+ * after the other. The page then sees one mark twice, and asks for two once
+ * more.
  */
 export const warm = action({
   args: {},

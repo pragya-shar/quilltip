@@ -13,11 +13,28 @@ import {
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 
+/** The cached price's query: how often it was asked, and whether it fails. */
+const price = vi.hoisted(() => ({ asked: 0, fails: false }))
+vi.mock('../../convex/xlmPrice', async (original) => {
+  const m = await original<typeof import('../../convex/xlmPrice')>()
+  const query = m.getCachedXlmPrice as unknown as {
+    _handler: (...a: unknown[]) => unknown
+  }
+  const handler = query._handler
+  query._handler = (...a) => {
+    price.asked += 1
+    if (price.fails) throw new Error('[test] no store')
+    return handler(...a)
+  }
+  return m
+})
+
 const modules = import.meta.glob('../../convex/**/*.ts')
 
 afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
+  Object.assign(price, { asked: 0, fails: false })
   const scope = globalThis as {
     __firstTipCalls?: number
     __firstTipProcess?: string
@@ -109,6 +126,7 @@ describe('the warm-up', () => {
     ).toBeLessThanOrEqual(50)
     timers.mockRestore()
     expect(node).not.toHaveBeenCalled()
+    expect(price.asked).toBe(0)
     expect(log).not.toHaveBeenCalled()
     expect(warn).not.toHaveBeenCalled()
     await expect(
@@ -178,11 +196,12 @@ describe('the warm-up', () => {
     }
     const OK = { process: expect.any(String) }
 
-    it('two calls at once: one read of the node between them, one line with a boolean and a time, nothing written', async () => {
+    it('two calls at once: one query and one read of the node between them, one line with a boolean and a time, nothing written', async () => {
       node(healthy)
       const { answers, said, t } = await warm(2)
       expect(answers).toEqual([OK, OK])
       expect(asked.map((a) => a.method)).toEqual(['getHealth'])
+      expect(price.asked).toBe(1)
       expect(said).toEqual([
         {
           code: STAGE_LOG_CODE,
@@ -199,6 +218,16 @@ describe('the warm-up', () => {
         return n
       })
       expect(rows).toBe(0)
+    })
+
+    it('a query that fails: the call answers as usual, its line says so, and it is not tried again', async () => {
+      node(healthy)
+      price.fails = true
+      const { answers, said, t } = await warm(1)
+      expect(answers).toEqual([OK])
+      expect(said).toMatchObject([{ stage: 'warm_first_work', ok: false }])
+      expect(await t.action(api.practice.warm, {})).toEqual(OK)
+      expect(price.asked).toBe(1)
     })
 
     it('a node that never answers: its request is aborted, the call answers within a second, and the next call asks nothing', async () => {
