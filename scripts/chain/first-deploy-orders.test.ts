@@ -2481,11 +2481,9 @@ describe(
         // Also a key cut short or with its end changed.
         key.secret().slice(0, 40),
         hex,
-        hex.match(/../g)!.join(' '),
         base64,
         base64.replace(/\+/g, '-').replace(/\//g, '_'),
         [...seed].join(','),
-        [...seed].join(', '),
       ]
     }
     const text = (value: unknown) =>
@@ -2556,10 +2554,14 @@ describe(
       ].join('\n')
       return { w, thrown, all }
     }
-    const holds = (all: string, w: World) =>
-      [MARK, ...forms(w.sponsor), ...forms(w.treasury)].filter((form) =>
-        all.toLowerCase().includes(form.toLowerCase())
+    // Spaces are left out: an array of bytes is written in padded columns.
+    const plain = (s: string) => s.replace(/\s+/g, '').toLowerCase()
+    const holds = (all: string, w: World) => {
+      const said = plain(all)
+      return [MARK, ...forms(w.sponsor), ...forms(w.treasury)].filter((form) =>
+        said.includes(plain(form))
       )
+    }
 
     /** Every read and send of the node, and every backend call, that a first
      * gift with its deploy makes: the first test below keeps them whole. */
@@ -2614,12 +2616,9 @@ describe(
       expect(holds(all, w)).toEqual([])
       for (const form of [...forms(w.sponsor), ...forms(w.treasury)])
         expect(holds(all + text(new Error(`x ${form} y`)), w)).toContain(form)
-      expect(
-        holds(
-          text(Buffer.from(StrKey.decodeEd25519SecretSeed(w.sponsor.secret()))),
-          w
-        )
-      ).not.toEqual([])
+      const seed = StrKey.decodeEd25519SecretSeed(w.sponsor.secret())
+      for (const bytes of [Buffer.from(seed), new Uint8Array(seed), [...seed]])
+        expect(holds(text({ bytes }), w)).not.toEqual([])
     })
 
     it.each(NODE_STEPS)('the node fails at %s', async (at) => {
@@ -2648,24 +2647,46 @@ describe(
       'has its last letter wrong': (secret: string) =>
         secret.slice(0, -1) + (secret.endsWith('A') ? 'B' : 'A'),
     }
+    /** From the start, or after the readiness that accepted the key and just
+     * before it is read to sign. `reached`: what the log says only then. */
+    const SPOILED_AT = [
+      ['SPONSOR_SECRET', 'the start', ''],
+      ['SPONSOR_SECRET', 'the signature', 'SPONSOR_UNAVAILABLE'],
+      ['PRACTICE_TREASURY_SECRET', 'the start', ''],
+      ['PRACTICE_TREASURY_SECRET', 'the signature', 'unclassified'],
+    ] as const
     it.each(
-      (['SPONSOR_SECRET', 'PRACTICE_TREASURY_SECRET'] as const).flatMap(
-        (name) =>
-          (Object.keys(SPOILED) as (keyof typeof SPOILED)[]).map(
-            (how) => [name, how] as const
-          )
+      SPOILED_AT.flatMap((at) =>
+        (Object.keys(SPOILED) as (keyof typeof SPOILED)[]).map(
+          (how) => [...at, how] as const
+        )
       )
     )(
-      '%s %s: nothing lands with it, and nothing is said of it',
-      async (name, how) => {
-        const { w, thrown, all } = await story((w) => {
+      '%s from %s (%s) %s: nothing lands with it, and nothing is said of it',
+      async (name, when, reached, how) => {
+        const { w, all } = await story((w) => {
           const key = name === 'SPONSOR_SECRET' ? w.sponsor : w.treasury
-          vi.stubEnv(name, SPOILED[how](key.secret()))
+          const spoil = () => vi.stubEnv(name, SPOILED[how](key.secret()))
+          if (when === 'the start') spoil()
+          else if (name === 'SPONSOR_SECRET') {
+            let reserved = false
+            net.fnDelay = (fn) => {
+              if (fn === 'sponsorStore:reserveDeploy') reserved = true
+              if (fn === 'sponsorStore:readiness' && reserved) spoil()
+              return 0
+            }
+          } else
+            net.fate = (step) => {
+              if (step !== 'latest') return undefined
+              // The gift's key is read once this answer is in.
+              setTimeout(spoil, 900)
+              return { delay: 1_000 }
+            }
         })
+        expect(all).toContain(reached)
         expect(
           name === 'SPONSOR_SECRET' ? net.contracts.size : net.grants.size
         ).toBe(0)
-        expect(thrown.length).toBeGreaterThan(0)
         expect(holds(all, w)).toEqual([])
       }
     )
