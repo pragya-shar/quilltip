@@ -174,7 +174,13 @@ needs no secret. It fails when:
 - the instance or code entry of the Core, Tab or NFT contract expires within 21
   days. The routine extension acts below 30 days, so it comes first. The contract ids come from the
   [deployment record](contracts/v3-testnet-deployment.md), so update that record
-  when the site moves to another contract.
+  when the site moves to another contract; or
+- CI's latest daily run on `main` ended red
+  ([how CI decides](workflow/ci-pipeline.md)). A run still going, no daily
+  run yet, or a cancelled or skipped run is not a failure. The check prints
+  the run it read. Its first step reads the run with the job's token
+  (`actions: read`) before the checkout, so no code of the repository sees
+  the token.
 
 Run it locally with `bun --no-env-file scripts/production-check/run.ts`.
 

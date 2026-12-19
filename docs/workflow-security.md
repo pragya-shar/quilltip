@@ -6,6 +6,11 @@
 - Update pins manually. Keep workflow permissions empty by default and grant
   minimum job-level access. Checkout jobs use `contents: read` and
   `persist-credentials: false`.
+- A job that asks the GitHub API with `github.token` maps the token only in a
+  step before the checkout: What changed's draft-state read in `ci.yml`, and
+  the read of CI's latest daily run (`actions: read`) in
+  `production-check.yml`. No code of the repository or its dependencies then
+  sees the token.
 - [.github/CODEOWNERS](../.github/CODEOWNERS) defines review ownership for workflows,
   security policy, dependency files, and patches. GitHub uses the base branch's
   file; code-owner review requests alone do not enforce approval.

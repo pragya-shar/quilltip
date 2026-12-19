@@ -68,7 +68,9 @@ The inputs come from the code, computed on every run:
   at the merge without waiting for any run.
 - The daily run is read each day, and a red daily run is treated as a red
   `main` was. GitHub notifies only the account that last changed its cron
-  line, so reading it is a task, not an alert.
+  line, so the
+  [hourly production check](../DEPLOYMENT.md#hourly-production-check) also
+  fails while the latest daily run is red.
 
 ## Draft pull requests
 
