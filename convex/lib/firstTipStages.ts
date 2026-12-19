@@ -35,6 +35,9 @@ export type FirstTipStage =
   | 'grant_recorded'
   | 'grant_indexed'
   | 'grant_tip_prepared'
+  | 'hold_signed'
+  | 'hold_ready'
+  | 'tip_accepted'
 
 export function noteStage(
   stage: FirstTipStage,
