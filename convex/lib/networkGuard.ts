@@ -16,7 +16,9 @@
  *    Deploy-kind work (function pushes, schema pushes, imports, migrations,
  *    env changes) is refused on the live backend even with that approval.
  *    The one exception is a release to the site's backend, with
- *    SITE_DEPLOY_ENV naming it (`bun run deploy:backend`).
+ *    SITE_DEPLOY_ENV naming it: the hand push (`bun run deploy:backend`)
+ *    and the push in a Vercel Production build of main
+ *    (scripts/deploy/build-push.ts), which sets it after its own checks.
  *
  * LOCAL mode needs the `local` opt-in, the standalone passphrase, Stellar
  * endpoints on localhost or 127.0.0.1, and a local Convex backend. It is never
@@ -75,7 +77,9 @@ export const SITE_CONVEX_DEPLOYMENT = 'tacit-salmon-216'
  * env change) on the site's backend. Its value must be exactly
  * SITE_CONVEX_DEPLOYMENT, every Convex target must be that deployment, and
  * it never applies to operational runs or LOCAL mode. Set it per command,
- * never in a file. No value opens any other live deployment.
+ * never in a file; the Vercel build push (scripts/deploy/build-push.ts)
+ * sets it in its own process only. No value opens any other live
+ * deployment.
  */
 export const SITE_DEPLOY_ENV = 'QUILLTIP_SITE_BACKEND_DEPLOY'
 

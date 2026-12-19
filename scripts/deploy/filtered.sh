@@ -13,6 +13,15 @@
 #
 # Summary lines (every label is written by this script):
 #   Convex functions ready: yes|no
+#   Deploy finished: yes|no     ("Deployed Convex functions to" at the start
+#                                of a line, after an optional check mark:
+#                                the line `convex deploy` prints only on
+#                                success)
+#   Deployed to expected URL: yes|no   (only when DF_DEPLOY_URL is set: yes
+#                                when every success line names exactly
+#                                that URL)
+#   CLI asked a question: yes|no ("Cannot prompt for input in
+#                                non-interactive terminals")
 #   Schema validation failed: yes|no
 #   Error lines: <n>
 #   Schema additions: <n>
@@ -45,6 +54,9 @@
 #
 # DF_OTHER_MAX=<n>: when "other" exceeds n, the tool exits 6 after the
 # summary. The command has already run by then (a push is not undone).
+#
+# DF_DEPLOY_URL=https://<host>: the deployment URL the success line must
+# name. Only yes or no reaches the summary, never the URL that was printed.
 set -u
 if [[ $# -lt 3 || $2 != -- || -z $1 || -d $1 ]]; then
   echo 'Usage: scripts/deploy/filtered.sh <summary-file> -- <command...>' >&2
@@ -54,6 +66,10 @@ log=$1
 shift 2
 if [[ -n ${DF_OTHER_MAX:-} && ! ${DF_OTHER_MAX} =~ ^[0-9]{1,6}$ ]]; then
   echo 'filtered.sh: DF_OTHER_MAX must be a whole number.' >&2
+  exit 2
+fi
+if [[ -n ${DF_DEPLOY_URL:-} && ! ${DF_DEPLOY_URL} =~ ^https://[A-Za-z0-9.-]+$ ]]; then
+  echo 'filtered.sh: DF_DEPLOY_URL must be https:// and a host name.' >&2
   exit 2
 fi
 umask 077
@@ -98,7 +114,7 @@ schema_text() {
 
 # A NUL byte would end an awk record and hide the rest of its line, so each
 # NUL becomes a line break first and the rest is classed on its own.
-"$@" < /dev/null 2>&1 | LC_ALL=C tr '\000' '\n' | LC_ALL=C awk -v namesfile="$names" -v othermax="${DF_OTHER_MAX:-}" '
+"$@" < /dev/null 2>&1 | LC_ALL=C tr '\000' '\n' | LC_ALL=C awk -v namesfile="$names" -v othermax="${DF_OTHER_MAX:-}" -v deployurl="${DF_DEPLOY_URL:-}" '
   BEGIN {
     while ((getline line < namesfile) > 0) {
       split(line, p, " ")
@@ -106,7 +122,7 @@ schema_text() {
       else if (p[1] == "F") field[p[2]] = 1
     }
     close(namesfile)
-    ready = 0; schema = 0; errors = 0; added = 0; removed = 0; withheld = 0
+    ready = 0; deployed = 0; tourl = 0; elsewhere = 0; prompted = 0; schema = 0; errors = 0; added = 0; removed = 0; withheld = 0
     split("blank address hex encoded url progress other", wclass, " ")
     for (i = 1; i <= 7; i++) wc[wclass[i]] = 0
   }
@@ -152,6 +168,16 @@ schema_text() {
     gsub(/\033\[[0-9;]*[A-Za-z]/, "")
     seen = 0
     if ($0 ~ /Convex functions ready/ || $0 ~ /Deployed Convex functions to/) { ready = 1; seen = 1 }
+    # The success line, at the start of the line (after the colour codes are
+    # removed): only white space and the check mark of the CLI before it.
+    if ($0 ~ /^[[:space:]]*(✔[[:space:]]+)?Deployed Convex functions to /) {
+      deployed = 1
+      t = substr($0, index($0, "Deployed Convex functions to ") + 29)
+      sub(/[[:space:]]+$/, "", t)
+      if (deployurl != "" && t == deployurl) tourl = 1
+      else elsewhere = 1
+    }
+    if ($0 ~ /Cannot prompt for input in non-interactive terminals/) prompted = 1
     if ($0 ~ /Schema validation failed/) { schema = 1; seen = 1 }
     if ($0 ~ /^[[:space:]]*\[\+\]/) {
       added++; seen = 1
@@ -188,6 +214,9 @@ schema_text() {
   }
   END {
     print "Convex functions ready: " (ready ? "yes" : "no")
+    print "Deploy finished: " (deployed ? "yes" : "no")
+    if (deployurl != "") print "Deployed to expected URL: " ((tourl && !elsewhere) ? "yes" : "no")
+    print "CLI asked a question: " (prompted ? "yes" : "no")
     print "Schema validation failed: " (schema ? "yes" : "no")
     print "Error lines: " errors
     print "Schema additions: " added
