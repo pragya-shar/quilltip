@@ -314,8 +314,38 @@ const wordsInView = () =>
     })
   )
 
-/** The press here whose passkey is asked for now, until that ends. */
-let underWay: Ready | null = null
+/** Presses closer than this to the one before are one press: a double
+ * tap, or the repeats of a held Enter. */
+export const SAME_PRESS_MS = 400
+
+/** What the bar says while a press waits for its challenge: a later press,
+ * or Escape, ends the wait with nothing sent. Short enough for one line on
+ * a 360 px phone, so the bar keeps its height. */
+export const waitWords = 'Getting ready. Press again to stop.'
+
+/** The press here whose passkey is asked for now, until that ends: the bar
+ * it was made on, when it was last pressed, and how its wait for a
+ * challenge ends (null once there is none). A wait ends with its page: as
+ * its bar goes (`stopWait`), or as the page shown changes. */
+let underWay: {
+  bar: Ready
+  ready: Ready
+  last: number
+  /** `said`: the bar says it (a press, Escape); not when the bar goes. */
+  stop: ((said: boolean) => void) | null
+} | null = null
+
+/** Escape while a press waits for its challenge, or its bar goes with its
+ * page (`bar`): the wait ends, and nothing is sent. */
+export function stopWait(bar?: Ready) {
+  if (!bar || underWay?.bar === bar) underWay?.stop?.(!bar)
+}
+
+/** A held key repeats its press: the same press, however long the key was
+ * held before it repeated. */
+export function heldKey() {
+  if (underWay) underWay.last = Date.now()
+}
 
 /**
  * The press on the bar, from its tap: the system's passkey sheet at once,
@@ -338,10 +368,16 @@ export function pressReady(
   const { tip, toSignIn } = prepareReadSignIn(asked)
   if (!tip) return false
   warmServer(true)
-  // A double tap, or a held Enter: the same press. No sheet comes over the
-  // passkey, unless nobody answers it (`Flow.pressNow`).
   if (underWay) {
-    underWay.current?.press(tip, { done: () => {} })
+    const at = Date.now()
+    const same = at - underWay.last < SAME_PRESS_MS
+    underWay.last = at
+    // A later press while it waits for its challenge: the wait ends, and
+    // nothing is sent.
+    if (underWay.stop && !same) underWay.stop(true)
+    // A double tap, or a held Enter: the same press. No sheet comes over
+    // the passkey, unless nobody answers it (`Flow.pressNow`).
+    else underWay.ready.current?.press(tip, { done: () => {} })
     return true
   }
   const mine: Ready = { current: ready.current }
@@ -349,7 +385,7 @@ export function pressReady(
   let own: ArmedFirstTip | null = null
   let release = () => {}
   const done = (end: PressEnd) => {
-    underWay = null
+    if (underWay?.ready === mine) underWay = null
     release()
     // Made: held until the hand-off says the tip is opening, so the line
     // keeps the ink of this press.
@@ -371,14 +407,37 @@ export function pressReady(
   }
   const press = () => !!mine.current?.press(tip, { ...details, done })
   const now = press()
-  underWay = mine
+  const entry = {
+    bar: ready,
+    ready: mine,
+    last: Date.now(),
+    stop: null as ((said: boolean) => void) | null,
+  }
+  let said = true
+  underWay = entry
   pressedOn(passage)
   release = hold()
-  setAsking(true)
+  setAsking(now || 'waiting')
   if (!now)
-    void challengeAtPress().then((here) => {
+    void challengeAtPress(
+      (stop) =>
+        (entry.stop = (say) => {
+          said = say
+          stop()
+        })
+    ).then((here) => {
+      entry.stop = null
       mine.current = own = here.armed
-      if (here.inTap && press()) return
+      if (here.stopped) {
+        // Stopped by a later press or Escape: said as a closed passkey is,
+        // for its line. Its bar gone with its page: nothing to say.
+        done(said ? 'cancelled' : null)
+        return
+      }
+      if (here.inTap && press()) {
+        setAsking(true)
+        return
+      }
       done(null)
       // Another page by now: the press was for what is no longer here.
       if (here.left) return
@@ -391,23 +450,39 @@ export function pressReady(
   return true
 }
 
+/** How often a press that waits looks at which page is shown. */
+export const PAGE_LOOK_MS = 100
+
 /**
  * A press waits for its challenge, as long as the browser still counts the
  * tap (a passkey is asked for only inside one). `inTap`: it came in time;
  * else the sheet says the rest, and its own tap goes on. `left`: the page is
- * another one by now.
+ * another one by now; the wait ends as it changes. `stopped`: a later press,
+ * or Escape, ended the wait (`onStop` is given that end).
  */
-async function challengeAtPress(): Promise<{
+async function challengeAtPress(onStop: (stop: () => void) => void): Promise<{
   armed: ArmedFirstTip | null
   inTap: boolean
   left: boolean
+  stopped: boolean
 }> {
   const page = location.pathname
   let mine: ArmedFirstTip | null = null
   let over = false
+  let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  let look: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<false>((end) => {
     timer = setTimeout(end, HELD_PRESS_MS, false)
+    onStop(() => {
+      stopped = true
+      end(false)
+    })
+    const looks = () => {
+      if (location.pathname !== page) end(false)
+      else look = setTimeout(looks, PAGE_LOOK_MS)
+    }
+    look = setTimeout(looks, PAGE_LOOK_MS)
   })
   const here = armFirstTip().then(async (armed) => {
     // The sheet has this press already.
@@ -418,12 +493,15 @@ async function challengeAtPress(): Promise<{
   })
   const inTime = await Promise.race([here, late]).catch(() => false)
   clearTimeout(timer)
+  clearTimeout(look)
   over = true
   const left = location.pathname !== page
   return {
     armed: mine,
     left,
+    stopped,
     inTap:
+      !stopped &&
       !left &&
       inTime &&
       paymentsStore.get().auth !== 'signed-in' &&

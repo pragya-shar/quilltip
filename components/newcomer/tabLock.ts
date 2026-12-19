@@ -63,6 +63,9 @@ export function tabLock(
   // the sheet is open, so its next press goes on once that tab lets go.
   let waiting: AbortController | null = null
   let heard: (() => void) | null = null
+  /** Let go while its request had no answer yet: a lock it is granted then
+   * goes back at once, and nothing waits for it. A new ask wants it again. */
+  let unwanted = false
   const hold = () => {
     holding = true
     // Kept until the flow lets it go (`drop`), or the page goes.
@@ -72,6 +75,7 @@ export function tabLock(
   }
   const ask = (): Promise<void> => {
     const manager = locks()
+    if (asking) unwanted = false
     if (!manager || holding || asking || waiting) return answered
     asking = true
     let answer = () => {}
@@ -80,12 +84,18 @@ export function tabLock(
       .request(LOCK_KEY, { ifAvailable: true }, (lock) => {
         asking = false
         answer()
+        if (unwanted) {
+          unwanted = false
+          return undefined
+        }
         if (lock) return hold()
         const wait = new AbortController()
         waiting = wait
         manager
           .request(LOCK_KEY, { signal: wait.signal }, (granted) => {
-            if (waiting === wait) waiting = null
+            // Let go (`drop`) before this grant: it goes back at once.
+            if (waiting !== wait) return undefined
+            waiting = null
             if (!granted) return undefined
             const held = hold()
             heard?.()
@@ -98,6 +108,7 @@ export function tabLock(
       })
       .catch(() => {
         asking = false
+        unwanted = false
         answer()
       })
     return answered
@@ -160,6 +171,7 @@ export function tabLock(
       heard = listener
     },
     drop() {
+      if (asking) unwanted = true
       waiting?.abort()
       waiting = null
       holding = false
