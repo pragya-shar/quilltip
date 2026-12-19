@@ -12,6 +12,10 @@ import { firstTipEndNotice } from './firstTipWords'
 import { declareSheets } from './declareLater'
 import { sheets as newcomerSheets } from './sheets/newcomer'
 import { LOCK_KEY, LOCK_STALE_MS } from '@/components/newcomer/tabLock'
+import { api } from '@/convex/_generated/api'
+import { convexHttp } from '@/components/newcomer/live/passkeyHttp'
+import { sessionToken } from '@/components/newcomer/live/storedToken'
+import type { IntentAmount, IntentPassage } from '@/lib/auth/intent'
 
 export { firstTipUnderWay, type FirstTipState }
 
@@ -132,7 +136,9 @@ export const OPENING_LIMIT_MS = 45_000
 /** A first tip under way in this browser, kept across a reload: written
  * at the press (`opening`), cleared at its end. A reloaded page reads it
  * and says the truth: the tip was not sent and the reader was not charged;
- * no tip is sent from it without a new press. */
+ * no tip is sent from it without a new press. A press whose first tip
+ * Quilltip holds (`held`) is first read from the server: Quilltip may
+ * accept it with no page (`restoreHeld`). */
 export const STARTED_KEY = 'qt:first-tip:started'
 
 /** From the grant's send, practice money may still land this long: the
@@ -162,6 +168,12 @@ type Started = {
    * from a reloaded page signs in with this passkey only. */
   credentialId?: string
   about?: FirstTipAbout
+  /** The tip as pressed, for a reloaded page that shows it on its way. */
+  amount?: IntentAmount
+  passage?: IntentPassage | null
+  /** The first tip Quilltip holds for this press: its request id, and the
+   * hold's end on this browser's own clock (never a server time). */
+  held?: { requestId: string; until: number }
 }
 
 const localStore = (): Storage | null => {
@@ -195,6 +207,22 @@ function readStarted(): Started | null {
         ? { credentialId: parsed.credentialId }
         : {}),
       ...(parsed.about ? { about: parsed.about } : {}),
+      ...(parsed.amount && typeof parsed.amount.cents === 'number'
+        ? { amount: parsed.amount }
+        : {}),
+      ...(parsed.passage !== undefined
+        ? { passage: parsed.passage ?? null }
+        : {}),
+      ...(parsed.held &&
+      typeof parsed.held.requestId === 'string' &&
+      typeof parsed.held.until === 'number'
+        ? {
+            held: {
+              requestId: parsed.held.requestId,
+              until: parsed.held.until,
+            },
+          }
+        : {}),
     }
   } catch {
     return null
@@ -263,6 +291,8 @@ function noteStarted(next: FirstTipState) {
       // No reader yet: only the run's own sign-in gives it one
       // (`accountOpened`), never the session this tab happens to read.
       user: null,
+      amount: next.amount,
+      passage: next.passage,
       ...(next.about ? { about: next.about } : {}),
     })
     return
@@ -287,6 +317,19 @@ function noteReader(id: string, user: string, credentialId?: string) {
   if (reader() !== user) return
   if (kept.user !== null && kept.user !== user) return
   writeStarted({ ...kept, user, ...(credentialId ? { credentialId } : {}) })
+}
+
+/** Quilltip holds this tip's signed first tip: a reload from now reads it
+ * from the server before it says anything (`restoreHeld`). */
+function noteHeld(id: string, held: { requestId: string; endsAt: number }) {
+  const started = readStarted()
+  if (!started || started.id !== id) return
+  const kept = stillReaders(started)
+  if (kept)
+    writeStarted({
+      ...kept,
+      held: { requestId: held.requestId, until: held.endsAt },
+    })
 }
 
 /** The flow sent this tip's grant: from now its practice money may land,
@@ -466,7 +509,10 @@ async function restoreStarted() {
   // signed out; the page went away before its passkey step's session was
   // seen here) speaks only to a signed-out page: on a shared device the
   // next person signed in is not told of it.
-  if (started.user !== now || age < 0 || age > GIFT_WAIT_MS) {
+  const heldLives =
+    started.held !== undefined &&
+    Date.now() <= started.held.until + HELD_END_MARGIN_MS
+  if (started.user !== now || age < 0 || (age > GIFT_WAIT_MS && !heldLives)) {
     forgetStarted(started.id)
     return
   }
@@ -477,6 +523,16 @@ async function restoreStarted() {
     reader() !== now
   )
     return
+  // Quilltip holds this press's signed tip: what the server says of it
+  // comes first.
+  if (started.held && now) return restoreHeld(started, started.held, now)
+  sayNotSent(started, now)
+}
+
+/** The reloaded page's end of a first tip that was not sent: said once,
+ * with "on its way" for practice money that may still land, or the press
+ * that starts the first tip signed in when no grant was asked. */
+function sayNotSent(started: Started, now: string | null) {
   set({
     phase: 'refused',
     id: started.id,
@@ -512,6 +568,154 @@ async function restoreStarted() {
   }
   // Signed out: the end is said once.
   else forgetStarted(started.id)
+}
+
+/** How often a reloaded page reads its held first tip while it waits. */
+export const HELD_READ_MS = 3_000
+/** Past the hold's end on this page's count, an acceptance that began
+ * before it may still be committing: read on this much longer. */
+export const HELD_END_MARGIN_MS = 5_000
+/** One read of the hold gets this long. */
+const HELD_READ_LIMIT_MS = 10_000
+
+/** The `<userId>` of a stored session token (`sessionToken`). */
+function tokenReader(token: string): string | null {
+  try {
+    const part = token.split('.')[1] ?? ''
+    const { sub } = JSON.parse(
+      atob(part.replace(/-/g, '+').replace(/_/g, '/'))
+    ) as { sub?: unknown }
+    return typeof sub === 'string' ? (sub.split('|')[0] ?? null) : null
+  } catch {
+    return null
+  }
+}
+
+/** What became of a held first tip, as the server reads it for `user`:
+ * undefined with no answer. A hold still unsigned is let go first: no page
+ * signs it any more, so only that release's answer counts. */
+async function readHold(
+  requestId: string,
+  user: string
+): Promise<'held' | 'accepted' | 'failed' | undefined> {
+  const url = process.env.NEXT_PUBLIC_CONVEX_URL
+  const token = sessionToken()
+  if (!url || !token || tokenReader(token) !== user) return undefined
+  const call = (kind: 'query' | 'mutation', fn: unknown, args: object) =>
+    convexHttp(url, kind, fn, { ...args }, token, fetch, {
+      timeoutMs: HELD_READ_LIMIT_MS,
+    })
+  try {
+    const found = (await call('query', api.firstTips.state, {
+      requestId,
+    })) as { holdId?: unknown; status?: unknown } | null
+    // No hold for this press here: nothing was held, so nothing was sent.
+    if (found === null) return 'failed'
+    if (found.status === 'held' || found.status === 'accepted')
+      return found.status
+    if (found.status === 'failed') return 'failed'
+    if (found.status !== 'unsigned' || typeof found.holdId !== 'string')
+      return undefined
+    const after = (await call('mutation', api.firstTips.release, {
+      holdId: found.holdId,
+    })) as { status?: unknown } | null
+    return after?.status === 'accepted'
+      ? 'accepted'
+      : after?.status === 'failed'
+        ? 'failed'
+        : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * A reloaded page whose first tip Quilltip holds: it may be accepted with
+ * no page, so nothing is said of it before the server answers.
+ * - held: "Your first tip is still on its way.", with no press on its bar
+ *   (the bar shows the tip as sending), read again until it ends;
+ * - accepted: it was sent, and the page says so;
+ * - failed, or still held past its life on this page's own count (never
+ *   accepted then): today's "not sent", which is then true;
+ * - no answer: the bar says it is checking, with no press, until the
+ *   server answers or the hold's life has passed on this page's count;
+ *   then nothing is said either way.
+ * Ends at once, saying nothing more, when the record goes or another reader
+ * is signed in here.
+ */
+async function restoreHeld(
+  started: Started,
+  held: { requestId: string; until: number },
+  user: string
+) {
+  const own = () => {
+    const state = firstTipState.get()
+    return state.phase === 'opening' && state.id === started.id
+  }
+  const stillOurs = () => {
+    paymentsStore.readSession()
+    const state = firstTipState.get()
+    return (
+      readStarted()?.id === started.id &&
+      reader() === user &&
+      (state.phase === 'idle' || own())
+    )
+  }
+  const show = (words: string | undefined, detail: string) =>
+    set({
+      phase: 'opening',
+      id: started.id,
+      articleId: started.articleId,
+      passage: started.passage ?? null,
+      amount: started.amount ?? { cents: 100, display: '$1.00', short: '$1' },
+      detail,
+      ...(words ? { words } : {}),
+      ...(started.about ? { about: started.about } : {}),
+    })
+  const stop = () => {
+    if (own()) set(IDLE)
+  }
+  show('Checking', 'Your first tip')
+  for (;;) {
+    const answer = await readHold(held.requestId, user)
+    if (!stillOurs()) return stop()
+    const past = Date.now() > held.until + HELD_END_MARGIN_MS
+    if (answer === 'accepted') {
+      set(IDLE)
+      endGiftWait()
+      const about = started.about
+      showToast({
+        title: about
+          ? `Sent ${about.amount} to ${about.writer}.`
+          : 'Your first tip was sent.',
+        tone: 'done',
+      })
+      return
+    }
+    if (answer === 'failed' || (answer === 'held' && past))
+      return sayNotSent(started, user)
+    if (answer === undefined && past) {
+      // Not known either way: nothing is said, and the record goes.
+      set(IDLE)
+      forgetStarted(started.id)
+      return
+    }
+    if (answer === 'held')
+      show(undefined, 'Your first tip is still on its way.')
+    await new Promise((resolve) =>
+      setTimeout(
+        resolve,
+        Math.max(
+          0,
+          Math.min(
+            HELD_READ_MS,
+            held.until + HELD_END_MARGIN_MS + 1 - Date.now()
+          )
+        )
+      )
+    )
+    if (!stillOurs()) return stop()
+  }
 }
 
 let handedTimer: ReturnType<typeof setTimeout> | null = null
@@ -657,6 +861,11 @@ export const firstTipWriter = {
     const state = firstTipState.get()
     if (state.phase !== 'opening' || state.id !== id) return
     armUntaken(state)
+  },
+  /** Quilltip holds the run's signed first tip, until `endsAt` on this
+   * page's clock: a reload from now reads it before saying anything. */
+  heldTip(id: string, held: { requestId: string; endsAt: number }) {
+    noteHeld(id, held)
   },
   /** The run's grant was sent (its first ask): a reload from now holds
    * "Add money" while the practice money may land. */

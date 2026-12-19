@@ -22,15 +22,22 @@ const ANOTHER = 'Choose another amount'
 
 /**
  * Why a tip was refused, by its code, and the one thing that helps. Only
- * for a confirmed refusal (`tipOutcome` says 'refused'), so every reason can
- * end "You were not charged.". A reason that the same press would meet
- * again gives the button other words (`leave`); every other one keeps Try
- * again. A code with no row here says the tip did not go through.
+ * for a confirmed refusal (`tipOutcome` says 'refused'), so every reason
+ * but one can end "You were not charged.". A reason that the same press
+ * would meet again gives the button other words (`leave`); every other one
+ * keeps Try again. A code with no row here says the tip did not go through.
+ *
+ * The one: a first tip Quilltip holds (`HELD_CODES`). It can still be
+ * accepted, so its words say only that it is on its way.
  */
 export function refusalWords(code: string, facts: Facts): ReadRefusal {
   const { words, ...rest } = reasonFor(code, facts)
+  if (HELD_CODES.has(code)) return { words, ...rest }
   return { words: `${words} You were not charged.`, ...rest }
 }
+
+/** Refusals while the reader's first tip is held: never "not charged". */
+const HELD_CODES = new Set(['TAB_FIRST_TIP_HELD', 'HOLD_LIVE'])
 
 function reasonFor(
   code: string,

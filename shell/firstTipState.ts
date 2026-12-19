@@ -26,6 +26,9 @@ export type FirstTipState =
       amount: IntentAmount
       /** The words under "Sending $1". */
       detail: string
+      /** The button's word instead of "Sending": a reloaded page that
+       * cannot yet read what became of a held first tip says "Checking". */
+      words?: string
       about?: FirstTipAbout
     }
   | {

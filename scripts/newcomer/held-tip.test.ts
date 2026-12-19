@@ -65,6 +65,7 @@ const HOLD = {
   writer: 'GWRITER',
   receipt: { seq: 1 },
   expiresAt: 600_000,
+  lifeMs: 600_000,
 }
 const refused = (code: string) =>
   Object.assign(new Error(code), { data: { code } })
@@ -153,7 +154,7 @@ describe('holdFirstTip', () => {
     expect(held).toEqual({
       holdId: 'h1',
       requestId: 'req-1',
-      expiresAt: 600_000,
+      endsAt: 600_000,
       writer: 'GWRITER',
       leafHash: 'leaf-1',
     })
@@ -369,7 +370,7 @@ describe('heldEnd', () => {
   const held: HeldFirstTip = {
     holdId: 'h1',
     requestId: 'req-1',
-    expiresAt: 600_000,
+    endsAt: 600_000,
     writer: 'GWRITER',
     leafHash: 'leaf-1',
   }
@@ -429,10 +430,10 @@ describe('heldEnd', () => {
     const steps = (r.deps.sleep as ReturnType<typeof vi.fn>).mock.calls
     // The last wait stops just past the end.
     expect(steps.reduce((sum, [ms]) => sum + (ms as number), 0)).toBe(
-      held.expiresAt + 1
+      held.endsAt + 1
     )
     const s = rig({ 'firstTips:state': { status: 'held' } })
-    s.at(held.expiresAt + 1)
+    s.at(held.endsAt + 1)
     expect(await heldEnd(s.deps, held)).toBe('ended')
     expect(s.calls).toEqual([])
   })
@@ -447,5 +448,100 @@ describe('heldEnd', () => {
     })
     expect(await heldEnd(r.deps, held, stop.signal)).toBe('ended')
     expect(r.calls).toHaveLength(1)
+  })
+})
+
+describe('the hold’s life is counted on the page’s own clock', () => {
+  const SERVER_NOW = 1_800_000_000_000
+  const LIFE = 600_000
+  const MIN15 = 15 * 60_000
+
+  it.each([
+    ['15 minutes ahead', MIN15],
+    ['15 minutes behind', -MIN15],
+    ['right', 0],
+  ])(
+    'a page clock %s waits the hold’s whole life from its answer, and reads the acceptance',
+    async (_name, skew) => {
+      const r = rig({
+        'firstTips:hold': {
+          ...HOLD,
+          expiresAt: SERVER_NOW + LIFE,
+          lifeMs: LIFE,
+        },
+        'firstTips:sign': { status: 'held' },
+        // Accepted 40 s into the wait, as the gift lands.
+        'firstTips:state': () =>
+          clockNow() - answered >= 40_000
+            ? { status: 'accepted' }
+            : { status: 'held' },
+      })
+      const clockNow = () => r.deps.now!()
+      r.at(SERVER_NOW + skew)
+      const answered = SERVER_NOW + skew
+      const held = (await holdFirstTip(r.deps, input()))!
+      expect(held.endsAt).toBe(answered + LIFE)
+      expect(await heldEnd(r.deps, held)).toBe('accepted')
+    }
+  )
+
+  it.each([
+    ['15 minutes ahead', MIN15],
+    ['15 minutes behind', -MIN15],
+  ])(
+    'a page clock %s ends the wait only when the life has passed on its own count',
+    async (_name, skew) => {
+      const r = rig({
+        'firstTips:hold': {
+          ...HOLD,
+          expiresAt: SERVER_NOW + LIFE,
+          lifeMs: LIFE,
+        },
+        'firstTips:sign': { status: 'held' },
+        'firstTips:state': { status: 'held' },
+      })
+      r.at(SERVER_NOW + skew)
+      const held = (await holdFirstTip(r.deps, input()))!
+      expect(await heldEnd(r.deps, held)).toBe('ended')
+      expect(r.deps.now!()).toBe(SERVER_NOW + skew + LIFE + 1)
+      // Read all along: more reads than the slow pace alone gives over the
+      // whole life, so never cut short by the server's own end time.
+      expect(
+        r.names().filter((n) => n === 'firstTips:state').length
+      ).toBeGreaterThan(LIFE / HELD_SLOW_READ_MS)
+    }
+  )
+
+  it('a hold answered with no life left is let go, not signed', async () => {
+    for (const lifeMs of [0, undefined]) {
+      const r = rig({
+        'firstTips:hold': { ...HOLD, lifeMs },
+        'firstTips:release': { status: 'failed' },
+      })
+      expect(await holdFirstTip(r.deps, input())).toBeNull()
+      expect(r.names()).toEqual(['firstTips:hold', 'firstTips:release'])
+      expect(sign.calls).toHaveLength(0)
+    }
+  })
+})
+
+describe('the writer the page signs for', () => {
+  it('is the page’s own writer, never the writer the hold names, on its own and not through the article', async () => {
+    // The server's hold names another writer; the page's bounds keep its
+    // own. The article derived for the page's writer is the same either
+    // way here, so only the writer bound itself can refuse the hold.
+    bounds.answer = {
+      maxAmount: BigInt(10),
+      minAmount: BigInt(8),
+      writer: 'GPAGEWRITER',
+    }
+    const r = rig({
+      'firstTips:hold': { ...HOLD, writer: 'GOTHERWRITER' },
+      'firstTips:sign': { status: 'held' },
+    })
+    await holdFirstTip(r.deps, input({ payTo: 'GPAGEWRITER' }))
+    expect(sign.calls).toHaveLength(1)
+    expect(sign.calls[0]!.deps.writer).toBe('GPAGEWRITER')
+    expect(sign.calls[0]!.deps.writer).not.toBe('GOTHERWRITER')
   })
 })

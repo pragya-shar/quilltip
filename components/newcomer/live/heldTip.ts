@@ -18,8 +18,10 @@
  * 3. **One press, one tip.** The hold is under the press's request id. While
  *    it lives the bar sends nothing for it (`heldEnd`); once it ends, the
  *    bar's send under that same id is answered with the acceptance, or
- *    prepared as any tip when the hold failed. The page's own clock past the
- *    hold's end counts as ended (the server's read of a hold has no clock).
+ *    prepared as any tip when the hold failed. The hold's life is counted
+ *    on this page's own clock from the moment its answer arrived (the
+ *    server says how long it has left): the page never compares its clock
+ *    with a server time, so a clock set wrong ends no wait early.
  */
 import { api } from '@/convex/_generated/api'
 import type { FirstTipRequest } from '@/lib/payments/types'
@@ -43,8 +45,9 @@ import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 export type HeldFirstTip = {
   holdId: string
   requestId: string
-  /** The hold's end, server ms. */
-  expiresAt: number
+  /** The hold's end on this page's own clock (`Date.now()` or the deps'
+   * `now`): its answer's arrival plus the life the server said it had. */
+  endsAt: number
   /** The pair and leaf written ahead in the local ledger. */
   writer: string
   leafHash: string
@@ -77,6 +80,8 @@ export type HeldTipDeps = {
 type HoldAnswer = Omit<PreparedTabTip, 'prepareId'> & {
   holdId: string
   status: 'unsigned' | 'held' | 'accepted' | 'failed'
+  /** The hold's life left as of the answer, ms. */
+  lifeMs: number
 }
 
 /** How often the page reads a held tip while it waits: often at first, as
@@ -182,6 +187,8 @@ export async function holdFirstTip(
     if (codeOf(error) === null) await releaseLost(deps, input.tip.requestId)
     return null
   }
+  // Counted from here, on this page's clock.
+  const answeredAt = now()
   const prepared: PreparedTabTip = { ...held, prepareId: held.holdId }
   let leafHash: string
   try {
@@ -192,18 +199,22 @@ export async function holdFirstTip(
   const ref: HeldFirstTip = {
     holdId: held.holdId,
     requestId: tip.requestId,
-    expiresAt: held.expiresAt,
+    endsAt:
+      typeof held.lifeMs === 'number' && held.lifeMs > 0
+        ? answeredAt + held.lifeMs
+        : answeredAt,
     writer: held.writer,
     leafHash,
   }
   // The same press asked again: its signature is with the server already.
   if (held.status === 'held' || held.status === 'accepted') return ref
-  if (held.status !== 'unsigned' || !leafHash) return null
+  if (held.status !== 'unsigned') return null
   const letGo = async () => {
     await releaseHeld(deps, ref)
     return null
   }
-  if (!input.mine()) return letGo()
+  // No receipt this page can write ahead, or no life said: not signed.
+  if (!leafHash || ref.endsAt <= answeredAt || !input.mine()) return letGo()
   const scope = await deps.scope.catch(() => null)
   if (!scope) return letGo()
   // This browser's bounds, as for any tip: the press's price, checked
@@ -265,8 +276,8 @@ export async function holdFirstTip(
 
 /**
  * Waits for the held tip to end: accepted, or failed (never accepted), as
- * the server reads it; or 'ended' once this page's clock passes its end, or
- * the run ends (`signal`). A hold the server still reads unsigned is not
+ * the server reads it; or 'ended' once its life has passed on this page's
+ * own count (`endsAt`), or the run ends (`signal`). A hold the server still reads unsigned is not
  * signed by this page any more: it is let go.
  */
 export async function heldEnd(
@@ -278,7 +289,7 @@ export async function heldEnd(
   const sleep = deps.sleep ?? sleepFor
   const start = now()
   for (;;) {
-    if (signal?.aborted || now() > held.expiresAt) return 'ended'
+    if (signal?.aborted || now() > held.endsAt) return 'ended'
     let state: { status?: unknown } | null | undefined
     try {
       state = (await deps.call('query', api.firstTips.state, {
@@ -295,9 +306,9 @@ export async function heldEnd(
       if (after === 'accepted') return 'accepted'
       if (after === 'released') return 'failed'
     }
-    if (signal?.aborted || now() > held.expiresAt) return 'ended'
+    if (signal?.aborted || now() > held.endsAt) return 'ended'
     const step =
       now() - start < HELD_FAST_READS_FOR_MS ? HELD_READ_MS : HELD_SLOW_READ_MS
-    await sleep(Math.max(0, Math.min(step, held.expiresAt + 1 - now())), signal)
+    await sleep(Math.max(0, Math.min(step, held.endsAt + 1 - now())), signal)
   }
 }

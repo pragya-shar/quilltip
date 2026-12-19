@@ -1203,6 +1203,16 @@ export function createFlow(deps: Deps) {
             signal: ended.signal,
             reader: runReader,
           })
+          .then((held) => {
+            // A reload from now reads the hold before it says anything of
+            // this tip: Quilltip may accept it with no page.
+            if (held && id === runId)
+              firstTipWriter.heldTip?.(tipId(), {
+                requestId: held.requestId,
+                endsAt: held.endsAt,
+              })
+            return held
+          })
           .catch(() => null)
       // The reader's money state, watched for the whole wait (one watch),
       // and let go when the run ends.

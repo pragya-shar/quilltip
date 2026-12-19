@@ -507,10 +507,10 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(failed.tip).toHaveBeenCalledTimes(1)
   })
 
-  it('a first tip Quilltip still holds: its own words, and no press that meets it again', () => {
+  it('a first tip Quilltip still holds: its own words, never "not charged" (it can still be accepted), and no press that meets it again', () => {
     for (const code of ['TAB_FIRST_TIP_HELD', 'HOLD_LIVE'])
       expect(refusal(code)).toEqual({
-        words: 'Your first tip is still on its way. You were not charged.',
+        words: 'Your first tip is still on its way.',
         leave: 'Keep reading',
       })
   })

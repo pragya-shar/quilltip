@@ -2816,7 +2816,7 @@ describe('a first tip Quilltip holds', () => {
   const HELD = {
     holdId: 'h1',
     requestId: 'req',
-    expiresAt: 0,
+    endsAt: 0,
     writer: 'GWRITER',
     leafHash: 'aa',
   }
@@ -2861,6 +2861,31 @@ describe('a first tip Quilltip holds', () => {
       payTo: 'GWRITER',
       price: 0.12,
     })
+  })
+
+  it('its press is written in the reload record with the hold’s end on this page’s clock, so a reload reads the hold first', async () => {
+    const noted = vi.spyOn(firstTipWriter, 'heldTip')
+    const r = await press({
+      holdFirstTip: vi.fn(async () => ({ ...HELD, endsAt: 123_456 })),
+      grantGift: vi.fn(async () => ({ ok: true, hold: 'accepted' }) as const),
+    })
+    void r
+    expect(noted).toHaveBeenCalledTimes(1)
+    expect(noted.mock.calls[0]![1]).toEqual({
+      requestId: 'req',
+      endsAt: 123_456,
+    })
+    noted.mockRestore()
+  })
+
+  it('no hold: nothing is written of one', async () => {
+    const noted = vi.spyOn(firstTipWriter, 'heldTip')
+    await press({
+      holdFirstTip: vi.fn(async () => null),
+      grantGift: vi.fn(async () => ({ ok: true }) as const),
+    })
+    expect(noted).not.toHaveBeenCalled()
+    noted.mockRestore()
   })
 
   it('accepted with the gift: handed under the press’s own id, with no prepare and no wait', async () => {
