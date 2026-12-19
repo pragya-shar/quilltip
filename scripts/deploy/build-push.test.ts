@@ -841,8 +841,12 @@ describe('the filtered push with a stand-in CLI', () => {
           '',
         ].join('\n')
       )
+      // HOME too: on some machines `bun` on PATH is a version-picking shell
+      // shim that stops when HOME is unset. The push itself gets its own
+      // empty HOME (runFiltered); this is only the driver's.
       const driverEnv: Record<string, string | undefined> = {
         PATH: process.env.PATH,
+        HOME: process.env.HOME,
       }
       const child = spawn('bun', ['--no-env-file', driver], {
         cwd: ROOT,

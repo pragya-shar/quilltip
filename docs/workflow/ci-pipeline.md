@@ -127,6 +127,17 @@ changes `proxy.ts`, a routing registry, or the shell's sheet and focus code,
 and one whose filtered runs passed while a job it skipped failed on the base
 branch's push run.
 
+## A full run on a branch, without a pull request
+
+`gh workflow run ci.yml --ref <branch>` starts a run by hand (the
+`workflow_dispatch` event; write access needed). `modeFor` gives every event
+other than a pull request the full plan, so it runs every job on the branch
+head. It is grouped by branch (`github.ref`), as a push is, and only pull
+request runs cancel one another, so a run by hand and the branch's pull request
+runs never stop each other. Its Required job reports as
+`Required (branch run)`: with two checks named Required on one commit, branch
+protection would read either one.
+
 ## Inputs named as strings
 
 A bundler follows `import` statements only. Some inputs are named as strings
