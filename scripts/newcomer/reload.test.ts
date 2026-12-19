@@ -806,7 +806,7 @@ describe(
       })
     })
 
-    it("the device clock set back before the reload: the page waits no longer than a hold's life", async () => {
+    it("a record whose hold ends far ahead (the pressing page's clock ran fast): the page waits no longer than a hold's life", async () => {
       const before = await page()
       before.firstTipWriter.set({ ...opening(), about: ABOUT })
       await signIn(before, 'reader-1')
@@ -814,9 +814,8 @@ describe(
       before.firstTipWriter.grantAsked('run-1')
       before.firstTipWriter.heldTip('run-1', {
         requestId: 'req-1',
-        endsAt: Date.now() + LIFE,
+        endsAt: Date.now() + 60 * 60_000,
       })
-      vi.setSystemTime(Date.now() - 60 * 60_000)
       server({ 'firstTips:state': [NO_ANSWER] })
       const r = await reloaded()
       await r.step(
@@ -825,6 +824,28 @@ describe(
       expect({ end: r.after.firstTip.get().phase, record: record() }).toEqual({
         end: 'idle',
         record: null,
+      })
+    })
+
+    it('the device clock set forward while the server does not answer: still checking, with no press, and the answer is followed', async () => {
+      await pressedAndHeld()
+      server({ 'firstTips:state': [NO_ANSWER] })
+      const r = await reloaded()
+      await r.step(3_000)
+      vi.setSystemTime(Date.now() + 11 * 60_000)
+      await r.step(3_000)
+      await r.step(3_000)
+      const afterJump = r.after.firstTip.get()
+      server({ 'firstTips:state': [{ holdId: 'h1', status: 'accepted' }] })
+      await r.step(3_000)
+      expect({
+        afterJump: afterJump.phase === 'opening' ? afterJump.words : 'x',
+        said: [...new Set(r.said)],
+        toasts: r.toasts(),
+      }).toEqual({
+        afterJump: 'Checking',
+        said: ['Checking: Your first tip', 'idle'],
+        toasts: ['Sent $1 to Deniz Kaya.'],
       })
     })
 

@@ -397,7 +397,12 @@ describe('the hold is told to the page before its signature leaves', () => {
         'firstTips:hold': hold,
         'firstTips:release': { status: 'failed' },
       })
-      await holdFirstTip(r.deps, input({ onHold, mine: () => mine }))
+      // The run goes on until the hold is asked for; with `mine` false it
+      // ends while the hold's answer is on its way.
+      await holdFirstTip(
+        r.deps,
+        input({ onHold, mine: () => mine || r.calls.length === 0 })
+      )
       expect(onHold).not.toHaveBeenCalled()
     }
   })

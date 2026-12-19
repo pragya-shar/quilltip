@@ -2910,6 +2910,28 @@ describe('a first tip Quilltip holds', () => {
     noted.mockRestore()
   })
 
+  it('a hold that answers after its run ended is not written', async () => {
+    const noted = vi.spyOn(firstTipWriter, 'heldTip')
+    let told:
+      | ((held: { requestId: string; endsAt: number }) => void)
+      | undefined
+    const r = await press({
+      holdFirstTip: vi.fn((input) => {
+        told = input.onHold
+        return new Promise<never>(() => {})
+      }),
+      grantGift: vi.fn(async () => ({ ok: true, hold: 'waiting' }) as const),
+    })
+    r.flow.stop()
+    await flush()
+    told?.({ requestId: 'req', endsAt: 222_000 })
+    expect({ told: typeof told, noted: noted.mock.calls }).toEqual({
+      told: 'function',
+      noted: [],
+    })
+    noted.mockRestore()
+  })
+
   it('no hold: nothing is written of one', async () => {
     const noted = vi.spyOn(firstTipWriter, 'heldTip')
     await press({
