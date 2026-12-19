@@ -25,8 +25,13 @@ import { NEAR_MISS_BODY, PAUSED_BODY } from './paused-deployment-fixture'
  * The times come from the code: the read limit is PUBLIC_READ_TIMEOUT_MS
  * (1500, publicQuery's signal); a route check's budget is
  * ROUTE_CHECK_BUDGET_MS, two limits and 50 ms (3050) from the request's
- * arrival (proxy.ts); a failed read fails every request waiting for it, and
- * each then makes its one retry (checkWithRetry, oneReadAtATime).
+ * arrival (proxy.ts). A route read carries its own retry (hedgedRouteRead):
+ * the first read may run two limits, the retry starts after one limit (or at
+ * once when the first fails with the backend down) and runs one, and the
+ * first answer wins. A failed read fails every request waiting for it
+ * (oneReadAtATime). A failed check is remembered for 5 s at once when the
+ * backend is down, and when it failed by time limits only, only if another
+ * check failed in the 10 s before it (noteFailedCheck).
  */
 
 type Mode =
@@ -39,6 +44,7 @@ type Mode =
   | 'paused'
   | 'near-miss'
   | 'delayed'
+  | 'refused'
 const backend = {
   mode: 'answering' as Mode,
   reads: 0,
@@ -91,6 +97,9 @@ function stubBackend(input: RequestInfo | URL, init?: RequestInit) {
   }
   if (backend.mode === 'failing')
     return Promise.resolve(new Response('backend error', { status: 500 }))
+  // No answer at all: the connection is refused.
+  if (backend.mode === 'refused')
+    return Promise.reject(new TypeError('fetch failed'))
   // Reachable but wrong: a function that threw (Convex answers 560 with an
   // error body), or a 4xx such as a function this backend does not have.
   if (backend.mode === 'function-error')
@@ -270,15 +279,15 @@ describe('one slow query against a healthy backend', () => {
     backend.mode = 'slow-once'
     const sent = send('/fixture-writer/the-lamp')
     await vi.advanceTimersByTimeAsync(PUBLIC_READ_TIMEOUT_MS)
-    // Read 1 hangs until its limit (1500); the retry starts only then, and
-    // answers at once.
+    // Read 1 hangs; the retry starts at one limit (1500), answers at once,
+    // and read 1, still running, is aborted then.
     const { response, at } = answerOf(sent)
     expect(response.status).toBe(200)
     expect(at).toBe(PUBLIC_READ_TIMEOUT_MS)
     expect(backend.events).toEqual([
       'read 1 start',
-      'read 1 aborted',
       'read 2 start',
+      'read 1 aborted',
     ])
     expect(backend.startedAt).toEqual([0, PUBLIC_READ_TIMEOUT_MS])
   })
@@ -353,9 +362,9 @@ describe('route checks for one path, one at a time (#630)', () => {
       sent.push(send(PATH))
     }
     await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
-    // Read 1 (the first request's) is aborted at its limit, 1500, and fails
-    // its four waiters with it. Each retries: read 2 starts at 1500, the
-    // others wait for it, and it is aborted at 3000. Every request is then
+    // The first request's read 1 runs to its two limits (3000); its retry,
+    // read 2, starts at 1500 and runs to 3000. The four waiters wait for the
+    // next read, and the failure fails them with it. Every request is then
     // answered at 3000, inside each one's budget (its arrival + 3050).
     for (const one of sent) {
       const { response, at } = answerOf(one)
@@ -365,8 +374,8 @@ describe('route checks for one path, one at a time (#630)', () => {
     expect(backend.startedAt).toEqual([0, PUBLIC_READ_TIMEOUT_MS])
     expect(backend.events).toEqual([
       'read 1 start',
-      'read 1 aborted',
       'read 2 start',
+      'read 1 aborted',
       'read 2 aborted',
     ])
   })
@@ -445,25 +454,35 @@ describe('route checks for one path, one at a time (#630)', () => {
     expect((await request(CHECKED)).status).toBe(200)
   })
 
-  it('the worst case (running read slow, queued read slow, one retry) answers at the second limit', async () => {
-    // Each read takes longer than the limit.
+  it('reads a little over one limit: no 503; a queued request whose own read outruns its budget goes on unchecked', async () => {
+    // Each read takes 1600: longer than one limit, shorter than two.
     backend.mode = 'delayed'
     backend.delayMs = PUBLIC_READ_TIMEOUT_MS + 100
     const a = send(PATH)
     await vi.advanceTimersByTimeAsync(100)
     const b = send(PATH)
     await vi.advanceTimersByTimeAsync(BUDGET_MS)
-    // Read 1 is aborted at 1500 and fails B with it; both retry on read 2
-    // (1500), aborted at 3000. Both fail twice, as without the queue, so
-    // both get 503 at 3000, inside their budgets (3050 and 3150).
-    for (const one of [a, b]) {
-      expect(answerOf(one).response.status).toBe(503)
-      expect(answerOf(one).at).toBe(2 * PUBLIC_READ_TIMEOUT_MS)
-    }
-    expect(backend.startedAt).toEqual([0, PUBLIC_READ_TIMEOUT_MS])
+    // A: read 1 (0) answers at 1600, before its retry (read 2, 1500) does,
+    // so A gets the page. B waited for it, then gets read 3 (1600, answers
+    // at 3200), with its retry read 4 at 3100. B's budget ends at
+    // 100 + 3050 = 3150, while its read runs inside its limits: no backend
+    // failure, so B goes on unchecked, never a 503.
+    expect(answerOf(a).response.status).toBe(200)
+    expect(answerOf(a).at).toBe(PUBLIC_READ_TIMEOUT_MS + 100)
+    expect(answerOf(b).response.status).toBe(200)
+    expect(forwarded(answerOf(b).response, ARTICLE_ROUTE_HEADER)).toBe(
+      'unknown'
+    )
+    expect(answerOf(b).at).toBe(100 + BUDGET_MS)
+    expect(backend.startedAt).toEqual([
+      0,
+      PUBLIC_READ_TIMEOUT_MS,
+      PUBLIC_READ_TIMEOUT_MS + 100,
+      2 * PUBLIC_READ_TIMEOUT_MS + 100,
+    ])
   })
 
-  it('the budget ends a chain of waits: a running read inside the limit, then two slow reads', async () => {
+  it('a chain of waits: a running read inside the limit, then a read over one limit still gives the page', async () => {
     backend.mode = 'delayed'
     backend.delays = [1400, 1600, 1600]
     const a = send(PATH)
@@ -471,17 +490,19 @@ describe('route checks for one path, one at a time (#630)', () => {
     const b = send(PATH)
     await vi.advanceTimersByTimeAsync(BUDGET_MS)
     // Read 1 answers A at 1400. B waited for it, then gets read 2 (1400),
-    // which runs past its limit and is aborted at 1400 + 1500 = 2900. B's
-    // retry, read 3, starts at 2900; B's budget ends at its arrival + 3050
-    // = 3150, before read 3 could answer (2900 + 1600) or hit its limit.
+    // whose retry, read 3, starts at 1400 + 1500 = 2900. Read 2 answers at
+    // 3000, inside B's budget (100 + 3050 = 3150).
     expect(answerOf(a).response.status).toBe(200)
     expect(answerOf(a).at).toBe(1400)
-    expect(answerOf(b).response.status).toBe(503)
-    expect(answerOf(b).at).toBe(100 + BUDGET_MS)
+    expect(answerOf(b).response.status).toBe(200)
+    expect(forwarded(answerOf(b).response, ARTICLE_ROUTE_HEADER)).toBe(
+      'found a1:1'
+    )
+    expect(answerOf(b).at).toBe(1400 + 1600)
     expect(backend.startedAt).toEqual([0, 1400, 1400 + PUBLIC_READ_TIMEOUT_MS])
   })
 
-  it('a wait in the queue that runs out of time is not a backend failure', async () => {
+  it('two requests waiting for one read over one limit both get its answer', async () => {
     backend.mode = 'delayed'
     backend.delays = [1000, 1600, 1600]
     const a = send(PATH)
@@ -490,21 +511,20 @@ describe('route checks for one path, one at a time (#630)', () => {
     await vi.advanceTimersByTimeAsync(100)
     const c = send(PATH)
     await vi.advanceTimersByTimeAsync(BUDGET_MS)
-    // Read 1 answers A at 1000. B and C wait for read 2 (1000), aborted at
-    // 1000 + 1500 = 2500, which fails them both. B's retry starts read 3 at
-    // 2500, and B's budget ends at 100 + 3050 = 3150: the backend failed B
-    // twice, so B gets 503. C's retry waits behind read 3, and C's budget
-    // ends at 200 + 3050 = 3250 while it waits: unchecked, never a 503.
+    // Read 1 answers A at 1000. B and C wait for read 2 (1000), whose
+    // retry, read 3, starts at 2500; read 2 answers both at 2600, inside
+    // their budgets, and read 3 is aborted then.
     expect(answerOf(a).response.status).toBe(200)
     expect(answerOf(a).at).toBe(1000)
-    expect(answerOf(b).response.status).toBe(503)
-    expect(answerOf(b).at).toBe(100 + BUDGET_MS)
-    expect(answerOf(c).response.status).toBe(200)
-    expect(forwarded(answerOf(c).response, ARTICLE_ROUTE_HEADER)).toBe(
-      'unknown'
-    )
-    expect(answerOf(c).at).toBe(200 + BUDGET_MS)
+    for (const one of [b, c]) {
+      expect(answerOf(one).response.status).toBe(200)
+      expect(forwarded(answerOf(one).response, ARTICLE_ROUTE_HEADER)).toBe(
+        'found a1:1'
+      )
+      expect(answerOf(one).at).toBe(1000 + 1600)
+    }
     expect(backend.startedAt).toEqual([0, 1000, 1000 + PUBLIC_READ_TIMEOUT_MS])
+    expect(backend.events).toContain('read 3 aborted')
   })
 
   it('a request that arrives after a hide never gets "found"', async () => {
@@ -529,8 +549,8 @@ describe('route checks for one path, one at a time (#630)', () => {
 })
 
 describe('the read limit on real timers', () => {
-  // The article check makes two reads, each ended by its limit (it has no
-  // route budget), so this test does 2 * 1500 = 3000 ms of real work. Its
+  // The article check makes two reads, both ended by the second limit, so
+  // this test does 2 * 1500 = 3000 ms of real work. Its
   // timeout gives five times that for a loaded machine. Liveness only: the
   // assertions are on order and outcome.
   const REAL_TIMER_TEST_MS = 5 * 2 * PUBLIC_READ_TIMEOUT_MS
@@ -547,10 +567,14 @@ describe('the read limit on real timers', () => {
       backend.mode = 'silent'
       const response = await request(CHECKED)
       expect(response.status).toBe(503)
-      expect(backend.events).toEqual([
+      // Read 2 starts while read 1 runs; both end at the second limit, in
+      // either order on a real clock.
+      expect(backend.events.slice(0, 2)).toEqual([
         'read 1 start',
-        'read 1 aborted',
         'read 2 start',
+      ])
+      expect(backend.events.slice(2).sort()).toEqual([
+        'read 1 aborted',
         'read 2 aborted',
       ])
       const stub = timeoutReason()
@@ -650,5 +674,109 @@ describe('an outage', () => {
     // A checked path declares the outage; then the writer page answers 503.
     expect((await request(CHECKED)).status).toBe(503)
     expect((await request('/fixture-writer')).status).toBe(503)
+  })
+})
+
+describe('right after a backend push: slow first reads and the outage memory', () => {
+  const PATH = '/fixture-writer/the-lamp'
+
+  it('a first read that answers at 2 s gives the page, not 503', async () => {
+    backend.mode = 'delayed'
+    backend.delays = [2000, 2000]
+    const sent = send(PATH)
+    // Up to the answer only: later, read 1's spent limit fires on its own.
+    await vi.advanceTimersByTimeAsync(2000)
+    // Read 1 keeps running past one limit; its retry starts at 1500. Read 1
+    // answers first, at 2000, and the retry is aborted.
+    const { response, at } = answerOf(sent)
+    expect(response.status).toBe(200)
+    expect(forwarded(response, ARTICLE_ROUTE_HEADER)).toBe('found a1:1')
+    expect(at).toBe(2000)
+    expect(backend.startedAt).toEqual([0, PUBLIC_READ_TIMEOUT_MS])
+    expect(backend.events).toEqual([
+      'read 1 start',
+      'read 2 start',
+      'read 2 aborted',
+    ])
+  })
+
+  it('one failure by time limits only answers its own request 503, and the next request checks again', async () => {
+    backend.mode = 'silent'
+    const first = send(PATH)
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    expect(answerOf(first).response.status).toBe(503)
+    expect(answerOf(first).at).toBe(2 * PUBLIC_READ_TIMEOUT_MS)
+    expect(backend.reads).toBe(2)
+    // Not remembered: the next request reads, and gets the page.
+    backend.mode = 'answering'
+    const next = send(CHECKED)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answerOf(next).response.status).toBe(200)
+    expect(backend.reads).toBe(3)
+  })
+
+  it('a second failed check within 10 s is remembered, also by time limits only', async () => {
+    backend.mode = 'silent'
+    const first = send(PATH)
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    expect(answerOf(first).response.status).toBe(503)
+    // 4 s later (7 s), still hanging: checked again, and failed again at 10 s.
+    await vi.advanceTimersByTimeAsync(4000)
+    const second = send(CHECKED)
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    expect(answerOf(second).response.status).toBe(503)
+    expect(backend.reads).toBe(4)
+    // Now remembered: 503 at once, with no read, on every checked path.
+    const after = send('/fixture-writer')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answerOf(after).response.status).toBe(503)
+    expect(backend.reads).toBe(4)
+  })
+
+  it('a failure by time limits only more than 10 s after the last failed check is again not remembered', async () => {
+    backend.mode = 'silent'
+    const first = send(PATH)
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    expect(answerOf(first).response.status).toBe(503)
+    await vi.advanceTimersByTimeAsync(10_001)
+    const second = send(PATH)
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    expect(answerOf(second).response.status).toBe(503)
+    const third = send(PATH)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(
+      third.response,
+      'checked again, not answered at once'
+    ).toBeUndefined()
+    expect(backend.reads).toBe(5)
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+  })
+
+  it.each(['refused', 'failing'] as const)(
+    '%s (no answer, or a 5xx): remembered at once, as before',
+    async (mode) => {
+      backend.mode = mode
+      const first = send(PATH)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(answerOf(first).response.status).toBe(503)
+      expect(answerOf(first).at).toBe(0)
+      expect(backend.reads).toBe(2)
+      const next = send(CHECKED)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(answerOf(next).response.status).toBe(503)
+      expect(backend.reads).toBe(2)
+    }
+  )
+
+  it('a dead backend still answers 503 by the second limit', async () => {
+    backend.mode = 'delayed'
+    // Each read would answer only after three limits.
+    backend.delayMs = 3 * PUBLIC_READ_TIMEOUT_MS
+    const sent = send(PATH)
+    await vi.advanceTimersByTimeAsync(3 * PUBLIC_READ_TIMEOUT_MS)
+    const { response, at } = answerOf(sent)
+    expect(response.status).toBe(503)
+    expect(at).toBe(2 * PUBLIC_READ_TIMEOUT_MS)
+    expect(backend.startedAt).toEqual([0, PUBLIC_READ_TIMEOUT_MS])
   })
 })
