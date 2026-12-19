@@ -10,7 +10,10 @@ import {
   isEngineRejection,
   supportsEd25519WithRetry,
 } from '../../e2e/fixtures/key-support'
-import { keygenConsoleLine } from '../../e2e/fixtures/keygen-console'
+import {
+  keygenConsoleLine,
+  keygenTestLabel,
+} from '../../e2e/fixtures/keygen-console'
 import { TabClientError } from '../../lib/stellar/v2/tab'
 
 /** What the library throws when its check's generateKey rejects. */
@@ -155,6 +158,25 @@ describe('the forwarded test-output line', () => {
     expect(
       keygenConsoleLine('FIXTURE-KEYGEN-CHECK-FAILED errors=A,B,C', 'webkit')
     ).toBe('FIXTURE-KEYGEN-CHECK-FAILED engine=webkit errors=A,B,C')
+  })
+
+  it('names the project and the test when given, with no double quote inside', () => {
+    const test = {
+      project: 'webkit-focus',
+      titlePath: ['e2e/tab-ui.spec.ts', 'a "short" tab', 'keeps its time'],
+    }
+    expect(
+      keygenConsoleLine(
+        'FIXTURE-KEYGEN-CHECK-RETRIED attempt=1 error=OperationError',
+        'webkit',
+        test
+      )
+    ).toBe(
+      'FIXTURE-KEYGEN-CHECK-RETRIED engine=webkit project=webkit-focus ' +
+        `test="e2e/tab-ui.spec.ts › a 'short' tab › keeps its time" ` +
+        'attempt=1 error=OperationError'
+    )
+    expect(keygenTestLabel(test)).not.toMatch(/".*".*"/)
   })
 
   it('ignores every other console line', () => {

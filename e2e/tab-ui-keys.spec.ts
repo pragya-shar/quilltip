@@ -10,7 +10,9 @@ import {
 } from './fixtures/keygen-console'
 
 // Counts the fixtures' retried Ed25519 support checks (#658).
-test.beforeEach(({ context }) => forwardKeygenLines(context))
+test.beforeEach(({ context }, testInfo) =>
+  forwardKeygenLines(context, testInfo)
+)
 
 const SHOTS = process.env.TAB_UI_SCREENSHOTS
 
