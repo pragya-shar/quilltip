@@ -1,8 +1,10 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { LEDGERS_PER_DAY } from '../contracts/ops-v2/common'
+import { DAILY_RUN_PATH, dailyRunFileResult, dailyRunResult } from './daily-run'
 import { codeEntryXdr, instanceEntryXdr } from '../contracts/token-tab/fixtures'
 import {
   DEPLOY_GRACE_MS,
@@ -246,5 +248,148 @@ describe('offerResult', () => {
         )
       }
     }
+  })
+})
+
+describe('dailyRunResult', () => {
+  const URL = 'https://github.com/pragya-shar/quilltip/actions/runs/7'
+  const answer = (run: Record<string, unknown>) => ({
+    total_count: 1,
+    workflow_runs: [
+      {
+        id: 7,
+        status: 'completed',
+        conclusion: 'success',
+        head_sha: HEAD,
+        html_url: URL,
+        ...run,
+      },
+    ],
+  })
+
+  it('asks for the latest scheduled CI run on main', () => {
+    expect(DAILY_RUN_PATH).toBe(
+      'repos/pragya-shar/quilltip/actions/workflows/ci.yml/runs?event=schedule&branch=main&per_page=1'
+    )
+  })
+
+  it('accepts a passed run and names it', () => {
+    expect(dailyRunResult(answer({}))).toEqual({
+      ok: `daily CI run 7 on aaaaaaaaa: passed (${URL})`,
+    })
+  })
+
+  it('accepts no daily run yet', () => {
+    expect(dailyRunResult({ total_count: 0, workflow_runs: [] })).toEqual({
+      ok: 'daily CI run: none yet',
+    })
+  })
+
+  it('accepts a run still going, whatever its conclusion field says', () => {
+    for (const status of ['queued', 'in_progress', 'waiting', 'pending'])
+      expect(dailyRunResult(answer({ status, conclusion: null }))).toEqual({
+        ok: `daily CI run 7 on aaaaaaaaa: ${status} (${URL})`,
+      })
+  })
+
+  it('does not count a run that gave no verdict as red', () => {
+    for (const conclusion of ['cancelled', 'skipped', 'neutral'])
+      expect(dailyRunResult(answer({ conclusion }))).toEqual({
+        ok: `daily CI run 7 on aaaaaaaaa: ${conclusion}, not counted as red (${URL})`,
+      })
+  })
+
+  it('reports a red run, and any conclusion it does not know, with the run', () => {
+    for (const conclusion of [
+      'failure',
+      'timed_out',
+      'startup_failure',
+      'action_required',
+      'stale',
+      null,
+      'something new',
+    ]) {
+      const result = dailyRunResult(answer({ conclusion }))
+      expect('problem' in result, String(conclusion)).toBe(true)
+      if ('problem' in result) {
+        expect(result.problem).toContain(
+          `daily CI run 7 on aaaaaaaaa ended ${String(conclusion)}: ${URL}`
+        )
+        expect(result.problem).toContain('red main')
+      }
+    }
+  })
+
+  it('reports an answer it cannot read in one short line', () => {
+    for (const body of [
+      null,
+      'ok',
+      { message: 'x'.repeat(500) },
+      { workflow_runs: 'none' },
+      { workflow_runs: [null] },
+      { workflow_runs: [{ id: '7', status: 'completed' }] },
+      { workflow_runs: [{ id: 7, status: 'completed', head_sha: HEAD }] },
+    ]) {
+      const result = dailyRunResult(body)
+      expect('problem' in result, JSON.stringify(body)).toBe(true)
+      if ('problem' in result) {
+        expect(result.problem).toMatch(
+          /^daily CI run: the GitHub API answered /
+        )
+        expect(result.problem.length).toBeLessThanOrEqual(
+          'daily CI run: the GitHub API answered '.length + 80
+        )
+      }
+    }
+  })
+})
+
+describe('dailyRunFileResult', () => {
+  it('reads the saved answer, and reports a missing or broken file', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'daily-run-'))
+    try {
+      const file = path.join(dir, 'daily-run.json')
+      expect(dailyRunFileResult(file)).toEqual({
+        problem: 'daily CI run: no answer from the GitHub API',
+      })
+      writeFileSync(file, '{"total_count":0,"workflow_runs":[]}')
+      expect(dailyRunFileResult(file)).toEqual({ ok: 'daily CI run: none yet' })
+      writeFileSync(file, '{"workflow_runs":')
+      expect(dailyRunFileResult(file)).toEqual({
+        problem: 'daily CI run: the saved API answer is not JSON',
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('the workflow reads the daily run', () => {
+  const workflow = readFileSync(
+    path.join(
+      import.meta.dirname,
+      '../../.github/workflows/production-check.yml'
+    ),
+    'utf8'
+  )
+  const steps = workflow.slice(workflow.indexOf('    steps:'))
+  const read = steps.indexOf("- name: Read CI's latest daily run")
+
+  it('asks the API with actions: read, in a step before the checkout', () => {
+    expect(workflow).toContain('      actions: read\n')
+    expect(read).toBeGreaterThan(-1)
+    expect(read).toBeLessThan(steps.indexOf('- uses: actions/checkout'))
+    expect(steps).toContain(`gh api '${DAILY_RUN_PATH}'`)
+  })
+
+  it('maps the token in that step only, and gives the check the file', () => {
+    expect(workflow.match(/github\.token/g)).toHaveLength(1)
+    const token = steps.indexOf('GH_TOKEN: ${{ github.token }}')
+    expect(token).toBeGreaterThan(read)
+    expect(token).toBeLessThan(steps.indexOf('- uses: actions/checkout'))
+    const check = steps.slice(
+      steps.indexOf('- name: Check the site and the contracts')
+    )
+    expect(check).toContain('DAILY_RUN_FILE: ${{ runner.temp }}/daily-run.json')
   })
 })

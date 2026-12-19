@@ -520,12 +520,12 @@ describe('the browser install action', () => {
     'utf8'
   )
 
-  it('saves the cache only from a push run that missed the exact key', () => {
+  it('saves the cache only from the daily run when it missed the exact key', () => {
     const save = action.slice(
       action.indexOf('- name: Save the system packages')
     )
     expect(save).toContain(
-      "if: github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'"
+      "if: github.event_name == 'schedule' && steps.restore.outputs.cache-hit != 'true'"
     )
     // Without always() or failure(), the save runs only after the install
     // step passed.

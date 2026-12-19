@@ -1,12 +1,13 @@
 /**
- * Daily check of the public production site and the testnet contracts.
+ * Hourly check of the public production site and the testnet contracts.
  *
  *   bun --no-env-file scripts/production-check/run.ts
  *
  * Reads public data only: `GET /api/health`, the head of `main` from the
- * checkout's `origin/main`, the public practice offer query, and ledger
- * entries from the public Stellar testnet RPC. It needs no key and changes
- * nothing. Exits 1 on a problem.
+ * checkout's `origin/main`, the public practice offer query, ledger entries
+ * from the public Stellar testnet RPC, and CI's latest daily run (from
+ * `DAILY_RUN_FILE`, which the workflow writes, or the public GitHub API). It
+ * needs no key and changes nothing. Exits 1 on a problem.
  */
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -14,6 +15,7 @@ import path from 'node:path'
 import { rpc, xdr } from '@stellar/stellar-sdk'
 
 import { codeEntry, instanceEntry } from '../contracts/ops-v2/ledger'
+import { DAILY_RUN_PATH, dailyRunFileResult, dailyRunResult } from './daily-run'
 import { healthProblems, parseMainHead, readHealth } from './health'
 import { OFFER_QUERY_URL, OFFER_REQUEST, offerResult } from './offer'
 import {
@@ -35,7 +37,7 @@ const ATTEMPTS = 3
 const pause = (attempt: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, attempt * 5_000))
 
-/** Public endpoints fail now and then; a daily alarm must not. */
+/** Public endpoints fail now and then; an hourly alarm must not. */
 async function retry<T>(read: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
@@ -131,6 +133,30 @@ async function checkTtls(): Promise<string[]> {
   return problems
 }
 
+async function checkDailyRun(): Promise<string[]> {
+  const file = process.env.DAILY_RUN_FILE
+  const result = file
+    ? dailyRunFileResult(file)
+    : dailyRunResult(
+        await retry(async () => {
+          const response = await fetch(
+            `https://api.github.com/${DAILY_RUN_PATH}`,
+            {
+              headers: { Accept: 'application/vnd.github+json' },
+              signal: AbortSignal.timeout(TIMEOUT_MS),
+            }
+          )
+          if (!response.ok) throw new Error(`HTTP ${response.status}`)
+          return (await response.json()) as unknown
+        })
+      )
+  if ('ok' in result) {
+    console.log(`ok   ${result.ok}`)
+    return []
+  }
+  return [result.problem]
+}
+
 /** A check that cannot finish is a problem, and must not hide the other. */
 async function settle(name: string, check: () => Promise<string[]>) {
   try {
@@ -146,6 +172,7 @@ const problems = [
   ...(await settle('health', checkHealth)),
   ...(await settle('practice offer', checkOffer)),
   ...(await settle('contract', checkTtls)),
+  ...(await settle('daily CI run', checkDailyRun)),
 ]
 for (const problem of problems) console.error(`FAIL ${problem}`)
 if (problems.length > 0) process.exitCode = 1

@@ -1,7 +1,8 @@
 name: Production check
 
 # Reads public data only: the site's health answer, the public practice
-# offer query and the testnet contracts' ledger entries. It needs no secret.
+# offer query, the testnet contracts' ledger entries and CI's latest daily
+# run. It needs no secret.
 # GitHub runs a schedule only from main, and may start it late or skip it
 # when runners are busy. Hourly, at 17 past: under a minute of a standard
 # runner each time.
@@ -24,7 +25,29 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # CI's latest daily run, read in the first step.
+      actions: read
     steps:
+      # CI's latest daily run on main, read with the runner's gh before
+      # anything of the repository is checked out or run, so only this step
+      # sees the token. It writes the file only when the API answered; the
+      # check reports a missing file (scripts/production-check/daily-run.ts).
+      - name: Read CI's latest daily run
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DAILY_RUN_FILE: ${{ runner.temp }}/daily-run.json
+        run: |
+          for attempt in 1 2 3; do
+            if gh api 'repos/pragya-shar/quilltip/actions/workflows/ci.yml/runs?event=schedule&branch=main&per_page=1' >"$DAILY_RUN_FILE.part"; then
+              mv "$DAILY_RUN_FILE.part" "$DAILY_RUN_FILE"
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          rm -f "$DAILY_RUN_FILE.part"
+          echo 'No answer from the GitHub API: the check reports it'
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
@@ -38,4 +61,6 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Check the site and the contracts
+        env:
+          DAILY_RUN_FILE: ${{ runner.temp }}/daily-run.json
         run: bun --no-env-file scripts/production-check/run.ts

@@ -3,7 +3,8 @@
  * Lint & Typecheck, Dependency Audit), and Required fails on every draft
  * run. Marking a draft ready plans from its changes on the same head; the
  * `ci-full` label runs everything; a push and a ready pull request get
- * exactly the plan they got before drafts were told apart.
+ * exactly the plan they got before drafts were told apart. The daily run on
+ * main plans everything, as a push did.
  */
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -40,6 +41,13 @@ describe('which plan a run gets', () => {
     })
     // Whatever the event says about a pull request.
     expect(modeFor({ ...pr({ draft: true }), event: 'push' }).kind).toBe('full')
+  })
+
+  it('the daily run on main runs everything', () => {
+    expect(modeFor({ ...pr(), event: 'schedule' })).toEqual({
+      kind: 'full',
+      reason: 'schedule',
+    })
   })
 
   it('a run started by hand on a branch runs everything', () => {
@@ -228,6 +236,23 @@ describe('the workflow command, with the draft state from the first step', () =>
       ...range,
     ])
     expect(run).toEqual(cli(['--full', '--reason', 'push']))
+  }, 60_000)
+
+  it('the daily run writes no draft output: the full plan', () => {
+    const run = cli([
+      '--event',
+      'schedule',
+      '--draft',
+      'false',
+      '--full-label',
+      'false',
+      '--attempt',
+      '1',
+      '--draft-now',
+      '',
+      ...range,
+    ])
+    expect(run).toEqual(cli(['--full', '--reason', 'schedule']))
   }, 60_000)
 })
 
