@@ -1,5 +1,5 @@
 import type { ActivityStatus } from '@/system/components/ActivityRow'
-import type { ActivityItem } from '@/lib/pocket/types'
+import type { ActivityItem, BalanceView } from '@/lib/pocket/types'
 
 /**
  * The Pocket's words. Second person, plain, no jargon. One word for one
@@ -183,3 +183,50 @@ export function whenLong(at: number): string {
 /** The public record of a settled tip, on the testnet explorer. */
 export const recordHref = (hash: string) =>
   `https://stellar.expert/explorer/testnet/tx/${hash}`
+
+/** The figure's label while a balance is being withdrawn: it cannot be
+ * tipped, it comes back to the reader. */
+export const CLOSING_LABEL = 'Comes back to you'
+
+export type ClosingWords = {
+  /** `day`: unlocks around a day; `soon`: that day has passed; `unlocked`;
+   * `no-day`: no estimate. */
+  form: 'day' | 'soon' | 'unlocked' | 'no-day'
+  title: string
+  body: string
+}
+
+const CANCELS = 'Adding money cancels the withdrawal.'
+
+/**
+ * A closing balance (#671): when it unlocks and what adding money does.
+ * The day is an estimate from Stellar testnet ledgers, so it says "around";
+ * once that day has passed without the unlock it says "soon", never a date
+ * in the past; with no estimate it says the 3 days the contract waits.
+ * Nothing here names a control the balance does not offer.
+ */
+export function closingWords(closing: BalanceView['closing']): ClosingWords {
+  if (closing?.ready)
+    return {
+      form: 'unlocked',
+      title: 'Unlocked',
+      body: `Your balance can now be withdrawn to your wallet. Tipping stays paused. ${CANCELS}`,
+    }
+  if (closing?.overdue)
+    return {
+      form: 'soon',
+      title: 'Unlocks soon',
+      body: `Your balance is being withdrawn. It unlocks when Stellar testnet reaches the ledger the withdrawal waits for. Tipping is paused until then. ${CANCELS}`,
+    }
+  if (closing?.unlocksAround)
+    return {
+      form: 'day',
+      title: `Unlocks around ${closing.unlocksAround}`,
+      body: `Your balance is being withdrawn. The day is an estimate from Stellar testnet ledgers. Tipping is paused until then. ${CANCELS}`,
+    }
+  return {
+    form: 'no-day',
+    title: 'Unlocks about 3 days after the withdrawal started',
+    body: `Your balance is being withdrawn. Tipping is paused until then. ${CANCELS}`,
+  }
+}

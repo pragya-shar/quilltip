@@ -10,7 +10,10 @@
  * - `practice`, `practice-spent`, `practice-and-own`: practice money from
  *   Quilltip, as the server sends it, through the money layer's own view
  *   (./practiceSessions);
- * - `writer-zero`: a writer with earnings and no balance to tip with.
+ * - `writer-zero`: a writer with earnings and no balance to tip with;
+ * - `closing`, `closing-overdue`, `closing-ready`: a balance being
+ *   withdrawn, as the server sends it, through the money layer's own view
+ *   (./closingSessions): a day, "soon", unlocked.
  *
  * `role` shows one side only, as the fake's own option does.
  */
@@ -37,6 +40,7 @@ import {
   practiceSpentSession,
   practiceView,
 } from './practiceSessions'
+import { closingView } from './closingSessions'
 
 const EXTRAS = [
   'none',
@@ -47,6 +51,9 @@ const EXTRAS = [
   'practice-spent',
   'practice-and-own',
   'writer-zero',
+  'closing',
+  'closing-overdue',
+  'closing-ready',
 ] as const
 /** The fake's scenarios that render a signed-in balance, then the extras. */
 export const SCENARIOS = [
@@ -180,6 +187,13 @@ export function scenario(
             ? practiceSpentSession(now)
             : practiceAndOwnSession(now)
       return { ...v, balance: practiceView(s, now) }
+    }
+    case 'closing':
+    case 'closing-overdue':
+    case 'closing-ready': {
+      // A reader's own money being withdrawn, nothing earned.
+      const v = fromFake('ready', now, 'reader')
+      return { ...v, balance: closingView(name, now) }
     }
     default:
       return fromFake(name, now, role)

@@ -1,0 +1,224 @@
+/**
+ * A balance being withdrawn on the Pocket (#671): the one unlock rule
+ * (`withdrawUnlock`, lib/payments/format.ts) from the chain's unlock ledger
+ * and the session's ledger read, the balance view it gives
+ * (`balanceViewOf`, `closing`), and the Pocket's three forms of words
+ * (`closingWords`): a day, "soon" when the estimate has passed, and
+ * unlocked. The words never show a past date.
+ */
+import { describe, expect, it } from 'vitest'
+import { LEDGER_SECONDS, withdrawUnlock } from '../../lib/payments/format'
+import { balanceViewOf, type SessionRead } from '../../lib/payments/views'
+import type { BalanceView } from '../../lib/payments/types'
+import { CLOSING_LABEL, closingWords } from '../../components/pocket/copy'
+
+const DAY_MS = 86_400_000
+const DAY_LEDGERS = DAY_MS / (LEDGER_SECONDS * 1000)
+// Noon UTC, so the day is the same in every time zone the tests run in.
+const NOW = Date.UTC(2026, 11, 21, 12, 0, 0)
+const UNLOCK = 1_000_000
+const fresh = (sequence: number) => ({ sequence, closedAt: NOW })
+
+describe('withdrawUnlock', () => {
+  it('estimates the day from the ledgers still to close', () => {
+    const u = withdrawUnlock({
+      unlockLedger: UNLOCK,
+      clock: fresh(UNLOCK - 2 * DAY_LEDGERS),
+      now: NOW,
+      locale: 'en-GB',
+    })
+    expect(u).toMatchObject({ ready: false, overdue: false })
+    expect(u.unlocksAt?.getTime()).toBe(NOW + 2 * DAY_MS)
+    expect(u.unlocksAround).toBe('Wednesday 23 December')
+  })
+
+  it('is ready at the unlock ledger itself, not one ledger before', () => {
+    const at = (sequence: number) =>
+      withdrawUnlock({ unlockLedger: UNLOCK, clock: fresh(sequence), now: NOW })
+    expect(at(UNLOCK)).toMatchObject({ ready: true, overdue: false })
+    expect(at(UNLOCK + 5)).toMatchObject({ ready: true, overdue: false })
+    expect(at(UNLOCK - 1)).toMatchObject({ ready: false })
+  })
+
+  it('is overdue once the estimate has passed and the ledger has not', () => {
+    const clock = { sequence: UNLOCK - 100, closedAt: NOW - 2 * DAY_MS }
+    const estimate = clock.closedAt + 100 * LEDGER_SECONDS * 1000
+    const at = (now: number) =>
+      withdrawUnlock({ unlockLedger: UNLOCK, clock, now })
+    expect(at(estimate - 1)).toMatchObject({ ready: false, overdue: false })
+    expect(at(estimate + 1)).toMatchObject({ ready: false, overdue: true })
+    // Reached: ready, never overdue, however late.
+    expect(
+      withdrawUnlock({
+        unlockLedger: UNLOCK,
+        clock: { ...clock, sequence: UNLOCK },
+        now: NOW + 10 * DAY_MS,
+      })
+    ).toMatchObject({ ready: true, overdue: false })
+  })
+
+  it('gives no estimate with no ledger read or no unlock ledger', () => {
+    const none = {
+      ready: false,
+      overdue: false,
+      unlocksAt: null,
+      unlocksAround: null,
+    }
+    expect(
+      withdrawUnlock({ unlockLedger: UNLOCK, clock: null, now: NOW })
+    ).toEqual(none)
+    expect(
+      withdrawUnlock({ unlockLedger: null, clock: fresh(UNLOCK), now: NOW })
+    ).toEqual(none)
+  })
+})
+
+function closingSession(
+  o: {
+    unlock?: number | null
+    clock?: { sequence: number; closedAt: number } | null
+    status?: 'open' | 'closing'
+  } = {}
+): NonNullable<SessionRead> {
+  return {
+    userId: 'u1' as never,
+    accountAddress: 'GREADER',
+    network: 'testnet',
+    wallet: { address: 'GREADER', verifiedAt: 1 },
+    prices: [{ token: 'xlm', usd: 0.25, at: NOW }],
+    ledger: o.clock === undefined ? fresh(UNLOCK - DAY_LEDGERS) : o.clock,
+    settlement: { enabled: true, expectedWithinMs: 75_000 },
+    status: o.status ?? 'closing',
+    ...(o.unlock !== undefined && { withdrawUnlockLedger: o.unlock }),
+    tokens: [
+      {
+        token: 'xlm',
+        contractId: 'C',
+        confirmed: '200000000',
+        outstanding: '0',
+        available: '200000000',
+        availableCents: 500,
+      },
+    ],
+    availableCents: 500,
+    pendingCents: 0,
+    limits: null,
+    devices: [],
+    recentRequestIds: [],
+    onChain: true,
+  } as unknown as NonNullable<SessionRead>
+}
+
+const view = (s: SessionRead, now = NOW) =>
+  balanceViewOf({
+    authLoading: false,
+    signedIn: true,
+    session: s,
+    outbox: [],
+    device: 'needs-setup',
+    online: true,
+    now,
+  })
+
+describe('the balance view of a closing balance', () => {
+  it('carries the estimate from the session ledger read', () => {
+    const v = view(closingSession({ unlock: UNLOCK }))
+    expect(v.status).toBe('closing')
+    expect(v.closing).toMatchObject({
+      ready: false,
+      overdue: false,
+      unlocksAt: NOW + DAY_MS,
+    })
+    expect(v.closing?.unlocksAround).toEqual(expect.any(String))
+    // The figure is still what comes back.
+    expect(v.available?.cents).toBe(500)
+  })
+
+  it('is ready and overdue by the same rule, as time passes', () => {
+    expect(
+      view(closingSession({ unlock: UNLOCK, clock: fresh(UNLOCK) })).closing
+    ).toMatchObject({ ready: true, overdue: false })
+    expect(
+      view(closingSession({ unlock: UNLOCK }), NOW + 2 * DAY_MS).closing
+    ).toMatchObject({ ready: false, overdue: true })
+  })
+
+  it('gives no estimate for an answer without the unlock ledger', () => {
+    // An older deployment's answer, or an index with no unlock ledger.
+    for (const s of [
+      closingSession(),
+      closingSession({ unlock: null }),
+      closingSession({ unlock: UNLOCK, clock: null }),
+    ])
+      expect(view(s).closing).toEqual({
+        ready: false,
+        overdue: false,
+        unlocksAt: null,
+        unlocksAround: null,
+      })
+  })
+
+  it('is absent from an open balance, which is unchanged', () => {
+    expect(view(closingSession({ status: 'open' }))).not.toHaveProperty(
+      'closing'
+    )
+  })
+})
+
+describe('the Pocket words for a closing balance', () => {
+  const closing = (
+    o: Partial<NonNullable<BalanceView['closing']>>
+  ): BalanceView['closing'] => ({
+    ready: false,
+    overdue: false,
+    unlocksAt: NOW + DAY_MS,
+    unlocksAround: 'Tuesday 22 December',
+    ...o,
+  })
+
+  it('says the day it unlocks, as an estimate from testnet ledgers', () => {
+    expect(closingWords(closing({}))).toEqual({
+      form: 'day',
+      title: 'Unlocks around Tuesday 22 December',
+      body: 'Your balance is being withdrawn. The day is an estimate from Stellar testnet ledgers. Tipping is paused until then. Adding money cancels the withdrawal.',
+    })
+  })
+
+  it('says soon when overdue, and never the past day', () => {
+    const words = closingWords(
+      closing({ overdue: true, unlocksAround: 'Saturday 19 December' })
+    )
+    expect(words.title).toBe('Unlocks soon')
+    expect(`${words.title} ${words.body}`).not.toContain('19 December')
+    expect(words.body).toContain('Adding money cancels the withdrawal.')
+    expect(words.form).toBe('soon')
+  })
+
+  it('says it can be withdrawn once unlocked, with no day', () => {
+    const words = closingWords(closing({ ready: true }))
+    expect(words).toEqual({
+      form: 'unlocked',
+      title: 'Unlocked',
+      body: 'Your balance can now be withdrawn to your wallet. Tipping stays paused. Adding money cancels the withdrawal.',
+    })
+  })
+
+  it('with no estimate, says the wait the contract sets', () => {
+    for (const c of [
+      null,
+      undefined,
+      closing({ unlocksAt: null, unlocksAround: null }),
+    ]) {
+      const words = closingWords(c)
+      expect(words).toMatchObject({
+        form: 'no-day',
+        title: 'Unlocks about 3 days after the withdrawal started',
+      })
+      expect(words.body).toContain('Adding money cancels the withdrawal.')
+    }
+  })
+
+  it('labels the figure as what comes back, not what can be tipped', () => {
+    expect(CLOSING_LABEL).toBe('Comes back to you')
+  })
+})

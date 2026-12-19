@@ -1,0 +1,107 @@
+/**
+ * A balance being withdrawn, as the server sends it (`balance.session`,
+ * convex/balance.ts, `status: 'closing'` with `withdrawUnlockLedger`),
+ * turned into the balance view by the money layer's own `balanceViewOf`,
+ * so the day the fixture shows comes from the same ledger rule a reader's
+ * does (`withdrawUnlock`, lib/payments/format.ts).
+ *
+ * - `closing`: the unlock ledger is two days of ledgers ahead of a fresh
+ *   ledger read: a day, about two days from now.
+ * - `closing-overdue`: the ledger read is two days old and still short of
+ *   the unlock ledger, so its estimate is in the past: "soon".
+ * - `closing-ready`: the latest ledger read is at the unlock ledger.
+ *
+ * 20 XLM of the reader's own money at 0.127328 USD per XLM (≈$2.54), no
+ * practice money.
+ */
+import { balanceViewOf, type SessionRead } from '../../../lib/payments/views'
+import type { BalanceView } from '../../../lib/payments/types'
+
+export type ClosingKind = 'closing' | 'closing-overdue' | 'closing-ready'
+
+const PRICE = 0.127328
+const UNITS = BigInt(200_000_000)
+/** Ledgers in a day at 5 seconds a ledger (lib/payments/format.ts). */
+const DAY_LEDGERS = 17_280
+const DAY_MS = 86_400_000
+export const UNLOCK_LEDGER = 1_000_000
+
+function clockFor(
+  kind: ClosingKind,
+  now: number
+): { sequence: number; closedAt: number } {
+  switch (kind) {
+    case 'closing':
+      return { sequence: UNLOCK_LEDGER - 2 * DAY_LEDGERS, closedAt: now }
+    case 'closing-overdue':
+      return { sequence: UNLOCK_LEDGER - 100, closedAt: now - 2 * DAY_MS }
+    case 'closing-ready':
+      return { sequence: UNLOCK_LEDGER, closedAt: now }
+  }
+}
+
+export function closingSession(
+  kind: ClosingKind,
+  now: number
+): NonNullable<SessionRead> {
+  const own = {
+    available: UNITS.toString(),
+    availableCents: Math.floor((Number(UNITS) * PRICE * 100) / 1e7),
+    converted: true,
+  }
+  return {
+    userId: 'reader' as never,
+    sessionId: 'session' as never,
+    accountAddress: 'GREADER',
+    network: 'testnet',
+    wallet: { address: 'GREADER', verifiedAt: 1 },
+    prices: [{ token: 'xlm', usd: PRICE, at: now }],
+    priceMaxAgeMs: 10 * 60_000,
+    ledger: clockFor(kind, now),
+    settlement: { enabled: true, expectedWithinMs: 75_000 },
+    status: 'closing',
+    withdrawUnlockLedger: UNLOCK_LEDGER,
+    tokens: [
+      {
+        token: 'xlm',
+        contractId: 'CTOKEN',
+        confirmed: UNITS.toString(),
+        outstanding: '0',
+        available: UNITS.toString(),
+        availableCents: own.availableCents,
+        gift: '0',
+        pots: {
+          gift: { available: '0', availableCents: 0, converted: true },
+          own,
+        },
+      },
+    ],
+    availableCents: own.availableCents,
+    pendingCents: 0,
+    limits: null,
+    devices: [],
+    recentRequestIds: [],
+    onChain: true,
+    practice: {
+      started: false,
+      keyHere: false,
+      grantsOn: true,
+      grantWaiting: false,
+    },
+  } as unknown as NonNullable<SessionRead>
+}
+
+/** The money layer's view of a closing balance on this device. */
+export function closingView(kind: ClosingKind, now: number): BalanceView {
+  return balanceViewOf({
+    authLoading: false,
+    signedIn: true,
+    session: closingSession(kind, now),
+    outbox: [],
+    device: 'needs-setup',
+    deviceKind: 'none',
+    online: true,
+    now,
+    asOf: now,
+  })
+}

@@ -3,7 +3,6 @@
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
-import { Notice } from '@/system/components/Notice'
 import { AddIcon, ForwardIcon, PendingIcon } from '@/system/icons'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
@@ -12,6 +11,7 @@ import { usePocketSource } from '@/lib/pocket/source'
 import { AddMoneyLink } from './money/AddMoneyLink'
 import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
+import { CLOSING_LABEL, closingWords } from './copy'
 import type { BalanceView } from '@/lib/pocket/types'
 import { PRICE_PAUSE_BALANCE_WORDS } from '@/lib/payments/pricePause'
 import {
@@ -34,6 +34,11 @@ import {
  * its exact dollars, no token amount, no wallet and no quick tips, since a
  * reader who holds it approves nothing for it. In a balance that also holds
  * the reader's own money, one line says how much of the figure it is.
+ *
+ * A balance being withdrawn is what comes back to the reader, not what can
+ * be tipped: two lines say when it unlocks (a day, "soon", or unlocked,
+ * `closingWords`) and that adding money cancels the withdrawal, and quick
+ * tips are not offered.
  *
  * `quiet`: a writer whose tip balance is empty, below their earnings. No
  * figure: one line about adding money, only one that is true for this
@@ -84,6 +89,9 @@ export function SpendableSection({
     status === 'ready' && balance.pending && balance.pending.cents > 0
       ? balance.pending
       : null
+  // Being withdrawn: when it unlocks, in the Pocket's words (#671).
+  const closing =
+    balance.status === 'closing' ? closingWords(balance.closing) : null
   // Practice money and nothing of the reader's own.
   const practiceOnly = status === 'ready' && balance.holds === 'practice'
   const practiceIn =
@@ -98,21 +106,26 @@ export function SpendableSection({
       <span className="qt-pocket__token-figure">
         {source.format.token(tokenFigure)}
       </span>
-      <span className="qt-money__label">Ready to tip</span>
+      <span className="qt-money__label">
+        {closing ? CLOSING_LABEL : 'Ready to tip'}
+      </span>
     </span>
   ) : (
     <MoneyFigure
       value={available}
       status={status}
       size={compact ? 'm' : 'xl'}
-      label="Ready to tip"
+      label={closing ? CLOSING_LABEL : 'Ready to tip'}
       unavailableText={
         noPrice ? 'Dollar value not known' : 'Not available right now'
       }
     />
   )
   return (
-    <section className="qt-pocket__spend" aria-label="Ready to tip">
+    <section
+      className="qt-pocket__spend"
+      aria-label={closing ? CLOSING_LABEL : 'Ready to tip'}
+    >
       {exactBehind ? (
         // A converted figure, or a passkey account's figure with no price,
         // is a button: it opens the exact token amount with an explanation.
@@ -161,10 +174,14 @@ export function SpendableSection({
           </span>
         </p>
       ) : null}
-      {balance.status === 'closing' ? (
-        <Notice tone="pending">
-          Your balance is being withdrawn. Tipping is paused until it finishes.
-        </Notice>
+      {closing ? (
+        // The column's full width, not a boxed notice: at 200% text on a
+        // 320 px screen a notice's padding and glyph leave a long day
+        // ("Wednesday,") no room, and it breaks.
+        <div className="qt-pocket__closing" data-closing={closing.form}>
+          <p className="qt-pocket__closing-title">{closing.title}</p>
+          <p className="qt-pocket__fine">{closing.body}</p>
+        </div>
       ) : null}
       {practiceOnly ? (
         <div className="qt-pocket__practice">
@@ -205,7 +222,10 @@ export function SpendableSection({
         // A passkey account: no wallet line and no way to its page.
         <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
       ) : null}
-      {status === 'ready' && !practiceOnly ? <QuickTipsSection /> : null}
+      {/* Quick tips are off while a balance is being withdrawn. */}
+      {status === 'ready' && !practiceOnly && !closing ? (
+        <QuickTipsSection />
+      ) : null}
     </section>
   )
 }

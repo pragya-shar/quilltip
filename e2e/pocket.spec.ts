@@ -307,6 +307,32 @@ const SCENARIOS: Record<string, Expect> = {
     ],
     absent: [/Practice money from Quilltip/, /Adding your own money/],
   },
+  // A balance being withdrawn (#671): the day, "soon" or unlocked, and that
+  // adding money cancels it; never "Ready to tip". The day itself is checked
+  // in 'a balance being withdrawn' below, at a fixed time.
+  closing: {
+    earnings: null,
+    texts: [
+      /^Unlocks around \w+/m,
+      'The day is an estimate from Stellar testnet ledgers.',
+      'Adding money cancels the withdrawal.',
+    ],
+    absent: [/Ready to tip/, /Unlocks soon/, /^Unlocked$/m],
+  },
+  'closing-overdue': {
+    earnings: null,
+    texts: ['Unlocks soon', 'Adding money cancels the withdrawal.'],
+    absent: [/Ready to tip/, /Unlocks around/, /^Unlocked$/m],
+  },
+  'closing-ready': {
+    earnings: null,
+    texts: [
+      /^Unlocked$/m,
+      'Your balance can now be withdrawn to your wallet.',
+      'Adding money cancels the withdrawal.',
+    ],
+    absent: [/Ready to tip/, /Unlocks around/, /Unlocks soon/],
+  },
 }
 
 test.describe('a writer with earnings and nothing to tip with', () => {
@@ -714,6 +740,142 @@ async function openAddMoney(page: Page) {
   await settled(page)
   return sheet
 }
+
+test.describe('a balance being withdrawn', () => {
+  // A fixed time, so the day the fixture estimates is known: two days of
+  // ledgers after it (e2e/fixtures/pocket/closingSessions.ts).
+  const AT = new Date('2026-12-21T12:00:00')
+  const DAY_MS = 86_400_000
+  const WEEKDAY =
+    /\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/
+
+  /** The closing lines under the figure. */
+  const notice = (root: Locator) => root.locator('.qt-pocket__closing')
+
+  /** The day as the money layer writes it, in this browser's locale. */
+  const dayIn = (page: Page, at: number) =>
+    page.evaluate(
+      (ms) =>
+        new Intl.DateTimeFormat(undefined, {
+          weekday: 'long',
+          day: 'numeric',
+          month: 'long',
+        }).format(new Date(ms)),
+      at
+    )
+
+  test('a closing balance says the day it unlocks', async ({ page }) => {
+    await page.clock.setFixedTime(AT)
+    await page.goto('/pocket?scenario=closing')
+    const root = page.locator('.qt-pocket:visible')
+    const day = await dayIn(page, AT.getTime() + 2 * DAY_MS)
+    await expect(notice(root).locator('.qt-pocket__closing-title')).toHaveText(
+      `Unlocks around ${day}`
+    )
+    await expect(notice(root).locator('.qt-pocket__fine')).toHaveText(
+      'Your balance is being withdrawn. The day is an estimate from Stellar testnet ledgers. Tipping is paused until then. Adding money cancels the withdrawal.'
+    )
+    // How much comes back, never offered as ready to tip.
+    await expect(digits(root, 'Comes back to you')).toHaveText('≈$2.54')
+    await expect(root.getByText('Ready to tip')).toHaveCount(0)
+    await expect(root).toContainText(
+      'Stellar testnet. Tips have no cash value.'
+    )
+  })
+
+  test('an overdue unlock says soon, never a past date', async ({ page }) => {
+    await page.clock.setFixedTime(AT)
+    await page.goto('/pocket?scenario=closing-overdue')
+    const root = page.locator('.qt-pocket:visible')
+    await expect(notice(root).locator('.qt-pocket__closing-title')).toHaveText(
+      'Unlocks soon'
+    )
+    // The estimate (two days ago) is never shown, nor any other day.
+    const past = await dayIn(page, AT.getTime() - 2 * DAY_MS)
+    await expect(root).not.toContainText(past)
+    expect(await notice(root).innerText()).not.toMatch(WEEKDAY)
+    await expect(notice(root)).toContainText(
+      'Adding money cancels the withdrawal.'
+    )
+  })
+
+  test('an unlocked balance says it can be withdrawn', async ({ page }) => {
+    await page.goto('/pocket?scenario=closing-ready')
+    const root = page.locator('.qt-pocket:visible')
+    await expect(notice(root).locator('.qt-pocket__closing-title')).toHaveText(
+      'Unlocked'
+    )
+    await expect(notice(root).locator('.qt-pocket__fine')).toHaveText(
+      'Your balance can now be withdrawn to your wallet. Tipping stays paused. Adding money cancels the withdrawal.'
+    )
+    expect(await notice(root).innerText()).not.toMatch(WEEKDAY)
+    await expect(digits(root, 'Comes back to you')).toHaveText('≈$2.54')
+    // No control yet that withdraws from here.
+    await expect(root.getByRole('button', { name: /Withdraw/ })).toHaveCount(0)
+  })
+
+  for (const scale of [100, 200])
+    for (const [font, wideFont] of FONTS)
+      test(`at ${scale}% text in ${font} every closing form stays whole at 320, 375 and 1440`, async ({
+        page,
+      }) => {
+        // The widths are set here: one phone project of each browser.
+        test.skip(
+          !test.info().project.name.endsWith('-390'),
+          'one project per browser'
+        )
+        await page.clock.setFixedTime(AT)
+        await page.addInitScript((scale) => {
+          document.addEventListener('DOMContentLoaded', () => {
+            document.documentElement.style.fontSize = `${scale}%`
+          })
+        }, scale)
+        for (const scenario of ['closing', 'closing-overdue', 'closing-ready'])
+          for (const width of [320, 375, 1440]) {
+            const at = `${scenario} at ${width}`
+            await page.setViewportSize({ width, height: 844 })
+            await page.goto(`/pocket?scenario=${scenario}`)
+            if (wideFont) await setInAWideFont(page)
+            const root = page.locator('.qt-pocket:visible')
+            await expect(notice(root), at).toBeVisible()
+            await settled(page)
+            expect(await notWhole(notice(root)), at).toEqual([])
+            const figure = root.locator('.qt-pocket__spend .qt-money').first()
+            expect(
+              await notWhole(figure.locator('.qt-money__digits')),
+              at
+            ).toEqual([])
+            const overflow = await horizontalOverflow(page)
+            expect(
+              overflow.scrollWidth,
+              `${at}: ${overflow.offenders}`
+            ).toBeLessThanOrEqual(overflow.width)
+          }
+      })
+
+  test('no quick tips while closing', async ({ page }) => {
+    // The same reader with an open balance has them.
+    await page.goto('/pocket?scenario=ready&role=reader')
+    await expect(
+      page.locator('.qt-pocket:visible').getByRole('region', {
+        name: 'Quick tips',
+      })
+    ).toBeVisible()
+    for (const scenario of ['closing', 'closing-overdue', 'closing-ready']) {
+      await page.goto(`/pocket?scenario=${scenario}`)
+      const root = page.locator('.qt-pocket:visible')
+      await expect(
+        notice(root).locator('.qt-pocket__closing-title'),
+        scenario
+      ).toBeVisible()
+      await expect(
+        root.getByRole('region', { name: 'Quick tips' }),
+        scenario
+      ).toHaveCount(0)
+      await expect(root, scenario).not.toContainText('Quick tips')
+    }
+  })
+})
 
 test.describe('receipts and money sheets', () => {
   test('a row opens its receipt as a sheet; the split is stated once', async ({

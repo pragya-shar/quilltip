@@ -9,6 +9,7 @@
  */
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
+import { withdrawUnlock } from './format'
 import { baseUnitsToCents, convertedMoney, money, tipAmount } from './money'
 import { NO_ANSWER_MS, type OutboxEntry } from './outbox'
 import { acceptsTabTipsAt } from './tab-state'
@@ -398,6 +399,17 @@ export function balanceViewOf(input: {
     ...(session.status === 'open' && {
       pricePausedUntil: input.pricePausedUntil ?? null,
     }),
+    // When a closing balance unlocks, by the one rule the legacy tab page
+    // used; only on a closing view, so every other view is unchanged. An
+    // answer without the unlock ledger (an older deployment) gives no
+    // estimate rather than a wrong one.
+    ...(session.status === 'closing' && {
+      closing: closingOf(
+        session.withdrawUnlockLedger ?? null,
+        session.ledger,
+        input.now
+      ),
+    }),
     // Converted from the token at today's price: an estimate. With no price
     // there is no dollar figure, never "≈ $0.00": `exact` holds the amount.
     // An empty balance is an exact zero, never "≈ $0.00". Practice money
@@ -427,6 +439,20 @@ export function balanceViewOf(input: {
     limits,
     amounts,
     noAmountReason,
+  }
+}
+
+function closingOf(
+  unlockLedger: number | null,
+  clock: { sequence: number; closedAt: number } | null,
+  now: number
+): NonNullable<BalanceView['closing']> {
+  const u = withdrawUnlock({ unlockLedger, clock, now })
+  return {
+    ready: u.ready,
+    overdue: u.overdue,
+    unlocksAt: u.unlocksAt?.getTime() ?? null,
+    unlocksAround: u.unlocksAround,
   }
 }
 

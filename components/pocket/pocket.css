@@ -148,6 +148,17 @@
     font-weight: 600;
     color: var(--qt-ink);
   }
+  /* A balance being withdrawn: when it unlocks, then what that means. */
+  .qt-pocket__closing {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-1);
+  }
+  .qt-pocket__closing-title {
+    margin: 0;
+    font-weight: 600;
+    color: var(--qt-ink);
+  }
   /* Top-aligned: the figures share one line whatever their labels hold
      (On its way carries an icon). */
   .qt-pocket__pair {
