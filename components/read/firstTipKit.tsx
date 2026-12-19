@@ -25,11 +25,17 @@ export const FIRST_TIP_LOAD_LIMIT_MS = 10_000
 
 const IDLE: FirstTipState = { phase: 'idle' }
 
-/** This bar's press and its passkey: true while it is asked for; 'made'
- * until the hand-off says the tip is opening; what to say, for the line it
- * was made on, when none was made. */
+/** The keys that press the bar: their repeats, while a press waits, are
+ * that press held. */
+const PRESS_KEYS = new Set(['Enter', ' '])
+
+/** This bar's press and its passkey: 'waiting' while the press waits for
+ * its challenge; true while the passkey is asked for; 'made' until the
+ * hand-off says the tip is opening; what to say, for the line it was made
+ * on, when none was made. */
 export type Asking =
   | boolean
+  | 'waiting'
   | 'made'
   | { line: ChosenLine | null; words: string }
 
@@ -62,6 +68,8 @@ export type FirstTipBar = {
   held: boolean
   /** The last press made no passkey: what to say, for its line. */
   stopped: { line: ChosenLine | null; words: string } | null
+  /** The press waits for its challenge: what to say meanwhile. */
+  waiting: string | null
   /** A first tip opening when the page was left (a reload): its practice
    * money may still land, so the bar offers no "Add money" yet. */
   giftOnWay: boolean
@@ -197,6 +205,21 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
   const stopped = typeof asking == 'object' ? asking : null
   // The hand-off has said it: from here its state holds the line.
   useEffect(() => setAsking((now) => now !== 'made' && now), [newcomer])
+  // A bar that goes (its page is left) ends its press's wait: nothing is
+  // sent for a page no longer shown.
+  useEffect(() => () => code?.stopWait(ready), [])
+  // While the press waits for its challenge, Escape ends the wait with
+  // nothing sent, and a held Enter or Space repeats that one press. Other
+  // held keys (an arrow that scrolls) say nothing of a press.
+  useEffect(() => {
+    if (asking !== 'waiting') return
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') code?.stopWait()
+      else if (event.repeat && PRESS_KEYS.has(event.key)) code?.heldKey()
+    }
+    document.addEventListener('keydown', key, true)
+    return () => document.removeEventListener('keydown', key, true)
+  }, [asking])
   const held =
     (!stopped && !!asking) ||
     newcomer.phase === 'opening' ||
@@ -252,6 +275,7 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
   return {
     held,
     stopped,
+    waiting: asking === 'waiting' ? (code?.waitWords ?? null) : null,
     giftOnWay,
     giftUnasked,
     ...(parts ? parts.barParts(newcomer, setNewcomer, held, arming) : NONE),
