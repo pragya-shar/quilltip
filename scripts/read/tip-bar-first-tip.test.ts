@@ -911,7 +911,14 @@ describe('the tip bar with the first tip on', () => {
         tipFromPracticeHere: () => true,
       }
       const tip = { kind: 'tip' } as never
-      openPress(bar, tip, null, 'The Ledger', () => {}, false)
+      openPress(
+        bar,
+        tip,
+        null,
+        { title: 'The Ledger', payTo: null },
+        () => {},
+        false
+      )
       await act(async () => void (await vi.advanceTimersByTimeAsync(1000)))
       expect(posts).toHaveLength(2)
     })
