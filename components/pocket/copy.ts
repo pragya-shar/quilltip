@@ -198,6 +198,10 @@ export type ClosingWords = {
 
 const CANCELS = 'Adding money cancels the withdrawal.'
 
+/** The control under an unlocked balance: it opens the balance withdraw
+ * sheet. Never the writer's "Withdraw" of earnings. */
+export const BALANCE_WITHDRAW_LABEL = 'Withdraw to your wallet'
+
 /**
  * A closing balance (#671): when it unlocks and what adding money does.
  * The day is an estimate from Stellar testnet ledgers, so it says "around";

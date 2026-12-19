@@ -6,12 +6,16 @@ import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { AddIcon, ForwardIcon, PendingIcon } from '@/system/icons'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
-import { ADD_MONEY_SHEET, EXACT_AMOUNT_SHEET } from './sheetIds'
+import {
+  ADD_MONEY_SHEET,
+  BALANCE_WITHDRAW_SHEET,
+  EXACT_AMOUNT_SHEET,
+} from './sheetIds'
 import { usePocketSource } from '@/lib/pocket/source'
 import { AddMoneyLink } from './money/AddMoneyLink'
 import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
-import { CLOSING_LABEL, closingWords } from './copy'
+import { BALANCE_WITHDRAW_LABEL, CLOSING_LABEL, closingWords } from './copy'
 import type { BalanceView } from '@/lib/pocket/types'
 import { PRICE_PAUSE_BALANCE_WORDS } from '@/lib/payments/pricePause'
 import {
@@ -38,7 +42,9 @@ import {
  * A balance being withdrawn is what comes back to the reader, not what can
  * be tipped: two lines say when it unlocks (a day, "soon", or unlocked,
  * `closingWords`) and that adding money cancels the withdrawal, and quick
- * tips are not offered.
+ * tips are not offered. Once unlocked, a wallet account withdraws it to its
+ * wallet from here (the balance withdraw sheet); a passkey account is
+ * offered no wallet step.
  *
  * `quiet`: a writer whose tip balance is empty, below their earnings. No
  * figure: one line about adding money, only one that is true for this
@@ -181,6 +187,15 @@ export function SpendableSection({
         <div className="qt-pocket__closing" data-closing={closing.form}>
           <p className="qt-pocket__closing-title">{closing.title}</p>
           <p className="qt-pocket__fine">{closing.body}</p>
+          {closing.form === 'unlocked' && passkey === false ? (
+            <Button
+              variant="primary"
+              {...warmSheet(BALANCE_WITHDRAW_SHEET)}
+              onClick={() => sheetStack.open(BALANCE_WITHDRAW_SHEET)}
+            >
+              {BALANCE_WITHDRAW_LABEL}
+            </Button>
+          ) : null}
         </div>
       ) : null}
       {practiceOnly ? (

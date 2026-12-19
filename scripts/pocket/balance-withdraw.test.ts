@@ -1,0 +1,276 @@
+/**
+ * A reader's withdrawal of a closing balance after its unlock
+ * (lib/pocket/balanceWithdraw.ts): the wallet step is offered only when the
+ * balance is closing and unlocked by the same rule the balance says
+ * "Unlocked" with, never a ledger early; the amount is what `Tab.withdraw`
+ * pays (practice money stays); every refusal and failure is in the
+ * reader's words and says nothing moved; a withdrawal this page sent is
+ * followed, never sent again. And the reading carries the unlock only
+ * while closing.
+ */
+import { describe, expect, it } from 'vitest'
+import {
+  NOT_UNLOCKED,
+  NO_WITHDRAWAL,
+  WITHDRAW_PAUSED,
+  WITHDRAW_REFUSAL_CODES,
+  balanceWithdrawState,
+  clearSentWithdrawal,
+  noteSentWithdrawal,
+  sentWithdrawal,
+  withdrawAmount,
+  withdrawFailureView,
+  withdrawRefusalWords,
+} from '../../lib/pocket/balanceWithdraw'
+import { LEDGER_SECONDS } from '../../lib/payments/format'
+import {
+  readingFromSession,
+  type SessionShape,
+} from '../../lib/addMoney/operation'
+import type { Reading } from '../../lib/addMoney/services'
+
+const NOW = Date.UTC(2026, 11, 21, 12, 0, 0)
+const UNLOCK = 1_000_000
+const XLM = 10_000_000
+const DAY_LEDGERS = 86_400 / LEDGER_SECONDS
+const ADDRESS = 'GREADER'
+
+function reading(over: Partial<Reading> = {}): Reading {
+  return {
+    userId: 'reader',
+    address: ADDRESS,
+    status: 'closing',
+    confirmed: String(20 * XLM),
+    available: String(20 * XLM),
+    priceUsd: 0.127328,
+    priceAt: NOW,
+    accepting: true,
+    keys: [],
+    device: 'none',
+    deviceKeyId: null,
+    ledger: { sequence: UNLOCK, closedAt: NOW },
+    withdrawUnlockLedger: UNLOCK,
+    gift: '0',
+    ...over,
+  }
+}
+
+describe('when the wallet step is offered', () => {
+  it('waits for the reading', () => {
+    expect(balanceWithdrawState(undefined, NOW)).toEqual({ kind: 'loading' })
+  })
+
+  it('needs a signed-in reader with a linked wallet', () => {
+    expect(balanceWithdrawState(reading({ userId: null }), NOW)).toEqual({
+      kind: 'signed-out',
+    })
+    expect(balanceWithdrawState(reading({ address: null }), NOW)).toEqual({
+      kind: 'no-wallet',
+    })
+  })
+
+  it('offers nothing once a deposit cancelled it, or with no withdrawal', () => {
+    expect(balanceWithdrawState(reading({ status: 'open' }), NOW)).toEqual({
+      kind: 'not-closing',
+      status: 'open',
+    })
+    expect(balanceWithdrawState(reading({ status: 'none' }), NOW)).toEqual({
+      kind: 'not-closing',
+      status: 'none',
+    })
+  })
+
+  it('is ready at the unlock ledger itself, never one ledger before', () => {
+    const at = (sequence: number) =>
+      balanceWithdrawState(
+        reading({ ledger: { sequence, closedAt: NOW } }),
+        NOW
+      ).kind
+    expect(at(UNLOCK)).toBe('ready')
+    expect(at(UNLOCK + 100)).toBe('ready')
+    expect(at(UNLOCK - 1)).toBe('locked')
+    expect(at(UNLOCK - 2 * DAY_LEDGERS)).toBe('locked')
+  })
+
+  it('is locked, never ready, with no unlock ledger or no ledger read', () => {
+    expect(
+      balanceWithdrawState(reading({ withdrawUnlockLedger: null }), NOW).kind
+    ).toBe('locked')
+    expect(
+      balanceWithdrawState(reading({ withdrawUnlockLedger: undefined }), NOW)
+        .kind
+    ).toBe('locked')
+    expect(balanceWithdrawState(reading({ ledger: null }), NOW).kind).toBe(
+      'locked'
+    )
+  })
+
+  it('says the day or soon while locked, as the balance does', () => {
+    const ahead = balanceWithdrawState(
+      reading({
+        ledger: { sequence: UNLOCK - 2 * DAY_LEDGERS, closedAt: NOW },
+      }),
+      NOW
+    )
+    expect(ahead.kind === 'locked' && ahead.unlock).toMatchObject({
+      ready: false,
+      overdue: false,
+    })
+    const late = balanceWithdrawState(
+      reading({
+        ledger: { sequence: UNLOCK - 100, closedAt: NOW - 2 * 86_400_000 },
+      }),
+      NOW
+    )
+    expect(late.kind === 'locked' && late.unlock).toMatchObject({
+      ready: false,
+      overdue: true,
+    })
+  })
+})
+
+describe('the amount', () => {
+  it('is the whole balance with no practice money', () => {
+    expect(balanceWithdrawState(reading(), NOW)).toEqual({
+      kind: 'ready',
+      amount: String(20 * XLM),
+      stays: '0',
+    })
+  })
+
+  it('leaves unspent practice money in the balance, as the contract does', () => {
+    expect(withdrawAmount(reading({ gift: String(3 * XLM) }))).toEqual({
+      amount: String(17 * XLM),
+      stays: String(3 * XLM),
+    })
+    // Never below zero.
+    expect(
+      withdrawAmount(
+        reading({ confirmed: String(2 * XLM), gift: String(3 * XLM) })
+      )
+    ).toEqual({ amount: '0', stays: String(2 * XLM) })
+  })
+})
+
+describe('refusals and failures in the reader’s words', () => {
+  it('gives every known code its own words, and never the server’s', () => {
+    for (const code of WITHDRAW_REFUSAL_CODES) {
+      const words = withdrawRefusalWords(code)
+      expect(words, code).not.toMatch(/\b(tab|ledger|contract|v2)\b/i)
+      expect(words, code).not.toMatch(/adding money is not available/i)
+    }
+    expect(withdrawRefusalWords('TAB_NO_WITHDRAWAL')).toBe(NO_WITHDRAWAL)
+    expect(withdrawRefusalWords('CHAIN_V2_DISABLED')).toBe(WITHDRAW_PAUSED)
+    expect(withdrawRefusalWords('SOMETHING_NEW')).toBe(
+      'Quilltip could not prepare the withdrawal.'
+    )
+  })
+
+  it('treats a declined wallet as the reader’s choice', () => {
+    expect(withdrawFailureView({ kind: 'cancelled' })).toBeNull()
+  })
+
+  it('never says money moved when the network refused it or timed out', () => {
+    expect(withdrawFailureView({ kind: 'failed' })).toEqual({
+      body: 'This did not go through. Stellar testnet did not confirm it, and nothing was withdrawn.',
+      action: 'try-again',
+    })
+    expect(withdrawFailureView({ kind: 'expired' })?.body).toMatch(
+      /^This timed out\. .*check before you try again\.$/
+    )
+  })
+
+  it('names the linked wallet when another account is connected', () => {
+    const view = withdrawFailureView({
+      kind: 'wrong-account',
+      expected: 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSWXYZ',
+      actual: 'GDEFDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSSTUV',
+    })
+    expect(view?.action).toBe('connect-again')
+    expect(view?.body).toMatch(/Nothing was signed\.$/)
+  })
+
+  it('asks for testnet when the wallet is on another network', () => {
+    const view = withdrawFailureView({
+      kind: 'wrong-network',
+      when: 'before',
+      network: 'Mainnet',
+    })
+    expect(view?.action).toBe('check-again')
+    expect(view?.body).toMatch(/Switch your wallet to Testnet\./)
+  })
+
+  it('offers no Try again for a refusal that cannot change', () => {
+    expect(
+      withdrawFailureView({ kind: 'refused', message: NOT_UNLOCKED })
+    ).toEqual({
+      body: `${NOT_UNLOCKED} Nothing was sent.`,
+      action: 'try-again',
+    })
+    expect(
+      withdrawFailureView({ kind: 'refused', message: 'x', retry: false })
+        ?.action
+    ).toBe('none')
+  })
+})
+
+describe('a withdrawal this page sent', () => {
+  it('is followed for the same reader until its time bound passes', () => {
+    const maxTime = Math.floor(NOW / 1000) + 300
+    noteSentWithdrawal({ address: ADDRESS, hash: 'h1', maxTime, amount: '5' })
+    expect(sentWithdrawal(ADDRESS, NOW)?.hash).toBe('h1')
+    expect(sentWithdrawal('GOTHER', NOW)).toBeNull()
+    expect(sentWithdrawal(null, NOW)).toBeNull()
+    // A minute past its bound it can no longer land.
+    expect(sentWithdrawal(ADDRESS, maxTime * 1000 + 61_000)).toBeNull()
+    expect(sentWithdrawal(ADDRESS, NOW)).toBeNull()
+  })
+
+  it('is forgotten by its own hash only', () => {
+    const maxTime = Math.floor(NOW / 1000) + 300
+    noteSentWithdrawal({ address: ADDRESS, hash: 'h2', maxTime, amount: '5' })
+    clearSentWithdrawal('other')
+    expect(sentWithdrawal(ADDRESS, NOW)?.hash).toBe('h2')
+    clearSentWithdrawal('h2')
+    expect(sentWithdrawal(ADDRESS, NOW)).toBeNull()
+  })
+})
+
+describe('the reading', () => {
+  const session = (over: Partial<SessionShape>): SessionShape => ({
+    userId: 'reader',
+    status: 'open',
+    tokens: [
+      {
+        confirmed: String(20 * XLM),
+        available: String(20 * XLM),
+        gift: String(XLM),
+      },
+    ],
+    prices: [{ token: 'xlm', usd: 0.127328, at: NOW }],
+    priceMaxAgeMs: 600_000,
+    settlement: { enabled: true },
+    ledger: { sequence: UNLOCK, closedAt: NOW },
+    ...over,
+  })
+  const input = { address: ADDRESS, keys: [], device: null, deviceKeyId: null }
+
+  it('carries the unlock and the practice money while closing', () => {
+    const r = readingFromSession(
+      session({ status: 'closing', withdrawUnlockLedger: UNLOCK }),
+      input,
+      NOW
+    )
+    expect(r).toMatchObject({ withdrawUnlockLedger: UNLOCK, gift: String(XLM) })
+    // An older deployment's answer: no unlock, so never ready.
+    const older = readingFromSession(session({ status: 'closing' }), input, NOW)
+    expect(older.withdrawUnlockLedger).toBeNull()
+    expect(balanceWithdrawState(older, NOW).kind).toBe('locked')
+  })
+
+  it('leaves every other reading as it was', () => {
+    const r = readingFromSession(session({}), input, NOW)
+    expect('withdrawUnlockLedger' in r).toBe(false)
+    expect('gift' in r).toBe(false)
+  })
+})

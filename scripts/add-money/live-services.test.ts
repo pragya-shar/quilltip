@@ -24,6 +24,11 @@ import {
   sentKeyRequests,
 } from '@/lib/addMoney/keyRequests'
 import { ADD_MONEY_REFUSAL_CODES, refusalWords } from '@/lib/addMoney/refusals'
+import {
+  NOT_UNLOCKED,
+  NO_WITHDRAWAL,
+  WITHDRAW_PAUSED,
+} from '@/lib/pocket/balanceWithdraw'
 import type { LockManagerLike } from '@/lib/browser/crossTabLock'
 import { browser } from './stand-ins'
 import {
@@ -66,6 +71,9 @@ function harness(
       networkPassphrase: string
       tabContractId: string
       readerAddress: string
+      /** `tabs.prepareWithdraw`'s ledger estimate and unlock ledger. */
+      currentLedger: number
+      withdrawUnlockLedger: number | null
     }>
     fee?: string
     signedHash?: string
@@ -231,6 +239,85 @@ describe('the live services build only what the review shows', () => {
     )
     const after = await h.services.prepare(addWithKey, READER)
     expect(after.key!.publicKey).not.toBe(first.key!.publicKey)
+  })
+})
+
+describe('the reader’s balance withdrawal (Tab.withdraw)', () => {
+  const unlocked = { currentLedger: 2_000, withdrawUnlockLedger: 2_000 }
+  const withdraw = { kind: 'withdraw' as const }
+
+  it('builds Tab.withdraw from the server’s prepare, with no key and nothing deposited', async () => {
+    // No key is made, so a browser with no locks or storage withdraws too.
+    const h = harness({ context: unlocked, locks: null, storage: null })
+    const prepared = await h.services.prepare(withdraw, READER)
+    expect(h.calls.map((c) => c.name)).toEqual(['tabs:prepareWithdraw'])
+    expect(h.calls[0]!.args).toEqual({})
+    expect(prepared).toMatchObject({
+      call: 'withdraw',
+      contractId: TAB,
+      amount: '0',
+      key: null,
+      fee: { stroops: '953987', paidBy: 'wallet' },
+    })
+  })
+
+  it('refuses before the wallet while the server’s ledger is short of the unlock', async () => {
+    for (const context of [
+      { currentLedger: 1_999, withdrawUnlockLedger: 2_000 },
+      { currentLedger: 5_000, withdrawUnlockLedger: null },
+    ]) {
+      const h = harness({ context })
+      const error = await h.services.prepare(withdraw, READER).catch((e) => e)
+      expect((error as StepError).failure).toEqual({
+        kind: 'refused',
+        message: NOT_UNLOCKED,
+      })
+      expect(h.sent).toEqual([])
+    }
+  })
+
+  it('says the server’s refusals in the withdrawal’s words, never Add money’s', async () => {
+    for (const [code, words] of [
+      ['TAB_NO_WITHDRAWAL', NO_WITHDRAWAL],
+      ['CHAIN_V2_DISABLED', WITHDRAW_PAUSED],
+      ['CHAIN_CONFIG_MISSING', WITHDRAW_PAUSED],
+    ] as const) {
+      const h = harness({
+        refuse: { 'tabs:prepareWithdraw': { code, message: 'server words' } },
+      })
+      const error = await h.services.prepare(withdraw, READER).catch((e) => e)
+      expect((error as StepError).failure).toEqual({
+        kind: 'refused',
+        message: words,
+      })
+    }
+    // Add money keeps its own words for the same code.
+    const add = harness({
+      refuse: {
+        'tabs:prepareOpen': { code: 'CHAIN_V2_DISABLED', message: 'x' },
+      },
+    })
+    const error = await add.services.prepare(addWithKey, READER).catch((e) => e)
+    expect((error as StepError).failure).toMatchObject({
+      message: refusalWords('CHAIN_V2_DISABLED'),
+    })
+  })
+
+  it('refuses another account before the wallet signs', async () => {
+    const h = harness({ context: unlocked, connected: STRANGER })
+    const prepared = await h.services.prepare(withdraw, READER)
+    expect(await code(h.services.approve(prepared, READER))).toBe(
+      'wrong-account'
+    )
+    expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+  })
+
+  it('signs and sends exactly the request shown, once', async () => {
+    const h = harness({ context: unlocked })
+    const prepared = await h.services.prepare(withdraw, READER)
+    const signed = await h.services.approve(prepared, READER)
+    await h.services.submit(signed, prepared)
+    expect(h.sent).toEqual(['SIGNED'])
   })
 })
 

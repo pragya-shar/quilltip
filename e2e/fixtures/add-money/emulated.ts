@@ -13,7 +13,10 @@
  *   ?connected        a wallet is already connected in the page
  *   ?other-key        another device has quick tips
  *   ?slow             the network takes 25 s to confirm
- *   ?closing          a withdrawal of the balance is under way
+ *   ?closing          a withdrawal of the balance is under way, unlocked
+ *                     (?unlock=later: two days of ledgers ahead; ?unlock=none:
+ *                     the index has no unlock ledger)
+ *   ?gift=<xlm>       unspent practice money in the balance (default 0)
  *   ?passkey          a first tip with a passkey is available
  *   ?many=<n>         n other devices have quick tips
  *   ?floor=<xlm>      the contract's smallest deposit (default 1, as deployed)
@@ -22,7 +25,8 @@
  *
  * `window.__wallet.next`: approve (default), slow, decline, close, blocked,
  * wrong-network, wrong-account, offline, fail, locked, poll-fail (sent, then
- * the network reports it failed: nothing is read back).
+ * the network reports it failed: nothing is read back), paused (the server
+ * refuses the next prepare: Quilltip's payments are switched off).
  *
  * `window.__chain` steers the index: `withhold` keeps the next confirmed
  * request out of the balance until `release()`; `revokeSent` lists the next
@@ -33,7 +37,8 @@
  * lists its new key only at `release()` (this device keeps what it had); `answerPoll()` lets held confirmations
  * through and nothing else; `move(stroops, reader)` changes the
  * balance by something that is not this sheet's request (a tip or another
- * deposit, or another reader signing in here).
+ * deposit, or another reader signing in here); `cancelWithdrawal()` is a
+ * deposit from elsewhere that cancels a withdrawal under way.
  */
 import type { DeviceKind } from '../../../lib/addMoney/plan'
 import {
@@ -49,6 +54,11 @@ import {
   type WalletRow,
 } from '../../../lib/addMoney/services'
 import { useSyncExternalStore } from 'react'
+import {
+  NOT_UNLOCKED,
+  NO_WITHDRAWAL,
+  WITHDRAW_PAUSED,
+} from '../../../lib/pocket/balanceWithdraw'
 
 const XLM = BigInt(10_000_000)
 const DAY = 17_280
@@ -74,6 +84,8 @@ type Next =
   | 'poll-fail'
   /** Another tab holds the quick tips setup for 2 s more. */
   | 'held'
+  /** The server refuses the next prepare: payments are switched off. */
+  | 'paused'
 
 type Log = {
   /** Every request the wallet was asked to sign, by kind. */
@@ -112,6 +124,7 @@ declare global {
        * balance, so this changes nothing there). */
       tipBalance: (cents: number | null) => void
       move: (stroops: number, reader?: 'same' | 'other') => void
+      cancelWithdrawal: () => void
     }
   }
 }
@@ -130,6 +143,7 @@ window.__wallet = {
 const now = () => Date.now()
 const ledger = { sequence: 1_000_000, closedAt: now() }
 const balance = xlm(params.get('balance'), params.has('linked') ? 0 : 4)
+const gift = xlm(params.get('gift'), 0)
 const startKeys: DeviceKey[] = []
 const device = (params.get('device') ?? 'none') as DeviceKind
 if (device === 'ready' || device === 'expired' || device === 'unchecked')
@@ -199,6 +213,17 @@ let reading: Reading = {
   device,
   deviceKeyId: device === 'ready' ? 0 : null,
   ledger,
+  // A withdrawal's unlock, as the server indexed it, and the practice
+  // money it leaves (only while closing, as the live reading).
+  ...(params.has('closing') && {
+    withdrawUnlockLedger:
+      params.get('unlock') === 'none'
+        ? null
+        : params.get('unlock') === 'later'
+          ? ledger.sequence + 2 * DAY
+          : ledger.sequence - 10,
+    gift,
+  }),
   passkeyTipAvailable: params.has('passkey'),
   // `device=storage-unavailable&cause=no-lock`: a browser without Web Locks.
   ...(device === 'storage-unavailable'
@@ -282,6 +307,16 @@ window.__chain = {
   answerPoll() {
     window.__chain.holdPoll = false
     heldPolls.splice(0).forEach((answer) => answer())
+  },
+  cancelWithdrawal() {
+    const by = BigInt(10) * XLM
+    set({
+      status: 'open',
+      confirmed: (BigInt(reading.confirmed) + by).toString(),
+      available: (BigInt(reading.available) + by).toString(),
+      withdrawUnlockLedger: undefined,
+      gift: undefined,
+    })
   },
   move(stroops, reader = 'same') {
     const by = BigInt(stroops)
@@ -406,6 +441,29 @@ export const emulatedServices: AddMoneyServices = {
       window.__wallet.next = 'approve'
       throw new StepError({ kind: 'offline' })
     }
+    if (window.__wallet.next === 'paused') {
+      window.__wallet.next = 'approve'
+      throw new StepError({ kind: 'refused', message: WITHDRAW_PAUSED })
+    }
+    if (op.kind === 'withdraw') {
+      // As the server and the live services refuse it.
+      if (reading.status !== 'closing')
+        throw new StepError({ kind: 'refused', message: NO_WITHDRAWAL })
+      const unlock = reading.withdrawUnlockLedger ?? null
+      if (unlock === null || ledger.sequence < unlock)
+        throw new StepError({ kind: 'refused', message: NOT_UNLOCKED })
+      return {
+        requestId: `request-withdraw-${nextKey++}`,
+        call: 'withdraw',
+        contractId: 'CB2O'.padEnd(52, 'A') + 'TLFK',
+        amount: '0',
+        key: null,
+        clock: ledger,
+        fee: { stroops: '187654', paidBy: 'wallet' },
+        maxTime: Math.floor(now() / 1000) + 300,
+        payload: { kind: 'tx', xdr: 'withdraw', hash: 'hash-withdraw' },
+      } satisfies PreparedRequest
+    }
     const key =
       op.kind === 'turn-off' || (op.kind === 'add' && !op.withQuickTips)
         ? null
@@ -494,6 +552,34 @@ export const emulatedServices: AddMoneyServices = {
     // The indexer reads it back a moment later (or much later with ?slow),
     // unless the test withholds it.
     const hash = `tx-${xdr}`
+    if (xdr === 'withdraw') {
+      // The contract refuses it once nothing is pending (a deposit
+      // cancelled it): sent, then failed, and nothing moves.
+      if (reading.status !== 'closing') {
+        failNextPoll = true
+        return hash
+      }
+      // Paid less the unspent practice money, which stays in an open
+      // balance (none left: no balance).
+      const applyWithdraw = () => {
+        const left = BigInt(reading.gift ?? '0')
+        set({
+          confirmed: left.toString(),
+          available: left.toString(),
+          status: left > BigInt(0) ? 'open' : 'none',
+          withdrawUnlockLedger: undefined,
+          gift: undefined,
+        })
+      }
+      setTimeout(
+        () =>
+          window.__chain.withhold
+            ? withheld.push(applyWithdraw)
+            : applyWithdraw(),
+        params.has('slow') ? 25_000 : 600
+      )
+      return hash
+    }
     const apply = () => {
       const amount = BigInt(prepared.amount)
       const confirmed = (BigInt(reading.confirmed) + amount).toString()
