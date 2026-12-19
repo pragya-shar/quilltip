@@ -1,3 +1,4 @@
+import { withFragment } from '@/lib/auth/returnPath'
 import { POCKET } from '@/shell/navigation'
 
 /**
@@ -7,3 +8,12 @@ import { POCKET } from '@/shell/navigation'
  * script (scripts/pocket/signed-out-landing.test.ts keeps the two equal).
  */
 export const SIGN_IN_BACK = `${POCKET.signIn}?returnTo=${encodeURIComponent(POCKET.href)}`
+
+/**
+ * The same link, back to the section `hash` (`location.hash`) names: a
+ * link to `/pocket#pocket-activity-writer` signs in and opens there again.
+ * A fragment `withFragment` does not keep leaves `SIGN_IN_BACK` as it is.
+ */
+export function signInBackTo(hash: string): string {
+  return `${POCKET.signIn}?returnTo=${encodeURIComponent(withFragment(POCKET.href, hash))}`
+}

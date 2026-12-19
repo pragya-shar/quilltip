@@ -5,7 +5,11 @@ import {
   keepHandedIntent,
   onStorageChange,
 } from '@/lib/auth/intentStore'
-import { getSafeReturnPath } from '@/lib/auth/safeReturnPath'
+import {
+  buildLoginHref,
+  getCurrentReturnPath,
+  getSafeReturnPath,
+} from '@/lib/auth/safeReturnPath'
 import {
   INTENT_KEY,
   INTENT_TTL_MS,
@@ -28,9 +32,11 @@ import {
   legacyReturnPathFrom,
   returnPathFrom,
   sameSitePath,
+  withFragment,
 } from '@/lib/auth/returnPath'
 import { CONFIRM_MS, authPhase } from '@/lib/auth/session'
 import { resetHref } from '@/components/signin/resetHref'
+import { goBackPlan } from '@/components/signin/goBack'
 import { makeRedirector } from '@/lib/routing/redirects'
 import { redirects as signinRedirects } from '@/lib/routing/redirects/signin'
 import { SIGNED_IN_MARKER, setSigningOut } from '@/shell/signOut/state'
@@ -221,6 +227,103 @@ describe('return paths are same-site paths only', () => {
     expect(resetHref('/')).toBe('/signin/reset')
     expect(resetHref('/a/b')).toBe('/signin/reset?returnTo=%2Fa%2Fb')
     expect(resetHref('//evil.example')).toBe('/signin/reset')
+  })
+})
+
+describe('a return path keeps the fragment, and the fragment widens nothing (#839)', () => {
+  const params = (o: Record<string, string>) => ({
+    get: (k: string) => o[k] ?? null,
+  })
+
+  it('adds the page fragment to the path and query', () => {
+    const path = getCurrentReturnPath(
+      '/dashboard/wallet',
+      new URLSearchParams('tab=tips')
+    )
+    expect(withFragment(path, '#tip-history-title')).toBe(
+      '/dashboard/wallet?tab=tips#tip-history-title'
+    )
+    expect(withFragment('/pocket', '#pocket-activity-writer')).toBe(
+      '/pocket#pocket-activity-writer'
+    )
+    expect(withFragment('/search?q=a%20b', '#r%20x')).toBe(
+      '/search?q=a%20b#r%20x'
+    )
+  })
+
+  it('carries it through the sign-in link and back', () => {
+    const back = withFragment('/pocket', '#pocket-activity-writer')
+    expect(buildLoginHref(back)).toBe(
+      '/login?returnTo=%2Fpocket%23pocket-activity-writer'
+    )
+    const returnTo = new URL(
+      buildLoginHref(back),
+      'https://q.test'
+    ).searchParams.get('returnTo')
+    expect(legacyReturnPathFrom(params({ returnTo: returnTo! }))).toBe(back)
+    expect(returnPathFrom(params({ returnTo: returnTo! }))).toBe(back)
+    expect(goBackPlan(back, () => true)).toEqual({
+      kind: 'in-app',
+      target: back,
+    })
+  })
+
+  it.each(['', '#', 'x', 'pocket', '?a=1', 42, null, undefined])(
+    'adds nothing for the empty or malformed fragment %j',
+    (hash) => {
+      expect(withFragment('/pocket', hash)).toBe('/pocket')
+    }
+  )
+
+  it.each([
+    '#a\\b',
+    '#\\evil.example',
+    '#a\u0000b',
+    '#a\nb',
+    '#a\tb',
+    '#a\u007fb',
+    '#x ',
+    `#${'a'.repeat(RETURN_PATH_MAX)}`,
+  ])('drops a fragment the checks refuse: %j', (hash) => {
+    expect(withFragment('/pocket', hash)).toBe('/pocket')
+  })
+
+  it.each([
+    'https://evil.example',
+    '//evil.example',
+    '/\\evil.example',
+    'javascript:alert(1)',
+    '/%2F%2Fevil.example',
+    ...RESOLVES_OFF_SITE,
+  ])('never makes the refused path %j acceptable', (path) => {
+    const joined = withFragment(path, '#x')
+    expect(joined).toBe(path)
+    expect(getSafeReturnPath(joined)).toBe('/')
+    expect(sameSitePath(getSafeReturnPath(joined))).toBe('/')
+    expect(buildLoginHref(joined)).toBe('/login?returnTo=%2F')
+  })
+
+  it('keeps the path on this site whatever the fragment holds', () => {
+    for (const hash of [
+      '#//evil.example',
+      '#/../..//evil.example',
+      '#https://evil.example',
+      '#?returnTo=//evil.example',
+      '#%2F%2Fevil.example',
+      '#javascript:alert(1)',
+    ]) {
+      const joined = withFragment('/pocket', hash)
+      const url = new URL(joined, 'https://q.test')
+      expect(url.origin, hash).toBe('https://q.test')
+      expect(url.pathname, hash).toBe('/pocket')
+      expect(returnPathFrom(params({ returnTo: joined })), hash).toBe(joined)
+    }
+  })
+
+  it('adds no second fragment, and a fragment does not unlock the sign-in page', () => {
+    expect(withFragment('/pocket#a', '#b')).toBe('/pocket#a')
+    for (const returnTo of ['/signin#x', '/signin/reset#x', '/./signin#x'])
+      expect(returnPathFrom(params({ returnTo })), returnTo).toBe('/')
   })
 })
 
