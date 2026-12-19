@@ -509,7 +509,10 @@ test.describe('every money scenario', () => {
       )
       await expect(
         root.getByRole('link', { name: 'Add testnet money' })
-      ).toHaveAttribute('href', '/dashboard/tab')
+      ).toHaveAttribute('href', '/pocket')
+      await expect(root.locator('a[href^="/dashboard"]'), scenario).toHaveCount(
+        0
+      )
       // No line speaks of practice money; the testnet line says once that
       // tips have no cash value.
       const text = await root.innerText()
@@ -888,15 +891,18 @@ test.describe('receipts and money sheets', () => {
     await press(row.getByRole('button', { name: /waiting for balance/ }))
     const receipt = page.getByRole('dialog', { name: 'Receipt' })
     await expect(receipt).toContainText('Add money and it goes through.')
-    await expect(
-      receipt.getByRole('link', { name: 'Add testnet money' })
-    ).toHaveAttribute('href', '/dashboard/tab')
+    const add = receipt.getByRole('link', { name: 'Add testnet money' })
+    await expect(add).toHaveAttribute('href', '/pocket')
     // The receipt says the testnet line itself, once.
     await expect(
       receipt.getByText(
         'Quilltip runs on Stellar testnet. Tips have no cash value.'
       )
     ).toHaveCount(1)
+    // A press opens Add money over the receipt, on the same page.
+    await press(add)
+    await expect(page.getByRole('dialog', { name: 'Add money' })).toBeVisible()
+    expect(new URL(page.url()).pathname).toBe('/pocket')
   })
 
   test('a passkey account: its receipt for a tip waiting for balance offers no wallet', async ({
@@ -2266,7 +2272,7 @@ test.describe('review cases', () => {
     ).toHaveText('0.0000003 XLM')
   })
 
-  test('before the money layer is connected, it says so and links to what works', async ({
+  test('before the money layer is connected, it says so and links nowhere else', async ({
     page,
   }) => {
     await page.goto('/pocket?unwired')
@@ -2279,12 +2285,10 @@ test.describe('review cases', () => {
     await expect(
       root.getByRole('heading', { name: 'Your earnings' })
     ).toHaveCount(0)
-    await expect(
-      root.getByRole('link', { name: 'your balance' })
-    ).toHaveAttribute('href', '/dashboard/tab')
-    await expect(
-      root.getByRole('link', { name: 'your earnings' })
-    ).toHaveAttribute('href', '/dashboard/stats')
+    await expect(root).toContainText(
+      'This build does not show them yet. They are safe.'
+    )
+    await expect(root.locator('a[href^="/dashboard"]')).toHaveCount(0)
   })
 })
 

@@ -3,14 +3,14 @@
 import type { ReactNode } from 'react'
 import { AppLink } from '@/system/components/AppLink'
 import { sheetStack } from '@/shell/sheetStack'
-import { declaredSheet } from '@/shell/sheets'
 import { warmSheet } from '@/shell/sheets/preload'
-import { ADD_MONEY_PAGE, ADD_MONEY_SHEET } from '../sheetIds'
+import { ADD_MONEY_SHEET } from '../sheetIds'
 
 /**
- * "Add testnet money" as a real link to the page that adds money, so it
- * works with no script; once the Add money sheet is known, a press opens
- * the sheet over what the reader is doing instead.
+ * "Add testnet money": a press opens the Add money sheet over what the
+ * reader is doing (the shell declares it, so it opens before the balance's
+ * code has loaded). With no script the balance page is the destination, so
+ * the link's own address is `/pocket`.
  */
 export function AddMoneyLink({
   children,
@@ -22,13 +22,12 @@ export function AddMoneyLink({
 }) {
   return (
     <AppLink
-      href={ADD_MONEY_PAGE}
+      href="/pocket"
       className="qt-button"
       data-variant={variant}
       data-size="m"
       {...warmSheet(ADD_MONEY_SHEET)}
       onClick={(event) => {
-        if (!declaredSheet(ADD_MONEY_SHEET)) return
         event.preventDefault()
         sheetStack.open(ADD_MONEY_SHEET)
       }}
