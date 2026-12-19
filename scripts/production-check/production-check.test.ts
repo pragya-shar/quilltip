@@ -10,6 +10,7 @@ import {
   parseMainHead,
   readHealth,
 } from './health'
+import { OFFER_QUERY_URL, OFFER_REQUEST, offerResult } from './offer'
 import {
   CONTRACT_RECORD,
   instanceWasmHash,
@@ -63,6 +64,20 @@ describe('healthProblems', () => {
     expect(healthProblems(503, healthy, head, after(0))).toHaveLength(1)
     for (const body of [null, 'ok', []])
       expect(healthProblems(200, body, head, after(0))).toHaveLength(1)
+  })
+
+  it('refuses tabReady false, and lets an unknown tabReady pass', () => {
+    const off = healthProblems(
+      200,
+      { ...healthy, tabReady: false },
+      head,
+      after(0)
+    )
+    expect(off).toEqual(['tabReady is false: tab tips cannot be offered'])
+    for (const tabReady of [true, null, undefined])
+      expect(
+        healthProblems(200, { ...healthy, tabReady }, head, after(0))
+      ).toEqual([])
   })
 
   it('reports a missing commit', () => {
@@ -177,5 +192,58 @@ describe('ttlProblem', () => {
     expect(ttlProblem(entry(-1))).toContain('expired at ledger 999999')
     expect(ttlProblem(entry(undefined))).toContain('no live entry')
     expect(ttlProblem(entry(Number.NaN))).not.toBeNull()
+  })
+})
+
+describe('offerResult', () => {
+  it('reads the public offer query on the site backend', () => {
+    expect(OFFER_QUERY_URL).toBe(
+      'https://tacit-salmon-216.convex.cloud/api/query'
+    )
+    expect(OFFER_REQUEST).toEqual({
+      path: 'practiceOffer:offer',
+      args: {},
+      format: 'json',
+    })
+  })
+
+  it('accepts a grant with its gift', () => {
+    expect(
+      offerResult({
+        status: 'success',
+        value: { mode: 'grant', giftCents: 500 },
+      })
+    ).toEqual({ ok: 'practice offer: grant, gift 500 cents' })
+  })
+
+  it('reports none as no practice money for newcomers', () => {
+    const result = offerResult({
+      status: 'success',
+      value: { mode: 'none', giftCents: null },
+    })
+    expect(result).toEqual({
+      problem: expect.stringContaining('practice offer answers none'),
+    })
+  })
+
+  it('reports any other answer in one short line', () => {
+    for (const body of [
+      null,
+      'grant',
+      { status: 'error', errorMessage: 'x'.repeat(500) },
+      { status: 'success', value: { mode: 'grant', giftCents: 0 } },
+      { status: 'success', value: { mode: 'grant' } },
+      { status: 'success', value: { mode: 'maybe' } },
+      { status: 'success' },
+    ]) {
+      const result = offerResult(body)
+      expect('problem' in result, JSON.stringify(body)).toBe(true)
+      if ('problem' in result) {
+        expect(result.problem).toMatch(/^practice offer answered /)
+        expect(result.problem.length).toBeLessThanOrEqual(
+          'practice offer answered '.length + 80
+        )
+      }
+    }
   })
 })

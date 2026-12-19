@@ -222,7 +222,9 @@ first grant would pass the checks that do not depend on the reader:
   total budget and one reader's daily cap;
 - signed in, the reader has not had a first grant (one that did not fail).
 
-Otherwise it answers `{ mode: 'none', giftCents: null }`. Of the Tab's
+Otherwise it answers `{ mode: 'none', giftCents: null }`. The
+[hourly production check](../DEPLOYMENT.md#hourly-production-check) fails
+while the site's offer answers `none`. Of the Tab's
 readiness, the offer and the first grant read only `settlement_off`, from
 the setting on every call. The Tab's other readiness causes (its cached
 state, the settler, the acceptor) are checked by the tip itself.
