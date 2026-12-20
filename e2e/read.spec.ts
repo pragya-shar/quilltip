@@ -4380,6 +4380,10 @@ test('a failed kept-lines read keeps the article and tipping', async ({
 // A paused backend (#663): a live read it refuses is asked again on its own,
 // so the page comes back after the resume with no reload.
 
+/** How long a read drawn anew waits for its answer in the fixture
+ * (`backend=paused`), with a margin. */
+const LATE_ANSWER_MS = 500
+
 /** Marks this document, so a reload would show as a new one. */
 const markDocument = (page: Page) =>
   page.evaluate(() => {
@@ -4403,10 +4407,41 @@ test('a paused backend closes tipping, and tipping opens again after the resume 
   await expect(dock).toContainText('Tipping is not available now.')
   await expect(dock.getByRole('button', { name: /^Tip/ })).toHaveCount(0)
   await expect(page.locator('#read-body')).toContainText(LINES.opening)
+  // From now on, note whether tipping ever shows as open while paused: the
+  // read asked again first has no answer, and that must not open it.
+  await page.evaluate(() => {
+    const w = window as unknown as { __opened?: boolean }
+    w.__opened = false
+    const dock = document.querySelector('.qt-read__dock')!
+    const look = () => {
+      if (!dock.textContent?.includes('Tipping is not available now.'))
+        w.__opened = true
+    }
+    new MutationObserver(look).observe(dock, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    })
+  })
+  const asks = () =>
+    page.evaluate(() =>
+      (
+        window as unknown as { backend: { asks: (name: string) => number } }
+      ).backend.asks('articles:getArticleVersion')
+    )
+  // The first ask again (after 5 s) is refused too.
+  await expect.poll(asks, { timeout: 10_000 }).toBeGreaterThanOrEqual(2)
+  await page.waitForTimeout(200)
+  await expect(dock).toContainText('Tipping is not available now.')
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __opened?: boolean }).__opened
+    )
+  ).toBe(false)
   await resumeBackend(page)
-  // The read is asked again after its first rest (5 s).
+  // The next ask (10 s after the last) answers: tipping opens.
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1', {
-    timeout: 10_000,
+    timeout: 15_000,
   })
   await expect(dock).not.toContainText('Tipping is not available now.')
   expect(await sameDocument(page)).toBe(true)
@@ -4432,7 +4467,9 @@ test('a paused backend on the app error screen: the outage words, then the page 
   await expect(notice).toContainText(heading)
   await expect(title).toHaveCount(0)
   await resumeBackend(page)
-  await expect(title).toBeVisible({ timeout: 10_000 })
+  // The next try comes 10 s after the last (the rest doubles).
+  await expect(title).toBeVisible({ timeout: 15_000 })
+  await page.waitForTimeout(LATE_ANSWER_MS)
   await expect(page.locator('#read-body')).toContainText(LINES.opening)
   await expect(page.getByText(heading)).toHaveCount(0)
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
