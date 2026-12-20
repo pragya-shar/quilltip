@@ -10,8 +10,15 @@ export const RETRY_MAX_MS = 60_000
  * After them, each ask also waits for a sign of the reader. */
 export const RETRY_UNSEEN = 12
 
-/** A reader is at the page: it came into view, moved, or took a press. */
-const SIGNS = ['visibilitychange', 'scroll', 'pointerdown', 'keydown'] as const
+/** A reader is at the page: it came into view, took focus, moved, or took a
+ * press. */
+const SIGNS = [
+  'visibilitychange',
+  'focus',
+  'scroll',
+  'pointerdown',
+  'keydown',
+] as const
 const QUIET = { capture: true, passive: true }
 
 type LiveBoundaryProps = {
@@ -52,6 +59,8 @@ export class LiveBoundary extends Component<
   declare private timer?: ReturnType<typeof setTimeout>
   /** The rest is over, and the ask waits for a sign of the reader. */
   declare private waiting?: boolean
+  /** It left the page while failed, with an ask still owed. */
+  declare private left?: boolean
 
   static getDerivedStateFromError() {
     return { failed: true }
@@ -67,12 +76,20 @@ export class LiveBoundary extends Component<
     this.timer = setTimeout(this.rested, this.rest)
   }
 
+  override componentDidMount() {
+    // Shown again after React hid it while failed: its rest ended with the
+    // hiding, so the ask is due now.
+    if (this.left) this.rested()
+    this.left = false
+  }
+
   override componentDidUpdate(before: LiveBoundaryProps) {
     if (this.props.answered && !before.answered)
       this.rest = this.failures = undefined
   }
 
   override componentWillUnmount() {
+    this.left = this.state.failed && this.props.retry
     clearTimeout(this.timer)
     this.wait(false)
   }

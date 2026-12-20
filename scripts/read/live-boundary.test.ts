@@ -150,7 +150,9 @@ it('a boundary that leaves the page asks nothing more', () => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   refused.now = true
   const { root } = renderRead(true)
+  expect(vi.getTimerCount()).toBe(1)
   act(() => root.unmount())
+  expect(vi.getTimerCount()).toBe(0)
   refused.draws = 0
   refused.now = false
   act(() => vi.advanceTimersByTime(RETRY_MAX_MS))
@@ -251,13 +253,57 @@ it('a boundary that leaves the page while it waits for the reader asks nothing m
   vi.useFakeTimers()
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const listen = vi.spyOn(window, 'addEventListener')
+  const unlisten = vi.spyOn(window, 'removeEventListener')
   refused.now = true
   const { root } = renderRead(true)
   act(() => vi.advanceTimersByTime(RETRY_MS))
+  const signs = listen.mock.calls.map(([type]) => type)
+  expect(signs).toContain('scroll')
   act(() => root.unmount())
+  // Every listener it added is taken off again, the same way.
+  expect(unlisten.mock.calls).toEqual(listen.mock.calls)
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
   refused.draws = 0
   refused.now = false
   sign('visibilitychange')
   expect(refused.draws).toBe(0)
+})
+
+it('a failed boundary that React hides and shows again asks at once', () => {
+  vi.useFakeTimers()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  refused.now = true
+  const onError = vi.fn()
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  let boundary: LiveBoundary | null = null
+  act(() =>
+    root.render(
+      createElement(
+        LiveBoundary,
+        { retry: true, onError, ref: (it) => void (boundary = it) },
+        createElement(Read)
+      )
+    )
+  )
+  // The first failure rests as usual: being put on the page asks nothing.
+  expect(onError).toHaveBeenCalledTimes(1)
+  // Hidden and shown, as React does with the same instance: the lifecycle
+  // runs again and the state is kept.
+  const hiddenAndShown = boundary as unknown as {
+    componentWillUnmount: () => void
+    componentDidMount: () => void
+  }
+  act(() => hiddenAndShown.componentWillUnmount())
+  expect(vi.getTimerCount()).toBe(0)
+  refused.now = false
+  act(() => hiddenAndShown.componentDidMount())
+  expect(host.innerHTML).toBe('<span>answered</span>')
+  // Shown again with nothing owed: nothing is asked.
+  refused.draws = 0
+  act(() => hiddenAndShown.componentWillUnmount())
+  act(() => hiddenAndShown.componentDidMount())
+  expect(refused.draws).toBe(0)
+  act(() => root.unmount())
 })
