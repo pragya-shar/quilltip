@@ -55,14 +55,6 @@ export type BalanceTipDeps = {
    * throw) when it could not be saved: then nothing is signed.
    */
   noteSignBase?(base: SignBase): boolean
-  /**
-   * After the server refused this request's voucher as expired
-   * (`TAB_PREPARE_EXPIRED`): whether the press may prepare once more under
-   * a new id. True once, only for a first tip's request from its gift ask
-   * (`firstPrepares`). An expired prepare is never accepted, so the new
-   * voucher, for the same tip, is still the press's only one that can be.
-   */
-  renewsExpired?(requestId: string): boolean
   sleep?(ms: number): Promise<void>
 }
 
@@ -166,14 +158,9 @@ export async function sendBalanceTip(
           first = false
           return current
         }
-        // A fresh prepare after a voucher left would sign a second one for
-        // the same press: never, except once for a refusal as expired that
-        // `renewsExpired` allows.
-        const expired =
-          (lastRefusal as { code: string } | null)?.code ===
-          'TAB_PREPARE_EXPIRED'
-        if (left && !(expired && deps.renewsExpired?.(current) === true))
-          throw NO_NEW_VOUCHER
+        // A confirmed expiry ends this authorization. A replacement
+        // voucher needs another press, including for a first tip.
+        if (left) throw NO_NEW_VOUCHER
         const next = deps.newRequestId()
         deps.renameRequest(current, next)
         current = next

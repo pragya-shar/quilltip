@@ -140,6 +140,10 @@ function provesNone(
 ): boolean {
   if (!answer) return false
   if (answer.state === 'closed') return true
+  // The signed voucher itself proves that this prepare existed. A missing
+  // row is conflicting evidence, even after a local clock jump.
+  if (entry.submit && answer.requestId === PREPARE_KEY + entry.submit.prepareId)
+    return false
   // Nothing prepared under the id, once the server's window and its margin
   // have passed: no voucher under that id can be accepted. A signed tip's
   // voucher names its own prepared row, and that row is always asked about
