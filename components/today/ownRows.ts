@@ -1,11 +1,11 @@
 /**
  * The signed-in person's row, under "Your place". Today keeps space for one,
  * so a returning person never has more than two rows over the opening. The
- * one notice a writer gets leads: tips they have not seen. Then an article by
- * a writer they follow, which is nowhere else, then their draft, which Write
- * always shows.
+ * one notice a writer gets leads: tips they have not seen. Then a writer's
+ * thanks the reader has not seen, then an article by a writer they follow,
+ * which is nowhere else, then their draft, which Write always shows.
  */
-export const OWN_ORDER = ['tips', 'latest', 'draft'] as const
+export const OWN_ORDER = ['tips', 'thanks', 'latest', 'draft'] as const
 export type OwnKind = (typeof OWN_ORDER)[number]
 
 /** How long the row waits for an answer that would come before the ones
@@ -41,7 +41,8 @@ export type Kept<T> = { account: string; row: T }
 /**
  * The tips row stays for the whole visit once it showed, also after Balance
  * showed the tips: taking it away would move the page the person is on. It
- * is gone at the next load of Today. Only for the person it was for.
+ * is gone at the next load of Today. Only for the person it was for. The
+ * thanks row stays the same way after its press.
  */
 export function keptForVisit<T>(
   live: T | null | undefined,

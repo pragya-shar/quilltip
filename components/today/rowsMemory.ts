@@ -36,6 +36,8 @@ export type RowsMemory = {
   latest: string | null
   /** Tips the writer had not seen; cleared when Balance shows them. */
   tips: boolean
+  /** A thanks the reader had not seen; cleared when they press its row. */
+  thanks: boolean
   /** When the person last followed a writer in this browser. */
   followed: number | null
 }
@@ -51,6 +53,7 @@ const NONE: RowsMemory = {
   draft: false,
   latest: null,
   tips: false,
+  thanks: false,
   followed: null,
 }
 
@@ -61,6 +64,7 @@ export function readRowsMemory(storage: Storage): RowsMemory {
       draft?: unknown
       latest?: unknown
       tips?: unknown
+      thanks?: unknown
       followed?: unknown
     } | null
     if (!value || typeof value !== 'object') return NONE
@@ -68,6 +72,7 @@ export function readRowsMemory(storage: Storage): RowsMemory {
       account: typeof value.account === 'string' ? value.account : null,
       draft: value.draft === true,
       tips: value.tips === true,
+      thanks: value.thanks === true,
       latest:
         typeof value.latest === 'string' && value.latest ? value.latest : null,
       followed: typeof value.followed === 'number' ? value.followed : null,
@@ -91,6 +96,7 @@ export function writeRowsMemory(storage: Storage, memory: RowsMemory) {
       !memory.draft &&
       !memory.latest &&
       !memory.tips &&
+      !memory.thanks &&
       memory.followed === null
     )
       storage.removeItem(ROWS_MEMORY_KEY)
@@ -139,12 +145,13 @@ export function reservation(
   cookies: string,
   now = Date.now()
 ): Reserved {
-  const { draft, latest, tips, followed } = readRowsMemory(storage)
+  const { draft, latest, tips, thanks, followed } = readRowsMemory(storage)
   return {
     place: hasPlace,
     own:
       sessionHeld &&
       (tips ||
+        thanks ||
         draft ||
         justFollowed(followed, now) ||
         (!!latest && !skipListHere(cookies).includes(latest))),
@@ -174,6 +181,6 @@ export function reserveScript(readingKey: string): string {
     `if(p&&p.length)for(i=0,n=0;i<p.length&&n<20;i++){var e=p[i];if(!(e&&typeof e==='object'&&typeof e.articleId==='string'&&e.articleId&&o(e.href)&&typeof e.title==='string'&&typeof e.percent==='number'&&isFinite(e.percent)&&typeof e.updatedAt==='number'&&isFinite(e.updatedAt)))continue;n++;if(e.finished!==true&&e.percent>0&&e.title.replace(/\\s/g,'')){h=true;break}}` +
     `if(h)r.setAttribute(${j(RESERVE_ATTR.place)},'');` +
     `var m=JSON.parse(s.getItem(${j(ROWS_MEMORY_KEY)})||'null')||{},l=m.latest;` +
-    `if(r.getAttribute(${j(SESSION_ATTR)})==='held'&&(m.tips===true||m.draft===true||(typeof m.followed==='number'&&Date.now()-m.followed<${FOLLOWED_MS})||(typeof l==='string'&&l&&!k(l))))r.setAttribute(${j(RESERVE_ATTR.own)},'')}catch(e){}`
+    `if(r.getAttribute(${j(SESSION_ATTR)})==='held'&&(m.tips===true||m.thanks===true||m.draft===true||(typeof m.followed==='number'&&Date.now()-m.followed<${FOLLOWED_MS})||(typeof l==='string'&&l&&!k(l))))r.setAttribute(${j(RESERVE_ATTR.own)},'')}catch(e){}`
   )
 }

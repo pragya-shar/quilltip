@@ -6,6 +6,7 @@
  * - `forReceipts`: whether receipts were thanked, answered per receipt only
  *   to its writer or to the reader who owns it.
  * - `pending`: for the signed-in writer, the newest tips not yet thanked.
+ * - `received`: for the signed-in reader, the newest thanks for their tips.
  *
  * Both sides stay anonymous: the writer still sees "A reader", and no read
  * here returns a reader's id, handle, name or a tip amount. Nothing here
@@ -29,6 +30,8 @@ import {
 export const THANKS_READ_LIMIT = 50
 /** `pending` looks at the writer's newest this many receipts. */
 export const PENDING_SCAN = 20
+/** `received` looks at the reader's newest this many thanks. */
+export const RECEIVED_SCAN = 10
 
 function refuse(code: string, message: string): never {
   throw new ConvexError({ code, message })
@@ -179,6 +182,67 @@ export const pending = query({
     return {
       count,
       newestAt: newest.acceptedAt,
+      article: {
+        title: article?.title.trim() || 'Article',
+        href: publishedArticleHref(article, writer),
+      },
+    }
+  },
+})
+
+/**
+ * The reader's notice: among the newest RECEIVED_SCAN thanks for their tips,
+ * those whose receipt is of the current epoch and whose tip counts now, by
+ * the rule `forReceipts` and `pending` use. Returns how many, when the
+ * newest of them was said, its writer's public name and its article; null
+ * when there are none or the caller is signed out. When the reader last
+ * looked is kept on their device, not here. No amount and no receipt id.
+ */
+export const received = query({
+  args: {},
+  returns: v.union(
+    v.null(),
+    v.object({
+      count: v.number(),
+      newestAt: v.number(),
+      /** The writer's public name (their name, else their username). The
+       * web shows its first word. */
+      writerName: v.string(),
+      article: v.object({
+        title: v.string(),
+        /** The article's public link; null while it is not published. */
+        href: v.union(v.string(), v.null()),
+      }),
+    })
+  ),
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx)
+    if (!userId) return null
+    const epoch = currentChainEpoch()
+    const thanks = await ctx.db
+      .query('tipThanks')
+      .withIndex('by_reader_created', (q) => q.eq('readerUserId', userId))
+      .order('desc')
+      .take(RECEIVED_SCAN)
+    let count = 0
+    let newest: {
+      thanks: Doc<'tipThanks'>
+      receipt: Doc<'tabReceipts'>
+    } | null = null
+    for (const row of thanks) {
+      const receipt = await ctx.db.get(row.receiptId)
+      if (!receipt || receipt.chainEpoch !== epoch) continue
+      if (!(await receiptCounted(ctx, receipt))) continue
+      count += 1
+      newest ??= { thanks: row, receipt }
+    }
+    if (!newest) return null
+    const article = await ctx.db.get(newest.receipt.articleId)
+    const writer = await ctx.db.get(newest.receipt.authorId)
+    return {
+      count,
+      newestAt: newest.thanks.createdAt,
+      writerName: writer ? writerDisplayName(writer) : '',
       article: {
         title: article?.title.trim() || 'Article',
         href: publishedArticleHref(article, writer),

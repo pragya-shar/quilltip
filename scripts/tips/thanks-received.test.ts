@@ -1,0 +1,151 @@
+/// <reference types="vite/client" />
+/**
+ * The reader's notice of a writer's thanks (`thanks.received`): only the
+ * reader's own thanks, for tips of the current epoch that count now, newest
+ * first; no amount, no receipt id and no reader id in the answer.
+ */
+import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { api } from '../../convex/_generated/api'
+import type { Id } from '../../convex/_generated/dataModel'
+import { RECEIVED_SCAN } from '../../convex/thanks'
+import {
+  EPOCH,
+  as,
+  loopWorld,
+  setStatus,
+  tip,
+  type LoopWorld,
+} from './loop-kit'
+
+beforeEach(() => {
+  vi.stubEnv('CHAIN_EPOCH', EPOCH)
+  return () => vi.unstubAllEnvs()
+})
+
+const received = (w: LoopWorld, who: Id<'users'>) =>
+  as(w.t, who).query(api.thanks.received, {})
+
+/** The writer thanks the tip, said at `at`. */
+async function thank(
+  w: LoopWorld,
+  receiptId: Id<'tabReceipts'>,
+  at: number,
+  writer: Id<'users'> = w.writer
+) {
+  await as(w.t, writer).mutation(api.thanks.say, { receiptId })
+  await w.t.run(async (ctx) => {
+    const row = await ctx.db
+      .query('tipThanks')
+      .withIndex('by_receipt', (q) => q.eq('receiptId', receiptId))
+      .first()
+    await ctx.db.patch(row!._id, { createdAt: at })
+  })
+}
+
+describe('received: the reader’s notice', () => {
+  test('signed out, and with no thanks, it is null', async () => {
+    const w = await loopWorld(1)
+    expect(await w.t.query(api.thanks.received, {})).toBeNull()
+    await tip(w, { reader: 0 })
+    expect(await received(w, w.readers[0]!)).toBeNull()
+  })
+
+  test('one thanks names the writer and the article, and nothing more', async () => {
+    const w = await loopWorld(1)
+    const a = await tip(w, { reader: 0 })
+    await thank(w, a.receiptId, 5_000)
+    const answer = await received(w, w.readers[0]!)
+    expect(answer).toEqual({
+      count: 1,
+      newestAt: 5_000,
+      writerName: 'Tomás Reyes',
+      article: { title: 'Title first', href: '/tomas/first' },
+    })
+    const text = JSON.stringify(answer)
+    for (const mark of [a.receiptId, a.rowId, w.readers[0]!, '25', '2500000'])
+      expect(text).not.toContain(mark)
+  })
+
+  test('a thanks whose tip no longer counts is left out', async () => {
+    const w = await loopWorld(1)
+    const a = await tip(w, { reader: 0 })
+    await thank(w, a.receiptId, 5_000)
+    await setStatus(w, a.receiptId, 'REJECTED')
+    expect(await received(w, w.readers[0]!)).toBeNull()
+    await setStatus(w, a.receiptId, 'ACCEPTED')
+    expect(await received(w, w.readers[0]!)).toMatchObject({ count: 1 })
+  })
+
+  test('a thanks of an earlier epoch is left out', async () => {
+    const w = await loopWorld(1)
+    const old = await tip(w, { reader: 0, epoch: 'earlier' })
+    // `say` refuses an earlier epoch: the row is one kept from that time.
+    await w.t.run((ctx) =>
+      ctx.db.insert('tipThanks', {
+        receiptId: old.receiptId,
+        authorId: w.writer,
+        readerUserId: w.readers[0]!,
+        createdAt: 9_000,
+      })
+    )
+    expect(await received(w, w.readers[0]!)).toBeNull()
+  })
+
+  test('another reader’s thanks never shows', async () => {
+    const w = await loopWorld(2)
+    const a = await tip(w, { reader: 0 })
+    await thank(w, a.receiptId, 5_000)
+    expect(await received(w, w.readers[1]!)).toBeNull()
+    expect(await received(w, w.writer)).toBeNull()
+  })
+
+  test('the newest thanks that counts wins, and all that count are counted', async () => {
+    const w = await loopWorld(1)
+    const first = await tip(w, { reader: 0 })
+    const second = await tip(w, {
+      reader: 0,
+      articleId: w.otherArticle,
+      authorId: w.otherWriter,
+    })
+    const third = await tip(w, { reader: 0, articleId: w.articles[1]! })
+    await thank(w, first.receiptId, 5_000)
+    await thank(w, second.receiptId, 7_000, w.otherWriter)
+    await thank(w, third.receiptId, 9_000)
+    expect(await received(w, w.readers[0]!)).toEqual({
+      count: 3,
+      newestAt: 9_000,
+      writerName: 'Tomás Reyes',
+      article: { title: 'Title second', href: '/tomas/second' },
+    })
+    // The newest no longer counts: the next one leads, by its own writer.
+    await setStatus(w, third.receiptId, 'REJECTED')
+    expect(await received(w, w.readers[0]!)).toEqual({
+      count: 2,
+      newestAt: 7_000,
+      writerName: 'Mara Ito',
+      article: { title: 'Title elsewhere', href: '/mara/elsewhere' },
+    })
+  })
+
+  test('an article that is not published gives no link', async () => {
+    const w = await loopWorld(1)
+    const a = await tip(w, { reader: 0 })
+    await thank(w, a.receiptId, 5_000)
+    await w.t.run((ctx) => ctx.db.patch(w.articles[0]!, { published: false }))
+    expect(await received(w, w.readers[0]!)).toMatchObject({
+      article: { title: 'Title first', href: null },
+    })
+  })
+
+  test(`reads only the newest ${RECEIVED_SCAN} thanks`, async () => {
+    const w = await loopWorld(1)
+    for (let i = 0; i <= RECEIVED_SCAN; i++) {
+      const a = await tip(w, { reader: 0 })
+      await thank(w, a.receiptId, 5_000 + i)
+    }
+    expect(await received(w, w.readers[0]!)).toMatchObject({
+      count: RECEIVED_SCAN,
+      newestAt: 5_000 + RECEIVED_SCAN,
+    })
+  })
+})

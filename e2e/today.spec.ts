@@ -31,7 +31,12 @@ type Seed = {
   token?: boolean
   places?: object[]
   /** What the last visit of the fixture's person left. */
-  memory?: { draft?: boolean; latest?: string; tips?: boolean }
+  memory?: {
+    draft?: boolean
+    latest?: string
+    tips?: boolean
+    thanks?: boolean
+  }
   /** Articles this browser opened (the article view's cookie). */
   opened?: string
   /** The newest tip this writer saw in Balance here. */
@@ -1334,6 +1339,191 @@ test.describe('tips the writer has not seen', () => {
         await page.evaluate(() => document.documentElement.scrollWidth)
       ).toBeLessThanOrEqual(width)
       await still(page)
+    })
+})
+
+test.describe('a writer’s thanks for the reader’s tip', () => {
+  const memory = { thanks: true }
+  /** When the fixture's writer said thanks (state.ts, THANKS_AT). */
+  const THANKS_AT = Date.UTC(2026, 10, 28, 6)
+  const NAME = 'Tomás thanked you for your tip on “A field of rye”. Read more'
+  const ARTICLE = '/tomas_rivera/a-field-of-rye'
+  const thanks = (page: Page) =>
+    page.getByRole('main').getByRole('link', { name: /thanked you for/ })
+  const seenThanks = (page: Page) =>
+    page.evaluate(() =>
+      JSON.parse(localStorage.getItem('quilltip:thanks-seen:v1') ?? 'null')
+    )
+  const asked = (page: Page) =>
+    page.evaluate(
+      () => (window as unknown as { todayAsked: string[] }).todayAsked
+    )
+
+  // An hour after the thanks: a thanks over 30 days old never shows.
+  test.beforeEach(({ page }) => page.clock.setFixedTime(THANKS_AT + 3600_000))
+
+  test('one row above the opening: who thanked the reader, the article, Read more', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, places: [PLACE], memory })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&thanks=one&delay=500')
+    await hydrated(page)
+    const row = thanks(page)
+    await expect(row).toBeVisible()
+    await expect(row).toHaveAccessibleName(NAME)
+    await expect(row).toHaveAttribute('href', ARTICLE)
+    for (const text of ['Tomás thanked you', 'A field of rye', 'Read more'])
+      await expect(row.getByText(text, { exact: true })).toBeVisible()
+    await expect(row.locator('bdi')).toHaveText('Tomás')
+    await expect(row).not.toContainText(/\d/)
+    expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await expect(page.locator('.qt-today__row')).toHaveCount(2)
+    await still(page)
+  })
+
+  test('a press opens the article and marks the thanks seen; the next load has no row', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&thanks=one')
+    await hydrated(page)
+    expect(await seenThanks(page)).toBeNull()
+    await thanks(page).click()
+    await expect(page).toHaveURL(new RegExp(`${ARTICLE}$`))
+    expect(await seenThanks(page)).toEqual({ reader1: THANKS_AT })
+
+    await page.goto('/?auth=signed-in&thanks=one')
+    await ownSpaceFree(page)
+    await hydrated(page)
+    await page.waitForTimeout(600)
+    await expect(thanks(page)).toHaveCount(0)
+    await still(page)
+  })
+
+  test('while the page stays after a press, the row stays for the visit', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-in&thanks=one')
+    await hydrated(page)
+    // As a press that opens the article elsewhere: this page stays.
+    await page.evaluate(() =>
+      document.addEventListener('click', (event) => event.preventDefault(), {
+        capture: true,
+      })
+    )
+    await thanks(page).click()
+    await expect.poll(() => seenThanks(page)).toEqual({ reader1: THANKS_AT })
+    await page.waitForTimeout(300)
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await page.reload()
+    await ownSpaceFree(page)
+    await hydrated(page)
+    await page.waitForTimeout(600)
+    await expect(thanks(page)).toHaveCount(0)
+  })
+
+  test('a thanks the last visit did not know of waits for the next visit', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, places: [PLACE] })
+    await page.goto('/?auth=signed-in&thanks=one')
+    await hydrated(page)
+    await page.waitForTimeout(800)
+    await expect(thanks(page)).toHaveCount(0)
+    await page.reload()
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+  })
+
+  test('a writer with tips not seen still sees the tips row first', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory: { tips: true, thanks: true } })
+    await page.goto('/?auth=signed-in&tips=one&thanks=one&latest=some')
+    await hydrated(page)
+    await expect(tips(page)).toBeVisible()
+    await page.waitForTimeout(300)
+    await expect(thanks(page)).toHaveCount(0)
+    await expect(latest(page)).toHaveCount(0)
+  })
+
+  test('it comes before the latest article', async ({ page }) => {
+    await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-in&thanks=one&latest=some&draft=some')
+    await hydrated(page)
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await expect(latest(page)).toHaveCount(0)
+    await expect(draft(page)).toHaveCount(0)
+  })
+
+  for (const query of ['thanks=unpublished', 'thanks=error'])
+    test(`${query}: no row, and the page stands`, async ({ page }) => {
+      const errors: string[] = []
+      page.on('pageerror', (error) => errors.push(String(error)))
+      await seed(page, { token: true, memory })
+      await page.goto(`/?auth=signed-in&${query}&latest=some`)
+      await hydrated(page)
+      await expect(latest(page)).toBeVisible()
+      await expect(thanks(page)).toHaveCount(0)
+      expect(errors).toEqual([])
+    })
+
+  test('signed out there is no row and no request for it', async ({ page }) => {
+    await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-out&thanks=one&delay=200')
+    await hydrated(page)
+    await ownSpaceKept(page)
+    await page.waitForTimeout(400)
+    await expect(thanks(page)).toHaveCount(0)
+    expect(await asked(page)).not.toContain('thanks:received')
+    await sessionEnds(page)
+    await page.goto('/?thanks=one')
+    await hydrated(page)
+    await page.waitForTimeout(400)
+    await expect(thanks(page)).toHaveCount(0)
+    expect(await asked(page)).not.toContain('thanks:received')
+    // Signed in, the same page asks.
+    await page.goto('/?auth=signed-in&thanks=one')
+    await expect.poll(() => asked(page)).toContain('thanks:received')
+  })
+
+  for (const text of ['100%', '200%'] as const)
+    test(`a long name and a long title stay in the row at 360, ${text} text`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 360, height: 800 })
+      await seed(page, { token: true, places: [PLACE], memory })
+      if (text === '200%')
+        await page.addInitScript(() =>
+          document.addEventListener('DOMContentLoaded', () => {
+            const style = document.createElement('style')
+            style.textContent = 'html { font-size: 200% !important; }'
+            document.head.append(style)
+          })
+        )
+      await page.goto('/?auth=signed-in&thanks=long')
+      await hydrated(page)
+      const row = thanks(page)
+      await expect(row).toHaveAccessibleName(
+        /^Wilhelmina-Alexandra thanked you for your tip on “Notes from three winters/
+      )
+      const box = (await row.boundingBox())!
+      expect(box.height).toBeGreaterThanOrEqual(44)
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(360)
+      // Read more keeps its place; the words before it are cut.
+      const more = (await row.getByText('Read more').boundingBox())!
+      expect(more.x + more.width).toBeLessThanOrEqual(box.x + box.width)
+      for (const part of ['.qt-today__row-label', '.qt-today__row-title']) {
+        const words = (await row.locator(part).boundingBox())!
+        expect(words.x + words.width).toBeLessThanOrEqual(more.x)
+        expect(words.y + words.height).toBeLessThanOrEqual(box.y + box.height)
+      }
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth)
+      ).toBeLessThanOrEqual(360)
     })
 })
 
