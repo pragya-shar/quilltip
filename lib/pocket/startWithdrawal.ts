@@ -21,7 +21,8 @@ import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import type { Reading, StepFailure } from '@/lib/addMoney/services'
 import { withdrawRefusalWords } from './balanceWithdraw'
 
-/** Days the contract waits between the start and the unlock. */
+/** Days the contract waits between the start and the unlock: its
+ * WITHDRAW_DELAY (contracts/tab/src/storage.rs), 3 * DAY. A unit test reads it. */
 export const UNLOCK_DAYS = 3
 
 export type StartWithdrawalState =

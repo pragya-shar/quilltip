@@ -99,11 +99,12 @@ const BEFORE_SEND = new Set<Step['at']>([
 /**
  * A reader starts the withdrawal of their open balance (`Tab.withdraw_start`)
  * in one sheet: a review that says in plain words what starting does (the
- * balance unlocks in about 3 days, tipping pauses until then, adding money
- * cancels it, the wallet pays a small network fee), one wallet approval,
- * then Started once Stellar testnet confirms it and the balance read back
- * shows the withdrawal, with the day it unlocks from that read. The same
- * sheet withdraws the balance once it has unlocked (BalanceWithdrawFlow).
+ * balance unlocks in about 3 days, tipping pauses until the withdrawal
+ * ends, adding money cancels it, the wallet pays a small network fee), one
+ * wallet approval, then Started once Stellar testnet confirms it and the
+ * balance read back shows the withdrawal, with the day it unlocks from that
+ * read. The same sheet withdraws the balance once it has unlocked
+ * (BalanceWithdrawFlow).
  *
  * Offered only where the contract allows it: money of the reader's own
  * above any practice money, and no withdrawal under way. Every other state
@@ -286,6 +287,9 @@ export function StartWithdrawalFlow({
     setStep({ at: 'done' })
   }, [step, reading])
 
+  // Timed from the send, as the withdrawal's: past it, a confirmation whose
+  // read back stays behind gets its own slow line. Started still needs the
+  // read back.
   const slow = step.at === 'sending' && step.slow
   useEffect(() => {
     if (step.at !== 'sending' || slow) return
@@ -452,8 +456,8 @@ export function StartWithdrawalFlow({
     body = (
       <>
         <p className="qt-add__body">
-          No wallet is linked to your Quilltip account on {network}, so there is
-          nowhere to send your balance. It is safe.
+          No wallet is linked to your Quilltip account on {network}, so a
+          withdrawal cannot start here. Your balance stays as it is.
         </p>
         {closeButton()}
       </>
@@ -512,8 +516,9 @@ export function StartWithdrawalFlow({
           Once it unlocks, you withdraw it to your wallet from here.
         </p>
         <p className="qt-add__body">
-          Until then, tipping from your balance is paused, quick tips included.
-          Adding money before then cancels the withdrawal.
+          Until the withdrawal ends, tipping from your balance is paused, quick
+          tips included. It ends when you withdraw after the unlock, or when you
+          add money, which cancels it.
         </p>
         <Rows
           rows={[
@@ -636,7 +641,9 @@ export function StartWithdrawalFlow({
         <p className="qt-add__body qt-add__status" role="status">
           <Spinner />
           {step.polled === 'SUCCESS'
-            ? ' Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.'
+            ? step.slow
+              ? ' Stellar testnet confirmed it, and Quilltip has not read it back yet. You need not do anything, and you can close this: your balance shows the withdrawal in a few minutes.'
+              : ' Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.'
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your balance shows it, and if it did not, this says so and you can try again.'
               : ' Starting the withdrawal. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.'}
@@ -656,8 +663,8 @@ export function StartWithdrawalFlow({
           <p className="qt-add__body">{unlockWords.title}.</p>
         ) : null}
         <p className="qt-add__fine">
-          Tipping from your balance is paused until then. Once it unlocks,
-          withdraw it to your wallet from your balance. Adding money before then
+          Tipping from your balance stays paused until the withdrawal ends. Once
+          it unlocks, withdraw it to your wallet from your balance. Adding money
           cancels the withdrawal.
         </p>
         {closeButton('Done')}

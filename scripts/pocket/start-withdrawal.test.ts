@@ -8,6 +8,8 @@
  * it, nor it the withdrawal; and a read after the network's confirmation
  * never holds the step that waits on it.
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ALREADY_STARTED,
@@ -120,7 +122,21 @@ describe('when a start is offered', () => {
     ).toEqual({ kind: 'started' })
   })
 
-  it('waits the contract’s 3 days', () => {
+  it('waits the contract’s withdrawal delay, read from its source', () => {
+    // contracts/tab/src/storage.rs: WITHDRAW_DELAY = <n> * DAY, with DAY
+    // in contracts/shared/src/constants.rs. The review's days follow it.
+    const constant = (file: string, name: string) => {
+      const text = readFileSync(join(process.cwd(), file), 'utf8')
+      const match = text.match(new RegExp(`pub const ${name}: u32 = ([^;]+);`))
+      if (!match) throw new Error(`${name} not found in ${file}`)
+      return (match[1] ?? '').replace(/_/g, '').trim()
+    }
+    const day = Number(constant('contracts/shared/src/constants.rs', 'DAY'))
+    const delay = constant('contracts/tab/src/storage.rs', 'WITHDRAW_DELAY')
+    const days = delay.match(/^(\d+) \* DAY$/)
+    expect(day).toBeGreaterThan(0)
+    expect(days, `WITHDRAW_DELAY = ${delay}`).not.toBeNull()
+    expect(Number(days![1])).toBe(UNLOCK_DAYS)
     expect(UNLOCK_DAYS).toBe(3)
   })
 })

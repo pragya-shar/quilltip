@@ -1872,7 +1872,7 @@ test.describe('starting the withdrawal of an open balance', () => {
       'Starting a withdrawal locks your balance for about 3 days. Once it unlocks, you withdraw it to your wallet from here.'
     )
     await expect(sheet).toContainText(
-      'Until then, tipping from your balance is paused, quick tips included. Adding money before then cancels the withdrawal.'
+      'Until the withdrawal ends, tipping from your balance is paused, quick tips included. It ends when you withdraw after the unlock, or when you add money, which cancels it.'
     )
     const facts = sheet.locator('.qt-add__facts')
     await expect(facts).toContainText('Your money in it')
@@ -1903,7 +1903,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(day).toBeVisible()
     const said = (await day.textContent())!.replace(/\.$/, '')
     await expect(sheet).toContainText(
-      'Tipping from your balance is paused until then. Once it unlocks, withdraw it to your wallet from your balance. Adding money before then cancels the withdrawal.'
+      'Tipping from your balance stays paused until the withdrawal ends. Once it unlocks, withdraw it to your wallet from your balance. Adding money cancels the withdrawal.'
     )
     expect(await log(page)).toMatchObject({
       signed: ['withdraw_start'],
@@ -1977,6 +1977,16 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(root(page)).toBeVisible()
     await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
     await expect(spend(page)).not.toContainText(/withdraw/i)
+    // Opened anyway: a passkey account has no linked wallet, and a start
+    // sends nothing, so the words say only that it cannot start here.
+    await page.goto(at('&passkey&linked=no&open=balance-withdraw&open-start'))
+    const sheet = sheetOf(page)
+    await expect(sheet.locator('.qt-add__content')).toContainText(
+      'No wallet is linked to your Quilltip account on Stellar testnet, so a withdrawal cannot start here. Your balance stays as it is.'
+    )
+    await expect(sheet).not.toContainText('send')
+    await expect(startButton(sheet)).toHaveCount(0)
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
   })
 
   test('declining in the wallet starts nothing and returns to the review', async ({
@@ -2140,6 +2150,34 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(root(page).getByText('Comes back to you')).toHaveCount(0)
     await page.evaluate(() => window.__chain.release())
     await expect(status(sheet)).toContainText('Withdrawal started.')
+  })
+
+  test('a read back that stays behind says the reader need not do anything, and Started still waits for it', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toHaveText(
+      'Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.'
+    )
+    await page.clock.fastForward(21_000)
+    await expect(status(sheet)).toHaveText(
+      'Stellar testnet confirmed it, and Quilltip has not read it back yet. You need not do anything, and you can close this: your balance shows the withdrawal in a few minutes.'
+    )
+    await expect(sheet).not.toContainText('Withdrawal started.')
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('button', { name: 'Close' })
+    ).toBeVisible()
+    await page.evaluate(() => window.__chain.release())
+    await expect(status(sheet)).toContainText('Withdrawal started.')
+    expect(await log(page)).toMatchObject({
+      signed: ['withdraw_start'],
+      sent: ['withdraw_start'],
+    })
   })
 
   test('a start on its way is followed after the sheet is reopened, never signed twice', async ({
