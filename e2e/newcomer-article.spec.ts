@@ -48,7 +48,7 @@ test('the longest end sentence wraps in the bar: every word shown, nothing cut o
   await page.screenshot({ path: info.outputPath('end-note.png') })
 })
 
-test('an unconfirmed first tip clears the record and asks the reader to check their tips', async ({
+test('a late first tip stays blocked until confirmation arrives', async ({
   page,
 }, info) => {
   await page.clock.install()
@@ -67,22 +67,31 @@ test('an unconfirmed first tip clears the record and asks the reader to check th
       })
     )
   }, ARTICLE._id)
+  let accepted = false
   await page.route('**/fixture/api/query', (route) => {
     expect(route.request().postDataJSON().path).toBe('firstTips:state')
     return route.fulfill({
-      json: { status: 'success', value: { status: 'held', lifeMs: 0 } },
+      json: {
+        status: 'success',
+        value: { status: accepted ? 'accepted' : 'held', lifeMs: 0 },
+      },
     })
   })
   await page.goto(`${ARTICLE_PATH}?run=${info.testId}`)
   await expect(bar(page)).toContainText('Your first tip is still on its way.')
   await page.clock.fastForward(66_000)
+  await expect(bar(page)).toContainText(
+    'Still waiting for confirmation. No need to send again.'
+  )
+  expect(
+    await page.evaluate(() => localStorage.getItem('qt:first-tip:started'))
+  ).toContain('press')
+  accepted = true
+  await page.clock.fastForward(30_000)
   await expect(
     page
       .locator('.qt-toasts')
-      .getByText(
-        'We could not confirm your first tip. Check your tips before you send another.',
-        { exact: true }
-      )
+      .getByText('Your first tip was sent.', { exact: true })
   ).toBeVisible()
   expect(
     await page.evaluate(() => localStorage.getItem('qt:first-tip:started'))

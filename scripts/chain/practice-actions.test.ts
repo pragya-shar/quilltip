@@ -5306,7 +5306,7 @@ describe('a held first tip, from the gift’s own path', () => {
     firstPrepare.answer = null
   })
 
-  it('grantFirst: the press’s hold is accepted once the grant is sent and indexed, then prepared as that acceptance', async () => {
+  it('grantFirst: the press’s hold is accepted once the grant is sent and indexed, without another prepare', async () => {
     const s = await setup()
     await indexed(s.t)
     const articleId = await article(s.t)
@@ -5319,12 +5319,9 @@ describe('a held first tip, from the gift’s own path', () => {
       ready: true,
       keyId: 0,
       hold: 'accepted',
-      prepared: made,
     })
-    // After the send, before the prepare: the prepare then answers the
-    // acceptance under the same request id.
     expect(heldAccept.calls).toEqual([{ holdId, sent: 1, prepares: 0 }])
-    expect(firstPrepare.calls).toHaveLength(1)
+    expect(firstPrepare.calls).toHaveLength(0)
   })
 
   it('grantFirst: a signed hold still waiting is said so, and nothing is prepared for the press', async () => {
@@ -5341,7 +5338,7 @@ describe('a held first tip, from the gift’s own path', () => {
     expect(firstPrepare.calls).toHaveLength(0)
   })
 
-  it('grantFirst: a hold the page never signed blocks nothing: the press is prepared as today, and no acceptance is asked for', async () => {
+  it('grantFirst: an unsigned hold cannot race an ordinary prepare', async () => {
     const s = await setup()
     await indexed(s.t)
     const articleId = await article(s.t)
@@ -5350,13 +5347,13 @@ describe('a held first tip, from the gift’s own path', () => {
     firstPrepare.answer = made
     const g = await ask(s, { ...TIP, articleId })
     expect(g.code).toBe('ALLOWED')
-    expect(g.value).toMatchObject({ ready: true, prepared: made })
+    expect(g.value).toMatchObject({ ready: true })
     expect(g.value).not.toHaveProperty('hold')
     expect(heldAccept.calls).toEqual([])
-    expect(firstPrepare.calls).toHaveLength(1)
+    expect(firstPrepare.calls).toHaveLength(0)
   })
 
-  it('grantFirst: a hold the acceptance failed is said failed, and the press is prepared as any tip', async () => {
+  it('grantFirst: a failed acceptance does not issue another prepare', async () => {
     const s = await setup()
     await indexed(s.t)
     const articleId = await article(s.t)
@@ -5364,7 +5361,8 @@ describe('a held first tip, from the gift’s own path', () => {
     heldAccept.answer = { status: 'failed', failure: 'TAB_SELF_TIP' }
     firstPrepare.answer = made
     const g = await ask(s, { ...TIP, articleId })
-    expect(g.value).toMatchObject({ hold: 'failed', prepared: made })
+    expect(g.value).toMatchObject({ hold: 'failed' })
+    expect(firstPrepare.calls).toHaveLength(0)
   })
 
   it('grantFirst: a hold failed before is not asked again, and is said failed', async () => {
@@ -5375,7 +5373,8 @@ describe('a held first tip, from the gift’s own path', () => {
     firstPrepare.answer = made
     const g = await ask(s, { ...TIP, articleId })
     expect(heldAccept.calls).toEqual([])
-    expect(g.value).toMatchObject({ hold: 'failed', prepared: made })
+    expect(g.value).toMatchObject({ hold: 'failed' })
+    expect(firstPrepare.calls).toHaveLength(0)
   })
 
   it('grantFirst: an acceptance that throws is waiting, never the grant’s refusal', async () => {

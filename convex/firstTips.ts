@@ -26,10 +26,10 @@
  * (`practiceStore.fail`, `failHoldsOfGift`).
  *
  * Off unless `FIRST_TIP_HOLD_ENABLED=true` (`firstTipHoldsEnabled`). While
- * off, no hold is live anywhere: `hold` and `sign` refuse with
- * `FIRST_TIP_HOLD_OFF` and store nothing; the tip prepare ignores holds, so
- * every tip goes through today's path; `state` reads an unsigned or held
- * hold as failed (`HOLD_OFF`); `accept` and `check` fail such a hold with
+ * off, `hold` and `sign` refuse with
+ * `FIRST_TIP_HOLD_OFF` and store nothing; a successful ordinary prepare closes
+ * a live hold first. A read never predicts a failure from a switch.
+ * `accept` and `check` fail such a hold with
  * `HOLD_OFF` and prepare nothing.
  *
  * A hold is for the account's first tip only (`notFirstTip`).
@@ -69,6 +69,7 @@ import {
 import { requestSettlement } from './lib/chain/settleSchedule'
 import {
   centsToStroops,
+  matchesTabReceipt,
   checkTipArticle,
   prepareTabTip,
   requireTabChain,
@@ -540,15 +541,39 @@ export const release = mutation({
       await failRow(ctx, row, 'HOLD_RELEASED', Date.now())
       return { status: 'failed' }
     }
+    if (row.status === 'accepted' && !(await hasReceipt(ctx, row))) {
+      holdError('HOLD_UNCONFIRMED', 'Checking your first tip.')
+    }
     return { status: row.status }
   },
 })
 
+async function hasReceipt(ctx: QueryCtx, row: HoldRow): Promise<boolean> {
+  if (!row.receiptId || !row.tipRowId) return false
+  const receipt = await ctx.db.get(row.receiptId)
+  const tip = await ctx.db.get(row.tipRowId)
+  return (
+    !!receipt &&
+    !!tip &&
+    matchesTabReceipt(tip, receipt) &&
+    receipt.network === row.network &&
+    tip.amountCents === row.amountCents &&
+    tip.expectedTipperAddress === row.reader &&
+    tip.tipperId === row.userId &&
+    tip.requestId === row.requestId &&
+    receipt.articleId === row.articleId &&
+    receipt.amount === row.amount &&
+    receipt.writerAddress === row.writerAddress &&
+    receipt.clientRef === row.clientRef &&
+    receipt.chainEpoch === row.chainEpoch
+  )
+}
+
 /**
  * The caller's hold for a press: its state, and whether its gift is
- * reserved or sent (`ready`). Null when there is none. While the switch is
- * off no hold is live: an unsigned or held one reads as failed
- * (`HOLD_OFF`). Remaining life and time past expiry are measured against
+ * reserved or sent (`ready`). Null when there is none. Switching off can
+ * be reversed before a check runs. Only a committed failure is final.
+ * Remaining life and time past expiry are measured against
  * the same server clock at read time, even while off. Expiry alone does
  * not change the row's status here; `check` fails it at the end of its life.
  */
@@ -568,18 +593,7 @@ export const state = query({
       lifeMs: Math.max(0, row.expiresAt - now),
       expiredMs: Math.max(0, now - row.expiresAt),
     }
-    if (
-      !firstTipHoldsEnabled() &&
-      (row.status === 'unsigned' || row.status === 'held')
-    ) {
-      return {
-        holdId: row._id,
-        status: 'failed' as const,
-        ready: false,
-        failure: 'HOLD_OFF',
-        ...timing,
-      }
-    }
+    if (row.status === 'accepted' && !(await hasReceipt(ctx, row))) return null
     return {
       holdId: row._id,
       status: row.status,
@@ -701,6 +715,8 @@ async function acceptRow(
     return { status: 'failed', failure: row.failure ?? 'HOLD_FAILED' }
   }
   if (row.status === 'accepted') {
+    if (!(await hasReceipt(ctx, row)))
+      return { status: 'waiting', why: 'error' }
     // The same submit again: `submitTabTip` answers the same acceptance.
     const accepted = await submitTabTip(ctx, {
       userId: row.userId,

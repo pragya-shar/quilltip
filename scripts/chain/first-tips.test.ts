@@ -1410,13 +1410,13 @@ describe('12. turning held tips off releases every live hold', () => {
     const { requestId } = await holdRow(t, h.holdId)
     vi.stubEnv('FIRST_TIP_HOLD_ENABLED', 'false')
     await gift.land(t, n)
-    // State says so at once, before any check has run.
+    // A flag change is reversible until a mutation actually closes the hold.
     vi.advanceTimersByTime(100)
     expect(await holdState(t, n, requestId)).toEqual({
       holdId: h.holdId,
-      status: 'failed',
-      ready: false,
-      failure: 'HOLD_OFF',
+      status: 'held',
+      ready: true,
+      failure: null,
       expiresAt: h.expiresAt,
       lifeMs: HOLD_LIFE_MS - 100,
       expiredMs: 0,
@@ -1424,6 +1424,11 @@ describe('12. turning held tips off releases every live hold', () => {
     expect(await pagePrepare(t, n, 'today-page')).toMatchObject({
       seq: 1,
       cumulativeBefore: '0',
+    })
+    vi.stubEnv('FIRST_TIP_HOLD_ENABLED', 'true')
+    expect(await acceptOne(t, h.holdId)).toMatchObject({
+      status: 'failed',
+      failure: 'HOLD_OFF',
     })
     expect(await grantPrepare(t, n, 'today-grant')).toMatchObject({
       seq: 1,
@@ -2400,6 +2405,27 @@ describe('15. the gift’s own answers reach the hold', () => {
     ).toEqual({ status: 'accepted' })
     expect(await holdRow(t2, a.holdId)).toMatchObject({ status: 'accepted' })
     expect(await receipts(t2)).toHaveLength(1)
+  })
+
+  it('missing acceptance evidence stays unknown on reload and release', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    await gift.land(t, n)
+    expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'accepted' })
+    const row = await holdRow(t, h.holdId)
+    await t.run((ctx) => ctx.db.delete(row.receiptId!))
+    expect(
+      await asReader(t, n).query(api.firstTips.state, {
+        requestId: row.requestId,
+      })
+    ).toBeNull()
+    expect(
+      await errorCode(
+        asReader(t, n).mutation(api.firstTips.release, { holdId: h.holdId })
+      )
+    ).toBe('HOLD_UNCONFIRMED')
+    expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'waiting' })
   })
 
   it('an accepted hold’s own request id: the prepare and the submit answer that acceptance', async () => {

@@ -1126,11 +1126,11 @@ export async function prepareTabTip(
   // A hold not signed yet blocks nothing: the page may never sign it, and
   // `firstTips.sign` refuses it once another tip exists. With held tips off,
   // no hold is live and every tip goes through today's path.
-  const hold = firstTipHoldsEnabled(args.env ?? process.env)
-    ? await liveHoldOf(ctx, args.userId, args.now)
-    : null
+  const enabled = firstTipHoldsEnabled(args.env ?? process.env)
+  const hold = await liveHoldOf(ctx, args.userId, args.now)
   if (args.held) {
     if (
+      !enabled ||
       !hold ||
       hold._id !== args.held.holdId ||
       hold.status !== 'held' ||
@@ -1138,6 +1138,14 @@ export async function prepareTabTip(
     ) {
       tabError('HOLD_NOT_LIVE', 'The held tip can no longer be sent.')
     }
+  } else if (!enabled && hold) {
+    // Close it atomically with the new prepare. Re-enabling the switch
+    // before the next scheduled check cannot revive the original tip.
+    await ctx.db.patch(hold._id, {
+      status: 'failed',
+      failure: 'HOLD_OFF',
+      updatedAt: args.now,
+    })
   } else if (hold?.status === 'held') {
     tabError('TAB_FIRST_TIP_HELD', 'Your first tip is still on its way.')
   }
@@ -1299,6 +1307,32 @@ function storedReceiptOf(r: Doc<'tabReceipts'>): StoredReceipt {
     highlightId: r.highlightId ?? null,
     seq: r.seq,
   }
+}
+
+/** Both sides of the atomic acceptance must describe the same payment. */
+export function matchesTabReceipt(
+  row: TipRow,
+  receipt: Doc<'tabReceipts'>
+): boolean {
+  const prep = row.tabPrepare
+  return (
+    !!prep &&
+    row.channel === 'tab' &&
+    row._id === receipt.tipRowId &&
+    row.tabReceiptId === receipt._id &&
+    row.articleId === receipt.articleId &&
+    row.authorId === receipt.authorId &&
+    row.expectedAuthorAddress === receipt.writerAddress &&
+    row.stellarNetwork === receipt.network &&
+    row.chainEpoch === receipt.chainEpoch &&
+    prep.tabAccountId === receipt.tabAccountId &&
+    prep.keyId === receipt.keyId &&
+    (receipt.requestId === undefined || row.requestId === receipt.requestId) &&
+    (receipt.amountCents === undefined ||
+      row.amountCents === receipt.amountCents) &&
+    !!row.grossBaseUnits &&
+    sameReceipt(expectedReceipt(row), storedReceiptOf(receipt))
+  )
 }
 
 async function replayAccepted(

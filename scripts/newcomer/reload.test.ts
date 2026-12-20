@@ -31,6 +31,10 @@ const NOT_SENT = {
 /** A page load: every module fresh, the browser's storage kept. The store
  * reads the record when it loads, and the lock before it says anything. */
 async function page(user: string | null = null) {
+  // A killed page cannot run its old backstop alongside the new reader.
+  const clock = Date.now()
+  vi.clearAllTimers()
+  vi.setSystemTime(clock)
   vi.resetModules()
   // Signed in as Convex Auth keeps it: the new page reads it.
   writeToken(user ? `${user}|s1` : null)
@@ -721,27 +725,21 @@ describe(
       })
     })
 
-    it("no answer for the whole life on the page's own count: then nothing is said, and the press is the reader's again", async () => {
+    it('an outage longer than the hold keeps checking until a receipt arrives', async () => {
       await pressedAndHeld()
       server({ 'firstTips:state': [NO_ANSWER] })
       const r = await reloaded()
-      await r.step(604_999)
-      const late = r.after.firstTip.get()
-      expect(record()).not.toBeNull()
-      await r.step(1)
-      expect({
-        late: late.phase === 'opening' ? late.words : late.phase,
-        said: [...new Set(r.said)],
-        end: r.after.firstTip.get().phase,
-        record: record(),
-        toasts: r.toasts(),
-      }).toEqual({
-        late: 'Checking',
-        said: ['Checking: Your first tip', 'idle'],
-        end: 'idle',
-        record: null,
-        toasts: [],
+      await r.step(605_000)
+      expect(r.after.firstTip.get()).toMatchObject({
+        phase: 'opening',
+        words: 'Checking',
       })
+      expect(record()).not.toBeNull()
+      expect(r.toasts()).toEqual([])
+      server({ 'firstTips:state': [{ status: 'accepted' }] })
+      await r.step(30_000)
+      expect(r.toasts()).toEqual(['Sent $1 to Deniz Kaya.'])
+      expect(record()).toBeNull()
     })
 
     it("still held past its life on the page's count: read on, never \"not sent\" by the page's count; the server's end decides", async () => {
@@ -778,28 +776,25 @@ describe(
       expect(calls).toHaveLength(reads + 1)
     })
 
-    it('still held after the extra minute: ask the reader to check their tips once', async () => {
+    it('still held after the extra minute keeps the press blocked and checks less often', async () => {
       await pressedAndHeld()
-      server({ 'firstTips:state': [{ holdId: 'h1', status: 'held' }] })
+      const calls = server({
+        'firstTips:state': [{ holdId: 'h1', status: 'held' }],
+      })
       const r = await reloaded()
       await r.step(
-        LIFE + r.after.HELD_END_MARGIN_MS + r.after.HELD_PAST_READ_MS - 5_000
+        LIFE + r.after.HELD_END_MARGIN_MS + r.after.HELD_PAST_READ_MS
       )
-      const late = r.after.firstTip.get().phase
-      await r.step(10_000)
-      expect({
-        late,
-        said: [...new Set(r.said)],
-        record: record(),
-        toasts: r.toasts(),
-      }).toEqual({
-        late: 'opening',
-        said: ['Sending: Your first tip is still on its way.', 'idle'],
-        record: null,
-        toasts: [
-          'We could not confirm your first tip. Check your tips before you send another.',
-        ],
+      expect(r.after.firstTip.get()).toMatchObject({
+        phase: 'opening',
+        words: 'Checking',
       })
+      expect(record()).not.toBeNull()
+      const reads = calls.length
+      await r.step(29_999)
+      expect(calls).toHaveLength(reads)
+      await r.step(1)
+      expect(calls).toHaveLength(reads + 1)
     })
 
     it.each([11, -1])(
@@ -836,8 +831,12 @@ describe(
         await r.step(LIFE + 64_999)
         expect(r.after.firstTip.get().phase).toBe('opening')
         await r.step(1)
-        expect(r.said.at(-1)).toBe('idle')
-        expect(record()).toBeNull()
+        expect(r.after.firstTip.get()).toMatchObject({
+          phase: 'opening',
+          words: 'Checking',
+        })
+        expect(record()).not.toBeNull()
+        expect(r.toasts()).toEqual([])
       }
     )
 
@@ -900,8 +899,12 @@ describe(
       await r.step(deadline - 1)
       expect(r.after.firstTip.get().phase).toBe('opening')
       await r.step(1)
-      expect(r.said.at(-1)).toBe('idle')
-      expect(r.toasts()).toHaveLength(1)
+      expect(r.after.firstTip.get()).toMatchObject({
+        phase: 'opening',
+        words: 'Checking',
+      })
+      expect(record()).not.toBeNull()
+      expect(r.toasts()).toEqual([])
     })
 
     it('uses the first remaining life once and keeps polling every three seconds across its end', async () => {
@@ -915,18 +918,13 @@ describe(
       expect(calls).toHaveLength(162)
       await r.step(1)
       expect(calls).toHaveLength(163)
-      await r.step(58_999)
-      expect(r.after.firstTip.get().phase).toBe('opening')
+      await r.step(59_000)
+      expect(r.after.firstTip.get()).toMatchObject({
+        phase: 'opening',
+        words: 'Checking',
+      })
+      expect(record()).not.toBeNull()
       expect(r.toasts()).toEqual([])
-      await r.step(1)
-      expect(r.said.at(-1)).toBe('idle')
-      expect(record()).toBeNull()
-      expect(r.toasts()).toEqual([
-        'We could not confirm your first tip. Check your tips before you send another.',
-      ])
-      const reads = calls.length
-      await r.step(3_000)
-      expect(calls).toHaveLength(reads)
     })
 
     it('waits for a fresh session token after a forward jump without sending the expired one', async () => {
@@ -972,8 +970,12 @@ describe(
       await r.step(74_999)
       expect(r.after.firstTip.get().phase).toBe('opening')
       await r.step(1)
-      expect(r.said.at(-1)).toBe('idle')
-      expect(r.toasts()).toHaveLength(1)
+      expect(r.after.firstTip.get()).toMatchObject({
+        phase: 'opening',
+        words: 'Checking',
+      })
+      expect(record()).not.toBeNull()
+      expect(r.toasts()).toEqual([])
     })
 
     it.each([
@@ -1057,7 +1059,7 @@ describe(
       })
     })
 
-    it("a record whose hold ends far ahead (the pressing page's clock ran fast): the page waits no longer than a hold's life", async () => {
+    it("a record whose hold ends far ahead (the pressing page's clock ran fast): the page slows down after a full hold", async () => {
       const before = await page()
       before.firstTipWriter.set({ ...opening(), about: ABOUT })
       await signIn(before, 'reader-1')
@@ -1074,10 +1076,11 @@ describe(
       expect(record()).not.toBeNull()
       await r.step(1)
       expect(r.toasts()).toEqual([])
-      expect({ end: r.after.firstTip.get().phase, record: record() }).toEqual({
-        end: 'idle',
-        record: null,
+      expect(r.after.firstTip.get()).toMatchObject({
+        phase: 'opening',
+        words: 'Checking',
       })
+      expect(record()).not.toBeNull()
     })
 
     it('the device clock set forward while the server does not answer: still checking, with no press, and the answer is followed', async () => {
@@ -1194,11 +1197,11 @@ describe(
       expect(s.toasts()).toContain('Sent $1 to Deniz Kaya.')
     })
 
-    it('no hold for the press on the server: nothing was held, so "not sent"', async () => {
+    it('no hold for a recorded press leaves the outcome unknown', async () => {
       await pressedAndHeld()
       server({ 'firstTips:state': [null] })
       const r = await reloaded()
-      expect(r.said.at(-1)).toBe('not sent')
+      expect(r.said.at(-1)).toBe('Checking: Your first tip')
     })
 
     it('another reader signed in here: nothing is read and nothing said', async () => {

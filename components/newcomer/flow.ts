@@ -1077,6 +1077,20 @@ export function createFlow(deps: Deps) {
     // Whether the run ends with its held tip still to let go: every way
     // but the bar's ready tip, and a release that was answered.
     let releaseAtEnd = true
+    let runReader: string | null = null
+    const follow = (
+      held: { requestId: string; endsAt: number },
+      accepted: boolean
+    ) => {
+      releaseAtEnd = false
+      if (accepted) giftMark.set(runReader)
+      stopTimer?.()
+      stopLimit?.()
+      barWaiting = false
+      lock.release()
+      lock.drop?.()
+      firstTipWriter.followHeld(tipId(), runReader, held, accepted)
+    }
     try {
       const opened = await openTheAccount(ended.signal)
       if (id !== runId) return
@@ -1103,7 +1117,7 @@ export function createFlow(deps: Deps) {
       // ask of the run acts only for this reader, and the run ends as
       // another account's the moment someone else is signed in here.
       // Only the run's own: never whoever is signed in when it runs.
-      const runReader = runUser
+      runReader = runUser
       // Whether this run may go on: its reader still the one signed in here.
       // (The page always reads its session; a flow given no way to read it
       // has the services' own reader check only.)
@@ -1313,23 +1327,45 @@ export function createFlow(deps: Deps) {
         releaseAtEnd = false
       const heldSent = released === 'accepted'
       if (id !== runId) return
-      if (gift.ok === true || heldSent) {
+      if (
+        !held &&
+        gift.ok === true &&
+        (gift.hold === 'accepted' || gift.hold === 'waiting')
+      ) {
+        // The grant saw our signed request even though this page lost the hold reply.
+        giftMark.set(runReader)
+        return follow(
+          { requestId: firstRequest.requestId, endsAt: Date.now() },
+          gift.hold === 'accepted'
+        )
+      }
+      if (held && released !== 'released') {
+        // The server owns this authorization. A signed hold is never
+        // handed to the bar for a second signature under a prepare id.
+        releaseAtEnd = false
+        const outcome = heldSent
+          ? 'accepted'
+          : gift.ok !== true
+            ? 'ended'
+            : gift.hold === 'accepted' || gift.hold === 'failed'
+              ? gift.hold
+              : await services.heldEnd?.(held, ended.signal)
+        if (id !== runId) return
+        if (gift.ok === true) giftMark.set(runReader)
+        if (outcome !== 'failed') return follow(held, outcome === 'accepted')
+        barUnpriced()
+        lock.release()
+        lock.drop?.()
+        return
+      }
+      if (gift.ok === true) {
         // This browser now holds the practice money's key.
         giftMark.set(runReader)
         // The press's price goes with the tip: the bar's send is judged
         // against it, never against the price now. With none known, the
         // tip is never handed: not sent, not charged, the account ready.
         const priceUsd = await pressPrice.catch(() => null)
-        // Held by Quilltip: the bar sends nothing for this press while the
-        // hold lives. Once it ends, the bar sends under the press's own
-        // request id, which the server answers with the acceptance, or
-        // prepares afresh as any tip when the hold failed.
         releaseAtEnd = false
-        if (held && !heldSent) {
-          const answered = gift.ok === true ? gift.hold : undefined
-          if (answered !== 'accepted' && answered !== 'failed')
-            await services.heldEnd?.(held, ended.signal)
-        }
         // The run is over once the bar has its ready tip (or its end, which
         // clears the reload record): only then may another tab start a
         // first tip, so a tab loading meanwhile never reads this tab's tip
@@ -1343,11 +1379,6 @@ export function createFlow(deps: Deps) {
         else
           barReady(priceUsd, {
             ...firstRequest,
-            // A held press's id is sent whatever the wait took: no
-            // prepare of its own was made before it (`firstTipFor`).
-            ...(held
-              ? { madeAt: { steady: performance.now(), wall: Date.now() } }
-              : {}),
             ...(gift.ok === true && gift.prepared
               ? { prepared: gift.prepared }
               : {}),
@@ -1371,6 +1402,17 @@ export function createFlow(deps: Deps) {
       ui.open(intent!)
     } catch (error) {
       if (id !== runId) return
+      const held = await holding
+      if (id !== runId) return
+      if (held) {
+        const released = releaseAtEnd
+          ? await services.releaseHeld?.(held).catch(() => 'unknown')
+          : 'unknown'
+        releaseAtEnd = false
+        if (id !== runId) return
+        if (released !== 'released')
+          return follow(held, released === 'accepted')
+      }
       barRefused()
       lock.release()
       if (account) {

@@ -11,17 +11,9 @@
  *    receipt and writes it ahead in the local ledger before the signature
  *    leaves. A tip the server accepts while the page is closed is then this
  *    browser's own on its next tip.
- * 2. **Any refusal is today's path.** A server without held tips (or with
- *    them off), a refused hold, a signature this browser will not make or the
- *    server refuses: the hold is let go (`firstTips.release`) and null is
- *    answered, so the press goes on as before, in the same press.
- * 3. **One press, one tip.** The hold is under the press's request id. While
- *    it lives the bar sends nothing for it (`heldEnd`); once it ends, the
- *    bar's send under that same id is answered with the acceptance, or
- *    prepared as any tip when the hold failed. The hold's life is counted
- *    on this page's own clock from the moment its answer arrived (the
- *    server says how long it has left): the page never compares its clock
- *    with a server time, so a clock set wrong ends no wait early.
+ * 2. Before a signature, an unavailable hold allows the ordinary path.
+ *    Once this press may have signed, follow the hold to a confirmed
+ *    outcome. A timeout only changes how often the page checks.
  */
 import { api } from '@/convex/_generated/api'
 import type { FirstTipRequest } from '@/lib/payments/types'
@@ -118,10 +110,9 @@ export async function releaseHeld(
         holdId: held.holdId,
       })) as { status?: unknown } | null
     )?.status
-  } catch (error) {
-    // Not this reader's, or not there: nothing of it can be accepted.
-    if (codeOf(error) === 'HOLD_NOT_FOUND') status = 'failed'
-    else return 'unknown'
+  } catch {
+    // A lost session or missing row gives no evidence about the original press.
+    return 'unknown'
   }
   if (status === 'accepted') return 'accepted'
   if (status !== 'failed') return 'unknown'
@@ -268,7 +259,16 @@ export async function holdFirstTip(
       articleId: article,
     })
   } catch {
-    return letGo()
+    // The device may have signed before its local write failed.
+    await releaseHeld(deps, ref)
+    return ref
+  }
+  if (
+    signed.kind === 'retry_prepare' &&
+    signed.reason === 'concurrent_update'
+  ) {
+    await releaseHeld(deps, ref)
+    return ref
   }
   if (signed.kind !== 'signed' || !input.mine()) return letGo()
   try {
@@ -277,9 +277,9 @@ export async function holdFirstTip(
       signature: signed.submit.signature,
     })
   } catch (error) {
-    // Refused: let go, as before. No answer: it may be signed; the wait
-    // reads it (`heldEnd`), and lets go of one left unsigned.
-    if (codeOf(error) !== null) return letGo()
+    // This press has already signed. Even after a refusal, follow the
+    // release result instead of handing a new prepare to the signer.
+    if (codeOf(error) !== null) await releaseHeld(deps, ref)
   }
   return ref
 }
@@ -309,7 +309,7 @@ export async function heldEnd(
       // No answer: read again.
       state = undefined
     }
-    if (state === null || state?.status === 'failed') return 'failed'
+    if (state?.status === 'failed') return 'failed'
     if (state?.status === 'accepted') return 'accepted'
     if (state?.status === 'unsigned') {
       const after = await releaseHeld(deps, held)

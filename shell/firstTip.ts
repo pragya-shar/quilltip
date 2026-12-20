@@ -633,8 +633,8 @@ async function readHold(
       lifeMs?: unknown
       expiredMs?: unknown
     } | null
-    // No hold for this press here: nothing was held, so nothing was sent.
-    if (found === null) return 'failed'
+    // A missing row, session or receipt cannot prove a failed payment.
+    if (found === null) return undefined
     if (found.status === 'held') return { lifeMs: found.lifeMs }
     if (found.status === 'accepted') return 'accepted'
     // Only a confirmed failure can be too old to announce. Allow another
@@ -668,17 +668,18 @@ async function readHold(
  * - failed: "not sent", unless it expired long before this load;
  * - no answer: the bar says it is checking, with no press, until the
  *   server answers or the hold's life has passed on this page's count;
- *   then nothing is said either way.
+ *   then keep checking at a lower rate without allowing a new send.
  * Count down on a monotonic clock, first from a full hold and then
  * from the server's first timed answer. Past that count, a live hold is read
- * on for HELD_PAST_READ_MS, then the reader is asked to check their tips.
+ * on for HELD_PAST_READ_MS, then less often while confirmation is pending.
  * Ends at once, saying nothing more, when the record goes or another reader
  * is signed in here.
  */
 async function restoreHeld(
   started: Started,
   held: { requestId: string; until: number },
-  user: string
+  user: string,
+  inMemory = false
 ) {
   const own = () => {
     const state = firstTipState.get()
@@ -688,7 +689,7 @@ async function restoreHeld(
     paymentsStore.readSession()
     const state = firstTipState.get()
     return (
-      readStarted()?.id === started.id &&
+      (inMemory ? own() : readStarted()?.id === started.id) &&
       reader() === user &&
       (state.phase === 'idle' || own())
     )
@@ -712,6 +713,7 @@ async function restoreHeld(
   let lifeEnd = sinceLoad() + HELD_LIFE_LIMIT_MS + HELD_END_MARGIN_MS
   let readEnd = lifeEnd + HELD_PAST_READ_MS
   let anchored = false
+  let uncertain = false
   show('Checking', 'Your first tip')
   for (;;) {
     const answer = await readHold(held.requestId, user)
@@ -742,21 +744,23 @@ async function restoreHeld(
       readEnd = lifeEnd + HELD_PAST_READ_MS
     }
     const until = watching ? readEnd : lifeEnd
-    if (answer === 'stale' || sinceLoad() >= until) {
+    if (answer === 'stale') {
       set(IDLE)
       forgetStarted(started.id)
-      if (watching)
-        showToast({
-          title:
-            'We could not confirm your first tip. Check your tips before you send another.',
-        })
       return
     }
-    if (watching) show(undefined, 'Your first tip is still on its way.')
+    if (!uncertain && sinceLoad() >= until) {
+      uncertain = true
+      show('Checking', 'Still waiting for confirmation. No need to send again.')
+    }
+    if (!uncertain && watching)
+      show(undefined, 'Your first tip is still on its way.')
     await new Promise((resolve) =>
       setTimeout(
         resolve,
-        Math.max(0, Math.min(HELD_READ_MS, until - sinceLoad()))
+        uncertain
+          ? 30_000
+          : Math.max(0, Math.min(HELD_READ_MS, until - sinceLoad()))
       )
     )
     if (!stillOurs()) return stop()
@@ -901,6 +905,44 @@ export const firstTipWriter = {
     pressing = on
     pressChanged()
   },
+  /** A signed hold has its own server-side submission. Never hand it to
+   * the ordinary signing path, even when its answer was interrupted. */
+  followHeld(
+    id: string,
+    user: string | null,
+    held: { requestId: string; endsAt: number },
+    accepted: boolean
+  ) {
+    const current = firstTipState.get()
+    if (current.phase !== 'opening' || current.id !== id) return
+    if (untakenTimer) clearTimeout(untakenTimer)
+    untakenTimer = null
+    paymentsStore.readSession()
+    if (!user || reader() !== user) {
+      set(IDLE)
+      return
+    }
+    if (accepted) {
+      forgetStarted(id)
+      set(IDLE)
+      showToast({
+        title: current.about
+          ? `Sent ${current.about.amount} to ${current.about.writer}.`
+          : 'Your first tip was sent.',
+        tone: 'done',
+      })
+      return
+    }
+    const started = {
+      ...current,
+      user,
+      at: Date.now(),
+      askedAt: Date.now(),
+      held: { requestId: held.requestId, until: held.endsAt },
+    }
+    writeStarted(started)
+    void restoreHeld(started, started.held, user, !readStarted())
+  },
   /** The flow still works on this opening: its backstop starts again. */
   alive(id: string) {
     const state = firstTipState.get()
@@ -961,6 +1003,11 @@ function armUntaken(
       untakenTimer = null
       const state = firstTipState.get()
       if (state.phase !== phase || !('id' in state) || state.id !== id) return
+      const record = readStarted()
+      if (record?.id === id && record.held && record.user) {
+        void restoreHeld(record, record.held, record.user)
+        return
+      }
       // Nothing was sent: the bar says so, as for any refusal.
       set({
         phase: 'refused',

@@ -276,7 +276,6 @@ describe('holdFirstTip', () => {
     const cases: [string, () => void][] = [
       ['bounds', () => (bounds.answer = { refused: 'price-moved' })],
       ['refused', () => (sign.answer = { kind: 'stopped', reason: 'x' })],
-      ['throws', () => (sign.answer = 'throw')],
       ['no article', () => (ids.fail = true)],
     ]
     for (const [, set] of cases) {
@@ -295,6 +294,16 @@ describe('holdFirstTip', () => {
         writer: 'GWRITER',
       }
     }
+  })
+
+  it('a write error after signing cannot fall back to a new signature', async () => {
+    sign.answer = 'throw'
+    const r = rig({
+      'firstTips:hold': HOLD,
+      'firstTips:release': { status: 'failed' },
+    })
+    expect((await holdFirstTip(r.deps, input()))?.holdId).toBe('h1')
+    expect(r.names()).toEqual(['firstTips:hold', 'firstTips:release'])
   })
 
   it('no device key here, or the run ended while signing, lets the hold go', async () => {
@@ -327,7 +336,7 @@ describe('holdFirstTip', () => {
       'firstTips:sign': refused('HOLD_INVALID'),
       'firstTips:release': { status: 'failed' },
     })
-    expect(await holdFirstTip(r.deps, input())).toBeNull()
+    expect((await holdFirstTip(r.deps, input()))?.holdId).toBe('h1')
     expect(r.names()).toEqual([
       'firstTips:hold',
       'firstTips:sign',
@@ -414,7 +423,7 @@ describe('releaseHeld', () => {
   it('answers what the server did, and forgets the leaf only of a hold never accepted', async () => {
     const cases: [unknown, string, number][] = [
       [{ status: 'failed' }, 'released', 1],
-      [refused('HOLD_NOT_FOUND'), 'released', 1],
+      [refused('HOLD_NOT_FOUND'), 'unknown', 0],
       [{ status: 'accepted' }, 'accepted', 0],
       [new Error('timeout'), 'unknown', 0],
       [refused('UNAUTHENTICATED'), 'unknown', 0],
@@ -453,11 +462,10 @@ describe('heldEnd', () => {
     )
   })
 
-  it('failed, or gone, is failed', async () => {
-    for (const state of [{ status: 'failed' }, null]) {
-      const r = rig({ 'firstTips:state': state })
-      expect(await heldEnd(r.deps, held)).toBe('failed')
-    }
+  it('a missing hold can still resolve and only a committed failure ends it', async () => {
+    const r = rig({ 'firstTips:state': [null, { status: 'failed' }] })
+    expect(await heldEnd(r.deps, held)).toBe('failed')
+    expect(r.names()).toEqual(['firstTips:state', 'firstTips:state'])
   })
 
   it('no answer is read again', async () => {

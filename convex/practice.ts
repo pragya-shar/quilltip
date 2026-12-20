@@ -2446,43 +2446,33 @@ export const grantFirst = action({
         throw error
       }
       if (!tip) return granted
-      // The first tip held for this press: accepted here, now that the
-      // grant is sent and indexed. The page then sends under the same
-      // request id, which the prepare and the submit answer with that
-      // acceptance.
+      // Never race a signing device with a second prepare. If the page
+      // did not sign, it can still prepare normally after releasing.
       const held = await ctx.runQuery(internal.firstTips.holdOf, {
         userId,
         requestId: tip.requestId,
       })
-      let hold: GrantResult['hold']
-      // A hold the page has not signed blocks nothing: the press's tip is
-      // prepared as today, and a later signature of that hold is refused.
-      if (held && held.status !== 'failed' && held.status !== 'unsigned') {
-        // No answer is waiting: the hold's own check asks again.
+      if (held) {
+        if (held.status === 'unsigned') return granted
+        if (held.status === 'failed') return { ...granted, hold: 'failed' }
         const answer = await acceptHold(ctx, { holdId: held.holdId }).catch(
           (): AcceptAnswer => ({ status: 'waiting', why: 'error' })
         )
-        hold = answer.status === 'none' ? undefined : answer.status
-        // Still held: nothing is prepared for the press.
-        if (hold === 'waiting') return { ...granted, hold }
-      } else if (held?.status === 'failed') {
-        hold = 'failed'
+        return {
+          ...granted,
+          hold: answer.status === 'none' ? 'waiting' : answer.status,
+        }
       }
-      // The first tip, prepared only once the grant is sent and indexed, for
-      // the same user and the granted key: the held tip's own prepare once
-      // it is accepted. A refusal (or any error) leaves the grant's answer
-      // as it was.
-      const withHold = hold ? { ...granted, hold } : granted
-      if (!granted.ready || granted.keyId === null) return withHold
+      if (!granted.ready || granted.keyId === null) return granted
       try {
         const prepared = await ctx.runMutation(
           internal.practiceStore.prepareFirstTip,
           { ...tip, userId, keyId: granted.keyId }
         )
         noteStage('grant_tip_prepared')
-        return { ...withHold, prepared }
+        return { ...granted, prepared }
       } catch {
-        return withHold
+        return granted
       }
     } finally {
       await endStopped(stopped)
