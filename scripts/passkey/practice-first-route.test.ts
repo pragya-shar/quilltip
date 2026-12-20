@@ -91,6 +91,17 @@ describe('the first practice gift route', () => {
       value: { prepared: { prepareId: 'ok' } },
     })
   })
+  it.each(['accepted', 'waiting', 'failed'])(
+    'preserves the server’s %s hold after the device lost its signing reply',
+    async (hold) => {
+      action.mockResolvedValueOnce({ hold })
+      expect(await (await post()).json()).toEqual({
+        status: 'success',
+        value: { hold },
+      })
+    }
+  )
+
   it('never invents a caller when the trusted header is absent, leaving only replay on hosted', async () => {
     await post(fields, {
       'x-vercel-forwarded-for': '',

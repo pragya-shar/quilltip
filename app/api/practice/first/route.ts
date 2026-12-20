@@ -38,10 +38,17 @@ export async function POST(request: Request) {
       ...(tip ? { tip } : {}),
       ...(gate ? { gate } : {}),
     })
-    // The reader needs only success and the optional prepared tip.
+    // A device may have lost the reply to its signature. Preserve the
+    // server's hold result so it follows that press without signing again.
+    const hold = 'hold' in grant ? grant.hold : undefined
     return NextResponse.json({
       status: 'success',
-      value: { prepared: grant.prepared },
+      value: {
+        prepared: grant.prepared,
+        ...(hold === 'waiting' || hold === 'accepted' || hold === 'failed'
+          ? { hold }
+          : {}),
+      },
     })
   } catch (error) {
     // Do not send back messages, arguments, or transport failures as
