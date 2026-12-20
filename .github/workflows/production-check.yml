@@ -6,9 +6,10 @@ name: Production check
 # when runners are busy. Hourly, at 17 past: under a minute of a standard
 # runner each time.
 #
-# When the check fails on main, the alert job opens an issue (or comments on
-# the open one) and assigns both collaborators; the next passing run on main
-# closes it. A dispatch with drill set fails on purpose, reads nothing, and
+# When the check does not pass on main (it fails, or it is cancelled, as
+# GitHub does to a job past its timeout), the alert job opens an issue (or
+# comments on the open one) and assigns both collaborators; the next passing
+# run on main closes it. A dispatch with drill set fails on purpose, reads nothing, and
 # goes to a separate drill issue, from any branch.
 on:
   schedule:
@@ -69,14 +70,14 @@ jobs:
   alert:
     name: Tell the collaborators
     needs: [production, drill]
-    if: ${{ always() && ((github.ref == 'refs/heads/main' && (needs.production.result == 'failure' || needs.production.result == 'success')) || needs.drill.result == 'failure') }}
+    if: ${{ always() && ((github.ref == 'refs/heads/main' && (needs.production.result == 'failure' || needs.production.result == 'cancelled')) || (github.ref == 'refs/heads/main' && needs.production.result == 'success') || needs.drill.result == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write
     steps:
       - name: Open the issue, or add this run to it
-        if: needs.production.result == 'failure' || needs.drill.result == 'failure'
+        if: always() && ((github.ref == 'refs/heads/main' && (needs.production.result == 'failure' || needs.production.result == 'cancelled')) || needs.drill.result == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -94,11 +95,11 @@ jobs:
             again="Another drill failed on purpose, from $GITHUB_REF_NAME. It read nothing."
           else
             label=production-check
-            label_about='A failing run of the hourly production check'
+            label_about='A run of the hourly production check that did not pass'
             tag=''
             job='Production site and contracts'
-            opened='The production check failed on main. The run log lists each problem. A later failing run adds a comment here, and the next passing run on main closes this issue.'
-            again='The production check failed again on main.'
+            opened='The production check did not pass on main: it failed, or it was cancelled before it finished. The run log shows each problem, or where the run stopped. A later run that does not pass adds a comment here, and the next passing run on main closes this issue.'
+            again='The production check again did not pass on main.'
           fi
 
           if gh label list --search "$label" --limit 100 --json name --jq '.[].name' | grep -Fx -- "$label" > /dev/null; then
@@ -109,10 +110,10 @@ jobs:
 
           number="$(gh issue list --label "$label" --state open --limit 1 --json number --jq '.[0].number // empty')"
           if [ -n "$number" ]; then
-            printf -v comment '%s%s\n\nFailing job: %s\nRun: %s\n' "$tag" "$again" "$job" "$run_url"
+            printf -v comment '%s%s\n\nJob: %s\nRun: %s\n' "$tag" "$again" "$job" "$run_url"
             gh issue comment "$number" --body "$comment"
           else
-            printf -v body '%s%s\n\nFailing job: %s\nRun: %s\n' "$tag" "$opened" "$job" "$run_url"
+            printf -v body '%s%s\n\nJob: %s\nRun: %s\n' "$tag" "$opened" "$job" "$run_url"
             gh issue create --title "${tag}Production check is failing" --label "$label" --assignee pragya-shar --assignee 0xbhvn --body "$body"
           fi
 

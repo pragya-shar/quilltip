@@ -9,12 +9,12 @@
 - One job in any workflow holds a write permission: `alert` in
   [production-check.yml](../.github/workflows/production-check.yml), with
   `issues: write` and nothing else. It opens, comments on and closes the issue
-  that tells both collaborators when the production check fails on `main`
-  ([deployment](DEPLOYMENT.md#hourly-production-check)). To keep that token
-  away from code it does not need to run, the job checks out nothing, runs no
-  action and no repository code, uses only the runner's `gh`, and passes every
-  value to its script through `env:`, with no `${{ }}` expression in a `run:`
-  script. A dispatch from another branch reaches it only as a drill.
+  that tells both collaborators when the production check does not pass on
+  `main` ([deployment](DEPLOYMENT.md#hourly-production-check)). To keep that
+  token away from code it does not need to run, the job checks out nothing,
+  runs no action and no repository code, uses only the runner's `gh`, and
+  passes every value to its script through `env:`, with no `${{ }}`
+  expression in a `run:` script. A dispatch from another branch reaches it only as a drill.
   `scripts/production-check/workflow.test.ts` fails when another job or
   workflow gains a write grant, when `alert` gains a step that checks out or
   runs code, or when a run script in that workflow holds an expression. A new

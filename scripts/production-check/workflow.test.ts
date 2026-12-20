@@ -72,6 +72,65 @@ function step(jobText: string, name: string): string {
   return jobText.slice(start, next === -1 ? undefined : next)
 }
 
+const OPEN = 'Open the issue, or add this run to it'
+const CLOSE = 'Close the issue after a passing run'
+
+/** A real check on main that did not pass: it failed, or it was cancelled
+ * (GitHub cancels a job past its timeout). Never a skipped one. */
+const NOT_PASSED =
+  "(github.ref == 'refs/heads/main' && (needs.production.result == 'failure' || needs.production.result == 'cancelled'))"
+const PASSED =
+  "(github.ref == 'refs/heads/main' && needs.production.result == 'success')"
+const DRILL_FAILED = "needs.drill.result == 'failure'"
+
+/** The alert job's condition and its two steps' conditions. */
+function alertConditions(text: string) {
+  const alert = jobBlock(text, 'alert') ?? ''
+  const stepIf = (name: string) =>
+    /^ {8}if: (.*)$/m.exec(step(alert, name))?.[1] ?? ''
+  return {
+    job: /^ {4}if: \$\{\{ (.*) \}\}$/m.exec(alert)?.[1] ?? '',
+    open: stepIf(OPEN),
+    close: stepIf(CLOSE),
+  }
+}
+
+/** The results that a condition's clause for a real check on main counts as
+ * not passed, sorted; null when the condition has no such clause. */
+function notPassedResults(condition: string): string[] | null {
+  const clause =
+    /\(github\.ref == 'refs\/heads\/main' && \((needs\.production\.result == '[a-z]+'(?: \|\| needs\.production\.result == '[a-z]+')*)\)\)/.exec(
+      condition
+    )?.[1]
+  if (clause === undefined) return null
+  return [...clause.matchAll(/== '([a-z]+)'/g)].map((match) => match[1]!).sort()
+}
+
+/** Why the alert would tell the wrong people at the wrong time; empty when
+ * the job and its open step agree on a real check that did not pass. */
+function conditionProblems(text: string): string[] {
+  const { job: jobIf, open } = alertConditions(text)
+  const problems: string[] = []
+  const counted = { job: notPassedResults(jobIf), open: notPassedResults(open) }
+  for (const [where, results] of Object.entries(counted))
+    if (JSON.stringify(results) !== JSON.stringify(['cancelled', 'failure']))
+      problems.push(
+        `${where}: a real check on main counts as not passed on ${JSON.stringify(results)}, not on failure and cancelled only`
+      )
+  if (JSON.stringify(counted.job) !== JSON.stringify(counted.open))
+    problems.push('the job and its open step disagree on a real result')
+  for (const [where, condition] of [
+    ['job', jobIf],
+    ['open', open],
+  ] as const) {
+    if (!condition.startsWith('always() && '))
+      problems.push(`${where}: does not start with always()`)
+    if (!condition.includes(DRILL_FAILED))
+      problems.push(`${where}: no drill path`)
+  }
+  return problems
+}
+
 describe('write permissions in the workflows', () => {
   const files = readdirSync(WORKFLOWS).filter((name) => /\.ya?ml$/.test(name))
 
@@ -144,17 +203,55 @@ describe('the production check workflow', () => {
   })
 
   it('a real result counts only on main; a drill from any branch', () => {
-    const condition = /^ {4}if: \$\{\{ (.*) \}\}$/m.exec(job('alert'))?.[1]
-    expect(condition).toBe(
-      "always() && ((github.ref == 'refs/heads/main' && (needs.production.result == 'failure' || needs.production.result == 'success')) || needs.drill.result == 'failure')"
-    )
+    expect(alertConditions(workflow)).toEqual({
+      job: `always() && (${NOT_PASSED} || ${PASSED} || ${DRILL_FAILED})`,
+      open: `always() && (${NOT_PASSED} || ${DRILL_FAILED})`,
+      close: PASSED.slice(1, -1),
+    })
+    expect(conditionProblems(workflow)).toEqual([])
+  })
+
+  it.each([
+    [
+      'cancelled dropped from the job',
+      (text: string) =>
+        text.replace(
+          /^( {4}if: .*?) \|\| needs\.production\.result == 'cancelled'/m,
+          '$1'
+        ),
+    ],
+    [
+      'cancelled dropped from the open step',
+      (text: string) =>
+        text.replace(
+          /^( {8}if: .*?) \|\| needs\.production\.result == 'cancelled'/m,
+          '$1'
+        ),
+    ],
+    [
+      'skipped added to both',
+      (text: string) =>
+        text.replaceAll(
+          "needs.production.result == 'cancelled'",
+          "needs.production.result == 'cancelled' || needs.production.result == 'skipped'"
+        ),
+    ],
+    [
+      'the main gate dropped from the open step',
+      (text: string) =>
+        text.replace(
+          /^( {8}if: always\(\) && \()\(github\.ref == 'refs\/heads\/main' && (.*?)\) \|\|/m,
+          '$1$2 ||'
+        ),
+    ],
+  ])('a condition with %s fails the check', (_, change) => {
+    const changed = change(workflow)
+    expect(changed).not.toBe(workflow)
+    expect(conditionProblems(changed)).not.toEqual([])
   })
 
   it('a drill opens a drill issue, and a pass closes only the real one', () => {
     const open = step(job('alert'), 'Open the issue, or add this run to it')
-    expect(open).toContain(
-      "if: needs.production.result == 'failure' || needs.drill.result == 'failure'"
-    )
     expect(open).toContain("DRILL: ${{ needs.drill.result == 'failure' }}")
     expect(open).toContain('label=production-check-drill')
     expect(open).toContain("tag='[drill] '")
@@ -162,9 +259,6 @@ describe('the production check workflow', () => {
     expect(open).toContain('--assignee pragya-shar --assignee 0xbhvn')
 
     const close = step(job('alert'), 'Close the issue after a passing run')
-    expect(close).toContain(
-      "if: github.ref == 'refs/heads/main' && needs.production.result == 'success'"
-    )
     expect(close).toContain('--label production-check --state open')
     expect(close).not.toMatch(/drill/)
   })
