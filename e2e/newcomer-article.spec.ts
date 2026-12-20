@@ -98,6 +98,60 @@ test('a late first tip stays blocked until confirmation arrives', async ({
   ).toBeNull()
 })
 
+test('a second tab follows the held request after its owner closes', async ({
+  page,
+  context,
+}, info) => {
+  await page.goto(`${ARTICLE_PATH}?run=${info.testId}-owner`)
+  await page.evaluate(async (articleId) => {
+    await new Promise<void>((ready) => {
+      void navigator.locks.request('quilltip:first-tip', async () => {
+        const payload = btoa(JSON.stringify({ sub: 'u1|fixture-session' }))
+        localStorage.setItem('__convexAuthJWT_fixture', `x.${payload}.y`)
+        localStorage.setItem(
+          'qt:first-tip:started',
+          JSON.stringify({
+            id: 'first-tip',
+            articleId,
+            user: 'u1',
+            at: Date.now(),
+            askedAt: Date.now(),
+            held: { requestId: 'original-press', until: Date.now() + 600000 },
+          })
+        )
+        ready()
+        await new Promise(() => {})
+      })
+    })
+  }, ARTICLE._id)
+  const other = await context.newPage()
+  const calls: string[] = []
+  await other.route('**/fixture/api/**', (route) => {
+    const { path, args } = route.request().postDataJSON()
+    calls.push(path)
+    expect(path).toBe('firstTips:state')
+    expect(JSON.stringify(args)).toContain('original-press')
+    return route.fulfill({
+      json: { status: 'success', value: { status: 'accepted' } },
+    })
+  })
+  await other.goto(`${ARTICLE_PATH}?run=${info.testId}-observer`)
+  await expect(
+    other.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  expect(calls).toEqual([])
+  await page.close()
+  await expect(
+    other
+      .locator('.qt-toasts')
+      .getByText('Your first tip was sent.', { exact: true })
+  ).toBeVisible({ timeout: 10000 })
+  expect(calls).toEqual(['firstTips:state'])
+  expect(
+    await other.evaluate(() => localStorage.getItem('qt:first-tip:started'))
+  ).toBeNull()
+})
+
 // A signed-out reader's first tip from the bar (e2e/fixtures/read/cold.ts):
 // a line, a press, the system's own passkey sheet, and the receipt.
 

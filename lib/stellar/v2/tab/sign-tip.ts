@@ -262,6 +262,12 @@ export async function signTabTip<Id extends string>(
       return stop('above_limit')
   }
 
+  // A previous page reserved this press before calling the device key.
+  // Only an exact replay from the ledger above can finish that attempt.
+  if (deps.press && deps.press.base !== null) {
+    return { kind: 'retry_prepare', reason: 'concurrent_update' }
+  }
+
   // 4. Receipt, root, payload, signature.
   const unsigned = buildVoucher(prepared, receipt, {
     networkPassphrase: deps.networkPassphrase,
