@@ -6,7 +6,7 @@
  * Stellar client) loads on that press; these are the words, the state and
  * the fee rule the Publish sheet shows around it. No React here.
  */
-import { SUPPORT_PATH } from '@/lib/navigation/siteNavigation'
+import { SUPPORT_PATH } from '@/lib/navigation/supportPath'
 import type { ConvexReactClient } from 'convex/react'
 import { WRITER_SHARE } from './writerShare'
 
