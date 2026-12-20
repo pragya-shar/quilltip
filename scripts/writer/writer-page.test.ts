@@ -112,14 +112,22 @@ describe('the writer route: the page and its title agree', () => {
     expect(reads.page).not.toHaveBeenCalled()
   })
 
-  it('a writer: their name as the title, read with the same list length as the page', async () => {
+  it('a writer: their name as the title, indexed at their own address, read with the same list length as the page', async () => {
     reads.page.mockResolvedValue(FOUND)
-    expect(renderToStaticMarkup(await WriterPage(args))).toContain(
+    // A list grown past its first step: the title's read asks for as many.
+    const grown = {
+      params: args.params,
+      searchParams: Promise.resolve({ ref: 'share', shown: '20' }),
+    }
+    expect(renderToStaticMarkup(await WriterPage(grown))).toContain(
       'Tomás Reyes'
     )
-    const metadata = await generateMetadata(args)
+    const metadata = await generateMetadata(grown)
     expect(metadata.title).toBe('Tomás Reyes')
+    expect(metadata.alternates).toEqual({ canonical: '/tomas' })
+    expect(metadata.robots).toBeUndefined()
     const lengths = reads.page.mock.calls.map((call) => (call as unknown[])[1])
-    expect(new Set(lengths).size).toBe(1)
+    expect(lengths.length).toBeGreaterThan(0)
+    expect(new Set(lengths)).toEqual(new Set([20]))
   })
 })
