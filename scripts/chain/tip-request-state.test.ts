@@ -16,6 +16,19 @@ import {
 } from '../../convex/lib/chain/tipRequestState'
 import {
   HIGHLIGHT,
+  ev,
+  ingest,
+  voucherRow,
+  account,
+  TOKEN,
+  TAB,
+  EPOCH,
+  WRITER,
+  READER,
+  SESSION_PUBLIC,
+  errorCode,
+  LEDGER,
+  XLM,
   T0,
   as,
   modules,
@@ -247,5 +260,183 @@ describe('checkTipRequests, its bound', () => {
     expect(
       answers.filter((a) => a.requestId.startsWith('prepare:'))
     ).toHaveLength(10)
+  })
+})
+
+describe('reader recovery and writer evidence on another device', () => {
+  it('resumes two tips without local ids, debits each once, and waits for indexed coverage', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const read = () => as(t, s.readerId).query(api.tabs.recentTipOutcomes, {})
+    const original = await account(t)
+    const p = await prepare(t, s, { requestId: 'article', cents: 100 })
+    expect((await read())?.outcomes).toMatchObject([
+      { requestId: 'article', state: 'pending', receipt: null },
+    ])
+    expect(await t.query(api.tabs.recentTipOutcomes, {})).toBeNull()
+    expect(
+      (await as(t, s.authorId).query(api.tabs.recentTipOutcomes, {}))?.outcomes
+    ).toEqual([])
+    const first = await submit(t, s, p)
+    const again = await submit(t, s, p)
+    expect(again.receiptId).toBe(first.receiptId)
+    expect(again.alreadyAccepted).toBe(true)
+    vi.setSystemTime(Date.now() + 1000)
+    const q = await prepare(t, s, {
+      requestId: 'line',
+      highlight: HIGHLIGHT,
+      cents: 25,
+    })
+    const second = await submit(t, s, q)
+    expect(second.receiptId).not.toBe(first.receiptId)
+    const gross = BigInt(p.receipt.amount) + BigInt(q.receipt.amount)
+    expect((await account(t)).outstanding).toBe(gross.toString())
+    const pending = await read()
+    expect(pending).toMatchObject({
+      userId: s.readerId,
+      more: false,
+      outcomes: [
+        {
+          requestId: 'line',
+          state: 'accepted',
+          writerName: 'writer',
+          writerHandle: 'writer',
+          payeeName: 'writer',
+          payeeIsAuthor: true,
+          amountCents: 25,
+          contentVersion: 1,
+          passage: {
+            text: HIGHLIGHT.text,
+            startOffset: HIGHLIGHT.startOffset,
+            endOffset: HIGHLIGHT.endOffset,
+          },
+          receipt: {
+            receiptId: second.receiptId,
+            network: 'TESTNET',
+            chainEpoch: EPOCH,
+            tabContractId: TAB,
+            tokenContractId: TOKEN,
+            seq: 2,
+            grossBaseUnits: q.receipt.amount,
+            netBaseUnits: '2437500',
+            feeBaseUnits: '62500',
+            settledEventId: null,
+          },
+        },
+        {
+          requestId: 'article',
+          state: 'accepted',
+          passage: null,
+          receipt: {
+            receiptId: first.receiptId,
+            seq: 1,
+            grossBaseUnits: p.receipt.amount,
+          },
+        },
+      ],
+    })
+    expect(JSON.stringify(pending)).not.toContain(READER)
+    expect(JSON.stringify(pending)).not.toContain(WRITER)
+    const article = await as(t, s.readerId).query(api.tabs.recentTipOutcomes, {
+      articleId: s.articleId,
+    })
+    expect(article?.outcomes).toEqual(pending?.outcomes)
+    expect(
+      (
+        await as(t, s.readerId).query(api.tabs.recentTipOutcomes, {
+          articleId: s.otherArticleId,
+        })
+      )?.outcomes
+    ).toEqual([])
+    const pair = await voucherRow(t)
+    const writer = as(t, s.authorId)
+    const opts = { paginationOpts: { cursor: null, numItems: 2 } }
+    const vouchers = await writer.query(api.tabs.writerVoucherPage, opts)
+    expect(vouchers.page).toMatchObject([
+      {
+        version: 1,
+        writer: WRITER,
+        reader: READER,
+        publicKey: SESSION_PUBLIC,
+        tokenContractId: TOKEN,
+        chainEpoch: EPOCH,
+        seq: 2,
+        cumulative: gross.toString(),
+        signature: pair.signature,
+      },
+    ])
+    expect(
+      (await as(t, s.readerId).query(api.tabs.writerVoucherPage, opts)).page
+    ).toEqual([])
+    expect(pair.pendingNet).toBe('12187500')
+    expect(pair.earnedNet).toBe('0')
+    const event = ev.tabSettled({
+      cumulative: gross,
+      paidAfter: gross,
+      gross,
+      fee: gross / BigInt(40),
+    })
+    await ingest(t, event)
+    expect(
+      (await read())?.outcomes.map((x) => [x.state, x.receipt?.settledEventId])
+    ).toEqual([
+      ['settled', event.id],
+      ['settled', event.id],
+    ])
+    expect((await writer.query(api.tabs.writerVoucherPage, opts)).page).toEqual(
+      []
+    )
+    expect(await voucherRow(t)).toMatchObject({
+      pendingNet: '0',
+      earnedNet: '12187500',
+    })
+    expect(await account(t)).toMatchObject({
+      outstanding: '0',
+      confirmedBalance: (BigInt(original.confirmedBalance) - gross).toString(),
+    })
+    // A later range or a confirmation alone cannot cover this receipt.
+    await t.run((ctx) =>
+      ctx.db.patch(pair._id, {
+        indexedPaid: [{ from: p.receipt.amount, to: gross.toString() }],
+      })
+    )
+    expect((await read())?.outcomes.map((x) => x.state)).toEqual([
+      'settled',
+      'accepted',
+    ])
+  })
+
+  it('conflicting facts and a missing receipt never become success or a retry', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s, { requestId: 'lost' })
+    const r = await submit(t, s, p)
+    const reader = as(t, s.readerId)
+    for (const change of ['wrong', 'missing']) {
+      await t.run(async (ctx) => {
+        if (change === 'wrong')
+          await ctx.db.patch(r.receiptId, { amountCents: 2 })
+        else await ctx.db.delete(r.receiptId)
+      })
+      expect(
+        (await reader.query(api.tabs.recentTipOutcomes, {}))?.outcomes
+      ).toMatchObject([{ state: 'uncertain', receipt: null }])
+      expect(
+        await reader.mutation(api.tabs.checkTipRequests, {
+          requestIds: ['lost'],
+        })
+      ).toMatchObject([{ state: 'unknown' }])
+    }
+  })
+
+  it('never restarts an open withdrawal', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await ingest(t, ev.withdrawStarted(BigInt(10) * XLM, LEDGER + 100))
+    expect(
+      await errorCode(
+        as(t, s.readerId).mutation(api.tabs.prepareWithdrawStart, {})
+      )
+    ).toBe('TAB_CLOSING')
   })
 })

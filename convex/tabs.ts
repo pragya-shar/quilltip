@@ -11,6 +11,7 @@ import { recordShareSource } from './lib/counts/shareSource'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { requireProtectedKey } from './lib/chain/keyProtection'
 import { ConvexError, v } from 'convex/values'
+import { paginationOptsValidator } from 'convex/server'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import {
@@ -51,7 +52,7 @@ import {
 } from './lib/chain/tabLedger'
 import { requireTabReady } from './lib/chain/tabReadiness'
 import { highlightValidator } from './lib/chain/tipArgs'
-import { tipRequestStates } from './lib/chain/tipRequestState'
+import { recentOutcomes, tipRequestStates } from './lib/chain/tipRequestState'
 import { namedExtraContract } from './lib/chain/tokens'
 import { sweepEndedPairs } from './lib/chain/settlementStore'
 import { verifiedStellarAddress } from './lib/walletVerification'
@@ -372,6 +373,10 @@ export const prepareWithdrawStart = mutation({
   handler: async (ctx) => {
     const c = await readerContext(ctx, Date.now())
     if (!c.account) tabError('TAB_NO_ACCOUNT', 'Open a tab first.')
+    if (c.account.status === 'CLOSING')
+      tabError('TAB_CLOSING', 'A withdrawal is already pending.')
+    if (c.account.status !== 'OPEN')
+      tabError('TAB_CLOSED', 'This tab is closed.')
     return operationResult(c)
   },
 })
@@ -404,6 +409,71 @@ async function verifiedAddressOf(
   const address = verifiedStellarAddress(user, chain.passphrase)
   return address ? { address, chain } : null
 }
+
+export const recentTipOutcomes = query({
+  args: { articleId: v.optional(v.id('articles')) },
+  handler: async (ctx, { articleId }) => {
+    const userId = await getAuthUserId(ctx)
+    return userId ? recentOutcomes(ctx, userId, articleId) : null
+  },
+})
+
+/** The verified writer can export every outstanding voucher in bounded pages. */
+export const writerVoucherPage = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const userId = await requireUserId(ctx)
+    const me = await verifiedAddressOf(ctx)
+    if (!me?.chain.tabContractId)
+      tabError('TAB_WRITER_REQUIRED', 'Verify your earnings address first.')
+    const { tabContractId, chainEpoch, network, passphrase } = me.chain
+    const batch = await ctx.db
+      .query('tabVouchers')
+      .withIndex('by_writer_chain', (q) =>
+        q
+          .eq('writerAddress', me.address)
+          .eq('chainEpoch', chainEpoch)
+          .eq('tabContractId', tabContractId)
+          .eq('authorId', userId)
+      )
+      .paginate({
+        ...paginationOpts,
+        numItems: Math.min(100, paginationOpts.numItems),
+        maximumRowsRead: 100,
+      })
+    const page = []
+    for (const row of batch.page) {
+      if (
+        row.network !== network ||
+        row.state !== 'ACTIVE' ||
+        pairOutstanding(row) <= BigInt(0)
+      )
+        continue
+      const key = await tabKey(ctx, row.tabAccountId, row.keyId)
+      if (
+        !key?.publicKey ||
+        !row.tokenContractId ||
+        key.network !== network ||
+        key.chainEpoch !== chainEpoch
+      )
+        tabError(
+          'TAB_VOUCHER_INCOMPLETE',
+          'A voucher is missing its key or asset.'
+        )
+      page.push({
+        version: 1 as const,
+        networkPassphrase: passphrase,
+        network,
+        chainEpoch,
+        tokenContractId: row.tokenContractId,
+        ...settlementVoucher(row, key.publicKey),
+        paidOnChain: row.paidOnChain,
+        seq: row.seq,
+      })
+    }
+    return { ...batch, page }
+  },
+})
 
 /** The reader's tab, keys and pairs, or null. */
 export const getMyTab = query({

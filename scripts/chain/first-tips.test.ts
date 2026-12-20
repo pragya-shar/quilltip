@@ -2407,6 +2407,26 @@ describe('15. the gift’s own answers reach the hold', () => {
     expect(await receipts(t2)).toHaveLength(1)
   })
 
+  it('another device follows the hold into exactly one committed tip', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    const reader = () => asReader(t, n).query(api.tabs.recentTipOutcomes, {})
+    const row = await holdRow(t, h.holdId)
+    expect((await reader())?.outcomes).toMatchObject([
+      { requestId: row.requestId, state: 'pending', receipt: null },
+    ])
+    await gift.land(t, n)
+    await acceptOne(t, h.holdId)
+    const answers = (await reader())!.outcomes
+    expect(answers).toHaveLength(1)
+    expect(answers[0]).toMatchObject({
+      requestId: row.requestId,
+      state: 'accepted',
+      receipt: { seq: 1, grossBaseUnits: row.amount },
+    })
+  })
+
   it('missing acceptance evidence stays unknown on reload and release', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)

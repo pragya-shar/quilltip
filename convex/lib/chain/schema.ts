@@ -141,6 +141,7 @@ export const tipChainFields = {
       seq: v.number(),
       cumulativeBefore: v.string(),
       contentHash: v.string(),
+      contentVersion: v.optional(v.number()),
     })
   ),
   /**

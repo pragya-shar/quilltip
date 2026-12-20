@@ -13,7 +13,14 @@
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { QueryCtx } from '../../_generated/server'
-import { TAB_PREPARE_TTL_MS, tipRowByRequest } from './tabLedger'
+import {
+  TAB_PREPARE_TTL_MS,
+  tipRowByRequest,
+  matchesTabReceipt,
+  receiptNet,
+  receiptSettlementEvent,
+  tabVoucher,
+} from './tabLedger'
 
 /** How many request ids one check reads. */
 export const TIP_REQUEST_CHECK_MAX = 50
@@ -113,8 +120,12 @@ async function stateOf(
     receipt = id ? await ctx.db.get(id) : null
   }
   if (receipt) {
-    const owner = await ctx.db.get(receipt.tipRowId)
-    if (!owner || owner.tipperId !== args.userId)
+    const owner = row
+    if (
+      !owner ||
+      owner.tipperId !== args.userId ||
+      !matchesTabReceipt(owner, receipt)
+    )
       return { requestId, state: 'unknown' }
     const line =
       'startOffset' in owner && typeof owner.startOffset === 'number'
@@ -135,7 +146,12 @@ async function stateOf(
   }
   if (!row) return { requestId, state: 'none' }
   // Accepted, but its receipt cannot be read here: nothing is concluded.
-  if (row.status === 'ACCEPTED' || row.tabReceiptId)
+  if (
+    !row.tabPrepare ||
+    row.channel !== 'tab' ||
+    row.tabReceiptId ||
+    !['PREPARED', 'EXPIRED', 'FAILED'].includes(row.status)
+  )
     return { requestId, state: 'unknown' }
   const ended =
     args.now > row.createdAt + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS
@@ -144,4 +160,232 @@ async function stateOf(
     requestId,
     state: row.status !== 'PREPARED' || ended ? 'closed' : 'open',
   }
+}
+
+type Hold = Doc<'firstTipHolds'>
+type OutcomeState = 'pending' | 'uncertain' | 'failed' | 'accepted' | 'settled'
+type OutcomeReceipt = {
+  receiptId: Id<'tabReceipts'>
+  network: Doc<'tabReceipts'>['network']
+  chainEpoch: string
+  tabContractId: string
+  tokenContractId: string
+  keyId: number
+  seq: number
+  grossBaseUnits: string
+  feeBaseUnits: string
+  netBaseUnits: string
+  acceptedAt: number
+  settledEventId: string | null
+}
+
+async function evidence(
+  ctx: QueryCtx,
+  row: TipRow,
+  now: number
+): Promise<{
+  state: OutcomeState
+  receipt: OutcomeReceipt | null
+}> {
+  const unknown = { state: 'uncertain', receipt: null } as const
+  if (!row.requestId || !row.tipperId) return unknown
+  const id =
+    row.tabReceiptId && ctx.db.normalizeId('tabReceipts', row.tabReceiptId)
+  const r = id
+    ? await ctx.db.get(id)
+    : await ctx.db
+        .query('tabReceipts')
+        .withIndex('by_request', (q) => q.eq('requestId', row.requestId))
+        .first()
+  if (!r) {
+    const result = await stateOf(
+      ctx,
+      { userId: row.tipperId, now },
+      row.requestId,
+      row,
+      null
+    )
+    if (result.state === 'open') return { state: 'pending', receipt: null }
+    if (result.state === 'closed') return { state: 'failed', receipt: null }
+    return unknown
+  }
+  if (
+    !matchesTabReceipt(row, r) ||
+    row.status !== r.status ||
+    !['ACCEPTED', 'SETTLED', 'SHORTFALL'].includes(r.status)
+  )
+    return unknown
+  const account = await ctx.db.get(r.tabAccountId)
+  const pair = await tabVoucher(ctx, r.tabAccountId, r.keyId, r.writerAddress)
+  if (
+    !account ||
+    account.userId !== row.tipperId ||
+    account.readerAddress !== row.expectedTipperAddress ||
+    account.network !== r.network ||
+    account.chainEpoch !== r.chainEpoch ||
+    !pair ||
+    !pair.tokenContractId ||
+    pair.tokenContractId !== row.tokenContractId ||
+    pair.tabContractId !== account.tabContractId ||
+    pair.readerAddress !== account.readerAddress ||
+    pair.chainEpoch !== r.chainEpoch ||
+    pair.network !== r.network ||
+    pair.authorId !== row.authorId ||
+    pair.seq < r.seq ||
+    pair.leafHashes[r.seq - 1] !== r.leafHash ||
+    BigInt(pair.cumulative) < BigInt(r.cumulativeAfter)
+  )
+    return unknown
+  const settledEventId = receiptSettlementEvent(pair, r)
+  const net = receiptNet(r)
+  return {
+    state: settledEventId ? 'settled' : 'accepted',
+    receipt: {
+      receiptId: r._id,
+      network: r.network,
+      chainEpoch: r.chainEpoch,
+      tabContractId: pair.tabContractId,
+      tokenContractId: pair.tokenContractId,
+      keyId: r.keyId,
+      seq: r.seq,
+      grossBaseUnits: r.amount,
+      netBaseUnits: net.toString(),
+      feeBaseUnits: (BigInt(r.amount) - net).toString(),
+      acceptedAt: r.acceptedAt,
+      settledEventId,
+    },
+  }
+}
+
+const RECENT_LIMIT = 12
+const ARTICLE_LIMIT = 100
+
+/** Reader-only. The same request can acquire a tip row after its hold.
+ * Always prefer the committed row, and never expose signatures or addresses. */
+export async function recentOutcomes(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  articleId?: Id<'articles'>
+) {
+  const now = Date.now()
+  const rows = new Map<string, TipRow | Hold>()
+  const limit = articleId ? ARTICLE_LIMIT : RECENT_LIMIT
+  let more = false
+  const add = (row: TipRow | null) => {
+    if (row?.tipperId === userId && row.requestId && row.channel === 'tab')
+      rows.set(row.requestId, row)
+  }
+  if (articleId) {
+    const accounts = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_user', (q) => q.eq('userId', userId))
+      .order('desc')
+      .take(5)
+    more = accounts.length > 4
+    const receipts: Doc<'tabReceipts'>[] = []
+    for (const a of accounts.slice(0, 4)) {
+      receipts.push(
+        ...(await ctx.db
+          .query('tabReceipts')
+          .withIndex('by_account_article', (q) =>
+            q.eq('tabAccountId', a._id).eq('articleId', articleId)
+          )
+          .order('desc')
+          .take(limit + 1))
+      )
+    }
+    more ||= receipts.length > limit
+    for (const r of receipts
+      .sort((a, b) => b.acceptedAt - a.acceptedAt)
+      .slice(0, limit)) {
+      const row = await ctx.db.get(r.tipRowId)
+      if (row?.articleId === articleId && row.tabReceiptId === r._id) add(row)
+    }
+  } else {
+    for (const table of ['tips', 'highlightTips'] as const) {
+      const recent = await ctx.db
+        .query(table)
+        .withIndex('by_tipper_channel_created', (q) =>
+          q.eq('tipperId', userId).eq('channel', 'tab')
+        )
+        .order('desc')
+        .take(limit + 1)
+      for (const row of recent) add(row)
+    }
+    const holds = await ctx.db
+      .query('firstTipHolds')
+      .withIndex('by_user_created', (q) => q.eq('userId', userId))
+      .order('desc')
+      .take(limit + 1)
+    for (const hold of holds) {
+      if (rows.has(hold.requestId)) continue
+      add(await tipRowByRequest(ctx, hold.requestId))
+      if (!rows.has(hold.requestId)) rows.set(hold.requestId, hold)
+    }
+    more = rows.size > limit
+  }
+  const items = [...rows.values()]
+    .sort(
+      (a, b) => b.createdAt - a.createdAt || b._creationTime - a._creationTime
+    )
+    .slice(0, limit)
+  const articles = new Map<Id<'articles'>, Doc<'articles'> | null>()
+  const outcomes = []
+  for (const item of items) {
+    const row = 'authorId' in item ? item : null
+    const hold = 'devicePublicKey' in item ? item : null
+    if (!articles.has(item.articleId))
+      articles.set(item.articleId, await ctx.db.get(item.articleId))
+    const article = articles.get(item.articleId)
+    const accountId = row?.authorId ?? article?.authorId
+    const payee = accountId ? await ctx.db.get(accountId) : null
+    const payeeName = row?.authorName ?? payee?.name ?? payee?.username ?? null
+    const source = article && 'source' in article ? article.source : null
+    const author =
+      source &&
+      typeof source === 'object' &&
+      'author' in source &&
+      typeof source.author === 'string'
+        ? source.author
+        : null
+    const line = row && 'startOffset' in row ? row : hold?.highlight
+    const result = row
+      ? await evidence(ctx, row, now)
+      : ({
+          state:
+            hold?.status === 'failed'
+              ? 'failed'
+              : hold?.status === 'accepted'
+                ? 'uncertain'
+                : 'pending',
+          receipt: null,
+        } as const)
+    if (articleId && result.state !== 'accepted' && result.state !== 'settled')
+      continue
+    outcomes.push({
+      requestId: item.requestId!,
+      articleId: item.articleId,
+      amountCents: item.amountCents,
+      writerName: author ?? payeeName,
+      writerHandle: author ? null : (payee?.username ?? null),
+      payeeName,
+      payeeIsAuthor: !author,
+      articleTitle: row?.articleTitle ?? article?.title ?? null,
+      passage: line
+        ? {
+            startOffset: line.startOffset,
+            endOffset: line.endOffset,
+            text: 'highlightText' in line ? line.highlightText : line.text,
+          }
+        : null,
+      contentVersion:
+        row?.tabPrepare?.contentVersion ??
+        (hold && article?.contentHash === hold.contentHash
+          ? (article.contentVersion ?? null)
+          : null),
+      createdAt: item.createdAt,
+      ...result,
+    })
+  }
+  return { userId, outcomes, more }
 }

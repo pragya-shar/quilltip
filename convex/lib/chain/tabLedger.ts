@@ -1207,6 +1207,7 @@ export async function prepareTabTip(
     seq: check.seq,
     cumulativeBefore: check.cumulativeBefore.toString(),
     contentHash: check.chainArticle.contentHash,
+    contentVersion: check.chainArticle.contentVersion,
   }
   const common = {
     articleId: check.article._id,
@@ -2220,6 +2221,25 @@ function indexedRangesOf(
 ): PaidRange[] {
   if (v.indexedPaid) return v.indexedPaid
   return big(v.paidOnChain) > ZERO ? [{ from: '0', to: v.paidOnChain }] : []
+}
+
+// An RPC acknowledgement can precede the event and indexers may see
+// disjoint ranges. Only the whole interval of this receipt counts.
+export function receiptSettlementEvent(
+  voucher: Doc<'tabVouchers'>,
+  receipt: Doc<'tabReceipts'>
+) {
+  const to = big(receipt.cumulativeAfter)
+  const from = to - big(receipt.amount)
+  if (
+    receipt.status !== 'SETTLED' ||
+    big(voucher.paidOnChain) < to ||
+    !indexedRangesOf(voucher).some(
+      (r) => big(r.from) <= from && big(r.to) >= to
+    )
+  )
+    return null
+  return receipt.settledEventId ?? voucher.lastSettledEventId ?? null
 }
 
 /**
