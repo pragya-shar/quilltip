@@ -301,17 +301,17 @@ export function closingWords(
     return {
       form: 'soon',
       title: 'Unlocks soon',
-      body: `Your balance is being withdrawn. The estimated day has passed. It unlocks as soon as Stellar testnet confirms the wait is over. Tipping is paused until then.${cancels}`,
+      body: `Your balance is being withdrawn. The estimated day has passed. It unlocks as soon as Stellar testnet confirms the wait is over. Tipping is paused until the withdrawal ends.${cancels}`,
     }
   if (closing?.unlocksAround)
     return {
       form: 'day',
       title: `Unlocks around ${closing.unlocksAround}`,
-      body: `Your balance is being withdrawn. The day is an estimate from Stellar testnet ledgers. Tipping is paused until then.${cancels}`,
+      body: `Your balance is being withdrawn. The day is an estimate from Stellar testnet ledgers. Tipping is paused until the withdrawal ends.${cancels}`,
     }
   return {
     form: 'no-day',
     title: 'Unlocks about 3 days after the withdrawal started',
-    body: `Your balance is being withdrawn. Tipping is paused until then.${cancels}`,
+    body: `Your balance is being withdrawn. Tipping is paused until the withdrawal ends.${cancels}`,
   }
 }

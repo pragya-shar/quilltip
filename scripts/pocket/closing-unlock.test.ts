@@ -185,7 +185,7 @@ describe('the Pocket words for a closing balance', () => {
     expect(closingWords(closing({}))).toEqual({
       form: 'day',
       title: 'Unlocks around Tuesday 22 December',
-      body: 'Your balance is being withdrawn. The day is an estimate from Stellar testnet ledgers. Tipping is paused until then. Adding money cancels the withdrawal.',
+      body: 'Your balance is being withdrawn. The day is an estimate from Stellar testnet ledgers. Tipping is paused until the withdrawal ends. Adding money cancels the withdrawal.',
     })
   })
 
@@ -196,7 +196,7 @@ describe('the Pocket words for a closing balance', () => {
     expect(words).toEqual({
       form: 'soon',
       title: 'Unlocks soon',
-      body: 'Your balance is being withdrawn. The estimated day has passed. It unlocks as soon as Stellar testnet confirms the wait is over. Tipping is paused until then. Adding money cancels the withdrawal.',
+      body: 'Your balance is being withdrawn. The estimated day has passed. It unlocks as soon as Stellar testnet confirms the wait is over. Tipping is paused until the withdrawal ends. Adding money cancels the withdrawal.',
     })
     expect(`${words.title} ${words.body}`).not.toContain('19 December')
     // Plain words: no ledgers named.

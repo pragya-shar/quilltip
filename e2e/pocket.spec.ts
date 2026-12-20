@@ -884,7 +884,7 @@ test.describe('a balance being withdrawn', () => {
       `Unlocks around ${day}`
     )
     await expect(notice(root).locator('.qt-pocket__fine')).toHaveText(
-      'Your balance is being withdrawn. The day is an estimate from Stellar testnet ledgers. Tipping is paused until then. Adding money cancels the withdrawal.'
+      'Your balance is being withdrawn. The day is an estimate from Stellar testnet ledgers. Tipping is paused until the withdrawal ends. Adding money cancels the withdrawal.'
     )
     // How much comes back, never offered as ready to tip.
     await expect(digits(root, 'Comes back to you')).toHaveText('≈$2.54')
@@ -906,7 +906,7 @@ test.describe('a balance being withdrawn', () => {
     await expect(root).not.toContainText(past)
     expect(await notice(root).innerText()).not.toMatch(WEEKDAY)
     await expect(notice(root).locator('.qt-pocket__fine')).toHaveText(
-      'Your balance is being withdrawn. The estimated day has passed. It unlocks as soon as Stellar testnet confirms the wait is over. Tipping is paused until then. Adding money cancels the withdrawal.'
+      'Your balance is being withdrawn. The estimated day has passed. It unlocks as soon as Stellar testnet confirms the wait is over. Tipping is paused until the withdrawal ends. Adding money cancels the withdrawal.'
     )
   })
 
@@ -920,7 +920,7 @@ test.describe('a balance being withdrawn', () => {
       'Unlocks about 3 days after the withdrawal started'
     )
     await expect(notice(root).locator('.qt-pocket__fine')).toHaveText(
-      'Your balance is being withdrawn. Tipping is paused until then. Adding money cancels the withdrawal.'
+      'Your balance is being withdrawn. Tipping is paused until the withdrawal ends. Adding money cancels the withdrawal.'
     )
     expect(await notice(root).innerText()).not.toMatch(WEEKDAY)
     await expect(digits(root, 'Comes back to you')).toHaveText('≈$2.54')
@@ -1938,7 +1938,9 @@ test.describe('starting the withdrawal of an open balance', () => {
       /Includes \$\d+\.\d\d of practice money\. It stays in your balance\./
     )
     await expect(root(page)).not.toContainText('It can only be tipped.')
-    await expect(root(page)).toContainText('Tipping is paused until then.')
+    await expect(root(page)).toContainText(
+      'Tipping is paused until the withdrawal ends.'
+    )
   })
 
   for (const [name, query, words] of [
