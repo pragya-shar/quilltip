@@ -1209,10 +1209,10 @@ deployed site, which runs on Stellar testnet, on desktop and on the throttled
 phone profile (Slow 4G, 4x CPU slowdown). It judges each page against two
 targets, separately, on the medians of its runs:
 
-| Target    | Measure                                                        | Number    | Why this number                                                                                                                                                                                                                                             |
-| --------- | -------------------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| LCP       | Largest contentful paint: the main content is painted          | ≤ 2000 ms | The target of issue #405 and the phone LCP limit of the CI budget check (`lcpMobileMs` in `scripts/perf/routes`). It is stricter than the 2.5 s that web.dev calls a good LCP.                                                                              |
-| Full load | The later of the load event and, where measured, content ready | ≤ 4000 ms | About the 3.8 s that Lighthouse scores as a fast time to interactive on the same Slow 4G, 4x CPU profile. The load event also waits for fonts and images below the first screen, so a reader can read the page well before it, and it gets a looser number. |
+| Target    | Measure                                                        | Number    | Why this number                                                                                                                                                                                                                                                                                           |
+| --------- | -------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| LCP       | Largest contentful paint: the main content is painted          | ≤ 2000 ms | The target of issue #405. The CI budget check gates the same 2000 ms phone LCP on the public routes it builds, Today and the article page among them (`lcpMobileMs` in `scripts/perf/routes`); `/you`, `/write` and `/pocket` allow 2500 ms. It is stricter than the 2.5 s that web.dev calls a good LCP. |
+| Full load | The later of the load event and, where measured, content ready | ≤ 4000 ms | A judgement, set at twice the LCP target. The load event also waits for fonts and images below the first screen, so a reader can read the page well before it.                                                                                                                                            |
 
 Before this split the script had one goal: load event, LCP and content ready
 all at or under 2000 ms. A page read "Over" when its load event was late, even
@@ -1246,12 +1246,17 @@ Every page met the LCP target. The article and writer pages are over the
 full-load target: their load event finishes after the text is shown. Desktop
 met both targets on every page.
 
+**What would close #405.** A run of `bun run perf:page-load -- --commit <deployed sha>`
+on a quiet machine, written by the script to `page-load-live.md`. In that run,
+the article and writer pages are within the full-load target, or this section
+names what holds their load event.
+
 ## Writer page rendered on the server (#416)
 
-The production run above was captured before this change. To isolate the
-writer page, both versions below are local production builds (`next build`,
-then a production server) reading the same local Convex backend, measured on
-the same machine. Numbers from a local backend are lower than production for
+The 2026-11-25 live-site run (on `bbb7d82`, quoted in issue #405) was captured
+before this change. To isolate the writer page, both versions below are local
+production builds (`next build`, then a production server) reading the same
+local Convex backend, measured on the same machine. Numbers from a local backend are lower than production for
 every page, so compare the two columns, not these values with the tables above.
 
 - **Before:** `overhaul/v2` at `bb32529`. **After:** this change.

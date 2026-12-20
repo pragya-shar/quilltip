@@ -16,13 +16,13 @@ import { fileURLToPath } from 'url'
 
 // Two targets, judged separately on the medians of the runs:
 // - LCP: the main content is painted. 2 s, stricter than the 2.5 s that web.dev
-//   calls a good LCP, and the same target as the CI budget check reports
-//   (scripts/perf/page-load-budget.ts).
+//   calls a good LCP. The CI budget check gates the same 2 s phone LCP on the
+//   public routes it builds, Today and the article page among them
+//   (`lcpMobileMs` in scripts/perf/routes); /you, /write and /pocket allow 2.5 s.
 // - Full load: the page has finished loading: the later of the load event and,
-//   where measured, content ready. 4 s, about the 3.8 s that Lighthouse scores
-//   as a fast time to interactive on the same Slow 4G, 4x CPU profile. The load
-//   event also waits for images and fonts below the first screen, so it is
-//   judged against a looser number than LCP.
+//   where measured, content ready. 4 s: a judgement, set at twice the LCP
+//   target. The load event also waits for fonts and images below the first
+//   screen, so a reader can read the page well before it.
 // The verdicts are reported only: a page over a target does not change the
 // exit code (docs/performance/page-load.md, "Page-load targets").
 export const LCP_TARGET_MS = 2_000
