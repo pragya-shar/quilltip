@@ -2415,9 +2415,15 @@ describe('15. the gift’s own answers reach the hold', () => {
     expect((await reader())?.outcomes).toMatchObject([
       { requestId: row.requestId, state: 'pending', receipt: null },
     ])
+    const onArticle = () =>
+      asReader(t, n).query(api.tabs.recentTipOutcomes, {
+        articleId: row.articleId,
+      })
+    expect((await onArticle())?.outcomes).toEqual((await reader())?.outcomes)
     await gift.land(t, n)
     await acceptOne(t, h.holdId)
     const answers = (await reader())!.outcomes
+    expect((await onArticle())?.outcomes).toEqual(answers)
     expect(answers).toHaveLength(1)
     expect(answers[0]).toMatchObject({
       requestId: row.requestId,

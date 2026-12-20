@@ -125,6 +125,8 @@ async function stateOf(
     if (
       !owner ||
       owner.tipperId !== args.userId ||
+      owner.status !== receipt.status ||
+      !['ACCEPTED', 'SETTLED', 'SHORTFALL'].includes(receipt.status) ||
       !matchesTabReceipt(owner, receipt)
     )
       return { requestId, state: 'unknown' }
@@ -273,7 +275,12 @@ export async function recentOutcomes(
   const limit = articleId ? ARTICLE_LIMIT : RECENT_LIMIT
   let more = false
   const add = (row: TipRow | null) => {
-    if (row?.tipperId === userId && row.requestId && row.channel === 'tab')
+    if (
+      row?.tipperId === userId &&
+      row.requestId &&
+      row.channel === 'tab' &&
+      (!articleId || row.articleId === articleId)
+    )
       rows.set(row.requestId, row)
   }
   if (articleId) {
@@ -302,29 +309,32 @@ export async function recentOutcomes(
       const row = await ctx.db.get(r.tipRowId)
       if (row?.articleId === articleId && row.tabReceiptId === r._id) add(row)
     }
-  } else {
-    for (const table of ['tips', 'highlightTips'] as const) {
-      const recent = await ctx.db
-        .query(table)
-        .withIndex('by_tipper_channel_created', (q) =>
-          q.eq('tipperId', userId).eq('channel', 'tab')
-        )
-        .order('desc')
-        .take(limit + 1)
-      for (const row of recent) add(row)
-    }
-    const holds = await ctx.db
-      .query('firstTipHolds')
-      .withIndex('by_user_created', (q) => q.eq('userId', userId))
+  }
+  // The receipt index alone cannot recover a hold or an incomplete
+  // prepare. Include current requests even if this article has no receipts.
+  // Keep the scan bounded when the reader has a long history elsewhere.
+  for (const table of ['tips', 'highlightTips'] as const) {
+    const recent = await ctx.db
+      .query(table)
+      .withIndex('by_tipper_channel_created', (q) =>
+        q.eq('tipperId', userId).eq('channel', 'tab')
+      )
       .order('desc')
       .take(limit + 1)
-    for (const hold of holds) {
-      if (rows.has(hold.requestId)) continue
-      add(await tipRowByRequest(ctx, hold.requestId))
-      if (!rows.has(hold.requestId)) rows.set(hold.requestId, hold)
-    }
-    more = rows.size > limit
+    for (const row of recent) add(row)
   }
+  const holds = await ctx.db
+    .query('firstTipHolds')
+    .withIndex('by_user_created', (q) => q.eq('userId', userId))
+    .order('desc')
+    .take(limit + 1)
+  for (const hold of holds) {
+    if ((articleId && hold.articleId !== articleId) || rows.has(hold.requestId))
+      continue
+    add(await tipRowByRequest(ctx, hold.requestId))
+    if (!rows.has(hold.requestId)) rows.set(hold.requestId, hold)
+  }
+  more ||= rows.size > limit
   const items = [...rows.values()]
     .sort(
       (a, b) => b.createdAt - a.createdAt || b._creationTime - a._creationTime
@@ -361,8 +371,6 @@ export async function recentOutcomes(
                 : 'pending',
           receipt: null,
         } as const)
-    if (articleId && result.state !== 'accepted' && result.state !== 'settled')
-      continue
     outcomes.push({
       requestId: item.requestId!,
       articleId: item.articleId,
