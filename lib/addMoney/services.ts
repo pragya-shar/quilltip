@@ -127,6 +127,9 @@ export type Operation =
   /** The reader's whole balance, less unspent practice money, to their
    * wallet once the withdrawal has unlocked (`Tab.withdraw`). */
   | { kind: 'withdraw' }
+  /** The start of that withdrawal from an open balance
+   * (`Tab.withdraw_start`): the balance unlocks 3 days later. */
+  | { kind: 'withdraw-start' }
 
 /**
  * Why a step stopped. `cancelled`: the reader's choice (declined, closed the

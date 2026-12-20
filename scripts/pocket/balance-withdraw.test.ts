@@ -309,7 +309,7 @@ describe('a withdrawal this tab sent', () => {
     expect(storage.items.size).toBe(0)
   })
 
-  it('is kept in the tab’s session storage: the address, the hash, the time bound and whether it sends nothing, only', () => {
+  it('is kept in the tab’s session storage: the kind, the address, the hash, the time bound and whether it sends nothing, only', () => {
     const storage = memoryStorage()
     noteSentWithdrawal(
       {
@@ -324,6 +324,7 @@ describe('a withdrawal this tab sent', () => {
     expect([...storage.items.keys()]).toEqual([SENT_WITHDRAWAL_KEY])
     expect(SENT_WITHDRAWAL_KEY).toBe('quilltip-balance-withdraw-sent')
     expect(JSON.parse(storage.items.get(SENT_WITHDRAWAL_KEY)!)).toEqual({
+      kind: 'withdraw',
       address: ADDRESS,
       hash: 'h3',
       maxTime,
@@ -339,7 +340,9 @@ describe('a withdrawal this tab sent', () => {
         nothingSent: true,
       })
     )
+    // A note from before notes had a kind follows a withdrawal.
     expect(sentWithdrawal(ADDRESS, NOW, storage)).toEqual({
+      kind: 'withdraw',
       address: ADDRESS,
       hash: 'h4',
       maxTime,

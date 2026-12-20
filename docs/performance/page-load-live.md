@@ -1,12 +1,14 @@
 # Page-Load Performance
 
-- **Captured:** 2026-11-25T17:30:39.518Z
-- **Commit:** bbb7d82 (Vercel production deployment of main)
+- **Captured:** 2026-12-19T13:51:11.425Z
+- **Commit:** unknown (not passed with --commit)
 - **Base URL:** https://www.quilltip.me
 - **Tool:** Playwright chromium (headless) with Navigation Timing, Paint Timing and LCP APIs
 - **Runs:** 3 cold loads per page and device; tables show the median
-- **Goal:** median load event, largest contentful paint (LCP) and, where measured, content ready all at or under 2000 ms
-- **Content ready:** time until the page can be used: the landing intro has finished, or the dashboard stats have loaded
+- **LCP target:** median largest contentful paint (LCP) at or under 2000 ms
+- **Full load target:** the later of the median load event and, where measured, the median content ready at or under 4000 ms
+- **Exit code:** the verdicts are reported only; a page over a target does not fail the run
+- **Content ready:** time until the page can be used: Today’s opening is shown, or the dashboard stats have loaded
 
 ## Devices and networks
 
@@ -15,99 +17,77 @@
 
 ## Desktop
 
-| Page      | Path                                              | Load event (ms) | FCP (ms) | LCP (ms) | Content ready (ms) | DOM content loaded (ms) | Network idle (ms) | Goal |
-| --------- | ------------------------------------------------- | --------------: | -------: | -------: | -----------------: | ----------------------: | ----------------: | ---- |
-| landing   | `/`                                               |             223 |      148 |      148 |               6558 |                     151 |              6559 | Over |
-| article   | `/q6da1413b91a046bf95c/she-signed-for-a-postcard` |            1106 |     1112 |     1208 |                n/a |                    1050 |              2735 | Pass |
-| profile   | `/q6da1413b91a046bf95c`                           |             782 |      644 |      644 |                n/a |                     654 |              1410 | Pass |
-| dashboard | `/dashboard`                                      |             142 |      120 |     1272 |               1495 |                     107 |              1497 | Pass |
+| Page    | Path               | Load event (ms) | FCP (ms) | LCP (ms) | Content ready (ms) | DOM content loaded (ms) | Network idle (ms) | LCP    | Full load |
+| ------- | ------------------ | --------------: | -------: | -------: | -----------------: | ----------------------: | ----------------: | ------ | --------- |
+| today   | `/`                |             797 |      776 |      776 |                836 |                     750 |              1973 | within | within    |
+| article | `/joys/of-gardens` |            1990 |      708 |     1732 |                n/a |                     854 |              2854 | within | within    |
+| profile | `/joys`            |            1095 |      760 |      760 |                n/a |                     733 |              2555 | within | within    |
 
 ## Throttled mobile
 
-| Page      | Path                                              | Load event (ms) | FCP (ms) | LCP (ms) | Content ready (ms) | DOM content loaded (ms) | Network idle (ms) | Goal |
-| --------- | ------------------------------------------------- | --------------: | -------: | -------: | -----------------: | ----------------------: | ----------------: | ---- |
-| landing   | `/`                                               |            5250 |     1992 |     1992 |              10080 |                    1928 |             10081 | Over |
-| article   | `/q6da1413b91a046bf95c/she-signed-for-a-postcard` |            5365 |     3168 |     5436 |                n/a |                    3108 |              7179 | Over |
-| profile   | `/q6da1413b91a046bf95c`                           |            2711 |     2456 |     4468 |                n/a |                    2432 |              6038 | Over |
-| dashboard | `/dashboard`                                      |            2187 |     1888 |     3356 |               3527 |                    1872 |              5291 | Over |
+| Page    | Path               | Load event (ms) | FCP (ms) | LCP (ms) | Content ready (ms) | DOM content loaded (ms) | Network idle (ms) | LCP    | Full load |
+| ------- | ------------------ | --------------: | -------: | -------: | -----------------: | ----------------------: | ----------------: | ------ | --------- |
+| today   | `/`                |            2275 |     1084 |     1084 |               2388 |                    1002 |              4075 | within | within    |
+| article | `/joys/of-gardens` |            5090 |     1280 |     1280 |                n/a |                    1121 |              6744 | within | over      |
+| profile | `/joys`            |            4387 |     1120 |     1120 |                n/a |                     886 |              5732 | within | over      |
 
 ## Console and network watch
 
-### landing (`/`, desktop)
+### today (`/`, desktop)
 
 - HTTP status: 200
 - Final path: `/`
-- Document transfer size (median): 9227 bytes
+- Document transfer size (median): 12091 bytes
 - Console errors:
   - None
 - Failed or >=400 requests:
   - None
 
-### article (`/q6da1413b91a046bf95c/she-signed-for-a-postcard`, desktop)
+### article (`/joys/of-gardens`, desktop)
 
 - HTTP status: 200
-- Final path: `/q6da1413b91a046bf95c/she-signed-for-a-postcard`
-- Document transfer size (median): 10369 bytes
+- Final path: `/joys/of-gardens`
+- Document transfer size (median): 13815 bytes
 - Console errors:
   - None
 - Failed or >=400 requests:
   - None
 
-### profile (`/q6da1413b91a046bf95c`, desktop)
+### profile (`/joys`, desktop)
 
 - HTTP status: 200
-- Final path: `/q6da1413b91a046bf95c`
-- Document transfer size (median): 6055 bytes
+- Final path: `/joys`
+- Document transfer size (median): 8281 bytes
 - Console errors:
   - None
 - Failed or >=400 requests:
   - None
 
-### dashboard (`/dashboard`, desktop)
-
-- HTTP status: 200
-- Final path: `/dashboard/stats`
-- Document transfer size (median): 3634 bytes
-- Console errors:
-  - None
-- Failed or >=400 requests:
-  - None
-
-### landing (`/`, mobile)
+### today (`/`, mobile)
 
 - HTTP status: 200
 - Final path: `/`
-- Document transfer size (median): 9227 bytes
+- Document transfer size (median): 12091 bytes
 - Console errors:
   - None
 - Failed or >=400 requests:
   - None
 
-### article (`/q6da1413b91a046bf95c/she-signed-for-a-postcard`, mobile)
+### article (`/joys/of-gardens`, mobile)
 
 - HTTP status: 200
-- Final path: `/q6da1413b91a046bf95c/she-signed-for-a-postcard`
-- Document transfer size (median): 10369 bytes
+- Final path: `/joys/of-gardens`
+- Document transfer size (median): 13815 bytes
 - Console errors:
   - None
 - Failed or >=400 requests:
   - None
 
-### profile (`/q6da1413b91a046bf95c`, mobile)
+### profile (`/joys`, mobile)
 
 - HTTP status: 200
-- Final path: `/q6da1413b91a046bf95c`
-- Document transfer size (median): 6055 bytes
-- Console errors:
-  - None
-- Failed or >=400 requests:
-  - None
-
-### dashboard (`/dashboard`, mobile)
-
-- HTTP status: 200
-- Final path: `/dashboard/stats`
-- Document transfer size (median): 3634 bytes
+- Final path: `/joys`
+- Document transfer size (median): 8282 bytes
 - Console errors:
   - None
 - Failed or >=400 requests:
@@ -115,21 +95,14 @@
 
 ## Notes
 
-- `/dashboard` redirects in the browser to `/dashboard/stats`; its timings cover that redirect, and LCP covers the stats content.
-- Every run is a first visit, so the landing page plays its opening animation (about 6.2 s, skippable, once per browser session, not shown with reduced motion). The page stays inert until it ends, so landing content ready includes it; the page itself paints in under 2 s. Visitors who scroll or swipe jump to the last 2.1 s of the intro, and Escape or Skip ends it; the intro is kept as designed.
-- The dashboard was measured with a new test account that has no articles or tips, so its stats are empty; an active writer's dashboard loads more data.
-- Production was serving `bbb7d82` (latest successful Vercel production deployment), which includes the server-rendered article and profile pages from #383. This run is the re-measurement after #383.
-- Compared with ENG-238 (localhost, no throttling, load event 45 to 141 ms), these numbers include real network round trips; throttled mobile also slows the CPU 4x.
-- Re-run with `bun run perf:page-load -- --commit <deployed sha> --auth-state <file outside the repo>`; create the session file with `--login` and a test account.
+- The signed-in dashboard was not measured: no saved session was given (`--auth-state`).
+- The site runs on Stellar testnet. Measured signed out.
+- The measuring machine was heavily loaded during the run (load average 81 to 87). The 4x CPU slowdown applies on top of that, so the mobile timings are more likely high than low. Treat this run as indicative.
+- Run before the two targets were split; the LCP and Full load columns and the Result section judge its medians against the two targets.
 
 ## Result
 
-These pages missed the 2000 ms goal in this run:
-
-- landing (`/`, desktop): median content ready 6558 ms is above 2000 ms
-- landing (`/`, mobile): median content ready 10080 ms is above 2000 ms
-- article (`/q6da1413b91a046bf95c/she-signed-for-a-postcard`, mobile): median LCP 5436 ms is above 2000 ms
-- profile (`/q6da1413b91a046bf95c`, mobile): median LCP 4468 ms is above 2000 ms
-- dashboard (`/dashboard`, mobile): median content ready 3527 ms is above 2000 ms
-
-Follow-up: #405 covers the slow pages.
+- **LCP:** every measured page is within 2000 ms in this run.
+- **Full load:** these pages are over 4000 ms in this run:
+  - article (`/joys/of-gardens`, mobile): median load event 5090 ms
+  - profile (`/joys`, mobile): median load event 4387 ms

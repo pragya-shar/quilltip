@@ -28,12 +28,14 @@ import {
   networkName,
 } from '@/lib/addMoney/words'
 import {
+  AFTER_CONFIRM_READ_MS,
   balanceWithdrawState,
   clearSentWithdrawal,
   peekSentWithdrawal,
   sendNotedWithdrawal,
   sentWithdrawal,
   withdrawFailureView,
+  within,
 } from '@/lib/pocket/balanceWithdraw'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
@@ -202,9 +204,14 @@ export function BalanceWithdrawFlow({
         .poll(hash, maxTime, new AbortController().signal)
         .then(async (result) => {
           if (result === 'SUCCESS') {
-            // What it paid, read back from the transaction itself.
+            // What it paid, read back from the transaction itself, within
+            // a short time: a read that hangs never holds the done step.
             const paid = services.withdrawnAmount
-              ? await services.withdrawnAmount(hash).catch(() => null)
+              ? await within(
+                  services.withdrawnAmount(hash),
+                  AFTER_CONFIRM_READ_MS,
+                  null
+                )
               : null
             if (!left.current)
               setStep((s) =>

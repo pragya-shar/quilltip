@@ -1,0 +1,147 @@
+/**
+ * A reader starts the withdrawal of an open balance (`Tab.withdraw_start`),
+ * as the balance withdraw sheet decides it. The first step of the reader's
+ * own withdrawal: the balance then waits 3 days (the contract's
+ * `WITHDRAW_DELAY`, contracts/tab/src/storage.rs), and `./balanceWithdraw.ts`
+ * withdraws it once it has unlocked.
+ *
+ * Pure, so a test pins each rule. What the contract does decides what is
+ * offered (contracts/tab/src/contract.rs, `withdraw_start`):
+ * - it refuses a balance that holds nothing above its unspent practice money
+ *   (`NothingToWithdraw`): practice money alone, or nothing at all, is never
+ *   offered a start;
+ * - it refuses a balance already being withdrawn (`WithdrawPending`);
+ * - once started, the server refuses every tip from the balance, quick tips
+ *   included (`TAB_CLOSING`, convex/lib/chain/tabLedger.ts), until the
+ *   withdrawal ends; a deposit cancels it (`WithdrawCancelled`);
+ * - the practice money stays in the balance: `withdraw` pays only the
+ *   balance above it.
+ */
+import { failureView, type FailureView } from '@/lib/addMoney/failures'
+import type { Reading, StepFailure } from '@/lib/addMoney/services'
+import { withdrawRefusalWords } from './balanceWithdraw'
+
+/** Days the contract waits between the start and the unlock: its
+ * WITHDRAW_DELAY (contracts/tab/src/storage.rs), 3 * DAY. A unit test reads it. */
+export const UNLOCK_DAYS = 3
+
+export type StartWithdrawalState =
+  | { kind: 'loading' }
+  | { kind: 'signed-out' }
+  /** No wallet is linked to the account on this network (a passkey
+   * account, too): no wallet can sign the start. */
+  | { kind: 'no-wallet' }
+  /** No balance, or an empty one: nothing to withdraw. */
+  | { kind: 'no-balance' }
+  /** Only practice money: the contract refuses a start. */
+  | { kind: 'practice-only' }
+  /** A withdrawal is under way already (started here or elsewhere). */
+  | { kind: 'started' }
+  /**
+   * Open, with money of the reader's own. Stroops: `own`, what is above the
+   * unspent practice money now (what `withdraw` would pay today);
+   * `practice`, the practice money that stays; `owed`, tips already
+   * accepted that still settle from the balance meanwhile.
+   */
+  | { kind: 'ready'; own: string; practice: string; owed: string }
+
+const ZERO = BigInt(0)
+const atLeastZero = (value: bigint) => (value > ZERO ? value : ZERO)
+
+/**
+ * Where the reader's start stands, from the sheet's own reading (the
+ * server's balance session). An answer without the gift counts none: the
+ * contract then refuses a balance of practice money alone before the
+ * wallet is asked (the simulation).
+ */
+export function startWithdrawalState(
+  reading: Reading | undefined
+): StartWithdrawalState {
+  if (reading === undefined) return { kind: 'loading' }
+  if (!reading.userId) return { kind: 'signed-out' }
+  if (!reading.address) return { kind: 'no-wallet' }
+  if (reading.status === 'closing') return { kind: 'started' }
+  if (reading.status === 'none') return { kind: 'no-balance' }
+  const confirmed = BigInt(reading.confirmed)
+  if (confirmed <= ZERO) return { kind: 'no-balance' }
+  const gift = BigInt(reading.gift ?? '0')
+  const practice = gift < confirmed ? atLeastZero(gift) : confirmed
+  const own = confirmed - practice
+  if (own <= ZERO) return { kind: 'practice-only' }
+  return {
+    kind: 'ready',
+    own: own.toString(),
+    practice: practice.toString(),
+    owed: atLeastZero(confirmed - BigInt(reading.available)).toString(),
+  }
+}
+
+/** A withdrawal is under way already: the contract refuses another. */
+export const ALREADY_STARTED =
+  'A withdrawal of your balance has already started. Your balance can be withdrawn once it unlocks.'
+
+/** Nothing of the reader's own: the contract refuses a start. */
+export const NOTHING_OF_YOUR_OWN =
+  'Nothing of your own is in your balance to withdraw. Practice money can only be tipped.'
+
+/** No balance, or an empty one. */
+export const NOTHING_TO_WITHDRAW =
+  'Your balance is empty, so there is nothing to withdraw.'
+
+/** The server's balance session, as `balance.session` answers it. */
+export type SessionForStart = {
+  status: 'none' | 'open' | 'closing'
+  tokens: readonly { confirmed: string; gift?: string }[]
+} | null
+
+/**
+ * The server's own balance, read again as the start is prepared: what it
+ * refuses before the wallet is asked, in the reader's words, or null when a
+ * start is allowed. The contract refuses the same (`WithdrawPending`,
+ * `NothingToWithdraw`).
+ */
+export function startRefusal(session: SessionForStart): string | null {
+  if (!session || session.status === 'none') return NOTHING_TO_WITHDRAW
+  if (session.status === 'closing') return ALREADY_STARTED
+  const token = session.tokens[0]
+  const confirmed = BigInt(token?.confirmed ?? '0')
+  if (confirmed <= ZERO) return NOTHING_TO_WITHDRAW
+  if (confirmed <= BigInt(token?.gift ?? '0')) return NOTHING_OF_YOUR_OWN
+  return null
+}
+
+/**
+ * The server's refusals of `tabs.prepareWithdrawStart` in the reader's
+ * words: the withdrawal's own (paused, unverified, another account), and
+ * no account as an empty balance.
+ */
+export function startRefusalWords(code: string): string {
+  if (code === 'TAB_NO_ACCOUNT') return NOTHING_TO_WITHDRAW
+  return withdrawRefusalWords(code)
+}
+
+/**
+ * What a stopped step says in the start, and what the reader can do next.
+ * Declining in the wallet is the reader's choice (`null`). A request the
+ * network refused or that ran out of time never says the withdrawal
+ * started.
+ */
+export function startFailureView(
+  failure: StepFailure,
+  now?: number
+): FailureView | null {
+  switch (failure.kind) {
+    case 'failed':
+      return {
+        body: 'This did not go through. Stellar testnet did not confirm it, so no withdrawal started and your balance can still be tipped.',
+        action: 'try-again',
+      }
+    case 'expired':
+      return {
+        body: 'This timed out. Stellar testnet did not confirm it in time. If it went through, your balance shows the withdrawal in a few minutes; check before you try again.',
+        action: 'try-again',
+      }
+    default:
+      return failureView(failure, { balance: null, verb: 'approve', now })
+  }
+}

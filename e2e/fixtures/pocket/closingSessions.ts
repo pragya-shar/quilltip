@@ -22,9 +22,14 @@
  *
  * Otherwise 20 XLM of the reader's own money at 0.127328 USD per XLM
  * (≈$2.54), no practice money.
+ *
+ * `chainView` turns the emulated chain's reading (../add-money/emulated)
+ * into the same view, open or closing, so a balance that starts open
+ * follows a withdrawal started in the sheet, with the day the index gives.
  */
 import { balanceViewOf, type SessionRead } from '../../../lib/payments/views'
 import type { BalanceView } from '../../../lib/payments/types'
+import type { Reading } from '../../../lib/addMoney/services'
 
 export type ClosingKind =
   | 'closing'
@@ -69,9 +74,32 @@ export function closingSession(
 ): NonNullable<SessionRead> {
   const practiceReader =
     kind === 'closing-ready-practice' || kind === 'closing-ready-practice-spent'
-  const ownUnits =
-    practiceReader || kind === 'closing-ready-empty' ? BigInt(0) : UNITS
-  const giftUnits = kind === 'closing-ready-practice' ? GIFT_UNITS : BigInt(0)
+  return sessionOf({
+    status: 'closing',
+    ownUnits:
+      practiceReader || kind === 'closing-ready-empty' ? BigInt(0) : UNITS,
+    giftUnits: kind === 'closing-ready-practice' ? GIFT_UNITS : BigInt(0),
+    practiceStarted: practiceReader,
+    clock: clockFor(kind, now),
+    // An older deployment sends no such field.
+    unlockLedger: kind === 'closing-no-day' ? undefined : UNLOCK_LEDGER,
+    now,
+  })
+}
+
+/** A balance session as the server sends it, open or closing. */
+function sessionOf(o: {
+  status: 'open' | 'closing'
+  ownUnits: bigint
+  giftUnits: bigint
+  practiceStarted: boolean
+  clock: { sequence: number; closedAt: number }
+  /** Only while closing; undefined: an answer with no such field. */
+  unlockLedger?: number | null
+  now: number
+}): NonNullable<SessionRead> {
+  const { ownUnits, giftUnits, now } = o
+  const practiceReader = o.practiceStarted
   const own = {
     available: ownUnits.toString(),
     availableCents: Math.floor((Number(ownUnits) * PRICE * 100) / 1e7),
@@ -94,11 +122,11 @@ export function closingSession(
     wallet: { address: 'GREADER', verifiedAt: 1 },
     prices: [{ token: 'xlm', usd: PRICE, at: now }],
     priceMaxAgeMs: 10 * 60_000,
-    ledger: clockFor(kind, now),
+    ledger: o.clock,
     settlement: { enabled: true, expectedWithinMs: 75_000 },
-    status: 'closing',
-    // An older deployment sends no such field.
-    ...(kind !== 'closing-no-day' && { withdrawUnlockLedger: UNLOCK_LEDGER }),
+    status: o.status,
+    ...(o.status === 'closing' &&
+      o.unlockLedger !== undefined && { withdrawUnlockLedger: o.unlockLedger }),
     tokens: [
       {
         token: 'xlm',
@@ -118,7 +146,7 @@ export function closingSession(
     recentRequestIds: [],
     onChain: true,
     practice: {
-      started: practiceReader,
+      started: practiceReader || giftUnits > BigInt(0),
       keyHere: false,
       grantsOn: true,
       grantWaiting: false,
@@ -128,10 +156,45 @@ export function closingSession(
 
 /** The money layer's view of a closing balance on this device. */
 export function closingView(kind: ClosingKind, now: number): BalanceView {
+  return viewOf(closingSession(kind, now), now)
+}
+
+/**
+ * The emulated chain's balance (open or closing) as the money layer's view:
+ * the reader's own money above the practice money, the practice money in
+ * cents, and while closing the unlock ledger the index gave. Null with no
+ * balance.
+ */
+export function chainView(
+  reading: Pick<
+    Reading,
+    'status' | 'confirmed' | 'gift' | 'withdrawUnlockLedger' | 'ledger'
+  >,
+  now: number
+): BalanceView | null {
+  if (reading.status === 'none') return null
+  const confirmed = BigInt(reading.confirmed)
+  const gift = BigInt(reading.gift ?? '0')
+  const giftUnits = gift < confirmed ? gift : confirmed
+  return viewOf(
+    sessionOf({
+      status: reading.status,
+      ownUnits: confirmed - giftUnits,
+      giftUnits,
+      practiceStarted: giftUnits > BigInt(0),
+      clock: reading.ledger ?? { sequence: UNLOCK_LEDGER, closedAt: now },
+      unlockLedger: reading.withdrawUnlockLedger,
+      now,
+    }),
+    now
+  )
+}
+
+function viewOf(session: NonNullable<SessionRead>, now: number): BalanceView {
   return balanceViewOf({
     authLoading: false,
     signedIn: true,
-    session: closingSession(kind, now),
+    session,
     outbox: [],
     device: 'needs-setup',
     deviceKind: 'none',
