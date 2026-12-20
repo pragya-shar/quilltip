@@ -16,9 +16,9 @@ export type GoBackPlan =
 
 /**
  * Decided and reached on the same, resolved path: inside the app when this
- * build's shell serves it, else a full page load that waits for the auth
- * library's token refresh to begin and end. Pure but for the build's route
- * tree, which `shellServes` stands for.
+ * build's shell serves it and it has no fragment, else a full page load
+ * that waits for the auth library's token refresh to begin and end. Pure
+ * but for the build's route tree, which `shellServes` stands for.
  */
 export function goBackPlan(
   destination: string,
@@ -26,7 +26,10 @@ export function goBackPlan(
 ): GoBackPlan {
   // Checked again after resolving: what is reached is the resolved path.
   const target = sameSitePath(resolvedPath(destination) ?? '/')
-  return shellServes(target)
+  // A fragment (#839) goes by a full load too: Next.js 16.4 adds it a
+  // second time on an in-app move to a route it fetches for the first time
+  // ("/pocket#a" became "/pocket#a#a"); a browser load keeps it as it is.
+  return shellServes(target) && !target.includes('#')
     ? { kind: 'in-app', target }
     : {
         kind: 'full-load',

@@ -15,6 +15,8 @@ import { ARTICLE_ROUTE_HEADER } from '../../lib/seo/articleRoute'
  */
 
 const FORGED = 'found forged:1'
+/** A handle the stand-in backend knows nothing about. */
+const MISSING_WRITER = 'nobody-here'
 const passed = (response: Response) => ({
   names: (response.headers.get('x-middleware-override-headers') ?? '').split(
     ','
@@ -35,9 +37,11 @@ beforeAll(() => {
       const value =
         path === 'publicRoutes:publicRouteExists'
           ? false
-          : args[0].slug
-            ? { kind: 'found', version: 'a1:1' }
-            : { kind: 'found' }
+          : JSON.stringify(args).includes(MISSING_WRITER)
+            ? { kind: 'missing' }
+            : args[0].slug
+              ? { kind: 'found', version: 'a1:1' }
+              : { kind: 'found' }
       return Response.json({ status: 'success', value, logLines: [] })
     }
   )
@@ -110,4 +114,22 @@ test('a forged "missing" on an article load is replaced by the proxy\'s answer',
     })
   )
   expect(route).toBe('found a1:1')
+})
+
+// A missing writer, article or page: the page renders its not-found screen
+// with a 404, and the proxy names no address to fetch. A rewrite carried the
+// request's host, which a server bound to 127.0.0.1 alone took for another
+// site and fetched from localhost, timing out (#542).
+test.each([
+  ['a missing writer', `/${MISSING_WRITER}`],
+  ['a missing article', `/${MISSING_WRITER}/no-such-article`],
+  ['a missing page', `/${MISSING_WRITER}-page`],
+])('%s answers 404 in place, with no rewrite', async (_, path) => {
+  const response = await load(path)
+  expect(response.status).toBe(404)
+  expect(response.headers.get('x-middleware-rewrite')).toBeNull()
+  expect(response.headers.get('x-middleware-next')).toBe('1')
+  const { names, route } = passed(response)
+  expect(names).toContain('accept')
+  expect(route).toBe('missing')
 })

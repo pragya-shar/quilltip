@@ -484,12 +484,16 @@ export async function proxy(request: NextRequest) {
   }
 
   // Missing: the page still renders its not-found screen; only the status
-  // changes. Moved: a temporary redirect to the writer's current handle.
-  // Writers can switch back to an earlier handle, so browsers must not cache
-  // the redirect (a cached Alice -> Bob would loop once Alice is current).
+  // changes. Not a rewrite to the same address: Next.js compares a
+  // rewrite's host with the one the server was started on, and a server
+  // bound to one interface (127.0.0.1) took it for another site and fetched
+  // it from localhost, which timed out (#542). Moved: a temporary redirect
+  // to the writer's current handle. Writers can switch back to an earlier
+  // handle, so browsers must not cache the redirect (a cached Alice -> Bob
+  // would loop once Alice is current).
   const response =
     check?.kind === 'missing'
-      ? NextResponse.rewrite(request.nextUrl, {
+      ? NextResponse.next({
           status: 404,
           request: { headers: requestHeaders },
         })

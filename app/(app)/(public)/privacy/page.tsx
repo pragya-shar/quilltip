@@ -6,12 +6,24 @@ import { LegalSections } from '@/components/resources/LegalSections'
 import { ResourcePage } from '@/components/resources/ResourcePage'
 import { analyticsServerKey } from '@/lib/analytics/config'
 import { privacyLastUpdated, privacySections } from '@/lib/copy/legal-privacy'
+import { SITE_NAME } from '@/lib/seo/siteMetadata'
+
+const TITLE = 'Privacy Policy'
+const DESCRIPTION =
+  'Privacy Policy for Quilltip, describing how we collect, use, and protect your information.'
 
 export const metadata: Metadata = {
-  title: 'Privacy Policy',
-  description:
-    'Privacy Policy for Quilltip, describing how we collect, use, and protect your information.',
+  title: TITLE,
+  description: DESCRIPTION,
   alternates: { canonical: '/privacy' },
+  openGraph: {
+    type: 'website',
+    url: '/privacy',
+    siteName: SITE_NAME,
+    title: TITLE,
+    description: DESCRIPTION,
+  },
+  twitter: { card: 'summary', title: TITLE, description: DESCRIPTION },
 }
 
 /** The Privacy Policy, word for word, on the reading typography. */

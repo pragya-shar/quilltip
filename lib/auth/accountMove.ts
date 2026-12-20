@@ -86,7 +86,12 @@ export function reloadOnce(
   return true
 }
 
-const onSignInPage = () => window.location.pathname.startsWith('/signin')
+/** The sign-in page or one below it: the whole first segment, so a writer
+ * handle such as `signin_bob` is not read as the sign-in page. */
+export const isSignInPath = (pathname: string) =>
+  pathname === '/signin' || pathname.startsWith('/signin/')
+
+const onSignInPage = () => isSignInPath(window.location.pathname)
 
 /**
  * Retires the page (see above) and answers once the earlier client is
@@ -286,7 +291,7 @@ export class AccountMoved extends Error {
 function loadAfresh() {
   const { pathname, search, href, origin } = window.location
   let to = href
-  if (pathname.startsWith('/signin')) {
+  if (isSignInPath(pathname)) {
     try {
       const url = new URL(
         new URLSearchParams(search).get('returnTo') || '/',
