@@ -1202,6 +1202,50 @@ bunx lighthouse@12.8.2 http://127.0.0.1:3100/login --only-categories=performance
 The live-site navigation-timing report from `bun run perf:page-load` is in
 [page-load-live.md](page-load-live.md).
 
+## Page-load targets
+
+`bun run perf:page-load` (`scripts/page-load-performance.ts`) measures the
+deployed site, which runs on Stellar testnet, on desktop and on the throttled
+phone profile (Slow 4G, 4x CPU slowdown). It judges each page against two
+targets, separately, on the medians of its runs:
+
+| Target    | Measure                                                        | Number    | Why this number                                                                                                                                                                                                                                             |
+| --------- | -------------------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| LCP       | Largest contentful paint: the main content is painted          | ≤ 2000 ms | The target of issue #405 and the phone LCP limit of the CI budget check (`lcpMobileMs` in `scripts/perf/routes`). It is stricter than the 2.5 s that web.dev calls a good LCP.                                                                              |
+| Full load | The later of the load event and, where measured, content ready | ≤ 4000 ms | About the 3.8 s that Lighthouse scores as a fast time to interactive on the same Slow 4G, 4x CPU profile. The load event also waits for fonts and images below the first screen, so a reader can read the page well before it, and it gets a looser number. |
+
+Before this split the script had one goal: load event, LCP and content ready
+all at or under 2000 ms. A page read "Over" when its load event was late, even
+when its main content was painted in about a second.
+
+**Output.** Each console line gives both verdicts, for example
+`mobile /joys: LCP: 1120 ms within, Full load: 4387 ms over`. The report has
+an LCP column and a Full load column (`within` or `over`), and its Result
+section lists the pages over each target separately. A missing value, or an
+HTTP error on navigation, reads `over`.
+
+**Exit code.** The verdicts are reported only. The script exits 0 when every
+page was measured and the report was written, also when a page is over a
+target, and exits 1 when it cannot finish (for example, a page does not load in
+time or no article is found). It is an operator tool, not a CI gate. CI runs
+`bun run perf:budget` against a local build with a fixture backend
+([Regression check](#regression-check)); the two targets above do not change
+that check or its budgets.
+
+**Last run, 2026-12-19, throttled mobile** (one set of 3 cold loads per page,
+signed out, on a heavily loaded measuring machine, so treat it as indicative;
+the report is in [page-load-live.md](page-load-live.md)):
+
+| Page        | LCP (ms) | LCP target | Full load (ms)       | Full load target |
+| ----------- | -------: | ---------- | -------------------- | ---------------- |
+| Today `/`   |     1084 | within     | 2388 (content ready) | within           |
+| Article     |     1280 | within     | 5090 (load event)    | over             |
+| Writer page |     1120 | within     | 4387 (load event)    | over             |
+
+Every page met the LCP target. The article and writer pages are over the
+full-load target: their load event finishes after the text is shown. Desktop
+met both targets on every page.
+
 ## Writer page rendered on the server (#416)
 
 The production run above was captured before this change. To isolate the
