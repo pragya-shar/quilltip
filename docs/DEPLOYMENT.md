@@ -37,8 +37,72 @@ the reverted backend and the reverted site together. Vercel's Instant
 Rollback restores the site only, not the backend, and stops automatic
 promotion until someone undoes it: while it holds, a merge to `main` still
 pushes the backend but does not promote its site. Undo the rollback before
-the next merge. A revert does not restore data: take a manual Convex backup
-before a risky data change.
+the next merge. A revert does not restore data: see
+[what a revert leaves in place](#what-a-revert-leaves-in-place), and take a
+snapshot before a risky data change ([restore a snapshot](#restore-a-snapshot)).
+
+### What a revert leaves in place
+
+A revert changes code. It does not change:
+
+- rows the newer code wrote, and values in fields the newer schema added;
+- the deployment's settings, switches included;
+- scheduled functions already queued: a queued job runs the reverted code
+  with the arguments the newer code gave it;
+- contract state on Stellar.
+
+A revert cannot push when the release it undoes changed the schema and rows
+already use the change. Convex checks every stored row against the pushed
+schema, and a row that holds a field the older schema does not name fails
+that check: the build ends `PUSH_FAILED`, the site is not promoted, and
+building the commit again fails the same way. The undo is then a forward
+change that reverts the behaviour and keeps the schema lines. To keep that
+possible, a release that needs a new field adds it as optional; a later
+release makes it required, or removes an old field.
+
+### Restore a snapshot
+
+Rehearsed on a local backend only, on 2026-12-20 with Convex CLI 1.48.0. The
+live deployment has never been restored.
+
+Take a snapshot with `convex export --include-file-storage --path <file>`.
+Without that option it holds no stored files (covers, avatars, pictures in
+articles). A snapshot holds every table, account rows with password hashes
+and sessions included: keep it out of the repository and off shared
+machines. It holds no deployment settings and no scheduled functions. With
+it, record its size and SHA-256, the commit on `main`, and the names (not
+the values) of the deployment's settings.
+
+To bring one back:
+
+1. Check out the snapshot's commit, so that the schema matches its rows.
+2. Turn off `SETTLEMENT_ENABLED` and the other money switches, and let
+   running jobs end. Jobs queued on the deployment stay queued and run on
+   the restored data.
+3. Export the damaged state first, the same way.
+4. Push the functions and schema of the commit from step 1.
+5. Run `convex import --replace-all <file>` at a private terminal, never in
+   CI or a shared log: when a row does not match the schema, the import
+   stops, changes nothing, and prints that whole row.
+6. Compare the row count of each table with the snapshot's, and open one
+   cover, one picture in an article and one avatar.
+7. Compare balances with the Tab contract and let the indexer catch up.
+   Then turn the switches on again, one at a time.
+
+In the rehearsal every row, document id, creation time and stored file came
+back exactly, on a damaged backend and on an empty one, and each failed
+import left the data unchanged. Everything written after the snapshot is
+lost. Prefer the same deployment. On a new one the data is complete, but
+the settings and the scheduled functions are missing, picture addresses
+stored in rows still name the old deployment, and people sign in again
+unless the signing key is copied.
+
+Not rehearsed: a snapshot the size of the live deployment's, and the chain
+side of a restore (the settler and the indexer acting on a state older than
+the contract's). No tool in this repository imports data into a live
+deployment: the [testnet guard](SETUP.md#testnet-guard) counts an import as
+deploy work and refuses it there. A restore of `tacit-salmon-216` is decided
+and run by the repository owners when it is needed.
 
 ### The backend push in the build
 
