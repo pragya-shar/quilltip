@@ -237,12 +237,12 @@ export const TIPS_NOT_HERE_STEP =
   'Readers can read this article and keep its lines. Tips are not available on Quilltip right now.'
 /** A writer with no confirmed receiving address: the step offers the
  * Pocket's earnings wallet sheet (`CONFIRM_WALLET`), then Turn on tips. */
-export const NEEDS_ADDRESS = 'Need an address for your earnings'
+export const NEEDS_ADDRESS = 'Need a wallet for your earnings'
 export const NEEDS_ADDRESS_STEP =
   'Tips need a Stellar testnet wallet for your earnings. Confirm one, then turn tips on here. Your article is published and reads as usual.'
-/** A writer who signed in with email and has no wallet yet. */
-export const EMAIL_NO_TIPS_STEP =
-  'Tips need a Stellar testnet wallet for your earnings, and your email account has none yet. Confirm one, then turn tips on here. Your article is published and reads as usual.'
+/** A writer who signed in with email and has no wallet yet: the same
+ * sentence and the same button as any writer with no wallet. */
+export const EMAIL_NO_TIPS_STEP = NEEDS_ADDRESS_STEP
 /** The button that opens the Pocket's earnings wallet sheet
  * (components/pocket/sheetIds.ts `WALLET_SHEET`, the same words as
  * lib/pocket/earningsWallet.ts `CONFIRM_WALLET_LABEL`). */
@@ -352,6 +352,7 @@ export function tipsStepView(input: {
         : view({
             words:
               'Tips for this article are paused. They go to a wallet that is no longer your confirmed wallet for earnings.',
+            fix: { label: 'Get help', href: '/support' },
           })
     case 'no-address':
       return view({

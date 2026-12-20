@@ -178,8 +178,9 @@ describe('the account’s state of the step', () => {
     expect(view(paused).words).toBe(
       'Tips for this article are paused. They go to a wallet that is no longer your confirmed wallet for earnings.'
     )
-    // Which wallet is not known yet: no way is offered.
+    // Which wallet is not known yet: no wallet to confirm, and help.
     expect(view(paused).wallet).toBeNull()
+    expect(view(paused).fix).toEqual({ label: 'Get help', href: '/support' })
     // Pending before its record arrives: not known yet.
     expect(tipsState({ state: 'pending', published })).toEqual({
       kind: 'loading',

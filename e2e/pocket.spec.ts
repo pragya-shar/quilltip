@@ -4076,12 +4076,17 @@ test.describe('the earnings wallet', () => {
     await expect(sheet).toContainText(
       'Your earnings go to a Stellar testnet wallet you confirm. Confirming signs a short message in your wallet. No money moves and there is no fee.'
     )
-    await expect(sheet).toContainText('Stellar testnet. No cash value.')
+    await expect(sheet).toContainText(
+      'Quilltip runs on Stellar testnet. Tips have no cash value.'
+    )
     await settledPress(sheet.getByRole('button', { name: 'Choose a wallet' }))
     await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
     // Connected, nothing signed yet: the press that signs is the writer's.
     await expect(sheet).toContainText('GABC…WXYZ')
     expect((await log(page)).signed).toEqual([])
+    await expect(
+      sheet.getByRole('button', { name: 'Confirm wallet' })
+    ).toBeVisible()
     await settledPress(sheet.getByRole('button', { name: 'Confirm wallet' }))
     await expect(
       sheet.locator('.qt-add__content').getByRole('status')
@@ -4108,6 +4113,10 @@ test.describe('the earnings wallet', () => {
     const sheet = sheetOf(page)
     await settledPress(sheet.getByRole('button', { name: 'Choose a wallet' }))
     await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    await expect(
+      sheet.getByRole('button', { name: 'Confirm wallet' })
+    ).toBeVisible()
+    // Only now: connecting reads the wallet's next answer too.
     await answer(page, 'decline')
     await settledPress(sheet.getByRole('button', { name: 'Confirm wallet' }))
     await expect(
@@ -4145,6 +4154,9 @@ test.describe('the earnings wallet', () => {
     )
     await answer(page, 'wrong-account')
     await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    await expect(
+      sheet.getByRole('button', { name: 'Confirm wallet' })
+    ).toBeVisible()
     await settledPress(sheet.getByRole('button', { name: 'Confirm wallet' }))
     await expect(
       sheet.locator('.qt-add__content').getByRole('status')

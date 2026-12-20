@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   CONFIRM_WALLET,
   EMAIL_NO_TIPS_STEP,
+  NEEDS_ADDRESS,
   NO_WALLET,
   SIGNED_OUT_TIPS,
   TIPS_NOT_HERE,
@@ -117,7 +118,6 @@ describe('the Tips words before and after publishing', () => {
       noWallet: true,
     })
     expect(step.words).toBe(EMAIL_NO_TIPS_STEP)
-    expect(step.words).toMatch(/email account/)
     expect(step.words).toMatch(/published/)
     // Testnet is said wherever a wallet for money is asked for.
     expect(step.words).toMatch(/Stellar testnet wallet/)
@@ -131,8 +131,9 @@ describe('the Tips words before and after publishing', () => {
     const words = tipsBeforePublishing(pair.before, pair.address)!
     const step = after(pair)
     expect(words).toBeTruthy()
-    // No wallet is named before publishing.
-    expect(words).not.toMatch(/wallet/i)
+    // No wallet is named before publishing, except where one is needed:
+    // the row then uses the step's own word.
+    if (words !== NEEDS_ADDRESS) expect(words).not.toMatch(/wallet/i)
     if (/turn them on/.test(words))
       expect(
         step.action ?? step.fix,
@@ -199,7 +200,7 @@ describe('the Tips words before and after publishing', () => {
         ],
         [
           "no confirmed address",
-          "Need an address for your earnings",
+          "Need a wallet for your earnings",
           "Tips need a Stellar testnet wallet for your earnings. Confirm one, then turn tips on here. Your article is published and reads as usual.",
         ],
         [

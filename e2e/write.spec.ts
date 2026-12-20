@@ -4335,14 +4335,14 @@ test.describe('turning tips on after publishing', () => {
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(
-      sheet.getByText('Need an address for your earnings')
+      sheet.getByText('Need a wallet for your earnings')
     ).toBeVisible()
     await expect(sheet.getByText('Not ready to publish')).toHaveCount(0)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
       sheet.getByText(
-        'Tips need a Stellar testnet wallet for your earnings, and your email account has none yet. Confirm one, then turn tips on here. Your article is published and reads as usual.'
+        'Tips need a Stellar testnet wallet for your earnings. Confirm one, then turn tips on here. Your article is published and reads as usual.'
       )
     ).toBeVisible()
     // The way on is the Pocket's earnings wallet sheet, over this step;
