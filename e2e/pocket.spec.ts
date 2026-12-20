@@ -241,8 +241,8 @@ const SCENARIOS: Record<string, Expect> = {
     spend: '≈$2.54',
     rows: 4,
     // Held and incomplete tips are told by their rows, with no notice.
-    texts: ['Did not complete. You were not charged.', 'Waiting for balance'],
-    absent: [/The reader kept that money/],
+    texts: [/^Did not complete$/m, 'Waiting for balance'],
+    absent: [/not charged/, /The reader kept that money/],
   },
   'partly-paid': {
     earnings: { withdraw: '$0.195', onWay: '$0.00' },
