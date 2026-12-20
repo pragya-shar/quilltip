@@ -32,15 +32,11 @@ describe('the outcome of each failure code', () => {
     // And no TAB_ row the payment layer no longer has.
     // Codes the device makes itself, in the server's form.
     const madeOnDevice = ['TAB_RETRY_EXHAUSTED']
-    // A code the server answers a replay with, not yet in the payment
-    // layer's table.
-    const tipFailures = ['TAB_NOT_ACCEPTED']
     const stale = Object.keys(TIP_OUTCOMES).filter(
       (code) =>
         code.startsWith('TAB_') &&
         !TAB_REFUSAL_CODES.includes(code) &&
-        !madeOnDevice.includes(code) &&
-        !tipFailures.includes(code)
+        !madeOnDevice.includes(code)
     )
     expect(stale).toEqual([])
   })
