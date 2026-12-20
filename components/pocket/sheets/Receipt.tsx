@@ -115,8 +115,10 @@ export default function ReceiptBody({
           <blockquote className="qt-pocket__quote">{item.passage}</blockquote>
         ) : null}
         <dl className="qt-pocket__facts">
+          {/* "Arrived" only for a tip that reached the writer: a part paid
+          whose share reads $0.00 still says what its row says. */}
           <Fact label="Status">
-            {words.status === 'done' && !rest ? 'Arrived' : words.short}
+            {item.status === 'on-chain' ? 'Arrived' : words.short}
           </Fact>
           {rest ? (
             <Fact label={reader ? 'Paid so far' : 'Arrived so far'}>
