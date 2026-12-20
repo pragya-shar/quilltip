@@ -4723,7 +4723,7 @@ test.describe('the earnings wallet', () => {
     )
     // The account has one wallet: its balance stays with the old one.
     await expect(sheet).toContainText(
-      'Money you added from GABC…WXYZ stays with it, and your balance shows none until you confirm GABC…WXYZ again.'
+      'Your balance stays with GABC…WXYZ, and shows none until you confirm GABC…WXYZ again.'
     )
     expect((await log(page)).signed).toEqual([])
     await settledPress(

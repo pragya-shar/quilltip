@@ -85,9 +85,9 @@ describe('the earnings wallet words', () => {
     expect(WALLET_WORDS.change(G, 'Stellar testnet')).toMatch(/GAAA…WXYZ/)
   })
 
-  it('with money added from the old wallet, a change says the balance stays with it', () => {
+  it('with a balance on the old wallet, a change says the balance stays with it', () => {
     expect(WALLET_WORDS.changeEffects(G, true).at(-1)).toBe(
-      'Money you added from GAAA…WXYZ stays with it, and your balance shows none until you confirm GAAA…WXYZ again.'
+      'Your balance stays with GAAA…WXYZ, and shows none until you confirm GAAA…WXYZ again.'
     )
     expect(WALLET_WORDS.changeEffects(G, true)).toHaveLength(4)
   })

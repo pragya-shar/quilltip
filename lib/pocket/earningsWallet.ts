@@ -85,7 +85,7 @@ export const WALLET_WORDS = {
     `Earnings already held for ${shortAddress(address)} stay held for it. They are safe.`,
     ...(balance
       ? [
-          `Money you added from ${shortAddress(address)} stays with it, and your balance shows none until you confirm ${shortAddress(address)} again.`,
+          `Your balance stays with ${shortAddress(address)}, and shows none until you confirm ${shortAddress(address)} again.`,
         ]
       : []),
   ],
@@ -105,7 +105,7 @@ export const WALLET_WORDS = {
   /** Done, from the account's own read back. */
   done: (address: string, network: string) =>
     `Your earnings now go to ${shortAddress(address)} on ${network}.`,
-  doneNextWrite: 'Close this to see what the article’s tips step shows now.',
+  doneNextWrite: 'Press Done to see what the article’s tips step shows now.',
   doneNextPocket:
     'To get tips on an article, open it on your write desk and turn its tips on.',
   /** A passkey account: no wallet is confirmed for it. */
