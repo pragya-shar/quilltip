@@ -770,6 +770,16 @@ describe('the article state unknown (a failed live read): no new tip', () => {
     expect(tip.tip).not.toHaveBeenCalled()
   })
 
+  it('signed out, the line takes the place of the link to sign in', () => {
+    reading.value = { auth: 'signed-out', available: null, status: 'ready' }
+    render({ closed: false })
+    const out = host.querySelector('[data-when="signed-out"]') as HTMLElement
+    expect(out.querySelector('a.qt-read__signin')).not.toBeNull()
+    render({ closed: true })
+    expect(out.textContent).toBe('Tipping is not available now.')
+    expect(out.querySelector('a, button')).toBeNull()
+  })
+
   it('a tip on its way keeps its own phase to the end', () => {
     const sending = controller({
       state: { phase: 'sending', requestId: 'r1', amount: money(100) },

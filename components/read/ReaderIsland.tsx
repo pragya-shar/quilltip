@@ -282,7 +282,11 @@ export function ReaderIsland({
 
   const liveReads = (
     <>
-      <LiveBoundary retry onError={statusUnknown}>
+      <LiveBoundary
+        retry
+        onError={statusUnknown}
+        answered={status !== 'unknown'}
+      >
         <ArticleViewRead
           username={article.writer.username}
           slug={article.slug}
@@ -290,7 +294,11 @@ export function ReaderIsland({
           onStatus={onStatus}
         />
       </LiveBoundary>
-      <LiveBoundary retry onError={keptUnread}>
+      <LiveBoundary
+        retry
+        onError={keptUnread}
+        answered={keptOnServer !== undefined}
+      >
         <KeptLinesRead
           articleId={article.id}
           signedIn={signedIn && lines}
