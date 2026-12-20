@@ -37,6 +37,7 @@ import {
 
 export type ActivityEntry = {
   id: string
+  /** Reader-only reconciliation key. Writers identify their entries by id. */
   requestId: string | null
   role: 'reader' | 'writer'
   counterparty: { name: string; username: string | null }
@@ -72,6 +73,7 @@ export type ActivityEntry = {
   state: MoneyState
   notPaidReason: NotPaidReason | null
   at: number
+  /** Reader only. The public transaction can identify the paying account. */
   txHash: string | null
   /** The exact token amounts, for the detail view. */
   baseUnits: { token: TipTokenCode; gross: string; net: string }
@@ -114,7 +116,8 @@ async function entryOf(
   const paidNetCents = tabShareCents(cents, paid.gross, gross)
   return {
     id: receipt._id,
-    requestId: receipt.requestId ?? row?.requestId ?? null,
+    requestId:
+      role === 'reader' ? (receipt.requestId ?? row?.requestId ?? null) : null,
     role,
     counterparty:
       role === 'reader'
@@ -140,7 +143,7 @@ async function entryOf(
     state,
     notPaidReason: reason,
     at: receipt.acceptedAt,
-    txHash: await settledTxHash(ctx, receipt),
+    txHash: role === 'reader' ? await settledTxHash(ctx, receipt) : null,
     baseUnits: {
       token: paid.token,
       gross: receipt.amount,
@@ -313,7 +316,7 @@ function directEntryOf(
   const netCents = credit.shareCents
   return {
     id: credit._id,
-    requestId: row.requestId ?? null,
+    requestId: null,
     role: 'writer',
     counterparty: { name: 'A reader', username: null },
     article: {
@@ -334,7 +337,7 @@ function directEntryOf(
     state: 'on-chain',
     notPaidReason: null,
     at: credit.at,
-    txHash: row.stellarTxId ?? null,
+    txHash: null,
     baseUnits: {
       token: tokenCodeOf(network, credit.token),
       gross: net > BigInt(0) ? ((gross * share) / net).toString() : '0',

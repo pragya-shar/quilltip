@@ -141,10 +141,12 @@ describe('ActivityItem.fee, unpaid and unpaidNet', () => {
       state: 'not-paid',
       notPaidReason: 'shortfall',
       at: NOW,
-      txHash: null,
+      // An older server may still include reader references on a writer entry.
+      txHash: 'ab'.repeat(32),
       baseUnits: { token: 'XLM', gross: '2500000', net: '2437500' },
     }
     const item = activityItemOf(entry, NOW)
+    expect(item).toMatchObject({ id: 'r1', requestId: null, txHash: null })
     expect(item.fee!.cents).toBe(0.625)
     expect(item.unpaid.cents).toBe(20)
     expect(item.unpaidNet!.cents).toBe(19.5)
@@ -257,10 +259,18 @@ describe('the fake runtime by role', () => {
 
   it('gives a person who is both different tips on each side', () => {
     const both = fakePayments('available', { now: NOW, role: 'both' })
-    const sent = new Set(both.readerActivity.items.map((i) => i.requestId))
-    expect(both.writerActivity.items.some((i) => sent.has(i.requestId))).toBe(
-      false
-    )
+    const sent = new Set(both.readerActivity.items.map((i) => i.id))
+    const received = both.writerActivity.items
+    expect(received.length).toBeGreaterThan(0)
+    expect(new Set(received.map((i) => i.id)).size).toBe(received.length)
+    for (const item of received) {
+      expect(sent.has(item.id)).toBe(false)
+      expect(item).toMatchObject({ requestId: null, txHash: null })
+    }
+    expect(both.readerActivity.items[0]).toMatchObject({
+      requestId: 'sent-1',
+      txHash: 'ab'.repeat(32),
+    })
     expect(both.readerActivity.items[0]!.counterparty.name).not.toBe('A reader')
   })
 
