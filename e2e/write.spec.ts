@@ -4068,11 +4068,19 @@ test.describe('turning tips on after publishing', () => {
       sheet.getByText('On. You keep 97.5% of every tip.')
     ).toBeVisible({ timeout: 10_000 })
     await control('/__chain?payoutOutdated=1')
-    await expect(
-      sheet.getByText(/^Tips for this article are paused\. They go to /)
-    ).toBeVisible({
+    const paused = sheet.getByText(
+      /^Tips for this article are paused\. They go to /
+    )
+    await expect(paused).toBeVisible({
       timeout: 5_000,
     })
+    // With the wallet named, the way back is to confirm it again.
+    const confirm = sheet.getByRole('button', {
+      name: 'Confirm your earnings wallet',
+    })
+    if (/again to resume them\.$/.test((await paused.textContent()) ?? ''))
+      await expect(confirm).toBeVisible()
+    else await expect(confirm).toHaveCount(0)
     await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })
@@ -4315,7 +4323,7 @@ test.describe('turning tips on after publishing', () => {
     ).toBeVisible()
   })
 
-  test('an email writer with no wallet publishes, and is told plainly that tips are not available for email sign-in yet', async ({
+  test('an email writer with no wallet publishes, and the tips step offers to confirm an earnings wallet before Turn on tips', async ({
     context,
     page,
   }) => {
@@ -4334,11 +4342,14 @@ test.describe('turning tips on after publishing', () => {
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
       sheet.getByText(
-        'Tips are not available for email sign-in yet. Your article is published and reads as usual.'
+        'Tips need a Stellar testnet wallet for your earnings, and your email account has none yet. Confirm one, then turn tips on here. Your article is published and reads as usual.'
       )
     ).toBeVisible()
-    await expect(sheet.getByText(/Stellar|address/)).toHaveCount(0)
-    // No way to the earlier pages: the new app has no address step yet.
+    // The way on is the Pocket's earnings wallet sheet, over this step;
+    // never the earlier pages, and no Turn on tips before a wallet.
+    await expect(
+      sheet.getByRole('button', { name: 'Confirm your earnings wallet' })
+    ).toBeVisible()
     await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })

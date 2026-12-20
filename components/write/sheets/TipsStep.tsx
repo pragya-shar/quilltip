@@ -29,6 +29,9 @@ import {
   shownAddress,
 } from '@/lib/drafts/shareArticle'
 import { showToast } from '@/system/toast'
+import { sheetStack } from '@/shell/sheetStack'
+import { warmSheet } from '@/shell/sheets/preload'
+import { WALLET_SHEET } from '@/components/pocket/sheetIds'
 
 const shorten = (address: string) =>
   `${address.slice(0, 4)}…${address.slice(-4)}`
@@ -245,6 +248,21 @@ export function TipsStep({
             <Button variant="secondary" href={view.fix.href}>
               {view.fix.label}
             </Button>
+          ) : null}
+          {view.wallet ? (
+            <div className="qt-write-publish__actions">
+              {/* Opens the Pocket's earnings wallet sheet over this step;
+              closing it returns here, where Turn on tips then shows. */}
+              <Button
+                variant="primary"
+                size="l"
+                block
+                {...warmSheet(WALLET_SHEET)}
+                onClick={() => sheetStack.open(WALLET_SHEET, { from: 'write' })}
+              >
+                {view.wallet}
+              </Button>
+            </div>
           ) : null}
           {view.action ? (
             <div className="qt-write-publish__actions">

@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest'
+import {
+  CHANGE_WALLET_LABEL,
+  CONFIRM_WALLET_LABEL,
+  WALLET_WORDS,
+  earningsGoTo,
+  earningsWalletAction,
+  earningsWalletState,
+  linkFailureView,
+} from '@/lib/pocket/earningsWallet'
+import { CONFIRM_WALLET } from '@/lib/drafts/tipsRegistrar'
+
+const G = `G${'A'.repeat(51)}WXYZ`
+const G2 = `G${'B'.repeat(51)}QRST`
+const C = `C${'C'.repeat(51)}MNOP`
+const signedIn = (address: string | null) => ({ userId: 'u1', address })
+
+describe('the earnings wallet state', () => {
+  it('waits for the account and its kind before offering anything', () => {
+    expect(earningsWalletState(undefined, false)).toEqual({ kind: 'loading' })
+    // A wallet account's kind not known yet: nothing that may change.
+    expect(earningsWalletState(signedIn(null), null)).toEqual({
+      kind: 'loading',
+    })
+    expect(earningsWalletAction({ kind: 'loading' })).toBeNull()
+    expect(earningsGoTo({ kind: 'loading' })).toBeNull()
+  })
+
+  it('signed out: no action', () => {
+    const state = earningsWalletState({ userId: null, address: null }, null)
+    expect(state).toEqual({ kind: 'signed-out' })
+    expect(earningsWalletAction(state)).toBeNull()
+  })
+
+  it('a passkey account is never offered a wallet, by its kind or by its C address', () => {
+    expect(earningsWalletState(signedIn(C), true)).toEqual({
+      kind: 'passkey',
+      address: C,
+    })
+    // The kind not answered yet, but the address is the account itself.
+    expect(earningsWalletState(signedIn(C), null)).toEqual({
+      kind: 'passkey',
+      address: C,
+    })
+    // A passkey account before its address is verified.
+    expect(earningsWalletState(signedIn(null), true).kind).toBe('passkey')
+    expect(earningsWalletAction({ kind: 'passkey', address: C })).toBeNull()
+    expect(earningsGoTo({ kind: 'passkey', address: C })).toBeNull()
+  })
+
+  it('no wallet: one line and Confirm your earnings wallet', () => {
+    const state = earningsWalletState(signedIn(null), false)
+    expect(state).toEqual({ kind: 'none' })
+    expect(earningsWalletAction(state)).toBe(CONFIRM_WALLET_LABEL)
+    expect(earningsGoTo(state)).toMatch(/No money moves/)
+  })
+
+  it('a confirmed wallet: where earnings go, and Change wallet', () => {
+    const state = earningsWalletState(signedIn(G), false)
+    expect(state).toEqual({ kind: 'confirmed', address: G })
+    expect(earningsWalletAction(state)).toBe(CHANGE_WALLET_LABEL)
+    expect(earningsGoTo(state)).toBe('Your earnings go to GAAA…WXYZ.')
+  })
+
+  it('the write desk opens the sheet with the same words the Pocket uses', () => {
+    expect(CONFIRM_WALLET).toBe(CONFIRM_WALLET_LABEL)
+  })
+})
+
+describe('the earnings wallet words', () => {
+  it('say testnet, that no money moves and that there is no fee, before any wallet is asked', () => {
+    const intro = WALLET_WORDS.intro('Stellar testnet')
+    expect(intro).toMatch(/Stellar testnet wallet/)
+    expect(intro).toMatch(/No money moves/)
+    expect(intro).toMatch(/no fee/)
+  })
+
+  it('a change says what pauses, how it resumes and that held earnings stay safe', () => {
+    const lines = WALLET_WORDS.changeEffects(G)
+    expect(lines).toEqual([
+      'New earnings go to the wallet you confirm.',
+      'Tips on articles you turned on for GAAA…WXYZ pause. Confirming GAAA…WXYZ again resumes them.',
+      'Earnings already held for GAAA…WXYZ stay held for it. They are safe.',
+    ])
+    expect(WALLET_WORDS.change(G, 'Stellar testnet')).toMatch(/GAAA…WXYZ/)
+  })
+
+  it('done names the new wallet and the network', () => {
+    expect(WALLET_WORDS.done(G2, 'Stellar testnet')).toBe(
+      'Your earnings now go to GBBB…QRST on Stellar testnet.'
+    )
+  })
+})
+
+describe('a failed link', () => {
+  it('a proof refused by the server is said in its own words, with another wallet to choose', () => {
+    expect(
+      linkFailureView({
+        kind: 'refused',
+        message:
+          'Each Stellar address can be verified on one Quilltip account.',
+      })
+    ).toEqual({
+      body: 'Each Stellar address can be verified on one Quilltip account.',
+      action: 'choose-another',
+    })
+  })
+
+  it('the writer declining in the wallet is no failure', () => {
+    expect(linkFailureView({ kind: 'cancelled' })).toBeNull()
+  })
+
+  it('a locked wallet asks to connect again', () => {
+    expect(
+      linkFailureView({ kind: 'locked', wallet: 'Freighter' })?.action
+    ).toBe('connect-again')
+  })
+})

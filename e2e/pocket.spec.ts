@@ -4034,3 +4034,160 @@ test.describe('focus, contrast and fit', () => {
     }
   })
 })
+
+test.describe('the earnings wallet', () => {
+  // A writer confirms, or changes, the wallet their earnings go to. The
+  // sheet's wallet steps are the emulated wallet's
+  // (e2e/fixtures/add-money/emulated.ts): `?linked=no` starts with none.
+  const NONE =
+    '/pocket?scenario=ready&role=writer&withdraw=off-no-wallet&linked=no'
+  const CONFIRMED = '/pocket?scenario=ready&role=writer&withdraw=off'
+  const TITLE = 'Your earnings wallet'
+
+  const log = (page: Page) =>
+    page.evaluate(() => window.__wallet.log) as Promise<{ signed: string[] }>
+  const answer = (page: Page, next: string) =>
+    page.evaluate((n) => {
+      ;(window.__wallet as { next: string }).next = n
+    }, next)
+  async function settledPress(target: Locator) {
+    await target.page().waitForTimeout(450)
+    await press(target)
+  }
+  const earnings = (page: Page) =>
+    page.getByRole('region', { name: 'Your earnings' })
+  const sheetOf = (page: Page) => page.getByRole('dialog', { name: TITLE })
+
+  test('a writer with no wallet confirms one: what it does first, one signed message, then where earnings go', async ({
+    page,
+  }) => {
+    await page.goto(NONE)
+    await expect(
+      earnings(page).getByText(
+        'Tips need a wallet for your earnings. Confirm one here. No money moves when you confirm.',
+        { exact: true }
+      )
+    ).toBeVisible()
+    const opener = earnings(page).getByRole('button', {
+      name: 'Confirm your earnings wallet',
+    })
+    await press(opener)
+    const sheet = sheetOf(page)
+    await expect(sheet).toContainText(
+      'Your earnings go to a Stellar testnet wallet you confirm. Confirming signs a short message in your wallet. No money moves and there is no fee.'
+    )
+    await expect(sheet).toContainText('Stellar testnet. No cash value.')
+    await settledPress(sheet.getByRole('button', { name: 'Choose a wallet' }))
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    // Connected, nothing signed yet: the press that signs is the writer's.
+    await expect(sheet).toContainText('GABC…WXYZ')
+    expect((await log(page)).signed).toEqual([])
+    await settledPress(sheet.getByRole('button', { name: 'Confirm wallet' }))
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Your earnings now go to GABC…WXYZ on Stellar testnet.')
+    await expect(sheet).toContainText(
+      'To get tips on an article, open it on your write desk and turn its tips on.'
+    )
+    expect((await log(page)).signed).toEqual(['link'])
+    await settledPress(sheet.getByRole('button', { name: 'Done' }))
+    await expect(sheet).toHaveCount(0)
+    // Focus returns to what opened the sheet.
+    expect((await focused(page)).text).toBe('Confirm your earnings wallet')
+  })
+
+  test('declining in the wallet links nothing and says so', async ({
+    page,
+  }) => {
+    await page.goto(NONE)
+    await press(
+      earnings(page).getByRole('button', {
+        name: 'Confirm your earnings wallet',
+      })
+    )
+    const sheet = sheetOf(page)
+    await settledPress(sheet.getByRole('button', { name: 'Choose a wallet' }))
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    await answer(page, 'decline')
+    await settledPress(sheet.getByRole('button', { name: 'Confirm wallet' }))
+    await expect(
+      sheet.getByText('Nothing was linked. Your earnings wallet is as it was.')
+    ).toBeVisible()
+    expect((await log(page)).signed).toEqual([])
+    await expect(
+      sheet.getByRole('button', { name: 'Choose a wallet' })
+    ).toBeVisible()
+  })
+
+  test('a change says what pauses and what stays safe before any wallet is asked, and confirms the new wallet', async ({
+    page,
+  }) => {
+    await page.goto(CONFIRMED)
+    await expect(
+      earnings(page).getByText('Your earnings go to GABC…WXYZ.', {
+        exact: true,
+      })
+    ).toBeVisible()
+    await press(earnings(page).getByRole('button', { name: 'Change wallet' }))
+    const sheet = sheetOf(page)
+    await expect(sheet).toContainText(
+      'Your earnings go to GABC…WXYZ. You can confirm another Stellar testnet wallet instead.'
+    )
+    await expect(sheet).toContainText(
+      'Tips on articles you turned on for GABC…WXYZ pause. Confirming GABC…WXYZ again resumes them.'
+    )
+    await expect(sheet).toContainText(
+      'Earnings already held for GABC…WXYZ stay held for it. They are safe.'
+    )
+    expect((await log(page)).signed).toEqual([])
+    await settledPress(
+      sheet.getByRole('button', { name: 'Choose another wallet' })
+    )
+    await answer(page, 'wrong-account')
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    await settledPress(sheet.getByRole('button', { name: 'Confirm wallet' }))
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Your earnings now go to GDEF…STUV on Stellar testnet.')
+    expect((await log(page)).signed).toEqual(['link'])
+  })
+
+  test('choosing the wallet already confirmed signs nothing', async ({
+    page,
+  }) => {
+    await page.goto(CONFIRMED)
+    await press(earnings(page).getByRole('button', { name: 'Change wallet' }))
+    const sheet = sheetOf(page)
+    await settledPress(
+      sheet.getByRole('button', { name: 'Choose another wallet' })
+    )
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    await expect(sheet).toContainText(
+      'GABC…WXYZ is already your earnings wallet. Nothing changed.'
+    )
+    expect((await log(page)).signed).toEqual([])
+  })
+
+  test('a passkey account is offered no wallet', async ({ page }) => {
+    await page.goto('/pocket?scenario=ready&role=writer&passkey')
+    await expect(earnings(page)).toBeVisible()
+    await expect(
+      earnings(page).getByRole('button', {
+        name: /Confirm your earnings wallet|Change wallet/,
+      })
+    ).toHaveCount(0)
+  })
+
+  test('opened by id on a passkey account, the sheet says why and offers nothing', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/pocket?scenario=ready&role=writer&passkey&open=pocket-wallet'
+    )
+    const sheet = sheetOf(page)
+    await expect(sheet).toContainText(
+      'Your earnings go to your passkey account.'
+    )
+    await expect(sheet.getByRole('button', { name: /Choose/ })).toHaveCount(0)
+  })
+})

@@ -20,6 +20,7 @@ import {
   withdrawalUnavailable,
   withdrawalView,
 } from '@/lib/pocket/withdrawal'
+import { EarningsWallet } from './EarningsWallet'
 import { WithdrawFigure } from './WithdrawFigure'
 import { tipsCount } from './copy'
 import { WITHDRAW_SHEET } from './sheetIds'
@@ -120,6 +121,11 @@ export function EarningsSection({
         ) : null}
       </>
     ) : null
+  // Where earnings go, with the way to confirm or change it: shown once
+  // the earnings are read, never for a passkey account.
+  const earningsWallet = ready ? (
+    <EarningsWallet address={wallet} passkey={passkey ? true : profile} />
+  ) : null
   const heading = (
     <Heading level={headingLevel} variant="section" id="pocket-earnings">
       Your earnings
@@ -151,6 +157,7 @@ export function EarningsSection({
           <TestnetNote />
         </div>
         {withdrawalHelp}
+        {earningsWallet}
       </section>
     )
   const available = ready && !updating ? earnings.available : null
@@ -249,6 +256,7 @@ export function EarningsSection({
           dollars at the time.
         </p>
       ) : null}
+      {earningsWallet}
       <div className="qt-pocket__share">
         <p className="qt-pocket__fine">
           These are your share. You keep 97.5% of every tip.

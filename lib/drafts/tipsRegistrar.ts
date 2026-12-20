@@ -209,6 +209,9 @@ export type StepView = {
   notice: { tone: 'info' | 'failure'; title?: string; text: string } | null
   /** The way to fix what holds tips back, elsewhere in Quilltip. */
   fix: { label: string; href: string } | null
+  /** Confirm the earnings wallet (the Pocket's sheet, over this step):
+   * the button's words, or null. */
+  wallet: string | null
   /** A quiet line under the action (the testnet line). */
   foot: string | null
 }
@@ -232,15 +235,18 @@ export const SIGNED_OUT_TIPS = 'Shown once you are signed in'
 export const TIPS_NOT_HERE = 'Not available right now'
 export const TIPS_NOT_HERE_STEP =
   'Readers can read this article and keep its lines. Tips are not available on Quilltip right now.'
-/** A writer with no confirmed receiving address, while the new app has no
- * step to add one: said, with no link to the earlier pages. */
+/** A writer with no confirmed receiving address: the step offers the
+ * Pocket's earnings wallet sheet (`CONFIRM_WALLET`), then Turn on tips. */
 export const NEEDS_ADDRESS = 'Need an address for your earnings'
 export const NEEDS_ADDRESS_STEP =
-  'Tips need a Stellar testnet address for your earnings, and it cannot be added here yet. Your article is published and reads as usual.'
-/** A writer who signed in with email and has no wallet: plain words, as
- * there is no step for them yet. */
+  'Tips need a Stellar testnet wallet for your earnings. Confirm one, then turn tips on here. Your article is published and reads as usual.'
+/** A writer who signed in with email and has no wallet yet. */
 export const EMAIL_NO_TIPS_STEP =
-  'Tips are not available for email sign-in yet. Your article is published and reads as usual.'
+  'Tips need a Stellar testnet wallet for your earnings, and your email account has none yet. Confirm one, then turn tips on here. Your article is published and reads as usual.'
+/** The button that opens the Pocket's earnings wallet sheet
+ * (components/pocket/sheetIds.ts `WALLET_SHEET`, the same words as
+ * lib/pocket/earningsWallet.ts `CONFIRM_WALLET_LABEL`). */
+export const CONFIRM_WALLET = 'Confirm your earnings wallet'
 /** Under Turn on tips, once, quiet: the one testnet line of the sheet. */
 export const TESTNET_FOOT = 'Stellar testnet. No cash value.'
 /** The step's code for a writer whose browser has no wallet that works on
@@ -304,6 +310,7 @@ export function tipsStepView(input: {
     busy: false,
     notice: null,
     fix: null,
+    wallet: null,
     ...over,
     // The testnet line goes under the action, once, wherever one is offered.
     foot: over.foot ?? (over.action ? TESTNET_FOOT : null),
@@ -334,16 +341,22 @@ export function tipsStepView(input: {
     case 'on':
       return view({ words: `On. ${KEEP}` })
     case 'paused':
-      // No step in the new app confirms an address yet: said, with no link
-      // to the earlier pages.
-      return view({
-        words: recorded.address
-          ? `Tips for this article are paused. They go to ${short(recorded.address)}, which is no longer your confirmed address for earnings, and it cannot be confirmed here yet.`
-          : 'Tips for this article are paused. They go to an address that is no longer your confirmed address for earnings, and it cannot be confirmed here yet.',
-      })
+      // The article pays the wallet it was turned on for. Confirming that
+      // wallet again resumes its tips; with no address known, no way is
+      // offered.
+      return recorded.address
+        ? view({
+            words: `Tips for this article are paused. They go to ${short(recorded.address)}, which is no longer your confirmed wallet for earnings. Confirm ${short(recorded.address)} again to resume them.`,
+            wallet: CONFIRM_WALLET,
+          })
+        : view({
+            words:
+              'Tips for this article are paused. They go to a wallet that is no longer your confirmed wallet for earnings.',
+          })
     case 'no-address':
       return view({
         words: input.noWallet ? EMAIL_NO_TIPS_STEP : NEEDS_ADDRESS_STEP,
+        wallet: CONFIRM_WALLET,
       })
     case 'review':
       return view({ words: REVIEW })

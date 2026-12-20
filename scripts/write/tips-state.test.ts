@@ -176,8 +176,10 @@ describe('the account’s state of the step', () => {
     })
     expect(paused).toEqual({ kind: 'paused', address: null })
     expect(view(paused).words).toBe(
-      'Tips for this article are paused. They go to an address that is no longer your confirmed address for earnings, and it cannot be confirmed here yet.'
+      'Tips for this article are paused. They go to a wallet that is no longer your confirmed wallet for earnings.'
     )
+    // Which wallet is not known yet: no way is offered.
+    expect(view(paused).wallet).toBeNull()
     // Pending before its record arrives: not known yet.
     expect(tipsState({ state: 'pending', published })).toEqual({
       kind: 'loading',
@@ -304,11 +306,12 @@ describe('what the step says and offers', () => {
     expect(signing.words).toMatch(/on Stellar mainnet\.$/)
   })
 
-  it('paused: says why, with no link to the earlier pages and no action here', () => {
+  it('paused: says why, and offers to confirm that wallet again, with no link to the earlier pages and no Turn on tips', () => {
     const shown = view({ kind: 'paused', address: `G${'A'.repeat(51)}WXYZ` })
     expect(shown.words).toBe(
-      'Tips for this article are paused. They go to GAAA…WXYZ, which is no longer your confirmed address for earnings, and it cannot be confirmed here yet.'
+      'Tips for this article are paused. They go to GAAA…WXYZ, which is no longer your confirmed wallet for earnings. Confirm GAAA…WXYZ again to resume them.'
     )
+    expect(shown.wallet).toBe('Confirm your earnings wallet')
     expect(shown.fix).toBeNull()
     expect(shown.action).toBeNull()
   })
