@@ -22,7 +22,7 @@ export const PASSPHRASE = Networks.TESTNET
  * (on the writer's new address), other-network, slow, tamper, unreadable), `qt_rpc` (ok, refuse) and `qt_fee` (the resource fee the
  * network asks, in stroops). */
 export function fixtureMode(
-  name: 'qt_wallet' | 'qt_wallets' | 'qt_rpc' | 'qt_fee'
+  name: 'qt_wallet' | 'qt_wallets' | 'qt_rpc' | 'qt_fee' | 'qt_ledger'
 ): string {
   const found = document.cookie
     .split('; ')

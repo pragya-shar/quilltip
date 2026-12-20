@@ -1283,6 +1283,108 @@ describe('author change', () => {
     })
   })
 
+  it('accepts at the proposal’s last ledger and refuses one after it, as Core does', async () => {
+    const { t, s, reg } = await moveSetup()
+    await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
+      events: [
+        rpcEvent(
+          proposed({
+            articleKey: reg.articleKey,
+            newAuthor: NEW_WALLET,
+            liveUntil: 6_100_000,
+          }),
+          HASH2
+        ),
+      ],
+    })
+    const accept = (currentLedger: number) =>
+      as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
+        articleId: s.articleId,
+        requestId: rid(),
+        currentLedger,
+      })
+    // The indexer at the last ledger: still open.
+    await t.run((ctx) =>
+      ctx.db.insert('chainCursor', {
+        network: 'TESTNET',
+        chainEpoch: 'testnet-test',
+        lastLedger: 6_100_000,
+        lastLedgerCloseTime: Math.floor(Date.now() / 1000),
+        latestLedger: 6_100_000,
+        oldestLedger: 5_900_000,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: Date.now(),
+      })
+    )
+    expect(
+      await as(t, s.authorId).query(api.chain.articles.getRegistration, {
+        articleId: s.articleId,
+      })
+    ).toMatchObject({ canAccept: true, moveLapsed: false })
+    expect(await codeOf(accept(6_100_001))).toBe('MOVE_LAPSED')
+    expect(await accept(6_100_000)).toMatchObject({
+      kind: 'author_accept',
+      signer: NEW_WALLET,
+    })
+  })
+
+  it('refuses a proposal and an acceptance while Core is paused, and says so', async () => {
+    const { t, s, reg } = await moveSetup()
+    await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
+      events: [
+        rpcEvent(
+          proposed({
+            articleKey: reg.articleKey,
+            newAuthor: NEW_WALLET,
+            liveUntil: 6_100_000,
+          }),
+          HASH2
+        ),
+      ],
+    })
+    const paused = (core: boolean) =>
+      t.run(async (ctx) => {
+        const row = await ctx.db.query('chainConfig').first()
+        if (row) await ctx.db.delete(row._id)
+        await ctx.db.insert('chainConfig', {
+          network: 'TESTNET',
+          chainEpoch: 'testnet-test',
+          coreContractId: CORE,
+          paused: { core },
+          refreshedAt: Date.now(),
+        })
+      })
+    const registration = () =>
+      as(t, s.authorId).query(api.chain.articles.getRegistration, {
+        articleId: s.articleId,
+      })
+    await paused(true)
+    expect(await registration()).toMatchObject({ corePaused: true })
+    expect(
+      await codeOf(
+        as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_000_500,
+        })
+      )
+    ).toBe('PAUSED')
+    expect(
+      await codeOf(
+        as(t, s.authorId).mutation(api.chain.articles.prepareAuthorProposal, {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_100_500,
+        })
+      )
+    ).toBe('PAUSED')
+    await paused(false)
+    expect(await registration()).toMatchObject({ corePaused: false })
+  })
+
   it('refuses an accept signed by an address that was not proposed', async () => {
     const { t, s, reg } = await moveSetup()
     await t.mutation(internal.chain.indexer.ingestBackfill, {

@@ -129,13 +129,15 @@ function settleLater(s, c, sub) {
     }
     sub.status = 'CONFIRMED'
     // A move, proposed and then accepted (the writer's new address).
-    if (sub.prepared.kind === 'author_propose')
+    if (sub.prepared.kind === 'author_propose') {
       c.registration.pendingAuthor = sub.prepared.newAuthor
-    else if (sub.prepared.kind === 'author_accept')
+      c.registration.pendingAuthorLiveUntil = sub.prepared.liveUntilLedger
+    } else if (sub.prepared.kind === 'author_accept')
       c.registration = {
         ...c.registration,
         authorAddress: sub.prepared.newAuthor,
         pendingAuthor: null,
+        pendingAuthorLiveUntil: null,
       }
     else
       c.registration = {
@@ -427,6 +429,8 @@ const queries = {
             ...c.registration,
             authorAddress: c.registration.authorAddress ?? WRITER.publicKey(),
             pendingAuthor: c.registration.pendingAuthor ?? null,
+            pendingAuthorLiveUntil:
+              c.registration.pendingAuthorLiveUntil ?? null,
           }
         : null,
       submission: last
@@ -446,8 +450,11 @@ const queries = {
       canAccept:
         registered &&
         c.registration.pendingAuthor === confirmedOf(s).publicKey() &&
-        s.moveLapsed !== true,
-      moveLapsed: !!c?.registration?.pendingAuthor && s.moveLapsed === true,
+        !lapsedBy(s, c, indexerLedger(s)),
+      moveLapsed:
+        !!c?.registration?.pendingAuthor && lapsedBy(s, c, indexerLedger(s)),
+      // Core paused (`/__chain?corePaused=1`): no move until it resumes.
+      corePaused: s.corePaused === true,
     }
   },
 }
@@ -722,7 +729,9 @@ const mutations = {
   ) =>
     prepareMove(s, user, articleId, requestId, 'author_propose', (c) => {
       const to = confirmedOf(s).publicKey()
-      if (c.registration.pendingAuthor === to && s.moveLapsed !== true)
+      if (s.corePaused === true) moveFail('PAUSED', MOVE_PAUSED)
+      const base = Math.max(currentLedger, indexerLedger(s))
+      if (c.registration.pendingAuthor === to && !lapsedBy(s, c, base))
         moveFail(
           'ALREADY_PROPOSED',
           'The move is ready. Accept it with your new wallet.'
@@ -730,18 +739,23 @@ const mutations = {
       return {
         signer: c.registration.authorAddress ?? WRITER.publicKey(),
         newAuthor: to,
-        liveUntilLedger: currentLedger + 7 * 17_280,
+        liveUntilLedger: base + 7 * 17_280,
       }
     }),
-  'chain/articles:prepareAuthorAccept': (s, user, { articleId, requestId }) =>
+  'chain/articles:prepareAuthorAccept': (
+    s,
+    user,
+    { articleId, requestId, currentLedger }
+  ) =>
     prepareMove(s, user, articleId, requestId, 'author_accept', (c) => {
       const to = confirmedOf(s).publicKey()
+      if (s.corePaused === true) moveFail('PAUSED', MOVE_PAUSED)
       if (c.registration.pendingAuthor !== to)
         moveFail(
           'NO_PENDING_AUTHOR',
           'No move to your current wallet is waiting. Start the move first.'
         )
-      if (s.moveLapsed === true)
+      if (lapsedBy(s, c, Math.max(currentLedger, indexerLedger(s))))
         moveFail(
           'MOVE_LAPSED',
           'The move was not accepted in time. Start it again.'
@@ -797,6 +811,23 @@ function outdated(s, c) {
     (c.registration?.authorAddress ?? WRITER.publicKey()) !==
       confirmedOf(s).publicKey()
   )
+}
+
+const MOVE_PAUSED =
+  'Moving tips is on hold while tipping is paused. Try again later.'
+
+/** The ledger the account's indexer last saw (`/__chain?indexer=N`):
+ * the network's own (100) unless a test holds it behind or ahead. */
+function indexerLedger(s) {
+  return s.indexerLedger ?? 100
+}
+
+/** A move proposal past its last ledger by `ledger`, as Core judges it
+ * (strictly after), or forced lapsed (`/__chain?lapsed=1`). */
+function lapsedBy(s, c, ledger) {
+  if (s.moveLapsed === true) return true
+  const until = c?.registration?.pendingAuthorLiveUntil
+  return typeof until === 'number' && ledger > until
 }
 
 function moveFail(code, message) {

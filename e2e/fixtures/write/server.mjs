@@ -18,6 +18,8 @@
 //   /__chain?outcome=failed|expired           how a sent request ends
 //   /__chain?payoutOutdated=1                 tips go to an unconfirmed address
 //   /__chain?lapsed=1                         a move proposal past its last ledger
+//   /__chain?indexer=N                        the ledger the indexer last saw
+//   /__chain?corePaused=1                     Core paused
 //   /__chain?sent=ID                          a request for ID already sent
 //   /__touch?id=X                             move a draft's time, not its words
 //   /__reset                                  a fresh run
@@ -245,6 +247,10 @@ Bun.serve({
         s.payoutOutdated = url.searchParams.get('payoutOutdated') === '1'
       if (url.searchParams.has('lapsed'))
         s.moveLapsed = url.searchParams.get('lapsed') === '1'
+      if (url.searchParams.has('indexer'))
+        s.indexerLedger = Number(url.searchParams.get('indexer'))
+      if (url.searchParams.has('corePaused'))
+        s.corePaused = url.searchParams.get('corePaused') === '1'
       if (url.searchParams.has('sent'))
         markSent(s, url.searchParams.get('sent'))
       return json({ ok: true })

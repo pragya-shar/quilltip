@@ -140,6 +140,8 @@ export type MoveState =
   | { stage: 'accept'; failed: boolean }
   /** The last proposal was sent and not confirmed. */
   | { stage: 'failed' }
+  /** Core is paused: no move can be proposed or accepted until it resumes. */
+  | { stage: 'held' }
 
 /** The account's state of the step (`publishing.registrationState`). */
 export type RegistrationState =
@@ -192,6 +194,8 @@ export type Registration = {
   canAccept?: boolean
   /** A move proposal that can no longer be accepted. */
   moveLapsed?: boolean
+  /** Core is paused: it refuses a move until it resumes. */
+  corePaused?: boolean
 } | null
 
 /**
@@ -235,8 +239,10 @@ export function moveState(
     (!!detail?.registration?.pendingAuthor && pastLastLedger)
   const accept = (failed: boolean): MoveState =>
     ledger === 'reading' ? { stage: 'reading' } : { stage: 'accept', failed }
+  if (submission && step && submission.status === 'SUBMITTED')
+    return { stage: 'checking', step }
+  if (detail?.corePaused === true) return { stage: 'held' }
   if (submission && step) {
-    if (submission.status === 'SUBMITTED') return { stage: 'checking', step }
     if (submission.status === 'PREPARED') {
       const until = (submission.maxTime ?? 0) * 1000
       if (until > now) return { stage: 'unfinished', step, until }
@@ -601,8 +607,10 @@ function pausedView(
     })
 
   // This device's own request, while the account's record has not caught
-  // up with it: sent, it is being checked; not sent, it is said once.
-  const result = input.result
+  // up with it: sent, it is being checked; not sent, it is said once. Only
+  // a step of the move counts: turning tips on was another request.
+  const result =
+    input.run === 'propose' || input.run === 'accept' ? input.result : null
   const sameStep =
     (run === 'propose' &&
       (move.stage === 'start' ||
@@ -620,27 +628,57 @@ function pausedView(
     })
   if (result?.status === 'submitted' && sameStep && move.stage !== 'failed')
     return checking(run)
-  const notice: StepView['notice'] =
-    !sameStep || !result || result.status === 'submitted'
-      ? null
-      : result.status === 'cancelled'
-        ? {
-            tone: 'info',
-            text: 'Nothing was signed. Tips for this article stay paused.',
-          }
-        : {
-            tone: 'failure',
-            title: result.title,
-            text: `${result.detail} Tips for this article stay paused.`,
-          }
+  // Core refuses an acceptance of a move that is no longer open (error 19)
+  // whether it lapsed, was cancelled or was replaced: it cannot tell them
+  // apart, so neither do these words. The account's own MOVE_LAPSED is a
+  // known lapse. Either way the move starts again from the old address.
+  const code = result?.status === 'failed' ? result.code : null
+  const notOpen =
+    run === 'accept' && (code === 'NoPendingAuthor' || code === 'MOVE_LAPSED')
+  const onHold = code === 'PAUSED' || code === 'EnforcedPause'
+  const notice: StepView['notice'] = notOpen
+    ? {
+        tone: 'failure',
+        title: 'This move is no longer open',
+        text: `Start it again with ${from}. Nothing was signed.`,
+      }
+    : onHold
+      ? {
+          tone: 'info',
+          title: 'Moving tips is on hold',
+          text: `Tipping is paused on ${input.network}. Nothing was signed. Tips for this article stay paused.`,
+        }
+      : !sameStep || !result || result.status === 'submitted'
+        ? null
+        : result.status === 'cancelled'
+          ? {
+              tone: 'info',
+              text: 'Nothing was signed. Tips for this article stay paused.',
+            }
+          : {
+              tone: 'failure',
+              title: result.title,
+              text: `${result.detail} Tips for this article stay paused.`,
+            }
 
-  switch (move.stage) {
+  // A move found no longer open starts again, whatever the record says yet.
+  const shown: MoveState =
+    notOpen && (move.stage === 'accept' || move.stage === 'reading')
+      ? { stage: 'start', lapsed: false }
+      : move
+  switch (shown.stage) {
     case 'checking':
-      return checking(move.step)
+      return checking(shown.step)
+    case 'held':
+      return view({
+        words: `Tips for this article are paused. They go to ${from}, which is no longer your wallet for earnings. Moving them to ${to} is on hold while tipping is paused on ${input.network}. Nothing is asked of your wallet until it resumes.`,
+        where: lost,
+        fix: help,
+      })
     case 'unfinished':
       return view({
-        words: `The wallet step was not finished, so nothing was sent. Tips for this article stay paused. A new request can start after ${shortTime(move.until)}.`,
-        action: action(move.step),
+        words: `The wallet step was not finished, so nothing was sent. Tips for this article stay paused. A new request can start after ${shortTime(shown.until)}.`,
+        action: action(shown.step),
         notice,
       })
     case 'reading':
@@ -651,18 +689,18 @@ function pausedView(
       return view({
         words: `${from} confirmed the move. Accept it with ${to} to resume tips for this article.`,
         action: 'accept',
-        notice: notice ?? (move.failed ? notConfirmed(input.network) : null),
+        notice: notice ?? (shown.failed ? notConfirmed(input.network) : null),
       })
     case 'failed':
     case 'start':
       return view({
         words: `Tips for this article are paused. They go to ${from}, which is no longer your wallet for earnings. To move them to ${to}, ${from} confirms the move first, then ${to} accepts it. Each asks your wallet once and costs a network fee. ${input.network}.`,
-        where: `${move.stage === 'start' && move.lapsed ? 'The last move was not accepted in time, so it starts again. ' : ''}${lost}`,
+        where: `${shown.stage === 'start' && shown.lapsed && !notOpen ? 'The last move was not accepted in time, so it starts again. ' : ''}${lost}`,
         action: 'move',
         fix: help,
         notice:
           notice ??
-          (move.stage === 'failed' ? notConfirmed(input.network) : null),
+          (shown.stage === 'failed' ? notConfirmed(input.network) : null),
       })
   }
 }

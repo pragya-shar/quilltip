@@ -525,6 +525,99 @@ describe('moving a paused article to the confirmed wallet', () => {
     )
   })
 
+  it('an acceptance found no longer open starts the move again, and says no more than Core knows', () => {
+    const failed = (code: string): RegistrarResult => ({
+      status: 'failed',
+      code,
+      title: 'Stellar testnet would refuse this',
+      detail: 'No move to this wallet is waiting. Nothing was signed.',
+    })
+    for (const code of ['NoPendingAuthor', 'MOVE_LAPSED']) {
+      for (const move of [
+        { stage: 'accept', failed: false } as const,
+        { stage: 'reading' } as const,
+        { stage: 'start', lapsed: true } as const,
+      ]) {
+        const shown = view(paused(move), failed(code), { run: 'accept' })
+        expect(shown.notice).toEqual({
+          tone: 'failure',
+          title: 'This move is no longer open',
+          text: 'Start it again with GOLD…WXYZ. Nothing was signed.',
+        })
+        expect(shown.action).toBe('move')
+        expect(shown.where).toBe(
+          'If you no longer have GOLD…WXYZ, tips for this article cannot move.'
+        )
+        expect(JSON.stringify(shown)).not.toMatch(/expired|in time/)
+      }
+    }
+    // The same code from a proposal is not a closed move: said as it came.
+    expect(
+      view(
+        paused({ stage: 'start', lapsed: false }),
+        failed('NoPendingAuthor'),
+        { run: 'propose' }
+      ).notice?.title
+    ).toBe('Stellar testnet would refuse this')
+  })
+
+  it('the request that turned tips on is not taken for a step of the move', () => {
+    const start = paused({ stage: 'start', lapsed: false })
+    for (const run of ['turn-on', undefined] as const) {
+      const shown = view(start, { status: 'submitted' }, { run })
+      expect(shown.words).toMatch(/^Tips for this article are paused\./)
+      expect(shown.action).toBe('move')
+      expect(shown.notice).toBeNull()
+    }
+  })
+
+  it('while Core is paused, asks nothing of a wallet and says why', () => {
+    const OLD_REG = { ...registered, pendingAuthorLiveUntil: 6_100_000 }
+    const held = (submission: { kind: string; status: string } | null) =>
+      moveState(
+        reg(submission as never, OLD_REG as never, {
+          payoutOutdated: true,
+          canAccept: true,
+          corePaused: true,
+        }) ?? undefined,
+        NOW,
+        6_000_000
+      )
+    expect(held(null)).toEqual({ stage: 'held' })
+    expect(held({ kind: 'author_propose', status: 'CONFIRMED' })).toEqual({
+      stage: 'held',
+    })
+    // A request already sent is still checked.
+    expect(held({ kind: 'author_accept', status: 'SUBMITTED' })).toEqual({
+      stage: 'checking',
+      step: 'accept',
+    })
+    const shown = view(paused({ stage: 'held' }))
+    expect(shown.words).toBe(
+      'Tips for this article are paused. They go to GOLD…WXYZ, which is no longer your wallet for earnings. Moving them to GABC…WXYZ is on hold while tipping is paused on Stellar testnet. Nothing is asked of your wallet until it resumes.'
+    )
+    expect(shown.action).toBeNull()
+    expect(shown.fix?.label).toBe('Get help')
+    // A pause the cached config had not seen yet: the refusal says it.
+    for (const code of ['PAUSED', 'EnforcedPause'])
+      expect(
+        view(
+          paused({ stage: 'accept', failed: false }),
+          {
+            status: 'failed',
+            code,
+            title: 'Stellar testnet would refuse this',
+            detail: 'Nothing was signed.',
+          },
+          { run: 'accept' }
+        ).notice
+      ).toEqual({
+        tone: 'info',
+        title: 'Moving tips is on hold',
+        text: 'Tipping is paused on Stellar testnet. Nothing was signed. Tips for this article stay paused.',
+      })
+  })
+
   it('says a sent step is checked, and a step not sent once, while tips stay paused', () => {
     const start = paused({ stage: 'start', lapsed: false })
     // Sent from here before the record has caught up: checking.

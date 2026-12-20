@@ -33,6 +33,7 @@ import {
   arweaveIdHex,
 } from '../lib/chain/ids'
 import { MAX_TIME_WINDOW_SECONDS } from '../lib/chain/submissionStore'
+import { proposalLapsed } from '../lib/chain/authorMove'
 import { splitProblems, type Split } from '../lib/chain/splits'
 import type { ArticleSubmissionKind } from '../lib/chain/articleEvents'
 import {
@@ -314,6 +315,33 @@ async function assertNoOpenSubmission(
   )
 }
 
+/** Whether Core is paused, by the cached config of the configured set.
+ * A pause refuses a proposal and an acceptance before anything else. */
+async function corePaused(
+  ctx: QueryCtx,
+  chain: {
+    network: string
+    chainEpoch: string
+    coreContractId?: string | null
+  }
+): Promise<boolean> {
+  const config = await ctx.db
+    .query('chainConfig')
+    .withIndex('by_network', (q) =>
+      q.eq('network', chain.network as Doc<'chainConfig'>['network'])
+    )
+    .first()
+  return (
+    !!config &&
+    config.chainEpoch === chain.chainEpoch &&
+    config.coreContractId === chain.coreContractId &&
+    config.paused.core === true
+  )
+}
+
+const MOVE_PAUSED =
+  'Moving tips is on hold while tipping is paused. Try again later.'
+
 async function latestKnownLedger(ctx: QueryCtx): Promise<number | undefined> {
   const cursor = await ctx.db
     .query('chainCursor')
@@ -566,6 +594,7 @@ export const prepareAuthorProposal = mutation({
       'author_propose'
     )
     if (prior) return toPrepared(prior, c.chain.passphrase, true)
+    if (await corePaused(ctx, c.chain)) fail('PAUSED', MOVE_PAUSED)
 
     const now = Date.now()
     const row = await registeredRow(ctx, c)
@@ -612,16 +641,6 @@ export const prepareAuthorProposal = mutation({
   },
 })
 
-/** A move proposal whose last ledger (`pendingAuthorLiveUntil`) is behind
- * `ledger`. Without a recorded last ledger, or a ledger to compare it
- * with, it is taken as still open. */
-export function proposalLapsed(
-  liveUntil: number | undefined,
-  ledger: number | undefined
-): boolean {
-  return liveUntil !== undefined && ledger !== undefined && ledger > liveUntil
-}
-
 /**
  * Step 2: `Core.accept_author`, signed by the proposed (new) address, which
  * must be the author's verified address.
@@ -638,6 +657,7 @@ export const prepareAuthorAccept = mutation({
     const c = await authorContext(ctx, args.articleId)
     const prior = await existingRequest(ctx, c, args.requestId, 'author_accept')
     if (prior) return toPrepared(prior, c.chain.passphrase, true)
+    if (await corePaused(ctx, c.chain)) fail('PAUSED', MOVE_PAUSED)
 
     const now = Date.now()
     const row = await registeredRow(ctx, c)
@@ -760,6 +780,8 @@ export const getRegistration = query({
         !moveLapsed,
       // A proposal to move the article that can no longer be accepted.
       moveLapsed,
+      // Core refuses a move while it is paused.
+      corePaused: await corePaused(ctx, chain),
     }
   },
 })

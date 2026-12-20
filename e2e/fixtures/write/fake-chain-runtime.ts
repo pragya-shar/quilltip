@@ -49,6 +49,7 @@ export function v2Runtime() {
       allowHttp: true,
     },
     server,
-    latestLedger: async () => 100,
+    // The network's latest ledger (`qt_ledger`), 100 unless a test says.
+    latestLedger: async () => Number(fixtureMode('qt_ledger') || '100'),
   }
 }
