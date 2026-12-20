@@ -24,6 +24,9 @@ type FirstTipOptions = {
   anchor?: string | null
   /** The article's title, so the sheet can name this tip later. */
   articleTitle?: string
+  /** The writer's payee as the page shows it: a first tip held ahead is
+   * signed only for it. */
+  payTo?: string | null
 }
 
 type TakeStart = (
@@ -84,6 +87,7 @@ export function openFirstTip(
     // The line's own anchor (`s-{p}-{k}`), so a link opens on this line.
     ...(options.anchor ? { anchor: options.anchor } : {}),
     ...(options.articleTitle ? { articleTitle: options.articleTitle } : {}),
+    ...(options.payTo ? { payTo: options.payTo } : {}),
   })
 }
 
@@ -168,6 +172,7 @@ export type ArmedFirstTip = {
     options: {
       articleTitle?: string
       anchor?: string
+      payTo?: string | null
       done: (end: PressEnd) => void
     }
   ): boolean

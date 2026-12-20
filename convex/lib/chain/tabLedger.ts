@@ -1121,9 +1121,11 @@ export async function prepareTabTip(
     env?: EnvLike
   }
 ): Promise<PreparedTabTip> {
-  // While the user's first tip is held, no other tip is prepared: one press,
-  // one tip, and the bar offers no second tip before it is sent. With held
-  // tips off, no hold is live and every tip goes through today's path.
+  // While the user's first tip is held (signed), no other tip is prepared:
+  // one press, one tip, and the bar offers no second tip before it is sent.
+  // A hold not signed yet blocks nothing: the page may never sign it, and
+  // `firstTips.sign` refuses it once another tip exists. With held tips off,
+  // no hold is live and every tip goes through today's path.
   const hold = firstTipHoldsEnabled(args.env ?? process.env)
     ? await liveHoldOf(ctx, args.userId, args.now)
     : null
@@ -1136,7 +1138,7 @@ export async function prepareTabTip(
     ) {
       tabError('HOLD_NOT_LIVE', 'The held tip can no longer be sent.')
     }
-  } else if (hold) {
+  } else if (hold?.status === 'held') {
     tabError('TAB_FIRST_TIP_HELD', 'Your first tip is still on its way.')
   }
   if (!validRequestId(args.requestId)) {

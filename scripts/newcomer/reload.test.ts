@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { writeToken } from '../payments/sessionToken'
+import { deploymentKey, writeToken } from '../payments/sessionToken'
 
 /**
  * A first tip opening when the page is reloaded: the new page knows it (a
@@ -537,3 +537,741 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     expect({ held, after: onWay() }).toEqual({ held: true, after: false })
   })
 })
+
+describe(
+  'a reload while Quilltip holds the first tip',
+  { timeout: 30_000 },
+  () => {
+    const ABOUT = { amount: '$1', writer: 'Deniz Kaya', title: null }
+    const LIFE = 600_000
+    const NO_ANSWER = Symbol('no answer')
+    type Reply = unknown | typeof NO_ANSWER
+
+    /** The server as the reloaded page reads it: answers per function, in
+     * order (the last one repeats), every call kept. */
+    function server(answers: Record<string, Reply[]>) {
+      const calls: string[] = []
+      const queues = new Map(
+        Object.entries(answers).map(([k, v]) => [k, [...v]])
+      )
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init: { body: string }) => {
+          const { path } = JSON.parse(init.body) as { path: string }
+          calls.push(path)
+          const queue = queues.get(path) ?? [NO_ANSWER]
+          const value = queue.length > 1 ? queue.shift() : queue[0]
+          if (value === NO_ANSWER) throw new Error('offline')
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ status: 'success', value }),
+            text: async () => '',
+          }
+        })
+      )
+      return calls
+    }
+    const flushAll = async () => {
+      for (let i = 0; i < 30; i++) await Promise.resolve()
+    }
+
+    /** The press, its account, its grant's send and its signed hold; then
+     * the page goes away. */
+    async function pressedAndHeld(user = 'reader-1', lifeMs = LIFE) {
+      const before = await page()
+      before.firstTipWriter.set({ ...opening(), about: ABOUT })
+      await signIn(before, user)
+      before.firstTipWriter.accountOpened('run-1', user)
+      before.firstTipWriter.grantAsked('run-1')
+      before.firstTipWriter.heldTip('run-1', {
+        requestId: 'req-1',
+        endsAt: Date.now() + lifeMs,
+      })
+    }
+
+    /** The reloaded page, every state it says kept, and its notices. */
+    async function reloaded(user = 'reader-1') {
+      const after = await page(user)
+      const said: string[] = []
+      const words = () => {
+        const s = after.firstTip.get()
+        said.push(
+          s.phase === 'opening'
+            ? `${s.words ?? 'Sending'}: ${s.detail}`
+            : s.phase === 'refused'
+              ? 'not sent'
+              : s.phase
+        )
+      }
+      words()
+      after.firstTip.subscribe(words)
+      const { toastStore } = await import('@/system/toast')
+      await flushAll()
+      return {
+        after,
+        said,
+        toasts: () => toastStore.get().map((t) => t.title),
+        step: async (ms: number) => {
+          await vi.advanceTimersByTimeAsync(ms)
+          await flushAll()
+        },
+      }
+    }
+
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('held, then accepted with no page: "still on its way" with no press, then sent; never "not sent"', async () => {
+      await pressedAndHeld()
+      const calls = server({
+        'firstTips:state': [
+          { holdId: 'h1', status: 'held' },
+          { holdId: 'h1', status: 'held' },
+          { holdId: 'h1', status: 'accepted' },
+        ],
+      })
+      const r = await reloaded()
+      const atLoad = r.after.firstTip.get()
+      await r.step(10_000)
+      expect({
+        atLoad: atLoad.phase === 'opening' ? atLoad.detail : atLoad.phase,
+        said: [...new Set(r.said)],
+        end: r.after.firstTip.get().phase,
+        record: record(),
+        toasts: r.toasts(),
+        calls: [...new Set(calls)],
+      }).toEqual({
+        atLoad: 'Your first tip is still on its way.',
+        said: ['Sending: Your first tip is still on its way.', 'idle'],
+        end: 'idle',
+        record: null,
+        toasts: ['Sent $1 to Deniz Kaya.'],
+        calls: ['firstTips:state'],
+      })
+    })
+
+    it('accepted before the reload: sent at once, nothing else said', async () => {
+      await pressedAndHeld()
+      server({ 'firstTips:state': [{ holdId: 'h1', status: 'accepted' }] })
+      const r = await reloaded()
+      expect({
+        said: r.said,
+        record: record(),
+        toasts: r.toasts(),
+        onWay: onWay(),
+      }).toEqual({
+        said: ['idle'],
+        record: null,
+        toasts: ['Sent $1 to Deniz Kaya.'],
+        onWay: false,
+      })
+    })
+
+    it('failed: today\'s "not sent", which is then true, with "on its way" for the practice money', async () => {
+      await pressedAndHeld()
+      server({
+        'firstTips:state': [
+          { holdId: 'h1', status: 'failed', failure: 'SPONSOR_EXPIRED' },
+        ],
+      })
+      const r = await reloaded()
+      expect({
+        said: r.said,
+        state: r.after.firstTip.get(),
+        onWay: onWay(),
+        toasts: r.toasts(),
+      }).toEqual({
+        said: ['not sent'],
+        state: { ...NOT_SENT, about: ABOUT },
+        onWay: true,
+        toasts: [],
+      })
+    })
+
+    it('no answer: "Checking" with no press and no claim either way; an answer later is followed', async () => {
+      await pressedAndHeld()
+      server({
+        'firstTips:state': [
+          NO_ANSWER,
+          NO_ANSWER,
+          { holdId: 'h1', status: 'held' },
+          { holdId: 'h1', status: 'accepted' },
+        ],
+      })
+      const r = await reloaded()
+      const atLoad = [...r.said]
+      await r.step(3_000)
+      const stillChecking = r.after.firstTip.get()
+      await r.step(6_000)
+      expect({
+        atLoad,
+        stillChecking:
+          stillChecking.phase === 'opening' ? stillChecking.words : null,
+        said: [...new Set(r.said)],
+        toasts: r.toasts(),
+      }).toEqual({
+        atLoad: ['Checking: Your first tip'],
+        stillChecking: 'Checking',
+        said: [
+          'Checking: Your first tip',
+          'Sending: Your first tip is still on its way.',
+          'idle',
+        ],
+        toasts: ['Sent $1 to Deniz Kaya.'],
+      })
+    })
+
+    it("no answer for the whole life on the page's own count: then nothing is said, and the press is the reader's again", async () => {
+      await pressedAndHeld()
+      server({ 'firstTips:state': [NO_ANSWER] })
+      const r = await reloaded()
+      await r.step(604_999)
+      const late = r.after.firstTip.get()
+      expect(record()).not.toBeNull()
+      await r.step(1)
+      expect({
+        late: late.phase === 'opening' ? late.words : late.phase,
+        said: [...new Set(r.said)],
+        end: r.after.firstTip.get().phase,
+        record: record(),
+        toasts: r.toasts(),
+      }).toEqual({
+        late: 'Checking',
+        said: ['Checking: Your first tip', 'idle'],
+        end: 'idle',
+        record: null,
+        toasts: [],
+      })
+    })
+
+    it("still held past its life on the page's count: read on, never \"not sent\" by the page's count; the server's end decides", async () => {
+      await pressedAndHeld()
+      server({ 'firstTips:state': [{ holdId: 'h1', status: 'held' }] })
+      const r = await reloaded()
+      await r.step(LIFE + r.after.HELD_END_MARGIN_MS + 5_000)
+      const pastCount = [...new Set(r.said)]
+      // The server's own end of the hold.
+      server({
+        'firstTips:state': [
+          { holdId: 'h1', status: 'failed', failure: 'HOLD_EXPIRED' },
+        ],
+      })
+      await r.step(3_000)
+      expect({ pastCount, end: r.said.at(-1) }).toEqual({
+        pastCount: ['Sending: Your first tip is still on its way.'],
+        end: 'not sent',
+      })
+    })
+
+    it('keeps three seconds between reads in the extra minute after the hold expires', async () => {
+      await pressedAndHeld()
+      const calls = server({
+        'firstTips:state': [{ holdId: 'h1', status: 'held' }],
+      })
+      const r = await reloaded()
+      // The first regular read after the five-second margin is at 606 s.
+      await r.step(LIFE + 6_000)
+      const reads = calls.length
+      await r.step(2_999)
+      expect(calls).toHaveLength(reads)
+      await r.step(1)
+      expect(calls).toHaveLength(reads + 1)
+    })
+
+    it('still held after the extra minute: ask the reader to check their tips once', async () => {
+      await pressedAndHeld()
+      server({ 'firstTips:state': [{ holdId: 'h1', status: 'held' }] })
+      const r = await reloaded()
+      await r.step(
+        LIFE + r.after.HELD_END_MARGIN_MS + r.after.HELD_PAST_READ_MS - 5_000
+      )
+      const late = r.after.firstTip.get().phase
+      await r.step(10_000)
+      expect({
+        late,
+        said: [...new Set(r.said)],
+        record: record(),
+        toasts: r.toasts(),
+      }).toEqual({
+        late: 'opening',
+        said: ['Sending: Your first tip is still on its way.', 'idle'],
+        record: null,
+        toasts: [
+          'We could not confirm your first tip. Check your tips before you send another.',
+        ],
+      })
+    })
+
+    it.each([11, -1])(
+      'the device clock moves %i minutes before reload: read the hold and follow its acceptance',
+      async (minutes) => {
+        await pressedAndHeld()
+        vi.setSystemTime(Date.now() + minutes * 60_000)
+        const calls = server({
+          'firstTips:state': [
+            { holdId: 'h1', status: 'held' },
+            { holdId: 'h1', status: 'accepted' },
+          ],
+        })
+        const r = await reloaded()
+        expect(calls).toEqual(['firstTips:state'])
+        expect(r.said).toEqual(['Sending: Your first tip is still on its way.'])
+        await r.step(3_000)
+        expect(r.said).toEqual([
+          'Sending: Your first tip is still on its way.',
+          'idle',
+        ])
+        expect(r.toasts()).toEqual(['Sent $1 to Deniz Kaya.'])
+        expect(record()).toBeNull()
+      }
+    )
+
+    it.each([-1, 10, 30])(
+      'a %i minute clock change invalidating the saved times allows one full hold without server timing',
+      async (minutes) => {
+        await pressedAndHeld('reader-1', minutes < 0 ? 30_000 : LIFE)
+        vi.setSystemTime(Date.now() + minutes * 60_000)
+        server({ 'firstTips:state': [{ status: 'held' }] })
+        const r = await reloaded()
+        await r.step(LIFE + 64_999)
+        expect(r.after.firstTip.get().phase).toBe('opening')
+        await r.step(1)
+        expect(r.said.at(-1)).toBe('idle')
+        expect(record()).toBeNull()
+      }
+    )
+
+    it('a seven-minute jump leaves one apparent minute but the hold survives a 90-second outage', async () => {
+      await pressedAndHeld()
+      vi.advanceTimersByTime(120_000)
+      vi.setSystemTime(Date.now() + 7 * 60_000)
+      const offline = server({ 'firstTips:state': [NO_ANSWER] })
+      const r = await reloaded()
+      await r.step(65_001)
+      expect(r.said.at(-1)).toBe('Checking: Your first tip')
+      expect(record()).not.toBeNull()
+      await r.step(24_998)
+      expect(offline).toHaveLength(30)
+      expect(r.said.at(-1)).toBe('Checking: Your first tip')
+
+      // At 90 seconds the server has 390 of its original 480 seconds left.
+      server({ 'firstTips:state': [{ status: 'held', lifeMs: 390_000 }] })
+      await r.step(1)
+      expect(r.said.at(-1)).toBe('Sending: Your first tip is still on its way.')
+      await r.step(29_999)
+      expect(r.toasts()).toEqual([])
+      expect(record()).not.toBeNull()
+      server({ 'firstTips:state': [{ status: 'accepted' }] })
+      await r.step(1)
+      expect(r.said.at(-1)).toBe('idle')
+      expect(r.toasts()).toEqual(['Sent $1 to Deniz Kaya.'])
+      expect(record()).toBeNull()
+    })
+
+    it.each([11, 15, 30])(
+      'a %i minute jump before reload still gets the receipt two minutes later',
+      async (minutes) => {
+        await pressedAndHeld()
+        vi.setSystemTime(Date.now() + minutes * 60_000)
+        const calls = server({
+          'firstTips:state': [{ status: 'held', lifeMs: 480_000 }],
+        })
+        const r = await reloaded()
+        await r.step(119_999)
+        expect(calls).toHaveLength(40)
+        expect(r.after.firstTip.get().phase).toBe('opening')
+        expect(record()).not.toBeNull()
+        expect(r.toasts()).toEqual([])
+        server({ 'firstTips:state': [{ status: 'accepted' }] })
+        await r.step(1)
+        expect(r.said.at(-1)).toBe('idle')
+        expect(r.toasts()).toEqual(['Sent $1 to Deniz Kaya.'])
+        expect(record()).toBeNull()
+      }
+    )
+
+    it.each([
+      { lifeMs: -1_000, deadline: 65_000 },
+      { lifeMs: 2 * LIFE, deadline: LIFE + 65_000 },
+    ])('bounds a reported life of $lifeMs ms', async ({ lifeMs, deadline }) => {
+      await pressedAndHeld()
+      server({ 'firstTips:state': [{ status: 'held', lifeMs }] })
+      const r = await reloaded()
+      await r.step(deadline - 1)
+      expect(r.after.firstTip.get().phase).toBe('opening')
+      await r.step(1)
+      expect(r.said.at(-1)).toBe('idle')
+      expect(r.toasts()).toHaveLength(1)
+    })
+
+    it('uses the first remaining life once and keeps polling every three seconds across its end', async () => {
+      await pressedAndHeld()
+      vi.setSystemTime(Date.now() + 30 * 60_000)
+      const calls = server({
+        'firstTips:state': [{ status: 'held', lifeMs: 480_000 }],
+      })
+      const r = await reloaded()
+      await r.step(485_999)
+      expect(calls).toHaveLength(162)
+      await r.step(1)
+      expect(calls).toHaveLength(163)
+      await r.step(58_999)
+      expect(r.after.firstTip.get().phase).toBe('opening')
+      expect(r.toasts()).toEqual([])
+      await r.step(1)
+      expect(r.said.at(-1)).toBe('idle')
+      expect(record()).toBeNull()
+      expect(r.toasts()).toEqual([
+        'We could not confirm your first tip. Check your tips before you send another.',
+      ])
+      const reads = calls.length
+      await r.step(3_000)
+      expect(calls).toHaveLength(reads)
+    })
+
+    it('waits for a fresh session token after a forward jump without sending the expired one', async () => {
+      await pressedAndHeld()
+      const sub = 'reader-1|s1'
+      const exp = Date.now() / 1000 + 18 * 60
+      const payload = btoa(JSON.stringify({ sub, exp }))
+      localStorage.setItem(deploymentKey(), `x.${payload}.y`)
+      vi.setSystemTime(Date.now() + 30 * 60_000)
+      const calls = server({ 'firstTips:state': [{ status: 'accepted' }] })
+      vi.resetModules()
+      const { firstTip } = await import('@/shell/firstTip')
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(calls).toEqual([])
+      expect(firstTip.get()).toMatchObject({
+        phase: 'opening',
+        words: 'Checking',
+      })
+      expect(record()).not.toBeNull()
+      // Simulate the provider storing a replacement for the same reader.
+      writeToken(sub)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(calls).toEqual(['firstTips:state'])
+      expect(firstTip.get().phase).toBe('idle')
+      expect(record()).toBeNull()
+    })
+
+    it('waits through missing answers after a clock jump and counts from the first usable life', async () => {
+      await pressedAndHeld()
+      vi.setSystemTime(Date.now() + 30 * 60_000)
+      server({ 'firstTips:state': [NO_ANSWER] })
+      const r = await reloaded()
+      await r.step(90_000)
+      expect(r.said.at(-1)).toBe('Checking: Your first tip')
+      server({
+        'firstTips:state': [
+          { status: 'held' },
+          { status: 'held', lifeMs: NaN },
+          { status: 'held', lifeMs: 1_000 },
+        ],
+      })
+      // First usable life at 99 s, plus 1 s of life and 65 s of margin and reads.
+      await r.step(74_999)
+      expect(r.after.firstTip.get().phase).toBe('opening')
+      await r.step(1)
+      expect(r.said.at(-1)).toBe('idle')
+      expect(r.toasts()).toHaveLength(1)
+    })
+
+    it.each([
+      { offset: 30, steady: false, failure: 'HOLD_RELEASED' },
+      { offset: 30, steady: true, failure: 'HOLD_RELEASED' },
+      { offset: 30, steady: false, failure: 'HOLD_OFF' },
+    ])(
+      'a fresh $failure with a device $offset minutes ahead (steady: $steady) is announced',
+      async ({ offset, steady, failure }) => {
+        const now = Date.now()
+        if (steady) vi.setSystemTime(now + offset * 60_000)
+        await pressedAndHeld()
+        vi.setSystemTime(now + (offset + 1) * 60_000)
+        server({
+          'firstTips:state': [
+            { status: 'failed', failure, expiresAt: now + LIFE, expiredMs: 0 },
+          ],
+        })
+        const r = await reloaded()
+        expect(r.said).toEqual(['not sent'])
+        expect(r.toasts()).toEqual([])
+      }
+    )
+
+    it('silently drops a failure 25 minutes past expiry on a device 30 minutes behind', async () => {
+      await pressedAndHeld()
+      const expiresAt = Date.now() + LIFE
+      const expiredMs = 25 * 60_000
+      vi.setSystemTime(expiresAt + expiredMs - 30 * 60_000)
+      server({
+        'firstTips:state': [{ status: 'failed', expiresAt, expiredMs }],
+      })
+      const r = await reloaded()
+      expect(r.said).toEqual(['idle'])
+      expect(r.toasts()).toEqual([])
+      expect(record()).toBeNull()
+    })
+
+    it.each([
+      { minutes: 1, end: 'not sent' },
+      { minutes: 10, end: 'not sent' },
+      { minutes: 2 * 24 * 60, end: 'idle' },
+    ])(
+      'a failed hold that expired $minutes minutes before reload: $end',
+      async ({ minutes, end }) => {
+        await pressedAndHeld()
+        const expiresAt = Date.now() + LIFE
+        vi.setSystemTime(expiresAt + minutes * 60_000)
+        const calls = server({
+          'firstTips:state': [
+            { status: 'failed', expiresAt, expiredMs: minutes * 60_000 },
+          ],
+        })
+        const r = await reloaded()
+        expect(calls).toEqual(['firstTips:state'])
+        expect(r.said).toEqual([end])
+        expect(r.toasts()).toEqual([])
+        expect(record()).toBeNull()
+      }
+    )
+
+    it('the device clock set forward during the wait: no "not sent" while the server holds it, and the receipt when it is accepted', async () => {
+      await pressedAndHeld()
+      server({ 'firstTips:state': [{ holdId: 'h1', status: 'held' }] })
+      const r = await reloaded()
+      await r.step(3_000)
+      vi.setSystemTime(Date.now() + 11 * 60_000)
+      await r.step(3_000)
+      await r.step(3_000)
+      const afterJump = r.after.firstTip.get()
+      server({ 'firstTips:state': [{ holdId: 'h1', status: 'accepted' }] })
+      await r.step(3_000)
+      expect({
+        afterJump: afterJump.phase === 'opening' ? afterJump.detail : 'x',
+        said: [...new Set(r.said)],
+        toasts: r.toasts(),
+      }).toEqual({
+        afterJump: 'Your first tip is still on its way.',
+        said: ['Sending: Your first tip is still on its way.', 'idle'],
+        toasts: ['Sent $1 to Deniz Kaya.'],
+      })
+    })
+
+    it("a record whose hold ends far ahead (the pressing page's clock ran fast): the page waits no longer than a hold's life", async () => {
+      const before = await page()
+      before.firstTipWriter.set({ ...opening(), about: ABOUT })
+      await signIn(before, 'reader-1')
+      before.firstTipWriter.accountOpened('run-1', 'reader-1')
+      before.firstTipWriter.grantAsked('run-1')
+      before.firstTipWriter.heldTip('run-1', {
+        requestId: 'req-1',
+        endsAt: Date.now() + 60 * 60_000,
+      })
+      server({ 'firstTips:state': [NO_ANSWER] })
+      const r = await reloaded()
+      await r.step(604_999)
+      expect(r.said.at(-1)).toBe('Checking: Your first tip')
+      expect(record()).not.toBeNull()
+      await r.step(1)
+      expect(r.toasts()).toEqual([])
+      expect({ end: r.after.firstTip.get().phase, record: record() }).toEqual({
+        end: 'idle',
+        record: null,
+      })
+    })
+
+    it('the device clock set forward while the server does not answer: still checking, with no press, and the answer is followed', async () => {
+      await pressedAndHeld()
+      server({ 'firstTips:state': [NO_ANSWER] })
+      const r = await reloaded()
+      await r.step(3_000)
+      vi.setSystemTime(Date.now() + 11 * 60_000)
+      await r.step(3_000)
+      await r.step(3_000)
+      const afterJump = r.after.firstTip.get()
+      server({ 'firstTips:state': [{ holdId: 'h1', status: 'accepted' }] })
+      await r.step(3_000)
+      expect({
+        afterJump: afterJump.phase === 'opening' ? afterJump.words : 'x',
+        said: [...new Set(r.said)],
+        toasts: r.toasts(),
+      }).toEqual({
+        afterJump: 'Checking',
+        said: ['Checking: Your first tip', 'idle'],
+        toasts: ['Sent $1 to Deniz Kaya.'],
+      })
+    })
+
+    it('a reload while the signature is on its way (the hold answered, its sign not yet): the page reads the server, and one tip is sent', async () => {
+      // The press wrote the hold when it answered; the sign then left and
+      // the page went away before its answer.
+      await pressedAndHeld()
+      const calls = server({
+        'firstTips:state': [
+          { holdId: 'h1', status: 'held' },
+          { holdId: 'h1', status: 'accepted' },
+        ],
+      })
+      const r = await reloaded()
+      await r.step(3_000)
+      expect({
+        said: [...new Set(r.said)],
+        toasts: r.toasts(),
+        calls: [...new Set(calls)],
+        record: record(),
+      }).toEqual({
+        said: ['Sending: Your first tip is still on its way.', 'idle'],
+        toasts: ['Sent $1 to Deniz Kaya.'],
+        calls: ['firstTips:state'],
+        record: null,
+      })
+      // The sign never reached the server: let go, and "not sent" is true.
+      window.localStorage.clear()
+      await pressedAndHeld()
+      const lost = server({
+        'firstTips:state': [{ holdId: 'h1', status: 'unsigned' }],
+        'firstTips:release': [{ status: 'failed' }],
+      })
+      const s = await reloaded()
+      expect({ calls: lost, end: s.said.at(-1) }).toEqual({
+        calls: ['firstTips:state', 'firstTips:release'],
+        end: 'not sent',
+      })
+    })
+
+    it('a hold let go unsigned leaves the record: a reload reads nothing and says what it said before holds', async () => {
+      await pressedAndHeld()
+      const before = await import('@/shell/firstTip')
+      before.firstTipWriter.heldTip('run-1', null)
+      expect(JSON.parse(record() ?? '{}').held).toBeUndefined()
+      const calls = server({ 'firstTips:state': [{ status: 'held' }] })
+      const r = await reloaded()
+      expect({ calls, said: r.said }).toEqual({
+        calls: [],
+        said: ['not sent'],
+      })
+    })
+
+    it('a token that names another reader than the page reads (another tab signed in between): it is not sent', async () => {
+      await pressedAndHeld()
+      const calls = server({
+        'firstTips:state': [{ holdId: 'h1', status: 'accepted' }],
+      })
+      const { jwt } = await import('../payments/sessionToken')
+      vi.doMock('@/components/newcomer/live/storedToken', () => ({
+        sessionToken: () => jwt('reader-2|s2'),
+      }))
+      try {
+        const r = await reloaded()
+        await r.step(3_000)
+        expect({ calls, toasts: r.toasts() }).toEqual({
+          calls: [],
+          toasts: [],
+        })
+      } finally {
+        vi.doUnmock('@/components/newcomer/live/storedToken')
+      }
+    })
+
+    it('a hold still unsigned is let go first: "not sent" once released, sent when Quilltip accepted it first', async () => {
+      await pressedAndHeld()
+      const calls = server({
+        'firstTips:state': [{ holdId: 'h1', status: 'unsigned' }],
+        'firstTips:release': [{ status: 'failed' }],
+      })
+      const r = await reloaded()
+      expect({ calls, end: r.said.at(-1) }).toEqual({
+        calls: ['firstTips:state', 'firstTips:release'],
+        end: 'not sent',
+      })
+      window.localStorage.clear()
+      await pressedAndHeld()
+      server({
+        'firstTips:state': [{ holdId: 'h1', status: 'unsigned' }],
+        'firstTips:release': [{ status: 'accepted' }],
+      })
+      const s = await reloaded()
+      expect(s.toasts()).toContain('Sent $1 to Deniz Kaya.')
+    })
+
+    it('no hold for the press on the server: nothing was held, so "not sent"', async () => {
+      await pressedAndHeld()
+      server({ 'firstTips:state': [null] })
+      const r = await reloaded()
+      expect(r.said.at(-1)).toBe('not sent')
+    })
+
+    it('another reader signed in here: nothing is read and nothing said', async () => {
+      await pressedAndHeld('reader-1')
+      const calls = server({ 'firstTips:state': [{ status: 'held' }] })
+      const r = await reloaded('reader-2')
+      expect({ calls, said: r.said, record: record() }).toEqual({
+        calls: [],
+        said: ['idle'],
+        record: null,
+      })
+    })
+
+    it("a hold made late in the press's window is still read after that window, until the hold's own end", async () => {
+      // The hold's end is past the press's ten minutes (made 30 s after it).
+      const before = await page()
+      before.firstTipWriter.set({ ...opening(), about: ABOUT })
+      await signIn(before, 'reader-1')
+      before.firstTipWriter.accountOpened('run-1', 'reader-1')
+      before.firstTipWriter.grantAsked('run-1')
+      before.firstTipWriter.heldTip('run-1', {
+        requestId: 'req-1',
+        endsAt: Date.now() + LIFE + 30_000,
+      })
+      vi.advanceTimersByTime(before.GIFT_WAIT_MS + 10_000)
+      const calls = server({
+        'firstTips:state': [{ holdId: 'h1', status: 'accepted' }],
+      })
+      const r = await reloaded()
+      expect({ calls, toasts: r.toasts() }).toEqual({
+        calls: ['firstTips:state'],
+        toasts: ['Sent $1 to Deniz Kaya.'],
+      })
+    })
+
+    it('another reader signed in here while it waits: the bar lets go of it, reads no more and says nothing', async () => {
+      await pressedAndHeld()
+      const calls = server({
+        'firstTips:state': [{ holdId: 'h1', status: 'held' }],
+      })
+      const r = await reloaded()
+      const readsBefore = calls.length
+      writeToken('reader-2|s2')
+      await r.step(3_000)
+      await r.step(3_000)
+      expect({
+        end: r.after.firstTip.get().phase,
+        said: [...new Set(r.said)],
+        reads: calls.length - readsBefore,
+        toasts: r.toasts(),
+      }).toEqual({
+        end: 'idle',
+        said: ['Sending: Your first tip is still on its way.', 'idle'],
+        reads: 0,
+        toasts: [],
+      })
+    })
+
+    it('a sign-out while it waits: the bar lets go of it and says nothing more', async () => {
+      await pressedAndHeld()
+      server({ 'firstTips:state': [{ holdId: 'h1', status: 'held' }] })
+      const r = await reloaded()
+      const { endGiftWait } = r.after
+      writeToken(null)
+      endGiftWait()
+      await r.step(3_000)
+      expect({
+        end: r.after.firstTip.get().phase,
+        said: [...new Set(r.said)],
+      }).toEqual({
+        end: 'idle',
+        said: ['Sending: Your first tip is still on its way.', 'idle'],
+      })
+    })
+  }
+)

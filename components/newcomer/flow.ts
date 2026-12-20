@@ -18,6 +18,7 @@ import {
   type PasskeySupport,
   type Prepared,
 } from './services'
+import type { HeldFirstTip } from './live/heldTip'
 import { giftMark } from './giftMark'
 import { FLOW_LIMIT_MS, HELD_PRESS_MS } from './flowLimit'
 import { PASSKEY_HINT_MS } from '@/lib/passkey/promptWait'
@@ -272,12 +273,16 @@ export function createFlow(deps: Deps) {
   let intentTitle: string | null = null
   /** The pressed line's anchor, so a way to the article opens on it. */
   let intentAnchor: string | null = null
+  /** The writer's payout address the article page was rendered with: a
+   * first tip held by Quilltip is signed to this address only. */
+  let intentPayTo: string | null = null
   /** The last press: what the bar's button, or the sheet, names now. The
    * sheet's primary sends this one, whatever was pressed before it. */
   let asked: {
     tip: TipIntent
     title: string | null
     anchor: string | null
+    payTo?: string | null
   } | null = null
   /** A press on Try again waits for its new challenge: it is for the tip
    * whose prompt it closed, which the sheet names until its prompt is up. An
@@ -290,6 +295,7 @@ export function createFlow(deps: Deps) {
     intent = asked.tip
     intentTitle = asked.title
     intentAnchor = asked.anchor
+    intentPayTo = asked.payTo ?? null
   }
   /** The user the opened account signed in as (the bar's check). */
   let accountUser: string | null = null
@@ -1066,6 +1072,11 @@ export function createFlow(deps: Deps) {
     // Ended with the run, whichever way it ends: a key step or an ask
     // still waiting then sends and writes nothing afterwards.
     const ended = new AbortController()
+    /** The press's first tip held by Quilltip, once asked for. */
+    let holding: Promise<HeldFirstTip | null> = Promise.resolve(null)
+    // Whether the run ends with its held tip still to let go: every way
+    // but the bar's ready tip, and a release that was answered.
+    let releaseAtEnd = true
     try {
       const opened = await openTheAccount(ended.signal)
       if (id !== runId) return
@@ -1194,6 +1205,43 @@ export function createFlow(deps: Deps) {
         ])
       }
       if (readerGone()) return
+      // The first tip, held by Quilltip: asked for and signed beside the
+      // gift's ask, so the server accepts it once the gift lands, with or
+      // without this page. None: the press goes on as before.
+      if (services.holdFirstTip) {
+        // A reload from the hold's answer on reads the hold before it says
+        // anything of this tip: Quilltip may accept it with no page, and
+        // the signature may be with the server before its answer is here.
+        let noted = false
+        const noteHeld = (held: { requestId: string; endsAt: number }) => {
+          if (id !== runId) return
+          noted = true
+          firstTipWriter.heldTip?.(tipId(), {
+            requestId: held.requestId,
+            endsAt: held.endsAt,
+          })
+        }
+        holding = services
+          .holdFirstTip({
+            tip: firstRequest,
+            devicePublicKey: key.publicKey,
+            extractable: key.extractable,
+            priceUsd: pressPrice,
+            payTo: intentPayTo,
+            signal: ended.signal,
+            reader: runReader,
+            onHold: noteHeld,
+          })
+          .then((held) => {
+            if (held) noteHeld(held)
+            // Let go unsigned (or refused): nothing of it can be accepted,
+            // so a reload says what it said before holds.
+            else if (noted && id === runId)
+              firstTipWriter.heldTip?.(tipId(), null)
+            return held
+          })
+          .catch(() => null)
+      }
       // The reader's money state, watched for the whole wait (one watch),
       // and let go when the run ends.
       const watch = services.grantWatch?.() ?? null
@@ -1252,13 +1300,36 @@ export function createFlow(deps: Deps) {
         gift = await askGift()
       }
       if (id !== runId) return
-      if (gift.ok === true) {
+      const held = await holding
+      if (id !== runId) return
+      // A press that ends unsent lets its held tip go first, so "not sent"
+      // stays true. One Quilltip accepted meanwhile was sent: its gift
+      // landed, and the press goes on as granted.
+      const released =
+        gift.ok !== true && held !== null
+          ? await services.releaseHeld?.(held)
+          : undefined
+      if (released === 'accepted' || released === 'released')
+        releaseAtEnd = false
+      const heldSent = released === 'accepted'
+      if (id !== runId) return
+      if (gift.ok === true || heldSent) {
         // This browser now holds the practice money's key.
         giftMark.set(runReader)
         // The press's price goes with the tip: the bar's send is judged
         // against it, never against the price now. With none known, the
         // tip is never handed: not sent, not charged, the account ready.
         const priceUsd = await pressPrice.catch(() => null)
+        // Held by Quilltip: the bar sends nothing for this press while the
+        // hold lives. Once it ends, the bar sends under the press's own
+        // request id, which the server answers with the acceptance, or
+        // prepares afresh as any tip when the hold failed.
+        releaseAtEnd = false
+        if (held && !heldSent) {
+          const answered = gift.ok === true ? gift.hold : undefined
+          if (answered !== 'accepted' && answered !== 'failed')
+            await services.heldEnd?.(held, ended.signal)
+        }
         // The run is over once the bar has its ready tip (or its end, which
         // clears the reload record): only then may another tab start a
         // first tip, so a tab loading meanwhile never reads this tab's tip
@@ -1272,7 +1343,14 @@ export function createFlow(deps: Deps) {
         else
           barReady(priceUsd, {
             ...firstRequest,
-            ...(gift.prepared ? { prepared: gift.prepared } : {}),
+            // A held press's id is sent whatever the wait took: no
+            // prepare of its own was made before it (`firstTipFor`).
+            ...(held
+              ? { madeAt: { steady: performance.now(), wall: Date.now() } }
+              : {}),
+            ...(gift.ok === true && gift.prepared
+              ? { prepared: gift.prepared }
+              : {}),
           })
         over()
         return
@@ -1315,6 +1393,9 @@ export function createFlow(deps: Deps) {
       ui.open(intent!)
     } finally {
       ended.abort()
+      // Not sent: its held tip, if any, is let go.
+      if (releaseAtEnd)
+        void holding.then((held) => held && services.releaseHeld?.(held))
     }
   }
 
@@ -1424,6 +1505,7 @@ export function createFlow(deps: Deps) {
         signedIn?: boolean
         articleTitle?: string
         anchor?: string
+        payTo?: string | null
       } = {}
     ) {
       stopDispose?.()
@@ -1442,6 +1524,7 @@ export function createFlow(deps: Deps) {
         tip: next,
         title: options.articleTitle ?? same?.title ?? null,
         anchor: options.anchor ?? same?.anchor ?? null,
+        payTo: options.payTo ?? same?.payTo ?? null,
       }
       // A new opening of the sheet never inherits a press made in another.
       heldAt = null
@@ -1630,6 +1713,7 @@ export function createFlow(deps: Deps) {
       options: {
         articleTitle?: string
         anchor?: string
+        payTo?: string | null
         done?: (end: PressEnd) => void
       } = {}
     ): boolean {
@@ -1655,6 +1739,7 @@ export function createFlow(deps: Deps) {
         tip: next,
         title: options.articleTitle ?? null,
         anchor: options.anchor ?? null,
+        payTo: options.payTo ?? null,
       }
       view = { name: 'start', note: null }
       api.create()

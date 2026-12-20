@@ -104,7 +104,8 @@ export type FirstTipBar = {
   open: (
     intent: SignInIntent,
     passage: ChosenLine | null,
-    title: string,
+    /** The article's title, and the writer's payee as the page shows it. */
+    article: { title: string; payTo: string | null },
     toSignIn: () => void,
     release: () => void,
     /** Signed in already: the grant, then the tip; no passkey. `pair`:
@@ -289,7 +290,7 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
         () => (setParts(() => code!), hold(opener)),
         setAsking
       ),
-    open(intent, passage, title, toSignIn, release, signedIn) {
+    open(intent, passage, article, toSignIn, release, signedIn) {
       // Answered once: by the sheet, or by sign-in when the first tip's
       // code failed or did not come within FIRST_TIP_LOAD_LIMIT_MS.
       let answered = false
@@ -308,7 +309,7 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
             bar,
             intent,
             passage,
-            title,
+            article,
             toSignIn,
             signedIn
           )

@@ -62,6 +62,8 @@ const answer = {
     ...{ user: 'reader-1' },
   }),
   nearby: false,
+  // The press's held first tip: none, unless a test asks for one.
+  hold: async (_input: unknown): Promise<null> => null,
 }
 const createPasskey = vi.fn(async () => ({ passkey: 'pk' }))
 const signInWithPasskey = vi.fn((passkey: unknown) => answer.signIn(passkey))
@@ -83,6 +85,7 @@ const services: NewcomerServices = {
   giftKey: async () => ({ held: false }) as const,
   account: () => 'a',
   forgetGiftKey: async () => {},
+  holdFirstTip: (input) => answer.hold(input),
 }
 const defaults = { ...answer }
 
@@ -1504,5 +1507,25 @@ describe('a sheet closed and opened again', () => {
     const after = firstTip.get().phase
     await act(async () => nextRoot.unmount())
     expect({ ended, after }).toEqual({ ended: 'refused', after: 'refused' })
+  })
+})
+
+describe('the writer the sheet was opened for', () => {
+  it('goes with the press to its held first tip, and only as a string', async () => {
+    const asked: unknown[] = []
+    answer.hold = async (input) => (asked.push(input), null)
+    await show(100, { payTo: 'GWRITERPAYEE' })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect((asked[0] as { payTo?: unknown }).payTo).toBe('GWRITERPAYEE')
+    await act(async () => root?.unmount())
+    root = null
+    resetPageFlow()
+    firstTipWriter.set({ phase: 'idle' })
+    asked.length = 0
+    await show(100, { payTo: 7 })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect((asked[0] as { payTo?: unknown }).payTo).toBeNull()
   })
 })

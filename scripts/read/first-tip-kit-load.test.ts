@@ -46,6 +46,7 @@ async function mountKit(signedOut = false): Promise<Kit> {
   return kit
 }
 const intent = { kind: 'tip' } as never
+const ARTICLE = { title: 'The Ledger', payTo: null }
 const settle = () =>
   act(async () => {
     for (let i = 0; i < 4; i++) {
@@ -77,7 +78,7 @@ describe("the kit's loading of the first tip's code", () => {
     await mountKit()
     const toSignIn = vi.fn()
     const release = vi.fn()
-    expect(bar.open(intent, null, 'The Ledger', toSignIn, release)).toBe(true)
+    expect(bar.open(intent, null, ARTICLE, toSignIn, release)).toBe(true)
     await settle()
     // At once, not at the limit.
     const atOnce = toSignIn.mock.calls.length
@@ -108,7 +109,7 @@ describe("the kit's loading of the first tip's code", () => {
     const kit = await mountKit()
     const toSignIn = vi.fn()
     const release = vi.fn()
-    bar.open(intent, null, 'The Ledger', toSignIn, release)
+    bar.open(intent, null, ARTICLE, toSignIn, release)
     await settle()
     await act(async () =>
       vi.advanceTimersByTime(kit.FIRST_TIP_LOAD_LIMIT_MS - 1)
@@ -137,7 +138,7 @@ describe("the kit's loading of the first tip's code", () => {
     const kit = await mountKit()
     const toSignIn = vi.fn()
     const release = vi.fn()
-    bar.open(intent, null, 'The Ledger', toSignIn, release)
+    bar.open(intent, null, ARTICLE, toSignIn, release)
     await settle()
     await act(async () => vi.advanceTimersByTime(kit.FIRST_TIP_LOAD_LIMIT_MS))
     const atLimit = toSignIn.mock.calls.length
