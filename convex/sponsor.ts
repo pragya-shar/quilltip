@@ -542,11 +542,12 @@ async function closeAfterError(
 function hooksFor(ctx: ActionCtx, requestId: () => string | null) {
   const state: { signed: boolean; fee?: string } = { signed: false }
   const hooks: SendHooks = {
-    onSigned: async (hash, envelopeFee, maxTime) => {
+    reserveSignature: async (hash, envelopeFee, maxTime, envelopeSequence) => {
       await ctx.runMutation(internal.sponsorStore.markSigned, {
         requestId: requestId()!,
         txHash: hash,
         envelopeFee,
+        envelopeSequence,
         maxTime,
         now: Date.now(),
       })
@@ -950,10 +951,14 @@ export async function sponsorAccountDeploy(
                   refuse('SPONSOR_LATE', 'Not signed: the request ended.')
                 }
               },
-              onSigned: async (hash, envelopeFee, maxTime) => {
-                await hooks.onSigned!(hash, envelopeFee, maxTime)
-                ask.onSigned?.(args.contractId)
+              reserveSignature: async (...identity) => {
+                await hooks.reserveSignature!(...identity)
+                // The write may have taken us past the caller's deadline.
+                if (ask.stop.aborted || Date.now() >= ask.signBy) {
+                  refuse('SPONSOR_LATE', 'Not signed: the request ended.')
+                }
               },
+              onSigned: () => ask.onSigned?.(args.contractId),
             }
           : {}),
       }

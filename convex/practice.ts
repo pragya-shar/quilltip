@@ -1655,12 +1655,12 @@ async function sendGrant(
     if (r.kind === 'session') noteStage(name)
   }
   stage('grant_send_start')
-  const claim = opts ? randomUUID() : undefined
+  const claim = randomUUID()
   let validUntil: number | undefined
   let claimed = false
   const hooks: SendHooks = {
     onStage: (name) => stage(`grant_${name}`),
-    ...(opts && claim
+    ...(opts
       ? {
           beforeSign: async () => {
             const { deployBy, claimBy, deploySigned } = opts.claim
@@ -1710,14 +1710,15 @@ async function sendGrant(
             }
           },
         }
-      : {}),
-    onSigned: async (hash, _fee, maxTime) => {
+      : { beforeSign: () => claimToSign(ctx, grantId, claim) }),
+    reserveSignature: async (hash, _fee, maxTime, envelopeSequence) => {
       await ctx.runMutation(internal.practiceStore.markSigned, {
         grantId,
         txHash: hash,
         maxTime,
         ...(validUntil !== undefined ? { validUntil } : {}),
-        ...(claim ? { claim } : {}),
+        envelopeSequence,
+        claim,
         now: Date.now(),
       })
       state.signed = true
@@ -1909,7 +1910,7 @@ async function sendGrant(
     // or ran over its bound): the reservation stays open for the next
     // check, which can claim it.
     if (!state.signed && code === null && opts?.claim.keepOpen) {
-      if (claimed && claim) {
+      if (claimed) {
         await ctx
           .runMutation(internal.practiceStore.releaseClaim, { grantId, claim })
           .catch(() => {})

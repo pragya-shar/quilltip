@@ -74,9 +74,11 @@ export const sponsorTables = {
      */
     feeStroops: v.string(),
     txHash: v.optional(v.string()),
+    /** Final source sequence reserved before signing. Absent on legacy rows. */
+    envelopeSequence: v.optional(v.string()),
     /** The signed transaction's upper time bound (Unix seconds). */
     maxTime: v.optional(v.number()),
-    /** When the envelope was signed (Unix seconds): the earliest it can land. */
+    /** Earliest possible signature time, in Unix seconds, for reconciliation. */
     signedAt: v.optional(v.number()),
     error: v.optional(v.string()),
     /** The UTC day (`YYYY-MM-DD`) whose budget the request counts against. */

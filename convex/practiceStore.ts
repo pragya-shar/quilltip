@@ -1087,15 +1087,15 @@ export const grantSignedOrSent = internalQuery({
 })
 
 /**
- * The grant is signed and about to be sent: store its hash and time bound
- * first. Throws unless the grant is pending and unsigned, so a grant is never
- * sent without this record, and only by the run that claimed it
- * (`claimToSign`), when one did.
+ * Reserve the final envelope before signing. The hash closes the claim
+ * permanently even if the action dies before it can sign or submit.
+ * Older in-flight actions can still finish without a sequence field.
  */
 export const markSigned = internalMutation({
   args: {
     grantId: v.id('practiceGrants'),
     txHash: v.string(),
+    envelopeSequence: v.optional(v.string()),
     maxTime: v.number(),
     /** The run's claim (`claimToSign`), when it took one. */
     claim: v.optional(v.string()),
@@ -1110,12 +1110,18 @@ export const markSigned = internalMutation({
       practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
     }
     // Claimed by another run: that run signs it.
-    if (row.signClaim !== undefined && row.signClaim !== args.claim) {
+    if (
+      row.signClaim !== args.claim ||
+      (args.envelopeSequence !== undefined &&
+        (!args.claim ||
+          row.signClaimAt === undefined ||
+          Date.now() - row.signClaimAt >= SIGN_CLAIM_TTL_MS))
+    ) {
       practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
     }
     // A send with no upper time bound is a fault: it could land at any
     // time, so its outcome could never be proved. Refused here, before the
-    // send (`onSigned` runs first), so nothing is sent.
+    // signature, so nothing is sent.
     if (!Number.isSafeInteger(args.maxTime) || !(args.maxTime > 0)) {
       practiceError(
         'PRACTICE_NO_TIME_BOUND',
@@ -1124,6 +1130,7 @@ export const markSigned = internalMutation({
     }
     await ctx.db.patch(args.grantId, {
       txHash: args.txHash,
+      envelopeSequence: args.envelopeSequence,
       maxTime: args.maxTime,
       ...(args.validUntil !== undefined ? { validUntil: args.validUntil } : {}),
       signedAt: Math.floor(Date.now() / 1000),

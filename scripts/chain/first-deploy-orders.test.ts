@@ -12,6 +12,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 type Fate = { delay?: number; hang?: boolean; throws?: boolean; lost?: boolean }
 const net = vi.hoisted(() => ({
+  lostRecord: false,
+  interrupt: '' as '' | 'ack' | 'signed',
+  grantSignatures: 0,
   ledger: 1000,
   seq: new Map<string, bigint>(),
   queue: new Map<
@@ -75,6 +78,14 @@ const net = vi.hoisted(() => ({
 
 vi.mock('../../convex/practiceStore', async (o) => {
   const m = (await o()) as Record<string, Loose>
+  const record = m.markSigned._handler
+  m.markSigned._handler = async (ctx: unknown, args: unknown) => {
+    if (net.lostRecord) {
+      net.lostRecord = false
+      throw new Error('interrupted before the grant record committed')
+    }
+    return record(ctx, args)
+  }
   const reserve = m.reserve._handler
   m.reserve._handler = async (ctx: unknown, args: unknown) => {
     const got = await reserve(ctx, args)
@@ -130,6 +141,10 @@ vi.mock('../../convex/practice', async (o) => {
           const d = net.fnDelay?.(name, kind) ?? 0
           const asked = Date.now()
           const got = await call(ref, a)
+          if (name === 'practiceStore:markSigned' && net.interrupt === 'ack') {
+            net.interrupt = ''
+            throw new Error('interrupted after commit')
+          }
           if (d) await new Promise((r) => setTimeout(r, d))
           net.fnDone.push({ name, asked, at: Date.now() })
           return got
@@ -179,6 +194,21 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
       ? String(f.invokeContract.functionName)
       : 'deploy'
   }
+  const sign = m.Transaction.prototype.sign
+  vi.spyOn(m.Transaction.prototype, 'sign').mockImplementation(function (
+    this: InstanceType<typeof m.Transaction>,
+    ...keys
+  ) {
+    const result = sign.apply(this, keys)
+    if (fnOf(this) === 'grant_session') {
+      net.grantSignatures++
+      if (net.interrupt === 'signed') {
+        net.interrupt = ''
+        throw new Error('interrupted after signing')
+      }
+    }
+    return result
+  })
   const contractOf = (func: Loose, passphrase: string) => {
     const id = m.xdr.HashIdPreimage.envelopeTypeContractId(
       new m.xdr.HashIdPreimageContractId({
@@ -544,6 +574,9 @@ async function world(saltByte = 9) {
     return [await a, await b]
   }
   const ready = await warm()
+  net.grantSignatures = 0
+  net.interrupt = ''
+  net.lostRecord = false
   expect(ready.map((r) => r?.ready)).toEqual([true, true])
   net.calls = []
   T0 = Date.now() - ((Date.now() - T0) % 5000)
@@ -626,6 +659,50 @@ describe(
   'the first deploy run by the ask, in orders of failure',
   { timeout: 120_000 },
   () => {
+    it('a lost grant record never signs one reservation twice', async () => {
+      const w = await world()
+      net.lostRecord = true
+      void w.ask()
+      await run(35_000, 100)
+      expect(net.lostRecord).toBe(false)
+      expect(await w.grants()).toHaveLength(1)
+      expect(net.grantSends).toHaveLength(1)
+      expect(net.grants.size).toBe(1)
+      expect(net.grantSignatures).toBe(1)
+    })
+
+    it.each(['ack', 'signed'] as const)(
+      'interruption at %s keeps the envelope reserved through takeover and reconciliation',
+      async (point) => {
+        const w = await world()
+        net.interrupt = point
+        net.fnDelay = () => 0
+        void w.ask()
+        await run(35_000, 100)
+        expect(net.interrupt).toBe('')
+        const [reserved] = await w.grants()
+        expect(reserved).toMatchObject({
+          status: 'pending',
+          txHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+          envelopeSequence: '2',
+          maxTime: expect.any(Number),
+        })
+        void w.ask()
+        await w.crons()
+        await run(5_000, 100)
+        expect((await w.grants())[0]?.status).toBe('pending')
+        await run(120_000, 500)
+        await w.crons()
+        await run(5_000, 100)
+        expect(await w.grants()).toMatchObject([
+          { status: 'failed', txHash: reserved!.txHash },
+        ])
+        expect(net.grantSignatures).toBe(point === 'signed' ? 1 : 0)
+        expect(net.grantSends).toHaveLength(0)
+        expect(net.grants.size).toBe(0)
+      }
+    )
+
     it('a read fails during the ask: one retry chain at the usual backoff, at most 5 attempts, and the scheduled run does nothing', async () => {
       const w = await world()
       const t0 = Date.now()
@@ -1920,7 +1997,7 @@ describe(
       expect(net.grantSends.map((x) => x.answer)).toEqual(['PENDING'])
     })
 
-    it('a first ask whose account was deployed before its reservation signs with the sequence number read after it, and reads that account once', async () => {
+    it('a first ask whose account was deployed before its reservation claims the grant and refreshes its sequence before signing', async () => {
       const w = await world()
       w.scheduled()
       for (let i = 0; i < 400 && (await w.account()).stage !== 'deployed'; i++)
@@ -1940,11 +2017,16 @@ describe(
       expect(net.grantSends.map((x) => x.answer)).toEqual(['PENDING'])
       // Its entry and ledger came from the early reads. The mark saw the
       // account deployed, so the treasury's account was not read early: the
-      // send reads it once, after the reservation.
+      // send reads it to simulate and again after the claim.
       const gift = giftReads(w)
       expect(gift.filter((x) => x === 'entry')).toHaveLength(1)
       expect(gift.filter((x) => x === 'latest')).toHaveLength(1)
-      expect(gift.filter((x) => x === 'account')).toHaveLength(1)
+      expect(gift.filter((x) => x === 'account')).toHaveLength(2)
+      expect((await w.grants())[0]).toMatchObject({
+        signClaim: expect.any(String),
+        envelopeSequence: '3',
+      })
+      expect(net.grantSignatures).toBe(1)
       const asked = net.calls.slice(0, net.reservedAt[0])
       expect(
         asked.filter((c) => c.src === treasury).map((c) => c.step)
