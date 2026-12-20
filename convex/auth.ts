@@ -1,6 +1,12 @@
+import {
+  CREATE_ONLY_PREFIX,
+  hashNewPassword,
+  passwordAction,
+  preparedCrypto,
+} from './lib/passwordWork'
 import { ConvexCredentials } from '@convex-dev/auth/providers/ConvexCredentials'
 import { Password } from '@convex-dev/auth/providers/Password'
-import { convexAuth } from '@convex-dev/auth/server'
+import { convexAuth, type ConvexAuthConfig } from '@convex-dev/auth/server'
 import { paginationOptsValidator } from 'convex/server'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
@@ -228,7 +234,7 @@ export const resetDeliveryAddress = internalQuery({
  * whatever the password. No password can start with the prefix, because
  * the rule refuses NUL.
  */
-export const CREATE_ONLY_PREFIX = '\u0000create-only\u0000'
+export { CREATE_ONLY_PREFIX }
 
 /** The secret sign-up passes to Convex Auth for `password`. */
 export function signUpSecret(password: string): string {
@@ -375,30 +381,54 @@ type CredentialsOptions = {
 const passwordOptions = (password as unknown as { options: CredentialsOptions })
   .options
 
-/** The library's scrypt, with the create-only rule of `CREATE_ONLY_PREFIX`. */
-const createOnlyCrypto: CredentialsOptions['crypto'] = {
-  hashSecret: (secret) =>
-    passwordOptions.crypto.hashSecret(withoutCreateOnly(secret)),
-  verifySecret: async (secret, hash) =>
-    isCreateOnly(secret)
-      ? false
-      : passwordOptions.crypto.verifySecret(secret, hash),
+// A missed action adapter must fail closed. Never accept a prepared
+// credential through the ordinary store, or run scrypt in a mutation.
+const unpreparedCrypto: CredentialsOptions['crypto'] = {
+  async hashSecret() {
+    throw new Error('Password action required')
+  },
+  async verifySecret() {
+    return false
+  },
 }
 const baseAuthorize = passwordOptions.authorize
 
-const {
-  auth,
-  signIn,
-  signOut,
-  store: authStore,
-  isAuthenticated,
-} = convexAuth({
+// A server-only preview. The SDK rechecks its limiter and current secret
+// atomically in the store, including concurrent failures. Mirror the pinned
+// SDK's refill here to skip expensive verification while already limited.
+export const passwordForCheck = internalQuery({
+  args: { id: v.string() },
+  returns: v.union(v.string(), v.null(), v.literal(false)),
+  handler: async (ctx, { id }) => {
+    const account = await ctx.db
+      .query('authAccounts')
+      .withIndex('providerAndAccountId', (q) =>
+        q.eq('provider', 'password').eq('providerAccountId', id)
+      )
+      .unique()
+    if (!account?.secret) return null
+    const limit = await ctx.db
+      .query('authRateLimits')
+      .withIndex('identifier', (q) => q.eq('identifier', account._id))
+      .unique()
+    if (
+      limit &&
+      limit.attemptsLeft +
+        ((Date.now() - limit.lastAttemptTime) * 10) / 3600000 <
+        1
+    )
+      return false as const
+    return account.secret
+  },
+})
+
+const config: ConvexAuthConfig = {
   providers: [
     {
       ...password,
       options: {
         ...passwordOptions,
-        crypto: createOnlyCrypto,
+        crypto: unpreparedCrypto,
         // Reset requests answer the same way for every email, so the response
         // never reveals whether an account exists.
         authorize: async (
@@ -426,7 +456,7 @@ const {
                   }
           if (params.flow === 'reset-verification') {
             try {
-              return await baseAuthorize(params, ctx)
+              return await baseAuthorize(params, passwordAction(ctx))
             } catch (error) {
               // One answer for unknown emails, wrong, used or expired codes.
               if (error instanceof ConvexError) throw error
@@ -464,7 +494,7 @@ const {
             if (state !== 'new') {
               // Sign-up only ever makes new accounts. Both refusals take one
               // hash, as a new account costs, so they take the same time.
-              await passwordOptions.crypto.hashSecret(secret)
+              await hashNewPassword(secret)
               throw new ConvexError(
                 state === 'limited'
                   ? SIGN_UP_RATE_LIMITED
@@ -476,7 +506,7 @@ const {
             try {
               return await baseAuthorize(
                 { ...params, name, password: signUpSecret(secret) },
-                ctx
+                passwordAction(ctx)
               )
             } catch (error) {
               // Only if another sign-up created the account after the hold
@@ -497,7 +527,7 @@ const {
           }
           if (params.flow === 'signIn') {
             try {
-              return await baseAuthorize(params, ctx)
+              return await baseAuthorize(params, passwordAction(ctx))
             } catch (error) {
               if (error instanceof ConvexError) throw error
               const code =
@@ -546,6 +576,41 @@ const {
       })
     },
   },
+}
+const {
+  auth,
+  signIn,
+  signOut,
+  store: authStore,
+  isAuthenticated,
+} = convexAuth(config)
+
+// Only the server action selects this internal mutation. Bind the result
+// to one invocation, never shared provider state. The SDK can log fragments
+// of its secret parameter at debug level, so give it only a constant.
+export const preparedStore = guardAuthStore(authStore, ({ args }) => {
+  if (
+    !('account' in args) ||
+    args.provider !== 'password' ||
+    typeof args.account.secret !== 'string'
+  )
+    throw new Error('Expected password operation')
+  const crypto = preparedCrypto(args.account.secret)
+  const { store } = convexAuth({
+    ...config,
+    providers: [
+      {
+        ...password,
+        options: { ...passwordOptions, crypto },
+      } as typeof password,
+    ],
+  })
+  return {
+    store,
+    input: {
+      args: { ...args, account: { id: args.account.id, secret: 'prepared' } },
+    },
+  }
 })
 export { auth, signIn, signOut, isAuthenticated }
 export const store = guardAuthStore(authStore)

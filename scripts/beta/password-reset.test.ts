@@ -1,4 +1,6 @@
 /// <reference types="vite/client" />
+import { Scrypt } from 'lucia'
+import { withSlowPassword } from '../lib/slowPassword'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
@@ -525,4 +527,82 @@ test('a new password of 8 lowercase letters is accepted', async () => {
     flow: 'reset-verification',
   })
   expect(result.tokens).toBeTruthy()
+})
+
+test('slow password work completes during sign-up', async () => {
+  const t = newTest()
+  expect((await withSlowPassword('hash', () => signUp(t))).tokens).toBeTruthy()
+}, 15000)
+
+test('slow password work verifies an existing Lucia hash unchanged and rejects supplied hashes', async () => {
+  const t = newTest()
+  await signUp(t)
+  const stored = await new Scrypt().hash(OLD_PASSWORD)
+  const id = await t.run(async (ctx) => {
+    const account = (await ctx.db.query('authAccounts').first())!
+    await ctx.db.patch(account._id, { secret: stored })
+    return account._id
+  })
+  const attempt = (password: string) =>
+    signIn(t, { flow: 'signIn', email: EMAIL, password })
+  for (const value of [stored, '\u0000create-only\u0000' + stored]) {
+    expect(await errorData(attempt(value))).toBe('INVALID_CREDENTIALS')
+  }
+  expect(
+    (await withSlowPassword('verify', () => attempt(OLD_PASSWORD))).tokens
+  ).toBeTruthy()
+  expect(
+    await t.run(async (ctx) => (await ctx.db.get(id))?.secret === stored)
+  ).toBe(true)
+}, 15000)
+
+test('slow password work completes after reset code verification', async () => {
+  const t = newTest()
+  await signUp(t)
+  await signIn(t, { flow: 'reset', email: EMAIL })
+  const code = lastCode()!
+  const result = await withSlowPassword('hash', () =>
+    signIn(t, {
+      flow: 'reset-verification',
+      email: EMAIL,
+      code,
+      newPassword: NEW_PASSWORD,
+    })
+  )
+  expect(result.tokens).toBeTruthy()
+  expect(
+    (await signIn(t, { flow: 'signIn', email: EMAIL, password: NEW_PASSWORD }))
+      .tokens
+  ).toBeTruthy()
+}, 15000)
+
+test('a password change during verification invalidates the earlier result', async () => {
+  const t = newTest()
+  await signUp(t)
+  const replacement = await new Scrypt().hash(NEW_PASSWORD)
+  const original = Scrypt.prototype.verify
+  const spy = vi
+    .spyOn(Scrypt.prototype, 'verify')
+    .mockImplementationOnce(async function (this: Scrypt, stored, value) {
+      const matched = await original.call(this, stored, value)
+      await t.run(async (ctx) => {
+        const account = (await ctx.db.query('authAccounts').first())!
+        await ctx.db.patch(account._id, { secret: replacement })
+      })
+      return matched
+    })
+  try {
+    expect(
+      await errorData(
+        signIn(t, { flow: 'signIn', email: EMAIL, password: OLD_PASSWORD })
+      )
+    ).toBe('INVALID_CREDENTIALS')
+    expect(spy).toHaveBeenCalledTimes(1)
+  } finally {
+    spy.mockRestore()
+  }
+  expect(
+    (await signIn(t, { flow: 'signIn', email: EMAIL, password: NEW_PASSWORD }))
+      .tokens
+  ).toBeTruthy()
 })

@@ -153,9 +153,10 @@ async function passwordAccount(t: T, email = 'writer@example.test') {
   const payload = JSON.parse(
     Buffer.from(result.tokens.token.split('.')[1]!, 'base64url').toString()
   ) as { sub: string }
-  const [userId] = payload.sub.split('|')
+  const [userId, sessionId] = payload.sub.split('|')
   return {
     userId: userId as Id<'users'>,
+    sessionId: sessionId as Id<'authSessions'>,
     as: t.withIdentity({ subject: payload.sub }),
   }
 }
@@ -342,6 +343,7 @@ describe('no linked wallet: the add makes a payment account, as before', () => {
     expect(
       await t.mutation(internal.passkeys.attachPasskey, {
         userId: who.userId,
+        sessionId: who.sessionId,
         verified: verified('FFFFFFFFFFFFFFFFFFFFFF'),
         userHandle: 'h',
         caller: null,
@@ -429,6 +431,7 @@ describe('a linked wallet that is not verified is refused', () => {
         await code(
           t.mutation(internal.passkeys.attachPasskey, {
             userId: who.userId,
+            sessionId: who.sessionId,
             verified: verified('GGGGGGGGGGGGGGGGGGGGGG'),
             userHandle: 'h',
             caller: null,
@@ -532,6 +535,7 @@ describe('with PASSKEY_ADD absent, every add path refuses as before', () => {
         await code(
           t.mutation(internal.passkeys.attachPasskey, {
             userId: who.userId,
+            sessionId: who.sessionId,
             verified: verified('HHHHHHHHHHHHHHHHHHHHHH'),
             userHandle: 'h',
             caller: null,
@@ -617,6 +621,7 @@ describe('the verified holders of an address', () => {
       await code(
         t.mutation(internal.passkeys.attachPasskey, {
           userId: first.userId,
+          sessionId: first.sessionId,
           verified: verified('JJJJJJJJJJJJJJJJJJJJJJ'),
           userHandle: 'h',
           caller: null,
@@ -706,10 +711,14 @@ const unverifiedLink = (): Wallet => ({
   ...NO_WALLET,
   stellarAddress: Keypair.random().publicKey(),
 })
-const attachAs = (t: T, userId: Id<'users'>) =>
+const attachAs = (
+  t: T,
+  { userId, sessionId }: Awaited<ReturnType<typeof passwordAccount>>
+) =>
   code(
     t.mutation(internal.passkeys.attachPasskey, {
       userId,
+      sessionId,
       verified: verified('GGGGGGGGGGGGGGGGGGGGGG'),
       userHandle: 'h',
       caller: null,
@@ -758,7 +767,7 @@ describe('the guard never reads the endpoint settings', () => {
         )
       ).toBe('WALLET_NOT_VERIFIED')
       expect(await code(finish())).toBe('WALLET_NOT_VERIFIED')
-      expect(await attachAs(t, who.userId)).toBe('WALLET_NOT_VERIFIED')
+      expect(await attachAs(t, who)).toBe('WALLET_NOT_VERIFIED')
     })
   }
 })
@@ -807,9 +816,9 @@ describe('the attach decides the wallet before it reads the payment settings', (
     const none = await passwordAccount(t, 'none@example.test')
     await setWallet(t, linked.userId, unverifiedLink())
     process.env.TAB_CONTRACT_ID = 'not-a-contract'
-    expect(await attachAs(t, linked.userId)).toBe('WALLET_NOT_VERIFIED')
+    expect(await attachAs(t, linked)).toBe('WALLET_NOT_VERIFIED')
     // The setting is still read there, after the wallet.
-    expect(await attachAs(t, none.userId)).toBe('CHAIN_CONFIG_INVALID')
+    expect(await attachAs(t, none)).toBe('CHAIN_CONFIG_INVALID')
   })
 })
 

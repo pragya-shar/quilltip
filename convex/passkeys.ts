@@ -32,11 +32,8 @@
  * made does not. The sponsor's key and the account caps are also checked
  * before the ceremony, so a device is not left with a passkey for nothing.
  */
-import {
-  getAuthSessionId,
-  getAuthUserId,
-  retrieveAccount,
-} from '@convex-dev/auth/server'
+import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
+import { checkAccountPassword } from './lib/passwordWork'
 import { StrKey } from '@stellar/stellar-sdk'
 import { ConvexError, v } from 'convex/values'
 import type {
@@ -1086,6 +1083,7 @@ export const createAccount = internalMutation({
 export const attachPasskey = internalMutation({
   args: {
     userId: v.id('users'),
+    sessionId: v.id('authSessions'),
     verified: verifiedValidator,
     userHandle: v.string(),
     /** The caller key the add's challenge was issued to, if one was counted. */
@@ -1096,6 +1094,8 @@ export const attachPasskey = internalMutation({
   returns: v.object({ withAccount: v.boolean() }),
   handler: async (ctx, args) => {
     addsOpen()
+    if (!(await isSessionFresh(ctx, args.userId, args.sessionId)))
+      fail('SIGN_IN_AGAIN', 'Sign in again to add a passkey.')
     checkSalt(args.salt)
     const user = await ctx.db.get(args.userId)
     if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
@@ -1337,10 +1337,14 @@ export const addPasskey = action({
       // verified leaves the challenge unused and the password untried.
       if (!proof.walletAllows) refuseLinkedWallet()
       try {
-        await retrieveAccount(ctx, {
-          provider: PASSWORD_PROVIDER,
-          account: { id: proof.passwordAccountId, secret: args.password },
-        })
+        if (
+          (await checkAccountPassword(
+            ctx,
+            proof.passwordAccountId,
+            args.password
+          )) !== userId
+        )
+          throw new Error('InvalidSecret')
       } catch {
         fail('PASSWORD_NOT_ACCEPTED', 'The password did not match.')
       }
@@ -1354,6 +1358,7 @@ export const addPasskey = action({
       const verified = await checkRegistration(response, issued)
       return await ctx.runMutation(internal.passkeys.attachPasskey, {
         userId,
+        sessionId,
         verified,
         userHandle: issued.userHandle!,
         caller: issued.caller,

@@ -135,7 +135,7 @@ async function passwordAccount(t: T, email: string) {
   return {
     userId: userId as Id<'users'>,
     as: t.withIdentity({ subject: payload.sub }),
-    sessionId: sessionId!,
+    sessionId: sessionId as Id<'authSessions'>,
   }
 }
 
@@ -353,6 +353,7 @@ describe('the registration switch', () => {
         await code(
           t.mutation(internal.passkeys.attachPasskey, {
             userId: who.userId,
+            sessionId: who.sessionId,
             verified: verified('BBBBBBBBBBBBBBBBBBBBBB'),
             userHandle: 'h',
             caller: null,
@@ -411,6 +412,7 @@ describe('the switch for adding a passkey (PASSKEY_ADD)', () => {
         await code(
           t.mutation(internal.passkeys.attachPasskey, {
             userId: who.userId,
+            sessionId: who.sessionId,
             verified: verified('CCCCCCCCCCCCCCCCCCCCCC'),
             userHandle: 'h',
             caller: null,
@@ -498,6 +500,7 @@ describe('the switch for adding a passkey (PASSKEY_ADD)', () => {
     expect(
       await t.mutation(internal.passkeys.attachPasskey, {
         userId: who.userId,
+        sessionId: who.sessionId,
         verified: verified('DDDDDDDDDDDDDDDDDDDDDD'),
         userHandle: 'h',
         caller: null,
