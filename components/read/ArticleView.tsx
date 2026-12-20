@@ -16,7 +16,6 @@ import {
   SHARED_LINE_ID,
   SHARED_LINE_PLACE_SCRIPT,
 } from '@/lib/share/sharedLinePlace'
-import { ReadingProgress } from './ReadingProgress'
 import { READ_PASSAGE_TIPS_ID } from './readIds'
 import {
   READ_BODY_ID,
@@ -66,7 +65,6 @@ export function ArticleView({
 }: ArticleViewProps) {
   return (
     <PushedScreen>
-      <ReadingProgress />
       <div className="qt-page qt-read" data-width="read">
         <PushedHeader
           fallbackHref="/"
