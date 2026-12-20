@@ -1,11 +1,11 @@
 // An image is shrunk in the browser before it is uploaded (#405). A profile
-// photo becomes a still, square JPEG of at most 256 px: the centre square,
-// a GIF's first frame. Only a small square JPEG is kept as it is, and a GIF
-// the browser cannot read or encode is refused. Other uploads (article
-// images) keep their own type and shape, at most their width; a GIF uploads
-// as it is, and the original is kept when the result is not smaller, has
-// another type, or the canvas fails. The browser's canvas is replaced here by
-// a fake codec, except where the real encoder runs on a fake canvas.
+// photo becomes a square JPEG of at most 256 px: the centre square, a GIF's
+// first frame. Only a small square JPEG is kept as it is, and a file the
+// browser cannot read, draw or encode as a JPEG is refused. Other uploads
+// (article images) keep their own type and shape, at most their width; a GIF
+// uploads as it is, and the original is kept when the result is not smaller,
+// has another type, or the canvas fails. The browser's canvas is replaced
+// here by a fake codec, except where the real encoder runs on a fake canvas.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AVATAR_UPLOAD,
@@ -130,6 +130,17 @@ describe('a profile photo', () => {
     expect(calls).toEqual([])
   })
 
+  it('a square JPEG within 256 px but over 32 KB is encoded again', async () => {
+    const { fake, calls } = codec(200, 200, (type) => blob(type, 12_000))
+    const out = await shrinkImage(
+      file('me.jpg', 'image/jpeg', 40 * 1024),
+      AVATAR_UPLOAD,
+      { codec: fake }
+    )
+    expect(calls).toHaveLength(1)
+    expect(out.size).toBe(12_000)
+  })
+
   it('a small WebP or PNG becomes a JPEG, even when the JPEG is larger', async () => {
     const webp = codec(200, 200, (type) => blob(type, 9_000))
     const fromWebp = await shrinkImage(
@@ -181,34 +192,47 @@ describe('a profile photo', () => {
     ).rejects.toThrow(UnusableImageError)
   })
 
-  it('another type that cannot be read uploads the original, as before', async () => {
-    const png = file('me.png', 'image/png', 250_000)
-    expect(await profilePhotoFile(png, { codec: unreadable })).toBe(png)
+  it('a PNG, WebP or JPEG that cannot be read is refused, never uploaded as it is', async () => {
+    for (const source of [
+      file('me.png', 'image/png', 250_000),
+      file('me.webp', 'image/webp', 250_000),
+      file('me.jpg', 'image/jpeg', 250_000),
+    ]) {
+      await expect(
+        profilePhotoFile(source, { codec: unreadable })
+      ).rejects.toThrow(UnusableImageError)
+    }
   })
 
-  it('a browser that returns another type keeps the original', async () => {
+  it('a browser that returns another type refuses the photo', async () => {
     // A canvas that cannot encode the type asked for returns a PNG.
     const source = file('me.png', 'image/png', 250_000)
     const { fake } = codec(512, 512, () => blob('image/png', 40_000))
-    expect(await shrinkImage(source, AVATAR_UPLOAD, { codec: fake })).toBe(
-      source
-    )
+    await expect(
+      shrinkImage(source, AVATAR_UPLOAD, { codec: fake })
+    ).rejects.toThrow(UnusableImageError)
   })
 
-  it('no result keeps the original', async () => {
+  it('no result refuses the photo', async () => {
     const source = file('me.png', 'image/png', 250_000)
     const { fake } = codec(512, 512, () => null)
-    expect(await shrinkImage(source, AVATAR_UPLOAD, { codec: fake })).toBe(
-      source
-    )
+    await expect(
+      shrinkImage(source, AVATAR_UPLOAD, { codec: fake })
+    ).rejects.toThrow(UnusableImageError)
   })
 
-  it('a file that cannot be read rejects', async () => {
+  it('an aborted read stays an abort', async () => {
+    const aborting: ImageCodec = {
+      decode: async () => {
+        throw new DOMException('Upload canceled', 'AbortError')
+      },
+      encode: async () => null,
+    }
     await expect(
       shrinkImage(file('x.png', 'image/png', 10), AVATAR_UPLOAD, {
-        codec: unreadable,
+        codec: aborting,
       })
-    ).rejects.toThrow('Could not read image.')
+    ).rejects.toThrow('Upload canceled')
   })
 })
 
@@ -282,6 +306,35 @@ describe('other uploads (article images)', () => {
       codec: { decode: fake.decode, encode: browserCodec.encode },
     })
     expect(out).toBe(source)
+  })
+
+  it('a drawImage that throws in the real encoder: an article image keeps the original, a profile photo is refused', async () => {
+    // A stand-in canvas whose 2D context throws while drawing.
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          fillRect: () => {},
+          drawImage: () => {
+            throw new Error('draw failed')
+          },
+        }),
+        toBlob: () => {
+          throw new Error('not reached')
+        },
+      }),
+    })
+    const { fake } = codec(2000, 1000, () => null)
+    const real: ImageCodec = {
+      decode: fake.decode,
+      encode: browserCodec.encode,
+    }
+    const picture = file('p.png', 'image/png', 900_000)
+    expect(await shrinkImage(picture, BODY, { codec: real })).toBe(picture)
+    await expect(
+      profilePhotoFile(file('me.png', 'image/png', 900_000), { codec: real })
+    ).rejects.toThrow(UnusableImageError)
   })
 
   it('a draw or encode that throws keeps the original', async () => {

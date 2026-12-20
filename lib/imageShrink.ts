@@ -13,11 +13,12 @@
  *   never assumed.
  * - Nothing changes for images already stored.
  *
- * A profile photo (`AVATAR_UPLOAD`) is always a still, square JPEG: the
- * centre square, at most 256 px. A GIF gives its first frame. Only a JPEG
- * that is already square, within 256 px and small is kept as it is. When the
- * browser cannot make the JPEG, a GIF is refused (`UnusableImageError`) and
- * any other type keeps the original.
+ * A profile photo (`AVATAR_UPLOAD`): a JPEG that is already square, within
+ * 256 px and at most 32 KB is kept as it is. A JPEG, PNG, WebP or GIF is
+ * otherwise stored as the JPEG of its centre square, at most 256 px; a GIF
+ * gives its first frame. When the browser cannot read the file, draw it or
+ * encode it as a JPEG, the photo is refused (`UnusableImageError`): the
+ * original is never stored in its place.
  *
  * Other uploads (article images) keep their own type and shape, at most
  * their width. A GIF uploads as it is, animation and all: no browser encodes
@@ -61,7 +62,7 @@ export const FLATTEN_COLOR = '#ffffff'
 /** Types this code decodes and re-encodes for every target. */
 const SHRINKABLE = new Set(['image/jpeg', 'image/png', 'image/webp'])
 
-/** A profile photo the browser could not turn into a still image. */
+/** A profile photo the browser could not turn into its JPEG. */
 export class UnusableImageError extends Error {
   constructor() {
     super('This image cannot be used as a photo.')
@@ -284,9 +285,10 @@ export const browserCodec: ImageCodec = {
 
 /**
  * The file to upload: the source shrunk to the target, or the source
- * itself when the rules above keep it. Rejects when the signal aborts, and
- * when the file cannot be read: a profile photo GIF then rejects with
- * `UnusableImageError`, as it does when the browser cannot encode it.
+ * itself when the rules above keep it. Rejects when the signal aborts. A
+ * profile photo rejects with `UnusableImageError` when the file cannot be
+ * read or the browser gives no JPEG; an article image rejects when the file
+ * cannot be read, and keeps the original when the browser gives no result.
  */
 export async function shrinkImage(
   file: File,
@@ -297,12 +299,12 @@ export async function shrinkImage(
   }: { codec?: ImageCodec; signal?: AbortSignal } = {}
 ): Promise<File> {
   if (leftAsIs(file, target)) return file
-  const still = stillOnly(file, target)
+  const strict = target.type !== 'same'
   let image: DecodedImage
   try {
     image = await codec.decode(file, signal)
   } catch (error) {
-    if (still && !isAbort(error)) throw new UnusableImageError()
+    if (strict && !isAbort(error)) throw new UnusableImageError()
     throw error
   }
   if (smallEnough(file, image.width, image.height, target)) return file
@@ -326,7 +328,7 @@ export async function shrinkImage(
     .catch(() => null)
   if (signal?.aborted) throw abortError()
   if (!takesResult(file, blob, type, target)) {
-    if (still) throw new UnusableImageError()
+    if (strict) throw new UnusableImageError()
     return file
   }
   return new File([blob!], resultName(file.name, type), {
@@ -336,16 +338,12 @@ export async function shrinkImage(
 }
 
 /**
- * A profile photo to upload. When the file cannot be read, the original is
- * uploaded and the upload's own checks decide, as before; a GIF rejects
- * instead, so an animated GIF is never stored as a profile photo.
+ * A profile photo to upload: the kept JPEG or the new one. Rejects with
+ * `UnusableImageError` when neither can be had, so no other file is stored.
  */
 export function profilePhotoFile(
   file: File,
   options: { codec?: ImageCodec } = {}
 ): Promise<File> {
-  return shrinkImage(file, AVATAR_UPLOAD, options).catch((error: unknown) => {
-    if (error instanceof UnusableImageError) throw error
-    return file
-  })
+  return shrinkImage(file, AVATAR_UPLOAD, options)
 }

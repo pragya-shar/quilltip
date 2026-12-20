@@ -28,7 +28,7 @@ export function useAvatarEditor() {
     async (file: File): Promise<AvatarResult> => {
       setBusy(true)
       try {
-        // A GIF that cannot be made a still rejects: the photo is not saved.
+        // A file the browser cannot make into the JPEG rejects: not saved.
         const compressed = await profilePhotoFile(file)
         const uploaded = await uploadAvatarFile(compressed, convex)
         if (!uploaded.success || !uploaded.url)
