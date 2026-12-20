@@ -518,12 +518,12 @@ const {
           if (!allowed) throw new ConvexError(PASSWORD_RESET_RATE_LIMITED)
           try {
             return await baseAuthorize(params, ctx)
-          } catch (error) {
-            // Unknown email: log, answer as usual. Delivery is scheduled
-            // separately, so it cannot change this response or its timing.
-            console.warn('[passwordReset] request not sent', {
-              reason: error instanceof Error ? error.message : 'unknown',
-            })
+          } catch {
+            // Unknown email (or any other refusal): answer as usual, and log
+            // nothing. A development deployment sends an action's own log
+            // lines to the caller, so a line here would tell which emails
+            // have accounts. Delivery is scheduled separately, so it cannot
+            // change this response or its timing.
             return null
           }
         },
