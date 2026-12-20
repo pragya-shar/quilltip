@@ -382,6 +382,26 @@ test('a signed-in reader’s token names the pair the server answers for, and th
   ).toHaveAccessibleName(/^Balance/)
 })
 
+test('a sign-in from a link with a fragment comes back to the same address and fragment (#839)', async ({
+  page,
+}) => {
+  await page.goto('/pocket#pocket-activity-writer')
+  const signInLink = page
+    .locator('.qt-pocket:visible')
+    .getByRole('link', { name: 'Sign in' })
+  await expect(signInLink).toHaveAttribute(
+    'href',
+    /\?returnTo=%2Fpocket%23pocket-activity-writer$/
+  )
+  await signInLink.click()
+  await expect(page).toHaveURL(loginUrl('/pocket#pocket-activity-writer'))
+  await signIn(page)
+  await expect(page).toHaveURL('/pocket#pocket-activity-writer', {
+    timeout: 15_000,
+  })
+  await expect(page.getByRole('main').getByText('Ready to tip')).toBeVisible()
+})
+
 test('a wrong password shows the error on the form', async ({ page }) => {
   await page.goto('/dashboard/stats')
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
@@ -1153,6 +1173,8 @@ test('a return path that resolves to another site goes home instead', async ({
     '/..//evil.example/x',
     '/%2e%2e//evil.example/x',
     '/a/..//evil.example',
+    // A fragment changes none of that.
+    '/..//evil.example/x#frag',
   ]) {
     await page.goto(loginUrl(returnTo))
     await page.waitForURL((url) => url.pathname === '/', {

@@ -4,12 +4,24 @@ import '@/components/resources/resources.css'
 import { LegalSections } from '@/components/resources/LegalSections'
 import { ResourcePage } from '@/components/resources/ResourcePage'
 import { termsLastUpdated, termsSections } from '@/lib/copy/legal-terms'
+import { SITE_NAME } from '@/lib/seo/siteMetadata'
+
+const TITLE = 'Terms of Service'
+const DESCRIPTION =
+  'Terms of Service for Quilltip, the decentralized publishing platform for writers and readers on Stellar testnet.'
 
 export const metadata: Metadata = {
-  title: 'Terms of Service',
-  description:
-    'Terms of Service for Quilltip, the decentralized publishing platform for writers and readers on Stellar testnet.',
+  title: TITLE,
+  description: DESCRIPTION,
   alternates: { canonical: '/terms' },
+  openGraph: {
+    type: 'website',
+    url: '/terms',
+    siteName: SITE_NAME,
+    title: TITLE,
+    description: DESCRIPTION,
+  },
+  twitter: { card: 'summary', title: TITLE, description: DESCRIPTION },
 }
 
 /** The Terms of Service, word for word, on the reading typography. */
