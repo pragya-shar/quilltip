@@ -273,6 +273,21 @@ export type BalanceView = {
    * are. Null until read.
    */
   asOf?: number | null
+  /**
+   * While `closing`: when the withdrawal unlocks, from the chain's unlock
+   * ledger and the session's ledger read (`withdrawUnlock`,
+   * lib/payments/format.ts). `ready`: the unlock ledger is reached.
+   * `overdue`: the estimated day has passed and the ledger has not, so the
+   * screen says "soon", never a past date. `unlocksAt` (ms) and
+   * `unlocksAround` (the day) are null when there is no estimate. Absent in
+   * every other status.
+   */
+  closing?: {
+    ready: boolean
+    overdue: boolean
+    unlocksAt: number | null
+    unlocksAround: string | null
+  } | null
 }
 
 export type ActivityItem = {

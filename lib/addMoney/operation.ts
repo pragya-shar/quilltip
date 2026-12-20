@@ -15,12 +15,14 @@ import type { DeviceKind } from './plan'
 export type SessionShape = {
   userId: string
   status: 'none' | 'open' | 'closing'
-  tokens: { confirmed: string; available: string }[]
+  tokens: { confirmed: string; available: string; gift?: string }[]
   prices: { token: string; usd: number; at: number }[]
   /** A price older than this is not used (the tip's rule). */
   priceMaxAgeMs?: number
   settlement: TabStateTerms
   ledger: { sequence: number; closedAt: number } | null
+  /** Only while closing (convex/balance.ts). */
+  withdrawUnlockLedger?: number | null
 }
 
 export function readingFromSession(
@@ -53,6 +55,19 @@ export function readingFromSession(
     device: input.address ? input.device : null,
     deviceKeyId: input.deviceKeyId,
     ledger: session.ledger,
+    // A withdrawal's unlock, only while closing. The unspent practice
+    // money in the balance, whenever there is a balance: what a withdrawal
+    // leaves, and how an open balance tells a paid withdrawal from a
+    // deposit that cancelled it.
+    ...(session.status === 'closing' && {
+      withdrawUnlockLedger: session.withdrawUnlockLedger ?? null,
+      gift: session.tokens[0]?.gift ?? '0',
+    }),
+    // An older answer without the gift leaves it out: not known.
+    ...(session.status === 'open' &&
+      session.tokens[0]?.gift !== undefined && {
+        gift: session.tokens[0].gift,
+      }),
   }
 }
 

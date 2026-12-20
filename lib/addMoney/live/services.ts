@@ -17,7 +17,12 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import type { ConvexReactClient } from 'convex/react'
-import { TransactionBuilder, rpc, type Transaction } from '@stellar/stellar-sdk'
+import {
+  TransactionBuilder,
+  rpc,
+  scValToNative,
+  type Transaction,
+} from '@stellar/stellar-sdk'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
@@ -75,6 +80,10 @@ import {
 import { retireAfterBind } from '../retire'
 import type { LockManagerLike } from '@/lib/browser/crossTabLock'
 import { refusalWords } from '../refusals'
+import {
+  NOT_UNLOCKED,
+  withdrawRefusalWords,
+} from '@/lib/pocket/balanceWithdraw'
 import { noKeyHere } from '../words'
 
 /** Ledgers close about every 5 seconds. */
@@ -111,6 +120,9 @@ export type LiveDeps = {
     signal: AbortSignal,
     c: SiteConfig
   ): Promise<'SUCCESS' | 'FAILED' | 'TIMEOUT'>
+  /** The return value of a confirmed transaction, as a native value, or
+   * null when it has none or is not confirmed. */
+  returned(hash: string, c: SiteConfig): Promise<unknown>
   facts(address: string, c: SiteConfig): Promise<ChainFacts>
   wallet: typeof walletKit
   keys(): SessionKeyStore
@@ -196,6 +208,11 @@ export function liveDeps(): LiveDeps {
     poll(hash, maxTime, signal, c) {
       return pollTransaction({ server: rpcServer(c) }, hash, maxTime, signal)
     },
+    async returned(hash, c) {
+      const res = await rpcServer(c).getTransaction(hash)
+      if (res.status !== rpc.Api.GetTransactionStatus.SUCCESS) return null
+      return res.returnValue ? scValToNative(res.returnValue) : null
+    },
     async facts(address, c) {
       const [funds, limits] = await Promise.all([
         readWalletFunds(rpcServer(c), address).catch(() => undefined),
@@ -239,9 +256,14 @@ function howToUse(access: WalletRow['access'], url?: string): string {
 
 /**
  * A wallet, server or network error as a step failure. A server refusal is
- * told in the reader's words, never in the server's own.
+ * told in the reader's words, never in the server's own: Add money's by
+ * default, or `words` (the withdrawal's own).
  */
-export function asStep(error: unknown, address?: string): StepError {
+export function asStep(
+  error: unknown,
+  address?: string,
+  words: (code: string) => string = refusalWords
+): StepError {
   if (error instanceof StepError) return error
   if (isWalletError(error))
     return new StepError(stepFailureFromWallet(error, address))
@@ -254,7 +276,7 @@ export function asStep(error: unknown, address?: string): StepError {
   if (refusal)
     return new StepError({
       kind: 'refused',
-      message: refusalWords(refusal.code),
+      message: words(refusal.code),
     })
   if (typeof navigator !== 'undefined' && navigator.onLine === false)
     return new StepError({ kind: 'offline' })
@@ -586,7 +608,9 @@ async function prepareOnServer(
 }> {
   const scope = { tabContractId: c.tabContractId, readerAddress: address }
   const makesKey =
-    op.kind !== 'turn-off' && !(op.kind === 'add' && !op.withQuickTips)
+    op.kind !== 'turn-off' &&
+    op.kind !== 'withdraw' &&
+    !(op.kind === 'add' && !op.withQuickTips)
   // No key is made where none can be reserved across pages, and nothing is
   // read for it.
   if (makesKey && !deps.locks()) throw refusal('cannot-keep')
@@ -605,6 +629,24 @@ async function prepareOnServer(
         tabContractId: c.tabContractId,
         readerAddress: address,
       },
+      clock,
+    }
+  }
+  if (op.kind === 'withdraw') {
+    // The server refuses a balance that is not closing. The unlock is the
+    // contract's own check (and the simulation's): the server's ledger
+    // estimate refuses early here, before the wallet is asked.
+    const context = await convex.mutation(api.tabs.prepareWithdraw, {})
+    if (
+      context.withdrawUnlockLedger === null ||
+      context.currentLedger < context.withdrawUnlockLedger
+    )
+      throw new StepError({ kind: 'refused', message: NOT_UNLOCKED })
+    return {
+      call: { method: 'withdraw' },
+      key: null,
+      amount: '0',
+      context,
       clock,
     }
   }
@@ -824,7 +866,11 @@ export function createLiveServices(
           payload: { kind: 'tx', xdr: built.xdr, hash: built.hash },
         }
       } catch (error) {
-        throw asStep(error, address)
+        throw asStep(
+          error,
+          address,
+          op.kind === 'withdraw' ? withdrawRefusalWords : refusalWords
+        )
       }
     },
     async warm() {
@@ -1049,6 +1095,17 @@ export function createLiveServices(
       if (result === 'FAILED' && !signal.aborted)
         requestFailed(deps, c.tabContractId, hash)
       return result
+    },
+    async withdrawnAmount(hash) {
+      // `Tab.withdraw` returns the i128 it paid: a bigint here.
+      try {
+        const value = await deps.returned(hash, deps.config())
+        return typeof value === 'bigint' && value >= BigInt(0)
+          ? value.toString()
+          : null
+      } catch {
+        return null
+      }
     },
     now: () => deps.now(),
   }

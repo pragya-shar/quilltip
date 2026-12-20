@@ -19,9 +19,15 @@ export const sheets: SheetDeclarations = {
     title: 'Quick tips',
     load: () => import('@/components/pocket/sheets/QuickTips'),
   },
+  // The writer's earnings, which Quilltip sends.
   withdraw: {
     title: 'Withdraw',
     load: () => import('@/components/pocket/sheets/Withdraw'),
+  },
+  // The reader's own closing balance, once unlocked, signed by their wallet.
+  'balance-withdraw': {
+    title: 'Withdraw your balance',
+    load: () => import('@/components/pocket/sheets/BalanceWithdraw'),
   },
   'pocket-exact-amount': {
     title: 'Exact amount',

@@ -4,7 +4,11 @@
  * apply to the whole tab (05-flows-and-admin.md, sections 5.5 and 5.9;
  * docs/design-system/payment-states.md, "When to show").
  */
-import { estimateLedgerTime, formatDay } from '@/lib/payments/format'
+import {
+  estimateLedgerTime,
+  formatDay,
+  withdrawUnlock,
+} from '@/lib/payments/format'
 import { isSettlementDelayed } from '@/lib/payments/settlement-delay'
 import { DAY_LEDGERS } from '@/lib/stellar/v2/tab'
 import { isPositive } from './amounts'
@@ -63,22 +67,16 @@ export function tabStatusView(input: {
   if (tab.status === 'OPEN') return { kind: 'open' }
   if (tab.status === 'CLOSED') return { kind: 'closed' }
   const unlockLedger = tab.withdrawUnlockLedger
-  const unlocksAt =
-    unlockLedger !== null && clock
-      ? estimateLedgerTime(unlockLedger, clock)
-      : null
-  const ready =
-    unlockLedger !== null && clock !== null && clock.sequence >= unlockLedger
+  // The one unlock rule, shared with the balance (lib/payments/format.ts).
   return {
     kind: 'closing',
     unlockLedger,
-    ready,
-    unlocksAt,
-    unlocksAround: unlocksAt ? formatDay(unlocksAt, input.locale) : null,
-    overdue:
-      !ready &&
-      unlocksAt !== null &&
-      unlocksAt.getTime() < (input.now ?? Date.now()),
+    ...withdrawUnlock({
+      unlockLedger,
+      clock,
+      now: input.now ?? Date.now(),
+      locale: input.locale,
+    }),
   }
 }
 

@@ -20,6 +20,9 @@ export type BalanceCall =
   | 'deposit'
   | 'register_key'
   | 'revoke_key'
+  /** The reader's own withdrawal after the unlock (`Tab.withdraw`): a
+   * wallet signs it; nothing is deposited. */
+  | 'withdraw'
 
 /** The ledger clock read when the call was prepared, for the consent's date. */
 export type LedgerClock = { sequence: number; closedAt: number }
