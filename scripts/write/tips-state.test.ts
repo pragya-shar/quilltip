@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   FEE_CEILING_STROOPS,
   moveState,
+  type LedgerRead,
   type MoveState,
   feeRefusal,
   formatXlm,
@@ -435,10 +436,54 @@ describe('moving a paused article to the confirmed wallet', () => {
     ).toEqual({ stage: 'start', lapsed: true })
   })
 
+  it('offers an acceptance only once the network’s own ledger says the move is open', () => {
+    const waiting = (ledger: LedgerRead | undefined) =>
+      moveState(
+        reg(
+          { status: 'CONFIRMED', kind: 'author_propose' } as never,
+          {
+            ...registered,
+            pendingAuthor: `GABC${'B'.repeat(48)}WXYZ`,
+            pendingAuthorLiveUntil: 6_100_000,
+          } as never,
+          { payoutOutdated: true, canAccept: true, moveLapsed: false }
+        ) ?? undefined,
+        NOW,
+        ledger
+      )
+    // While the ledger is read, no acceptance is offered.
+    expect(waiting('reading')).toEqual({ stage: 'reading' })
+    // Up to and at its last ledger, Core accepts it.
+    expect(waiting(6_099_000)).toEqual({ stage: 'accept', failed: false })
+    expect(waiting(6_100_000)).toEqual({ stage: 'accept', failed: false })
+    // Past it, the indexer behind: the move starts again.
+    expect(waiting(6_100_001)).toEqual({ stage: 'start', lapsed: true })
+    // Not read: the account's judgment, and the acceptance's own check.
+    expect(waiting(null)).toEqual({ stage: 'accept', failed: false })
+    expect(waiting(undefined)).toEqual({ stage: 'accept', failed: false })
+    // A proposal the account calls lapsed has lapsed, whatever is read.
+    expect(
+      moveState(
+        reg(
+          { status: 'CONFIRMED', kind: 'author_propose' } as never,
+          { ...registered, pendingAuthorLiveUntil: 6_100_000 } as never,
+          { payoutOutdated: true, canAccept: false, moveLapsed: true }
+        ) ?? undefined,
+        NOW,
+        6_000_000
+      )
+    ).toEqual({ stage: 'start', lapsed: true })
+    const reading = view(paused({ stage: 'reading' }))
+    expect(reading.words).toBe(
+      'GOLD…WXYZ confirmed the move. Checking that it can still be accepted.'
+    )
+    expect(reading.action).toBeNull()
+  })
+
   it('offers the move, says who asks what, and what holds without the old wallet', () => {
     const shown = view(paused({ stage: 'start', lapsed: false }))
     expect(shown.words).toBe(
-      'Tips for this article are paused. They go to GOLD…WXYZ, which is no longer your wallet for earnings. To move them to GABC…WXYZ, GOLD…WXYZ confirms the move first, then GABC…WXYZ accepts it.'
+      'Tips for this article are paused. They go to GOLD…WXYZ, which is no longer your wallet for earnings. To move them to GABC…WXYZ, GOLD…WXYZ confirms the move first, then GABC…WXYZ accepts it. Each asks your wallet once and costs a network fee. Stellar testnet.'
     )
     expect(shown.where).toBe(
       'If you no longer have GOLD…WXYZ, tips for this article cannot move.'

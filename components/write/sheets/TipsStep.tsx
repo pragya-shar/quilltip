@@ -15,6 +15,7 @@ import {
   SET_UP_TIPS,
   tipsState,
   tipsStepView,
+  type LedgerRead,
   type MoveStep,
   type RegistrarPhase,
   type RegistrarResult,
@@ -110,7 +111,51 @@ export function TipsStep({
   // still open closes, and the wallet is never asked to sign.
   useEffect(() => () => request.current?.abort(), [])
 
-  const recorded = tipsState(registration, detail ?? undefined, now)
+  // A move waiting for its acceptance is offered only once the network's
+  // own latest ledger says it is still open (`moveState`): the account's
+  // indexer can be behind. Read again at its last ledger, and after each
+  // acceptance pressed.
+  const liveUntil =
+    detail?.canAccept === true
+      ? (detail.registration?.pendingAuthorLiveUntil ?? null)
+      : null
+  const [reread, setReread] = useState(0)
+  const [ledger, setLedger] = useState<{
+    of: string
+    read: LedgerRead
+  } | null>(null)
+  const readKey = liveUntil === null ? null : `${liveUntil}|${reread}`
+  useEffect(() => {
+    if (readKey === null) return
+    let live = true
+    loadRegistrar()
+      .then((registrars) => registrars.latestLedger())
+      .then(
+        (read) => live && setLedger({ of: readKey, read }),
+        () => live && setLedger({ of: readKey, read: null })
+      )
+    return () => {
+      live = false
+    }
+  }, [readKey])
+  const ledgerRead: LedgerRead | undefined =
+    readKey === null
+      ? undefined
+      : ledger?.of === readKey
+        ? ledger.read
+        : 'reading'
+  useEffect(() => {
+    if (typeof ledgerRead !== 'number' || liveUntil === null) return
+    if (ledgerRead > liveUntil) return
+    // Ledgers close about every five seconds.
+    const timer = setTimeout(
+      () => setReread((n) => n + 1),
+      Math.max(5_000, (liveUntil - ledgerRead + 1) * 5_000)
+    )
+    return () => clearTimeout(timer)
+  }, [ledgerRead, liveUntil])
+
+  const recorded = tipsState(registration, detail ?? undefined, now, ledgerRead)
   // A request prepared but not sent stops blocking at its time bound.
   const until = recorded.kind === 'unfinished' ? recorded.until : null
   useEffect(() => {
@@ -188,6 +233,7 @@ export function TipsStep({
     } finally {
       running.current = false
       if (request.current === controller) request.current = null
+      if (next === 'accept') setReread((n) => n + 1)
       setNow(Date.now())
       setPhase(null)
     }

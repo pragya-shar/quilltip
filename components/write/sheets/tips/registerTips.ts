@@ -310,12 +310,16 @@ export const proposeMove = articleCall(
 
 /** Step 2: the writer's confirmed address accepts the move. */
 export const acceptMove = articleCall(
-  ({ articleId, convex }) =>
+  async ({ articleId, convex, runtime }) =>
     convex.mutation(api.chain.articles.prepareAuthorAccept, {
       articleId,
       requestId: crypto.randomUUID(),
+      currentLedger: await runtime.latestLedger(),
     }),
   'Tips cannot be moved on this site yet'
 )
+
+/** The network's latest ledger, read before an acceptance is offered. */
+export const latestLedger = (): Promise<number> => v2Runtime().latestLedger()
 
 export default registerTips

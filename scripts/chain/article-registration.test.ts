@@ -1074,6 +1074,7 @@ describe('author change', () => {
         as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
           articleId: s.articleId,
           requestId: rid(),
+          currentLedger: 6_000_500,
         })
       )
     ).toBe('NO_PENDING_AUTHOR')
@@ -1111,7 +1112,7 @@ describe('author change', () => {
 
     const accept = await as(t, s.authorId).mutation(
       api.chain.articles.prepareAuthorAccept,
-      { articleId: s.articleId, requestId: rid() }
+      { articleId: s.articleId, requestId: rid(), currentLedger: 6_000_500 }
     )
     expect(accept).toMatchObject({
       kind: 'author_accept',
@@ -1233,6 +1234,17 @@ describe('author change', () => {
     })
     // Still open by the ledger the writer's client reads: it waits.
     expect(await codeOf(propose(6_100_000))).toBe('ALREADY_PROPOSED')
+    // The indexer is behind; the network, as the writer's client reads it,
+    // is past the last ledger: Core would refuse, so nothing is prepared.
+    expect(
+      await codeOf(
+        as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_100_001,
+        })
+      )
+    ).toBe('MOVE_LAPSED')
 
     // The network moved past its last ledger.
     await t.run((ctx) =>
@@ -1258,6 +1270,7 @@ describe('author change', () => {
         as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
           articleId: s.articleId,
           requestId: rid(),
+          currentLedger: 6_000_500,
         })
       )
     ).toBe('MOVE_LAPSED')
@@ -1290,6 +1303,7 @@ describe('author change', () => {
         as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
           articleId: s.articleId,
           requestId: rid(),
+          currentLedger: 6_000_500,
         })
       )
     ).toBe('NO_PENDING_AUTHOR')

@@ -627,7 +627,13 @@ export function proposalLapsed(
  * must be the author's verified address.
  */
 export const prepareAuthorAccept = mutation({
-  args: { articleId: v.id('articles'), requestId: v.string() },
+  args: {
+    articleId: v.id('articles'),
+    requestId: v.string(),
+    /** The network's latest ledger as the client read it: the indexer's
+     * can be behind, and Core refuses an acceptance past the last one. */
+    currentLedger: v.number(),
+  },
   handler: async (ctx, args): Promise<PreparedArticleCall> => {
     const c = await authorContext(ctx, args.articleId)
     const prior = await existingRequest(ctx, c, args.requestId, 'author_accept')
@@ -642,9 +648,14 @@ export const prepareAuthorAccept = mutation({
         'No move to your current wallet is waiting. Start the move first.'
       )
     }
-    if (
-      proposalLapsed(row.pendingAuthorLiveUntil, await latestKnownLedger(ctx))
-    ) {
+    if (!Number.isInteger(args.currentLedger) || args.currentLedger < 1) {
+      fail('INVALID_PREPARE', 'currentLedger must be a positive integer.')
+    }
+    const ledger = Math.max(
+      args.currentLedger,
+      (await latestKnownLedger(ctx)) ?? 0
+    )
+    if (proposalLapsed(row.pendingAuthorLiveUntil, ledger)) {
       fail('MOVE_LAPSED', 'The move was not accepted in time. Start it again.')
     }
     const submission = await insertArticleSubmission(ctx, c, {

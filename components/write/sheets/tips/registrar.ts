@@ -12,6 +12,8 @@ export type Registrars = {
   default: TipsRegistrar
   proposeMove: TipsRegistrar
   acceptMove: TipsRegistrar
+  /** The network's latest ledger (`v2Runtime().latestLedger`). */
+  latestLedger: () => Promise<number>
 }
 
 type Load = () => Promise<Registrars>

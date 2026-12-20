@@ -132,6 +132,9 @@ export type MoveState =
   | { stage: 'unfinished'; step: MoveStep; until: number }
   /** Sent; waiting until it is confirmed. */
   | { stage: 'checking'; step: MoveStep }
+  /** Proposed and confirmed, while the network's latest ledger is read:
+   * no acceptance is offered before it says the move is still open. */
+  | { stage: 'reading' }
   /** Proposed and confirmed: the confirmed address accepts it next.
    * `failed`: its last acceptance was sent and not confirmed. */
   | { stage: 'accept'; failed: boolean }
@@ -173,6 +176,8 @@ export type Registration = {
     authorAddress?: string
     /** The address a move was proposed to, until it is accepted. */
     pendingAuthor?: string | null
+    /** The proposal's last ledger: it can be accepted up to this one. */
+    pendingAuthorLiveUntil?: number | null
   } | null
   submission: {
     /** `register`, `author_propose`, `author_accept`… */
@@ -189,10 +194,26 @@ export type Registration = {
   moveLapsed?: boolean
 } | null
 
-/** Where moving a paused article stands, from the account's record. */
+/**
+ * The network's latest ledger as this page read it: a number, `'reading'`
+ * while it is asked, or `null` when it could not be read.
+ */
+export type LedgerRead = number | 'reading' | null
+
+/**
+ * Where moving a paused article stands, from the account's record and,
+ * when given, the network's latest ledger. The account judges a proposal
+ * lapsed by the ledger its indexer last saw, which can be behind the
+ * network but never ahead of it: a proposal it calls lapsed has lapsed. One
+ * it still offers is checked against the network's own latest ledger
+ * first, so an acceptance Core would refuse is never offered. A ledger
+ * that could not be read leaves the account's judgment, and the
+ * acceptance's own check before anything is signed.
+ */
 export function moveState(
   detail: Registration | undefined,
-  now: number = Date.now()
+  now: number = Date.now(),
+  ledger?: LedgerRead
 ): MoveState {
   const submission = detail?.submission
   const step: MoveStep | null =
@@ -201,8 +222,19 @@ export function moveState(
       : submission?.kind === 'author_accept'
         ? 'accept'
         : null
-  const canAccept = detail?.canAccept === true
-  const lapsed = detail?.moveLapsed === true
+  const liveUntil = detail?.registration?.pendingAuthorLiveUntil
+  // Core refuses an acceptance once its ledger is past the last one.
+  const pastLastLedger =
+    typeof ledger === 'number' && typeof liveUntil === 'number'
+      ? ledger > liveUntil
+      : false
+  const offered = detail?.canAccept === true
+  const canAccept = offered && !pastLastLedger
+  const lapsed =
+    detail?.moveLapsed === true ||
+    (!!detail?.registration?.pendingAuthor && pastLastLedger)
+  const accept = (failed: boolean): MoveState =>
+    ledger === 'reading' ? { stage: 'reading' } : { stage: 'accept', failed }
   if (submission && step) {
     if (submission.status === 'SUBMITTED') return { stage: 'checking', step }
     if (submission.status === 'PREPARED') {
@@ -210,11 +242,11 @@ export function moveState(
       if (until > now) return { stage: 'unfinished', step, until }
     }
     if (submission.status === 'FAILED' || submission.status === 'EXPIRED') {
-      if (canAccept) return { stage: 'accept', failed: step === 'accept' }
+      if (canAccept) return accept(step === 'accept')
       if (step === 'propose') return { stage: 'failed' }
     }
   }
-  if (canAccept) return { stage: 'accept', failed: false }
+  if (canAccept) return accept(false)
   return { stage: 'start', lapsed }
 }
 
@@ -225,7 +257,8 @@ export function moveState(
 export function tipsState(
   state: RegistrationState | null | undefined,
   detail?: Registration | undefined,
-  now: number = Date.now()
+  now: number = Date.now(),
+  ledger?: LedgerRead
 ): TipsState {
   if (state === undefined) return { kind: 'loading' }
   if (state === null) return { kind: 'off' }
@@ -242,7 +275,7 @@ export function tipsState(
       return {
         kind: 'paused',
         address: detail?.registration?.authorAddress ?? null,
-        move: moveState(detail ?? undefined, now),
+        move: moveState(detail ?? undefined, now, ledger),
       }
     case 'not_registered':
       if (state.next === 'retry') return { kind: 'failed' }
@@ -610,6 +643,10 @@ function pausedView(
         action: action(move.step),
         notice,
       })
+    case 'reading':
+      return view({
+        words: `${from} confirmed the move. Checking that it can still be accepted.`,
+      })
     case 'accept':
       return view({
         words: `${from} confirmed the move. Accept it with ${to} to resume tips for this article.`,
@@ -619,7 +656,7 @@ function pausedView(
     case 'failed':
     case 'start':
       return view({
-        words: `Tips for this article are paused. They go to ${from}, which is no longer your wallet for earnings. To move them to ${to}, ${from} confirms the move first, then ${to} accepts it.`,
+        words: `Tips for this article are paused. They go to ${from}, which is no longer your wallet for earnings. To move them to ${to}, ${from} confirms the move first, then ${to} accepts it. Each asks your wallet once and costs a network fee. ${input.network}.`,
         where: `${move.stage === 'start' && move.lapsed ? 'The last move was not accepted in time, so it starts again. ' : ''}${lost}`,
         action: 'move',
         fix: help,
