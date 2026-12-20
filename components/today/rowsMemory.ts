@@ -36,7 +36,7 @@ export type RowsMemory = {
   latest: string | null
   /** Tips the writer had not seen; cleared when Balance shows them. */
   tips: boolean
-  /** A thanks the reader had not seen; cleared when they press its row. */
+  /** A thanks the reader had not seen; cleared once its row has shown. */
   thanks: boolean
   /** When the person last followed a writer in this browser. */
   followed: number | null

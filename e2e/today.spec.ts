@@ -1524,15 +1524,92 @@ test.describe('a writer’s thanks for the reader’s tip', () => {
     await expect.poll(() => asked(page)).toContain('thanks:received')
   })
 
-  // Widths and text sizes: phones at 100% text, a phone at 200% text, and
-  // a phone at 200% page zoom (its view is 201 by 357).
+  /** The page reads as hidden (a tab in the background) at its first load
+   * in the test, and as visible after; `showPage` makes it visible now. */
+  const startHidden = (page: Page) =>
+    page.addInitScript(() => {
+      if (!sessionStorage.getItem('visibility-started')) {
+        sessionStorage.setItem('visibility-started', '1')
+        sessionStorage.setItem('page-hidden', '1')
+      }
+      let state = sessionStorage.getItem('page-hidden') ? 'hidden' : 'visible'
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => state,
+      })
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => state === 'hidden',
+      })
+      Object.assign(window, {
+        showPage: () => {
+          state = 'visible'
+          sessionStorage.removeItem('page-hidden')
+          document.dispatchEvent(new Event('visibilitychange'))
+        },
+      })
+    })
+  const showPage = (page: Page) =>
+    page.evaluate(() =>
+      (window as unknown as { showPage: () => void }).showPage()
+    )
+
+  test('a row drawn on a hidden page is not seen; the next load shows it again', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await startHidden(page)
+    await page.goto('/?auth=signed-in&thanks=one')
+    await hydrated(page)
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await page.waitForTimeout(600)
+    expect(await seenThanks(page)).toBeNull()
+
+    // The page was closed unseen: the next load is visible.
+    await page.evaluate(() => sessionStorage.removeItem('page-hidden'))
+    await page.reload()
+    await hydrated(page)
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await expect.poll(() => seenThanks(page)).toEqual({ reader1: THANKS_AT })
+  })
+
+  test('a row drawn on a hidden page is seen when the page shows; the next load has no row', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await startHidden(page)
+    await page.goto('/?auth=signed-in&thanks=one')
+    await hydrated(page)
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await page.waitForTimeout(300)
+    expect(await seenThanks(page)).toBeNull()
+    await showPage(page)
+    await expect.poll(() => seenThanks(page)).toEqual({ reader1: THANKS_AT })
+    // It stays for this visit.
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+
+    await page.reload()
+    await ownSpaceFree(page)
+    await hydrated(page)
+    await page.waitForTimeout(600)
+    await expect(thanks(page)).toHaveCount(0)
+  })
+
+  // Widths and text sizes, with how the title shows: phones at 100% text
+  // (one line), a phone at 150% text (two lines, the title shortened), a
+  // phone at 200% text and a phone at 200% page zoom, whose view is 201 by
+  // 357 (two lines, the title not drawn).
   const SIZES = [
-    [320, 844, 100],
-    [360, 844, 100],
-    [320, 844, 200],
-    [201, 357, 100],
+    [320, 844, 100, 'one line'],
+    [360, 844, 100, 'one line'],
+    [393, 852, 150, 'shortened'],
+    [320, 844, 200, 'not drawn'],
+    [201, 357, 100, 'not drawn'],
   ] as const
-  for (const [width, height, scale] of SIZES)
+  /** The least a shortened title keeps, in px. Measured at 393 x 852 and
+   * 150% text: 172 in the usual font, 158 in the wide one. */
+  const TITLE_FLOOR = 120
+  for (const [width, height, scale, title] of SIZES)
     for (const wide of [false, true])
       test(`at ${width} x ${height}, ${scale}% text, ${wide ? 'a wide font' : 'its usual font'}: “thanked you” and Read more stay whole, the name and the title give way`, async ({
         page,
@@ -1613,12 +1690,23 @@ test.describe('a writer’s thanks for the reader’s tip', () => {
           expect(parts.title.right).toBeLessThanOrEqual(parts.go.left + 0.5)
           expect(inside(parts.title, parts.row)).toBe(true)
         }
-        // At 100% text on a phone, all three share the usual row.
-        if (scale === 100 && width >= 320) {
+        if (title === 'one line') {
+          // All three share the usual row.
           expect(parts.title.shown).toBe(true)
           expect(parts.title.right - parts.title.left).toBeGreaterThan(100)
           expect(parts.label.right).toBeLessThanOrEqual(parts.go.left + 0.5)
+        } else {
+          // The label has the first line, over Read more.
+          expect(parts.label.bottom).toBeLessThanOrEqual(parts.go.top + 0.5)
         }
+        if (title === 'shortened') {
+          expect(parts.title).toMatchObject({ shown: true, cut: true })
+          expect(parts.title.right - parts.title.left).toBeGreaterThan(
+            TITLE_FLOOR
+          )
+          expect(parts.title.right).toBeLessThanOrEqual(parts.go.left + 0.5)
+        }
+        if (title === 'not drawn') expect(parts.title.shown).toBe(false)
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth)
         ).toBeLessThanOrEqual(width)

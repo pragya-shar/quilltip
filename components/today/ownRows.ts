@@ -42,7 +42,7 @@ export type Kept<T> = { account: string; row: T }
  * The tips row stays for the whole visit once it showed, also after Balance
  * showed the tips: taking it away would move the page the person is on. It
  * is gone at the next load of Today. Only for the person it was for. The
- * thanks row stays the same way after its press.
+ * thanks row stays the same way after it has shown.
  */
 export function keptForVisit<T>(
   live: T | null | undefined,
