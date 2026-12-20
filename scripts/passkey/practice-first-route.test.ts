@@ -1,0 +1,127 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getFunctionName } from 'convex/server'
+import { openGate, type CallerGate } from '../../convex/lib/passkey/callerGate'
+import { firstGrant } from '../../components/newcomer/live/passkeyHttp'
+
+const { action } = vi.hoisted(() => ({ action: vi.fn() }))
+vi.mock('convex/browser', () => ({
+  ConvexHttpClient: class {
+    token: string | null = null
+    setAuth(token: string) {
+      this.token = token
+    }
+    action(fn: never, args: unknown) {
+      return action(this.token, getFunctionName(fn), args)
+    }
+  },
+}))
+const { POST } = await import('../../app/api/practice/first/route')
+
+const secret = 'test first gift routing'
+const origin = 'https://app.example.test'
+const ip = '2001:db8:1:2::42'
+const fields = {
+  devicePublicKey: 'ab'.repeat(32),
+  extractable: false,
+  tip: { requestId: 'r', articleId: 'a', amountCents: 50 },
+}
+const post = (body: unknown = fields, override: Record<string, string> = {}) =>
+  POST(
+    new Request(origin + '/api/practice/first', {
+      method: 'POST',
+      headers: {
+        origin,
+        host: 'app.example.test',
+        'sec-fetch-site': 'same-origin',
+        authorization: 'Bearer own.session.token',
+        'x-vercel-forwarded-for': ip,
+        ...override,
+      },
+      body: JSON.stringify(body),
+    })
+  )
+
+beforeEach(() => {
+  vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://example.convex.cloud')
+  vi.stubEnv('VERCEL', '1')
+  vi.stubEnv('PASSKEY_GATE_SECRET', secret)
+  action.mockReset().mockResolvedValue({})
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+})
+describe('the first practice gift route', () => {
+  it('requires same origin, a bearer, and only the grant fields, never a caller proof from a browser', async () => {
+    expect((await post(fields, { origin: 'https://other.test' })).status).toBe(
+      403
+    )
+    expect(
+      (await post(fields, { 'sec-fetch-site': 'cross-site' })).status
+    ).toBe(403)
+    expect((await post(fields, { authorization: '' })).status).toBe(401)
+    expect((await post({ ...fields, gate: { caller: 'fake' } })).status).toBe(
+      400
+    )
+    expect((await post({ ...fields, caller: ip })).status).toBe(400)
+    expect(action).not.toHaveBeenCalled()
+  })
+  it('forwards this session and a signed purpose-specific caller only to Convex', async () => {
+    action.mockImplementationOnce(async (_token, _fn, args) => ({
+      ...args,
+      prepared: { prepareId: 'ok' },
+    }))
+    const result = await post()
+    const [token, path, args] = action.mock.calls[0]!
+    expect([token, path]).toEqual(['own.session.token', 'practice:grantFirst'])
+    expect(args).toEqual({ ...fields, gate: expect.any(Object) })
+    const gate = args.gate as CallerGate
+    expect(
+      await openGate(
+        { PASSKEY_GATE_SECRET: secret },
+        gate,
+        false,
+        Date.now(),
+        'practice-first'
+      )
+    ).toEqual({ ok: true, caller: gate.caller })
+    expect(JSON.stringify(args)).not.toContain(ip)
+    expect(await result.json()).toEqual({
+      status: 'success',
+      value: { prepared: { prepareId: 'ok' } },
+    })
+  })
+  it('never invents a caller when the trusted header is absent, leaving only replay on hosted', async () => {
+    await post(fields, {
+      'x-vercel-forwarded-for': '',
+      'x-forwarded-for': '192.0.2.20',
+    })
+    expect(action.mock.calls[0]![2]).toEqual(fields)
+  })
+  it('passes only the refusal code and the UTC reset, and treats a lost reply as uncertain', async () => {
+    const resetAt = Date.UTC(2026, 11, 21)
+    const refusal = { code: 'PRACTICE_CONNECTION_LIMIT', resetAt }
+    action.mockRejectedValueOnce({
+      data: { ...refusal, message: ip, caller: 'private' },
+    })
+    action.mockRejectedValueOnce(new Error(ip))
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      expect(url).toBe('/api/practice/first')
+      return post(JSON.parse(String(init.body)))
+    })
+    await expect(firstGrant(fields, 'own.session.token')).rejects.toMatchObject(
+      { data: refusal }
+    )
+    const lost = await firstGrant(fields, 'own.session.token').catch(
+      (e: Error) => e
+    )
+    expect(lost).toMatchObject({ status: 502 })
+    expect(lost).not.toHaveProperty('data')
+    expect(lost).not.toHaveProperty('functionFailed')
+    expect(String(lost)).not.toContain(ip)
+    expect(action.mock.calls.map((c) => c[2].devicePublicKey)).toEqual([
+      fields.devicePublicKey,
+      fields.devicePublicKey,
+    ])
+  })
+})

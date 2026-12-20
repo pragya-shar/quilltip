@@ -1565,6 +1565,21 @@ export const pruneLimits = internalMutation({
       }
       if (rows.length === PRUNE_PAGE) full = true
     }
+    // A practice connection is scoped to one UTC calendar day, not a
+    // rolling window. Drop both its counter and any unresolved links.
+    const day = new Date(Date.now()).toISOString().slice(0, 10)
+    const charges = await ctx.db
+      .query('practiceFirstCharges')
+      .withIndex('by_day', (q) => q.lt('day', day))
+      .take(PRUNE_PAGE)
+    const connections = await ctx.db
+      .query('practiceFirstConnections')
+      .withIndex('by_day_caller', (q) => q.lt('day', day))
+      .take(PRUNE_PAGE)
+    for (const old of [...charges, ...connections]) await ctx.db.delete(old._id)
+    removed += charges.length + connections.length
+    if (charges.length === PRUNE_PAGE || connections.length === PRUNE_PAGE)
+      full = true
     if (full) await ctx.scheduler.runAfter(0, internal.passkeys.pruneLimits, {})
     return removed
   },

@@ -1537,7 +1537,7 @@ describe('the signed-in account, on every load', () => {
           .catch(() => null)
         // The grant's requests, not the reads over HTTP beside them.
         return posted.mock.calls
-          .filter((call) => String(call[0]).endsWith('/api/action'))
+          .filter((call) => String(call[0]).endsWith('/api/practice/first'))
           .map(
             (call) =>
               ((call[1] as RequestInit).headers as Record<string, string>)

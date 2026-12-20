@@ -570,6 +570,7 @@ import { GRANT_FEE_CAP, practiceConfig } from '../../convex/practice'
 import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
 import { KEY_UNPROTECTED_MESSAGE } from '../../convex/lib/chain/keyProtection'
 import { loadOnce } from './loadOnce'
+import { gateFor } from '../../lib/passkey/routeGate'
 
 const modules = loadOnce(import.meta.glob('../../convex/**/*.ts'))
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -706,6 +707,50 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
+})
+
+it('checks the connection before signing and lets a lost reply replay even without a proof', async () => {
+  const secret = 'first gift action fixture'
+  const { as, t } = await setup({
+    PASSKEY_GATE_SECRET: secret,
+    CONVEX_CLOUD_URL: 'https://example.convex.cloud',
+    PRACTICE_DAILY_BUDGET_STROOPS: '2000000000',
+  })
+  const gate = (await gateFor(
+    new Request('https://example.test/api/practice/first', {
+      headers: { 'x-vercel-forwarded-for': '192.0.2.1' },
+    }),
+    'practice-first',
+    { VERCEL: '1', PASSKEY_GATE_SECRET: secret }
+  ))!
+  const day = new Date(gate.at).toISOString().slice(0, 10)
+  const counter = await t.run((ctx) =>
+    ctx.db.insert('practiceFirstConnections', {
+      caller: gate.caller,
+      day,
+      reservedStroops: '500000000',
+    })
+  )
+  const args = { devicePublicKey: DEVICE, extractable: false, gate }
+  expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+  await expect(as.action(api.practice.grantFirst, args)).rejects.toMatchObject({
+    data: {
+      code: 'PRACTICE_CONNECTION_LIMIT',
+      resetAt: Date.parse(day + 'T00:00:00Z') + 86400000,
+    },
+  })
+  expect(node.sent).toHaveLength(0)
+  expect(await grants(t)).toHaveLength(0)
+  expect(await given(t)).toEqual([])
+  await t.run((ctx) => ctx.db.delete(counter))
+  const saved = await as.action(api.practice.grantFirst, args)
+  expect((await first(as)).value).toMatchObject({ txHash: saved.txHash })
+  expect(node.sent).toEqual([saved.txHash])
+  expect(await grants(t)).toHaveLength(1)
+  expect(
+    (await t.run((ctx) => ctx.db.query('practiceFirstConnections').unique()))
+      ?.reservedStroops
+  ).toBe(saved.amount)
 })
 
 it('refuses an extractable or undeclared practice key before attempting a reservation', async () => {
