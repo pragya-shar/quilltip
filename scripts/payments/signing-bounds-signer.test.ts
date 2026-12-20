@@ -733,6 +733,7 @@ for (const { kind, keyId } of KINDS) {
         const press = entryOf()
         let saved: OutboxEntry = press
         let prepares = 0
+        const signatures: string[] = []
         const submissions: SubmitTipArgs[] = []
         const deps: Parameters<typeof signer.send>[2] = {
           prepareTip: async () => {
@@ -758,6 +759,7 @@ for (const { kind, keyId } of KINDS) {
             return true
           },
           saveSubmit: (_, submit) => {
+            signatures.push(submit.signature)
             saved = { ...saved, submit }
             return true
           },
@@ -776,8 +778,29 @@ for (const { kind, keyId } of KINDS) {
         expect(replay.kind).toBe(kind)
         expect(prepares).toBe(1)
         expect(submissions).toEqual([saved.submit, saved.submit])
+        expect(signatures).toEqual([saved.submit!.signature])
         expect(await held()).toEqual(before)
         expect(movedBy(server)).toBe(BOUND)
+
+        // After reconciliation a deliberate second press can build on
+        // the first receipt, using the same key and one more signature.
+        const second = await createSigner(READER).send(entryOf(), keyId, {
+          ...deps,
+          submitTip: async (args) => {
+            submissions.push(args)
+            return server.submit(args)
+          },
+        })
+        expect(second.kind).toBe('accepted')
+        expect(prepares).toBe(2)
+        expect(submissions).toHaveLength(3)
+        expect(signatures).toEqual([
+          submissions[0]!.signature,
+          submissions[2]!.signature,
+        ])
+        expect(new Set(signatures).size).toBe(2)
+        expect(server.accepted.size).toBe(2)
+        expect(movedBy(server)).toBe(BOUND * BigInt(2))
       }
     )
 
