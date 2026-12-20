@@ -20,6 +20,7 @@ import type {
   SubmitTipArgs,
   SubmittedTabTip,
 } from '@/lib/stellar/v2/tab'
+import { tipOutcome } from '@/system/money/tipOutcome'
 import type { TabTipHighlight } from './types'
 
 export type TabTipInput = {
@@ -40,7 +41,7 @@ export type TabTipOutcome =
       /** An earlier identical submit was accepted (a lost response). */
       alreadyAccepted: boolean
     }
-  /** Convex refused with a `TAB_*` (or other) code. Nothing was paid. */
+  /** Check the code with tipOutcome before treating it as a final refusal. */
   | { kind: 'refused'; code: string; message: string | null }
   /** `signTabTip` refused to sign. Nothing was paid. */
   | { kind: 'stopped'; reason: StopReason; message: string }
@@ -121,6 +122,39 @@ function isOutcome(value: unknown): value is TabTipOutcome {
   return typeof value === 'object' && value !== null && 'kind' in value
 }
 
+async function release(
+  close: ReleasePrepare | undefined,
+  requestId: string,
+  prepareId: string
+) {
+  if (!close) return true
+  try {
+    return await close({ requestId, prepareId })
+  } catch {
+    return false
+  }
+}
+
+/** A refused mutation rolls back its writes. Close the original prepare
+ * separately, even on a replay. A competing acceptance wins over a refusal. */
+export async function afterSubmitRefusal(
+  refusal: { code: string; message: string | null },
+  close: ReleasePrepare | undefined,
+  requestId: string,
+  prepareId: string
+): Promise<TabTipOutcome> {
+  const { code } = refusal
+  if (code === 'TAB_TIP_PENDING' || code === 'TAB_FIRST_TIP_HELD')
+    return { kind: 'unconfirmed' }
+  if (
+    code !== 'TAB_NOT_ACCEPTED' &&
+    tipOutcome(code) === 'refused' &&
+    !(await release(close, requestId, prepareId))
+  )
+    return { kind: 'unconfirmed' }
+  return { kind: 'refused', ...refusal }
+}
+
 export async function runTabTip(
   deps: TabTipDeps,
   input: TabTipInput
@@ -142,24 +176,15 @@ export async function runTabTip(
     )
     if (isOutcome(prepared)) return prepared
 
-    const release = async () => {
-      if (!deps.releasePrepare) return true
-      try {
-        return await deps.releasePrepare({
-          requestId,
-          prepareId: prepared.prepareId,
-        })
-      } catch {
-        return false
-      }
-    }
+    const close = () =>
+      release(deps.releasePrepare, requestId, prepared.prepareId)
     deps.onStep?.('signing')
     const signed = await deps.sign(prepared)
     if (signed.kind === 'retry_prepare') {
       // This can follow key.sign. Another tab may already be submitting.
       if (signed.reason === 'concurrent_update') return { kind: 'unconfirmed' }
       if (replacesRequestId) {
-        if (!(await release())) return { kind: 'unconfirmed' }
+        if (!(await close())) return { kind: 'unconfirmed' }
         return {
           kind: 'refused',
           code: 'TAB_RETRY_EXHAUSTED',
@@ -170,7 +195,7 @@ export async function runTabTip(
       continue
     }
     if (signed.kind === 'stop') {
-      if (!(await release())) return { kind: 'unconfirmed' }
+      if (!(await close())) return { kind: 'unconfirmed' }
       return { kind: 'stopped', reason: signed.reason, message: signed.message }
     }
 
@@ -203,10 +228,12 @@ export async function runTabTip(
         alreadyAccepted: accepted.alreadyAccepted,
       }
     }
-    if (!refusal || refusal.code === 'TAB_TIP_PENDING')
-      return { kind: 'unconfirmed' }
-    if (refusal.code === 'NOT_SENT' && !(await release()))
-      return { kind: 'unconfirmed' }
-    return { kind: 'refused', ...refusal }
+    if (!refusal) return { kind: 'unconfirmed' }
+    return afterSubmitRefusal(
+      refusal,
+      deps.releasePrepare,
+      requestId,
+      prepared.prepareId
+    )
   }
 }

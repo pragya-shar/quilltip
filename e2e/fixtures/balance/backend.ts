@@ -31,6 +31,7 @@ type Receipt = {
 }
 
 type Prepared = {
+  closed?: boolean
   prepareId: string
   requestId: string
   reader: User
@@ -441,6 +442,7 @@ export async function mutate(
     const existing = state.prepared.find((p) => p.requestId === requestId)
     if (existing && existing.reader !== user)
       refuse('INVALID_PREPARE', 'requestId belongs to another request.')
+    if (existing?.closed) refuse('TAB_PREPARE_EXPIRED', 'Prepare closed.')
     const amountCents = args.amountCents as number
     const base = existing?.base ?? toBase(amountCents).toString()
     const s = session(user)
@@ -481,6 +483,20 @@ export async function mutate(
       existing: !!existing,
     }
   }
+  if (name === 'tabs:releasePrepare') {
+    const row = state.prepared.find(
+      (p) => p.prepareId === args.prepareId && p.requestId === args.requestId
+    )
+    if (
+      !row ||
+      row.reader !== user ||
+      state.receipts.some((r) => r.prepareId === row.prepareId)
+    )
+      return false
+    row.closed = true
+    save()
+    return true
+  }
   if (name === 'tabs:submitTip') {
     state.calls.submit++
     save()
@@ -493,6 +509,7 @@ export async function mutate(
     const prepared = state.prepared.find((p) => p.prepareId === prepareId)
     if (!prepared || prepared.reader !== now)
       refuse('TAB_PREPARE_NOT_FOUND', 'Prepared tip not found.')
+    if (prepared.closed) refuse('TAB_PREPARE_EXPIRED', 'Prepare closed.')
     const signature = args.signature as string
     const existing = state.receipts.find((r) => r.prepareId === prepareId)
     if (existing && existing.signature !== signature)

@@ -818,6 +818,7 @@ describe('Convex tab refusals', () => {
       TAB_PRICE_UNAVAILABLE: 'refused:noPrice',
       TAB_FIRST_TIP_HELD: 'refused:earlierTip',
       TAB_TIP_PENDING: 'refused:earlierTip',
+      TAB_NOT_ACCEPTED: 'refused:notAccepted',
       TAB_WRITER_REQUIRED: 'refused:writerRequired',
       TAB_VOUCHER_INCOMPLETE: 'refused:voucherIncomplete',
       TAB_PAGE_REQUIRED: 'refused:pageRequired',

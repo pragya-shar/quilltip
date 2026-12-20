@@ -22,6 +22,7 @@ import type {
 import {
   RESEND_BACKOFF_MS,
   SUBMIT_RESENDS,
+  afterSubmitRefusal,
   convexErrorCode,
   runTabTip,
   type TabTipOutcome,
@@ -86,8 +87,14 @@ async function resubmit(
       }
     } catch (error) {
       const refusal = convexErrorCode(error)
-      if (refusal?.code === 'TAB_TIP_PENDING') return { kind: 'unconfirmed' }
-      if (refusal) return { kind: 'refused', ...refusal }
+      if (refusal?.code === NOT_SENT) return { kind: 'unconfirmed' }
+      if (refusal)
+        return afterSubmitRefusal(
+          refusal,
+          deps.releasePrepare,
+          entry.requestId,
+          entry.submit.prepareId
+        )
       if (attempt >= SUBMIT_RESENDS) return { kind: 'unconfirmed' }
       await sleep(RESEND_BACKOFF_MS[attempt] ?? 4_000)
     }

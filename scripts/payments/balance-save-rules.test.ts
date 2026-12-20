@@ -103,6 +103,50 @@ function deps(o: {
 const lost = () => Promise.reject(new Error('network'))
 
 describe('a resend is never saved again', () => {
+  it.each([false, true])(
+    'closes only the refused prepare before offering a new press (reload %s)',
+    async (reload) => {
+      const { d, calls } = deps({
+        submit: () => Promise.reject({ data: { code: 'TAB_OVER_BALANCE' } }),
+      })
+      const released: unknown[] = []
+      d.releasePrepare = async (args) => {
+        released.push(args)
+        return true
+      }
+      const submit = { prepareId: 'p-req-1', signature: 's' } as SignedSubmit
+      const out = await sendBalanceTip(entry(reload ? { submit } : {}), 0, d)
+      expect(out).toMatchObject({ kind: 'refused', code: 'TAB_OVER_BALANCE' })
+      expect(released).toEqual([{ requestId: 'req-1', prepareId: 'p-req-1' }])
+      expect(calls.submits).toHaveLength(1)
+      expect(calls.prepares).toHaveLength(reload ? 0 : 1)
+    }
+  )
+
+  it.each([
+    'TAB_TIP_PENDING',
+    'TAB_DUPLICATE_REFERENCE',
+    'UNAUTHENTICATED',
+    'TAB_NOT_ACCEPTED',
+  ])('does not release a prepare for %s', async (code) => {
+    const { d } = deps({ submit: () => Promise.reject({ data: { code } }) })
+    let releases = 0
+    d.releasePrepare = async () => {
+      releases++
+      return true
+    }
+    await sendBalanceTip(entry(), 0, d)
+    expect(releases).toBe(0)
+  })
+
+  it('keeps checking when another submit may have beaten the release', async () => {
+    const { d } = deps({
+      submit: () => Promise.reject({ data: { code: 'TAB_DAILY_LIMIT' } }),
+    })
+    d.releasePrepare = async () => false
+    expect(await sendBalanceTip(entry(), 0, d)).toEqual({ kind: 'unconfirmed' })
+  })
+
   it('saves the voucher once and resends it, even when a second save would fail', async () => {
     const { d, calls } = deps({
       submit: (n) => (n < 3 ? lost() : Promise.resolve(acceptedOf())),

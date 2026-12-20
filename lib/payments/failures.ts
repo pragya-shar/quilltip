@@ -321,6 +321,7 @@ const TAB_REFUSALS: Record<string, TabRefusal> = {
   // Only the second attempt was refused. The original can still land.
   TAB_FIRST_TIP_HELD: { kind: 'refused', copy: TAB_REFUSAL_COPY.earlierTip },
   TAB_TIP_PENDING: { kind: 'refused', copy: TAB_REFUSAL_COPY.earlierTip },
+  TAB_NOT_ACCEPTED: { kind: 'refused', copy: TAB_REFUSAL_COPY.notAccepted },
   TAB_WRITER_REQUIRED: {
     kind: 'refused',
     copy: TAB_REFUSAL_COPY.writerRequired,
