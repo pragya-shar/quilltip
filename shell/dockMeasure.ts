@@ -18,14 +18,29 @@ export const IN_FLOW_ABOVE = 0.5
  * leaves it. A phone on its side keeps the open bar under the chosen
  * line. Every such dock gets this share, however it came to be open (a
  * chosen line, its own button, a page that opened on a line). Past it the
- * bar sits open in the page's flow, as any dock does past
- * `IN_FLOW_ABOVE`. */
+ * bar is capped (`CAPPED_ROOM_SHARE`) or sits open in the page's flow, as
+ * any dock does past `IN_FLOW_ABOVE`. */
 export const IN_FLOW_ABOVE_ASKED = 2 / 3
 /** Between the two shares a dock that rests stays pinned only while this
  * much of the small viewport is left above it when open, in rem (the
  * text's rows grow with it): the header's room and two rows of the
  * article. A shorter view puts it in the flow, as at `IN_FLOW_ABOVE`. */
 export const ROOM_ABOVE_ASKED_REM = 8
+/** A dock that rests and is too tall open for either share (large text,
+ * page zoom on a phone upright) stays pinned all the same while its first
+ * rows fit under a cap: who wrote the line with Keep and Share, and the tip
+ * button. The cap leaves `ROOM_ABOVE_ASKED_REM` of the small viewport above
+ * the open bar, and never less than this share of it, for the article. The
+ * rest of the bar scrolls inside it (`data-capped`, `--qt-dock-cap`,
+ * read.css). Rows that do not fit under the cap put the bar in the flow, as
+ * before. */
+export const CAPPED_ROOM_SHARE = 0.5
+/** The cap for a dock that rests, in CSS px, from the small viewport and
+ * the root's font size. */
+export const restingCap = (small: number, rem: number) =>
+  Math.floor(
+    small - Math.max(ROOM_ABOVE_ASKED_REM * rem, small * CAPPED_ROOM_SHARE)
+  )
 /** Quiet, no field focused, before a smaller small viewport at the same
  * width counts: a browser made shorter for good (split screen) counts
  * then; a keyboard that resizes the content, on its way down after its
@@ -50,6 +65,15 @@ const ENDED =
  * or a button input, nor an element made not editable. */
 const FIELDS =
   'textarea, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="file"], [type="color"], [type="hidden"])'
+/** The row that ends a dock's first rows: the tip button's (TipBar). A
+ * capped dock keeps everything down to it in view when it opens. */
+const HEAD_END = ':scope > .qt-read__dock-row'
+/** What the bar says of a press or its end: a press under way, the
+ * control past idle, a first tip's end note, the first row's words for a
+ * press (a wait, or a passkey closed: `data-said`), a reason over the bar,
+ * a wallet tip under way or its choices after it ended. In a capped dock a
+ * new one is scrolled into the dock's view, never the page's. */
+const SAYS = `${IN_FLIGHT}, ${ENDED}, [data-said], .qt-read__off, .qt-tip__note, [data-wallet-tip-action]:not([data-wallet-tip-action="idle"], [data-quiet])`
 
 /**
  * The dock's lift (shell/Dock.tsx): how far the docked bar's top edge is
@@ -63,8 +87,10 @@ const FIELDS =
  * sits where it is in the page (after the article, after the writer's
  * list), so nothing covers the text. A dock that rests as one row is
  * measured open and may take `IN_FLOW_ABOVE_ASKED`, while
- * `ROOM_ABOVE_ASKED_REM` stays above it. A sticky box keeps its place in
- * the flow, so the switch moves no text and keeps the reading place.
+ * `ROOM_ABOVE_ASKED_REM` stays above it; taller, it stays pinned with its
+ * height capped while its first rows fit under the cap (`restingCap`), and
+ * the rest of it scrolls inside. A sticky box keeps its place in the flow,
+ * so the switch moves no text and keeps the reading place.
  *
  * The share is the dock's height as pinned over the small viewport
  * (`100svh`: the height with the browser's bars shown), both in CSS
@@ -145,15 +171,18 @@ export function measureDock(
     owed = false
     decided = true
     newView = false
-    const { open, rests } = pinnedHeight()
+    const { open, head, rests } = pinnedHeight()
     const share = open / small
-    inFlow(
-      rests
-        ? share > IN_FLOW_ABOVE_ASKED ||
-            (share > IN_FLOW_ABOVE &&
-              small - open < ROOM_ABOVE_ASKED_REM * rootFontSize())
-        : share > IN_FLOW_ABOVE
-    )
+    const rem = rootFontSize()
+    const tooTall = rests
+      ? share > IN_FLOW_ABOVE_ASKED ||
+        (share > IN_FLOW_ABOVE && small - open < ROOM_ABOVE_ASKED_REM * rem)
+      : share > IN_FLOW_ABOVE
+    // Too tall open, but its first rows fit under the cap: pinned, capped.
+    const cap = rests && tooTall ? restingCap(small, rem) : 0
+    const fits = cap > 0 && head <= cap
+    capped(fits ? cap : 0)
+    inFlow(tooTall && !fits)
   }
   const rootFontSize = () => parseFloat(getComputedStyle(root).fontSize) || 16
   // The dock's height as pinned. A sticky box is the size of a static one,
@@ -164,15 +193,83 @@ export function measureDock(
   // it open for the read): opening it never moves it out of reach, and a
   // bar too tall to pin when open does not rest (read.css). The same bar
   // gets the same share at rest and open.
+  // Read uncapped too, so a cap never feeds back into its own decision;
+  // the place the reader scrolled the capped bar to is kept. `head`: the
+  // height down to the end of the first rows (the whole bar where it has
+  // no such row in view).
   const pinnedHeight = () => {
     const flow = node.hasAttribute('data-in-flow')
     const rests = node.hasAttribute('data-rests')
+    const cap = node.getAttribute('data-capped')
+    const scrolled = node.scrollTop
     if (flow) inFlow(false)
+    if (cap !== null) node.removeAttribute('data-capped')
     if (rests) node.setAttribute('data-measure', '')
     const open = node.offsetHeight
+    const end = node.querySelector<HTMLElement>(HEAD_END)
+    const head =
+      end && end.offsetParent === node ? end.offsetTop + end.offsetHeight : open
     if (rests) node.removeAttribute('data-measure')
+    if (cap !== null) node.setAttribute('data-capped', cap)
     if (flow) inFlow(true)
-    return { open, rests }
+    if (scrolled) node.scrollTop = scrolled
+    return { open, head, rests }
+  }
+  // The cap, as `--qt-dock-cap` for read.css and `data-capped` (its value
+  // in px, for tests), or none.
+  const capped = (cap: number) => {
+    if (cap > 0) {
+      node.setAttribute('data-capped', String(cap))
+      node.style.setProperty('--qt-dock-cap', `${cap}px`)
+    } else {
+      node.removeAttribute('data-capped')
+      node.style.removeProperty('--qt-dock-cap')
+    }
+  }
+  // Focus in a capped dock scrolls the dock, not the page. WebKit also
+  // moves the page for a control in the dock's lower part (its box, less
+  // the pinned dock's negative scroll margin, shell/shell.css, has no
+  // height left): the page is put back before the frame is drawn, where
+  // the last scroll event saw it (WebKit has moved it before the focus
+  // event).
+  let still = 0
+  let pageAt = { x: window.scrollX, y: window.scrollY }
+  const pageMoved = () => {
+    pageAt = { x: window.scrollX, y: window.scrollY }
+  }
+  const focusIn = (event: FocusEvent) => {
+    if (!node.hasAttribute('data-capped')) return
+    if (!(event.target instanceof Node) || !node.contains(event.target)) return
+    const { x, y } = pageAt
+    cancelAnimationFrame(still)
+    still = requestAnimationFrame(() => {
+      if (window.scrollY !== y)
+        window.scrollTo({ left: x, top: y, behavior: 'instant' })
+    })
+  }
+  // A capped dock that opens shows its first rows; a new word from the bar
+  // (a press under way, its end, a wallet tip's state) is scrolled into the
+  // dock's view by the dock's own scroll, so the page never moves for it.
+  let said = new Set<Element>()
+  const reveal = (opened: boolean) => {
+    const now = new Set(node.querySelectorAll(SAYS))
+    const fresh = [...now].find(
+      (part) => !said.has(part) && part.getClientRects().length > 0
+    )
+    said = now
+    if (!node.hasAttribute('data-capped')) return
+    // The receipt stands over the whole capped bar, from its top.
+    if (opened || node.querySelector(':scope > .qt-receipt')) {
+      node.scrollTop = 0
+      return
+    }
+    if (!fresh) return
+    const box = node.getBoundingClientRect()
+    const part = fresh.getBoundingClientRect()
+    const top = box.top + (parseFloat(getComputedStyle(node).paddingTop) || 0)
+    if (part.top < top) node.scrollTop -= top - part.top
+    else if (part.bottom > box.bottom)
+      node.scrollTop += Math.min(part.bottom - box.bottom, part.top - top)
   }
   // Quiet for a while, no field focused: a smaller small viewport at this
   // width counts.
@@ -241,6 +338,7 @@ export function measureDock(
   }
   view()
   resized()
+  said = new Set(node.querySelectorAll(SAYS))
   root.setAttribute('data-docked', '')
   const observer = new ResizeObserver(boxes)
   observer.observe(ruler)
@@ -263,6 +361,14 @@ export function measureDock(
       return
     }
     holdEnded()
+    reveal(
+      records.some(
+        (record) =>
+          record.target === node &&
+          record.attributeName === 'data-open' &&
+          node.hasAttribute('data-open')
+      )
+    )
     report()
   })
   node.addEventListener('animationend', report)
@@ -270,19 +376,30 @@ export function measureDock(
     subtree: true,
     childList: true,
     attributes: true,
-    attributeFilter: ['data-taken', 'data-phase', 'class', 'data-rests'],
+    attributeFilter: [
+      'data-taken',
+      'data-phase',
+      'class',
+      'data-rests',
+      'data-open',
+      'data-wallet-tip-action',
+      'data-said',
+    ],
   })
   const unsubscribe = firstTipState.subscribe(holdEnded)
   document.addEventListener('focusout', focusLeft)
+  node.addEventListener('focusin', focusIn)
   // The visible area moves the lift only, never the placement.
   const visible = window.visualViewport
   window.addEventListener('scroll', report, { passive: true })
+  window.addEventListener('scroll', pageMoved, { passive: true })
   window.addEventListener('resize', report)
   visible?.addEventListener('resize', report)
   visible?.addEventListener('scroll', report)
   return () => {
     cancelAnimationFrame(frame)
     window.removeEventListener('scroll', report)
+    window.removeEventListener('scroll', pageMoved)
     window.removeEventListener('resize', report)
     visible?.removeEventListener('resize', report)
     visible?.removeEventListener('scroll', report)
@@ -292,9 +409,12 @@ export function measureDock(
     node.removeEventListener('animationend', report)
     unsubscribe()
     document.removeEventListener('focusout', focusLeft)
+    node.removeEventListener('focusin', focusIn)
+    cancelAnimationFrame(still)
     clearTimeout(left)
     clearTimeout(quiet)
     if (sticky) inFlow(false)
+    capped(0)
     root.removeAttribute('data-docked')
     root.style.removeProperty('--qt-dock-h')
   }

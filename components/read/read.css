@@ -899,6 +899,52 @@
     line-height: 1.3;
   }
 
+  /* A newcomer's bar too tall to pin open (page zoom, large text) whose
+   * first rows still fit under the cap (shell/dockMeasure.ts sets
+   * `data-capped` and `--qt-dock-cap`): pinned, at rest as one row, and
+   * open no taller than the cap, so the article keeps its room over it.
+   * The rest of the bar scrolls inside it. A shade at its lower edge says
+   * more is below; a cover at the end of its content slides over the shade
+   * as the end comes into view, so nothing moves by itself. Focus brings a
+   * control whole into the bar: its padding puts back the room the pinned
+   * dock's controls take off (shell/shell.css), and keeps a control clear
+   * of the home indicator. */
+  .qt-read__dock[data-capped] {
+    max-height: var(--qt-dock-cap);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block-start: var(--qt-dock-gap);
+    scroll-padding-block-end: calc(
+      var(--qt-nav-room, var(--qt-nav-h)) + 2 * var(--qt-safe-bottom) +
+        var(--qt-space-8) + 6px
+    );
+    background:
+      linear-gradient(transparent, var(--qt-paper) 60%) center bottom / 100%
+        2rem no-repeat local,
+      linear-gradient(transparent, var(--qt-line-strong)) center bottom / 100%
+        0.75rem no-repeat scroll,
+      var(--qt-paper);
+  }
+  /* There the first row's words for a press (a wait, a passkey closed)
+   * take the bar's width at the interface's size, with Keep and Share on
+   * the row under them: the words and the button stay in view together. */
+  .qt-read__dock[data-capped]
+    > .qt-read__top:has(> .qt-read__note > .qt-read__who[data-said]) {
+    flex-wrap: wrap;
+  }
+  .qt-read__dock[data-capped]
+    > .qt-read__top:has(> .qt-read__note > .qt-read__who[data-said])
+    > .qt-read__note {
+    flex-basis: 100%;
+  }
+  .qt-read__dock[data-capped] .qt-read__who[data-said] {
+    font-size: var(--qt-text-ui);
+  }
+  /* The receipt stands over the capped bar whole (dockReceipt.css). */
+  .qt-read__dock[data-capped]:has(> .qt-receipt) {
+    overflow: hidden;
+  }
+
   /* A short, wide screen (a phone on its side): the dock's lines on the
    * left and the control on the right, so it keeps to about a third of the
    * height. The testnet line and the control stay in view. From 40rem wide,

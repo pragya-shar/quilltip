@@ -476,9 +476,12 @@ test('signed out, the bar rests as one row until the reader reaches for it', asy
   expect(atRest).toBeLessThanOrEqual(page.viewportSize()!.height / 8)
   expect((await passkey(page)).asked).toBe(0)
 
-  // Its link opens the bar on the article's tip, with focus on it.
+  // Its link opens the bar on the article's tip, with focus on it. The
+  // whole bar is pinned: no cap at a phone's own size.
   await openBar(page)
   await expect(rest(page)).toBeHidden()
+  await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+  await expect(bar(page)).not.toHaveAttribute('data-capped')
   await expect(tip(page)).toBeFocused()
   await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
   expect((await asks(page)).prepared).toBe(0)
@@ -889,6 +892,8 @@ test('a line chosen while the article’s tip is under way: the bar says it was 
 for (const [name, width, height, size, flow] of [
   ['a phone on its side at 200% text', 740, 360, '200%', true],
   ['a phone at 200% page zoom', 195, 422, '100%', false],
+  // Page Zoom 200% on a phone upright: pinned with its height capped.
+  ['a phone upright at 200% page zoom', 201, 357, '100%', false],
 ] as const)
   test(`${name}: after a closed passkey the bar, its sentence and its button are in view`, async ({
     page,
@@ -907,6 +912,9 @@ for (const [name, width, height, size, flow] of [
         return inFlow === byRule
       })
       .toBe(true)
+    if (width === 201)
+      await expect(bar(page)).toHaveAttribute('data-capped', /^\d+$/)
+    else await expect(bar(page)).not.toHaveAttribute('data-capped')
     await tip(page).scrollIntoViewIfNeeded()
     await page.waitForTimeout(500)
     await tip(page).tap()
@@ -1080,8 +1088,10 @@ for (const [name, width, height, phrase, kept, style, wide] of [
     // Longer than the page takes to bring the line over the bar.
     await page.waitForTimeout(900)
     // Open: more of the view than at rest (half or more in a narrow one),
-    // still pinned at the foot of the view, with its button in view.
+    // still pinned at the foot of the view, with its button in view, and
+    // whole: no cap.
     await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+    await expect(bar(page)).not.toHaveAttribute('data-capped')
     const barTop = await top()
     expect(height - barTop).toBeGreaterThan(atRest + 24)
     // On its side the bar keeps under half of the view, inset and all. A
@@ -1144,6 +1154,181 @@ for (const [name, width, height, phrase, kept, style, wide] of [
       expect(line.top).toBeLessThanOrEqual(line.room + line.hid + 1)
     }
   })
+
+/** The controls a keyboard reaches in the bar, in order, as their names. */
+const controls = (page: Page) =>
+  bar(page).evaluate((el) =>
+    [
+      ...el.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      ),
+    ]
+      .filter((part) => part.getClientRects().length > 0)
+      .filter((part) => getComputedStyle(part).visibility === 'visible')
+      .map(
+        (part) => part.textContent!.trim() || part.getAttribute('aria-label')!
+      )
+  )
+
+/** Whether the focused element is whole inside the bar's own view and the
+ * page's, and where the page and the bar are scrolled. */
+const focusPlace = (page: Page) =>
+  page.evaluate(async () => {
+    // Once the frame after the focus is drawn.
+    await new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(done))
+    )
+    const focused = document.activeElement as HTMLElement
+    const dock = document.querySelector('.qt-read__dock')!
+    const view = dock.getBoundingClientRect()
+    const box = focused.getBoundingClientRect()
+    return {
+      name: focused.textContent!.trim() || focused.getAttribute('aria-label'),
+      inBar: dock.contains(focused),
+      whole:
+        box.top >= view.top - 0.5 &&
+        box.bottom <= view.bottom + 0.5 &&
+        box.top >= 0 &&
+        box.bottom <= innerHeight + 0.5,
+      page: Math.round(scrollY),
+    }
+  })
+
+// Safari's Page Zoom at 200% on a phone upright: a view 201 px wide, 357
+// high with its bars shown and 377 with them put away. The open bar is too
+// tall for either share there, so it would sit in the page's flow; its
+// first rows fit with the article's room over them, so it stays pinned and
+// opens no taller than that room allows, the rest of it scrolled inside.
+for (const [view, height] of [
+  ['with the bars shown', 357],
+  ['with the bars put away', 377],
+] as const)
+  for (const [font, wide] of FONTS)
+    test(`a phone at 200% page zoom, ${view}, in ${font}: the bar stays pinned, opens under the chosen line no taller than leaves the article its room, and scrolls inside`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width: 201, height })
+      await signedOut(page, info.testId, '', { resting: true })
+      if (wide) await setInAWideFont(page)
+      const rem = await page.evaluate(() =>
+        parseFloat(getComputedStyle(document.documentElement).fontSize)
+      )
+      const top = () =>
+        bar(page).evaluate((el) => el.getBoundingClientRect().top)
+      // At rest: pinned, one row.
+      await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+      await expect(bar(page)).toHaveAttribute('data-capped', /^\d+$/)
+      await expect(rest(page)).toBeInViewport({ ratio: 1 })
+      expect(height - (await top())).toBeLessThan(height / 3)
+
+      // A chosen sentence opens it pinned, its button whole in view, with
+      // 8rem of the view over it and the sentence's start under the header.
+      await tapLine(page, LINES.pesos)
+      await expect(who(page)).toHaveText(LINE)
+      await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+      await page.waitForTimeout(900)
+      await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+      const barTop = await top()
+      expect(
+        await bar(page).evaluate((el) =>
+          Math.round(el.getBoundingClientRect().bottom)
+        )
+      ).toBe(height)
+      expect(barTop).toBeGreaterThanOrEqual(8 * rem - 0.5)
+      // Never more than half of the view.
+      expect(height - barTop).toBeLessThanOrEqual(height / 2 + 0.5)
+      await expect(tip(page)).toBeInViewport({ ratio: 1 })
+      const button = (await tip(page).boundingBox())!
+      expect(button.y).toBeGreaterThanOrEqual(barTop - 0.5)
+      expect(button.y + button.height).toBeLessThanOrEqual(height + 0.5)
+      const line = await chosenLine(page)
+      expect(line.top).toBeGreaterThanOrEqual(line.room - 1)
+      expect(line.top).toBeLessThan(barTop)
+
+      // The rest of the bar is reached inside it: the page stays where it
+      // is, and "Use a wallet" comes into the bar's view.
+      const wallet = bar(page).getByRole('button', { name: 'Use a wallet' })
+      const scroller = await bar(page).evaluate((el) => ({
+        more: el.scrollHeight - el.clientHeight,
+        sideways: el.scrollWidth - el.clientWidth,
+      }))
+      expect(scroller.more).toBeGreaterThan(0)
+      expect(scroller.sideways).toBe(0)
+      const pageAt = await page.evaluate(() => Math.round(scrollY))
+      await page.mouse.move(100, height - 40)
+      await page.mouse.wheel(0, 600)
+      await expect
+        .poll(() =>
+          bar(page).evaluate((el) =>
+            Math.round(el.scrollHeight - el.clientHeight - el.scrollTop)
+          )
+        )
+        .toBeLessThanOrEqual(1)
+      expect(await page.evaluate(() => Math.round(scrollY))).toBe(pageAt)
+      await expect(wallet).toBeInViewport({ ratio: 1 })
+      await expect(who(page)).toHaveText(LINE)
+
+      // Every control is reached by Tab, and each is whole in the bar's
+      // view when focused, back up as well; the page does not move.
+      const names = await controls(page)
+      expect(names).toEqual([
+        'Keep this line',
+        'Share',
+        'Tip Tomás $1',
+        'Terms',
+        'I have an account',
+        'Use a wallet',
+      ])
+      await bar(page).evaluate((el) => {
+        el.scrollTop = 0
+      })
+      await bar(page).getByRole('button', { name: names[0] }).focus()
+      for (const [at, name] of names.entries()) {
+        if (at > 0) await page.keyboard.press('Tab')
+        expect(await focusPlace(page)).toEqual({
+          name,
+          inBar: true,
+          whole: true,
+          page: pageAt,
+        })
+      }
+      for (const name of names.toReversed().slice(1)) {
+        await page.keyboard.press('Shift+Tab')
+        expect(await focusPlace(page)).toEqual({
+          name,
+          inBar: true,
+          whole: true,
+          page: pageAt,
+        })
+      }
+    })
+
+// Page Zoom 200% on a phone on its side: a view 406 by 146, with its
+// insets. Even the bar's first rows leave the article no room there, so
+// the bar sits open in the page's flow, at rest and with a line chosen.
+test('a phone on its side at 200% page zoom: the bar is open in the flow, with no cap', async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 406, height: 146 })
+  await page.addInitScript((css) => {
+    addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style')
+      style.textContent = css
+      document.head.append(style)
+    })
+  }, SIDEWAYS_INSETS)
+  await signedOut(page, info.testId, '', { resting: true })
+  await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+  await expect(bar(page)).not.toHaveAttribute('data-capped')
+  await expect(rest(page)).toBeHidden()
+  await tapLine(page, LINES.pesos)
+  await expect(who(page)).toHaveText(LINE)
+  await page.waitForTimeout(900)
+  await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+  await expect(bar(page)).not.toHaveAttribute('data-capped')
+  const line = await chosenLine(page)
+  expect(line.top).toBeGreaterThanOrEqual(line.room - 1)
+})
 
 test('at 200% text on a narrow phone the resting row keeps its link inside the bar', async ({
   page,
