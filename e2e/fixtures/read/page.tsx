@@ -17,6 +17,7 @@ import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
 import { ARTICLE } from './article'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
+import { RouteBoundary, UnguardedRead } from './routeBoundary'
 import { firstTipWriter } from '../../../shell/firstTip'
 import './practiceKey'
 import './cold'
@@ -177,6 +178,22 @@ const marked =
       )
     : null
 
+const articleView = (
+  <ArticleView
+    article={{
+      ...toReadArticle(articleFixture, Date.UTC(2026, 10, 28)),
+      // As the server render reads it: `?tippable=no` is an article
+      // not registered for tips.
+      tippable: query.get('tippable') === 'no' ? false : true,
+    }}
+    bodyHtml={marked ?? window.__READ_BODY__}
+    readNext={readNext}
+    tipTerms={tipTerms}
+    shared={shared}
+    placeShared={marked ? {} : undefined}
+  />
+)
+
 const root = createRoot(document.getElementById('root')!)
 const page = (
   <BalanceSourceContext.Provider value={useFakeBalanceReading}>
@@ -190,19 +207,16 @@ const page = (
             </>
           }
         >
-          <ArticleView
-            article={{
-              ...toReadArticle(articleFixture, Date.UTC(2026, 10, 28)),
-              // As the server render reads it: `?tippable=no` is an article
-              // not registered for tips.
-              tippable: query.get('tippable') === 'no' ? false : true,
-            }}
-            bodyHtml={marked ?? window.__READ_BODY__}
-            readNext={readNext}
-            tipTerms={tipTerms}
-            shared={shared}
-            placeShared={marked ? {} : undefined}
-          />
+          {/* `?route=unguarded`: inside the stand-in for Next's boundary,
+              with a live read that has none of its own (routeBoundary). */}
+          {query.get('route') === 'unguarded' ? (
+            <RouteBoundary>
+              <UnguardedRead />
+              {articleView}
+            </RouteBoundary>
+          ) : (
+            articleView
+          )}
         </AppShell>
       </TippedLinesSourceContext.Provider>
     </PaymentsRuntimeContext.Provider>

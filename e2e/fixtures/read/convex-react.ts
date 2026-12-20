@@ -2,7 +2,7 @@
 // `?doc=` says (current by default, changed, tipped, gone, or throw: the read
 // fails); mutations are
 // recorded by the fixture server, so the spec can see what was saved.
-import { useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { ConvexError } from 'convex/values'
 import {
   getFunctionName,
@@ -13,10 +13,47 @@ import type { api } from '../../../convex/_generated/api'
 import { paymentsStore } from '../../../lib/payments/store'
 import { ARTICLE } from './article'
 import { receiptText } from './walletTipServer'
+import { PAUSED_BODY } from '../../../scripts/perf/paused-deployment-fixture'
 
 const params = new URLSearchParams(location.search)
 const run = params.get('run') ?? 'default'
 const live = params.get('doc') ?? 'current'
+
+// `backend=paused`: the backend is paused (#663). Every live read below that
+// knows the pause throws what a paused deployment sends a subscription,
+// until the spec calls `backend.resume()`; a read drawn after that answers.
+// As with the live client, a read drawn anew has no answer at first
+// (undefined) and answers or throws LATE_MS later. `backend.asks(name)`
+// counts those answers per function.
+const pausing = params.get('backend') === 'paused'
+const LATE_MS = 300
+const backend = { paused: pausing, asks: new Map<string, number>() }
+Object.assign(window, {
+  backend: {
+    resume: () => {
+      backend.paused = false
+    },
+    asks: (name: string) => backend.asks.get(name) ?? 0,
+  },
+})
+const refusedWhilePaused = (name: string) => {
+  if (backend.paused)
+    throw new Error(`[CONVEX Q(${name})] ${PAUSED_BODY.errorMessage}`)
+}
+/** With `backend=paused`: false until the read, drawn anew, has waited
+ * LATE_MS for its answer. Always true otherwise. */
+function useAnswered(name: string) {
+  const [answered, setAnswered] = useState(!pausing)
+  useEffect(() => {
+    if (answered) return
+    const timer = setTimeout(() => {
+      backend.asks.set(name, (backend.asks.get(name) ?? 0) + 1)
+      setAnswered(true)
+    }, LATE_MS)
+    return () => clearTimeout(timer)
+  }, [answered, name])
+  return answered
+}
 
 // `kept=1`: the reader kept the quote's last sentence. `kept=stale`: the
 // row's offsets fall on that sentence, but its text is from an older version.
@@ -241,12 +278,15 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
     () => (receipt ? JSON.parse(receipt) : null),
     [receipt]
   )
+  const answered = useAnswered(getFunctionName(ref))
   if (wallet) return answer
   if (args === 'skip') return undefined
   switch (getFunctionName(ref)) {
     // The live check reads the article's id and text version only.
     // `doc=throw`: the read fails, as a query the server cannot run does.
     case 'articles:getArticleVersion':
+      if (!answered) return undefined
+      refusedWhilePaused('articles:getArticleVersion')
       if (live === 'throw')
         throw new Error('[fixture] getArticleVersion: Server Error')
       return LIVE_ARTICLE
@@ -257,6 +297,12 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
         : null
     case 'users:getCurrentUser':
       return acct === 'slow' ? undefined : ME
+    // The writer page's own-page read (`route=unguarded`, page.tsx): no
+    // boundary of its own, so a pause reaches the app's error screen.
+    case 'writerPage:isOwn':
+      if (!answered) return undefined
+      refusedWhilePaused('writerPage:isOwn')
+      return false
     case 'highlightTips:getOwnArticlePassageStats': {
       if (!signedIn || acct !== 'writer' || live === 'gone') return null
       if (heat === 'loading') return undefined
