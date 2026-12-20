@@ -38,6 +38,9 @@ import { useDayLimit } from '@/components/read/dayLimit'
 import { tipStops } from '@/components/read/tipStops'
 import { setUpOf } from '@/components/read/setUpWords'
 import { heldWays } from '@/components/read/heldWays'
+import { heldShown, useHeldChoice } from '@/components/read/heldChoice'
+import type { RecentOutcome } from '@/components/read/pendingElsewhere'
+import { EARLIER_CHECKING } from '@/components/read/refusalWords'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -130,6 +133,13 @@ const button = () =>
 const press = () => act(() => button().click())
 const text = () =>
   (host.querySelector('[data-when="held"]') as HTMLElement).textContent
+/** What the control's status region says. */
+const status = () =>
+  host.querySelector('[data-when="held"] .qt-tip [role="status"]')!.textContent
+/** The bar's standing sentence, and what its own status region says. */
+const endRow = () =>
+  host.querySelector('[data-row="earlier-end"]')?.textContent ?? null
+const barSaid = () => host.querySelector('.qt-read__said')!.textContent
 
 beforeEach(() => {
   ;(
@@ -530,19 +540,19 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(failed.tip).not.toHaveBeenCalled()
   })
 
-  it('an earlier tip for the present choice with no outcome yet: the button reads as that tip being checked, takes no press, and the amounts stay', () => {
+  it('an earlier tip for the present choice with no outcome yet: the button reads as that tip being checked, is named by its words, takes no press, and the amounts stay', () => {
     const idle = controller({ target: lineTarget(LINE) })
     render({
       live: {
         ...live(idle),
-        earlierChecking: 'Checking your earlier tip for this.',
+        heldChoice: { face: 'checking', said: EARLIER_CHECKING },
       },
       passage: LINE,
     })
-    expect(button()!.textContent).toContain('Checking this tip')
-    expect(button()!.getAttribute('aria-label')).toBe(
-      'Checking your earlier tip for this.'
-    )
+    expect(button()!.textContent).toBe('Checking this tip $1')
+    // Its name is the words it shows, the amount with them.
+    expect(button()!.hasAttribute('aria-label')).toBe(false)
+    expect(status()).toBe('Checking your earlier tip for this.')
     expect(button()!.getAttribute('aria-busy')).toBe('true')
     expect(button()!.getAttribute('aria-disabled')).toBe('true')
     // Another amount is another tip: the amounts are still there to choose.
@@ -552,12 +562,6 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     act(() => vi.advanceTimersByTime(500))
     press()
     expect(idle.tip).not.toHaveBeenCalled()
-    // It ends: the usual button is back, and takes the press.
-    render({ live: { ...live(idle), earlierChecking: null }, passage: LINE })
-    expect(button()!.textContent).not.toContain('Checking')
-    act(() => vi.advanceTimersByTime(500))
-    press()
-    expect(idle.tip).toHaveBeenCalledTimes(1)
   })
 
   it("the bar's own tip on its way keeps its own words over an earlier one's", () => {
@@ -568,14 +572,26 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     render({
       live: {
         ...live(sending),
-        earlierChecking: 'Checking your earlier tip for this.',
+        heldChoice: { face: 'checking', said: EARLIER_CHECKING },
       },
       passage: LINE,
     })
     expect(button()!.textContent).toContain('Sending')
-    expect(button()!.getAttribute('aria-label')).not.toBe(
-      'Checking your earlier tip for this.'
-    )
+    expect(status()).not.toBe('Checking your earlier tip for this.')
+  })
+
+  it('a tip not accepted on a closed pair: did not go through, with nothing said about a charge, and Try again is a new tip', () => {
+    expect(refusal('TAB_NOT_ACCEPTED')).toEqual({
+      words: 'That tip did not go through.',
+    })
+    const failed = failedAfter('TAB_NOT_ACCEPTED')
+    render({ live: { ...live(failed), refusal: refusal('TAB_NOT_ACCEPTED') } })
+    expect(text()).toContain('That tip did not go through.')
+    expect(text()).not.toContain('charged')
+    expect(button()!.textContent).toContain('Try again $1')
+    act(() => vi.advanceTimersByTime(500))
+    press()
+    expect(failed.tip).toHaveBeenCalledTimes(1)
   })
 
   it('today’s limit: said once, one way on, and the same refusal is not met again', () => {
@@ -604,6 +620,214 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(text()).toContain('You have reached today’s tipping limit')
     press()
     expect(next.tip).not.toHaveBeenCalled()
+  })
+})
+
+describe('an earlier tip for the same choice ends', () => {
+  const OTHER_LINE = {
+    ...LINE,
+    text: 'Another line.',
+    startOffset: 30,
+    endOffset: 43,
+  } as ChosenLine
+  const earlier = (over: Partial<RecentOutcome> = {}): RecentOutcome => ({
+    requestId: 'earlier',
+    articleId: ARTICLE_ID,
+    amountCents: 100,
+    state: 'pending',
+    passage: { startOffset: 10, endOffset: 17, text: 'A line.' },
+    ...over,
+  })
+  type Facts = {
+    recent: readonly RecentOutcome[] | undefined
+    session: string | null
+    own: readonly string[]
+  }
+  /** The bar with the hold followed as LiveTip follows it. */
+  function Held({ bar, facts }: { bar: Props; facts: Facts }) {
+    const tip = bar.live!.tip
+    const line = bar.passage
+    const shown = heldShown(
+      useHeldChoice({
+        recent: facts.recent,
+        choice: {
+          articleId: ARTICLE_ID,
+          line: line
+            ? {
+                startOffset: line.startOffset,
+                endOffset: line.endOffset,
+                text: line.text,
+              }
+            : null,
+          amountCents: tip.amount?.cents ?? null,
+        },
+        idle: tip.state.phase === 'idle',
+        session: facts.session,
+        own: (id) => facts.own.includes(id),
+      }),
+      'Sent $1. You tipped Tomás.'
+    )
+    return createElement(TipBar, {
+      ...bar,
+      live: {
+        ...bar.live!,
+        heldChoice: shown.face ? { face: shown.face, said: shown.said } : null,
+        heldEnd: shown.end,
+      },
+    })
+  }
+  let facts: Facts
+  const show = (over: Partial<Facts> = {}, bar: Partial<Props> = {}) => {
+    facts = { ...facts, ...over }
+    props = { ...props, ...bar }
+    act(() => root.render(createElement(Held, { bar: props, facts })))
+  }
+  /** Held: a $1 tip on the line has no outcome yet. */
+  const held = (own: readonly string[] = []) => {
+    const idle = controller({ target: lineTarget(LINE) })
+    facts = { recent: [earlier()], session: 'u1|s', own }
+    show({}, { live: live(idle), passage: LINE })
+    expect(button().textContent).toBe('Checking this tip $1')
+    return idle
+  }
+
+  it.each(['accepted', 'settled'])(
+    '%s: the button reads Sent with the amount and takes no press, the bar says so once, and the usual button returns after 3 s with the sentence standing',
+    (state) => {
+      const idle = held()
+      button().focus()
+      show({ recent: [earlier({ state })] })
+      expect(button().textContent).toBe('Sent $1')
+      expect(button().hasAttribute('aria-label')).toBe(false)
+      expect(button().getAttribute('aria-disabled')).toBe('true')
+      expect(document.activeElement).toBe(button())
+      expect(endRow()).toBe('Your earlier tip was sent.')
+      expect(barSaid()).toBe('Your earlier tip was sent.')
+      // Said by the bar, not again by the control.
+      expect(status()).toBe('')
+      press()
+      expect(idle.tip).not.toHaveBeenCalled()
+      act(() => vi.advanceTimersByTime(2999))
+      expect(button().textContent).toBe('Sent $1')
+      act(() => vi.advanceTimersByTime(1))
+      expect(button().textContent).toBe('Tip this line $1')
+      expect(document.activeElement).toBe(button())
+      expect(endRow()).toBe('Your earlier tip was sent.')
+      press()
+      expect(idle.tip).toHaveBeenCalledTimes(1)
+      // The press starts a tip: the sentence goes.
+      show(
+        {},
+        {
+          live: live(
+            controller({
+              target: lineTarget(LINE),
+              state: { phase: 'sending', requestId: 'r2', amount: money(100) },
+            })
+          ),
+        }
+      )
+      expect(endRow()).toBeNull()
+      expect(barSaid()).toBe('')
+    }
+  )
+
+  it('failed: the usual button is back in the same render and takes the press, never Sent, and nothing is said about a charge', () => {
+    const idle = held()
+    show({ recent: [earlier({ state: 'failed' })] })
+    // No clock has moved.
+    expect(button().textContent).toBe('Tip this line $1')
+    expect(button().getAttribute('aria-disabled')).toBeNull()
+    expect(endRow()).toBe('Your earlier tip did not go through.')
+    expect(barSaid()).toBe('Your earlier tip did not go through.')
+    expect(host.textContent).not.toContain('charged')
+    press()
+    expect(idle.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('the sentence goes when the reader chooses another amount, and does not come back', () => {
+    held()
+    show({ recent: [earlier({ state: 'failed' })] })
+    expect(endRow()).not.toBeNull()
+    show(
+      {},
+      {
+        live: live(
+          controller({ target: lineTarget(LINE), amount: money(200) })
+        ),
+      }
+    )
+    expect(endRow()).toBeNull()
+    expect(barSaid()).toBe('')
+    show({}, { live: live(controller({ target: lineTarget(LINE) })) })
+    expect(endRow()).toBeNull()
+    expect(button().textContent).toBe('Tip this line $1')
+  })
+
+  it('the sentence goes when the reader chooses another line', () => {
+    held()
+    show({ recent: [earlier({ state: 'accepted' })] })
+    expect(endRow()).toBe('Your earlier tip was sent.')
+    show(
+      {},
+      {
+        live: live(controller({ target: lineTarget(OTHER_LINE) })),
+        passage: OTHER_LINE,
+      }
+    )
+    expect(endRow()).toBeNull()
+    expect(button().textContent).toBe('Tip this line $1')
+  })
+
+  it('another account: no outcome while held, and a sentence shown goes', () => {
+    held()
+    // The new reader's answer: their own tips, which never hold this id.
+    show({ session: 'u2|s', recent: [] })
+    expect(button().textContent).toBe('Tip this line $1')
+    expect(endRow()).toBeNull()
+    expect(host.textContent).not.toContain('Sent')
+    // An end shown for one reader goes with them.
+    show({ session: 'u1|s', recent: [earlier()] })
+    show({ recent: [earlier({ state: 'accepted' })] })
+    expect(endRow()).toBe('Your earlier tip was sent.')
+    show({ session: 'u2|s', recent: [] })
+    expect(endRow()).toBeNull()
+    expect(barSaid()).toBe('')
+  })
+
+  it('a read that fails while held: the hold is released as before, with no outcome, and a later answer invents none', () => {
+    held()
+    show({ recent: undefined })
+    expect(button().textContent).toBe('Tip this line $1')
+    expect(endRow()).toBeNull()
+    show({ recent: [earlier({ state: 'accepted' })] })
+    expect(button().textContent).toBe('Tip this line $1')
+    expect(endRow()).toBeNull()
+  })
+
+  it('a request gone from the answer with no end: no outcome', () => {
+    held()
+    show({ recent: [] })
+    expect(button().textContent).toBe('Tip this line $1')
+    expect(endRow()).toBeNull()
+    expect(barSaid()).toBe('')
+  })
+
+  it('a request this page sent itself still holds the choice, but is never called an earlier tip; failed, it adds no sentence; accepted, it reads Sent', () => {
+    held(['earlier'])
+    expect(status()).toBe('Checking your tip for this.')
+    expect(host.textContent).not.toContain('earlier')
+    show({ recent: [earlier({ state: 'failed' })] })
+    expect(button().textContent).toBe('Tip this line $1')
+    expect(endRow()).toBeNull()
+    expect(barSaid()).toBe('')
+    show({ recent: [earlier({ requestId: 'again', state: 'pending' })] })
+    show({ own: ['earlier', 'again'] })
+    expect(status()).toBe('Checking your tip for this.')
+    show({ recent: [earlier({ requestId: 'again', state: 'accepted' })] })
+    expect(button().textContent).toBe('Sent $1')
+    expect(endRow()).toBe('Sent $1. You tipped Tomás.')
+    expect(host.textContent).not.toContain('earlier')
   })
 })
 

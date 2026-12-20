@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react'
 import {
@@ -20,6 +21,7 @@ import {
   type UnavailableReason,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
+import { paymentsStore } from '@/lib/payments/store'
 import { labelAmount } from '@/system/money/tip'
 import { useProfile } from '@/hooks/profile/useProfile'
 import { dockAddMoney, type DockAddMoney } from '@/lib/pocket/addMoneyWay'
@@ -35,17 +37,19 @@ import {
   type KeyCause,
   type KeyHold,
 } from './protectedKey'
-import {
-  EARLIER_CHECKING,
-  refusalWords,
-  type ReadRefusal,
-} from './refusalWords'
+import { OWN_CHECKING, refusalWords, type ReadRefusal } from './refusalWords'
 import { LiveBoundary } from './LiveBoundary'
 import {
   paidLines,
   pendingForChoice,
   type RecentOutcome,
 } from './pendingElsewhere'
+import {
+  heldShown,
+  noteOwnIds,
+  useHeldChoice,
+  usedByThisPage,
+} from './heldChoice'
 import { RecentOutcomesRead } from './RecentOutcomesRead'
 import { tipOutcome, type TipOutcome } from './tipOutcome'
 import {
@@ -111,13 +115,21 @@ export type LiveTipValue = {
   /** The words for this reader's earlier tips still being checked. */
   earlier?: (count: number) => ReactNode
   /**
-   * What a screen reader hears while a tip for the present choice (the
-   * same line or article, the same amount) has no outcome yet: made on
-   * another device, or here before a reload. Null when there is none. The
-   * button then reads as that tip being checked and takes no press: the
-   * server would refuse it (`TAB_TIP_PENDING`). The amounts stay.
+   * A tip for the present choice (the same line or article, the same
+   * amount) made before: made on another device, here before a reload, or
+   * by a press of this page that stopped. While it has no outcome the
+   * button reads as that tip being checked (`said` is what the status says
+   * for it); for a moment after it was accepted, it reads Sent. Either way
+   * it takes no press: the server would refuse one (`TAB_TIP_PENDING`).
+   * The amounts stay. Null: the usual button.
    */
-  earlierChecking?: string | null
+  heldChoice?: { face: 'checking' | 'sent'; said: string | null } | null
+  /**
+   * How that tip ended, in a sentence that stands in the bar until the
+   * reader changes the amount or the line, or presses. Null when it has
+   * not ended here, or its end is not known.
+   */
+  heldEnd?: string | null
   /**
    * The lines this reader has paid for on this article (accepted or
    * settled tips), for the marks of a later visit. Undefined until the
@@ -152,6 +164,8 @@ export type LiveTipProps = {
   /** Each new reading, and null when this unmounts. */
   onLive: (live: LiveTipValue | null) => void
 }
+
+const NONE: readonly (readonly string[])[] = []
 
 const short = (amount: Money): Money => ({
   ...amount,
@@ -210,22 +224,53 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   const tip = useDayLimit(useTip(target, meta, `read:${targetKey(target)}`))
   const outcome =
     tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null
-  // The reader's tips on this article: an optional read. Not known (not answered,
-  // or failed) holds nothing back: the server refuses a repeat itself.
+  // The reader's tips on this article: an optional read. Not known (not
+  // answered, or failed) holds nothing back. The server refuses a repeat
+  // for the same choice too, also one pressed before this read answers, so
+  // a press does not wait for it: a refused press ends in the
+  // `TAB_TIP_PENDING` words.
   const [recent, setRecent] = useState<readonly RecentOutcome[]>()
   const recentUnread = useCallback(() => setRecent(undefined), [])
-  const ownRequest =
-    'requestId' in tip.state ? (tip.state.requestId ?? null) : null
-  const earlierChecking =
-    pendingForChoice(
+  const session = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().session,
+    () => null
+  )
+  const onWay = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().pending[article.id] ?? NONE,
+    () => NONE
+  )
+  // The ids this page used itself are never called an earlier tip.
+  noteOwnIds(
+    'requestId' in tip.state ? (tip.state.requestId ?? null) : null,
+    onWay
+  )
+  const choice = {
+    articleId: article.id,
+    line: target.kind === 'passage' ? target.passage : null,
+    amountCents: tip.amount?.cents ?? null,
+  }
+  const held = heldShown(
+    useHeldChoice({
       recent,
-      {
-        articleId: article.id,
-        line: target.kind === 'passage' ? target.passage : null,
-        amountCents: tip.amount?.cents ?? null,
-      },
-      ownRequest
-    ) !== null
+      choice,
+      idle: tip.state.phase === 'idle',
+      session,
+      own: usedByThisPage,
+    }),
+    tip.amount ? sentWords(short(tip.amount), article.writer.firstName) : null
+  )
+  const { face: heldFace, said: heldSaid, end: heldEnd } = held
+  const heldChoice = useMemo<LiveTipValue['heldChoice']>(
+    () => (heldFace ? { face: heldFace, said: heldSaid } : null),
+    [heldFace, heldSaid]
+  )
+  // A press refused for a request this page sent itself: not "earlier".
+  const refusedForOwn =
+    tip.state.phase === 'failed' &&
+    tip.state.code === 'TAB_TIP_PENDING' &&
+    pendingForChoice(recent, choice, usedByThisPage)?.own === true
   const tippedLines = useMemo(
     () => paidLines(recent, article.id),
     [recent, article.id]
@@ -291,12 +336,15 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       outcome,
       refusal:
         tip.state.phase === 'failed' && outcome === 'refused'
-          ? refusalWords(tip.state.code, {
-              amount: labelAmount(short(tip.state.amount)),
-              writer: article.writer.firstName,
-              canAdd: addMoney === 'add',
-              canSetUp: passkey === false,
-            })
+          ? {
+              ...refusalWords(tip.state.code, {
+                amount: labelAmount(short(tip.state.amount)),
+                writer: article.writer.firstName,
+                canAdd: addMoney === 'add',
+                canSetUp: passkey === false,
+              }),
+              ...(refusedForOwn ? { words: OWN_CHECKING } : null),
+            }
           : null,
       keyHold: shownHold,
       keyCause,
@@ -304,7 +352,8 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       words: WORDS,
       addMoney,
       earlier: earlierWords,
-      earlierChecking: earlierChecking ? EARLIER_CHECKING : null,
+      heldChoice,
+      heldEnd,
       tippedLines,
       sent: (amount, writer) => sentWords(short(amount), writer),
       ways: heldWays,
@@ -321,7 +370,9 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     kindLate,
     onLive,
     article.writer.firstName,
-    earlierChecking,
+    heldChoice,
+    heldEnd,
+    refusedForOwn,
     tippedLines,
   ])
   useEffect(() => () => onLive(null), [onLive])

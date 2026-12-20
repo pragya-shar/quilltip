@@ -21,21 +21,32 @@ const KEEP_READING = 'Keep reading'
 /** Said in the bar while an earlier tip for the same choice has no outcome
  * yet: after a press the server refused for it, and before any press. */
 export const EARLIER_CHECKING = 'Checking your earlier tip for this.'
+/** The same, while the request that holds the choice is one this page sent
+ * itself: it is not an earlier tip. */
+export const OWN_CHECKING = 'Checking your tip for this.'
+/** An earlier tip for the same choice was accepted or settled. */
+export const EARLIER_SENT = 'Your earlier tip was sent.'
+/** An earlier tip for the same choice was closed and not accepted. Nothing
+ * is said about a charge: the read gives no code that proves none. */
+export const EARLIER_FAILED = 'Your earlier tip did not go through.'
 const ANOTHER = 'Choose another amount'
+const NOT_THROUGH = 'That tip did not go through.'
 
 /**
  * Why a tip was refused, by its code, and the one thing that helps. Only
- * for a confirmed refusal (`tipOutcome` says 'refused'), so every reason
- * but one can end "You were not charged.". A reason that the same press
- * would meet again gives the button other words (`leave`); every other one
- * keeps Try again. A code with no row here says the tip did not go through.
+ * for a confirmed refusal (`tipOutcome` says 'refused'), so most reasons
+ * end "You were not charged.". A reason that the same press would meet
+ * again gives the button other words (`leave`); every other one keeps Try
+ * again. A code with no row here says the tip did not go through.
  *
- * The one: a first tip Quilltip holds (`HELD_CODES`). It can still be
- * accepted, so its words say only that it is on its way.
+ * Not those of an earlier tip with no outcome yet (`HELD_CODES`): it can
+ * still be accepted, so its words say only that it is on its way. Nor a
+ * tip that was not accepted on a closed pair (`CHARGE_NOT_SAID`).
  */
 export function refusalWords(code: string, facts: Facts): ReadRefusal {
   const { words, ...rest } = reasonFor(code, facts)
-  if (HELD_CODES.has(code)) return { words, ...rest }
+  if (HELD_CODES.has(code) || CHARGE_NOT_SAID.has(code))
+    return { words, ...rest }
   return { words: `${words} You were not charged.`, ...rest }
 }
 
@@ -47,6 +58,10 @@ const HELD_CODES = new Set([
   'HOLD_LIVE',
   'TAB_TIP_PENDING',
 ])
+
+/** Refused, and closed, but a closed receipt that was not paid can carry a
+ * part already settled: the words say nothing about a charge. */
+const CHARGE_NOT_SAID = new Set(['TAB_NOT_ACCEPTED'])
 
 function reasonFor(
   code: string,
@@ -141,12 +156,16 @@ function reasonFor(
     // the one being checked.
     case 'TAB_TIP_PENDING':
       return { words: EARLIER_CHECKING, leave: KEEP_READING }
+    // A replay of a tip whose pair was closed (not paid, rejected or
+    // reset): no new submission is made for it.
+    case 'TAB_NOT_ACCEPTED':
+      return { words: NOT_THROUGH }
     case 'TAB_RECONCILE_PENDING':
     case 'TAB_ACCEPTOR_UNAVAILABLE':
     case 'TAB_CHAIN_STATE_UNKNOWN':
     case 'TAB_NOT_READY':
       return { words: 'Tipping is busy right now.' }
     default:
-      return { words: 'That tip did not go through.' }
+      return { words: NOT_THROUGH }
   }
 }

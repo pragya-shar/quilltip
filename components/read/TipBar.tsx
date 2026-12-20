@@ -1194,10 +1194,10 @@ export function TipBar({
     held = (
       <TipControl
         refusal={live?.refusal}
-        // The same choice, sent before, has no outcome yet: the button
-        // reads as that tip being checked, since a press would only be
-        // refused for it. Another amount or another line is another tip.
-        earlier={live?.earlierChecking}
+        // The same choice, sent before, has no outcome yet, or was just
+        // accepted: the button reads as that tip, since a press would only
+        // be refused for it. Another amount or another line is another tip.
+        earlier={live?.heldChoice}
         onLeave={() => {
           tip.reset()
           ways?.followWay(live?.refusal?.way, need)
@@ -1257,7 +1257,7 @@ export function TipBar({
     tip.unavailable === null &&
     tip.blocked === null &&
     tip.amount !== null &&
-    !live?.earlierChecking &&
+    !live?.heldChoice &&
     state.phase === 'idle'
   useEffect(() => {
     if (!live || !tip.ready || !aligned) return
@@ -1464,14 +1464,17 @@ export function TipBar({
   const shut = !signedOut && (showDisabledTip || state.phase === 'found')
   const stopShown = stopped && shut
   const offSaid =
-    !signedOut &&
-    ways?.offSaid(
-      stopShown,
-      pauseMet,
-      paused && shut,
-      paused && showsMoney,
-      pauseWords
-    )
+    (!signedOut &&
+      ways?.offSaid(
+        stopShown,
+        pauseMet,
+        paused && shut,
+        paused && showsMoney,
+        pauseWords
+      )) ||
+    null
+  // How an earlier tip for the present choice ended, in the same row.
+  const endSaid = (!offSaid && !signedOut && live?.heldEnd) || null
   // The off row describes the tip button while it shows: the button keeps
   // its words and takes no press. A stop's sentence is said once when it
   // comes (the pause's words are said by the effects above).
@@ -1481,11 +1484,11 @@ export function TipBar({
       'button.qt-tip__button'
     )
     if (!button) return
-    if (offSaid) button.setAttribute('aria-describedby', offId)
+    if (offSaid || endSaid) button.setAttribute('aria-describedby', offId)
     else button.removeAttribute('aria-describedby')
   })
   // So is a press that made no passkey.
-  const once = stopShown ? offSaid : firstRow
+  const once = stopShown ? offSaid : firstRow || endSaid
   useEffect(() => {
     if (!once) return
     setSaid(once)
@@ -1594,12 +1597,17 @@ export function TipBar({
             priceRefused
           )
         : null}
-      {offSaid ? (
+      {offSaid || endSaid ? (
         // Why tipping is off here for now (a stop, or the price pause): its
         // own row above the first row, with a line chosen or not, so the
-        // dock changes height only when tipping goes off or comes back.
-        <p id={offId} className="qt-read__off" data-row="stopped">
-          {offSaid}
+        // dock changes height only when tipping goes off or comes back. An
+        // earlier tip's end stands in it too.
+        <p
+          id={offId}
+          className="qt-read__off"
+          data-row={offSaid ? 'stopped' : 'earlier-end'}
+        >
+          {offSaid || endSaid}
         </p>
       ) : null}
       {receipt ? (

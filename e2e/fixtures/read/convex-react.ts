@@ -69,10 +69,36 @@ export const KEPT_LINE = {
 
 // `recent=pending`: a $1 tip of this reader's to the article has no outcome
 // yet (made on another device, or before a reload). `recent=paid`: a
-// settled tip on the quote's last sentence.
+// settled tip on the quote's last sentence. `recent.end(state)` gives the
+// tips that state from now on ('accepted', 'settled', 'failed'), as the live
+// read answers anew when a row changes.
 const recent = params.get('recent')
 let recentTips: { userId: string; outcomes: unknown[]; more: boolean } | null =
   null
+let recentAnswers = 0
+const recentListeners = new Set<() => void>()
+const subscribeRecent = (listener: () => void) => {
+  recentListeners.add(listener)
+  return () => {
+    recentListeners.delete(listener)
+  }
+}
+Object.assign(window, {
+  recent: {
+    end: (state: string) => {
+      if (!recentTips) throw new Error('[fixture] no recent tips yet')
+      recentTips = {
+        ...recentTips,
+        outcomes: recentTips.outcomes.map((outcome) => ({
+          ...(outcome as object),
+          state,
+        })),
+      }
+      recentAnswers += 1
+      recentListeners.forEach((listener) => listener())
+    },
+  },
+})
 
 // Answers are stable objects, as the live client's are between updates.
 const LIVE_ARTICLE =
@@ -286,6 +312,12 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
     [receipt]
   )
   const answered = useAnswered(getFunctionName(ref))
+  // A change of the reader's recent tips draws the reads again.
+  useSyncExternalStore(
+    recent ? subscribeRecent : never,
+    () => recentAnswers,
+    () => 0
+  )
   if (wallet) return answer
   if (args === 'skip') return undefined
   switch (getFunctionName(ref)) {

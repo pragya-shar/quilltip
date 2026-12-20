@@ -67,6 +67,10 @@ const outcomes = {
   TAB_ACCOUNT_OTHER_USER: 'refused',
   TAB_INVALID_SIGNATURE: 'refused',
   TAB_RECEIPT_MISMATCH: 'refused',
+  // A replay of a tip whose pair was closed (not paid, rejected or reset):
+  // the tip failed and no new submission is made for it. Its words say
+  // nothing about a charge (refusalWords).
+  TAB_NOT_ACCEPTED: 'refused',
   STOPPED_wrong_tab: 'refused',
   STOPPED_wrong_reader: 'refused',
   STOPPED_malformed: 'refused',

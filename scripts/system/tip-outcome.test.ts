@@ -25,11 +25,15 @@ describe('the outcome of each failure code', () => {
     // And no TAB_ row the payment layer no longer has.
     // Codes the device makes itself, in the server's form.
     const madeOnDevice = ['TAB_RETRY_EXHAUSTED']
+    // A failure the server records for a tip, and answers a replay of it
+    // with, that the payment layer's table does not list.
+    const tipFailures = ['TAB_NOT_ACCEPTED']
     const stale = Object.keys(TIP_OUTCOMES).filter(
       (code) =>
         code.startsWith('TAB_') &&
         !TAB_REFUSAL_CODES.includes(code) &&
-        !madeOnDevice.includes(code)
+        !madeOnDevice.includes(code) &&
+        !tipFailures.includes(code)
     )
     expect(stale).toEqual([])
   })
@@ -71,6 +75,10 @@ describe('the outcome of each failure code', () => {
     [
       'EXPIRED_CONFIRMED',
       'the server answered: not accepted, and its window has ended',
+    ],
+    [
+      'TAB_NOT_ACCEPTED',
+      'its pair was closed and it was not accepted; nothing is sent again',
     ],
   ])('%s is refused: %s', (code) => {
     expect(tipOutcome(code)).toBe('refused')

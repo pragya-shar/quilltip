@@ -1,8 +1,11 @@
 /**
  * Whether a tip for the reader's present choice is already on its way with
- * no outcome yet: made on another device, or here before a reload. The
- * server refuses a second one for the same choice (`TAB_TIP_PENDING`); the
- * bar says so before a press, and takes none.
+ * no outcome yet: made on another device, here before a reload, or by a
+ * press of this page that stopped. The bar holds a new press for the same
+ * choice while one is pending or uncertain. The server refuses a repeat for
+ * the same choice too, also a press made before this read has answered, so
+ * the bar does not wait for the first answer before it takes a press: a
+ * refused press ends in the `TAB_TIP_PENDING` words.
  */
 
 /** A recent tip of the reader's, as `tabs.recentTipOutcomes` lists it. */
@@ -22,25 +25,31 @@ export type PresentChoice = {
   amountCents: number | null
 }
 
-/** No outcome yet: prepared and not answered, or held with its end unknown. */
+/** No outcome yet: prepared and not answered (pending), or with its end
+ * unknown (uncertain). The page holds a press for both. */
 const OPEN = new Set(['pending', 'uncertain'])
+
+/** The request that holds the present choice, and whether this page made it. */
+export type ChoiceHolder = { requestId: string; own: boolean }
 
 /**
  * The request the present choice would repeat: the same article, the same
  * line (or the article, for both), the same amount, and no outcome yet.
- * `own`: the bar's own request, whose phase the bar already shows. Another
- * amount, another line or an ended tip never matches.
+ * `own`: whether this page used the request id itself. Its request still
+ * holds the choice (the server would refuse a press), but it is never
+ * called an earlier tip; another one is preferred. Another amount, another
+ * line or an ended tip never matches.
  */
 export function pendingForChoice(
   outcomes: readonly RecentOutcome[] | null | undefined,
   { articleId, line, amountCents }: PresentChoice,
-  own: string | null
-): string | null {
+  own: (requestId: string) => boolean = () => false
+): ChoiceHolder | null {
   if (!outcomes || amountCents === null) return null
+  let ours: ChoiceHolder | null = null
   for (const outcome of outcomes) {
     if (
       !OPEN.has(outcome.state) ||
-      outcome.requestId === own ||
       outcome.articleId !== articleId ||
       outcome.amountCents !== amountCents
     )
@@ -53,14 +62,17 @@ export function pendingForChoice(
           theirs.startOffset === line.startOffset &&
           theirs.endOffset === line.endOffset &&
           theirs.text === line.text
-    )
-      return outcome.requestId
+    ) {
+      if (!own(outcome.requestId))
+        return { requestId: outcome.requestId, own: false }
+      ours ??= { requestId: outcome.requestId, own: true }
+    }
   }
-  return null
+  return ours
 }
 
 /** Ended with the money moved: the only tips a line is marked for. */
-const PAID = new Set(['accepted', 'settled'])
+export const PAID = new Set(['accepted', 'settled'])
 
 /**
  * The lines the reader has paid for on this article, for the marks of a
