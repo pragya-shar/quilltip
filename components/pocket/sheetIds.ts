@@ -4,6 +4,12 @@
  * `{ need }` (the tip it could not afford).
  */
 export const ADD_MONEY_SHEET = 'add-money'
+/** The writer's earnings withdrawal: Quilltip sends them, or, while that
+ * is off, the writer's own wallet withdraws them (`Tab.claim`). */
 export const WITHDRAW_SHEET = 'withdraw'
+/** The reader's own closing balance, once unlocked, to their wallet. */
+export const BALANCE_WITHDRAW_SHEET = 'balance-withdraw'
+/** Its props for the first step: start the withdrawal of an open balance. */
+export type BalanceWithdrawProps = { start?: boolean } | null | undefined
 export const RECEIPT_SHEET = 'pocket-receipt'
 export const EXACT_AMOUNT_SHEET = 'pocket-exact-amount'

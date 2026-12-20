@@ -21,6 +21,13 @@ import {
   type NoteStorage,
 } from '../../lib/pocket/claim'
 import {
+  SENT_WITHDRAWAL_KEY,
+  clearSentWithdrawal,
+  noteSentWithdrawal,
+  peekSentWithdrawal,
+  sentWithdrawal,
+} from '../../lib/pocket/balanceWithdraw'
+import {
   earningsStayHere,
   walletCollect,
   withdrawalLater,
@@ -182,6 +189,43 @@ describe('the note of a sent claim', () => {
       JSON.stringify({ address: WRITER, hash: 'other', maxTime: MAX_TIME })
     )
     expect(peekSentClaim(WRITER, NOW, storage)).toBeNull()
+  })
+
+  it('lives beside the balance withdrawal note: neither flow reads or clears the other', () => {
+    // One person, one address, both requests in flight in one tab, even
+    // under the same hash: each flow sees and ends only its own.
+    const storage = memory()
+    noteSentClaim({ address: WRITER, hash: 'same', maxTime: MAX_TIME }, storage)
+    for (const kind of ['withdraw', 'start'] as const)
+      expect(peekSentWithdrawal(WRITER, NOW, storage, kind)).toBeNull()
+    noteSentWithdrawal(
+      { address: WRITER, hash: 'same', maxTime: MAX_TIME, nothingSent: false },
+      storage
+    )
+    expect([...storage.map.keys()].sort()).toEqual(
+      [SENT_CLAIM_KEY, SENT_WITHDRAWAL_KEY].sort()
+    )
+    expect(peekSentClaim(WRITER, NOW, storage)?.kind).toBe('claim')
+    expect(sentWithdrawal(WRITER, NOW, storage)?.kind).toBe('withdraw')
+
+    clearSentWithdrawal('same', storage)
+    expect(storage.map.has(SENT_WITHDRAWAL_KEY)).toBe(false)
+    expect(sentClaim(WRITER, NOW, storage)?.hash).toBe('same')
+
+    noteSentWithdrawal(
+      {
+        kind: 'start',
+        address: WRITER,
+        hash: 'same',
+        maxTime: MAX_TIME,
+        nothingSent: true,
+      },
+      storage
+    )
+    clearSentClaim('same', storage)
+    expect(storage.map.has(SENT_CLAIM_KEY)).toBe(false)
+    expect(peekSentWithdrawal(WRITER, NOW, storage, 'start')?.hash).toBe('same')
+    clearSentWithdrawal('same', storage)
   })
 
   it('is read for its own address only', () => {

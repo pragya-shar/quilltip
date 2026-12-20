@@ -3,15 +3,27 @@
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
-import { Notice } from '@/system/components/Notice'
 import { AddIcon, ForwardIcon, PendingIcon } from '@/system/icons'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
-import { ADD_MONEY_SHEET, EXACT_AMOUNT_SHEET } from './sheetIds'
+import {
+  ADD_MONEY_SHEET,
+  BALANCE_WITHDRAW_SHEET,
+  EXACT_AMOUNT_SHEET,
+  type BalanceWithdrawProps,
+} from './sheetIds'
 import { usePocketSource } from '@/lib/pocket/source'
 import { AddMoneyLink } from './money/AddMoneyLink'
 import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
+import {
+  BALANCE_END_WITHDRAWAL_LABEL,
+  BALANCE_WITHDRAW_LABEL,
+  CLOSING_LABEL,
+  START_WITHDRAWAL_LABEL,
+  closingWords,
+  unlockedLeft,
+} from './copy'
 import type { BalanceView } from '@/lib/pocket/types'
 import { PRICE_PAUSE_BALANCE_WORDS } from '@/lib/payments/pricePause'
 import {
@@ -34,6 +46,24 @@ import {
  * its exact dollars, no token amount, no wallet and no quick tips, since a
  * reader who holds it approves nothing for it. In a balance that also holds
  * the reader's own money, one line says how much of the figure it is.
+ *
+ * A balance being withdrawn is what comes back to the reader, not what can
+ * be tipped: two lines say when it unlocks (a day, "soon", or unlocked,
+ * `closingWords`) and that adding money cancels the withdrawal, and quick
+ * tips are not offered. Once unlocked, a wallet account withdraws it to its
+ * wallet from here (the balance withdraw sheet); a passkey account is
+ * offered no wallet step and is told so. With nothing of the reader's own
+ * left (only practice money, or nothing at all) the control ends the
+ * withdrawal instead: it sends nothing (`unlockedLeft`). While closing,
+ * adding money is named only for a reader who can add it, and the
+ * practice money lines are not shown, so no two lines disagree: the line
+ * that says how much of the figure is practice money says it stays.
+ *
+ * An open balance with money of the reader's own can start its withdrawal
+ * from here: a quiet control under the others, never the primary, that
+ * opens the same sheet at its first step. Not for practice money alone or
+ * an empty balance (the contract refuses a start), nor for a passkey
+ * account (no wallet signs it), so no words promise it to them.
  *
  * `quiet`: a writer whose tip balance is empty, below their earnings. No
  * figure: one line about adding money, only one that is true for this
@@ -84,8 +114,30 @@ export function SpendableSection({
     status === 'ready' && balance.pending && balance.pending.cents > 0
       ? balance.pending
       : null
-  // Practice money and nothing of the reader's own.
-  const practiceOnly = status === 'ready' && balance.holds === 'practice'
+  // Being withdrawn: when it unlocks, in the Pocket's words (#671). Once
+  // unlocked, what is left to withdraw decides the words and the control:
+  // own money (Withdraw), or nothing of the reader's own (End, which sends
+  // nothing).
+  const left = balance.status === 'closing' ? unlockedLeft(balance) : 'own'
+  const closing =
+    balance.status === 'closing'
+      ? closingWords(balance.closing, {
+          left,
+          canAdd: way === 'add',
+          passkey: passkey === true,
+          grantsOn: balance.practice?.grantsOn === true,
+        })
+      : null
+  // Practice money and nothing of the reader's own. While the balance is
+  // being withdrawn the closing words alone say what it can do.
+  const practiceOnly =
+    status === 'ready' && balance.holds === 'practice' && !closing
+  // Starting a withdrawal: an open balance, a wallet account, and money of
+  // the reader's own (`unlockedLeft` reads what is the reader's own).
+  const canStart =
+    balance.status === 'ready' &&
+    passkey === false &&
+    unlockedLeft(balance) === 'own'
   const practiceIn =
     status === 'ready' &&
     balance.holds === 'both' &&
@@ -98,21 +150,26 @@ export function SpendableSection({
       <span className="qt-pocket__token-figure">
         {source.format.token(tokenFigure)}
       </span>
-      <span className="qt-money__label">Ready to tip</span>
+      <span className="qt-money__label">
+        {closing ? CLOSING_LABEL : 'Ready to tip'}
+      </span>
     </span>
   ) : (
     <MoneyFigure
       value={available}
       status={status}
       size={compact ? 'm' : 'xl'}
-      label="Ready to tip"
+      label={closing ? CLOSING_LABEL : 'Ready to tip'}
       unavailableText={
         noPrice ? 'Dollar value not known' : 'Not available right now'
       }
     />
   )
   return (
-    <section className="qt-pocket__spend" aria-label="Ready to tip">
+    <section
+      className="qt-pocket__spend"
+      aria-label={closing ? CLOSING_LABEL : 'Ready to tip'}
+    >
       {exactBehind ? (
         // A converted figure, or a passkey account's figure with no price,
         // is a button: it opens the exact token amount with an explanation.
@@ -136,8 +193,8 @@ export function SpendableSection({
       )}
       {practiceIn ? (
         <p className="qt-pocket__fine">
-          Includes {practiceIn.display} of practice money. It can only be
-          tipped.
+          Includes {practiceIn.display} of practice money.{' '}
+          {closing ? 'It stays in your balance.' : 'It can only be tipped.'}
         </p>
       ) : null}
       {converted ? (
@@ -161,10 +218,25 @@ export function SpendableSection({
           </span>
         </p>
       ) : null}
-      {balance.status === 'closing' ? (
-        <Notice tone="pending">
-          Your balance is being withdrawn. Tipping is paused until it finishes.
-        </Notice>
+      {closing ? (
+        // The column's full width, not a boxed notice: at 200% text on a
+        // 320 px screen a notice's padding and glyph leave a long day
+        // ("Wednesday,") no room, and it breaks.
+        <div className="qt-pocket__closing" data-closing={closing.form}>
+          <p className="qt-pocket__closing-title">{closing.title}</p>
+          <p className="qt-pocket__fine">{closing.body}</p>
+          {closing.form === 'unlocked' && passkey === false ? (
+            <Button
+              variant="primary"
+              {...warmSheet(BALANCE_WITHDRAW_SHEET)}
+              onClick={() => sheetStack.open(BALANCE_WITHDRAW_SHEET)}
+            >
+              {left === 'own'
+                ? BALANCE_WITHDRAW_LABEL
+                : BALANCE_END_WITHDRAWAL_LABEL}
+            </Button>
+          ) : null}
+        </div>
       ) : null}
       {practiceOnly ? (
         <div className="qt-pocket__practice">
@@ -201,11 +273,28 @@ export function SpendableSection({
           </p>
           <AddMoneyLink>Add testnet money</AddMoneyLink>
         </div>
-      ) : status === 'ready' && way === 'later' ? (
-        // A passkey account: no wallet line and no way to its page.
+      ) : status === 'ready' && way === 'later' && !closing ? (
+        // A passkey account: no wallet line and no way to its page. Not
+        // while closing: the closing words say what it can do then.
         <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
       ) : null}
-      {status === 'ready' && !practiceOnly ? <QuickTipsSection /> : null}
+      {canStart ? (
+        <Button
+          variant="quiet"
+          {...warmSheet(BALANCE_WITHDRAW_SHEET)}
+          onClick={() =>
+            sheetStack.open(BALANCE_WITHDRAW_SHEET, {
+              start: true,
+            } satisfies BalanceWithdrawProps)
+          }
+        >
+          {START_WITHDRAWAL_LABEL}
+        </Button>
+      ) : null}
+      {/* Quick tips are off while a balance is being withdrawn. */}
+      {status === 'ready' && !practiceOnly && !closing ? (
+        <QuickTipsSection />
+      ) : null}
     </section>
   )
 }

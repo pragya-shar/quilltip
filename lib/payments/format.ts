@@ -170,3 +170,50 @@ const EXPLORER_TX = 'https://stellar.expert/explorer/testnet/tx/'
 export function explorerTxUrl(hash: string): string {
   return `${EXPLORER_TX}${encodeURIComponent(hash)}`
 }
+
+/** A pending withdrawal's unlock, as the screens say it (#671). */
+export type WithdrawUnlock = {
+  /** The unlock ledger is reached by the latest ledger read. */
+  ready: boolean
+  /** The estimated moment of the unlock ledger; null with no ledger or no
+   * ledger read. */
+  unlocksAt: Date | null
+  /** `unlocksAt` as a day, for example "Monday 30 November". */
+  unlocksAround: string | null
+  /** The estimated moment has passed but the unlock ledger is not reached
+   * (ledgers ran slower, or the read is old): the copy says "soon", never
+   * a date in the past. */
+  overdue: boolean
+}
+
+/**
+ * The one rule for a pending withdrawal's unlock, from the Tab contract's
+ * unlock ledger and the latest ledger read: ready at that ledger itself;
+ * before it, a day estimated by `estimateLedgerTime`, overdue once that
+ * moment is past. No unlock ledger or no ledger read: no estimate, and
+ * nothing is ready or overdue.
+ */
+export function withdrawUnlock(input: {
+  unlockLedger: number | null
+  clock: { sequence: number; closedAt: number } | null
+  /** The time now, in ms. */
+  now: number
+  locale?: string
+}): WithdrawUnlock {
+  const { unlockLedger, clock } = input
+  if (unlockLedger === null || !clock)
+    return {
+      ready: false,
+      unlocksAt: null,
+      unlocksAround: null,
+      overdue: false,
+    }
+  const unlocksAt = estimateLedgerTime(unlockLedger, clock)
+  const ready = clock.sequence >= unlockLedger
+  return {
+    ready,
+    unlocksAt,
+    unlocksAround: formatDay(unlocksAt, input.locale),
+    overdue: !ready && unlocksAt.getTime() < input.now,
+  }
+}

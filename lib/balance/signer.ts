@@ -23,6 +23,12 @@ export type BalanceCall =
   | 'claim'
   | 'register_key'
   | 'revoke_key'
+  /** The reader's own withdrawal after the unlock (`Tab.withdraw`): a
+   * wallet signs it; nothing is deposited. */
+  | 'withdraw'
+  /** Its start from an open balance (`Tab.withdraw_start`): a wallet
+   * signs it; nothing moves. */
+  | 'withdraw_start'
 
 /** The ledger clock read when the call was prepared, for the consent's date. */
 export type LedgerClock = { sequence: number; closedAt: number }

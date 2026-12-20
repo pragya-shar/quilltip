@@ -37,11 +37,16 @@ import {
   type Scenario,
 } from './scenarios'
 import { AddMoneyServicesProvider } from '../../../components/pocket/money/services'
-import { emulatedServices } from '../add-money/emulated'
+import {
+  emulatedServices,
+  readingNow,
+  subscribe as subscribeChain,
+} from '../add-money/emulated'
 import { ArticleStandIn } from './ArticleStandIn'
 import { ElsewherePage } from './ElsewherePage'
 import { TodayStandIn } from './TodayStandIn'
 import { withdrawalFixture } from './withdrawal'
+import { chainView } from './closingSessions'
 import { holdReceipts } from './convex-react'
 
 // The balance inside the real application shell, on the money layer's own
@@ -78,6 +83,16 @@ import { holdReceipts } from './convex-react'
 //   ?tips       Today's row for the tips a writer has not seen, at /
 //   ?open=      a declared sheet to open on load (withdraw, add-money), as a
 //               later caller might, whatever the balance offers
+//   ?closing    with a closing scenario: the balance follows the emulated
+//               chain (../add-money/emulated, which starts closing too), so
+//               a withdrawal or a deposit that ends it shows without a
+//               reload
+//   ?start      the balance is the emulated chain's own, open or closing
+//               (./closingSessions `chainView`; `?balance=`, `?gift=` set
+//               it), so a withdrawal started in the sheet shows its day
+//               without a reload
+//   ?open-start with ?open=balance-withdraw: the sheet at its first step,
+//               the start of the withdrawal
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
 // fixture's server, so they survive a reload the way the server's do.
 
@@ -268,10 +283,24 @@ function useEarningsState(view: EarningsView): EarningsView {
 }
 
 const withdrawals = withdrawalFixture(params, views.earnings, tokenAmount)
+// Once the emulated chain ends the withdrawal: no balance, or an open one
+// (a deposit cancelled it).
+const followsChain = name.startsWith('closing') && params.has('closing')
+const afterClosing = {
+  none: scenario('none', NOW, 'reader').balance,
+  open: scenario('ready', NOW, 'reader').balance,
+}
+const startsOpen = params.has('start')
+function useFixtureBalance() {
+  const chain = useSyncExternalStore(subscribeChain, readingNow)
+  if (startsOpen) return chainView(chain, NOW) ?? afterClosing.none
+  if (!followsChain || chain.status === 'closing') return views.balance
+  return afterClosing[chain.status]
+}
 const source: PocketSource = {
   useWired: () => !params.has('unwired'),
   format: { money: exactCents, token: tokenAmount },
-  useBalance: () => views.balance,
+  useBalance: useFixtureBalance,
   useEarnings: () => useEarningsState(withdrawals.useEarnings()),
   useActivity: (side) => {
     const server = useSyncExternalStore(subscribeServer, readServer)
@@ -345,4 +374,12 @@ createRoot(document.getElementById('root')!).render(
 
 // `?open=`: a declared sheet opened directly, after the page has rendered.
 const openOnLoad = params.get('open')
-if (openOnLoad) window.setTimeout(() => sheetStack.open(openOnLoad), 300)
+if (openOnLoad)
+  window.setTimeout(
+    () =>
+      sheetStack.open(
+        openOnLoad,
+        params.has('open-start') ? { start: true } : undefined
+      ),
+    300
+  )
