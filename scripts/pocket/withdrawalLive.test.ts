@@ -47,6 +47,8 @@ vi.mock('convex/react', async () =>
 )
 vi.mock('@/lib/auth/accountMove', () => ({ storedAccount: stored }))
 vi.mock('../../components/pocket/pocket.css', () => ({}))
+vi.mock('../../components/pocket/money/addMoney.css', () => ({}))
+vi.mock('../../components/pocket/money/claim.css', () => ({}))
 vi.mock('@/hooks/payments/useActivity', () => ({ useActivity: vi.fn() }))
 vi.mock('@/hooks/payments/useBalance', () => ({ useBalance: vi.fn() }))
 vi.mock('@/hooks/payments/useEarnings', () => ({ useEarnings: liveEarnings }))

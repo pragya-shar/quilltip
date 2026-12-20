@@ -1,0 +1,32 @@
+/*
+ * The writer's wallet withdrawal, inside the Add money sheet's own styles
+ * (addMoney.css): what it needs beyond them. Tokens only.
+ */
+@layer base, components, surfaces;
+
+@layer surfaces {
+  /* A figure never breaks inside itself: on a narrow phone or in large
+   * text, the value takes its own line under its label, whole. */
+  .qt-claim .qt-add__fact {
+    flex-wrap: wrap;
+    column-gap: var(--qt-space-4);
+    row-gap: var(--qt-space-1);
+  }
+  .qt-claim .qt-add__fact dd {
+    flex: 1 1 auto;
+    overflow-wrap: normal;
+  }
+  /* The press keeps its word whole in large text on a narrow phone. */
+  .qt-claim .qt-add__actions > .qt-button {
+    padding-inline: var(--qt-space-2);
+  }
+  /* Withdrawn and its figure stay whole: in large text the mark takes a
+   * row of its own. */
+  .qt-claim .qt-add__done {
+    flex-wrap: wrap;
+    row-gap: var(--qt-space-1);
+  }
+  .qt-claim .qt-add__address {
+    white-space: nowrap;
+  }
+}
