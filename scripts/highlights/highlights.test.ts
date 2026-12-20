@@ -233,6 +233,48 @@ test('private highlights and unpublished articles cannot be accessed by another 
   ).rejects.toThrow('Article not found')
 })
 
+test('the writer cannot highlight their own unpublished article; highlights kept before stay', async () => {
+  const { t, ids, other: writer, selection } = await setup()
+  const kept = await writer.mutation(api.highlights.createHighlight, selection)
+  await t.run((ctx) => ctx.db.patch(ids.article, { published: false }))
+  const before = await t.run(async (ctx) => ({
+    rows: await ctx.db.query('highlights').collect(),
+    article: await ctx.db.get(ids.article),
+    writer: await ctx.db.get(ids.other),
+  }))
+  for (const attempt of [
+    { ...selection, text: 'The words', endOffset: 9 },
+    { ...selection, text: 'The words', endOffset: 9, isPublic: false },
+    { ...selection, text: 'The words', endOffset: 9, isPublic: true },
+    selection,
+  ])
+    await expect(
+      writer.mutation(api.highlights.createHighlight, attempt)
+    ).rejects.toThrow('Article not found')
+  const after = await t.run(async (ctx) => ({
+    rows: await ctx.db.query('highlights').collect(),
+    article: await ctx.db.get(ids.article),
+    writer: await ctx.db.get(ids.other),
+  }))
+  expect(after).toEqual(before)
+  expect(after.rows.map((row) => row._id)).toEqual([kept])
+  // The writer still reads the highlight kept while the article was public.
+  expect(
+    (
+      await writer.query(api.highlights.getArticleHighlights, {
+        articleId: ids.article,
+      })
+    ).map((row) => row._id)
+  ).toEqual([kept])
+  // Published again, the writer highlights as before.
+  await t.run((ctx) => ctx.db.patch(ids.article, { published: true }))
+  await writer.mutation(api.highlights.createHighlight, {
+    ...selection,
+    text: 'The words',
+    endOffset: 9,
+  })
+})
+
 test('long passages sharing the legacy tip-hash prefix keep independent saves and appreciations', async () => {
   const { owner, other, selection } = await setup()
   const a = {

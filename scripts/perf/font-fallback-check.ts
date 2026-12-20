@@ -98,8 +98,14 @@ const MOVEMENT_EXEMPT: { route: string; width: number; reason: string }[] = [
   },
 ]
 
+/**
+ * A phone, a tablet and a desktop. A heading can change its lines at the
+ * swap at one width only: 768 px is the phone layout at a wider measure
+ * (the rail starts at 64rem, shell/shell.css), so it is measured too (#657).
+ */
 const VIEWPORTS = [
   { width: 375, height: 812 },
+  { width: 768, height: 1024 },
   { width: 1440, height: 900 },
 ] as const
 
