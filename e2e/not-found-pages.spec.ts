@@ -157,3 +157,122 @@ test('an unknown writer served the prerendered site 404, as the host serves it: 
   expect(destination).toHaveLength(1)
   expect(destination[0]).toBe(await page.title())
 })
+
+/**
+ * The other paths to a missing writer (#685), on the app's own server: an
+ * in-app navigation, a request the route check could not verify, and a
+ * writer gone inside the route check's 60 s "found" window. The last two
+ * set the fixture backend's route answer for one handle only
+ * (`POST /__route`, scripts/perf/fixture-backend.ts), so tests that run at
+ * the same time are not affected.
+ */
+async function routeAnswer(username: string, answer: 'found' | 'fail' | 'off') {
+  const backend = process.env.NEXT_PUBLIC_CONVEX_URL
+  if (!backend) throw new Error('NEXT_PUBLIC_CONVEX_URL names no backend.')
+  const query = new URLSearchParams({ username, answer })
+  const response = await fetch(`${backend}/__route?${query}`, {
+    method: 'POST',
+  })
+  expect(response.status).toBe(204)
+}
+
+/** The route checks asked for one handle so far (the proxy's and the page's). */
+async function routeReads(username: string): Promise<number> {
+  const backend = process.env.NEXT_PUBLIC_CONVEX_URL
+  const query = new URLSearchParams({ username })
+  const response = await fetch(`${backend}/__route?${query}`)
+  return ((await response.json()) as { reads: number }).reads
+}
+
+test('an in-app navigation to an unknown writer ends on the writer not-found screen and title', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.waitForFunction(() =>
+    Boolean((window as { next?: { router?: unknown } }).next?.router)
+  )
+  // Whether the app answers in place or with a full document load, the
+  // reader ends on the same screen.
+  const documents: string[] = []
+  page.on('request', (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame())
+      documents.push(new URL(request.url()).pathname)
+  })
+  await page.evaluate(
+    (path) =>
+      (
+        window as unknown as { next: { router: { push(p: string): void } } }
+      ).next.router.push(path),
+    '/qzz-not-a-writer-0000'
+  )
+  await expect(page).toHaveURL(
+    (url) => url.pathname === '/qzz-not-a-writer-0000'
+  )
+  const main = page.getByRole('main')
+  await expect(
+    main.getByRole('heading', { level: 1, name: 'This page is not here' })
+  ).toBeVisible()
+  await expect(page).toHaveTitle('Writer not found · Quilltip')
+  expect(await headings(page)).toEqual(['This page is not here'])
+  await expect(main.getByRole('link')).toHaveText(['Go to reading'])
+  console.log(
+    `in-app navigation to an unknown writer, document loads: ${JSON.stringify(documents)}`
+  )
+})
+
+test('a writer address the route check could not verify: 200 with the readable fallback, never a 404', async ({
+  page,
+  browserName,
+}) => {
+  const handle = `qzz-unverified-writer-${browserName}`
+  await routeAnswer(handle, 'fail')
+  try {
+    const response = await page.goto(`/${handle}`)
+    expect(response?.status()).toBe(200)
+    await expect(
+      page.getByRole('heading', {
+        level: 1,
+        name: /could not be loaded right now/,
+      })
+    ).toBeVisible()
+    await expect(
+      page.getByRole('heading', { name: 'This page is not here' })
+    ).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'Try again' })).toBeVisible()
+    console.log(
+      `unverified writer address: title ${JSON.stringify(await page.title())}`
+    )
+  } finally {
+    await routeAnswer(handle, 'off')
+  }
+})
+
+test('a writer gone inside the route check’s found window: 404, the writer not-found screen and title', async ({
+  page,
+  browserName,
+}) => {
+  const handle = `qzz-gone-writer-${browserName}`
+  // The route check finds the writer, so the proxy keeps "found" for 60 s.
+  // The page's own read finds no writer: 404.
+  await routeAnswer(handle, 'found')
+  try {
+    const first = await page.goto(`/${handle}`)
+    expect(first?.status()).toBe(404)
+    // Inside the window the proxy does not ask again: the only route check
+    // of the second load is the page's own moved-handle lookup, after its
+    // read found no writer. A proxy that asked again would add its own.
+    const before = await routeReads(handle)
+    const response = await page.goto(`/${handle}`)
+    expect(response?.status()).toBe(404)
+    expect(await routeReads(handle)).toBe(before + 1)
+  } finally {
+    await routeAnswer(handle, 'off')
+  }
+  const main = page.getByRole('main')
+  await expect(
+    main.getByRole('heading', { level: 1, name: 'This page is not here' })
+  ).toBeVisible()
+  await expect(page).toHaveTitle('Writer not found · Quilltip')
+  expect(await headings(page)).toEqual(['This page is not here'])
+  expect(await noindex(page)).toContain('noindex')
+})

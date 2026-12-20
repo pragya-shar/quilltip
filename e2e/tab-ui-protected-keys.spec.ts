@@ -7,6 +7,12 @@ import { expectFixtureReady } from './fixtures/tab-ui/ready'
 import { SCENARIOS } from './fixtures/tab-ui/scenarios'
 import { contrastScan, surfaceColours } from './helpers/lightSurface'
 import { installVarialEmulator } from './helpers/varialEmulator'
+import { forwardKeygenLines } from './fixtures/keygen-console'
+
+// Counts the fixtures' retried Ed25519 support checks (#658).
+test.beforeEach(({ context }, testInfo) =>
+  forwardKeygenLines(context, testInfo)
+)
 
 /**
  * Quick-tip keys are protected only (#764): the tab screens of a browser that
