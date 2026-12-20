@@ -13,6 +13,10 @@ import {
   PRICE_PAUSE_WORDS,
 } from '../lib/payments/pricePause'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
+import {
+  UNAVAILABLE_DETAIL,
+  unavailableHeading,
+} from '../lib/outage/unavailableCopy'
 
 // The article view on the application shell, on a fake payments runtime
 // (e2e/fixtures/read). Real input only: touch taps on touch contexts, keys
@@ -4371,6 +4375,68 @@ test('a failed kept-lines read keeps the article and tipping', async ({
   await expect(page.locator('#read-body')).toContainText(LINES.opening)
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
   await expect(page.locator('mark.qt-mark[data-state="kept"]')).toHaveCount(0)
+})
+
+// A paused backend (#663): a live read it refuses is asked again on its own,
+// so the page comes back after the resume with no reload.
+
+/** Marks this document, so a reload would show as a new one. */
+const markDocument = (page: Page) =>
+  page.evaluate(() => {
+    ;(window as unknown as { __samePage?: boolean }).__samePage = true
+  })
+const sameDocument = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { __samePage?: boolean }).__samePage === true
+  )
+const resumeBackend = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { backend: { resume: () => void } }).backend.resume()
+  )
+
+test('a paused backend closes tipping, and tipping opens again after the resume with no reload', async ({
+  page,
+}) => {
+  await open(page, '&backend=paused')
+  await markDocument(page)
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock).toContainText('Tipping is not available now.')
+  await expect(dock.getByRole('button', { name: /^Tip/ })).toHaveCount(0)
+  await expect(page.locator('#read-body')).toContainText(LINES.opening)
+  await resumeBackend(page)
+  // The read is asked again after its first rest (5 s).
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1', {
+    timeout: 10_000,
+  })
+  await expect(dock).not.toContainText('Tipping is not available now.')
+  expect(await sameDocument(page)).toBe(true)
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('a paused backend on the app error screen: the outage words, then the page again after the resume with no reload', async ({
+  page,
+}) => {
+  await page.route(VIDEO_HOST, (route) => route.abort())
+  await page.goto(`${ARTICLE_PATH}?run=${run}&backend=paused&route=unguarded`)
+  const notice = page.locator('.qt-notice')
+  const heading = unavailableHeading({ noun: 'This page' })
+  await expect(notice).toContainText(heading)
+  await expect(notice).toContainText(UNAVAILABLE_DETAIL)
+  await expect(page.getByText('This page did not load')).toHaveCount(0)
+  const title = page.getByRole('heading', { level: 1, name: TITLE })
+  await expect(title).toHaveCount(0)
+  await markDocument(page)
+  // Still paused when the screen asks again on its own (after 5 s): the
+  // words stay.
+  await page.waitForTimeout(5_500)
+  await expect(notice).toContainText(heading)
+  await expect(title).toHaveCount(0)
+  await resumeBackend(page)
+  await expect(title).toBeVisible({ timeout: 10_000 })
+  await expect(page.locator('#read-body')).toContainText(LINES.opening)
+  await expect(page.getByText(heading)).toHaveCount(0)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  expect(await sameDocument(page)).toBe(true)
 })
 
 /** Opens the page as the server sends it, with its script held back until

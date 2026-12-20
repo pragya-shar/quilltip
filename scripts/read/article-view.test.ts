@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { articleViewStatus } from '@/hooks/read/useArticleView'
+import { articleViewStatus, statusAfter } from '@/hooks/read/useArticleView'
 
 const server = { _id: 'a1', updatedAt: 100, contentVersion: 3 }
 
@@ -23,5 +23,22 @@ describe('the server copy against the live article', () => {
   it('is gone when unpublished, deleted or replaced', () => {
     expect(articleViewStatus(server, null)).toBe('gone')
     expect(articleViewStatus(server, { ...server, _id: 'a2' })).toBe('gone')
+  })
+})
+
+describe('the status after a read reports', () => {
+  it('stays unknown while a read asked again has no answer yet', () => {
+    expect(statusAfter('unknown', 'server')).toBe('unknown')
+  })
+  it('takes the answer once the read answers again', () => {
+    expect(statusAfter('unknown', 'current')).toBe('current')
+    expect(statusAfter('unknown', 'changed')).toBe('changed')
+    expect(statusAfter('unknown', 'gone')).toBe('gone')
+  })
+  it('takes every report otherwise', () => {
+    expect(statusAfter('server', 'server')).toBe('server')
+    expect(statusAfter('server', 'current')).toBe('current')
+    expect(statusAfter('current', 'unknown')).toBe('unknown')
+    expect(statusAfter('current', 'server')).toBe('server')
   })
 })

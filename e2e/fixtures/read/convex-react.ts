@@ -13,10 +13,27 @@ import type { api } from '../../../convex/_generated/api'
 import { paymentsStore } from '../../../lib/payments/store'
 import { ARTICLE } from './article'
 import { receiptText } from './walletTipServer'
+import { PAUSED_BODY } from '../../../scripts/perf/paused-deployment-fixture'
 
 const params = new URLSearchParams(location.search)
 const run = params.get('run') ?? 'default'
 const live = params.get('doc') ?? 'current'
+
+// `backend=paused`: the backend is paused (#663). Every live read below that
+// knows the pause throws what a paused deployment sends a subscription,
+// until the spec calls `backend.resume()`; a read drawn after that answers.
+const backend = { paused: params.get('backend') === 'paused' }
+Object.assign(window, {
+  backend: {
+    resume: () => {
+      backend.paused = false
+    },
+  },
+})
+const refusedWhilePaused = (name: string) => {
+  if (backend.paused)
+    throw new Error(`[CONVEX Q(${name})] ${PAUSED_BODY.errorMessage}`)
+}
 
 // `kept=1`: the reader kept the quote's last sentence. `kept=stale`: the
 // row's offsets fall on that sentence, but its text is from an older version.
@@ -247,6 +264,7 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
     // The live check reads the article's id and text version only.
     // `doc=throw`: the read fails, as a query the server cannot run does.
     case 'articles:getArticleVersion':
+      refusedWhilePaused('articles:getArticleVersion')
       if (live === 'throw')
         throw new Error('[fixture] getArticleVersion: Server Error')
       return LIVE_ARTICLE
@@ -257,6 +275,11 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
         : null
     case 'users:getCurrentUser':
       return acct === 'slow' ? undefined : ME
+    // The writer page's own-page read (`route=unguarded`, page.tsx): no
+    // boundary of its own, so a pause reaches the app's error screen.
+    case 'writerPage:isOwn':
+      refusedWhilePaused('writerPage:isOwn')
+      return false
     case 'highlightTips:getOwnArticlePassageStats': {
       if (!signedIn || acct !== 'writer' || live === 'gone') return null
       if (heat === 'loading') return undefined
