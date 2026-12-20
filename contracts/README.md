@@ -247,6 +247,13 @@ container it started. It takes about ten minutes and CI does not run it.
 
 ## NFT upgrade tool
 
+Before an upgrade that adds collectible sales on Stellar testnet, complete these checks.
+
+1. Read the installed code hash and byte count to identify the old pin. Keep that code entry live for rollback. If an earlier approved build must go first, use its saved, verified file.
+2. Run the [reproducible build](#reproducible-build) twice on the exact merged commit in separate directories. Compare both hashes and files. The build embeds the commit. Take the new hash and byte count from that build, never from a local rehearsal digest. Review the pair in `CODE_PINS` and its test separately.
+3. Rehearse the upgrade and rollback locally with the exact release file. Sell a collectible minted under the old code and check the owner, both payments and the article record. Deploy the indexer’s `article_sold` handler before enabling the new contract code.
+4. After the upgrade verify the installed hash, unchanged state and `schema_version` 1. This change needs no `migrate`. Check the old code remains available for rollback.
+
 `scripts/contracts/upgrade-v2` upgrades the deployed NFT in place and
 authorizes the account that calls `mint_eligible`. Each step reads the chain,
 is skipped when it is done, and is proven by a read:
