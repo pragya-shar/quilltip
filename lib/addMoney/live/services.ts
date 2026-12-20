@@ -84,6 +84,7 @@ import {
   NOT_UNLOCKED,
   withdrawRefusalWords,
 } from '@/lib/pocket/balanceWithdraw'
+import { startRefusal, startRefusalWords } from '@/lib/pocket/startWithdrawal'
 import { noKeyHere } from '../words'
 
 /** Ledgers close about every 5 seconds. */
@@ -610,6 +611,7 @@ async function prepareOnServer(
   const makesKey =
     op.kind !== 'turn-off' &&
     op.kind !== 'withdraw' &&
+    op.kind !== 'withdraw-start' &&
     !(op.kind === 'add' && !op.withQuickTips)
   // No key is made where none can be reserved across pages, and nothing is
   // read for it.
@@ -644,6 +646,22 @@ async function prepareOnServer(
       throw new StepError({ kind: 'refused', message: NOT_UNLOCKED })
     return {
       call: { method: 'withdraw' },
+      key: null,
+      amount: '0',
+      context,
+      clock,
+    }
+  }
+  if (op.kind === 'withdraw-start') {
+    // The server's own balance, read again now: a withdrawal already under
+    // way, or nothing of the reader's own above the practice money, is
+    // refused here, before the wallet is asked. The server's prepare does
+    // not look (it needs an account only); the contract refuses both.
+    const refused = startRefusal(await convex.query(api.balance.session, {}))
+    if (refused) throw new StepError({ kind: 'refused', message: refused })
+    const context = await convex.mutation(api.tabs.prepareWithdrawStart, {})
+    return {
+      call: { method: 'withdraw_start' },
       key: null,
       amount: '0',
       context,
@@ -869,7 +887,11 @@ export function createLiveServices(
         throw asStep(
           error,
           address,
-          op.kind === 'withdraw' ? withdrawRefusalWords : refusalWords
+          op.kind === 'withdraw'
+            ? withdrawRefusalWords
+            : op.kind === 'withdraw-start'
+              ? startRefusalWords
+              : refusalWords
         )
       }
     },

@@ -171,8 +171,14 @@ export function withdrawFailureView(
   }
 }
 
+/** Which request a note follows: the withdrawal after the unlock
+ * (`Tab.withdraw`), or its start (`Tab.withdraw_start`, ./startWithdrawal). */
+export type NoteKind = 'withdraw' | 'start'
+
 /** The withdrawal this browser tab sent and has not seen settled. */
 export type SentWithdrawal = {
+  /** The request it follows. Each flow follows its own kind only. */
+  kind: NoteKind
   /** The reader's wallet address. */
   address: string
   /** The transaction hash, known from the prepared request before it is
@@ -180,20 +186,25 @@ export type SentWithdrawal = {
   hash: string
   /** Unix seconds: the request's time bound. */
   maxTime: number
-  /** It sends nothing to the wallet: it only ends the withdrawal. */
+  /** It sends nothing to the wallet: it only ends the withdrawal (always
+   * true for a start, which moves nothing). */
   nothingSent: boolean
 }
+
+/** A note as written: a withdrawal unless it says otherwise. */
+export type NoteInput = Omit<SentWithdrawal, 'kind'> & { kind?: NoteKind }
 
 export type NoteStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 /**
  * One note per browser tab, in session storage, as the Tab page keeps its
  * operation in flight (lib/tab-ui/device-memory.ts): a reload or a
- * reopened sheet follows the withdrawal on its way and never asks the
- * wallet again. It holds the address, the hash, the time bound and whether
- * it sends anything: no key
- * and nothing that confirms a payment (the network and the balance read
- * back decide that). It is cleared when the withdrawal ends: confirmed,
+ * reopened sheet follows the withdrawal (or its start) on its way and
+ * never asks the wallet again. It holds the kind, the address, the hash,
+ * the time bound and whether it sends anything: no key, no amount and
+ * nothing that confirms a payment (the network and the balance read back
+ * decide that). One balance has one request in flight at a time: a start
+ * needs an open balance, a withdrawal a closing one. It is cleared when the withdrawal ends: confirmed,
  * refused, or past its time bound. Another tab has its own session: a
  * second request there is refused by the contract once the first lands.
  */
@@ -220,6 +231,7 @@ function stored(storage: NoteStorage | null): SentWithdrawal | null {
       typeof value.hash === 'string' &&
       typeof value.maxTime === 'number'
       ? {
+          kind: value.kind === 'start' ? 'start' : 'withdraw',
           address: value.address,
           hash: value.hash,
           maxTime: value.maxTime,
@@ -243,10 +255,11 @@ function store(storage: NoteStorage | null, note: SentWithdrawal | null) {
 }
 
 export function noteSentWithdrawal(
-  note: SentWithdrawal,
+  note: NoteInput,
   storage: NoteStorage | null = sessionNotes()
 ): void {
   store(storage, {
+    kind: note.kind ?? 'withdraw',
     address: note.address,
     hash: note.hash,
     maxTime: note.maxTime,
@@ -259,16 +272,19 @@ const expired = (note: SentWithdrawal, now: number) =>
   now > note.maxTime * 1000 + 60_000
 
 /**
- * The note for `address`, while its time bound (and a minute) lasts. Reads
- * only: safe during a render. `sentWithdrawal` also forgets an expired one.
+ * The note of `kind` for `address`, while its time bound (and a minute)
+ * lasts. Reads only: safe during a render. `sentWithdrawal` also forgets an
+ * expired one. A note of the other kind is neither read nor forgotten.
  */
 export function peekSentWithdrawal(
   address: string | null,
   now: number,
-  storage: NoteStorage | null = sessionNotes()
+  storage: NoteStorage | null = sessionNotes(),
+  kind: NoteKind = 'withdraw'
 ): SentWithdrawal | null {
   const note = stored(storage) ?? inPage
-  if (!note || !address || note.address !== address) return null
+  if (!note || !address || note.address !== address || note.kind !== kind)
+    return null
   return expired(note, now) ? null : note
 }
 
@@ -276,10 +292,12 @@ export function peekSentWithdrawal(
 export function sentWithdrawal(
   address: string | null,
   now: number,
-  storage: NoteStorage | null = sessionNotes()
+  storage: NoteStorage | null = sessionNotes(),
+  kind: NoteKind = 'withdraw'
 ): SentWithdrawal | null {
   const note = stored(storage) ?? inPage
-  if (!note || !address || note.address !== address) return null
+  if (!note || !address || note.address !== address || note.kind !== kind)
+    return null
   if (expired(note, now)) {
     store(storage, null)
     return null
@@ -304,6 +322,8 @@ export function clearSentWithdrawal(
  * reached the network returns its hash rather than throwing.
  */
 export async function sendNotedWithdrawal(input: {
+  /** A withdrawal unless it says otherwise. */
+  kind?: NoteKind
   address: string
   preparedHash: string | null
   maxTime: number
@@ -315,6 +335,7 @@ export async function sendNotedWithdrawal(input: {
   const note = (hash: string) =>
     noteSentWithdrawal(
       {
+        kind: input.kind ?? 'withdraw',
         address: input.address,
         hash,
         maxTime: input.maxTime,
@@ -336,4 +357,33 @@ export async function sendNotedWithdrawal(input: {
     note(hash)
   }
   return hash
+}
+
+/** How long a read after the network's confirmation may take (what a
+ * withdrawal paid): past it, the step goes on without it. */
+export const AFTER_CONFIRM_READ_MS = 5_000
+
+/**
+ * `read`'s answer, or `fallback` once `ms` pass or when it fails: a read
+ * that hangs (an RPC call with no time bound of its own) never holds the
+ * step that waits on it.
+ */
+export function within<T>(
+  read: Promise<T>,
+  ms: number,
+  fallback: T
+): Promise<T> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms)
+    read.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      () => {
+        clearTimeout(timer)
+        resolve(fallback)
+      }
+    )
+  })
 }
