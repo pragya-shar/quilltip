@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import { FONTS, setInAWideFont } from './helpers/wideFont'
 
 // The article's own tip bar, built with the first-tip path and the wallet
 // tip on (e2e/fixtures/read, READ_FIXTURE_FIRST_TIP=1 and
@@ -830,27 +831,87 @@ const chosenLine = (page: Page) =>
     }
   })
 
-for (const [name, width, height, phrase, kept] of [
+/** A phone on its side keeps room for its home indicator under the page
+ * (20 px) and for its camera at each side (62 px). No browser here has
+ * them, so the page's own names for them are set. */
+const SIDEWAYS_INSETS =
+  ':root { --qt-safe-bottom: 20px !important; --qt-safe-left: 62px !important; --qt-safe-right: 62px !important; }'
+
+for (const [name, width, height, phrase, kept, insets, wide] of [
   // A phone on its side with the browser's bars shown: the open bar is
-  // about half of what is left (here with no inset at the bottom). A
-  // sentence that fits over the bar is there whole, clear of the header.
-  ['a phone on its side', 740, 290, LINES.pesos, 'whole'],
-  ['a phone on its side, a longer sentence', 740, 290, LONGER, 'whole'],
-  ['a phone at 200% page zoom', 195, 422, LINES.pesos, 'either'],
+  // under half of what is left. A sentence that fits over the bar is
+  // there whole, clear of the header.
+  ['a phone on its side', 740, 290, LINES.pesos, 'whole', '', false],
+  [
+    'a phone on its side, a longer sentence',
+    740,
+    290,
+    LONGER,
+    'whole',
+    '',
+    false,
+  ],
+  // With the insets a phone has there: the inset under the bar is a
+  // fifth of what the bar may take, and the bar still opens pinned, in
+  // the usual font and in a wide one.
+  ...FONTS.flatMap(
+    ([font, wide]) =>
+      [
+        [
+          `a phone on its side, with its insets, in ${font}`,
+          874,
+          292,
+          LINES.pesos,
+          'whole',
+          SIDEWAYS_INSETS,
+          wide,
+        ],
+        [
+          `a smaller phone on its side, with its insets, in ${font}`,
+          812,
+          265,
+          LINES.pesos,
+          'whole',
+          SIDEWAYS_INSETS,
+          wide,
+        ],
+      ] as const
+  ),
+  // The smallest phone on its side: the bar is still under half.
+  ['a small phone on its side', 667, 250, LINES.pesos, 'either', '', false],
+  ['a phone at 200% page zoom', 195, 422, LINES.pesos, 'either', '', false],
   // A sentence taller than the room over the bar is kept by its start.
-  ['a phone at 200% page zoom, a long sentence', 195, 422, LONGER, 'start'],
+  [
+    'a phone at 200% page zoom, a long sentence',
+    195,
+    422,
+    LONGER,
+    'start',
+    '',
+    false,
+  ],
 ] as const)
   test(`${name}: the bar rests as one row, and opens pinned under the chosen line`, async ({
     page,
   }, info) => {
     await page.setViewportSize({ width, height })
+    if (insets)
+      await page.addInitScript((css) => {
+        addEventListener('DOMContentLoaded', () => {
+          const style = document.createElement('style')
+          style.textContent = css
+          document.head.append(style)
+        })
+      }, insets)
     await signedOut(page, info.testId, '', { resting: true })
+    if (wide) await setInAWideFont(page)
     const top = () =>
       bar(page).evaluate((el) => Math.round(el.getBoundingClientRect().top))
     // At rest: pinned, a small part of the view, and the hint in whole words.
     await expect(bar(page)).not.toHaveAttribute('data-in-flow')
     await expect(rest(page)).toBeVisible()
-    expect(height - (await top())).toBeLessThan(height / 3)
+    const atRest = height - (await top())
+    expect(atRest).toBeLessThan(height / 3)
     expect(
       await rest(page)
         .locator('.qt-read__rest-hint')
@@ -870,17 +931,56 @@ for (const [name, width, height, phrase, kept] of [
     await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
     // Longer than the page takes to bring the line over the bar.
     await page.waitForTimeout(900)
-    // Open: a large part of the view (more than half in some engines),
+    // Open: more of the view than at rest (half or more in a narrow one),
     // still pinned at the foot of the view, with its button in view.
     await expect(bar(page)).not.toHaveAttribute('data-in-flow')
     const barTop = await top()
-    expect(height - barTop).toBeGreaterThan(height * 0.4)
+    expect(height - barTop).toBeGreaterThan(atRest + 24)
+    // On its side the bar keeps under half of the view, inset and all. A
+    // wide font may take one more line there: the bar is pinned all the
+    // same, with two thirds of the view at most.
+    if (width > height)
+      expect(height - barTop).toBeLessThan(wide ? (height * 2) / 3 : height / 2)
     expect(
       await bar(page).evaluate((el) =>
         Math.round(el.getBoundingClientRect().bottom)
       )
     ).toBe(height)
     await expect(tip(page)).toBeInViewport({ ratio: 1 })
+    // The other ways in are in view too, side by side or each on its
+    // row, never one over the other and never under the inset.
+    const ways = await bar(page).evaluate((el) =>
+      [
+        ...el.querySelectorAll<HTMLElement>(
+          '.qt-read__cold-act, .qt-tip__button[data-quiet]'
+        ),
+      ]
+        .filter((way) => way.getClientRects().length > 0)
+        .map((way) => {
+          const words = document.createRange()
+          words.selectNodeContents(way)
+          const box = words.getBoundingClientRect()
+          return {
+            left: box.left,
+            right: box.right,
+            top: box.top,
+            bottom: box.bottom,
+          }
+        })
+    )
+    expect(ways).toHaveLength(2)
+    for (const way of ways) {
+      expect(way.top).toBeGreaterThanOrEqual(barTop)
+      expect(way.bottom).toBeLessThanOrEqual(height - (insets ? 20 : 0) + 1)
+    }
+    const [first, second] = ways
+    if (!first || !second) throw new Error('The bar has two other ways in.')
+    expect(
+      first.right <= second.left ||
+        second.right <= first.left ||
+        first.bottom <= second.top ||
+        second.bottom <= first.top
+    ).toBe(true)
     // The chosen line, every row of it: under the header's room, and over
     // the bar when it fits there. A line taller than that room starts
     // under the header's room, and the reader reads on from its start.
@@ -926,12 +1026,13 @@ test('at 200% text on a narrow phone the resting row keeps its link inside the b
 })
 
 // A view too short for the open bar and the text over it (a small phone on
-// its side): the bar is open in the page's flow from the start, as it is
-// for any dock past half, and choosing a line never moves it.
-test('a small phone on its side: the bar is open in the flow, at rest and with a line chosen', async ({
+// its side with less than its whole height, as under a split view): the bar
+// is open in the page's flow from the start, as it is for any dock past
+// half, and choosing a line never moves it.
+test('a view too short for the bar on a phone on its side: the bar is open in the flow, at rest and with a line chosen', async ({
   page,
 }, info) => {
-  await page.setViewportSize({ width: 667, height: 250 })
+  await page.setViewportSize({ width: 667, height: 200 })
   await signedOut(page, info.testId, '', { resting: true })
   await expect(bar(page)).toHaveAttribute('data-in-flow', '')
   await expect(rest(page)).toBeHidden()
@@ -942,7 +1043,7 @@ test('a small phone on its side: the bar is open in the flow, at rest and with a
   // Nothing covers the line: it is where the reader tapped it.
   const line = await chosenLine(page)
   expect(line.top).toBeGreaterThanOrEqual(line.room - 1)
-  expect(line.bottom).toBeLessThanOrEqual(250)
+  expect(line.bottom).toBeLessThanOrEqual(200)
 })
 
 test('after a double tap and a closed passkey, the next tip is for what the bar names', async ({

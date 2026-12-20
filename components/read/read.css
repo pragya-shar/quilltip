@@ -736,7 +736,11 @@
     margin: 0;
   }
   .qt-read__wallet-tip .qt-tip__button[data-quiet],
-  .qt-read__dock[data-cold='on'] > .qt-read__wallet:empty {
+  .qt-read__dock:is(
+      [data-cold='on'],
+      :root:not([data-session='held']) [data-cold='auto']
+    )
+    > .qt-read__wallet:empty {
     grid-column: 2;
     justify-self: end;
     min-height: 44px;
@@ -786,7 +790,11 @@
     }
     .qt-read__dock[data-cold] > .qt-read__cold-act,
     .qt-read__wallet-tip .qt-tip__button[data-quiet],
-    .qt-read__dock[data-cold='on'] > .qt-read__wallet:empty {
+    .qt-read__dock:is(
+        [data-cold='on'],
+        :root:not([data-session='held']) [data-cold='auto']
+      )
+      > .qt-read__wallet:empty {
       grid-column: 1 / -1;
       justify-self: start;
     }
@@ -919,6 +927,56 @@
     }
     .qt-read__dock[data-cold] {
       grid-template-columns: var(--qt-read-sides);
+    }
+    /* A newcomer's bar keeps the same rule for the home indicator's inset,
+     * open, at rest and while a wallet tip is under way: on a phone on its
+     * side the inset is a fifth of what the bar may take. The two links'
+     * 44 px targets reach up to 6 px into the inset; their words stay
+     * over it. Its button column is narrower, so the sentence beside it
+     * takes two lines and the bar is under half of a small phone's view. */
+    .qt-read__dock:is(
+      [data-cold='on'],
+      :root:not([data-session='held']) [data-cold='auto']
+    ) {
+      --qt-read-sides: minmax(min(13rem, 48%), 1fr)
+        minmax(min(12rem, 40%), 15rem);
+      padding-block-end: max(6px, var(--qt-safe-bottom));
+    }
+    .qt-read__dock:is(
+        [data-cold='on'],
+        :root:not([data-session='held']) [data-cold='auto']
+      ):not(
+        [data-open],
+        [data-in-flow],
+        [data-measure],
+        :has(
+          [data-wraps],
+          [data-wallet-tip-action]:not([data-quiet]),
+          [data-wallet-tip-action='failed']
+        )
+      ) {
+      padding-block-end: max(6px, var(--qt-safe-bottom));
+    }
+    /* While both fit beside each other there, the two other ways in sit
+     * under the button, not on a row of their own: the bar is then two
+     * rows tall and stays pinned with the chosen line over it. In a
+     * narrower bar (larger text) they keep their row. */
+    @container qt-read-dock (min-width: 30rem) {
+      .qt-read__dock[data-cold] > .qt-read__dock-row {
+        grid-row: 1;
+      }
+      .qt-read__dock[data-cold] > .qt-read__cold-act {
+        grid-column: 2;
+        grid-row: 2;
+      }
+      .qt-read__wallet-tip .qt-tip__button[data-quiet],
+      .qt-read__dock:is(
+          [data-cold='on'],
+          :root:not([data-session='held']) [data-cold='auto']
+        )
+        > .qt-read__wallet:empty {
+        grid-row: 2;
+      }
     }
     .qt-read__wallet:has([data-quiet]) .qt-tip__note {
       grid-column: 1;
