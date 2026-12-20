@@ -77,8 +77,14 @@ const counted = (rows: unknown[]): Count => ({
 const countResult = v.object({ count: v.number(), capped: v.boolean() })
 
 /**
- * All accounts, epochs and states, including keys and holds that never
- * led to a payment. A capped result means strictly more than LIMIT rows.
+ * Count each table separately across accounts and epochs, including expired
+ * and finished rows. Never add the four counts together.
+ * - tabSessionKeys counts keys, including unused and revoked keys.
+ * - tabVouchers counts account, key and writer combinations, not tips.
+ * - firstTipHolds counts holds, including ones that never led to payment.
+ * - tabWithdrawals counts writers' collect requests, including those that
+ *   sent nothing. This is neither reader withdrawals nor a legacy table.
+ * A capped result means strictly more than LIMIT rows.
  * Keep these four bounded reads out of the routine readiness check.
  */
 export const tabHistory = internalQuery({

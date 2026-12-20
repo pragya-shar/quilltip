@@ -20,15 +20,14 @@ withTabEnv()
 
 const history = internal.windowCounts.tabHistory
 
-it('reports only table counts and caps, including unused keys and unsent attempts', async () => {
-  const t = convexTest(schema, modules)
-  const zero = { count: 0, capped: false }
-  expect(await t.query(history, {})).toStrictEqual({
-    tabSessionKeys: zero,
-    tabVouchers: zero,
-    firstTipHolds: zero,
-    tabWithdrawals: zero,
+const historyTest = () =>
+  convexTest({
+    schema,
+    modules,
+    transactionLimits: { documentsRead: 4 * (LIMIT + 1) },
   })
+
+async function seedHistory(t: ReturnType<typeof historyTest>) {
   const s = await seed(t)
   await tip(t, s)
   await tip(t, s) // Same pair, still one voucher.
@@ -73,6 +72,18 @@ it('reports only table counts and caps, including unused keys and unsent attempt
         indexedThroughAtRequest: LEDGER,
       })
   })
+}
+
+it('reports only table counts and caps, including unused keys and unsent attempts', async () => {
+  const t = historyTest()
+  const zero = { count: 0, capped: false }
+  expect(await t.query(history, {})).toStrictEqual({
+    tabSessionKeys: zero,
+    tabVouchers: zero,
+    firstTipHolds: zero,
+    tabWithdrawals: zero,
+  })
+  await seedHistory(t)
   const one = { count: 1, capped: false }
   expect(await t.query(history, {})).toStrictEqual({
     tabSessionKeys: one,
@@ -100,5 +111,28 @@ it('distinguishes exactly the limit from more, even without a single tip', async
   expect(await t.query(history, {})).toStrictEqual({
     ...exact,
     tabSessionKeys: { count: LIMIT, capped: true },
+  })
+})
+
+it('reads at most one extra row per table to detect a cap', async () => {
+  const t = historyTest()
+  await seedHistory(t)
+  for (const table of [
+    'tabSessionKeys',
+    'tabVouchers',
+    'firstTipHolds',
+    'tabWithdrawals',
+  ] as const) {
+    await t.run(async ({ db }) => {
+      const { _id, _creationTime, ...row } = (await db.query(table).first())!
+      for (let i = 0; i <= LIMIT; i++) await db.insert(table, row)
+    })
+  }
+  const capped = { count: LIMIT, capped: true }
+  expect(await t.query(history, {})).toStrictEqual({
+    tabSessionKeys: capped,
+    tabVouchers: capped,
+    firstTipHolds: capped,
+    tabWithdrawals: capped,
   })
 })
