@@ -14,7 +14,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { api } from '@/convex/_generated/api'
-import { compressImage, uploadAvatarFile } from '@/lib/upload'
+import { AVATAR_UPLOAD, shrinkImage } from '@/lib/imageShrink'
+import { uploadAvatarFile } from '@/lib/upload'
 import { convexErrorMessage } from '@/lib/feedback/convexErrorMessage'
 
 interface ProfileAvatarEditorProps {
@@ -44,7 +45,7 @@ export function ProfileAvatarEditor({
 
     setIsUploading(true)
     try {
-      const compressed = await compressImage(file, 800, 0.88)
+      const compressed = await shrinkImage(file, AVATAR_UPLOAD)
       const result = await uploadAvatarFile(compressed, convex)
 
       if (result.success) {

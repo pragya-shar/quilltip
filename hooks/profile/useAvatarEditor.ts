@@ -5,7 +5,8 @@ import { useConvex, useMutation } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import { saveFailureMessage } from '@/lib/profile/handleEditor'
 import { pendingProfile } from '@/lib/profile/pendingProfile'
-import { compressImage, uploadAvatarFile } from '@/lib/upload'
+import { AVATAR_UPLOAD, shrinkImage } from '@/lib/imageShrink'
+import { uploadAvatarFile } from '@/lib/upload'
 
 export type AvatarResult = { ok: true } | { ok: false; message: string }
 
@@ -27,7 +28,9 @@ export function useAvatarEditor() {
     async (file: File): Promise<AvatarResult> => {
       setBusy(true)
       try {
-        const compressed = await compressImage(file).catch(() => file)
+        const compressed = await shrinkImage(file, AVATAR_UPLOAD).catch(
+          () => file
+        )
         const uploaded = await uploadAvatarFile(compressed, convex)
         if (!uploaded.success || !uploaded.url)
           return {
