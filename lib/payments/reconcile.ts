@@ -16,7 +16,8 @@
  *    marked as sent for the article on this page.
  * 3. **Refused only when confirmed.** "Closed" (prepared, not accepted, its
  *    window ended on the server's clock) for every id the tip has had ends
- *    it as `EXPIRED_CONFIRMED`. "None" (nothing prepared under the id) is
+ *    it as `EXPIRED_CONFIRMED`. A closed receipt that may have been partly
+ *    paid ends as `TAB_NOT_ACCEPTED`. "None" (nothing prepared under the id) is
  *    proof once the tip is older than the server's window and its margin, so
  *    a prepare still on its way is never called refused; a signed tip is
  *    also asked about by the prepared row its voucher names, which must
@@ -47,7 +48,8 @@ export type AcceptedFacts = {
 
 export type RequestAnswer =
   | { requestId: string; state: 'accepted'; receipt: AcceptedFacts }
-  | { requestId: string; state: 'open' | 'closed' | 'unknown' }
+  | { requestId: string; state: 'open' | 'unknown' }
+  | { requestId: string; state: 'closed'; code?: 'TAB_NOT_ACCEPTED' }
   | { requestId: string; state: 'none'; checkedAt?: number }
 
 export type Conclusion = { requestId: string; job: JobStatus }
@@ -192,8 +194,21 @@ export function conclude(
   if (!canRefuse) return null
   // A voucher that names no prepared row cannot be shown to be dead.
   if (entry.submit && !entry.submit.prepareId) return null
-  if (ids.every((id) => provesNone(entry, answers.get(id), now)))
-    return { requestId, job: { status: 'failed', code: EXPIRED_CONFIRMED } }
+  if (ids.every((id) => provesNone(entry, answers.get(id), now))) {
+    // A closed receipt ends the replay. It does not prove that nothing
+    // was paid before its pair closed. Keep that distinction after reload.
+    const closedReceipt = ids.some((id) => {
+      const answer = answers.get(id)
+      return answer?.state === 'closed' && answer.code === 'TAB_NOT_ACCEPTED'
+    })
+    return {
+      requestId,
+      job: {
+        status: 'failed',
+        code: closedReceipt ? 'TAB_NOT_ACCEPTED' : EXPIRED_CONFIRMED,
+      },
+    }
+  }
   return null
 }
 

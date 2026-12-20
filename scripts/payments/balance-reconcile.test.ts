@@ -116,6 +116,32 @@ describe('what an answer ends', () => {
     expect(receiptMatches(entry({ passage: null }), facts())).toBe(false)
   })
 
+  it('distinguishes a closed receipt from a prepare that never left, after all ids resolve', () => {
+    const tip = entry({
+      originId: 'first',
+      submit: { prepareId: 'p1', signature: 'old' } as never,
+    })
+    const answers = new Map<string, RequestAnswer>([
+      ['r1', { requestId: 'r1', state: 'closed', code: 'TAB_NOT_ACCEPTED' }],
+      ['first', { requestId: 'first', state: 'closed' }],
+    ])
+    expect(conclude(tip, answers, NOW)).toBeNull()
+    answers.set('prepare:p1', { requestId: 'prepare:p1', state: 'closed' })
+    expect(conclude(tip, answers, NOW)?.job).toEqual({
+      status: 'failed',
+      code: 'TAB_NOT_ACCEPTED',
+    })
+    answers.set('first', {
+      requestId: 'first',
+      state: 'accepted',
+      receipt: facts(),
+    })
+    expect(conclude(tip, answers, NOW)?.job).toEqual({
+      status: 'sent',
+      receiptId: 'rc1',
+    })
+  })
+
   it('a confirmed refusal only on "closed", or with nothing prepared after the server window', () => {
     expect(
       end(entry(), { requestId: 'r1', state: 'closed' }, NOW)?.job

@@ -803,6 +803,42 @@ describe('a tip is never sent unsaved', () => {
     }
   )
 
+  it('ends a closed receipt replay once without signing or preparing again', async () => {
+    const tip = entry(A, { submit: SIGNED })
+    let sent = 0
+    const unexpected = async (): Promise<never> => {
+      throw Error('a replay must use the saved signature')
+    }
+    const signer = signerFor(A, async (e, deps) =>
+      sendBalanceTip(e, 0, {
+        ...deps,
+        prepareTip: unexpected,
+        sign: unexpected,
+        commit: unexpected,
+        submitTip: async (submit) => {
+          expect(submit).toEqual(SIGNED)
+          sent++
+          throw Object.assign(new Error('Pair closed'), {
+            data: { code: 'TAB_NOT_ACCEPTED' },
+          })
+        },
+      })
+    )
+    const { outbox, make, reports } = setup(A, signer)
+    outbox.put(tip)
+    const queue = make(A)
+    queue.enqueue(tip)
+    await queue.idle()
+    expect(last(reports, tip.requestId)).toEqual({
+      status: 'failed',
+      code: 'TAB_NOT_ACCEPTED',
+    })
+    expect(outbox.list(A.userId)).toEqual([])
+    queue.enqueue(tip)
+    await queue.idle()
+    expect(sent).toBe(1)
+  })
+
   it('stops the tip flow at the failed save: no submit and no second prepare', async () => {
     const prepares: string[] = []
     const submits: string[] = []

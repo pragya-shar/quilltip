@@ -721,6 +721,66 @@ for (const { kind, keyId } of KINDS) {
       expect(second.kind).toBe('accepted')
     })
 
+    it.each([
+      ['TAB_NOT_ACCEPTED', 'refused'],
+      ['TAB_TIP_PENDING', 'unconfirmed'],
+      ['TAB_FIRST_TIP_HELD', 'unconfirmed'],
+      ['TAB_OVER_BALANCE', 'unconfirmed'],
+    ] as const)(
+      'keeps the signed leaf on %s when the server may already have accepted it',
+      async (code, kind) => {
+        const { server, signer } = await readerWithKey(keyId)
+        const press = entryOf()
+        let saved: OutboxEntry = press
+        let prepares = 0
+        const submissions: SubmitTipArgs[] = []
+        const deps: Parameters<typeof signer.send>[2] = {
+          prepareTip: async () => {
+            prepares++
+            return server.prepare({
+              keyId,
+              writer: WRITER_G,
+              amount: BOUND,
+              articleId: ARTICLE,
+            })
+          },
+          submitTip: async (args) => {
+            submissions.push(args)
+            if (submissions.length === 1) {
+              server.submit(args)
+              throw refusal('TAB_TRY_LATER')
+            }
+            throw refusal(code)
+          },
+          releasePrepare: async () => false,
+          noteSignBase: (signBase) => {
+            saved = { ...saved, signBase }
+            return true
+          },
+          saveSubmit: (_, submit) => {
+            saved = { ...saved, submit }
+            return true
+          },
+          renameRequest: () => {
+            throw Error('another request')
+          },
+          newRequestId: () => {
+            throw Error('another press')
+          },
+        }
+        await signer.send(press, keyId, deps)
+        const before = await held()
+        expect(before).toHaveLength(1)
+        expect(saved.submit).toBeDefined()
+        const replay = await createSigner(READER).send(saved, keyId, deps)
+        expect(replay.kind).toBe(kind)
+        expect(prepares).toBe(1)
+        expect(submissions).toEqual([saved.submit, saved.submit])
+        expect(await held()).toEqual(before)
+        expect(movedBy(server)).toBe(BOUND)
+      }
+    )
+
     it('never forgets a committed voucher', async () => {
       const ok = await send(keyId, entryOf())
       expect(ok.outcome.kind).toBe('accepted')

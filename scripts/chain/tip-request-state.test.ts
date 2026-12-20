@@ -432,7 +432,10 @@ describe('reader recovery and writer evidence on another device', () => {
           requestIds: ['closed'],
           prepareIds: [p.prepareId],
         })
-      ).toMatchObject([{ state: 'closed' }, { state: 'closed' }])
+      ).toMatchObject([
+        { state: 'closed', code: 'TAB_NOT_ACCEPTED' },
+        { state: 'closed', code: 'TAB_NOT_ACCEPTED' },
+      ])
       for (const query of [{}, { articleId: s.articleId }])
         expect(
           (await reader.query(api.tabs.recentTipOutcomes, query))?.outcomes
@@ -449,6 +452,62 @@ describe('reader recovery and writer evidence on another device', () => {
       ).toMatchObject([{ state: 'uncertain', receipt: null }])
     }
   )
+
+  it('keeps the exact partial payment when a shortfall closes and the submit is retried', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const reader = as(t, s.readerId)
+    const original = await account(t)
+    const p = await prepare(t, s, { requestId: 'partial', cents: 100 })
+    await submit(t, s, p)
+    const pair = await voucherRow(t)
+    const gross = BigInt(5_000_000)
+    const event = ev.tabSettled({
+      cumulative: BigInt(p.receipt.amount),
+      paidAfter: gross,
+      gross,
+      fee: gross / BigInt(40),
+    })
+    await ingest(t, event)
+    await t.run((ctx) => closeUnpaidPair(ctx, pair._id, Date.now()))
+    await ingest(t, event)
+    expect(await errorCode(submit(t, s, p))).toBe('TAB_NOT_ACCEPTED')
+    expect(
+      await reader.mutation(api.tabs.checkTipRequests, {
+        requestIds: ['partial'],
+        prepareIds: [p.prepareId],
+      })
+    ).toMatchObject([
+      { state: 'closed', code: 'TAB_NOT_ACCEPTED' },
+      { state: 'closed', code: 'TAB_NOT_ACCEPTED' },
+    ])
+    for (const role of ['reader', 'writer'] as const) {
+      const owner = role === 'reader' ? s.readerId : s.authorId
+      const activity = await as(t, owner).query(api.activity.mine, {
+        role,
+        paginationOpts: { cursor: null, numItems: 10 },
+      })
+      expect(activity.page).toMatchObject([
+        {
+          state: 'not-paid',
+          notPaidReason: 'expired',
+          paidCents: 50,
+          paidNetCents: 48.75,
+          unpaidCents: 50,
+        },
+      ])
+    }
+    expect(await voucherRow(t)).toMatchObject({
+      state: 'UNPAID',
+      pendingNet: '0',
+      earnedNet: '4875000',
+      paidOnChain: gross.toString(),
+    })
+    expect(await account(t)).toMatchObject({
+      outstanding: '0',
+      confirmedBalance: (BigInt(original.confirmedBalance) - gross).toString(),
+    })
+  })
 
   it('resumes two tips without local ids, debits each once, and waits for indexed coverage', async () => {
     const t = convexTest(schema, modules)

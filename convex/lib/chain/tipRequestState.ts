@@ -7,7 +7,7 @@
  * - `open`: prepared for this reader and still inside its window: the same
  *   signed voucher can still be accepted.
  * - `closed`: the prepare can no longer land, or the receipt and pair
- *   have both closed without payment.
+ *   have both closed. A closed receipt may have been partly paid.
  * - `none`: nothing was prepared under this id (yet).
  * - `unknown`: the id belongs to someone else's row. Nothing is concluded.
  */
@@ -15,6 +15,7 @@ import type { Doc, Id } from '../../_generated/dataModel'
 import type { HighlightInput } from './tipPrepare'
 import type { QueryCtx } from '../../_generated/server'
 import {
+  TAB_NOT_ACCEPTED,
   TAB_PREPARE_TTL_MS,
   TIP_CLOSED_MARGIN_MS,
   tipRowByRequest,
@@ -44,7 +45,8 @@ export type AcceptedTipFacts = {
 
 export type TipRequestState =
   | { requestId: string; state: 'accepted'; receipt: AcceptedTipFacts }
-  | { requestId: string; state: 'open' | 'closed' | 'unknown' }
+  | { requestId: string; state: 'open' | 'unknown' }
+  | { requestId: string; state: 'closed'; code?: typeof TAB_NOT_ACCEPTED }
   | { requestId: string; state: 'none'; checkedAt: number }
 
 /** The key a prepared row is answered under (`prepareIds`). */
@@ -127,7 +129,8 @@ async function stateOf(
     if (!owner) return { requestId, state: 'unknown' }
     const result = await tabReceiptEvidence(ctx, owner, receipt)
     if (!result) return { requestId, state: 'unknown' }
-    if (result.state === 'failed') return { requestId, state: 'closed' }
+    if (result.state === 'failed')
+      return { requestId, state: 'closed', code: TAB_NOT_ACCEPTED }
     const line =
       'startOffset' in owner && typeof owner.startOffset === 'number'
         ? { startOffset: owner.startOffset, endOffset: owner.endOffset }
