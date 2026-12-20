@@ -812,6 +812,21 @@ const chosenLine = (page: Page) =>
           getComputedStyle(document.documentElement).scrollPaddingTop
         ) || 0
       ),
+      // The header's height while it is hidden (its room is then not in
+      // `room`): a line brought under a header that hid since is that
+      // much lower than the room now.
+      hid:
+        parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue(
+            '--qt-pushed-header-h'
+          )
+        ) > 0
+          ? 0
+          : Math.round(
+              document
+                .querySelector('.qt-pushed__header')
+                ?.getBoundingClientRect().height ?? 0
+            ),
     }
   })
 
@@ -876,7 +891,7 @@ for (const [name, width, height, phrase, kept] of [
     if (fits) expect(line.bottom).toBeLessThanOrEqual(barTop)
     else {
       expect(line.rows).toBeGreaterThanOrEqual(3)
-      expect(line.top).toBeLessThanOrEqual(line.room + 1)
+      expect(line.top).toBeLessThanOrEqual(line.room + line.hid + 1)
     }
   })
 

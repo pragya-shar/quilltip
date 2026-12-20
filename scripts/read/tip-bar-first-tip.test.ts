@@ -2090,6 +2090,84 @@ describe("a newcomer's bar at rest", () => {
     expect(document.activeElement).toBe(restLink())
   })
 
+  it('Space on its own link opens the bar and does not scroll the page; other keys are left alone', () => {
+    render({ passage: null })
+    const tab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => void restLink().dispatchEvent(tab))
+    expect(tab.defaultPrevented).toBe(false)
+    expect(open()).toBe(false)
+    const space = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => void restLink().dispatchEvent(space))
+    expect(space.defaultPrevented).toBe(true)
+    expect(open()).toBe(true)
+  })
+
+  it('while the account of a held session is still read, the dock is not told the bar rests; with no session held it is', () => {
+    const rests = () =>
+      host.querySelector('[data-dock]')!.hasAttribute('data-rests')
+    reading.value = { auth: 'loading', available: null, status: 'loading' }
+    // Not known yet who is here: no offer for a signed-out reader yet.
+    const unknown = live(controller({ signedOut: null }))
+    render({ passage: null, live: unknown })
+    // No session held: it can rest.
+    expect(rests()).toBe(true)
+    act(() => root.unmount())
+    root = createRoot(host)
+    document.documentElement.setAttribute('data-session', 'held')
+    try {
+      render({ passage: null, live: unknown })
+      expect(rests()).toBe(false)
+      // Signed out after all: the bar is a newcomer's, and rests.
+      reading.value = {
+        auth: 'signed-out',
+        available: null,
+        status: 'signed-out',
+      }
+      render({ live: live(controller()) })
+      expect(rests()).toBe(true)
+    } finally {
+      document.documentElement.removeAttribute('data-session')
+    }
+  })
+
+  it('focus kept for a rest that did not come is not moved at a later rest', async () => {
+    render({ passage: null })
+    act(() => restLink().click())
+    const inBar = host.querySelector<HTMLElement>('.qt-read__signin')!
+    inBar.focus()
+    // The bar closes for the scroll but does not rest: a line is chosen in
+    // the same render.
+    const visible = focusVisible(null)
+    act(() => {
+      Object.defineProperty(window, 'scrollY', {
+        value: REST_AFTER_PX,
+        configurable: true,
+      })
+      window.dispatchEvent(new Event('scroll'))
+      root.render(createElement(TipBar, { ...props, passage: LINE }))
+    })
+    visible.mockRestore()
+    props = { ...props, passage: LINE }
+    expect(open()).toBe(true)
+    // Focus elsewhere on the page, then the line goes: the bar rests, and
+    // focus stays where the reader put it.
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    elsewhere.focus()
+    render({ passage: null })
+    expect(open()).toBe(false)
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
+  })
+
   it("a keyboard reader's focus in the bar keeps it open through a scroll", () => {
     render({ passage: null })
     act(() => restLink().click())

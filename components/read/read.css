@@ -806,7 +806,8 @@
   }
   @media (scripting: enabled) {
     /* A note that stands in the bar (a first tip that was not made, a
-     * wallet tip not sent) is never hidden: the bar stays open over it. */
+     * wallet tip not sent, also one whose way back is the same quiet
+     * link) is never hidden: the bar stays open over it. */
     .qt-read__dock:is(
         [data-cold='on'],
         :root:not([data-session='held']) [data-cold='auto']
@@ -814,7 +815,11 @@
         [data-open],
         [data-in-flow],
         [data-measure],
-        :has([data-wraps], [data-wallet-tip-action]:not([data-quiet]))
+        :has(
+          [data-wraps],
+          [data-wallet-tip-action]:not([data-quiet]),
+          [data-wallet-tip-action='failed']
+        )
       )
       > :not(.qt-read__rest, .qt-read__said) {
       display: none;
@@ -826,7 +831,11 @@
         [data-open],
         [data-in-flow],
         [data-measure],
-        :has([data-wraps], [data-wallet-tip-action]:not([data-quiet]))
+        :has(
+          [data-wraps],
+          [data-wallet-tip-action]:not([data-quiet]),
+          [data-wallet-tip-action='failed']
+        )
       )
       > .qt-read__rest {
       display: flex;
@@ -838,7 +847,11 @@
         [data-open],
         [data-in-flow],
         [data-measure],
-        :has([data-wraps], [data-wallet-tip-action]:not([data-quiet]))
+        :has(
+          [data-wraps],
+          [data-wallet-tip-action]:not([data-quiet]),
+          [data-wallet-tip-action='failed']
+        )
       ) {
       padding-block: 6px calc(6px + var(--qt-safe-bottom));
     }

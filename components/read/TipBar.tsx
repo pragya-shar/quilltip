@@ -19,6 +19,7 @@ import { watchFocusSlot } from '@/system/focusSlot'
 import { Dock } from '@/shell/Dock'
 import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn, signInHref } from '@/shell/signIn'
+import { SESSION_ATTR } from '@/shell/prePaint'
 import { useBalanceReading } from '@/shell/balance'
 import type { FirstTipBar, UseFirstTipBar } from './firstTipKit'
 import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
@@ -254,6 +255,13 @@ function firstPaintTip(
 
 /** A button with no amount yet: the public terms were not read in time. */
 const NO_AMOUNT: Money = { cents: 0, display: '' }
+
+/** The shell's mark that this browser holds a session token. It is set
+ * before hydration and stands while auth is still loading, so a render
+ * reads it and nothing subscribes. */
+const sessionHeld = () =>
+  document.documentElement.getAttribute(SESSION_ATTR) === 'held'
+const noStore = () => () => {}
 
 /** A line's place in the text. */
 type Place = { startOffset: number; endOffset: number } | null
@@ -1000,6 +1008,9 @@ export function TipBar({
       setOpened(false)
     }
   }, [passage])
+  // Where read.css lets the bar rest: not while a held session's account
+  // is still being read (the shell's mark on <html>, set before hydration).
+  const tokenHeld = useSyncExternalStore(noStore, sessionHeld, () => false)
   const resting =
     !!cold &&
     !passage &&
@@ -1030,13 +1041,16 @@ export function TipBar({
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
   }, [restable])
+  // The mark is spent in the render that closed the bar, at rest or not
+  // (a press under way keeps the bar open): it never waits for a later rest.
   useEffect(() => {
-    if (!resting || !focusRest.current) return
+    if (!focusRest.current) return
     focusRest.current = false
+    if (!resting) return
     restRow.current
       ?.querySelector<HTMLElement>('.qt-read__chip')
       ?.focus({ preventScroll: true })
-  }, [resting])
+  }, [resting, opened])
   const openBar = () => {
     setOpened('press')
     // Focus goes to the tip button the row made way for.
@@ -1636,7 +1650,7 @@ export function TipBar({
     <Dock
       className="qt-read__dock"
       data-cold={cold}
-      data-rests={cold ? '' : undefined}
+      data-rests={cold === 'on' || (cold && !tokenHeld) ? '' : undefined}
       data-open={cold && !resting ? '' : undefined}
     >
       {cold ? (
@@ -1655,6 +1669,12 @@ export function TipBar({
             href={signInHref(returnTo)}
             onClick={(event) => {
               if (event.metaKey || event.ctrlKey || event.shiftKey) return
+              event.preventDefault()
+              openBar()
+            }}
+            // It acts as a button here: Space opens the bar, as Enter does.
+            onKeyDown={(event) => {
+              if (event.key !== ' ') return
               event.preventDefault()
               openBar()
             }}
