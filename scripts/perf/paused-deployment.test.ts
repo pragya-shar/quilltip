@@ -1,7 +1,10 @@
 import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../convex/_generated/api'
-import { isPausedDeploymentMessage } from '../../lib/convex/pausedDeployment'
+import {
+  isPausedDeploymentError,
+  isPausedDeploymentMessage,
+} from '../../lib/convex/pausedDeployment'
 import {
   BackendUnavailable,
   countsAsOutage,
@@ -12,8 +15,8 @@ import { NEAR_MISS_BODY, PAUSED_BODY } from './paused-deployment-fixture'
 /**
  * A paused Convex deployment (#609): HTTP 200 with an error body. The text
  * decides, narrowly: on the proxy's path and the page's server reads it
- * counts as an outage. (A page already open is not covered: its first
- * subscription that reports the pause still throws into the error screen.)
+ * counts as an outage. A page already open that gets the pause from a live
+ * subscription shows the outage words on the app's error screen (#663).
  */
 
 // The page reads: a request-scoped memo and the request headers, with no
@@ -88,6 +91,26 @@ describe('the paused-deployment text', () => {
     ['empty', ''],
   ])('does not match %s', (_, message) => {
     expect(isPausedDeploymentMessage(message)).toBe(false)
+  })
+})
+
+describe('the paused-deployment error, as a live subscription throws it', () => {
+  it('is an Error with the subscription text', () => {
+    expect(isPausedDeploymentError(new Error(SUBSCRIPTION_MESSAGE))).toBe(true)
+  })
+
+  it.each([
+    ['another error', new Error(NEAR_MISS_BODY.errorMessage)],
+    ['a function that throws the full text', new Error(THROWN_FULL_TEXT)],
+    [
+      'a ConvexError with the paused text',
+      new ConvexError(SUBSCRIPTION_MESSAGE),
+    ],
+    ['the text, not thrown as an Error', SUBSCRIPTION_MESSAGE],
+    ['an object with the text', { message: SUBSCRIPTION_MESSAGE }],
+    ['nothing', undefined],
+  ])('is not %s', (_, error) => {
+    expect(isPausedDeploymentError(error)).toBe(false)
   })
 })
 

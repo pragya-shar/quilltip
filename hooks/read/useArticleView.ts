@@ -42,6 +42,20 @@ export function articleViewStatus(
 }
 
 /**
+ * The status after a live read reports `next`. `server` means the read has
+ * no answer yet, which tells nothing new: the page starts there, and a read
+ * asked again after a failure stays `unknown` until the backend answers, so
+ * tipping does not open on the server copy while the backend still refuses
+ * (#663).
+ */
+export function statusAfter(
+  now: ArticleViewStatus,
+  next: ArticleViewStatus
+): ArticleViewStatus {
+  return next === 'server' ? now : next
+}
+
+/**
  * Whether the server copy on the page is still the published article. The
  * text never waits for this: it is a quiet enhancement after the page is
  * readable.
