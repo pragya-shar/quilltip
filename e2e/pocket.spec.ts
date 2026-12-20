@@ -4716,7 +4716,15 @@ test.describe('the earnings wallet', () => {
       'Your earnings go to GABC…WXYZ. You can confirm another Stellar testnet wallet instead.'
     )
     await expect(sheet).toContainText(
-      'Tips on articles you turned on for GABC…WXYZ pause. Confirming GABC…WXYZ again resumes them.'
+      'Articles that already take tips for GABC…WXYZ pause. Only GABC…WXYZ can resume them: confirm it again here.'
+    )
+    // Said before any wallet is asked, for a writer who lost that wallet.
+    await expect(sheet).toContainText(
+      'If you no longer have GABC…WXYZ, those articles cannot take tips again for now.'
+    )
+    await expect(sheet.getByRole('link', { name: 'Get help' })).toHaveAttribute(
+      'href',
+      '/support'
     )
     await expect(sheet).toContainText(
       'Earnings already held for GABC…WXYZ stay held for it. They are safe.'
@@ -4738,6 +4746,9 @@ test.describe('the earnings wallet', () => {
     await expect(
       sheet.locator('.qt-add__content').getByRole('status')
     ).toContainText('Your earnings now go to GDEF…STUV on Stellar testnet.')
+    await expect(sheet).toContainText(
+      'Articles you turn tips on for from now pay this wallet. Articles set up for GABC…WXYZ stay paused until you confirm GABC…WXYZ again.'
+    )
     expect((await log(page)).signed).toEqual(['link'])
   })
 

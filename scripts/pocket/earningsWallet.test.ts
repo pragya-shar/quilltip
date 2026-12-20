@@ -75,13 +75,16 @@ describe('the earnings wallet words', () => {
     expect(intro).toMatch(/no fee/)
   })
 
-  it('a change says what pauses, how it resumes and that held earnings stay safe', () => {
+  it('a change says what pauses, that only the old wallet resumes it and that held earnings stay safe', () => {
     const lines = WALLET_WORDS.changeEffects(G)
     expect(lines).toEqual([
-      'New earnings go to the wallet you confirm.',
-      'Tips on articles you turned on for GAAA…WXYZ pause. Confirming GAAA…WXYZ again resumes them.',
+      'Articles you turn tips on for from now pay the wallet you confirm.',
+      'Articles that already take tips for GAAA…WXYZ pause. Only GAAA…WXYZ can resume them: confirm it again here.',
       'Earnings already held for GAAA…WXYZ stay held for it. They are safe.',
     ])
+    expect(WALLET_WORDS.lostWallet(G)).toBe(
+      'If you no longer have GAAA…WXYZ, those articles cannot take tips again for now.'
+    )
     expect(WALLET_WORDS.change(G, 'Stellar testnet')).toMatch(/GAAA…WXYZ/)
   })
 
@@ -90,6 +93,15 @@ describe('the earnings wallet words', () => {
       'Your balance stays with GAAA…WXYZ, and shows none until you confirm GAAA…WXYZ again.'
     )
     expect(WALLET_WORDS.changeEffects(G, true)).toHaveLength(4)
+  })
+
+  it('Done after a change says which articles pay the new wallet and which stay paused', () => {
+    expect(WALLET_WORDS.doneNextPocket(G)).toBe(
+      'Articles you turn tips on for from now pay this wallet. Articles set up for GAAA…WXYZ stay paused until you confirm GAAA…WXYZ again.'
+    )
+    expect(WALLET_WORDS.doneNextPocket(null)).toBe(
+      'To get tips on an article, open it on your write desk and turn its tips on.'
+    )
   })
 
   it('while the balance is being withdrawn, the change waits', () => {

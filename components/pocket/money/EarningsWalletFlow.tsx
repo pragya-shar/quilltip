@@ -13,6 +13,8 @@ import type {
   WalletRow,
 } from '@/lib/addMoney/services'
 import { TESTNET_FOOT, networkName } from '@/lib/addMoney/words'
+import { SUPPORT_PATH } from '@/lib/navigation/supportPath'
+import { AppLink } from '@/system/components/AppLink'
 import {
   WALLET_WORDS,
   asLinkFailure,
@@ -28,12 +30,17 @@ type Step =
   | { at: 'start'; note: string | null }
   | { at: 'wallets'; pendingId: string | null }
   | { at: 'link'; connection: WalletConnection; busy: boolean }
-  /** Linked by the server; waiting for the account's read back. */
-  | { at: 'reading'; address: string }
-  | { at: 'done'; address: string }
+  /** Linked by the server; waiting for the account's read back. `slow`
+   * once it has taken longer than `SLOW_READ_MS`. */
+  | { at: 'reading'; address: string; previous: string | null; slow?: true }
+  | { at: 'done'; address: string; previous: string | null }
   | { at: 'same'; address: string }
   | { at: 'elsewhere' }
   | { at: 'problem'; view: FailureView }
+
+/** How long the account may take to show a new wallet before the sheet
+ * says so and lets the writer leave. */
+const SLOW_READ_MS = 20_000
 
 /** A source that does not say: a wallet account. */
 const walletAccount = () => false
@@ -68,6 +75,8 @@ export function EarningsWalletFlow({
   const left = useRef(false)
   const attempt = useRef(0)
   const isCurrent = (n: number) => !left.current && attempt.current === n
+  // Set while the wallet is asked, so two presses in one task sign once.
+  const linking = useRef(false)
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
   const shown = step.at === 'start' ? `start-${state.kind}` : step.at
@@ -125,24 +134,61 @@ export function EarningsWalletFlow({
   )
 
   const link = useCallback(() => {
-    if (step.at !== 'link' || step.busy) return
+    if (step.at !== 'link' || step.busy || linking.current) return
+    linking.current = true
     const n = ++attempt.current
+    const previous = state.kind === 'confirmed' ? state.address : null
     setStep({ ...step, busy: true })
     services
       .link()
       .then((address) => {
         if (!isCurrent(n)) return
-        setStep({ at: 'reading', address })
+        setStep({ at: 'reading', address, previous })
       })
       .catch((error) => isCurrent(n) && fail(error))
-  }, [step, services, fail])
+      .finally(() => {
+        linking.current = false
+      })
+  }, [step, state, services, fail])
 
   // Done only once the account's own read back names the new wallet.
   useEffect(() => {
     if (step.at !== 'reading') return
     if (reading?.address === step.address)
-      setStep({ at: 'done', address: step.address })
+      setStep({ at: 'done', address: step.address, previous: step.previous })
   }, [step, reading])
+
+  // A read back that does not come says so, and the writer may leave.
+  useEffect(() => {
+    if (step.at !== 'reading' || step.slow) return
+    const timer = setTimeout(
+      () =>
+        setStep((now) => (now.at === 'reading' ? { ...now, slow: true } : now)),
+      SLOW_READ_MS
+    )
+    return () => clearTimeout(timer)
+  }, [step])
+
+  // A withdrawal of the balance started elsewhere (another tab) before the
+  // wallet is asked: back to the start, which says the change must wait.
+  useEffect(() => {
+    if (!closing) return
+    if (step.at === 'wallets' || (step.at === 'link' && !step.busy)) {
+      attempt.current++
+      setStep({ at: 'start', note: null })
+    }
+  }, [closing, step])
+
+  // "Nothing was linked" is true of the account it was said over: once the
+  // account names another wallet (another tab, an earlier prompt), it goes.
+  const shownAddress = useRef(reading?.address)
+  useEffect(() => {
+    if (reading?.address === shownAddress.current) return
+    shownAddress.current = reading?.address
+    setStep((now) =>
+      now.at === 'start' && now.note ? { at: 'start', note: null } : now
+    )
+  }, [reading?.address])
 
   const retry = useCallback(() => {
     if (step.at !== 'problem') return
@@ -225,6 +271,10 @@ export function EarningsWalletFlow({
                     <li key={line}>{line}</li>
                   )
                 )}
+                <li>
+                  {WALLET_WORDS.lostWallet(state.address)}{' '}
+                  <AppLink href={SUPPORT_PATH}>Get help</AppLink>
+                </li>
               </ul>
             </>
           ) : (
@@ -285,7 +335,14 @@ export function EarningsWalletFlow({
       </div>
     )
   } else if (step.at === 'reading') {
-    body = (
+    body = step.slow ? (
+      <>
+        <p className="qt-add__body" role="status">
+          {WALLET_WORDS.readingSlow}
+        </p>
+        {closeButton()}
+      </>
+    ) : (
       <p className="qt-add__body qt-add__status" role="status">
         <Spinner /> Your wallet is confirmed. Updating your account.
       </p>
@@ -300,7 +357,7 @@ export function EarningsWalletFlow({
         <p className="qt-add__fine">
           {from === 'write'
             ? WALLET_WORDS.doneNextWrite
-            : WALLET_WORDS.doneNextPocket}
+            : WALLET_WORDS.doneNextPocket(step.previous)}
         </p>
         {closeButton('Done')}
       </div>
@@ -357,7 +414,7 @@ export function EarningsWalletFlow({
       data-step={shown}
       data-sheet="pocket-wallet"
     >
-      <div ref={message} tabIndex={-1} className="qt-add__content">
+      <div ref={message} className="qt-add__content">
         {body}
       </div>
       <p className="qt-add__foot">{TESTNET_FOOT}</p>
