@@ -14,7 +14,11 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { HeldTip } from '../../convex/firstTips'
-import { netOf, prepareTabTip } from '../../convex/lib/chain/tabLedger'
+import {
+  closeUnpaidPair,
+  netOf,
+  prepareTabTip,
+} from '../../convex/lib/chain/tabLedger'
 import {
   HOLD_GIFT_ASKS,
   HOLD_LIFE_MS,
@@ -2430,6 +2434,28 @@ describe('15. the gift’s own answers reach the hold', () => {
       state: 'accepted',
       receipt: { seq: 1, grossBaseUnits: row.amount },
     })
+  })
+
+  it('a closed receipt resolves the accepted hold without another submission', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    await gift.land(t, n)
+    await acceptOne(t, h.holdId)
+    const row = await holdRow(t, h.holdId)
+    await t.run(async (ctx) => {
+      const pair = (await ctx.db.query('tabVouchers').unique())!
+      await closeUnpaidPair(ctx, pair._id, Date.now())
+    })
+    const reader = asReader(t, n)
+    expect(
+      await reader.query(api.firstTips.state, { requestId: row.requestId })
+    ).toMatchObject({ status: 'failed' })
+    expect(
+      await reader.mutation(api.firstTips.release, { holdId: h.holdId })
+    ).toEqual({ status: 'failed' })
+    expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'failed' })
+    expect(await receipts(t)).toHaveLength(1)
   })
 
   it.each(['receipt', 'voucher'])(

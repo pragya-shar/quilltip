@@ -6,6 +6,7 @@
 import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
+import { MAX_PARK_RETURNS } from '../../convex/lib/chain/settler'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import {
@@ -144,7 +145,7 @@ describe('the pairs of a tab', () => {
 })
 
 describe('account changes beyond the first thousand pairs', () => {
-  it('releases every shortfall on deposit and leaves parked pairs alone', async () => {
+  it('a deposit rescues both parked and exhausted pairs and every earlier shortfall', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     await pairs(t, s.authorId, 0, 1062)
@@ -153,12 +154,12 @@ describe('account changes beyond the first thousand pairs', () => {
       for (const row of [all[0]!, ...all.slice(1000)]) {
         await db.patch(row._id, {
           settleQueue: 'blocked',
-          ...(row === all[0]
+          ...(row === all[0] || row === all.at(-1)
             ? {
                 parked: {
                   since: Date.now(),
-                  returns: 0,
-                  retryAt: Date.now() + 60000,
+                  returns: row === all[0] ? 0 : MAX_PARK_RETURNS,
+                  retryAt: row === all[0] ? Date.now() + 60000 : null,
                   reason: 'UNKNOWN' as const,
                 },
               }
@@ -167,13 +168,22 @@ describe('account changes beyond the first thousand pairs', () => {
       }
     })
     await ingest(t, ev.deposited(READER, BigInt(1), BigInt(100000001)))
+    // An unrelated update to a later page does not create a new shortfall.
+    await t.run(async ({ db }) => {
+      const rows = await db.query('tabVouchers').collect()
+      const v = rows.find((r) => r.settleQueue === 'blocked' && !r.parked)!
+      await db.patch(v._id, {
+        settleBy: LEDGER + 100,
+        updatedAt: Date.now() + 1,
+      })
+    })
     await t.finishAllScheduledFunctions(() => vi.runAllTimers())
     const blocked = await t.run(async ({ db }) =>
       (await db.query('tabVouchers').collect())
         .filter((v) => v.settleQueue === 'blocked')
         .map((v) => v.writerAddress)
     )
-    expect(blocked).toEqual([writerOf(0)])
+    expect(blocked).toEqual([])
   })
 
   it('does not release a later shortfall when an older deposit arrives late', async () => {

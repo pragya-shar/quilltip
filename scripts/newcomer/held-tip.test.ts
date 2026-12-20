@@ -296,6 +296,17 @@ describe('holdFirstTip', () => {
     }
   })
 
+  it('a lost ledger write after signing follows the same hold even when release has no answer', async () => {
+    sign.answer = { kind: 'retry_prepare', reason: 'concurrent_update' }
+    const r = rig({
+      'firstTips:hold': HOLD,
+      'firstTips:release': new Error('offline'),
+    })
+    expect((await holdFirstTip(r.deps, input()))?.holdId).toBe('h1')
+    expect(sign.calls).toHaveLength(1)
+    expect(r.names()).toEqual(['firstTips:hold', 'firstTips:release'])
+  })
+
   it('a write error after signing cannot fall back to a new signature', async () => {
     sign.answer = 'throw'
     const r = rig({

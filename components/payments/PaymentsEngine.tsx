@@ -159,6 +159,7 @@ const kept: {
     context: QueueContext
     mutations: {
       prepareTip: ReactMutation<typeof api.tabs.prepareTip>
+      releasePrepare: ReactMutation<typeof api.tabs.releasePrepare>
       submitTip: ReactMutation<typeof api.tabs.submitTip>
     } | null
     onJobs:
@@ -284,6 +285,7 @@ export function PaymentsEngine() {
   const readerListedRef = useRef(false)
   readerListedRef.current = reader.status !== 'LoadingFirstPage'
   const prepareTip = useMutation(api.tabs.prepareTip)
+  const releasePrepare = useMutation(api.tabs.releasePrepare)
   const submitTip = useMutation(api.tabs.submitTip)
   const stopKey = useMutation(api.tabs.prepareRevokeKey)
   const checkTipRequests = useMutation(api.tabs.checkTipRequests)
@@ -557,7 +559,7 @@ export function PaymentsEngine() {
     signer,
     keyId: reading?.state === 'ready' ? reading.keyId : null,
   }
-  kept.live.mutations = { prepareTip, submitTip }
+  kept.live.mutations = { prepareTip, releasePrepare, submitTip }
 
   const queue = useMemo<SendQueue | null>(() => {
     if (!binding) return null
@@ -590,6 +592,11 @@ export function PaymentsEngine() {
             })
             .then((p) => ({ ...p, prepareId: p.prepareId as string }))
         },
+        releasePrepare: (args) =>
+          kept.live.mutations!.releasePrepare({
+            ...args,
+            prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
+          }),
         submitTip: (args) =>
           kept.live
             .mutations!.submitTip({

@@ -65,6 +65,8 @@ export type OutboxEntry = {
   /** The tip's first request id, kept when a fresh prepare renames it: the
    * name of its lock across tabs (`tipLockName`). */
   originId?: string
+  /** The unsigned prepare to retire if the page died during a rename. */
+  replacesRequestId?: string
   /** Ids between the first and the current one, after more than one fresh
    * prepare: the tip is asked about under all of them. */
   pastIds?: string[]

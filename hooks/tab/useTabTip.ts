@@ -118,6 +118,7 @@ export function useTabTip(target: TabTipTarget) {
         const outcome = await runTabTip(
           {
             prepareTip: services.prepareTip,
+            releasePrepare: services.releasePrepare,
             submitTip: services.submitTip,
             sign: (prepared) => signTabTip(prepared, signing),
             commit: async (accepted) => {

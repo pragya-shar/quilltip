@@ -69,7 +69,7 @@ import {
 import { requestSettlement } from './lib/chain/settleSchedule'
 import {
   centsToStroops,
-  acceptedReceiptPair,
+  tabReceiptEvidence,
   checkTipArticle,
   prepareTabTip,
   requireTabChain,
@@ -298,6 +298,10 @@ export const hold = mutation({
       ) {
         holdError('HOLD_INVALID', 'requestId belongs to another request.')
       }
+      if (same.status === 'accepted') {
+        const status = await resolvedHold(ctx, same)
+        return heldTip({ ...same, status }, true, now)
+      }
       return heldTip(same, true, now)
     }
     if (await tipRowByRequest(ctx, args.requestId)) {
@@ -462,7 +466,14 @@ export const sign = mutation({
       tabError('TAB_INVALID_SIGNATURE', 'The voucher signature is malformed.')
     }
     if (row.status === 'held' || row.status === 'accepted') {
-      if (row.signature === signature) return { status: row.status }
+      if (row.signature === signature) {
+        if (
+          row.status === 'accepted' &&
+          (await resolvedHold(ctx, row)) === 'failed'
+        )
+          holdError('HOLD_FAILED', 'This tip did not go through.')
+        return { status: row.status }
+      }
       holdError('HOLD_SIGNED', 'This tip is already signed.')
     }
     if (row.status === 'failed') {
@@ -544,32 +555,37 @@ export const release = mutation({
       await failRow(ctx, row, 'HOLD_RELEASED', Date.now())
       return { status: 'failed' }
     }
-    if (row.status === 'accepted' && !(await hasReceipt(ctx, row))) {
-      holdError('HOLD_UNCONFIRMED', 'Checking your first tip.')
-    }
-    return { status: row.status }
+    return { status: await resolvedHold(ctx, row) }
   },
 })
 
-async function hasReceipt(ctx: QueryCtx, row: HoldRow): Promise<boolean> {
-  if (!row.receiptId || !row.tipRowId) return false
+async function resolvedHold(ctx: QueryCtx, row: HoldRow) {
+  if (row.status !== 'accepted') return row.status
+  const state = await holdReceiptState(ctx, row)
+  if (!state) holdError('HOLD_UNCONFIRMED', 'Checking your first tip.')
+  return state
+}
+
+async function holdReceiptState(ctx: QueryCtx, row: HoldRow) {
+  if (!row.receiptId || !row.tipRowId) return null
   const receipt = await ctx.db.get(row.receiptId)
   const tip = await ctx.db.get(row.tipRowId)
-  return (
-    !!receipt &&
-    !!tip &&
-    !!(await acceptedReceiptPair(ctx, tip, receipt)) &&
-    receipt.network === row.network &&
-    tip.amountCents === row.amountCents &&
-    tip.expectedTipperAddress === row.reader &&
-    tip.tipperId === row.userId &&
-    tip.requestId === row.requestId &&
-    receipt.articleId === row.articleId &&
-    receipt.amount === row.amount &&
-    receipt.writerAddress === row.writerAddress &&
-    receipt.clientRef === row.clientRef &&
-    receipt.chainEpoch === row.chainEpoch
+  if (
+    !receipt ||
+    !tip ||
+    receipt.network !== row.network ||
+    tip.amountCents !== row.amountCents ||
+    tip.expectedTipperAddress !== row.reader ||
+    tip.tipperId !== row.userId ||
+    tip.requestId !== row.requestId ||
+    receipt.articleId !== row.articleId ||
+    receipt.amount !== row.amount ||
+    receipt.writerAddress !== row.writerAddress ||
+    receipt.clientRef !== row.clientRef ||
+    receipt.chainEpoch !== row.chainEpoch
   )
+    return null
+  return (await tabReceiptEvidence(ctx, tip, receipt))?.state ?? null
 }
 
 /**
@@ -596,12 +612,14 @@ export const state = query({
       lifeMs: Math.max(0, row.expiresAt - now),
       expiredMs: Math.max(0, now - row.expiresAt),
     }
-    if (row.status === 'accepted' && !(await hasReceipt(ctx, row))) return null
+    const status =
+      row.status === 'accepted' ? await holdReceiptState(ctx, row) : row.status
+    if (!status) return null
     return {
       holdId: row._id,
-      status: row.status,
-      ready: row.status === 'held' && (await giftFor(ctx, row)) !== null,
-      failure: row.failure ?? null,
+      status,
+      ready: status === 'held' && (await giftFor(ctx, row)) !== null,
+      failure: status === 'failed' ? (row.failure ?? 'HOLD_FAILED') : null,
       ...timing,
     }
   },
@@ -718,8 +736,9 @@ async function acceptRow(
     return { status: 'failed', failure: row.failure ?? 'HOLD_FAILED' }
   }
   if (row.status === 'accepted') {
-    if (!(await hasReceipt(ctx, row)))
-      return { status: 'waiting', why: 'error' }
+    const status = await holdReceiptState(ctx, row)
+    if (!status) return { status: 'waiting', why: 'error' }
+    if (status === 'failed') return { status: 'failed', failure: 'HOLD_FAILED' }
     // The same submit again: `submitTabTip` answers the same acceptance.
     const accepted = await submitTabTip(ctx, {
       userId: row.userId,
@@ -859,9 +878,10 @@ export const holdOf = internalQuery({
       .query('firstTipHolds')
       .withIndex('by_request', (q) => q.eq('requestId', args.requestId))
       .first()
-    return row && row.userId === args.userId
-      ? { holdId: row._id, status: row.status }
-      : null
+    if (!row || row.userId !== args.userId) return null
+    const status =
+      row.status === 'accepted' ? await holdReceiptState(ctx, row) : row.status
+    return status ? { holdId: row._id, status } : null
   },
 })
 

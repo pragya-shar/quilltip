@@ -1065,6 +1065,46 @@ export async function tipRowByRequest(
     .first()
 }
 
+/** The same sequence cannot be accepted twice for a writer and key. */
+export async function sequenceTaken(ctx: QueryCtx, row: TipRow) {
+  const prep = row.tabPrepare
+  if (!prep || !row.expectedAuthorAddress) return false
+  const pair = await tabVoucher(
+    ctx,
+    prep.tabAccountId,
+    prep.keyId,
+    row.expectedAuthorAddress
+  )
+  return !!pair && pair.seq >= prep.seq
+}
+
+/** Atomically close only a prepare that can no longer be submitted.
+ * An acceptance wins the race even if its response never reached the device. */
+export async function releaseTabPrepare(ctx: MutationCtx, row: TipRow) {
+  if (
+    row.channel !== 'tab' ||
+    !row.tabPrepare ||
+    row.tabReceiptId ||
+    !row.clientRef
+  )
+    return false
+  if (row.status === 'EXPIRED') return true
+  if (row.status !== 'PREPARED') return false
+  const receipt = await ctx.db
+    .query('tabReceipts')
+    .withIndex('by_client_ref', (q) => q.eq('clientRef', row.clientRef!))
+    .first()
+  if (receipt) return false
+  const now = Date.now()
+  await patchTipRow(ctx, row._id, {
+    status: 'EXPIRED',
+    failureReason: TAB_NOT_ACCEPTED,
+    processedAt: now,
+    updatedAt: now,
+  })
+  return true
+}
+
 /** A held first tip's quote and reference (`prepareTabTip`'s `held`). */
 export type HeldQuote = {
   holdId: Id<'firstTipHolds'>
@@ -1109,6 +1149,7 @@ export async function prepareTabTip(
   args: {
     userId: Id<'users'>
     requestId: string
+    replacesRequestId?: string
     articleId: Id<'articles'>
     keyId: number
     amountCents: number
@@ -1181,6 +1222,8 @@ export async function prepareTabTip(
     ) {
       tabError('INVALID_PREPARE', 'requestId belongs to another request.')
     }
+    if (existing.status === 'EXPIRED')
+      tabError('TAB_PREPARE_EXPIRED', 'The prepared tip expired.')
     return prepareResponse(ctx, existing, true)
   }
 
@@ -1237,9 +1280,25 @@ export async function prepareTabTip(
         q.eq(q.field('chainHighlightKey'), line?.highlightKey)
       )
     )
-    .first()
-  if (pending) {
+    .take(2)
+  // The caller may replace its own unsigned prepare once the ledger asks
+  // for a refresh. The same mutation invalidates it and creates its successor.
+  // An accepted predecessor or a different press must never be superseded.
+  const prior = pending[0]
+  const replacing = args.replacesRequestId !== undefined
+  if (pending.length > 1 || (replacing && !prior)) {
     tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
+  }
+  if (prior) {
+    const canRetire = replacing
+      ? prior.requestId === args.replacesRequestId &&
+        prior.tabPrepare?.keyId === args.keyId &&
+        prior.expectedAuthorAddress === check.writerAddress &&
+        prior.expectedTipperAddress === check.readerAddress
+      : await sequenceTaken(ctx, prior)
+    if (!canRetire || !(await releaseTabPrepare(ctx, prior))) {
+      tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
+    }
   }
 
   const clientRef = args.held?.clientRef ?? newClientRefHex()
@@ -1376,17 +1435,12 @@ function matchesTabReceipt(row: TipRow, receipt: Doc<'tabReceipts'>): boolean {
 
 // A held tip, a lost submit and a new device all need the same evidence.
 // The receipt alone cannot establish the reader, asset or cumulative history.
-export async function acceptedReceiptPair(
+export async function tabReceiptEvidence(
   ctx: QueryCtx,
   row: TipRow,
   r: Doc<'tabReceipts'>
 ) {
-  if (
-    !matchesTabReceipt(row, r) ||
-    row.status !== r.status ||
-    !['ACCEPTED', 'SETTLED', 'SHORTFALL'].includes(r.status)
-  )
-    return null
+  if (!matchesTabReceipt(row, r) || row.status !== r.status) return null
   const account = await ctx.db.get(r.tabAccountId)
   const pair = await tabVoucher(ctx, r.tabAccountId, r.keyId, r.writerAddress)
   if (
@@ -1408,7 +1462,19 @@ export async function acceptedReceiptPair(
     BigInt(pair.cumulative) < BigInt(r.cumulativeAfter)
   )
     return null
-  return pair
+  // A pair may close after a prefix was paid. The terminal state applies
+  // only to the unpaid suffix whose receipt and tip closed with the pair.
+  if (
+    r.status === 'UNPAID' ||
+    r.status === 'VOID_RESET' ||
+    r.status === 'REJECTED'
+  ) {
+    return pair.state === r.status &&
+      big(pair.paidOnChain) < big(r.cumulativeAfter)
+      ? { state: 'failed' as const }
+      : null
+  }
+  return { state: 'accepted' as const, pair }
 }
 
 async function replayAccepted(
@@ -1487,11 +1553,13 @@ export async function submitTabTip(
     .withIndex('by_client_ref', (q) => q.eq('clientRef', row.clientRef!))
     .first()
   if (accepted) {
-    if (
-      accepted.tipRowId === row._id &&
-      !(await acceptedReceiptPair(ctx, row, accepted))
-    )
-      tabError('TAB_TIP_PENDING', 'Checking the original acceptance.')
+    if (accepted.tipRowId === row._id) {
+      const result = await tabReceiptEvidence(ctx, row, accepted)
+      if (!result)
+        tabError('TAB_TIP_PENDING', 'Checking the original acceptance.')
+      if (result.state === 'failed')
+        tabError(TAB_NOT_ACCEPTED, 'This tip did not go through.')
+    }
     if (
       accepted.tipRowId === row._id &&
       accepted.voucherSignature === signature &&
@@ -2329,21 +2397,20 @@ function indexedRangesOf(
 
 // An RPC acknowledgement can precede the event and indexers may see
 // disjoint ranges. Only the whole interval of this receipt counts.
-export function receiptSettlementEvent(
+export function receiptIsIndexed(
   voucher: Doc<'tabVouchers'>,
   receipt: Doc<'tabReceipts'>
 ) {
   const to = big(receipt.cumulativeAfter)
   const from = to - big(receipt.amount)
-  if (
-    receipt.status !== 'SETTLED' ||
-    big(voucher.paidOnChain) < to ||
-    !indexedRangesOf(voucher).some(
-      (r) => big(r.from) <= from && big(r.to) >= to
-    )
+  // Older receipts can lack a per-receipt event id even after the
+  // indexer filled this exact interval. Never borrow a later event id.
+  return (
+    receipt.status === 'SETTLED' &&
+    big(voucher.paidOnChain) >= to &&
+    (voucher.indexedPaid !== undefined || !!receipt.settledEventId) &&
+    indexedRangesOf(voucher).some((r) => big(r.from) <= from && big(r.to) >= to)
   )
-    return null
-  return receipt.settledEventId ?? null
 }
 
 /**
@@ -3163,8 +3230,8 @@ export async function updateKeySettleBy(
   }
 }
 
-/** Return only shortfalls already blocked at the time of this deposit.
- * Other parked rows have their own retry policy. Paginate only from the
+/** A deposit can rescue a parked pair even after its timed retries
+ * are exhausted. Paginate only from the
  * standalone continuation, since the indexer may handle several deposits. */
 export async function unblockAccountPairs(
   ctx: MutationCtx,
@@ -3185,15 +3252,20 @@ export async function unblockAccountPairs(
   const vouchers = batch?.page ?? (await blocked.take(PAIR_BATCH + 1))
   for (const v of vouchers.slice(0, PAIR_BATCH)) {
     // Backfill and follow-up pages can run after a newer shortfall.
-    // Rows in the same ingestion transaction can share updatedAt.
+    // A new acceptance or a shorter key window can change updatedAt
+    // without a new block. Compare the events that actually blocked it.
     if (
-      v.parked ||
-      v.updatedAt > now ||
+      (v.parked && v.parked.since > now) ||
       (v.lastSkipEventId && v.lastSkipEventId > depositId) ||
       (v.lastSettledEventId && v.lastSettledEventId > depositId)
     )
       continue
-    await refreshSettleQueue(ctx, v._id, now, { unblock: true })
+    if (v.parked?.retryAt != null) {
+      await ctx.db.patch(v._id, { parked: { ...v.parked, retryAt: null } })
+    }
+    await refreshSettleQueue(ctx, v._id, Math.max(now, v.updatedAt), {
+      unblock: true,
+    })
   }
   if (batch ? !batch.isDone : vouchers.length > PAIR_BATCH) {
     await ctx.scheduler.runAfter(0, internal.tabs.continueShortfalls, {

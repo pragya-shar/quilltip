@@ -133,8 +133,13 @@ export type TabServices = {
   prepareWithdraw(): Promise<
     OperationContext & { withdrawUnlockLedger: number | null }
   >
+  releasePrepare?(args: {
+    requestId: string
+    prepareId: string
+  }): Promise<boolean>
   prepareTip(args: {
     requestId: string
+    replacesRequestId?: string
     articleId: string
     amountCents: number
     keyId: number

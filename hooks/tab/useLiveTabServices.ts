@@ -113,6 +113,7 @@ export function useLiveTabServices(): TabServices {
   const prepareWithdrawStart = useMutation(api.tabs.prepareWithdrawStart)
   const prepareWithdraw = useMutation(api.tabs.prepareWithdraw)
   const prepareTip = useMutation(api.tabs.prepareTip)
+  const releasePrepare = useMutation(api.tabs.releasePrepare)
   const submitTip = useMutation(api.tabs.submitTip)
 
   return useMemo<TabServices>(
@@ -155,6 +156,11 @@ export function useLiveTabServices(): TabServices {
         })
         return { ...prepared, prepareId: prepared.prepareId as string }
       },
+      releasePrepare: (args) =>
+        releasePrepare({
+          ...args,
+          prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
+        }),
       submitTip: async (args) => {
         const accepted = await submitTip({
           ...args,
@@ -215,6 +221,7 @@ export function useLiveTabServices(): TabServices {
       prepareWithdrawStart,
       prepareWithdraw,
       prepareTip,
+      releasePrepare,
       submitTip,
     ]
   )

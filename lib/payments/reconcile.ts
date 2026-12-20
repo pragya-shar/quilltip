@@ -47,7 +47,8 @@ export type AcceptedFacts = {
 
 export type RequestAnswer =
   | { requestId: string; state: 'accepted'; receipt: AcceptedFacts }
-  | { requestId: string; state: 'open' | 'closed' | 'none' | 'unknown' }
+  | { requestId: string; state: 'open' | 'closed' | 'unknown' }
+  | { requestId: string; state: 'none'; checkedAt?: number }
 
 export type Conclusion = { requestId: string; job: JobStatus }
 
@@ -139,25 +140,16 @@ function provesNone(
   answer: RequestAnswer | undefined,
   now: number
 ): boolean {
-  if (!answer) return false
-  if (
-    entry.signBase &&
-    !entry.submit &&
-    answer.requestId === entry.requestId &&
-    answer.state === 'none'
-  )
-    return false
-  if (answer.state === 'closed') return true
-  // The signed voucher itself proves that this prepare existed. A missing
-  // row is conflicting evidence, even after a local clock jump.
-  if (entry.submit && answer.requestId === PREPARE_KEY + entry.submit.prepareId)
-    return false
-  // Nothing prepared under the id, once the server's window and its margin
-  // have passed: no voucher under that id can be accepted. A signed tip's
-  // voucher names its own prepared row, and that row is always asked about
-  // too (`keysOf`): "none" for a request id is proof only together with the
-  // row's own answer, never alone.
-  return answer.state === 'none' && now - entry.createdAt > SERVER_WINDOW_MS
+  if (answer?.state === 'closed') return true
+  if (answer?.state !== 'none') return false
+  // A signing base or saved submit is evidence of an earlier prepare.
+  // Require a fresh, dated server answer for that request or prepare.
+  // A jump of the device clock alone cannot turn absence into a refusal.
+  const signedKey =
+    (entry.signBase && !entry.submit && answer.requestId === entry.requestId) ||
+    (entry.submit && answer.requestId === PREPARE_KEY + entry.submit.prepareId)
+  if (signedKey && answer.checkedAt === undefined) return false
+  return (answer.checkedAt ?? now) - entry.createdAt > SERVER_WINDOW_MS
 }
 
 /**

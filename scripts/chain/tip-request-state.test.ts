@@ -8,10 +8,14 @@
 import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
+import { pendingForChoice } from '../../components/read/pendingElsewhere'
 import { api } from '../../convex/_generated/api'
 import {
   TAB_PREPARE_TTL_MS,
   applyPairSettlement,
+  closeUnpaidPair,
+  rejectPair,
+  voidEpochPairs,
 } from '../../convex/lib/chain/tabLedger'
 import {
   TIP_CLOSED_MARGIN_MS,
@@ -104,7 +108,13 @@ describe('checkTipRequests', () => {
       api.tabs.checkTipRequests,
       { requestIds: ['never-prepared'] }
     )
-    expect(answers).toEqual([{ requestId: 'never-prepared', state: 'none' }])
+    expect(answers).toEqual([
+      {
+        requestId: 'never-prepared',
+        state: 'none',
+        checkedAt: expect.any(Number),
+      },
+    ])
   })
 
   it('tells another account nothing about a reader’s tip that is only prepared', async () => {
@@ -267,6 +277,174 @@ describe('checkTipRequests, its bound', () => {
 })
 
 describe('reader recovery and writer evidence on another device', () => {
+  it('a stale line closes on both devices as soon as another choice takes its sequence', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const article = await prepare(t, s, { requestId: 'article' })
+    const line = await prepare(t, s, {
+      requestId: 'line',
+      highlight: HIGHLIGHT,
+    })
+    await submit(t, s, article)
+    expect(await errorCode(submit(t, s, line))).toBe('TAB_STALE_PREPARE')
+    const reader = as(t, s.readerId)
+    expect(
+      await reader.mutation(api.tabs.checkTipRequests, {
+        requestIds: ['line'],
+        prepareIds: [line.prepareId],
+      })
+    ).toMatchObject([{ state: 'closed' }, { state: 'closed' }])
+    expect(
+      (
+        await reader.query(api.tabs.recentTipOutcomes, {
+          articleId: s.articleId,
+        })
+      )?.outcomes
+    ).toContainEqual(
+      expect.objectContaining({
+        requestId: 'line',
+        state: 'failed',
+        receipt: null,
+      })
+    )
+    const again = await prepare(t, s, {
+      requestId: 'line-again',
+      highlight: HIGHLIGHT,
+    })
+    expect(again.receipt.seq).toBe(2)
+    await submit(t, s, again)
+    expect((await voucherRow(t)).seq).toBe(2)
+  })
+
+  it('only replaces the same unsigned choice and refuses a late submit or a second replacement', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s, { requestId: 'original' })
+    const reader = as(t, s.readerId)
+    const replace = (
+      requestId: string,
+      amountCents = 10,
+      replacesRequestId = 'original'
+    ) =>
+      reader.mutation(api.tabs.prepareTip, {
+        articleId: s.articleId,
+        requestId,
+        replacesRequestId,
+        amountCents,
+        keyId: 0,
+      })
+    expect(await errorCode(replace('changed', 20))).toBe('TAB_TIP_PENDING')
+    const fresh = await replace('fresh')
+    const article = async () =>
+      (await reader.query(api.tabs.recentTipOutcomes, {
+        articleId: s.articleId,
+      }))!.outcomes
+    const choice = { articleId: s.articleId, amountCents: 10, line: null }
+    expect(pendingForChoice(await article(), choice, null)).toBe('fresh')
+    expect(pendingForChoice(await article(), choice, 'fresh')).toBeNull()
+    expect(await replace('fresh')).toMatchObject({
+      prepareId: fresh.prepareId,
+      existing: true,
+    })
+    expect(await errorCode(replace('other'))).toBe('TAB_TIP_PENDING')
+    expect(await errorCode(submit(t, s, p))).toBe('TAB_PREPARE_NOT_FOUND')
+    expect(await errorCode(prepare(t, s, { requestId: 'original' }))).toBe(
+      'TAB_PREPARE_EXPIRED'
+    )
+    await submit(t, s, fresh)
+    expect(pendingForChoice(await article(), choice, null)).toBeNull()
+    expect(await errorCode(replace('late', 10, 'fresh'))).toBe(
+      'TAB_TIP_PENDING'
+    )
+    expect(
+      await reader.mutation(api.tabs.checkTipRequests, {
+        requestIds: ['original', 'fresh'],
+      })
+    ).toMatchObject([{ state: 'closed' }, { state: 'accepted' }])
+    expect((await voucherRow(t)).seq).toBe(1)
+  })
+
+  it('releases a stopped prepare on the article and refuses to release a committed one', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const reader = as(t, s.readerId)
+    const p = await prepare(t, s, { requestId: 'before-sign' })
+    const blocker = async () =>
+      pendingForChoice(
+        (await reader.query(api.tabs.recentTipOutcomes, {
+          articleId: s.articleId,
+        }))!.outcomes,
+        { articleId: s.articleId, amountCents: 10, line: null },
+        null
+      )
+    const stopped = { requestId: 'before-sign', prepareId: p.prepareId }
+    expect(await blocker()).toBe('before-sign')
+    expect(
+      await as(t, s.authorId).mutation(api.tabs.releasePrepare, stopped)
+    ).toBe(false)
+    expect(await reader.mutation(api.tabs.releasePrepare, stopped)).toBe(true)
+    expect(await blocker()).toBeNull()
+    expect(await errorCode(submit(t, s, p))).toBe('TAB_PREPARE_NOT_FOUND')
+    const next = await prepare(t, s, { requestId: 'next' })
+    const accepted = await submit(t, s, next)
+    expect(
+      await reader.mutation(api.tabs.releasePrepare, {
+        requestId: 'next',
+        prepareId: next.prepareId,
+      })
+    ).toBe(false)
+    await t.run((ctx) => ctx.db.delete(accepted.receiptId))
+    expect(await blocker()).toBe('next')
+    expect(await errorCode(prepare(t, s, { requestId: 'before-read' }))).toBe(
+      'TAB_TIP_PENDING'
+    )
+    expect((await voucherRow(t)).seq).toBe(1)
+  })
+
+  it.each(['UNPAID', 'REJECTED', 'VOID_RESET'])(
+    'a closed %s receipt resolves on both devices',
+    async (status) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const p = await prepare(t, s, { requestId: 'closed' })
+      await submit(t, s, p)
+      const pair = await voucherRow(t)
+      await t.run(async (ctx) => {
+        if (status === 'UNPAID')
+          await closeUnpaidPair(ctx, pair._id, Date.now())
+        else if (status === 'REJECTED')
+          await rejectPair(ctx, pair._id, 'rejected', Date.now())
+        else
+          await voidEpochPairs(ctx, {
+            chainEpoch: EPOCH,
+            limit: 1,
+            now: Date.now(),
+          })
+      })
+      const reader = as(t, s.readerId)
+      expect(
+        await reader.mutation(api.tabs.checkTipRequests, {
+          requestIds: ['closed'],
+          prepareIds: [p.prepareId],
+        })
+      ).toMatchObject([{ state: 'closed' }, { state: 'closed' }])
+      for (const query of [{}, { articleId: s.articleId }])
+        expect(
+          (await reader.query(api.tabs.recentTipOutcomes, query))?.outcomes
+        ).toMatchObject([{ state: 'failed', receipt: null }])
+      expect(await errorCode(submit(t, s, p))).toBe('TAB_NOT_ACCEPTED')
+      expect(await voucherRow(t)).toMatchObject({
+        state: status,
+        pendingNet: '0',
+        earnedNet: '0',
+      })
+      await t.run((ctx) => ctx.db.patch(pair._id, { state: 'ACTIVE' }))
+      expect(
+        (await reader.query(api.tabs.recentTipOutcomes, {}))?.outcomes
+      ).toMatchObject([{ state: 'uncertain', receipt: null }])
+    }
+  )
+
   it('resumes two tips without local ids, debits each once, and waits for indexed coverage', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
@@ -354,6 +532,13 @@ describe('reader recovery and writer evidence on another device', () => {
     const pair = await voucherRow(t)
     const writer = as(t, s.authorId)
     const opts = { paginationOpts: { cursor: null, numItems: 2 } }
+    for (const pairs of [
+      (await writer.query(api.tabs.writerPairPage, opts)).page,
+      (await writer.query(api.tabs.getWriterPending, {}))!.pairs,
+    ]) {
+      expect(pairs).toHaveLength(1)
+      expect(JSON.stringify(pairs)).not.toContain(READER)
+    }
     const vouchers = await writer.query(api.tabs.writerVoucherPage, opts)
     expect(vouchers.page).toMatchObject([
       {
@@ -389,6 +574,14 @@ describe('reader recovery and writer evidence on another device', () => {
     expect((await writer.query(api.tabs.writerVoucherPage, opts)).page).toEqual(
       []
     )
+    // Older indexed receipts can lack an individual event reference.
+    await t.run((ctx) =>
+      ctx.db.patch(first.receiptId, { settledEventId: undefined })
+    )
+    expect((await read())?.outcomes[1]).toMatchObject({
+      state: 'settled',
+      receipt: { settledEventId: null },
+    })
     expect(await voucherRow(t)).toMatchObject({
       pendingNet: '0',
       earnedNet: '12187500',

@@ -6,20 +6,22 @@
  *   it, so the device can tell whether it is the tip the reader chose.
  * - `open`: prepared for this reader and still inside its window: the same
  *   signed voucher can still be accepted.
- * - `closed`: prepared for this reader, not accepted, and past its window
- *   (with a margin): no voucher for it can be accepted any more.
+ * - `closed`: the prepare can no longer land, or the receipt and pair
+ *   have both closed without payment.
  * - `none`: nothing was prepared under this id (yet).
  * - `unknown`: the id belongs to someone else's row. Nothing is concluded.
  */
 import type { Doc, Id } from '../../_generated/dataModel'
+import type { HighlightInput } from './tipPrepare'
 import type { QueryCtx } from '../../_generated/server'
 import {
   TAB_PREPARE_TTL_MS,
   TIP_CLOSED_MARGIN_MS,
   tipRowByRequest,
-  acceptedReceiptPair,
+  sequenceTaken,
+  tabReceiptEvidence,
   receiptNet,
-  receiptSettlementEvent,
+  receiptIsIndexed,
 } from './tabLedger'
 
 /** How many request ids one check reads. */
@@ -42,7 +44,8 @@ export type AcceptedTipFacts = {
 
 export type TipRequestState =
   | { requestId: string; state: 'accepted'; receipt: AcceptedTipFacts }
-  | { requestId: string; state: 'open' | 'closed' | 'none' | 'unknown' }
+  | { requestId: string; state: 'open' | 'closed' | 'unknown' }
+  | { requestId: string; state: 'none'; checkedAt: number }
 
 /** The key a prepared row is answered under (`prepareIds`). */
 export const PREPARE_KEY = 'prepare:'
@@ -121,12 +124,10 @@ async function stateOf(
   }
   if (receipt) {
     const owner = row
-    if (
-      !owner ||
-      owner.tipperId !== args.userId ||
-      !(await acceptedReceiptPair(ctx, owner, receipt))
-    )
-      return { requestId, state: 'unknown' }
+    if (!owner) return { requestId, state: 'unknown' }
+    const result = await tabReceiptEvidence(ctx, owner, receipt)
+    if (!result) return { requestId, state: 'unknown' }
+    if (result.state === 'failed') return { requestId, state: 'closed' }
     const line =
       'startOffset' in owner && typeof owner.startOffset === 'number'
         ? { startOffset: owner.startOffset, endOffset: owner.endOffset }
@@ -144,7 +145,7 @@ async function stateOf(
       },
     }
   }
-  if (!row) return { requestId, state: 'none' }
+  if (!row) return { requestId, state: 'none', checkedAt: args.now }
   // Accepted, but its receipt cannot be read here: nothing is concluded.
   if (
     !row.tabPrepare ||
@@ -158,7 +159,10 @@ async function stateOf(
   // Submit accepts only a PREPARED row inside its window.
   return {
     requestId,
-    state: row.status !== 'PREPARED' || ended ? 'closed' : 'open',
+    state:
+      row.status !== 'PREPARED' || ended || (await sequenceTaken(ctx, row))
+        ? 'closed'
+        : 'open',
   }
 }
 
@@ -209,12 +213,14 @@ async function evidence(
     if (result.state === 'closed') return { state: 'failed', receipt: null }
     return unknown
   }
-  const pair = await acceptedReceiptPair(ctx, row, r)
-  if (!pair) return unknown
-  const settledEventId = receiptSettlementEvent(pair, r)
+  const result = await tabReceiptEvidence(ctx, row, r)
+  if (!result) return unknown
+  if (result.state === 'failed') return { state: 'failed', receipt: null }
+  const { pair } = result
+  const settled = receiptIsIndexed(pair, r)
   const net = receiptNet(r)
   return {
-    state: settledEventId ? 'settled' : 'accepted',
+    state: settled ? 'settled' : 'accepted',
     receipt: {
       receiptId: r._id,
       network: r.network,
@@ -227,7 +233,7 @@ async function evidence(
       netBaseUnits: net.toString(),
       feeBaseUnits: (BigInt(r.amount) - net).toString(),
       acceptedAt: r.acceptedAt,
-      settledEventId,
+      settledEventId: settled ? (r.settledEventId ?? null) : null,
     },
   }
 }
@@ -235,14 +241,11 @@ async function evidence(
 const RECENT_LIMIT = 12
 const ARTICLE_LIMIT = 100
 
-/** Reader-only. The same request can acquire a tip row after its hold.
- * Always prefer the committed row, and never expose signatures or addresses. */
-export async function recentOutcomes(
+async function recentRows(
   ctx: QueryCtx,
   userId: Id<'users'>,
   articleId?: Id<'articles'>
 ) {
-  const now = Date.now()
   const rows = new Map<string, TipRow | Hold>()
   const limit = articleId ? ARTICLE_LIMIT : RECENT_LIMIT
   let more = false
@@ -312,6 +315,54 @@ export async function recentOutcomes(
       (a, b) => b.createdAt - a.createdAt || b._creationTime - a._creationTime
     )
     .slice(0, limit)
+  return { items, more }
+}
+
+/** The article read may still be loading when another device presses.
+ * Use its same bounded rows and evidence, without loading display names. */
+export async function hasUncertainChoice(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  args: {
+    articleId: Id<'articles'>
+    amountCents: number
+    highlight?: HighlightInput | null
+  }
+) {
+  const { items } = await recentRows(ctx, userId, args.articleId)
+  for (const item of items) {
+    if (item.amountCents !== args.amountCents) continue
+    const line =
+      'devicePublicKey' in item
+        ? item.highlight
+        : 'startOffset' in item
+          ? item
+          : null
+    if (
+      line?.startOffset !== args.highlight?.startOffset ||
+      line?.endOffset !== args.highlight?.endOffset ||
+      (line &&
+        ('highlightText' in line ? line.highlightText : line.text) !==
+          args.highlight?.text)
+    )
+      continue
+    if ('devicePublicKey' in item) {
+      if (item.status === 'accepted') return true
+    } else if ((await evidence(ctx, item, Date.now())).state === 'uncertain')
+      return true
+  }
+  return false
+}
+
+/** Reader-only. The same request can acquire a tip row after its hold.
+ * Always prefer the committed row, and never expose signatures or addresses. */
+export async function recentOutcomes(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  articleId?: Id<'articles'>
+) {
+  const now = Date.now()
+  const { items, more } = await recentRows(ctx, userId, articleId)
   const articles = new Map<Id<'articles'>, Doc<'articles'> | null>()
   const outcomes = []
   for (const item of items) {

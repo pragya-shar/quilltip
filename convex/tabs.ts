@@ -38,6 +38,8 @@ import {
   listedPairs,
   pairOutstanding,
   prepareTabTip,
+  releaseTabPrepare,
+  tipRowByRequest,
   requireFreshPrice,
   requireTabChain,
   reservedOf,
@@ -55,7 +57,11 @@ import {
 } from './lib/chain/tabLedger'
 import { requireTabReady } from './lib/chain/tabReadiness'
 import { highlightValidator } from './lib/chain/tipArgs'
-import { recentOutcomes, tipRequestStates } from './lib/chain/tipRequestState'
+import {
+  hasUncertainChoice,
+  recentOutcomes,
+  tipRequestStates,
+} from './lib/chain/tipRequestState'
 import { namedExtraContract } from './lib/chain/tokens'
 import { sweepEndedPairs } from './lib/chain/settlementStore'
 import { verifiedStellarAddress } from './lib/walletVerification'
@@ -93,6 +99,7 @@ async function requireUserId(ctx: QueryCtx): Promise<Id<'users'>> {
  */
 export const prepareTip = mutation({
   args: {
+    replacesRequestId: v.optional(v.string()),
     requestId: v.string(),
     articleId: v.id('articles'),
     amountCents: v.number(),
@@ -101,7 +108,25 @@ export const prepareTip = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx)
+    if (await hasUncertainChoice(ctx, userId, args))
+      tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
     return prepareTabTip(ctx, { ...args, userId, now: Date.now() })
+  },
+})
+
+// The device stopped before sending. A lost response or an accepted submit
+// cannot be turned into permission to start a second tip.
+export const releasePrepare = mutation({
+  args: {
+    requestId: v.string(),
+    prepareId: v.union(v.id('tips'), v.id('highlightTips')),
+  },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx)
+    const row = await tipRowByRequest(ctx, args.requestId)
+    if (!row || row._id !== args.prepareId || row.tipperId !== userId)
+      return false
+    return releaseTabPrepare(ctx, row)
   },
 })
 
@@ -448,7 +473,8 @@ async function writerPairs(ctx: QueryCtx) {
   return { me, rows }
 }
 
-/** The verified writer can export every outstanding voucher in bounded pages. */
+/** The verified writer can export outstanding vouchers in bounded pages.
+ * The reader address is required to settle each signed voucher independently. */
 export const writerVoucherPage = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
@@ -605,7 +631,6 @@ export const getMyTab = query({
 
 function writerPairView(row: Doc<'tabVouchers'>) {
   return {
-    reader: row.readerAddress,
     keyId: row.keyId,
     cumulative: row.cumulative,
     paidOnChain: row.paidOnChain,
@@ -664,7 +689,8 @@ export const getWriterPending = query({
 
 /**
  * The latest countersigned voucher of every pair that still owes the writer,
- * for the dashboard's download and `settle_own` (section 3.7).
+ * for the dashboard's download and `settle_own` (section 3.7). The reader
+ * address is required by the contract for this authenticated export.
  */
 export const getLatestVouchersForWriter = query({
   args: {},

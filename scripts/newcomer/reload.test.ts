@@ -592,6 +592,7 @@ describe(
         requestId: 'req-1',
         endsAt: Date.now() + lifeMs,
       })
+      return before
     }
 
     /** The reloaded page, every state it says kept, and its notices. */
@@ -624,6 +625,27 @@ describe(
     }
 
     afterEach(() => vi.unstubAllGlobals())
+
+    it('the 45-second opening timeout follows a recorded hold instead of declaring it unsent', async () => {
+      const tab = await pressedAndHeld()
+      const calls = server({
+        'firstTips:state': [
+          { holdId: 'h1', status: 'held' },
+          { holdId: 'h1', status: 'accepted' },
+        ],
+      })
+      const phases: string[] = []
+      tab.firstTip.subscribe(() => phases.push(tab.firstTip.get().phase))
+      await vi.advanceTimersByTimeAsync(45_001)
+      await flushAll()
+      expect(calls).toContain('firstTips:state')
+      expect(tab.firstTip.get().phase).toBe('opening')
+      await vi.advanceTimersByTimeAsync(10_000)
+      await flushAll()
+      expect(phases).not.toContain('refused')
+      expect(tab.firstTip.get().phase).toBe('idle')
+      expect(record()).toBeNull()
+    })
 
     it('held, then accepted with no page: "still on its way" with no press, then sent; never "not sent"', async () => {
       await pressedAndHeld()
