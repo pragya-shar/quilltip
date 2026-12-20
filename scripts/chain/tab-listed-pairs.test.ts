@@ -4,7 +4,7 @@
  * their history, and the read stays bounded.
  */
 import { convexTest } from 'convex-test'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -137,5 +137,78 @@ describe('the pairs of a tab', () => {
     await pairs(t, s.authorId, 2, 200)
     const got = await listed(t, s.readerId)
     expect(got).toEqual([...ids(1, 400), ...ids(2, 200)])
+  })
+})
+
+describe('account changes beyond the first thousand pairs', () => {
+  it('releases every shortfall on deposit and leaves parked pairs alone', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await pairs(t, s.authorId, 0, 1062)
+    await t.run(async ({ db }) => {
+      const all = await db.query('tabVouchers').withIndex('by_pair').collect()
+      for (const row of [all[0]!, ...all.slice(1000)]) {
+        await db.patch(row._id, {
+          settleQueue: 'blocked',
+          ...(row === all[0]
+            ? {
+                parked: {
+                  since: Date.now(),
+                  returns: 0,
+                  retryAt: Date.now() + 60000,
+                  reason: 'UNKNOWN' as const,
+                },
+              }
+            : {}),
+        })
+      }
+    })
+    await ingest(t, ev.deposited(READER, BigInt(1), BigInt(100000001)))
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    const blocked = await t.run(async ({ db }) =>
+      (await db.query('tabVouchers').collect())
+        .filter((v) => v.settleQueue === 'blocked')
+        .map((v) => v.writerAddress)
+    )
+    expect(blocked).toEqual([writerOf(0)])
+  })
+
+  it('shortens every deadline and closes only eligible unpaid pairs across key boundaries', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await register(t, 1, 1, () => false)
+    await pairs(t, s.authorId, 0, 1001)
+    await pairs(t, s.authorId, 1, 2)
+    await t.run(async ({ db }) => {
+      const account = (await db.query('tabAccounts').first())!
+      await db.patch(account._id, { outstanding: '300000' })
+      const all = await db.query('tabVouchers').withIndex('by_pair').collect()
+      for (const row of all.slice(0, 1000))
+        await db.patch(row._id, {
+          paidOnChain: row.cumulative,
+          settleQueue: 'done',
+          unsettled: false,
+        })
+    })
+    await ingest(t, ev.keyRevoked(READER, 0, LEDGER, { ledger: LEDGER + 2 }))
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    const read = () =>
+      t.run(async ({ db }) =>
+        (await db.query('tabVouchers').withIndex('by_pair').collect()).slice(-3)
+      )
+    const last = (await read())[0]!
+    expect(last.settleBy).toBe(LEDGER + 7 * 17280)
+    await ingest(t, ev.withdrawn(BigInt(1), { ledger: last.settleBy! + 1 }))
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    expect((await read()).map((row) => row.state)).toEqual([
+      'UNPAID',
+      'ACTIVE',
+      'ACTIVE',
+    ])
+    expect(
+      await t.run(
+        async ({ db }) => (await db.query('tabAccounts').first())!.outstanding
+      )
+    ).toBe('200000')
   })
 })

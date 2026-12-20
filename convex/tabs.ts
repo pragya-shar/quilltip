@@ -48,6 +48,9 @@ import {
   tabError,
   tabKey,
   tabTipLimitsView,
+  resolveUnpaidPairs,
+  updateKeySettleBy,
+  unblockAccountPairs,
   voidEpochPairs,
 } from './lib/chain/tabLedger'
 import { requireTabReady } from './lib/chain/tabReadiness'
@@ -610,6 +613,50 @@ export const getLatestVouchersForWriter = query({
 
 // ---------------------------------------------------------------------------
 // Settler and operator functions
+
+export const continueUnpaidPairs = internalMutation({
+  args: {
+    accountId: v.id('tabAccounts'),
+    ledger: v.number(),
+    after: v.object({ keyId: v.number(), writerAddress: v.string() }),
+  },
+  handler: async (ctx, { accountId, ledger, after }): Promise<void> => {
+    await resolveUnpaidPairs(ctx, accountId, ledger, Date.now(), after)
+  },
+})
+
+export const continueKeyDeadline = internalMutation({
+  args: {
+    accountId: v.id('tabAccounts'),
+    keyId: v.number(),
+    validUntilLedger: v.number(),
+    afterWriter: v.string(),
+  },
+  handler: async (
+    ctx,
+    { accountId, keyId, validUntilLedger, afterWriter }
+  ): Promise<void> => {
+    await updateKeySettleBy(
+      ctx,
+      accountId,
+      keyId,
+      validUntilLedger,
+      Date.now(),
+      afterWriter
+    )
+  },
+})
+
+export const continueShortfalls = internalMutation({
+  args: {
+    accountId: v.id('tabAccounts'),
+    now: v.number(),
+    cursor: v.union(v.string(), v.null()),
+  },
+  handler: async (ctx, { accountId, now, cursor }): Promise<void> => {
+    await unblockAccountPairs(ctx, accountId, now, cursor)
+  },
+})
 
 /**
  * Marks receipts `UNPAID` for pairs whose key settle window

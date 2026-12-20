@@ -17,6 +17,7 @@
 import { tipPresentationCopies } from '../profileCopies'
 import { ConvexError } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
+import { internal } from '../../_generated/api'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import { tabReadyForOperation } from './tabReadiness'
@@ -2927,36 +2928,79 @@ export async function closeUnpaidPair(
   if (voucher) await closePair(ctx, voucher, 'UNPAID', now)
 }
 
-/**
- * `UNPAID`: once a key's settle window (`valid_until + SETTLE_GRACE`) has
- * ended, receipts above the paid amount can never settle, whatever the
- * account's status. Returns the number of pairs closed.
- */
+// An indexer mutation can apply several events. Seek by the stable pair
+// identity so this also works when another handler has already paginated.
+const PAIR_BATCH = 50
+type PairPosition = { keyId: number; writerAddress: string }
+
+async function accountPairsAfter(
+  ctx: QueryCtx,
+  accountId: Id<'tabAccounts'>,
+  after?: PairPosition
+) {
+  const rows = after
+    ? await ctx.db
+        .query('tabVouchers')
+        .withIndex('by_pair', (q) =>
+          q
+            .eq('tabAccountId', accountId)
+            .eq('keyId', after.keyId)
+            .gt('writerAddress', after.writerAddress)
+        )
+        .take(PAIR_BATCH + 1)
+    : []
+  if (rows.length <= PAIR_BATCH) {
+    rows.push(
+      ...(await ctx.db
+        .query('tabVouchers')
+        .withIndex('by_pair', (q) => {
+          const account = q.eq('tabAccountId', accountId)
+          return after ? account.gt('keyId', after.keyId) : account
+        })
+        .take(PAIR_BATCH + 1 - rows.length))
+    )
+  }
+  return rows
+}
+
+/** Closes expired unpaid pairs. Each continuation uses the original event ledger. */
 export async function resolveUnpaidPairs(
   ctx: MutationCtx,
   accountId: Id<'tabAccounts'>,
   ledger: number,
-  now: number
+  now: number,
+  after?: PairPosition
 ): Promise<number> {
-  const keys = await ctx.db
-    .query('tabSessionKeys')
-    .withIndex('by_account_key', (q) => q.eq('tabAccountId', accountId))
-    .take(1000)
+  const rows = await accountPairsAfter(ctx, accountId, after)
   let closed = 0
-  for (const key of keys) {
-    if (ledger <= key.validUntilLedger + SETTLE_GRACE_LEDGERS) continue
-    const vouchers = await ctx.db
-      .query('tabVouchers')
-      .withIndex('by_pair', (q) =>
-        q.eq('tabAccountId', accountId).eq('keyId', key.keyId)
-      )
-      .take(1000)
-    for (const voucher of vouchers) {
-      if (voucher.state !== 'ACTIVE' || voucher.settlementId) continue
-      if (pairOutstanding(voucher) === ZERO) continue
-      await closePair(ctx, voucher, 'UNPAID', now)
-      closed++
+  let receipts = 0
+  let key: Doc<'tabSessionKeys'> | null = null
+  for (const [i, row] of rows.entries()) {
+    // Closing can update every receipt, tip and count for a pair. Budget
+    // one full pair's worth of receipts per transaction, even for small rows.
+    if (
+      i === PAIR_BATCH ||
+      (i > 0 && receipts + row.seq > MAX_RECEIPTS_PER_PAIR)
+    ) {
+      const { keyId, writerAddress } = rows[i - 1]!
+      await ctx.scheduler.runAfter(0, internal.tabs.continueUnpaidPairs, {
+        accountId,
+        ledger,
+        after: { keyId, writerAddress },
+      })
+      break
     }
+    if (
+      row.state !== 'ACTIVE' ||
+      row.settlementId ||
+      pairOutstanding(row) === ZERO
+    )
+      continue
+    if (key?.keyId !== row.keyId) key = await tabKey(ctx, accountId, row.keyId)
+    if (!key || ledger <= key.validUntilLedger + SETTLE_GRACE_LEDGERS) continue
+    await closePair(ctx, row, 'UNPAID', now)
+    receipts += row.seq
+    closed++
   }
   return closed
 }
@@ -3020,36 +3064,63 @@ export async function updateKeySettleBy(
   accountId: Id<'tabAccounts'>,
   keyId: number,
   validUntilLedger: number,
-  now: number
+  now: number,
+  afterWriter?: string
 ): Promise<void> {
   const settleBy = validUntilLedger + SETTLE_GRACE_LEDGERS
   const vouchers = await ctx.db
     .query('tabVouchers')
-    .withIndex('by_pair', (q) =>
-      q.eq('tabAccountId', accountId).eq('keyId', keyId)
-    )
-    .take(1000)
-  for (const v of vouchers) {
+    .withIndex('by_pair', (q) => {
+      const key = q.eq('tabAccountId', accountId).eq('keyId', keyId)
+      return afterWriter === undefined
+        ? key
+        : key.gt('writerAddress', afterWriter)
+    })
+    .take(PAIR_BATCH + 1)
+  for (const v of vouchers.slice(0, PAIR_BATCH)) {
     if (v.settleBy === undefined || v.settleBy > settleBy) {
       await ctx.db.patch(v._id, { settleBy, updatedAt: now })
     }
   }
+  if (vouchers.length > PAIR_BATCH) {
+    await ctx.scheduler.runAfter(0, internal.tabs.continueKeyDeadline, {
+      accountId,
+      keyId,
+      validUntilLedger,
+      afterWriter: vouchers[PAIR_BATCH - 1]!.writerAddress,
+    })
+  }
 }
 
-/** Returns an account's pairs parked after `SHORTFALL` to the ready queue. */
+/** Return only shortfalls already blocked at the time of this deposit.
+ * Other parked rows have their own retry policy. Paginate only from the
+ * standalone continuation, since the indexer may handle several deposits. */
 export async function unblockAccountPairs(
   ctx: MutationCtx,
   accountId: Id<'tabAccounts'>,
-  now: number
+  now: number,
+  cursor?: string | null
 ): Promise<void> {
-  const vouchers = await ctx.db
+  const blocked = ctx.db
     .query('tabVouchers')
-    .withIndex('by_pair', (q) => q.eq('tabAccountId', accountId))
-    .take(1000)
-  for (const v of vouchers) {
-    if (v.settleQueue === 'blocked') {
-      await refreshSettleQueue(ctx, v._id, now, { unblock: true })
-    }
+    .withIndex('by_account_queue', (q) =>
+      q.eq('tabAccountId', accountId).eq('settleQueue', 'blocked')
+    )
+  const batch =
+    cursor === undefined
+      ? null
+      : await blocked.paginate({ cursor, numItems: PAIR_BATCH })
+  const vouchers = batch?.page ?? (await blocked.take(PAIR_BATCH + 1))
+  for (const v of vouchers.slice(0, PAIR_BATCH)) {
+    if (v.parked || v.updatedAt > now) continue
+    await refreshSettleQueue(ctx, v._id, now, { unblock: true })
+  }
+  if (batch ? !batch.isDone : vouchers.length > PAIR_BATCH) {
+    await ctx.scheduler.runAfter(0, internal.tabs.continueShortfalls, {
+      accountId,
+      now,
+      cursor: batch?.continueCursor ?? null,
+    })
   }
 }
 

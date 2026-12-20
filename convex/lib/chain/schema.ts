@@ -582,6 +582,7 @@ export const tabTables = {
     updatedAt: v.number(),
   })
     .index('by_pair', ['tabAccountId', 'keyId', 'writerAddress'])
+    .index('by_account_queue', ['tabAccountId', 'settleQueue'])
     .index('by_parked_retry', ['parked.retryAt'])
     .index('by_parked_since', ['parked.since'])
     .index('by_writer', ['writerAddress'])
