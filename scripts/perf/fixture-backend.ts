@@ -8,6 +8,15 @@
 // - `POST /__delay?ms=N`: hold every later query answer for N ms (0 stops);
 // - `POST /__fail?on=1|0`: fail every later query, or stop failing.
 // A check that sets one sets it back when it ends.
+//
+// One control for the writer not-found paths (#685), also 204:
+// - `POST /__route?username=H&answer=found|fail|off`: the route check
+//   (`publicRoutes:resolvePublicRoute`) for handle H, and only for H, says
+//   found or fails as a function that threw (560), while every other read
+//   for H answers as before; `off` removes it. Scoped to one handle, so
+//   tests running at the same time are not affected.
+// - `GET /__route?username=H`: `{ "reads": n }`, the route checks asked for
+//   handle H so far, whoever asked (the proxy or the page's moved lookup).
 
 import { spawnSync } from 'child_process'
 import { createHash } from 'crypto'
@@ -72,8 +81,28 @@ export function resetFixtureBackendReads() {
 export function startFixtureBackend(port: number): Server {
   let delayMs = 0
   let failing = false
+  const routeAnswers = new Map<string, 'found' | 'fail'>()
+  const routeReads = new Map<string, number>()
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    if (request.method === 'GET' && url.pathname === '/__route') {
+      const reads = routeReads.get(url.searchParams.get('username') ?? '') ?? 0
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ reads }))
+      return
+    }
+    if (request.method === 'POST' && url.pathname === '/__route') {
+      const username = url.searchParams.get('username')
+      const answer = url.searchParams.get('answer')
+      if (!username || !['found', 'fail', 'off'].includes(answer ?? '')) {
+        response.writeHead(400).end()
+        return
+      }
+      if (answer === 'off') routeAnswers.delete(username)
+      else routeAnswers.set(username, answer as 'found' | 'fail')
+      response.writeHead(204).end()
+      return
+    }
     if (request.method === 'POST' && url.pathname === '/__delay') {
       delayMs = Math.max(0, Number(url.searchParams.get('ms')) || 0)
       response.writeHead(204).end()
@@ -151,7 +180,21 @@ export function startFixtureBackend(port: number): Server {
         return
       }
       const args = Array.isArray(body.args) ? (body.args[0] ?? {}) : body.args
-      const answer = failing ? undefined : answerFixtureQuery(body.path, args)
+      const routeHandle =
+        body.path === 'publicRoutes:resolvePublicRoute' &&
+        typeof args.username === 'string'
+          ? args.username
+          : undefined
+      if (routeHandle !== undefined)
+        routeReads.set(routeHandle, (routeReads.get(routeHandle) ?? 0) + 1)
+      const routeAnswer =
+        routeHandle !== undefined ? routeAnswers.get(routeHandle) : undefined
+      const answer =
+        failing || routeAnswer === 'fail'
+          ? undefined
+          : routeAnswer === 'found'
+            ? { value: { kind: 'found' } }
+            : answerFixtureQuery(body.path, args)
       if (delayMs > 0)
         await new Promise((resolve) => setTimeout(resolve, delayMs))
       if (response.destroyed) return
