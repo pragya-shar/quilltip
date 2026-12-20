@@ -542,12 +542,11 @@ async function closeAfterError(
 function hooksFor(ctx: ActionCtx, requestId: () => string | null) {
   const state: { signed: boolean; fee?: string } = { signed: false }
   const hooks: SendHooks = {
-    reserveSignature: async (hash, envelopeFee, maxTime, envelopeSequence) => {
+    reserveSignature: async (hash, envelopeFee, maxTime) => {
       await ctx.runMutation(internal.sponsorStore.markSigned, {
         requestId: requestId()!,
         txHash: hash,
         envelopeFee,
-        envelopeSequence,
         maxTime,
         now: Date.now(),
       })
@@ -887,8 +886,9 @@ export const deployAccount = internalAction({
  * read, the confirmation's included, has `readTimeoutMs`, and the send
  * `sendTimeoutMs`; a readiness check
  * that is not current is not run or waited for here (`SPONSOR_NOT_READY`);
- * nothing is signed at or after `signBy` or once `stop` is aborted
- * (`SPONSOR_LATE`); and once `stop` is aborted the send and the
+ * no reservation starts at or after `signBy` or once `stop` is aborted
+ * (`SPONSOR_LATE`). A reservation that commits still gets its one send,
+ * even if the wait ended during the write. Once aborted the send and the
  * confirmation are not waited for (`SPONSOR_PENDING`, with the hash
  * recorded). Each of these is a failure a later attempt retries.
  */
@@ -947,13 +947,6 @@ export async function sponsorAccountDeploy(
         ...(ask
           ? {
               beforeSign: async () => {
-                if (ask.stop.aborted || Date.now() >= ask.signBy) {
-                  refuse('SPONSOR_LATE', 'Not signed: the request ended.')
-                }
-              },
-              reserveSignature: async (...identity) => {
-                await hooks.reserveSignature!(...identity)
-                // The write may have taken us past the caller's deadline.
                 if (ask.stop.aborted || Date.now() >= ask.signBy) {
                   refuse('SPONSOR_LATE', 'Not signed: the request ended.')
                 }

@@ -69,11 +69,9 @@ export const practiceTables = {
       v.literal('failed')
     ),
     txHash: v.optional(v.string()),
-    /** Final source sequence reserved before signing. Absent on legacy rows. */
-    envelopeSequence: v.optional(v.string()),
     /** The signed transaction's upper time bound (Unix seconds). */
     maxTime: v.optional(v.number()),
-    /** Earliest possible signature time, in Unix seconds, for reconciliation. */
+    /** When it was signed (Unix seconds): the earliest it can land. */
     signedAt: v.optional(v.number()),
     /**
      * The run that may sign it (`practiceStore.claimToSign`), and when it

@@ -183,8 +183,7 @@ export type SendHooks = {
   reserveSignature?: (
     hash: string,
     envelopeFee: string,
-    maxTime: number,
-    sequence: string
+    maxTime: number
   ) => Promise<void>
   onSigned?: (
     hash: string,
@@ -368,7 +367,7 @@ async function signSendConfirm(
   // the transaction we will sign, after the final sequence and fee checks.
   const hash = Buffer.from(prepared.hash()).toString('hex')
   const maxTime = Number(prepared.timeBounds?.maxTime ?? 0)
-  await hooks.reserveSignature?.(hash, prepared.fee, maxTime, prepared.sequence)
+  await hooks.reserveSignature?.(hash, prepared.fee, maxTime)
   prepared.sign(d.sponsor)
   await hooks.onSigned?.(hash, prepared.fee, maxTime)
   hooks.onStage?.('signed')

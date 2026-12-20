@@ -659,6 +659,79 @@ describe(
   'the first deploy run by the ask, in orders of failure',
   { timeout: 120_000 },
   () => {
+    it('sends a deploy reserved just as the ask stops waiting', async () => {
+      const w = await world()
+      net.fnDelay = (name) =>
+        name === 'sponsorStore:reserveDeploy'
+          ? 5700
+          : name === 'sponsorStore:markSigned'
+            ? 300
+            : 0
+      void w.ask()
+      await run(15_000, 100)
+      expect((await w.account()).stage).toBe('deployed')
+      expect(net.deploySends.map((s) => s.answer)).toEqual(['PENDING'])
+      expect(net.grantSignatures).toBe(1)
+    })
+
+    it('keeps the previous storage shape for both reservations', async () => {
+      const w = await world()
+      void w.ask()
+      await run(25_000, 100)
+      const [call] = await w.calls()
+      const [grant] = await w.grants()
+      expect(call?.txHash).toBe(net.deploySends[0]!.hash)
+      expect(grant?.txHash).toBe(net.grantSends[0]!.hash)
+      expect(call).not.toHaveProperty('envelopeSequence')
+      expect(grant).not.toHaveProperty('envelopeSequence')
+    })
+
+    it.each(['sequence read', 'claim reply'])(
+      'an open account can retry promptly after a slow %s',
+      async (slow) => {
+        const w = await world()
+        w.scheduled()
+        for (
+          let i = 0;
+          i < 400 && (await w.account()).stage !== 'deployed';
+          i++
+        )
+          await run(100, 50)
+        expect((await w.account()).stage).toBe('deployed')
+        let reads = 0
+        if (slow === 'sequence read') {
+          net.fate = (step, src) =>
+            step === 'account' &&
+            src === w.treasury.publicKey() &&
+            ++reads === 2
+              ? { delay: 16_000 }
+              : undefined
+        } else {
+          net.fnDelay = (name) =>
+            name === 'practiceStore:claimToSign' ? 16_000 : 0
+        }
+        void w.ask()
+        await run(slow === 'sequence read' ? 13_000 : 20_000, 100)
+        const [first] = await w.grants()
+        expect(first?.status).toBe('failed')
+        if (slow === 'claim reply')
+          expect(first?.error).toBe('PRACTICE_CLAIM_EXPIRED')
+        expect(first?.txHash).toBeUndefined()
+        expect(net.grantSignatures).toBe(0)
+        net.fate = null
+        net.fnDelay = null
+        void w.ask()
+        await run(15_000, 100)
+        expect((await w.grants()).map((g) => g.status)).toEqual([
+          'failed',
+          'sent',
+        ])
+        expect(net.grantSignatures).toBe(1)
+        expect(net.grantSends).toHaveLength(1)
+        expect(net.grants.size).toBe(1)
+      }
+    )
+
     it('a lost grant record never signs one reservation twice', async () => {
       const w = await world()
       net.lostRecord = true
@@ -684,7 +757,6 @@ describe(
         expect(reserved).toMatchObject({
           status: 'pending',
           txHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-          envelopeSequence: '2',
           maxTime: expect.any(Number),
         })
         void w.ask()
@@ -2024,8 +2096,9 @@ describe(
       expect(gift.filter((x) => x === 'account')).toHaveLength(2)
       expect((await w.grants())[0]).toMatchObject({
         signClaim: expect.any(String),
-        envelopeSequence: '3',
+        txHash: net.grantSends[0]!.hash,
       })
+      expect(net.seq.get(treasury)).toBe(BigInt(3))
       expect(net.grantSignatures).toBe(1)
       const asked = net.calls.slice(0, net.reservedAt[0])
       expect(
@@ -2393,6 +2466,19 @@ describe(
       what === 'an alert opens'
         ? openAlert(w)
         : w.t.run((ctx) => ctx.db.delete(w.sessionId))
+
+    it('closes the scheduled check’s expired claim without signing', async () => {
+      const w = await world()
+      net.fnDelay = (name) =>
+        name === 'practiceStore:claimToSign' ? 16_000 : 0
+      await sendStarted(w, 'the scheduled check')
+      await run(20_000, 100)
+      expect(await w.grants()).toMatchObject([
+        { status: 'failed', error: 'PRACTICE_CLAIM_EXPIRED' },
+      ])
+      expect(net.grantSignatures).toBe(0)
+      expect(net.grantSends).toHaveLength(0)
+    })
 
     describe.each(['the ask', 'the scheduled check'] as const)(
       'sent by %s',

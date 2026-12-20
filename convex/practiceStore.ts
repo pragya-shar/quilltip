@@ -1003,12 +1003,10 @@ export const reserve = internalMutation({
   },
 })
 
-/** How long a run's claim to sign a grant holds (`claimToSign`). A claim
- * taken while the send's checks and its simulation still run, and taken
- * again when it is over `CLAIM_FRESH_MS` old once they have passed
- * (`practice.ts`). Then comes one read, bounded at 10 s at most
- * (`CHECK_RPC_TIMEOUT_MS`), the signature and its record (`markSigned`). A
- * run whose claim was taken over cannot record its signature. */
+/** The mutation clock starts and checks the claim. After any wait for
+ * deployment the run claims again, then reads the treasury sequence once
+ * (at most 10 s). Only the current holder can reserve the envelope before
+ * expiry. A late reply cannot displace a newer holder. */
 export const SIGN_CLAIM_TTL_MS = 15_000
 
 /**
@@ -1033,6 +1031,7 @@ export const claimToSign = internalMutation({
         code: 'PRACTICE_NOT_READY' | 'SIGN_IN_AGAIN'
       }
   > => {
+    const now = Date.now()
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending' || row.txHash) {
       return { ok: false, why: 'closed' }
@@ -1040,11 +1039,11 @@ export const claimToSign = internalMutation({
     if (
       row.signClaim !== undefined &&
       row.signClaim !== args.claim &&
-      args.now - (row.signClaimAt ?? 0) < SIGN_CLAIM_TTL_MS
+      now - (row.signClaimAt ?? 0) < SIGN_CLAIM_TTL_MS
     ) {
       return { ok: false, why: 'busy' }
     }
-    const { unexplained, unindexed } = await openAlerts(ctx, args.now)
+    const { unexplained, unindexed } = await openAlerts(ctx, now)
     if (unexplained.length > 0 || unindexed.length > 0) {
       return { ok: false, why: 'refused', code: 'PRACTICE_NOT_READY' }
     }
@@ -1055,7 +1054,7 @@ export const claimToSign = internalMutation({
     }
     await ctx.db.patch(args.grantId, {
       signClaim: args.claim,
-      signClaimAt: args.now,
+      signClaimAt: now,
     })
     return { ok: true }
   },
@@ -1089,13 +1088,13 @@ export const grantSignedOrSent = internalQuery({
 /**
  * Reserve the final envelope before signing. The hash closes the claim
  * permanently even if the action dies before it can sign or submit.
- * Older in-flight actions can still finish without a sequence field.
+ * Older actions already in flight record their hash after signing.
  */
 export const markSigned = internalMutation({
   args: {
     grantId: v.id('practiceGrants'),
     txHash: v.string(),
-    envelopeSequence: v.optional(v.string()),
+    beforeSign: v.optional(v.literal(true)),
     maxTime: v.number(),
     /** The run's claim (`claimToSign`), when it took one. */
     claim: v.optional(v.string()),
@@ -1109,15 +1108,19 @@ export const markSigned = internalMutation({
     if (!row || row.status !== 'pending' || row.txHash) {
       practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
     }
-    // Claimed by another run: that run signs it.
-    if (
-      row.signClaim !== args.claim ||
-      (args.envelopeSequence !== undefined &&
-        (!args.claim ||
-          row.signClaimAt === undefined ||
-          Date.now() - row.signClaimAt >= SIGN_CLAIM_TTL_MS))
-    ) {
+    if (row.signClaim !== args.claim || (args.beforeSign && !args.claim)) {
       practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
+    }
+    const now = Date.now()
+    if (
+      args.beforeSign &&
+      (row.signClaimAt === undefined ||
+        now - row.signClaimAt >= SIGN_CLAIM_TTL_MS)
+    ) {
+      // Release the unsigned reservation in the same write that checked
+      // ownership. Throwing here would undo the release.
+      await failGrant(ctx, row, { error: 'PRACTICE_CLAIM_EXPIRED', now })
+      return 'expired' as const
     }
     // A send with no upper time bound is a fault: it could land at any
     // time, so its outcome could never be proved. Refused here, before the
@@ -1130,7 +1133,6 @@ export const markSigned = internalMutation({
     }
     await ctx.db.patch(args.grantId, {
       txHash: args.txHash,
-      envelopeSequence: args.envelopeSequence,
       maxTime: args.maxTime,
       ...(args.validUntil !== undefined ? { validUntil: args.validUntil } : {}),
       signedAt: Math.floor(Date.now() / 1000),
@@ -1247,39 +1249,47 @@ export const fail = internalMutation({
     if (row.txHash && !args.force) return
     if (row.txHash && args.txHash !== undefined && row.txHash !== args.txHash)
       return
-    // The indexer saw this grant's event: it landed, whatever the RPC says
-    // now. It closes as sent, and its amount stays counted.
-    if (row.indexedAt !== undefined) {
-      console.error(
-        JSON.stringify({
-          code: 'PRACTICE_FAIL_REFUSED_INDEXED',
-          txHash: row.txHash ?? null,
-        })
-      )
-      await ctx.db.patch(args.grantId, { status: 'sent', updatedAt: args.now })
-      // It landed: its cents count, as `finish` would have counted them.
-      if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
-      return
-    }
-    // Before the status changes, so a first seeding of the total counts it.
-    await addGiven(ctx, row.day, -BigInt(row.amount))
-    // Nothing signed, or not queued by the node (`NotQueued`): no fee can be
-    // charged, so the commitment goes back. Any other signed grant closed by
-    // force keeps it (a failed transaction pays).
-    const feeBack = !row.txHash || args.noFee === true
-    if (feeBack && row.feeStroops) {
-      await addDayFees(ctx, row.day, -BigInt(row.feeStroops), row.kind)
-    }
-    await ctx.db.patch(args.grantId, {
-      // With a hash, the row itself says whether it still holds a fee
-      // (`LATER_FEES_PER_DAY` counts those).
-      ...(row.txHash && feeBack ? { feeStroops: undefined } : {}),
-      status: 'failed',
-      error: args.error.slice(0, 200),
-      updatedAt: args.now,
-    })
+    await failGrant(ctx, row, args)
   },
 })
+
+async function failGrant(
+  ctx: MutationCtx,
+  row: Doc<'practiceGrants'>,
+  args: { error: string; now: number; noFee?: boolean }
+) {
+  // The indexer saw this grant's event: it landed, whatever the RPC says
+  // now. It closes as sent, and its amount stays counted.
+  if (row.indexedAt !== undefined) {
+    console.error(
+      JSON.stringify({
+        code: 'PRACTICE_FAIL_REFUSED_INDEXED',
+        txHash: row.txHash ?? null,
+      })
+    )
+    await ctx.db.patch(row._id, { status: 'sent', updatedAt: args.now })
+    // It landed: its cents count, as `finish` would have counted them.
+    if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
+    return
+  }
+  // Before the status changes, so a first seeding of the total counts it.
+  await addGiven(ctx, row.day, -BigInt(row.amount))
+  // Nothing signed, or not queued by the node (`NotQueued`): no fee can be
+  // charged, so the commitment goes back. Any other signed grant closed by
+  // force keeps it (a failed transaction pays).
+  const feeBack = !row.txHash || args.noFee === true
+  if (feeBack && row.feeStroops) {
+    await addDayFees(ctx, row.day, -BigInt(row.feeStroops), row.kind)
+  }
+  await ctx.db.patch(row._id, {
+    // With a hash, the row itself says whether it still holds a fee
+    // (`LATER_FEES_PER_DAY` counts those).
+    ...(row.txHash && feeBack ? { feeStroops: undefined } : {}),
+    status: 'failed',
+    error: args.error.slice(0, 200),
+    updatedAt: args.now,
+  })
+}
 
 /** Pending grants older than `olderThanMs`, oldest first, from any day. */
 export const openGrants = internalQuery({

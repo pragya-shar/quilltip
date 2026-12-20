@@ -1464,10 +1464,9 @@ class ReservationClosed extends Error {}
 class ClaimBusy extends Error {}
 
 /**
- * Each network read of a run that claims a grant before it signs
- * (`SendOptions.claim`) is bounded, so the time from the claim to the
- * signature stays below `SIGN_CLAIM_TTL_MS`: one bounded read (the
- * treasury's sequence number) separates them. The first check, run by the
+ * Every grant bounds the treasury read between the final claim and
+ * the signature. If the claim itself answers too late, `markSigned`
+ * closes the expired claim before signing. The first check, run by the
  * ask itself (`grantFirst`), has the tighter bound, as do the reads of the
  * account's deploy it runs beside the gift, so a hung read cannot hold the
  * reader's page. A read that runs over its bound is a failure that
@@ -1711,16 +1710,22 @@ async function sendGrant(
           },
         }
       : { beforeSign: () => claimToSign(ctx, grantId, claim) }),
-    reserveSignature: async (hash, _fee, maxTime, envelopeSequence) => {
-      await ctx.runMutation(internal.practiceStore.markSigned, {
+    reserveSignature: async (hash, _fee, maxTime) => {
+      const result = await ctx.runMutation(internal.practiceStore.markSigned, {
         grantId,
         txHash: hash,
         maxTime,
         ...(validUntil !== undefined ? { validUntil } : {}),
-        envelopeSequence,
+        beforeSign: true,
         claim,
         now: Date.now(),
       })
+      if (result === 'expired') {
+        refuse(
+          'PRACTICE_RETRY_LATER',
+          'Practice money could not be checked right now. Nothing was sent.'
+        )
+      }
       state.signed = true
       state.hash = hash
     },
@@ -1732,7 +1737,7 @@ async function sendGrant(
     if (preGrantWasmSet() || sharedKey(cfg.treasuryPublicKey)) {
       refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
     }
-    const readLimitMs = opts?.claim.rpcTimeoutMs
+    const readLimitMs = opts?.claim.rpcTimeoutMs ?? CHECK_RPC_TIMEOUT_MS
     const server = rpcServer(chain.rpcUrl, readLimitMs)
     // The network reads the checks below need, all asked for now, and the
     // backend's own checks beside them. The refusals keep their order: the
@@ -1748,15 +1753,10 @@ async function sendGrant(
     const or = <T>(asked: Promise<T> | undefined, read: () => Promise<T>) =>
       asked ? asked.catch(() => read()) : read()
     const ledger = () =>
-      latestLedger(
-        server,
-        readLimitMs === undefined
-          ? undefined
-          : {
-              limitMs: readLimitMs,
-              within: (limitMs) => rpcServer(chain.rpcUrl, limitMs),
-            }
-      )
+      latestLedger(server, {
+        limitMs: readLimitMs,
+        within: (limitMs) => rpcServer(chain.rpcUrl, limitMs),
+      })
     const latest = newKey ? or(pre?.latest, ledger) : null
     const entry = or(pre?.entry, () =>
       server.getAccountEntry(cfg.treasuryPublicKey)

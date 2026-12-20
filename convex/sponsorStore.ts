@@ -616,7 +616,7 @@ export const claim = internalMutation({
 })
 
 /**
- * Reserve the envelope before signing. Store its hash, sequence, fee and
+ * Reserve the envelope before signing. Store its hash, fee and
  * its time bound first. Throws unless the request is `submitting`, so a
  * transaction is never sent without this record.
  */
@@ -624,7 +624,6 @@ export const markSigned = internalMutation({
   args: {
     requestId: v.string(),
     txHash: v.string(),
-    envelopeSequence: v.optional(v.string()),
     envelopeFee: v.string(),
     maxTime: v.number(),
     now: v.number(),
@@ -667,7 +666,6 @@ export const markSigned = internalMutation({
     await ctx.db.patch(row._id, {
       status: 'pending',
       txHash: args.txHash,
-      envelopeSequence: args.envelopeSequence,
       feeStroops: args.envelopeFee,
       maxTime: args.maxTime,
       signedAt: Math.floor(Date.now() / 1000),
