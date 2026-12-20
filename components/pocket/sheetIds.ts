@@ -4,7 +4,8 @@
  * `{ need }` (the tip it could not afford).
  */
 export const ADD_MONEY_SHEET = 'add-money'
-/** The writer's earnings withdrawal (Quilltip sends them). */
+/** The writer's earnings withdrawal: Quilltip sends them, or, while that
+ * is off, the writer's own wallet withdraws them (`Tab.claim`). */
 export const WITHDRAW_SHEET = 'withdraw'
 /** The reader's own closing balance, once unlocked, to their wallet. */
 export const BALANCE_WITHDRAW_SHEET = 'balance-withdraw'

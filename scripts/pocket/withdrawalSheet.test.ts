@@ -5,12 +5,17 @@ import { EarningsSection } from '../../components/pocket/EarningsSection'
 import Withdraw from '../../components/pocket/sheets/Withdraw'
 import { PocketSourceContext, unwiredSource } from '../../lib/pocket/source'
 import { fakePayments } from '../../lib/payments/fake'
-import type {
-  WithdrawalJob,
-  WithdrawalStatus,
+import { EARNINGS_WITHDRAW_LABEL } from '../../components/pocket/copy'
+import {
+  passkeyWithdrawalLater,
+  walletCollectLine,
+  type WithdrawalJob,
+  type WithdrawalStatus,
 } from '../../lib/pocket/withdrawal'
 
 vi.mock('../../components/pocket/pocket.css', () => ({}))
+vi.mock('../../components/pocket/money/addMoney.css', () => ({}))
+vi.mock('../../components/pocket/money/claim.css', () => ({}))
 
 const { earnings } = fakePayments('ready')
 const address = 'GABC' + 'X'.repeat(48) + 'WXYZ'
@@ -28,7 +33,8 @@ const status = (state: WithdrawalStatus['state']): WithdrawalStatus => ({
 function renderWithdrawal(
   child: ReactElement,
   current?: WithdrawalStatus,
-  latest = current
+  latest = current,
+  passkey = false
 ) {
   return renderToStaticMarkup(
     createElement(
@@ -36,6 +42,7 @@ function renderWithdrawal(
       {
         value: {
           ...unwiredSource,
+          usePasskeyAccount: () => passkey,
           useEarnings: () => earnings,
           useWithdraw: () => ({
             status: current,
@@ -97,12 +104,39 @@ it.each(['off', 'not_eligible'] as const)(
     })
     const unavailable = { ...status(state), jobId: null }
     const closed = renderWithdrawal(balance, status('received'), unavailable)
+    // Off, a classic wallet with earnings: its own wallet withdraws.
     expect(closed).toContain(
-      'Withdrawing is not available right now. Your earnings stay here.'
+      state === 'off'
+        ? walletCollectLine
+        : 'Withdrawing is not available right now. Your earnings stay here.'
     )
+    expect(closed.includes(EARNINGS_WITHDRAW_LABEL)).toBe(state === 'off')
     expect(closed).not.toContain('View withdrawal')
-    expect(
-      renderWithdrawal(balance, status('checking'), unavailable)
-    ).toContain('View withdrawal')
+    const open = renderWithdrawal(balance, status('checking'), unavailable)
+    expect(open).toContain('View withdrawal')
+    expect(open).not.toContain(EARNINGS_WITHDRAW_LABEL)
   }
 )
+
+it('offers a passkey account no wallet withdrawal, even with a classic wallet linked', () => {
+  // The account kind decides, not the address: a passkey profile with a
+  // G address is still a passkey account.
+  const off = { ...status('off'), jobId: null }
+  const section = renderWithdrawal(
+    createElement(EarningsSection, { earnings, headingLevel: 2 }),
+    off,
+    off,
+    true
+  )
+  expect(section).toContain(passkeyWithdrawalLater)
+  expect(section).not.toContain(EARNINGS_WITHDRAW_LABEL)
+  expect(section).not.toContain(walletCollectLine)
+  const opened = renderWithdrawal(
+    createElement(Withdraw, { close: vi.fn(), props: {} }),
+    off,
+    off,
+    true
+  )
+  expect(opened).not.toContain('data-sheet="earnings-withdraw"')
+  expect(opened).not.toContain('Checking your earnings')
+})

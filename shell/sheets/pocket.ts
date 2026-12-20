@@ -19,7 +19,8 @@ export const sheets: SheetDeclarations = {
     title: 'Quick tips',
     load: () => import('@/components/pocket/sheets/QuickTips'),
   },
-  // The writer's earnings, which Quilltip sends.
+  // The writer's earnings: Quilltip sends them, or, while that is off,
+  // the writer's own wallet withdraws them.
   withdraw: {
     title: 'Withdraw',
     load: () => import('@/components/pocket/sheets/Withdraw'),

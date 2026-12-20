@@ -6,7 +6,6 @@ import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { Notice } from '@/system/components/Notice'
 import { TestnetNote } from '@/system/components/TestnetNote'
-import { TextLink } from '@/system/components/TextLink'
 import { PendingIcon, WithdrawIcon } from '@/system/icons'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
@@ -14,7 +13,11 @@ import { usePocketSource } from '@/lib/pocket/source'
 import type { EarningsView } from '@/lib/pocket/types'
 import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
 import {
+  earningsStayHere,
   passkeyWithdrawalLater,
+  walletCollect,
+  walletCollectLater,
+  walletCollectLine,
   withdrawalLater,
   withdrawalMoney,
   withdrawalUnavailable,
@@ -22,7 +25,7 @@ import {
 } from '@/lib/pocket/withdrawal'
 import { EarningsWallet } from './EarningsWallet'
 import { WithdrawFigure } from './WithdrawFigure'
-import { tipsCount } from './copy'
+import { EARNINGS_WITHDRAW_LABEL, tipsCount } from './copy'
 import { WITHDRAW_SHEET } from './sheetIds'
 
 /** A source that does not say: a wallet account. */
@@ -87,16 +90,31 @@ export function EarningsSection({
       : null
   const withdrawAmount = withdrawMoney?.display ?? withdrawToken
   const canWithdraw = readyToWithdraw && withdrawal.canRequest && withdrawAmount
-  const guidance = walletLoading
-    ? withdrawalView(undefined).message
-    : passkey
-      ? passkeyWithdrawalLater
-      : !classicWallet
-        ? withdrawalLater
-        : liveUnavailable
-          ? withdrawalUnavailable
-          : withdrawalView(withdrawal).message
-  const legacy = classicWallet && withdraw?.latest?.state === 'off'
+  // Quilltip's withdrawal off: a classic wallet account withdraws with its
+  // own wallet (`Tab.claim`) in the same Withdraw sheet.
+  const collect = walletCollect({
+    latest: withdraw?.latest,
+    walletAddress: wallet,
+    passkey: passkey ? true : profile,
+    earnings,
+  })
+  const guidance =
+    walletLoading ||
+    (classicWallet && withdraw?.latest?.state === 'off' && profile === null)
+      ? withdrawalView(undefined).message
+      : passkey
+        ? passkeyWithdrawalLater
+        : !withdraw
+          ? earningsStayHere
+          : !classicWallet
+            ? withdrawalLater
+            : collect === 'collect'
+              ? walletCollectLine
+              : collect === 'nothing'
+                ? walletCollectLater
+                : liveUnavailable
+                  ? withdrawalUnavailable
+                  : withdrawalView(withdrawal).message
   const status =
     earnings.status === 'ready'
       ? 'ready'
@@ -108,18 +126,7 @@ export function EarningsSection({
   const pendingCount = counts?.pending ?? 0
   const withdrawalHelp =
     ready && !readyToWithdraw && !canViewWithdrawal ? (
-      <>
-        <p className="qt-pocket__plain">{guidance}</p>
-        {legacy ? (
-          <TextLink
-            href="/dashboard/stats"
-            variant="standalone"
-            prefetch={false}
-          >
-            You can collect them on the current earnings page.
-          </TextLink>
-        ) : null}
-      </>
+      <p className="qt-pocket__plain">{guidance}</p>
     ) : null
   // Where earnings go, with the way to confirm or change it: shown once
   // the earnings are read, never for a passkey account.
@@ -230,7 +237,19 @@ export function EarningsSection({
         </p>
       ) : null}
       {withdrawalHelp}
-      {canWithdraw || canViewWithdrawal ? (
+      {collect === 'collect' && !canWithdraw && !canViewWithdrawal ? (
+        <Button
+          variant="primary"
+          size="l"
+          className="qt-pocket__withdraw"
+          icon={WithdrawIcon}
+          block
+          {...warmSheet(WITHDRAW_SHEET)}
+          onClick={() => sheetStack.open(WITHDRAW_SHEET)}
+        >
+          {EARNINGS_WITHDRAW_LABEL}
+        </Button>
+      ) : canWithdraw || canViewWithdrawal ? (
         <Button
           variant={canWithdraw ? 'primary' : 'secondary'}
           size="l"
