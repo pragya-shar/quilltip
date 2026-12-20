@@ -17,10 +17,9 @@ import {
   TAB_PREPARE_TTL_MS,
   TIP_CLOSED_MARGIN_MS,
   tipRowByRequest,
-  matchesTabReceipt,
+  acceptedReceiptPair,
   receiptNet,
   receiptSettlementEvent,
-  tabVoucher,
 } from './tabLedger'
 
 /** How many request ids one check reads. */
@@ -125,9 +124,7 @@ async function stateOf(
     if (
       !owner ||
       owner.tipperId !== args.userId ||
-      owner.status !== receipt.status ||
-      !['ACCEPTED', 'SETTLED', 'SHORTFALL'].includes(receipt.status) ||
-      !matchesTabReceipt(owner, receipt)
+      !(await acceptedReceiptPair(ctx, owner, receipt))
     )
       return { requestId, state: 'unknown' }
     const line =
@@ -212,33 +209,8 @@ async function evidence(
     if (result.state === 'closed') return { state: 'failed', receipt: null }
     return unknown
   }
-  if (
-    !matchesTabReceipt(row, r) ||
-    row.status !== r.status ||
-    !['ACCEPTED', 'SETTLED', 'SHORTFALL'].includes(r.status)
-  )
-    return unknown
-  const account = await ctx.db.get(r.tabAccountId)
-  const pair = await tabVoucher(ctx, r.tabAccountId, r.keyId, r.writerAddress)
-  if (
-    !account ||
-    account.userId !== row.tipperId ||
-    account.readerAddress !== row.expectedTipperAddress ||
-    account.network !== r.network ||
-    account.chainEpoch !== r.chainEpoch ||
-    !pair ||
-    !pair.tokenContractId ||
-    pair.tokenContractId !== row.tokenContractId ||
-    pair.tabContractId !== account.tabContractId ||
-    pair.readerAddress !== account.readerAddress ||
-    pair.chainEpoch !== r.chainEpoch ||
-    pair.network !== r.network ||
-    pair.authorId !== row.authorId ||
-    pair.seq < r.seq ||
-    pair.leafHashes[r.seq - 1] !== r.leafHash ||
-    BigInt(pair.cumulative) < BigInt(r.cumulativeAfter)
-  )
-    return unknown
+  const pair = await acceptedReceiptPair(ctx, row, r)
+  if (!pair) return unknown
   const settledEventId = receiptSettlementEvent(pair, r)
   const net = receiptNet(r)
   return {

@@ -2432,26 +2432,51 @@ describe('15. the gift’s own answers reach the hold', () => {
     })
   })
 
-  it('missing acceptance evidence stays unknown on reload and release', async () => {
-    const t = convexTest(schema, modules)
-    const n = await seedNewcomer(t)
-    const h = await signed(t, n)
-    await gift.land(t, n)
-    expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'accepted' })
-    const row = await holdRow(t, h.holdId)
-    await t.run((ctx) => ctx.db.delete(row.receiptId!))
-    expect(
-      await asReader(t, n).query(api.firstTips.state, {
-        requestId: row.requestId,
+  it.each(['receipt', 'voucher'])(
+    'a missing %s stays unknown on reload and release',
+    async (missing) => {
+      const t = convexTest(schema, modules)
+      const n = await seedNewcomer(t)
+      const h = await signed(t, n)
+      await gift.land(t, n)
+      expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'accepted' })
+      const row = await holdRow(t, h.holdId)
+      await t.run(async (ctx) => {
+        if (missing === 'receipt') return ctx.db.delete(row.receiptId!)
+        const voucher = await ctx.db.query('tabVouchers').unique()
+        await ctx.db.delete(voucher!._id)
       })
-    ).toBeNull()
-    expect(
-      await errorCode(
-        asReader(t, n).mutation(api.firstTips.release, { holdId: h.holdId })
-      )
-    ).toBe('HOLD_UNCONFIRMED')
-    expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'waiting' })
-  })
+      const reader = asReader(t, n)
+      expect(
+        (await reader.query(api.tabs.recentTipOutcomes, {}))?.outcomes
+      ).toMatchObject([{ state: 'uncertain', receipt: null }])
+      expect(
+        await errorCode(
+          reader.mutation(api.tabs.submitTip, {
+            prepareId: row.tipRowId!,
+            receipt: h.receipt,
+            signature: signHeld(h),
+          })
+        )
+      ).toBe('TAB_TIP_PENDING')
+      expect(
+        await reader.mutation(api.tabs.checkTipRequests, {
+          requestIds: [row.requestId],
+        })
+      ).toMatchObject([{ state: 'unknown' }])
+      expect(
+        await asReader(t, n).query(api.firstTips.state, {
+          requestId: row.requestId,
+        })
+      ).toBeNull()
+      expect(
+        await errorCode(
+          asReader(t, n).mutation(api.firstTips.release, { holdId: h.holdId })
+        )
+      ).toBe('HOLD_UNCONFIRMED')
+      expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'waiting' })
+    }
+  )
 
   it('an accepted hold’s own request id: the prepare and the submit answer that acceptance', async () => {
     const t = convexTest(schema, modules)

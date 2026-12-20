@@ -191,7 +191,8 @@ export async function runTabTip(
         alreadyAccepted: accepted.alreadyAccepted,
       }
     }
-    if (!refusal) return { kind: 'unconfirmed' }
+    if (!refusal || refusal.code === 'TAB_TIP_PENDING')
+      return { kind: 'unconfirmed' }
     if (submitRetried || FINAL_SUBMIT_CODES.has(refusal.code)) {
       return { kind: 'refused', ...refusal }
     }

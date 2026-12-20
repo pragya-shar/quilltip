@@ -69,7 +69,7 @@ import {
 import { requestSettlement } from './lib/chain/settleSchedule'
 import {
   centsToStroops,
-  matchesTabReceipt,
+  acceptedReceiptPair,
   checkTipArticle,
   prepareTabTip,
   requireTabChain,
@@ -558,7 +558,7 @@ async function hasReceipt(ctx: QueryCtx, row: HoldRow): Promise<boolean> {
   return (
     !!receipt &&
     !!tip &&
-    matchesTabReceipt(tip, receipt) &&
+    !!(await acceptedReceiptPair(ctx, tip, receipt)) &&
     receipt.network === row.network &&
     tip.amountCents === row.amountCents &&
     tip.expectedTipperAddress === row.reader &&

@@ -1352,10 +1352,7 @@ function storedReceiptOf(r: Doc<'tabReceipts'>): StoredReceipt {
 }
 
 /** Both sides of the atomic acceptance must describe the same payment. */
-export function matchesTabReceipt(
-  row: TipRow,
-  receipt: Doc<'tabReceipts'>
-): boolean {
+function matchesTabReceipt(row: TipRow, receipt: Doc<'tabReceipts'>): boolean {
   const prep = row.tabPrepare
   return (
     !!prep &&
@@ -1375,6 +1372,43 @@ export function matchesTabReceipt(
     !!row.grossBaseUnits &&
     sameReceipt(expectedReceipt(row), storedReceiptOf(receipt))
   )
+}
+
+// A held tip, a lost submit and a new device all need the same evidence.
+// The receipt alone cannot establish the reader, asset or cumulative history.
+export async function acceptedReceiptPair(
+  ctx: QueryCtx,
+  row: TipRow,
+  r: Doc<'tabReceipts'>
+) {
+  if (
+    !matchesTabReceipt(row, r) ||
+    row.status !== r.status ||
+    !['ACCEPTED', 'SETTLED', 'SHORTFALL'].includes(r.status)
+  )
+    return null
+  const account = await ctx.db.get(r.tabAccountId)
+  const pair = await tabVoucher(ctx, r.tabAccountId, r.keyId, r.writerAddress)
+  if (
+    !account ||
+    account.userId !== row.tipperId ||
+    account.readerAddress !== row.expectedTipperAddress ||
+    account.network !== r.network ||
+    account.chainEpoch !== r.chainEpoch ||
+    !pair ||
+    !pair.tokenContractId ||
+    pair.tokenContractId !== row.tokenContractId ||
+    pair.tabContractId !== account.tabContractId ||
+    pair.readerAddress !== account.readerAddress ||
+    pair.chainEpoch !== r.chainEpoch ||
+    pair.network !== r.network ||
+    pair.authorId !== row.authorId ||
+    pair.seq < r.seq ||
+    pair.leafHashes[r.seq - 1] !== r.leafHash ||
+    BigInt(pair.cumulative) < BigInt(r.cumulativeAfter)
+  )
+    return null
+  return pair
 }
 
 async function replayAccepted(
@@ -1454,7 +1488,12 @@ export async function submitTabTip(
     .first()
   if (accepted) {
     if (
-      matchesTabReceipt(row, accepted) &&
+      accepted.tipRowId === row._id &&
+      !(await acceptedReceiptPair(ctx, row, accepted))
+    )
+      tabError('TAB_TIP_PENDING', 'Checking the original acceptance.')
+    if (
+      accepted.tipRowId === row._id &&
       accepted.voucherSignature === signature &&
       isReceiptShape(args.receipt) &&
       sameReceipt(args.receipt, storedReceiptOf(accepted))
@@ -1463,6 +1502,11 @@ export async function submitTabTip(
     }
     tabError('TAB_DUPLICATE_REFERENCE', 'This tip was already accepted.')
   }
+  if (
+    row.tabReceiptId ||
+    ['ACCEPTED', 'SETTLED', 'SHORTFALL'].includes(row.status)
+  )
+    tabError('TAB_TIP_PENDING', 'Checking the original acceptance.')
   if (row.status !== 'PREPARED') {
     tabError('TAB_PREPARE_NOT_FOUND', 'Prepared tip not found.')
   }

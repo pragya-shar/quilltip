@@ -83,6 +83,7 @@ async function resubmit(
       }
     } catch (error) {
       const refusal = convexErrorCode(error)
+      if (refusal?.code === 'TAB_TIP_PENDING') return { kind: 'unconfirmed' }
       if (refusal) return { kind: 'refused', ...refusal }
       if (attempt >= SUBMIT_RESENDS) return { kind: 'unconfirmed' }
       await sleep(RESEND_BACKOFF_MS[attempt] ?? 4_000)
