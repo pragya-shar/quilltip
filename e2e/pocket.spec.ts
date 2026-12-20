@@ -4831,4 +4831,50 @@ test.describe('the earnings wallet', () => {
     )
     await expect(sheet.getByRole('button', { name: /Choose/ })).toHaveCount(0)
   })
+  test.describe('after a change, money held for the earlier wallet', () => {
+    const WRITER = '/pocket?scenario=ready&role=writer'
+    const OLD = 'GOLD…WXYZ'
+    const withdrawButton = (page: Page) =>
+      earnings(page).getByRole('button', { name: EARNINGS_WITHDRAW_LABEL })
+    const earlierLine = (page: Page) =>
+      earnings(page).locator('[data-earlier-wallet]')
+
+    test('every article pays the earlier wallet: Pocket names it, says how to reach it, and offers no withdrawal this wallet cannot make', async ({
+      page,
+    }) => {
+      await page.goto(`${WRITER}&earlier=old`)
+      await expect(earlierLine(page)).toHaveText(
+        `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${OLD} to withdraw them or to resume those articles.`
+      )
+      await expect(withdrawButton(page)).toHaveCount(0)
+    })
+
+    test('some articles pay this wallet too: the line stays, and so does the withdrawal', async ({
+      page,
+    }) => {
+      await page.goto(`${WRITER}&earlier=mixed`)
+      await expect(earlierLine(page)).toContainText(OLD)
+      await expect(withdrawButton(page)).toBeVisible()
+    })
+
+    test('with more articles than were read, no address is claimed and the withdrawal stays', async ({
+      page,
+    }) => {
+      await page.goto(`${WRITER}&earlier=partial`)
+      await expect(earlierLine(page)).toHaveText(
+        'Some of your articles may be set up for a wallet you used before. Their tips stay held for that wallet.'
+      )
+      await expect(earlierLine(page)).not.toContainText('…')
+      await expect(withdrawButton(page)).toBeVisible()
+    })
+
+    test('a writer with no earlier wallet sees today’s screen', async ({
+      page,
+    }) => {
+      await page.goto(WRITER)
+      await expect(withdrawButton(page)).toBeVisible()
+      await expect(earlierLine(page)).toHaveCount(0)
+      await expect(earnings(page)).not.toContainText('a wallet you used before')
+    })
+  })
 })

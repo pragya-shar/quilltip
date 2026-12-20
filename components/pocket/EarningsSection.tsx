@@ -13,6 +13,7 @@ import { usePocketSource } from '@/lib/pocket/source'
 import type { EarningsView } from '@/lib/pocket/types'
 import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
 import {
+  earlierWalletLine,
   earningsStayHere,
   passkeyWithdrawalLater,
   walletCollect,
@@ -110,11 +111,13 @@ export function EarningsSection({
             ? withdrawalLater
             : collect === 'collect'
               ? walletCollectLine
-              : collect === 'nothing'
-                ? walletCollectLater
-                : liveUnavailable
-                  ? withdrawalUnavailable
-                  : withdrawalView(withdrawal).message
+              : collect === 'earlier'
+                ? null
+                : collect === 'nothing'
+                  ? walletCollectLater
+                  : liveUnavailable
+                    ? withdrawalUnavailable
+                    : withdrawalView(withdrawal).message
   const status =
     earnings.status === 'ready'
       ? 'ready'
@@ -124,9 +127,17 @@ export function EarningsSection({
   const ready = status === 'ready'
   const counts = ready ? earnings.counts : null
   const pendingCount = counts?.pending ?? 0
+  const earlier = earlierWalletLine(earnings)
   const withdrawalHelp =
-    ready && !readyToWithdraw && !canViewWithdrawal ? (
-      <p className="qt-pocket__plain">{guidance}</p>
+    ready && !readyToWithdraw && !canViewWithdrawal && (guidance || earlier) ? (
+      <>
+        {guidance ? <p className="qt-pocket__plain">{guidance}</p> : null}
+        {earlier ? (
+          <p className="qt-pocket__plain" data-earlier-wallet="">
+            {earlier}
+          </p>
+        ) : null}
+      </>
     ) : null
   // Where earnings go, with the way to confirm or change it: shown once
   // the earnings are read, never for a passkey account.

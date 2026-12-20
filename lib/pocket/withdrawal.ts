@@ -1,6 +1,7 @@
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { shortAddress } from '@/lib/payments/format'
 import type { EarningsView } from './types'
 import type { WithdrawalPageStatus } from './withdrawalStore'
 
@@ -48,6 +49,32 @@ export const walletCollectLine =
 export const walletCollectLater =
   'Once tips arrive, you can withdraw them with your own wallet.'
 const stillChecking = 'Still checking. Your earnings are safe either way.'
+
+/**
+ * What "Your earnings" says about a wallet the writer changed from, from
+ * `EarningsView.wallets`; null when nothing is known of one. The newest
+ * earlier wallet is named; there may be others, so the sentence does not
+ * say it is the only one. With the articles not all read, no address is
+ * claimed.
+ */
+export function earlierWalletLine(earnings: EarningsView): string | null {
+  const wallets = earnings.status === 'ready' ? earnings.wallets : null
+  if (!wallets) return null
+  if (wallets.earlier && wallets.complete) {
+    const old = shortAddress(wallets.earlier)
+    return `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${old} to withdraw them or to resume those articles.`
+  }
+  if (!wallets.complete)
+    return 'Some of your articles may be set up for a wallet you used before. Their tips stay held for that wallet.'
+  return null
+}
+
+/** Every article read, and none pays the verified wallet: what arrived is
+ * held for an earlier one, so withdrawing with this wallet finds nothing. */
+function heldForEarlier(earnings: EarningsView): boolean {
+  const wallets = earnings.status === 'ready' ? earnings.wallets : null
+  return Boolean(wallets?.earlier && !wallets.current && wallets.complete)
+}
 
 export function withdrawalView(
   status: WithdrawalPageStatus,
@@ -114,7 +141,9 @@ const positiveUnits = (value: string | null | undefined): boolean => {
  * can start, and none is running (the server shows a running one instead
  * of `off`). Only for a classic wallet (G…) account: a passkey account has
  * no wallet to sign with, and an account with no linked wallet has no
- * address the earnings were paid to. `collect` needs the server to count
+ * address the earnings were paid to. `earlier` when every article pays a
+ * wallet the writer changed from (`earlierWalletLine` says so instead of a
+ * button that could only find nothing). `collect` needs the server to count
  * something arrived; the sheet then reads the contract before any wallet
  * step and offers nothing when it holds nothing.
  */
@@ -126,11 +155,12 @@ export function walletCollect(input: {
   /** A passkey account: true; null while not known. */
   passkey: boolean | null
   earnings: EarningsView
-}): 'collect' | 'nothing' | null {
+}): 'collect' | 'nothing' | 'earlier' | null {
   const { latest, walletAddress, passkey, earnings } = input
   if (latest?.state !== 'off') return null
   if (passkey !== false || !walletAddress?.startsWith('G')) return null
   if (earnings.status !== 'ready') return null
+  if (heldForEarlier(earnings)) return 'earlier'
   return positiveUnits(earnings.exact?.available) ||
     (!earnings.exact && (earnings.available?.cents ?? 0) > 0)
     ? 'collect'

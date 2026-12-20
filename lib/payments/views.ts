@@ -617,6 +617,8 @@ export function earningsViewOf(input: {
       available: e.baseUnits.available,
       collected: e.baseUnits.collected,
     },
+    // An older server's answer has no `wallets`: nothing is said about them.
+    wallets: 'wallets' in e ? e.wallets : null,
   }
 }
 

@@ -23,8 +23,9 @@
  * never a scan, so it is exact at any history length. Cents carry
  * 1/10,000 of a cent; the screens floor them to whole cents.
  */
-import type { Doc } from './_generated/dataModel'
-import { query } from './_generated/server'
+import type { Doc, Id } from './_generated/dataModel'
+import { query, type QueryCtx } from './_generated/server'
+import { chainArticleFor } from './chain/articles'
 import type { TokenNetwork } from '../lib/tokens/registry'
 import { roundCents } from './lib/authorEarnings'
 import { collectedCentsOf } from './lib/chain/balanceFigures'
@@ -109,6 +110,42 @@ function centsByTokenOf(
   })
 }
 
+/** How many published articles `walletsOf` reads before it stops. */
+export const WALLET_WALK_CAP = 100
+
+/**
+ * Which wallets the writer's articles pay, from their registrations in this
+ * chain epoch: `earlier` is the newest article's address that is not the
+ * verified one (a wallet the writer changed from; tips on it are held for
+ * it alone), `current` whether any article pays the verified address, and
+ * `complete` false when the walk stopped at `WALLET_WALK_CAP`, so neither
+ * can be taken as the whole answer. No address is kept anywhere else once
+ * a wallet is replaced (`convex/walletLink.ts`).
+ */
+async function walletsOf(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  address: string | null,
+  chainEpoch: string
+): Promise<{ earlier: string | null; current: boolean; complete: boolean }> {
+  const articles = await ctx.db
+    .query('articles')
+    .withIndex('by_author_published', (q) =>
+      q.eq('authorId', userId).eq('published', true)
+    )
+    .order('desc')
+    .take(WALLET_WALK_CAP + 1)
+  let earlier: string | null = null
+  let current = false
+  for (const article of articles.slice(0, WALLET_WALK_CAP)) {
+    const row = await chainArticleFor(ctx, article._id, chainEpoch)
+    if (row?.status !== 'REGISTERED') continue
+    if (row.authorAddress === address) current = true
+    else earlier ??= row.authorAddress
+  }
+  return { earlier, current, complete: articles.length <= WALLET_WALK_CAP }
+}
+
 export const mine = query({
   args: {},
   handler: async (ctx) => {
@@ -146,9 +183,14 @@ export const mine = query({
     const walletCents = row?.v2EarnedCents ?? 0
     const collectedCents = roundCents(tabCollected + walletCents)
     const byToken = centsByTokenOf(row, me.chain.network)
+    const wallets = isWriter
+      ? await walletsOf(ctx, me.userId, me.address, me.chain.chainEpoch)
+      : { earlier: null, current: false, complete: true }
     return {
       isWriter,
       writerAddress: me.address,
+      /** The wallets the writer's articles pay (`walletsOf`). */
+      wallets,
       pendingCents,
       availableCents,
       collectedCents,
