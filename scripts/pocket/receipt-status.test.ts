@@ -94,6 +94,17 @@ function shown(units: bigint, reason: 'expired' | 'shortfall' | null) {
   }
 }
 
+/** The whole tip's share and token amount, labelled as such on a writer's
+ * tip that did not arrive in full; settled tips keep their plain labels. */
+function sharesIfPaidInFull(tip: ReturnType<typeof shown>) {
+  expect(tip.fact('Your share if paid in full')).toBe(
+    '$0.975, after Quilltip’s $0.025'
+  )
+  expect(tip.fact('Your share in tokens if paid in full')).toMatch(/^0\.975\b/)
+  expect(tip.fact('Your share')).toBeNull()
+  expect(tip.fact('Exact amount')).toBeNull()
+}
+
 describe('a writer’s tip, its row and its receipt', () => {
   for (const reason of ['expired', 'shortfall'] as const) {
     it(`six units of ten million paid, ${reason}: no $0.00 drawn or spoken, the tip as sent kept`, () => {
@@ -111,6 +122,7 @@ describe('a writer’s tip, its row and its receipt', () => {
       expect(tip.fact('Tip as sent')).toBe('$1.00')
       expect(tip.receiptText).not.toMatch(/\$0\.00|plus \$?0\b|0 cents/)
       expect(tip.receiptText).not.toMatch(/Arrived(?! so far)/)
+      sharesIfPaidInFull(tip)
     })
   }
 
@@ -119,6 +131,14 @@ describe('a writer’s tip, its row and its receipt', () => {
     expect(tip.fact('Status')).toBe('Did not complete')
     expect(tip.rowStatus).toBe('Did not complete')
     expect(tip.receiptFigure).not.toBeNull()
+    // No share is stated for a tip that did not complete; its token
+    // amount still says it is the whole tip's.
+    expect(tip.fact('Your share if paid in full')).toBeNull()
+    expect(tip.fact('Your share')).toBeNull()
+    expect(tip.fact('Your share in tokens if paid in full')).toMatch(
+      /^0\.975\b/
+    )
+    expect(tip.fact('Exact amount')).toBeNull()
   })
 
   it('half paid, expired: Paid in part, with the part that arrived drawn and spoken', () => {
@@ -129,6 +149,7 @@ describe('a writer’s tip, its row and its receipt', () => {
     expect(tip.receiptFigure).toMatch(/^\$0\.48/)
     expect(tip.fact('Arrived so far')).toMatch(/arrived;.*did not complete/)
     expect(tip.fact('Tip as sent')).toBe('$1.00')
+    sharesIfPaidInFull(tip)
   })
 
   it('paid in full: Arrived, with the share', () => {
@@ -137,5 +158,9 @@ describe('a writer’s tip, its row and its receipt', () => {
     expect(tip.rowFigure).toBe('+$0.975')
     expect(tip.receiptFigure).toBe('$0.975')
     expect(tip.fact('Tip as sent')).toBeNull()
+    expect(tip.fact('Your share')).toBe('$0.975, after Quilltip’s $0.025')
+    expect(tip.fact('Exact amount')).toMatch(/^0\.975\b/)
+    expect(tip.fact('Your share if paid in full')).toBeNull()
+    expect(tip.fact('Your share in tokens if paid in full')).toBeNull()
   })
 })

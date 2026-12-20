@@ -65,6 +65,9 @@ export default function ReceiptBody({
   // A share that reads $0.00 has no headline figure: the receipt says
   // whose tip it was, its status and the tip as sent.
   const zero = shareReadsZero(item)
+  // A writer's tip that did not arrive in full: its share and token amount
+  // are the whole tip's, so they say so. Only "Arrived so far" arrived.
+  const ifFull = !reader && item.status === 'not-paid'
   // A tip the server has not accepted has no share or fee yet.
   const accepted = item.status !== 'sending'
   // Only a reader's tip that counts has a supporter number.
@@ -149,14 +152,26 @@ export default function ReceiptBody({
             {reader ? 'Your balance' : 'Your earnings'}
           </Fact>
           {accepted && words.status !== 'failed' ? (
-            <Fact label={reader ? 'Writer’s share' : 'Your share'}>
+            <Fact
+              label={
+                reader
+                  ? 'Writer’s share'
+                  : ifFull
+                    ? 'Your share if paid in full'
+                    : 'Your share'
+              }
+            >
               {item.fee && item.net
                 ? `${format.money(item.net.cents)}, after Quilltip’s ${format.money(item.fee.cents)}`
                 : '97.5%, after Quilltip’s 2.5%'}
             </Fact>
           ) : null}
           {token ? (
-            <Fact label="Exact amount">
+            <Fact
+              label={
+                ifFull ? 'Your share in tokens if paid in full' : 'Exact amount'
+              }
+            >
               <span className="qt-pocket__token">{format.token(token)}</span>
             </Fact>
           ) : null}
