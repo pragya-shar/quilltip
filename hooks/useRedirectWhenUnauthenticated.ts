@@ -3,6 +3,7 @@
 import { useEffect } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useSignOutFrom } from '@/components/providers/AuthSessionProvider'
+import { withFragment } from '@/lib/auth/returnPath'
 import { buildLoginHref, getCurrentReturnPath } from '@/lib/auth/safeReturnPath'
 
 export function useRedirectWhenUnauthenticated(
@@ -21,7 +22,11 @@ export function useRedirectWhenUnauthenticated(
     // A second move from here raced that load, and the browser could stay
     // on this page. No path to return to either (#608).
     if (signOutFrom === pathname) return
-    const returnPath = getCurrentReturnPath(pathname, searchParams)
+    // The fragment too (#839): the reader comes back to the linked section.
+    const returnPath = withFragment(
+      getCurrentReturnPath(pathname, searchParams),
+      window.location.hash
+    )
     router.replace(buildLoginHref(returnPath))
   }, [isAuthenticated, isLoading, pathname, router, searchParams, signOutFrom])
 }

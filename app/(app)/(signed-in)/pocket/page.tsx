@@ -1,5 +1,4 @@
 import type { Metadata } from 'next'
-import { Button } from '@/system/components/Button'
 import { EmptyState } from '@/system/components/EmptyState'
 import { Heading } from '@/system/components/Heading'
 import { TestnetNote } from '@/system/components/TestnetNote'
@@ -7,7 +6,7 @@ import { BalanceIcon } from '@/system/icons'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { PocketPageLoader } from '@/components/pocket/PocketPageLoader'
-import { SIGN_IN_BACK } from '@/components/pocket/signInBack'
+import { SignInBackButton } from '@/components/pocket/SignInBackButton'
 
 export const metadata: Metadata = {
   title: 'Balance',
@@ -21,7 +20,7 @@ export const metadata: Metadata = {
  * The title is in the server HTML, with the balance's reserved space when a
  * session token is held (its figures need the payments code) and a way to
  * sign in otherwise: a plain link that comes back here, which works with no
- * script, and the testnet line.
+ * script (with a script, back to the same fragment), and the testnet line.
  */
 export default function PocketRoute() {
   return (
@@ -42,11 +41,7 @@ export default function PocketRoute() {
           <EmptyState
             icon={BalanceIcon}
             title="Sign in to tip and keep your lines."
-            action={
-              <Button variant="primary" href={SIGN_IN_BACK}>
-                Sign in
-              </Button>
-            }
+            action={<SignInBackButton />}
           />
           {/* In the server HTML, so it shows with no script. Only one of
               the two regions shows at a time, so the line is said once. */}

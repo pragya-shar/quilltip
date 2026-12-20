@@ -58,6 +58,25 @@ export function sameSitePath(raw: unknown, fallback = '/'): string {
   return fallback
 }
 
+/**
+ * `path` with the page's fragment (`location.hash`) added, so a sign-in
+ * comes back to the linked section. The fragment never decides where the
+ * path leads: it is added only to a path both return-path checks accept
+ * unchanged and that has no fragment yet, and kept only when the result is
+ * still accepted unchanged (no control character or backslash, no space at
+ * its end, and within RETURN_PATH_MAX). Otherwise `path` comes back as it
+ * was.
+ */
+export function withFragment(path: string, hash: unknown): string {
+  if (typeof hash !== 'string' || hash.length < 2 || !hash.startsWith('#'))
+    return path
+  const accepted = (value: string) =>
+    sameSitePath(getSafeReturnPath(value, ''), '') === value
+  if (path.includes('#') || !accepted(path)) return path
+  const joined = `${path}${hash}`
+  return accepted(joined) ? joined : path
+}
+
 /** Whether a same-site path is the sign-in page or below it, judged on
  * the path the browser reaches ("/./signin" is the sign-in page). */
 function isSignInPage(path: string): boolean {
