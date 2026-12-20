@@ -318,6 +318,36 @@ export const SERVER_WITHDRAWAL_ON =
   'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings.'
 
 /**
+ * Asks the wallet to sign the claim, then asks again whether Quilltip's
+ * own withdrawal is still off: a claim signed while it came on is dropped,
+ * never sent, and refused with `SERVER_WITHDRAWAL_ON`. A request that is no
+ * longer current (cancelled, or the sheet left) is dropped too, and the
+ * answer is null. The contract pays once either way; this keeps the
+ * writer's fee and the sheet's words true.
+ */
+export async function approveWhileOff<S>(input: {
+  approve: () => Promise<S>
+  drop: (signed: S) => void
+  allowed: () => boolean
+  current: () => boolean
+}): Promise<S | null> {
+  const signed = await input.approve()
+  if (!input.current()) {
+    input.drop(signed)
+    return null
+  }
+  if (!input.allowed()) {
+    input.drop(signed)
+    throw new StepError({
+      kind: 'refused',
+      message: SERVER_WITHDRAWAL_ON,
+      retry: false,
+    })
+  }
+  return signed
+}
+
+/**
  * What a stopped step says in the claim sheet, and what the writer can do
  * next. Declining in the wallet is the writer's choice (`null`: the sheet
  * returns to the review with one neutral line). A request that the network

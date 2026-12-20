@@ -6,6 +6,15 @@ import {
   horizontalOverflow,
 } from './helpers/systemAudit'
 import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
+import {
+  EARNINGS_WITHDRAW_LABEL,
+  EARNINGS_WITHDRAW_LEAD,
+} from '../components/pocket/copy'
+
+/** Every Withdraw button but the earnings' own wallet withdrawal. */
+const NOT_EARNINGS_WITHDRAW = new RegExp(
+  `^Withdraw(?!${EARNINGS_WITHDRAW_LABEL.replace(/^Withdraw/, '')}$)`
+)
 
 // The balance (the Pocket) on the application shell, on fixture money
 // (e2e/fixtures/pocket): it opens over a place or an article and gives
@@ -349,7 +358,7 @@ test.describe('a writer with earnings and nothing to tip with', () => {
       )
       if (kind === 'wallet')
         await expect(
-          root.getByRole('button', { name: 'Withdraw with your wallet' })
+          root.getByRole('button', { name: EARNINGS_WITHDRAW_LABEL })
         ).toBeVisible()
       if (kind === 'wallet') {
         await expect(spend).toHaveText('Add testnet money')
@@ -463,7 +472,7 @@ test.describe('every money scenario', () => {
         0
       )
       await expect(
-        root.getByRole('button', { name: /^Withdraw(?! with your wallet$)/ })
+        root.getByRole('button', { name: NOT_EARNINGS_WITHDRAW })
       ).toHaveCount(0)
       if (want.noFigures) {
         // No dollar figure of any kind while loading or unavailable.
@@ -1240,7 +1249,7 @@ test.describe('receipts and money sheets', () => {
       ).toHaveCount(ownWallet ? 1 : 0)
       if (ownWallet)
         await expect(
-          earnings.getByRole('button', { name: 'Withdraw with your wallet' })
+          earnings.getByRole('button', { name: EARNINGS_WITHDRAW_LABEL })
         ).toBeVisible()
       await expect(earnings.getByText('Paid to your wallet')).toHaveCount(0)
     })
@@ -1297,7 +1306,7 @@ test.describe('receipts and money sheets', () => {
     // Quilltip's withdrawal is off now: only the wallet's own is offered.
     await expect(
       earnings.getByRole('button', { name: /withdraw/i })
-    ).toHaveText(['Withdraw with your wallet'])
+    ).toHaveText([EARNINGS_WITHDRAW_LABEL])
     await expect(page.locator('html')).toHaveAttribute(
       'data-withdraw-requests',
       '1'
@@ -1486,6 +1495,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     | 'poll-fail'
     | 'expire'
     | 'hold'
+    | 'slow'
   type ClaimWindow = {
     __claim: {
       next: Next
@@ -1551,7 +1561,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await page.goto(`/pocket?scenario=ready&role=writer${query}`)
     await press(
       earningsOf(page).getByRole('button', {
-        name: 'Withdraw with your wallet',
+        name: EARNINGS_WITHDRAW_LABEL,
       })
     )
     const sheet = sheetOf(page)
@@ -1574,7 +1584,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     page,
   }) => {
     const sheet = await review(page)
-    await expect(sheet).toContainText('Withdraw to your wallet.')
+    await expect(sheet).toContainText(EARNINGS_WITHDRAW_LEAD)
     await expect(sheet).toContainText('Your Quilltip earnings')
     // A word joiner holds the short address on one line.
     await expect(sheet).toContainText(/GABC…\u2060?WXYZ/)
@@ -1629,13 +1639,13 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await page.goto('/pocket?scenario=ready&role=writer&claim=zero')
     await press(
       earningsOf(page).getByRole('button', {
-        name: 'Withdraw with your wallet',
+        name: EARNINGS_WITHDRAW_LABEL,
       })
     )
     const sheet = sheetOf(page)
     await expect(
       sheet.getByText(
-        'Nothing is ready to withdraw on Stellar testnet right now. If you withdrew it already, it is in your wallet.'
+        'Nothing is ready to withdraw to this wallet on Stellar testnet right now. Your earnings may have been withdrawn already, or they may be held for a wallet you linked before.'
       )
     ).toBeVisible()
     await expect(
@@ -1735,6 +1745,110 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     ).toBeVisible()
   })
 
+  test('Quilltip’s own withdrawal coming on while the wallet is open drops the signed claim', async ({
+    page,
+  }) => {
+    const sheet = await review(page, '&claim-connected')
+    // The wallet takes its time: Quilltip's withdrawal comes on meanwhile.
+    await next(page, 'slow')
+    await withdraw(page)
+    await expect(
+      sheet.getByText('Approve the withdrawal in your wallet.', {
+        exact: false,
+      })
+    ).toBeVisible()
+    await page.evaluate(() =>
+      (window as unknown as ClaimWindow).__claim.serverOn()
+    )
+    await expect(alertOf(page)).toHaveText(
+      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. Nothing was sent.'
+    )
+    // Signed, then dropped: never sent, and nothing left to follow.
+    expect(await log(page)).toMatchObject({ signed: 1, sent: 0 })
+    expect(await note(page)).toBeNull()
+  })
+
+  test('a press with another account connected asks for the writer’s wallet, and signs nothing', async ({
+    page,
+  }) => {
+    const sheet = await review(page, '&claim-connected=other')
+    await withdraw(page)
+    await expect(
+      sheet.getByText('Connect the wallet your earnings go to', {
+        exact: false,
+      })
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: /Freighter/ })).toBeVisible()
+    await expect(alertOf(page)).toHaveCount(0)
+    expect(await log(page)).toMatchObject({ signed: 0, sent: 0 })
+  })
+
+  test('with what the claim paid not readable, Withdrawn states no figure', async ({
+    page,
+  }) => {
+    const sheet = await review(page, '&claim=read-gap&claim-connected')
+    await withdraw(page)
+    // The paid read waits out its time bound before the read back counts.
+    await expect(
+      sheet.getByText(
+        'Withdrawn. Stellar testnet confirmed it, and your earnings are in your wallet.'
+      )
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(sheet.getByText(/XLM is in your wallet/)).toHaveCount(0)
+    expect(await log(page)).toMatchObject({ signed: 1, sent: 1 })
+  })
+
+  test('Quilltip’s own withdrawal after a wallet claim finds it collected elsewhere', async ({
+    page,
+  }) => {
+    const sheet = await review(page, '&claim-connected')
+    await withdraw(page)
+    await expect(
+      sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+    ).toBeVisible()
+    await press(sheet.getByRole('button', { name: 'Done' }))
+    await expect(sheet).toBeHidden()
+    // Quilltip's withdrawal comes on with the figure it read before the
+    // claim, so it offers that figure once more.
+    await page.evaluate(() =>
+      (window as unknown as ClaimWindow).__claim.serverOn()
+    )
+    await press(
+      earningsOf(page).getByRole('button', { name: NOT_EARNINGS_WITHDRAW })
+    )
+    await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
+    await expect(
+      sheet.getByRole('status', { name: 'Withdrawal update' })
+    ).toHaveText('These earnings were already collected to your wallet.')
+    await expect(sheet.getByRole('button', { name: 'Done' })).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: /^(Withdraw|Try again)$/ })
+    ).toHaveCount(0)
+    await expect(sheet.getByText(/Received\./)).toHaveCount(0)
+    // One wallet claim; the server's request moved nothing.
+    expect(await log(page)).toMatchObject({ signed: 1, sent: 1 })
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-withdraw-requests',
+      '1'
+    )
+  })
+
+  test('a passkey account with a classic wallet linked is offered no wallet withdrawal', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&role=writer&passkey=linked')
+    const earnings = earningsOf(page)
+    await expect(
+      earnings.getByText(
+        'Withdrawing to a passkey account comes later. Your earnings stay yours here.',
+        { exact: true }
+      )
+    ).toBeVisible()
+    await expect(
+      earnings.getByRole('button', { name: EARNINGS_WITHDRAW_LABEL })
+    ).toHaveCount(0)
+  })
+
   test('a claim that pays nothing says the earnings were collected already', async ({
     page,
   }) => {
@@ -1770,7 +1884,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await page.reload()
     await press(
       earningsOf(page).getByRole('button', {
-        name: 'Withdraw with your wallet',
+        name: EARNINGS_WITHDRAW_LABEL,
       })
     )
     await expect(
@@ -1793,7 +1907,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await expect(sheet).toBeHidden()
     await press(
       earningsOf(page).getByRole('button', {
-        name: 'Withdraw with your wallet',
+        name: EARNINGS_WITHDRAW_LABEL,
       })
     )
     await expect(sheet.getByText(/Stellar testnet confirmed it/)).toBeVisible()
@@ -1827,7 +1941,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     test.skip(hasTouch(), 'keyboard')
     await page.goto('/pocket?scenario=ready&role=writer')
     const entry = earningsOf(page).getByRole('button', {
-      name: 'Withdraw with your wallet',
+      name: EARNINGS_WITHDRAW_LABEL,
     })
     await entry.focus()
     await page.keyboard.press('Enter')
@@ -1883,7 +1997,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
           if (wideFont) await setInAWideFont(page)
           await press(
             earningsOf(page).getByRole('button', {
-              name: 'Withdraw with your wallet',
+              name: EARNINGS_WITHDRAW_LABEL,
             })
           )
           const sheet = sheetOf(page)

@@ -183,3 +183,11 @@ export function whenLong(at: number): string {
 /** The public record of a settled tip, on the testnet explorer. */
 export const recordHref = (hash: string) =>
   `https://stellar.expert/explorer/testnet/tx/${hash}`
+
+/** The earnings' button for the writer's own wallet withdrawal: it names
+ * the money, apart from the balance's "Withdraw to your wallet". It opens
+ * the Withdraw sheet, which reads the contract before any wallet step. */
+export const EARNINGS_WITHDRAW_LABEL = 'Withdraw earnings'
+
+/** The first line of that withdrawal's review in the Withdraw sheet. */
+export const EARNINGS_WITHDRAW_LEAD = 'Withdraw your earnings to your wallet.'

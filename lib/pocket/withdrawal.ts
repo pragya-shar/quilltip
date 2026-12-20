@@ -47,9 +47,6 @@ export const walletCollectLine =
 /** As above, with nothing arrived yet (`nothing`). */
 export const walletCollectLater =
   'Once tips arrive, you can withdraw them with your own wallet.'
-/** The earnings' button for the wallet's withdrawal; it opens the
- * Withdraw sheet, which reads the contract before any wallet step. */
-export const WALLET_COLLECT_LABEL = 'Withdraw with your wallet'
 const stillChecking = 'Still checking. Your earnings are safe either way.'
 
 export function withdrawalView(

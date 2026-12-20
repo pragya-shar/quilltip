@@ -63,7 +63,11 @@ declare global {
 
 type Sent = { hash: string; paid: string }
 
-const sentHere = (): Sent[] => {
+/** A claim the network has taken in this browser: the contract holds
+ * nothing more for the writer, so a server withdrawal finds it collected. */
+export const claimTaken = () => sentHere().length > 0
+
+function sentHere(): Sent[] {
   try {
     return JSON.parse(localStorage.getItem(SENT_KEY) ?? '[]') as Sent[]
   } catch {

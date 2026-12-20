@@ -13,7 +13,6 @@ import { usePocketSource } from '@/lib/pocket/source'
 import type { EarningsView } from '@/lib/pocket/types'
 import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
 import {
-  WALLET_COLLECT_LABEL,
   earningsStayHere,
   passkeyWithdrawalLater,
   walletCollect,
@@ -25,7 +24,7 @@ import {
   withdrawalView,
 } from '@/lib/pocket/withdrawal'
 import { WithdrawFigure } from './WithdrawFigure'
-import { tipsCount } from './copy'
+import { EARNINGS_WITHDRAW_LABEL, tipsCount } from './copy'
 import { WITHDRAW_SHEET } from './sheetIds'
 
 /** A source that does not say: a wallet account. */
@@ -241,7 +240,7 @@ export function EarningsSection({
           {...warmSheet(WITHDRAW_SHEET)}
           onClick={() => sheetStack.open(WITHDRAW_SHEET)}
         >
-          {WALLET_COLLECT_LABEL}
+          {EARNINGS_WITHDRAW_LABEL}
         </Button>
       ) : canWithdraw || canViewWithdrawal ? (
         <Button

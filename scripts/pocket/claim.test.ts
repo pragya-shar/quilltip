@@ -5,6 +5,8 @@ import { StepError } from '../../lib/addMoney/services'
 import {
   NO_ANSWER,
   SENT_CLAIM_KEY,
+  SERVER_WITHDRAWAL_ON,
+  approveWhileOff,
   bounded,
   claimFailureView,
   clearSentClaim,
@@ -83,6 +85,10 @@ describe('who is offered the wallet withdrawal', () => {
     ['nothing_ready', 'the server reads nothing'],
     ['sending', 'a server withdrawal is on its way'],
     ['checking', 'a server withdrawal is being checked'],
+    ['received', 'a server withdrawal was received'],
+    ['claimed_elsewhere', 'a server withdrawal found it collected'],
+    ['not_sent', 'a server withdrawal was not sent'],
+    ['unconfirmed', 'a server withdrawal was not confirmed'],
   ] as const)(
     'offers nothing while the server state is %s (%s)',
     (state, reason) => {
@@ -269,6 +275,59 @@ describe('a noted send', () => {
       submit: async () => 'h2',
     })
     expect(JSON.parse(storage.map.get(SENT_CLAIM_KEY)!).hash).toBe('h2')
+  })
+})
+
+describe('the check after the wallet signs', () => {
+  const signed = { requestId: 'claim-1', kind: 'tx', signedXdr: 'x' }
+  const steps = (allowed: () => boolean, current = () => true) => {
+    const drop = vi.fn()
+    const approve = vi.fn(async () => signed)
+    return {
+      drop,
+      approve,
+      run: () => approveWhileOff({ approve, drop, allowed, current }),
+    }
+  }
+
+  it('hands on the signed claim while Quilltip withdrawal is still off', async () => {
+    const { run, drop } = steps(() => true)
+    await expect(run()).resolves.toBe(signed)
+    expect(drop).not.toHaveBeenCalled()
+  })
+
+  it('drops a claim signed while Quilltip withdrawal came on, and refuses with plain words', async () => {
+    // Off when the wallet opened, on by the time it signed.
+    let on = false
+    const { run, drop, approve } = steps(() => !on)
+    approve.mockImplementation(async () => {
+      on = true
+      return signed
+    })
+    const refusal = await run().catch((error: unknown) => error)
+    expect(refusal).toBeInstanceOf(StepError)
+    expect((refusal as StepError).failure).toEqual({
+      kind: 'refused',
+      message: SERVER_WITHDRAWAL_ON,
+      retry: false,
+    })
+    expect(drop).toHaveBeenCalledWith(signed)
+  })
+
+  it('drops a claim no longer current, with no words of its own', async () => {
+    const { run, drop } = steps(
+      () => true,
+      () => false
+    )
+    await expect(run()).resolves.toBeNull()
+    expect(drop).toHaveBeenCalledWith(signed)
+  })
+
+  it('passes a wallet refusal on untouched, with nothing to drop', async () => {
+    const { run, drop, approve } = steps(() => true)
+    approve.mockRejectedValue(new StepError({ kind: 'cancelled' }))
+    await expect(run()).rejects.toBeInstanceOf(StepError)
+    expect(drop).not.toHaveBeenCalled()
   })
 })
 

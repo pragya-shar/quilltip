@@ -27,6 +27,7 @@ import {
   AFTER_CONFIRM_READ_MS,
   PREPARE_MS,
   SERVER_WITHDRAWAL_ON,
+  approveWhileOff,
   bounded,
   claimFailureView,
   clearSentClaim,
@@ -41,6 +42,7 @@ import {
 } from '@/lib/pocket/claim'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
+import { EARNINGS_WITHDRAW_LEAD } from '../copy'
 import { Rows } from './Rows'
 import { WalletChoice } from './WalletChoice'
 
@@ -89,9 +91,10 @@ type Step =
   /** Followed after a reload and confirmed by the network: the earnings
    * show it once read; no figure of the sheet's own. */
   | { at: 'confirmed' }
-  /** Confirmed and read back. `paid`: what the contract returned, else
-   * what the server's paid figure grew by. */
-  | { at: 'done'; paid: string }
+  /** Confirmed and read back. `paid`: what the contract returned, from
+   * the transaction itself; null when that could not be read, and then no
+   * figure is said (the paid figure's growth can hold another claim). */
+  | { at: 'done'; paid: string | null }
   /** Confirmed, and the contract paid nothing: the earnings were already
    * collected (to this same wallet: a claim pays no one else). */
   | { at: 'already' }
@@ -265,20 +268,16 @@ export function ClaimFlow({
       }
       const n = ++attempt.current
       setStep({ at: 'signing', ...ready })
-      services
-        .approve(ready.prepared, address)
+      // Cancelled while the wallet was open, or Quilltip's own withdrawal
+      // came on meanwhile: dropped, never sent (lib/pocket/claim.ts).
+      approveWhileOff({
+        approve: () => services.approve(ready.prepared, address),
+        drop: (signed) => services.drop(signed),
+        allowed,
+        current: () => isCurrent(n),
+      })
         .then(async (signed) => {
-          // Cancelled while the wallet was open: never sent.
-          if (!isCurrent(n)) return services.drop(signed)
-          if (!allowed()) {
-            services.drop(signed)
-            fail({
-              kind: 'refused',
-              message: SERVER_WITHDRAWAL_ON,
-              retry: false,
-            })
-            return
-          }
+          if (!signed) return
           const before = collected.current
           const preparedHash =
             ready.prepared.payload.kind === 'tx'
@@ -327,10 +326,10 @@ export function ClaimFlow({
   useEffect(() => {
     if (step.at !== 'sending' || step.polled !== 'SUCCESS') return
     if (step.before === null) return
-    const grew = collectedSince(earnings, step.before)
-    if (grew === null) return
+    if (collectedSince(earnings, step.before) === null) return
     if (step.hash) clearSentClaim(step.hash)
-    setStep({ at: 'done', paid: step.paid ?? grew })
+    // The figure only from the transaction's own return value.
+    setStep({ at: 'done', paid: step.paid })
   }, [step, earnings])
 
   const sendingSlow = step.at === 'sending' && step.slow
@@ -485,8 +484,9 @@ export function ClaimFlow({
     body = (
       <>
         <p className="qt-add__body" role="status">
-          Nothing is ready to withdraw on {network} right now. If you withdrew
-          it already, it is in your wallet.
+          Nothing is ready to withdraw to this wallet on {network} right now.
+          Your earnings may have been withdrawn already, or they may be held for
+          a wallet you linked before.
         </p>
         {closeButton()}
       </>
@@ -496,7 +496,7 @@ export function ClaimFlow({
     const feeOver = BigInt(prepared.fee.stroops) >= BigInt(amount)
     body = (
       <div className="qt-add__step">
-        <p className="qt-add__lead">Withdraw to your wallet.</p>
+        <p className="qt-add__lead">{EARNINGS_WITHDRAW_LEAD}</p>
         <Rows
           rows={[
             { label: 'Amount', value: tokens(amount) },
@@ -624,8 +624,10 @@ export function ClaimFlow({
     body = (
       <div className="qt-add__step">
         <p className="qt-add__done" role="status">
-          <Icon icon={DoneIcon} size={20} /> Withdrawn. {tokens(step.paid)} is
-          in your wallet.
+          <Icon icon={DoneIcon} size={20} />{' '}
+          {step.paid
+            ? `Withdrawn. ${tokens(step.paid)} is in your wallet.`
+            : 'Withdrawn. Stellar testnet confirmed it, and your earnings are in your wallet.'}
         </p>
         <p className="qt-add__fine">
           It went to your wallet {whole(address)} on {network}.

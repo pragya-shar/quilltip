@@ -5,8 +5,9 @@ import { EarningsSection } from '../../components/pocket/EarningsSection'
 import Withdraw from '../../components/pocket/sheets/Withdraw'
 import { PocketSourceContext, unwiredSource } from '../../lib/pocket/source'
 import { fakePayments } from '../../lib/payments/fake'
+import { EARNINGS_WITHDRAW_LABEL } from '../../components/pocket/copy'
 import {
-  WALLET_COLLECT_LABEL,
+  passkeyWithdrawalLater,
   walletCollectLine,
   type WithdrawalJob,
   type WithdrawalStatus,
@@ -32,7 +33,8 @@ const status = (state: WithdrawalStatus['state']): WithdrawalStatus => ({
 function renderWithdrawal(
   child: ReactElement,
   current?: WithdrawalStatus,
-  latest = current
+  latest = current,
+  passkey = false
 ) {
   return renderToStaticMarkup(
     createElement(
@@ -40,6 +42,7 @@ function renderWithdrawal(
       {
         value: {
           ...unwiredSource,
+          usePasskeyAccount: () => passkey,
           useEarnings: () => earnings,
           useWithdraw: () => ({
             status: current,
@@ -107,10 +110,33 @@ it.each(['off', 'not_eligible'] as const)(
         ? walletCollectLine
         : 'Withdrawing is not available right now. Your earnings stay here.'
     )
-    expect(closed.includes(WALLET_COLLECT_LABEL)).toBe(state === 'off')
+    expect(closed.includes(EARNINGS_WITHDRAW_LABEL)).toBe(state === 'off')
     expect(closed).not.toContain('View withdrawal')
     const open = renderWithdrawal(balance, status('checking'), unavailable)
     expect(open).toContain('View withdrawal')
-    expect(open).not.toContain(WALLET_COLLECT_LABEL)
+    expect(open).not.toContain(EARNINGS_WITHDRAW_LABEL)
   }
 )
+
+it('offers a passkey account no wallet withdrawal, even with a classic wallet linked', () => {
+  // The account kind decides, not the address: a passkey profile with a
+  // G address is still a passkey account.
+  const off = { ...status('off'), jobId: null }
+  const section = renderWithdrawal(
+    createElement(EarningsSection, { earnings, headingLevel: 2 }),
+    off,
+    off,
+    true
+  )
+  expect(section).toContain(passkeyWithdrawalLater)
+  expect(section).not.toContain(EARNINGS_WITHDRAW_LABEL)
+  expect(section).not.toContain(walletCollectLine)
+  const opened = renderWithdrawal(
+    createElement(Withdraw, { close: vi.fn(), props: {} }),
+    off,
+    off,
+    true
+  )
+  expect(opened).not.toContain('data-sheet="earnings-withdraw"')
+  expect(opened).not.toContain('Checking your earnings')
+})

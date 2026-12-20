@@ -8,7 +8,7 @@ import type {
   WithdrawalJob,
   WithdrawalStatus,
 } from '../../../lib/pocket/withdrawal'
-import { claimFixture } from './claim'
+import { claimFixture, claimTaken } from './claim'
 
 const address = 'GABC' + 'X'.repeat(48) + 'WXYZ'
 const passkeyAddress = 'CABC' + 'X'.repeat(48) + 'WXYZ'
@@ -19,7 +19,11 @@ export function withdrawalFixture(
   initialEarnings: EarningsView,
   formatToken: PocketSource['format']['token']
 ): Pick<PocketSource, 'useEarnings' | 'useWithdraw' | 'claimServices'> {
-  const passkey = params.has('passkey') && params.get('passkey') !== 'loading'
+  // `?passkey=linked`: a passkey account with a classic wallet linked.
+  const passkey =
+    params.has('passkey') &&
+    params.get('passkey') !== 'loading' &&
+    params.get('passkey') !== 'linked'
   const mode = params.get('withdraw') ?? (passkey ? 'passkey' : 'off')
   const amountBaseUnits = initialEarnings.exact?.available ?? '0'
   const store = createWithdrawalStore()
@@ -105,7 +109,7 @@ export function withdrawalFixture(
       if (mode === 'refill') {
         latest = { ...ready, amountBaseUnits: '10000000' }
         publishEarnings('10000000')
-      } else if (next.state === 'received') {
+      } else if (next.state === 'received' || claimTaken()) {
         latest = state('nothing_ready', { amountBaseUnits: '0' })
       } else {
         latest = ready
@@ -144,7 +148,11 @@ export function withdrawalFixture(
         ? state('not_sent', { jobId: id, canRequest: mode === 'request-fails' })
         : mode === 'released-checking'
           ? state('checking', { jobId: id })
-          : mode === 'claimed-elsewhere' || mode === 'claimed-earnings-stay'
+          : mode === 'claimed-elsewhere' ||
+              mode === 'claimed-earnings-stay' ||
+              // The writer's own wallet collected it first: the contract
+              // holds nothing more.
+              claimTaken()
             ? state('claimed_elsewhere', { jobId: id })
             : mode === 'unconfirmed'
               ? state('unconfirmed', { jobId: id })
