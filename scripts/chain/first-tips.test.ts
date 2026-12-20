@@ -2436,6 +2436,105 @@ describe('15. the gift’s own answers reach the hold', () => {
     })
   })
 
+  it('follows a gift and a repeat tip from another device through separate settlements', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    // Only the original device has the signing key. This session starts
+    // without any local request ids, saved submits or receipt history.
+    const otherSession = await t.run((ctx) =>
+      ctx.db.insert('authSessions', {
+        userId: n.readerId,
+        expirationTime: Date.now() + DAY_MS,
+      })
+    )
+    const read = async () => {
+      const other = asReader(t, { ...n, sessionId: otherSession })
+      const result = await other.query(api.tabs.recentTipOutcomes, {})
+      return result!.outcomes.map((o) => [o.requestId, o.state]).sort()
+    }
+    const writerId = await t.run(
+      async (ctx) => (await ctx.db.get(n.articleId))!.authorId
+    )
+    const writer = t.withIdentity({ subject: writerId })
+    const expectWriter = async (pending: bigint, earned: bigint) => {
+      const totals = await writer.query(api.tabs.getWriterPending, {})
+      expect(totals?.totals[TOKEN]).toEqual({
+        pending: pending.toString(),
+        earned: earned.toString(),
+      })
+    }
+    const first = await signed(t, n, { requestId: 'first' })
+    expect(await read()).toEqual([['first', 'pending']])
+    await gift.land(t, n)
+    const accept = () => acceptOne(t, first.holdId)
+    await accept()
+    expect(await accept()).toMatchObject({
+      status: 'accepted',
+      accepted: { alreadyAccepted: true },
+    })
+    expect(await read()).toEqual([['first', 'accepted']])
+    await expectWriter(netOf(TIP), BigInt(0))
+
+    const reader = asReader(t, n)
+    const p = (await reader.mutation(api.tabs.prepareTip, {
+      requestId: 'second',
+      articleId: n.articleId,
+      amountCents: 100,
+      keyId: 0,
+    })) as HeldTip & { prepareId: Id<'tips'> }
+    expect(await read()).toEqual([
+      ['first', 'accepted'],
+      ['second', 'pending'],
+    ])
+    const submit = {
+      prepareId: p.prepareId,
+      receipt: p.receipt,
+      signature: signHeld({ ...p, readerAddress: READER_C }),
+    }
+    const send = () => reader.mutation(api.tabs.submitTip, submit)
+    await send()
+    expect(await send()).toMatchObject({ alreadyAccepted: true })
+    expect(await read()).toEqual([
+      ['first', 'accepted'],
+      ['second', 'accepted'],
+    ])
+    await expectWriter(netOf(TIP * BigInt(2)), BigInt(0))
+
+    // The first settlement covers only the first receipt. Replay both
+    // requests and the event at each step. Neither side can count twice.
+    for (const seq of [1, 2]) {
+      const cumulative = TIP * BigInt(seq)
+      const event = ev.tabSettled(
+        {
+          reader: READER_C,
+          cumulative,
+          paidAfter: cumulative,
+          gross: TIP,
+          fee: TIP - netOf(TIP),
+        },
+        { ledger: LEDGER + seq }
+      )
+      await ingest(t, event)
+      await ingest(t, event)
+      expect(await accept()).toMatchObject({
+        status: 'accepted',
+        accepted: { alreadyAccepted: true },
+      })
+      expect(await send()).toMatchObject({ alreadyAccepted: true })
+      expect(await read()).toEqual([
+        ['first', 'settled'],
+        ['second', seq === 1 ? 'accepted' : 'settled'],
+      ])
+      await expectWriter(seq === 1 ? netOf(TIP) : BigInt(0), netOf(cumulative))
+      expect(await receipts(t)).toHaveLength(2)
+      expect(await tabAccount(t)).toMatchObject({
+        confirmedBalance: (GIFT - cumulative).toString(),
+        outstanding: (TIP * BigInt(2) - cumulative).toString(),
+        acceptedTodayCents: 200,
+      })
+    }
+  })
+
   it('a closed receipt resolves the accepted hold without another submission', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
