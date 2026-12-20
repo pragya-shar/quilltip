@@ -305,11 +305,11 @@ export async function ensurePinnedLocalBackend(): Promise<void> {
 }
 
 /**
- * Serves the build with `next start`, through the perf checks' helper: on
- * AUTH_E2E_PORT, or on a port the app picks and reports. It stops when that
- * named port already answers or is taken, when the server serves another
- * build than .next/BUILD_ID, or when the app does not answer at localhost,
- * and the server stops with this process.
+ * Serves the build with `next start` bound to 127.0.0.1, through the perf
+ * checks' helper: on AUTH_E2E_PORT, or on a port the app picks and reports.
+ * It stops when that named port already answers or is taken, or when the
+ * server serves another build than .next/BUILD_ID, and the server stops
+ * with this process.
  */
 export function startApp(
   env: Record<string, string>,

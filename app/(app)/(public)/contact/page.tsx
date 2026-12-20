@@ -7,12 +7,24 @@ import {
   contactIntro,
   contactNotes,
 } from '@/lib/copy/contact-page'
+import { SITE_NAME } from '@/lib/seo/siteMetadata'
+
+const TITLE = 'Contact'
+const DESCRIPTION =
+  'Contact Quilltip for legal, privacy, and security questions about the Stellar testnet platform.'
 
 export const metadata: Metadata = {
-  title: 'Contact',
-  description:
-    'Contact Quilltip for legal, privacy, and security questions about the Stellar testnet platform.',
+  title: TITLE,
+  description: DESCRIPTION,
   alternates: { canonical: '/contact' },
+  openGraph: {
+    type: 'website',
+    url: '/contact',
+    siteName: SITE_NAME,
+    title: TITLE,
+    description: DESCRIPTION,
+  },
+  twitter: { card: 'summary', title: TITLE, description: DESCRIPTION },
 }
 
 /** Contact: the same text as before, on the reading typography. */
