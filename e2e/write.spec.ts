@@ -4351,7 +4351,7 @@ test.describe('turning tips on after publishing', () => {
     await expect(status(page)).toHaveText('Saved')
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
-    await expect(sheet.getByText('Tips: set up after publishing')).toBeVisible()
+    await expect(sheet.getByText('Set up after publishing')).toBeVisible()
     await expect(sheet.getByText(/wallet/i)).toHaveCount(0)
     await expect(sheet.getByText('Not ready to publish')).toHaveCount(0)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))

@@ -240,7 +240,7 @@ export const TIPS_NOT_HERE_STEP =
   'Readers can read this article and keep its lines. Tips are not available on Quilltip right now.'
 /** A writer with no confirmed earnings address, before publishing: no
  * wallet word on the way to a first article, and nothing to do yet. */
-export const NEEDS_ADDRESS = 'Tips: set up after publishing'
+export const NEEDS_ADDRESS = 'Set up after publishing'
 /** The same writer, once published: the step offers `SET_UP_TIPS`, which
  * opens the Pocket's earnings wallet sheet. The word "wallet" first
  * appears there, after the writer's own press. */

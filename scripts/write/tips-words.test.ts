@@ -198,7 +198,7 @@ describe('the Tips words before and after publishing', () => {
         ],
         [
           "no confirmed address",
-          "Tips: set up after publishing",
+          "Set up after publishing",
           "Your article is published. Tips are off until you set them up.",
         ],
         [
