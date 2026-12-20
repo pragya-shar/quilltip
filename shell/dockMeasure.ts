@@ -66,7 +66,12 @@ const ENDED =
 const FIELDS =
   'textarea, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="file"], [type="color"], [type="hidden"])'
 /** The row that ends a dock's first rows: the tip button's (TipBar). A
- * capped dock keeps everything down to it in view when it opens. */
+ * capped dock keeps everything down to it in view when it opens. Only a
+ * bar in rows, its button's row under its first (who wrote the line, with
+ * Keep and Share), is capped: where the two sit side by side (a short,
+ * wide view) the bar is already as low as it goes, and a view too short
+ * for it keeps it in the flow. */
+const HEAD_START = ':scope > .qt-read__top'
 const HEAD_END = ':scope > .qt-read__dock-row'
 /** What the bar says of a press or its end: a press under way, the
  * control past idle, a first tip's end note, the first row's words for a
@@ -196,7 +201,7 @@ export function measureDock(
   // Read uncapped too, so a cap never feeds back into its own decision;
   // the place the reader scrolled the capped bar to is kept. `head`: the
   // height down to the end of the first rows (the whole bar where it has
-  // no such row in view).
+  // no such row in view, or its parts sit side by side).
   const pinnedHeight = () => {
     const flow = node.hasAttribute('data-in-flow')
     const rests = node.hasAttribute('data-rests')
@@ -206,9 +211,16 @@ export function measureDock(
     if (cap !== null) node.removeAttribute('data-capped')
     if (rests) node.setAttribute('data-measure', '')
     const open = node.offsetHeight
+    const start = node.querySelector<HTMLElement>(HEAD_START)
     const end = node.querySelector<HTMLElement>(HEAD_END)
+    const inRows =
+      !start ||
+      start.offsetParent !== node ||
+      (!!end && end.offsetTop >= start.offsetTop + start.offsetHeight)
     const head =
-      end && end.offsetParent === node ? end.offsetTop + end.offsetHeight : open
+      end && end.offsetParent === node && inRows
+        ? end.offsetTop + end.offsetHeight
+        : open
     if (rests) node.removeAttribute('data-measure')
     if (cap !== null) node.setAttribute('data-capped', cap)
     if (flow) inFlow(true)

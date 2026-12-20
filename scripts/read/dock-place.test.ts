@@ -900,6 +900,35 @@ describe('a bar that rests, too tall open: pinned with its height capped while i
       expect(placed()).toBe(expected)
     })
 
+  /** The bar's first row, from `top` to `bottom` px. */
+  const firstRow = (top: number, bottom: number) => {
+    const row = document.createElement('div')
+    row.className = 'qt-read__top'
+    dock().prepend(row)
+    Object.defineProperties(row, {
+      offsetParent: { configurable: true, get: () => dock() },
+      offsetTop: { configurable: true, get: () => top },
+      offsetHeight: { configurable: true, get: () => bottom - top },
+    })
+  }
+
+  it('a short, wide view (667 by 200): the button beside the first row, the bar stays in the flow, as before', () => {
+    plain(200, 667)
+    // The button's row (8 to 60 px) starts beside the first row (8 to
+    // 52): 60 px is under the cap of 72, and the bar is in the flow all
+    // the same.
+    firstRow(8, 52)
+    startResting(160, 60)
+    expect(placed()).toBe('flow')
+  })
+
+  it('the same bar in rows, its button under its first row, is capped while the rows fit', () => {
+    plain(200, 667)
+    firstRow(8, 16)
+    startResting(160, 70)
+    expect(placed()).toBe('capped 72, 72px')
+  })
+
   it('a bar with no row for its button is placed by its whole height, as before', () => {
     plain(357)
     dock().setAttribute('data-rests', '')
