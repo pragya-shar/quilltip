@@ -267,6 +267,63 @@ export async function listedKeys(
   return [...byId.values()].sort((a, b) => a.keyId - b.keyId)
 }
 
+/** Pairs of the newest keys, read for the list's history. */
+export const NEWEST_PAIRS = 200
+/** Pairs of live keys, read through their keys. */
+export const LIVE_PAIRS = 400
+
+/**
+ * The pairs a reader's tab answer lists, in index order (key id, then
+ * writer): the pairs of the newest keys, at most 200, for their history,
+ * and every pair of the live keys among `keys` (not turned off and not
+ * ended at `ledger`), read key by key through `by_pair`, newest key first,
+ * so a long history of older pairs never pushes out the pairs a browser
+ * still tips through. Past 400 pairs on live keys at once, the pairs of
+ * the oldest live keys are left out. A pair row holds up to 256 leaf
+ * hashes, so the two reads, at most 600 rows, stay inside a query's read
+ * limit. `ledger` is null when the indexer has no ledger: then no key
+ * counts as ended.
+ */
+export async function listedPairs(
+  ctx: QueryCtx,
+  accountId: Id<'tabAccounts'>,
+  keys: Doc<'tabSessionKeys'>[],
+  ledger: number | null
+): Promise<Doc<'tabVouchers'>[]> {
+  const newest = await ctx.db
+    .query('tabVouchers')
+    .withIndex('by_pair', (q) => q.eq('tabAccountId', accountId))
+    .order('desc')
+    .take(NEWEST_PAIRS)
+  const liveKeyIds = keys
+    .filter((k) => !k.revoked && k.validUntilLedger > (ledger ?? 0))
+    .map((k) => k.keyId)
+    .sort((a, b) => b - a)
+  const live: Doc<'tabVouchers'>[] = []
+  for (const keyId of liveKeyIds) {
+    if (live.length >= LIVE_PAIRS) break
+    live.push(
+      ...(await ctx.db
+        .query('tabVouchers')
+        .withIndex('by_pair', (q) =>
+          q.eq('tabAccountId', accountId).eq('keyId', keyId)
+        )
+        .take(LIVE_PAIRS - live.length))
+    )
+  }
+  const byId = new Map<Id<'tabVouchers'>, Doc<'tabVouchers'>>()
+  for (const pair of [...newest, ...live]) byId.set(pair._id, pair)
+  return [...byId.values()].sort(
+    (a, b) =>
+      a.keyId - b.keyId ||
+      (a.writerAddress < b.writerAddress
+        ? -1
+        : a.writerAddress > b.writerAddress
+          ? 1
+          : 0)
+  )
+}
+
 /** The indexer's latest ledger for this chain, or null (no time read). */
 export async function indexedLedger(
   ctx: QueryCtx,

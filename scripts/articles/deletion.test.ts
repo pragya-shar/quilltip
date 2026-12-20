@@ -29,10 +29,12 @@ async function setup(overrides: Partial<Doc<'articles'>> = {}) {
       content: {},
       authorId: author,
       authorUsername: 'writer',
-      published: false,
       createdAt: 1,
       updatedAt: 1,
       ...overrides,
+      // Highlights are made on published articles only: the highlight
+      // below is kept while the article is public, then the state is set.
+      published: true,
     })
     return { author, other, article }
   })
@@ -46,6 +48,9 @@ async function setup(overrides: Partial<Doc<'articles'>> = {}) {
     startContainerPath: 'text.0',
     endContainerPath: 'text.13',
   })
+  await t.run((ctx) =>
+    ctx.db.patch(ids.article, { published: overrides.published ?? false })
+  )
   return { t, ids, author, other, highlight }
 }
 

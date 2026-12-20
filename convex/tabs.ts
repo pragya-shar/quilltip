@@ -34,6 +34,7 @@ import {
   unacceptedTabTipCutoff,
   insertTabAccount,
   listedKeys,
+  listedPairs,
   pairOutstanding,
   prepareTabTip,
   requireFreshPrice,
@@ -417,15 +418,9 @@ export const getMyTab = query({
       chainEpoch: me.chain.chainEpoch,
     })
     if (!account || account.userId !== userId) return null
-    const keys = await listedKeys(
-      ctx,
-      account._id,
-      await indexedLedger(ctx, me.chain)
-    )
-    const pairs = await ctx.db
-      .query('tabVouchers')
-      .withIndex('by_pair', (q) => q.eq('tabAccountId', account._id))
-      .take(500)
+    const ledger = await indexedLedger(ctx, me.chain)
+    const keys = await listedKeys(ctx, account._id, ledger)
+    const pairs = await listedPairs(ctx, account._id, keys, ledger)
     return {
       tabContractId: account.tabContractId,
       readerAddress: account.readerAddress,
