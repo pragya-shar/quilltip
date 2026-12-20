@@ -235,17 +235,23 @@ export const SIGNED_OUT_TIPS = 'Shown once you are signed in'
 export const TIPS_NOT_HERE = 'Not available right now'
 export const TIPS_NOT_HERE_STEP =
   'Readers can read this article and keep its lines. Tips are not available on Quilltip right now.'
-/** A writer with no confirmed receiving address: the step offers the
- * Pocket's earnings wallet sheet (`CONFIRM_WALLET`), then Turn on tips. */
-export const NEEDS_ADDRESS = 'Need a wallet for your earnings'
+/** A writer with no confirmed earnings address, before publishing: no
+ * wallet word on the way to a first article, and nothing to do yet. */
+export const NEEDS_ADDRESS = 'Tips: set up after publishing'
+/** The same writer, once published: the step offers `SET_UP_TIPS`, which
+ * opens the Pocket's earnings wallet sheet. The word "wallet" first
+ * appears there, after the writer's own press. */
 export const NEEDS_ADDRESS_STEP =
-  'Tips need a Stellar testnet wallet for your earnings. Confirm one, then turn tips on here. Your article is published and reads as usual.'
+  'Your article is published. Tips are off until you set them up.'
 /** A writer who signed in with email and has no wallet yet: the same
  * sentence and the same button as any writer with no wallet. */
 export const EMAIL_NO_TIPS_STEP = NEEDS_ADDRESS_STEP
-/** The button that opens the Pocket's earnings wallet sheet
- * (components/pocket/sheetIds.ts `WALLET_SHEET`, the same words as
- * lib/pocket/earningsWallet.ts `CONFIRM_WALLET_LABEL`). */
+/** The quiet button that opens the Pocket's earnings wallet sheet
+ * (components/pocket/sheetIds.ts `WALLET_SHEET`) for a writer with none. */
+export const SET_UP_TIPS = 'Set up tips'
+/** The same sheet's button for a writer whose wallet changed (paused
+ * tips), the same words as lib/pocket/earningsWallet.ts
+ * `CONFIRM_WALLET_LABEL`. */
 export const CONFIRM_WALLET = 'Confirm your earnings wallet'
 /** Under Turn on tips, once, quiet: the one testnet line of the sheet. */
 export const TESTNET_FOOT = 'Stellar testnet. No cash value.'
@@ -357,7 +363,7 @@ export function tipsStepView(input: {
     case 'no-address':
       return view({
         words: input.noWallet ? EMAIL_NO_TIPS_STEP : NEEDS_ADDRESS_STEP,
-        wallet: CONFIRM_WALLET,
+        wallet: SET_UP_TIPS,
       })
     case 'review':
       return view({ words: REVIEW })

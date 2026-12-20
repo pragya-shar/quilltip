@@ -2196,6 +2196,23 @@ test.describe('publishing', () => {
     await noWallet('published')
     expect((await account()).articles[0]!.published).toBe(true)
     expect(walletCode).toEqual([])
+    // The way to tips: one quiet button. The word "wallet" first appears
+    // in the sheet it opens, with the testnet line, after this press.
+    await expect(
+      sheet.getByText(
+        'Your article is published. Tips are off until you set them up.'
+      )
+    ).toBeVisible()
+    const setUp = sheet.getByRole('button', { name: 'Set up tips' })
+    await expect(setUp).toBeVisible()
+    expect((await setUp.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await press(page, setUp)
+    const walletSheet = page.getByRole('dialog', {
+      name: 'Your earnings wallet',
+    })
+    await expect(walletSheet).toContainText(
+      'Quilltip runs on Stellar testnet. Tips have no cash value.'
+    )
   })
 
   test('a first article asks for a name and a link, then goes live with the line card and Copy link', async ({
@@ -4323,7 +4340,7 @@ test.describe('turning tips on after publishing', () => {
     ).toBeVisible()
   })
 
-  test('an email writer with no wallet publishes, and the tips step offers to confirm an earnings wallet before Turn on tips', async ({
+  test('an email writer with no wallet publishes, and the tips step offers Set up tips before Turn on tips', async ({
     context,
     page,
   }) => {
@@ -4334,27 +4351,53 @@ test.describe('turning tips on after publishing', () => {
     await expect(status(page)).toHaveText('Saved')
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
-    await expect(
-      sheet.getByText('Need a wallet for your earnings')
-    ).toBeVisible()
+    await expect(sheet.getByText('Tips: set up after publishing')).toBeVisible()
     await expect(sheet.getByText('Not ready to publish')).toHaveCount(0)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
       sheet.getByText(
-        'Tips need a Stellar testnet wallet for your earnings. Confirm one, then turn tips on here. Your article is published and reads as usual.'
+        'Your article is published. Tips are off until you set them up.'
       )
     ).toBeVisible()
+    await expect(sheet.getByText(/wallet/i)).toHaveCount(0)
+    await expect(sheet.getByText(/Stellar|address/)).toHaveCount(0)
     // The way on is the Pocket's earnings wallet sheet, over this step;
     // never the earlier pages, and no Turn on tips before a wallet.
     await expect(
-      sheet.getByRole('button', { name: 'Confirm your earnings wallet' })
+      sheet.getByRole('button', { name: 'Set up tips' })
     ).toBeVisible()
     await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })
     ).toHaveCount(0)
     expect((await account()).articles[0]!.published).toBe(true)
+    // At 360 px and at 200% text: both sentences wrap whole, and the
+    // button stays a full target.
+    await page.setViewportSize({ width: 360, height: 640 })
+    const words = sheet.getByText(
+      'Your article is published. Tips are off until you set them up.'
+    )
+    const setUp = sheet.getByRole('button', { name: 'Set up tips' })
+    for (const size of ['100%', '200%']) {
+      await page.evaluate((fontSize) => {
+        document.documentElement.style.fontSize = fontSize
+      }, size)
+      await expect(words).toBeVisible()
+      expect(
+        await words.evaluate((p) => p.scrollWidth <= p.clientWidth + 1),
+        `the words at ${size}`
+      ).toBe(true)
+      const box = (await setUp.boundingBox())!
+      expect(box.height, `the button at ${size}`).toBeGreaterThanOrEqual(44)
+      expect(box.x + box.width, `the button at ${size}`).toBeLessThanOrEqual(
+        360
+      )
+      const wide = await horizontalOverflow(page)
+      expect(wide.scrollWidth, `the page at ${size}`).toBeLessThanOrEqual(
+        wide.width
+      )
+    }
   })
 
   test('no wallet works on this page: one sentence, Not now, and the step says so with only the way to the article; a wallet that cannot work is never listed', async ({

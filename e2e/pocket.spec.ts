@@ -3857,6 +3857,11 @@ test.describe('review cases', () => {
     await expect(receipt).toContainText('$0.0975, after Quilltip’s $0.0025')
     await expect(receipt).toContainText('0.7657388 XLM')
     await expect(receipt).not.toContainText('0.7853732 XLM')
+    // Arrived, so it has a transaction: the reader's own, which names their
+    // account. A writer's receipt never links it.
+    await expect(receipt).toContainText('Arrived')
+    await expect(receipt).not.toContainText('Public record')
+    await expect(receipt.getByRole('link', { name: /^View/ })).toHaveCount(0)
   })
 
   test('a tip paid in part shows what was paid on both sides', async ({

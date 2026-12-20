@@ -12,6 +12,7 @@ import type { Id } from '@/convex/_generated/dataModel'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import {
   needsRequestDetail,
+  SET_UP_TIPS,
   tipsState,
   tipsStepView,
   type RegistrarPhase,
@@ -252,9 +253,10 @@ export function TipsStep({
           {view.wallet ? (
             <div className="qt-write-publish__actions">
               {/* Opens the Pocket's earnings wallet sheet over this step;
-              closing it returns here, where Turn on tips then shows. */}
+              closing it returns here, where Turn on tips then shows. Set
+              up tips is quiet: a newcomer is not pressed toward a wallet. */}
               <Button
-                variant="primary"
+                variant={view.wallet === SET_UP_TIPS ? 'quiet' : 'primary'}
                 size="l"
                 block
                 {...warmSheet(WALLET_SHEET)}

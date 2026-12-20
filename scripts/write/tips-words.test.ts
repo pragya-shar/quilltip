@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  CONFIRM_WALLET,
   EMAIL_NO_TIPS_STEP,
-  NEEDS_ADDRESS,
+  SET_UP_TIPS,
   NO_WALLET,
   SIGNED_OUT_TIPS,
   TIPS_NOT_HERE,
@@ -106,7 +105,7 @@ const after = (pair: Pair) =>
   })
 
 describe('the Tips words before and after publishing', () => {
-  it('an email writer with no wallet: plain words, the article published, and the way to confirm a wallet before Turn on tips', () => {
+  it('an email writer with no wallet: plain words, the article published, and Set up tips before Turn on tips', () => {
     const noAddress = pairs.find((p) => p.name === 'no confirmed address')!
     const step = tipsStepView({
       recorded: tipsState(noAddress.after, noAddress.detail, 0),
@@ -119,10 +118,10 @@ describe('the Tips words before and after publishing', () => {
     })
     expect(step.words).toBe(EMAIL_NO_TIPS_STEP)
     expect(step.words).toMatch(/published/)
-    // Testnet is said wherever a wallet for money is asked for.
-    expect(step.words).toMatch(/Stellar testnet wallet/)
-    expect(step.words).not.toMatch(/address/i)
-    expect(step.wallet).toBe(CONFIRM_WALLET)
+    // No wallet word until the writer presses Set up tips: the sheet it
+    // opens says what the wallet is for, and testnet, before asking.
+    expect(step.words).not.toMatch(/wallet|address|Stellar/i)
+    expect(step.wallet).toBe(SET_UP_TIPS)
     expect(step.action).toBeNull()
     expect(step.foot).toBeNull()
   })
@@ -131,9 +130,8 @@ describe('the Tips words before and after publishing', () => {
     const words = tipsBeforePublishing(pair.before, pair.address)!
     const step = after(pair)
     expect(words).toBeTruthy()
-    // No wallet is named before publishing, except where one is needed:
-    // the row then uses the step's own word.
-    if (words !== NEEDS_ADDRESS) expect(words).not.toMatch(/wallet/i)
+    // No wallet is named before publishing.
+    expect(words).not.toMatch(/wallet/i)
     if (/turn them on/.test(words))
       expect(
         step.action ?? step.fix,
@@ -200,8 +198,8 @@ describe('the Tips words before and after publishing', () => {
         ],
         [
           "no confirmed address",
-          "Need a wallet for your earnings",
-          "Tips need a Stellar testnet wallet for your earnings. Confirm one, then turn tips on here. Your article is published and reads as usual.",
+          "Tips: set up after publishing",
+          "Your article is published. Tips are off until you set them up.",
         ],
         [
           "a request that failed before",
