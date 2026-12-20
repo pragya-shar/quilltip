@@ -82,6 +82,13 @@
     object-fit: cover;
     background: var(--qt-sunk);
   }
+  /* On a phone the cover takes under a third of the screen, so the first
+   * words of the article are on the first screen with it. */
+  @media (max-width: 640px) {
+    .qt-read__cover img {
+      max-height: 30svh;
+    }
+  }
 
   /* The body: the margin layer beside the prose holds the ticks. */
   .qt-read__body {
@@ -329,7 +336,12 @@
     padding: var(--qt-dock-gap) var(--qt-dock-side)
       calc(min(var(--qt-space-3), 14px) + var(--qt-safe-bottom));
     background: var(--qt-paper);
-    box-shadow: 0 -1px 0 var(--qt-line);
+    /* The second shadow is paper under the bar: where a browser's own
+     * toolbar floats over the page's foot, no sliver of text shows between
+     * the two. */
+    box-shadow:
+      0 -1px 0 var(--qt-line),
+      0 8px 0 var(--qt-paper);
   }
   /* The bar's note: what there is to tip with over the testnet line, and a
    * chosen line's Keep and Share. One height whatever it holds. */
@@ -832,6 +844,10 @@
     .qt-read__dock > .qt-read__dock-row {
       grid-column: 2;
       grid-row: 1 / span 2;
+    }
+    /* A newcomer's resting row has the bar to itself, side to side. */
+    .qt-read__dock > .qt-read__rest {
+      grid-column: 1 / -1;
     }
     .qt-read__dock-note {
       padding-block-end: 0;

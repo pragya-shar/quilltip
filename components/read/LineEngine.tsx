@@ -621,8 +621,8 @@ export function LineEngine({
   // line the reader had chosen is chosen again, only where the text still
   // reads the same. A tip's amount is set within its ceiling (the tip bar);
   // nothing is sent. A keep is kept, since keeping is not money.
-  const resumedTip = useResumedIntent('tip')
-  const resumedKeep = useResumedIntent('keep')
+  const resumedTip = useResumedIntent('tip', article.href)
+  const resumedKeep = useResumedIntent('keep', article.href)
   // While a tip is taken or sending the line it captured stays: a resumed
   // intent waits until the bar lets lines change.
   const lockedNow = useRef(locked)

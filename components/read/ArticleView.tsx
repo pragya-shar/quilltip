@@ -16,7 +16,6 @@ import { SHARED_LINE_PLACE_SCRIPT } from '@/lib/share/sharedLinePlace'
 import { ReadingProgress } from './ReadingProgress'
 import { READ_PASSAGE_TIPS_ID } from './readIds'
 import {
-  READ_ACTS_ID,
   READ_BODY_ID,
   READ_MARGIN_ID,
   READ_KEYS_ID,
@@ -69,9 +68,9 @@ export function ArticleView({
         <PushedHeader
           fallbackHref="/"
           backLabel="Back to Today"
-          // A signed-out reader's Keep and Share for a chosen line: the tip
-          // bar puts them here (`READ_ACTS_ID`).
-          actions={FIRST_TIP_ON ? <div id={READ_ACTS_ID} /> : undefined}
+          // Who wrote it first: on a narrow header the title is what gets
+          // cut, never the writer.
+          title={`${article.writer.name} · ${article.title}`}
         />
         <article className="qt-read__article" aria-labelledby={READ_TITLE_ID}>
           {shared?.kind === 'changed' ? (

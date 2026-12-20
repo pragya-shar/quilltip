@@ -34,11 +34,17 @@ vi.mock('@/shell/Dock', async () => {
     Dock: ({
       children,
       className,
+      'data-open': open,
     }: {
       children: unknown
       className?: string
+      'data-open'?: string
     }) =>
-      createElement('div', { 'data-dock': '', className }, children as never),
+      createElement(
+        'div',
+        { 'data-dock': '', 'data-open': open, className },
+        children as never
+      ),
   }
 })
 const opened = vi.hoisted(() => ({
@@ -71,7 +77,11 @@ const reading = vi.hoisted(() => ({
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
-import { SENT_IN_PLACE_MS, TipBar } from '@/components/read/TipBar'
+import {
+  REST_AFTER_PX,
+  SENT_IN_PLACE_MS,
+  TipBar,
+} from '@/components/read/TipBar'
 import { ColdFine } from '@/components/read/ColdFine'
 import { loadReceipt } from '@/components/read/receiptLoader'
 import { firstTipKit } from '@/components/read/firstTipKit'
@@ -1987,5 +1997,79 @@ describe('an end with no article bar to say it', () => {
     expect(dockText().includes(sentence)).toBe(false)
     vi.mocked(paymentsStore.get).mockRestore()
     paymentsStore.setSession(null)
+  })
+})
+
+describe("a newcomer's bar at rest", () => {
+  const open = () =>
+    host.querySelector('[data-dock]')!.hasAttribute('data-open')
+  const restButton = () =>
+    host.querySelector<HTMLElement>('.qt-read__rest button')!
+  const scrollTo = (y: number) =>
+    act(() => {
+      Object.defineProperty(window, 'scrollY', { value: y, configurable: true })
+      window.dispatchEvent(new Event('scroll'))
+    })
+  afterEach(() => {
+    Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
+  })
+
+  it('rests with no line chosen, opens for a chosen line, and rests again when the line goes', () => {
+    render({ passage: null })
+    expect(open()).toBe(false)
+    expect(host.querySelector('.qt-read__rest')!.textContent).toContain(
+      'Tap a sentence to tip Tomás.'
+    )
+    expect(restButton().textContent).toBe('Tip the article')
+    render({ passage: LINE })
+    expect(open()).toBe(true)
+    render({ passage: null })
+    expect(open()).toBe(false)
+  })
+
+  it('its own button opens it for the article, and reading on rests it again', () => {
+    render({ passage: null })
+    act(() => restButton().click())
+    expect(open()).toBe(true)
+    // A small move is not reading on.
+    scrollTo(REST_AFTER_PX - 1)
+    expect(open()).toBe(true)
+    scrollTo(REST_AFTER_PX)
+    expect(open()).toBe(false)
+  })
+
+  it('opened for a line, a scroll never rests it', () => {
+    render({ passage: LINE })
+    scrollTo(10 * REST_AFTER_PX)
+    expect(open()).toBe(true)
+  })
+
+  it('a page that opens on a shared line starts open, until that line has been and gone', () => {
+    render({ passage: null, startOpen: true })
+    expect(open()).toBe(true)
+    scrollTo(10 * REST_AFTER_PX)
+    expect(open()).toBe(true)
+    render({ passage: LINE })
+    render({ passage: null })
+    expect(open()).toBe(false)
+  })
+
+  it('a press under way keeps the bar open with no line', async () => {
+    render({ passage: null })
+    act(() => restButton().click())
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    scrollTo(10 * REST_AFTER_PX)
+    expect(open()).toBe(true)
+  })
+
+  it("Keep and Share for the chosen line are in the bar's first row", () => {
+    render({ passage: LINE })
+    const acts = host.querySelector('[data-dock] .qt-read__top .qt-read__acts')
+    expect(acts).not.toBeNull()
+    expect(acts!.querySelectorAll('button').length).toBeGreaterThanOrEqual(1)
+    render({ passage: null })
+    expect(host.querySelector('[data-dock] .qt-read__acts')).toBeNull()
   })
 })

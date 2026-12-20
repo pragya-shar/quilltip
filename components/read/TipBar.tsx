@@ -2,7 +2,6 @@
 
 import { lazyPart } from '@/system/lazyPart'
 import { useRouter } from 'next/navigation'
-import { createPortal } from 'react-dom'
 import {
   useEffect,
   useId,
@@ -36,7 +35,7 @@ import { BalanceCaption } from './BalanceCaption'
 import type { SentReceipt } from './receipt'
 import { loadReceipt } from './receiptLoader'
 import { tipStops } from './tipStops'
-import { READ_ACTS_ID, READ_FINE_ID } from './readIds'
+import { READ_FINE_ID } from './readIds'
 import type { SelectionActivation } from '@/hooks/read/usePassageSelection'
 import type { ChosenLine } from './LineEngine'
 import type { BandHold } from './bandHold'
@@ -1012,7 +1011,7 @@ export function TipBar({
     !firstRow &&
     state.phase === 'idle'
   // Opened by its button with no line: it rests again once the reader
-  // reads on, unless a press is under way or focus is in the bar.
+  // reads on, unless a press is under way or the keyboard is in the bar.
   const restable =
     !!cold && opened === 'press' && !passage && !locks && !receipt && !firstRow
   useEffect(() => {
@@ -1020,7 +1019,9 @@ export function TipBar({
     const from = window.scrollY
     const onScroll = () => {
       if (window.scrollY - from < REST_AFTER_PX) return
-      if (restRow.current?.parentElement?.contains(document.activeElement))
+      // A keyboard reader's focus in the bar keeps it; a press's focus (the
+      // row's own button put it on the tip button) does not.
+      if (restRow.current?.parentElement?.querySelector(':focus-visible'))
         return
       setOpened(false)
     }
@@ -1582,10 +1583,8 @@ export function TipBar({
     event.preventDefault()
     event.stopPropagation()
   }
-  // A newcomer's bar keeps to its one button: their Keep and Share are at
-  // the end of the page's header.
-  const headerActs =
-    cold === 'on' && wired ? document.getElementById(READ_ACTS_ID) : null
+  // Keep and Share for the chosen line, at the end of the bar's first row:
+  // beside the line's writer, and in reach while the header is away.
   const acts = (
     <div className="qt-read__acts">
       <KeepButton
@@ -1745,7 +1744,7 @@ export function TipBar({
             </p>
           ) : null}
         </div>
-        {lineRow ? (headerActs ? createPortal(acts, headerActs) : acts) : null}
+        {lineRow ? acts : null}
       </div>
       {/* data-live: the money layer has reported (tests read it). */}
       <div
