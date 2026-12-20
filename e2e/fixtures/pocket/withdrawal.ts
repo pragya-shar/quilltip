@@ -8,6 +8,7 @@ import type {
   WithdrawalJob,
   WithdrawalStatus,
 } from '../../../lib/pocket/withdrawal'
+import { claimFixture, claimTaken } from './claim'
 
 const address = 'GABC' + 'X'.repeat(48) + 'WXYZ'
 const passkeyAddress = 'CABC' + 'X'.repeat(48) + 'WXYZ'
@@ -17,8 +18,12 @@ export function withdrawalFixture(
   params: URLSearchParams,
   initialEarnings: EarningsView,
   formatToken: PocketSource['format']['token']
-): Pick<PocketSource, 'useEarnings' | 'useWithdraw'> {
-  const passkey = params.has('passkey') && params.get('passkey') !== 'loading'
+): Pick<PocketSource, 'useEarnings' | 'useWithdraw' | 'claimServices'> {
+  // `?passkey=linked`: a passkey account with a classic wallet linked.
+  const passkey =
+    params.has('passkey') &&
+    params.get('passkey') !== 'loading' &&
+    params.get('passkey') !== 'linked'
   const mode = params.get('withdraw') ?? (passkey ? 'passkey' : 'off')
   const amountBaseUnits = initialEarnings.exact?.available ?? '0'
   const store = createWithdrawalStore()
@@ -104,7 +109,7 @@ export function withdrawalFixture(
       if (mode === 'refill') {
         latest = { ...ready, amountBaseUnits: '10000000' }
         publishEarnings('10000000')
-      } else if (next.state === 'received') {
+      } else if (next.state === 'received' || claimTaken()) {
         latest = state('nothing_ready', { amountBaseUnits: '0' })
       } else {
         latest = ready
@@ -143,7 +148,11 @@ export function withdrawalFixture(
         ? state('not_sent', { jobId: id, canRequest: mode === 'request-fails' })
         : mode === 'released-checking'
           ? state('checking', { jobId: id })
-          : mode === 'claimed-elsewhere' || mode === 'claimed-earnings-stay'
+          : mode === 'claimed-elsewhere' ||
+              mode === 'claimed-earnings-stay' ||
+              // The writer's own wallet collected it first: the contract
+              // holds nothing more.
+              claimTaken()
             ? state('claimed_elsewhere', { jobId: id })
             : mode === 'unconfirmed'
               ? state('unconfirmed', { jobId: id })
@@ -192,7 +201,31 @@ export function withdrawalFixture(
     return sending
   }
 
+  // The writer's own wallet withdrawal (Tab.claim): the index reads a
+  // claim back as earnings collected.
+  const claimServices = claimFixture({
+    address,
+    amount: amountBaseUnits,
+    onIndexed(paid) {
+      const collected = (
+        BigInt(earnings.exact?.collected ?? '0') + BigInt(paid)
+      ).toString()
+      earnings = {
+        ...earnings,
+        available: money(0),
+        collected: initialEarnings.available,
+        exact: { token: 'XLM', available: '0', collected },
+      }
+      notify()
+    },
+    serverOn() {
+      latest = ready
+      notify()
+    },
+  })
+
   return {
+    claimServices,
     useEarnings() {
       const snapshot = () => earnings
       return useSyncExternalStore(subscribe, snapshot, snapshot)

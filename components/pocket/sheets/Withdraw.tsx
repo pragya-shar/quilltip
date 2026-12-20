@@ -1,7 +1,7 @@
 'use client'
 
 import '../pocket.css'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { sheetStack } from '@/shell/sheetStack'
@@ -10,11 +10,16 @@ import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
 import {
   LONG_CHECK_MS,
   shortenWithdrawalAddress,
+  walletCollect,
   withdrawalMoney,
   withdrawalView,
 } from '@/lib/pocket/withdrawal'
 import { MoneyActPanel } from '../MoneyActPanel'
 import { WithdrawFigure } from '../WithdrawFigure'
+import { ClaimSheet } from '../money/ClaimSheet'
+
+/** A source that does not say: a wallet account. */
+const walletAccount = () => false
 
 export default function WithdrawBody({
   close,
@@ -34,6 +39,46 @@ export default function WithdrawBody({
     )
     return () => window.clearTimeout(timer)
   }, [checkingJob])
+
+  // Quilltip's withdrawal off, a classic wallet account: the writer's own
+  // wallet withdraws (`Tab.claim`). Once chosen, the sheet keeps it, so a
+  // claim on its way is never swapped for another view; the press asks
+  // again whether Quilltip's withdrawal is still off.
+  const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
+  const profile = usePasskeyAccount()
+  const wallet = withdrawal?.walletAddress
+  const passkey =
+    profile === true || wallet?.startsWith('C') === true ? true : profile
+  const way = walletCollect({
+    latest: withdrawal?.latest,
+    walletAddress: wallet,
+    passkey,
+    earnings,
+  })
+  // Chosen once: a sheet opened on Quilltip's own withdrawal keeps it, so
+  // its reply stays in sight when that withdrawal turns off; one opened on
+  // the wallet's keeps that. Until Quilltip's withdrawal is read, or while
+  // it is off with no wallet way known yet, nothing is chosen.
+  const chosen = useRef<
+    { way: 'server' } | { way: 'wallet'; address: string } | null
+  >(null)
+  if (chosen.current === null) {
+    if (way !== null && wallet)
+      chosen.current = { way: 'wallet', address: wallet }
+    else if (withdrawal?.latest && withdrawal.latest.state !== 'off')
+      chosen.current = { way: 'server' }
+  }
+  const latestState = useRef(withdrawal?.latest?.state)
+  latestState.current = withdrawal?.latest?.state
+  if (chosen.current?.way === 'wallet')
+    return (
+      <ClaimSheet
+        address={chosen.current.address}
+        earnings={earnings}
+        allowed={() => latestState.current === 'off'}
+        close={close}
+      />
+    )
 
   const view = withdrawalView(
     status,

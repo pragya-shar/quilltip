@@ -63,7 +63,9 @@ import { holdReceipts } from './convex-react'
 //               or after a first answer
 //   ?writer-converted, ?unwired  see below
 //   ?passkey    the account is a passkey account (no wallet can fund it);
-//               ?passkey=loading: the account kind has not answered yet
+//               ?passkey=loading: the account kind has not answered yet;
+//               ?passkey=linked: a passkey account with a classic wallet
+//               linked (./withdrawal)
 //   ?writer=    the name of the writer of every tip sent (Wen Hsu); empty:
 //               a writer whose account is gone
 //   ?supporter= the reader's supporter number (./convex-react)
@@ -322,6 +324,7 @@ const source: PocketSource = {
     return actKind === 'add' || actKind === 'add-fail' ? act : null
   },
   useWithdraw: withdrawals.useWithdraw,
+  claimServices: withdrawals.claimServices,
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
   // The real hooks, over ./convex-react.
