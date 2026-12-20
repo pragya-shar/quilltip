@@ -3537,7 +3537,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     expect(await log(page)).toMatchObject({ signed: 1, sent: 1, prepared: 1 })
   })
 
-  test('the step message is focusable only while it holds the focus, so a press never scrolls the sheet from under the pointer', async ({
+  test('the step message is focusable only while it holds the focus, even past a blur of the window', async ({
     page,
     browserName,
   }) => {
@@ -3553,6 +3553,11 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     ).toBeVisible()
     // The done step's message is read once: it holds the focus, and is
     // focusable for as long as it does.
+    await expect(message).toBeFocused()
+    await expect(message).toHaveAttribute('tabindex', '-1')
+    // A blur of the whole window (a wallet's window, another app) leaves the
+    // message the active element: it stays focusable for the return.
+    await message.evaluate((el) => el.dispatchEvent(new FocusEvent('blur')))
     await expect(message).toBeFocused()
     await expect(message).toHaveAttribute('tabindex', '-1')
     await page.keyboard.press(tabKey(browserName))

@@ -37,9 +37,21 @@ export function useStepFocus(
 function focusStep(el: HTMLElement | null) {
   if (!el) return
   el.setAttribute('tabindex', '-1')
-  const leave = () => el.removeAttribute('tabindex')
   focusDestination(el)
-  if (document.activeElement === el)
-    el.addEventListener('blur', leave, { once: true })
-  else leave()
+  // Added once per element however many steps it is focused for.
+  el.removeEventListener('blur', leave)
+  if (document.activeElement === el) el.addEventListener('blur', leave)
+  else el.removeAttribute('tabindex')
+}
+
+/**
+ * The focus left the message. A blur of the whole window (another app, a
+ * wallet's window) leaves it the active element, so it stays focusable
+ * until the focus really moves within the page.
+ */
+function leave(event: FocusEvent) {
+  const el = event.currentTarget as HTMLElement
+  if (document.activeElement === el) return
+  el.removeAttribute('tabindex')
+  el.removeEventListener('blur', leave)
 }
