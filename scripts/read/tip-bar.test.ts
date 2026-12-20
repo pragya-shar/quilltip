@@ -580,13 +580,13 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(status()).not.toBe('Checking your earlier tip for this.')
   })
 
-  it('a tip not accepted on a closed pair: did not go through, with nothing said about a charge, and Try again is a new tip', () => {
+  it('a tip not accepted on a closed pair: did not complete, with nothing said about a charge, and Try again is a new tip', () => {
     expect(refusal('TAB_NOT_ACCEPTED')).toEqual({
-      words: 'That tip did not go through.',
+      words: 'That tip did not complete.',
     })
     const failed = failedAfter('TAB_NOT_ACCEPTED')
     render({ live: { ...live(failed), refusal: refusal('TAB_NOT_ACCEPTED') } })
-    expect(text()).toContain('That tip did not go through.')
+    expect(text()).toContain('That tip did not complete.')
     expect(text()).not.toContain('charged')
     expect(button()!.textContent).toContain('Try again $1')
     act(() => vi.advanceTimersByTime(500))
@@ -642,6 +642,7 @@ describe('an earlier tip for the same choice ends', () => {
     recent: readonly RecentOutcome[] | undefined
     session: string | null
     own: readonly string[]
+    shown?: readonly string[]
   }
   /** The bar with the hold followed as LiveTip follows it. */
   function Held({ bar, facts }: { bar: Props; facts: Facts }) {
@@ -664,6 +665,7 @@ describe('an earlier tip for the same choice ends', () => {
         idle: tip.state.phase === 'idle',
         session: facts.session,
         own: (id) => facts.own.includes(id),
+        shown: (id) => facts.shown?.includes(id) ?? false,
       }),
       'Sent $1. You tipped Tomás.'
     )
@@ -738,8 +740,8 @@ describe('an earlier tip for the same choice ends', () => {
     // No clock has moved.
     expect(button().textContent).toBe('Tip this line $1')
     expect(button().getAttribute('aria-disabled')).toBeNull()
-    expect(endRow()).toBe('Your earlier tip did not go through.')
-    expect(barSaid()).toBe('Your earlier tip did not go through.')
+    expect(endRow()).toBe('Your earlier tip did not complete.')
+    expect(barSaid()).toBe('Your earlier tip did not complete.')
     expect(host.textContent).not.toContain('charged')
     press()
     expect(idle.tip).toHaveBeenCalledTimes(1)
@@ -813,14 +815,18 @@ describe('an earlier tip for the same choice ends', () => {
     expect(barSaid()).toBe('')
   })
 
-  it('a request this page sent itself still holds the choice, but is never called an earlier tip; failed, it adds no sentence; accepted, it reads Sent', () => {
-    held(['earlier'])
+  it('a request this page sent itself still holds the choice, but is never called an earlier tip; failed, the usual button returns in the same render with its own sentence; accepted, it reads Sent', () => {
+    const idle = held(['earlier'])
     expect(status()).toBe('Checking your tip for this.')
     expect(host.textContent).not.toContain('earlier')
     show({ recent: [earlier({ state: 'failed' })] })
+    // No clock has moved.
     expect(button().textContent).toBe('Tip this line $1')
-    expect(endRow()).toBeNull()
-    expect(barSaid()).toBe('')
+    expect(endRow()).toBe('Your tip did not complete.')
+    expect(barSaid()).toBe('Your tip did not complete.')
+    expect(host.textContent).not.toContain('charged')
+    press()
+    expect(idle.tip).toHaveBeenCalledTimes(1)
     show({ recent: [earlier({ requestId: 'again', state: 'pending' })] })
     show({ own: ['earlier', 'again'] })
     expect(status()).toBe('Checking your tip for this.')
@@ -828,6 +834,23 @@ describe('an earlier tip for the same choice ends', () => {
     expect(button().textContent).toBe('Sent $1')
     expect(endRow()).toBe('Sent $1. You tipped Tomás.')
     expect(host.textContent).not.toContain('earlier')
+  })
+
+  it("the bar's own tip, whose Sent it has shown: a read that still lists it, then ends it, shows nothing more", () => {
+    const idle = controller({ target: lineTarget(LINE) })
+    facts = {
+      recent: [earlier({ requestId: 'mine' })],
+      session: 'u1|s',
+      own: ['mine'],
+      shown: ['mine'],
+    }
+    show({}, { live: live(idle), passage: LINE })
+    expect(button().textContent).toBe('Tip this line $1')
+    show({ recent: [earlier({ requestId: 'mine', state: 'accepted' })] })
+    expect(button().textContent).toBe('Tip this line $1')
+    expect(endRow()).toBeNull()
+    expect(barSaid()).toBe('')
+    expect(host.textContent).not.toContain('Sent')
   })
 })
 

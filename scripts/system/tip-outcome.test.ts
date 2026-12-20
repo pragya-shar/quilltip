@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { TAB_REFUSAL_CODES } from '@/lib/payments/failures'
-import { tipButtonLabel, tipNote } from '@/system/money/tip'
+import {
+  CHARGE_NOT_CLAIMED,
+  phaseShown,
+  tipButtonLabel,
+  tipNote,
+} from '@/system/money/tip'
+import { refusalWords } from '@/components/read/refusalWords'
 import {
   phaseAfterReceipt,
   type AcceptedReceipt,
@@ -8,6 +14,7 @@ import {
 import {
   TIP_OUTCOMES,
   phaseAfterFailure,
+  refusalIsFinal,
   tipOutcome,
 } from '@/system/money/tipOutcome'
 
@@ -25,8 +32,8 @@ describe('the outcome of each failure code', () => {
     // And no TAB_ row the payment layer no longer has.
     // Codes the device makes itself, in the server's form.
     const madeOnDevice = ['TAB_RETRY_EXHAUSTED']
-    // A failure the server records for a tip, and answers a replay of it
-    // with, that the payment layer's table does not list.
+    // A code the server answers a replay with, not yet in the payment
+    // layer's table.
     const tipFailures = ['TAB_NOT_ACCEPTED']
     const stale = Object.keys(TIP_OUTCOMES).filter(
       (code) =>
@@ -39,9 +46,55 @@ describe('the outcome of each failure code', () => {
   })
 
   it.each(
-    TAB_REFUSAL_CODES.filter((code) => code !== 'TAB_DUPLICATE_REFERENCE')
+    TAB_REFUSAL_CODES.filter(
+      (code) =>
+        code !== 'TAB_DUPLICATE_REFERENCE' && !CHARGE_NOT_CLAIMED.has(code)
+    )
   )('%s is a refusal the server confirmed: nothing was paid', (code) => {
     expect(tipOutcome(code)).toBe('refused')
+  })
+
+  it('TAB_NOT_ACCEPTED is refused and final for the replay, with no claim about a charge anywhere', () => {
+    // A receipt accepted earlier closed unpaid, rejected or reset; a part
+    // may have been paid before the closure.
+    expect(CHARGE_NOT_CLAIMED.has('TAB_NOT_ACCEPTED')).toBe(true)
+    expect(tipOutcome('TAB_NOT_ACCEPTED')).toBe('refused')
+    expect(refusalIsFinal('TAB_NOT_ACCEPTED')).toBe(false)
+    const failed = phaseAfterFailure('TAB_NOT_ACCEPTED', one)
+    expect(failed).toEqual({ phase: 'failed', amount: one })
+    const shown = phaseShown(
+      { phase: 'failed', code: 'TAB_NOT_ACCEPTED', amount: one },
+      tipOutcome
+    )
+    expect(shown).toEqual({ phase: 'failed', amount: one, noChargeClaim: true })
+    // The shared fallback, for a surface that gives no words of its own.
+    expect(tipNote(shown)).toBe('That tip did not complete.')
+    expect(
+      tipNote({
+        phase: 'failed',
+        amount: one,
+        noChargeClaim: true,
+        final: 'mismatch',
+      })
+    ).not.toContain('charged')
+    // The reader's words.
+    const words = refusalWords('TAB_NOT_ACCEPTED', {
+      amount: '$1',
+      writer: 'Tomás',
+      canAdd: true,
+      canSetUp: true,
+    })
+    expect(words.words).toBe('That tip did not complete.')
+    expect(words.words).not.toContain('charged')
+    // Any other refusal keeps its promise.
+    expect(
+      tipNote(
+        phaseShown(
+          { phase: 'failed', code: 'TAB_DAILY_LIMIT', amount: one },
+          tipOutcome
+        )
+      )
+    ).toBe('That tip did not go through. You were not charged.')
   })
 
   it('a duplicate reference is not known until its receipt is read', () => {
@@ -75,10 +128,6 @@ describe('the outcome of each failure code', () => {
     [
       'EXPIRED_CONFIRMED',
       'the server answered: not accepted, and its window has ended',
-    ],
-    [
-      'TAB_NOT_ACCEPTED',
-      'its pair was closed and it was not accepted; nothing is sent again',
     ],
   ])('%s is refused: %s', (code) => {
     expect(tipOutcome(code)).toBe('refused')

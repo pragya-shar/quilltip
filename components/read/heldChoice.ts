@@ -10,6 +10,7 @@ import {
   EARLIER_FAILED,
   EARLIER_SENT,
   OWN_CHECKING,
+  OWN_FAILED,
 } from './refusalWords'
 
 /** How long the button reads Sent for an earlier tip that was just
@@ -36,6 +37,17 @@ export function noteOwnIds(
 }
 
 export const usedByThisPage = (requestId: string) => usedHere.has(requestId)
+
+/** The request ids whose Sent this page has shown itself (the controller's
+ * `sent` phase): a read that still lists one as open, or ends it later,
+ * shows nothing more for it. */
+const sentHere = new Set<string>()
+
+export function noteSentHere(requestId: string | null) {
+  if (requestId) sentHere.add(requestId)
+}
+
+export const sentByThisPage = (requestId: string) => sentHere.has(requestId)
 
 type Holder = {
   requestId: string
@@ -68,6 +80,9 @@ export type HoldInput = {
   /** The signed-in pair: another account ends both. */
   session: string | null
   own: (requestId: string) => boolean
+  /** A request whose end this page has shown already: it neither holds
+   * the choice nor ends again. */
+  shown?: (requestId: string) => boolean
 }
 
 const keyOf = ({ articleId, line, amountCents }: PresentChoice) =>
@@ -84,9 +99,9 @@ const keyOf = ({ articleId, line, amountCents }: PresentChoice) =>
  * - The request that holds the present choice is remembered, for that
  *   choice and that account.
  * - When it no longer holds, the answer says how it ended: accepted or
- *   settled is `sent`; failed is `failed`, but not for a request of this
- *   page, whose own words have said it. Gone from the answer, a read that
- *   failed or another account: no end at all.
+ *   settled is `sent`; failed is `failed`, for a request of this page too.
+ *   Gone from the answer, a read that failed or another account: no end at
+ *   all. A request whose Sent this page has shown neither holds nor ends.
  * - An end stands for its choice, its account and until a press. Another
  *   amount or line, another account or a phase that is not idle ends it.
  */
@@ -99,9 +114,19 @@ export function followHold(track: HoldTrack, input: HoldInput): HoldTrack {
   // Not idle: the bar shows its own phase; the hold waits for idle again.
   if (!idle)
     return end === track.end ? track : { holder: track.holder, end: null }
-  if (holder && (holder.choice !== choice || holder.session !== session))
+  const shown = input.shown ?? (() => false)
+  if (
+    holder &&
+    (holder.choice !== choice ||
+      holder.session !== session ||
+      shown(holder.requestId))
+  )
     holder = null
-  const now = pendingForChoice(recent, input.choice, input.own)
+  const now = pendingForChoice(
+    recent?.filter((each) => !shown(each.requestId)),
+    input.choice,
+    input.own
+  )
   if (holder && now?.requestId !== holder.requestId) {
     const row = recent?.find((each) => each.requestId === holder!.requestId)
     const outcome = !row
@@ -111,7 +136,7 @@ export function followHold(track: HoldTrack, input: HoldInput): HoldTrack {
         : row.state === 'failed'
           ? 'failed'
           : null
-    if (outcome && !(outcome === 'failed' && holder.own))
+    if (outcome)
       end = {
         requestId: holder.requestId,
         outcome,
@@ -175,7 +200,9 @@ export function heldShown(
     end: !end
       ? null
       : end.outcome === 'failed'
-        ? EARLIER_FAILED
+        ? end.own
+          ? OWN_FAILED
+          : EARLIER_FAILED
         : end.own && ownSent
           ? ownSent
           : EARLIER_SENT,

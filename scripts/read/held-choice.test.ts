@@ -6,6 +6,8 @@ import {
   heldShown,
   NO_HOLD,
   noteOwnIds,
+  noteSentHere,
+  sentByThisPage,
   usedByThisPage,
   type HoldInput,
   type HoldTrack,
@@ -75,7 +77,7 @@ describe('how it ended', () => {
     expect(words(track)).toEqual({
       face: null,
       said: null,
-      end: 'Your earlier tip did not go through.',
+      end: 'Your earlier tip did not complete.',
     })
   })
 
@@ -138,10 +140,14 @@ describe('a request this page sent itself', () => {
     expect(words(steps({ own })).said).toBe('Checking your tip for this.')
   })
 
-  it('failed: no second failure sentence over its own words', () => {
-    expect(steps({ own }, { own, recent: [tip({ state: 'failed' })] })).toEqual(
-      NO_HOLD
-    )
+  it('failed: the usual button at once, and its own sentence with no claim about a charge', () => {
+    const track = steps({ own }, { own, recent: [tip({ state: 'failed' })] })
+    expect(track.holder).toBeNull()
+    expect(words(track)).toEqual({
+      face: null,
+      said: null,
+      end: 'Your tip did not complete.',
+    })
   })
 
   it("accepted: Sent, in the bar's own words", () => {
@@ -158,6 +164,41 @@ describe('a request this page sent itself', () => {
     expect(usedByThisPage('press-1')).toBe(true)
     expect(usedByThisPage('first-1')).toBe(true)
     expect(usedByThisPage('other-1')).toBe(false)
+  })
+})
+
+describe('a request whose Sent the bar has shown itself', () => {
+  const shown = (id: string) => id === 'r1'
+
+  it('does not hold the choice while the read still lists it as open', () => {
+    expect(steps({ shown })).toEqual(NO_HOLD)
+  })
+
+  it('held before its Sent was known here: dropped with no end, and a later end shows nothing', () => {
+    const held = steps({})
+    expect(held.holder).toMatchObject({ requestId: 'r1' })
+    const after = followHold(held, { ...base, shown })
+    expect(after).toEqual(NO_HOLD)
+    expect(
+      followHold(after, {
+        ...base,
+        shown,
+        recent: [tip({ state: 'accepted' })],
+      })
+    ).toEqual(NO_HOLD)
+  })
+
+  it('another request for the same choice still holds', () => {
+    expect(
+      steps({ shown, recent: [tip(), tip({ requestId: 'r2' })] }).holder
+    ).toMatchObject({ requestId: 'r2' })
+  })
+
+  it('is noted by the id of the Sent phase', () => {
+    noteSentHere('sent-1')
+    noteSentHere(null)
+    expect(sentByThisPage('sent-1')).toBe(true)
+    expect(sentByThisPage('sent-2')).toBe(false)
   })
 })
 

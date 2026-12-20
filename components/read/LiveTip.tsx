@@ -47,6 +47,8 @@ import {
 import {
   heldShown,
   noteOwnIds,
+  noteSentHere,
+  sentByThisPage,
   useHeldChoice,
   usedByThisPage,
 } from './heldChoice'
@@ -241,11 +243,12 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     () => paymentsStore.get().pending[article.id] ?? NONE,
     () => NONE
   )
-  // The ids this page used itself are never called an earlier tip.
-  noteOwnIds(
-    'requestId' in tip.state ? (tip.state.requestId ?? null) : null,
-    onWay
-  )
+  // The ids this page used itself are never called an earlier tip, and a
+  // tip whose Sent the bar has shown is not shown again by the read.
+  const present =
+    'requestId' in tip.state ? (tip.state.requestId ?? null) : null
+  noteOwnIds(present, onWay)
+  if (tip.state.phase === 'sent') noteSentHere(present)
   const choice = {
     articleId: article.id,
     line: target.kind === 'passage' ? target.passage : null,
@@ -258,6 +261,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       idle: tip.state.phase === 'idle',
       session,
       own: usedByThisPage,
+      shown: sentByThisPage,
     }),
     tip.amount ? sentWords(short(tip.amount), article.writer.firstName) : null
   )

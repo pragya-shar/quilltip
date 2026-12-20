@@ -69,9 +69,13 @@ export const KEPT_LINE = {
 
 // `recent=pending`: a $1 tip of this reader's to the article has no outcome
 // yet (made on another device, or before a reload). `recent=paid`: a
-// settled tip on the quote's last sentence. `recent.end(state)` gives the
-// tips that state from now on ('accepted', 'settled', 'failed'), as the live
-// read answers anew when a row changes.
+// settled tip on the quote's last sentence. `recent=own`: none at first;
+// a press of the payments fixture's `pay=pending-own` lists its own request
+// as pending (`recent.add`), as the server's prepared row does.
+// `recent.end(state)` gives the tips that state from now on ('accepted',
+// 'settled', 'failed'), as the live read answers anew when a row changes.
+// `recent.switchAccount()`: another reader signs in in this tab: a new
+// session pair, a new current user, and their own tips (none).
 const recent = params.get('recent')
 let recentTips: { userId: string; outcomes: unknown[]; more: boolean } | null =
   null
@@ -83,8 +87,26 @@ const subscribeRecent = (listener: () => void) => {
     recentListeners.delete(listener)
   }
 }
+const answerRecent = () => {
+  recentAnswers += 1
+  recentListeners.forEach((listener) => listener())
+}
 Object.assign(window, {
   recent: {
+    add: (outcome: unknown) => {
+      recentTips = {
+        ...(recentTips ?? { userId: meNow._id, outcomes: [], more: false }),
+        outcomes: [...(recentTips?.outcomes ?? []), outcome],
+      }
+      answerRecent()
+    },
+    switchAccount: () => {
+      meNow = { ...ME, _id: 'u2', username: 'another-reader' }
+      recentTips = { userId: meNow._id, outcomes: [], more: false }
+      session = `${meNow._id}|fixture-session`
+      settleStore()
+      answerRecent()
+    },
     end: (state: string) => {
       if (!recentTips) throw new Error('[fixture] no recent tips yet')
       recentTips = {
@@ -94,8 +116,7 @@ Object.assign(window, {
           state,
         })),
       }
-      recentAnswers += 1
-      recentListeners.forEach((listener) => listener())
+      answerRecent()
     },
   },
 })
@@ -118,6 +139,8 @@ const ME = {
   username: acct === 'writer' ? ARTICLE.author.username : 'reader',
   passkeyAccount: acct === 'passkey',
 }
+/** The signed-in user now: another after `recent.switchAccount()`. */
+let meNow = ME
 const NO_ROWS: unknown[] = []
 let keptRows: unknown[] | undefined
 
@@ -262,7 +285,7 @@ export function useQuery_experimental({
   if (args === 'skip') return { status: 'pending' }
   switch (getFunctionName(query)) {
     case 'users:getCurrentUser':
-      return { status: 'success', data: ME }
+      return { status: 'success', data: meNow }
     case 'follows:state':
       if (follow === 'silent') return { status: 'pending' }
       if (failed)
@@ -335,7 +358,7 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
           }
         : null
     case 'users:getCurrentUser':
-      return acct === 'slow' ? undefined : ME
+      return acct === 'slow' ? undefined : meNow
     // The writer page's own-page read (`route=unguarded`, page.tsx): no
     // boundary of its own, so a pause reaches the app's error screen.
     case 'writerPage:isOwn':
@@ -371,16 +394,21 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
         const { text, startOffset, endOffset } = keptRow()
         recentTips = {
           userId: ME._id,
-          outcomes: [
-            {
-              requestId: 'earlier',
-              articleId: ARTICLE._id,
-              amountCents: 100,
-              state: recent === 'paid' ? 'settled' : 'pending',
-              passage:
-                recent === 'paid' ? { text, startOffset, endOffset } : null,
-            },
-          ],
+          outcomes:
+            recent === 'own'
+              ? []
+              : [
+                  {
+                    requestId: 'earlier',
+                    articleId: ARTICLE._id,
+                    amountCents: 100,
+                    state: recent === 'paid' ? 'settled' : 'pending',
+                    passage:
+                      recent === 'paid'
+                        ? { text, startOffset, endOffset }
+                        : null,
+                  },
+                ],
           more: false,
         }
       }
