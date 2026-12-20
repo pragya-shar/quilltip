@@ -762,37 +762,6 @@ export default defineSchema({
     .index('by_to_user', ['toUserId'])
     .index('by_chain_event', ['chainEventId']),
 
-  // Withdrawals table
-  withdrawals: defineTable({
-    // User reference
-    userId: v.id('users'),
-
-    // Amount
-    amountUsd: v.number(),
-    amountCents: v.number(),
-
-    // Destination
-    stellarAddress: v.string(),
-
-    // Status
-    status: v.string(), // PENDING, PROCESSING, COMPLETED, FAILED
-    failureReason: v.optional(v.string()),
-
-    // Transaction data
-    stellarTxId: v.optional(v.string()),
-    stellarNetwork: v.optional(v.string()), // TESTNET or MAINNET
-    stellarLedger: v.optional(v.number()),
-    stellarFeeCharged: v.optional(v.string()),
-    stellarAmountXlm: v.optional(v.string()),
-
-    // Timestamps
-    completedAt: v.optional(v.number()),
-    createdAt: v.number(),
-    updatedAt: v.number(),
-  })
-    .index('by_user', ['userId'])
-    .index('by_status', ['status']),
-
   // File uploads table
   uploadTickets: defineTable({
     tokenHash: v.string(),

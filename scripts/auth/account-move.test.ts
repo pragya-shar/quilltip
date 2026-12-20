@@ -45,6 +45,21 @@ describe('the account a token names', () => {
   })
 })
 
+describe('the sign-in page', () => {
+  it('is /signin and the paths below it, judged on the whole segment', () => {
+    for (const path of ['/signin', '/signin/', '/signin/reset'])
+      expect(move.isSignInPath(path), path).toBe(true)
+    for (const path of [
+      '/signin_bob',
+      '/signing',
+      '/signinx/reset',
+      '/',
+      '/a/signin',
+    ])
+      expect(move.isSignInPath(path), path).toBe(false)
+  })
+})
+
 describe('reloading for a move', () => {
   it('reloads once on a page, however often it is asked', () => {
     const reload = vi.fn()

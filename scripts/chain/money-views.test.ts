@@ -14,6 +14,7 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import {
+  DAY_LEDGERS,
   SETTLE_GRACE_LEDGERS,
   netOf,
   paidPartOf,
@@ -47,6 +48,7 @@ import {
   ACCEPTOR_PUBLIC,
   EPOCH,
   HIGHLIGHT,
+  LEDGER,
   PASSPHRASE,
   READER,
   TAB,
@@ -1800,6 +1802,38 @@ describe('balance session', () => {
       prices: [{ token: 'xlm', usd: 1 }],
     })
     expect(session!.ledger?.sequence).toBeGreaterThan(0)
+  })
+
+  it('gives a closing balance its unlock ledger, and an open one none', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const reader = as(t, s.readerId)
+    const open = await reader.query(api.balance.session, {})
+    expect(open).toMatchObject({ status: 'open' })
+    // An open answer is unchanged: no unlock field at all.
+    expect(open).not.toHaveProperty('withdrawUnlockLedger')
+    const unlock = LEDGER + 3 * DAY_LEDGERS
+    await ingest(t, ev.withdrawStarted(BigInt(10) * XLM, unlock))
+    const closing = await reader.query(api.balance.session, {})
+    expect(closing).toMatchObject({
+      status: 'closing',
+      withdrawUnlockLedger: unlock,
+    })
+    // The same value the legacy tab read gives.
+    expect(
+      (await reader.query(api.tabs.getMyTab, {}))?.withdrawUnlockLedger
+    ).toBe(unlock)
+    // With the ledger clock the client estimates the day from.
+    expect(closing!.ledger?.sequence).toBeGreaterThan(0)
+    // A deposit cancels the withdrawal: the field goes with it.
+    await ingest(
+      t,
+      ev.withdrawCancelled(BigInt(10) * XLM),
+      ev.deposited(READER, XLM, BigInt(11) * XLM)
+    )
+    const reopened = await reader.query(api.balance.session, {})
+    expect(reopened).toMatchObject({ status: 'open' })
+    expect(reopened).not.toHaveProperty('withdrawUnlockLedger')
   })
 
   it('says whether an article can take a balance tip', async () => {

@@ -7,12 +7,24 @@ import {
   supportResourceLinks,
   supportSections,
 } from '@/lib/copy/support-page'
+import { SITE_NAME } from '@/lib/seo/siteMetadata'
+
+const TITLE = 'Help & Support'
+const DESCRIPTION =
+  'Get help using Quilltip on Stellar testnet. Wallet setup, practice tipping, and support channels.'
 
 export const metadata: Metadata = {
-  title: 'Help & Support',
-  description:
-    'Get help using Quilltip on Stellar testnet. Wallet setup, practice tipping, and support channels.',
+  title: TITLE,
+  description: DESCRIPTION,
   alternates: { canonical: '/support' },
+  openGraph: {
+    type: 'website',
+    url: '/support',
+    siteName: SITE_NAME,
+    title: TITLE,
+    description: DESCRIPTION,
+  },
+  twitter: { card: 'summary', title: TITLE, description: DESCRIPTION },
 }
 
 /** Help & Support: the same text as before, on the reading typography. */

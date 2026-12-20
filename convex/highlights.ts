@@ -244,9 +244,12 @@ export const createHighlight = mutation({
     const user = await ctx.db.get(userId)
     if (!user) throw new Error('User not found')
 
+    // Highlights are made on published articles only, by every reader and
+    // by the writer too: a row stores the article's title, slug and author
+    // handle, and is public by default. Highlights kept before an article
+    // was unpublished stay as they are.
     const article = await ctx.db.get(args.articleId)
-    if (!article || (!article.published && article.authorId !== userId))
-      throw new Error('Article not found')
+    if (!article || !article.published) throw new Error('Article not found')
 
     // Validate text length to prevent abuse
     if (

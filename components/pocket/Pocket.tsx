@@ -7,7 +7,6 @@ import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { Notice } from '@/system/components/Notice'
 import { Skeleton } from '@/system/components/Skeleton'
 import { TestnetNote } from '@/system/components/TestnetNote'
-import { TextLink } from '@/system/components/TextLink'
 import { BalanceIcon } from '@/system/icons'
 import { useBalanceReading } from '@/shell/balance'
 import { POCKET } from '@/shell/navigation'
@@ -213,7 +212,7 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
   if (!wired)
     // Before the money layer is connected: the shell's own reading of what
     // can be tipped (the bar shows the same), and plainly what is not here
-    // yet, with the pages that show it today.
+    // yet.
     return (
       <div className="qt-pocket" data-wired="false">
         <MoneyFigure
@@ -224,10 +223,7 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
           unavailableText="Not available right now"
         />
         <Notice tone="info" title="Your tips and earnings are not here yet">
-          This build does not show them in the balance yet. They are safe, and
-          these pages show them today:{' '}
-          <TextLink href="/dashboard/tab">your balance</TextLink> and{' '}
-          <TextLink href="/dashboard/stats">your earnings</TextLink>.
+          This build does not show them yet. They are safe.
         </Notice>
         <TestnetNote />
       </div>

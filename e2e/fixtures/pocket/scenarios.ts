@@ -10,7 +10,14 @@
  * - `practice`, `practice-spent`, `practice-and-own`: practice money from
  *   Quilltip, as the server sends it, through the money layer's own view
  *   (./practiceSessions);
- * - `writer-zero`: a writer with earnings and no balance to tip with.
+ * - `writer-zero`: a writer with earnings and no balance to tip with;
+ * - `closing`, `closing-overdue`, `closing-ready`, `closing-no-day`: a
+ *   balance being withdrawn, as the server sends it, through the money
+ *   layer's own view (./closingSessions): a day, "soon", unlocked, and an
+ *   older deployment's answer with no unlock ledger;
+ *   `closing-ready-practice` and `closing-ready-empty`: unlocked, with
+ *   only practice money left, and with nothing left;
+ *   `closing-ready-practice-spent`: nothing left for a practice reader.
  *
  * `role` shows one side only, as the fake's own option does.
  */
@@ -37,6 +44,7 @@ import {
   practiceSpentSession,
   practiceView,
 } from './practiceSessions'
+import { closingView } from './closingSessions'
 
 const EXTRAS = [
   'none',
@@ -47,6 +55,13 @@ const EXTRAS = [
   'practice-spent',
   'practice-and-own',
   'writer-zero',
+  'closing',
+  'closing-overdue',
+  'closing-ready',
+  'closing-no-day',
+  'closing-ready-practice',
+  'closing-ready-empty',
+  'closing-ready-practice-spent',
 ] as const
 /** The fake's scenarios that render a signed-in balance, then the extras. */
 export const SCENARIOS = [
@@ -180,6 +195,17 @@ export function scenario(
             ? practiceSpentSession(now)
             : practiceAndOwnSession(now)
       return { ...v, balance: practiceView(s, now) }
+    }
+    case 'closing':
+    case 'closing-overdue':
+    case 'closing-ready':
+    case 'closing-no-day':
+    case 'closing-ready-practice':
+    case 'closing-ready-empty':
+    case 'closing-ready-practice-spent': {
+      // A reader's own money being withdrawn, nothing earned.
+      const v = fromFake('ready', now, 'reader')
+      return { ...v, balance: closingView(name, now) }
     }
     default:
       return fromFake(name, now, role)

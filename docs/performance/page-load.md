@@ -1020,8 +1020,8 @@ regressions, not as the measured result.
 
 `bun run perf:font-fallbacks` (`scripts/perf/font-fallback-check.ts`) uses the
 same build and fixture backend as `perf:budget`. For the legacy routes and
-every package's `fontFallback` route, in Chromium and WebKit, at 375 and
-1440 px, it loads each page three ways: with every font request blocked, so
+every package's `fontFallback` route, in Chromium and WebKit, at 375, 768
+and 1440 px, it loads each page three ways: with every font request blocked, so
 text stays in the fallback faces; with the web fonts in the cache, so the
 view paints in them; and with the font responses held back 5 s, past the
 block period, comparing the layout before and after they arrive in the same

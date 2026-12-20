@@ -130,6 +130,8 @@ function priceForTips(
  *
  * - `status`: `none` (no verified address or no balance yet), `open`, or
  *   `closing` (a withdrawal is pending; no new tips).
+ * - `withdrawUnlockLedger`: only while `closing`, the ledger at which the
+ *   withdrawal unlocks (null if the index has none).
  * - `availableCents`: what a tip can use now (M2), at the cached price.
  *   `pendingCents`: accepted tips not yet paid on chain, at their own cents.
  * - `recentRequestIds`: the newest accepted tips' request ids, so the client
@@ -284,9 +286,17 @@ export const session = query({
     }
 
     const keys = await listedKeys(ctx, account._id, ledger?.sequence ?? null)
+    // A closing balance's unlock ledger, the value `tabs.getMyTab` gives:
+    // with `ledger`, the client estimates the day it unlocks. Present only
+    // while closing, so an open answer is unchanged.
+    const unlock: { withdrawUnlockLedger?: number | null } =
+      account.status === 'CLOSING'
+        ? { withdrawUnlockLedger: account.withdrawUnlockLedger ?? null }
+        : {}
 
     return {
       ...base,
+      ...unlock,
       status:
         account.status === 'CLOSING' ? ('closing' as const) : ('open' as const),
       tokens: [
