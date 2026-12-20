@@ -21,10 +21,9 @@
  *   lifetime count includes it from its first paid part (#707).
  * - **Not governed here.** `verifiedTipFilter` and `isVerifiedTip`
  *   (`lib/verifiedTips.ts`: `CONFIRMED` with `verifiedAt`) are a separate
- *   rule, used by the article, highlight and user tip stats, the v1 NFT
- *   threshold, the v1 cleanup and the earnings backfill. The v2 NFT threshold
- *   is decided by the contract from `Core.article_total`, which tab tips
- *   never reach.
+ *   rule, used by the article, highlight and user tip stats and the v1 NFT
+ *   threshold. The v2 NFT threshold is decided by the contract from
+ *   `Core.article_total`, which tab tips never reach.
  * - **Amounts.** v2 base-unit amounts are the recorded on-chain values
  *   (`grossBaseUnits`, `feeBaseUnits`, `netBaseUnits` from the `Tipped` event),
  *   never a client value.
