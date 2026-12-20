@@ -86,11 +86,12 @@ Images load only from this deployment's own file storage (its Convex
 origin, path `/api/storage/`) and the listed hosts (`lib/security/imageSources.ts`): `img.youtube.com/vi/` (video
 thumbnails in the older editor's video dialog), and `images.unsplash.com`,
 `plus.unsplash.com` and `arweave.net` (images in existing articles; no code
-adds them). The same list sets `img-src`, the image optimizer's
-`remotePatterns` in `next.config.ts`, the article renderers and the publish
-check in Convex. Uploads, covers and profile photos are `ctx.storage.getUrl`
-addresses, `<CONVEX_CLOUD_URL>/api/storage/<id>`. Profile photos are uploaded
-only: `users.updateProfile` accepts an address in this deployment's storage
+adds them). The same list sets `img-src`, the article renderers and the
+publish check in Convex. The image resizer (`/_next/image`) is off
+(`images.unoptimized` in `next.config.ts`, with no remote patterns and no
+local ones of the site's own): no page uses it, and it converts no image.
+Uploads, covers and profile photos are `ctx.storage.getUrl` addresses,
+`<CONVEX_CLOUD_URL>/api/storage/<id>`. Profile photos are uploaded only: `users.updateProfile` accepts an address in this deployment's storage
 and nothing else, and `UserAvatar` shows the initials for a stored photo
 outside the list. The app reads that
 origin from `NEXT_PUBLIC_CONVEX_URL`, so the two must name the same

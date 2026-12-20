@@ -7,11 +7,12 @@
  *
  * - the page image policy, `img-src` (`lib/security/contentSecurityPolicy.ts`,
  *   built per request by `proxy.ts` from `NEXT_PUBLIC_CONVEX_URL`);
- * - the image optimizer's `remotePatterns` (`next.config.ts`, at build, from
- *   `NEXT_PUBLIC_CONVEX_URL`);
  * - the article renderers: server HTML, client body, highlight view and the
  *   writing editor (`NEXT_PUBLIC_CONVEX_URL`, inlined at build);
  * - the publish check in Convex (`convex/articles.ts`, from `CONVEX_CLOUD_URL`).
+ *
+ * The image resizer (`/_next/image`) takes none of these: it is off
+ * (`images.unoptimized` in `next.config.ts`), and no page uses it.
  *
  * Uploaded images, avatars and covers are addresses from
  * `ctx.storage.getUrl`: `<CONVEX_CLOUD_URL>/api/storage/<id>`, on the same
@@ -122,16 +123,6 @@ export function imagePolicySources(convexUrl: string | undefined): string[] {
   return imageSources(convexUrl).map(
     (source) => `${sourceOrigin(source)}${source.pathPrefix}`
   )
-}
-
-/** `images.remotePatterns` entries for `next.config.ts`. */
-export function imageRemotePatterns(convexUrl: string | undefined) {
-  return imageSources(convexUrl).map((source) => ({
-    protocol: source.protocol,
-    hostname: source.hostname,
-    port: source.port,
-    pathname: `${source.pathPrefix}**`,
-  }))
 }
 
 /**
