@@ -2,8 +2,8 @@
 /**
  * The tab screens' calls end to end on a local network (issue #449):
  * open a tab, register a quick-tip key, three tab tips signed by the browser
- * tab library, settlement by the settler or a writer using an exported file, the writer's claim, closing
- * the tab, and the withdrawal after the 3-day delay. Every balance is
+ * tab library, settlement by the settler or a writer using an exported
+ * file, the writer's claim, closing the tab and an early withdrawal. Every balance is
  * checked on chain, to the stroop.
  *
  * What runs for real:
@@ -199,7 +199,7 @@ beforeEach(async () => {
 describe('tab screens on a local network', () => {
   it('opens a tab, tips three times from a key, settles, collects, and closes with the withdrawal locked', () =>
     exercise('settler'))
-  it('settles from a writer’s voucher file with the normal settler offline', () =>
+  it('settles from a writer’s voucher file while deposits are paused and the settler is offline', () =>
     exercise('writer'))
 
   async function exercise(by: 'writer' | 'settler') {
@@ -409,11 +409,36 @@ describe('tab screens on a local network', () => {
     tab = await asReader.query(api.tabs.getMyTab, {})
     expect(tab?.outstanding).toBe(cumulative.toString())
     expect(tab?.available).toBe((deposit - cumulative).toString())
+    // Another device knows neither the request ids nor the browser ledger.
+    const reopened = t.withIdentity({ subject: `${ids.readerId}|another` })
+    const outcomes = async () =>
+      (await reopened.query(api.tabs.recentTipOutcomes, {
+        articleId: ids.articleId,
+      }))!.outcomes.sort((a, b) => a.receipt!.seq - b.receipt!.seq)
+    const accepted = await outcomes()
+    expect(accepted.map((o) => o.state)).toEqual(amounts.map(() => 'accepted'))
+    expect(accepted.map((o) => o.receipt?.grossBaseUnits)).toEqual(
+      amounts.map(String)
+    )
+    const receipts = accepted.map((o) => o.receipt!.receiptId)
+    expect(new Set(receipts).size).toBe(amounts.length)
 
     // 4. Only the writer's exported bytes and local signing key are
     // available to the second path. The fixture stores local signatures
     // in the testnet-shaped mirror, so the binding always uses LOCAL.
     if (by === 'writer') {
+      const pause = await view(admin).pause({ caller: admin.publicKey() })
+      expect((await pause.signAndSend()).getTransactionResponse?.status).toBe(
+        'SUCCESS'
+      )
+      const blocked = await call(reader, {
+        method: 'deposit',
+        amount: XLM.toString(),
+      })
+      expect(blocked.outcome).toMatchObject({
+        status: 'simulation_failed',
+        error: { name: 'EnforcedPause' },
+      })
       const page = await asWriter.query(api.tabs.writerVoucherPage, {
         paginationOpts: { cursor: null, numItems: 10 },
       })
@@ -500,6 +525,17 @@ describe('tab screens on a local network', () => {
     ).toEqual([])
     const fee = feeOf(cumulative)
     const net = cumulative - fee
+    const recovered = await outcomes()
+    expect(recovered.map((o) => o.receipt?.receiptId)).toEqual(receipts)
+    expect(
+      recovered.every((o) => o.state === 'settled' && o.receipt?.settledEventId)
+    ).toBe(true)
+    expect(
+      recovered.reduce(
+        (sum, o) => sum + BigInt(o.receipt!.netBaseUnits),
+        BigInt(0)
+      )
+    ).toBe(net)
     tips = await asReader.query(api.tabActivity.getMyTabTips, {})
     expect(tips?.tips.map((r) => r.status)).toEqual([
       'SETTLED',
@@ -602,7 +638,22 @@ async function acceptRow(
         q.eq('tabAccountId', account._id).eq('keyId', 1)
       )
       .first())!
+    const requestId = `local-tip-${a.receipt.seq}`
     const tipRowId = await ctx.db.insert('tips', {
+      requestId,
+      stellarNetwork: 'TESTNET',
+      chainEpoch: EPOCH,
+      tokenContractId: h.nativeSac,
+      expectedTipperAddress: reader.publicKey(),
+      expectedAuthorAddress: writer.publicKey(),
+      chainArticleKey: a.receipt.articleId,
+      tabPrepare: {
+        tabAccountId: account._id,
+        keyId: 1,
+        seq: a.receipt.seq,
+        cumulativeBefore: (a.cumulative - BigInt(a.receipt.amount)).toString(),
+        contentHash: a.receipt.contentHash,
+      },
       articleId: a.ids.articleId,
       tipperId: a.ids.readerId,
       authorId: a.ids.writerId,
@@ -618,7 +669,8 @@ async function acceptRow(
       createdAt: now,
       updatedAt: now,
     })
-    await ctx.db.insert('tabReceipts', {
+    const tabReceiptId = await ctx.db.insert('tabReceipts', {
+      requestId,
       network: 'TESTNET',
       chainEpoch: EPOCH,
       tabAccountId: account._id,
@@ -644,6 +696,7 @@ async function acceptRow(
       createdAt: now,
       updatedAt: now,
     })
+    await ctx.db.patch(tipRowId, { tabReceiptId })
     const existing = await ctx.db
       .query('tabVouchers')
       .withIndex('by_pair', (q) =>
