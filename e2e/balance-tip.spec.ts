@@ -281,7 +281,7 @@ test.describe('passage tip from the balance', () => {
     const bar = await choosePassage(page)
     await tipButton(page).click()
     await expect(bar.getByRole('status')).toHaveText(
-      'That tip did not go through.'
+      'That tip did not complete.'
     )
     await expect(tipButton(page)).toHaveText('Try again')
     expect((await backend(page)).calls.submit).toBe(1)

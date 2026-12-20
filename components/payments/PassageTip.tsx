@@ -146,7 +146,7 @@ export function PassageTip({
     status = {
       text:
         state.code === 'TAB_NOT_ACCEPTED'
-          ? 'That tip did not go through.'
+          ? 'That tip did not complete.'
           : 'That tip did not go through. You were not charged.',
       tone: 'danger',
     }

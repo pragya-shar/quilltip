@@ -482,7 +482,7 @@ Convex tab refusals with no notice of their own (`kind="refused"`):
 | No price               | No XLM price right now                       | Quilltip can’t convert this amount yet. Try again in a minute.                      |
 | Balance being checked  | Your tab balance is being checked            | Quick tips are paused until it matches Stellar again. Tip from your wallet for now. |
 | Earlier tip            | Checking your earlier tip                    | You can keep reading. Wait for the result before sending it again.                  |
-| Tip not accepted       | This tip did not go through                  | You can try again when you’re ready.                                                |
+| Closed tip             | That tip did not complete                    | Check the amount in Activity before you tip again.                                  |
 | Earnings address       | Verify your earnings address                 | Use the address where you receive tips to view these payments.                      |
 | Incomplete voucher     | Your payment file is incomplete              | Quilltip couldn’t verify all the details needed to settle these tips.               |
 | More pages             | There’s more payment history                 | Load every page before using the total or saving a file.                            |

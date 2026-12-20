@@ -851,6 +851,16 @@ describe('Convex tab refusals', () => {
     expect(key('TAB_SOMETHING_NEW')).toBe('refused:generic')
   })
 
+  test('a closed receipt points to Activity before another payment', () => {
+    expect(refusalFromTabError('TAB_NOT_ACCEPTED')).toEqual({
+      kind: 'refused',
+      copy: {
+        title: 'That tip did not complete',
+        detail: 'Check the amount in Activity before you tip again.',
+      },
+    })
+  })
+
   test('every TAB_ code the tab functions throw is mapped', () => {
     const files = [
       'convex/tabs.ts',

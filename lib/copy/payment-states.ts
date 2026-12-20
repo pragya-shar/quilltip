@@ -556,8 +556,8 @@ export const TAB_REFUSAL_COPY = {
       'You can keep reading. Wait for the result before sending it again.',
   },
   notAccepted: {
-    title: 'This tip did not go through',
-    detail: 'You can try again when you’re ready.',
+    title: 'That tip did not complete',
+    detail: 'Check the amount in Activity before you tip again.',
   },
   writerRequired: {
     title: 'Verify your earnings address',
