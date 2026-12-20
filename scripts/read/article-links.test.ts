@@ -10,7 +10,13 @@ vi.mock('@/components/read/ReaderIsland', () => ({ ReaderIsland: () => null }))
 vi.mock('@/components/read/ReadingProgress', () => ({
   ReadingProgress: () => null,
 }))
-vi.mock('@/shell/PushedHeader', () => ({ PushedHeader: () => null }))
+vi.mock('@/shell/PushedHeader', async () => {
+  const { createElement } = await import('react')
+  return {
+    PushedHeader: ({ title }: { title?: string }) =>
+      createElement('div', { 'data-pushed-title': title }),
+  }
+})
 vi.mock('@/shell/PushedScreen', async () => {
   const { createElement } = await import('react')
   return {
@@ -62,6 +68,21 @@ describe("the article's byline", () => {
     expect(byline).toBeDefined()
     expect(byline).toContain('data-app-link')
     expect(byline).toContain('data-prefetch="never"')
+  })
+})
+
+describe("the article's header", () => {
+  it('names the writer before the title, so a narrow header cuts the title, never the writer', () => {
+    const html = renderToStaticMarkup(
+      createElement(ArticleView, {
+        article: toReadArticle(ARTICLE as never, Date.UTC(2026, 10, 28)),
+        bodyHtml: '<p>Text.</p>',
+        readNext: [],
+      })
+    )
+    expect(html).toContain(
+      `data-pushed-title="${ARTICLE.author.name} · ${ARTICLE.title}"`
+    )
   })
 })
 

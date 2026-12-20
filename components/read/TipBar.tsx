@@ -1012,20 +1012,31 @@ export function TipBar({
   // reads on, unless a press is under way or the keyboard is in the bar.
   const restable =
     !!cold && opened === 'press' && !passage && !locks && !receipt && !firstRow
+  // Focus the bar held when it went to rest goes to the row's own link.
+  const focusRest = useRef(false)
   useEffect(() => {
     if (!restable) return
     const from = window.scrollY
     const onScroll = () => {
       if (window.scrollY - from < REST_AFTER_PX) return
+      const bar = restRow.current?.parentElement
       // A keyboard reader's focus in the bar keeps it; a press's focus (the
-      // row's own button put it on the tip button) does not.
-      if (restRow.current?.parentElement?.querySelector(':focus-visible'))
-        return
+      // row's own link put it on the tip button) does not, and is not
+      // dropped: it goes back to that link.
+      if (bar?.querySelector(':focus-visible')) return
+      focusRest.current = !!bar?.contains(document.activeElement)
       setOpened(false)
     }
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
   }, [restable])
+  useEffect(() => {
+    if (!resting || !focusRest.current) return
+    focusRest.current = false
+    restRow.current
+      ?.querySelector<HTMLElement>('.qt-read__chip')
+      ?.focus({ preventScroll: true })
+  }, [resting])
   const openBar = () => {
     setOpened('press')
     // Focus goes to the tip button the row made way for.
@@ -1625,18 +1636,31 @@ export function TipBar({
     <Dock
       className="qt-read__dock"
       data-cold={cold}
+      data-rests={cold ? '' : undefined}
       data-open={cold && !resting ? '' : undefined}
     >
       {cold ? (
-        // The bar at rest (read.css shows it only then): how a line is
-        // tipped, and the way to the article's own tip.
+        // The bar at rest (read.css shows it only then, and never over a
+        // note that stands in the bar): how a line is tipped, and the way
+        // to the article's own tip.
         <div ref={restRow} className="qt-read__rest">
           <p className="qt-read__rest-hint">
             Tap a sentence to tip <bdi>{article.writer.firstName}</bdi>.
           </p>
-          <button type="button" className="qt-read__chip" onClick={openBar}>
+          {/* A link, so a tap before the page scripts run is not lost: it
+          goes to the sign-in page, as the bar's own button does with no
+          script. With a script it opens the bar here. */}
+          <a
+            className="qt-read__chip"
+            href={signInHref(returnTo)}
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey) return
+              event.preventDefault()
+              openBar()
+            }}
+          >
             Tip the article
-          </button>
+          </a>
         </div>
       ) : null}
       {arrivalArmed ? (

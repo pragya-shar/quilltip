@@ -35,14 +35,16 @@ vi.mock('@/shell/Dock', async () => {
       children,
       className,
       'data-open': open,
+      'data-rests': rests,
     }: {
       children: unknown
       className?: string
       'data-open'?: string
+      'data-rests'?: string
     }) =>
       createElement(
         'div',
-        { 'data-dock': '', 'data-open': open, className },
+        { 'data-dock': '', 'data-open': open, 'data-rests': rests, className },
         children as never
       ),
   }
@@ -2003,12 +2005,23 @@ describe('an end with no article bar to say it', () => {
 describe("a newcomer's bar at rest", () => {
   const open = () =>
     host.querySelector('[data-dock]')!.hasAttribute('data-open')
-  const restButton = () =>
-    host.querySelector<HTMLElement>('.qt-read__rest button')!
+  const restLink = () =>
+    host.querySelector<HTMLAnchorElement>('.qt-read__rest a')!
   const scrollTo = (y: number) =>
     act(() => {
       Object.defineProperty(window, 'scrollY', { value: y, configurable: true })
       window.dispatchEvent(new Event('scroll'))
+    })
+  // What the browser shows as a keyboard's focus (happy-dom does not say).
+  const realQuery = Element.prototype.querySelector
+  const focusVisible = (shown: Element | null) =>
+    vi.spyOn(Element.prototype, 'querySelector').mockImplementation(function (
+      this: Element,
+      selector: string
+    ) {
+      return selector === ':focus-visible'
+        ? shown
+        : realQuery.call(this, selector)
     })
   afterEach(() => {
     Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
@@ -2020,22 +2033,73 @@ describe("a newcomer's bar at rest", () => {
     expect(host.querySelector('.qt-read__rest')!.textContent).toContain(
       'Tap a sentence to tip Tomás.'
     )
-    expect(restButton().textContent).toBe('Tip the article')
+    expect(restLink().textContent).toBe('Tip the article')
+    // The dock is told it is a bar that rests, at rest and open.
+    expect(host.querySelector('[data-dock]')!.hasAttribute('data-rests')).toBe(
+      true
+    )
     render({ passage: LINE })
+    expect(host.querySelector('[data-dock]')!.hasAttribute('data-rests')).toBe(
+      true
+    )
     expect(open()).toBe(true)
     render({ passage: null })
     expect(open()).toBe(false)
   })
 
-  it('its own button opens it for the article, and reading on rests it again', () => {
+  it('its own link goes to the sign-in page with no script, and with one opens the bar for the article; reading on rests it again', () => {
     render({ passage: null })
-    act(() => restButton().click())
+    // The server HTML's link works before the page scripts run.
+    expect(restLink().getAttribute('href')).toBe(
+      host.querySelector('.qt-read__signin')!.getAttribute('href')
+    )
+    expect(restLink().getAttribute('href')).toContain('returnTo=')
+    const press = new MouseEvent('click', { bubbles: true, cancelable: true })
+    act(() => void restLink().dispatchEvent(press))
+    expect(press.defaultPrevented).toBe(true)
     expect(open()).toBe(true)
     // A small move is not reading on.
     scrollTo(REST_AFTER_PX - 1)
     expect(open()).toBe(true)
     scrollTo(REST_AFTER_PX)
     expect(open()).toBe(false)
+  })
+
+  it('a press with a modifier key is left to the browser: the link opens in its own tab', () => {
+    render({ passage: null })
+    const press = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      metaKey: true,
+    })
+    act(() => void restLink().dispatchEvent(press))
+    expect(press.defaultPrevented).toBe(false)
+    expect(open()).toBe(false)
+  })
+
+  it("focus the bar held when it went to rest goes to the row's own link, never to nothing", () => {
+    render({ passage: null })
+    act(() => restLink().click())
+    const inBar = host.querySelector<HTMLElement>('.qt-read__signin')!
+    // A press's focus: on a control of the bar, not shown as a keyboard's.
+    inBar.focus()
+    const visible = focusVisible(null)
+    scrollTo(REST_AFTER_PX)
+    visible.mockRestore()
+    expect(open()).toBe(false)
+    expect(document.activeElement).toBe(restLink())
+  })
+
+  it("a keyboard reader's focus in the bar keeps it open through a scroll", () => {
+    render({ passage: null })
+    act(() => restLink().click())
+    const inBar = host.querySelector<HTMLElement>('.qt-read__signin')!
+    inBar.focus()
+    const visible = focusVisible(inBar)
+    scrollTo(10 * REST_AFTER_PX)
+    visible.mockRestore()
+    expect(open()).toBe(true)
+    expect(document.activeElement).toBe(inBar)
   })
 
   it('opened for a line, a scroll never rests it', () => {
@@ -2056,7 +2120,7 @@ describe("a newcomer's bar at rest", () => {
 
   it('a press under way keeps the bar open with no line', async () => {
     render({ passage: null })
-    act(() => restButton().click())
+    act(() => restLink().click())
     await pressSignedOut()
     await act(async () => firstTipWriter.set(opening))
     await flush()
@@ -2064,12 +2128,34 @@ describe("a newcomer's bar at rest", () => {
     expect(open()).toBe(true)
   })
 
-  it("Keep and Share for the chosen line are in the bar's first row", () => {
+  it("Keep and Share for the chosen line are in the bar's first row, never in the header", () => {
+    // The header's place for them, as the article page draws it.
+    const header = document.createElement('div')
+    header.id = 'read-acts'
+    document.body.append(header)
+    try {
+      render({ passage: LINE })
+      const acts = host.querySelector(
+        '[data-dock] .qt-read__top .qt-read__acts'
+      )
+      expect(acts).not.toBeNull()
+      expect(acts!.querySelectorAll('button').length).toBeGreaterThanOrEqual(1)
+      expect(header.childElementCount).toBe(0)
+      render({ passage: null })
+      expect(host.querySelector('[data-dock] .qt-read__acts')).toBeNull()
+    } finally {
+      header.remove()
+    }
+  })
+
+  it('Keep and Share are away while a press is under way, with their room kept', async () => {
     render({ passage: LINE })
-    const acts = host.querySelector('[data-dock] .qt-read__top .qt-read__acts')
-    expect(acts).not.toBeNull()
-    expect(acts!.querySelectorAll('button').length).toBeGreaterThanOrEqual(1)
-    render({ passage: null })
-    expect(host.querySelector('[data-dock] .qt-read__acts')).toBeNull()
+    const acts = () => host.querySelector('[data-dock] .qt-read__acts')
+    expect(acts()!.hasAttribute('data-away')).toBe(false)
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    expect(acts()).not.toBeNull()
+    expect(acts()!.hasAttribute('data-away')).toBe(true)
   })
 })

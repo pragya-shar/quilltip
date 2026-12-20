@@ -651,6 +651,16 @@
     > .qt-read__top {
     min-height: 1.75rem;
   }
+  /* Measured open (shell/dockMeasure.ts): with the room a chosen line's
+   * Keep and Share take in the first row, so the bar is placed once and
+   * choosing a line never moves it. */
+  .qt-read__dock[data-measure]:is(
+      [data-cold='on'],
+      :root:not([data-session='held']) [data-cold='auto']
+    )
+    > .qt-read__top {
+    min-height: var(--qt-hit);
+  }
   /* The same fact is in the sentence under the button. */
   .qt-read__dock:is(
       [data-cold='on'],
@@ -760,6 +770,7 @@
    * a row. */
   @container qt-read-dock (max-width: 16rem) {
     .qt-read__dock[data-cold='on']:not(
+        [data-measure],
         :has([data-wallet-tip-action]:not([data-quiet]))
       )
       > .qt-read__top:has(.qt-read__who:not([data-said])):not(
@@ -785,7 +796,8 @@
    * line or asks for the article's tip (TipBar sets data-open). The first
    * tip's button, its amount and what it agrees to are not on the page
    * before then, so the page opens on the article. With no script the
-   * whole bar stays: its button is the link to sign in. So does a bar too
+   * whole bar stays: its button is the link to sign in (the row's own link
+   * goes there too, for a tap before the scripts run). So does a bar too
    * tall to pin when open (large text, page zoom): it sits open in the
    * page's flow (`data-in-flow`, shell/dockMeasure.ts, which reads the open
    * height with `data-measure`). */
@@ -793,24 +805,41 @@
     display: none;
   }
   @media (scripting: enabled) {
+    /* A note that stands in the bar (a first tip that was not made, a
+     * wallet tip not sent) is never hidden: the bar stays open over it. */
     .qt-read__dock:is(
         [data-cold='on'],
         :root:not([data-session='held']) [data-cold='auto']
-      ):not([data-open], [data-in-flow], [data-measure])
+      ):not(
+        [data-open],
+        [data-in-flow],
+        [data-measure],
+        :has([data-wraps], [data-wallet-tip-action]:not([data-quiet]))
+      )
       > :not(.qt-read__rest, .qt-read__said) {
       display: none;
     }
     .qt-read__dock:is(
         [data-cold='on'],
         :root:not([data-session='held']) [data-cold='auto']
-      ):not([data-open], [data-in-flow], [data-measure])
+      ):not(
+        [data-open],
+        [data-in-flow],
+        [data-measure],
+        :has([data-wraps], [data-wallet-tip-action]:not([data-quiet]))
+      )
       > .qt-read__rest {
       display: flex;
     }
     .qt-read__dock:is(
         [data-cold='on'],
         :root:not([data-session='held']) [data-cold='auto']
-      ):not([data-open], [data-in-flow], [data-measure]) {
+      ):not(
+        [data-open],
+        [data-in-flow],
+        [data-measure],
+        :has([data-wraps], [data-wallet-tip-action]:not([data-quiet]))
+      ) {
       padding-block: 6px calc(6px + var(--qt-safe-bottom));
     }
   }
@@ -834,8 +863,13 @@
     line-height: 1.3;
     overflow-wrap: anywhere;
   }
+  /* The link keeps its words on one row while they fit the bar; in a bar
+   * narrower than its words (large text) they wrap inside it. */
   .qt-read__rest > .qt-read__chip {
-    flex: none;
+    flex: 0 1 auto;
+    max-width: 100%;
+    padding-block: var(--qt-space-2);
+    line-height: 1.3;
   }
 
   /* A short, wide screen (a phone on its side): the dock's lines on the

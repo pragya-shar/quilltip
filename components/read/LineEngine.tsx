@@ -105,7 +105,8 @@ function anchorTop(block: Element): number {
  * Keeps a line in view above the tip bar and its confirmation: a tip never
  * hides its line. The page moves only when the line would be covered (by
  * the bar as it is now, its rows included) or is above the top of the
- * screen; a line already clear stays where the reader's eye is. A bar in the
+ * screen; a line already clear stays where the reader's eye is. A line
+ * too tall for the room is kept by its start. A bar in the
  * page's flow (large text) covers no line: with it on screen the reader is at
  * the bar, and the page stays there.
  */
@@ -140,12 +141,17 @@ function keepInView(span: PaintedSpan) {
       : window.innerHeight) - ABOVE_BAR_PX
   const top =
     parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
+  // A line taller than the room between the header and the bar (a long
+  // sentence on a short view) cannot all be seen: its start goes under the
+  // header's room, so the reader sees where it begins and reads on.
   const delta =
-    rect.bottom > bottom
-      ? rect.bottom - bottom
-      : rect.top < top
-        ? rect.top - top
-        : 0
+    rect.height > bottom - top
+      ? rect.top - top
+      : rect.bottom > bottom
+        ? rect.bottom - bottom
+        : rect.top < top
+          ? rect.top - top
+          : 0
   if (delta)
     window.scrollBy({ top: delta, behavior: reduce ? 'instant' : 'smooth' })
 }
