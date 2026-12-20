@@ -1929,12 +1929,15 @@ describe('settlement soon after acceptance', () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     // A tip the server refuses is not accepted, so no run follows it.
-    const refused = await prepare(t, s, { cents: 10 })
+    const p = await prepare(t, s, { cents: 10 })
     expect(
-      await errorCode(submit(t, s, refused, { signature: '00'.repeat(64) }))
+      await errorCode(submit(t, s, p, { signature: '00'.repeat(64) }))
     ).not.toBe('no error')
     expect(await scheduled(t)).toHaveLength(0)
-    const p = await prepare(t, s, { cents: 10 })
+    // The original prepare is still open. Only its valid submit schedules work.
+    expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe(
+      'TAB_TIP_PENDING'
+    )
     await submit(t, s, p)
     expect(await scheduled(t)).toHaveLength(1)
     // The same submit again returns the same acceptance and schedules nothing,
@@ -2049,6 +2052,10 @@ describe('settlement soon after acceptance', () => {
         refreshedAt: Date.now(),
       })
     })
+    expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe(
+      'TAB_TIP_PENDING'
+    )
+    await submit(t, s, prepared)
     expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe('no error')
     errors.mockRestore()
   })
