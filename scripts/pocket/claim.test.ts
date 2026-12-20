@@ -210,6 +210,8 @@ describe('the note of a sent claim', () => {
 
     clearSentWithdrawal('same', storage)
     expect(storage.map.has(SENT_WITHDRAWAL_KEY)).toBe(false)
+    // In storage itself, not only through a reader's in-page copy.
+    expect(storage.map.has(SENT_CLAIM_KEY)).toBe(true)
     expect(sentClaim(WRITER, NOW, storage)?.hash).toBe('same')
 
     noteSentWithdrawal(
@@ -224,6 +226,7 @@ describe('the note of a sent claim', () => {
     )
     clearSentClaim('same', storage)
     expect(storage.map.has(SENT_CLAIM_KEY)).toBe(false)
+    expect(storage.map.has(SENT_WITHDRAWAL_KEY)).toBe(true)
     expect(peekSentWithdrawal(WRITER, NOW, storage, 'start')?.hash).toBe('same')
     clearSentWithdrawal('same', storage)
   })

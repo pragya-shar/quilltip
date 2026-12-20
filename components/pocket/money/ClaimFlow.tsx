@@ -627,7 +627,7 @@ export function ClaimFlow({
           <Icon icon={DoneIcon} size={20} />{' '}
           {step.paid
             ? `Withdrawn. ${tokens(step.paid)} is in your wallet.`
-            : 'Withdrawn. Stellar testnet confirmed it, and your earnings are in your wallet.'}
+            : `Withdrawn. ${network} confirmed it, and your earnings are in your wallet.`}
         </p>
         <p className="qt-add__fine">
           It went to your wallet {whole(address)} on {network}.
