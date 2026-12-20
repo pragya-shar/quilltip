@@ -288,6 +288,12 @@ describe('other uploads (article images)', () => {
     expect(decode).not.toHaveBeenCalled()
   })
 
+  it('a picture that cannot be read rejects, and is not uploaded', async () => {
+    await expect(
+      shrinkImage(file('x.png', 'image/png', 10), BODY, { codec: unreadable })
+    ).rejects.toThrow('Could not read image.')
+  })
+
   it('a WebP the browser cannot encode stays the original WebP', async () => {
     const source = file('w.webp', 'image/webp', 500_000)
     const { fake } = codec(2400, 1600, () => blob('image/png', 400_000))
@@ -310,19 +316,14 @@ describe('other uploads (article images)', () => {
 
   it('a drawImage that throws in the real encoder: an article image keeps the original, a profile photo is refused', async () => {
     // A stand-in canvas whose 2D context throws while drawing.
+    const drawImage = vi.fn(() => {
+      throw new Error('draw failed')
+    })
     vi.stubGlobal('document', {
       createElement: () => ({
         width: 0,
         height: 0,
-        getContext: () => ({
-          fillRect: () => {},
-          drawImage: () => {
-            throw new Error('draw failed')
-          },
-        }),
-        toBlob: () => {
-          throw new Error('not reached')
-        },
+        getContext: () => ({ fillRect: () => {}, drawImage }),
       }),
     })
     const { fake } = codec(2000, 1000, () => null)
@@ -335,6 +336,7 @@ describe('other uploads (article images)', () => {
     await expect(
       profilePhotoFile(file('me.png', 'image/png', 900_000), { codec: real })
     ).rejects.toThrow(UnusableImageError)
+    expect(drawImage).toHaveBeenCalledTimes(2)
   })
 
   it('a draw or encode that throws keeps the original', async () => {
