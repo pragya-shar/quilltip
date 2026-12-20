@@ -250,6 +250,8 @@ export const words = {
     'account-in-use':
       'Practice money is not available for this account, so the tip was not sent.',
     'run-out': "Today's practice money has run out, so the tip was not sent.",
+    'connection-limit':
+      'Practice money for new readers on this connection is used up for today.',
     'had-today':
       "This account already had today's practice money, so the tip was not sent.",
     network: 'Stellar testnet did not answer, so the tip was not sent.',
@@ -269,6 +271,19 @@ export const words = {
     elsewhere:
       "This account's practice money is ready on another phone, so the tip was not sent.",
   } satisfies Record<Refusal, string>,
+  connectionReset: (at: number) => {
+    const reset = new Date(at)
+    if (!Number.isFinite(reset.getTime())) return ''
+    const time = reset.toLocaleTimeString(undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+    })
+    const day = reset.toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+    })
+    return ` The limit resets at ${time} on ${day}.`
+  },
   comesTomorrow: 'Practice money comes again tomorrow.',
   worksTomorrow: 'It works on this phone tomorrow.',
   tryTip: (tip: string) => `Try again: tip ${tip}`,

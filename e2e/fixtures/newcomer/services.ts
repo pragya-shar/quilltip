@@ -244,6 +244,8 @@ export const fixtureServices: NewcomerServices = {
       giftFailures -= 1
       throw new NewcomerError('network')
     }
+    if (gift === 'connection-limit')
+      return { ok: false, reason: gift, resetAt: Date.UTC(2026, 11, 22) }
     if (gift === 'network') throw new NewcomerError('network')
     if (gift === 'pending-once' && pendingOnce > 0) {
       pendingOnce -= 1

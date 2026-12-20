@@ -107,6 +107,7 @@ export type View =
   | {
       name: 'refused'
       reason: Refusal
+      resetAt?: number
       /** Why a sign-in is needed, when it is not the session's age: this
        * browser was signed out, or the passkey step named no one. */
       why?: SignInWhy
@@ -1289,7 +1290,13 @@ export function createFlow(deps: Deps) {
       // challenge is asked for now, so the sheet's sign-in opens in its tap.
       const own = reason === 'sign-in-again' ? ownCredential() : null
       if (own) services.readySignIn?.(own)
-      set({ name: 'refused', reason })
+      set({
+        name: 'refused',
+        reason,
+        ...(gift.ok === false && gift.resetAt !== undefined
+          ? { resetAt: gift.resetAt }
+          : {}),
+      })
       ui.open(intent!)
     } catch (error) {
       if (id !== runId) return

@@ -393,6 +393,25 @@ describe('the grant, when its answer is late', () => {
     expect(reservation.opened).toBe(1)
   })
 
+  it('keeps the first gift connection reset separate from a global limit and releases its setup', async () => {
+    const m = await load()
+    const resetAt = Date.UTC(2026, 11, 22)
+    const c = convexWith({
+      grantFirst: async () => {
+        throw Object.assign(new Error('limit'), {
+          data: { code: 'PRACTICE_CONNECTION_LIMIT', resetAt },
+        })
+      },
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    expect(
+      await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({ ok: false, reason: 'connection-limit', resetAt })
+    expect([reservation.notSent, reservation.ended]).toEqual([1, 1])
+  })
+
   it('maps each confirmed refusal, and gives the reservation back', async () => {
     const m = await load()
     const seen: Record<string, unknown> = {}

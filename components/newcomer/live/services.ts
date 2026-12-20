@@ -1091,6 +1091,11 @@ export function liveServices(): NewcomerServices {
           }
           done()
           if (startedHere) return { ok: true }
+          if (code === 'PRACTICE_CONNECTION_LIMIT') {
+            const resetAt = (error as { data: { resetAt?: number } }).data
+              .resetAt
+            return { ok: false, reason: 'connection-limit', resetAt }
+          }
           if (code === 'SPONSOR_FEE_OVER_CAP')
             return { ok: false, reason: 'fee' }
           return { ok: false, reason: REFUSED[code] ?? 'refused' }
