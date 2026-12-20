@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 
@@ -952,7 +952,7 @@ for (const [name, width, height, size, flow, fonts] of [
       await page.waitForTimeout(900)
       // Every line of each, with nothing over it (the page's header is).
       for (const part of [who(page), tip(page)]) {
-        await expect(part).toBeInViewport({ ratio: 1 })
+        await expect.poll(() => wholeInView(part)).toBe(true)
         expect(
           await part.evaluate((el) => {
             const words = document.createRange()
@@ -1197,6 +1197,20 @@ const controls = (page: Page) =>
       )
   )
 
+/** Whether a part of the bar is whole inside the bar's own view and the
+ * page's, to half a pixel: a scroll inside the bar stops at a whole pixel,
+ * and a bar drawn in a wide font may be a part of one taller. */
+const wholeInView = (part: Locator) =>
+  part.evaluate((el) => {
+    const view = el.closest('.qt-read__dock')!.getBoundingClientRect()
+    const box = el.getBoundingClientRect()
+    return (
+      box.height > 0 &&
+      box.top >= Math.max(0, view.top) - 0.5 &&
+      box.bottom <= Math.min(innerHeight, view.bottom) + 0.5
+    )
+  })
+
 /** Whether the focused element is whole inside the bar's own view and the
  * page's, and where the page and the bar are scrolled. */
 const focusPlace = (page: Page) =>
@@ -1308,7 +1322,7 @@ for (const [width, height] of [
             .toBeLessThanOrEqual(1)
         }
         expect(await page.evaluate(() => Math.round(scrollY))).toBe(pageAt)
-        await expect(wallet).toBeInViewport({ ratio: 1 })
+        await expect.poll(() => wholeInView(wallet)).toBe(true)
         await expect(who(page)).toHaveText(LINE)
 
         // Every control is reached by Tab, and each is whole in the bar's
