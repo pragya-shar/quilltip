@@ -161,6 +161,9 @@ const recordOnly: ChainEventHandler = async () => 'done'
 export const NFT_EVENT_HANDLERS: Readonly<Record<string, ChainEventHandler>> = {
   'nft:article_nft_minted': minted,
   'nft:transfer': transfer,
+  // A sale also emits the standard transfer. Only that event moves ownership.
+  // Keep the sale and royalty terms in chainEvents, separate from tip revenue.
+  'nft:article_sold': recordOnly,
   // The OpenZeppelin `mint` event repeats what `article_nft_minted` carries.
   'nft:mint': recordOnly,
   'nft:set_token_royalty': recordOnly,
