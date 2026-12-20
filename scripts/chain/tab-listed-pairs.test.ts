@@ -14,6 +14,8 @@ import {
   READER,
   TAB,
   TOKEN,
+  WRITER,
+  errorCode,
   as,
   ev,
   ingest,
@@ -210,5 +212,103 @@ describe('account changes beyond the first thousand pairs', () => {
         async ({ db }) => (await db.query('tabAccounts').first())!.outstanding
       )
     ).toBe('200000')
+  })
+})
+
+describe('paged account history', () => {
+  it('enumerates all keys, reader pairs, writer earnings and outstanding vouchers without mixing accounts', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await pairs(t, s.authorId, 0, 1)
+    const count = 1003
+    await t.run(async ({ db }) => {
+      const key = (await db.query('tabSessionKeys').first())!
+      const pair = (await db.query('tabVouchers').first())!
+      const { _id: keyRow, _creationTime: keyTime, ...k } = key
+      const { _id: pairRow, _creationTime: pairTime, ...p } = pair
+      expect(keyRow && keyTime && pairRow && pairTime).toBeTruthy()
+      await db.patch(pairRow, { writerAddress: WRITER, pendingNet: '97500' })
+      for (let keyId = 1; keyId < count; keyId++) {
+        await db.insert('tabSessionKeys', { ...k, keyId })
+        await db.insert('tabVouchers', {
+          ...p,
+          writerAddress: WRITER,
+          keyId,
+          pendingNet: '97500',
+        })
+      }
+      // Same address on another epoch and a different author's earlier row.
+      await db.insert('tabVouchers', {
+        ...p,
+        writerAddress: WRITER,
+        chainEpoch: 'old',
+        tabAccountId: p.tabAccountId,
+        keyId: count + 1,
+      })
+      await db.insert('tabVouchers', {
+        ...p,
+        writerAddress: WRITER,
+        authorId: s.otherAuthorId,
+        keyId: count + 2,
+      })
+    })
+    const reader = as(t, s.readerId)
+    const writer = as(t, s.authorId)
+    const listed = (await reader.query(api.tabs.getMyTab, {}))!
+    expect(listed.keys.at(-1)?.keyId).toBe(count - 1)
+    const opts = { paginationOpts: { cursor: null, numItems: 100 } }
+    expect(await errorCode(writer.query(api.tabs.readerPairPage, opts))).toBe(
+      'TAB_NO_ACCOUNT'
+    )
+    expect(await errorCode(writer.query(api.tabs.readerKeyPage, opts))).toBe(
+      'TAB_NO_ACCOUNT'
+    )
+    expect(await errorCode(writer.query(api.tabs.getWriterPending, {}))).toBe(
+      'TAB_PAGE_REQUIRED'
+    )
+    expect(
+      await errorCode(writer.query(api.tabs.getLatestVouchersForWriter, {}))
+    ).toBe('TAB_PAGE_REQUIRED')
+    expect((await reader.query(api.tabs.writerPairPage, opts)).page).toEqual([])
+    const expected = Array.from({ length: count }, (_, i) => i)
+    const readAll = async <T>(
+      read: (opts: {
+        paginationOpts: { cursor: string | null; numItems: number }
+      }) => Promise<{ page: T[]; isDone: boolean; continueCursor: string }>
+    ) => {
+      const results: T[] = []
+      let cursor: string | null = null
+      for (let i = 0; i < 15; i++) {
+        const batch = await read({ paginationOpts: { cursor, numItems: 999 } })
+        expect(batch.page.length).toBeLessThanOrEqual(100)
+        results.push(...batch.page)
+        if (batch.isDone) return results
+        cursor = batch.continueCursor
+      }
+      throw Error('Page cursor did not advance')
+    }
+    const keys = await readAll((opts) =>
+      reader.query(api.tabs.readerKeyPage, opts)
+    )
+    const readerPairs = await readAll((opts) =>
+      reader.query(api.tabs.readerPairPage, opts)
+    )
+    const writerPairs = await readAll((opts) =>
+      writer.query(api.tabs.writerPairPage, opts)
+    )
+    const vouchers = await readAll((opts) =>
+      writer.query(api.tabs.writerVoucherPage, opts)
+    )
+    expect(keys.map((k) => k.keyId).reverse()).toEqual(expected)
+    expect(readerPairs.map((p) => p.keyId).reverse()).toEqual([
+      ...expected,
+      count + 1,
+      count + 2,
+    ])
+    expect(writerPairs.map((p) => p.keyId)).toEqual(expected)
+    expect(vouchers.map((p) => p.keyId)).toEqual(expected)
+    expect(
+      writerPairs.reduce((sum, row) => sum + BigInt(row.pendingNet), BigInt(0))
+    ).toBe(BigInt(count) * BigInt(97500))
   })
 })

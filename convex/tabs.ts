@@ -11,7 +11,7 @@ import { recordShareSource } from './lib/counts/shareSource'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { requireProtectedKey } from './lib/chain/keyProtection'
 import { ConvexError, v } from 'convex/values'
-import { paginationOptsValidator } from 'convex/server'
+import { paginationOptsValidator, type PaginationOptions } from 'convex/server'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import {
@@ -404,13 +404,17 @@ export const prepareWithdraw = mutation({
 
 async function verifiedAddressOf(
   ctx: QueryCtx
-): Promise<{ address: string; chain: ReturnType<typeof readChainEnv> } | null> {
+): Promise<{
+  userId: Id<'users'>
+  address: string
+  chain: ReturnType<typeof readChainEnv>
+} | null> {
   const userId = await getAuthUserId(ctx)
   if (!userId) return null
   const chain = readChainEnv()
   const user = await ctx.db.get(userId)
   const address = verifiedStellarAddress(user, chain.passphrase)
-  return address ? { address, chain } : null
+  return address ? { address, chain, userId } : null
 }
 
 export const recentTipOutcomes = query({
@@ -421,29 +425,40 @@ export const recentTipOutcomes = query({
   },
 })
 
+function boundedPage(opts: PaginationOptions) {
+  return {
+    ...opts,
+    numItems: Math.min(100, Math.max(1, Math.trunc(opts.numItems))),
+    maximumRowsRead: 100,
+  }
+}
+
+async function writerPairs(ctx: QueryCtx) {
+  const me = await verifiedAddressOf(ctx)
+  const tabContractId = me?.chain.tabContractId
+  if (!me || !tabContractId) return null
+  const rows = ctx.db
+    .query('tabVouchers')
+    .withIndex('by_writer_chain', (q) =>
+      q
+        .eq('writerAddress', me.address)
+        .eq('chainEpoch', me.chain.chainEpoch)
+        .eq('tabContractId', tabContractId)
+        .eq('authorId', me.userId)
+    )
+    .filter((q) => q.eq(q.field('network'), me.chain.network))
+  return { me, rows }
+}
+
 /** The verified writer can export every outstanding voucher in bounded pages. */
 export const writerVoucherPage = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
-    const userId = await requireUserId(ctx)
-    const me = await verifiedAddressOf(ctx)
-    if (!me?.chain.tabContractId)
+    const owned = await writerPairs(ctx)
+    if (!owned)
       tabError('TAB_WRITER_REQUIRED', 'Verify your earnings address first.')
-    const { tabContractId, chainEpoch, network, passphrase } = me.chain
-    const batch = await ctx.db
-      .query('tabVouchers')
-      .withIndex('by_writer_chain', (q) =>
-        q
-          .eq('writerAddress', me.address)
-          .eq('chainEpoch', chainEpoch)
-          .eq('tabContractId', tabContractId)
-          .eq('authorId', userId)
-      )
-      .paginate({
-        ...paginationOpts,
-        numItems: Math.min(100, paginationOpts.numItems),
-        maximumRowsRead: 100,
-      })
+    const { chainEpoch, network, passphrase } = owned.me.chain
+    const batch = await owned.rows.paginate(boundedPage(paginationOpts))
     const page = []
     for (const row of batch.page) {
       if (
@@ -478,19 +493,85 @@ export const writerVoucherPage = query({
   },
 })
 
+async function myTabAccount(ctx: QueryCtx) {
+  const me = await verifiedAddressOf(ctx)
+  if (!me?.chain.tabContractId) return null
+  const account = await tabAccountForReader(ctx, {
+    readerAddress: me.address,
+    tabContractId: me.chain.tabContractId,
+    chainEpoch: me.chain.chainEpoch,
+  })
+  if (
+    !account ||
+    account.userId !== me.userId ||
+    account.network !== me.chain.network
+  )
+    return null
+  return { me, account }
+}
+
+function keyView(k: Doc<'tabSessionKeys'>) {
+  return {
+    keyId: k.keyId,
+    publicKey: k.publicKey ?? null,
+    validUntilLedger: k.validUntilLedger,
+    spendLimit: k.spendLimit,
+    spentOnChain: k.spentOnChain,
+    acceptedTotal: k.acceptedTotal,
+    revoked: k.revoked,
+    extractable: k.extractable,
+  }
+}
+function pairView(p: Doc<'tabVouchers'>) {
+  return {
+    keyId: p.keyId,
+    writer: p.writerAddress,
+    seq: p.seq,
+    cumulative: p.cumulative,
+    paidOnChain: p.paidOnChain,
+    leafHashes: p.leafHashes,
+    state: p.state,
+  }
+}
+
+/** Full history is paged separately from the live tab snapshot. */
+export const readerKeyPage = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const owned = await myTabAccount(ctx)
+    if (!owned) tabError('TAB_NO_ACCOUNT', 'Open a tab first.')
+    const batch = await ctx.db
+      .query('tabSessionKeys')
+      .withIndex('by_account_key', (q) =>
+        q.eq('tabAccountId', owned.account._id)
+      )
+      .order('desc')
+      .paginate(boundedPage(paginationOpts))
+    return { ...batch, page: batch.page.map(keyView) }
+  },
+})
+
+export const readerPairPage = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const owned = await myTabAccount(ctx)
+    if (!owned) tabError('TAB_NO_ACCOUNT', 'Open a tab first.')
+    const batch = await ctx.db
+      .query('tabVouchers')
+      .withIndex('by_pair', (q) => q.eq('tabAccountId', owned.account._id))
+      .order('desc')
+      .paginate(boundedPage(paginationOpts))
+    return { ...batch, page: batch.page.map(pairView) }
+  },
+})
+
 /** The reader's tab, keys and pairs, or null. */
 export const getMyTab = query({
   args: {},
   handler: async (ctx) => {
-    const me = await verifiedAddressOf(ctx)
-    if (!me || !me.chain.tabContractId) return null
-    const userId = await getAuthUserId(ctx)
-    const account = await tabAccountForReader(ctx, {
-      readerAddress: me.address,
-      tabContractId: me.chain.tabContractId,
-      chainEpoch: me.chain.chainEpoch,
-    })
-    if (!account || account.userId !== userId) return null
+    const owned = await myTabAccount(ctx)
+    if (!owned) return null
+    const { me, account } = owned
     const ledger = await indexedLedger(ctx, me.chain)
     const keys = await listedKeys(ctx, account._id, ledger)
     const pairs = await listedPairs(ctx, account._id, keys, ledger)
@@ -518,41 +599,55 @@ export const getMyTab = query({
         chainEpoch: me.chain.chainEpoch,
         account,
       }),
-      keys: keys.map((k) => ({
-        keyId: k.keyId,
-        publicKey: k.publicKey ?? null,
-        validUntilLedger: k.validUntilLedger,
-        spendLimit: k.spendLimit,
-        spentOnChain: k.spentOnChain,
-        acceptedTotal: k.acceptedTotal,
-        revoked: k.revoked,
-        extractable: k.extractable,
-      })),
-      pairs: pairs.map((p) => ({
-        keyId: p.keyId,
-        writer: p.writerAddress,
-        seq: p.seq,
-        cumulative: p.cumulative,
-        paidOnChain: p.paidOnChain,
-        leafHashes: p.leafHashes,
-        state: p.state,
-      })),
+      keys: keys.map(keyView),
+      pairs: pairs.map(pairView),
     }
   },
 })
+
+function writerPairView(row: Doc<'tabVouchers'>) {
+  return {
+    reader: row.readerAddress,
+    keyId: row.keyId,
+    cumulative: row.cumulative,
+    paidOnChain: row.paidOnChain,
+    tokenContractId: row.tokenContractId,
+    earnedNet: row.earnedNet,
+    pendingNet: row.pendingNet,
+    state: row.state,
+    lastSkipReason: row.lastSkipReason ?? null,
+  }
+}
+
+export const writerPairPage = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const owned = await writerPairs(ctx)
+    if (!owned)
+      tabError('TAB_WRITER_REQUIRED', 'Verify your earnings address first.')
+    const batch = await owned.rows.paginate(boundedPage(paginationOpts))
+    return { ...batch, page: batch.page.map(writerPairView) }
+  },
+})
+
+// Single-response clients must never receive a partial sum or voucher file.
+// A full row can hold 256 leaf hashes. Keep well below the query byte limit.
+async function singleWriterSnapshot(ctx: QueryCtx) {
+  const owned = await writerPairs(ctx)
+  if (!owned) return null
+  const vouchers = await owned.rows.take(501)
+  if (vouchers.length > 500)
+    tabError('TAB_PAGE_REQUIRED', 'Read the complete history in pages.')
+  return { me: owned.me, vouchers }
+}
 
 /** The writer's tab earnings: pending and earned net, per pair and summed. */
 export const getWriterPending = query({
   args: {},
   handler: async (ctx) => {
-    const me = await verifiedAddressOf(ctx)
-    if (!me) return null
-    const vouchers = (
-      await ctx.db
-        .query('tabVouchers')
-        .withIndex('by_writer', (q) => q.eq('writerAddress', me.address))
-        .take(1000)
-    ).filter((row) => row.chainEpoch === me.chain.chainEpoch)
+    const snapshot = await singleWriterSnapshot(ctx)
+    if (!snapshot) return null
+    const { me, vouchers } = snapshot
     const totals: Record<string, { earned: string; pending: string }> = {}
     for (const row of vouchers) {
       const t = totals[row.tokenContractId] ?? { earned: '0', pending: '0' }
@@ -564,16 +659,7 @@ export const getWriterPending = query({
     return {
       writerAddress: me.address,
       totals,
-      pairs: vouchers.map((row) => ({
-        reader: row.readerAddress,
-        keyId: row.keyId,
-        cumulative: row.cumulative,
-        paidOnChain: row.paidOnChain,
-        earnedNet: row.earnedNet,
-        pendingNet: row.pendingNet,
-        state: row.state,
-        lastSkipReason: row.lastSkipReason ?? null,
-      })),
+      pairs: vouchers.map(writerPairView),
     }
   },
 })
@@ -585,18 +671,11 @@ export const getWriterPending = query({
 export const getLatestVouchersForWriter = query({
   args: {},
   handler: async (ctx) => {
-    const me = await verifiedAddressOf(ctx)
-    if (!me) return null
-    const rows = (
-      await ctx.db
-        .query('tabVouchers')
-        .withIndex('by_writer', (q) => q.eq('writerAddress', me.address))
-        .take(1000)
-    ).filter(
-      (row) =>
-        row.chainEpoch === me.chain.chainEpoch &&
-        row.state === 'ACTIVE' &&
-        pairOutstanding(row) > BigInt(0)
+    const snapshot = await singleWriterSnapshot(ctx)
+    if (!snapshot) return null
+    const { me } = snapshot
+    const rows = snapshot.vouchers.filter(
+      (row) => row.state === 'ACTIVE' && pairOutstanding(row) > BigInt(0)
     )
     const vouchers = []
     for (const row of rows) {
