@@ -9,7 +9,7 @@ import { ThankedYou } from '@/components/payments/ThankedYou'
 import type { Thanks } from '@/lib/payments/thanks'
 import { tipCounts } from '@/lib/payments/tipCounts'
 import { KEPT_TITLE, rowWords, whenShort } from './copy'
-import { rowAmount, rowSpoken } from './rowAmount'
+import { rowAmount, rowSpoken, shareReadsZero } from './rowAmount'
 import { RECEIPT_SHEET } from './sheetIds'
 import { ThankAction } from './ThankAction'
 import type { ActivityItem } from '@/lib/pocket/types'
@@ -49,7 +49,13 @@ export function PocketActivityRow({
   // A tip waiting for the reader's balance states no amount and no time,
   // as the earlier tab pages did; its receipt has both.
   const waiting = words.waitingForBalance === true
-  const said = waiting ? 'waiting for balance' : rowSpoken(amount, sign)
+  // A share that reads $0.00 draws no amount; the row says its status.
+  const zero = shareReadsZero(item)
+  const said = waiting
+    ? 'waiting for balance'
+    : zero
+      ? words.short
+      : rowSpoken(amount, sign)
   const label = [name, said, 'open receipt'].filter(Boolean).join(', ')
   return (
     <ActivityRow
@@ -65,7 +71,7 @@ export function PocketActivityRow({
       name={name}
       label={label}
       about={item.kept ? undefined : (item.passage ?? item.article.title)}
-      amount={waiting ? undefined : amount}
+      amount={waiting || zero ? undefined : amount}
       direction={reader ? 'out' : 'in'}
       status={words.status}
       statusText={words.short}

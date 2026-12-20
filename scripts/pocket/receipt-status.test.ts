@@ -1,13 +1,18 @@
 // @vitest-environment happy-dom
-// Balance's receipt (components/pocket/sheets/Receipt.tsx): its Status says
-// what the tip's row says. "Arrived" is only for a tip that reached the
-// writer, never for a part whose writer share reads $0.00.
+// A writer's tip row and its receipt, rendered together with the money
+// layer's own formatters: the receipt's Status says what the row says, and
+// a part paid whose writer share reads $0.00 draws no figure and speaks no
+// amount. "Arrived" is only for a tip that reached the writer.
 import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import Receipt from '@/components/pocket/sheets/Receipt'
+import { PocketActivityRow } from '@/components/pocket/PocketActivityRow'
 import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
 import { activityItemOf, type ActivityEntry } from '@/lib/payments/views'
+import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
+import { roundCents, tabShareCents } from '@/convex/lib/authorEarnings'
+import { unpaidCents } from '@/convex/lib/chain/balanceFigures'
 
 vi.mock('convex/react', () => ({}))
 vi.mock('@/components/pocket/pocket.css', () => ({}))
@@ -15,10 +20,21 @@ vi.mock('@/components/payments/supporter.css', () => ({}))
 vi.mock('@/lib/pocket/liveSource', () => ({ liveSource: {} }))
 
 const NOW = 1_800_000_000_000
+const GROSS = BigInt(10_000_000)
 
-/** A writer's $1.00 tip, 10,000,000 base units, as the account reads it. */
-function entry(over: Partial<ActivityEntry>): ActivityEntry {
-  return {
+const source = {
+  ...unwiredSource,
+  format: {
+    money: (cents: number) => formatMoney(cents),
+    token: (base: string) => formatTokenAmount(base),
+  },
+}
+
+/** A writer's $1.00 tip of 10,000,000 base units, `units` of them paid. */
+function entry(units: bigint, reason: 'expired' | 'shortfall' | null) {
+  const paidCents = roundCents(100 - unpaidCents(100, GROSS, units))
+  const paidNetCents = tabShareCents(100, units, GROSS)
+  const value: ActivityEntry = {
     id: 'receipt-1',
     requestId: 'r1',
     role: 'writer',
@@ -32,81 +48,94 @@ function entry(over: Partial<ActivityEntry>): ActivityEntry {
     passage: null,
     amountCents: 100,
     netCents: 97.5,
-    paidCents: 0,
-    paidNetCents: 0,
+    paidCents,
+    paidNetCents,
     feeCents: 2.5,
-    unpaidCents: 100,
-    unpaidNetCents: 97.5,
-    state: 'not-paid',
-    notPaidReason: 'expired',
+    unpaidCents: 100 - paidCents,
+    unpaidNetCents: 97.5 - paidNetCents,
+    state: reason ? 'not-paid' : 'on-chain',
+    notPaidReason: reason,
     at: NOW - 1_000,
     txHash: null,
     baseUnits: { token: 'XLM', gross: '10000000', net: '9750000' },
-    ...over,
   }
+  return value
 }
 
-function receipt(over: Partial<ActivityEntry>) {
+function shown(units: bigint, reason: 'expired' | 'shortfall' | null) {
+  const item = activityItemOf(entry(units, reason), NOW)
   const host = document.createElement('div')
   host.innerHTML = renderToStaticMarkup(
     h(
       PocketSourceContext.Provider,
-      { value: unwiredSource },
-      h(Receipt, {
-        props: { item: activityItemOf(entry(over), NOW) },
-        close: () => {},
-      })
+      { value: source },
+      h(
+        'div',
+        { 'data-part': 'row' },
+        h(PocketActivityRow, { item, now: NOW })
+      ),
+      h(Receipt, { props: { item }, close: () => {} })
     )
   )
+  const row = host.querySelector('[data-part="row"]')!
+  const receipt = host.querySelector('.qt-pocket__receipt')!
   const fact = (label: string) =>
-    [...host.querySelectorAll('dt')].find((dt) => dt.textContent === label)
+    [...receipt.querySelectorAll('dt')].find((dt) => dt.textContent === label)
       ?.nextElementSibling?.textContent ?? null
-  return { fact, text: host.textContent ?? '' }
+  return {
+    fact,
+    rowFigure: row.querySelector('.qt-money__digits')?.textContent ?? null,
+    rowStatus: row.querySelector('.qt-activity__status')?.textContent ?? null,
+    rowLabel:
+      row.querySelector('.qt-activity__link')?.getAttribute('aria-label') ?? '',
+    receiptFigure:
+      receipt.querySelector('.qt-money__digits')?.textContent ?? null,
+    receiptText: receipt.textContent ?? '',
+  }
 }
 
-describe('the receipt’s Status', () => {
-  it('a part paid whose writer share reads $0.00: Paid in part, with no $0 said as arrived', () => {
-    // Six base units of ten million paid, then expired.
-    const shown = receipt({
-      paidCents: 0.0001,
-      paidNetCents: 0,
-      unpaidCents: 99.9999,
-      unpaidNetCents: 97.5,
+describe('a writer’s tip, its row and its receipt', () => {
+  for (const reason of ['expired', 'shortfall'] as const) {
+    it(`six units of ten million paid, ${reason}: no $0.00 drawn or spoken, the tip as sent kept`, () => {
+      const said =
+        reason === 'shortfall'
+          ? 'Paid in part, the rest is waiting'
+          : 'Paid in part'
+      const tip = shown(BigInt(6), reason)
+      expect(tip.fact('Status')).toBe(said)
+      expect(tip.rowStatus).toBe(said)
+      expect(tip.rowFigure).toBeNull()
+      expect(tip.rowLabel).toBe(`A reader, ${said}, open receipt`)
+      expect(tip.receiptFigure).toBeNull()
+      expect(tip.fact('Arrived so far')).toBeNull()
+      expect(tip.fact('Tip as sent')).toBe('$1.00')
+      expect(tip.receiptText).not.toMatch(/\$0\.00|plus \$?0\b|0 cents/)
+      expect(tip.receiptText).not.toMatch(/Arrived(?! so far)/)
     })
-    expect(shown.fact('Status')).toBe('Paid in part')
-    expect(shown.fact('Arrived so far')).toBeNull()
-    expect(shown.text).not.toMatch(/Arrived(?! so far)/)
-    expect(shown.text).not.toMatch(/\$0\.00 arrived|plus \$0/)
+  }
+
+  it('nothing paid: Did not complete, the share drawn muted as before', () => {
+    const tip = shown(BigInt(0), 'expired')
+    expect(tip.fact('Status')).toBe('Did not complete')
+    expect(tip.rowStatus).toBe('Did not complete')
+    expect(tip.receiptFigure).not.toBeNull()
   })
 
-  it('says what each row says, and Arrived only once it reached the writer', () => {
-    expect(receipt({}).fact('Status')).toBe('Did not complete')
-    expect(
-      receipt({
-        paidCents: 0.0001,
-        paidNetCents: 0,
-        unpaidCents: 99.9999,
-        unpaidNetCents: 97.5,
-        notPaidReason: 'shortfall',
-      }).fact('Status')
-    ).toBe('Paid in part, the rest is waiting')
-    const half = receipt({
-      paidCents: 50,
-      paidNetCents: 48.75,
-      unpaidCents: 50,
-      unpaidNetCents: 48.75,
-    })
-    expect(half.fact('Status')).toBe('Paid in part')
-    expect(half.fact('Arrived so far')).toMatch(/arrived;.*did not complete/)
-    expect(
-      receipt({
-        state: 'on-chain',
-        notPaidReason: null,
-        paidCents: 100,
-        paidNetCents: 97.5,
-        unpaidCents: 0,
-        unpaidNetCents: 0,
-      }).fact('Status')
-    ).toBe('Arrived')
+  it('half paid, expired: Paid in part, with the part that arrived drawn and spoken', () => {
+    const tip = shown(BigInt(5_000_000), 'expired')
+    expect(tip.fact('Status')).toBe('Paid in part')
+    expect(tip.rowFigure).toMatch(/^\+\$0\.48/)
+    expect(tip.rowLabel).toMatch(/^A reader, plus .*cents, open receipt$/)
+    expect(tip.receiptFigure).toMatch(/^\$0\.48/)
+    expect(tip.fact('Arrived so far')).toMatch(/arrived;.*did not complete/)
+    expect(tip.fact('Tip as sent')).toBe('$1.00')
+  })
+
+  it('paid in full: Arrived, with the share', () => {
+    const tip = shown(GROSS, null)
+    expect(tip.fact('Status')).toBe('Arrived')
+    expect(tip.rowFigure).toBe('+$0.975')
+    expect(tip.receiptFigure).toBe('$0.975')
+    expect(tip.fact('Tip as sent')).toBeNull()
   })
 })
