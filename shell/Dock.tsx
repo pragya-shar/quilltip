@@ -22,6 +22,8 @@ export function Dock({
   className?: string
   /** For the bar's own styles (the tip bar: a newcomer's layout). */
   'data-cold'?: string
+  /** A newcomer's bar is open (a line is chosen, or the reader asked). */
+  'data-open'?: string
 }) {
   useOnlyOne('Dock')
   const ref = useRef<HTMLDivElement>(null)

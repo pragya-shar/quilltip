@@ -757,6 +757,57 @@
     }
   }
 
+  /* A newcomer's bar at rest: one quiet row, until the reader chooses a
+   * line or asks for the article's tip (TipBar sets data-open). The first
+   * tip's button, its amount and what it agrees to are not on the page
+   * before then, so the page opens on the article. With no script the
+   * whole bar stays: its button is the link to sign in. */
+  .qt-read__rest {
+    display: none;
+  }
+  @media (scripting: enabled) {
+    .qt-read__dock:is(
+        [data-cold='on'],
+        :root:not([data-session='held']) [data-cold='auto']
+      ):not([data-open])
+      > :not(.qt-read__rest, .qt-read__said) {
+      display: none;
+    }
+    .qt-read__dock:is(
+        [data-cold='on'],
+        :root:not([data-session='held']) [data-cold='auto']
+      ):not([data-open])
+      > .qt-read__rest {
+      display: flex;
+    }
+    .qt-read__dock:is(
+        [data-cold='on'],
+        :root:not([data-session='held']) [data-cold='auto']
+      ):not([data-open]) {
+      padding-block: 6px calc(6px + var(--qt-safe-bottom));
+    }
+  }
+  .qt-read__rest {
+    grid-column: 1 / -1;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--qt-space-3);
+    min-height: var(--qt-hit);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui);
+  }
+  .qt-read__rest-hint {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    color: var(--qt-ink-2);
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+  .qt-read__rest > .qt-read__chip {
+    flex: none;
+  }
+
   /* A short, wide screen (a phone on its side): the dock's lines on the
    * left and the control on the right, so it keeps to about a third of the
    * height. The testnet line and the control stay in view. From 40rem wide,

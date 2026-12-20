@@ -358,6 +358,7 @@ export function ReaderIsland({
           holdBand={holdBand}
           note={note}
           fine={fine}
+          startOpen={!!landing}
           lineAction={
             lines && barLine ? (
               <ShareLinePart.Part article={article} line={barLine} />

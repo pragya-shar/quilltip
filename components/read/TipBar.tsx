@@ -132,6 +132,9 @@ type TipBarProps = {
    * whose bar takes a newcomer's first tip: that reader's bar is then one
    * button, this sentence under it, and two quiet ways in. */
   fine?: ReactNode
+  /** The page opens on a line of its own (a shared line): a newcomer's bar
+   * is open from the first paint, not at rest. */
+  startOpen?: boolean
   /** Beside Keep for a chosen line (the article: Share). */
   lineAction?: ReactNode
   /**
@@ -192,6 +195,9 @@ const COVERED_MS = 400
 /** How long the bar says the price pause a press met, and takes no press:
  * both end together. A pause that lasts is then the layer's own. */
 export const PAUSE_MET_MS = 10_000
+
+/** How far a reader scrolls on before a bar they opened rests again. */
+export const REST_AFTER_PX = 96
 
 /** How long an accepted tip waits for the receipt to say it first. */
 const SAY_AFTER_MS = 600
@@ -300,6 +306,7 @@ export function TipBar({
   away = false,
   newcomerKit,
   closed = false,
+  startOpen = false,
 }: TipBarProps) {
   // A press before the controller is ready is recorded and shown as taken,
   // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
@@ -979,6 +986,56 @@ export function TipBar({
   const notMade = unmade && unmade.line === passage ? unmade.words : null
   // A press waiting for its passkey's challenge: said there, with its way out.
   const firstRow = notMade ?? newcomer?.waiting
+  // A newcomer's bar rests as one quiet row until the reader reaches for
+  // it: a chosen line, or the row's own button. The first tip's button,
+  // its amount and what it agrees to come only then, so the page opens on
+  // the article. `landing`: the page opened on a line (a shared line), and
+  // the bar stays open until that line has been here and gone.
+  const [opened, setOpened] = useState<false | 'landing' | 'press'>(
+    startOpen ? 'landing' : false
+  )
+  const restRow = useRef<HTMLDivElement>(null)
+  const hadLine = useRef(false)
+  useEffect(() => {
+    if (passage) hadLine.current = true
+    else if (hadLine.current) {
+      hadLine.current = false
+      setOpened(false)
+    }
+  }, [passage])
+  const resting =
+    !!cold &&
+    !passage &&
+    !opened &&
+    !locks &&
+    !receipt &&
+    !firstRow &&
+    state.phase === 'idle'
+  // Opened by its button with no line: it rests again once the reader
+  // reads on, unless a press is under way or focus is in the bar.
+  const restable =
+    !!cold && opened === 'press' && !passage && !locks && !receipt && !firstRow
+  useEffect(() => {
+    if (!restable) return
+    const from = window.scrollY
+    const onScroll = () => {
+      if (window.scrollY - from < REST_AFTER_PX) return
+      if (restRow.current?.parentElement?.contains(document.activeElement))
+        return
+      setOpened(false)
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [restable])
+  const openBar = () => {
+    setOpened('press')
+    // Focus goes to the tip button the row made way for.
+    requestAnimationFrame(() =>
+      restRow.current?.parentElement
+        ?.querySelector<HTMLElement>('.qt-read__control .qt-tip__button')
+        ?.focus({ preventScroll: true })
+    )
+  }
   const label =
     passage && cold !== 'on'
       ? 'Tip this line'
@@ -1566,7 +1623,23 @@ export function TipBar({
   return (
     // The shell's dock: it reports its height, so toasts sit above the
     // bar and never cover a control the reader needs next.
-    <Dock className="qt-read__dock" data-cold={cold}>
+    <Dock
+      className="qt-read__dock"
+      data-cold={cold}
+      data-open={cold && !resting ? '' : undefined}
+    >
+      {cold ? (
+        // The bar at rest (read.css shows it only then): how a line is
+        // tipped, and the way to the article's own tip.
+        <div ref={restRow} className="qt-read__rest">
+          <p className="qt-read__rest-hint">
+            Tap a sentence to tip <bdi>{article.writer.firstName}</bdi>.
+          </p>
+          <button type="button" className="qt-read__chip" onClick={openBar}>
+            Tip the article
+          </button>
+        </div>
+      ) : null}
       {arrivalArmed ? (
         <LiveArrivalSlot
           article={article}
