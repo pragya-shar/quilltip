@@ -225,8 +225,7 @@ function item(
   const paidCents = status === 'on-chain' ? cents : 0
   const base: ActivityItem = {
     id: `${role}-${n}`,
-    // Tips sent and tips received are different tips.
-    requestId: role === 'reader' ? `sent-${n}` : `received-${n}`,
+    requestId: role === 'reader' ? `sent-${n}` : null,
     role,
     counterparty:
       role === 'reader'
@@ -256,7 +255,7 @@ function item(
     reason: null,
     at: now - n * MIN,
     lagging: false,
-    txHash: status === 'on-chain' ? 'ab'.repeat(32) : null,
+    txHash: role === 'reader' && status === 'on-chain' ? 'ab'.repeat(32) : null,
     exact:
       status === 'sending'
         ? null

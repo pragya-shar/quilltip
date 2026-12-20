@@ -109,7 +109,11 @@ let fresh = await run.newReceipts(before, 1)
 run.assert(fresh.length === 1, `tip 1: ${fresh.length} new receipt (want 1)`)
 const tip1 = fresh[0]!
 run.facts.tip1 = tip1
-await run.expectRows(writer.page, tip1.requestId!, 'writer earnings, tip 1')
+await run.expectRows(
+  writer.page,
+  { receiptId: tip1._id },
+  'writer earnings, tip 1'
+)
 run.facts.writerAfterTip1 = await run.figures(writer.page, earningIds)
 run.note(`writer after tip 1: ${JSON.stringify(run.facts.writerAfterTip1)}`)
 await run.shot(writer.page, '11-writer-earnings-pending')
@@ -143,7 +147,11 @@ run.assert(
 )
 const tip2 = fresh[0]!
 run.facts.tip2 = tip2
-await run.expectRows(writer.page, tip2.requestId!, 'writer earnings, tip 2')
+await run.expectRows(
+  writer.page,
+  { receiptId: tip2._id },
+  'writer earnings, tip 2'
+)
 
 // Tip 3: reload while the tip is sending.
 await page.waitForTimeout(2_000)
@@ -164,14 +172,18 @@ run.assert(
 )
 const tip3 = fresh[0]!
 run.facts.tip3 = tip3
-await run.expectRows(writer.page, tip3.requestId!, 'writer earnings, tip 3')
+await run.expectRows(
+  writer.page,
+  { receiptId: tip3._id },
+  'writer earnings, tip 3'
+)
 
 const tips = [tip1, tip2, tip3]
 await page.goto('/dashboard/balance')
 await page.getByTestId('balance-available').waitFor({ timeout: 30_000 })
 await page.waitForTimeout(3_000)
 for (const t of tips)
-  await run.expectRows(page, t.requestId!, 'reader activity')
+  await run.expectRows(page, { requestId: t.requestId! }, 'reader activity')
 run.facts.readerAfterTips = await run.figures(page, ['balance-available'])
 await run.shot(page, '07-balance-activity')
 
@@ -194,7 +206,7 @@ await reopened.page.waitForTimeout(3_000)
 for (const t of tips)
   await run.expectRows(
     reopened.page,
-    t.requestId!,
+    { requestId: t.requestId! },
     'reader activity after reopen'
   )
 await run.shot(reopened.page, '08-reopen-balance')
@@ -223,11 +235,13 @@ run.assert(
 )
 await writer.page.waitForTimeout(4_000)
 for (const t of tips) {
-  await run.expectRows(writer.page, t.requestId!, 'writer after settlement')
-  const status = await writer.page
-    .locator(`[data-request-id="${t.requestId}"]`)
-    .getAttribute('data-status')
-  run.assert(status === 'on-chain', `writer row ${t.requestId} reads ${status}`)
+  const row = await run.expectRows(
+    writer.page,
+    { receiptId: t._id },
+    'writer after settlement'
+  )
+  const status = await row.getAttribute('data-status')
+  run.assert(status === 'on-chain', `writer row ${t._id} reads ${status}`)
 }
 run.facts.writerAfterSettlement = await run.figures(writer.page, earningIds)
 run.note(
@@ -240,10 +254,12 @@ await reopened.page
   .waitFor({ timeout: 30_000 })
 await reopened.page.waitForTimeout(3_000)
 for (const t of tips) {
-  await run.expectRows(reopened.page, t.requestId!, 'reader after settlement')
-  const status = await reopened.page
-    .locator(`[data-request-id="${t.requestId}"]`)
-    .getAttribute('data-status')
+  const row = await run.expectRows(
+    reopened.page,
+    { requestId: t.requestId! },
+    'reader after settlement'
+  )
+  const status = await row.getAttribute('data-status')
   run.assert(status === 'on-chain', `reader row ${t.requestId} reads ${status}`)
 }
 run.facts.readerAfterSettlement = await run.figures(reopened.page, [
