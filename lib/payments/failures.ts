@@ -318,9 +318,18 @@ const TAB_REFUSALS: Record<string, TabRefusal> = {
   TAB_SELF_TIP: { kind: 'refused', copy: TAB_REFUSAL_COPY.selfTip },
   TAB_PRICE_UNAVAILABLE: { kind: 'refused', copy: TAB_REFUSAL_COPY.noPrice },
   TAB_RECONCILE_PENDING: { kind: 'refused', copy: TAB_REFUSAL_COPY.checking },
-  // The reader's held first tip is still being accepted.
-  TAB_FIRST_TIP_HELD: { kind: 'refused', copy: TAB_REFUSAL_COPY.checking },
-  TAB_TIP_PENDING: { kind: 'refused', copy: TAB_REFUSAL_COPY.checking },
+  // Only the second attempt was refused. The original can still land.
+  TAB_FIRST_TIP_HELD: { kind: 'refused', copy: TAB_REFUSAL_COPY.earlierTip },
+  TAB_TIP_PENDING: { kind: 'refused', copy: TAB_REFUSAL_COPY.earlierTip },
+  TAB_WRITER_REQUIRED: {
+    kind: 'refused',
+    copy: TAB_REFUSAL_COPY.writerRequired,
+  },
+  TAB_VOUCHER_INCOMPLETE: {
+    kind: 'refused',
+    copy: TAB_REFUSAL_COPY.voucherIncomplete,
+  },
+  TAB_PAGE_REQUIRED: { kind: 'refused', copy: TAB_REFUSAL_COPY.pageRequired },
   TAB_PREPARE_EXPIRED: { kind: 'refused', copy: TAB_REFUSAL_COPY.timedOut },
   TAB_PREPARE_NOT_FOUND: { kind: 'refused', copy: TAB_REFUSAL_COPY.timedOut },
   TAB_STALE_PREPARE: { kind: 'refused', copy: TAB_REFUSAL_COPY.timedOut },
