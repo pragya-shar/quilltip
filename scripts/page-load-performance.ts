@@ -14,7 +14,19 @@ import { fileURLToPath } from 'url'
 // (optionally) the signed-in dashboard, on desktop and throttled mobile.
 // Every run uses a fresh browser context, so each load starts with a cold cache.
 
-const TARGET_MS = 2_000
+// Two targets, judged separately on the medians of the runs:
+// - LCP: the main content is painted. 2 s, stricter than the 2.5 s that web.dev
+//   calls a good LCP. The CI budget check gates the same 2 s phone LCP on the
+//   public routes it builds, Today and the article page among them
+//   (`lcpMobileMs` in scripts/perf/routes); /you, /write and /pocket allow 2.5 s.
+// - Full load: the page has finished loading: the later of the load event and,
+//   where measured, content ready. 4 s: a judgement, set at twice the LCP
+//   target. The load event also waits for fonts and images below the first
+//   screen, so a reader can read the page well before it.
+// The verdicts are reported only: a page over a target does not change the
+// exit code (docs/performance/page-load.md, "Page-load targets").
+export const LCP_TARGET_MS = 2_000
+export const FULL_LOAD_TARGET_MS = 4_000
 const DEFAULT_BASE_URL =
   process.env.BASE_URL ??
   process.env.PLAYWRIGHT_BASE_URL ??
@@ -146,30 +158,80 @@ function medianOf(
   return values.length ? median(values) : null
 }
 
-// A page meets the goal when its load event, largest contentful paint and
-// (where measured) content-ready time all finish within 2 s, as medians of
-// the runs. The load event alone misses content rendered after hydration.
+const formatMs = (value: number | null) => (value === null ? 'n/a' : `${value}`)
+
+export type TargetVerdict = {
+  /** The median that was judged, or null when no run measured it. */
+  ms: number | null
+  /** Which timing set `ms`: `LCP`, `load event` or `content ready`. */
+  measure: string
+  targetMs: number
+  within: boolean
+}
+
+export const verdictWord = (verdict: TargetVerdict) =>
+  verdict.within ? 'within' : 'over'
+
+// Each page gets two verdicts. LCP is within when the median LCP is at or
+// under LCP_TARGET_MS. Full load is within when the later of the median load
+// event and the median content-ready time (where measured) is at or under
+// FULL_LOAD_TARGET_MS; the load event alone misses content rendered after
+// hydration. A missing value, or an HTTP error on navigation, is over.
 export function summarizeMeasurement(measurement: PageLoadMeasurement) {
-  const timings: [string, number | null][] = [
-    ['load event', medianOf(measurement.runs, (run) => run.loadEventMs)],
-    ['LCP', medianOf(measurement.runs, (run) => run.largestContentfulPaintMs)],
-    ['content ready', medianOf(measurement.runs, (run) => run.contentReadyMs)],
-  ]
-  const [slowestName, slowest] = timings.reduce((a, b) =>
-    (b[1] ?? 0) > (a[1] ?? 0) ? b : a
-  )
-  const slowestMs = slowest ?? 0
-  const problems: string[] = []
-  if (slowestMs > TARGET_MS) {
-    problems.push(
-      `median ${slowestName} ${slowestMs} ms is above ${TARGET_MS} ms`
-    )
-  }
   const statuses = measurement.runs
     .map((run) => run.status)
     .filter((status): status is number => status !== null && status >= 400)
-  if (statuses.length) problems.push(`HTTP ${statuses[0]} on navigation`)
-  return { targetMet: problems.length === 0, slowestMs, problems }
+  const httpError = statuses.length ? `HTTP ${statuses[0]} on navigation` : null
+
+  const lcpMs = medianOf(
+    measurement.runs,
+    (run) => run.largestContentfulPaintMs
+  )
+  const lcp: TargetVerdict = {
+    ms: lcpMs,
+    measure: 'LCP',
+    targetMs: LCP_TARGET_MS,
+    within: !httpError && lcpMs !== null && lcpMs <= LCP_TARGET_MS,
+  }
+
+  const loadEventMs = medianOf(measurement.runs, (run) => run.loadEventMs)
+  const contentReadyMs = medianOf(measurement.runs, (run) => run.contentReadyMs)
+  const fullLoadByContent =
+    contentReadyMs !== null && contentReadyMs > (loadEventMs ?? -1)
+  const fullLoadMs = fullLoadByContent ? contentReadyMs : loadEventMs
+  const fullLoad: TargetVerdict = {
+    ms: fullLoadMs,
+    measure: fullLoadByContent ? 'content ready' : 'load event',
+    targetMs: FULL_LOAD_TARGET_MS,
+    within:
+      !httpError && fullLoadMs !== null && fullLoadMs <= FULL_LOAD_TARGET_MS,
+  }
+
+  const problems: string[] = []
+  for (const [name, verdict] of [
+    ['LCP', lcp],
+    ['Full load', fullLoad],
+  ] as const) {
+    if (verdict.within || httpError) continue
+    problems.push(
+      verdict.ms === null
+        ? `${name}: not measured`
+        : `${name}: median ${verdict.measure} ${verdict.ms} ms is above ${verdict.targetMs} ms`
+    )
+  }
+  if (httpError) problems.push(httpError)
+  return { lcp, fullLoad, problems }
+}
+
+/** One console line per page and device, e.g. for the operator's terminal. */
+export function formatResultLine(
+  profile: string,
+  pagePath: string,
+  summary: ReturnType<typeof summarizeMeasurement>
+): string {
+  const part = (name: string, verdict: TargetVerdict) =>
+    `${name}: ${formatMs(verdict.ms)} ms ${verdictWord(verdict)}`
+  return `${profile} ${pagePath}: ${part('LCP', summary.lcp)}, ${part('Full load', summary.fullLoad)}`
 }
 
 function unique(values: string[]): string[] {
@@ -217,8 +279,6 @@ export function pickProfilePathFromArticlePath(
   return username ? `/${username}` : null
 }
 
-const formatMs = (value: number | null) => (value === null ? 'n/a' : `${value}`)
-
 function formatIssueList(items: string[]): string {
   if (items.length === 0) return '  - None'
   return items.map((item) => `  - ${item}`).join('\n')
@@ -242,7 +302,9 @@ export function buildPerformanceReportMarkdown(report: {
     `- **Base URL:** ${report.baseUrl}`,
     `- **Tool:** ${report.tool}`,
     `- **Runs:** ${report.runs} cold loads per page and device; tables show the median`,
-    `- **Goal:** median load event, largest contentful paint (LCP) and, where measured, content ready all at or under ${TARGET_MS} ms`,
+    `- **LCP target:** median largest contentful paint (LCP) at or under ${LCP_TARGET_MS} ms`,
+    `- **Full load target:** the later of the median load event and, where measured, the median content ready at or under ${FULL_LOAD_TARGET_MS} ms`,
+    '- **Exit code:** the verdicts are reported only; a page over a target does not fail the run',
     '- **Content ready:** time until the page can be used: Today’s opening is shown, or the dashboard stats have loaded',
     '',
     '## Devices and networks',
@@ -257,16 +319,16 @@ export function buildPerformanceReportMarkdown(report: {
     lines.push(
       `## ${profile.id === 'desktop' ? 'Desktop' : 'Throttled mobile'}`,
       '',
-      '| Page | Path | Load event (ms) | FCP (ms) | LCP (ms) | Content ready (ms) | DOM content loaded (ms) | Network idle (ms) | Goal |',
-      '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |'
+      '| Page | Path | Load event (ms) | FCP (ms) | LCP (ms) | Content ready (ms) | DOM content loaded (ms) | Network idle (ms) | LCP | Full load |',
+      '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |'
     )
     for (const measurement of report.measurements.filter(
       (m) => m.profile === profile.id
     )) {
-      const { targetMet } = summarizeMeasurement(measurement)
+      const { lcp, fullLoad } = summarizeMeasurement(measurement)
       const runs = measurement.runs
       lines.push(
-        `| ${measurement.name} | \`${measurement.path}\` | ${formatMs(medianOf(runs, (r) => r.loadEventMs))} | ${formatMs(medianOf(runs, (r) => r.firstContentfulPaintMs))} | ${formatMs(medianOf(runs, (r) => r.largestContentfulPaintMs))} | ${formatMs(medianOf(runs, (r) => r.contentReadyMs))} | ${formatMs(medianOf(runs, (r) => r.domContentLoadedMs))} | ${formatMs(medianOf(runs, (r) => r.readyMs))} | ${targetMet ? 'Pass' : 'Over'} |`
+        `| ${measurement.name} | \`${measurement.path}\` | ${formatMs(medianOf(runs, (r) => r.loadEventMs))} | ${formatMs(medianOf(runs, (r) => r.firstContentfulPaintMs))} | ${formatMs(medianOf(runs, (r) => r.largestContentfulPaintMs))} | ${formatMs(medianOf(runs, (r) => r.contentReadyMs))} | ${formatMs(medianOf(runs, (r) => r.domContentLoadedMs))} | ${formatMs(medianOf(runs, (r) => r.readyMs))} | ${verdictWord(lcp)} | ${verdictWord(fullLoad)} |`
       )
     }
     lines.push('')
@@ -293,19 +355,37 @@ export function buildPerformanceReportMarkdown(report: {
     lines.push('## Notes', '', ...report.notes.map((note) => `- ${note}`), '')
   }
 
-  const over = report.measurements.filter(
-    (measurement) => !summarizeMeasurement(measurement).targetMet
-  )
   lines.push('## Result', '')
-  if (over.length === 0) {
-    lines.push(`Every measured page met the ${TARGET_MS} ms goal in this run.`)
-  } else {
-    lines.push(`These pages missed the ${TARGET_MS} ms goal in this run:`, '')
-    for (const measurement of over) {
+  for (const [name, key, targetMs] of [
+    ['LCP', 'lcp', LCP_TARGET_MS],
+    ['Full load', 'fullLoad', FULL_LOAD_TARGET_MS],
+  ] as const) {
+    const over = report.measurements.filter(
+      (measurement) => !summarizeMeasurement(measurement)[key].within
+    )
+    if (over.length === 0) {
       lines.push(
-        `- ${measurement.name} (\`${measurement.path}\`, ${measurement.profile}): ${summarizeMeasurement(measurement).problems.join('; ')}`
+        `- **${name}:** every measured page is within ${targetMs} ms in this run.`
       )
+    } else {
+      lines.push(
+        `- **${name}:** these pages are over ${targetMs} ms in this run:`
+      )
+      for (const measurement of over) {
+        const verdict = summarizeMeasurement(measurement)[key]
+        lines.push(
+          `  - ${measurement.name} (\`${measurement.path}\`, ${measurement.profile}): median ${verdict.measure} ${formatMs(verdict.ms)} ms`
+        )
+      }
     }
+  }
+  const httpErrors = report.measurements.filter((measurement) =>
+    summarizeMeasurement(measurement).problems.some((p) => p.startsWith('HTTP'))
+  )
+  for (const measurement of httpErrors) {
+    lines.push(
+      `- ${measurement.name} (\`${measurement.path}\`, ${measurement.profile}): ${summarizeMeasurement(measurement).problems.join('; ')}`
+    )
   }
 
   return `${lines.join('\n')}\n`
@@ -626,9 +706,12 @@ async function run(options: CliOptions): Promise<void> {
           failedRequests: unique(failedRequests),
         }
         measurements.push(measurement)
-        const summary = summarizeMeasurement(measurement)
         console.log(
-          `${profile.id} ${target.path}: ${summary.slowestMs} ms ${summary.targetMet ? 'pass' : 'over'}`
+          formatResultLine(
+            profile.id,
+            target.path,
+            summarizeMeasurement(measurement)
+          )
         )
       }
     }
