@@ -341,8 +341,13 @@ describe('reader recovery and writer evidence on another device', () => {
         articleId: s.articleId,
       }))!.outcomes
     const choice = { articleId: s.articleId, amountCents: 10, line: null }
-    expect(pendingForChoice(await article(), choice, null)).toBe('fresh')
-    expect(pendingForChoice(await article(), choice, 'fresh')).toBeNull()
+    expect(pendingForChoice(await article(), choice)).toEqual({
+      requestId: 'fresh',
+      own: false,
+    })
+    expect(
+      pendingForChoice(await article(), choice, (id) => id === 'fresh')
+    ).toEqual({ requestId: 'fresh', own: true })
     expect(await replace('fresh')).toMatchObject({
       prepareId: fresh.prepareId,
       existing: true,
@@ -353,7 +358,7 @@ describe('reader recovery and writer evidence on another device', () => {
       'TAB_PREPARE_EXPIRED'
     )
     await submit(t, s, fresh)
-    expect(pendingForChoice(await article(), choice, null)).toBeNull()
+    expect(pendingForChoice(await article(), choice)).toBeNull()
     expect(await errorCode(replace('late', 10, 'fresh'))).toBe(
       'TAB_TIP_PENDING'
     )
@@ -375,11 +380,10 @@ describe('reader recovery and writer evidence on another device', () => {
         (await reader.query(api.tabs.recentTipOutcomes, {
           articleId: s.articleId,
         }))!.outcomes,
-        { articleId: s.articleId, amountCents: 10, line: null },
-        null
+        { articleId: s.articleId, amountCents: 10, line: null }
       )
     const stopped = { requestId: 'before-sign', prepareId: p.prepareId }
-    expect(await blocker()).toBe('before-sign')
+    expect(await blocker()).toEqual({ requestId: 'before-sign', own: false })
     expect(
       await as(t, s.authorId).mutation(api.tabs.releasePrepare, stopped)
     ).toBe(false)
@@ -395,7 +399,7 @@ describe('reader recovery and writer evidence on another device', () => {
       })
     ).toBe(false)
     await t.run((ctx) => ctx.db.delete(accepted.receiptId))
-    expect(await blocker()).toBe('next')
+    expect(await blocker()).toEqual({ requestId: 'next', own: false })
     expect(await errorCode(prepare(t, s, { requestId: 'before-read' }))).toBe(
       'TAB_TIP_PENDING'
     )
