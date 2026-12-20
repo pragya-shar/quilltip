@@ -334,6 +334,48 @@
   .qt-add:has([data-wallet-help-start] > .qt-add__fine) > .qt-add__foot {
     display: none;
   }
+  /* The balance withdraw sheet: at 200% text on a 320 px screen a row's
+   * figure moves under its label rather than break a word, and the
+   * button's "Withdraw 20 XLM" takes a second row, never an ellipsis; its
+   * narrow side space keeps "Withdraw" whole in a wide font. */
+  .qt-add[data-sheet='balance-withdraw'] .qt-add__fact {
+    flex-wrap: wrap;
+  }
+  /* A long label ("Sent to your wallet") wraps rather than overflow. */
+  .qt-add[data-sheet='balance-withdraw'] .qt-add__fact dt {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+  .qt-add[data-sheet='balance-withdraw'] .qt-add__fact dd {
+    margin-inline-start: auto;
+    overflow-wrap: normal;
+  }
+  .qt-add__whole {
+    white-space: nowrap;
+  }
+  /* Withdrawn flows as one line of text with its mark, so it wraps at
+   * 320 px and 200% text rather than set its words side by side. */
+  .qt-add[data-sheet='balance-withdraw'] .qt-add__done {
+    display: block;
+  }
+  .qt-add[data-sheet='balance-withdraw'] .qt-add__done > svg {
+    display: inline-block;
+    vertical-align: -0.2em;
+    margin-inline-end: var(--qt-space-2);
+  }
+  /* Narrow side padding: "withdrawal" in "End the withdrawal" needs the
+   * whole width of a 320 px sheet at 200% text in a wide font. */
+  .qt-add[data-sheet='balance-withdraw'] .qt-add__actions > .qt-button {
+    padding-inline: var(--qt-space-1);
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .qt-add[data-sheet='balance-withdraw']
+    .qt-add__actions
+    > .qt-button
+    > .qt-button__label {
+    overflow: visible;
+  }
   /* Two wallet rows' place while they are read. */
   .qt-add__rows-wait {
     display: flex;

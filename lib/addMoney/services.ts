@@ -70,6 +70,12 @@ export type Reading = {
   deviceKeyId: number | null
   /** The indexer's latest ledger, for dates; null when unknown. */
   ledger: LedgerClock | null
+  /** Only while `closing`: the ledger at which the withdrawal unlocks, as
+   * the server indexed it; null when the index has none. */
+  withdrawUnlockLedger?: number | null
+  /** While there is a balance: the unspent practice money in `confirmed`,
+   * in stroops. `Tab.withdraw` pays `confirmed` less this; it stays. */
+  gift?: string
   /** A first tip with a passkey (no wallet) can go through now: the one
    * public answer the newcomer sheet reads too. */
   passkeyTipAvailable?: boolean
@@ -118,6 +124,9 @@ export type Operation =
     }
   | { kind: 'quick-tips'; balance: string; priceUsd: number | null }
   | { kind: 'turn-off'; keyId: number }
+  /** The reader's whole balance, less unspent practice money, to their
+   * wallet once the withdrawal has unlocked (`Tab.withdraw`). */
+  | { kind: 'withdraw' }
 
 /**
  * Why a step stopped. `cancelled`: the reader's choice (declined, closed the
@@ -221,6 +230,12 @@ export type AddMoneyServices = {
     maxTime: number,
     signal: AbortSignal
   ): Promise<'SUCCESS' | 'FAILED' | 'TIMEOUT'>
+  /**
+   * What a confirmed `withdraw` paid to the wallet, in stroops, read from
+   * the transaction's own return value (the contract returns the amount
+   * it paid). Null when it cannot be read. Reads only; never throws.
+   */
+  withdrawnAmount?(hash: string): Promise<string | null>
   /** Quilltip stops accepting tips under the key at once, before the
    * wallet confirms it on the network; this browser deletes the key if it
    * holds it. Throws `StepError`. */

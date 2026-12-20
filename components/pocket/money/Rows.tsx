@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 /**
  * Ruled rows, label left and figure right in tabular figures, for what a
  * request will do: From, Network fee, Your balance after.
@@ -5,7 +7,7 @@
 export function Rows({
   rows,
 }: {
-  rows: { label: string; value: string; spoken?: string; show?: boolean }[]
+  rows: { label: string; value: ReactNode; spoken?: string; show?: boolean }[]
 }) {
   return (
     <dl className="qt-add__facts">
