@@ -18,7 +18,7 @@ import {
 import { documentShapeProblem } from '../../../convex/lib/write/document.ts'
 import { sameExtras, shownExtras } from '../../../lib/drafts/publishExtras.ts'
 import { answerDesk, answerIndex, answerRecord } from './collectible.ts'
-import { FIXTURE_CORE, PASSPHRASE, WRITER } from './fake-stellar.ts'
+import { FIXTURE_CORE, MOVED, PASSPHRASE, WRITER } from './fake-stellar.ts'
 
 let counter = 0
 /** An id shaped like the account's (lower-case letters and digits). */
@@ -128,10 +128,20 @@ function settleLater(s, c, sub) {
       return
     }
     sub.status = 'CONFIRMED'
-    c.registration = {
-      status: 'REGISTERED',
-      articleKey: sub.prepared.articleKey,
-    }
+    // A move, proposed and then accepted (the writer's new address).
+    if (sub.prepared.kind === 'author_propose')
+      c.registration.pendingAuthor = sub.prepared.newAuthor
+    else if (sub.prepared.kind === 'author_accept')
+      c.registration = {
+        ...c.registration,
+        authorAddress: sub.prepared.newAuthor,
+        pendingAuthor: null,
+      }
+    else
+      c.registration = {
+        status: 'REGISTERED',
+        articleKey: sub.prepared.articleKey,
+      }
   }, s.confirmAfterMs ?? 1500)
 }
 
@@ -363,7 +373,7 @@ const queries = {
     if (!u) return null
     // As the account answers it: no wallet at all is 'none'.
     return u.verified
-      ? { state: 'verified', address: WRITER.publicKey() }
+      ? { state: 'verified', address: confirmedOf(s).publicKey() }
       : { state: 'none', address: null, verifiedAt: null }
   },
   'handles:checkHandle': (s, user, { handle }) => {
@@ -387,7 +397,7 @@ const queries = {
       return {
         state: 'registered',
         published,
-        payoutOutdated: s.payoutOutdated === true,
+        payoutOutdated: outdated(s, c),
       }
     const last = c?.submissions.at(-1) ?? null
     if (last && ['PREPARED', 'SUBMITTED'].includes(last.status))
@@ -413,11 +423,16 @@ const queries = {
       network: 'testnet',
       published: a.published,
       registration: c?.registration
-        ? { ...c.registration, authorAddress: WRITER.publicKey() }
+        ? {
+            ...c.registration,
+            authorAddress: c.registration.authorAddress ?? WRITER.publicKey(),
+            pendingAuthor: c.registration.pendingAuthor ?? null,
+          }
         : null,
       submission: last
         ? {
             id: last.id,
+            kind: last.prepared.kind,
             status: last.status,
             maxTime: last.prepared.maxTime,
             needsReview: false,
@@ -425,7 +440,14 @@ const queries = {
           }
         : null,
       // The writer's confirmed address is no longer the one tips go to.
-      payoutOutdated: registered && s.payoutOutdated === true,
+      payoutOutdated: registered && outdated(s, c),
+      // A move proposed to the writer's confirmed address, open until it
+      // lapses (`/__chain?lapsed=1`).
+      canAccept:
+        registered &&
+        c.registration.pendingAuthor === confirmedOf(s).publicKey() &&
+        s.moveLapsed !== true,
+      moveLapsed: !!c?.registration?.pendingAuthor && s.moveLapsed === true,
     }
   },
 }
@@ -691,6 +713,41 @@ const mutations = {
       existing: !!prior,
     }
   },
+  // Moving a paused article: the address it pays proposes, the writer's
+  // confirmed address accepts (convex/chain/articles.ts).
+  'chain/articles:prepareAuthorProposal': (
+    s,
+    user,
+    { articleId, requestId, currentLedger }
+  ) =>
+    prepareMove(s, user, articleId, requestId, 'author_propose', (c) => {
+      const to = confirmedOf(s).publicKey()
+      if (c.registration.pendingAuthor === to && s.moveLapsed !== true)
+        moveFail(
+          'ALREADY_PROPOSED',
+          'The move is ready. Accept it with your new wallet.'
+        )
+      return {
+        signer: c.registration.authorAddress ?? WRITER.publicKey(),
+        newAuthor: to,
+        liveUntilLedger: currentLedger + 7 * 17_280,
+      }
+    }),
+  'chain/articles:prepareAuthorAccept': (s, user, { articleId, requestId }) =>
+    prepareMove(s, user, articleId, requestId, 'author_accept', (c) => {
+      const to = confirmedOf(s).publicKey()
+      if (c.registration.pendingAuthor !== to)
+        moveFail(
+          'NO_PENDING_AUTHOR',
+          'No move to your current wallet is waiting. Start the move first.'
+        )
+      if (s.moveLapsed === true)
+        moveFail(
+          'MOVE_LAPSED',
+          'The move was not accepted in time. Start it again.'
+        )
+      return { signer: to, newAuthor: to, liveUntilLedger: null }
+    }),
   'chain/submissions:recordSubmitted': (s, user, { submissionId, txHash }) => {
     needUser(s, user)
     for (const [articleId, c] of s.chain) {
@@ -726,6 +783,74 @@ const actions = {
     needUser(s, user)
     return { url: '/__upload', token: 'fixture-token' }
   },
+}
+
+/** The writer's confirmed address: `MOVED` once their wallet changed. */
+function confirmedOf(s) {
+  return s.payoutOutdated === true ? MOVED : WRITER
+}
+
+/** Tips pay an address that is not the writer's confirmed one. */
+function outdated(s, c) {
+  return (
+    s.payoutOutdated === true &&
+    (c.registration?.authorAddress ?? WRITER.publicKey()) !==
+      confirmedOf(s).publicKey()
+  )
+}
+
+function moveFail(code, message) {
+  throw new AccountError(message, { code, message })
+}
+
+/** A move request for a registered article, as the account prepares it:
+ * one open request at a time, the same record for a repeated id. */
+function prepareMove(s, user, articleId, requestId, kind, shape) {
+  needUser(s, user)
+  const a = s.articles.get(articleArg(articleId))
+  if (!a) moveFail('NOT_FOUND', 'Article not found.')
+  if (a.authorId !== user)
+    moveFail('NOT_AUTHOR', 'Only the author can change this article.')
+  const c = s.chain.get(articleId)
+  if (c?.registration?.status !== 'REGISTERED')
+    moveFail('NOT_REGISTERED', 'Tips are not on for this article.')
+  const prior = c.submissions.find((x) => x.requestId === requestId)
+  const nowSeconds = Math.floor(Date.now() / 1000)
+  const open = c.submissions.find(
+    (x) =>
+      x.status === 'SUBMITTED' ||
+      (x.status === 'PREPARED' && nowSeconds <= x.prepared.maxTime)
+  )
+  if (!prior && open)
+    moveFail(
+      'PENDING',
+      'A transaction for this article is still in progress. Wait for it to finish.'
+    )
+  const author = c.registration.authorAddress ?? WRITER.publicKey()
+  const submission = prior ?? {
+    id: newId('c'),
+    requestId,
+    status: 'PREPARED',
+    prepared: {
+      kind,
+      contractId: FIXTURE_CORE,
+      networkPassphrase: PASSPHRASE,
+      maxTime: nowSeconds + 300,
+      articleKey: c.registration.articleKey,
+      articleRef: null,
+      author,
+      contentHash: null,
+      arweaveId: null,
+      splits: [],
+      ...shape(c),
+    },
+  }
+  if (!prior) c.submissions.push(submission)
+  return {
+    ...submission.prepared,
+    submissionId: submission.id,
+    existing: !!prior,
+  }
 }
 
 /** Runs one call with the run's delay and failure settings. */

@@ -37,6 +37,9 @@ export type TipsRegistrar = (input: {
   /** Aborted when the writer leaves the step: no further step starts, and
    * the wallet is never asked to sign after it. */
   signal?: AbortSignal
+  /** For a move: the writer's confirmed address as this page knows it.
+   * A proposal to any other address is refused before a wallet is asked. */
+  to?: string
 }) => Promise<RegistrarResult>
 
 /**

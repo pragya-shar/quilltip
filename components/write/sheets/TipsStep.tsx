@@ -165,6 +165,10 @@ export function TipsStep({
           articleId,
           convex,
           signal: controller.signal,
+          to:
+            link?.state === 'verified' && link.address
+              ? link.address
+              : undefined,
           onPhase: (next, detail) => {
             setPhase(next)
             if (detail) setFee(detail.feeStroops)

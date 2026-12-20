@@ -98,6 +98,7 @@ const left = (): RegistrarResult => ({ status: 'cancelled' })
 
 type Prepare = (input: {
   articleId: Id<'articles'>
+  to: string | undefined
   convex: Parameters<TipsRegistrar>[0]['convex']
   runtime: ReturnType<typeof v2Runtime>
 }) => ReturnType<ArticleActionDeps['prepare']>
@@ -109,7 +110,7 @@ type Prepare = (input: {
  */
 const articleCall =
   (prepareCall: Prepare, notHere: string): TipsRegistrar =>
-  async ({ articleId, convex, onPhase, signal }) => {
+  async ({ articleId, convex, onPhase, signal, to }) => {
     if (signal?.aborted) return left()
     setTipsWalletDisconnect(() => wallet.disconnect())
     let runtime: ReturnType<typeof v2Runtime>
@@ -140,6 +141,7 @@ const articleCall =
         prepare: async () => {
           const prepared = await prepareCall({
             articleId: articleId as Id<'articles'>,
+            to,
             convex,
             runtime,
           })
@@ -288,12 +290,21 @@ const registerTips = articleCall(
  * move to the writer's confirmed address. The proposal's last ledger
  * counts from the network's latest. */
 export const proposeMove = articleCall(
-  async ({ articleId, convex, runtime }) =>
-    convex.mutation(api.chain.articles.prepareAuthorProposal, {
-      articleId,
-      requestId: crypto.randomUUID(),
-      currentLedger: await runtime.latestLedger(),
-    }),
+  async ({ articleId, convex, runtime, to }) => {
+    const prepared = await convex.mutation(
+      api.chain.articles.prepareAuthorProposal,
+      {
+        articleId,
+        requestId: crypto.randomUUID(),
+        currentLedger: await runtime.latestLedger(),
+      }
+    )
+    // The move goes only to the address this page shows as the writer's:
+    // any other is never put to the wallet that signs it.
+    if (!to || prepared.newAuthor !== to)
+      throw new Error('The move names another address')
+    return prepared
+  },
   'Tips cannot be moved on this site yet'
 )
 

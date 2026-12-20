@@ -17,6 +17,7 @@
 //   /__chain?v2=0&confirmMs=1500              tips on chain off; confirm delay
 //   /__chain?outcome=failed|expired           how a sent request ends
 //   /__chain?payoutOutdated=1                 tips go to an unconfirmed address
+//   /__chain?lapsed=1                         a move proposal past its last ledger
 //   /__chain?sent=ID                          a request for ID already sent
 //   /__touch?id=X                             move a draft's time, not its words
 //   /__reset                                  a fresh run
@@ -242,6 +243,8 @@ Bun.serve({
         s.chainOutcome = url.searchParams.get('outcome')
       if (url.searchParams.has('payoutOutdated'))
         s.payoutOutdated = url.searchParams.get('payoutOutdated') === '1'
+      if (url.searchParams.has('lapsed'))
+        s.moveLapsed = url.searchParams.get('lapsed') === '1'
       if (url.searchParams.has('sent'))
         markSent(s, url.searchParams.get('sent'))
       return json({ ok: true })
