@@ -4721,6 +4721,10 @@ test.describe('the earnings wallet', () => {
     await expect(sheet).toContainText(
       'Earnings already held for GABC…WXYZ stay held for it. They are safe.'
     )
+    // The account has one wallet: its balance stays with the old one.
+    await expect(sheet).toContainText(
+      'Money you added from GABC…WXYZ stays with it, and your balance shows none until you confirm GABC…WXYZ again.'
+    )
     expect((await log(page)).signed).toEqual([])
     await settledPress(
       sheet.getByRole('button', { name: 'Choose another wallet' })
@@ -4735,6 +4739,47 @@ test.describe('the earnings wallet', () => {
       sheet.locator('.qt-add__content').getByRole('status')
     ).toContainText('Your earnings now go to GDEF…STUV on Stellar testnet.')
     expect((await log(page)).signed).toEqual(['link'])
+  })
+
+  test('Done waits for the account to name the new wallet, and Cancel is off while the wallet is asked', async ({
+    page,
+  }) => {
+    await page.goto(NONE)
+    await press(
+      earnings(page).getByRole('button', {
+        name: 'Confirm your earnings wallet',
+      })
+    )
+    const sheet = sheetOf(page)
+    await settledPress(sheet.getByRole('button', { name: 'Choose a wallet' }))
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    const confirm = sheet.getByRole('button', { name: 'Confirm wallet' })
+    await expect(confirm).toBeVisible()
+    await answer(page, 'late-read')
+    await settledPress(confirm)
+    // While the wallet is asked, Cancel cannot claim nothing was linked.
+    await expect(sheet.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Your wallet is confirmed. Updating your account.')
+    await expect(sheet.getByRole('button', { name: 'Done' })).toHaveCount(0)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Your earnings now go to GABC…WXYZ on Stellar testnet.')
+    expect((await log(page)).signed).toEqual(['link'])
+  })
+
+  test('a change waits while the balance is being withdrawn', async ({
+    page,
+  }) => {
+    await page.goto(`${CONFIRMED}&closing`)
+    await press(earnings(page).getByRole('button', { name: 'Change wallet' }))
+    const sheet = sheetOf(page)
+    await expect(sheet).toContainText(
+      'Your balance is being withdrawn to GABC…WXYZ. You can change your wallet once that withdrawal is done.'
+    )
+    await expect(sheet.getByRole('button', { name: /Choose/ })).toHaveCount(0)
+    expect((await log(page)).signed).toEqual([])
   })
 
   test('choosing the wallet already confirmed signs nothing', async ({

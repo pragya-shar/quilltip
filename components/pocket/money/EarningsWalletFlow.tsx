@@ -71,7 +71,12 @@ export function EarningsWalletFlow({
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
   const shown = step.at === 'start' ? `start-${state.kind}` : step.at
-  useStepFocus(shown, message)
+  // The account's first read is no step of its own: focus stays put.
+  useStepFocus(shown, message, 'start-loading')
+  // Money added from the confirmed wallet, which a change leaves with it.
+  const hasBalance =
+    !!reading && reading.status !== 'none' && !/^0*$/.test(reading.confirmed)
+  const closing = reading?.status === 'closing'
 
   useEffect(
     () => () => {
@@ -157,10 +162,12 @@ export function EarningsWalletFlow({
       {label}
     </Button>
   )
+  // Not while the wallet is asked: the request it has cannot be taken back.
   const cancelButton = (
     <Button
       variant="quiet"
       block
+      disabled={step.at === 'link' && step.busy}
       onClick={() => {
         attempt.current++
         setStep({ at: 'start', note: WALLET_WORDS.nothingLinked })
@@ -192,6 +199,13 @@ export function EarningsWalletFlow({
           {closeButton()}
         </>
       )
+    } else if (state.kind === 'confirmed' && closing) {
+      body = (
+        <>
+          <p className="qt-add__body">{WALLET_WORDS.closing(state.address)}</p>
+          {closeButton()}
+        </>
+      )
     } else {
       body = (
         <div className="qt-add__step">
@@ -206,9 +220,11 @@ export function EarningsWalletFlow({
                 {WALLET_WORDS.change(state.address, network)}
               </p>
               <ul className="qt-add__list">
-                {WALLET_WORDS.changeEffects(state.address).map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
+                {WALLET_WORDS.changeEffects(state.address, hasBalance).map(
+                  (line) => (
+                    <li key={line}>{line}</li>
+                  )
+                )}
               </ul>
             </>
           ) : (

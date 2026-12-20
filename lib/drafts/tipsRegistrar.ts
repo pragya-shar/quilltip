@@ -6,6 +6,7 @@
  * Stellar client) loads on that press; these are the words, the state and
  * the fee rule the Publish sheet shows around it. No React here.
  */
+import { SUPPORT_PATH } from '@/lib/navigation/siteNavigation'
 import type { ConvexReactClient } from 'convex/react'
 import { WRITER_SHARE } from './writerShare'
 
@@ -171,12 +172,14 @@ export function tipsState(
     case 'held_for_review':
       return { kind: 'review' }
     case 'registered':
-      return state.payoutOutdated
-        ? {
-            kind: 'paused',
-            address: detail?.registration?.authorAddress ?? null,
-          }
-        : { kind: 'on' }
+      if (!state.payoutOutdated) return { kind: 'on' }
+      // Which wallet the article pays is in its record: not known until
+      // that arrives, so no way on is offered before it.
+      if (detail === undefined) return { kind: 'loading' }
+      return {
+        kind: 'paused',
+        address: detail?.registration?.authorAddress ?? null,
+      }
     case 'not_registered':
       if (state.next === 'retry') return { kind: 'failed' }
       if (state.next === 'verify_wallet') return { kind: 'no-address' }
@@ -358,7 +361,7 @@ export function tipsStepView(input: {
         : view({
             words:
               'Tips for this article are paused. They go to a wallet that is no longer your confirmed wallet for earnings.',
-            fix: { label: 'Get help', href: '/support' },
+            fix: { label: 'Get help', href: SUPPORT_PATH },
           })
     case 'no-address':
       return view({

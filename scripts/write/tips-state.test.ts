@@ -168,11 +168,19 @@ describe('the account’s state of the step', () => {
     expect(
       tipsState({ state: 'registered', published, payoutOutdated: false })
     ).toEqual({ kind: 'on' })
-    // Paused with no second read yet: no address, and words without one.
-    const paused = tipsState({
-      state: 'registered',
+    // Paused before its record arrives: not known yet, so no way on is
+    // offered that the record could change.
+    const outdated = {
+      state: 'registered' as const,
       published,
       payoutOutdated: true,
+    }
+    expect(tipsState(outdated)).toEqual({ kind: 'loading' })
+    // Its record names no address: paused, with words without one.
+    const paused = tipsState(outdated, {
+      v2Enabled: true,
+      registration: { status: 'REGISTERED' },
+      submission: null,
     })
     expect(paused).toEqual({ kind: 'paused', address: null })
     expect(view(paused).words).toBe(

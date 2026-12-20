@@ -2193,16 +2193,17 @@ test.describe('publishing', () => {
     await noWallet('the Publish sheet')
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
-    await noWallet('published')
-    expect((await account()).articles[0]!.published).toBe(true)
-    expect(walletCode).toEqual([])
-    // The way to tips: one quiet button. The word "wallet" first appears
-    // in the sheet it opens, with the testnet line, after this press.
+    // The tips step has answered before the screen is checked.
     await expect(
       sheet.getByText(
         'Your article is published. Tips are off until you set them up.'
       )
     ).toBeVisible()
+    await noWallet('published')
+    expect((await account()).articles[0]!.published).toBe(true)
+    expect(walletCode).toEqual([])
+    // The way to tips: one quiet button. The word "wallet" first appears
+    // in the sheet it opens, with the testnet line, after this press.
     const setUp = sheet.getByRole('button', { name: 'Set up tips' })
     await expect(setUp).toBeVisible()
     expect((await setUp.boundingBox())!.height).toBeGreaterThanOrEqual(44)
@@ -4091,13 +4092,12 @@ test.describe('turning tips on after publishing', () => {
     await expect(paused).toBeVisible({
       timeout: 5_000,
     })
-    // With the wallet named, the way back is to confirm it again.
-    const confirm = sheet.getByRole('button', {
-      name: 'Confirm your earnings wallet',
-    })
-    if (/again to resume them\.$/.test((await paused.textContent()) ?? ''))
-      await expect(confirm).toBeVisible()
-    else await expect(confirm).toHaveCount(0)
+    // The record names the wallet: the way back is to confirm it again.
+    await expect(paused).toHaveText(/again to resume them\.$/)
+    await expect(
+      sheet.getByRole('button', { name: 'Confirm your earnings wallet' })
+    ).toBeVisible()
+    await expect(sheet.getByRole('link', { name: 'Get help' })).toHaveCount(0)
     await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })
@@ -4352,6 +4352,7 @@ test.describe('turning tips on after publishing', () => {
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(sheet.getByText('Tips: set up after publishing')).toBeVisible()
+    await expect(sheet.getByText(/wallet/i)).toHaveCount(0)
     await expect(sheet.getByText('Not ready to publish')).toHaveCount(0)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()

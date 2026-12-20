@@ -77,12 +77,21 @@ export const WALLET_WORDS = {
   /** The first step of a change. */
   change: (address: string, network: string) =>
     `Your earnings go to ${shortAddress(address)}. You can confirm another ${network} wallet instead.`,
-  /** What a change does, said before any wallet is asked. */
-  changeEffects: (address: string) => [
+  /** What a change does, said before any wallet is asked. The account has
+   * one wallet: the balance it tips from is the old wallet's too. */
+  changeEffects: (address: string, balance = false) => [
     'New earnings go to the wallet you confirm.',
     `Tips on articles you turned on for ${shortAddress(address)} pause. Confirming ${shortAddress(address)} again resumes them.`,
     `Earnings already held for ${shortAddress(address)} stay held for it. They are safe.`,
+    ...(balance
+      ? [
+          `Money you added from ${shortAddress(address)} stays with it, and your balance shows none until you confirm ${shortAddress(address)} again.`,
+        ]
+      : []),
   ],
+  /** A withdrawal of the balance is under way: no change until it ends. */
+  closing: (address: string) =>
+    `Your balance is being withdrawn to ${shortAddress(address)}. You can change your wallet once that withdrawal is done.`,
   choose: 'Choose a wallet',
   chooseAnother: 'Choose another wallet',
   pickerTitle: (network: string) => `Confirm a ${network} wallet`,
@@ -96,7 +105,7 @@ export const WALLET_WORDS = {
   /** Done, from the account's own read back. */
   done: (address: string, network: string) =>
     `Your earnings now go to ${shortAddress(address)} on ${network}.`,
-  doneNextWrite: 'You can turn on tips for this article now.',
+  doneNextWrite: 'Close this to see what the article’s tips step shows now.',
   doneNextPocket:
     'To get tips on an article, open it on your write desk and turn its tips on.',
   /** A passkey account: no wallet is confirmed for it. */

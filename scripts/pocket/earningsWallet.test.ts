@@ -85,6 +85,19 @@ describe('the earnings wallet words', () => {
     expect(WALLET_WORDS.change(G, 'Stellar testnet')).toMatch(/GAAA…WXYZ/)
   })
 
+  it('with money added from the old wallet, a change says the balance stays with it', () => {
+    expect(WALLET_WORDS.changeEffects(G, true).at(-1)).toBe(
+      'Money you added from GAAA…WXYZ stays with it, and your balance shows none until you confirm GAAA…WXYZ again.'
+    )
+    expect(WALLET_WORDS.changeEffects(G, true)).toHaveLength(4)
+  })
+
+  it('while the balance is being withdrawn, the change waits', () => {
+    expect(WALLET_WORDS.closing(G)).toBe(
+      'Your balance is being withdrawn to GAAA…WXYZ. You can change your wallet once that withdrawal is done.'
+    )
+  })
+
   it('done names the new wallet and the network', () => {
     expect(WALLET_WORDS.done(G2, 'Stellar testnet')).toBe(
       'Your earnings now go to GBBB…QRST on Stellar testnet.'
