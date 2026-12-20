@@ -18,6 +18,9 @@ export type SignerKind = 'wallet' | 'passkey'
 export type BalanceCall =
   | 'open_session'
   | 'deposit'
+  /** A writer's withdrawal of earnings (`Tab.claim`): a wallet signs it as
+   * the source; nothing is deposited. Not a passkey call. */
+  | 'claim'
   | 'register_key'
   | 'revoke_key'
   /** The reader's own withdrawal after the unlock (`Tab.withdraw`): a

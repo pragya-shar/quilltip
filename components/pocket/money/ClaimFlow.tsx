@@ -1,0 +1,701 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Button } from '@/system/components/Button'
+import { Icon } from '@/system/components/Icon'
+import { Spinner } from '@/system/components/Spinner'
+import { DoneIcon } from '@/system/icons'
+import { formatTokenAmount } from '@/lib/payments/money'
+import { shortAddress } from '@/lib/payments/format'
+import type { EarningsView } from '@/lib/pocket/types'
+import { needsNewRequest } from '@/lib/addMoney/freshness'
+import type { FailureView } from '@/lib/addMoney/failures'
+import {
+  StepError,
+  type PreparedRequest,
+  type StepFailure,
+  type WalletConnection,
+  type WalletRow,
+} from '@/lib/addMoney/services'
+import {
+  TESTNET_FOOT,
+  feeRow,
+  feeSpoken,
+  networkName,
+} from '@/lib/addMoney/words'
+import {
+  AFTER_CONFIRM_READ_MS,
+  PREPARE_MS,
+  SERVER_WITHDRAWAL_ON,
+  approveWhileOff,
+  bounded,
+  claimFailureView,
+  clearSentClaim,
+  collectedAt,
+  collectedSince,
+  peekSentClaim,
+  rememberCollected,
+  sendNotedClaim,
+  sentClaim,
+  within,
+  type ClaimServices,
+} from '@/lib/pocket/claim'
+import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
+import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
+import { EARNINGS_WITHDRAW_LEAD } from '../copy'
+import { Rows } from './Rows'
+import { WalletChoice } from './WalletChoice'
+
+/** After this long, the waiting line says the network is slow. */
+const SLOW_MS = 20_000
+
+/** After the network confirmed, this long without the earnings read back:
+ * the line says nothing more is needed. */
+const LATE_MS = 20_000
+
+/** Said when the writer declines in the wallet: their choice, no error. */
+const NOTHING_WITHDRAWN = 'Nothing was withdrawn, and nothing was sent.'
+
+type Ready = {
+  prepared: PreparedRequest
+  preparedAt: number
+  /** Stroops the contract held for the writer when this was prepared. */
+  amount: string
+}
+
+type Step =
+  | { at: 'checking' }
+  /** The contract holds nothing for the writer: no wallet step. */
+  | { at: 'nothing' }
+  | ({ at: 'review'; note: string | null } & Ready)
+  | ({ at: 'wallets'; pendingId: string | null } & Ready)
+  | ({ at: 'signing' } & Ready)
+  /** No wallet can connect on this device. */
+  | { at: 'elsewhere' }
+  | {
+      at: 'sending'
+      /** Stroops as reviewed; null when followed after a reload. */
+      amount: string | null
+      hash: string | null
+      /** What the server counted as paid to the wallet at the press, in
+       * stroops; null when not known (followed after a reload). */
+      before: string | null
+      /** The network's own answer; done also waits for the read back. */
+      polled: 'SUCCESS' | null
+      /** Stroops the contract paid, from the confirmed transaction's own
+       * return value; null until read, or when it cannot be read. */
+      paid: string | null
+      slow: boolean
+      late: boolean
+    }
+  /** Followed after a reload and confirmed by the network: the earnings
+   * show it once read; no figure of the sheet's own. */
+  | { at: 'confirmed' }
+  /** Confirmed and read back. `paid`: what the contract returned, from
+   * the transaction itself; null when that could not be read, and then no
+   * figure is said (the paid figure's growth can hold another claim). */
+  | { at: 'done'; paid: string | null }
+  /** Confirmed, and the contract paid nothing: the earnings were already
+   * collected (to this same wallet: a claim pays no one else). */
+  | { at: 'already' }
+  | { at: 'problem'; view: FailureView }
+
+/**
+ * A writer withdraws their earnings with their own wallet (`Tab.claim`)
+ * while Quilltip's withdrawal is off, in the Withdraw sheet: the contract's
+ * amount and the fee first, one wallet approval, then Withdrawn once
+ * Stellar testnet confirms it and the earnings read back show it. The
+ * writer's wallet pays the network fee. Every state changes in place and
+ * says what did and did not move.
+ */
+export function ClaimFlow({
+  services,
+  address,
+  earnings,
+  allowed,
+  close,
+  loadingSaid = false,
+}: {
+  services: ClaimServices
+  /** The writer's verified wallet: it signs, and it receives. */
+  address: string
+  /** The earnings, live: the read back of a confirmed claim. */
+  earnings: EarningsView
+  /** Quilltip's own withdrawal is still off: asked before the wallet. */
+  allowed: () => boolean
+  close: () => void
+  /** The sheet has just said "Checking your earnings." while the services
+   * loaded, so this flow does not say it again. */
+  loadingSaid?: boolean
+}) {
+  const [step, setStep] = useState<Step>({ at: 'checking' })
+  const [connection, setConnection] = useState<WalletConnection | null>(() =>
+    services.connection()
+  )
+  const madeConnection = useRef(false)
+  // Leaving the sheet ends every step; a Cancel ends the current request.
+  const left = useRef(false)
+  const attempt = useRef(0)
+  const isCurrent = (n: number) => !left.current && attempt.current === n
+  const message = useRef<HTMLDivElement>(null)
+  const settle = useSettlingPresses<HTMLDivElement>(step.at)
+  // The server's paid figure now, for the press: never a render's copy.
+  const collected = useRef<string | null>(null)
+  collected.current =
+    earnings.status === 'ready' ? (earnings.exact?.collected ?? null) : null
+  // A claim this tab sent and has not seen end (session storage), read
+  // only: the checking step follows it.
+  const pending = peekSentClaim(address, services.now())
+
+  useStepFocus(step.at, message)
+  useEffect(() => {
+    // Loaded while the review is read: the press opens the wallet at once.
+    if (step.at === 'review') void services.warm()
+  }, [step.at, services])
+  useEffect(
+    () => () => {
+      left.current = true
+      if (madeConnection.current) void services.disconnect()
+    },
+    [services]
+  )
+
+  const fail = useCallback((failure: StepFailure) => {
+    if (left.current) return
+    const view = claimFailureView(failure)
+    if (view) setStep({ at: 'problem', view })
+  }, [])
+
+  const asFailure = (error: unknown, fallback: StepFailure): StepFailure =>
+    error instanceof StepError ? error.failure : fallback
+
+  /** Follows a sent claim to its answer: the network's, then the earnings
+   * read back (the effect below). */
+  const follow = useCallback(
+    (hash: string, maxTime: number, before: string | null) => {
+      services
+        .poll(hash, maxTime, new AbortController().signal)
+        .then(async (result) => {
+          if (result === 'SUCCESS') {
+            // Confirmed: the contract holds nothing more for this claim, so
+            // nothing is left to follow. A sheet opened from here reads
+            // the contract again and finds it empty.
+            clearSentClaim(hash)
+            // What it paid, read from the transaction itself, within a
+            // short time: a read that hangs never holds the step.
+            const paid = await within(
+              services.paid(hash),
+              AFTER_CONFIRM_READ_MS,
+              null
+            )
+            if (left.current) return
+            if (paid === '0' || before === null) {
+              // Nothing paid, or nothing to read back against.
+              setStep(paid === '0' ? { at: 'already' } : { at: 'confirmed' })
+              return
+            }
+            setStep((s) =>
+              s.at === 'sending' ? { ...s, polled: 'SUCCESS', paid } : s
+            )
+            return
+          }
+          // Refused or out of time: it can no longer pay.
+          clearSentClaim(hash)
+          fail(result === 'FAILED' ? { kind: 'failed' } : { kind: 'expired' })
+        })
+        .catch(() => {
+          // Not known: the note stays, so Try again follows the same hash.
+          if (!left.current) fail({ kind: 'expired' })
+        })
+    },
+    [services, fail]
+  )
+
+  // Checking: a claim this tab sent is followed, never sent again;
+  // otherwise the contract is read and the request built before the review.
+  useEffect(() => {
+    if (step.at !== 'checking') return
+    const earlier = sentClaim(address, services.now())
+    if (earlier) {
+      const before = collectedAt(earlier.hash)
+      setStep({
+        at: 'sending',
+        amount: null,
+        hash: earlier.hash,
+        before,
+        polled: null,
+        paid: null,
+        slow: false,
+        late: false,
+      })
+      follow(earlier.hash, earlier.maxTime, before)
+      return
+    }
+    const n = ++attempt.current
+    bounded(services.prepareClaim(address), PREPARE_MS)
+      .then(({ amount, prepared }) => {
+        if (!isCurrent(n)) return
+        setStep(
+          prepared
+            ? {
+                at: 'review',
+                prepared,
+                preparedAt: services.now(),
+                amount,
+                note: null,
+              }
+            : { at: 'nothing' }
+        )
+      })
+      .catch(
+        (error) =>
+          isCurrent(n) &&
+          fail(
+            asFailure(error, {
+              kind: 'refused',
+              message: 'Quilltip could not prepare the withdrawal.',
+            })
+          )
+      )
+  }, [step.at, address, services, follow, fail])
+
+  const sign = useCallback(
+    (ready: Ready) => {
+      // Quilltip's own withdrawal came on: the wallet is not asked.
+      if (!allowed()) {
+        fail({ kind: 'refused', message: SERVER_WITHDRAWAL_ON, retry: false })
+        return
+      }
+      const n = ++attempt.current
+      setStep({ at: 'signing', ...ready })
+      // Cancelled while the wallet was open, or Quilltip's own withdrawal
+      // came on meanwhile: dropped, never sent (lib/pocket/claim.ts).
+      approveWhileOff({
+        approve: () => services.approve(ready.prepared, address),
+        drop: (signed) => services.drop(signed),
+        allowed,
+        current: () => isCurrent(n),
+      })
+        .then(async (signed) => {
+          if (!signed) return
+          const before = collected.current
+          const preparedHash =
+            ready.prepared.payload.kind === 'tx'
+              ? ready.prepared.payload.hash
+              : null
+          if (preparedHash && before !== null)
+            rememberCollected(preparedHash, before)
+          setStep({
+            at: 'sending',
+            amount: ready.amount,
+            hash: null,
+            before,
+            polled: null,
+            paid: null,
+            slow: false,
+            late: false,
+          })
+          // Noted before it is sent (lib/pocket/claim.ts).
+          const hash = await sendNotedClaim({
+            address,
+            preparedHash,
+            maxTime: ready.prepared.maxTime,
+            submit: () => services.submit(signed, ready.prepared),
+          })
+          if (before !== null && hash !== preparedHash)
+            rememberCollected(hash, before)
+          setStep((s) => (s.at === 'sending' ? { ...s, hash } : s))
+          follow(hash, ready.prepared.maxTime, before)
+        })
+        .catch((error) => {
+          if (!isCurrent(n)) return
+          const failure = asFailure(error, {
+            kind: 'wallet-failed',
+            message: 'Your wallet reported a problem.',
+          })
+          if (failure.kind === 'cancelled')
+            setStep({ at: 'review', ...ready, note: NOTHING_WITHDRAWN })
+          else fail(failure)
+        })
+    },
+    [address, services, allowed, fail, follow]
+  )
+
+  // Withdrawn: this claim confirmed by the network, and the server's paid
+  // figure grown since the press. The poll alone is not enough.
+  useEffect(() => {
+    if (step.at !== 'sending' || step.polled !== 'SUCCESS') return
+    if (step.before === null) return
+    if (collectedSince(earnings, step.before) === null) return
+    if (step.hash) clearSentClaim(step.hash)
+    // The figure only from the transaction's own return value.
+    setStep({ at: 'done', paid: step.paid })
+  }, [step, earnings])
+
+  const sendingSlow = step.at === 'sending' && step.slow
+  const confirmedAt = step.at === 'sending' ? step.polled : null
+  useEffect(() => {
+    if (step.at !== 'sending' || confirmedAt || sendingSlow) return
+    const timer = setTimeout(
+      () => setStep((s) => (s.at === 'sending' ? { ...s, slow: true } : s)),
+      SLOW_MS
+    )
+    return () => clearTimeout(timer)
+  }, [step.at, confirmedAt, sendingSlow])
+  useEffect(() => {
+    if (confirmedAt !== 'SUCCESS') return
+    const timer = setTimeout(
+      () => setStep((s) => (s.at === 'sending' ? { ...s, late: true } : s)),
+      LATE_MS
+    )
+    return () => clearTimeout(timer)
+  }, [confirmedAt])
+
+  // The review a press acted on: a second press on the same review, before
+  // the sheet moves on, does nothing. A review shown again (after a
+  // decline, or a wallet connected) is a new one and takes a press.
+  const pressed = useRef<Step | null>(null)
+  const onWithdraw = useCallback(() => {
+    if (step.at !== 'review') return
+    if (pressed.current === step) return
+    pressed.current = step
+    const now = services.now()
+    const ready: Ready = {
+      prepared: step.prepared,
+      preparedAt: step.preparedAt,
+      amount: step.amount,
+    }
+    // Old, or near its time bound: read and built again, shown again first.
+    if (needsNewRequest(step.prepared, step.preparedAt, now)) {
+      setStep({ at: 'checking' })
+      return
+    }
+    if (!allowed()) {
+      fail({ kind: 'refused', message: SERVER_WITHDRAWAL_ON, retry: false })
+      return
+    }
+    const current = services.connection()
+    if (!current || current.address !== address) {
+      setStep({ at: 'wallets', ...ready, pendingId: null })
+      return
+    }
+    sign(ready)
+  }, [step, services, address, allowed, fail, sign])
+
+  const choose = useCallback(
+    (row: WalletRow) => {
+      if (step.at !== 'wallets') return
+      const ready: Ready = {
+        prepared: step.prepared,
+        preparedAt: step.preparedAt,
+        amount: step.amount,
+      }
+      setStep({ ...step, pendingId: row.id })
+      const n = attempt.current
+      services
+        .connect(row.id)
+        .then((c) => {
+          if (!isCurrent(n)) return
+          madeConnection.current = true
+          setConnection(c)
+          // Another account than the writer's: refused before the wallet
+          // is asked to sign anything.
+          if (c.address !== address) {
+            fail({
+              kind: 'wrong-account',
+              expected: address,
+              actual: c.address,
+            })
+            return
+          }
+          // An extension answers in this page: this press asks it to sign.
+          // A web wallet opens a window, which needs a fresh press.
+          if (
+            row.access === 'installed' &&
+            !needsNewRequest(ready.prepared, ready.preparedAt, services.now())
+          )
+            sign(ready)
+          else
+            setStep({
+              at: 'review',
+              ...ready,
+              note: `${c.walletName} is connected. Tap Withdraw to approve it there.`,
+            })
+        })
+        .catch((error) => {
+          const failure = asFailure(error, { kind: 'cancelled' })
+          if (failure.kind === 'cancelled')
+            setStep({ at: 'wallets', ...ready, pendingId: null })
+          else fail(failure)
+        })
+    },
+    [step, services, address, fail, sign]
+  )
+
+  // The review to return to: connecting another wallet keeps it.
+  const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
+  if (step.at === 'review') lastReview.current = step
+
+  const retry = useCallback(() => {
+    if (step.at !== 'problem') return
+    const review = lastReview.current
+    if (
+      step.view.action === 'connect-again' ||
+      step.view.action === 'choose-another'
+    ) {
+      void services.disconnect()
+      setConnection(null)
+      if (review) {
+        setStep({
+          at: 'wallets',
+          prepared: review.prepared,
+          preparedAt: review.preparedAt,
+          amount: review.amount,
+          pendingId: null,
+        })
+        return
+      }
+    }
+    setStep({ at: 'checking' })
+  }, [step, services])
+
+  // ---------------------------------------------------------------------
+  const network = networkName()
+  const tokens = (stroops: string) => formatTokenAmount(stroops)
+  const closeButton = (label = 'Close') => (
+    <Button variant="primary" size="l" block onClick={close}>
+      {label}
+    </Button>
+  )
+
+  let body: ReactNode = null
+  if (step.at === 'checking') {
+    // A live region unless the sheet's own loading line has just said
+    // these words; while a sent claim is followed, the next step says it.
+    body = (
+      <p
+        className="qt-add__body qt-add__status"
+        role={loadingSaid || pending ? undefined : 'status'}
+      >
+        <Spinner /> Checking your earnings.
+      </p>
+    )
+  } else if (step.at === 'nothing') {
+    body = (
+      <>
+        <p className="qt-add__body" role="status">
+          Nothing is ready to withdraw to this wallet on {network} right now.
+          Your earnings may have been withdrawn already, or they may be held for
+          a wallet you linked before.
+        </p>
+        {closeButton()}
+      </>
+    )
+  } else if (step.at === 'review') {
+    const { prepared, amount } = step
+    const feeOver = BigInt(prepared.fee.stroops) >= BigInt(amount)
+    body = (
+      <div className="qt-add__step">
+        <p className="qt-add__lead">{EARNINGS_WITHDRAW_LEAD}</p>
+        <Rows
+          rows={[
+            { label: 'Amount', value: tokens(amount) },
+            { label: 'From', value: 'Your Quilltip earnings' },
+            {
+              label: 'To',
+              value:
+                connection?.address === address
+                  ? `${connection.walletName} · ${unbroken(address)}`
+                  : unbroken(address),
+            },
+            {
+              label: 'Network fee',
+              value: feeRow(prepared.fee.stroops, null, prepared.fee.paidBy),
+              spoken: feeSpoken(prepared.fee.stroops, prepared.fee.paidBy),
+            },
+          ]}
+        />
+        <p className="qt-add__fine">
+          Withdraws everything that has arrived, as Stellar testnet counts it
+          now.
+        </p>
+        {feeOver ? (
+          <p className="qt-add__fine">
+            The network fee is as much as this amount or more.
+          </p>
+        ) : null}
+        <p className="qt-add__body">
+          Your wallet asks you to approve it on {network}. Quilltip never holds
+          your wallet’s keys.
+        </p>
+        {step.note ? (
+          <p className="qt-add__body" role="status">
+            {step.note}
+          </p>
+        ) : null}
+        <div className="qt-add__actions">
+          <Button variant="primary" size="l" block onClick={onWithdraw}>
+            Withdraw
+          </Button>
+          <Button variant="quiet" block onClick={close}>
+            Not now
+          </Button>
+        </div>
+      </div>
+    )
+  } else if (step.at === 'wallets') {
+    body = (
+      <WalletChoice
+        title={`Withdraw to your ${network} wallet`}
+        load={services.wallets}
+        pendingId={step.pendingId}
+        onChoose={choose}
+        onNoWallet={() => setStep({ at: 'elsewhere' })}
+        note={`Connect the wallet your earnings go to, ${unbroken(address)}.`}
+      />
+    )
+  } else if (step.at === 'elsewhere') {
+    body = (
+      <>
+        <p className="qt-add__body">
+          Withdraw on the device where your wallet is: sign in to Quilltip there
+          and open your earnings. Your earnings stay here until then.
+        </p>
+        {closeButton()}
+      </>
+    )
+  } else if (step.at === 'signing') {
+    body = (
+      <>
+        <p className="qt-add__body" role="status">
+          Approve the withdrawal in your wallet. It sends your earnings to{' '}
+          {whole(address)} on {network}.
+        </p>
+        <p className="qt-add__fine">Don’t see the request? Open your wallet.</p>
+        <Button
+          variant="quiet"
+          block
+          onClick={() => {
+            // This request ends; the sheet does not.
+            attempt.current++
+            setStep({
+              at: 'review',
+              prepared: step.prepared,
+              preparedAt: step.preparedAt,
+              amount: step.amount,
+              note: NOTHING_WITHDRAWN,
+            })
+          }}
+        >
+          Cancel
+        </Button>
+      </>
+    )
+  } else if (step.at === 'sending') {
+    const confirmed = step.polled === 'SUCCESS'
+    body = (
+      <>
+        <p className="qt-add__body qt-add__status" role="status">
+          {confirmed && step.late ? null : <Spinner />}
+          {confirmed
+            ? step.late
+              ? 'Stellar testnet confirmed it. Nothing more is needed: your earnings show it within a few minutes.'
+              : ' Stellar testnet confirmed it. Your earnings show it as soon as Quilltip reads it back.'
+            : step.slow
+              ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your earnings show it, and if it did not, this says so and you can try again.'
+              : ` Withdrawing ${step.amount ? tokens(step.amount) : 'your earnings'}. Waiting for Stellar testnet to confirm. You can close this; your earnings update by themselves.`}
+        </p>
+        <Button variant="secondary" block onClick={close}>
+          Close
+        </Button>
+      </>
+    )
+  } else if (step.at === 'confirmed') {
+    body = (
+      <>
+        <p className="qt-add__body" role="status">
+          Stellar testnet confirmed your withdrawal. Your earnings show it as
+          soon as Quilltip reads it back.
+        </p>
+        {closeButton()}
+      </>
+    )
+  } else if (step.at === 'done') {
+    body = (
+      <div className="qt-add__step">
+        <p className="qt-add__done" role="status">
+          <Icon icon={DoneIcon} size={20} />{' '}
+          {step.paid
+            ? `Withdrawn. ${tokens(step.paid)} is in your wallet.`
+            : `Withdrawn. ${network} confirmed it, and your earnings are in your wallet.`}
+        </p>
+        <p className="qt-add__fine">
+          It went to your wallet {whole(address)} on {network}.
+        </p>
+        {closeButton('Done')}
+      </div>
+    )
+  } else if (step.at === 'already') {
+    body = (
+      <>
+        <p className="qt-add__body" role="status">
+          These earnings were already collected to your wallet. Nothing more was
+          sent, and your wallet paid the network fee.
+        </p>
+        {closeButton()}
+      </>
+    )
+  } else if (step.at === 'problem') {
+    const label = {
+      'try-again': 'Try again',
+      'connect-again': 'Connect again',
+      'check-again': 'Check again',
+      'choose-another': 'Choose another wallet',
+      none: 'Close',
+    }[step.view.action]
+    body = (
+      <>
+        <p className="qt-add__body" role="alert">
+          {step.view.body}
+        </p>
+        {step.view.action === 'none' ? (
+          closeButton()
+        ) : (
+          <>
+            <Button variant="primary" size="l" block onClick={retry}>
+              {label}
+            </Button>
+            <Button variant="quiet" block onClick={close}>
+              Cancel
+            </Button>
+          </>
+        )}
+      </>
+    )
+  }
+
+  return (
+    <div
+      className="qt-add qt-claim"
+      ref={settle}
+      data-step={step.at}
+      data-sheet="earnings-withdraw"
+    >
+      <div ref={message} tabIndex={-1} className="qt-add__content">
+        {body}
+      </div>
+      <p className="qt-add__foot">{TESTNET_FOOT}</p>
+    </div>
+  )
+}
+
+/** A short address as text that never breaks after its ellipsis (a line
+ * may break after "…" otherwise): a word joiner holds the two halves. */
+function unbroken(address: string) {
+  return shortAddress(address).replace('…', '…\u2060')
+}
+
+/** A short address kept on one line where the sheet allows it. */
+function whole(address: string) {
+  return <span className="qt-add__address">{shortAddress(address)}</span>
+}

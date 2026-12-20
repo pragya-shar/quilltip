@@ -468,6 +468,13 @@ describe('reader recovery and writer evidence on another device', () => {
         prepare(t, s, { requestId: 'same-from-second-device', cents: 500 })
       )
     ).toBe('TAB_TIP_PENDING')
+    const article = () =>
+      as(t, s.readerId).query(api.tabs.recentTipOutcomes, {
+        articleId: s.articleId,
+      })
+    expect((await article())?.outcomes).toMatchObject([
+      { requestId: 'cancelled-five', state: 'pending', amountCents: 500 },
+    ])
     const one = await prepare(t, s, { requestId: 'one-dollar', cents: 100 })
     await submit(t, s, one)
     expect(await errorCode(submit(t, s, old))).toBe('TAB_STALE_PREPARE')
@@ -477,7 +484,8 @@ describe('reader recovery and writer evidence on another device', () => {
     )
     const list = await as(t, s.readerId).query(api.tabs.recentTipOutcomes, {})
     expect(
-      list?.outcomes.find((o) => o.requestId === 'cancelled-five')?.state
+      (await article())?.outcomes.find((o) => o.requestId === 'cancelled-five')
+        ?.state
     ).toBe('failed')
     expect(
       list?.outcomes.filter((o) => o.receipt).map((o) => o.amountCents)
@@ -497,7 +505,11 @@ describe('reader recovery and writer evidence on another device', () => {
         else await ctx.db.delete(r.receiptId)
       })
       expect(
-        (await reader.query(api.tabs.recentTipOutcomes, {}))?.outcomes
+        (
+          await reader.query(api.tabs.recentTipOutcomes, {
+            articleId: s.articleId,
+          })
+        )?.outcomes
       ).toMatchObject([{ state: 'uncertain', receipt: null }])
       expect(
         await reader.mutation(api.tabs.checkTipRequests, {
