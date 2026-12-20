@@ -2,7 +2,7 @@ import { rowsMemoryOf, writeRowsMemory } from './rowsMemory'
 import { TIPS_SEEN_ACCOUNTS } from './tipsSeen'
 
 /**
- * The newest thanks each reader pressed on Today on this device, kept here
+ * The newest thanks each reader was shown on Today on this device, kept here
  * only: the server is never told. It is the thanks's own time, not this
  * device's clock. By account id, the one written last at the end, as
  * `tipsSeen.ts` keeps a writer's tips.
@@ -42,8 +42,9 @@ export function thanksSeenAt(
   }
 }
 
-/** The reader pressed the row for the thanks said at `at`. The row is
- * over, so the next visit holds no space for it. */
+/** Today showed the reader the row for the thanks said at `at`. The row
+ * stays for this visit and is over after it, so the next visit holds no
+ * space for it. */
 export function noteThanksSeen(account: string, at: number) {
   if (at <= (thanksSeenAt(account) ?? -1)) return
   try {

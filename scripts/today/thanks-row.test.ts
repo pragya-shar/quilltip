@@ -25,7 +25,6 @@ const NOW = 50 * 24 * 60 * 60 * 1000
 const AT = NOW - 60_000
 
 const received = (over: object = {}) => ({
-  count: 2,
   newestAt: AT,
   writerName: 'Tomás Reyes',
   article: { title: 'A field of rye', href: '/tomas/a-field-of-rye' },
@@ -129,16 +128,6 @@ describe('what the thanks row says', () => {
     expect(thanksToShow(old(THANKS_SHOW_MS), null, NOW)).not.toBeNull()
     expect(thanksToShow(old(THANKS_SHOW_MS + 1), null, NOW)).toBeNull()
     expect(thanksToShow(old(40 * 24 * 60 * 60 * 1000), null, NOW)).toBeNull()
-  })
-
-  test('an article with no public link now shows no row', () => {
-    expect(
-      thanksToShow(
-        received({ article: { title: 'A field of rye', href: null } }),
-        null,
-        NOW
-      )
-    ).toBeNull()
   })
 
   test('no answer is not "none"', () => {

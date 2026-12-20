@@ -24,9 +24,9 @@ import type { TodayData, TodayResult } from '../../../components/today/types'
  * - `tips`: none (default), one, many (three), long (a long title),
  *   unpublished (its article has no link now) or error: the writer's tips
  *   not thanked. The newest is at `TIPS_AT`. Balance lists them.
- * - `thanks`: none (default), one, long (a long name and title),
- *   unpublished (its article has no link now) or error: the newest
- *   writer's thanks for the reader's tips, said at `THANKS_AT`.
+ * - `thanks`: none (default), one, long (a long name and title), or error:
+ *   the newest writer's thanks for the reader's tips whose article is
+ *   public now, said at `THANKS_AT`.
  * - `slow`: the name of one row's query that answers 5 s late (`latest`,
  *   `draft`, `tips` or `thanks`). `todayLive(row, value)`: that row's answer changes
  *   now, on every open page.
@@ -151,7 +151,6 @@ export function answerRow(
       !value || value === 'none'
         ? null
         : {
-            count: 1,
             newestAt: THANKS_AT,
             writerName:
               value === 'long'
@@ -159,8 +158,7 @@ export function answerRow(
                 : 'Tomás Rivera',
             article: {
               title: value === 'long' ? WORST.longTitle : 'A field of rye',
-              href:
-                value === 'unpublished' ? null : '/tomas_rivera/a-field-of-rye',
+              href: '/tomas_rivera/a-field-of-rye',
             },
           }
     )

@@ -6,7 +6,7 @@ export type ThanksSummary = {
   writer: string
   title: string
   href: string
-  /** When the thanks was said: the row's seen time once it is pressed. */
+  /** When the thanks was said: the seen time once the row has shown. */
   newestAt: number
 }
 
@@ -14,7 +14,7 @@ export type ThanksSummary = {
 type Received = {
   newestAt: number
   writerName: string
-  article: { title: string; href: string | null }
+  article: { title: string; href: string }
 }
 
 /**
@@ -31,9 +31,9 @@ function thanker(writerName: string): string {
 export const THANKS_SHOW_MS = 30 * 24 * 60 * 60 * 1000
 
 /**
- * The row for the newest thanks, or none when this browser's reader pressed
- * it already (`seenAt`), when it is older than THANKS_SHOW_MS, or when its
- * article has no public link now. It says no number.
+ * The row for the newest thanks, or none when this browser showed it to the
+ * reader already (`seenAt`), or when it is older than THANKS_SHOW_MS. The
+ * server answers only a thanks whose article has a public link now.
  */
 export function thanksToShow(
   received: Received | null | undefined,
@@ -42,7 +42,6 @@ export function thanksToShow(
 ): ThanksSummary | null | undefined {
   if (!received) return received
   const { newestAt, writerName, article } = received
-  if (!article.href) return null
   if (now - newestAt > THANKS_SHOW_MS) return null
   if (seenAt !== null && newestAt <= seenAt) return null
   return {

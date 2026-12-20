@@ -1,8 +1,9 @@
 /// <reference types="vite/client" />
 /**
  * The reader's notice of a writer's thanks (`thanks.received`): only the
- * reader's own thanks, for tips of the current epoch that count now, newest
- * first; no amount, no receipt id and no reader id in the answer.
+ * reader's own thanks, for tips of the current epoch that count now, the
+ * newest whose article is public now; no amount, count, receipt id or reader
+ * id in the answer.
  */
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { api } from '../../convex/_generated/api'
@@ -56,7 +57,6 @@ describe('received: the reader’s notice', () => {
     await thank(w, a.receiptId, 5_000)
     const answer = await received(w, w.readers[0]!)
     expect(answer).toEqual({
-      count: 1,
       newestAt: 5_000,
       writerName: 'Tomás Reyes',
       article: { title: 'Title first', href: '/tomas/first' },
@@ -73,7 +73,9 @@ describe('received: the reader’s notice', () => {
     await setStatus(w, a.receiptId, 'REJECTED')
     expect(await received(w, w.readers[0]!)).toBeNull()
     await setStatus(w, a.receiptId, 'ACCEPTED')
-    expect(await received(w, w.readers[0]!)).toMatchObject({ count: 1 })
+    expect(await received(w, w.readers[0]!)).toMatchObject({
+      newestAt: 5_000,
+    })
   })
 
   test('a thanks of an earlier epoch is left out', async () => {
@@ -99,7 +101,7 @@ describe('received: the reader’s notice', () => {
     expect(await received(w, w.writer)).toBeNull()
   })
 
-  test('the newest thanks that counts wins, and all that count are counted', async () => {
+  test('the newest thanks that counts wins', async () => {
     const w = await loopWorld(1)
     const first = await tip(w, { reader: 0 })
     const second = await tip(w, {
@@ -112,7 +114,6 @@ describe('received: the reader’s notice', () => {
     await thank(w, second.receiptId, 7_000, w.otherWriter)
     await thank(w, third.receiptId, 9_000)
     expect(await received(w, w.readers[0]!)).toEqual({
-      count: 3,
       newestAt: 9_000,
       writerName: 'Tomás Reyes',
       article: { title: 'Title second', href: '/tomas/second' },
@@ -120,32 +121,53 @@ describe('received: the reader’s notice', () => {
     // The newest no longer counts: the next one leads, by its own writer.
     await setStatus(w, third.receiptId, 'REJECTED')
     expect(await received(w, w.readers[0]!)).toEqual({
-      count: 2,
       newestAt: 7_000,
       writerName: 'Mara Ito',
       article: { title: 'Title elsewhere', href: '/mara/elsewhere' },
     })
   })
 
-  test('an article that is not published gives no link', async () => {
+  test('a newest thanks whose article is unpublished or gone gives way to the next live one', async () => {
     const w = await loopWorld(1)
-    const a = await tip(w, { reader: 0 })
-    await thank(w, a.receiptId, 5_000)
+    const older = await tip(w, { reader: 0, articleId: w.articles[1]! })
+    const newer = await tip(w, { reader: 0 })
+    await thank(w, older.receiptId, 5_000)
+    await thank(w, newer.receiptId, 9_000)
+    const olderAnswer = {
+      newestAt: 5_000,
+      writerName: 'Tomás Reyes',
+      article: { title: 'Title second', href: '/tomas/second' },
+    }
     await w.t.run((ctx) => ctx.db.patch(w.articles[0]!, { published: false }))
-    expect(await received(w, w.readers[0]!)).toMatchObject({
-      article: { title: 'Title first', href: null },
-    })
+    expect(await received(w, w.readers[0]!)).toEqual(olderAnswer)
+    await w.t.run((ctx) => ctx.db.delete(w.articles[0]!))
+    expect(await received(w, w.readers[0]!)).toEqual(olderAnswer)
+    // No thanks with a live article: none.
+    await w.t.run((ctx) => ctx.db.patch(w.articles[1]!, { published: false }))
+    expect(await received(w, w.readers[0]!)).toBeNull()
   })
 
   test(`reads only the newest ${RECEIVED_SCAN} thanks`, async () => {
     const w = await loopWorld(1)
-    for (let i = 0; i <= RECEIVED_SCAN; i++) {
+    // The oldest is the only one with a live article, one past the bound.
+    const oldest = await tip(w, { reader: 0, articleId: w.articles[1]! })
+    await thank(w, oldest.receiptId, 4_000)
+    for (let i = 0; i < RECEIVED_SCAN; i++) {
       const a = await tip(w, { reader: 0 })
       await thank(w, a.receiptId, 5_000 + i)
     }
+    await w.t.run((ctx) => ctx.db.patch(w.articles[0]!, { published: false }))
+    expect(await received(w, w.readers[0]!)).toBeNull()
+    // Within the bound, the same thanks is found.
+    await w.t.run(async (ctx) => {
+      const row = await ctx.db
+        .query('tipThanks')
+        .withIndex('by_receipt', (q) => q.eq('receiptId', oldest.receiptId))
+        .first()
+      await ctx.db.patch(row!._id, { createdAt: 5_000 + RECEIVED_SCAN - 1.5 })
+    })
     expect(await received(w, w.readers[0]!)).toMatchObject({
-      count: RECEIVED_SCAN,
-      newestAt: 5_000 + RECEIVED_SCAN,
+      article: { href: '/tomas/second' },
     })
   })
 })

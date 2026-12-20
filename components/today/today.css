@@ -151,6 +151,33 @@
   .qt-today__row[data-row='tips'] > svg {
     color: var(--qt-marker-ink);
   }
+  /* A writer's thanks: the name is the part that shortens, and the words
+   * " thanked you" stay whole beside it. */
+  .qt-today__row-stack > .qt-today__thanks-label {
+    display: flex;
+    min-width: 0;
+  }
+  .qt-today__thanks-name {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .qt-today__thanks-verb {
+    flex-shrink: 0;
+    white-space: pre;
+  }
+  /* At large text on a phone the row has no room for both the label and
+   * "Read more": the label and the title take it. The whole row is the
+   * link, and its name still ends "Read more". */
+  .qt-today__row[data-row='thanks'] {
+    container-type: inline-size;
+  }
+  @container (max-width: 16rem) {
+    .qt-today__row[data-row='thanks'] > .qt-today__row-go {
+      display: none;
+    }
+  }
   .qt-today__row-go {
     flex-shrink: 0;
     font-size: var(--qt-text-ui-s);
