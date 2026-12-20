@@ -310,7 +310,7 @@ export function ReaderIsland({
           kept={kept}
           keptOnServer={keptOnServer}
           tippedHere={tippedHere}
-          tippedBefore={tippedBefore.lines}
+          tippedBefore={live?.tippedLines ?? tippedBefore.lines}
           onPassage={setPassage}
           onKeep={onResumedKeep}
           onResumeCeiling={setResumeCeiling}

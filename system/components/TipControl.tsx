@@ -69,6 +69,13 @@ export type TipControlProps = {
   target?: 'article' | 'passage'
   /** Why this reader cannot tip here now, in a few words. Hides the amount. */
   unavailable?: string | null
+  /**
+   * A tip for this same choice and amount, made before, has no outcome yet
+   * (on another device, or here before a reload): what a screen reader
+   * hears for it. The button reads as a tip being checked and takes no
+   * press. The amounts stay: another amount is another tip.
+   */
+  earlier?: string | null
   className?: string
 }
 
@@ -109,6 +116,7 @@ export function TipControl({
   recipientFirstName,
   target = 'article',
   unavailable,
+  earlier: earlierWords,
   className,
 }: TipControlProps) {
   // Only a confirmed refusal reads "not charged"; any other coded failure
@@ -154,26 +162,45 @@ export function TipControl({
     (state.phase === 'other' && state.busy)
   const busy = working || state.phase === 'sent'
   const stuck = state.phase === 'needs-funds' && !onAddMoney
+  const picks = quickPicks(amounts)
+  const stated = buttonAmount(state, amount)
+  // Only over the usual button: a tip of this control's own, a refusal or
+  // a reason tipping is off each keep their own words.
+  const earlier =
+    state.phase === 'idle' && stated && !unavailable && !disabled
+      ? earlierWords || null
+      : null
   const inert =
-    state.phase === 'offline' || Boolean(unavailable) || stuck || disabled
+    state.phase === 'offline' ||
+    Boolean(unavailable) ||
+    Boolean(earlier) ||
+    stuck ||
+    disabled
   const refused = state.phase === 'failed'
   // A refusal the same tip would meet again: the button leaves it.
   const leaves = refused && (state.final || refusal?.leave)
   const parts: ReturnType<typeof tipButtonParts> = unavailable
     ? { words: unavailable, amount: null }
-    : refused && !state.final && refusal?.leave
-      ? { words: refusal.leave, amount: null }
-      : tipButtonParts(
-          state,
-          amount,
-          target,
-          recipientFirstName ?? recipient,
-          refused ? refusal?.again : undefined
-        )
+    : earlier && stated
+      ? {
+          ...tipButtonParts(
+            { phase: 'checking', amount: stated },
+            amount,
+            target
+          ),
+          heard: earlier,
+        }
+      : refused && !state.final && refusal?.leave
+        ? { words: refusal.leave, amount: null }
+        : tipButtonParts(
+            state,
+            amount,
+            target,
+            recipientFirstName ?? recipient,
+            refused ? refusal?.again : undefined
+          )
   const noteText =
     refused && !state.final && refusal ? refusal.words : tipNote(state)
-  const picks = quickPicks(amounts)
-  const stated = buttonAmount(state, amount)
   // The picks stay, dimmed, while the tip is sent, so the button keeps its
   // place under the finger.
   const showPicks =
@@ -324,7 +351,7 @@ export function TipControl({
           className="qt-tip__button"
           data-focus-main=""
           data-status={busy ? '' : undefined}
-          aria-busy={working || taken || undefined}
+          aria-busy={working || taken || Boolean(earlier) || undefined}
           // "Try again $1" drawn, "Try again: tip $1" heard.
           aria-label={parts.heard}
           aria-disabled={inert || busy || undefined}
@@ -341,7 +368,7 @@ export function TipControl({
             words={parts.words}
             amount={parts.amount}
             mark={
-              state.phase === 'checking' ? (
+              state.phase === 'checking' || earlier ? (
                 <Spinner />
               ) : state.phase === 'sent' ? (
                 <Icon icon={DoneIcon} size={20} />
@@ -359,7 +386,7 @@ export function TipControl({
           ? (noteText ?? '')
           : working
             ? `${parts.words}${parts.amount ? ` ${parts.amount}` : ''}`
-            : ''}
+            : (earlier ?? '')}
       </span>
     </div>
   )

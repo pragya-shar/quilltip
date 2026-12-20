@@ -67,6 +67,13 @@ export const KEPT_LINE = {
   text: 'It rarely remembers anyone.',
 }
 
+// `recent=pending`: a $1 tip of this reader's to the article has no outcome
+// yet (made on another device, or before a reload). `recent=paid`: a
+// settled tip on the quote's last sentence.
+const recent = params.get('recent')
+let recentTips: { userId: string; outcomes: unknown[]; more: boolean } | null =
+  null
+
 // Answers are stable objects, as the live client's are between updates.
 const LIVE_ARTICLE =
   live === 'gone'
@@ -325,6 +332,28 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
           kept === 'stale' ? { ...keptRow(), text: STALE_TEXT } : keptRow(),
         ]
       return keptRows
+    // The reader's own tips on this article, with their outcomes.
+    case 'tabs:recentTipOutcomes': {
+      if (!recent) return undefined
+      if (!recentTips && document.getElementById('read-body')) {
+        const { text, startOffset, endOffset } = keptRow()
+        recentTips = {
+          userId: ME._id,
+          outcomes: [
+            {
+              requestId: 'earlier',
+              articleId: ARTICLE._id,
+              amountCents: 100,
+              state: recent === 'paid' ? 'settled' : 'pending',
+              passage:
+                recent === 'paid' ? { text, startOffset, endOffset } : null,
+            },
+          ],
+          more: false,
+        }
+      }
+      return recentTips ?? undefined
+    }
     default:
       return undefined
   }

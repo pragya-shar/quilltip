@@ -1194,6 +1194,10 @@ export function TipBar({
     held = (
       <TipControl
         refusal={live?.refusal}
+        // The same choice, sent before, has no outcome yet: the button
+        // reads as that tip being checked, since a press would only be
+        // refused for it. Another amount or another line is another tip.
+        earlier={live?.earlierChecking}
         onLeave={() => {
           tip.reset()
           ways?.followWay(live?.refusal?.way, need)
@@ -1253,6 +1257,7 @@ export function TipBar({
     tip.unavailable === null &&
     tip.blocked === null &&
     tip.amount !== null &&
+    !live?.earlierChecking &&
     state.phase === 'idle'
   useEffect(() => {
     if (!live || !tip.ready || !aligned) return
