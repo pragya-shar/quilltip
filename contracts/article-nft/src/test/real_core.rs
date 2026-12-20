@@ -416,6 +416,35 @@ mod sales {
     }
 
     #[test]
+    fn sale_after_an_author_change_pays_the_original_registrant() {
+        let s = setup_in(
+            Env::new_with_config(soroban_sdk::testutils::EnvTestConfig {
+                capture_snapshot_at_drop: false,
+            }),
+            None,
+        );
+        let sale = resale(&s, 10_000_000);
+        let replacement = Address::generate(&s.e);
+        s.e.mock_all_auths();
+        s.core
+            .propose_author(&s.article, &replacement, &(s.e.ledger().sequence() + 50));
+        s.core.accept_author(&s.article);
+        assert_eq!(s.core.article_author(&s.article), replacement);
+
+        let tk = Client::new(&s.e, &s.token);
+        let earned = tk.balance(&s.author);
+        allow(&s, &sale, true, true, 2);
+        s.nft.sell(&sale);
+
+        assert_eq!(tk.balance(&s.author) - earned, 1_000_000);
+        assert_eq!(tk.balance(&replacement), 0);
+        assert_eq!(tk.balance(&sale.seller), 9_000_000);
+        assert_eq!(tk.balance(&sale.buyer), 0);
+        assert_eq!(s.nft.owner_of(&sale.token_id), sale.buyer);
+        assert_eq!(s.core.article_author(&s.article), replacement);
+    }
+
+    #[test]
     fn reassignment_before_mint_cannot_redirect_original_author_royalties() {
         let s = setup();
         s.tip(THRESHOLD, 1);
