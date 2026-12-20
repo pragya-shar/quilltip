@@ -70,7 +70,6 @@ const KNOWN: Record<string, string> = {
  * file (Help & Support's link to wallet practice).
  */
 const LEGACY_LINKS: Record<string, string> = {
-  '/dashboard/stats': 'earnings',
   '/wallet/practice': 'the existing wallet setup guide linked from Help',
 }
 

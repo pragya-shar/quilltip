@@ -2,6 +2,7 @@
 
 import { createContext, useContext } from 'react'
 import type { ThanksView } from '@/lib/payments/thanks'
+import type { ClaimServices } from './claim'
 import { liveSource } from './liveSource'
 import type { ActivityView, BalanceView, EarningsView } from './types'
 import type { Withdrawal } from './useWithdrawal'
@@ -55,6 +56,10 @@ export type PocketSource = {
   useAddMoney(): MoneyAct | null
   /** Collecting a writer's earnings to their wallet. */
   useWithdraw?(earnings: EarningsView): Withdrawal | null
+  /** The writer's own wallet withdrawal (`Tab.claim`), for a fixture: an
+   * emulated wallet and chain. Absent: the live services, loaded with the
+   * Withdraw sheet. */
+  claimServices?: ClaimServices
   /** Whether this account is a passkey account, which no wallet can fund:
    * null until known. Absent: a wallet account. */
   usePasskeyAccount?(): boolean | null

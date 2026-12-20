@@ -293,6 +293,7 @@ const source: PocketSource = {
     return actKind === 'add' || actKind === 'add-fail' ? act : null
   },
   useWithdraw: withdrawals.useWithdraw,
+  claimServices: withdrawals.claimServices,
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
   // The real hooks, over ./convex-react.

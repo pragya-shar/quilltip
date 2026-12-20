@@ -5,12 +5,16 @@ import { EarningsSection } from '../../components/pocket/EarningsSection'
 import Withdraw from '../../components/pocket/sheets/Withdraw'
 import { PocketSourceContext, unwiredSource } from '../../lib/pocket/source'
 import { fakePayments } from '../../lib/payments/fake'
-import type {
-  WithdrawalJob,
-  WithdrawalStatus,
+import {
+  WALLET_COLLECT_LABEL,
+  walletCollectLine,
+  type WithdrawalJob,
+  type WithdrawalStatus,
 } from '../../lib/pocket/withdrawal'
 
 vi.mock('../../components/pocket/pocket.css', () => ({}))
+vi.mock('../../components/pocket/money/addMoney.css', () => ({}))
+vi.mock('../../components/pocket/money/claim.css', () => ({}))
 
 const { earnings } = fakePayments('ready')
 const address = 'GABC' + 'X'.repeat(48) + 'WXYZ'
@@ -97,12 +101,16 @@ it.each(['off', 'not_eligible'] as const)(
     })
     const unavailable = { ...status(state), jobId: null }
     const closed = renderWithdrawal(balance, status('received'), unavailable)
+    // Off, a classic wallet with earnings: its own wallet withdraws.
     expect(closed).toContain(
-      'Withdrawing is not available right now. Your earnings stay here.'
+      state === 'off'
+        ? walletCollectLine
+        : 'Withdrawing is not available right now. Your earnings stay here.'
     )
+    expect(closed.includes(WALLET_COLLECT_LABEL)).toBe(state === 'off')
     expect(closed).not.toContain('View withdrawal')
-    expect(
-      renderWithdrawal(balance, status('checking'), unavailable)
-    ).toContain('View withdrawal')
+    const open = renderWithdrawal(balance, status('checking'), unavailable)
+    expect(open).toContain('View withdrawal')
+    expect(open).not.toContain(WALLET_COLLECT_LABEL)
   }
 )

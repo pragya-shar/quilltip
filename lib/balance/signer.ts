@@ -16,10 +16,9 @@
 export type SignerKind = 'wallet' | 'passkey'
 
 export type BalanceCall =
-  | 'open_session'
-  | 'deposit'
-  | 'register_key'
-  | 'revoke_key'
+  /** A writer's withdrawal of earnings (`Tab.claim`): a wallet signs it as
+   * the source; nothing is deposited. Not a passkey call. */
+  'claim' | 'open_session' | 'deposit' | 'register_key' | 'revoke_key'
 
 /** The ledger clock read when the call was prepared, for the consent's date. */
 export type LedgerClock = { sequence: number; closedAt: number }

@@ -8,6 +8,7 @@ import type {
   WithdrawalJob,
   WithdrawalStatus,
 } from '../../../lib/pocket/withdrawal'
+import { claimFixture } from './claim'
 
 const address = 'GABC' + 'X'.repeat(48) + 'WXYZ'
 const passkeyAddress = 'CABC' + 'X'.repeat(48) + 'WXYZ'
@@ -17,7 +18,7 @@ export function withdrawalFixture(
   params: URLSearchParams,
   initialEarnings: EarningsView,
   formatToken: PocketSource['format']['token']
-): Pick<PocketSource, 'useEarnings' | 'useWithdraw'> {
+): Pick<PocketSource, 'useEarnings' | 'useWithdraw' | 'claimServices'> {
   const passkey = params.has('passkey') && params.get('passkey') !== 'loading'
   const mode = params.get('withdraw') ?? (passkey ? 'passkey' : 'off')
   const amountBaseUnits = initialEarnings.exact?.available ?? '0'
@@ -192,7 +193,31 @@ export function withdrawalFixture(
     return sending
   }
 
+  // The writer's own wallet withdrawal (Tab.claim): the index reads a
+  // claim back as earnings collected.
+  const claimServices = claimFixture({
+    address,
+    amount: amountBaseUnits,
+    onIndexed(paid) {
+      const collected = (
+        BigInt(earnings.exact?.collected ?? '0') + BigInt(paid)
+      ).toString()
+      earnings = {
+        ...earnings,
+        available: money(0),
+        collected: initialEarnings.available,
+        exact: { token: 'XLM', available: '0', collected },
+      }
+      notify()
+    },
+    serverOn() {
+      latest = ready
+      notify()
+    },
+  })
+
   return {
+    claimServices,
     useEarnings() {
       const snapshot = () => earnings
       return useSyncExternalStore(subscribe, snapshot, snapshot)
