@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, test } from 'vitest'
+import { thankerName } from '../../lib/payments/thanks'
 import { chooseOwn, keptForVisit } from '../../components/today/ownRows'
 import {
   readRowsMemory,
@@ -99,6 +100,22 @@ describe('what the thanks row says', () => {
     expect(thanksToShow(received({ writerName: '' }), null, NOW)?.writer).toBe(
       'The writer'
     )
+  })
+
+  test('it names the writer as every other “thanked you” does', () => {
+    for (const writerName of [
+      'Tomás Reyes',
+      'mara',
+      '🌿 Mara Ito',
+      'tomas@example.test',
+      'Wilhelmina-Alexandra Okonkwo',
+      'Wilhelmina-Alexandra-Josephine Okonkwo',
+      '',
+      '   ',
+    ])
+      expect(thanksToShow(received({ writerName }), null, NOW)?.writer).toBe(
+        thankerName(writerName)
+      )
   })
 
   test('it shows only for a thanks later than the last one seen', () => {

@@ -1,4 +1,4 @@
-import { thankerName } from '@/lib/payments/thanks'
+import { firstName } from '@/system/money/firstName'
 
 /** The reader's row on Today: the newest thanks they have not seen here. */
 export type ThanksSummary = {
@@ -15,6 +15,16 @@ type Received = {
   newestAt: number
   writerName: string
   article: { title: string; href: string | null }
+}
+
+/**
+ * The writer as "Tomás thanked you" names them, by the rule of
+ * `thankerName` in lib/payments/thanks.ts, which Today's first load does not
+ * carry: the first name, or "The writer".
+ */
+function thanker(writerName: string): string {
+  const name = firstName(writerName)
+  return name === 'the writer' ? 'The writer' : name
 }
 
 /** A thanks older than this never shows. */
@@ -36,7 +46,7 @@ export function thanksToShow(
   if (now - newestAt > THANKS_SHOW_MS) return null
   if (seenAt !== null && newestAt <= seenAt) return null
   return {
-    writer: thankerName(writerName),
+    writer: thanker(writerName),
     title: article.title,
     href: article.href,
     newestAt,
