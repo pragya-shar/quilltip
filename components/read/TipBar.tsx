@@ -760,8 +760,6 @@ export function TipBar({
   useEffect(() => {
     if (passage) Receipt.preload()
   }, [passage])
-  // The chosen line's actions, and the balance beside them.
-  const lineRow = !!passage && !locks
   // The wallet's action calls these from its effects: the same two for the
   // life of the bar.
   const walletSent = useRef<(sent: SentTip) => void>(() => {})
@@ -1586,7 +1584,9 @@ export function TipBar({
   // Keep and Share for the chosen line, at the end of the bar's first row:
   // beside the line's writer, and in reach while the header is away.
   const acts = (
-    <div className="qt-read__acts">
+    // Away while a press is under way (`locks`), with their room kept: the
+    // bar does not move under the reader's finger.
+    <div className="qt-read__acts" data-away={locks ? '' : undefined}>
       <KeepButton
         kept={kept}
         pending={keepPending}
@@ -1744,7 +1744,7 @@ export function TipBar({
             </p>
           ) : null}
         </div>
-        {lineRow ? acts : null}
+        {passage ? acts : null}
       </div>
       {/* data-live: the money layer has reported (tests read it). */}
       <div

@@ -211,8 +211,15 @@
    * lands a sentence (#s-{p}-{k}) at the same offset, from these values. */
   .qt-read__prose h2,
   .qt-read__prose h3,
-  .qt-read__prose p[id] {
+  .qt-read__prose p[id],
+  .qt-read__prose mark[data-shared-line] {
     scroll-margin-top: var(--qt-space-10);
+  }
+  /* With no script: the link to a shared line (ArticleView). */
+  .qt-read__shared-jump {
+    margin: calc(-1 * var(--qt-space-4)) 0 var(--qt-space-6);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui);
   }
   .qt-read__prose ::selection {
     background: var(--qt-marker-soft);
@@ -391,6 +398,9 @@
     display: flex;
     flex: none;
     margin-inline-start: auto;
+  }
+  .qt-read__acts[data-away] {
+    visibility: hidden;
   }
   /* The first tip's unsent note (FirstTipView). */
   .qt-read__peek {
@@ -752,7 +762,9 @@
     .qt-read__dock[data-cold='on']:not(
         :has([data-wallet-tip-action]:not([data-quiet]))
       )
-      > .qt-read__top:has(.qt-read__who:not([data-said])),
+      > .qt-read__top:has(.qt-read__who:not([data-said])):not(
+        :has(.qt-read__acts)
+      ),
     .qt-read__who:not([data-said]) {
       display: none;
     }
@@ -773,7 +785,10 @@
    * line or asks for the article's tip (TipBar sets data-open). The first
    * tip's button, its amount and what it agrees to are not on the page
    * before then, so the page opens on the article. With no script the
-   * whole bar stays: its button is the link to sign in. */
+   * whole bar stays: its button is the link to sign in. So does a bar too
+   * tall to pin when open (large text, page zoom): it sits open in the
+   * page's flow (`data-in-flow`, shell/dockMeasure.ts, which reads the open
+   * height with `data-measure`). */
   .qt-read__rest {
     display: none;
   }
@@ -781,35 +796,38 @@
     .qt-read__dock:is(
         [data-cold='on'],
         :root:not([data-session='held']) [data-cold='auto']
-      ):not([data-open])
+      ):not([data-open], [data-in-flow], [data-measure])
       > :not(.qt-read__rest, .qt-read__said) {
       display: none;
     }
     .qt-read__dock:is(
         [data-cold='on'],
         :root:not([data-session='held']) [data-cold='auto']
-      ):not([data-open])
+      ):not([data-open], [data-in-flow], [data-measure])
       > .qt-read__rest {
       display: flex;
     }
     .qt-read__dock:is(
         [data-cold='on'],
         :root:not([data-session='held']) [data-cold='auto']
-      ):not([data-open]) {
+      ):not([data-open], [data-in-flow], [data-measure]) {
       padding-block: 6px calc(6px + var(--qt-safe-bottom));
     }
   }
+  /* Too narrow for the hint beside its button (page zoom, large text):
+   * the button goes under it, so the hint never wraps letter by letter. */
   .qt-read__rest {
     grid-column: 1 / -1;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--qt-space-3);
+    gap: var(--qt-space-1) var(--qt-space-3);
     min-height: var(--qt-hit);
     font-family: var(--qt-font-ui);
     font-size: var(--qt-text-ui);
   }
   .qt-read__rest-hint {
-    flex: 1;
+    flex: 1 1 8rem;
     min-width: 0;
     margin: 0;
     color: var(--qt-ink-2);

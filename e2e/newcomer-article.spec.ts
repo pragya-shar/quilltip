@@ -67,6 +67,13 @@ const tip = (page: Page) =>
   bar(page).locator('[data-when="signed-out"] .qt-read__signin')
 /** Whose line or article the button tips, or why the last press ended. */
 const who = (page: Page) => bar(page).locator('.qt-read__who')
+/** The bar at rest: one row, with the way to the article's own tip. */
+const rest = (page: Page) => bar(page).locator('.qt-read__rest')
+/** The article's tip, asked for from the bar at rest. */
+async function openBar(page: Page) {
+  await rest(page).getByRole('button', { name: 'Tip the article' }).tap()
+  await expect(tip(page)).toBeVisible()
+}
 const LINE = 'Tomás Reyes wrote this line.'
 const WHOLE = 'Tomás Reyes wrote this article.'
 const NOT_MADE = 'No account was made. Nothing was sent.'
@@ -102,8 +109,14 @@ async function tapPesos(page: Page) {
   await page.touchscreen.tap(at.x, at.y)
 }
 
-/** The article signed out, with nothing chosen. */
-async function signedOut(page: Page, run: string, query = '') {
+/** The article signed out, with nothing chosen, and the bar opened for the
+ * article's tip (`resting`: left as the page opens, one row). */
+async function signedOut(
+  page: Page,
+  run: string,
+  query = '',
+  { resting = false } = {}
+) {
   await page.route(/^https:\/\/www\.youtube-nocookie\.com\//, (route) =>
     route.abort()
   )
@@ -115,11 +128,12 @@ async function signedOut(page: Page, run: string, query = '') {
   ).toBeVisible()
   await page.waitForLoadState('networkidle')
   await expect(who(page)).toHaveText(WHOLE)
+  if (!resting) await openBar(page)
 }
 
 /** Then a line chosen, and its press made ready. */
 async function cold(page: Page, run: string, query = '') {
-  await signedOut(page, run, query)
+  await signedOut(page, run, query, { resting: true })
   await tapPesos(page)
   await expect(who(page)).toHaveText(LINE)
   await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
@@ -243,8 +257,6 @@ test('signed out, the bar is one line, one button at $1 and what a press agrees 
   await cold(page, info.testId)
   // One price: no amounts to choose before a first tip.
   await expect(bar(page).getByRole('radio')).toHaveCount(0)
-  await expect(bar(page).getByRole('button', { name: /^Keep/ })).toHaveCount(0)
-  await expect(bar(page).getByRole('button', { name: /^Share/ })).toHaveCount(0)
   await expect(
     bar(page).getByRole('link', { name: 'Terms', exact: true })
   ).toHaveAttribute('href', '/terms')
@@ -252,22 +264,71 @@ test('signed out, the bar is one line, one button at $1 and what a press agrees 
     await expect(
       bar(page).getByText(name, { exact: true }).filter({ visible: true })
     ).toBeInViewport({ ratio: 1 })
-  // Keeping and sharing the line are on the page, after the title.
-  const keep = page
-    .getByRole('button', { name: /^Keep/ })
-    .filter({ visible: true })
-  await expect(keep).toHaveCount(1)
+  // Keeping and sharing the line are in the bar, after who wrote it, and
+  // nowhere else on the page.
+  for (const name of [/^Keep/, /^Share/]) {
+    const act = page.getByRole('button', { name }).filter({ visible: true })
+    await expect(act).toHaveCount(1)
+    await expect(bar(page).getByRole('button', { name })).toBeInViewport({
+      ratio: 1,
+    })
+    const box = (await act.boundingBox())!
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+  }
   // Said once, and the whole bar keeps under half of the screen.
   await expect(page.getByText(/testnet/).filter({ visible: true })).toHaveCount(
     1
   )
   const { height } = (await bar(page).boundingBox())!
   expect(height).toBeLessThanOrEqual(page.viewportSize()!.height / 2)
-  // With the line let go, the same bar is for the article.
+  // With the line let go the bar rests again; opened, it is for the article.
   await page.keyboard.press('Escape')
   await expect(who(page)).toHaveText(WHOLE)
+  await expect(rest(page)).toBeVisible()
+  await expect(tip(page)).toBeHidden()
+  await openBar(page)
   await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
-  expect((await bar(page).boundingBox())!.height).toBe(height)
+  expect((await bar(page).boundingBox())!.height).toBeLessThanOrEqual(height)
+})
+
+test('signed out, the bar rests as one row until the reader reaches for it', async ({
+  page,
+}, info) => {
+  await signedOut(page, info.testId, '', { resting: true })
+  // One row: how a line is tipped, and the way to the article's own tip.
+  await expect(rest(page)).toHaveText(/Tap a sentence to tip Tomás\./)
+  await expect(tip(page)).toBeHidden()
+  await expect(
+    bar(page).getByRole('button').filter({ visible: true })
+  ).toHaveText(['Tip the article'])
+  const chip = rest(page).getByRole('button', { name: 'Tip the article' })
+  const box = (await chip.boundingBox())!
+  expect(box.height).toBeGreaterThanOrEqual(44)
+  await expect(chip).toBeInViewport({ ratio: 1 })
+  const atRest = (await bar(page).boundingBox())!.height
+  expect(atRest).toBeLessThanOrEqual(page.viewportSize()!.height / 8)
+  expect((await passkey(page)).asked).toBe(0)
+
+  // Its button opens the bar on the article's tip, with focus on it.
+  await openBar(page)
+  await expect(rest(page)).toBeHidden()
+  await expect(tip(page)).toBeFocused()
+  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  expect((await asks(page)).prepared).toBe(0)
+  // Reading on puts it away again.
+  await page.mouse.wheel(0, 240)
+  await expect(rest(page)).toBeVisible()
+  await expect(tip(page)).toBeHidden()
+  expect((await bar(page).boundingBox())!.height).toBe(atRest)
+
+  // A line opens it for that line, and keeps it open while the reader reads on.
+  await tapPesos(page)
+  await expect(who(page)).toHaveText(LINE)
+  await expect(tip(page)).toBeVisible()
+  await page.mouse.wheel(0, 240)
+  await page.waitForTimeout(300)
+  await expect(tip(page)).toBeVisible()
+  await expect(who(page)).toHaveText(LINE)
 })
 
 test('"Use a wallet" opens the wallet sheet, and no passkey is asked for', async ({
@@ -591,6 +652,7 @@ test('"Try again" after a press on something else sends the tip the sheet names'
   await page.keyboard.press('Escape')
   await expect(who(page)).toHaveText(WHOLE)
   await page.waitForTimeout(600)
+  await openBar(page)
   await tip(page).tap()
   // The passkey that is up is the line's, and the sheet says so.
   await expect(sheet).toContainText(PESOS)
@@ -652,9 +714,11 @@ test('a line chosen while the article’s tip is under way: the bar says it was 
   await nothing()
 })
 
-for (const [name, width, height, size] of [
-  ['a phone on its side at 200% text', 740, 360, '200%'],
-  ['a phone at 200% page zoom', 195, 422, '100%'],
+// Where the open bar sits: past two thirds of the view it is in the page's
+// flow; under that it stays pinned under the line the reader chose.
+for (const [name, width, height, size, flow] of [
+  ['a phone on its side at 200% text', 740, 360, '200%', true],
+  ['a phone at 200% page zoom', 195, 422, '100%', false],
 ] as const)
   test(`${name}: after a closed passkey the bar, its sentence and its button are in view`, async ({
     page,
@@ -666,7 +730,8 @@ for (const [name, width, height, size] of [
       })
     }, size)
     await cold(page, info.testId)
-    await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+    if (flow) await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+    else await expect(bar(page)).not.toHaveAttribute('data-in-flow')
     await tip(page).scrollIntoViewIfNeeded()
     await page.waitForTimeout(500)
     await tip(page).tap()
@@ -696,6 +761,58 @@ for (const [name, width, height, size] of [
     }
   })
 
+for (const [name, width, height] of [
+  // A phone on its side with the browser's bars shown: the open bar is
+  // more than half of what is left (here with no inset at the bottom).
+  ['a phone on its side', 740, 250],
+  ['a phone at 200% page zoom', 195, 422],
+] as const)
+  test(`${name}: the bar rests as one row, and opens pinned under the chosen line`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height })
+    await signedOut(page, info.testId, '', { resting: true })
+    const top = () =>
+      bar(page).evaluate((el) => Math.round(el.getBoundingClientRect().top))
+    // At rest: pinned, a small part of the view, and the hint in whole words.
+    await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+    await expect(rest(page)).toBeVisible()
+    expect(height - (await top())).toBeLessThan(height / 3)
+    expect(
+      await rest(page)
+        .locator('.qt-read__rest-hint')
+        .evaluate((el) => {
+          const words = document.createRange()
+          words.selectNodeContents(el)
+          return new Set(
+            [...words.getClientRects()]
+              .filter((line) => line.width > 1)
+              .map((line) => Math.round(line.top))
+          ).size
+        })
+    ).toBeLessThanOrEqual(3)
+
+    await tapPesos(page)
+    await expect(who(page)).toHaveText(LINE)
+    await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+    // Longer than the page takes to bring the line over the bar.
+    await page.waitForTimeout(900)
+    // Open: more than half of the view, still pinned, with its button and
+    // the first of the chosen line in view over it.
+    await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+    expect(height - (await top())).toBeGreaterThan(height / 2)
+    await expect(tip(page)).toBeInViewport({ ratio: 1 })
+    const line = await page
+      .locator('mark.qt-mark[data-state~="chosen"]')
+      .first()
+      .evaluate((el) => {
+        const box = el.getClientRects()[0]!
+        return { top: Math.round(box.top), bottom: Math.round(box.bottom) }
+      })
+    expect(line.top).toBeGreaterThanOrEqual(0)
+    expect(line.bottom).toBeLessThanOrEqual(await top())
+  })
+
 test('after a double tap and a closed passkey, the next tip is for what the bar names', async ({
   page,
 }, info) => {
@@ -708,10 +825,11 @@ test('after a double tap and a closed passkey, the next tip is for what the bar 
   await answer(page, 'cancelled')
   await expect(who(page)).toHaveText(NOT_MADE)
 
-  // The line let go: the article's own tip.
+  // The line let go: the bar rests, and its button gives the article's tip.
   await page.waitForTimeout(600)
   await page.keyboard.press('Escape')
   await expect(who(page)).toHaveText(WHOLE)
+  await openBar(page)
   await tip(page).tap()
   await expect.poll(async () => (await passkey(page)).asked).toBe(2)
   await expect(page.getByRole('dialog')).toHaveCount(0)

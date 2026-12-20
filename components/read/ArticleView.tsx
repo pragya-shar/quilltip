@@ -12,7 +12,10 @@ import { ColdFine } from './ColdFine'
 import { tipFirstPaint } from './tipFirstPaint'
 import type { PublicTerms } from '@/lib/payments/views'
 import { SHARE_CHANGED_NOTICE, type SharedLanding } from '@/lib/share/landing'
-import { SHARED_LINE_PLACE_SCRIPT } from '@/lib/share/sharedLinePlace'
+import {
+  SHARED_LINE_ID,
+  SHARED_LINE_PLACE_SCRIPT,
+} from '@/lib/share/sharedLinePlace'
 import { ReadingProgress } from './ReadingProgress'
 import { READ_PASSAGE_TIPS_ID } from './readIds'
 import {
@@ -115,6 +118,17 @@ export function ArticleView({
               </span>
             </p>
           </header>
+          {/* With no script nothing places the shared line: a plain link
+              to it, under who wrote it. */}
+          {placeShared ? (
+            <noscript>
+              <p className="qt-read__shared-jump">
+                <TextLink href={`#${SHARED_LINE_ID}`} variant="standalone">
+                  Go to the shared line
+                </TextLink>
+              </p>
+            </noscript>
+          ) : null}
           <CoverImage src={article.coverImage} />
           {/* Said only once the keys work: the line engine shows it and
               points the body at it. Hidden with no script. */}

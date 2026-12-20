@@ -95,6 +95,8 @@ let dockPinned = 0
 let dockInFlow = 0
 /** How many times the dock's height was read: each decision reads it. */
 let heightReads = 0
+/** A decision reads the dock's height twice: as it is, and as open. */
+const PER_DECISION = 2
 let stop: (() => void) | null = null
 
 const visible = Object.assign(new EventTarget(), {
@@ -417,6 +419,67 @@ describe('the decision is made from the two boxes only', () => {
     expect(inFlow()).toBe(false)
   })
 
+  it('a bar that rests as one row is placed by its height when open, read pinned, and may take two thirds', () => {
+    for (const [open, rest, asked, flow] of [
+      // At rest: one row. Open it would take 60%: it stays pinned.
+      [240, 56, false, false],
+      // Open it would take 70%: it sits open in the flow.
+      [280, 56, false, true],
+      // Open now (the reader chose a line): the same two answers.
+      [240, 240, true, false],
+      [280, 280, true, true],
+      // A dock that does not rest keeps the half.
+      [240, 240, false, true],
+      [200, 200, false, false],
+    ] as const) {
+      plain(400)
+      const reads: string[] = []
+      if (asked) dock().setAttribute('data-open', '')
+      Object.defineProperty(dock(), 'offsetHeight', {
+        configurable: true,
+        get: () => {
+          const measured = dock().hasAttribute('data-measure')
+          reads.push(
+            `${measured ? 'open' : 'now'}, ${inFlow() ? 'flow' : 'pinned'}`
+          )
+          return measured ? open : rest
+        },
+      })
+      stop = measureDock(dock(), () =>
+        document.querySelector<HTMLElement>('.qt-dock__origin')
+      )
+      frames()
+      expect([open, rest, asked, inFlow()]).toEqual([open, rest, asked, flow])
+      // Both heights are read pinned, and the mark does not stay.
+      expect([...new Set(reads)].sort()).toEqual([
+        'now, pinned',
+        'open, pinned',
+      ])
+      expect(dock().hasAttribute('data-measure')).toBe(false)
+      dock().removeAttribute('data-open')
+      stop?.()
+      observers.clear()
+    }
+  })
+
+  it('a bar in the flow because it is too tall open is still read pinned at the next view', () => {
+    plain(400)
+    Object.defineProperty(dock(), 'offsetHeight', {
+      configurable: true,
+      // In the flow the bar does not rest (read.css): only pinned is it a row.
+      get: () => (dock().hasAttribute('data-measure') || inFlow() ? 280 : 56),
+    })
+    stop = measureDock(dock(), () =>
+      document.querySelector<HTMLElement>('.qt-dock__origin')
+    )
+    frames()
+    expect(inFlow()).toBe(true)
+    // A taller view: 280 of 440 is under two thirds, and the bar is pinned.
+    plain(440)
+    frames()
+    expect(inFlow()).toBe(false)
+  })
+
   it('a desktop browser zoom (width and small viewport both change) is one decision, no flip', () => {
     vi.useFakeTimers()
     plain(720, 1280, 80)
@@ -653,10 +716,10 @@ describe('a field with the keyboard up holds the decision until the blur', () =>
     dock().querySelector('button')!.focus()
     await vi.advanceTimersByTimeAsync(0)
     // 300 is more than half of 400: one decision, with no box changed.
-    expect(heightReads - reads).toBe(1)
+    expect(heightReads - reads).toBe(PER_DECISION)
     expect(inFlow()).toBe(true)
     vi.advanceTimersByTime(SETTLED_AFTER_MS * 3)
-    expect(heightReads - reads).toBe(1)
+    expect(heightReads - reads).toBe(PER_DECISION)
     expect(inFlow()).toBe(true)
   })
 
@@ -674,7 +737,7 @@ describe('a field with the keyboard up holds the decision until the blur', () =>
     await vi.advanceTimersByTimeAsync(0)
     // The keyboard is still up. The shorter small viewport never counted
     // (a field had focus): 250 of 400 is more than half.
-    expect(heightReads - reads).toBe(1)
+    expect(heightReads - reads).toBe(PER_DECISION)
     expect(inFlow()).toBe(true)
     // The keyboard goes down: the same view as before it, the same place.
     plain(400)

@@ -12,6 +12,13 @@ import { firstTipUnderWay, firstTipState } from './firstTipState'
  * resizes the content (Android) puts the dock in the flow at the blur,
  * until the keyboard is down. */
 export const IN_FLOW_ABOVE = 0.5
+/** The share for a dock that rests as one row until the reader reaches
+ * for it (`data-open` when open, shell/Dock.tsx): at rest it takes one
+ * row, and open it is there because the reader asked, so it may take
+ * more of the view before it leaves it. A phone on its side keeps the
+ * open bar under the chosen line. Past this share the bar sits open in
+ * the page's flow, as any dock does past `IN_FLOW_ABOVE`. */
+export const IN_FLOW_ABOVE_ASKED = 2 / 3
 /** Quiet, no field focused, before a smaller small viewport at the same
  * width counts: a browser made shorter for good (split screen) counts
  * then; a keyboard that resizes the content, on its way down after its
@@ -129,17 +136,27 @@ export function measureDock(
     owed = false
     decided = true
     newView = false
-    inFlow(pinnedHeight() / small > IN_FLOW_ABOVE)
+    const { open, rests } = pinnedHeight()
+    inFlow(open / small > (rests ? IN_FLOW_ABOVE_ASKED : IN_FLOW_ABOVE))
   }
   // The dock's height as pinned. A sticky box is the size of a static one,
   // and no rule keys on the placement; read pinned all the same, so no
   // rule added later can make a placement undo itself.
+  // A bar that rests as one row until the reader reaches for it (the tip
+  // bar, for a newcomer) is placed by its height when open (`data-measure`
+  // shows it open for the read): opening it never moves it out of reach,
+  // and a bar too tall to pin when open does not rest (read.css). `rests`:
+  // the dock is of that kind (it is open now, or smaller at rest), so the
+  // same bar gets the same share at rest and open.
   const pinnedHeight = () => {
-    if (!node.hasAttribute('data-in-flow')) return node.offsetHeight
-    inFlow(false)
-    const height = node.offsetHeight
-    inFlow(true)
-    return height
+    const flow = node.hasAttribute('data-in-flow')
+    if (flow) inFlow(false)
+    const now = node.offsetHeight
+    node.setAttribute('data-measure', '')
+    const open = node.offsetHeight
+    node.removeAttribute('data-measure')
+    if (flow) inFlow(true)
+    return { open, rests: open !== now || node.hasAttribute('data-open') }
   }
   // Quiet for a while, no field focused: a smaller small viewport at this
   // width counts.
