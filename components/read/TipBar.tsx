@@ -1108,6 +1108,13 @@ export function TipBar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waitingKey, keyHold, keyWaitOver])
 
+  // Fail closed: nothing that moves money, or leads to it, while the article
+  // is unknown. Signed out too: the link to sign in gives way to the line.
+  const closedLine = (
+    <p className="qt-read__dock-line" role="status">
+      Tipping is not available now.
+    </p>
+  )
   let held: React.ReactNode
   if (newcomerOpening) {
     held = newcomerOpening
@@ -1119,12 +1126,7 @@ export function TipBar({
   } else if (closed && !busy) {
     // Not on its way (`busy` covers sending and sent): idle, or a refusal
     // or a stop that would offer Try again.
-    // Fail closed: nothing that moves money while the article is unknown.
-    held = (
-      <p className="qt-read__dock-line" role="status">
-        Tipping is not available now.
-      </p>
-    )
+    held = closedLine
   } else if (signedOut) {
     held = signInLink
   } else if (heldPhase && heldPhase.phase !== 'idle' && 'amount' in heldPhase) {
@@ -1234,7 +1236,9 @@ export function TipBar({
   const control = (
     <div className="qt-read__switch" data-session-switch="">
       <div className="qt-read__when" data-when="signed-out">
-        {notTippable ? notTippableLine : (newcomerOpening ?? signInLink)}
+        {notTippable
+          ? notTippableLine
+          : (newcomerOpening ?? (closed ? closedLine : signInLink))}
       </div>
       <div className="qt-read__when" data-when="held">
         {held}
