@@ -267,10 +267,11 @@ test('with no account and no line: a cancelled wallet tip keeps its reason in th
   await expect(action(page)).toBeInViewport({ ratio: 1 })
 })
 
-// Page Zoom 200% on a phone upright: a view 201 by 357. The bar is pinned
-// with its height capped (shell/dockMeasure.ts) and the rest of it scrolls
-// inside; "Use a wallet" is at its foot. What the wallet tip says next is
-// brought into the bar's view by the bar's own scroll: the page stays.
+// Page Zoom 200% on a phone upright: a view 201 by 357 (377 with the bars
+// put away; and 195 by 422). The bar stays pinned there in any font, whole
+// or with its height capped and the rest scrolled inside it
+// (shell/dockMeasure.ts); "Use a wallet" is at its foot. What the wallet
+// tip says next is in the bar's view, and the page stays.
 /** Whether `target` is whole in the bar's view and the page's. */
 const inTheBar = (target: Locator) =>
   target.evaluate(async (el) => {
@@ -285,58 +286,65 @@ const inTheBar = (target: Locator) =>
       box.bottom <= Math.min(innerHeight, view.bottom) + 0.5
     )
   })
-/** The bar opened for the article's tip and scrolled inside to its foot. */
-async function atTheFoot(page: Page) {
-  await page.setViewportSize({ width: 201, height: 357 })
-  await open(page, '&wallet=connected&pay=signed-out')
-  await openTheBar(page)
-  await expect(dock(page)).not.toHaveAttribute('data-in-flow')
-  await expect(dock(page)).toHaveAttribute('data-capped', /^\d+$/)
-  await dock(page).evaluate((el) => {
-    el.scrollTop = el.scrollHeight
-  })
-  await expect(action(page)).toHaveText('Use a wallet')
-  expect(await inTheBar(action(page))).toBe(true)
-  return page.evaluate(() => Math.round(scrollY))
-}
+for (const [width, height] of [
+  [195, 422],
+  [201, 357],
+  [201, 377],
+] as const)
+  for (const [font, wide] of FONTS) {
+    /** The bar opened for the article's tip and scrolled inside to its
+     * foot. */
+    const atTheFoot = async (page: Page) => {
+      await page.setViewportSize({ width, height })
+      await open(page, '&wallet=connected&pay=signed-out')
+      if (wide) await setInAWideFont(page)
+      await openTheBar(page)
+      await expect(dock(page)).not.toHaveAttribute('data-in-flow')
+      await dock(page).evaluate((el) => {
+        el.scrollTop = el.scrollHeight
+      })
+      await expect(action(page)).toHaveText('Use a wallet')
+      expect(await inTheBar(action(page))).toBe(true)
+      return page.evaluate(() => Math.round(scrollY))
+    }
 
-test('a phone at 200% page zoom: a wallet tip from the foot of the capped bar is read in the bar, under way and then its receipt', async ({
-  page,
-}) => {
-  const pageAt = await atTheFoot(page)
-  await chooseAWallet(page)
-  await stands(page, 'sending')
-  await expect(action(page)).toHaveText('On its way $1')
-  expect(await inTheBar(action(page))).toBe(true)
-  expect(await page.evaluate(() => Math.round(scrollY))).toBe(pageAt)
-  await verify(page)
-  await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
-  await receipt(page).evaluate((el) =>
-    Promise.all(el.getAnimations().map((rise) => rise.finished))
-  )
-  expect(await inTheBar(receipt(page).getByRole('heading'))).toBe(true)
-})
+    test(`a phone at 200% page zoom, ${width} by ${height}, in ${font}: a wallet tip from the foot of the bar is read in the bar, under way and then its receipt`, async ({
+      page,
+    }) => {
+      const pageAt = await atTheFoot(page)
+      await chooseAWallet(page)
+      await stands(page, 'sending')
+      await expect(action(page)).toHaveText('On its way $1')
+      expect(await inTheBar(action(page))).toBe(true)
+      expect(await page.evaluate(() => Math.round(scrollY))).toBe(pageAt)
+      await verify(page)
+      await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
+      await receipt(page).evaluate((el) =>
+        Promise.all(el.getAnimations().map((rise) => rise.finished))
+      )
+      expect(await inTheBar(receipt(page).getByRole('heading'))).toBe(true)
+    })
 
-test('a phone at 200% page zoom: a wallet tip cancelled from the foot of the capped bar shows its reason in the bar, and the way back', async ({
-  page,
-}) => {
-  const pageAt = await atTheFoot(page)
-  await declineNext(page)
-  await chooseAWallet(page)
-  await stands(page, 'failed')
-  await expect(reason(page)).toHaveText(
-    'You cancelled in your wallet. Nothing was sent.'
-  )
-  // The reason is the bar's first row: brought into the bar's view.
-  expect(await inTheBar(reason(page))).toBe(true)
-  expect(await page.evaluate(() => Math.round(scrollY))).toBe(pageAt)
-  // The way back is a scroll inside the bar away.
-  await dock(page).evaluate((el) => {
-    el.scrollTop = el.scrollHeight
-  })
-  await expect(action(page)).toHaveText('Use a wallet')
-  expect(await inTheBar(action(page))).toBe(true)
-})
+    test(`a phone at 200% page zoom, ${width} by ${height}, in ${font}: a wallet tip cancelled from the foot of the bar shows its reason in the bar, and the way back`, async ({
+      page,
+    }) => {
+      const pageAt = await atTheFoot(page)
+      await declineNext(page)
+      await chooseAWallet(page)
+      await stands(page, 'failed')
+      await expect(reason(page)).toHaveText(
+        'You cancelled in your wallet. Nothing was sent.'
+      )
+      expect(await inTheBar(reason(page))).toBe(true)
+      expect(await page.evaluate(() => Math.round(scrollY))).toBe(pageAt)
+      // The way back is in view, or a scroll inside the bar away.
+      await dock(page).evaluate((el) => {
+        el.scrollTop = el.scrollHeight
+      })
+      await expect(action(page)).toHaveText('Use a wallet')
+      expect(await inTheBar(action(page))).toBe(true)
+    })
+  }
 
 /** A passkey the phone makes at once, whose account the server never confirms:
  * the challenge comes, and the sign-in after it gets no answer. */
