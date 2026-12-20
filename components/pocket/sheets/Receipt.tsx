@@ -147,7 +147,9 @@ export default function ReceiptBody({
               <span className="qt-pocket__token">{format.token(token)}</span>
             </Fact>
           ) : null}
-          {item.txHash ? (
+          {/* The public record is the reader's own transaction: it names
+              their account, so a writer's receipt never links it. */}
+          {reader && item.txHash ? (
             <Fact label="Public record">
               <TextLink href={recordHref(item.txHash)} external>
                 View
@@ -157,8 +159,8 @@ export default function ReceiptBody({
         </dl>
       </div>
       {/* The receipt shows dollars over the screen under it: it says the
-          testnet line itself, once. The exact amount and the public record
-          stay: they are the tip's true record. */}
+          testnet line itself, once. The exact amount and, for the reader,
+          the public record stay: they are the tip's true record. */}
       <TestnetNote />
       {reader && item.waiting && item.requestId ? (
         // Sent only by this press, once, for the reader it belongs to.
