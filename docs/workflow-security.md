@@ -6,6 +6,19 @@
 - Update pins manually. Keep workflow permissions empty by default and grant
   minimum job-level access. Checkout jobs use `contents: read` and
   `persist-credentials: false`.
+- One job in any workflow holds a write permission: `alert` in
+  [production-check.yml](../.github/workflows/production-check.yml), with
+  `issues: write` and nothing else. It opens, comments on and closes the issue
+  that tells both collaborators when the production check does not pass on
+  `main` ([deployment](DEPLOYMENT.md#hourly-production-check)). To keep that
+  token away from code it does not need to run, the job checks out nothing,
+  runs no action and no repository code, uses only the runner's `gh`, and
+  passes every value to its script through `env:`, with no `${{ }}`
+  expression in a `run:` script. A dispatch from another branch reaches it only as a drill.
+  `scripts/production-check/workflow.test.ts` fails when another job or
+  workflow gains a write grant, when `alert` gains a step that checks out or
+  runs code, or when a run script in that workflow holds an expression. A new
+  write grant needs its reason recorded here and that test changed with it.
 - [.github/CODEOWNERS](../.github/CODEOWNERS) defines review ownership for workflows,
   security policy, dependency files, and patches. GitHub uses the base branch's
   file; code-owner review requests alone do not enforce approval.
@@ -43,8 +56,8 @@
   as raw text, without a YAML parser. One YAML value has many spellings, so
   the test first holds `ci.yml` to a subset of YAML that a line reader
   reads the same way a YAML parser does. It fails on anything outside this
-  subset (today's `ci.yml`, `pr-hygiene.yml` and the Playwright action
-  file are inside it):
+  subset (today's `ci.yml`, `pr-hygiene.yml`, `production-check.yml` and
+  the Playwright action file are inside it):
   - Keys are plain: `[A-Za-z0-9_-]+` and then `:`, with no space before the
     colon. No quoted key, no `?` key and no merge key (`<<`).
   - No tag, anchor or alias. A `!`, `&` or `*name` may not start a node: at
