@@ -4701,6 +4701,35 @@ test.describe('the earnings wallet', () => {
     ).toBeVisible()
   })
 
+  test('a double press on Confirm wallet asks the wallet once', async ({
+    page,
+  }) => {
+    await page.goto(NONE)
+    await press(
+      earnings(page).getByRole('button', {
+        name: 'Confirm your earnings wallet',
+      })
+    )
+    const sheet = sheetOf(page)
+    await settledPress(sheet.getByRole('button', { name: 'Choose a wallet' }))
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    const confirm = sheet.getByRole('button', { name: 'Confirm wallet' })
+    await expect(confirm).toBeVisible()
+    await page.waitForTimeout(450)
+    if (hasTouch()) {
+      // Two taps at one place: the second lands on whatever is there then.
+      const at = (await confirm.boundingBox())!
+      const x = at.x + at.width / 2
+      const y = at.y + at.height / 2
+      await page.touchscreen.tap(x, y)
+      await page.touchscreen.tap(x, y)
+    } else await confirm.dblclick()
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Your earnings now go to GABC…WXYZ on Stellar testnet.')
+    expect((await log(page)).signed).toEqual(['link'])
+  })
+
   test('a change says what pauses and what stays safe before any wallet is asked, and confirms the new wallet', async ({
     page,
   }) => {
