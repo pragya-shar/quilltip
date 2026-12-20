@@ -19,7 +19,10 @@ import { showToast } from '@/system/toast'
 import { lazyPart, preloadWhenIdle } from '@/system/lazyPart'
 import { usePassageActions } from '@/hooks/passages/usePassageActions'
 import { useTippedLines } from '@/hooks/read/tippedLines'
-import type { ArticleViewStatus } from '@/hooks/read/useArticleView'
+import {
+  statusAfter,
+  type ArticleViewStatus,
+} from '@/hooks/read/useArticleView'
 import type { ChosenLine, LineEngineApi, SharedLine } from './LineEngine'
 import { LiveBoundary } from './LiveBoundary'
 import { ArticleViewRead, KeptLinesRead } from './LiveReads'
@@ -117,8 +120,13 @@ export function ReaderIsland({
   const actions = usePassageActions({ quiet: true })
 
   // The text never waits for this: a note only if the article moved on.
-  // A failed read is `unknown`: the text stays, tipping closes.
+  // A failed read is `unknown`: the text stays, tipping closes. The read is
+  // asked again on its own, and tipping opens when it answers (#663).
   const [status, setStatus] = useState<ArticleViewStatus>('server')
+  const onStatus = useCallback(
+    (next: ArticleViewStatus) => setStatus((now) => statusAfter(now, next)),
+    []
+  )
   const serverVersion = useMemo(
     () => ({ _id: article.id, ...article.version }),
     [article.id, article.version]
@@ -274,15 +282,15 @@ export function ReaderIsland({
 
   const liveReads = (
     <>
-      <LiveBoundary onError={statusUnknown}>
+      <LiveBoundary retry onError={statusUnknown}>
         <ArticleViewRead
           username={article.writer.username}
           slug={article.slug}
           server={serverVersion}
-          onStatus={setStatus}
+          onStatus={onStatus}
         />
       </LiveBoundary>
-      <LiveBoundary onError={keptUnread}>
+      <LiveBoundary retry onError={keptUnread}>
         <KeptLinesRead
           articleId={article.id}
           signedIn={signedIn && lines}
