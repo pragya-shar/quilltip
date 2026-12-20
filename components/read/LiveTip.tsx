@@ -1,6 +1,12 @@
 'use client'
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   formatMoney,
   tipTargetOf,
@@ -29,7 +35,18 @@ import {
   type KeyCause,
   type KeyHold,
 } from './protectedKey'
-import { refusalWords, type ReadRefusal } from './refusalWords'
+import {
+  EARLIER_CHECKING,
+  refusalWords,
+  type ReadRefusal,
+} from './refusalWords'
+import { LiveBoundary } from './LiveBoundary'
+import {
+  paidLines,
+  pendingForChoice,
+  type RecentOutcome,
+} from './pendingElsewhere'
+import { RecentOutcomesRead } from './RecentOutcomesRead'
 import { tipOutcome, type TipOutcome } from './tipOutcome'
 import {
   PRICE_PAUSE_AT_PRESS,
@@ -37,6 +54,7 @@ import {
   PRICE_PAUSE_WORDS,
 } from '@/lib/payments/pricePause'
 import type { ChosenLine } from './LineEngine'
+import type { TippedLine } from '@/hooks/read/tippedLines'
 import type { IslandArticle } from './readModel'
 import { PassageHeatSlot } from './PassageHeatSlot'
 
@@ -92,6 +110,20 @@ export type LiveTipValue = {
   devicePress?: (amount: Money | null) => true | string | null
   /** The words for this reader's earlier tips still being checked. */
   earlier?: (count: number) => ReactNode
+  /**
+   * What a screen reader hears while a tip for the present choice (the
+   * same line or article, the same amount) has no outcome yet: made on
+   * another device, or here before a reload. Null when there is none. The
+   * button then reads as that tip being checked and takes no press: the
+   * server would refuse it (`TAB_TIP_PENDING`). The amounts stay.
+   */
+  earlierChecking?: string | null
+  /**
+   * The lines this reader has paid for on this article (accepted or
+   * settled tips), for the marks of a later visit. Undefined until the
+   * read answers, and when it fails.
+   */
+  tippedLines?: TippedLine[]
   /** An accepted tip's sentence (`sentWords`), for its amount. */
   sent?: (amount: Money, writer: string) => string
   /** What the bar offers a reader whose balance cannot pay here yet. */
@@ -178,6 +210,26 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   const tip = useDayLimit(useTip(target, meta, `read:${targetKey(target)}`))
   const outcome =
     tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null
+  // The reader's tips on this article: an optional read. Not known (not answered,
+  // or failed) holds nothing back: the server refuses a repeat itself.
+  const [recent, setRecent] = useState<readonly RecentOutcome[]>()
+  const recentUnread = useCallback(() => setRecent(undefined), [])
+  const ownRequest =
+    'requestId' in tip.state ? (tip.state.requestId ?? null) : null
+  const earlierChecking =
+    pendingForChoice(
+      recent,
+      {
+        articleId: article.id,
+        line: target.kind === 'passage' ? target.passage : null,
+        amountCents: tip.amount?.cents ?? null,
+      },
+      ownRequest
+    ) !== null
+  const tippedLines = useMemo(
+    () => paidLines(recent, article.id),
+    [recent, article.id]
+  )
   // Checked only where it decides something: a reader this device is not
   // set up for. A key that works here needs no check.
   const deviceKind = balance.deviceKind ?? null
@@ -252,6 +304,8 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       words: WORDS,
       addMoney,
       earlier: earlierWords,
+      earlierChecking: earlierChecking ? EARLIER_CHECKING : null,
+      tippedLines,
       sent: (amount, writer) => sentWords(short(amount), writer),
       ways: heldWays,
       setUp: setUpOf(balance.deviceKind),
@@ -267,10 +321,19 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     kindLate,
     onLive,
     article.writer.firstName,
+    earlierChecking,
+    tippedLines,
   ])
   useEffect(() => () => onLive(null), [onLive])
-  return profile.status === 'ready' &&
-    profile.saved.username === article.writer.username ? (
-    <PassageHeatSlot key={article.id} articleId={article.id} />
-  ) : null
+  return (
+    <>
+      <LiveBoundary retry onError={recentUnread}>
+        <RecentOutcomesRead articleId={article.id} onOutcomes={setRecent} />
+      </LiveBoundary>
+      {profile.status === 'ready' &&
+      profile.saved.username === article.writer.username ? (
+        <PassageHeatSlot key={article.id} articleId={article.id} />
+      ) : null}
+    </>
+  )
 }

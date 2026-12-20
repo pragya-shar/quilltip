@@ -18,6 +18,9 @@ type Facts = {
 }
 
 const KEEP_READING = 'Keep reading'
+/** Said in the bar while an earlier tip for the same choice has no outcome
+ * yet: after a press the server refused for it, and before any press. */
+export const EARLIER_CHECKING = 'Checking your earlier tip for this.'
 const ANOTHER = 'Choose another amount'
 
 /**
@@ -36,8 +39,14 @@ export function refusalWords(code: string, facts: Facts): ReadRefusal {
   return { words: `${words} You were not charged.`, ...rest }
 }
 
-/** Refusals while the reader's first tip is held: never "not charged". */
-const HELD_CODES = new Set(['TAB_FIRST_TIP_HELD', 'HOLD_LIVE'])
+/** Refusals while an earlier tip of the reader's has no outcome yet (their
+ * first tip, held, or the same choice sent before): never "not charged",
+ * since the earlier one can still be accepted. */
+const HELD_CODES = new Set([
+  'TAB_FIRST_TIP_HELD',
+  'HOLD_LIVE',
+  'TAB_TIP_PENDING',
+])
 
 function reasonFor(
   code: string,
@@ -127,6 +136,11 @@ function reasonFor(
         words: 'Your first tip is still on its way.',
         leave: KEEP_READING,
       }
+    // The same choice and amount, sent before (here or on another device),
+    // has no outcome yet: this press sent nothing, and the earlier tip is
+    // the one being checked.
+    case 'TAB_TIP_PENDING':
+      return { words: EARLIER_CHECKING, leave: KEEP_READING }
     case 'TAB_RECONCILE_PENDING':
     case 'TAB_ACCEPTOR_UNAVAILABLE':
     case 'TAB_CHAIN_STATE_UNKNOWN':

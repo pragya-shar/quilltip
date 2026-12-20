@@ -31,6 +31,10 @@ const outcomes = {
   TAB_KEY_REVOKED: 'refused',
   TAB_KEY_UNPROTECTED: 'refused',
   TAB_KEY_ALREADY_REGISTERED: 'refused',
+  // A writer's own reads refuse with these; no tip press does.
+  TAB_WRITER_REQUIRED: 'refused',
+  TAB_VOUCHER_INCOMPLETE: 'refused',
+  TAB_PAGE_REQUIRED: 'refused',
   TAB_PAIR_CLOSED: 'refused',
   TAB_NO_ACCOUNT: 'refused',
   TAB_CLOSED: 'refused',
@@ -47,6 +51,8 @@ const outcomes = {
   TAB_PRICE_UNAVAILABLE: 'refused',
   TAB_RECONCILE_PENDING: 'refused',
   TAB_FIRST_TIP_HELD: 'refused',
+  // This request was refused; the earlier one for the same choice decides.
+  TAB_TIP_PENDING: 'refused',
   TAB_PREPARE_EXPIRED: 'refused',
   TAB_PREPARE_NOT_FOUND: 'refused',
   TAB_STALE_PREPARE: 'refused',

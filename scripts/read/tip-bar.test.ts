@@ -515,6 +515,69 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
       })
   })
 
+  it('the same choice sent before, with no outcome yet: the earlier tip is the one checked, never "not charged", and no press that meets it again', () => {
+    expect(refusal('TAB_TIP_PENDING')).toEqual({
+      words: 'Checking your earlier tip for this.',
+      leave: 'Keep reading',
+    })
+    const failed = failedAfter('TAB_TIP_PENDING')
+    render({ live: { ...live(failed), refusal: refusal('TAB_TIP_PENDING') } })
+    expect(text()).toContain('Checking your earlier tip for this.')
+    expect(text()).not.toContain('not charged')
+    expect(button()!.textContent).toContain('Keep reading')
+    act(() => vi.advanceTimersByTime(500))
+    press()
+    expect(failed.tip).not.toHaveBeenCalled()
+  })
+
+  it('an earlier tip for the present choice with no outcome yet: the button reads as that tip being checked, takes no press, and the amounts stay', () => {
+    const idle = controller({ target: lineTarget(LINE) })
+    render({
+      live: {
+        ...live(idle),
+        earlierChecking: 'Checking your earlier tip for this.',
+      },
+      passage: LINE,
+    })
+    expect(button()!.textContent).toContain('Checking this tip')
+    expect(button()!.getAttribute('aria-label')).toBe(
+      'Checking your earlier tip for this.'
+    )
+    expect(button()!.getAttribute('aria-busy')).toBe('true')
+    expect(button()!.getAttribute('aria-disabled')).toBe('true')
+    // Another amount is another tip: the amounts are still there to choose.
+    expect(
+      host.querySelectorAll('[data-when="held"] input[type="radio"]').length
+    ).toBeGreaterThan(1)
+    act(() => vi.advanceTimersByTime(500))
+    press()
+    expect(idle.tip).not.toHaveBeenCalled()
+    // It ends: the usual button is back, and takes the press.
+    render({ live: { ...live(idle), earlierChecking: null }, passage: LINE })
+    expect(button()!.textContent).not.toContain('Checking')
+    act(() => vi.advanceTimersByTime(500))
+    press()
+    expect(idle.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it("the bar's own tip on its way keeps its own words over an earlier one's", () => {
+    const sending = controller({
+      target: lineTarget(LINE),
+      state: { phase: 'sending', requestId: 'r9', amount: money(100) },
+    })
+    render({
+      live: {
+        ...live(sending),
+        earlierChecking: 'Checking your earlier tip for this.',
+      },
+      passage: LINE,
+    })
+    expect(button()!.textContent).toContain('Sending')
+    expect(button()!.getAttribute('aria-label')).not.toBe(
+      'Checking your earlier tip for this.'
+    )
+  })
+
   it('today’s limit: said once, one way on, and the same refusal is not met again', () => {
     const words = { daily: 'You have reached today’s tipping limit' }
     const failed = failedAfter('TAB_DAILY_LIMIT')

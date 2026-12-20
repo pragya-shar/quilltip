@@ -533,6 +533,52 @@ test('the amounts stand in the bar: one tap chooses, none sends, and the press s
   expect((await server(page)).accepted.map((tip) => tip.cents)).toEqual([200])
 })
 
+test('a tip for the same choice with no outcome yet: the button reads as that tip being checked and takes no press, and another amount or a line can be tipped', async ({
+  page,
+}) => {
+  await open(page, '&recent=pending')
+  const dock = page.locator('.qt-read__dock')
+  const checking = barButton(page).filter({ hasText: 'Checking this tip' })
+  await expect(checking).toBeVisible()
+  await expect(checking).toHaveAccessibleName(
+    'Checking your earlier tip for this.'
+  )
+  await expect(checking).toHaveAttribute('aria-disabled', 'true')
+  await expect(tipButton(page)).toHaveCount(0)
+  // Its words are whole beside the amounts.
+  expect(
+    await checking.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+  ).toBe(true)
+  const before = (await dock.boundingBox())!
+  await checking.click({ force: true })
+  expect((await server(page)).requests).toBe(0)
+  // Another amount is another tip, and choosing one moves nothing.
+  const amounts = dock
+    .locator('[data-when="held"]')
+    .getByRole('group', { name: 'Amount' })
+  await press(page, amounts.locator('label').filter({ hasText: '$2' }))
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $2')
+  expect(await dock.boundingBox()).toEqual(before)
+  await press(page, amounts.locator('label').filter({ hasText: '$1' }))
+  await expect(checking).toBeVisible()
+  await expect(tipButton(page)).toHaveCount(0)
+  // So is a line: the earlier tip was to the article.
+  await tapLine(page, 'person next to')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('a line paid for on an earlier visit is marked as tipped', async ({
+  page,
+}) => {
+  await open(page, '&recent=paid')
+  const mark = page.locator('#read-body mark.qt-mark[data-state="mine"]')
+  await expect(mark).toHaveText('It rarely remembers anyone.')
+  // The mark is of that line only, and the bar offers a new tip as usual.
+  await expect(mark).toHaveCount(1)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+})
+
 test('the tip bar works by keyboard: amount, then tip', async ({ page }) => {
   test.skip(touch(page), 'Keyboard on the desktop projects')
   await open(page)
