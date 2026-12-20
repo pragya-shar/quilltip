@@ -68,11 +68,11 @@ pub fn settle(e: &Env, sale: Sale) {
     let (author, royalty) = QuillTipArticleNft::royalty_info(e, sale.token_id, sale.price);
     // An author change before mint can make the mint-time recipient differ
     // from the original registrant. Such a token needs a rights decision.
-    if ids::article_id(e, &author, &sale.article_ref) != id
-        || royalty != sale.price / 10
-        || sale.buyer == author
-    {
+    if ids::article_id(e, &author, &sale.article_ref) != id || royalty != sale.price / 10 {
         panic_with_error!(e, NftError::InvalidProvenance);
+    }
+    if sale.buyer == author {
+        panic_with_error!(e, NftError::RoyaltyReceiverCannotBuy);
     }
     let record = core
         .get_article(&id)

@@ -28,4 +28,6 @@ pub enum NftError {
     InvalidSale = 79,
     /// Original author, royalty or current edition does not match.
     InvalidProvenance = 80,
+    /// The original registrant cannot pay the royalty to themselves.
+    RoyaltyReceiverCannotBuy = 81,
 }

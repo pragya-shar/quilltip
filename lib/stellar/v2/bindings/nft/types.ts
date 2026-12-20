@@ -84,7 +84,11 @@ export const NftError = {
   /**
    * Original author, royalty or current edition does not match.
    */
-  80 : { message: "InvalidProvenance" }
+  80 : { message: "InvalidProvenance" },
+  /**
+   * The original registrant cannot pay the royalty to themselves.
+   */
+  81 : { message: "RoyaltyReceiverCannotBuy" }
 }
 
 /**
