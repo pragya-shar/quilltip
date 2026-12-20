@@ -32,10 +32,21 @@ export function withdrawalMoney(earnings: EarningsView, amount: string | null) {
 
 export const withdrawalUnavailable =
   'Withdrawing is not available right now. Your earnings stay here.'
+/** No verified wallet on this network: nothing can withdraw, and nothing
+ * here promises a way that is not offered. */
 export const withdrawalLater =
-  'Moving earnings out of Quilltip comes later. Until then, they stay yours here.'
+  'No Stellar testnet wallet is linked to your account, so your earnings stay here.'
+/** No withdrawal read at all (a page without one): only what is sure. */
+export const earningsStayHere = 'Your earnings stay here.'
 export const passkeyWithdrawalLater =
   'Withdrawing to a passkey account comes later. Your earnings stay yours here.'
+/** Quilltip's withdrawal is off, and the writer's wallet can withdraw what
+ * has arrived (`walletCollect` is `collect`). */
+export const walletCollectLine =
+  'Withdraw what has arrived with your own wallet. Your wallet pays a small Stellar testnet network fee.'
+/** As above, with nothing arrived yet (`nothing`). */
+export const walletCollectLater =
+  'Once tips arrive, you can withdraw them with your own wallet.'
 const stillChecking = 'Still checking. Your earnings are safe either way.'
 
 export function withdrawalView(
@@ -83,4 +94,45 @@ export function withdrawalView(
     case 'off':
       return { message: withdrawalUnavailable, action: null }
   }
+}
+
+const positiveUnits = (value: string | null | undefined): boolean => {
+  try {
+    return BigInt(value ?? '0') > BigInt(0)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether the earnings offer the wallet's withdrawal, by the server's
+ * state alone: `collect` (offered), `nothing` (offered once something has
+ * arrived) or null (not this way: Quilltip's withdrawal decides, or the
+ * account cannot sign a claim).
+ *
+ * Only while Quilltip's withdrawal is `off`: then no request of Quilltip's
+ * can start, and none is running (the server shows a running one instead
+ * of `off`). Only for a classic wallet (G…) account: a passkey account has
+ * no wallet to sign with, and an account with no linked wallet has no
+ * address the earnings were paid to. `collect` needs the server to count
+ * something arrived; the sheet then reads the contract before any wallet
+ * step and offers nothing when it holds nothing.
+ */
+export function walletCollect(input: {
+  /** Quilltip's withdrawal, its latest state; undefined while loading. */
+  latest: Pick<WithdrawalStatus, 'state'> | undefined
+  /** The writer's verified address; null with none, undefined loading. */
+  walletAddress: string | null | undefined
+  /** A passkey account: true; null while not known. */
+  passkey: boolean | null
+  earnings: EarningsView
+}): 'collect' | 'nothing' | null {
+  const { latest, walletAddress, passkey, earnings } = input
+  if (latest?.state !== 'off') return null
+  if (passkey !== false || !walletAddress?.startsWith('G')) return null
+  if (earnings.status !== 'ready') return null
+  return positiveUnits(earnings.exact?.available) ||
+    (!earnings.exact && (earnings.available?.cents ?? 0) > 0)
+    ? 'collect'
+    : 'nothing'
 }

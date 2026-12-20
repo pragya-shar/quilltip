@@ -12,6 +12,14 @@ import type { ActivityItem, BalanceView } from '@/lib/pocket/types'
  * writer and no line. */
 export const KEPT_TITLE = 'A tip from before you signed out'
 
+/** The earnings' button for the writer's own wallet withdrawal: it names
+ * the money, apart from the balance's "Withdraw to your wallet". It opens
+ * the Withdraw sheet, which reads the contract before any wallet step. */
+export const EARNINGS_WITHDRAW_LABEL = 'Withdraw earnings'
+
+/** The first line of that withdrawal's review in the Withdraw sheet. */
+export const EARNINGS_WITHDRAW_LEAD = 'Withdraw your earnings to your wallet.'
+
 export type RowWords = {
   /** How the row draws (ActivityRow): sending, pending, done or failed. */
   status: ActivityStatus
