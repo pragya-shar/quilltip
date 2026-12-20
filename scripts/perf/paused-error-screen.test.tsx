@@ -2,6 +2,7 @@
 // The app's error screen and a paused backend (#663): a live read the paused
 // backend refused shows the reading pages' outage words and tries again on
 // its own; every other error keeps the error screen and waits for a press.
+// The pause part loads only when the screen shows (no first-load cost).
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ConvexError } from 'convex/values'
@@ -30,16 +31,20 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function show(error: Error) {
+async function show(error: Error) {
   const reset = vi.fn()
   const host = document.createElement('div')
   const root = createRoot(host)
   act(() => root.render(createElement(AppError, { error, reset })))
+  // The pause part arrives.
+  await act(async () => {
+    await vi.dynamicImportSettled()
+  })
   return { reset, host, root }
 }
 
-it('a paused backend shows the outage words and tries again on its own', () => {
-  const { reset, host, root } = show(new Error(PAUSED))
+it('a paused backend shows the outage words and tries again on its own', async () => {
+  const { reset, host, root } = await show(new Error(PAUSED))
   expect(host.textContent).toContain(unavailableHeading({ noun: 'This page' }))
   expect(host.textContent).toContain(UNAVAILABLE_DETAIL)
   expect(host.textContent).not.toContain('This page did not load')
@@ -52,8 +57,8 @@ it('a paused backend shows the outage words and tries again on its own', () => {
   act(() => root.unmount())
 })
 
-it('an error screen that leaves the page asks nothing more', () => {
-  const { reset, root } = show(new Error(PAUSED))
+it('an error screen that leaves the page asks nothing more', async () => {
+  const { reset, root } = await show(new Error(PAUSED))
   act(() => root.unmount())
   act(() => vi.advanceTimersByTime(60_000))
   expect(reset).not.toHaveBeenCalled()
@@ -62,12 +67,28 @@ it('an error screen that leaves the page asks nothing more', () => {
 it.each([
   ['another error', new Error(NEAR_MISS_BODY.errorMessage)],
   ['a ConvexError with the paused text', new ConvexError(PAUSED)],
-])('%s keeps the error screen and waits for a press', (_, error) => {
-  const { reset, host, root } = show(error)
+])('%s keeps the error screen and waits for a press', async (_, error) => {
+  const { reset, host, root } = await show(error)
   expect(host.textContent).toContain('This page did not load')
   expect(host.textContent).not.toContain(UNAVAILABLE_DETAIL)
   expect(console.error).toHaveBeenCalled()
   act(() => vi.advanceTimersByTime(60_000))
   expect(reset).not.toHaveBeenCalled()
+  act(() => root.unmount())
+})
+
+it('once loaded, an error screen drawn again for the pause shows its words at once', async () => {
+  const first = await show(new Error(PAUSED))
+  act(() => first.root.unmount())
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  act(() =>
+    root.render(
+      createElement(AppError, { error: new Error(PAUSED), reset: () => {} })
+    )
+  )
+  // No frame with the plain words between two tries.
+  expect(host.textContent).toContain(unavailableHeading({ noun: 'This page' }))
+  expect(host.textContent).not.toContain('This page did not load')
   act(() => root.unmount())
 })

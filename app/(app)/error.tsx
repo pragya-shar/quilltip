@@ -1,27 +1,27 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
-import { isPausedDeploymentError } from '@/lib/convex/pausedDeployment'
-import {
-  UNAVAILABLE_DETAIL,
-  UNAVAILABLE_RETRY,
-  unavailableHeading,
-} from '@/lib/outage/unavailableCopy'
 
-/** How long the page rests before it asks again while the backend is
- * paused (#663). */
-const PAUSED_RETRY_MS = 5_000
+type PausedPart = typeof import('@/components/error/PausedPageNotice')
+
+/** The pause part, once loaded: an error screen drawn again (a new try
+ * that failed again) shows the pause words at once. */
+let pausedPart: PausedPart | undefined
+
+const pausedNotice = (part: PausedPart | undefined, error: Error) =>
+  part?.isPausedDeploymentError(error) ? part.PausedPageNotice : null
 
 /**
  * A page that failed to render. The shell (navigation, toasts, payments)
  * stays; only the page area shows this, with a way to try again.
  *
  * A live read that the paused backend refused (#663) is not a broken page:
- * it shows the outage words the reading pages use (#609) and tries again
- * on its own until the backend answers, so the page comes back with no
- * reload.
+ * the pause part (components/error/PausedPageNotice), loaded only when this
+ * screen shows, replaces these words with the outage words and tries again
+ * on its own. Until it arrives, or if it cannot load, these words and Try
+ * again stay.
  */
 export default function AppError({
   error,
@@ -30,31 +30,27 @@ export default function AppError({
   error: Error & { digest?: string }
   reset: () => void
 }) {
-  const paused = isPausedDeploymentError(error)
+  const [Paused, setPaused] = useState(() => pausedNotice(pausedPart, error))
   useEffect(() => {
-    if (paused) {
-      const timer = setTimeout(reset, PAUSED_RETRY_MS)
-      return () => clearTimeout(timer)
+    let current = true
+    const settle = (part?: PausedPart) => {
+      if (!current) return
+      const notice = pausedNotice(part, error)
+      setPaused(() => notice)
+      if (!notice) console.error('Page error:', error.digest ?? error)
     }
-    console.error('Page error:', error.digest ?? error)
-  }, [error, paused, reset])
-  if (paused)
-    return (
-      <div className="qt-page">
-        <Notice
-          tone="offline"
-          live
-          title={unavailableHeading({ noun: 'This page' })}
-          action={
-            <Button variant="secondary" onClick={reset}>
-              {UNAVAILABLE_RETRY}
-            </Button>
-          }
-        >
-          {UNAVAILABLE_DETAIL}
-        </Notice>
-      </div>
+    import('@/components/error/PausedPageNotice').then(
+      (part) => {
+        pausedPart = part
+        settle(part)
+      },
+      () => settle()
     )
+    return () => {
+      current = false
+    }
+  }, [error])
+  if (Paused) return <Paused reset={reset} />
   return (
     <div className="qt-page">
       <Notice

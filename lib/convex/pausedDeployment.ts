@@ -9,8 +9,9 @@
  * sentence, wherever the request-id or function prefix ends. Any other
  * error, including one that merely mentions the word "paused", does not
  * match. The proxy and the public pages' reads use it (lib/seo/publicQuery.ts),
- * and so does the app's error screen (app/(app)/error.tsx), for a live
- * subscription that throws there. The reading pages' own client components
+ * and so does the app error screen's pause part
+ * (components/error/PausedPageNotice.tsx), loaded only when that screen
+ * shows, for a live subscription that throws there. The reading pages' own client components
  * do not import it (scripts/perf/reading-client-bundle.test.ts).
  */
 const PAUSED_DEPLOYMENT =
