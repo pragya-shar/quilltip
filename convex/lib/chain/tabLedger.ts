@@ -1454,7 +1454,7 @@ export async function submitTabTip(
     .first()
   if (accepted) {
     if (
-      accepted.tipRowId === row._id &&
+      matchesTabReceipt(row, accepted) &&
       accepted.voucherSignature === signature &&
       isReceiptShape(args.receipt) &&
       sameReceipt(args.receipt, storedReceiptOf(accepted))
@@ -2182,7 +2182,11 @@ export async function refreshSettleQueue(
 export async function applyPairPayment(
   ctx: MutationCtx,
   voucherId: Id<'tabVouchers'>,
-  args: { shortfallUpTo?: bigint; settledEventId?: string; now: number }
+  args: {
+    shortfallUpTo?: bigint
+    event?: { id: string; from: bigint; to: bigint }
+    now: number
+  }
 ): Promise<void> {
   const voucher = (await ctx.db.get(voucherId))!
   const paid = big(voucher.paidOnChain)
@@ -2190,11 +2194,26 @@ export async function applyPairPayment(
   for (const receipt of await pairReceipts(ctx, voucher)) {
     const after = big(receipt.cumulativeAfter)
     const live = receipt.status === 'ACCEPTED' || receipt.status === 'SHORTFALL'
+    // An RPC confirmation can advance paid before indexing. Attach the
+    // event that paid this receipt's last unit, even on a late or out-of-
+    // order event. Never apply earnings or a debit a second time.
+    const event = args.event
+    const settlement =
+      event && event.from < after && after <= event.to
+        ? { settledEventId: event.id }
+        : null
     if (live && after <= paid) {
-      await setReceiptStatus(ctx, receipt, 'SETTLED', args.now, {
-        ...(args.settledEventId ? { settledEventId: args.settledEventId } : {}),
-      })
+      await setReceiptStatus(
+        ctx,
+        receipt,
+        'SETTLED',
+        args.now,
+        settlement ?? {}
+      )
       continue
+    }
+    if (receipt.status === 'SETTLED' && settlement && !receipt.settledEventId) {
+      await ctx.db.patch(receipt._id, { ...settlement, updatedAt: args.now })
     }
     if (
       receipt.status === 'ACCEPTED' &&
@@ -2280,7 +2299,7 @@ export function receiptSettlementEvent(
     )
   )
     return null
-  return receipt.settledEventId ?? voucher.lastSettledEventId ?? null
+  return receipt.settledEventId ?? null
 }
 
 /**
@@ -2811,7 +2830,15 @@ export async function applyPairSettlement(
   await applyPairPayment(ctx, voucher._id, {
     shortfallUpTo:
       args.paidAfter < args.cumulative ? args.cumulative : undefined,
-    ...(args.eventId ? { settledEventId: args.eventId } : {}),
+    ...(args.eventId && args.indexedGross && args.indexedGross > ZERO
+      ? {
+          event: {
+            id: args.eventId,
+            from: args.paidAfter - args.indexedGross,
+            to: args.paidAfter,
+          },
+        }
+      : {}),
     now: args.now,
   })
   // A short payment used the reader's whole balance or the key's headroom:

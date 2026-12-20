@@ -9,7 +9,10 @@ import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
-import { TAB_PREPARE_TTL_MS } from '../../convex/lib/chain/tabLedger'
+import {
+  TAB_PREPARE_TTL_MS,
+  applyPairSettlement,
+} from '../../convex/lib/chain/tabLedger'
 import {
   TIP_CLOSED_MARGIN_MS,
   TIP_REQUEST_CHECK_MAX,
@@ -404,6 +407,51 @@ describe('reader recovery and writer evidence on another device', () => {
       'settled',
       'accepted',
     ])
+  })
+
+  it('attaches the payment event after an earlier RPC result, without borrowing another receipt’s event', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const first = await prepare(t, s, { requestId: 'first' })
+    await submit(t, s, first)
+    const second = await prepare(t, s, { requestId: 'second' })
+    await submit(t, s, second)
+    const amount = BigInt(first.receipt.amount)
+    const total = amount * BigInt(2)
+    const pair = await voucherRow(t)
+    const read = async () =>
+      Object.fromEntries(
+        (await as(t, s.readerId).query(
+          api.tabs.recentTipOutcomes,
+          {}
+        ))!.outcomes.map((x) => [x.requestId, x.receipt?.settledEventId])
+      )
+    await t.run((ctx) =>
+      applyPairSettlement(ctx, {
+        voucherId: pair._id,
+        paidAfter: total,
+        cumulative: total,
+        now: Date.now(),
+      })
+    )
+    expect(await read()).toEqual({ first: null, second: null })
+    const a = ev.tabSettled({
+      cumulative: amount,
+      paidAfter: amount,
+      gross: amount,
+      fee: amount / BigInt(40),
+    })
+    const b = ev.tabSettled({
+      cumulative: total,
+      paidAfter: total,
+      gross: amount,
+      fee: amount / BigInt(40),
+    })
+    await ingest(t, b)
+    expect(await read()).toEqual({ first: null, second: b.id })
+    await ingest(t, a)
+    expect(await read()).toEqual({ first: a.id, second: b.id })
+    expect((await voucherRow(t)).earnedNet).toBe('1950000')
   })
 
   it('a pending choice blocks only another copy, and a request cannot be rebound', async () => {
