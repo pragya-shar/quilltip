@@ -6,7 +6,15 @@
  */
 import type { TipsRegistrar } from '@/lib/drafts/tipsRegistrar'
 
-type Load = () => Promise<{ default: TipsRegistrar }>
+/** Turning tips on (`default`), and the two steps of moving a paused
+ * article to the writer's confirmed address. */
+export type Registrars = {
+  default: TipsRegistrar
+  proposeMove: TipsRegistrar
+  acceptMove: TipsRegistrar
+}
+
+type Load = () => Promise<Registrars>
 
 let load: Load | null = null
 
@@ -16,7 +24,7 @@ export function provideRegistrar(loader: Load) {
 }
 
 /** The registrar, loaded on the writer's press. */
-export function loadRegistrar(): Promise<{ default: TipsRegistrar }> {
+export function loadRegistrar(): Promise<Registrars> {
   return load
     ? load()
     : Promise.reject(new Error('The tips step opened without the editor'))

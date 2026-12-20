@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   FEE_CEILING_STROOPS,
+  moveState,
+  type MoveState,
   feeRefusal,
   formatXlm,
   needsRequestDetail,
@@ -143,7 +145,11 @@ describe('the tips state, from the account’s record', () => {
         ),
         NOW
       )
-    ).toEqual({ kind: 'paused', address })
+    ).toEqual({
+      kind: 'paused',
+      address,
+      move: { stage: 'start', lapsed: false },
+    })
   })
 })
 
@@ -182,7 +188,11 @@ describe('the account’s state of the step', () => {
       registration: { status: 'REGISTERED' },
       submission: null,
     })
-    expect(paused).toEqual({ kind: 'paused', address: null })
+    expect(paused).toEqual({
+      kind: 'paused',
+      address: null,
+      move: { stage: 'start', lapsed: false },
+    })
     expect(view(paused).words).toBe(
       'Tips for this article are paused. They go to a wallet that is no longer your confirmed wallet for earnings.'
     )
@@ -315,8 +325,16 @@ describe('what the step says and offers', () => {
     expect(signing.words).toMatch(/on Stellar mainnet\.$/)
   })
 
-  it('paused: says why, and offers to confirm that wallet again, with no link to the earlier pages and no Turn on tips', () => {
-    const shown = view({ kind: 'paused', address: `G${'A'.repeat(51)}WXYZ` })
+  it('paused with no confirmed wallet: says why, and offers to confirm that wallet again, with no link to the earlier pages and no Turn on tips', () => {
+    const shown = view(
+      {
+        kind: 'paused',
+        address: `G${'A'.repeat(51)}WXYZ`,
+        move: { stage: 'start', lapsed: false },
+      },
+      null,
+      { address: null }
+    )
     expect(shown.words).toBe(
       'Tips for this article are paused. They go to GAAA…WXYZ, which is no longer your confirmed wallet for earnings. Confirm GAAA…WXYZ again to resume them.'
     )
@@ -358,5 +376,163 @@ describe('what the step says and offers', () => {
     expect(formatXlm('100')).toBe('0.00001 XLM')
     expect(formatXlm(10_000_000)).toBe('1 XLM')
     expect(formatXlm('0')).toBe('0 XLM')
+  })
+})
+
+describe('moving a paused article to the confirmed wallet', () => {
+  const OLD = `GOLD${'A'.repeat(48)}WXYZ`
+  const registered = { status: 'REGISTERED', authorAddress: OLD }
+  const at = (
+    submission: { kind: string; status: string; maxTime?: number } | null,
+    extra: Partial<NonNullable<Registration>> = {}
+  ) =>
+    moveState(
+      reg(submission, registered, { payoutOutdated: true, ...extra }) ??
+        undefined,
+      NOW
+    )
+  const paused = (move: MoveState): TipsState => ({
+    kind: 'paused',
+    address: OLD,
+    move,
+  })
+  const maxTime = NOW / 1000 + 120
+
+  it('reads where the move stands from the account’s record', () => {
+    expect(at(null)).toEqual({ stage: 'start', lapsed: false })
+    // Turning tips on was the last request: nothing of a move yet.
+    expect(at({ kind: 'register', status: 'CONFIRMED' })).toEqual({
+      stage: 'start',
+      lapsed: false,
+    })
+    expect(at({ kind: 'author_propose', status: 'SUBMITTED' })).toEqual({
+      stage: 'checking',
+      step: 'propose',
+    })
+    expect(at({ kind: 'author_propose', status: 'PREPARED', maxTime })).toEqual(
+      { stage: 'unfinished', step: 'propose', until: maxTime * 1000 }
+    )
+    // Past its time bound, a prepared request no longer holds the step.
+    expect(
+      at({ kind: 'author_propose', status: 'PREPARED', maxTime: NOW / 1000 })
+    ).toEqual({ stage: 'start', lapsed: false })
+    expect(at({ kind: 'author_propose', status: 'FAILED' })).toEqual({
+      stage: 'failed',
+    })
+    expect(
+      at({ kind: 'author_propose', status: 'CONFIRMED' }, { canAccept: true })
+    ).toEqual({ stage: 'accept', failed: false })
+    expect(at({ kind: 'author_accept', status: 'SUBMITTED' })).toEqual({
+      stage: 'checking',
+      step: 'accept',
+    })
+    expect(
+      at({ kind: 'author_accept', status: 'EXPIRED' }, { canAccept: true })
+    ).toEqual({ stage: 'accept', failed: true })
+    // A proposal no longer accepted in time: the move starts again.
+    expect(
+      at({ kind: 'author_propose', status: 'CONFIRMED' }, { moveLapsed: true })
+    ).toEqual({ stage: 'start', lapsed: true })
+  })
+
+  it('offers the move, says who asks what, and what holds without the old wallet', () => {
+    const shown = view(paused({ stage: 'start', lapsed: false }))
+    expect(shown.words).toBe(
+      'Tips for this article are paused. They go to GOLD…WXYZ, which is no longer your wallet for earnings. To move them to GABC…WXYZ, GOLD…WXYZ confirms the move first, then GABC…WXYZ accepts it.'
+    )
+    expect(shown.where).toBe(
+      'If you no longer have GOLD…WXYZ, tips for this article cannot move.'
+    )
+    expect(shown.action).toBe('move')
+    expect(shown.fix).toEqual({ label: 'Get help', href: '/support' })
+    expect(shown.foot).toBe('Stellar testnet. No cash value.')
+    expect(shown.wallet).toBeNull()
+    expect(view(paused({ stage: 'start', lapsed: true })).where).toBe(
+      'The last move was not accepted in time, so it starts again. If you no longer have GOLD…WXYZ, tips for this article cannot move.'
+    )
+  })
+
+  it('asks each wallet for its own step, with the fee', () => {
+    const start = paused({ stage: 'start', lapsed: false })
+    expect(
+      view(start, null, { phase: 'connecting', run: 'propose' }).words
+    ).toBe('Choose the wallet that holds GOLD…WXYZ.')
+    const proposing = view(start, null, {
+      phase: 'signing',
+      run: 'propose',
+      feeStroops: '120000',
+      network: 'Stellar testnet',
+    })
+    expect(proposing.words).toBe(
+      'Approve in your wallet: move tips for “The shelf” from GOLD…WXYZ to GABC…WXYZ. Network fee: 0.012 XLM on Stellar testnet.'
+    )
+    expect(proposing).toMatchObject({ action: 'move', busy: true })
+    const accept = paused({ stage: 'accept', failed: false })
+    expect(view(accept).words).toBe(
+      'GOLD…WXYZ confirmed the move. Accept it with GABC…WXYZ to resume tips for this article.'
+    )
+    expect(view(accept).action).toBe('accept')
+    expect(
+      view(accept, null, { phase: 'connecting', run: 'accept' }).words
+    ).toBe('Choose the wallet that holds GABC…WXYZ.')
+    expect(view(accept, null, { phase: 'signing', run: 'accept' }).words).toBe(
+      'Approve in your wallet: accept tips for “The shelf” at GABC…WXYZ.'
+    )
+  })
+
+  it('says a sent step is checked, and a step not sent once, while tips stay paused', () => {
+    const start = paused({ stage: 'start', lapsed: false })
+    // Sent from here before the record has caught up: checking.
+    const sent = view(start, { status: 'submitted' }, { run: 'propose' })
+    expect(sent.words).toBe(
+      'Checking the move from GOLD…WXYZ. This can take a minute.'
+    )
+    expect(sent.action).toBeNull()
+    expect(view(paused({ stage: 'checking', step: 'accept' })).words).toBe(
+      'Checking that tips go to GABC…WXYZ. This can take a minute.'
+    )
+    // A sent proposal the record has confirmed: the acceptance is next,
+    // whatever this device's last result was.
+    expect(
+      view(
+        paused({ stage: 'accept', failed: false }),
+        { status: 'submitted' },
+        {
+          run: 'propose',
+        }
+      ).action
+    ).toBe('accept')
+    const declined = view(start, { status: 'cancelled' }, { run: 'propose' })
+    expect(declined.notice).toEqual({
+      tone: 'info',
+      text: 'Nothing was signed. Tips for this article stay paused.',
+    })
+    expect(declined.action).toBe('move')
+    const wrong = view(
+      paused({ stage: 'accept', failed: false }),
+      {
+        status: 'failed',
+        code: 'WRONG_ACCOUNT',
+        title: 'Switch your wallet to GABC…WXYZ',
+        detail:
+          'Your receiving wallet must sign this. Your wallet is on GOLD…WXYZ. Nothing was signed.',
+      },
+      { run: 'accept' }
+    )
+    expect(wrong.notice).toEqual({
+      tone: 'failure',
+      title: 'Switch your wallet to GABC…WXYZ',
+      text: 'Your receiving wallet must sign this. Your wallet is on GOLD…WXYZ. Nothing was signed. Tips for this article stay paused.',
+    })
+    expect(wrong.action).toBe('accept')
+    expect(view(paused({ stage: 'failed' })).notice).toEqual({
+      tone: 'failure',
+      title: 'The move was not confirmed',
+      text: 'Stellar testnet did not confirm the request, or it expired. Tips for this article stay paused.',
+    })
+    expect(
+      view(paused({ stage: 'unfinished', step: 'accept', until: NOW + 60_000 }))
+        .action
+    ).toBe('accept')
   })
 })

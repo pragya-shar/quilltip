@@ -15,6 +15,7 @@ import {
   SET_UP_TIPS,
   tipsState,
   tipsStepView,
+  type MoveStep,
   type RegistrarPhase,
   type RegistrarResult,
 } from '@/lib/drafts/tipsRegistrar'
@@ -33,6 +34,13 @@ import { showToast } from '@/system/toast'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
 import { WALLET_SHEET } from '@/components/pocket/sheetIds'
+
+const ACTION_WORDS = {
+  'turn-on': 'Turn on tips',
+  'try-again': 'Try again: turn on tips',
+  move: 'Move tips to your wallet',
+  accept: 'Accept the move',
+} as const
 
 const shorten = (address: string) =>
   `${address.slice(0, 4)}…${address.slice(-4)}`
@@ -90,6 +98,9 @@ export function TipsStep({
   const [phase, setPhase] = useState<RegistrarPhase | null>(null)
   const [fee, setFee] = useState<string | null>(null)
   const [result, setResult] = useState<RegistrarResult | null>(null)
+  // Which request `phase` and `result` are of: turning tips on, or a step
+  // of moving a paused article to the confirmed address.
+  const [run, setRun] = useState<'turn-on' | MoveStep>('turn-on')
   const [now, setNow] = useState(() => Date.now())
   const running = useRef(false)
   const request = useRef<AbortController | null>(null)
@@ -121,25 +132,36 @@ export function TipsStep({
     title,
     address,
     noWallet: link?.state === 'none',
+    run,
   })
   // A second tap never presses what a result put in the first one's place.
   const settle = useSettlingPresses<HTMLDivElement>(
     `${view.action ?? ''}|${view.busy}`
   )
 
-  const turnOn = async () => {
+  const start = async () => {
     // One request at a time; the account refuses a second while one is open.
-    if (running.current || view.action === null) return
+    const action = view.action
+    if (running.current || action === null) return
     running.current = true
     const controller = new AbortController()
     request.current = controller
+    const next =
+      action === 'move' ? 'propose' : action === 'accept' ? 'accept' : 'turn-on'
+    setRun(next)
     setResult(null)
     setFee(null)
     setPhase('preparing')
     try {
-      const { default: registerTips } = await loadRegistrar()
+      const registrars = await loadRegistrar()
+      const registrar =
+        next === 'propose'
+          ? registrars.proposeMove
+          : next === 'accept'
+            ? registrars.acceptMove
+            : registrars.default
       setResult(
-        await registerTips({
+        await registrar({
           articleId,
           convex,
           signal: controller.signal,
@@ -153,7 +175,10 @@ export function TipsStep({
       setResult({
         status: 'failed',
         code: null,
-        title: 'Tips were not turned on',
+        title:
+          next === 'turn-on'
+            ? 'Tips were not turned on'
+            : 'Tips were not moved',
         detail: 'Something stopped the request. Nothing was signed.',
       })
     } finally {
@@ -245,11 +270,6 @@ export function TipsStep({
               {view.notice.text}
             </Notice>
           ) : null}
-          {view.fix ? (
-            <Button variant="secondary" href={view.fix.href}>
-              {view.fix.label}
-            </Button>
-          ) : null}
           {view.wallet ? (
             <div className="qt-write-publish__actions">
               {/* Opens the Pocket's earnings wallet sheet over this step;
@@ -275,16 +295,23 @@ export function TipsStep({
                 size="l"
                 block
                 loading={view.busy}
-                onClick={() => void turnOn()}
+                onClick={() => void start()}
               >
-                {view.action === 'try-again'
-                  ? 'Try again: turn on tips'
-                  : 'Turn on tips'}
+                {ACTION_WORDS[view.action]}
               </Button>
               {view.foot ? (
                 <p className="qt-write-publish__note">{view.foot}</p>
               ) : null}
             </div>
+          ) : null}
+          {/* After the action: the way on when it cannot help. */}
+          {view.fix ? (
+            <Button
+              variant={view.action ? 'quiet' : 'secondary'}
+              href={view.fix.href}
+            >
+              {view.fix.label}
+            </Button>
           ) : null}
         </>
       )}

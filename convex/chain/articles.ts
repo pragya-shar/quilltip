@@ -314,9 +314,7 @@ async function assertNoOpenSubmission(
   )
 }
 
-async function latestKnownLedger(
-  ctx: MutationCtx
-): Promise<number | undefined> {
+async function latestKnownLedger(ctx: QueryCtx): Promise<number | undefined> {
   const cursor = await ctx.db
     .query('chainCursor')
     .withIndex('by_network', (q) => q.eq('network', 'TESTNET'))
@@ -582,17 +580,22 @@ export const prepareAuthorProposal = mutation({
         'Your current wallet is a co-author of this article. Use another wallet.'
       )
     }
-    if (row.pendingAuthor === newAuthor) {
-      fail(
-        'ALREADY_PROPOSED',
-        'The move is ready. Accept it with your new wallet.'
-      )
-    }
     if (!Number.isInteger(args.currentLedger) || args.currentLedger < 1) {
       fail('INVALID_PREPARE', 'currentLedger must be a positive integer.')
     }
     const known = await latestKnownLedger(ctx)
     const base = Math.max(args.currentLedger, known ?? 0)
+    // A proposal past its last ledger cannot be accepted any more: Core
+    // takes a new one in its place.
+    if (
+      row.pendingAuthor === newAuthor &&
+      !proposalLapsed(row.pendingAuthorLiveUntil, base)
+    ) {
+      fail(
+        'ALREADY_PROPOSED',
+        'The move is ready. Accept it with your new wallet.'
+      )
+    }
     const submission = await insertArticleSubmission(ctx, c, {
       kind: 'author_propose',
       requestId: args.requestId,
@@ -608,6 +611,16 @@ export const prepareAuthorProposal = mutation({
     return toPrepared(submission, c.chain.passphrase, false)
   },
 })
+
+/** A move proposal whose last ledger (`pendingAuthorLiveUntil`) is behind
+ * `ledger`. Without a recorded last ledger, or a ledger to compare it
+ * with, it is taken as still open. */
+export function proposalLapsed(
+  liveUntil: number | undefined,
+  ledger: number | undefined
+): boolean {
+  return liveUntil !== undefined && ledger !== undefined && ledger > liveUntil
+}
 
 /**
  * Step 2: `Core.accept_author`, signed by the proposed (new) address, which
@@ -628,6 +641,11 @@ export const prepareAuthorAccept = mutation({
         'NO_PENDING_AUTHOR',
         'No move to your current wallet is waiting. Start the move first.'
       )
+    }
+    if (
+      proposalLapsed(row.pendingAuthorLiveUntil, await latestKnownLedger(ctx))
+    ) {
+      fail('MOVE_LAPSED', 'The move was not accepted in time. Start it again.')
     }
     const submission = await insertArticleSubmission(ctx, c, {
       kind: 'author_accept',
@@ -673,6 +691,9 @@ export const getRegistration = query({
         ? arweaveIdHex(article.arweaveTxId)
         : null
     const registered = row?.status === 'REGISTERED'
+    const moveLapsed =
+      !!row?.pendingAuthor &&
+      proposalLapsed(row.pendingAuthorLiveUntil, await latestKnownLedger(ctx))
     return {
       v2Enabled: chain.v2Enabled && !!chain.coreContractId,
       network: chain.network,
@@ -724,7 +745,10 @@ export const getRegistration = query({
       canAccept:
         registered &&
         !!verifiedAddress &&
-        row!.pendingAuthor === verifiedAddress,
+        row!.pendingAuthor === verifiedAddress &&
+        !moveLapsed,
+      // A proposal to move the article that can no longer be accepted.
+      moveLapsed,
     }
   },
 })

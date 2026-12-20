@@ -1202,6 +1202,74 @@ describe('author change', () => {
     expect(await codeOf(propose())).toBe('SAME_AUTHOR')
   })
 
+  it('takes a new proposal once one was not accepted in time, and offers no acceptance of it', async () => {
+    const { t, s, reg } = await moveSetup()
+    await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
+      events: [
+        rpcEvent(
+          proposed({
+            articleKey: reg.articleKey,
+            newAuthor: NEW_WALLET,
+            liveUntil: 6_100_000,
+          }),
+          HASH2
+        ),
+      ],
+    })
+    const registration = () =>
+      as(t, s.authorId).query(api.chain.articles.getRegistration, {
+        articleId: s.articleId,
+      })
+    const propose = (currentLedger: number) =>
+      as(t, s.authorId).mutation(api.chain.articles.prepareAuthorProposal, {
+        articleId: s.articleId,
+        requestId: rid(),
+        currentLedger,
+      })
+    expect(await registration()).toMatchObject({
+      canAccept: true,
+      moveLapsed: false,
+    })
+    // Still open by the ledger the writer's client reads: it waits.
+    expect(await codeOf(propose(6_100_000))).toBe('ALREADY_PROPOSED')
+
+    // The network moved past its last ledger.
+    await t.run((ctx) =>
+      ctx.db.insert('chainCursor', {
+        network: 'TESTNET',
+        chainEpoch: 'testnet-test',
+        lastLedger: 6_100_001,
+        lastLedgerCloseTime: Math.floor(Date.now() / 1000),
+        latestLedger: 6_100_001,
+        oldestLedger: 5_900_000,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: Date.now(),
+      })
+    )
+    expect(await registration()).toMatchObject({
+      canAccept: false,
+      moveLapsed: true,
+      payoutOutdated: true,
+    })
+    expect(
+      await codeOf(
+        as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
+          articleId: s.articleId,
+          requestId: rid(),
+        })
+      )
+    ).toBe('MOVE_LAPSED')
+    // A ledger from the client behind the indexer's: the later one counts.
+    expect(await propose(6_000_500)).toMatchObject({
+      kind: 'author_propose',
+      signer: AUTHOR,
+      newAuthor: NEW_WALLET,
+      liveUntilLedger: 6_100_001 + 7 * 17_280,
+    })
+  })
+
   it('refuses an accept signed by an address that was not proposed', async () => {
     const { t, s, reg } = await moveSetup()
     await t.mutation(internal.chain.indexer.ingestBackfill, {
