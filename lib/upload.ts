@@ -294,8 +294,9 @@ export function generateUniqueFilename(originalName: string): string {
 
 /**
  * Shrink an image before upload: at most `maxWidth` wide, in its own type
- * (lib/imageShrink.ts). A GIF, a result the browser cannot encode in that
- * type and a result that is not smaller leave the file as it is.
+ * (lib/imageShrink.ts). The width cap applies when the shrunk result is
+ * used. A GIF, a result in another type, a result that is not smaller and a
+ * canvas that fails leave the original file to upload.
  *
  * Rejects on decode failure, abort, or a 30s timeout so callers never hang.
  */
@@ -313,6 +314,7 @@ export function compressImage(
       type: 'same',
       quality,
       keepAtMostBytes: 0,
+      square: false,
     },
     { signal }
   )

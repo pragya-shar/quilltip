@@ -1,15 +1,22 @@
-// An image is shrunk in the browser before it is uploaded (#405): a profile
-// photo to at most 256 px as JPEG; other uploads at most their width in their
-// own type. The original is kept when it is small enough, when the browser
-// cannot encode the type asked for, and when the result is not smaller. A GIF
-// is never decoded. The browser's canvas is replaced here by a fake codec.
-import { describe, expect, it, vi } from 'vitest'
+// An image is shrunk in the browser before it is uploaded (#405). A profile
+// photo becomes a still, square JPEG of at most 256 px: the centre square,
+// a GIF's first frame. Only a small square JPEG is kept as it is, and a GIF
+// the browser cannot read or encode is refused. Other uploads (article
+// images) keep their own type and shape, at most their width; a GIF uploads
+// as it is, and the original is kept when the result is not smaller, has
+// another type, or the canvas fails. The browser's canvas is replaced here by
+// a fake codec, except where the real encoder runs on a fake canvas.
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AVATAR_UPLOAD,
   FLATTEN_COLOR,
+  UnusableImageError,
+  browserCodec,
   fitWithin,
+  profilePhotoFile,
   resultName,
   shrinkImage,
+  type Area,
   type ImageCodec,
   type ShrinkTarget,
 } from '@/lib/imageShrink'
@@ -20,6 +27,7 @@ const BODY: ShrinkTarget = {
   type: 'same',
   quality: 0.82,
   keepAtMostBytes: 0,
+  square: false,
 }
 
 function file(name: string, type: string, bytes: number) {
@@ -33,6 +41,7 @@ function codec(
   encoded: (type: string) => Blob | null
 ) {
   const calls: {
+    area: Area
     size: { width: number; height: number }
     type: string
     quality: number
@@ -41,8 +50,8 @@ function codec(
   const decode = vi.fn(async () => ({ width, height, source: {} as never }))
   const fake: ImageCodec = {
     decode,
-    async encode(_image, size, type, quality, background) {
-      calls.push({ size, type, quality, background })
+    async encode(_image, area, size, type, quality, background) {
+      calls.push({ area, size, type, quality, background })
       return encoded(type)
     },
   }
@@ -52,6 +61,13 @@ function codec(
 const blob = (type: string, bytes: number) =>
   new Blob([new Uint8Array(bytes)], { type })
 
+const unreadable: ImageCodec = {
+  decode: async () => {
+    throw new Error('Could not read image.')
+  },
+  encode: async () => null,
+}
+
 describe('a profile photo', () => {
   it('a 512 px PNG becomes a 256 px JPEG on white', async () => {
     const source = file('me.png', 'image/png', 250_000)
@@ -59,6 +75,7 @@ describe('a profile photo', () => {
     const out = await shrinkImage(source, AVATAR_UPLOAD, { codec: fake })
     expect(calls).toEqual([
       {
+        area: { x: 0, y: 0, width: 512, height: 512 },
         size: { width: 256, height: 256 },
         type: 'image/jpeg',
         quality: 0.85,
@@ -70,22 +87,42 @@ describe('a profile photo', () => {
     expect(out.size).toBe(14_000)
   })
 
-  it('a wide photo keeps its shape and is never made larger', async () => {
-    const { fake, calls } = codec(4032, 3024, (type) => blob(type, 20_000))
-    await shrinkImage(file('p.jpg', 'image/jpeg', 3_000_000), AVATAR_UPLOAD, {
-      codec: fake,
+  it('a 16:9 and a 9:16 photo give the 256 px centre square', async () => {
+    const wide = codec(1920, 1080, (type) => blob(type, 20_000))
+    await shrinkImage(file('w.jpg', 'image/jpeg', 3_000_000), AVATAR_UPLOAD, {
+      codec: wide.fake,
     })
-    expect(calls[0]?.size).toEqual({ width: 256, height: 192 })
+    expect(wide.calls[0]).toMatchObject({
+      area: { x: 420, y: 0, width: 1080, height: 1080 },
+      size: { width: 256, height: 256 },
+    })
 
-    const small = codec(120, 80, (type) => blob(type, 5_000))
-    await shrinkImage(file('s.png', 'image/png', 60_000), AVATAR_UPLOAD, {
-      codec: small.fake,
+    const tall = codec(1080, 1920, (type) => blob(type, 20_000))
+    await shrinkImage(file('t.jpg', 'image/jpeg', 3_000_000), AVATAR_UPLOAD, {
+      codec: tall.fake,
     })
-    expect(small.calls[0]?.size).toEqual({ width: 120, height: 80 })
+    expect(tall.calls[0]).toMatchObject({
+      area: { x: 0, y: 420, width: 1080, height: 1080 },
+      size: { width: 256, height: 256 },
+    })
   })
 
-  it('a small JPEG within 256 px is kept as it is', async () => {
-    const source = file('me.jpg', 'image/jpeg', 18_000)
+  it('a 100 x 60 photo gives its 60 x 60 centre, never made larger', async () => {
+    const small = codec(100, 60, (type) => blob(type, 3_000))
+    const out = await shrinkImage(
+      file('s.jpg', 'image/jpeg', 4_000),
+      AVATAR_UPLOAD,
+      { codec: small.fake }
+    )
+    expect(small.calls[0]).toMatchObject({
+      area: { x: 20, y: 0, width: 60, height: 60 },
+      size: { width: 60, height: 60 },
+    })
+    expect(out.type).toBe('image/jpeg')
+  })
+
+  it('a small square JPEG of 32 KB or less is kept as it is', async () => {
+    const source = file('me.jpg', 'image/jpeg', 32 * 1024)
     const { fake, calls } = codec(200, 200, (type) => blob(type, 9_000))
     expect(await shrinkImage(source, AVATAR_UPLOAD, { codec: fake })).toBe(
       source
@@ -93,18 +130,66 @@ describe('a profile photo', () => {
     expect(calls).toEqual([])
   })
 
+  it('a small WebP or PNG becomes a JPEG, even when the JPEG is larger', async () => {
+    const webp = codec(200, 200, (type) => blob(type, 9_000))
+    const fromWebp = await shrinkImage(
+      file('me.webp', 'image/webp', 20_000),
+      AVATAR_UPLOAD,
+      { codec: webp.fake }
+    )
+    expect(fromWebp.type).toBe('image/jpeg')
+    expect(fromWebp.name).toBe('me.jpg')
+
+    const png = codec(64, 64, (type) => blob(type, 3_000))
+    const fromPng = await shrinkImage(
+      file('dot.png', 'image/png', 900),
+      AVATAR_UPLOAD,
+      { codec: png.fake }
+    )
+    expect(fromPng.type).toBe('image/jpeg')
+    expect(fromPng.size).toBe(3_000)
+  })
+
+  it('a GIF becomes a JPEG of its first frame', async () => {
+    const source = file('me.gif', 'image/gif', 900_000)
+    const { fake, calls, decode } = codec(800, 600, (type) =>
+      blob(type, 10_000)
+    )
+    const out = await shrinkImage(source, AVATAR_UPLOAD, { codec: fake })
+    expect(decode).toHaveBeenCalledTimes(1)
+    expect(calls[0]).toMatchObject({
+      area: { x: 100, y: 0, width: 600, height: 600 },
+      size: { width: 256, height: 256 },
+      type: 'image/jpeg',
+    })
+    expect(out.type).toBe('image/jpeg')
+    expect(out.name).toBe('me.jpg')
+  })
+
+  it('a GIF that cannot be read or encoded is refused, never uploaded as it is', async () => {
+    const gif = file('me.gif', 'image/gif', 900_000)
+    await expect(profilePhotoFile(gif, { codec: unreadable })).rejects.toThrow(
+      UnusableImageError
+    )
+    const noJpeg = codec(400, 400, () => blob('image/png', 5_000))
+    await expect(profilePhotoFile(gif, { codec: noJpeg.fake })).rejects.toThrow(
+      UnusableImageError
+    )
+    const noResult = codec(400, 400, () => null)
+    await expect(
+      profilePhotoFile(gif, { codec: noResult.fake })
+    ).rejects.toThrow(UnusableImageError)
+  })
+
+  it('another type that cannot be read uploads the original, as before', async () => {
+    const png = file('me.png', 'image/png', 250_000)
+    expect(await profilePhotoFile(png, { codec: unreadable })).toBe(png)
+  })
+
   it('a browser that returns another type keeps the original', async () => {
     // A canvas that cannot encode the type asked for returns a PNG.
     const source = file('me.png', 'image/png', 250_000)
     const { fake } = codec(512, 512, () => blob('image/png', 40_000))
-    expect(await shrinkImage(source, AVATAR_UPLOAD, { codec: fake })).toBe(
-      source
-    )
-  })
-
-  it('a result that is not smaller keeps the original', async () => {
-    const source = file('me.jpg', 'image/jpeg', 40_000)
-    const { fake } = codec(600, 600, (type) => blob(type, 40_000))
     expect(await shrinkImage(source, AVATAR_UPLOAD, { codec: fake })).toBe(
       source
     )
@@ -118,31 +203,20 @@ describe('a profile photo', () => {
     )
   })
 
-  it('a GIF is uploaded as it is, never decoded', async () => {
-    const source = file('me.gif', 'image/gif', 900_000)
-    const { fake, decode } = codec(800, 800, (type) => blob(type, 10_000))
-    expect(await shrinkImage(source, AVATAR_UPLOAD, { codec: fake })).toBe(
-      source
-    )
-    expect(decode).not.toHaveBeenCalled()
-  })
-
   it('a file that cannot be read rejects', async () => {
-    const failing: ImageCodec = {
-      decode: async () => {
-        throw new Error('Could not read image.')
-      },
-      encode: async () => null,
-    }
     await expect(
       shrinkImage(file('x.png', 'image/png', 10), AVATAR_UPLOAD, {
-        codec: failing,
+        codec: unreadable,
       })
     ).rejects.toThrow('Could not read image.')
   })
 })
 
 describe('other uploads (article images)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   it('keep their type, are capped in width only, and get no background', async () => {
     const { fake, calls } = codec(3200, 6400, (type) => blob(type, 300_000))
     const out = await shrinkImage(
@@ -152,6 +226,7 @@ describe('other uploads (article images)', () => {
     )
     expect(calls).toEqual([
       {
+        area: { x: 0, y: 0, width: 3200, height: 6400 },
         size: { width: 1600, height: 3200 },
         type: 'image/png',
         quality: 0.82,
@@ -162,10 +237,62 @@ describe('other uploads (article images)', () => {
     expect(out.name).toBe('shot.png')
   })
 
+  it('a wide picture keeps its shape and is never made larger', async () => {
+    const wide = codec(4032, 3024, (type) => blob(type, 20_000))
+    await shrinkImage(file('p.jpg', 'image/jpeg', 3_000_000), BODY, {
+      codec: wide.fake,
+    })
+    expect(wide.calls[0]?.size).toEqual({ width: 1600, height: 1200 })
+
+    const small = codec(120, 80, (type) => blob(type, 5_000))
+    await shrinkImage(file('s.png', 'image/png', 60_000), BODY, {
+      codec: small.fake,
+    })
+    expect(small.calls[0]?.size).toEqual({ width: 120, height: 80 })
+  })
+
+  it('a result that is not smaller keeps the original', async () => {
+    const source = file('me.jpg', 'image/jpeg', 40_000)
+    const { fake } = codec(600, 600, (type) => blob(type, 40_000))
+    expect(await shrinkImage(source, BODY, { codec: fake })).toBe(source)
+  })
+
+  it('a GIF is uploaded as it is, never decoded', async () => {
+    const source = file('anim.gif', 'image/gif', 900_000)
+    const { fake, decode } = codec(800, 800, (type) => blob(type, 10_000))
+    expect(await shrinkImage(source, BODY, { codec: fake })).toBe(source)
+    expect(decode).not.toHaveBeenCalled()
+  })
+
   it('a WebP the browser cannot encode stays the original WebP', async () => {
     const source = file('w.webp', 'image/webp', 500_000)
     const { fake } = codec(2400, 1600, () => blob('image/png', 400_000))
     expect(await shrinkImage(source, BODY, { codec: fake })).toBe(source)
+  })
+
+  it('a canvas with no 2D context keeps the original', async () => {
+    // The real encoder, on a canvas that gives no context (as a browser
+    // does for a canvas over its size limit).
+    vi.stubGlobal('document', {
+      createElement: () => ({ width: 0, height: 0, getContext: () => null }),
+    })
+    const source = file('long.png', 'image/png', 4_000_000)
+    const { fake } = codec(1200, 15_000, () => null)
+    const out = await shrinkImage(source, BODY, {
+      codec: { decode: fake.decode, encode: browserCodec.encode },
+    })
+    expect(out).toBe(source)
+  })
+
+  it('a draw or encode that throws keeps the original', async () => {
+    const throwing: ImageCodec = {
+      decode: async () => ({ width: 2000, height: 1000, source: {} as never }),
+      encode: async () => {
+        throw new Error('draw failed')
+      },
+    }
+    const source = file('p.png', 'image/png', 900_000)
+    expect(await shrinkImage(source, BODY, { codec: throwing })).toBe(source)
   })
 })
 
