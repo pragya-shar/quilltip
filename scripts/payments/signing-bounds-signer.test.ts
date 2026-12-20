@@ -491,6 +491,19 @@ for (const { kind, keyId } of KINDS) {
       expect(reports.at(-1)?.[1]).toEqual({ status: 'checking' })
     })
 
+    it('a page killed after reserving but before saving the signature cannot sign again', async () => {
+      const { outcome, calls, moved } = await send(
+        keyId,
+        entryOf({
+          signBase: { keyId, writer: WRITER_G, cumulative: '0' },
+        })
+      )
+      expect(outcome.kind).toBe('unconfirmed')
+      expect(calls.saved).toBe(0)
+      expect(calls.submit).toBe(0)
+      expect(moved).toBe(BigInt(0))
+    })
+
     it('refuses a later signature for a press above its saved base plus the bound', async () => {
       const { outcome, calls, moved } = await send(
         keyId,

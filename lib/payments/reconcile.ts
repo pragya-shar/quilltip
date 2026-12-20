@@ -102,6 +102,7 @@ export function entriesToCheck(
   return entries.filter(
     (e) =>
       !!e.submit ||
+      !!e.signBase ||
       now - e.createdAt > OUTBOX_TTL_MS ||
       idsOf(e).some((id) => listedAccepted.has(id))
   )
@@ -139,6 +140,13 @@ function provesNone(
   now: number
 ): boolean {
   if (!answer) return false
+  if (
+    entry.signBase &&
+    !entry.submit &&
+    answer.requestId === entry.requestId &&
+    answer.state === 'none'
+  )
+    return false
   if (answer.state === 'closed') return true
   // The signed voucher itself proves that this prepare existed. A missing
   // row is conflicting evidence, even after a local clock jump.

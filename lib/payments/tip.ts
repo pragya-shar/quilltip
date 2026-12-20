@@ -151,7 +151,17 @@ export async function sendBalanceTip(
           throw error
         }
       },
-      sign: deps.sign,
+      sign: async (prepared) => {
+        const result = await deps.sign(prepared)
+        // The compare-and-set can lose after key.sign. Resolve the old
+        // request before offering another press, even across reloads.
+        if (
+          result.kind === 'retry_prepare' &&
+          result.reason === 'concurrent_update'
+        )
+          throw NO_NEW_VOUCHER
+        return result
+      },
       commit: deps.commit,
       newRequestId: () => {
         if (first || unsaved) {

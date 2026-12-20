@@ -502,8 +502,9 @@ export function PaymentsEngine() {
       alive = false
       window.clearTimeout(again)
     }
+    // Recheck when the device or indexed ledger changes, independently of price updates.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    // eslint-disable-line react-hooks/exhaustive-deps
     signer,
     devicesKey,
     session?.ledger?.sequence,
