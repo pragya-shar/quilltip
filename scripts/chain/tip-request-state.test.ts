@@ -9,7 +9,8 @@ import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { pendingForChoice } from '../../components/read/pendingElsewhere'
-import { api } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
+import { writerPairPage } from '../../convex/tabs'
 import {
   TAB_PREPARE_TTL_MS,
   applyPairSettlement,
@@ -532,14 +533,22 @@ describe('reader recovery and writer evidence on another device', () => {
     const pair = await voucherRow(t)
     const writer = as(t, s.authorId)
     const opts = { paginationOpts: { cursor: null, numItems: 2 } }
-    for (const pairs of [
-      (await writer.query(api.tabs.writerPairPage, opts)).page,
-      (await writer.query(api.tabs.getWriterPending, {}))!.pairs,
-    ]) {
-      expect(pairs).toHaveLength(1)
-      expect(JSON.stringify(pairs)).not.toContain(READER)
-    }
+    expect(writerPairPage.isInternal).toBe(true)
+    const pairs = (
+      await t.query(internal.tabs.writerPairPage, {
+        ...opts,
+        authorId: s.authorId,
+      })
+    ).page
+    expect(pairs).toHaveLength(1)
+    expect(JSON.stringify(pairs)).not.toContain(READER)
+    expect(await writer.query(api.tabs.getWriterPending, {})).toEqual({
+      writerAddress: WRITER,
+      totals: { [TOKEN]: { pending: '12187500', earned: '0' } },
+    })
     const vouchers = await writer.query(api.tabs.writerVoucherPage, opts)
+    expect(vouchers.page[0]).not.toHaveProperty('seq')
+    expect(vouchers.page[0]).not.toHaveProperty('paidOnChain')
     expect(vouchers.page).toMatchObject([
       {
         version: 1,
@@ -548,7 +557,6 @@ describe('reader recovery and writer evidence on another device', () => {
         publicKey: SESSION_PUBLIC,
         tokenContractId: TOKEN,
         chainEpoch: EPOCH,
-        seq: 2,
         cumulative: gross.toString(),
         signature: pair.signature,
       },

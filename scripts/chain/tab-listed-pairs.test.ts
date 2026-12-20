@@ -7,7 +7,7 @@ import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { MAX_PARK_RETURNS } from '../../convex/lib/chain/settler'
-import { api } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import {
   EPOCH,
@@ -308,7 +308,14 @@ describe('paged account history', () => {
     expect(
       await errorCode(writer.query(api.tabs.getLatestVouchersForWriter, {}))
     ).toBe('TAB_PAGE_REQUIRED')
-    expect((await reader.query(api.tabs.writerPairPage, opts)).page).toEqual([])
+    expect(
+      (
+        await t.query(internal.tabs.writerPairPage, {
+          ...opts,
+          authorId: s.readerId,
+        })
+      ).page
+    ).toEqual([])
     const expected = Array.from({ length: count }, (_, i) => i)
     const readAll = async <T>(
       read: (opts: {
@@ -333,7 +340,7 @@ describe('paged account history', () => {
       reader.query(api.tabs.readerPairPage, opts)
     )
     const writerPairs = await readAll((opts) =>
-      writer.query(api.tabs.writerPairPage, opts)
+      t.query(internal.tabs.writerPairPage, { ...opts, authorId: s.authorId })
     )
     const vouchers = await readAll((opts) =>
       writer.query(api.tabs.writerVoucherPage, opts)

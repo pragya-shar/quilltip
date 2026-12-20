@@ -453,8 +453,9 @@ describe('tab screens on a local network', () => {
         tabContractId: tabId,
         tokenContractId: h.nativeSac,
         writer: writer.publicKey(),
-        seq: 3,
       })
+      expect(saved).not.toHaveProperty('seq')
+      expect(saved).not.toHaveProperty('paidOnChain')
       const entry = saved!
       const tx = await view(writer).settle_own({
         writer: writer.publicKey(),

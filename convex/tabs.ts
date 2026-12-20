@@ -16,6 +16,7 @@ import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import {
   internalMutation,
+  internalQuery,
   mutation,
   query,
   type MutationCtx,
@@ -427,12 +428,15 @@ export const prepareWithdraw = mutation({
 // ---------------------------------------------------------------------------
 // Reads
 
-async function verifiedAddressOf(ctx: QueryCtx): Promise<{
+async function verifiedAddressOf(
+  ctx: QueryCtx,
+  owner?: Id<'users'>
+): Promise<{
   userId: Id<'users'>
   address: string
   chain: ReturnType<typeof readChainEnv>
 } | null> {
-  const userId = await getAuthUserId(ctx)
+  const userId = owner ?? (await getAuthUserId(ctx))
   if (!userId) return null
   const chain = readChainEnv()
   const user = await ctx.db.get(userId)
@@ -456,8 +460,8 @@ function boundedPage(opts: PaginationOptions) {
   }
 }
 
-async function writerPairs(ctx: QueryCtx) {
-  const me = await verifiedAddressOf(ctx)
+async function writerPairs(ctx: QueryCtx, owner?: Id<'users'>) {
+  const me = await verifiedAddressOf(ctx, owner)
   const tabContractId = me?.chain.tabContractId
   if (!me || !tabContractId) return null
   const rows = ctx.db
@@ -509,8 +513,6 @@ export const writerVoucherPage = query({
         chainEpoch,
         tokenContractId: row.tokenContractId,
         ...settlementVoucher(row, key.publicKey),
-        paidOnChain: row.paidOnChain,
-        seq: row.seq,
       })
     }
     return { ...batch, page }
@@ -642,10 +644,12 @@ function writerPairView(row: Doc<'tabVouchers'>) {
   }
 }
 
-export const writerPairPage = query({
-  args: { paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { paginationOpts }) => {
-    const owned = await writerPairs(ctx)
+// Pair history groups tips by reader even without an address. Only
+// internal reconciliation may walk these rows.
+export const writerPairPage = internalQuery({
+  args: { authorId: v.id('users'), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { authorId, paginationOpts }) => {
+    const owned = await writerPairs(ctx, authorId)
     if (!owned)
       tabError('TAB_WRITER_REQUIRED', 'Verify your earnings address first.')
     const batch = await owned.rows.paginate(boundedPage(paginationOpts))
@@ -664,7 +668,7 @@ async function singleWriterSnapshot(ctx: QueryCtx) {
   return { me: owned.me, vouchers }
 }
 
-/** The writer's tab earnings: pending and earned net, per pair and summed. */
+/** The writer's net totals by asset. Individual pairs group tips by reader. */
 export const getWriterPending = query({
   args: {},
   handler: async (ctx) => {
@@ -679,11 +683,7 @@ export const getWriterPending = query({
         pending: (BigInt(t.pending) + BigInt(row.pendingNet)).toString(),
       }
     }
-    return {
-      writerAddress: me.address,
-      totals,
-      pairs: vouchers.map(writerPairView),
-    }
+    return { writerAddress: me.address, totals }
   },
 })
 
@@ -704,11 +704,7 @@ export const getLatestVouchersForWriter = query({
     const vouchers = []
     for (const row of rows) {
       const key = await tabKey(ctx, row.tabAccountId, row.keyId)
-      vouchers.push({
-        ...settlementVoucher(row, key?.publicKey),
-        paidOnChain: row.paidOnChain,
-        seq: row.seq,
-      })
+      vouchers.push(settlementVoucher(row, key?.publicKey))
     }
     return { networkPassphrase: me.chain.passphrase, vouchers }
   },
