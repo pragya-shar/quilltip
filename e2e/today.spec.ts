@@ -1524,77 +1524,105 @@ test.describe('a writer’s thanks for the reader’s tip', () => {
     await expect.poll(() => asked(page)).toContain('thanks:received')
   })
 
-  for (const width of [320, 360])
-    for (const scale of [100, 200])
-      for (const wide of [false, true])
-        test(`at ${width}, ${scale}% text, ${wide ? 'a wide font' : 'its usual font'}: a long name shortens and “thanked you” stays whole`, async ({
-          page,
-        }) => {
-          await page.setViewportSize({ width, height: 844 })
-          await seed(page, { token: true, places: [PLACE], memory })
-          if (scale !== 100)
-            await page.addInitScript((scale) => {
-              document.addEventListener('DOMContentLoaded', () => {
-                document.documentElement.style.fontSize = `${scale}%`
-              })
-            }, scale)
-          await page.goto('/?auth=signed-in&thanks=long')
-          await hydrated(page)
-          if (wide) await setInAWideFont(page)
-          const row = thanks(page)
-          // The whole sentence is the link's name, whatever is drawn.
-          await expect(row).toHaveAccessibleName(
-            /^Wilhelmina-Alexandra thanked you for your tip on “Notes from three winters.*”\. Read more$/
-          )
-          const box = (await row.boundingBox())!
-          expect(box.height).toBeGreaterThanOrEqual(44)
-          expect(box.x).toBeGreaterThanOrEqual(0)
-          expect(box.x + box.width).toBeLessThanOrEqual(width)
-          // "Read more" shows at 100% text; at 200% on a phone the label
-          // and the title have its room.
-          const go = row.locator('.qt-today__row-go')
-          if (scale === 100) await expect(go).toBeVisible()
-          else await expect(go).toBeHidden()
-          const end = (await go.isVisible())
-            ? (await go.boundingBox())!.x
-            : box.x + box.width
-          const verb = row.locator('.qt-today__thanks-verb')
-          await expect(verb).toHaveText(' thanked you')
-          const drawn = await verb.evaluate((el) => {
-            const own = el.getBoundingClientRect()
-            const label = el.parentElement!.getBoundingClientRect()
+  // Widths and text sizes: phones at 100% text, a phone at 200% text, and
+  // a phone at 200% page zoom (its view is 201 by 357).
+  const SIZES = [
+    [320, 844, 100],
+    [360, 844, 100],
+    [320, 844, 200],
+    [201, 357, 100],
+  ] as const
+  for (const [width, height, scale] of SIZES)
+    for (const wide of [false, true])
+      test(`at ${width} x ${height}, ${scale}% text, ${wide ? 'a wide font' : 'its usual font'}: “thanked you” and Read more stay whole, the name and the title give way`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height })
+        await seed(page, { token: true, places: [PLACE], memory })
+        await watchShifts(page)
+        if (scale !== 100)
+          await page.addInitScript((scale) => {
+            document.addEventListener('DOMContentLoaded', () => {
+              document.documentElement.style.fontSize = `${scale}%`
+            })
+          }, scale)
+        await page.goto('/?auth=signed-in&thanks=long')
+        await hydrated(page)
+        const row = thanks(page)
+        await expect(row).toBeVisible()
+        // Nothing moved for the row (the text size and the font, set by the
+        // test, move the text themselves).
+        if (scale === 100 && !wide) await still(page)
+        if (wide) await setInAWideFont(page)
+        // The whole sentence is the link's name, whatever is drawn.
+        await expect(row).toHaveAccessibleName(
+          /^Wilhelmina-Alexandra thanked you for your tip on “Notes from three winters.*”\. Read more$/
+        )
+        const parts = await row.evaluate((el) => {
+          const box = (q: string) => {
+            const part = q ? el.querySelector(q)! : el
+            const { left, right, top, bottom } = part.getBoundingClientRect()
             return {
-              // Its own box holds all its words, on one line.
-              whole: el.scrollWidth <= el.clientWidth + 0.5,
-              lines: el.getClientRects().length,
-              // And its box is inside the label, which clips.
-              inLabel:
-                own.left >= label.left - 0.5 &&
-                own.right <= label.right + 0.5 &&
-                own.top >= label.top - 0.5 &&
-                own.bottom <= label.bottom + 0.5,
-              right: own.right,
-              bottom: own.bottom,
+              left,
+              right,
+              top,
+              bottom,
+              shown: getComputedStyle(part).visibility === 'visible',
+              cut: part.scrollWidth > part.clientWidth + 0.5,
+              lines: part.getClientRects().length,
             }
-          })
-          expect(drawn).toMatchObject({ whole: true, lines: 1, inLabel: true })
-          expect(drawn.right).toBeLessThanOrEqual(end + 0.5)
-          expect(drawn.bottom).toBeLessThanOrEqual(box.y + box.height + 0.5)
-          // The name is the part that gives way, before the words.
-          const name = (await row
-            .locator('.qt-today__thanks-name')
-            .boundingBox())!
-          expect(name.x + name.width).toBeLessThanOrEqual(
-            (await verb.boundingBox())!.x + 0.5
-          )
-          // The title keeps some room.
-          expect(
-            (await row.locator('.qt-today__row-title').boundingBox())!.width
-          ).toBeGreaterThan(100)
-          expect(
-            await page.evaluate(() => document.documentElement.scrollWidth)
-          ).toBeLessThanOrEqual(width)
+          }
+          return {
+            row: box(''),
+            label: box('.qt-today__thanks-label'),
+            name: box('.qt-today__thanks-name'),
+            verb: box('.qt-today__thanks-verb'),
+            title: box('.qt-today__row-title'),
+            go: box('.qt-today__row-go'),
+          }
         })
+        const inside = (
+          part: { left: number; right: number; top: number; bottom: number },
+          box: { left: number; right: number; top: number; bottom: number }
+        ) =>
+          part.left >= box.left - 0.5 &&
+          part.right <= box.right + 0.5 &&
+          part.top >= box.top - 0.5 &&
+          part.bottom <= box.bottom + 0.5
+        expect(parts.row.bottom - parts.row.top).toBeGreaterThanOrEqual(44)
+        expect(parts.row.right).toBeLessThanOrEqual(width)
+        // “thanked you”: all its words, on one line, inside the label, which
+        // clips, and inside the row.
+        expect(parts.verb).toMatchObject({ shown: true, cut: false, lines: 1 })
+        expect(inside(parts.verb, parts.label)).toBe(true)
+        expect(inside(parts.label, parts.row)).toBe(true)
+        // The name gives way before the words.
+        expect(parts.name.right).toBeLessThanOrEqual(parts.verb.left + 0.5)
+        // Read more: whole, inside the row, clear of the label.
+        await expect(row.getByText('Read more', { exact: true })).toBeVisible()
+        expect(parts.go).toMatchObject({ shown: true, cut: false, lines: 1 })
+        expect(inside(parts.go, parts.row)).toBe(true)
+        expect(
+          parts.label.right <= parts.go.left + 0.5 ||
+            parts.label.bottom <= parts.go.top + 0.5
+        ).toBe(true)
+        // The title gives way: shortened, or not drawn when nothing of it
+        // would fit; when drawn, clear of Read more and inside the row.
+        expect(parts.title.cut || !parts.title.shown).toBe(true)
+        if (parts.title.shown) {
+          expect(parts.title.right).toBeLessThanOrEqual(parts.go.left + 0.5)
+          expect(inside(parts.title, parts.row)).toBe(true)
+        }
+        // At 100% text on a phone, all three share the usual row.
+        if (scale === 100 && width >= 320) {
+          expect(parts.title.shown).toBe(true)
+          expect(parts.title.right - parts.title.left).toBeGreaterThan(100)
+          expect(parts.label.right).toBeLessThanOrEqual(parts.go.left + 0.5)
+        }
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth)
+        ).toBeLessThanOrEqual(width)
+      })
 })
 
 test('signed out, Your place still shows from this browser; the next visit holds no draft space', async ({

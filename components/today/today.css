@@ -167,15 +167,46 @@
     flex-shrink: 0;
     white-space: pre;
   }
-  /* At large text on a phone the row has no room for both the label and
-   * "Read more": the label and the title take it. The whole row is the
-   * link, and its name still ends "Read more". */
+  /* The thanks row's parts sit in the row as every row's do. In a row too
+   * narrow for the label beside "Read more" (large text, or a phone at
+   * 200% zoom), the label takes the whole first line and the title gives
+   * way to "Read more" on the second, in the same height. When the title
+   * would show only a letter or two it is not drawn; the row's name still
+   * carries it. */
   .qt-today__row[data-row='thanks'] {
     container-type: inline-size;
   }
+  .qt-today__thanks-body {
+    display: contents;
+  }
   @container (max-width: 16rem) {
-    .qt-today__row[data-row='thanks'] > .qt-today__row-go {
-      display: none;
+    .qt-today__thanks-body {
+      flex: 1;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+      column-gap: var(--qt-space-3);
+      min-width: 0;
+    }
+    .qt-today__thanks-body > .qt-today__row-stack {
+      display: contents;
+    }
+    .qt-today__thanks-body > svg {
+      grid-area: 1 / 1 / 3 / 2;
+    }
+    .qt-today__thanks-body .qt-today__thanks-label {
+      grid-area: 1 / 2 / 2 / 4;
+    }
+    .qt-today__thanks-body .qt-today__row-title {
+      grid-area: 2 / 2 / 3 / 3;
+    }
+    .qt-today__thanks-body > .qt-today__row-go {
+      grid-area: 2 / 3 / 3 / 4;
+    }
+  }
+  @container (max-width: 11rem) {
+    .qt-today__thanks-body .qt-today__row-title {
+      visibility: hidden;
     }
   }
   .qt-today__row-go {

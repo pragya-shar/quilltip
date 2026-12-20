@@ -12,7 +12,9 @@ import { noteThanksSeen } from './thanksSeen'
  * A writer thanked the reader for a tip. A press opens the article. Shown
  * once is seen: the row stays for this visit and does not come back at the
  * next one, so it never holds the one personal row for long. The name is
- * the part of the label that shortens; " thanked you" is never cut.
+ * the part of the label that shortens; " thanked you" is never cut. In a
+ * narrow row the label takes the first line, and the title gives way to
+ * "Read more" on the second (today.css).
  */
 export function ThanksRow({ thanks }: { thanks: ThanksSummary }) {
   const account = useAccount()
@@ -27,15 +29,17 @@ export function ThanksRow({ thanks }: { thanks: ThanksSummary }) {
       data-row="thanks"
       aria-label={`${thanks.writer} thanked you for your tip on “${thanks.title}”. Read more`}
     >
-      <Icon icon={TipIcon} size={20} />
-      <span className="qt-today__row-stack">
-        <span className="qt-today__row-label qt-today__thanks-label">
-          <bdi className="qt-today__thanks-name">{thanks.writer}</bdi>
-          <span className="qt-today__thanks-verb"> thanked you</span>
+      <span className="qt-today__thanks-body">
+        <Icon icon={TipIcon} size={20} />
+        <span className="qt-today__row-stack">
+          <span className="qt-today__row-label qt-today__thanks-label">
+            <bdi className="qt-today__thanks-name">{thanks.writer}</bdi>
+            <span className="qt-today__thanks-verb"> thanked you</span>
+          </span>
+          <span className="qt-today__row-title">{thanks.title}</span>
         </span>
-        <span className="qt-today__row-title">{thanks.title}</span>
+        <span className="qt-today__row-go">Read more</span>
       </span>
-      <span className="qt-today__row-go">Read more</span>
     </AppLink>
   )
 }
