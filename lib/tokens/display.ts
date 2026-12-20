@@ -103,6 +103,7 @@ export function formatAssetAmount(
 ) {
   if (!asset) return { display: 'Unknown asset', spoken: 'Unknown asset' }
   if (
+    asset.decimals !== 7 ||
     typeof baseUnits !== 'string' ||
     !/^(0|[1-9][0-9]{0,38})$/.test(baseUnits) ||
     BigInt(baseUnits) >= BigInt(2) ** BigInt(127)

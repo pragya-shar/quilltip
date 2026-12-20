@@ -120,6 +120,13 @@ describe('balance presentation', () => {
       balanceAssets({ network: 'TESTNET', tabContractId: usdc.sac })
     ).toThrow(TokenConfigError)
   })
+  it('refuses a malformed scale instead of moving the decimal point', () => {
+    for (const decimals of [0, -1, 0.5, NaN, Infinity, 6]) {
+      expect(
+        formatAssetAmount('123', { ...coin, decimals: decimals as 7 })
+      ).toEqual({ display: 'Amount unavailable', spoken: 'Amount unavailable' })
+    }
+  })
   it('keeps sub-cent amounts and integers above safe Number precision exact', () => {
     expect(formatAssetAmount('4875000', coin)).toEqual({
       display: '0.4875 testnet USDC',
