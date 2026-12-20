@@ -271,6 +271,19 @@ async function tapLine(page: Page, phrase: string) {
   await page.touchscreen.tap(at.x, at.y)
 }
 
+/** A system that draws the interface in a wide font draws it so from the
+ * first frame, before the bar is placed (setInAWideFont, once the page is
+ * there, adds the same rule and checks the font is wide). */
+const wideFromTheStart = (page: Page) =>
+  page.addInitScript(() => {
+    addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style')
+      style.textContent =
+        ":root { --qt-font-ui: Verdana, 'DejaVu Sans' !important; }"
+      document.head.append(style)
+    })
+  })
+
 /** The article signed out, with nothing chosen, and the bar opened for the
  * article's tip (`resting`: left as the page opens, one row). */
 async function signedOut(
@@ -913,6 +926,7 @@ for (const [name, width, height, size, flow, fonts] of [
           document.documentElement.style.fontSize = size
         })
       }, size)
+      if (wide) await wideFromTheStart(page)
       await cold(page, info.testId, '', async (page) => {
         if (wide) await setInAWideFont(page)
       })
@@ -1228,6 +1242,7 @@ for (const [width, height] of [
         page,
       }, info) => {
         await page.setViewportSize({ width, height })
+        if (wide) await wideFromTheStart(page)
         await signedOut(page, info.testId, '', { resting: true })
         if (wide) await setInAWideFont(page)
         const rem = await page.evaluate(() =>
@@ -1345,6 +1360,7 @@ for (const [font, wide] of FONTS)
         document.head.append(style)
       })
     }, SIDEWAYS_INSETS)
+    if (wide) await wideFromTheStart(page)
     await signedOut(page, info.testId, '', { resting: true })
     if (wide) await setInAWideFont(page)
     await expect(bar(page)).toHaveAttribute('data-in-flow', '')

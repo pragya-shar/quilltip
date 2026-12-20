@@ -12,6 +12,19 @@ import { FONTS, setInAWideFont } from './helpers/wideFont'
 // arrived; a declined approval sends nothing. The sheet only chooses a wallet.
 // Real taps only, on what is visible, at phone widths.
 
+/** A system that draws the interface in a wide font draws it so from the
+ * first frame, before the bar is placed (setInAWideFont, once the page is
+ * there, adds the same rule and checks the font is wide). */
+const wideFromTheStart = (page: Page) =>
+  page.addInitScript(() => {
+    addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style')
+      style.textContent =
+        ":root { --qt-font-ui: Verdana, 'DejaVu Sans' !important; }"
+      document.head.append(style)
+    })
+  })
+
 let run = ''
 test.beforeEach(({}, info) => {
   run = `${info.project.name}-${info.testId}-${Date.now()}`
@@ -296,6 +309,7 @@ for (const [width, height] of [
      * foot. */
     const atTheFoot = async (page: Page) => {
       await page.setViewportSize({ width, height })
+      if (wide) await wideFromTheStart(page)
       await open(page, '&wallet=connected&pay=signed-out')
       if (wide) await setInAWideFont(page)
       await openTheBar(page)
