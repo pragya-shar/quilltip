@@ -3126,6 +3126,7 @@ export async function unblockAccountPairs(
   ctx: MutationCtx,
   accountId: Id<'tabAccounts'>,
   now: number,
+  depositId: string,
   cursor?: string | null
 ): Promise<void> {
   const blocked = ctx.db
@@ -3139,13 +3140,22 @@ export async function unblockAccountPairs(
       : await blocked.paginate({ cursor, numItems: PAIR_BATCH })
   const vouchers = batch?.page ?? (await blocked.take(PAIR_BATCH + 1))
   for (const v of vouchers.slice(0, PAIR_BATCH)) {
-    if (v.parked || v.updatedAt > now) continue
+    // Backfill and follow-up pages can run after a newer shortfall.
+    // Rows in the same ingestion transaction can share updatedAt.
+    if (
+      v.parked ||
+      v.updatedAt > now ||
+      (v.lastSkipEventId && v.lastSkipEventId > depositId) ||
+      (v.lastSettledEventId && v.lastSettledEventId > depositId)
+    )
+      continue
     await refreshSettleQueue(ctx, v._id, now, { unblock: true })
   }
   if (batch ? !batch.isDone : vouchers.length > PAIR_BATCH) {
     await ctx.scheduler.runAfter(0, internal.tabs.continueShortfalls, {
       accountId,
       now,
+      depositId,
       cursor: batch?.continueCursor ?? null,
     })
   }

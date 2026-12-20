@@ -18,6 +18,7 @@ import {
   errorCode,
   as,
   ev,
+  eventId,
   ingest,
   modules,
   seed,
@@ -173,6 +174,34 @@ describe('account changes beyond the first thousand pairs', () => {
         .map((v) => v.writerAddress)
     )
     expect(blocked).toEqual([writerOf(0)])
+  })
+
+  it('does not release a later shortfall when an older deposit arrives late', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await pairs(t, s.authorId, 0, 1)
+    const pair = await t.run(
+      async ({ db }) => (await db.query('tabVouchers').first())!
+    )
+    await t.run((ctx) =>
+      ctx.db.patch(pair._id, {
+        settleQueue: 'blocked',
+        lastSkipEventId: eventId(LEDGER + 2),
+        lastSkipReason: 'SHORTFALL',
+      })
+    )
+    const queue = async () =>
+      (await t.run((ctx) => ctx.db.get(pair._id)))?.settleQueue
+    await ingest(
+      t,
+      ev.deposited(READER, BigInt(1), BigInt(100000001), { ledger: LEDGER + 1 })
+    )
+    expect(await queue()).toBe('blocked')
+    await ingest(
+      t,
+      ev.deposited(READER, BigInt(1), BigInt(100000002), { ledger: LEDGER + 3 })
+    )
+    expect(await queue()).toBe('ready')
   })
 
   it('shortens every deadline and closes only eligible unpaid pairs across key boundaries', async () => {

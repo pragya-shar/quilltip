@@ -402,9 +402,7 @@ export const prepareWithdraw = mutation({
 // ---------------------------------------------------------------------------
 // Reads
 
-async function verifiedAddressOf(
-  ctx: QueryCtx
-): Promise<{
+async function verifiedAddressOf(ctx: QueryCtx): Promise<{
   userId: Id<'users'>
   address: string
   chain: ReturnType<typeof readChainEnv>
@@ -730,10 +728,14 @@ export const continueShortfalls = internalMutation({
   args: {
     accountId: v.id('tabAccounts'),
     now: v.number(),
+    depositId: v.string(),
     cursor: v.union(v.string(), v.null()),
   },
-  handler: async (ctx, { accountId, now, cursor }): Promise<void> => {
-    await unblockAccountPairs(ctx, accountId, now, cursor)
+  handler: async (
+    ctx,
+    { accountId, now, depositId, cursor }
+  ): Promise<void> => {
+    await unblockAccountPairs(ctx, accountId, now, depositId, cursor)
   },
 })
 
