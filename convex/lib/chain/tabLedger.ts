@@ -77,6 +77,7 @@ export const ACCEPT_MARGIN_LEDGERS = DAY_LEDGERS
 export const MAX_KEY_LIFETIME_LEDGERS = 30 * DAY_LEDGERS
 /** A prepared tab tip must be submitted within this time. */
 export const TAB_PREPARE_TTL_MS = 300_000
+export const TIP_CLOSED_MARGIN_MS = 60_000
 /** A cached XLM price older than this is not used to price a tab tip. */
 export const TAB_PRICE_MAX_AGE_MS = 30 * 60 * 1000
 /**
@@ -1167,7 +1168,15 @@ export async function prepareTabTip(
     if (
       existing.tipperId !== args.userId ||
       existing.channel !== 'tab' ||
-      !existing.tabPrepare
+      existing.articleId !== args.articleId ||
+      existing.amountCents !== args.amountCents ||
+      existing.tabPrepare?.keyId !== args.keyId ||
+      (args.highlight
+        ? !('startOffset' in existing) ||
+          existing.startOffset !== args.highlight.startOffset ||
+          existing.endOffset !== args.highlight.endOffset ||
+          existing.highlightText !== args.highlight.text
+        : 'startOffset' in existing)
     ) {
       tabError('INVALID_PREPARE', 'requestId belongs to another request.')
     }
@@ -1199,6 +1208,38 @@ export async function prepareTabTip(
     now: args.now,
     env: args.env,
   })
+
+  // A second device can be one subscription update behind. A new request
+  // for the same selection must not race the first one, even on another key.
+  // Read the live window inside this mutation so concurrent inserts conflict.
+  const line = args.highlight
+    ? await tipPassage(check.article, args.highlight)
+    : null
+  const pending = await ctx.db
+    .query(line ? 'highlightTips' : 'tips')
+    .withIndex('by_tipper_channel_created', (q) =>
+      q
+        .eq('tipperId', args.userId)
+        .eq('channel', 'tab')
+        .gte('createdAt', args.now - TAB_PREPARE_TTL_MS - TIP_CLOSED_MARGIN_MS)
+    )
+    .order('desc')
+    .filter((q) =>
+      q.and(
+        q.eq(q.field('status'), 'PREPARED'),
+        q.eq(q.field('articleId'), args.articleId),
+        q.eq(q.field('amountCents'), args.amountCents),
+        q.eq(q.field('tokenContractId'), check.chain.tokenContractId),
+        q.eq(q.field('chainEpoch'), check.chain.chainEpoch),
+        q.eq(q.field('tabPrepare.tabAccountId'), check.account._id),
+        q.eq(q.field('tabPrepare.contentHash'), check.chainArticle.contentHash),
+        q.eq(q.field('chainHighlightKey'), line?.highlightKey)
+      )
+    )
+    .first()
+  if (pending) {
+    tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
+  }
 
   const clientRef = args.held?.clientRef ?? newClientRefHex()
   const tabPrepare = {
@@ -1245,9 +1286,8 @@ export async function prepareTabTip(
   }
 
   let rowId: Id<'tips'> | Id<'highlightTips'>
-  const highlight = args.highlight
-  if (highlight) {
-    const { passage, highlightKey } = await tipPassage(check.article, highlight)
+  if (line) {
+    const { passage, highlightKey } = line
     rowId = await ctx.db.insert('highlightTips', {
       ...common,
       highlightId: highlightKey.slice(0, 28),

@@ -1403,7 +1403,7 @@ const holdState = (t: T, n: Newcomer, requestId: string) =>
   asReader(t, n).query(api.firstTips.state, { requestId })
 
 describe('12. turning held tips off releases every live hold', () => {
-  it('on, hold, sign, off, gift lands: both prepares take today’s path, and the hold ends failed', async () => {
+  it('turning off closes the hold and allows only one new prepare', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
     const h = await signed(t, n)
@@ -1430,10 +1430,9 @@ describe('12. turning held tips off releases every live hold', () => {
       status: 'failed',
       failure: 'HOLD_OFF',
     })
-    expect(await grantPrepare(t, n, 'today-grant')).toMatchObject({
-      seq: 1,
-      cumulativeBefore: '0',
-    })
+    expect(await errorCode(grantPrepare(t, n, 'today-grant'))).toBe(
+      'TAB_TIP_PENDING'
+    )
     await drain(t)
     expect(await holdRow(t, h.holdId)).toMatchObject({
       status: 'failed',
@@ -2545,15 +2544,17 @@ describe('16. a hold the page did not sign blocks nothing', () => {
     })
   }
 
-  it('another tip, and the press under its own id, are prepared while a hold is unsigned', async () => {
+  it('an unsigned hold permits a new prepare but a second overlapping id cannot race it', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
     const h = await hold(t, n)
     await gift.land(t, n)
     expect(await pagePrepare(t, n, 'another')).toMatchObject({ seq: 1 })
     expect(
-      await grantPrepare(t, n, (await holdRow(t, h.holdId)).requestId)
-    ).toMatchObject({ seq: 1 })
+      await errorCode(
+        grantPrepare(t, n, (await holdRow(t, h.holdId)).requestId)
+      )
+    ).toBe('TAB_TIP_PENDING')
   })
 
   it("the press's hold answer was lost: today's path is accepted, then a late signature of the old hold is refused, and only one tip exists", async () => {

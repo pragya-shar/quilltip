@@ -15,6 +15,7 @@ import type { Doc, Id } from '../../_generated/dataModel'
 import type { QueryCtx } from '../../_generated/server'
 import {
   TAB_PREPARE_TTL_MS,
+  TIP_CLOSED_MARGIN_MS,
   tipRowByRequest,
   matchesTabReceipt,
   receiptNet,
@@ -29,7 +30,7 @@ export const TIP_REQUEST_CHECK_MAX = 50
  * After the prepare's window: a submit already running when the window
  * ended has finished by then. Only then is a tip called closed.
  */
-export const TIP_CLOSED_MARGIN_MS = 60_000
+export { TIP_CLOSED_MARGIN_MS }
 
 export type AcceptedTipFacts = {
   receiptId: Id<'tabReceipts'>

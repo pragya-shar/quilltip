@@ -406,6 +406,36 @@ describe('reader recovery and writer evidence on another device', () => {
     ])
   })
 
+  it('a pending choice blocks only another copy, and a request cannot be rebound', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const old = await prepare(t, s, { requestId: 'cancelled-five', cents: 500 })
+    expect(
+      await errorCode(
+        prepare(t, s, { requestId: 'cancelled-five', cents: 100 })
+      )
+    ).toBe('INVALID_PREPARE')
+    expect(
+      await errorCode(
+        prepare(t, s, { requestId: 'same-from-second-device', cents: 500 })
+      )
+    ).toBe('TAB_TIP_PENDING')
+    const one = await prepare(t, s, { requestId: 'one-dollar', cents: 100 })
+    await submit(t, s, one)
+    expect(await errorCode(submit(t, s, old))).toBe('TAB_STALE_PREPARE')
+    expect((await account(t)).outstanding).toBe(one.receipt.amount)
+    vi.setSystemTime(
+      Date.now() + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + 1000
+    )
+    const list = await as(t, s.readerId).query(api.tabs.recentTipOutcomes, {})
+    expect(
+      list?.outcomes.find((o) => o.requestId === 'cancelled-five')?.state
+    ).toBe('failed')
+    expect(
+      list?.outcomes.filter((o) => o.receipt).map((o) => o.amountCents)
+    ).toEqual([100])
+  })
+
   it('conflicting facts and a missing receipt never become success or a retry', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)

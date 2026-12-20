@@ -291,7 +291,10 @@ export const hold = mutation({
         same.userId !== userId ||
         same.devicePublicKey !== device ||
         same.articleId !== args.articleId ||
-        same.amountCents !== args.amountCents
+        same.amountCents !== args.amountCents ||
+        same.highlight?.text !== args.highlight?.text ||
+        same.highlight?.startOffset !== args.highlight?.startOffset ||
+        same.highlight?.endOffset !== args.highlight?.endOffset
       ) {
         holdError('HOLD_INVALID', 'requestId belongs to another request.')
       }

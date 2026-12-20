@@ -1002,13 +1002,22 @@ export function PaymentsEngine() {
 
   // The reader's tips with no outcome yet, per article: from the outbox,
   // as it is put, renamed, removed or changed by another tab.
+  const recovered = useSteadyQuery(
+    api.tabs.recentTipOutcomes,
+    isAuthenticated && userId ? {} : 'skip'
+  )
+  const remoteTips =
+    recovered?.userId === userId ? recovered?.outcomes : undefined
   const recentAccepted = session?.recentRequestIds
   const pending = useMemo(
     () =>
-      pendingByArticle(entries, recentAccepted ?? [], (id) =>
-        ENDED.has(jobs[id]?.status ?? '')
+      pendingByArticle(
+        entries,
+        recentAccepted ?? [],
+        (id) => ENDED.has(jobs[id]?.status ?? ''),
+        remoteTips
       ),
-    [entries, recentAccepted, jobs]
+    [entries, recentAccepted, jobs, remoteTips]
   )
   const pendingKey = JSON.stringify(pending)
   useEffect(() => {
