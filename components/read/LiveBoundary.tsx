@@ -30,8 +30,8 @@ export class LiveBoundary extends Component<
   { failed: boolean }
 > {
   override state = { failed: false }
-  private tries = 0
-  private timer: ReturnType<typeof setTimeout> | undefined
+  /** The last rest after a failure, in ms. */
+  declare private rest?: number
 
   static getDerivedStateFromError() {
     return { failed: true }
@@ -39,15 +39,14 @@ export class LiveBoundary extends Component<
 
   override componentDidCatch() {
     this.props.onError()
-    if (!this.props.retry) return
-    clearTimeout(this.timer)
-    const rest = Math.min(RETRY_MS * 2 ** this.tries, RETRY_MAX_MS)
-    this.tries += 1
-    this.timer = setTimeout(() => this.setState({ failed: false }), rest)
-  }
-
-  override componentWillUnmount() {
-    clearTimeout(this.timer)
+    // While failed nothing is drawn, so nothing throws again until the rest
+    // is over. A rest that ends after the boundary left the page changes
+    // nothing: React ignores a state change on an unmounted component.
+    if (this.props.retry)
+      setTimeout(
+        () => this.setState({ failed: false }),
+        (this.rest = Math.min((this.rest ?? RETRY_MS / 2) * 2, RETRY_MAX_MS))
+      )
   }
 
   override render() {

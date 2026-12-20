@@ -92,3 +92,13 @@ it('once loaded, an error screen drawn again for the pause shows its words at on
   expect(host.textContent).not.toContain('This page did not load')
   act(() => root.unmount())
 })
+
+it('once loaded, another error is logged once and keeps the plain screen', async () => {
+  const first = await show(new Error(PAUSED))
+  act(() => first.root.unmount())
+  vi.mocked(console.error).mockClear()
+  const { host, root } = await show(new Error(NEAR_MISS_BODY.errorMessage))
+  expect(host.textContent).toContain('This page did not load')
+  expect(console.error).toHaveBeenCalledTimes(1)
+  act(() => root.unmount())
+})

@@ -42,16 +42,17 @@ export function articleViewStatus(
 }
 
 /**
- * The status after a live read reports `next`. A read asked again after a
- * failure has no answer yet (`server`) until the backend answers: it stays
- * `unknown` meanwhile, so tipping does not open on the server copy while
- * the backend still refuses (#663).
+ * The status after a live read reports `next`. `server` means the read has
+ * no answer yet, which tells nothing new: the page starts there, and a read
+ * asked again after a failure stays `unknown` until the backend answers, so
+ * tipping does not open on the server copy while the backend still refuses
+ * (#663).
  */
 export function statusAfter(
   now: ArticleViewStatus,
   next: ArticleViewStatus
 ): ArticleViewStatus {
-  return now === 'unknown' && next === 'server' ? now : next
+  return next === 'server' ? now : next
 }
 
 /**

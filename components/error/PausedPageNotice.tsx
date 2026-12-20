@@ -9,7 +9,7 @@ import {
   unavailableHeading,
 } from '@/lib/outage/unavailableCopy'
 
-export { isPausedDeploymentError } from '@/lib/convex/pausedDeployment'
+import { isPausedDeploymentError } from '@/lib/convex/pausedDeployment'
 
 /** How long the page rests before it asks again while the backend is
  * paused (#663). */
@@ -43,4 +43,19 @@ export function PausedPageNotice({ reset }: { reset: () => void }) {
       </Notice>
     </div>
   )
+}
+
+/**
+ * The app error screen's choice for `error`: this notice for the paused
+ * backend's refusal, or nothing (the plain error screen stays, and the
+ * error is logged unless `quiet`: the screen's first draw asks quietly and
+ * its effect asks again, so an error is logged once).
+ */
+export function pausedNotice(
+  error: Error & { digest?: string },
+  quiet?: boolean
+) {
+  if (isPausedDeploymentError(error)) return PausedPageNotice
+  if (!quiet) console.error('Page error:', error.digest ?? error)
+  return undefined
 }

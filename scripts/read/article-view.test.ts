@@ -35,10 +35,13 @@ describe('the status after a read reports', () => {
     expect(statusAfter('unknown', 'changed')).toBe('changed')
     expect(statusAfter('unknown', 'gone')).toBe('gone')
   })
-  it('takes every report otherwise', () => {
+  it('keeps the status when a read has no answer yet', () => {
     expect(statusAfter('server', 'server')).toBe('server')
+    expect(statusAfter('current', 'server')).toBe('current')
+  })
+  it('takes every answer and every failure', () => {
     expect(statusAfter('server', 'current')).toBe('current')
+    expect(statusAfter('current', 'changed')).toBe('changed')
     expect(statusAfter('current', 'unknown')).toBe('unknown')
-    expect(statusAfter('current', 'server')).toBe('server')
   })
 })

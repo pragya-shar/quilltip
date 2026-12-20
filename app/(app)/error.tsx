@@ -4,14 +4,11 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 
-type PausedPart = typeof import('@/components/error/PausedPageNotice')
-
-/** The pause part, once loaded: an error screen drawn again (a new try
- * that failed again) shows the pause words at once. */
-let pausedPart: PausedPart | undefined
-
-const pausedNotice = (part: PausedPart | undefined, error: Error) =>
-  part?.isPausedDeploymentError(error) ? part.PausedPageNotice : null
+/** The pause part's choice of screen, once loaded: an error screen drawn
+ * again (a new try that failed again) shows the pause words at once. */
+let pausedNotice:
+  | (typeof import('@/components/error/PausedPageNotice'))['pausedNotice']
+  | undefined
 
 /**
  * A page that failed to render. The shell (navigation, toasts, payments)
@@ -30,25 +27,12 @@ export default function AppError({
   error: Error & { digest?: string }
   reset: () => void
 }) {
-  const [Paused, setPaused] = useState(() => pausedNotice(pausedPart, error))
+  const [Paused, setPaused] = useState(() => pausedNotice?.(error, true))
   useEffect(() => {
-    let current = true
-    const settle = (part?: PausedPart) => {
-      if (!current) return
-      const notice = pausedNotice(part, error)
-      setPaused(() => notice)
-      if (!notice) console.error('Page error:', error.digest ?? error)
-    }
     import('@/components/error/PausedPageNotice').then(
-      (part) => {
-        pausedPart = part
-        settle(part)
-      },
-      () => settle()
+      (part) => setPaused(() => (pausedNotice = part.pausedNotice)(error)),
+      () => console.error('Page error:', error.digest ?? error)
     )
-    return () => {
-      current = false
-    }
   }, [error])
   if (Paused) return <Paused reset={reset} />
   return (
