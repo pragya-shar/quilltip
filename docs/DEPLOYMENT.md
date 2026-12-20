@@ -178,6 +178,28 @@ needs no secret. It fails when:
 
 Run it locally with `bun --no-env-file scripts/production-check/run.ts`.
 
+Who is told: both collaborators, `pragya-shar` and `0xbhvn`. When the check
+fails on `main`, the workflow's `alert` job opens a public issue titled
+"Production check is failing" with the label `production-check`, the failing
+job's name and the run link, and assigns both; GitHub sends each of them an
+assignment notice. While that issue is open, each later failing run adds a
+comment with its run link instead of a second issue. The next passing run on
+`main` comments with its run link and closes the issue. The issue holds no
+value from the check's output: the run log has the details.
+
+A drill proves that the notice arrives without touching production. Run
+`gh workflow run production-check.yml --ref <branch> -f drill=true`, from a
+branch that has this workflow or from `main`. A drill skips the check, runs one
+step that prints `drill` and fails, and reads nothing: no site, no backend, no
+RPC. Its alert goes to a separate issue, "[drill] Production check is failing",
+with the label `production-check-drill`, so a drill never comments on or closes
+a real failure issue, and a real pass never closes a drill issue. Close a drill
+issue by hand once both collaborators have seen the notice.
+
+A run that never starts tells nobody. GitHub may skip a scheduled run, and
+nothing notices a missing one: in practice the check has run every 3 to 6
+hours, not every hour.
+
 ### Previews
 
 Set `NEXT_PUBLIC_CONVEX_URL` separately for Production and Preview. The public
