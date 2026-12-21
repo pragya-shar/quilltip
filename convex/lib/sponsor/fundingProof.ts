@@ -13,7 +13,7 @@ import { decodeContractEventXdr } from '../chain/events'
 import { bytesToHex, hexToBytes } from '../chain/ids'
 import { toStoredValue } from '../chain/indexerStore'
 import { operationEventId } from '../chain/ownEvents'
-import type { RpcClient } from '../chain/rpc'
+import type { RawRpcEvent, RpcClient } from '../chain/rpc'
 import { specForAdd, type Add } from './fundingStore'
 import {
   addressCredentials,
@@ -34,18 +34,16 @@ export type DecodeReceipt = (event: Event) => null | {
 }
 
 type Receipt = NonNullable<Add['funding']['receipt']>
+export type FundingRead = NonNullable<Add['funding']['evidence']>['first']
 export type Proof = {
-  execution: {
-    txHash: string
-    ledger: number
-    authorization: 'reviewed' | 'different-nonce'
-  }
+  execution: Required<NonNullable<Add['funding']['execution']>>
   receipt: Receipt
   balanceAfter: string
 }
 export type ExecutionEvidence =
-  | { kind: 'found'; proof: Proof }
-  | { kind: 'waiting' | 'gap' | 'absent' | 'conflict' }
+  | { kind: 'found'; proof: Proof; checkedAt: number }
+  | { kind: 'contradiction'; read: FundingRead }
+  | { kind: 'waiting' | 'gap' | 'absent' }
 export type FeeEvidence =
   | {
       kind: 'paid'
@@ -53,8 +51,9 @@ export type FeeEvidence =
       success: boolean
       fee: string
       ledger: number
+      checkedAt: number
     }
-  | { kind: 'absent'; hash: string }
+  | { kind: 'absent'; hash: string; checkedAt: number }
   | { kind: 'unknown' }
 type Confirmed = rpc.Api.GetSuccessfulTransactionResponse
 type Events = (Event & { eventId: string })[]
@@ -130,9 +129,10 @@ export function matchEffects(row: Add, events: Events, decode: DecodeReceipt) {
 function verifyExecution(
   row: Add,
   tx: Confirmed,
+  candidate: RawRpcEvent,
   passphrase: string,
   decode: DecodeReceipt
-): Proof | null {
+): Proof | 'gap' | null {
   const { ledger, txHash, applicationOrder, events, envelopeXdr } = tx
   if (
     !Number.isSafeInteger(ledger) ||
@@ -141,14 +141,30 @@ function verifyExecution(
     !Number.isInteger(applicationOrder) ||
     applicationOrder < 1 ||
     applicationOrder >= 2 ** 20 ||
-    events.contractEventsXdr?.length !== 1
+    !tx.resultXdr ||
+    events.contractEventsXdr?.length !== 1 ||
+    !events.contractEventsXdr[0]?.length
   )
-    return null
+    return 'gap'
   const envelope = TransactionBuilder.fromXDR(
     envelopeXdr.toXdr('base64'),
     passphrase
   )
-  if (bytesToHex(envelope.hash()) !== txHash) return null
+  if (bytesToHex(envelope.hash()) !== txHash) return 'gap'
+  // The page and the transaction must describe the same operation event.
+  // An omitted or misplaced event cannot establish a contradiction.
+  const raw = events.contractEventsXdr[0].find(
+    (_, i) => operationEventId(ledger, applicationOrder, 0, i) === candidate.id
+  )
+  if (
+    raw?.type !== xdr.ContractEventType.contract ||
+    !raw.contractId ||
+    StrKey.encodeContract(raw.contractId.toBytes()) !== candidate.contractId ||
+    raw.body.v0.data.toXdr('base64') !== candidate.value ||
+    raw.body.v0.topics.length !== candidate.topic.length ||
+    raw.body.v0.topics.some((v, i) => v.toXdr('base64') !== candidate.topic[i])
+  )
+    return 'gap'
   const inner =
     'innerTransaction' in envelope ? envelope.innerTransaction : envelope
   const op = inner.operations[0]
@@ -183,17 +199,17 @@ function verifyExecution(
   const after = addressCredentials(signed[0]!)!
   const expiry = Number(after.signatureExpirationLedger)
   if (
-    prepared[0]!.credentials.type !== signed[0]!.credentials.type ||
     !Number.isSafeInteger(expiry) ||
     expiry < ledger ||
-    expiry > row.funding.lastValid ||
     after.signature.type === 'scvVoid'
   )
-    return null
-  const authorization =
-    String(before.nonce) === String(after.nonce)
-      ? 'reviewed'
-      : 'different-nonce'
+    return 'gap'
+  let authorization: Proof['execution']['authorization'] = 'reviewed'
+  if (prepared[0]!.credentials.type !== signed[0]!.credentials.type)
+    authorization = 'different-credentials'
+  else if (expiry > row.funding.lastValid) authorization = 'different-expiry'
+  else if (String(before.nonce) !== String(after.nonce))
+    authorization = 'different-nonce'
   const tab: Events = []
   for (const [index, raw] of events.contractEventsXdr[0]!.entries()) {
     if (
@@ -211,6 +227,13 @@ function verifyExecution(
       ledger,
     })
   }
+  if (
+    !tab.some((e) => e.type === 'deposited') ||
+    (row.key && !tab.some((e) => e.type === 'key_registered')) ||
+    (row.funding.expectedUnlock &&
+      !tab.some((e) => e.type === 'withdraw_cancelled'))
+  )
+    return 'gap'
   const effects = matchEffects(row, tab, decode)
   return effects
     ? { execution: { ledger, txHash, authorization }, ...effects }
@@ -228,6 +251,7 @@ export async function readExecution(
   decode: DecodeReceipt
 ): Promise<ExecutionEvidence> {
   const f = row.funding
+  const checkedAt = Date.now()
   const topics = [
     xdr.ScVal.scvSymbol('funding_applied'),
     new Address(row.reader).toScVal(),
@@ -255,6 +279,7 @@ export async function readExecution(
     // A page that ignores its own filter says nothing about this intent.
     // Validate the entire page before counting competing receipts.
     if (
+      page.events.length > 2 ||
       page.events.some(
         (e) =>
           e.type !== 'contract' ||
@@ -271,9 +296,7 @@ export async function readExecution(
       )
     )
       return { kind: 'gap' }
-    if (page.events.length > 1) return { kind: 'conflict' }
-    const candidate = page.events[0]
-    if (!candidate) {
+    if (!page.events.length) {
       if (page.latestLedger <= f.lastValid) return { kind: 'waiting' }
       return {
         kind:
@@ -284,31 +307,47 @@ export async function readExecution(
             : 'gap',
       }
     }
-    const tx = await server.getTransaction(candidate.txHash)
-    if (tx.status === 'NOT_FOUND') return { kind: 'gap' }
-    if (
-      tx.status !== 'SUCCESS' ||
-      tx.txHash !== candidate.txHash ||
-      tx.ledger !== candidate.ledger
+    const [candidate, other] = [...page.events].sort((a, b) =>
+      a.id < b.id ? -1 : a.id > b.id ? 1 : 0
     )
-      return { kind: 'conflict' }
-    let proof: Proof | null
-    try {
-      proof = verifyExecution(row, tx, passphrase, decode)
-    } catch {
-      // We have the matching transaction. An invalid authorization or
-      // effect contradicts the review even if the event topics matched.
-      return { kind: 'conflict' }
+    if (!candidate) return { kind: 'gap' }
+    const candidates = [candidate]
+    if (other) {
+      if (candidate.id !== other.id) candidates.push(other)
+      else if (
+        candidate.txHash !== other.txHash ||
+        candidate.ledger !== other.ledger ||
+        candidate.value !== other.value
+      )
+        return { kind: 'gap' }
     }
-    if (!proof || proof.receipt.companionEventId !== candidate.id)
-      return { kind: 'conflict' }
-    const raw = tx.events.contractEventsXdr[0]!.find(
-      (_, i) =>
-        operationEventId(tx.ledger, tx.applicationOrder, 0, i) === candidate.id
-    )
-    if (raw?.body.v0.data.toXdr('base64') !== candidate.value)
-      return { kind: 'conflict' }
-    return { kind: 'found', proof }
+    const read: FundingRead = {
+      checkedAt,
+      txHash: candidate.txHash,
+      eventId: candidate.id,
+    }
+    for (const event of candidates) {
+      const tx = await server.getTransaction(event.txHash)
+      if (
+        tx.status !== 'SUCCESS' ||
+        tx.txHash !== event.txHash ||
+        tx.ledger !== event.ledger
+      )
+        return { kind: 'gap' }
+      const proof = verifyExecution(row, tx, event, passphrase, decode)
+      if (proof === 'gap') return { kind: 'gap' }
+      if (
+        candidates.length === 1 &&
+        proof &&
+        proof.receipt.companionEventId === event.id
+      )
+        return { kind: 'found', proof, checkedAt }
+      if (event !== candidate) {
+        read.otherTxHash = event.txHash
+        read.otherEventId = event.id
+      }
+    }
+    return { kind: 'contradiction', read }
   } catch {
     return { kind: 'gap' }
   }
@@ -321,6 +360,7 @@ export async function readFee(
   passphrase: string
 ): Promise<FeeEvidence> {
   const hash = row.txHash
+  const checkedAt = Date.now()
   if (
     row.status !== 'pending' ||
     row.funding.feeState !== 'open' ||
@@ -339,7 +379,7 @@ export async function readFee(
         tx.latestLedger > row.funding.lastValid &&
         knownNotLanded(tx, { signedAt: row.signedAt, maxTime: row.maxTime })
       )
-        return { kind: 'absent', hash }
+        return { kind: 'absent', hash, checkedAt }
       return { kind: 'unknown' }
     }
     if (tx.status !== 'SUCCESS' && tx.status !== 'FAILED')
@@ -363,6 +403,7 @@ export async function readFee(
     return {
       kind: 'paid',
       hash,
+      checkedAt,
       fee,
       ledger: tx.ledger,
       success: tx.status === 'SUCCESS',

@@ -456,13 +456,25 @@ const decode: DecodeReceipt = (e) => ({
   keyId: e.data.key_id,
 })
 
-function authorization(row: Add, signed = false, nonce = 9) {
+type Change =
+  | 'amount'
+  | 'deadline'
+  | 'wait'
+  | 'extra'
+  | 'argument'
+  | 'transfer'
+  | 'expiry'
+  | 'credentials'
+  | 'mixed'
+  | 'unsigned'
+
+function authorization(row: Add, signed = false, nonce = 9, change?: Change) {
   const spec = specForAdd(row)
   const built = balanceCallArgs(spec)
   const transfer = contractFn(spec.tokenContractId, 'transfer', [
     new Address(reader).toScVal(),
     new Address(TAB).toScVal(),
-    i128(XLM),
+    i128(change === 'transfer' ? XLM + BigInt(1) : XLM),
   ])
   const root = new xdr.SorobanAuthorizedInvocation({
     function: contractFn(TAB, built.function, built.args),
@@ -476,12 +488,20 @@ function authorization(row: Add, signed = false, nonce = 9) {
   const credentials = new xdr.SorobanAddressCredentials({
     address: new Address(reader).toScAddress(),
     nonce: BigInt(nonce),
-    signatureExpirationLedger: signed ? row.funding.lastValid : 0,
-    signature: signed ? bytes('ab'.repeat(32)) : xdr.ScVal.scvVoid(),
+    signatureExpirationLedger: signed
+      ? row.funding.lastValid +
+        Number(change === 'expiry' || change === 'mixed')
+      : 0,
+    signature:
+      signed && change !== 'unsigned'
+        ? bytes('ab'.repeat(32))
+        : xdr.ScVal.scvVoid(),
   })
   return new xdr.SorobanAuthorizationEntry({
     credentials:
-      xdr.SorobanCredentials.sorobanCredentialsAddressV2(credentials),
+      change === 'credentials' || change === 'mixed'
+        ? xdr.SorobanCredentials.sorobanCredentialsAddress(credentials)
+        : xdr.SorobanCredentials.sorobanCredentialsAddressV2(credentials),
     rootInvocation: root,
   })
 }
@@ -490,9 +510,11 @@ function transaction(
   row: Add,
   payer: string,
   nonce = 9,
-  change?: 'amount' | 'deadline' | 'wait' | 'extra'
+  change?: Change,
+  applicationOrder = 1
 ) {
   const invoke = balanceCallArgs(specForAdd(row))
+  if (change === 'argument') invoke.args[1] = i128(XLM + BigInt(1))
   const tx = new TransactionBuilder(new Account(payer, '5'), {
     networkPassphrase: PASSPHRASE,
     fee: '1000000',
@@ -500,7 +522,7 @@ function transaction(
     .addOperation(
       Operation.invokeContractFunction({
         ...invoke,
-        auth: [authorization(row, true, nonce)],
+        auth: [authorization(row, true, nonce, change)],
       })
     )
     .setTimebounds(0, Math.floor(Date.now() / 1000) + 120)
@@ -531,7 +553,7 @@ function transaction(
     ...e,
     txHash,
     ledger,
-    id: operationEventId(ledger, 1, 0, i),
+    id: operationEventId(ledger, applicationOrder, 0, i),
   }))
   const contractEventsXdr = [
     events.map(
@@ -555,7 +577,7 @@ function transaction(
       status: 'SUCCESS',
       ledger,
       txHash,
-      applicationOrder: 1,
+      applicationOrder,
       envelopeXdr: tx.toEnvelope(),
       resultXdr: { feeCharged: BigInt(7654) },
       events: { contractEventsXdr },
@@ -571,6 +593,20 @@ function page(events: RawRpcEvent[] = [], from = LEDGER, to = LEDGER + 124) {
     cursor: operationEventId(to, 3, 0, 0),
     events,
   }
+}
+
+function observeTransaction(
+  row: Add,
+  tx: ReturnType<typeof transaction>,
+  answer: unknown = tx.answer
+) {
+  return readExecution(
+    row,
+    { getEvents: async () => page([tx.events.at(-1)!]) },
+    { getTransaction: vi.fn().mockResolvedValue(answer) },
+    PASSPHRASE,
+    decode
+  )
 }
 
 async function published(c: Choice) {
@@ -841,6 +877,7 @@ describe('independent reader and sponsor outcomes', () => {
             { kind: 'waiting' },
             {
               kind: 'paid',
+              checkedAt: Date.now(),
               hash,
               fee: '7654',
               ledger: LEDGER + 120,
@@ -901,9 +938,23 @@ describe('independent reader and sponsor outcomes', () => {
         PASSPHRASE,
         decode
       )
-      expect(proof.kind).toBe('conflict')
+      expect(proof.kind).toBe('contradiction')
       await t.run((ctx) =>
         reconcile(ctx, row, proof, { kind: 'unknown' }, decode)
+      )
+      expect(await get()).toMatchObject({
+        fundingOpen: true,
+        funding: {
+          uncertain: true,
+          evidence: { first: { txHash: tx.answer.txHash } },
+        },
+      })
+      expect((await get()).funding.conflict).toBeUndefined()
+      vi.advanceTimersByTime(30000)
+      const pending = await get()
+      const again = await observeTransaction(pending, tx)
+      await t.run((ctx) =>
+        reconcile(ctx, pending, again, { kind: 'unknown' }, decode)
       )
       expect(await get()).toMatchObject({
         fundingOpen: true,
@@ -933,6 +984,7 @@ describe('independent reader and sponsor outcomes', () => {
         { kind: 'waiting' },
         {
           kind: 'paid',
+          checkedAt: Date.now(),
           hash,
           fee: '7654',
           ledger: LEDGER + 120,
@@ -1153,7 +1205,7 @@ describe('recovery uses the actual execution and the independently charged fee',
     expect((await observe(page([tx.events.at(-1)!]))).kind).toBe('found')
     expect(
       (await observe(page([tx.events.at(-1)!, tx.events.at(-1)!]))).kind
-    ).toBe('conflict')
+    ).toBe('found')
     expect((await observe(page([], LEDGER, LEDGER + 120))).kind).toBe('waiting')
     const gap = await observe(page([], LEDGER + 2))
     expect(gap.kind).toBe('gap')
@@ -1218,7 +1270,7 @@ describe('incomplete or conflicting evidence', () => {
       expect((await get()).fundingOpen).toBe(true)
     }
     const done = await readFee(row, missing(full), PASSPHRASE)
-    expect(done).toEqual({ kind: 'absent', hash })
+    expect(done).toEqual({ kind: 'absent', hash, checkedAt: Date.now() })
     await t.run((ctx) => reconcile(ctx, row, absent, done, decode))
     expect(await second.run((ctx) => current(ctx, policy))).toMatchObject({
       open: null,
@@ -1294,21 +1346,59 @@ describe('incomplete or conflicting evidence', () => {
   it('keeps contradictory matching receipts open across a later empty read', async () => {
     const { t, get, second, policy } = await published(choice)
     const row = await get()
-    const winners = [source, Keypair.random().publicKey()].map(
-      (payer) => transaction(row, payer).events.at(-1)!
+    const winners = [source, Keypair.random().publicKey()].map((payer, i) =>
+      transaction(row, payer, 9, undefined, i + 1)
     )
-    const evidence = await readExecution(
-      row,
-      { getEvents: async () => page(winners) },
-      { getTransaction: vi.fn() },
-      PASSPHRASE,
-      decode
-    )
-    expect(evidence.kind).toBe('conflict')
+    const server = {
+      getTransaction: vi.fn(
+        async (id: string) =>
+          winners.find((w) => w.answer.txHash === id)!.answer
+      ),
+    } as unknown as SponsorServer
+    const read = (r: Add) =>
+      readExecution(
+        r,
+        { getEvents: async () => page(winners.map((w) => w.events.at(-1)!)) },
+        server,
+        PASSPHRASE,
+        decode
+      )
+    const evidence = await read(row)
+    expect(evidence.kind).toBe('contradiction')
     await t.run((ctx) =>
       reconcile(ctx, row, evidence, { kind: 'unknown' }, decode)
     )
+    const once = await get()
+    expect(once.funding.conflict).toBeUndefined()
+    expect(once.funding.evidence).toEqual({
+      first: {
+        checkedAt: Date.now(),
+        txHash: winners[0]!.answer.txHash,
+        eventId: winners[0]!.events.at(-1)!.id,
+        otherTxHash: winners[1]!.answer.txHash,
+        otherEventId: winners[1]!.events.at(-1)!.id,
+      },
+    })
+    vi.advanceTimersByTime(30000)
+    // Neither a repeated write nor an old in-flight check is a second read.
+    await t.run((ctx) =>
+      reconcile(ctx, once, evidence, { kind: 'unknown' }, decode)
+    )
+    expect((await get()).funding.conflict).toBeUndefined()
+    winners.reverse()
+    const secondRead = await read(once)
+    await t.run((ctx) =>
+      reconcile(ctx, row, secondRead, { kind: 'unknown' }, decode)
+    )
+    expect((await get()).funding.conflict).toBeUndefined()
+    await t.run((ctx) =>
+      reconcile(ctx, once, secondRead, { kind: 'unknown' }, decode)
+    )
     const fresh = await get()
+    expect(fresh.funding.evidence?.second).toEqual({
+      ...once.funding.evidence!.first,
+      checkedAt: Date.now(),
+    })
     expect(fresh.funding.conflict).toBe(true)
     await t.run((ctx) =>
       reconcile(ctx, fresh, { kind: 'absent' }, { kind: 'unknown' }, decode)
@@ -1316,6 +1406,310 @@ describe('incomplete or conflicting evidence', () => {
     expect(await second.run((ctx) => current(ctx, policy))).toMatchObject({
       open: { state: 'unresolved' },
     })
+  })
+})
+
+describe('funding evidence across reads', () => {
+  for (const change of ['argument', 'transfer'] as const)
+    it(`rejects a changed ${change} even with unchanged events`, async () => {
+      const { get, t } = await published(session)
+      const row = await get()
+      const correct = transaction(row, source, 10)
+      const altered = transaction(row, source, 10, change)
+      expect(altered.events.map((e) => [e.topic, e.value])).toEqual(
+        correct.events.map((e) => [e.topic, e.value])
+      )
+      expect((await observeTransaction(row, correct)).kind).toBe('found')
+      const answer = await observeTransaction(row, altered)
+      expect(answer.kind).toBe(change === 'transfer' ? 'gap' : 'contradiction')
+      await t.run((ctx) =>
+        reconcile(ctx, row, answer, { kind: 'unknown' }, decode)
+      )
+      const after = await get()
+      expect(after.fundingOpen).toBe(true)
+      expect(after.funding.execution).toBeUndefined()
+      expect(after.funding.conflict).toBeUndefined()
+    })
+
+  for (const change of ['expiry', 'credentials', 'mixed'] as const)
+    it(`observes ${change} only on the matching indexed transaction`, async () => {
+      const { get, t, second, policy } = await published(session)
+      const row = await get()
+      const nonce = change === 'mixed' ? 10 : 9
+      const tx = transaction(row, source, nonce, change)
+      expect(() =>
+        checkSignedMatchesPrepared(
+          row.entries,
+          [authorization(row, true, nonce, change).toXdr('base64')],
+          row.maxExpiration
+        )
+      ).toThrow()
+      const answer = await observeTransaction(row, tx)
+      expect(answer.kind).toBe('found')
+      await ingestAnyOrder(t, ...tx.events)
+      await indexCompanion(t, tx.events.at(-1)!.id)
+      await t.run((ctx) =>
+        reconcile(ctx, row, answer, { kind: 'unknown' }, decode)
+      )
+      expect(
+        await second.run((ctx) => result(ctx, policy, session.intentId))
+      ).toMatchObject({
+        request: {
+          state: 'added',
+          execution: {
+            txHash: tx.answer.txHash,
+            authorization:
+              change === 'expiry'
+                ? 'different-expiry'
+                : 'different-credentials',
+          },
+        },
+      })
+      expect(
+        await t.run((ctx) => ctx.db.query('tabAccounts').collect())
+      ).toMatchObject([{ confirmedBalance: XLM.toString() }])
+    })
+
+  it('reads incomplete or unverified transaction answers again without recording a conflict', async () => {
+    const { get, t } = await published(choice)
+    const row = await get()
+    const tx = transaction(row, source)
+    const other = transaction(row, Keypair.random().publicKey())
+    const { answer } = tx
+    for (const partial of [
+      { events: undefined },
+      { events: { contractEventsXdr: [] } },
+      { events: { contractEventsXdr: [[]] } },
+      {
+        events: {
+          contractEventsXdr: [answer.events.contractEventsXdr[0]!.slice(0, 1)],
+        },
+      },
+      { envelopeXdr: undefined },
+      { resultXdr: undefined },
+      { envelopeXdr: other.answer.envelopeXdr },
+      { txHash: other.answer.txHash },
+      { status: 'FAILED' },
+      { ledger: answer.ledger - 1 },
+      { applicationOrder: 2 },
+    ]) {
+      expect(
+        (await observeTransaction(row, tx, { ...answer, ...partial })).kind
+      ).toBe('gap')
+    }
+    const incomplete = await observeTransaction(
+      row,
+      transaction(row, source, 9, 'unsigned')
+    )
+    expect(incomplete.kind).toBe('gap')
+    await t.run((ctx) =>
+      reconcile(ctx, row, incomplete, { kind: 'unknown' }, decode)
+    )
+    const pending = await get()
+    expect(pending.funding.evidence).toBeUndefined()
+    expect(pending.funding.conflict).toBeUndefined()
+    const full = await observeTransaction(pending, tx)
+    await t.run((ctx) =>
+      reconcile(ctx, pending, full, { kind: 'unknown' }, decode)
+    )
+    expect((await get()).funding.execution?.txHash).toBe(answer.txHash)
+  })
+
+  it('keeps only the current disagreement and resolves a single bad read on a verified match', async () => {
+    const { get, t } = await published(choice)
+    const row = await get()
+    for (const payer of [source, Keypair.random().publicKey()]) {
+      const tx = transaction(row, payer, 10, 'amount')
+      const prior = await get()
+      const mismatch = await observeTransaction(prior, tx)
+      await t.run((ctx) =>
+        reconcile(ctx, prior, mismatch, { kind: 'unknown' }, decode)
+      )
+      expect((await get()).funding.evidence).toEqual({
+        first: {
+          checkedAt: Date.now(),
+          txHash: tx.answer.txHash,
+          eventId: tx.events.at(-1)!.id,
+        },
+      })
+      vi.advanceTimersByTime(30000)
+    }
+    const prior = await get()
+    const good = transaction(prior, source)
+    const full = await observeTransaction(prior, good)
+    await ingestAnyOrder(t, ...good.events)
+    await indexCompanion(t, good.events.at(-1)!.id)
+    await t.run((ctx) =>
+      reconcile(ctx, prior, full, { kind: 'unknown' }, decode)
+    )
+    const final = await get()
+    expect(final.fundingOpen).toBe(false)
+    expect(final.funding.evidence).toBeUndefined()
+    expect(final.funding.execution?.txHash).toBe(good.answer.txHash)
+  })
+
+  for (const type of ['deposited', 'funding_applied'] as const)
+    it(`holds an empty RPC scan when local ${type} evidence exists at the boundary`, async () => {
+      const { get, t, second, policy, start } = await published(choice)
+      const row = await get()
+      const tx = transaction(row, source)
+      const first = row.funding.firstLedger
+      const event =
+        type === 'deposited'
+          ? {
+              ...tx.events[0]!,
+              ledger: first,
+              id: operationEventId(first, 1, 0, 0),
+            }
+          : tx.events.at(-1)!
+      await ingestAnyOrder(t, event)
+      await t.run((ctx) =>
+        reconcile(ctx, row, { kind: 'absent' }, { kind: 'unknown' }, decode)
+      )
+      expect(
+        await second.run((ctx) => result(ctx, policy, choice.intentId))
+      ).toMatchObject({ request: { state: 'unresolved', next: 'check' } })
+      expect(await start(another)).toMatchObject({
+        kind: 'current',
+        open: { requestId: row.requestId },
+      })
+      expect((await get()).funding.conflict).toBeUndefined()
+    })
+
+  it('reports an archived unknown without an automatic retry or a negative receipt', async () => {
+    const { get, t, second, policy } = await published(choice)
+    const row = await get()
+    // Fixture only. An archive decision is not part of the polling worker.
+    await t.run((ctx) =>
+      ctx.db.patch(row._id, {
+        fundingOpen: false,
+        fundingNextCheckAt: undefined,
+        funding: { ...row.funding, reason: 'unknown', binding: undefined },
+        entries: [],
+      })
+    )
+    const lookup = await second.run((ctx) =>
+      result(ctx, policy, choice.intentId)
+    )
+    expect(lookup).toMatchObject({
+      request: {
+        state: 'unknown',
+        next: 'none',
+        message: 'Quilltip could not confirm this add.',
+      },
+    })
+    expect(lookup).not.toHaveProperty('request.reason')
+    expect(lookup).not.toHaveProperty('request.evidence')
+  })
+
+  for (const variable of ['TAB_CONTRACT_ID', 'TOKEN_CONTRACT_ID'])
+    it(`settles a fee on the original UTC day after midnight despite a changed ${variable}`, async () => {
+      vi.setSystemTime(Date.UTC(2026, 11, 31, 23, 59, 45))
+      const { get, t, take, id, first, policy } = await published(choice)
+      const sponsor = transaction(await get(), source)
+      await take(id)
+      await first.run((ctx) =>
+        dispatch(
+          ctx,
+          policy,
+          id,
+          sponsor.answer.txHash,
+          '1000000',
+          Math.floor(Date.now() / 1000) + 120,
+          source
+        )
+      )
+      const prior = await get()
+      expect(prior.day).toBe('2026-12-31')
+      vi.advanceTimersByTime(30000)
+      expect(utcDay(Date.now())).toBe('2027-01-01')
+      vi.stubEnv(variable, StrKey.encodeContract(Buffer.alloc(32, 7)))
+      const fee = await readFee(
+        prior,
+        {
+          getTransaction: vi
+            .fn()
+            .mockResolvedValue({ ...sponsor.answer, status: 'FAILED' }),
+        },
+        PASSPHRASE
+      )
+      const record = () =>
+        t.run((ctx) => reconcile(ctx, prior, { kind: 'absent' }, fee, decode))
+      await record()
+      await record()
+      expect(await get()).toMatchObject({
+        status: 'failed',
+        fundingOpen: true,
+        funding: { feeState: 'paid', uncertain: true },
+      })
+      expect((await get()).fundingCommitUntil).toBeUndefined()
+      expect(
+        await t.run((ctx) => ctx.db.query('sponsorDays').collect())
+      ).toMatchObject([{ day: '2026-12-31', spentStroops: '7654' }])
+      expect(await t.run((ctx) => dayCommitted(ctx, '2027-01-01'))).toBe(
+        BigInt(0)
+      )
+    })
+
+  it('reports a contradictory late fee once after a new read and preserves the closed receipt', async () => {
+    const { t, id, get, second, policy, prior } = await relayedAdd(choice)
+    await t.run((ctx) =>
+      reconcile(ctx, prior, { kind: 'waiting' }, { kind: 'unknown' }, decode)
+    )
+    const credited = await get()
+    const read = () => second.run((ctx) => result(ctx, policy, choice.intentId))
+    const before = await read()
+    expect(before).toMatchObject({ request: { state: 'added' } })
+    const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const fee = {
+        kind: 'paid' as const,
+        success: true,
+        hash,
+        ledger: LEDGER + 120,
+        fee: '7654',
+        checkedAt: Date.now(),
+      }
+      const record = (row: Add, checkedAt: number) =>
+        t.run((ctx) =>
+          reconcile(
+            ctx,
+            row,
+            { kind: 'waiting' },
+            { ...fee, checkedAt },
+            decode
+          )
+        )
+      await record(credited, fee.checkedAt)
+      const once = await get()
+      expect(once.funding.conflict).toBeUndefined()
+      expect(once.funding.evidence?.first.txHash).toBe(hash)
+      expect(once.funding.feeState).toBe('open')
+      expect(await read()).toEqual(before)
+      vi.advanceTimersByTime(30000)
+      await record(once, fee.checkedAt)
+      expect(alert).not.toHaveBeenCalled()
+      expect(await record(once, Date.now())).toEqual({
+        pollIndex: false,
+        conflict: true,
+      })
+      await record(once, Date.now())
+      expect(alert).toHaveBeenCalledExactlyOnceWith(
+        '[sponsor] FUNDING_CONFLICT',
+        id
+      )
+      const after = await get()
+      expect(after.funding.evidence?.second?.checkedAt).toBe(Date.now())
+      expect(after.funding.conflict).toBe(true)
+      expect(after.funding.feeState).toBe('paid')
+      expect(after.fundingNextCheckAt).toBeUndefined()
+      expect(await read()).toEqual(before)
+      expect(
+        await t.run((ctx) => ctx.db.query('sponsorDays').collect())
+      ).toMatchObject([{ day: credited.day, spentStroops: '7654' }])
+    } finally {
+      alert.mockRestore()
+    }
   })
 })
 
@@ -1388,7 +1782,7 @@ describe('funding record boundaries', () => {
         ctx,
         snapshot,
         { kind: 'absent' },
-        { kind: 'absent', hash },
+        { kind: 'absent', hash, checkedAt: Date.now() },
         decode
       )
     )
@@ -1403,7 +1797,7 @@ describe('funding record boundaries', () => {
         ctx,
         prior,
         { kind: 'absent' },
-        { kind: 'absent', hash },
+        { kind: 'absent', hash, checkedAt: Date.now() },
         decode
       )
     )
@@ -1447,6 +1841,18 @@ describe('funding record boundaries', () => {
     await fill(true, 257)
     expect(await t.run((ctx) => dayCommitted(ctx, utcDay(now)))).toBe(BigInt(0))
     await fill(false, 256)
+    const replay = await start(choice)
+    expect(replay).toMatchObject({
+      kind: 'found',
+      request: {
+        requestId: row.requestId,
+        state: 'not-added',
+        reason: 'stopped',
+      },
+    })
+    expect(
+      await first.run((ctx) => result(ctx, policy, choice.intentId))
+    ).toEqual(replay)
     await expect(start(next)).rejects.toThrow(
       /No money was sent. Please try again later/
     )
@@ -1605,7 +2011,7 @@ describe('funding record boundaries', () => {
         ctx,
         pending,
         { kind: 'absent' },
-        { kind: 'absent', hash },
+        { kind: 'absent', hash, checkedAt: Date.now() },
         decode
       )
     )

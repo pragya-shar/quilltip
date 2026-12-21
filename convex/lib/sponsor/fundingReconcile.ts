@@ -8,6 +8,7 @@ import {
   type DecodeReceipt,
   type ExecutionEvidence,
   type FeeEvidence,
+  type FundingRead,
 } from './fundingProof'
 
 // An open add or an outstanding fee has a next check.
@@ -22,15 +23,52 @@ export async function due(ctx: QueryCtx) {
   return rows.map(asAdd)
 }
 
-function sameChain(row: Add) {
-  const chain = readChainEnv()
-  const f = row.funding
-  return (
-    f.network === chain.network &&
-    f.chainEpoch === chain.chainEpoch &&
-    f.tabContractId === chain.tabContractId &&
-    f.tokenContractId === chain.tokenContractId
+// A negative RPC answer must agree with the index in this same mutation.
+// Even a pending event matters. An incomplete local scan proves nothing.
+async function clearWindow(ctx: QueryCtx, row: Add) {
+  const { firstLedger, lastValid } = row.funding
+  for (const type of ['funding_applied', 'deposited']) {
+    const events = await ctx.db
+      .query('chainEvents')
+      .withIndex('by_type_ledger', (q) =>
+        q.eq('type', type).gte('ledger', firstLedger).lte('ledger', lastValid)
+      )
+      .take(129)
+    if (events.length > 128 || events.some((e) => e.topics[1] === row.reader))
+      return false
+  }
+  return true
+}
+
+// Keep only bounded references. checkedAt comes from the start of the RPC
+// read, never from this mutation, so a retried write is not another read.
+function observe(f: Add['funding'], read: FundingRead) {
+  const { checkedAt, txHash, eventId, otherTxHash, otherEventId } = read
+  const hash = /^[0-9a-f]{64}$/
+  const event = /^\d{19,20}-\d{10}$/
+  if (
+    f.conflict ||
+    !Number.isSafeInteger(checkedAt) ||
+    checkedAt <= 0 ||
+    !hash.test(txHash) ||
+    (eventId !== undefined && !event.test(eventId)) ||
+    (otherTxHash !== undefined && !hash.test(otherTxHash)) ||
+    (otherEventId !== undefined && !event.test(otherEventId))
   )
+    return
+  const first = f.evidence?.first
+  if (first && first.checkedAt >= checkedAt) return
+  const current = { checkedAt, txHash, eventId, otherTxHash, otherEventId }
+  if (
+    first &&
+    first.txHash === txHash &&
+    first.eventId === eventId &&
+    first.otherTxHash === otherTxHash &&
+    first.otherEventId === otherEventId
+  ) {
+    f.evidence = { first, second: current }
+    f.conflict = true
+  } else f.evidence = { first: current }
 }
 
 // Local helper for a separately reviewed archival decision. A node outage,
@@ -147,6 +185,9 @@ export async function reconcile(
   if (
     (!row.fundingOpen && row.funding.feeState !== 'open') ||
     row.fundingOpen !== snapshot.fundingOpen ||
+    row.funding.evidence?.first.checkedAt !==
+      snapshot.funding.evidence?.first.checkedAt ||
+    row.funding.conflict !== snapshot.funding.conflict ||
     row.funding.feeState !== snapshot.funding.feeState ||
     row._id !== snapshot._id ||
     row.status !== snapshot.status ||
@@ -166,26 +207,77 @@ export async function reconcile(
     // A fee-only pass cannot change the reader's receipt timestamp.
     updatedAt: row.fundingOpen ? now : row.updatedAt,
   }
-  if (!sameChain(row)) {
+  const chain = readChainEnv()
+  if (f.network !== chain.network || f.chainEpoch !== chain.chainEpoch) {
     await ctx.db.patch(row._id, {
       ...later,
       funding: row.fundingOpen ? { ...f, uncertain: true } : f,
     })
     return
   }
-  let status = row.status
-  let feeStroops = row.feeStroops
-  if (
-    status === 'pending' &&
+  // The sponsor envelope belongs to the network and epoch. Only a matching
+  // Tab and token can establish the reader's outcome.
+  const inScope =
+    f.tabContractId === chain.tabContractId &&
+    f.tokenContractId === chain.tokenContractId
+  const found =
+    row.fundingOpen && inScope && execution.kind === 'found' ? execution : null
+  const charge =
+    row.status === 'pending' &&
     f.feeState === 'open' &&
     fee.kind !== 'unknown' &&
     fee.hash === row.txHash
-  ) {
-    if (fee.kind === 'paid') {
+      ? fee
+      : null
+  const winner = f.execution ?? found?.proof.execution
+  const companion = f.receipt ?? found?.proof.receipt
+  const sent = charge
+    ? charge.kind === 'paid' && charge.success
+    : row.status === 'sent'
+  const ledger = charge?.kind === 'paid' ? charge.ledger : f.sponsorLedger
+  const checkedAt =
+    charge && found
+      ? Math.min(charge.checkedAt, found.checkedAt)
+      : (charge?.checkedAt ??
+        (row.status !== 'pending' ? found?.checkedAt : undefined))
+  const feeMismatch =
+    row.txHash &&
+    winner &&
+    companion &&
+    checkedAt !== undefined &&
+    (sent
+      ? row.txHash !== winner.txHash || ledger !== winner.ledger
+      : row.txHash === winner.txHash)
+  if (feeMismatch) {
+    observe(f, {
+      checkedAt,
+      txHash: row.txHash!,
+      otherTxHash: winner.txHash,
+      otherEventId: companion.companionEventId,
+    })
+  } else if (inScope && row.fundingOpen && execution.kind === 'contradiction') {
+    observe(f, execution.read)
+  } else if (!f.conflict) {
+    // A verified matching execution supersedes a single inconsistent answer.
+    // A pending disagreement about the sponsor needs another fee answer.
+    const disputedFee = f.evidence && !f.evidence.first.eventId
+    if (
+      (found && !disputedFee) ||
+      (disputedFee && checkedAt !== undefined && winner)
+    )
+      delete f.evidence
+    if (found && !f.execution && !f.evidence) Object.assign(f, found.proof)
+  }
+
+  let status = row.status
+  let feeStroops = row.feeStroops
+  // Don't book a disputed fee or release its commitment on the first read.
+  if (charge && (!feeMismatch || f.conflict)) {
+    if (charge.kind === 'paid') {
       f.feeState = 'paid'
-      status = fee.success ? 'sent' : 'failed'
-      feeStroops = fee.fee
-      f.sponsorLedger = fee.ledger
+      status = charge.success ? 'sent' : 'failed'
+      feeStroops = charge.fee
+      f.sponsorLedger = charge.ledger
       await addDaySpent(ctx, row.day, BigInt(feeStroops))
     } else {
       f.feeState = 'absent'
@@ -193,51 +285,35 @@ export async function reconcile(
       feeStroops = '0'
     }
   }
-  if (row.fundingOpen && execution.kind === 'found') {
-    const p = execution.proof
-    if (
-      f.execution &&
-      (f.execution.txHash !== p.execution.txHash ||
-        f.execution.ledger !== p.execution.ledger ||
-        f.receipt?.companionEventId !== p.receipt.companionEventId)
-    )
-      f.conflict = true
-    else Object.assign(f, p)
-  }
-  if (
-    (row.fundingOpen && execution.kind === 'conflict') ||
-    (row.fundingOpen &&
-      execution.kind === 'absent' &&
-      (f.execution || status === 'sent')) ||
-    (f.execution &&
-      status === 'sent' &&
-      (row.txHash !== f.execution.txHash ||
-        f.sponsorLedger !== f.execution.ledger)) ||
-    (f.execution && status === 'failed' && row.txHash === f.execution.txHash)
-  )
-    f.conflict = true
-  // Once any transfer is proven, inhibit a delayed dispatch, even if the
-  // indexer has yet to apply the deposit. An absent transfer is terminal
-  // only after the reference deadline and complete coverage.
   const pendingFee = f.feeState === 'open'
   const added =
     row.fundingOpen &&
+    inScope &&
+    !f.evidence &&
     !!f.execution &&
     (await applied(ctx, { ...row, funding: f }, decode))
   const absent =
+    row.fundingOpen &&
+    inScope &&
+    !f.evidence &&
     execution.kind === 'absent' &&
     !f.execution &&
     status !== 'sent' &&
-    status !== 'pending'
-  // Positive evidence is final once indexed, even if another source paid.
-  // An unknown sponsor envelope still precludes claiming nothing landed.
+    status !== 'pending' &&
+    (await clearWindow(ctx, row))
   const closed = !row.fundingOpen || (!f.conflict && (added || absent))
   if (!row.txHash && (f.execution || absent || now >= row.expiresAt)) {
     status = 'failed'
     feeStroops = '0'
   }
   f.uncertain =
-    !!f.conflict || (!closed && !f.execution && execution.kind === 'gap')
+    !!f.conflict ||
+    !!f.evidence ||
+    (!closed &&
+      (!inScope ||
+        execution.kind === 'contradiction' ||
+        execution.kind === 'absent' ||
+        (!f.execution && execution.kind === 'gap')))
   if (closed) {
     delete f.binding
     if (absent) f.reason = f.sponsorLedger !== undefined ? 'failed' : 'expired'
@@ -256,5 +332,13 @@ export async function reconcile(
       closed && !pendingFee ? undefined : later.fundingNextCheckAt,
     entries: closed ? [] : row.entries,
   })
-  return { pollIndex: !closed && !!f.execution && !added && !f.conflict }
+  if (f.conflict && !row.funding.conflict) {
+    // The operator can retrieve the evidence by request, without exposing
+    // a reader address, credential, fee or transaction in the alert.
+    console.error('[sponsor] FUNDING_CONFLICT', row.requestId)
+    return { pollIndex: false, conflict: true }
+  }
+  return {
+    pollIndex: inScope && !closed && !!f.execution && !added && !f.uncertain,
+  }
 }

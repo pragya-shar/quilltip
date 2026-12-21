@@ -178,6 +178,13 @@ function view(row: Add) {
     sponsorTxHash: row.txHash ?? null,
   }
   if (!row.fundingOpen) {
+    if (f.reason === 'unknown')
+      return {
+        ...request,
+        state: 'unknown',
+        next: 'none',
+        message: 'Quilltip could not confirm this add.',
+      } as const
     if (f.receipt && f.execution)
       return {
         ...request,
