@@ -50,6 +50,7 @@ import {
 } from './lib/walletVerification'
 import { hasPasskeyAccount, passkeyAccountOf } from './lib/passkey/accountOf'
 import { SIGN_IN_AGAIN, hasFreshSession } from './lib/freshSession'
+import { RETRY_LOST_MS } from './passkeyAccountStore'
 
 export const CHALLENGES_PER_USER = 10
 export const CHALLENGE_WINDOW_MS = 10 * 60 * 1000
@@ -82,6 +83,8 @@ export type VerifyChallengeFailure =
  * Linking a wallet would cancel the next deploy attempt. A first gift can
  * already be on its way or have landed at that exact contract address.
  * Check inside each mutation, including proofs issued before the gift.
+ * A retry that never started (`RETRY_LOST_MS`) defers no link: that wait has
+ * no end of its own.
  */
 async function firstGiftOpening(
   ctx: QueryCtx,
@@ -89,7 +92,8 @@ async function firstGiftOpening(
   network: string
 ): Promise<boolean> {
   const account = await passkeyAccountOf(ctx, userId, network)
-  if (!account?.willRetry) return false
+  if (account?.retrySince === undefined) return false
+  if (Date.now() - account.retrySince > RETRY_LOST_MS) return false
 
   const grants = ctx.db
     .query('practiceGrants')

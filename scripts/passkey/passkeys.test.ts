@@ -40,6 +40,7 @@ import {
   LOOK_MARGIN_MS,
   LOOK_MS,
   MAX_DEPLOY_ATTEMPTS,
+  RETRY_LOST_MS,
   WALLET_LINKED,
   nextLookMs,
 } from '../../convex/passkeyAccountStore'
@@ -2372,6 +2373,90 @@ describe('the deploy record', () => {
       retry: false,
     })
     expect((await challenge()).challengeId).toBeTruthy()
+  })
+
+  it('a retry that never started stops deferring a link past its limit, at both steps, and not before', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    try {
+      const t = newTest()
+      const { made, row, address } = await fresh(t)
+      const me = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      const wallet = Keypair.random()
+      const challenge = () =>
+        me.mutation(api.walletLink.createWalletChallenge, {
+          address: wallet.publicKey(),
+          origin: ORIGIN,
+        })
+      await claim(t, row._id)
+      await finish(t, row._id, address, {
+        kind: 'failed',
+        error: 'SPONSOR_TX_FAILED',
+        retry: true,
+      })
+      const now = Date.now()
+      await t.run((ctx) =>
+        ctx.db.insert('practiceGrants', {
+          userId: made.userId,
+          reader: address,
+          kind: 'session',
+          amount: '10000000',
+          day: new Date(now).toISOString().slice(0, 10),
+          status: 'sent',
+          createdAt: now,
+          updatedAt: now,
+        })
+      )
+      // The clock stands still: only the failure's own time moves, as the
+      // sign-in must stay fresh.
+      const failedAt = (at: number) =>
+        t.run(async (ctx) => {
+          const r = await ctx.db.get(row._id)
+          await ctx.db.patch(row._id, {
+            account: { ...r!.account!, updatedAt: at },
+          })
+        })
+      const verify = (ch: {
+        challengeId: Id<'walletChallenges'>
+        message: string
+      }) =>
+        me.mutation(api.walletLink.verifyWalletChallenge, {
+          challengeId: ch.challengeId,
+          origin: ORIGIN,
+          proof: {
+            kind: 'message',
+            signature: Buffer.from(wallet.signMessage(ch.message)).toString(
+              'base64'
+            ),
+          },
+        })
+
+      // A second to each side: the test backend moves its clock by a
+      // millisecond a call.
+      const within = now - RETRY_LOST_MS + 1_000
+      const past = now - RETRY_LOST_MS - 1_000
+      // The longest wait before a retry is over, and it may still start.
+      await failedAt(within)
+      expect(await errorCode(challenge())).toBe('PRACTICE_ACCOUNT_OPENING')
+
+      await failedAt(past)
+      const early = await challenge()
+      const late = await challenge()
+      await failedAt(within)
+      expect(await verify(early)).toEqual({
+        ok: false,
+        reason: 'PRACTICE_ACCOUNT_OPENING',
+      })
+      await failedAt(past)
+      expect(await verify(late)).toMatchObject({
+        ok: true,
+        address: wallet.publicKey(),
+      })
+      // The longest wait before a retry (10 minutes), and 10 for a late
+      // start.
+      expect(RETRY_LOST_MS).toBe(20 * 60_000)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('an account that ended failed or in conflict blocks no wallet link', async () => {
