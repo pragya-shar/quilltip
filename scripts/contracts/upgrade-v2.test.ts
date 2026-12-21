@@ -249,6 +249,7 @@ describe('the steps, in order', () => {
     const role = { deployer: 0, upgrader: 0, admin: 0 }
     await send(step, {
       signers: async (name, address) => {
+        if (name === 'pauser') throw new Error('legacy steps have no pauser')
         role[name]++
         expect(address).toBe(EXPECT[name])
         return signerFor(KEYS[name])

@@ -7,6 +7,7 @@
 import { StrKey } from '@stellar/stellar-sdk'
 
 import { Refusal } from './errors'
+import { INSTALLED_NFT } from './installed-id'
 
 export const STEPS = [
   'upload',
@@ -18,7 +19,21 @@ export const STEPS = [
   'rollback-code',
   'revoke',
 ] as const
-export type StepName = (typeof STEPS)[number]
+export const INSTALLED_STEPS = [
+  'restore-roles',
+  'pause',
+  'upload',
+  'extend',
+  'upgrade',
+  'resume',
+  'rollback-code',
+  'resume-rollback',
+] as const
+export const ALL_STEPS = [...new Set([...STEPS, ...INSTALLED_STEPS])]
+export type InstalledStep = (typeof INSTALLED_STEPS)[number]
+export type StepName = (typeof ALL_STEPS)[number]
+export const isResume = (step: StepName) =>
+  step === 'resume' || step === 'resume-rollback'
 export const CODE_STEPS = [
   'upload',
   'extend',
@@ -26,15 +41,25 @@ export const CODE_STEPS = [
   'rollback-code',
 ] as const
 export type CodeStep = (typeof CODE_STEPS)[number]
-export const WAY_BACK: StepName[] = ['rollback-code', 'revoke']
+export const WAY_BACK: StepName[] = [
+  'rollback-code',
+  'revoke',
+  'resume-rollback',
+]
 export const FORWARD = STEPS.filter((step) => !WAY_BACK.includes(step))
 export type Way = 'forward' | 'back'
 export const wayOf = (step: StepName): Way =>
   WAY_BACK.includes(step) ? 'back' : 'forward'
 
-export type SignerRole = 'deployer' | 'admin' | 'upgrader'
+export const ORIGINAL_ROLES = ['deployer', 'admin', 'upgrader'] as const
+export const INSTALLED_ROLES = [...ORIGINAL_ROLES, 'pauser'] as const
+export type SignerRole = (typeof INSTALLED_ROLES)[number]
 /** Who signs each step. */
 export const SIGNER: Record<StepName, SignerRole> = {
+  'restore-roles': 'deployer',
+  pause: 'pauser',
+  resume: 'admin',
+  'resume-rollback': 'admin',
   upload: 'deployer',
   extend: 'deployer',
   upgrade: 'upgrader',
@@ -56,6 +81,7 @@ const account: Check = (value) =>
   typeof value === 'string' && StrKey.isValidEd25519PublicKey(value)
 const contract: Check = (value) =>
   typeof value === 'string' && StrKey.isValidContract(value)
+const address: Check = (value) => account(value) || contract(value)
 const hash = matches(/^[0-9a-f]{64}$/)
 const INT64_MAX = BigInt('9223372036854775807')
 /** A signed 64-bit number that is not negative, as text. */
@@ -152,7 +178,7 @@ export type Expectation = {
    * Sequence number of each signing account before the first step. With the
    * step log it tells whether an account sent anything the log does not know.
    */
-  startSequences: Record<SignerRole, string>
+  startSequences: Record<(typeof ORIGINAL_ROLES)[number], string>
   /**
    * The full path of the step log of this run, outside the repository. Another
    * log needs another file, and with it another confirmation.
@@ -189,7 +215,7 @@ export type Expectation = {
     inclusion: string
     forward: string
     back: string
-    steps: Record<StepName, string>
+    steps: Record<(typeof STEPS)[number], string>
   }
 }
 
@@ -204,15 +230,52 @@ export type CodeOnlyExpectation = Omit<
   state: Expectation['state'] & { paused: true }
   fees: Omit<Expectation['fees'], 'steps'> & { steps: Record<CodeStep, string> }
 }
-export type UpgradeExpectation = Expectation | CodeOnlyExpectation
+// The two earlier formats remain readable. Neither authorizes an installed
+// resume. v3 admits only the four accounts and two code paths below.
+export type InstalledExpectation = Omit<
+  CodeOnlyExpectation,
+  'version' | 'mode' | 'fees'
+> & {
+  version: 3
+  mode: 'installed'
+  runId: string
+  previous: null | { file: string; journalSha256: string }
+  pauser: string
+  startSequences: Record<SignerRole, string>
+  // One policy for all four accounts. A different policy needs a new review.
+  signerPolicy: { masterWeight: 1; otherSigners: 0; low: 0; medium: 0; high: 0 }
+  storageSha256: string
+  tokens: { owner: string; author: string; article: string }[]
+  fees: Omit<Expectation['fees'], 'steps'> & {
+    steps: Record<InstalledStep, string>
+  }
+}
+
+export type UpgradeExpectation =
+  | Expectation
+  | CodeOnlyExpectation
+  | InstalledExpectation
+export function installed(e: UpgradeExpectation): InstalledExpectation {
+  if (e.version !== 3)
+    throw new Refusal('BAD_FILE', 'this step requires an installed collectible')
+  return e
+}
+export const rolesFor = (e: UpgradeExpectation) =>
+  e.version === 3 ? INSTALLED_ROLES : ORIGINAL_ROLES
+export const accountFor = (e: UpgradeExpectation, role: SignerRole) =>
+  role === 'pauser' ? installed(e).pauser : e[role]
+export const sequenceFor = (e: UpgradeExpectation, role: SignerRole) =>
+  role === 'pauser'
+    ? installed(e).startSequences.pauser
+    : e.startSequences[role]
 
 export const stepsFor = (e: UpgradeExpectation): readonly StepName[] =>
-  e.version === 2 ? CODE_STEPS : STEPS
+  e.version === 3 ? INSTALLED_STEPS : e.version === 2 ? CODE_STEPS : STEPS
 
 export function stepCeiling(e: UpgradeExpectation, step: StepName): string {
   if (!stepsFor(e).includes(step))
     throw new Refusal('BAD_FILE', 'this step is outside the expectation file')
-  return e.version === 1 ? e.fees.steps[step] : e.fees.steps[step as CodeStep]
+  return (e.fees.steps as Partial<Record<StepName, string>>)[step]!
 }
 
 export function withMinter(e: UpgradeExpectation): Expectation {
@@ -274,16 +337,63 @@ const CODE_EXPECTATION: Fields = {
   },
 }
 
+const INSTALLED_EXPECTATION: Fields = {
+  ...COMMON,
+  version: oneOf(3),
+  mode: oneOf('installed'),
+  runId: hash,
+  previous: (value) => {
+    if (value !== null)
+      checkFields('previous segment', value, {
+        file: fullPath,
+        journalSha256: hash,
+      })
+    return true
+  },
+  pauser: account,
+  startSequences: { ...COMMON.startSequences, pauser: int64 },
+  signerPolicy: {
+    masterWeight: oneOf(1),
+    otherSigners: oneOf(0),
+    low: oneOf(0),
+    medium: oneOf(0),
+    high: oneOf(0),
+  },
+  storageSha256: hash,
+  tokens: (value) =>
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= 2 &&
+    value.every((token) => {
+      checkFields('token', token, {
+        owner: address,
+        author: address,
+        article: hash,
+      })
+      return true
+    }),
+  state: { ...COMMON.state, paused: oneOf(true), schemaVersion: oneOf(1) },
+  fees: {
+    ...COMMON.fees,
+    steps: Object.fromEntries(
+      INSTALLED_STEPS.map((step) => [step, stroopsTo(BigInt(UINT32_MAX))])
+    ),
+  },
+}
+
 export function parseExpectation(value: unknown): UpgradeExpectation {
-  const codeOnly =
-    value &&
-    typeof value === 'object' &&
-    'version' in value &&
-    value.version === 2
+  const version =
+    value && typeof value === 'object' && 'version' in value
+      ? value.version
+      : undefined
   checkFields(
     'expectation file',
     value,
-    codeOnly ? CODE_EXPECTATION : EXPECTATION
+    version === 3
+      ? INSTALLED_EXPECTATION
+      : version === 2
+        ? CODE_EXPECTATION
+        : EXPECTATION
   )
   const expect = value as UpgradeExpectation
   if (expect.oldWasmSha256 === expect.newWasmSha256)
@@ -291,6 +401,38 @@ export function parseExpectation(value: unknown): UpgradeExpectation {
       'BAD_FILE',
       'expectation file: the two codes are the same'
     )
+  if (expect.version === 3) {
+    if (expect.network === 'TESTNET' && expect.tokens.length !== 1)
+      throw new Refusal(
+        'BAD_FILE',
+        'the installed testnet baseline has exactly one token'
+      )
+    if (expect.network === 'TESTNET' && expect.nftContractId !== INSTALLED_NFT)
+      throw new Refusal(
+        'BAD_FILE',
+        'expected the installed testnet collectible'
+      )
+    if (new Set(INSTALLED_ROLES.map((role) => expect[role])).size !== 4)
+      throw new Refusal('BAD_FILE', 'the four accounts must be distinct')
+    if (
+      expect.tokens.length !== expect.state.tokenCount ||
+      new Set(expect.tokens.map((t) => t.article)).size !== expect.tokens.length
+    )
+      throw new Refusal(
+        'BAD_FILE',
+        'token inventory differs from the expected count'
+      )
+    if (
+      !expect.previous &&
+      (expect.chargedBefore.forward !== '0' ||
+        expect.chargedBefore.back !== '0')
+    )
+      throw new Refusal(
+        'BAD_FILE',
+        'previous charges require the reviewed journal'
+      )
+    return expect
+  }
   if (expect.version === 2) return expect
   const others = [
     expect.deployer,
@@ -374,4 +516,55 @@ export function checkQuiet(
   )
     throw new Refusal('QUIET', 'no worker is deployed, yet it has a state')
   return quiet
+}
+
+// A separate read by the independent operator, never inferred from a dry
+// run. It covers enumeration that a list of RPC keys cannot establish.
+export type ResumeReview = {
+  version: 1
+  runId: string
+  expectation: string
+  journalSha256: string
+  runningHash: string
+  ledger: number
+  readAt: string
+  accountsReconciled: true
+  rolesClean: true
+  approvalsClear: true
+}
+export function checkReview(
+  value: unknown,
+  expected: Pick<
+    ResumeReview,
+    'runId' | 'expectation' | 'journalSha256' | 'runningHash'
+  >,
+  floor: number,
+  now: number
+) {
+  checkFields('resume review', value, {
+    version: oneOf(1),
+    runId: hash,
+    expectation: hash,
+    journalSha256: hash,
+    runningHash: hash,
+    ledger: count,
+    readAt: isTime,
+    accountsReconciled: oneOf(true),
+    rolesClean: oneOf(true),
+    approvalsClear: oneOf(true),
+  })
+  const review = value as ResumeReview
+  const age = now - Date.parse(review.readAt)
+  if (
+    Object.entries(expected).some(
+      ([key, v]) => review[key as keyof ResumeReview] !== v
+    ) ||
+    review.ledger < floor ||
+    !(age >= -CLOCK_SKEW_MS && age <= QUIET_MAX_AGE_MS)
+  )
+    throw new Refusal(
+      'LOG_ANCHOR',
+      'a fresh review of this run and journal is required'
+    )
+  return review
 }

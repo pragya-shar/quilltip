@@ -19,6 +19,7 @@ import { ATTESTER, PAUSER, UPGRADER, accessOf } from './envelope'
 import { Refusal, type RefusalCode } from './errors'
 import {
   FORWARD,
+  accountFor,
   SIGNER,
   stepCeiling,
   stepsFor,
@@ -359,7 +360,7 @@ export async function report(options: {
     )!
     const result = await refusalOr(async () => {
       const archived = await archivedOf(chain, access)
-      const from = { address: expect[SIGNER[step]], sequence }
+      const from = { address: accountFor(expect, SIGNER[step]), sequence }
       const built = await build(opened, planned, from, soroban)
       line.bid = built.tx.fee
       if (access) {

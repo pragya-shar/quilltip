@@ -35,6 +35,10 @@ import { accessOf, checkEnvelope, type Access } from './envelope'
 import { ReadFailed, Refusal } from './errors'
 import {
   CODE_PINS,
+  accountFor,
+  rolesFor,
+  sequenceFor,
+  isResume,
   SIGNER,
   WAY_BACK,
   checkQuiet,
@@ -48,6 +52,7 @@ import {
   type StepName,
 } from './expect'
 import { StepLog } from './log'
+import { INSTALLED_NFT } from './installed-id'
 import {
   STEP,
   checkInterface,
@@ -102,6 +107,8 @@ export type RunOptions = {
   wasm?: Uint8Array
   /** Reads the quiet statement from its source, every time it is called. */
   quiet?: () => unknown
+  /** Independent, fresh inventory for an installed resume. */
+  review?: () => unknown
   submit?: boolean
   confirm?: string
   signers?: (role: SignerRole, address: string) => Promise<StepSigner>
@@ -161,6 +168,11 @@ export function open(options: {
   const { env, wasm, deps, kept } = options
   const net = resolveDeployNetwork(env, OPERATION)
   const expect = parseExpectation(options.expect)
+  if (expect.version === 3)
+    throw new Refusal(
+      'BAD_FILE',
+      'installed run requires the journal and inventory checks'
+    )
   if (expect.network !== net.network)
     throw new Refusal(
       'NETWORK_MISMATCH',
@@ -223,6 +235,12 @@ export async function build(
       footprint: { readOnly: [], readWrite: [] },
     }
   const { raw, restores, footprint } = await chain.simulate(tx)
+  if (
+    expect.version === 3 &&
+    BigInt(expect.fees.inclusion) + BigInt(raw.minResourceFee!) >
+      BigInt(4_294_967_295)
+  )
+    throw new Refusal('CEILING', 'the total fee exceeds the envelope field')
   return {
     tx: sdk.assembleTransaction(tx, raw).build(),
     maxTime,
@@ -277,12 +295,10 @@ export function entryName(expect: Expectation, key: string): string {
   if (key === codeKey(expect.newWasmSha256)) return 'new code'
   if (key === codeKey(expect.oldWasmSha256)) return 'old code'
   if (key === instanceKey(expect.nftContractId)) return 'instance'
-  for (const role of ROLES)
-    if (key === accountKey(expect[role])) return `${role} account`
+  for (const role of rolesFor(expect))
+    if (key === accountKey(accountFor(expect, role))) return `${role} account`
   return storedName(key, expect.nftContractId) ?? key
 }
-
-const ROLES: SignerRole[] = ['deployer', 'admin', 'upgrader']
 
 /**
  * Finds out what became of the envelope that an earlier run left open. From
@@ -321,13 +337,19 @@ export async function readSequences(
   log: StepLog
 ): Promise<Sequence[]> {
   const read: Sequence[] = []
-  for (const role of ROLES) {
-    const address = expect[role]
-    const account = await chain.account(address)
+  const accounts =
+    expect.version === 3
+      ? await chain.snapshot(
+          rolesFor(expect).map((role) => accountKey(expect[role]))
+        )
+      : chain
+  for (const role of rolesFor(expect)) {
+    const address = accountFor(expect, role)
+    const account = await accounts.account(address)
     read.push({
       role,
       expected:
-        BigInt(expect.startSequences[role]) + BigInt(log.consumed(address)),
+        BigInt(sequenceFor(expect, role)) + BigInt(log.consumed(address)),
       chain: account?.sequence ?? null,
       account,
     })
@@ -340,13 +362,15 @@ function checkSequences(
   expect: Expectation,
   step: StepName
 ): void {
-  for (const { role, expected, chain } of sequences) {
+  for (const { role, expected, chain, account } of sequences) {
     // An admin grant can itself be the reason to roll back. Only the
-    // upgrader signs that call. The report still flags all three accounts.
-    if (expect.version === 2 && step === 'rollback-code' && role !== 'upgrader')
+    // upgrader signs that call. The report still flags all accounts.
+    if (expect.version !== 1 && step === 'rollback-code' && role !== 'upgrader')
       continue
     if (chain === null)
       throw new Refusal('SIGNER', `the ${role} account does not exist`)
+    if (expect.version === 3 && !account?.onlyMasterSigns)
+      throw new Refusal('SIGNER', 'signer policy differs for ' + role)
     if (chain > expected)
       throw new Refusal(
         'UNKNOWN_SEND',
@@ -377,14 +401,14 @@ export function deployerNeeds(
 ): bigint {
   const left = log.left('forward')
   const fees = left > BigInt(0) ? left : BigInt(0)
-  return expect.version === 2 || minterIsThere
+  return expect.version !== 1 || minterIsThere
     ? fees
     : fees + BigInt(expect.minterFunding)
 }
 
 /** Refuses a funding that the network does not let an account hold. */
 export function checkFunding(expect: Expectation, reserve: bigint): void {
-  if (expect.version === 2) return
+  if (expect.version !== 1) return
   const least = reserve * BigInt(2)
   if (BigInt(expect.minterFunding) < least)
     throw new Refusal(
@@ -397,7 +421,8 @@ export function checkFunding(expect: Expectation, reserve: bigint): void {
 export const keptForWayBack = (expect: Expectation, role: SignerRole) =>
   WAY_BACK.filter(
     (step) =>
-      stepsFor(expect).includes(step) && expect[SIGNER[step]] === expect[role]
+      stepsFor(expect).includes(step) &&
+      accountFor(expect, SIGNER[step]) === accountFor(expect, role)
   ).reduce((sum, step) => sum + BigInt(stepCeiling(expect, step)), BigInt(0))
 
 /**
@@ -449,7 +474,7 @@ function checkProven(log: StepLog, step: StepName): void {
       'UNPROVEN',
       `step ${step} landed and is not proven; its rerun proves it and sends nothing`
     )
-  if (unproven.length > 0 && wayOf(step) === 'forward')
+  if (unproven.length > 0 && (wayOf(step) === 'forward' || isResume(step)))
     throw new Refusal(
       'UNPROVEN',
       `step ${unproven[0]} landed and is not proven; run it again first`
@@ -485,7 +510,7 @@ export async function gate(
   if ((await step.state(c)) === 'done') return 'done'
 
   const role = SIGNER[step.name]
-  const source = expect[role]
+  const source = accountFor(expect, role)
   const { expected: sequence, account } = sequences.find(
     (line) => line.role === role
   )!
@@ -576,6 +601,11 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
   const { submit = false, deps = realDeps } = options
   const opened = open({ ...options, deps })
   const { net, expect, chain, wasm } = opened
+  if (submit && expect.nftContractId === INSTALLED_NFT && expect.version !== 3)
+    throw new Refusal(
+      'BAD_FILE',
+      'the installed collectible requires the four-account journal'
+    )
   const ceiling = stepCeiling(expect, options.step)
   const step = STEP[options.step]
   const log = new StepLog(expect, deps.now)

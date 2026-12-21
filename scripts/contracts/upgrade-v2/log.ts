@@ -29,6 +29,8 @@ import { Refusal } from './errors'
 import { inRealFolder, readInput, repeatsAField } from './files'
 import {
   SIGNER,
+  accountFor,
+  sequenceFor,
   STEPS,
   isTime,
   wayOf,
@@ -198,13 +200,13 @@ function contradiction(
       if (sent.has(line.hash)) return 'an envelope was sent twice'
       sent.add(line.hash)
       const role = SIGNER[line.step]
-      const signer = expect[role]
+      const signer = accountFor(expect, role)
       const before = used.get(signer) ?? 0
       if (open) return 'an envelope was sent while another was open'
       if (line.signer !== signer) return 'a step has another signer'
       if (
         BigInt(line.sequence) !==
-        BigInt(expect.startSequences[role]) + BigInt(before + 1)
+        BigInt(sequenceFor(expect, role)) + BigInt(before + 1)
       )
         return 'a sequence number does not follow the ones before it'
       if (line.closedAt >= line.maxTime) return 'a time bound is in the past'

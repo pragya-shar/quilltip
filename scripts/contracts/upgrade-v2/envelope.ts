@@ -12,7 +12,9 @@ import type { Transaction, xdr } from '@stellar/stellar-sdk'
 import { codeKey, instanceKey, roleKeys } from './chain'
 import { Refusal } from './errors'
 import {
+  installed,
   withMinter,
+  type InstalledExpectation,
   type UpgradeExpectation as Expectation,
   type StepName,
 } from './expect'
@@ -27,6 +29,15 @@ export type Access = {
   reads: string[]
   /** Read-write. */
   writes: string[]
+}
+
+export function restoreKeys(e: InstalledExpectation) {
+  const id = e.nftContractId
+  return [PAUSER, UPGRADER].flatMap((role) => [
+    roleKeys.has(id, role === PAUSER ? e.pauser : e.upgrader, role),
+    roleKeys.member(id, role),
+    roleKeys.count(id, role),
+  ])
 }
 
 /** `running`: the code the contract runs now, if there is one. */
@@ -47,6 +58,19 @@ export function accessOf(
     writes: [instanceKey(id)],
   })
   switch (step) {
+    case 'restore-roles':
+      return { reads: [], writes: restoreKeys(installed(expect)) }
+    case 'pause':
+      return {
+        reads: [
+          ...code(running),
+          roleKeys.has(id, installed(expect).pauser, PAUSER),
+        ],
+        writes: [instanceKey(id)],
+      }
+    case 'resume':
+    case 'resume-rollback':
+      return { reads: code(running), writes: [instanceKey(id)] }
     case 'account':
       return undefined
     case 'upload':
@@ -172,7 +196,18 @@ export function checkEnvelope(
     )
   if (restored.length > 0 && body.type !== 'invokeHostFunction')
     throw new Refusal('RESTORE', 'an extension restores nothing')
-  const left = archived.filter((key) => !restored.includes(key))
+  // A separate RestoreFootprint operation names the entire set as writes.
+  // It has no inline archive indices.
+  if (
+    body.type === 'restoreFootprint' &&
+    (archived.length !== readWrite.length ||
+      readWrite.some((key) => !archived.includes(key)))
+  )
+    throw new Refusal('RESTORE', 'the restore set changed')
+  const left =
+    body.type === 'restoreFootprint'
+      ? []
+      : archived.filter((key) => !restored.includes(key))
   if (left.length > 0)
     throw new Refusal(
       'RESTORE',

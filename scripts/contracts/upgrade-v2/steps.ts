@@ -1,5 +1,5 @@
 /**
- * The eight steps: what each one reads, calls and proves. `run.ts` drives
+ * The upgrade steps: what each one reads, calls and proves. `run.ts` drives
  * them and holds every guard that is the same for all.
  *
  * A step's `state` says whether it is already done, from the chain alone, and
@@ -22,9 +22,10 @@ import {
   type Chain,
   type ContractInstance,
 } from './chain'
-import { ATTESTER, PAUSER, UPGRADER } from './envelope'
+import { ATTESTER, PAUSER, UPGRADER, restoreKeys } from './envelope'
 import { Refusal } from './errors'
 import {
+  installed,
   withMinter,
   type UpgradeExpectation as Expectation,
   type StepName,
@@ -96,7 +97,8 @@ export const isPaused = (instance: ContractInstance): unknown =>
 /** Names of the stored values that are not the expected ones. */
 export function stateDifferences(
   instance: ContractInstance,
-  { state, admin, coreContractId, version }: Expectation
+  { state, admin, coreContractId, version }: Expectation,
+  paused = state.paused
 ): string[] {
   const stored = instance.named
   const metadata = stored.get('Metadata') as
@@ -114,11 +116,11 @@ export function stateDifferences(
     [
       'token count',
       instance.tokens !== null &&
-        (version === 2
+        (version !== 1
           ? instance.tokens === state.tokenCount
           : instance.tokens >= state.tokenCount),
     ],
-    ['pause flag', isPaused(instance) === state.paused],
+    ['pause flag', isPaused(instance) === paused],
   ]
   return checks.filter(([, ok]) => !ok).map(([name]) => name)
 }
@@ -208,7 +210,7 @@ export async function requireUpgrader(c: StepContext, way: Way = 'forward') {
   if (
     held.index === null ||
     held.member !== c.expect.upgrader ||
-    (c.expect.version === 2 && way === 'forward' && held.count !== 1)
+    (c.expect.version !== 1 && way === 'forward' && held.count !== 1)
   )
     throw new Refusal('STATE_DIFFERS', 'not as expected: upgrader')
 }
@@ -316,7 +318,7 @@ async function proveCode(
     const grew =
       before.tokens !== null && (instance.tokens ?? -1) > before.tokens
     if (
-      c.expect.version === 2 ||
+      c.expect.version !== 1 ||
       given.sent ||
       !grew ||
       !same(rest(instance.storage), rest(before.storage))
@@ -566,6 +568,11 @@ const upload: Step = {
   // An archived entry is due too: the same upload restores it.
   state: async (c) => {
     const code = await c.chain.code(c.expect.newWasmSha256)
+    if (c.expect.version === 3 && (!code || code.remaining < 0))
+      throw new Refusal(
+        'CODE_MISSING',
+        'the installed target must already be live'
+      )
     return code && code.remaining >= 0 ? 'done' : 'due'
   },
   plan: (c) => {
@@ -792,7 +799,65 @@ const revoke: Step = {
   },
 }
 
+const restoreRoles: Step = {
+  name: 'restore-roles',
+  quiet: true,
+  soroban: true,
+  state: async (c) => {
+    const { found } = await c.chain.entries(restoreKeys(installed(c.expect)))
+    if (found.every((e) => e && e.remaining >= 0)) return 'done'
+    if (found.every((e) => e && e.remaining < 0)) return 'due'
+    throw new Refusal('RESTORE', 'expected all six archived role entries')
+  },
+  plan: (c) => ({
+    operation: Operation.restoreFootprint({}),
+    footprint: new SorobanDataBuilder()
+      .setReadWrite(
+        restoreKeys(installed(c.expect)).map((key) =>
+          xdr.LedgerKey.fromXDR(key, 'base64')
+        )
+      )
+      .build(),
+    call: [
+      'restoreFootprint',
+      c.expect.nftContractId,
+      'six pauser and upgrader entries',
+    ],
+  }),
+  prove: async (c) => {
+    if ((await restoreRoles.state(c)) !== 'done')
+      throw differs('restored roles')
+    return { lines: ['all six role entries are live'] }
+  },
+}
+
+function pauseStep(name: 'pause' | 'resume' | 'resume-rollback'): Step {
+  const pause = name === 'pause'
+  return {
+    name,
+    quiet: true,
+    soroban: true,
+    state: async (c) =>
+      isPaused(await requireKnownCode(c)) === pause ? 'done' : 'due',
+    plan: (c) =>
+      invokePlan(
+        c,
+        pause ? 'pause' : 'unpause',
+        pause ? installed(c.expect).pauser : c.expect.admin
+      ),
+    prove: async (c) => {
+      if (isPaused(await requireKnownCode(c)) !== pause)
+        throw differs('pause flag')
+      return { lines: [pause ? 'paused' : 'resumed'] }
+    },
+  }
+}
+
 export const STEP: Record<StepName, Step> = {
+  'restore-roles': restoreRoles,
+  pause: pauseStep('pause'),
+  resume: pauseStep('resume'),
+  'resume-rollback': pauseStep('resume-rollback'),
   upload,
   extend,
   upgrade,
