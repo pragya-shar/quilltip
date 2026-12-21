@@ -95,9 +95,13 @@ if (heldId) {
     `held tip: ${fresh.length} new receipt (want 1)`
   )
   held = fresh[0]!
-  await run.expectRows(writer.page, held.requestId!, 'writer, held tip')
-  await run.shot(writer.page, 'lag-02-writer-on-its-way')
 }
+const writerRow = await run.expectRows(
+  writer.page,
+  { receiptId: held._id },
+  'writer, held tip'
+)
+if (!heldId) await run.shot(writer.page, 'lag-02-writer-on-its-way')
 run.facts.held = held
 
 // 2. Failure, reader side: offline, nothing is sent.
@@ -132,8 +136,11 @@ while (Date.now() < lagAt) await page.waitForTimeout(10_000)
 await page.goto('/dashboard/balance')
 await page.getByTestId('balance-available').waitFor({ timeout: 30_000 })
 await page.waitForTimeout(3_000)
-await run.expectRows(page, held.requestId!, 'reader, lagging')
-const readerRow = page.locator(`[data-request-id="${held.requestId}"]`)
+const readerRow = await run.expectRows(
+  page,
+  { requestId: held.requestId! },
+  'reader, lagging'
+)
 run.assert(
   (await readerRow.getAttribute('data-lagging')) === 'true',
   'reader row is marked lagging'
@@ -149,7 +156,6 @@ run.assert(
   await writer.page.getByTestId('earnings-lagging').isVisible(),
   'writer sees the lag notice'
 )
-const writerRow = writer.page.locator(`[data-request-id="${held.requestId}"]`)
 run.assert(
   (await writerRow.getAttribute('data-lagging')) === 'true',
   'writer row is marked lagging'
@@ -173,7 +179,7 @@ while (Date.now() < until && status !== 'SETTLED') {
 run.facts.settledAt = new Date().toISOString()
 run.assert(status === 'SETTLED', `held tip ${status}`)
 await writer.page.waitForTimeout(4_000)
-await run.expectRows(writer.page, held.requestId!, 'writer, settled')
+await run.expectRows(writer.page, { receiptId: held._id }, 'writer, settled')
 run.assert(
   (await writerRow.getAttribute('data-status')) === 'on-chain' &&
     !(await writer.page.getByTestId('earnings-lagging').isVisible()),
@@ -187,7 +193,7 @@ await run.shot(writer.page, 'lag-05-writer-settled')
 await page.reload()
 await page.getByTestId('balance-available').waitFor({ timeout: 30_000 })
 await page.waitForTimeout(3_000)
-await run.expectRows(page, held.requestId!, 'reader, settled')
+await run.expectRows(page, { requestId: held.requestId! }, 'reader, settled')
 run.assert(
   (await readerRow.getAttribute('data-status')) === 'on-chain',
   'reader row paid'

@@ -76,6 +76,11 @@ import {
 } from './upgrade-v2/steps'
 import { args } from './upgrade-v2/chain'
 
+// A single scenario can serialize and verify several complete upgrade and
+// rollback logs. Give those operations room under parallel CI load. Expiry
+// and signing deadlines are still exercised on the ledger's own clock.
+vi.setConfig({ testTimeout: 30_000 })
+
 const ENV = {
   QUILLTIP_NETWORK_GUARD_OPT_IN: 'testnet',
   STELLAR_NETWORK: 'TESTNET',

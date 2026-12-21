@@ -44,6 +44,11 @@ import {
   type RecentOutcome,
 } from '@/components/read/pendingElsewhere'
 import { EARLIER_CHECKING } from '@/components/read/refusalWords'
+import { lineActsFirst, noKeep } from './lineActsFirst'
+
+// A chosen line's Keep and Share load after the page: here before any
+// test draws a line.
+lineActsFirst()
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -159,9 +164,7 @@ beforeEach(() => {
     firstPaint: FIRST as never,
     live: null,
     passage: null,
-    kept: false,
-    keepPending: false,
-    onKeepChange: () => {},
+    keep: noKeep,
     onLockChange: () => {},
     onSent: (tip) => void sent.push(tip),
   }
@@ -1238,6 +1241,16 @@ describe('the article state unknown (a failed live read): no new tip', () => {
     expect(held.textContent).toContain('Tipping is not available now.')
     expect(held.querySelector('button')).toBeNull()
     expect(tip.tip).not.toHaveBeenCalled()
+  })
+
+  it('signed out, the line takes the place of the link to sign in', () => {
+    reading.value = { auth: 'signed-out', available: null, status: 'ready' }
+    render({ closed: false })
+    const out = host.querySelector('[data-when="signed-out"]') as HTMLElement
+    expect(out.querySelector('a.qt-read__signin')).not.toBeNull()
+    render({ closed: true })
+    expect(out.textContent).toBe('Tipping is not available now.')
+    expect(out.querySelector('a, button')).toBeNull()
   })
 
   it('a tip on its way keeps its own phase to the end', () => {

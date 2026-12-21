@@ -186,6 +186,7 @@ type NftEventSpec =
       total?: bigint
     }
   | { kind: 'transfer'; from: string; to: string; tokenId?: number }
+  | { kind: 'sold'; from: string; to: string; tokenId?: number }
 
 function eventParts(spec: NftEventSpec): {
   topics: xdr.ScVal[]
@@ -204,6 +205,25 @@ function eventParts(spec: NftEventSpec): {
           'total_at_mint',
           nativeToScVal(spec.total ?? BigInt(500_000_000), { type: 'i128' }),
         ],
+      ]),
+    }
+  }
+  if (spec.kind === 'sold') {
+    return {
+      topics: [
+        sym('article_sold'),
+        nativeToScVal(spec.tokenId ?? 0, { type: 'u32' }),
+        nativeToScVal(hexToBytes(ARTICLE_KEY)),
+      ],
+      data: map([
+        ['asset', addr(TOKEN)],
+        ['author', addr(AUTHOR)],
+        ['buyer', addr(spec.to)],
+        ['content_hash', nativeToScVal(hexToBytes('81'.repeat(32)))],
+        ['content_version', nativeToScVal(1, { type: 'u32' })],
+        ['price', nativeToScVal(BigInt(10_000_000), { type: 'i128' })],
+        ['royalty', nativeToScVal(BigInt(1_000_000), { type: 'i128' })],
+        ['seller', addr(spec.from)],
       ]),
     }
   }
@@ -867,6 +887,40 @@ describe('prepareTransfer', () => {
 // ---------------------------------------------------------------------------
 
 describe('NFT event handlers', () => {
+  it('records sale terms without counting them as another transfer or tip', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const mint = rawEvent({ kind: 'minted' })
+    const give = rawEvent(
+      { kind: 'transfer', from: AUTHOR, to: COLLECTOR },
+      { ledger: LEDGER + 1, txHash: 'c3'.repeat(32) }
+    )
+    const transaction = { ledger: LEDGER + 2, txHash: HASH2 }
+    const parties = { from: COLLECTOR, to: STRANGER }
+    const move = rawEvent({ kind: 'transfer', ...parties }, transaction)
+    const sale = rawEvent(
+      { kind: 'sold', ...parties },
+      { ...transaction, index: 3 }
+    )
+    await ingest(t, [mint, give])
+    const before = await v2Rows(t)
+    await ingest(t, [sale])
+    expect(await eventHandled(t, sale.id)).toBe('done')
+    expect(await v2Rows(t)).toEqual(before)
+    expect(await transfers(t)).toHaveLength(1)
+    await ingest(t, [move, sale])
+    await ingest(t, [move, sale])
+    expect(await transfers(t)).toHaveLength(2)
+    expect((await v2Rows(t))[0]).toMatchObject({
+      ownerAddress: STRANGER,
+      ownerEventId: move.id,
+      mintedBy: s.authorId,
+      minterAddress: AUTHOR,
+    })
+    expect(await t.run(({ db }) => db.query('tips').take(1))).toEqual([])
+    await expectRedispatchChangesNothing(t)
+  })
+
   it('create the v2 row from article_nft_minted; a replay changes nothing', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)

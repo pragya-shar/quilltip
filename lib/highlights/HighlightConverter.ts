@@ -185,7 +185,7 @@ export class HighlightConverter {
       endContainerPath: `text.${to}`,
       color: additionalData.color || '#FFEB3B',
       note: additionalData.note,
-      isPublic: additionalData.isPublic !== false,
+      isPublic: additionalData.isPublic === true,
     }
   }
 

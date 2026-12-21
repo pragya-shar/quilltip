@@ -485,7 +485,8 @@ export function activityItemOf(
         : 'not-paid'
   return {
     id: entry.id,
-    requestId: entry.requestId,
+    // Keep reader references out of writer views during a rolling upgrade.
+    requestId: entry.role === 'reader' ? entry.requestId : null,
     role: entry.role,
     counterparty: entry.counterparty,
     article: {
@@ -505,7 +506,7 @@ export function activityItemOf(
     reason: entry.notPaidReason,
     at: entry.at,
     lagging: status === 'sent' && now - entry.at > lagMs,
-    txHash: entry.txHash,
+    txHash: entry.role === 'reader' ? entry.txHash : null,
     exact: entry.baseUnits,
   }
 }
@@ -627,6 +628,8 @@ export function earningsViewOf(input: {
       available: e.baseUnits.available,
       collected: e.baseUnits.collected,
     },
+    // An older server's answer has no `wallets`: nothing is said about them.
+    wallets: 'wallets' in e ? e.wallets : null,
   }
 }
 

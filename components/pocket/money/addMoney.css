@@ -78,14 +78,17 @@
     font-size: 0.94em;
   }
 
-  /* Amount segments: one row of equal pills, 48 px tall. */
+  /* Amount segments: one row of equal pills, 48 px tall. A pill never
+   * gets narrower than its words: in large text or a narrow window the
+   * row wraps instead of cutting "Other" short. */
   .qt-add__amounts {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
-    grid-auto-flow: column;
+    display: flex;
+    flex-wrap: wrap;
     gap: var(--qt-space-2);
   }
   .qt-add__amount {
+    flex: 1 1 0;
+    min-width: max-content;
     min-height: var(--qt-control-h);
     padding: 0 var(--qt-space-2);
     border: 1px solid var(--qt-line-strong);
@@ -206,6 +209,24 @@
     flex-shrink: 0;
     font-size: var(--qt-text-ui-s);
     font-weight: var(--qt-weight-ui-strong);
+  }
+  /* Too narrow for mark, words and Connect side by side (large text, a
+   * zoomed page): the words take the row's width and Connect goes under
+   * them, so "Opens albedo.link in a new window" keeps whole words. */
+  .qt-add__rows {
+    container: qt-add-wallets / inline-size;
+  }
+  @container qt-add-wallets (width < 18em) {
+    .qt-add__wallet {
+      flex-wrap: wrap;
+      row-gap: var(--qt-space-1);
+    }
+    .qt-add__wallet-mark {
+      display: none;
+    }
+    .qt-add__wallet-text {
+      flex-basis: 100%;
+    }
   }
   .qt-add__installs a {
     color: inherit;
@@ -352,6 +373,21 @@
   }
   .qt-add__whole {
     white-space: nowrap;
+  }
+  /* What changing the earnings wallet does: short plain lines. */
+  .qt-add__list {
+    margin: 0;
+    padding-inline-start: 1.2em;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink);
+  }
+  .qt-add__list > li + li {
+    margin-block-start: var(--qt-space-1);
+  }
+  /* Done flows as one line of text with its mark, as Withdrawn does. */
+  .qt-add[data-sheet='pocket-wallet'] .qt-add__done {
+    display: block;
   }
   /* Withdrawn flows as one line of text with its mark, so it wraps at
    * 320 px and 200% text rather than set its words side by side. */

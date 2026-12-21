@@ -91,6 +91,21 @@ const dock = (page: Page) => page.locator('.qt-read__dock')
 const reason = (page: Page) => page.locator('.qt-read__wallet .qt-tip__note')
 const receipt = (page: Page) => page.locator('.qt-receipt')
 const sheet = (page: Page) => page.locator('[data-wallet-tip]')
+/** A newcomer's bar rests as one row until it is asked for: with no line
+ * chosen, the row's own link opens it for the article. A bar too tall to
+ * pin (large text) does not rest: it is open in the page already. */
+async function openTheBar(page: Page) {
+  // Once the bar has been placed (shell/dockMeasure.ts).
+  await page.waitForTimeout(300)
+  if ((await dock(page).getAttribute('data-in-flow')) !== null) return
+  await tap(
+    page,
+    page
+      .locator('.qt-read__rest')
+      .getByRole('link', { name: 'Tip the article' })
+  )
+  await expect(dock(page)).toHaveAttribute('data-open', '')
+}
 /** A newcomer's way in: a link, which opens the choice of wallet. */
 async function chooseAWallet(page: Page) {
   await expect(action(page)).toHaveText('Use a wallet')
@@ -224,6 +239,34 @@ test('with no account: a wallet chosen, one approval, and a way to save after it
   await expect(mine(page)).toHaveCount(1)
 })
 
+test('with no account and no line: a cancelled wallet tip keeps its reason in the bar when the reader reads on', async ({
+  page,
+}) => {
+  await page.addInitScript(passkeysOffered)
+  await open(page, '&wallet=connected&pay=signed-out')
+  await openTheBar(page)
+  await declineNext(page)
+  await chooseAWallet(page)
+  await stands(page, 'failed')
+  await expect(reason(page)).toHaveText(
+    'You cancelled in your wallet. Nothing was sent.'
+  )
+  // The way back is the same quiet link: a press on it asks again.
+  await expect(action(page)).toHaveText('Use a wallet')
+  // Focus elsewhere, so only the reason keeps the bar open; then a move
+  // longer than the one that sends an opened bar to rest.
+  await page.evaluate(() => {
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    scrollBy(0, 400)
+  })
+  await page.waitForTimeout(400)
+  await expect(dock(page)).not.toHaveAttribute('data-open')
+  await expect(reason(page)).toBeInViewport({ ratio: 1 })
+  await expect(page.locator('.qt-read__rest')).toBeHidden()
+  await stands(page, 'failed')
+  await expect(action(page)).toBeInViewport({ ratio: 1 })
+})
+
 /** A passkey the phone makes at once, whose account the server never confirms:
  * the challenge comes, and the sign-in after it gets no answer. */
 async function neverConfirmed(page: Page) {
@@ -287,6 +330,7 @@ for (const [name, width, height, size, font] of [
     await page.evaluate((size) => {
       document.documentElement.style.fontSize = size
     }, size)
+    await openTheBar(page)
     await chooseAWallet(page)
     await verify(page)
     await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
@@ -363,6 +407,7 @@ test('where no passkey can be made, the receipt names the form it opens', async 
     })
   )
   await open(page, '&wallet=connected&pay=signed-out&signin=sheet')
+  await openTheBar(page)
   await chooseAWallet(page)
   await verify(page)
   const save = receipt(page).getByRole('button', {

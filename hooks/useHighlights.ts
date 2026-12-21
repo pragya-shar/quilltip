@@ -147,7 +147,7 @@ export function useHighlights({
 
   // Create highlight
   const handleCreateHighlight = useCallback(
-    async (color: string, note?: string, isPublic: boolean = true) => {
+    async (color: string, note?: string, isPublic: boolean = false) => {
       if (!selection || isCreating) return
 
       setIsCreating(true)

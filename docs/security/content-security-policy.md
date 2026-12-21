@@ -27,19 +27,19 @@ Development serves no policy, because Fast Refresh evaluates code at run time.
 Production, with the Convex deployment and Stellar testnet values from
 `.env.example`:
 
-| Directive         | Sources                                                                                                                           |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `default-src`     | `'self'`                                                                                                                          |
-| `script-src`      | `'self'` `'nonce-…'` (Vercel previews add `https://vercel.live`)                                                                  |
-| `style-src`       | `'self'` `'unsafe-inline'`                                                                                                        |
-| `img-src`         | `'self'` `data:` `blob:`, the Convex deployment, the listed image hosts, the wallet icon CDN                                      |
-| `font-src`        | `'self'`                                                                                                                          |
-| `connect-src`     | `'self'`, the Convex deployment (HTTPS and WebSocket), Stellar testnet Horizon, RPC and Friendbot, the configured Horizon and RPC |
-| `frame-src`       | `'self'`, YouTube, `https://albedo.link`                                                                                          |
-| `object-src`      | `'none'`                                                                                                                          |
-| `base-uri`        | `'none'`                                                                                                                          |
-| `form-action`     | `'self'`                                                                                                                          |
-| `frame-ancestors` | `'none'`                                                                                                                          |
+| Directive         | Sources                                                                                                                                             |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `default-src`     | `'self'`                                                                                                                                            |
+| `script-src`      | `'self'` `'nonce-…'` (Vercel previews add `https://vercel.live`)                                                                                    |
+| `style-src`       | `'self'` `'unsafe-inline'`                                                                                                                          |
+| `img-src`         | `'self'` `data:` `blob:`, the Convex deployment, the listed image hosts, the wallet icon CDN                                                        |
+| `font-src`        | `'self'`                                                                                                                                            |
+| `connect-src`     | `'self'`, the Convex deployment (HTTPS and WebSocket), its upload route, Stellar testnet Horizon, RPC and Friendbot, the configured Horizon and RPC |
+| `frame-src`       | `'self'`, YouTube, `https://albedo.link`                                                                                                            |
+| `object-src`      | `'none'`                                                                                                                                            |
+| `base-uri`        | `'none'`                                                                                                                                            |
+| `form-action`     | `'self'`                                                                                                                                            |
+| `frame-ancestors` | `'none'`                                                                                                                                            |
 
 ### Scripts
 
@@ -54,6 +54,11 @@ preview toolbar keep working. No route uses `eval` or `new Function`.
 
 - The Convex deployment from `NEXT_PUBLIC_CONVEX_URL`, as HTTPS and as the
   matching WebSocket origin.
+- The deployment's upload route, `/image-upload`, on its HTTP-actions origin.
+  Article images, covers and profile photos are posted there. The entry is that
+  one address, so nothing else on the origin is reachable; browsers match a
+  `connect-src` path exactly when it has no trailing slash. See
+  [upload address](#upload-address).
 - Stellar testnet: `horizon-testnet.stellar.org`, `soroban-testnet.stellar.org`
   and `friendbot.stellar.org`, plus the origins of `NEXT_PUBLIC_HORIZON_URL`,
   `NEXT_PUBLIC_SOROBAN_RPC_URL` and `NEXT_PUBLIC_STELLAR_RPC_URL`. A second
@@ -69,6 +74,25 @@ change that enables it.
 
 Product analytics needs no entry: the browser sends events to the app's own
 `/api/analytics`, which relays them after consent.
+
+### Upload address
+
+`lib/security/uploadDestination.ts` holds the upload route's path and derives
+the HTTP-actions origin from `NEXT_PUBLIC_CONVEX_URL`, so the policy needs no
+setting of its own. The route, the upload ticket and the policy all use it.
+
+| Where the page runs    | `NEXT_PUBLIC_CONVEX_URL`      | Upload entry in `connect-src`              |
+| ---------------------- | ----------------------------- | ------------------------------------------ |
+| Deployed site          | `https://<name>.convex.cloud` | `https://<name>.convex.site/image-upload`  |
+| Vercel preview         | the preview's own backend     | the same, for that backend                 |
+| Local production build | `http://127.0.0.1:<port>`     | `http://127.0.0.1:<port + 1>/image-upload` |
+| Development            | any                           | no policy                                  |
+
+The ticket's address comes from `CONVEX_SITE_URL`, which Convex provides. A
+local backend normally takes the next port; when it does not, give
+`convex dev` `--local-site-port`. A custom domain does not name its
+HTTP-actions origin, so it adds no entry and uploads are refused: keep the
+`.convex.cloud` address in `NEXT_PUBLIC_CONVEX_URL`.
 
 ### Wallets
 
@@ -86,11 +110,12 @@ Images load only from this deployment's own file storage (its Convex
 origin, path `/api/storage/`) and the listed hosts (`lib/security/imageSources.ts`): `img.youtube.com/vi/` (video
 thumbnails in the older editor's video dialog), and `images.unsplash.com`,
 `plus.unsplash.com` and `arweave.net` (images in existing articles; no code
-adds them). The same list sets `img-src`, the image optimizer's
-`remotePatterns` in `next.config.ts`, the article renderers and the publish
-check in Convex. Uploads, covers and profile photos are `ctx.storage.getUrl`
-addresses, `<CONVEX_CLOUD_URL>/api/storage/<id>`. Profile photos are uploaded
-only: `users.updateProfile` accepts an address in this deployment's storage
+adds them). The same list sets `img-src`, the article renderers and the
+publish check in Convex. The image resizer (`/_next/image`) is off
+(`images.unoptimized` in `next.config.ts`, with no remote patterns and no
+local ones of the site's own): no page uses it, and it converts no image.
+Uploads, covers and profile photos are `ctx.storage.getUrl` addresses,
+`<CONVEX_CLOUD_URL>/api/storage/<id>`. Profile photos are uploaded only: `users.updateProfile` accepts an address in this deployment's storage
 and nothing else, and `UserAvatar` shows the initials for a stored photo
 outside the list. The app reads that
 origin from `NEXT_PUBLIC_CONVEX_URL`, so the two must name the same
@@ -163,10 +188,15 @@ reasons are in
 - `bun run test:security` builds responses through `proxy()` and asserts the
   directives, the forwarded nonce, a fresh nonce per response, the 404 path and
   the development exemption.
+- `scripts/security/upload-destination.test.ts`, in the same set, issues real
+  upload tickets for a hosted, a preview and a local deployment, posts through
+  `lib/upload.ts`, and fails when the policy does not allow the address.
 - `e2e/content-security-policy.spec.ts` loads `/`, `/login`, `/articles`,
   `/wallet/practice` and an article page from a production build and fails on
   any `securitypolicyviolation` event or CSP console error, or on a server
-  script without the response nonce.
+  script without the response nonce. It also posts to the upload
+  address of a local and a hosted deployment, and expects any other address on
+  that origin to be refused.
 - `bun run test:e2e:csp` runs that spec without secrets: it serves the public
   queries from the fixture backend (`scripts/perf/fixture-backend.ts`) and
   starts `next start`. Build first with

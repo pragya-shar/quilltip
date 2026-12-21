@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { horizontalOverflow } from './helpers/systemAudit'
+import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
 
 // Add money, quick tips and turn off, on an emulated wallet and network
 // (e2e/fixtures/add-money): the five cases and their defaults, cancelling
@@ -1350,6 +1351,88 @@ test('the wallet choice says what a wallet is for, and names the passkey path on
     'Practice money with a passkey needs no wallet.'
   )
 })
+
+/** Words of a wallet's "how" line broken anywhere but after a dot, or out
+ * of the line's box: each piece up to a dot is measured on its own. */
+const hostsWhole = (wallet: Locator) =>
+  wallet.locator('.qt-add__wallet-how').evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    const bad: string[] = []
+    while (texts.nextNode())
+      for (const word of texts.currentNode.textContent!.matchAll(/\S+/g)) {
+        const range = document.createRange()
+        range.setStart(texts.currentNode, word.index)
+        range.setEnd(texts.currentNode, word.index + word[0].length)
+        const lines = [...range.getClientRects()]
+        const inside = lines.every(
+          ({ left, right }) =>
+            left >= box.left - 0.5 && right <= box.right + 0.5
+        )
+        if (lines.length !== 1 || !inside) bad.push(word[0])
+      }
+    return bad
+  })
+
+// A phone page zoomed to 200% is half as wide: 320 and 375 become 160 and
+// 188. Each in both fonts, and a 375 page with its text at twice the size.
+for (const [font, wideFont] of FONTS)
+  for (const [width, scale] of [
+    [160, 100],
+    [188, 100],
+    [375, 200],
+  ] as const)
+    test(`${width} wide at ${scale}% text in ${font}: every amount and wallet keeps whole words`, async ({
+      page,
+    }) => {
+      test.skip(!/-390$/.test(test.info().project.name), 'widths set here')
+      await page.addInitScript((scale) => {
+        document.addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = `${scale}%`
+        })
+      }, scale)
+      await open(page, 'balance=0')
+      if (wideFont) await setInAWideFont(page)
+      await press(tipButton(page))
+      // Narrowed with the sheet open: at 160 the page's own bar covers the
+      // tip button.
+      await page.setViewportSize({ width, height: 800 })
+      const s = sheet(page)
+      const amounts = s.getByRole('radio')
+      await expect(s.getByRole('radio', { name: 'Other' })).toBeVisible()
+      for (const amount of await amounts.all())
+        expect(await notWhole(amount), await amount.innerText()).toEqual([])
+      expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+
+      await press(s.getByRole('button', { name: 'Review $10' }))
+      await press(
+        s.getByRole('button', { name: 'Add $10 and set up quick tips' })
+      )
+      const wallets = s.locator('.qt-add__wallet')
+      await expect(wallets.first()).toBeVisible()
+      await expect(s).toContainText('Opens albedo.link in a new window')
+      for (const wallet of await wallets.all()) {
+        const name = await wallet.innerText()
+        const box = (await wallet.boundingBox())!
+        // The words and Connect, each whole and inside the row. A host name
+        // may wrap after a dot.
+        for (const part of await wallet
+          .locator('.qt-add__wallet-name, .qt-add__wallet-go')
+          .all())
+          expect(await notWhole(part), name).toEqual([])
+        expect(await hostsWhole(wallet), name).toEqual([])
+        for (const part of await wallet
+          .locator('.qt-add__wallet-text, .qt-add__wallet-go')
+          .all()) {
+          const at = (await part.boundingBox())!
+          expect(at.x, name).toBeGreaterThanOrEqual(box.x - 0.5)
+          expect(at.x + at.width, name).toBeLessThanOrEqual(
+            box.x + box.width + 0.5
+          )
+        }
+      }
+      expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+    })
 
 test.describe('a browser without Web Locks', () => {
   const NO_LOCK = 'connected&device=storage-unavailable&cause=no-lock'

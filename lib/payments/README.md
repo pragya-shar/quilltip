@@ -136,8 +136,10 @@ Each `ActivityItem`:
   has `net`, `fee` and `unpaidNet` null and `exact` null: they are unknown
   until the tip is accepted, so a screen must not print them.
 - `lagging`: accepted and older than settlement normally takes.
-- `requestId`: the same on both sides and in the server's receipt.
-- The writer's `counterparty` is always "A reader".
+- Readers can match their `requestId` to a receipt and use `txHash` to
+  check a settled payment when the transaction is available.
+- Writers identify each entry by its receipt or credit `id`. Their
+  `counterparty` is always "A reader". Both `requestId` and `txHash` are null.
 
 ### `useEarnings(): EarningsView`
 

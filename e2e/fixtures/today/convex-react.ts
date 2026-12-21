@@ -10,8 +10,11 @@ export * from 'convex/react'
 /** What a row's answer changed to while the page is open. */
 const live = new Map<string, string>()
 const listeners = new Set<() => void>()
+/** Every query the page asked for, by name, for the spec to read. */
+const asked: string[] = []
 if (typeof window !== 'undefined')
   Object.assign(window, {
+    todayAsked: asked,
     todayLive: (row: string, value: string) => {
       live.set(row, value)
       listeners.forEach((listener) => listener())
@@ -41,6 +44,7 @@ export function useQuery_experimental({
   useEffect(() => {
     const [name, given] = JSON.parse(key) as [string, unknown]
     if (given === 'skip') return
+    asked.push(name)
     let timer: ReturnType<typeof setTimeout> | undefined
     const ask = () => {
       const { after, answer } = answerRow(name, given, searchNow())

@@ -12,11 +12,12 @@ import { ColdFine } from './ColdFine'
 import { tipFirstPaint } from './tipFirstPaint'
 import type { PublicTerms } from '@/lib/payments/views'
 import { SHARE_CHANGED_NOTICE, type SharedLanding } from '@/lib/share/landing'
-import { SHARED_LINE_PLACE_SCRIPT } from '@/lib/share/sharedLinePlace'
-import { ReadingProgress } from './ReadingProgress'
+import {
+  SHARED_LINE_ID,
+  SHARED_LINE_PLACE_SCRIPT,
+} from '@/lib/share/sharedLinePlace'
 import { READ_PASSAGE_TIPS_ID } from './readIds'
 import {
-  READ_ACTS_ID,
   READ_BODY_ID,
   READ_MARGIN_ID,
   READ_KEYS_ID,
@@ -64,14 +65,13 @@ export function ArticleView({
 }: ArticleViewProps) {
   return (
     <PushedScreen>
-      <ReadingProgress />
       <div className="qt-page qt-read" data-width="read">
         <PushedHeader
           fallbackHref="/"
           backLabel="Back to Today"
-          // A signed-out reader's Keep and Share for a chosen line: the tip
-          // bar puts them here (`READ_ACTS_ID`).
-          actions={FIRST_TIP_ON ? <div id={READ_ACTS_ID} /> : undefined}
+          // Who wrote it first: on a narrow header the title is what gets
+          // cut, never the writer.
+          title={`${article.writer.name} · ${article.title}`}
         />
         <article className="qt-read__article" aria-labelledby={READ_TITLE_ID}>
           {shared?.kind === 'changed' ? (
@@ -116,6 +116,17 @@ export function ArticleView({
               </span>
             </p>
           </header>
+          {/* With no script nothing places the shared line: a plain link
+              to it, under who wrote it. */}
+          {placeShared ? (
+            <noscript>
+              <p className="qt-read__shared-jump">
+                <TextLink href={`#${SHARED_LINE_ID}`} variant="standalone">
+                  Go to the shared line
+                </TextLink>
+              </p>
+            </noscript>
+          ) : null}
           <CoverImage src={article.coverImage} />
           {/* Said only once the keys work: the line engine shows it and
               points the body at it. Hidden with no script. */}

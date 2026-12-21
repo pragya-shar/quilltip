@@ -1,11 +1,11 @@
 import type { Metadata } from 'next'
+import { cache } from 'react'
 import { notFound, redirect } from 'next/navigation'
 import { WRITER_NOT_FOUND_TITLE } from '@/lib/seo/notFoundTitles'
 import { api } from '@/convex/_generated/api'
 import { loadWriter } from '@/components/writer/loadWriter'
 import { WriterView } from '@/components/writer/WriterView'
 import {
-  ARTICLES_STEP,
   shownFrom,
   toWriterArticle,
   toWriterLine,
@@ -58,8 +58,25 @@ const reads = (
   moved: (username: string) => movedPublicPath(username, undefined, query),
 })
 
+/**
+ * The route's one load, for the page and for its metadata: both say the
+ * same thing about one request. A handle the page could not look up is
+ * never titled as a writer who does not exist. `query` is the search
+ * parameters as JSON (a cache key must compare equal).
+ */
+const writerLoad = cache((handle: string, shown: number, query: string) =>
+  loadWriter(
+    handle,
+    reads(
+      JSON.parse(query) as Record<string, string | string[] | undefined>,
+      shown
+    )
+  )
+)
+
 export async function generateMetadata({
   params,
+  searchParams,
 }: WriterPageProps): Promise<Metadata> {
   const { username } = await params
   const handle = decoded(username)
@@ -80,16 +97,24 @@ export async function generateMetadata({
       title: { absolute: WRITER_NOT_FOUND_TITLE },
       robots: { index: false },
     }
-  const read = await getWriterPage(handle, ARTICLES_STEP)
-  if (read === undefined)
+  const query = await searchParams
+  const load = await writerLoad(
+    handle,
+    shownFrom(query.shown),
+    JSON.stringify(query)
+  )
+  // Not reached in time, the page read or the moved-handle lookup: the
+  // page shows its readable fallback, and the title says the same.
+  if (load.kind === 'unreachable')
     return { title: 'Writer unavailable', robots: { index: false } }
-  // An unknown handle: the writer's not-found title, never indexed.
-  if (read === null)
+  // An unknown handle: the writer's not-found title, never indexed. (A
+  // moved handle redirects from the page.)
+  if (load.kind !== 'found')
     return {
       title: { absolute: WRITER_NOT_FOUND_TITLE },
       robots: { index: false },
     }
-  const writer = toWriterPage(read.writer)
+  const writer = toWriterPage(load.page.writer)
   const description = toMetaDescription(
     writer.bio ?? `Articles by ${writer.name} on ${SITE_NAME}.`
   )
@@ -163,7 +188,7 @@ export default async function WriterPage({
   const query = await searchParams
   const shown = shownFrom(query.shown)
   const startedAt = Date.now()
-  const load = await loadWriter(handle, reads(query, shown))
+  const load = await writerLoad(handle, shown, JSON.stringify(query))
   // Temporary: writers can switch back to an earlier handle.
   if (load.kind === 'moved') redirect(load.to)
   if (load.kind === 'missing') notFound()

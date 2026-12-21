@@ -942,6 +942,47 @@ describe('5. the page leaves before the gift', () => {
 })
 
 describe('6. the gift refused, or not queued', () => {
+  it('an expired grant claim closes its own signed hold before any grant signature', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    const grantId = await gift.reserve(t, n)
+    const claim = 'grant-owner'
+    expect(
+      await t.mutation(internal.practiceStore.claimToSign, {
+        grantId,
+        claim,
+        now: Date.now(),
+      })
+    ).toEqual({ ok: true })
+    vi.advanceTimersByTime(16_000)
+    expect(
+      await t.mutation(internal.practiceStore.markSigned, {
+        grantId,
+        claim,
+        beforeSign: true,
+        txHash: TX,
+        maxTime: Math.floor(Date.now() / 1000) + 60,
+        now: Date.now(),
+      })
+    ).toBe('expired')
+    expect(await holdRow(t, h.holdId)).toMatchObject({
+      status: 'failed',
+      failure: 'PRACTICE_CLAIM_EXPIRED',
+    })
+    const grant = await t.run((ctx) => ctx.db.get(grantId))
+    expect(grant?.status).toBe('failed')
+    expect(grant?.txHash).toBeUndefined()
+    await gift.land(t, n)
+    expect(await acceptOne(t, h.holdId)).toEqual({
+      status: 'failed',
+      failure: 'PRACTICE_CLAIM_EXPIRED',
+    })
+    expect(await receipts(t)).toEqual([])
+    expect(await tipRows(t)).toEqual([])
+    expect((await tabAccount(t))?.outstanding).toBe('0')
+  })
+
   it('a gift refused for good fails the hold, and nothing is accepted or counted', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)

@@ -323,25 +323,31 @@ function makeRun(options: RunOptions) {
     return receipts().filter((r) => !before.has(r._id))
   }
 
-  async function rowsFor(page: Page, requestId: string) {
-    return page
-      .locator(`[data-testid="activity-row"][data-request-id="${requestId}"]`)
-      .count()
-  }
-
+  // Match the writer's receipt and the reader's own request independently.
   async function expectRows(
     page: Page,
-    requestId: string,
+    ref: { receiptId: string } | { requestId: string },
     who: string,
     waitMs = 20_000
   ) {
+    const selector =
+      'receiptId' in ref
+        ? `[data-activity-id="${ref.receiptId}"]`
+        : `[data-request-id="${ref.requestId}"]`
+    const row = page.locator(`[data-testid="activity-row"]${selector}`)
     const until = Date.now() + waitMs
-    let n = await rowsFor(page, requestId)
+    let n = await row.count()
     while (n === 0 && Date.now() < until) {
       await page.waitForTimeout(1_000)
-      n = await rowsFor(page, requestId)
+      n = await row.count()
     }
-    assert(n === 1, `${who}: ${n} row for request ${requestId} (want 1)`)
+    assert(n === 1, `${who}: ${n} activity rows (want 1)`)
+    if ('receiptId' in ref)
+      assert(
+        (await row.getAttribute('data-request-id')) === null,
+        `${who}: writer row has a reader reference`
+      )
+    return row
   }
 
   async function figures(page: Page, ids: string[]) {
@@ -415,7 +421,6 @@ function makeRun(options: RunOptions) {
     chooseAmount,
     receipts,
     newReceipts,
-    rowsFor,
     expectRows,
     figures,
     watchPhases,

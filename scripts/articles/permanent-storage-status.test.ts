@@ -6,6 +6,7 @@ import { api } from '../../convex/_generated/api'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ArticleStorageSection } from '../../components/articles/ArticleStorageSection'
+import { publishDraft } from './publishDraft'
 
 // No network: an upload would only be recorded, and none is expected to run.
 const uploads = vi.hoisted(() => [] as unknown[])
@@ -87,10 +88,10 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-test('with storage off, publishing marks nothing pending and schedules no upload', async () => {
+test('with storage off, publishing with a permanent copy asked for marks nothing pending and schedules no upload', async () => {
   storageOff()
   const { t, author, id, scheduledUploads, read } = await setup()
-  const { slug } = await author.mutation(api.articles.publishArticle, { id })
+  const { slug } = await publishDraft(author, id, { permanentCopy: true })
 
   const row = await t.run((ctx) => ctx.db.get(id))
   expect(row?.published).toBe(true)
@@ -104,16 +105,36 @@ test('storage switched on without the upload wallet counts as off', async () => 
   vi.stubEnv('ARWEAVE_ENABLED', 'true')
   vi.stubEnv('ARWEAVE_WALLET_KEY', '')
   const { t, author, id, scheduledUploads } = await setup()
-  await author.mutation(api.articles.publishArticle, { id })
+  await publishDraft(author, id, { permanentCopy: true })
 
   expect((await t.run((ctx) => ctx.db.get(id)))?.arweaveStatus).toBeUndefined()
   expect(await scheduledUploads()).toHaveLength(0)
 })
 
-test('with storage on, publishing marks the article pending and schedules one upload', async () => {
+test.each([
+  ['not sent', {}],
+  ['false', { permanentCopy: false }],
+])(
+  'with storage on and a permanent copy %s, publishing marks nothing pending and schedules no upload',
+  async (_, options) => {
+    storageOn()
+    const { t, author, id, scheduledUploads, read, readOwn } = await setup()
+    const { slug } = await publishDraft(author, id, options)
+
+    const row = await t.run((ctx) => ctx.db.get(id))
+    expect(row?.published).toBe(true)
+    expect(row?.arweaveStatus).toBeUndefined()
+    expect(await scheduledUploads()).toHaveLength(0)
+    expect((await readOwn(slug))?.arweaveStatus).toBeUndefined()
+    expect((await read(slug))?.arweaveStatus).toBeUndefined()
+    expect(uploads).toHaveLength(0)
+  }
+)
+
+test('with storage on and a permanent copy asked for, publishing marks the article pending and schedules one upload', async () => {
   storageOn()
   const { t, author, id, scheduledUploads, read, readOwn } = await setup()
-  const { slug } = await author.mutation(api.articles.publishArticle, { id })
+  const { slug } = await publishDraft(author, id, { permanentCopy: true })
 
   expect((await t.run((ctx) => ctx.db.get(id)))?.arweaveStatus).toBe('pending')
   const jobs = await scheduledUploads()
@@ -126,11 +147,18 @@ test('with storage on, publishing marks the article pending and schedules one up
   expect(uploads).toHaveLength(0)
 })
 
-test('with storage on, a failed upload is scheduled again on publish', async () => {
+test('with storage on, a failed upload is scheduled again only when a permanent copy is asked for', async () => {
   storageOn()
   const { t, author, id, scheduledUploads } = await setup()
   await t.run((ctx) => ctx.db.patch(id, { arweaveStatus: 'failed' }))
-  await author.mutation(api.articles.publishArticle, { id })
+  await publishDraft(author, id)
+
+  expect((await t.run((ctx) => ctx.db.get(id)))?.arweaveStatus).toBe('failed')
+  expect(await scheduledUploads()).toHaveLength(0)
+
+  // Back to a draft, then published again with a permanent copy.
+  await t.run((ctx) => ctx.db.patch(id, { published: false }))
+  await publishDraft(author, id, { permanentCopy: true })
 
   expect((await t.run((ctx) => ctx.db.get(id)))?.arweaveStatus).toBe('pending')
   expect(await scheduledUploads()).toHaveLength(1)
@@ -140,7 +168,7 @@ test('with storage off, a failed upload stays failed and is not retried', async 
   storageOff()
   const { t, author, id, scheduledUploads } = await setup()
   await t.run((ctx) => ctx.db.patch(id, { arweaveStatus: 'failed' }))
-  await author.mutation(api.articles.publishArticle, { id })
+  await publishDraft(author, id, { permanentCopy: true })
 
   expect((await t.run((ctx) => ctx.db.get(id)))?.arweaveStatus).toBe('failed')
   expect(await scheduledUploads()).toHaveLength(0)
@@ -149,7 +177,7 @@ test('with storage off, a failed upload stays failed and is not retried', async 
 test('a stored pending status reads as no status while storage is off, and the row is unchanged', async () => {
   storageOn()
   const { t, author, id, read, readOwn } = await setup()
-  const { slug } = await author.mutation(api.articles.publishArticle, { id })
+  const { slug } = await publishDraft(author, id, { permanentCopy: true })
   // An article published while storage was on, read after it is turned off.
   storageOff()
 
@@ -183,7 +211,7 @@ test.each(Object.keys(EXPECTED))(
   async (status) => {
     storageOff()
     const { t, author, id, read, readOwn } = await setup()
-    const { slug } = await author.mutation(api.articles.publishArticle, { id })
+    const { slug } = await publishDraft(author, id)
     await t.run((ctx) =>
       ctx.db.patch(id, {
         arweaveStatus: status,
@@ -231,7 +259,7 @@ test.each(Object.keys(EXPECTED))(
 test('the details panel shows a reader no upload state, and the writer theirs', async () => {
   storageOn()
   const { t, author, id, read, readOwn } = await setup()
-  const { slug } = await author.mutation(api.articles.publishArticle, { id })
+  const { slug } = await publishDraft(author, id, { permanentCopy: true })
   // What the article page passes to the details panel's storage section.
   const section = async (load: typeof read): Promise<string> => {
     const article = await load(slug)

@@ -61,6 +61,11 @@ import { holdReceipts } from './convex-react'
 //   ?paged      lists come in pages of two ("Show more")
 //   ?earnings=, ?earnings-later=  loading or unavailable, from the start
 //               or after a first answer
+//   ?earlier=   the writer's articles pay a wallet they changed from
+//               (EARLIER_WALLET): old (every article), mixed (some pay the
+//               verified wallet too), partial (not every article read,
+//               none of those read on an earlier wallet), partial-old (not
+//               every article read, one of those read on EARLIER_WALLET)
 //   ?writer-converted, ?unwired  see below
 //   ?passkey    the account is a passkey account (no wallet can fund it);
 //               ?passkey=loading: the account kind has not answered yet;
@@ -256,7 +261,21 @@ function usePaged(view: ActivityView): ActivityView {
  * `?earnings-later=loading|unavailable`: earnings answer first, then fall
  * into that state, as when figures reload or the server stops answering.
  */
-function useEarningsState(view: EarningsView): EarningsView {
+export const EARLIER_WALLET =
+  'GOLDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWXYZ'
+const earlierWallets = {
+  old: { earlier: EARLIER_WALLET, current: false, complete: true },
+  mixed: { earlier: EARLIER_WALLET, current: true, complete: true },
+  partial: { earlier: null, current: false, complete: false },
+  'partial-old': { earlier: EARLIER_WALLET, current: false, complete: false },
+} as const
+const earlier = params.get('earlier') as keyof typeof earlierWallets | null
+
+function useEarningsState(given: EarningsView): EarningsView {
+  const view =
+    earlier && earlierWallets[earlier] && given.status === 'ready'
+      ? { ...given, wallets: earlierWallets[earlier] }
+      : given
   const later = params.get('earnings-later')
   const [fallen, setFallen] = useState(false)
   useEffect(() => {

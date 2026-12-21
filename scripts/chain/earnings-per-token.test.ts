@@ -91,7 +91,7 @@ const NAMES = ['xlm', 'usdc'] as const
 async function world(names: readonly Name[] = NAMES) {
   if (names.length === 1) vi.stubEnv('BALANCE_CONTRACTS', '')
   const t = convexTest(schema, modules)
-  const s = await seed(t, { open: false })
+  const s = await seed(t, { open: false, requests: true })
   let ledger = LEDGER + 1
 
   const feed = (name: Name, ...events: RawRpcEvent[]) =>
@@ -579,9 +579,9 @@ describe('a row of one token', () => {
   // One scripted history, with everything the ledger stores and shows of it
   // after every step. The files hold what the code from before the split
   // gives: run this test against that code to check them, and change a line
-  // only with an intended change of a stored or shown figure. One line is such
-  // a change: a recount removes the matched unit of a token with no collects,
-  // which that code kept.
+  // only with an intended change. A recount now removes the matched unit of
+  // a token with no collects. Writer views also omit the reader's request id
+  // and transaction hash throughout the history.
   const histories: {
     name: string
     old: Partial<Doc<'authorEarnings'>>

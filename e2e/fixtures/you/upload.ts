@@ -4,10 +4,6 @@
  * told to. */
 import * as backend from './backend'
 
-export async function compressImage(file: File) {
-  return file
-}
-
 export async function uploadAvatarFile(file: File, _convex: unknown) {
   await new Promise((r) => setTimeout(r, backend.current().latencyMs))
   if (backend.current().failUpload) {

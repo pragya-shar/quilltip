@@ -1386,14 +1386,29 @@ const S: Scenario[] = [
     title: 'Writer: tips waiting on a reader top-up',
     view: 'collect',
     device: 'none',
-    seed: (s) => writer(s, { shortfallPairs: 1, shortfallNet: '4875000' }),
+    // Two keys of one reader ran short: the server counts two, and the
+    // note names no count of readers.
+    seed: (s) => writer(s, { shortfallPairs: 2, shortfallNet: '4875000' }),
   },
   {
     id: 'collect-unpaid',
-    title: 'Collect: a reader’s tips were not paid',
+    title: 'Collect: tips paid only in part when a tab closed',
     view: 'collect',
     device: 'none',
-    seed: (s) => writer(s, { unpaidPairs: 1 }),
+    // One reader, two keys to this writer, both closed unpaid: one tip was
+    // paid in full (975,000 stroops to the writer) and the next in part
+    // (487,500). The totals hold the paid part; the note speaks only of
+    // the part that is not paid, and counts no readers.
+    seed: (s) =>
+      writer(s, {
+        pairs: 2,
+        settledGross: '1500000',
+        fee: '37500',
+        earnedNet: '1462500',
+        pendingNet: '0',
+        collected: '0',
+        unpaidPairs: 2,
+      }),
   },
   {
     id: 'collect-unverified',

@@ -24,8 +24,11 @@ import type { TodayData, TodayResult } from '../../../components/today/types'
  * - `tips`: none (default), one, many (three), long (a long title),
  *   unpublished (its article has no link now) or error: the writer's tips
  *   not thanked. The newest is at `TIPS_AT`. Balance lists them.
+ * - `thanks`: none (default), one, long (a long name and title), or error:
+ *   the newest writer's thanks for the reader's tips whose article is
+ *   public now, said at `THANKS_AT`.
  * - `slow`: the name of one row's query that answers 5 s late (`latest`,
- *   `draft` or `tips`). `todayLive(row, value)`: that row's answer changes
+ *   `draft`, `tips` or `thanks`). `todayLive(row, value)`: that row's answer changes
  *   now, on every open page.
  * - `delay`: ms before auth answers, like a slow backend (300).
  * - `title`: long, a title of three lines at 390 and 360 (four at 320).
@@ -76,6 +79,7 @@ export type RowAnswer =
 type Draft = FunctionReturnType<typeof api.today.latestDraft>
 type Latest = FunctionReturnType<typeof api.today.followedNew>
 type Pending = FunctionReturnType<typeof api.thanks.pending>
+type Received = FunctionReturnType<typeof api.thanks.received>
 
 const DRAFT: NonNullable<Draft> = {
   id: 'draftfixture0001' as Id<'articles'>,
@@ -84,6 +88,8 @@ const DRAFT: NonNullable<Draft> = {
 }
 /** When the newest tip of the fixture's writer came. */
 export const TIPS_AT = FIXTURE_NOW
+/** When a writer thanked the fixture's reader. */
+export const THANKS_AT = FIXTURE_NOW - 60 * 60 * 1000
 const LATEST: NonNullable<Latest> = {
   articleId: 'latestfixture0001' as Id<'articles'>,
   title: 'What the river kept',
@@ -112,6 +118,7 @@ export function answerRow(
     'today:latestDraft': 'draft',
     'today:followedNew': 'latest',
     'thanks:pending': 'tips',
+    'thanks:received': 'thanks',
   }[name]
   if (!row) return { after: 0, answer: { status: 'pending' } }
   const value = params.get(row)
@@ -121,7 +128,7 @@ export function answerRow(
       after,
       answer: { status: 'error', error: new Error(`[fixture] ${name}`) },
     }
-  const success = (data: Draft | Latest | Pending) => ({
+  const success = (data: Draft | Latest | Pending | Received) => ({
     after,
     answer: { status: 'success' as const, data },
   })
@@ -136,6 +143,22 @@ export function answerRow(
             article: {
               title: value === 'long' ? WORST.longTitle : 'A field of rye',
               href: value === 'unpublished' ? null : '/reader/a-field-of-rye',
+            },
+          }
+    )
+  if (row === 'thanks')
+    return success(
+      !value || value === 'none'
+        ? null
+        : {
+            newestAt: THANKS_AT,
+            writerName:
+              value === 'long'
+                ? 'Wilhelmina-Alexandra Okonkwo'
+                : 'Tomás Rivera',
+            article: {
+              title: value === 'long' ? WORST.longTitle : 'A field of rye',
+              href: '/tomas_rivera/a-field-of-rye',
             },
           }
     )

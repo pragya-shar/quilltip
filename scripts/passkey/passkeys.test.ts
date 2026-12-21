@@ -3,6 +3,7 @@
  * Passkey accounts and sign-in (convex/passkeys.ts, the `passkey` provider in
  * convex/auth.ts), with real Convex Auth and a software authenticator.
  */
+import { withSlowPassword } from '../lib/slowPassword'
 import { convexTest } from 'convex-test'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
 import {
@@ -2762,6 +2763,30 @@ describe('add a passkey to an email account', () => {
     }
   })
 
+  it('slow password work completes before attaching a passkey', async () => {
+    vi.useRealTimers()
+    const t = newTest()
+    const who = await emailAccount(t)
+    await t.run((ctx) =>
+      ctx.db.patch(who.userId, {
+        stellarAddress:
+          'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N',
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    )
+    const { as, begun, made } = await add(t, who)
+    expect(
+      await withSlowPassword('verify', () =>
+        as.action(api.passkeys.addPasskey, {
+          challengeId: begun.challengeId,
+          response: JSON.stringify(made.response),
+          password: PASSWORD,
+        })
+      )
+    ).toEqual({ withAccount: false })
+  }, 15000)
+
   it('adds the passkey as sign-in and payment account, then signs in with it', async () => {
     const t = newTest()
     const who = await emailAccount(t)
@@ -2992,6 +3017,7 @@ describe('add a passkey to an email account', () => {
       await errorCode(
         t.mutation(internal.passkeys.attachPasskey, {
           userId: made.userId,
+          sessionId: made.sessionId as Id<'authSessions'>,
           verified: {
             credentialId: r.credential.id,
             publicKey: 'x',

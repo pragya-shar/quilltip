@@ -930,6 +930,9 @@ export const chainTables = {
     updatedAt: v.number(),
   })
     .index('by_request', ['requestId'])
+    // A writer's own article requests by kind: which wallets their
+    // registered articles pay (`convex/earnings.ts`, `walletsOf`).
+    .index('by_user_kind_epoch', ['userId', 'kind', 'chainEpoch'])
     .index('by_tx', ['txHash'])
     .index('by_status_updated', ['status', 'updatedAt'])
     .index('by_nft_key', ['nftKey'])

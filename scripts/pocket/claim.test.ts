@@ -28,6 +28,7 @@ import {
   sentWithdrawal,
 } from '../../lib/pocket/balanceWithdraw'
 import {
+  earlierWallet,
   earningsStayHere,
   walletCollect,
   withdrawalLater,
@@ -132,6 +133,60 @@ describe('who is offered the wallet withdrawal', () => {
   it('promises no way to an account with no wallet', () => {
     expect(withdrawalLater).not.toMatch(/comes later|withdraw with/i)
     expect(earningsStayHere).not.toMatch(/wallet|withdraw/i)
+  })
+})
+
+describe('a wallet the writer changed from', () => {
+  const OLD = 'GOLD' + 'X'.repeat(48) + 'WXYZ'
+  const at = (wallets: EarningsView['wallets']) => ({
+    ...earned('136500000'),
+    wallets,
+  })
+  const base = {
+    latest: { state: 'off' as const },
+    walletAddress: WRITER,
+    passkey: false as boolean | null,
+  }
+
+  it('says nothing when every article was checked and none pays one', () => {
+    const earnings = at({ earlier: null, current: true, complete: true })
+    expect(earlierWallet(earnings, true)).toBeNull()
+    expect(walletCollect({ ...base, earnings })).toBe('collect')
+  })
+
+  it('past the check, says not every article was checked, names none, and leaves Withdraw as it is', () => {
+    const earnings = at({ earlier: null, current: true, complete: false })
+    expect(earlierWallet(earnings, true)).toMatchObject({ kind: 'unchecked' })
+    expect(earlierWallet(earnings, true)?.line).toMatch(
+      /^Pocket did not check all of your articles for a wallet you used before\./
+    )
+    expect(earlierWallet(earnings, true)?.line).not.toMatch(/…/)
+    expect(walletCollect({ ...base, earnings })).toBe('collect')
+  })
+
+  it('offers no withdrawal when every article pays it', () => {
+    const earnings = at({ earlier: OLD, current: false, complete: true })
+    expect(earlierWallet(earnings, false)).toMatchObject({ kind: 'held' })
+    expect(earlierWallet(earnings, false)?.line).toContain('GOLD…WXYZ')
+    expect(walletCollect({ ...base, earnings })).toBe('earlier')
+  })
+
+  it('says what Withdraw takes wherever Withdraw stays offered beside it', () => {
+    for (const wallets of [
+      { earlier: OLD, current: true, complete: true },
+      { earlier: OLD, current: false, complete: false },
+      { earlier: OLD, current: true, complete: false },
+    ]) {
+      const earnings = at(wallets)
+      expect(walletCollect({ ...base, earnings })).toBe('collect')
+      expect(earlierWallet(earnings, true)).toMatchObject({ kind: 'shared' })
+      expect(earlierWallet(earnings, true)?.line).toMatch(
+        /^Articles still set up for GOLD…WXYZ.*Withdraw takes only what your wallet now can collect/
+      )
+      expect(earlierWallet(earnings, false)?.line).not.toMatch(
+        /Withdraw takes only/
+      )
+    }
   })
 })
 

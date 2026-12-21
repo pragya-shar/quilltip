@@ -11,5 +11,10 @@ export const WITHDRAW_SHEET = 'withdraw'
 export const BALANCE_WITHDRAW_SHEET = 'balance-withdraw'
 /** Its props for the first step: start the withdrawal of an open balance. */
 export type BalanceWithdrawProps = { start?: boolean } | null | undefined
+/** The wallet a writer's earnings go to: confirm it, or replace it. Other
+ * surfaces open it by this id (the write desk's tips step, with
+ * `{ from: 'write' }`); declared once their code loads (`walletSheet.ts`). */
+export const WALLET_SHEET = 'pocket-wallet'
+export type WalletSheetProps = { from?: 'pocket' | 'write' } | null | undefined
 export const RECEIPT_SHEET = 'pocket-receipt'
 export const EXACT_AMOUNT_SHEET = 'pocket-exact-amount'

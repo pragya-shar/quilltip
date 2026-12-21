@@ -34,11 +34,19 @@ vi.mock('@/shell/Dock', async () => {
     Dock: ({
       children,
       className,
+      'data-open': open,
+      'data-rests': rests,
     }: {
       children: unknown
       className?: string
+      'data-open'?: string
+      'data-rests'?: string
     }) =>
-      createElement('div', { 'data-dock': '', className }, children as never),
+      createElement(
+        'div',
+        { 'data-dock': '', 'data-open': open, 'data-rests': rests, className },
+        children as never
+      ),
   }
 })
 const opened = vi.hoisted(() => ({
@@ -71,7 +79,11 @@ const reading = vi.hoisted(() => ({
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
-import { SENT_IN_PLACE_MS, TipBar } from '@/components/read/TipBar'
+import {
+  REST_AFTER_PX,
+  SENT_IN_PLACE_MS,
+  TipBar,
+} from '@/components/read/TipBar'
 import { ColdFine } from '@/components/read/ColdFine'
 import { loadReceipt } from '@/components/read/receiptLoader'
 import { firstTipKit } from '@/components/read/firstTipKit'
@@ -84,6 +96,11 @@ import { paymentsStore } from '@/lib/payments/store'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { dismissToast, toastStore } from '@/system/toast'
 import { heldWays } from '@/components/read/heldWays'
+import { lineActsFirst, noKeep } from './lineActsFirst'
+
+// A chosen line's Keep and Share load after the page: here before any
+// test draws a line.
+lineActsFirst()
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -200,9 +217,7 @@ beforeEach(() => {
     firstPaint: FIRST as never,
     live: live(controller()),
     passage: LINE,
-    kept: false,
-    keepPending: false,
-    onKeepChange: () => {},
+    keep: noKeep,
     onLockChange: (locked) => void locks.push(locked),
     onHoldLine: (line) => void heldLines.push(line),
     onSent: () => {},
@@ -2031,5 +2046,241 @@ describe('an end with no article bar to say it', () => {
     expect(dockText().includes(sentence)).toBe(false)
     vi.mocked(paymentsStore.get).mockRestore()
     paymentsStore.setSession(null)
+  })
+})
+
+describe("a newcomer's bar at rest", () => {
+  const open = () =>
+    host.querySelector('[data-dock]')!.hasAttribute('data-open')
+  const restLink = () =>
+    host.querySelector<HTMLAnchorElement>('.qt-read__rest a')!
+  const scrollTo = (y: number) =>
+    act(() => {
+      Object.defineProperty(window, 'scrollY', { value: y, configurable: true })
+      window.dispatchEvent(new Event('scroll'))
+    })
+  // What the browser shows as a keyboard's focus (happy-dom does not say).
+  const realQuery = Element.prototype.querySelector
+  const focusVisible = (shown: Element | null) =>
+    vi.spyOn(Element.prototype, 'querySelector').mockImplementation(function (
+      this: Element,
+      selector: string
+    ) {
+      return selector === ':focus-visible'
+        ? shown
+        : realQuery.call(this, selector)
+    })
+  afterEach(() => {
+    Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
+  })
+
+  it('rests with no line chosen, opens for a chosen line, and rests again when the line goes', () => {
+    render({ passage: null })
+    expect(open()).toBe(false)
+    expect(host.querySelector('.qt-read__rest')!.textContent).toContain(
+      'Tap a sentence to tip Tomás.'
+    )
+    expect(restLink().textContent).toBe('Tip the article')
+    // The dock is told it is a bar that rests, at rest and open.
+    expect(host.querySelector('[data-dock]')!.hasAttribute('data-rests')).toBe(
+      true
+    )
+    render({ passage: LINE })
+    expect(host.querySelector('[data-dock]')!.hasAttribute('data-rests')).toBe(
+      true
+    )
+    expect(open()).toBe(true)
+    render({ passage: null })
+    expect(open()).toBe(false)
+  })
+
+  it('its own link goes to the sign-in page with no script, and with one opens the bar for the article; reading on rests it again', () => {
+    render({ passage: null })
+    // The server HTML's link works before the page scripts run.
+    expect(restLink().getAttribute('href')).toBe(
+      host.querySelector('.qt-read__signin')!.getAttribute('href')
+    )
+    expect(restLink().getAttribute('href')).toContain('returnTo=')
+    const press = new MouseEvent('click', { bubbles: true, cancelable: true })
+    act(() => void restLink().dispatchEvent(press))
+    expect(press.defaultPrevented).toBe(true)
+    expect(open()).toBe(true)
+    // A small move is not reading on.
+    scrollTo(REST_AFTER_PX - 1)
+    expect(open()).toBe(true)
+    scrollTo(REST_AFTER_PX)
+    expect(open()).toBe(false)
+  })
+
+  it('a press with a modifier key is left to the browser: the link opens in its own tab', () => {
+    render({ passage: null })
+    const press = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      metaKey: true,
+    })
+    act(() => void restLink().dispatchEvent(press))
+    expect(press.defaultPrevented).toBe(false)
+    expect(open()).toBe(false)
+  })
+
+  it("focus the bar held when it went to rest goes to the row's own link, never to nothing", () => {
+    render({ passage: null })
+    act(() => restLink().click())
+    const inBar = host.querySelector<HTMLElement>('.qt-read__signin')!
+    // A press's focus: on a control of the bar, not shown as a keyboard's.
+    inBar.focus()
+    const visible = focusVisible(null)
+    scrollTo(REST_AFTER_PX)
+    visible.mockRestore()
+    expect(open()).toBe(false)
+    expect(document.activeElement).toBe(restLink())
+  })
+
+  it('Space on its own link opens the bar and does not scroll the page; other keys are left alone', () => {
+    render({ passage: null })
+    const tab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => void restLink().dispatchEvent(tab))
+    expect(tab.defaultPrevented).toBe(false)
+    expect(open()).toBe(false)
+    const space = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => void restLink().dispatchEvent(space))
+    expect(space.defaultPrevented).toBe(true)
+    expect(open()).toBe(true)
+  })
+
+  it('while the account of a held session is still read, the dock is not told the bar rests; with no session held it is', () => {
+    const rests = () =>
+      host.querySelector('[data-dock]')!.hasAttribute('data-rests')
+    reading.value = { auth: 'loading', available: null, status: 'loading' }
+    // Not known yet who is here: no offer for a signed-out reader yet.
+    const unknown = live(controller({ signedOut: null }))
+    render({ passage: null, live: unknown })
+    // No session held: it can rest.
+    expect(rests()).toBe(true)
+    act(() => root.unmount())
+    root = createRoot(host)
+    document.documentElement.setAttribute('data-session', 'held')
+    try {
+      render({ passage: null, live: unknown })
+      expect(rests()).toBe(false)
+      // Signed out after all: the bar is a newcomer's, and rests.
+      reading.value = {
+        auth: 'signed-out',
+        available: null,
+        status: 'signed-out',
+      }
+      render({ live: live(controller()) })
+      expect(rests()).toBe(true)
+    } finally {
+      document.documentElement.removeAttribute('data-session')
+    }
+  })
+
+  it('focus kept for a rest that did not come is not moved at a later rest', async () => {
+    render({ passage: null })
+    act(() => restLink().click())
+    const inBar = host.querySelector<HTMLElement>('.qt-read__signin')!
+    inBar.focus()
+    // The bar closes for the scroll but does not rest: a line is chosen in
+    // the same render.
+    const visible = focusVisible(null)
+    act(() => {
+      Object.defineProperty(window, 'scrollY', {
+        value: REST_AFTER_PX,
+        configurable: true,
+      })
+      window.dispatchEvent(new Event('scroll'))
+      root.render(createElement(TipBar, { ...props, passage: LINE }))
+    })
+    visible.mockRestore()
+    props = { ...props, passage: LINE }
+    expect(open()).toBe(true)
+    // Focus elsewhere on the page, then the line goes: the bar rests, and
+    // focus stays where the reader put it.
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    elsewhere.focus()
+    render({ passage: null })
+    expect(open()).toBe(false)
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
+  })
+
+  it("a keyboard reader's focus in the bar keeps it open through a scroll", () => {
+    render({ passage: null })
+    act(() => restLink().click())
+    const inBar = host.querySelector<HTMLElement>('.qt-read__signin')!
+    inBar.focus()
+    const visible = focusVisible(inBar)
+    scrollTo(10 * REST_AFTER_PX)
+    visible.mockRestore()
+    expect(open()).toBe(true)
+    expect(document.activeElement).toBe(inBar)
+  })
+
+  it('opened for a line, a scroll never rests it', () => {
+    render({ passage: LINE })
+    scrollTo(10 * REST_AFTER_PX)
+    expect(open()).toBe(true)
+  })
+
+  it('a page that opens on a shared line starts open, until that line has been and gone', () => {
+    render({ passage: null, startOpen: true })
+    expect(open()).toBe(true)
+    scrollTo(10 * REST_AFTER_PX)
+    expect(open()).toBe(true)
+    render({ passage: LINE })
+    render({ passage: null })
+    expect(open()).toBe(false)
+  })
+
+  it('a press under way keeps the bar open with no line', async () => {
+    render({ passage: null })
+    act(() => restLink().click())
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    scrollTo(10 * REST_AFTER_PX)
+    expect(open()).toBe(true)
+  })
+
+  it("Keep and Share for the chosen line are in the bar's first row, never in the header", () => {
+    // The header's place for them, as the article page draws it.
+    const header = document.createElement('div')
+    header.id = 'read-acts'
+    document.body.append(header)
+    try {
+      render({ passage: LINE })
+      const acts = host.querySelector(
+        '[data-dock] .qt-read__top .qt-read__acts'
+      )
+      expect(acts).not.toBeNull()
+      expect(acts!.querySelectorAll('button').length).toBeGreaterThanOrEqual(1)
+      expect(header.childElementCount).toBe(0)
+      render({ passage: null })
+      expect(host.querySelector('[data-dock] .qt-read__acts')).toBeNull()
+    } finally {
+      header.remove()
+    }
+  })
+
+  it('Keep and Share are away while a press is under way, with their room kept', async () => {
+    render({ passage: LINE })
+    const acts = () => host.querySelector('[data-dock] .qt-read__acts')
+    expect(acts()!.hasAttribute('data-away')).toBe(false)
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    expect(acts()).not.toBeNull()
+    expect(acts()!.hasAttribute('data-away')).toBe(true)
   })
 })

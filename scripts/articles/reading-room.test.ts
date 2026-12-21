@@ -21,6 +21,7 @@ import { api, internal } from '../../convex/_generated/api'
 import { getArticleOpening } from '../../lib/articles/getArticleOpening'
 import { buildArticlesBrowseHref } from '../../lib/articles/buildArticlesBrowseHref'
 import { mapListArticlesToDisplay } from '../../lib/articles/mapListArticleToDisplay'
+import { publishDraft } from './publishDraft'
 import {
   articleCategory,
   articleCategoryLabel,
@@ -292,7 +293,7 @@ test('articles without a category tag are labelled and filtered as Stories', asy
   }
 })
 
-test('Reading Room cards show the saved subtitle after publication and keep it when edits are rejected', async () => {
+test('Reading Room cards show the subtitle stored at publication and keep it when edits are rejected', async () => {
   const t = convexTest(schema, modules)
   const authorId = await t.run((ctx) =>
     ctx.db.insert('users', {
@@ -322,18 +323,17 @@ test('Reading Room cards show the saved subtitle after publication and keep it w
   }
   expect(await cards()).toEqual([])
 
-  // Suppress permanent storage in this isolated in-memory fixture.
-  await t.run((ctx) => ctx.db.patch(id, { arweaveStatus: 'verified' }))
-  await author.mutation(api.articles.publishArticle, { id })
+  await publishDraft(author, id)
+  // Publishing stores the body's first line as the subtitle.
+  const excerpt = 'First sentence. Second sentence.'
   expect(await cards()).toMatchObject([
     {
       id,
-      excerpt: 'A field guide to quiet rivers. With notes from the bank.',
+      excerpt,
       author: { username: 'river-writer', name: 'Marin River' },
     },
   ])
 
-  const excerpt = 'A field guide to quiet rivers. With notes from the bank.'
   await expect(
     author.mutation(api.articles.saveDraft, {
       ...article,
@@ -511,8 +511,8 @@ test('search backfills a large catalog and follows public writes without changin
   const id = await author.mutation(api.articles.createArticle, {
     title: 'Narrow Mangrove',
     content,
-    published: true,
   })
+  await publishDraft(author, id)
   expect((await browse({ search: 'mangrove' })).articles[0]?._id).toBe(id)
   await t.mutation(internal.articles.setAllArticlesToDraft, {})
   expect((await browse({ search: 'mangrove' })).total).toBe(0)

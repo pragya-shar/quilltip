@@ -1,7 +1,6 @@
 import type { NextConfig } from 'next'
 import bundleAnalyzer from '@next/bundle-analyzer'
 import { assertPreviewBackend } from './lib/deploy/previewBackend'
-import { imageRemotePatterns } from './lib/security/imageSources'
 import { legacyRouteTree } from './lib/routing/legacyRouteTree'
 import {
   legacyArticlePageServes,
@@ -126,16 +125,18 @@ const nextConfig: NextConfig = {
       '@ngneat/elf-devtools': './lib/stubs/elf-devtools.ts',
     },
   },
+  // The image resizer (/_next/image) is off: no page uses it (images render
+  // as plain <img> under the reading image rule), and a resizer that is on
+  // converts any image on an allowed host for any visitor. With
+  // `unoptimized` Next answers the route 404; the empty pattern lists leave
+  // the host's resizer, if it reads them, no remote image and none of the
+  // site's files (Next adds only its own /_next/static/media). Pages and
+  // articles still load images from lib/security/imageSources.ts (img-src and
+  // the renderers). scripts/article-content/image-resizer-off.test.ts.
   images: {
-    // AVIF first: article covers are the largest bytes on list pages.
-    formats: ['image/avif', 'image/webp'],
-    ...(process.env.NODE_ENV === 'development' && {
-      dangerouslyAllowLocalIP: true,
-    }),
-    // This deployment's own origin and the listed hosts, from the same list
-    // as the page image policy and the article renderers
-    // (lib/security/imageSources.ts).
-    remotePatterns: imageRemotePatterns(process.env.NEXT_PUBLIC_CONVEX_URL),
+    unoptimized: true,
+    remotePatterns: [],
+    localPatterns: [],
   },
 }
 

@@ -5,13 +5,25 @@ name: Production check
 # GitHub runs a schedule only from main, and may start it late or skip it
 # when runners are busy. Hourly, at 17 past: under a minute of a standard
 # runner each time.
+#
+# When the check does not pass on main (it fails, or it is cancelled, as
+# GitHub does to a job past its timeout), the alert job opens an issue (or
+# comments on the open one) and assigns both collaborators; the next passing
+# run on main closes it. A dispatch with drill set fails on purpose, reads nothing, and
+# goes to a separate drill issue, from any branch.
 on:
   schedule:
     - cron: '17 * * * *'
   workflow_dispatch:
+    inputs:
+      drill:
+        description: Fail on purpose and read nothing, to prove the alert reaches both collaborators
+        type: boolean
+        default: false
 
 permissions: {}
 
+# One run at a time, so two failing runs cannot both open an issue.
 concurrency:
   group: production-check
   cancel-in-progress: false
@@ -19,7 +31,7 @@ concurrency:
 jobs:
   production:
     name: Production site and contracts
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.drill != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -39,3 +51,82 @@ jobs:
 
       - name: Check the site and the contracts
         run: bun --no-env-file scripts/production-check/run.ts
+
+  drill:
+    name: Drill
+    if: inputs.drill == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Fail on purpose
+        run: |
+          echo drill
+          exit 1
+
+  # The only job in any workflow with a write permission. It checks out
+  # nothing and runs no repository code or action: only gh, with this job's
+  # token, on values passed through env.
+  alert:
+    name: Tell the collaborators
+    needs: [production, drill]
+    if: ${{ always() && ((github.ref == 'refs/heads/main' && (needs.production.result == 'failure' || needs.production.result == 'cancelled')) || (github.ref == 'refs/heads/main' && needs.production.result == 'success') || needs.drill.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open the issue, or add this run to it
+        if: always() && ((github.ref == 'refs/heads/main' && (needs.production.result == 'failure' || needs.production.result == 'cancelled')) || needs.drill.result == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRILL: ${{ needs.drill.result == 'failure' }}
+        run: |
+          set -euo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+          if [ "$DRILL" = true ]; then
+            label=production-check-drill
+            label_about='A deliberate failing run of the production check'
+            tag='[drill] '
+            job='Drill'
+            opened="A drill of the production check failed on purpose, from $GITHUB_REF_NAME. It read nothing. Close this issue by hand once both assignees have seen the notice."
+            again="Another drill failed on purpose, from $GITHUB_REF_NAME. It read nothing."
+          else
+            label=production-check
+            label_about='A run of the hourly production check that did not pass'
+            tag=''
+            job='Production site and contracts'
+            opened='The production check did not pass on main: it failed, or it was cancelled before it finished. The run log shows each problem, or where the run stopped. A later run that does not pass adds a comment here, and the next passing run on main closes this issue.'
+            again='The production check again did not pass on main.'
+          fi
+
+          if gh label list --search "$label" --limit 100 --json name --jq '.[].name' | grep -Fx -- "$label" > /dev/null; then
+            echo "The label $label exists."
+          else
+            gh label create "$label" --color D93F0B --description "$label_about"
+          fi
+
+          number="$(gh issue list --label "$label" --state open --limit 1 --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            printf -v comment '%s%s\n\nJob: %s\nRun: %s\n' "$tag" "$again" "$job" "$run_url"
+            gh issue comment "$number" --body "$comment"
+          else
+            printf -v body '%s%s\n\nJob: %s\nRun: %s\n' "$tag" "$opened" "$job" "$run_url"
+            gh issue create --title "${tag}Production check is failing" --label "$label" --assignee pragya-shar --assignee 0xbhvn --body "$body"
+          fi
+
+      - name: Close the issue after a passing run
+        if: github.ref == 'refs/heads/main' && needs.production.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          printf -v comment 'The production check passed on main.\n\nRun: %s\n' "$run_url"
+          numbers="$(gh issue list --label production-check --state open --limit 100 --json number --jq '.[].number')"
+          for number in $numbers; do
+            gh issue close "$number" --comment "$comment"
+          done

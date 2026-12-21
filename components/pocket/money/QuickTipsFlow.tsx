@@ -585,7 +585,7 @@ export function QuickTipsFlow({
         <h3 className="qt-add__heading">{heading}</h3>
       )}
       <div className="qt-add" ref={settle} data-step={step.at}>
-        <div ref={message} tabIndex={-1} className="qt-add__content">
+        <div ref={message} className="qt-add__content">
           {body}
         </div>
       </div>

@@ -35,9 +35,6 @@ vi.mock('@/components/read/ReaderIsland', () => ({
     return null
   },
 }))
-vi.mock('@/components/read/ReadingProgress', () => ({
-  ReadingProgress: () => null,
-}))
 vi.mock('next/headers', () => ({
   headers: async () => new Map([['x-nonce', 'n0nce']]),
 }))

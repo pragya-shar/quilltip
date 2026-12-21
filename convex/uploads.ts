@@ -156,8 +156,10 @@ export const deleteFile = mutation({
     if (!userId) throw new Error('Not authenticated')
 
     const file = await ctx.db.get(args.fileId)
-    if (!file) throw new Error('File not found')
-    if (file.uploadedBy !== userId) throw new Error('Not authorized')
+    // A missing file and another person's file get the same answer.
+    if (!file || file.uploadedBy !== userId) {
+      throw new Error('File not found')
+    }
 
     const image = await requireOwnedImage(ctx, file.storageId, userId)
     // Existing ownership rows predate complete saved-reference tracking.
@@ -250,8 +252,10 @@ export const updateArticleCoverImage = mutation({
     if (!userId) throw new Error('Not authenticated')
 
     const article = await ctx.db.get(args.articleId)
-    if (!article) throw new Error('Article not found')
-    if (article.authorId !== userId) throw new Error('Not authorized')
+    // A missing article and another author's article get the same answer.
+    if (!article || article.authorId !== userId) {
+      throw new Error('Article not found')
+    }
     if (isArticleLocked(article)) {
       throw new ConvexError(PUBLISHED_ARTICLE_LOCKED_MESSAGE)
     }
