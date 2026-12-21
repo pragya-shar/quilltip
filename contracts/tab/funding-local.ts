@@ -13,6 +13,7 @@ import {
   xdr,
   type Transaction,
 } from '@stellar/stellar-sdk'
+import { contractErrorEvent } from '../../lib/stellar/v2/failure-events'
 import {
   Harness,
   LOCAL_PASSPHRASE,
@@ -98,12 +99,16 @@ for (const session of [false, true]) {
     source: Keypair,
     success = true
   ) {
+    const sourceBefore = await h.balance(source.publicKey())
     tx.sign(source)
     const hash = Buffer.from(tx.hash()).toString('hex')
     // Keep the envelope hash locally. Ignore the submit reply and recover from RPC.
     await h.server.sendTransaction(tx)
     const result = await h.server.pollTransaction(hash, { attempts: 30 })
     assert(result.status !== 'NOT_FOUND', hash)
+    const sourceSpent = sourceBefore - (await h.balance(source.publicKey()))
+    const diagnostics = result.diagnosticEventsXdr ?? []
+    const refusal = contractErrorEvent(diagnostics)
     const receipt =
       result.status === 'SUCCESS'
         ? events(result).filter((e) => e.contractId === tab)
@@ -117,12 +122,23 @@ for (const session of [false, true]) {
       status: result.status,
       fee: result.resultXdr.feeCharged,
       resultXdr: result.resultXdr.toXdr('base64'),
-      diagnostics: result.diagnosticEventsXdr?.map((e) => e.toXdr('base64')),
+      sourceSpent,
+      refusal,
+      diagnostics: diagnostics.map((e) => e.toXdr('base64')),
+      diagnosticEvents: diagnostics,
       receipt,
       state: await state(),
     })
     assert.equal(result.status, success ? 'SUCCESS' : 'FAILED')
-    if (!success) assert.equal(result.events.contractEventsXdr.flat().length, 0)
+    if (source !== reader)
+      assert.equal(sourceSpent, result.resultXdr.feeCharged)
+    if (!success) {
+      assert.equal(result.events.contractEventsXdr.flat().length, 0)
+      if (refusal) {
+        assert.equal(refusal.contractId, tab)
+        assert.equal(refusal.code, label.startsWith('wait ') ? 58 : 61)
+      }
+    }
     return receipt
   }
   async function direct(fn: string, args: xdr.ScVal[]) {
@@ -182,6 +198,19 @@ for (const session of [false, true]) {
     })
     return { tx, signed, ref, deadline, args, fn, approval }
   }
+  // Simulate the same arguments without the old credential to separate the
+  // contract refusal from host nonce or signature expiration.
+  async function reason(
+    reviewed: Awaited<ReturnType<typeof review>>,
+    code: number
+  ) {
+    const sim = await h.server.simulateTransaction(
+      await call(first, reviewed.fn, reviewed.args)
+    )
+    assert(rpc.Api.isSimulationError(sim))
+    assert(sim.error.includes(`Error(Contract, #${code})`), sim.error)
+    log({ method, ref: reviewed.ref.toString('hex'), simulationCode: code })
+  }
   async function refuse(label: string, tx: Transaction, source: Keypair) {
     const before = await state()
     await submit(label, tx, source, false)
@@ -210,10 +239,12 @@ for (const session of [false, true]) {
     continue
   }
   await refuse('wait started', stale.tx, first)
+  await reason(stale, 58)
   const removed = await review(first, waiting.account.withdraw_unlock)
   const replaced = await review(second, waiting.account.withdraw_unlock)
   await direct('deposit', [address, amount])
   await refuse('wait removed', removed.tx, first)
+  await reason(removed, 58)
   await direct('withdraw_start', [address])
   const before = await state()
   assert.notEqual(
@@ -221,6 +252,7 @@ for (const session of [false, true]) {
     waiting.account.withdraw_unlock
   )
   await refuse('wait replaced', replaced.tx, second)
+  await reason(replaced, 58)
   const unlock = before.account.withdraw_unlock
   const firstLedger = await h.latestLedger()
   const winner = await review(second, unlock)
@@ -239,12 +271,13 @@ for (const session of [false, true]) {
   assert.deepEqual(receipt[0]!.data, { balance })
   assert.deepEqual(receipt[1]!.data, { amount: XLM, balance_after: balance })
   if (session) {
-    assert.equal(receipt[2]!.topics[2], before.account.next_key_id)
     const registered = receipt[2]!.data as {
+      key_id: number
       public_key: Uint8Array
       valid_until: number
       spend_limit: bigint
     }
+    assert.equal(registered.key_id, before.account.next_key_id)
     assert(publicKey.equals(registered.public_key))
     assert.equal(registered.valid_until, scValToNative(until))
     assert.equal(registered.spend_limit, XLM)
@@ -279,7 +312,21 @@ for (const session of [false, true]) {
   const recovered = matches[0]!
   assert.equal(recovered.txHash, Buffer.from(winner.tx.hash()).toString('hex'))
   assert.deepEqual(scValToNative(recovered.value), applied.data)
-  const effects = page.events.filter((e) => e.txHash === recovered.txHash)
+  const ordered = (rows: typeof page.events) =>
+    rows
+      .filter((e) => e.txHash === recovered.txHash)
+      .sort((a, b) => a.id.localeCompare(b.id))
+  const effects = ordered([...page.events].reverse())
+  const complete = (rows: typeof page.events) => {
+    const found = ordered(rows)
+    return (
+      found.length === receipt.length &&
+      found.every((e, i) => scValToNative(e.topic[0]!) === receipt[i]!.name)
+    )
+  }
+  assert(complete([...page.events].reverse()))
+  for (const effect of effects)
+    assert(!complete(page.events.filter((e) => e.id !== effect.id)))
   assert.deepEqual(
     effects.map((e) => scValToNative(e.topic[0]!)),
     receipt.map((e) => e.name)
@@ -306,6 +353,7 @@ for (const session of [false, true]) {
   const other = await review(first, 0, 100, true, cross.ref)
   await submit('zero wait before and after', cross.tx, second)
   await refuse('fresh authorization across methods', other.tx, first)
+  await reason(other, 61)
   const once = await review(first, 0)
   const replay = (await h.server.prepareTransaction(
     await call(second, once.fn, once.args, [once.approval])
@@ -316,9 +364,11 @@ for (const session of [false, true]) {
   while ((await h.latestLedger()) <= expired.deadline)
     await new Promise((resolve) => setTimeout(resolve, 500))
   await refuse('expired', expired.tx, first)
+  await reason(expired, 59)
   const fresh = await review(first, 0)
   const duplicate = await review(second, 0, 100, false, fresh.ref)
   await submit('new review', fresh.tx, first)
   await refuse('same method fresh authorization', duplicate.tx, second)
+  await reason(duplicate, 61)
   assert.equal((await state()).account.balance, BigInt(6) * XLM)
 }
