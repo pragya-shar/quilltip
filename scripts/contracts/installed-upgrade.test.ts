@@ -391,6 +391,47 @@ describe('ending a pause without upgrading', () => {
     await send('rollback-code')
     await expect(dry('resume-abort')).rejects.toEqual(fail('LOG_ANCHOR'))
   })
+  it('allows a reviewed abort with live original code below the rollback floor, and no other step', async () => {
+    await beforeUpgrade()
+    const old = codeKey(e.oldWasmSha256)
+    ledger.setRemaining(old, 518_399)
+    await expect(dry('upgrade')).rejects.toEqual(fail('CODE_SHORT'))
+    await expect(dry('pause')).rejects.toEqual(fail('CODE_SHORT'))
+    expect((await dry('resume-abort')).status).toBe('planned')
+    expect((await send('resume-abort')).status).toBe('sent')
+    expect(ledger.wasmHash).toBe(e.oldWasmSha256)
+    expect(log().unproven()).toEqual([])
+  })
+  it('refuses an abort with archived or missing original code before asking the admin', async () => {
+    await beforeUpgrade()
+    const old = codeKey(e.oldWasmSha256)
+    const confirm = (await dry('resume-abort')).plan!.confirm
+    const signers = vi.fn()
+    ledger.setRemaining(old, -1)
+    await expect(
+      dry('resume-abort', { submit: true, confirm, signers })
+    ).rejects.toThrow('abort requires live original code')
+    ledger.entries.delete(old)
+    await expect(
+      dry('resume-abort', { submit: true, confirm, signers })
+    ).rejects.toThrow('abort requires live original code')
+    expect(signers).not.toHaveBeenCalled()
+    expect(ledger.sent).toHaveLength(2)
+  })
+  it('stops when failed aborts leave too little recovery budget for another bid', async () => {
+    e.fees.back = '10000000'
+    await beforeUpgrade()
+    ledger.surcharge = 4_799_000
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await dry('resume-abort')).plan?.bidEstimate).toBe('5000000')
+      ledger.next = 'fail'
+      await expect(send('resume-abort')).rejects.toEqual(fail('TX_FAILED'))
+    }
+    expect(log().left('back')).toBe(BigInt(200))
+    await expect(dry('resume-abort')).rejects.toThrow('for the way back')
+    expect(log().landed('resume-abort')).toBeUndefined()
+    expect(ledger.sent).toHaveLength(4)
+  })
   it('refuses an outstanding upgrade dispatch before any approval', async () => {
     await activate()
     const lines = journal().toString().trimEnd().split('\n')

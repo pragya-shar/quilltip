@@ -251,7 +251,11 @@ export async function installedWindow(
       )
   }
   const old = await chain.code(e.oldWasmSha256)
-  if (!old || old.remaining < ROLLBACK_MIN)
+  // An abort keeps the original executable. There is no code to roll back.
+  if (step === 'resume-abort') {
+    if (!old || old.remaining < 0)
+      throw new Refusal('CODE_MISSING', 'abort requires live original code')
+  } else if (!old || old.remaining < ROLLBACK_MIN)
     throw new Refusal('CODE_SHORT', 'insufficient rollback lifetime')
   // A lost unused target cannot strand the old collection. This includes
   // proving a landed pause after an interruption, before the abort review.

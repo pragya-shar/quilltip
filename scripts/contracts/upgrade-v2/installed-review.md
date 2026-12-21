@@ -17,13 +17,22 @@ paused and return for a new decision. The only purpose of repeating an
 unproven landing is to record its proof. Never submit it again for proof.
 The forward plan never selects abort. An abort needs no unused target code.
 It leaves the original collection, history and links in place and ends the run.
+Only this exit may use live original code with fewer than 518,400 ledgers
+remaining. All other steps retain the rollback lifetime requirement. If the
+original is missing or archived, reconcile and stop.
 
 Set a separate `fees.steps["resume-abort"]` ceiling. Before pausing, reserve
 the larger of the abort fee and the rollback plus recovery resume fees, with
 enough spendable balance for each signer. Keep both prior charge totals when
 moving to a reconciled segment. Earlier experimental v3 files lack required
 fields. Keep them as evidence and never retrofit or replace a live history.
-The two earlier formats retain their original wire formats.
+The v1 and v2 wire formats are unchanged.
+
+Record the affordable count before the pause. Divide the unspent recovery
+budget by the abort ceiling and round down. Bound that count by the admin's
+spendable funds at the same ceiling. Reconcile every failed attempt, deduct
+actual charges and check the new bid before a separately approved retry.
+If the remaining budget or funds cannot cover it, reconcile and stop.
 
 ## Establish the source of the review
 
@@ -38,7 +47,9 @@ Use `--review` for the file and `--review-sha256` for the independently received
 digest. A caller of the library supplies the same digest as `reviewSha256`.
 Never derive this input from the candidate file, its directory or its producer
 on the operator's machine. The tool can compare bytes. It cannot authenticate
-the reviewer or establish that the underlying evidence is complete.
+the reviewer or establish that the underlying evidence is complete. Only the
+format of the three evidence hashes is checked by the tool. The operator must
+compare them with the three original records described below.
 
 Use the exact `ResumeReview` version 2 fields in [expect.ts](expect.ts).
 Bind the step, run ID, running hash, digest of the parsed expectation serialized
@@ -60,11 +71,14 @@ Only the independent reviewer can clear these fields.
   review ledger and read their current entries. Known-key reads alone cannot
   exclude other operators. Stop if history or current state is unavailable.
 
-The operator keeps one active machine and an independent journal digest after
-each step. Each v3 record includes a checksum over its contents and the
-preceding checksum. A complete tail can still be lost and a full chain can be
-rewritten. Compare against the independent digest and chain evidence before
-continuing. Keep the worker quiet. Recheck the review, journal and on-chain
+The operator keeps one active machine. At the end of every run and every
+segment, send the journal digest out of band to the coordinator and independent
+tester. Both record it separately. Before any resume compare the file with
+both last recorded digests. The record chain has no key. A whole chain can be
+rewritten and a complete tail can be dropped. Only the independent comparison
+detects a missing refusal before send or a missing upgrade dispatch followed
+by an absent outcome. The latter would reopen the abort route. Stop if either
+record is missing or differs. Keep the worker quiet. Recheck the review, journal and on-chain
 state around any prompt. A changed review requires a new dry run.
 
 ## Holder custody
