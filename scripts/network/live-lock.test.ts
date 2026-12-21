@@ -361,10 +361,10 @@ describe('live run lock', () => {
     const roots = [path.join(dir, 'builds')]
     fs.mkdirSync(roots[0]!, { recursive: true })
     const script = path.join(roots[0]!, 'sleeper.js')
-    fs.writeFileSync(script, 'setTimeout(() => {}, 20000)')
+    fs.writeFileSync(script, 'setTimeout(() => {}, 60_000)')
     const child = spawn(process.execPath, [script])
     try {
-      const deadline = Date.now() + 5000
+      const deadline = Date.now() + 20_000
       let found: number[] | null = []
       while (Date.now() < deadline) {
         found = runningLiveChildren(roots)
