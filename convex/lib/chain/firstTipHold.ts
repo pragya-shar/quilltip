@@ -9,7 +9,7 @@
  * verifies once the gift and the account are indexed.
  */
 import type { Doc, Id } from '../../_generated/dataModel'
-import type { QueryCtx } from '../../_generated/server'
+import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import { hexToBytes } from './ids'
 import {
   networkIdOf,
@@ -29,6 +29,11 @@ export const HELD_TIP_CENTS = 100
 export const HELD_KEY_ID = 0
 /** A fresh account's first receipt to a writer. */
 export const HELD_SEQ = 1
+/**
+ * How many times Quilltip itself asks again for a held tip's first gift
+ * that the network did not queue, within the hold's life.
+ */
+export const HOLD_GIFT_ASKS = 3
 
 export type HoldRow = Doc<'firstTipHolds'>
 
@@ -117,4 +122,62 @@ export async function liveHoldOf(
     .order('desc')
     .take(HOLDS_PER_DAY + 1)
   return recent.find((h) => holdIsLive(h, now)) ?? null
+}
+
+/**
+ * Whether the user has a signed hold, still within its life, for the first
+ * gift of this device key: the gift reserved now makes it ready
+ * (`hold_ready`).
+ */
+export async function signedHoldOfGift(
+  ctx: QueryCtx,
+  gift: { userId: Id<'users'>; devicePublicKey: string; now: number }
+): Promise<boolean> {
+  const recent = await ctx.db
+    .query('firstTipHolds')
+    .withIndex('by_user_created', (q) =>
+      q.eq('userId', gift.userId).gte('createdAt', gift.now - HOLD_LIFE_MS)
+    )
+    .take(HOLDS_PER_DAY + 1)
+  return recent.some(
+    (hold) =>
+      hold.status === 'held' &&
+      gift.now <= hold.expiresAt &&
+      hold.devicePublicKey === gift.devicePublicKey.toLowerCase()
+  )
+}
+
+/**
+ * Fails the user's holds that are not accepted yet and wait on the first
+ * gift for this device key: that gift was refused for good, so it can
+ * never back them. A failed hold is never accepted. Runs in the mutation
+ * that closes the gift, so no later run can accept the hold meanwhile.
+ */
+export async function failHoldsOfGift(
+  ctx: MutationCtx,
+  gift: {
+    userId: Id<'users'>
+    devicePublicKey: string
+    failure: string
+    now: number
+  }
+): Promise<void> {
+  const recent = await ctx.db
+    .query('firstTipHolds')
+    .withIndex('by_user_created', (q) =>
+      q.eq('userId', gift.userId).gte('createdAt', gift.now - HOLD_LIFE_MS)
+    )
+    .take(HOLDS_PER_DAY + 1)
+  for (const hold of recent) {
+    if (
+      (hold.status === 'unsigned' || hold.status === 'held') &&
+      hold.devicePublicKey === gift.devicePublicKey.toLowerCase()
+    ) {
+      await ctx.db.patch(hold._id, {
+        status: 'failed',
+        failure: gift.failure.slice(0, 100),
+        updatedAt: gift.now,
+      })
+    }
+  }
 }

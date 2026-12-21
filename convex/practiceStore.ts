@@ -78,6 +78,8 @@ import {
   tabKey,
 } from './lib/chain/tabLedger'
 import { tipFieldsValidator } from './lib/chain/tipArgs'
+import { failHoldsOfGift, signedHoldOfGift } from './lib/chain/firstTipHold'
+import { noteStage } from './lib/firstTipStages'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { passkeyAccountOf } from './lib/passkey/accountOf'
 
@@ -992,6 +994,18 @@ export const reserve = internalMutation({
       createdAt: args.now,
       updatedAt: args.now,
     })
+    // A hold signed before its gift is reserved is ready now (a hold signed
+    // after it says so at its signature, `firstTips.sign`).
+    if (
+      args.kind === 'session' &&
+      args.devicePublicKey &&
+      (await signedHoldOfGift(ctx, {
+        userId: args.userId,
+        devicePublicKey: args.devicePublicKey,
+        now: args.now,
+      }))
+    )
+      noteStage('hold_ready')
     return {
       grantId,
       reader,
@@ -1289,6 +1303,18 @@ async function failGrant(
     error: args.error.slice(0, 200),
     updatedAt: args.now,
   })
+  // A first gift refused for good can never back the first tip held for
+  // its device key: that hold fails now, so the reader is not kept
+  // waiting. One the node did not queue may still be asked again, so its
+  // hold waits (`firstTips.check`).
+  if (row.kind === 'session' && row.devicePublicKey && !args.noFee) {
+    await failHoldsOfGift(ctx, {
+      userId: row.userId,
+      devicePublicKey: row.devicePublicKey,
+      failure: args.error,
+      now: args.now,
+    })
+  }
 }
 
 /** Pending grants older than `olderThanMs`, oldest first, from any day. */
@@ -1663,8 +1689,9 @@ export const STUCK_CLOSE_MARGIN_S = 10 * 60
  * It closes as failed with an unknown outcome (`PRACTICE_CLOSED_UNKNOWN`)
  * and counts as landed everywhere: its amount stays in the caps, the day's
  * budget and the totals, and the next top-up counts its tokens. Its cents
- * are not credited. It ends the reader's wait. If its event is indexed
- * later, the indexer reopens it as sent and credits only its cents.
+ * are not credited. It ends the reader's wait, and fails the first tip held
+ * for its device key. If its event is indexed later, the indexer reopens it
+ * as sent and credits only its cents; the failed hold stays failed.
  *
  *   bunx convex run practiceStore:closeStuckGrant '{"txHash":"…","note":"…"}'
  */
@@ -1715,6 +1742,17 @@ export const closeStuckGrant = internalMutation({
       alertNote: note,
       updatedAt: now,
     })
+    // Closed for good, as any refused first gift: the first tip held for
+    // its device key fails now, and Quilltip never asks for another first
+    // gift on its own (`firstTips.check` asks only for a held hold).
+    if (row.kind === 'session' && row.devicePublicKey) {
+      await failHoldsOfGift(ctx, {
+        userId: row.userId,
+        devicePublicKey: row.devicePublicKey,
+        failure: 'PRACTICE_CLOSED_UNKNOWN',
+        now,
+      })
+    }
     console.log(
       JSON.stringify({
         code: 'PRACTICE_GRANT_CLOSED_UNKNOWN',

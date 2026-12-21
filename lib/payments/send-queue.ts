@@ -87,8 +87,6 @@ export type SendQueueDeps = {
   outbox: Pick<Outbox, 'list' | 'update' | 'remove'>
   convex: Pick<BalanceTipDeps, 'prepareTip' | 'submitTip'>
   newRequestId(): string
-  /** `BalanceTipDeps.renewsExpired`, passed to each send. */
-  renewsExpired?(requestId: string): boolean
   report(requestId: string, job: JobStatus): void
   /**
    * Whether a job may start now, read when it starts, not when it was
@@ -310,7 +308,6 @@ export function createSendQueue(
           )
         },
         newRequestId: deps.newRequestId,
-        ...(deps.renewsExpired ? { renewsExpired: deps.renewsExpired } : {}),
         saveSubmit: (requestId, submit) => {
           const kept = deps.outbox.update(requestId, { submit })
           if (kept) saved = true

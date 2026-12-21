@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { ARTICLE_PATH, TITLE } from './fixtures/read/article'
+import { ARTICLE, ARTICLE_PATH, TITLE } from './fixtures/read/article'
 
 // The article's own tip bar, built with the first-tip path and the wallet
 // tip on (e2e/fixtures/read, READ_FIXTURE_FIRST_TIP=1 and
@@ -46,6 +46,110 @@ test('the longest end sentence wraps in the bar: every word shown, nothing cut o
   for (const button of await dock.getByRole('button').all())
     await expect(button).toBeInViewport({ ratio: 1 })
   await page.screenshot({ path: info.outputPath('end-note.png') })
+})
+
+test('a late first tip stays blocked until confirmation arrives', async ({
+  page,
+}, info) => {
+  await page.clock.install()
+  await page.addInitScript((articleId) => {
+    // The signed-in reader in the article fixture (convex-react.ts).
+    const payload = btoa(JSON.stringify({ sub: 'u1|fixture-session' }))
+    localStorage.setItem('__convexAuthJWT_fixture', `x.${payload}.y`)
+    localStorage.setItem(
+      'qt:first-tip:started',
+      JSON.stringify({
+        id: 'first-tip',
+        articleId,
+        user: 'u1',
+        at: Date.now(),
+        held: { requestId: 'press', until: Date.now() + 600_000 },
+      })
+    )
+  }, ARTICLE._id)
+  let accepted = false
+  await page.route('**/fixture/api/query', (route) => {
+    expect(route.request().postDataJSON().path).toBe('firstTips:state')
+    return route.fulfill({
+      json: {
+        status: 'success',
+        value: { status: accepted ? 'accepted' : 'held', lifeMs: 0 },
+      },
+    })
+  })
+  await page.goto(`${ARTICLE_PATH}?run=${info.testId}`)
+  await expect(bar(page)).toContainText('Your first tip is still on its way.')
+  await page.clock.fastForward(66_000)
+  await expect(bar(page)).toContainText(
+    'Still waiting for confirmation. No need to send again.'
+  )
+  expect(
+    await page.evaluate(() => localStorage.getItem('qt:first-tip:started'))
+  ).toContain('press')
+  accepted = true
+  await page.clock.fastForward(30_000)
+  await expect(
+    page
+      .locator('.qt-toasts')
+      .getByText('Your first tip was sent.', { exact: true })
+  ).toBeVisible()
+  expect(
+    await page.evaluate(() => localStorage.getItem('qt:first-tip:started'))
+  ).toBeNull()
+})
+
+test('a second tab follows the held request after its owner closes', async ({
+  page,
+  context,
+}, info) => {
+  await page.goto(`${ARTICLE_PATH}?run=${info.testId}-owner`)
+  await page.evaluate(async (articleId) => {
+    await new Promise<void>((ready) => {
+      void navigator.locks.request('quilltip:first-tip', async () => {
+        const payload = btoa(JSON.stringify({ sub: 'u1|fixture-session' }))
+        localStorage.setItem('__convexAuthJWT_fixture', `x.${payload}.y`)
+        localStorage.setItem(
+          'qt:first-tip:started',
+          JSON.stringify({
+            id: 'first-tip',
+            articleId,
+            user: 'u1',
+            at: Date.now(),
+            askedAt: Date.now(),
+            held: { requestId: 'original-press', until: Date.now() + 600000 },
+          })
+        )
+        ready()
+        await new Promise(() => {})
+      })
+    })
+  }, ARTICLE._id)
+  const other = await context.newPage()
+  const calls: string[] = []
+  await other.route('**/fixture/api/**', (route) => {
+    const { path, args } = route.request().postDataJSON()
+    calls.push(path)
+    expect(path).toBe('firstTips:state')
+    expect(JSON.stringify(args)).toContain('original-press')
+    return route.fulfill({
+      json: { status: 'success', value: { status: 'accepted' } },
+    })
+  })
+  await other.goto(`${ARTICLE_PATH}?run=${info.testId}-observer`)
+  await expect(
+    other.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  expect(calls).toEqual([])
+  await page.close()
+  await expect(
+    other
+      .locator('.qt-toasts')
+      .getByText('Your first tip was sent.', { exact: true })
+  ).toBeVisible({ timeout: 10000 })
+  expect(calls).toEqual(['firstTips:state'])
+  expect(
+    await other.evaluate(() => localStorage.getItem('qt:first-tip:started'))
+  ).toBeNull()
 })
 
 // A signed-out reader's first tip from the bar (e2e/fixtures/read/cold.ts):

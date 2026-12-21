@@ -55,6 +55,8 @@ export const firstTipTables = {
      * queue is asked again under it while the hold lives.
      */
     sessionId: v.optional(v.id('authSessions')),
+    /** How many times Quilltip asked again for that gift (`HOLD_GIFT_ASKS`). */
+    giftAsks: v.optional(v.number()),
     /** The voucher signature (hex), once `held`. */
     signature: v.optional(v.string()),
     /** UTC `YYYY-MM-DD` of the hold, for the daily limit. */

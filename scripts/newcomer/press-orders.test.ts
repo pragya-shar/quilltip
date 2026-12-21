@@ -34,6 +34,7 @@ import {
   PAGE_LOOK_MS,
   SAME_PRESS_MS,
   keepReady,
+  openPress,
   pressReady,
   stopWait,
 } from '@/components/read/firstTipParts'
@@ -1128,4 +1129,66 @@ describe('a first tip is the one the pressed button named', () => {
     expect(afterDead).toBeGreaterThan(20)
     expect(afterGone).toBeGreaterThan(20)
   }, 120_000)
+})
+
+const payeeIntent = tipIntent({
+  path: '/tomas/ledger',
+  articleId: 'a1',
+  passage: null,
+  amount: { cents: 100, display: '$1.00', short: '$1' },
+  writer: 'Tomás Reyes',
+})!
+
+describe('the writer the page shows goes with the press', () => {
+  it('to the first-tip sheet the press opens', () => {
+    const bar = {
+      openFirstTip: vi.fn(() => true),
+      tipFromPracticeHere: vi.fn(() => true),
+    }
+    expect(
+      openPress(
+        bar,
+        payeeIntent,
+        null,
+        { title: 'The ledger', payTo: 'GWRITERPAYEE' },
+        () => {},
+        undefined
+      )
+    ).toBe(true)
+    expect(bar.openFirstTip).toHaveBeenCalledWith(payeeIntent, {
+      anchor: null,
+      articleTitle: 'The ledger',
+      payTo: 'GWRITERPAYEE',
+    })
+  })
+
+  it('to a ready press', () => {
+    const press = vi.fn((_tip: unknown, _options: unknown) => true)
+    const pressed = pressReady(
+      { current: { press } as never },
+      {
+        kind: 'tip',
+        article: {
+          id: 'a1',
+          href: '/tomas/ledger',
+          title: 'The ledger',
+          writer: { name: 'Tomás Reyes', payTo: 'GWRITERPAYEE' },
+        } as never,
+        passage: null,
+        ceiling: { cents: 100, display: '$1.00', short: '$1' } as never,
+        short: (amount) => ({ ...amount, display: amount.short! }),
+        away: false,
+        next: () => {},
+        unasked: false,
+      },
+      null,
+      () => () => {},
+      () => {}
+    )
+    expect(pressed).toBe(true)
+    expect(press.mock.calls[0]![1]).toMatchObject({
+      articleTitle: 'The ledger',
+      payTo: 'GWRITERPAYEE',
+    })
+  })
 })
