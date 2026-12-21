@@ -1,8 +1,7 @@
 // @vitest-environment happy-dom
 /**
- * Page-speed reporting and consent: nothing is measured or sent before a
- * visitor chooses, or after "No thanks". After "Allow", a `web_vital` event
- * carries only the fixed properties.
+ * Product analytics consent, opt-out, DNT/GPC, private-route exclusion, and
+ * page-speed reporting: proves exactly what leaves the browser in each state.
  */
 import { act, createElement, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -11,13 +10,14 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
 
+let currentPathname = '/articles'
 const reporterMounts = vi.fn()
 // Reporter imports started by the next/dynamic stand-in, so a test can wait
 // for them to finish instead of counting timer ticks.
 const reporterLoads: Promise<unknown>[] = []
 
 vi.mock('../../components/analytics/analytics.css', () => ({}))
-vi.mock('next/navigation', () => ({ usePathname: () => '/articles' }))
+vi.mock('next/navigation', () => ({ usePathname: () => currentPathname }))
 vi.mock('next/link', () => import('../../e2e/fixtures/nft/link'))
 // next/dynamic loads the reporter on demand; here it loads at once.
 vi.mock('next/dynamic', () => ({
@@ -45,7 +45,8 @@ vi.mock('next/web-vitals', () => ({
 
 const sent: {
   event: string
-  path: string
+  distinctId: string
+  path?: string
   properties: Record<string, unknown>
 }[] = []
 let root: Root
@@ -87,20 +88,31 @@ function button(name: string): HTMLButtonElement {
   return found
 }
 
-beforeEach(() => {
-  sent.length = 0
-  reporterLoads.length = 0
-  reporterMounts.mockClear()
-  window.localStorage.clear()
-  window.history.replaceState(null, '', '/articles?email=someone@example.com')
+function stubBrowserSignals(
+  overrides: {
+    doNotTrack?: string | null
+    globalPrivacyControl?: boolean
+  } = {}
+) {
   vi.stubGlobal('navigator', {
     ...navigator,
-    doNotTrack: null,
+    doNotTrack: overrides.doNotTrack ?? null,
+    globalPrivacyControl: overrides.globalPrivacyControl ?? false,
     sendBeacon: (_url: string, body: string) => {
       sent.push(JSON.parse(body))
       return true
     },
   })
+}
+
+beforeEach(() => {
+  currentPathname = '/articles'
+  sent.length = 0
+  reporterLoads.length = 0
+  reporterMounts.mockClear()
+  window.localStorage.clear()
+  window.history.replaceState(null, '', '/articles?email=someone@example.com')
+  stubBrowserSignals()
 })
 
 afterEach(async () => {
@@ -110,48 +122,202 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-test('before a choice, nothing is measured or sent', async () => {
+test('before a choice, nothing is measured or sent and no id is stored', async () => {
   await renderConsent()
   await settle()
   expect(container.textContent).toContain('Allow')
   expect(reporterMounts).not.toHaveBeenCalled()
   expect(sent).toEqual([])
+  expect(window.localStorage.getItem('quilltip.analytics-id')).toBeNull()
 })
 
-test('after "No thanks", nothing is measured or sent', async () => {
+test('after "No thanks", nothing is measured or sent and no id is stored', async () => {
   await renderConsent()
   await act(async () => button('No thanks').click())
   await settle()
   expect(reporterMounts).not.toHaveBeenCalled()
   expect(sent).toEqual([])
+  expect(window.localStorage.getItem('quilltip.analytics-consent')).toBe(
+    'denied'
+  )
+  expect(window.localStorage.getItem('quilltip.analytics-id')).toBeNull()
 })
 
-test('after "Allow", web_vital carries the fixed properties only', async () => {
+test('after "Allow", pageview and web_vital carry only safe public paths and fixed properties', async () => {
   await renderConsent()
   await act(async () => button('Allow').click())
-  // The reporter loads on demand; wait for it rather than a fixed number of
-  // ticks, which a busy machine can outrun.
   await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
     timeout: 5000,
   })
   await settle()
   expect(reporterMounts).toHaveBeenCalledTimes(1)
-  const vital = sent.find((event) => event.event === 'web_vital')
-  expect(vital?.path).toBe('/articles')
-  expect(vital?.properties).toEqual({
-    metric: 'LCP',
-    rating: 'good',
-    band: '1500-1999',
-    route: 'articles',
-    device: window.innerWidth < 768 ? 'mobile' : 'desktop',
+
+  const storedId = window.localStorage.getItem('quilltip.analytics-id')
+  expect(storedId).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  )
+
+  const pageview = sent.find((event) => event.event === '$pageview')
+  expect(pageview).toEqual({
+    event: '$pageview',
+    distinctId: storedId,
+    path: '/articles',
+    properties: {},
   })
+
+  const vital = sent.find((event) => event.event === 'web_vital')
+  expect(vital).toEqual({
+    event: 'web_vital',
+    distinctId: storedId,
+    path: '/articles',
+    properties: {
+      metric: 'LCP',
+      rating: 'good',
+      band: '1500-1999',
+      route: 'articles',
+      device: window.innerWidth < 768 ? 'mobile' : 'desktop',
+    },
+  })
+  expect(JSON.stringify(sent)).not.toContain('someone@example.com')
 })
 
-test('track sends nothing without consent, even when called', async () => {
+test('withdrawing consent clears the stored identifier and stops sending at once', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.resetModules()
   const { activateAnalytics, track } = await import('../../lib/analytics/track')
   const { writeConsent } = await import('../../lib/analytics/consent')
+  activateAnalytics()
+
+  writeConsent('granted')
+  track('$pageview')
+  expect(sent).toHaveLength(1)
+  expect(window.localStorage.getItem('quilltip.analytics-id')).not.toBeNull()
+
+  writeConsent('denied')
+  expect(window.localStorage.getItem('quilltip.analytics-id')).toBeNull()
+  track('$pageview')
+  expect(sent).toHaveLength(1)
+})
+
+test('DNT or GPC enabled after opt-in clears the stored identifier and stops sending', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  vi.resetModules()
+  const { activateAnalytics, track } = await import('../../lib/analytics/track')
+  const { readConsent, writeConsent } =
+    await import('../../lib/analytics/consent')
+  activateAnalytics()
+
+  writeConsent('granted')
+  track('$pageview')
+  expect(sent).toHaveLength(1)
+  expect(window.localStorage.getItem('quilltip.analytics-id')).not.toBeNull()
+
+  // Visitor turns on Global Privacy Control after earlier opt-in.
+  stubBrowserSignals({ globalPrivacyControl: true })
+  expect(readConsent()).toBe('denied')
+  expect(window.localStorage.getItem('quilltip.analytics-id')).toBeNull()
+  track('$pageview')
+  expect(sent).toHaveLength(1)
+
+  // Same for Do Not Track.
+  stubBrowserSignals({ doNotTrack: null, globalPrivacyControl: false })
+  writeConsent('granted')
+  track('$pageview')
+  expect(sent).toHaveLength(2)
+  expect(window.localStorage.getItem('quilltip.analytics-id')).not.toBeNull()
+
+  stubBrowserSignals({ doNotTrack: '1' })
+  track('$pageview')
+  expect(window.localStorage.getItem('quilltip.analytics-id')).toBeNull()
+  expect(sent).toHaveLength(2)
+})
+
+test('private routes, free text, identities, wallets, and secrets never leave the browser', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  vi.resetModules()
+  const { activateAnalytics, track } = await import('../../lib/analytics/track')
+  const { writeConsent } = await import('../../lib/analytics/consent')
+  activateAnalytics()
+  writeConsent('granted')
+
+  const privatePaths = [
+    '/write',
+    '/write/l-12345678-1234-1234-1234-1234567890ab',
+    '/pocket',
+    '/you',
+    '/shelf',
+    '/signin/reset#code=12345678',
+    '/p/secret-share-code',
+    '/dashboard/wallet',
+    '/dashboard/stats',
+    '/ops/chain',
+    '/wallet/practice',
+    '/system',
+  ]
+
+  for (const privatePath of privatePaths) {
+    window.history.replaceState(null, '', privatePath)
+    track('$pageview', {
+      email: 'reader@example.test',
+      wallet: 'G'.repeat(56),
+      body: 'private text',
+    })
+    track('web_vital', {
+      metric: 'LCP',
+      rating: 'good',
+      band: '1500-1999',
+      route: 'other',
+      device: 'mobile',
+    })
+  }
+  expect(sent).toEqual([])
+
+  // feedback_sent from /you sends only the allowlisted category and omits the private path.
+  window.history.replaceState(null, '', '/you')
+  track('feedback_sent', {
+    category: 'bug',
+    message: 'free text must never leave',
+    email: 'reader@example.test',
+    wallet: 'G'.repeat(56),
+  })
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toEqual({
+    event: 'feedback_sent',
+    distinctId: window.localStorage.getItem('quilltip.analytics-id'),
+    properties: { category: 'bug' },
+  })
+  expect(sent[0]?.path).toBeUndefined()
+  expect(JSON.stringify(sent)).not.toContain('/you')
+  expect(JSON.stringify(sent)).not.toContain('free text')
+  expect(JSON.stringify(sent)).not.toContain('reader@example.test')
+  expect(JSON.stringify(sent)).not.toContain('G'.repeat(20))
+})
+
+test('AnalyticsConsent does not render prompt or measure vitals on a private route', async () => {
+  currentPathname = '/dashboard/wallet'
+  window.history.replaceState(null, '', '/dashboard/wallet')
+  await renderConsent()
+  await settle()
+  expect(container.textContent).toBe('')
+  expect(reporterMounts).not.toHaveBeenCalled()
+  expect(sent).toEqual([])
+})
+
+test('track sends nothing when disabled or without consent, even when called', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'false')
+  vi.resetModules()
+  let { activateAnalytics, track } = await import('../../lib/analytics/track')
+  let { writeConsent } = await import('../../lib/analytics/consent')
+  activateAnalytics()
+  writeConsent('granted')
+  track('$pageview')
+  expect(sent).toEqual([])
+
+  window.localStorage.clear()
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  vi.resetModules()
+  ;({ activateAnalytics, track } = await import('../../lib/analytics/track'))
+  ;({ writeConsent } = await import('../../lib/analytics/consent'))
   activateAnalytics()
   track('web_vital', { metric: 'LCP' })
   writeConsent('denied')

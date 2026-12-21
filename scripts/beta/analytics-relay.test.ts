@@ -4,6 +4,10 @@ import path from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 const ID = '0b7e3a52-8c1f-4d2e-9a6b-3f4c5d6e7f80'
+const SAME_ORIGIN_HEADERS = {
+  'sec-fetch-site': 'same-origin',
+  origin: 'https://quilltip.test',
+}
 const upstream = vi.fn(async () => new Response(null, { status: 200 }))
 
 async function loadRoute() {
@@ -16,7 +20,10 @@ async function loadConfig() {
   return import('../../lib/analytics/config')
 }
 
-function post(body: unknown, headers: Record<string, string> = {}) {
+function post(
+  body: unknown,
+  headers: Record<string, string> = SAME_ORIGIN_HEADERS
+) {
   return new Request('https://quilltip.test/api/analytics', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
@@ -43,65 +50,225 @@ test('relay is off without the public flag or the server key', async () => {
   vi.stubEnv('ANALYTICS_POSTHOG_KEY', '')
   let { POST } = await loadRoute()
   expect(
-    (await POST(post({ event: '$pageview', distinctId: ID }))).status
+    (await POST(post({ event: '$pageview', distinctId: ID, path: '/' }))).status
   ).toBe(204)
+
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'false')
   vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')
   ;({ POST } = await loadRoute())
   expect(
-    (await POST(post({ event: '$pageview', distinctId: ID }))).status
+    (await POST(post({ event: '$pageview', distinctId: ID, path: '/' }))).status
   ).toBe(204)
   expect(upstream).not.toHaveBeenCalled()
 })
 
-test('relay forwards only known events and allowed properties to a fixed path', async () => {
+test('relay forwards only known events, allowed properties, and safe public paths', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')
   const { POST } = await loadRoute()
-  const response = await POST(
-    post(
-      {
-        event: 'feedback_sent',
-        distinctId: ID,
-        path: '/dashboard/feedback?from=/write?id=draft#x',
-        properties: {
-          category: 'idea',
-          email: 'reader@example.test',
-          wallet: 'G'.repeat(56),
-          $ip: '203.0.113.9',
-        },
+
+  const pageview = await POST(
+    post({
+      event: '$pageview',
+      distinctId: ID,
+      path: '/writer_one/my-article?email=reader@example.test#frag',
+      properties: {
+        email: 'reader@example.test',
+        wallet: 'G'.repeat(56),
+        $ip: '203.0.113.9',
+        freeText: 'draft body',
       },
-      { 'sec-fetch-site': 'same-origin', origin: 'https://quilltip.test' }
-    )
+    })
   )
-  expect(response.status).toBe(204)
-  const { url, body } = sentBody()
-  expect(url).toBe('https://eu.i.posthog.com/i/v0/e/')
-  expect(body).toEqual({
+  expect(pageview.status).toBe(204)
+  expect(sentBody()).toEqual({
+    url: 'https://eu.i.posthog.com/i/v0/e/',
+    body: {
+      api_key: 'phc_test',
+      event: '$pageview',
+      distinct_id: ID,
+      properties: {
+        $current_url: '/writer_one/my-article',
+        $pathname: '/writer_one/my-article',
+        $process_person_profile: false,
+        $ip: null,
+      },
+    },
+  })
+
+  // feedback_sent never includes any page path (it originates from private /you).
+  upstream.mockClear()
+  const feedback = await POST(
+    post({
+      event: 'feedback_sent',
+      distinctId: ID,
+      path: '/you?from=/write/l-secret-draft#x',
+      properties: {
+        category: 'idea',
+        email: 'reader@example.test',
+        wallet: 'G'.repeat(56),
+        $ip: '203.0.113.9',
+      },
+    })
+  )
+  expect(feedback.status).toBe(204)
+  expect(sentBody().body).toEqual({
     api_key: 'phc_test',
     event: 'feedback_sent',
     distinct_id: ID,
     properties: {
       category: 'idea',
-      $current_url: '/dashboard/feedback',
-      $pathname: '/dashboard/feedback',
       $process_person_profile: false,
       $ip: null,
     },
   })
 })
 
-test('relay rejects unknown events, bad ids, cross-site and oversized requests', async () => {
+test('relay honours DNT and GPC headers on the server without calling upstream', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')
   const { POST } = await loadRoute()
+
   expect(
-    (await POST(post({ event: '$identify', distinctId: ID }))).status
+    (
+      await POST(
+        post(
+          { event: '$pageview', distinctId: ID, path: '/' },
+          { ...SAME_ORIGIN_HEADERS, 'sec-gpc': '1' }
+        )
+      )
+    ).status
+  ).toBe(204)
+
+  expect(
+    (
+      await POST(
+        post(
+          { event: '$pageview', distinctId: ID, path: '/' },
+          { ...SAME_ORIGIN_HEADERS, dnt: '1' }
+        )
+      )
+    ).status
+  ).toBe(204)
+
+  expect(upstream).not.toHaveBeenCalled()
+})
+
+test('relay accepts browser fetch and sendBeacon same-origin shapes and refuses missing or cross-site headers', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')
+  const { POST } = await loadRoute()
+
+  // Accepted: fetch with Origin + Sec-Fetch-Site: same-origin.
+  expect(
+    (
+      await POST(
+        post(
+          { event: '$pageview', distinctId: ID, path: '/' },
+          { origin: 'https://quilltip.test', 'sec-fetch-site': 'same-origin' }
+        )
+      )
+    ).status
+  ).toBe(204)
+
+  // Accepted: navigator.sendBeacon (Origin only, text/plain;charset=UTF-8).
+  expect(
+    (
+      await POST(
+        new Request('https://quilltip.test/api/analytics', {
+          method: 'POST',
+          headers: {
+            'content-type': 'text/plain;charset=UTF-8',
+            origin: 'https://quilltip.test',
+          },
+          body: JSON.stringify({
+            event: '$pageview',
+            distinctId: ID,
+            path: '/',
+          }),
+        })
+      )
+    ).status
+  ).toBe(204)
+
+  // Accepted: navigator.sendBeacon with Sec-Fetch-Site: same-origin.
+  expect(
+    (
+      await POST(
+        new Request('https://quilltip.test/api/analytics', {
+          method: 'POST',
+          headers: {
+            'content-type': 'text/plain;charset=UTF-8',
+            origin: 'https://quilltip.test',
+            'sec-fetch-site': 'same-origin',
+          },
+          body: JSON.stringify({
+            event: '$pageview',
+            distinctId: ID,
+            path: '/',
+          }),
+        })
+      )
+    ).status
+  ).toBe(204)
+
+  // Accepted: Sec-Fetch-Site: same-origin when Origin is absent.
+  expect(
+    (
+      await POST(
+        post(
+          { event: '$pageview', distinctId: ID, path: '/' },
+          { 'sec-fetch-site': 'same-origin' }
+        )
+      )
+    ).status
+  ).toBe(204)
+  expect(upstream).toHaveBeenCalledTimes(4)
+
+  // Refused (403): missing both Origin and Sec-Fetch-Site (e.g. curl), cross-site, same-site, none, null/invalid origin.
+  upstream.mockClear()
+  const refusedHeaders: Record<string, string>[] = [
+    {},
+    { origin: 'https://elsewhere.example' },
+    {
+      origin: 'https://elsewhere.example',
+      'sec-fetch-site': 'same-origin',
+    },
+    { origin: 'null' },
+    { origin: 'file:///tmp/page.html' },
+    { origin: 'https://quilltip.test', 'sec-fetch-site': 'cross-site' },
+    { origin: 'https://quilltip.test', 'sec-fetch-site': 'same-site' },
+    { 'sec-fetch-site': 'none' },
+  ]
+  for (const headers of refusedHeaders) {
+    expect(
+      (
+        await POST(
+          post({ event: '$pageview', distinctId: ID, path: '/' }, headers)
+        )
+      ).status,
+      JSON.stringify(headers)
+    ).toBe(403)
+  }
+  expect(upstream).not.toHaveBeenCalled()
+})
+
+test('relay rejects unknown events, bad ids, malformed JSON, and oversized bodies', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')
+  const { POST } = await loadRoute()
+
+  expect(
+    (await POST(post({ event: '$identify', distinctId: ID, path: '/' }))).status
   ).toBe(400)
   expect(
     (
       await POST(
-        post({ event: '$pageview', distinctId: 'reader@example.test' })
+        post({
+          event: '$pageview',
+          distinctId: 'reader@example.test',
+          path: '/',
+        })
       )
     ).status
   ).toBe(400)
@@ -110,41 +277,79 @@ test('relay rejects unknown events, bad ids, cross-site and oversized requests',
   expect(
     (
       await POST(
-        post(
-          { event: '$pageview', distinctId: ID },
-          { origin: 'https://elsewhere.example' }
-        )
-      )
-    ).status
-  ).toBe(403)
-  expect(
-    (
-      await POST(
-        post(
-          { event: '$pageview', distinctId: ID },
-          { 'sec-fetch-site': 'cross-site' }
-        )
-      )
-    ).status
-  ).toBe(403)
-  expect(
-    (
-      await POST(
-        post({ event: '$pageview', distinctId: ID, pad: 'x'.repeat(100_000) })
+        post({
+          event: '$pageview',
+          distinctId: ID,
+          path: '/',
+          pad: 'x'.repeat(100_000),
+        })
       )
     ).status
   ).toBe(413)
   expect(upstream).not.toHaveBeenCalled()
 })
 
-test('relay replaces protocol-relative and missing paths with the root', async () => {
+test('relay refuses private routes, share codes, wallet keys, secrets, and malformed paths', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')
   const { POST } = await loadRoute()
-  await POST(
-    post({ event: '$pageview', distinctId: ID, path: '//evil.example/x' })
-  )
-  expect(sentBody().body.properties.$pathname).toBe('/')
+
+  const disallowedPaths = [
+    undefined,
+    '',
+    '//evil.example/x',
+    '/../secret',
+    '/write',
+    '/write/l-9f8e7d6c-5b4a-4321-8765-abcdef123456',
+    '/pocket',
+    '/you',
+    '/shelf',
+    '/signin/reset',
+    '/p/sharecode123',
+    '/dashboard/wallet',
+    '/dashboard/stats',
+    '/ops/chain',
+    '/wallet/practice',
+    '/system',
+    '/api/analytics',
+    `/G${'A'.repeat(55)}`,
+    `/S${'B'.repeat(55)}`,
+    `/${ID}`,
+    '/phc_secret_token',
+    '/reader@example.test',
+    '/writer/article/extra',
+    '/writer/%2e%2e',
+  ]
+
+  for (const disallowedPath of disallowedPaths) {
+    expect(
+      (
+        await POST(
+          post({ event: '$pageview', distinctId: ID, path: disallowedPath })
+        )
+      ).status,
+      String(disallowedPath)
+    ).toBe(400)
+  }
+
+  // waitlist_joined is accepted only on /waitlist.
+  expect(
+    (
+      await POST(
+        post({ event: 'waitlist_joined', distinctId: ID, path: '/you' })
+      )
+    ).status
+  ).toBe(400)
+  expect(upstream).not.toHaveBeenCalled()
+
+  expect(
+    (
+      await POST(
+        post({ event: 'waitlist_joined', distinctId: ID, path: '/waitlist' })
+      )
+    ).status
+  ).toBe(204)
+  expect(upstream).toHaveBeenCalledTimes(1)
 })
 
 test('region table keeps privacy copy and relay host aligned for eu and us', async () => {
@@ -159,10 +364,7 @@ test('region table keeps privacy copy and relay host aligned for eu and us', asy
     vi.stubEnv('ANALYTICS_POSTHOG_HOST', '')
     const { POST } = await loadRoute()
     const response = await POST(
-      post(
-        { event: '$pageview', distinctId: ID, path: '/' },
-        { 'sec-fetch-site': 'same-origin', origin: 'https://quilltip.test' }
-      )
+      post({ event: '$pageview', distinctId: ID, path: '/' })
     )
     expect(response.status).toBe(204)
     expect(sentBody().url).toBe(`${ANALYTICS_REGIONS[region].host}/i/v0/e/`)
@@ -185,7 +387,6 @@ test('relay fails closed with 503 when host disagrees with region or region is i
     vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
     vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_secret_should_not_log')
 
-    // Default EU region with US host -> refused.
     vi.stubEnv('ANALYTICS_REGION', 'eu')
     vi.stubEnv('ANALYTICS_POSTHOG_HOST', 'https://us.i.posthog.com')
     let { POST } = await loadRoute()
@@ -196,7 +397,6 @@ test('relay fails closed with 503 when host disagrees with region or region is i
         .status
     ).toBe(503)
 
-    // US region with EU host -> refused.
     vi.stubEnv('ANALYTICS_REGION', 'us')
     vi.stubEnv('ANALYTICS_POSTHOG_HOST', 'https://eu.i.posthog.com')
     ;({ POST } = await loadRoute())
@@ -207,7 +407,6 @@ test('relay fails closed with 503 when host disagrees with region or region is i
         .status
     ).toBe(503)
 
-    // Arbitrary host -> refused.
     vi.stubEnv('ANALYTICS_REGION', 'eu')
     vi.stubEnv('ANALYTICS_POSTHOG_HOST', 'https://collector.example.test')
     ;({ POST } = await loadRoute())
@@ -216,7 +415,6 @@ test('relay fails closed with 503 when host disagrees with region or region is i
         .status
     ).toBe(503)
 
-    // Invalid region -> refused.
     vi.stubEnv('ANALYTICS_REGION', 'ap')
     vi.stubEnv('ANALYTICS_POSTHOG_HOST', '')
     ;({ POST } = await loadRoute())
@@ -243,7 +441,6 @@ test('loopback sink host works only outside Vercel with explicit opt-in', async 
     vi.stubEnv('ANALYTICS_REGION', 'eu')
     vi.stubEnv('ANALYTICS_POSTHOG_HOST', 'http://127.0.0.1:4699')
 
-    // Without opt-in -> 503.
     vi.stubEnv('ANALYTICS_ALLOW_LOOPBACK_HOST', '')
     vi.stubEnv('VERCEL', '')
     let { POST } = await loadRoute()
@@ -253,7 +450,6 @@ test('loopback sink host works only outside Vercel with explicit opt-in', async 
     ).toBe(503)
     expect(upstream).not.toHaveBeenCalled()
 
-    // With opt-in on Vercel -> still 503.
     vi.stubEnv('ANALYTICS_ALLOW_LOOPBACK_HOST', 'true')
     vi.stubEnv('VERCEL', '1')
     ;({ POST } = await loadRoute())
@@ -263,7 +459,6 @@ test('loopback sink host works only outside Vercel with explicit opt-in', async 
     ).toBe(503)
     expect(upstream).not.toHaveBeenCalled()
 
-    // With opt-in locally -> forwards to loopback sink.
     vi.stubEnv('VERCEL', '')
     ;({ POST } = await loadRoute())
     expect(

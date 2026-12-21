@@ -15,11 +15,7 @@ export function WebVitalsReporter() {
   useReportWebVitals((metric) => {
     const safePath = safeAnalyticsPath(window.location.pathname)
     if (!safePath) return
-    const properties = webVitalProperties(
-      metric,
-      safePath,
-      window.innerWidth
-    )
+    const properties = webVitalProperties(metric, safePath, window.innerWidth)
     if (properties) track('web_vital', properties)
   })
   return null

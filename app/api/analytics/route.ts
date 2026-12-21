@@ -22,8 +22,7 @@ function empty(status: number) {
 /** Honours Do Not Track and Global Privacy Control headers on the server. */
 function requestOptsOut(request: Request): boolean {
   return (
-    request.headers.get('sec-gpc') === '1' ||
-    request.headers.get('dnt') === '1'
+    request.headers.get('sec-gpc') === '1' || request.headers.get('dnt') === '1'
   )
 }
 

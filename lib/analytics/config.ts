@@ -136,12 +136,24 @@ export function analyticsServerConfig(): AnalyticsServerConfig {
   const expectedHost = ANALYTICS_REGIONS[region].host
   const rawHost = process.env.ANALYTICS_POSTHOG_HOST?.trim() ?? ''
   if (!rawHost) {
-    return { status: 'ready', key, region, host: expectedHost, isLoopback: false }
+    return {
+      status: 'ready',
+      key,
+      region,
+      host: expectedHost,
+      isLoopback: false,
+    }
   }
 
   const normalizedHttps = normalizeAllowlistedHost(rawHost)
   if (normalizedHttps === expectedHost) {
-    return { status: 'ready', key, region, host: expectedHost, isLoopback: false }
+    return {
+      status: 'ready',
+      key,
+      region,
+      host: expectedHost,
+      isLoopback: false,
+    }
   }
 
   if (
