@@ -363,6 +363,12 @@ describe('useTabOperation', () => {
     })
     expect(choice().checked).toBe(false)
     expect(submit().disabled).toBe(true)
+    // Exercise the form itself, independently of the disabled button.
+    await act(async () => {
+      submit().form!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true })
+      )
+    })
     expect(send).not.toHaveBeenCalled()
     act(() => choice().click())
     await act(async () => {
@@ -410,6 +416,25 @@ describe('useTabOperation', () => {
       method: 'deposit',
       amount: '10000000',
     })
+    expect(out.op!.view).toMatchObject({ cancelledWithdrawal: false })
+  })
+
+  it('keeps the approved cancellation in the result even if the index still shows an open tab', async () => {
+    const world = newWorld(openTab())
+    const services = makeServices(world, createSessionKeyStore(db))
+    const out: { op?: Op } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await act(async () => {
+      await out.op!.start({
+        flow: 'tab-top-up',
+        amount: '10000000',
+        cancelUnlockLedger: LEDGER + 5,
+      })
+    })
+    world.tab = openTab('210000000')
+    emit(world)
+    expect(out.op!.applied).toBe(true)
+    expect(out.op!.view).toMatchObject({ cancelledWithdrawal: true })
   })
 
   it('top-up: checking once sent, confirmed only when the indexed balance rises', async () => {

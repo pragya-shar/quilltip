@@ -224,12 +224,15 @@ describe('withdrawal consent before the wallet signs a deposit', () => {
     await stopped
     expect(wallet.signTransaction).not.toHaveBeenCalled()
   })
-  it('keeps unrelated wallet actions to one simulation', async () => {
-    const p = probe({ method: 'withdraw_start' }, () => {
-      throw new Error('unexpected extra read')
-    })
-    await expect(p.result).resolves.toMatchObject({ status: 'sent' })
-    expect(p.reads).toHaveLength(0)
-    expect(wallet.signTransaction).toHaveBeenCalledOnce()
-  })
+  it.each([{ method: 'withdraw_start' }, { ...open, amount: '0' }] as const)(
+    'keeps $method without a deposit to one simulation',
+    async (call) => {
+      const p = probe(call, () => {
+        throw new Error('unexpected extra read')
+      })
+      await expect(p.result).resolves.toMatchObject({ status: 'sent' })
+      expect(p.reads).toHaveLength(0)
+      expect(wallet.signTransaction).toHaveBeenCalledOnce()
+    }
+  )
 })
