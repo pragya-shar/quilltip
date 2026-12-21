@@ -21,6 +21,7 @@ import {
 import {
   TIP_CLOSED_MARGIN_MS,
   TIP_REQUEST_CHECK_MAX,
+  hasUncertainChoice,
 } from '../../convex/lib/chain/tipRequestState'
 import {
   HIGHLIGHT,
@@ -861,6 +862,79 @@ describe('reader recovery and writer evidence on another device', () => {
     expect(await read()).toEqual({ first: a.id, second: b.id })
     expect((await voucherRow(t)).earnedNet).toBe('1950000')
   })
+
+  it.each(['article', 'line'])(
+    'bounds the indexed %s choice read, including a long history',
+    async (kind) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const highlight = kind === 'line' ? HIGHLIGHT : undefined
+      const measure = () =>
+        t.run(async (ctx) => {
+          const takes: number[] = []
+          let documents = 0
+          // Count documents returned by real fixture reads, not billing units.
+          // Empty accepted-hold ranges still need an upper bound on take.
+          function observe<T extends object>(target: T): T {
+            return new Proxy(target, {
+              get(object, key) {
+                const method: unknown = Reflect.get(object, key)
+                if (typeof method !== 'function') return method
+                if (
+                  ['query', 'withIndex', 'order', 'filter'].includes(
+                    String(key)
+                  )
+                )
+                  return (...args: unknown[]) =>
+                    observe(Reflect.apply(method, object, args))
+                if (
+                  !['take', 'get', 'first', 'unique', 'collect'].includes(
+                    String(key)
+                  )
+                )
+                  return method.bind(object)
+                return async (...args: unknown[]) => {
+                  if (key === 'take') takes.push(Number(args[0]))
+                  const rows: unknown = await Reflect.apply(
+                    method,
+                    object,
+                    args
+                  )
+                  documents += Array.isArray(rows)
+                    ? rows.length
+                    : Number(!!rows)
+                  return rows
+                }
+              },
+            })
+          }
+          const blocked = await hasUncertainChoice(
+            { ...ctx, db: observe(ctx.db) },
+            s.readerId,
+            { articleId: s.articleId, amountCents: 10, highlight }
+          )
+          return { blocked, documents, takes }
+        })
+      expect(await measure()).toEqual({
+        blocked: false,
+        documents: 0,
+        takes: [8, 2],
+      })
+      for (let i = 1; i <= 12; i++) {
+        const prepared = await prepare(t, s, {
+          requestId: 'receipt-' + i,
+          highlight,
+        })
+        await submit(t, s, prepared)
+        if (i === 1 || i === 2 || i === 8 || i === 12) {
+          const read = await measure()
+          expect(read.takes).toEqual([8, 2])
+          expect(read.blocked).toBe(false)
+          expect(read.documents).toBe(4 * Math.min(8, i))
+        }
+      }
+    }
+  )
 
   it('identifies the exact open request when a second tab presses before the read arrives', async () => {
     const t = convexTest(schema, modules)
