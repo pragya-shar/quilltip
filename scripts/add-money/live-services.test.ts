@@ -304,6 +304,25 @@ describe('confirming the wallet is the reader’s (the link)', () => {
     vi.unstubAllGlobals()
   })
 
+  it('asks the wallet nothing when the reader went back while Quilltip was asked for the request', async () => {
+    const stop = new AbortController()
+    const { services, asked, deps, calls } = linking(() => {})
+    // The reader goes back during the first call to Quilltip.
+    const push = calls.push.bind(calls)
+    calls.push = (...added) => {
+      stop.abort()
+      return push(...added)
+    }
+    expect(await code(services.link(stop.signal))).toBe('cancelled')
+    expect(asked()).toEqual(['walletLink:createWalletChallenge'])
+    expect(
+      (deps.wallet as unknown as { signMessage: ReturnType<typeof vi.fn> })
+        .signMessage
+    ).not.toHaveBeenCalled()
+    expect(deps.wallet.signTransaction).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
   it('asks the wallet nothing when the reader had gone back before it was asked', async () => {
     const stop = new AbortController()
     stop.abort()

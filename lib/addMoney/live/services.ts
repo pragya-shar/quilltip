@@ -819,14 +819,25 @@ export function createLiveServices(
       await wallet.disconnect().catch(() => {})
     },
     async link(stop) {
-      // The reader went back while the wallet was asked: no second request
-      // to the wallet, and no proof to Quilltip.
+      // The reader went back: from then on nothing is asked of Quilltip
+      // and nothing of the wallet (a request the wallet already holds stays
+      // the wallet's to show), and no proof goes to Quilltip.
       const left = () => {
         if (stop?.aborted) throw new StepError({ kind: 'cancelled' })
       }
       try {
         const result = await proveWalletOwnership({
-          wallet,
+          wallet: {
+            getConnection: () => wallet.getConnection(),
+            signMessage: async (message) => {
+              left()
+              return wallet.signMessage(message)
+            },
+            signTransaction: async (xdr) => {
+              left()
+              return wallet.signTransaction(xdr)
+            },
+          },
           origin: window.location.origin,
           createChallenge: (args) => {
             left()
