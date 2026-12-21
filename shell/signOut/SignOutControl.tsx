@@ -68,7 +68,7 @@ export function SignOutControl({
   const [unloaded, setUnloaded] = useState(false)
 
   useEffect(() => {
-    if (focusOnMount.current) button.current?.focus()
+    if (focusOnMount.current) button.current?.focus({ preventScroll: true })
     return warmSignOutFlowWhenIdle()
   }, [])
 
