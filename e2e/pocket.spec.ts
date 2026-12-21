@@ -2634,10 +2634,10 @@ test.describe('receipts and money sheets', () => {
     )
     await check(true)
     await move('sent')
-    // The row's name stays; its status says the change.
+    // The row's status and its name both say the change.
     await expect(rows).toContainText('On its way')
     await expect(rows).toHaveAccessibleName(
-      'Wen Hsu, minus 10 cents, open receipt'
+      'Wen Hsu, On its way, minus 10 cents, open receipt'
     )
     await check(false)
     await move('on-chain')
