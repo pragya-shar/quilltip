@@ -304,6 +304,70 @@ test('AnalyticsConsent does not render prompt or measure vitals on a private rou
   expect(sent).toEqual([])
 })
 
+test('SPA navigation to /contact hides the prompt, unmounts vitals, and sends nothing', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  vi.resetModules()
+  const { AnalyticsConsent } =
+    await import('../../components/analytics/AnalyticsConsent')
+  const { track } = await import('../../lib/analytics/track')
+
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+
+  // Start on a public route before consent: prompt shows.
+  currentPathname = '/articles'
+  window.history.replaceState(null, '', '/articles')
+  await act(async () => root.render(createElement(AnalyticsConsent)))
+  await settle()
+  expect(container.textContent).toContain('Allow')
+
+  // SPA-navigate to /contact#volunteer before consent: prompt disappears, 0 events.
+  currentPathname = '/contact'
+  window.history.pushState(null, '', '/contact#volunteer')
+  await act(async () => root.render(createElement(AnalyticsConsent)))
+  await settle()
+  expect(container.textContent).toBe('')
+  expect(sent).toEqual([])
+
+  // SPA-navigate back to /articles and opt in: sends pageview + web_vital.
+  currentPathname = '/articles'
+  window.history.pushState(null, '', '/articles')
+  await act(async () => root.render(createElement(AnalyticsConsent)))
+  await settle()
+  await act(async () => button('Allow').click())
+  await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
+    timeout: 5000,
+  })
+  await settle()
+  const countAfterArticles = sent.length
+  expect(countAfterArticles).toBeGreaterThanOrEqual(2)
+
+  // SPA-navigate to /contact#volunteer after opt-in: 0 new events, even if track() is called.
+  currentPathname = '/contact'
+  window.history.pushState(null, '', '/contact#volunteer')
+  await act(async () => root.render(createElement(AnalyticsConsent)))
+  await settle()
+  track('$pageview')
+  track('web_vital', {
+    metric: 'LCP',
+    rating: 'good',
+    band: '1500-1999',
+    route: 'other',
+    device: 'mobile',
+  })
+  expect(sent).toHaveLength(countAfterArticles)
+  expect(JSON.stringify(sent)).not.toContain('/contact')
+
+  // SPA-navigate back to /articles: resumes recording public pageview.
+  currentPathname = '/articles'
+  window.history.pushState(null, '', '/articles')
+  await act(async () => root.render(createElement(AnalyticsConsent)))
+  await settle()
+  expect(sent.length).toBeGreaterThan(countAfterArticles)
+  expect(sent.at(-1)?.path).toBe('/articles')
+})
+
 test('track sends nothing when disabled or without consent, even when called', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'false')
   vi.resetModules()

@@ -38,14 +38,19 @@ export function AnalyticsConsent() {
     return () => window.removeEventListener(CONSENT_EVENT, onChange)
   }, [])
 
-  const isPublicPath = safeAnalyticsPath(pathname) !== null
+  const safeRoutePath = safeAnalyticsPath(pathname)
+  const isPublicPath = safeRoutePath !== null
 
   useEffect(() => {
-    if (consent !== 'granted' || !isPublicPath || lastPath.current === pathname)
+    if (!isPublicPath) {
+      lastPath.current = null
       return
-    lastPath.current = pathname
+    }
+    if (consent !== 'granted' || lastPath.current === safeRoutePath) return
+    if (safeAnalyticsPath(window.location.pathname) !== safeRoutePath) return
+    lastPath.current = safeRoutePath
     track('$pageview')
-  }, [consent, isPublicPath, pathname])
+  }, [consent, isPublicPath, safeRoutePath])
 
   if (consent === 'granted') return isPublicPath ? <WebVitalsReporter /> : null
   if (consent !== null || !isPublicPath) return null
