@@ -72,6 +72,7 @@ import {
   tabReceiptEvidence,
   checkTipArticle,
   prepareTabTip,
+  requirePublishedTipArticle,
   requireTabChain,
   submitTabTip,
   tabAccountForReader,
@@ -505,6 +506,9 @@ export const sign = mutation({
     ) {
       holdError('HOLD_NOT_FIRST', 'This is not a first tip.')
     }
+    // Recheck publication only for a new signature. A retry of a stored
+    // signature returns the original outcome above.
+    await requirePublishedTipArticle(ctx, row.articleId)
     if (
       !verifyEd25519(
         row.devicePublicKey,
