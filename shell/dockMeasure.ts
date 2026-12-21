@@ -427,8 +427,6 @@ export function measureDock(
       'class',
       'data-rests',
       'data-open',
-      'data-wallet-tip-action',
-      'data-said',
     ],
   })
   const unsubscribe = firstTipState.subscribe(holdEnded)
