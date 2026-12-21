@@ -15,6 +15,7 @@ import {
   readerKeysLock,
   type LiveDeps,
 } from '@/lib/addMoney/live/services'
+import { WalletError } from '@/lib/stellar/v2/wallet-errors'
 import { StepError, type PreparedRequest } from '@/lib/addMoney/services'
 import { createSessionKeyStore } from '@/lib/stellar/v2/tab'
 import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
@@ -319,6 +320,31 @@ describe('confirming the wallet is the reader’s (the link)', () => {
       (deps.wallet as unknown as { signMessage: ReturnType<typeof vi.fn> })
         .signMessage
     ).not.toHaveBeenCalled()
+    expect(deps.wallet.signTransaction).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('asks the wallet for no transaction signature when the reader went back while a second request was fetched', async () => {
+    const stop = new AbortController()
+    // A wallet that signs no messages: the proof falls back to a signed
+    // transaction, which needs a second request from Quilltip.
+    const { services, asked, deps, calls } = linking(() => {})
+    Object.assign(deps.wallet, {
+      signMessage: vi.fn(async () => {
+        throw new WalletError('unsupported', 'No message signing')
+      }),
+    })
+    // The reader goes back during that second call to Quilltip.
+    const push = calls.push.bind(calls)
+    calls.push = (...added) => {
+      if (calls.length === 1) stop.abort()
+      return push(...added)
+    }
+    expect(await code(services.link(stop.signal))).toBe('cancelled')
+    expect(asked()).toEqual([
+      'walletLink:createWalletChallenge',
+      'walletLink:createWalletChallenge',
+    ])
     expect(deps.wallet.signTransaction).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
   })
