@@ -311,11 +311,10 @@ test('reset requests are limited per email, for every email', async () => {
   await signUp(t)
   for (const email of [EMAIL, 'nobody@example.test']) {
     for (let i = 0; i < 3; i++) await signIn(t, { email, flow: 'reset' })
-    const error = await errorOf(signIn(t, { email, flow: 'reset' }))
-    expect(error).toBeInstanceOf(ConvexError)
-    expect((error as ConvexError<string>).data).toBe(
-      'PASSWORD_RESET_RATE_LIMITED'
-    )
+    expect(
+      await signIn(t, { email: email.toUpperCase(), flow: 'reset' })
+    ).toEqual(await signIn(t, { email: 'other@example.test', flow: 'reset' }))
+    expect(await count(t, 'password-reset:' + email)).toBe(3)
   }
   expect(sent).toHaveLength(3)
 })
@@ -504,16 +503,102 @@ test('a code only works for the account it was sent to', async () => {
   ).toBeTruthy()
 })
 
-test('reset requests are limited overall', async () => {
+async function count(t: T, key: string) {
+  return t.run(
+    async (ctx) =>
+      (
+        await ctx.db
+          .query('rateLimits')
+          .withIndex('by_key', (q) => q.eq('key', key))
+          .unique()
+      )?.count ?? 0
+  )
+}
+
+async function seedCount(t: T, key: string, count: number) {
+  await t.run((ctx) =>
+    ctx.db.insert('rateLimits', { key, count, windowStart: Date.now() })
+  )
+}
+
+const delivery = 'password-reset:global'
+const intake = 'password-reset:intake'
+const request = (t: T, email = EMAIL) => signIn(t, { email, flow: 'reset' })
+
+test('50 unknown addresses spend no delivery capacity', async () => {
   const t = newTest()
-  for (let i = 0; i < 50; i++) {
-    await signIn(t, { email: `reader${i}@example.test`, flow: 'reset' })
-  }
-  expect(
-    await errorData(
-      signIn(t, { email: 'reader50@example.test', flow: 'reset' })
+  await signUp(t)
+  for (let i = 0; i < 50; i++) await request(t, `reader${i}@example.test`)
+  expect(await count(t, delivery)).toBe(0)
+  expect(await request(t)).toEqual(await request(t, 'none@example.test'))
+  expect(await count(t, delivery)).toBe(1)
+  expect(sent.map((m) => m.to)).toEqual([[EMAIL]])
+})
+
+test('intake stops at 300 before any further address writes, silently', async () => {
+  const t = newTest()
+  await signUp(t)
+  await seedCount(t, intake, 299)
+  const answer = await request(t, 'none@example.test')
+  expect(await request(t)).toEqual(answer)
+  expect(await request(t, 'new@example.test')).toEqual(answer)
+  expect(await count(t, intake)).toBe(300)
+  expect(await count(t, 'password-reset:' + EMAIL)).toBe(0)
+  expect(await count(t, 'password-reset:new@example.test')).toBe(0)
+  expect(sent).toEqual([])
+})
+
+test('two concurrent requests share the last delivery slot silently', async () => {
+  const t = newTest()
+  await signUp(t)
+  const other = 'second@example.test'
+  await signUp(t, other)
+  await seedCount(t, delivery, 49)
+  const answer = await request(t, 'none@example.test')
+  const results = await Promise.all(
+    [EMAIL, other].map((email) =>
+      t.action(api.auth.signIn, {
+        provider: 'password',
+        params: { email, flow: 'reset' },
+      })
     )
-  ).toBe('PASSWORD_RESET_RATE_LIMITED')
+  )
+  await flush(t)
+  expect(results).toEqual([answer, answer])
+  expect(await count(t, delivery)).toBe(50)
+  expect(sent).toHaveLength(1)
+  expect(
+    await t.run((ctx) => ctx.db.query('authVerificationCodes').collect())
+  ).toHaveLength(1)
+})
+
+test('exhaustion leaves an already issued code unchanged and usable', async () => {
+  const t = newTest()
+  await signUp(t)
+  await seedCount(t, delivery, 49)
+  const answer = await request(t)
+  const code = lastCode()!
+  const ids = () =>
+    t.run(async (ctx) =>
+      (await ctx.db.query('authVerificationCodes').collect()).map(
+        (row) => row._id
+      )
+    )
+  const before = await ids()
+  expect(before).toHaveLength(1)
+  expect(await request(t)).toEqual(answer)
+  expect(await ids()).toEqual(before)
+  expect(sent).toHaveLength(1)
+  expect(
+    (
+      await signIn(t, {
+        email: EMAIL,
+        code,
+        newPassword: NEW_PASSWORD,
+        flow: 'reset-verification',
+      })
+    ).tokens
+  ).toBeTruthy()
 })
 
 test('codes and addresses never reach the logs', async () => {

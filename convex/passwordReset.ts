@@ -1,40 +1,53 @@
 import { v } from 'convex/values'
+import { findPasswordAccount } from './auth'
 import { internal } from './_generated/api'
 import { internalAction, internalMutation } from './_generated/server'
 import { emailKey, normalizeEmail } from './lib/email'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { deliverResetEmail } from './lib/passwordResetEmail'
 
-// Limits on reset requests. They apply whether or not an account exists, so
-// they reveal nothing about which emails have accounts. Wrong codes are
-// limited separately by Convex Auth (failed sign-in attempts per hour).
+// Bound all address writes before lookup. The delivery reservation uses the
+// original global key so a rollout cannot grant a second mail allowance.
+export const RESET_INTAKE_LIMIT = 300
 export const RESET_PER_EMAIL_LIMIT = 3
 export const RESET_PER_EMAIL_WINDOW_MS = 60 * 60 * 1000
-export const RESET_GLOBAL_LIMIT = 50
-export const RESET_GLOBAL_WINDOW_MS = 10 * 60 * 1000
+export const RESET_DELIVERY_LIMIT = 50
+const WINDOW_MS = 10 * 60 * 1000
 
 export const consumeRequest = internalMutation({
   args: { email: v.string() },
-  returns: v.boolean(),
-  handler: async (ctx, args) => {
-    // An address is counted under its lookup key, as sign-up's refusals
-    // are; anything that is not an address (by `normalizeEmail`'s shape and
-    // length check, at most 254 characters) shares the one 'invalid' count.
-    const email = normalizeEmail(args.email) ? emailKey(args.email) : 'invalid'
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, args): Promise<string | null> => {
+    const intake = await consumeFixedWindow(
+      ctx,
+      'password-reset:intake',
+      RESET_INTAKE_LIMIT,
+      WINDOW_MS
+    )
+    if (!intake.ok) return null
+
+    // Older stored addresses can exceed today's sign-up length limit.
+    // Keep their shared fallback counter without changing lookup eligibility.
+    const key = normalizeEmail(args.email) ? emailKey(args.email) : 'invalid'
     const perEmail = await consumeFixedWindow(
       ctx,
-      `password-reset:${email}`,
+      `password-reset:${key}`,
       RESET_PER_EMAIL_LIMIT,
       RESET_PER_EMAIL_WINDOW_MS
     )
-    if (!perEmail.ok) return false
-    const global = await consumeFixedWindow(
+    if (!perEmail.ok) return null
+
+    // Resolve and reserve together. Stop before invoking the provider:
+    // issuing a replacement code would retire the previous one.
+    const { account } = await findPasswordAccount(ctx, args.email)
+    if (!account || !(await ctx.db.get(account.userId))) return null
+    const delivery = await consumeFixedWindow(
       ctx,
       'password-reset:global',
-      RESET_GLOBAL_LIMIT,
-      RESET_GLOBAL_WINDOW_MS
+      RESET_DELIVERY_LIMIT,
+      WINDOW_MS
     )
-    return global.ok
+    return delivery.ok ? account.providerAccountId : null
   },
 })
 
