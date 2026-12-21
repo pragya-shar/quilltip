@@ -15,7 +15,7 @@ it.each(['challenge', 'verification'])(
   async (at) => {
     const reason = 'PRACTICE_ACCOUNT_OPENING'
     const detail =
-      'You can’t link a wallet while Quilltip is still opening the account for your practice gift.'
+      'Quilltip is still opening your account, so your wallet wasn’t linked. Wait until you see your practice gift in Pocket.'
     const wallet = {
       getConnection: () => ({ address: 'wallet' }),
       signMessage: vi.fn(async () => ({ signedMessage: 'signed' })),

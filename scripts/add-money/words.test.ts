@@ -377,13 +377,13 @@ describe('a refusal that cannot be tried again', () => {
         { kind: 'refused', message: 'Wait.', retry: false },
         { balance: null, verb: 'add' }
       )
-    ).toEqual({ body: 'Wait. Nothing was sent.', action: 'none' })
+    ).toEqual({ body: 'Wait. No money was sent.', action: 'none' })
     expect(
       failureView(
         { kind: 'refused', message: 'Busy.' },
         { balance: null, verb: 'add' }
       )
-    ).toEqual({ body: 'Busy. Nothing was sent.', action: 'try-again' })
+    ).toEqual({ body: 'Busy. No money was sent.', action: 'try-again' })
   })
 })
 
