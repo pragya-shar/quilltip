@@ -10,6 +10,7 @@ import {
   writeConsent,
   type AnalyticsConsent as Consent,
 } from '@/lib/analytics/consent'
+import { safeAnalyticsPath } from '@/lib/analytics/paths'
 import { activateAnalytics, track } from '@/lib/analytics/track'
 import './analytics.css'
 
@@ -37,14 +38,17 @@ export function AnalyticsConsent() {
     return () => window.removeEventListener(CONSENT_EVENT, onChange)
   }, [])
 
+  const isPublicPath = safeAnalyticsPath(pathname) !== null
+
   useEffect(() => {
-    if (consent !== 'granted' || lastPath.current === pathname) return
+    if (consent !== 'granted' || !isPublicPath || lastPath.current === pathname)
+      return
     lastPath.current = pathname
     track('$pageview')
-  }, [consent, pathname])
+  }, [consent, isPublicPath, pathname])
 
-  if (consent === 'granted') return <WebVitalsReporter />
-  if (consent !== null) return null
+  if (consent === 'granted') return isPublicPath ? <WebVitalsReporter /> : null
+  if (consent !== null || !isPublicPath) return null
 
   return (
     <section

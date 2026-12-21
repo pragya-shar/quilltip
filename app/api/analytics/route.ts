@@ -4,6 +4,7 @@ import {
   cleanEventProperties,
   isAnalyticsEvent,
 } from '@/lib/analytics/config'
+import { resolveAnalyticsEventPath } from '@/lib/analytics/paths'
 
 // Same-origin relay to PostHog. The provider sees this server, not the
 // visitor, so no visitor IP address is shared. Disabled (204) unless both the
@@ -71,12 +72,6 @@ async function readLimited(
   return new TextDecoder().decode(bytes)
 }
 
-function cleanPath(value: unknown): string {
-  if (typeof value !== 'string' || !value.startsWith('/')) return '/'
-  if (value.startsWith('//')) return '/'
-  return value.split(/[?#]/)[0]!.slice(0, 200)
-}
-
 export async function POST(request: Request) {
   const config = analyticsServerConfig()
   if (config.status === 'disabled') return empty(204)
@@ -112,7 +107,19 @@ export async function POST(request: Request) {
   ) {
     return empty(400)
   }
-  const path = cleanPath(payload.path)
+  const resolvedPath = resolveAnalyticsEventPath(payload.event, payload.path)
+  if (!resolvedPath.ok) return empty(400)
+
+  const properties: Record<string, string | boolean | null> = {
+    ...cleanEventProperties(payload.event, payload.properties),
+    // Anonymous events: no person profiles, no IP stored.
+    $process_person_profile: false,
+    $ip: null,
+  }
+  if (resolvedPath.path !== null) {
+    properties.$current_url = resolvedPath.path
+    properties.$pathname = resolvedPath.path
+  }
 
   try {
     const upstream = await fetch(`${config.host}/i/v0/e/`, {
@@ -122,14 +129,7 @@ export async function POST(request: Request) {
         api_key: config.key,
         event: payload.event,
         distinct_id: payload.distinctId,
-        properties: {
-          ...cleanEventProperties(payload.event, payload.properties),
-          $current_url: path,
-          $pathname: path,
-          // Anonymous events: no person profiles, no IP stored.
-          $process_person_profile: false,
-          $ip: null,
-        },
+        properties,
       }),
       signal: AbortSignal.timeout(3_000),
     })
