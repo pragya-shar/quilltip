@@ -84,13 +84,39 @@ import {
   NOT_UNLOCKED,
   withdrawRefusalWords,
 } from '@/lib/pocket/balanceWithdraw'
-import { startRefusal, startRefusalWords } from '@/lib/pocket/startWithdrawal'
+import {
+  ALREADY_STARTED,
+  startRefusal,
+  startRefusalWords,
+} from '@/lib/pocket/startWithdrawal'
+import { contractErrorCode } from '@/lib/stellar/v2/errors'
 import { noKeyHere } from '../words'
 
 /** Ledgers close about every 5 seconds. */
 const LEDGER_MS = 5_000
 
 type SiteConfig = V2ClientConfig & { tabContractId: string }
+
+/**
+ * `TabError::WithdrawPending`: the Tab contract's refusal of a start while a
+ * withdrawal's wait is under way.
+ */
+export const WITHDRAW_PENDING = 40
+
+/**
+ * A simulation the network would refuse, with the contract's error code when
+ * the simulation named one.
+ */
+export class SimulationRefused extends StepError {
+  readonly contractCode: number | null
+  constructor(errorText: string) {
+    super({
+      kind: 'refused',
+      message: 'Stellar testnet would refuse this request.',
+    })
+    this.contractCode = contractErrorCode(errorText)
+  }
+}
 
 /** A built call, ready for `tabContractCall`'s envelope. */
 type ContractCall = ReturnType<typeof tabContractCall>
@@ -183,10 +209,7 @@ export function liveDeps(): LiveDeps {
       const built = await buildCall(rpcs, call)
       const simulation = await rpcs.simulateTransaction(built)
       if (rpc.Api.isSimulationError(simulation))
-        throw new StepError({
-          kind: 'refused',
-          message: 'Stellar testnet would refuse this request.',
-        })
+        throw new SimulationRefused(simulation.error)
       const prepared = rpc.assembleTransaction(built, simulation).build()
       return {
         xdr: prepared.toXDR(),
@@ -884,6 +907,21 @@ export function createLiveServices(
           payload: { kind: 'tx', xdr: built.xdr, hash: built.hash },
         }
       } catch (error) {
+        // A start the contract refuses because a withdrawal already started
+        // (from another tab or device, and the server's balance does not
+        // show it yet): said as that, and no second try can change it.
+        // `withdraw_start` calls no other contract, so the code is the
+        // Tab's own.
+        if (
+          op.kind === 'withdraw-start' &&
+          error instanceof SimulationRefused &&
+          error.contractCode === WITHDRAW_PENDING
+        )
+          throw new StepError({
+            kind: 'refused',
+            message: ALREADY_STARTED,
+            retry: false,
+          })
         throw asStep(
           error,
           address,

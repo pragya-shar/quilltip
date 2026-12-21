@@ -2136,6 +2136,34 @@ test.describe('starting the withdrawal of an open balance', () => {
     expect(await note(page)).toBeNull()
   })
 
+  test('started elsewhere and not in the balance yet: the sheet says a withdrawal already started, signs nothing and offers no second try', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    // The balance still reads open; the contract refuses as the start is
+    // built, before the review.
+    await page.evaluate(() => {
+      window.__chain.startedUnseen = true
+    })
+    await press(root(page).getByRole('button', { name: LABEL }))
+    const sheet = sheetOf(page)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('alert')
+    ).toHaveText(
+      'A withdrawal of your balance has already started. Your balance can be withdrawn once it unlocks. Nothing was sent.'
+    )
+    await expect(startButton(sheet)).toHaveCount(0)
+    await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(
+      0
+    )
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+    expect(await note(page)).toBeNull()
+    await settledPress(
+      sheet.locator('.qt-add__content').getByRole('button', { name: 'Close' })
+    )
+    await expect(sheetOf(page)).toHaveCount(0)
+  })
+
   test('started from another device meanwhile: the review ends, and the balance follows', async ({
     page,
   }) => {

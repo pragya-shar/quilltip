@@ -9,12 +9,15 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/stellar/v2/wallet-kit', () => ({ wallet: {} }))
 
 import {
+  SimulationRefused,
+  WITHDRAW_PENDING,
   asStep,
   createLiveServices,
   readDevice,
   readerKeysLock,
   type LiveDeps,
 } from '@/lib/addMoney/live/services'
+import { TabError } from '@/lib/stellar/v2/bindings/tab'
 import { StepError, type PreparedRequest } from '@/lib/addMoney/services'
 import { createSessionKeyStore } from '@/lib/stellar/v2/tab'
 import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
@@ -110,6 +113,8 @@ function harness(
     ledgerBehind?: number
     /** The envelope's hash, which differs per request. */
     hash?: string
+    /** The simulation refuses the call, with this error text. */
+    simulation?: string
   } = {}
 ) {
   const storage = o.storage === null ? null : (o.storage ?? memoryStorage())
@@ -159,11 +164,14 @@ function harness(
       sequence: 1_000,
       closedAt: deps.now() - (o.ledgerBehind ?? 0),
     }),
-    assemble: async () => ({
-      xdr: 'UNSIGNED',
-      hash: envelopeHash,
-      fee: o.fee ?? '953987',
-    }),
+    assemble: async () => {
+      if (o.simulation !== undefined) throw new SimulationRefused(o.simulation)
+      return {
+        xdr: 'UNSIGNED',
+        hash: envelopeHash,
+        fee: o.fee ?? '953987',
+      }
+    },
     parse: (signedXdr) => ({
       hash: signedXdr === 'SIGNED' ? (o.signedHash ?? envelopeHash) : 'x',
       source: o.source ?? READER,
@@ -431,6 +439,47 @@ describe('the start of the reader’s balance withdrawal (Tab.withdraw_start)', 
         message: words,
       })
     }
+  })
+
+  it('says a start the contract refuses for a withdrawal already under way, and offers no second try', async () => {
+    // The code this reads is the binding's name for it.
+    expect(TabError[WITHDRAW_PENDING].message).toBe('WithdrawPending')
+    // The server's balance still reads open (the start came from another
+    // tab or device and is not indexed yet); the simulation refuses.
+    const h = harness({
+      simulation: `HostError: Error(Contract, #${WITHDRAW_PENDING})\n\nEvent log (newest first):`,
+    })
+    const error = await h.services.prepare(start, READER).catch((e) => e)
+    expect((error as StepError).failure).toEqual({
+      kind: 'refused',
+      message: ALREADY_STARTED,
+      retry: false,
+    })
+    expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+    expect(h.sent).toEqual([])
+  })
+
+  it('keeps the network’s own refusal for any other simulation error of a start, and for the same code on another call', async () => {
+    const refused = {
+      kind: 'refused',
+      message: 'Stellar testnet would refuse this request.',
+    }
+    for (const simulation of [
+      'HostError: Error(Contract, #41)',
+      'HostError: Error(Budget, ExceededLimit)',
+      '',
+    ]) {
+      const h = harness({ simulation })
+      const error = await h.services.prepare(start, READER).catch((e) => e)
+      expect((error as StepError).failure).toEqual(refused)
+    }
+    const h = harness({
+      simulation: `HostError: Error(Contract, #${WITHDRAW_PENDING})`,
+    })
+    const error = await h.services
+      .prepare({ ...addWithKey, withQuickTips: false }, READER)
+      .catch((e) => e)
+    expect((error as StepError).failure).toEqual(refused)
   })
 
   it('refuses another account before the wallet signs, and sends the request shown once', async () => {

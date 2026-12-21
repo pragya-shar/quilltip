@@ -50,7 +50,8 @@
  * `paidUnread` makes what it paid unreadable. A start of a withdrawal
  * (`withdraw_start`) applies as the index would: the balance is being
  * withdrawn, unlocking 3 days of ledgers ahead; `startedElsewhere()` is
- * one started from another device.
+ * one started from another device, and `startedUnseen` is one the balance
+ * does not show yet (the contract refuses the next start as it is built).
  */
 import type { DeviceKind } from '../../../lib/addMoney/plan'
 import {
@@ -71,7 +72,10 @@ import {
   NO_WITHDRAWAL,
   WITHDRAW_PAUSED,
 } from '../../../lib/pocket/balanceWithdraw'
-import { startRefusal } from '../../../lib/pocket/startWithdrawal'
+import {
+  ALREADY_STARTED,
+  startRefusal,
+} from '../../../lib/pocket/startWithdrawal'
 
 const XLM = BigInt(10_000_000)
 const DAY = 17_280
@@ -146,6 +150,9 @@ declare global {
       spendAtSend: boolean
       paidUnread: boolean
       startedElsewhere: () => void
+      /** A withdrawal started elsewhere that the balance does not show
+       * yet: the contract refuses a start as it is built. */
+      startedUnseen: boolean
     }
   }
 }
@@ -386,6 +393,7 @@ window.__chain = {
   spendAtSend: false,
   paidUnread: false,
   startedElsewhere: applyStart,
+  startedUnseen: false,
   move(stroops, reader = 'same') {
     const by = BigInt(stroops)
     set({
@@ -521,6 +529,13 @@ export const emulatedServices: AddMoneyServices = {
       // As the live services refuse it, from the server's balance.
       const refused = startRefused()
       if (refused) throw new StepError({ kind: 'refused', message: refused })
+      // As the live services say the contract's own refusal of a start.
+      if (window.__chain.startedUnseen)
+        throw new StepError({
+          kind: 'refused',
+          message: ALREADY_STARTED,
+          retry: false,
+        })
       return {
         requestId: `request-start-${nextKey++}`,
         call: 'withdraw_start',
