@@ -171,14 +171,11 @@ export function CollectPanel() {
           <TestnetLabel />
           {earnings.shortfallPairs > 0 ? (
             <p className="tab-subtle">
-              {COLLECT.shortfall(
-                earnings.shortfallPairs,
-                formatXlm(earnings.shortfallNet)
-              )}
+              {COLLECT.shortfall(formatXlm(earnings.shortfallNet))}
             </p>
           ) : null}
           {earnings.unpaidPairs > 0 ? (
-            <p className="tab-subtle">{COLLECT.unpaid(earnings.unpaidPairs)}</p>
+            <p className="tab-subtle">{COLLECT.unpaid}</p>
           ) : null}
         </>
       )}

@@ -1,6 +1,7 @@
 import { Email } from '@convex-dev/auth/providers/Email'
 import { internal } from '../_generated/api'
 import type { ActionCtx } from '../_generated/server'
+import { postResendEmail } from './resendEmail'
 
 // Password reset codes are emailed through Resend's HTTP API, so no SDK is
 // needed. Configure on the Convex deployment:
@@ -50,18 +51,10 @@ export function resetEmailText(code: string): string {
 export async function deliverResetEmail(to: string, code: string) {
   const key = process.env.AUTH_RESEND_KEY
   if (!key) throw new Error(RESET_UNAVAILABLE)
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${key}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from: process.env.AUTH_EMAIL_FROM ?? 'Quilltip <onboarding@resend.dev>',
-      to: [to],
-      subject: 'Your Quilltip password reset code',
-      text: resetEmailText(code),
-    }),
+  const response = await postResendEmail(key, {
+    to,
+    subject: 'Your Quilltip password reset code',
+    text: resetEmailText(code),
   })
   if (!response.ok) {
     throw new Error(`Reset email failed with status ${response.status}`)

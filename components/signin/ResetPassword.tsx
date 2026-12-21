@@ -10,10 +10,7 @@ import { focusDestination } from '@/system/inputModality'
 import { useEarlySubmit } from '@/components/auth/useEarlySubmit'
 import { keepHandedIntent } from '@/lib/auth/intentStore'
 import { usePasswordReset } from '@/hooks/auth/usePasswordReset'
-import {
-  RESET_CODE_TTL_MINUTES,
-  recallResetEmail,
-} from '@/lib/auth/passwordReset'
+import { recallResetEmail } from '@/lib/auth/passwordReset'
 import {
   PASSWORD_RULES_ATTRIBUTE,
   passwordRuleMessage,
@@ -35,7 +32,6 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
   const [step, setStep] = useState<Step>('request')
   const [errors, setErrors] = useState<Errors>({})
   const [formError, setFormError] = useState<string | null>(null)
-  const [sentTo, setSentTo] = useState('')
   const { requestCode, setNewPassword, pending } = usePasswordReset()
   const email = useRef<HTMLInputElement>(null)
   const code = useRef<HTMLInputElement>(null)
@@ -91,7 +87,6 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
     const result = await requestCode(value)
     if (result === null) return
     if (result === 'sent') {
-      setSentTo(value.trim())
       setPrefill((p) => ({ ...p, email: value.trim() }))
       setStep('sent')
     } else setFormError(result.message)
@@ -150,8 +145,8 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
           Check your email
         </p>
         <p className="qt-signin__switch">
-          If {sentTo} has an account, we sent it a code. It works once and
-          expires in {RESET_CODE_TTL_MINUTES} minutes.
+          If this email has an account and we can send a code, check your inbox.
+          Delivery may take a few minutes.
         </p>
         <Button
           variant="primary"
