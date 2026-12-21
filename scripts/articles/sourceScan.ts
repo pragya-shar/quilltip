@@ -235,6 +235,100 @@ export const publishedWrites: Finder = (code) => {
 }
 
 /**
+ * Every place that sets the key `key` in comment-blanked code:
+ * - an object entry `key: value` or `'key': value`, unless the value is the
+ *   literal `false`, a validator (`v.`) or a type (`boolean`, `number`,
+ *   `string`);
+ * - a shorthand entry, `{ key }` or `, key,`;
+ * - an assignment, `x.key = ...` or `x['key'] = ...`;
+ * - a spread `...name` of an object, named in the same file, that one of the
+ *   above sets.
+ */
+export function keyWrites(key: string): Finder {
+  const k = escape(key)
+  const entry = new RegExp(
+    `(?<![\\w$.])(['"]?)${k}\\1\\s*:\\s*([^,;\\n}]+?)\\s*(?=[,;\\n}])`,
+    'g'
+  )
+  const shorthand = new RegExp(`(?<=[{,]\\s*)${k}(?=\\s*[,}])`, 'g')
+  const assignment = new RegExp(
+    `(?:(\\w+)\\s*)?(?:\\.\\s*${k}|\\[\\s*['"]${k}['"]\\s*\\])\\s*=(?![=>])`,
+    'g'
+  )
+  return (code) => {
+    const found: { index: number; via: string }[] = []
+    const holders = new Set<string>()
+    for (const m of code.matchAll(entry)) {
+      const value = m[2]!.trim()
+      if (value === 'false' || value.startsWith('v.')) continue
+      if (/^(?:boolean|number|string)\b/.test(value)) continue
+      found.push({ index: m.index, via: `${key}: ${value}` })
+      const name = objectName(code, m.index)
+      if (name) holders.add(name)
+    }
+    for (const m of code.matchAll(shorthand)) {
+      found.push({ index: m.index, via: `{ ${key} }` })
+      const name = objectName(code, m.index)
+      if (name) holders.add(name)
+    }
+    for (const m of code.matchAll(assignment)) {
+      found.push({ index: m.index, via: m[0].replace(/\s+/g, ' ') })
+      if (m[1]) holders.add(m[1])
+    }
+    for (const name of holders) {
+      for (const m of code.matchAll(
+        new RegExp(`\\.\\.\\.\\s*${escape(name)}\\b`, 'g')
+      )) {
+        found.push({ index: m.index, via: `...${name}` })
+      }
+    }
+    return found
+  }
+}
+
+/** The variable an object literal around `index` is assigned to, if any. */
+function objectName(code: string, index: number): string | null {
+  let depth = 0
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const c = code[i]
+    if (c === '}' || c === ')' || c === ']') depth += 1
+    else if (c === '(' || c === '[') {
+      if (depth === 0) return null
+      depth -= 1
+    } else if (c === '{') {
+      if (depth > 0) {
+        depth -= 1
+        continue
+      }
+      const before = code.slice(Math.max(0, i - 200), i)
+      const named =
+        /(?:const|let|var)\s+(\w+)\s*(?::[^=]*)?=\s*$/.exec(before) ??
+        /\b(\w+)\s*=\s*$/.exec(before)
+      return named ? named[1]! : null
+    }
+  }
+  return null
+}
+
+/** Each place `find` finds, with the declaration that holds it; not followed. */
+export function places(sources: Sources, find: Finder): Reach[] {
+  const found: Reach[] = []
+  for (const [file, source] of Object.entries(sources)) {
+    const code = withoutComments(source)
+    const decls = declarations(code)
+    for (const { index, via } of find(code)) {
+      const holder = holderAt(code, decls, index)
+      found.push({ file, holder: holder.name, kind: holder.kind, via })
+    }
+  }
+  return found.sort((a, b) =>
+    `${a.file} ${a.holder} ${a.via}`.localeCompare(
+      `${b.file} ${b.holder} ${b.via}`
+    )
+  )
+}
+
+/**
  * Every place in `sources` that `seed` finds, and every place that names a
  * non-public holder of one, followed until only public holders remain.
  */
@@ -282,7 +376,10 @@ export function reach(sources: Sources, seed: RegExp | Finder): Reach[] {
       targets.push({ file, pattern: new RegExp(`\\b${name}\\b`, 'g') })
       if (holder.exported) {
         const base = escape(modulePath.split('/').at(-1)!)
-        const imports = new RegExp(`from\\s+['"][./\\w-]*\\b${base}['"]`)
+        // A static or dynamic import, with or without an extension.
+        const imports = new RegExp(
+          `(?:from\\s+|import\\s*\\(\\s*)['"][./\\w-]*\\b${base}(?:\\.[cm]?[jt]sx?)?['"]`
+        )
         for (const other of Object.keys(code)) {
           if (other !== file && imports.test(code[other]!))
             targets.push({

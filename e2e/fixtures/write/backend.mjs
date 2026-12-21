@@ -555,8 +555,8 @@ const mutations = {
   'articles:deleteArticle': (s, user, { id }) => {
     needUser(s, user)
     const a = s.articles.get(articleArg(id))
-    if (!a) throw new AccountError('Article not found')
-    if (a.authorId !== user) throw new AccountError('Not authorized')
+    // As the server answers: a missing article and another author's alike.
+    if (!a || a.authorId !== user) throw new AccountError('Article not found')
     if (a.published)
       throw new AccountError(
         'Published articles cannot be deleted from Quilltip'

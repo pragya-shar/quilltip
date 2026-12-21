@@ -11,20 +11,32 @@
  *   `lib/arweave/client`. Each is listed with the declaration that holds it.
  * - Every place that names a holder that is not public: an internal function
  *   by `internal.module.name` or `'module:name'`, and a helper by its name in
- *   its own file or in a file that imports from its module; followed until
- *   only public holders remain. The only public holder is `write.publish`.
+ *   its own file or in a file that imports from its module (a static or
+ *   dynamic import, with or without a file extension); followed until only
+ *   public holders remain. The only public holder is `write.publish`.
  * - Only `convex/arweave.ts` imports the upload client.
+ * - Every place in `convex/` that names `permanentCopy`, with its function:
+ *   only the argument and the gate of `write.publish`. So no other function
+ *   sends the request for a writer (an action that calls `write.publish`
+ *   with `permanentCopy: true` adds a place).
  * - Every `db.insert`, `db.patch` or `db.replace` in `convex/` that sets
  *   `published` to anything but `false`, with its holder, followed the same
  *   way: only `write.publish` publishes an article.
+ * - Every place in `convex/` that sets the key `published` to anything but
+ *   `false`: an object entry (also in an object kept in a variable), a
+ *   shorthand entry, an assignment `x.published =` or `x['published'] =`,
+ *   and a spread of a named object that sets it. Each is listed with its
+ *   function; a new one fails the list.
  * Each spelling it must see is proven below on a changed copy of the sources.
  *
- * What it cannot see: a module or function name built at run time (joined
- * strings, a computed key on `internal`), a helper reached through another
- * name (assigned to a variable and passed on), code outside `convex/`, and a
- * function in `lib/` that `convex/` imports under another name and that
- * uploads. The behaviour cases cover the public publish paths, with storage
- * on: no upload without `permanentCopy: true`.
+ * What it cannot see: a module, function or key name built at run time
+ * (joined strings, a computed key on `internal` or on an object), a helper
+ * reached through another name (assigned to a variable and passed on), a
+ * spread of an object that comes from elsewhere (a function's result or an
+ * argument), code outside `convex/`, and a function in `lib/` that `convex/`
+ * imports under another name and that uploads or publishes. The behaviour
+ * cases cover the public publish paths, with storage on: no upload without
+ * `permanentCopy: true`.
  */
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -34,10 +46,14 @@ import { publishDraft } from './publishDraft'
 import { CREATE_PUBLISHED_REFUSAL } from '../../convex/articles'
 import {
   convexFiles,
+  keyWrites,
+  matches,
+  places,
   publicHolders,
   publishedWrites,
   reach,
   withoutComments,
+  type Reach,
   type Sources,
 } from './sourceScan'
 
@@ -155,6 +171,30 @@ ${body}
 })
 `
 
+/** The scheduler call of `publish` moved into a helper that `articles.ts` imports. */
+function movedIntoHelper(files: Sources, from: string): Sources {
+  const call =
+    /ctx\.scheduler\.runAfter\(0, internal\.arweave\.uploadArticleToArweave, \{\s*articleId: article\._id,\s*\}\)/
+  expect(files['write.ts']).toMatch(call)
+  return {
+    ...files,
+    'write.ts': `${files['write.ts']!.replace(call, 'scheduleCopy(ctx, article._id)')}
+export async function scheduleCopy(ctx: MutationCtx, articleId: Id<'articles'>) {
+  await ctx.scheduler.runAfter(0, internal.arweave.uploadArticleToArweave, { articleId })
+}
+`,
+    'articles.ts': `import { scheduleCopy } from '${from}'
+${files['articles.ts']}
+export const again = mutation({
+  args: { id: v.id('articles') },
+  handler: async (ctx, args) => {
+    await scheduleCopy(ctx, args.id)
+  },
+})
+`,
+  }
+}
+
 const spellings: [string, (files: Sources) => Sources, string[]][] = [
   [
     'a destructured alias',
@@ -187,32 +227,13 @@ const spellings: [string, (files: Sources) => Sources, string[]][] = [
     }),
     ['copyAgain.ts (module)', 'write.ts publish'],
   ],
-  [
-    'a reference moved into a helper below publish',
-    (files) => {
-      const call =
-        /ctx\.scheduler\.runAfter\(0, internal\.arweave\.uploadArticleToArweave, \{\s*articleId: article\._id,\s*\}\)/
-      expect(files['write.ts']).toMatch(call)
-      return {
-        ...files,
-        'write.ts': `${files['write.ts']!.replace(call, 'scheduleCopy(ctx, article._id)')}
-export async function scheduleCopy(ctx: MutationCtx, articleId: Id<'articles'>) {
-  await ctx.scheduler.runAfter(0, internal.arweave.uploadArticleToArweave, { articleId })
-}
-`,
-        'articles.ts': `import { scheduleCopy } from './write'
-${files['articles.ts']}
-export const again = mutation({
-  args: { id: v.id('articles') },
-  handler: async (ctx, args) => {
-    await scheduleCopy(ctx, args.id)
-  },
-})
-`,
-      }
-    },
-    ['articles.ts (module)', 'articles.ts again', 'write.ts publish'],
-  ],
+  ...(['./write', './write.js'] as const).map(
+    (from): [string, (files: Sources) => Sources, string[]] => [
+      `a reference moved into a helper below publish, imported from '${from}'`,
+      (files) => movedIntoHelper(files, from),
+      ['articles.ts (module)', 'articles.ts again', 'write.ts publish'],
+    ]
+  ),
   [
     'a direct import of the upload client',
     (files) => ({
@@ -258,6 +279,185 @@ test('the published-write list sees a create that may publish', () => {
   expect(publicHolders(reach(changed, publishedWrites))).toEqual([
     'articles.ts createArticle',
     'write.ts publish',
+  ])
+})
+
+const at = (
+  file: string,
+  holder: string,
+  kind: string,
+  via: string
+): Reach => ({
+  file,
+  holder,
+  kind,
+  via,
+})
+
+const publishedKeys = (files: Sources) => places(files, keyWrites('published'))
+
+test('every place in convex/ that sets the key published to anything but false is listed', () => {
+  expect(publishedKeys(sources)).toEqual([
+    // Counts and answers that report the state; they write no article.
+    at(
+      'articleImageHosts.ts',
+      'countImageHosts',
+      'internalAction',
+      '{ published }'
+    ),
+    at(
+      'articleImageHosts.ts',
+      'imageHostPage',
+      'internalQuery',
+      '{ published }'
+    ),
+    at(
+      'articles.ts',
+      'getCreatorRecentWork',
+      'query',
+      'published: article.published'
+    ),
+    at(
+      'betaMetrics.ts',
+      'getUsageMetrics',
+      'internalAction',
+      "published: count('articles.published')"
+    ),
+    at(
+      'chain/articles.ts',
+      'getRegistration',
+      'query',
+      'published: article.published'
+    ),
+    // The desk row copies the article's own state.
+    at(
+      'lib/write/deskRow.ts',
+      'deskFieldsOf',
+      'function',
+      'published: article.published === true'
+    ),
+    at(
+      'nftsV2.ts',
+      'loadMintContext',
+      'internalQuery',
+      'published: article.published'
+    ),
+    ...Array.from({ length: 5 }, () =>
+      at('publishing.ts', 'registrationOf', 'function', '{ published }')
+    ),
+    at('write.ts', 'desk', 'query', '{ published }'),
+    at('write.ts', 'desk', 'query', 'published: []'),
+    at('write.ts', 'desk', 'query', 'published: published.map((a) => ({'),
+    // A filter of published rows, read only.
+    at('write.ts', 'deskPublished', 'query', 'published: true'),
+    // The one place that publishes.
+    at('write.ts', 'publish', 'mutation', 'published: true'),
+  ])
+})
+
+/** `articles.ts` with a new public mutation whose handler is `body`. */
+const withMutation = (files: Sources, body: string): Sources => ({
+  ...files,
+  'articles.ts': `${files['articles.ts']}
+export const again = mutation({
+  args: { id: v.id('articles') },
+  handler: async (ctx, args) => {
+${body}
+  },
+})
+`,
+})
+
+test.each([
+  [
+    'an object kept in a variable',
+    `    const forced = { published: true, publishedAt: Date.now() }
+    await ctx.db.patch(args.id, forced)`,
+    ['published: true'],
+  ],
+  [
+    'an assignment',
+    `    const forced: Record<string, unknown> = {}
+    forced.published = true
+    await ctx.db.patch(args.id, forced)`,
+    ['forced.published ='],
+  ],
+  [
+    'an assignment through a cast',
+    `    const updates = { title: 'Words' }
+    ;(updates as Record<string, unknown>).published = true
+    await ctx.db.patch(args.id, { ...updates })`,
+    ['.published ='],
+  ],
+  [
+    'an assignment by a quoted key',
+    `    const forced: Record<string, unknown> = {}
+    forced['published'] = true
+    await ctx.db.patch(args.id, forced)`,
+    ["forced['published'] ="],
+  ],
+  [
+    'a shorthand entry',
+    `    const published = true
+    await ctx.db.patch(args.id, { published })`,
+    ['{ published }'],
+  ],
+  [
+    'a spread of a named object that sets it',
+    `    const state = { published: !!args.id }
+    await ctx.db.patch(args.id, { ...state, updatedAt: Date.now() })`,
+    ['...state', 'published: !!args.id'],
+  ],
+])('the published-key list sees %s', (_, body, vias) => {
+  const before = publishedKeys(sources)
+  const after = publishedKeys(withMutation(sources, body))
+  const added = after.filter(
+    (place) =>
+      !before.some((old) => JSON.stringify(old) === JSON.stringify(place))
+  )
+  expect(added).toEqual(
+    vias.map((via) => at('articles.ts', 'again', 'mutation', via))
+  )
+})
+
+const permanentCopies = (files: Sources) =>
+  places(files, matches(/[\w.]*\bpermanentCopy\b[^,\n]*/))
+
+test('only the argument and the gate of write.publish name permanentCopy', () => {
+  expect(permanentCopies(sources)).toEqual([
+    at('write.ts', 'publish', 'mutation', 'args.permanentCopy === true &&'),
+    at(
+      'write.ts',
+      'publish',
+      'mutation',
+      'permanentCopy: v.optional(v.boolean())'
+    ),
+  ])
+})
+
+test('the permanentCopy list sees a public action that sends the request', () => {
+  const changed = {
+    ...sources,
+    'probeAction.ts': `import { api } from './_generated/api'
+import { action } from './_generated/server'
+import { v } from 'convex/values'
+
+export const again = action({
+  args: { id: v.id('articles'), baseUpdatedAt: v.number() },
+  handler: async (ctx, args) => {
+    await ctx.runMutation(api.write.publish, {
+      id: args.id,
+      baseUpdatedAt: args.baseUpdatedAt,
+      shown: { cover: null, tags: [] },
+      permanentCopy: true,
+    })
+  },
+})
+`,
+  }
+  expect(permanentCopies(changed)).toEqual([
+    at('probeAction.ts', 'again', 'action', 'permanentCopy: true'),
+    ...permanentCopies(sources),
   ])
 })
 
