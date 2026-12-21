@@ -163,6 +163,24 @@ describe("a chosen line's Keep and Share in the island", () => {
     expect(keep).toHaveBeenCalledTimes(1)
   })
 
+  it('a keep resumed after sign-in whose part does not load is said to have failed, once, and is not kept later', async () => {
+    const keep = vi.fn(async () => 'h1')
+    const remove = vi.fn(async () => true)
+    act(() => seen.engine!.onKeep(LINE))
+    expect(seen.bar!.keepPending).toBe(true)
+    await failLoads()
+    expect(seen.bar!.keepPending).toBe(false)
+    expect(vi.mocked(showToast).mock.calls).toEqual([
+      [{ title: 'That did not save. Try again.', tone: 'failure' }],
+    ])
+    // The code comes later, under another line: the old keep is forgotten.
+    act(() => seen.engine!.onPassage({ ...LINE, startOffset: 40 }))
+    await act(async () => seen.bar!.onKeepActions!({ keep, remove }))
+    expect(keep).not.toHaveBeenCalled()
+    expect(seen.bar!.keepPending).toBe(false)
+    expect(vi.mocked(showToast)).toHaveBeenCalledTimes(1)
+  })
+
   it('a Keep pressed before their mutations are here is carried out once they are', async () => {
     const keep = vi.fn(async () => 'h1')
     const remove = vi.fn(async () => true)

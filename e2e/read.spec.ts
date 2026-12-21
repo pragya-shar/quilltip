@@ -3487,6 +3487,38 @@ test('a signed-out Keep is kept after sign-in, once, across a full load', async 
   expect(await mutations()).toHaveLength(1)
 })
 
+test('a signed-out Keep whose Keep and Share do not load after sign-in is said to have failed, once, and is never kept', async ({
+  page,
+}) => {
+  await open(page, '&pay=signed-out')
+  await tapLine(page, 'rarely remembers')
+  await press(page, page.locator('.qt-read__dock').locator('.qt-keep'))
+  await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
+  await signedIn(page)
+  // Back on the article, with the part's file failing every load.
+  await open(page, '&line-acts=fail')
+  const failed = page.getByText('That did not save. Try again.')
+  // Its retries while the line is drawn (500, 2000 and 5000 ms), then said.
+  await expect(failed).toHaveCount(1, { timeout: 15_000 })
+  const mutations = async () =>
+    (await (await page.request.get(`/api/mutations?run=${run}`)).json()) as {
+      name: string
+    }[]
+  expect(await mutations()).toEqual([])
+  // The file can come now: the next line has Keep, unpressed and ready,
+  // and the earlier keep is not made under it.
+  await releaseLineActs(page)
+  await tapLine(page, 'person next to')
+  const keep = actsRow(page).getByRole('button', { name: 'Keep this line' })
+  await expect(keep).toBeVisible()
+  await expect(keep).toHaveAttribute('aria-pressed', 'false')
+  await expect(keep).not.toHaveAttribute('aria-busy', 'true')
+  await page.waitForTimeout(500)
+  expect(await mutations()).toEqual([])
+  // Said once: no second word for the same failure.
+  expect(await failed.count()).toBeLessThanOrEqual(1)
+})
+
 test('an article not registered for tips offers no tip, to anyone', async ({
   page,
 }) => {

@@ -253,6 +253,15 @@ export function ReaderIsland({
     setWaiting(null)
     void waiting.run(actions).finally(() => setKeepPending(false))
   }, [waiting, actions])
+  // Their code did not come after its retries: a waiting press is said to
+  // have failed, once, and forgotten, so it never lands on a later line.
+  const partStatus = LineActsPart.useStatus()
+  useEffect(() => {
+    if (partStatus !== 'failed' || !waiting) return
+    setWaiting(null)
+    setKeepPending(false)
+    showToast({ title: 'That did not save. Try again.', tone: 'failure' })
+  }, [partStatus, waiting])
   const keepLine = useCallback(
     async (mutations: PassageActions, line: ChosenLine) => {
       const id = await mutations.keep(article.id, line)
