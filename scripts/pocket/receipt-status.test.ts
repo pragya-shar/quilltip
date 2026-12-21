@@ -30,15 +30,23 @@ const source = {
   },
 }
 
-/** A writer's $1.00 tip of 10,000,000 base units, `units` of them paid. */
-function entry(units: bigint, reason: 'expired' | 'shortfall' | null) {
+/** A $1.00 tip of 10,000,000 base units, `units` of them paid, on the
+ * writer's side or the reader's. */
+function entry(
+  units: bigint,
+  reason: 'expired' | 'shortfall' | null,
+  role: 'writer' | 'reader' = 'writer'
+) {
   const paidCents = roundCents(100 - unpaidCents(100, GROSS, units))
   const paidNetCents = tabShareCents(100, units, GROSS)
   const value: ActivityEntry = {
     id: 'receipt-1',
     requestId: 'r1',
-    role: 'writer',
-    counterparty: { name: 'A reader', username: null },
+    role,
+    counterparty:
+      role === 'writer'
+        ? { name: 'A reader', username: null }
+        : { name: 'Theo Park', username: 'theo' },
     article: {
       id: 'article-1',
       title: 'Leave It Overnight',
@@ -62,8 +70,12 @@ function entry(units: bigint, reason: 'expired' | 'shortfall' | null) {
   return value
 }
 
-function shown(units: bigint, reason: 'expired' | 'shortfall' | null) {
-  const item = activityItemOf(entry(units, reason), NOW)
+function shown(
+  units: bigint,
+  reason: 'expired' | 'shortfall' | null,
+  role: 'writer' | 'reader' = 'writer'
+) {
+  const item = activityItemOf(entry(units, reason, role), NOW)
   const host = document.createElement('div')
   host.innerHTML = renderToStaticMarkup(
     h(
@@ -130,6 +142,10 @@ describe('a writer’s tip, its row and its receipt', () => {
     const tip = shown(BigInt(0), 'expired')
     expect(tip.fact('Status')).toBe('Did not complete')
     expect(tip.rowStatus).toBe('Did not complete')
+    // Its control says so too, before the figure it shows.
+    expect(tip.rowLabel).toMatch(
+      /^A reader, Did not complete, .*cents, open receipt$/
+    )
     expect(tip.receiptFigure).not.toBeNull()
     // No share is stated for a tip that did not complete; its token
     // amount still says it is the whole tip's.
@@ -145,7 +161,9 @@ describe('a writer’s tip, its row and its receipt', () => {
     const tip = shown(BigInt(5_000_000), 'expired')
     expect(tip.fact('Status')).toBe('Paid in part')
     expect(tip.rowFigure).toMatch(/^\+\$0\.48/)
-    expect(tip.rowLabel).toMatch(/^A reader, plus .*cents, open receipt$/)
+    expect(tip.rowLabel).toMatch(
+      /^A reader, Paid in part, plus .*cents, open receipt$/
+    )
     expect(tip.receiptFigure).toMatch(/^\$0\.48/)
     expect(tip.fact('Arrived so far')).toMatch(/arrived;.*did not complete/)
     expect(tip.fact('Tip as sent')).toBe('$1.00')
@@ -162,5 +180,54 @@ describe('a writer’s tip, its row and its receipt', () => {
     expect(tip.fact('Exact amount')).toMatch(/^0\.975\b/)
     expect(tip.fact('Your share if paid in full')).toBeNull()
     expect(tip.fact('Your share in tokens if paid in full')).toBeNull()
+  })
+})
+
+/** The writer's share and the tip's token amount, labelled as the whole
+ * tip's on a reader's tip that did not arrive in full. */
+function readerSharesIfPaidInFull(tip: ReturnType<typeof shown>) {
+  expect(tip.fact('Writer’s share if paid in full')).toBe(
+    '$0.975, after Quilltip’s $0.025'
+  )
+  expect(tip.fact('Writer’s share')).toBeNull()
+  expect(tip.fact('Tip as sent, in tokens')).toMatch(/^1\b/)
+  expect(tip.fact('Exact amount')).toBeNull()
+}
+
+describe('a reader’s tip, its row and its receipt', () => {
+  it('half paid, expired: the share is the whole tip’s, and says so beside what was paid', () => {
+    const tip = shown(BigInt(5_000_000), 'expired', 'reader')
+    expect(tip.fact('Status')).toBe('Paid in part')
+    expect(tip.fact('Paid so far')).toMatch(/reached the writer;/)
+    expect(tip.rowLabel).toMatch(
+      /^Theo Park, Paid in part, minus .*cents, open receipt$/
+    )
+    readerSharesIfPaidInFull(tip)
+  })
+
+  it('waiting for balance: the share is the whole tip’s', () => {
+    const tip = shown(BigInt(0), 'shortfall', 'reader')
+    expect(tip.fact('Status')).toBe('Waiting for balance')
+    expect(tip.rowLabel).toBe('Theo Park, waiting for balance, open receipt')
+    readerSharesIfPaidInFull(tip)
+  })
+
+  it('nothing paid: its control says Did not complete, and no share is stated', () => {
+    const tip = shown(BigInt(0), 'expired', 'reader')
+    expect(tip.rowStatus).toBe('Did not complete')
+    expect(tip.rowLabel).toMatch(
+      /^Theo Park, Did not complete, .*open receipt$/
+    )
+    expect(tip.fact('Writer’s share if paid in full')).toBeNull()
+    expect(tip.fact('Writer’s share')).toBeNull()
+  })
+
+  it('paid in full: the plain labels', () => {
+    const tip = shown(GROSS, null, 'reader')
+    expect(tip.fact('Writer’s share')).toBe('$0.975, after Quilltip’s $0.025')
+    expect(tip.fact('Exact amount')).toMatch(/^1\b/)
+    expect(tip.fact('Writer’s share if paid in full')).toBeNull()
+    expect(tip.fact('Tip as sent, in tokens')).toBeNull()
+    expect(tip.rowLabel).toMatch(/^Theo Park, minus .*, open receipt$/)
   })
 })
