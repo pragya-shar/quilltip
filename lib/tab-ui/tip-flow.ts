@@ -42,7 +42,12 @@ export type TabTipOutcome =
       alreadyAccepted: boolean
     }
   /** Check the code with tipOutcome before treating it as a final refusal. */
-  | { kind: 'refused'; code: string; message: string | null }
+  | {
+      kind: 'refused'
+      code: string
+      message: string | null
+      earlierRequestId?: string
+    }
   /** `signTabTip` refused to sign. Nothing was paid. */
   | { kind: 'stopped'; reason: StopReason; message: string }
   /**
@@ -81,7 +86,7 @@ export const PREPARE_RESENDS = 2
 /** The `code` of a `ConvexError` (its `data`), or null for other errors. */
 export function convexErrorCode(
   error: unknown
-): { code: string; message: string | null } | null {
+): { code: string; message: string | null; earlierRequestId?: string } | null {
   if (typeof error !== 'object' || error === null) return null
   let data = (error as { data?: unknown }).data
   if (typeof data === 'string') {
@@ -92,10 +97,15 @@ export function convexErrorCode(
     }
   }
   if (typeof data !== 'object' || data === null) return null
-  const { code, message } = data as { code?: unknown; message?: unknown }
-  return typeof code === 'string'
-    ? { code, message: typeof message === 'string' ? message : null }
-    : null
+  const { code, message, earlierRequestId } = data as Record<string, unknown>
+  if (typeof code !== 'string') return null
+  return {
+    code,
+    message: typeof message === 'string' ? message : null,
+    ...(code === 'TAB_TIP_PENDING' && typeof earlierRequestId === 'string'
+      ? { earlierRequestId }
+      : {}),
+  }
 }
 
 const defaultSleep = (ms: number) =>

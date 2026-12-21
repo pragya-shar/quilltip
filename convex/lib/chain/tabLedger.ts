@@ -1365,7 +1365,13 @@ export async function prepareTabTip(
         prior.expectedTipperAddress === check.readerAddress
       : await sequenceTaken(ctx, prior)
     if (!canRetire || !(await releaseTabPrepare(ctx, prior))) {
-      tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
+      // Only the original reader can reach this row. The other tab needs
+      // its exact id, never a guess based on the latest similar receipt.
+      throw new ConvexError({
+        code: 'TAB_TIP_PENDING',
+        message: 'Checking the earlier tip.',
+        ...(prior.requestId ? { earlierRequestId: prior.requestId } : {}),
+      })
     }
   }
 

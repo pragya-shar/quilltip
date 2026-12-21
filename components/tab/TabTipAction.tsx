@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import { useId, useState } from 'react'
 import {
   TestnetLabel,
@@ -78,6 +79,7 @@ export function TabTipAction({
       {body}
       <TabTipOutcomeNotice
         refusal={refusal}
+        earlier={tip.earlier}
         outcome={outcome}
         free={ready ? availability.free : undefined}
         manageHref={manageHref}
@@ -142,9 +144,13 @@ export function TabTipAction({
           <TestnetLabel detail />
         </form>
       ) : null}
-      {(refusal ||
+      {outcome?.kind === 'unconfirmed' ? (
+        <Link href="/pocket#pocket-activity">View Activity</Link>
+      ) : null}
+      {tip.earlier !== 'checking' &&
+      tip.earlier !== 'unknown' &&
+      (refusal ||
         outcome?.kind === 'stopped' ||
-        outcome?.kind === 'unconfirmed' ||
         outcome?.kind === 'unreachable') &&
       ready ? (
         <div className="tab-actions">

@@ -11,6 +11,7 @@ import {
   FixtureError,
   activity,
   applyOperation,
+  checkEarlierTip,
   prepareOperation,
   prepareTip,
   releasePrepare,
@@ -124,7 +125,14 @@ const json = (body, status = 200) =>
   })
 const refusal = (error) =>
   error instanceof FixtureError
-    ? json({ code: error.code, message: error.message }, 409)
+    ? json(
+        {
+          code: error.code,
+          message: error.message,
+          earlierRequestId: error.earlierRequestId,
+        },
+        409
+      )
     : json({ code: 'SERVER', message: String(error) }, 500)
 const never = () => new Promise(() => {})
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -228,6 +236,8 @@ async function api(url, request) {
       } catch (error) {
         return refusal(error)
       }
+    case '/api/checkEarlierTip':
+      return json(checkEarlierTip(state, body.requestId))
     case '/api/releasePrepare':
       return json(releasePrepare(state, body))
     case '/api/submitTip':

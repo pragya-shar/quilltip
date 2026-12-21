@@ -13,7 +13,14 @@
  * The client never decides a tip is settled: the receipt status from
  * `tabActivity.getMyTabTips` does.
  */
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { refusalFromTabError, type TabRefusal } from '@/lib/payments/failures'
 import type { ProgressSource } from '@/lib/payments/ui-state'
 import { commitAcceptedTip, signTabTip } from '@/lib/stellar/v2/tab'
@@ -26,11 +33,69 @@ import {
   type TabTipOutcome,
   type TabTipStep,
 } from '@/lib/tab-ui/tip-flow'
-import type { TabTipHighlight } from '@/lib/tab-ui/types'
+import type { TabServices, TabTipHighlight } from '@/lib/tab-ui/types'
 import { useTabServices } from './TabServicesContext'
 import { useReaderTab, type ReaderTab } from './useReaderTab'
 
 export type { TabTipAvailability }
+
+export type EarlierTip = 'checking' | 'accepted' | 'closed' | 'unknown'
+
+/** A second page never signs to find out what happened. Follow only the
+ * request the server named. If it cannot be read, point to Activity without
+ * authorizing a retry. Unmount and account changes stop the observation. */
+function useEarlierTip(
+  outcome: TabTipOutcome | null,
+  check: TabServices['checkEarlierTip']
+): EarlierTip | null {
+  const blocked =
+    outcome?.kind === 'refused' &&
+    (outcome.code === 'TAB_TIP_PENDING' ||
+      outcome.code === 'TAB_FIRST_TIP_HELD')
+      ? outcome
+      : null
+  const [answer, setAnswer] = useState<{
+    press: TabTipOutcome
+    state: EarlierTip
+  } | null>(null)
+  useEffect(() => {
+    if (!blocked?.earlierRequestId) return
+    const press = blocked
+    const requestId = blocked.earlierRequestId
+    let stopped = false
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const stop = () => {
+      stopped = true
+      clearTimeout(retry)
+      clearTimeout(limit)
+    }
+    // Even a request that never answers must not leave the sheet checking.
+    const limit = setTimeout(
+      () => {
+        stop()
+        setAnswer({ press: blocked, state: 'unknown' })
+      },
+      6 * 60_000 + 1_000
+    )
+    let delay = 500
+    async function read() {
+      const state = await check(requestId).catch(() => 'unknown' as const)
+      if (stopped) return
+      if (state === 'open') {
+        retry = setTimeout(read, delay)
+        delay = Math.min(10_000, delay * 2)
+        return
+      }
+      stop()
+      setAnswer({ press, state })
+    }
+    void read()
+    return stop
+  }, [blocked, check])
+  if (!blocked) return null
+  if (!blocked.earlierRequestId) return 'unknown'
+  return answer?.press === blocked ? answer.state : 'checking'
+}
 
 function availabilityOf(
   reader: ReaderTab,
@@ -145,6 +210,7 @@ export function useTabTip(target: TabTipTarget) {
   const reset = useCallback(() => setStateNow({ phase: 'idle' }), [])
 
   const outcome = state.phase === 'done' ? state.outcome : null
+  const earlier = useEarlierTip(outcome, services.checkEarlierTip)
   const receipt = useMemo(() => {
     if (outcome?.kind !== 'accepted') return null
     return (
@@ -175,6 +241,7 @@ export function useTabTip(target: TabTipTarget) {
     state,
     outcome,
     receiptStatus,
+    earlier,
     settledTxHash,
     progress,
     refusal,

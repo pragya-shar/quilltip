@@ -334,7 +334,8 @@ export function tipRow(
 export class FixtureError extends Error {
   constructor(
     readonly code: string,
-    message = code
+    message = code,
+    readonly earlierRequestId?: string
   ) {
     super(message)
   }
@@ -675,7 +676,11 @@ export function prepareTip(
       ? prior.requestId === args.replacesRequestId && prior.keyId === args.keyId
       : (state.pairs[prior.keyId + '|' + prior.writer]?.seq ?? 0) >= prior.seq
     if (!retire || state.accepted[prior.prepareId])
-      throw new FixtureError('TAB_TIP_PENDING')
+      throw new FixtureError(
+        'TAB_TIP_PENDING',
+        'Checking the earlier tip.',
+        prior.requestId
+      )
     prior.released = true
   }
   const pairId = args.keyId + '|' + FIXTURE_WRITER
@@ -709,6 +714,26 @@ export function prepareTip(
   }
   state.prepared[prepared.prepareId] = prepared
   return structuredClone(prepared)
+}
+
+export function checkEarlierTip(state: FixtureState, requestId: string) {
+  const row = Object.values(state.prepared).find(
+    (p) => p.requestId === requestId
+  )
+  if (!row) return 'unknown'
+  const receipt = state.accepted[row.prepareId]
+  if (receipt) {
+    const tip = state.tips.find((t) => t.receiptId === receipt.receiptId)
+    if (!tip || tip.amount !== row.amount || tip.seq !== row.seq)
+      return 'unknown'
+    return ['REJECTED', 'VOID_RESET', 'UNPAID'].includes(tip.status)
+      ? 'closed'
+      : 'accepted'
+  }
+  const seq = state.pairs[row.keyId + '|' + row.writer]?.seq ?? 0
+  return row.released || Date.now() > row.expiresAt + 60_000 || seq >= row.seq
+    ? 'closed'
+    : 'open'
 }
 
 export function releasePrepare(

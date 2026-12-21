@@ -41,7 +41,12 @@ describe('the quick tip fixture follows prepare and release on the server', () =
   it('covers the reconciliation margin and retires a sequence already used by another amount', () => {
     const { state, first, next } = start()
     state.prepared[first.prepareId]!.expiresAt = Date.now() - 10_000
-    expect(() => prepareTip(state, next)).toThrow('TAB_TIP_PENDING')
+    expect(() => prepareTip(state, next)).toThrow(
+      expect.objectContaining({
+        code: 'TAB_TIP_PENDING',
+        earlierRequestId: 'one',
+      })
+    )
     state.pairs[first.keyId + '|' + first.writer] = {
       seq: first.seq,
       cumulative: first.amount,
@@ -86,7 +91,10 @@ describe('the quick tip fixture follows prepare and release on the server', () =
       prepareId: fresh.prepareId,
     })
     expect(() => prepareTip(state, { ...resume, requestId: 'three' })).toThrow(
-      'TAB_TIP_PENDING'
+      expect.objectContaining({
+        code: 'TAB_TIP_PENDING',
+        earlierRequestId: 'two',
+      })
     )
   })
 })

@@ -56,7 +56,9 @@ type Snapshot = {
 }
 
 class ConvexLikeError extends Error {
-  constructor(readonly data: { code: string; message: string }) {
+  constructor(
+    readonly data: { code: string; message: string; earlierRequestId?: string }
+  ) {
     super(data.message)
   }
 }
@@ -82,10 +84,15 @@ export function createFixtureServices(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     })
-    const data = (await res.json()) as T & { code?: string; message?: string }
+    const data = (await res.json()) as T & {
+      code?: string
+      message?: string
+      earlierRequestId?: string
+    }
     if (res.status === 409) {
       throw new ConvexLikeError({
         code: data.code!,
+        earlierRequestId: data.earlierRequestId,
         message: data.message ?? '',
       })
     }
@@ -231,6 +238,7 @@ export function createFixtureServices(params: {
     prepareWithdrawStart: () => post('prepare', { method: 'withdraw_start' }),
     prepareWithdraw: () => post('prepare', { method: 'withdraw' }),
     prepareTip: (args) => post('prepareTip', args),
+    checkEarlierTip: (requestId) => post('checkEarlierTip', { requestId }),
     releasePrepare: (args) => post('releasePrepare', args),
     submitTip: (args) => post('submitTip', args),
 

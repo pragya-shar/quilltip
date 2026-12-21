@@ -212,6 +212,12 @@ export const TAB_TIP = {
   send: (amount: string) => `Tip ${amount} from tab`,
   sending: 'Sending…',
   another: 'Send another',
+  earlier: {
+    accepted: 'Your earlier tip was sent.',
+    closed: 'Your earlier tip did not complete.',
+    unknown:
+      'We could not confirm your earlier tip. Check Activity before sending again.',
+  },
   unavailable: 'Quick tips are unavailable right now',
   settlementOff:
     'Quilltip is not accepting tips from tabs on Stellar testnet right now. Tip from your wallet instead.',

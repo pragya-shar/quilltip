@@ -217,6 +217,18 @@ describe('runTabTip', () => {
 })
 
 describe('convexErrorCode', () => {
+  it('keeps the exact earlier request id for a blocked press, never for a different error', () => {
+    const data = {
+      code: 'TAB_TIP_PENDING',
+      message: 'Checking',
+      earlierRequestId: 'first',
+    }
+    expect(convexErrorCode({ data: JSON.stringify(data) })).toEqual(data)
+    expect(
+      convexErrorCode({ data: { ...data, code: 'TAB_CLOSING' } })
+    ).not.toHaveProperty('earlierRequestId')
+  })
+
   it('reads the code from object or JSON data, and ignores other errors', () => {
     expect(convexErrorCode(refusal('TAB_CLOSING'))).toEqual({
       code: 'TAB_CLOSING',

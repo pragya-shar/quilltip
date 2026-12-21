@@ -204,7 +204,8 @@ test('the tip action offers the wallet for an article with co-authors', async ({
 
 async function overlapTips(
   page: Page,
-  whileSigned: (other: Page) => Promise<void>
+  whileSigned: (other: Page) => Promise<void>,
+  refuse = false
 ) {
   const session = `two-tabs-${crypto.randomUUID()}`
   await open(page, 'tip-two-tabs', session)
@@ -219,6 +220,10 @@ async function overlapTips(
   })
   await page.route('**/api/submitTip*', async (route) => {
     await held
+    if (refuse) {
+      await route.fulfill({ status: 409, json: { code: 'TAB_STALE_PREPARE' } })
+      return
+    }
     await route.continue()
   })
   try {
@@ -236,6 +241,9 @@ test('two browser tabs tipping the same selection overlap once, then a fresh pre
   const other = await overlapTips(page, async (other) => {
     await tip(other)
     await expect(text(other, 'Checking your earlier tip')).toBeVisible()
+    await expect(
+      other.getByRole('button', { name: 'Send another' })
+    ).toHaveCount(0)
     expect(await signs(page)).toBe(1)
     expect(await signs(other)).toBe(0)
     const pending = await backend(other)
@@ -244,6 +252,8 @@ test('two browser tabs tipping the same selection overlap once, then a fresh pre
     expect(pending.activity.tips).toHaveLength(0)
   })
   await expect(text(page, 'Tip sent from your tab')).toBeVisible()
+  await expect(text(other, 'Your earlier tip was sent.')).toBeVisible()
+  await expect(text(other, 'Checking your earlier tip')).toHaveCount(0)
   const first = await backend(other)
   expect(first.tab.outstanding).toBe('25000000')
   expect(first.activity.tips.map((t) => t.seq)).toEqual([1])
@@ -258,6 +268,32 @@ test('two browser tabs tipping the same selection overlap once, then a fresh pre
   expect(both.activity.tips.map((t) => t.seq).sort()).toEqual([1, 2])
   expect(new Set(both.activity.tips.map((t) => t.receiptId)).size).toBe(2)
   expect(await signs(page)).toBe(1)
+  expect(await signs(other)).toBe(1)
+})
+
+test('two browser tabs wait for a refused earlier tip before offering a fresh press', async ({
+  page,
+}) => {
+  const other = await overlapTips(
+    page,
+    async (other) => {
+      await tip(other)
+      await expect(text(other, 'Checking your earlier tip')).toBeVisible()
+      await expect(
+        other.getByRole('button', { name: 'Send another' })
+      ).toHaveCount(0)
+    },
+    true
+  )
+  await expect(text(other, 'Your earlier tip did not complete.')).toBeVisible()
+  await expect(text(other, 'Checking your earlier tip')).toHaveCount(0)
+  expect((await backend(page)).activity.tips).toHaveLength(0)
+  expect(await signs(page)).toBe(1)
+  expect(await signs(other)).toBe(0)
+  await other.getByRole('button', { name: 'Send another' }).click()
+  await tip(other)
+  await expect(text(other, 'Tip sent from your tab')).toBeVisible()
+  expect((await backend(page)).activity.tips.map((t) => t.seq)).toEqual([1])
   expect(await signs(other)).toBe(1)
 })
 

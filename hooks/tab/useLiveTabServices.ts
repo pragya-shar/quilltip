@@ -112,6 +112,7 @@ export function useLiveTabServices(): TabServices {
   const prepareRevokeKey = useMutation(api.tabs.prepareRevokeKey)
   const prepareWithdrawStart = useMutation(api.tabs.prepareWithdrawStart)
   const prepareWithdraw = useMutation(api.tabs.prepareWithdraw)
+  const checkTipRequests = useMutation(api.tabs.checkTipRequests)
   const prepareTip = useMutation(api.tabs.prepareTip)
   const releasePrepare = useMutation(api.tabs.releasePrepare)
   const submitTip = useMutation(api.tabs.submitTip)
@@ -155,6 +156,16 @@ export function useLiveTabServices(): TabServices {
           articleId: args.articleId as Id<'articles'>,
         })
         return { ...prepared, prepareId: prepared.prepareId as string }
+      },
+      checkEarlierTip: async (requestId) => {
+        const [answer] = await checkTipRequests({ requestIds: [requestId] })
+        if (
+          !answer ||
+          answer.requestId !== requestId ||
+          answer.state === 'none'
+        )
+          return 'unknown'
+        return answer.state
       },
       releasePrepare: (args) =>
         releasePrepare({
@@ -221,6 +232,7 @@ export function useLiveTabServices(): TabServices {
       prepareWithdrawStart,
       prepareWithdraw,
       prepareTip,
+      checkTipRequests,
       releasePrepare,
       submitTip,
     ]

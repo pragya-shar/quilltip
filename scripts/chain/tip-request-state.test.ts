@@ -764,6 +764,29 @@ describe('reader recovery and writer evidence on another device', () => {
     expect((await voucherRow(t)).earnedNet).toBe('1950000')
   })
 
+  it('identifies the exact open request when a second tab presses before the read arrives', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const original = await prepare(t, s, { requestId: 'exact-press' })
+    await expect(
+      prepare(t, s, { requestId: 'other-press' })
+    ).rejects.toMatchObject({
+      data: expect.objectContaining({
+        code: 'TAB_TIP_PENDING',
+        earlierRequestId: 'exact-press',
+      }),
+    })
+    const check = () =>
+      as(t, s.readerId).mutation(api.tabs.checkTipRequests, {
+        requestIds: ['exact-press'],
+      })
+    expect(await check()).toMatchObject([{ state: 'open' }])
+    const receipt = await submit(t, s, original)
+    expect(await check()).toMatchObject([
+      { state: 'accepted', receipt: { receiptId: receipt.receiptId } },
+    ])
+  })
+
   it('a pending choice blocks only another copy, and a request cannot be rebound', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
