@@ -10,7 +10,7 @@
  * lets them (sheet-review-press.test.tsx).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AddMoneyServices } from '@/lib/addMoney/services'
+import type { AddMoneyServices, StepFailure } from '@/lib/addMoney/services'
 import { WITHDRAWAL_UNDER_WAY } from '@/lib/addMoney/words'
 import { openSheet, type OpenSheet } from './sheet'
 
@@ -23,6 +23,7 @@ vi.mock('@/components/pocket/money/ReviewStep', async () => {
     ReviewStep: (props: {
       cancelsWithdrawal: boolean
       onPrimary: (press: { cancelsWithdrawal: boolean }) => void
+      onChoice: (withQuickTips: boolean) => void
     }) =>
       h(
         'div',
@@ -43,6 +44,11 @@ vi.mock('@/components/pocket/money/ReviewStep', async () => {
           'button',
           { onClick: () => props.onPrimary({ cancelsWithdrawal: true }) },
           'Press: add and cancel the withdrawal'
+        ),
+        h(
+          'button',
+          { onClick: () => props.onChoice(false) },
+          'Change the choice'
         )
       ),
   }
@@ -55,11 +61,16 @@ type Consent = Parameters<AddMoneyServices['approve']>[2]
 
 let sheet: OpenSheet | null = null
 let consents: Consent[] = []
+/** The next approval or preparation fails with this, once. */
+let failNext: { approve?: StepFailure; prepare?: StepFailure } = {}
+/** The failure as the sheet's own module makes it, set once a sheet is open. */
+let stepError: (failure: StepFailure) => Error = () => new Error('no sheet')
 
 afterEach(() => {
   sheet?.leave()
   sheet = null
   consents = []
+  failNext = {}
   sessionStorage.clear()
 })
 
@@ -84,6 +95,24 @@ const withExtension = (
       howToUse: 'Browser extension',
     },
   ],
+})
+
+/** An extension, and one approval or preparation that can fail. */
+const failing = (emulated: AddMoneyServices): Partial<AddMoneyServices> => ({
+  ...withExtension(emulated),
+  approve: (prepared, address, consent) => {
+    consents.push(consent)
+    const failure = failNext.approve
+    if (!failure) return emulated.approve(prepared, address, consent)
+    failNext.approve = undefined
+    return Promise.reject(stepError(failure))
+  },
+  prepare: (op, address) => {
+    const failure = failNext.prepare
+    if (!failure) return emulated.prepare(op, address)
+    failNext.prepare = undefined
+    return Promise.reject(stepError(failure))
+  },
 })
 
 const toReview = async (s: OpenSheet, says: 'a' | 'no') => {
@@ -156,6 +185,43 @@ describe('the consent to cancel a withdrawal, from the press', () => {
       'said a withdrawal is under way'
     )
     expect(consents).toEqual([{ cancelsWithdrawal: false }])
+    expect(window.__wallet.log.signed).toEqual([])
+    expect(window.__wallet.log.sent).toEqual([])
+  })
+
+  it('stays with the request it was made on: once that request is prepared again, an extension chosen for the new one signs nothing until the reader presses again', async () => {
+    sheet = await openSheet('closing&connected', failing)
+    const { StepError } = await import('@/lib/addMoney/services')
+    stepError = (failure) => new StepError(failure)
+    await toReview(sheet, 'a')
+    // The press that cancels, on the first request. It fails before the
+    // wallet is asked, and the request is prepared again: a new request,
+    // with no press on it.
+    failNext.approve = { kind: 'offline' }
+    await sheet.press('Press: add and cancel the withdrawal')
+    await sheet.press('Try again')
+    await sheet.until(
+      () => sheet!.text().includes('The review names a withdrawal.'),
+      'showed the new review'
+    )
+    await sheet.run(700)
+    // The new request is changed with no press on it, and that fails with
+    // a wallet to connect again.
+    failNext.prepare = { kind: 'locked', wallet: 'Albedo' }
+    await sheet.press('Change the choice')
+    await sheet.press('Connect again')
+    await sheet.press(/^A?Albedo/)
+    await sheet.until(
+      () =>
+        sheet!.text().includes('The review names a withdrawal.') ||
+        consents.length > 1,
+      'showed the review again'
+    )
+    await sheet.run(700)
+    // Only the first press asked for an approval. The new request waits
+    // for a press of its own.
+    expect(consents).toEqual([{ cancelsWithdrawal: true }])
+    expect(sheet.text()).toContain('The review names a withdrawal.')
     expect(window.__wallet.log.signed).toEqual([])
     expect(window.__wallet.log.sent).toEqual([])
   })
