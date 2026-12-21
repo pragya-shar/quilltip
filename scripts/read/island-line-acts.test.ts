@@ -1,26 +1,38 @@
 // @vitest-environment happy-dom
 // The island and a chosen line's Keep and Share, which load as a part
 // (components/read/lineActsPart.ts): the part is asked for at the first
-// sign of a choice in the text, and a keep resumed after sign-in waits for
-// Keep's mutations, which come with the part.
+// sign of a choice in the text, and a press made before Keep's mutations
+// are here (they come with the part) is carried out once when they are.
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+type Mutations = {
+  keep: (articleId: string, line: unknown) => Promise<string | null>
+  remove: (id: string) => Promise<boolean>
+}
 const seen = vi.hoisted(() => ({
-  engine: null as null | { onKeep: (line: unknown) => void },
+  engine: null as null | {
+    onKeep: (line: unknown) => void
+    onPassage: (line: unknown) => void
+    kept: unknown[]
+  },
   bar: null as null | {
     keepPending: boolean
-    onKeepActions?: (actions: {
-      keep: (articleId: string, line: unknown) => Promise<string | null>
-      remove: (id: string) => Promise<boolean>
-    }) => void
+    kept: boolean
+    onKeepChange: (next: boolean) => void
+    onKeepActions?: (actions: Mutations) => void
   },
-  loads: 0,
+  keptRead: null as null | { onLines: (lines: unknown[]) => void },
+}))
+// Each load of the part's file, settled by the test: here or failed.
+const loads = vi.hoisted(() => ({
+  count: 0,
+  open: [] as ((here: boolean) => void)[],
 }))
 
 vi.mock('@/components/read/LineEngine', () => ({
-  LineEngine: (props: { onKeep: (line: unknown) => void }) => {
+  LineEngine: (props: typeof seen.engine) => {
     seen.engine = props
     return null
   },
@@ -31,11 +43,14 @@ vi.mock('@/components/read/TipBar', () => ({
     return null
   },
 }))
-// The part's file: counted, and failing, so each ask is a new load.
 vi.mock('@/components/read/lineActsLoader', () => ({
   loadLineActs: () => {
-    seen.loads++
-    return Promise.reject(new Error('not here (test)'))
+    loads.count++
+    return new Promise((resolve, reject) =>
+      loads.open.push((here) =>
+        here ? resolve(() => null) : reject(new Error('not here (test)'))
+      )
+    )
   },
 }))
 vi.mock('@/components/read/liveTipLoader', () => ({
@@ -44,7 +59,10 @@ vi.mock('@/components/read/liveTipLoader', () => ({
 }))
 vi.mock('@/components/read/LiveReads', () => ({
   ArticleViewRead: () => null,
-  KeptLinesRead: () => null,
+  KeptLinesRead: (props: typeof seen.keptRead) => {
+    seen.keptRead = props
+    return null
+  },
 }))
 vi.mock('@/shell/balance', () => ({
   useBalanceReading: () => ({
@@ -59,6 +77,7 @@ vi.mock('@/hooks/read/tippedLines', () => ({
 vi.mock('@/system/toast', () => ({ showToast: vi.fn() }))
 
 import { ReaderIsland } from '@/components/read/ReaderIsland'
+import { showToast } from '@/system/toast'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345'
 const ARTICLE = {
@@ -78,13 +97,20 @@ const ARTICLE = {
 const FIRST = { control: true, known: true, offer: null } as never
 const LINE = { text: 'A line.', startOffset: 10, endOffset: 17, anchor: null }
 
+/** Fails every load of the part's file still on its way. */
+const failLoads = () =>
+  act(async () => {
+    for (const settle of loads.open.splice(0)) settle(false)
+  })
+
 let root: Root
 let text: HTMLElement
 beforeEach(async () => {
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
-  seen.engine = seen.bar = null
+  seen.engine = seen.bar = seen.keptRead = null
+  vi.mocked(showToast).mockClear()
   text = document.createElement('div')
   text.id = 'read-body'
   document.body.append(text)
@@ -93,6 +119,8 @@ beforeEach(async () => {
     root.render(createElement(ReaderIsland, { article: ARTICLE, tip: FIRST }))
   })
   await act(() => vi.dynamicImportSettled())
+  // Each case starts with the part's code not here and nothing on its way.
+  await failLoads()
 })
 afterEach(() => {
   act(() => root.unmount())
@@ -101,20 +129,22 @@ afterEach(() => {
 
 describe("a chosen line's Keep and Share in the island", () => {
   it('are asked for at a press or a selection starting in the text, and again at each after a failed load', async () => {
-    const before = seen.loads
+    const before = loads.count
     await act(async () => {
       text.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     })
-    expect(seen.loads).toBe(before + 1)
+    expect(loads.count).toBe(before + 1)
+    await failLoads()
     await act(async () => {
       text.dispatchEvent(new Event('selectstart', { bubbles: true }))
     })
-    expect(seen.loads).toBe(before + 2)
+    expect(loads.count).toBe(before + 2)
+    await failLoads()
     // A press outside the text is no sign of a choice.
     await act(async () => {
       document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     })
-    expect(seen.loads).toBe(before + 2)
+    expect(loads.count).toBe(before + 2)
   })
 
   it('a keep resumed after sign-in waits for their mutations, then keeps the line once', async () => {
@@ -131,5 +161,36 @@ describe("a chosen line's Keep and Share in the island", () => {
     // The same mutations again (a redraw): kept once only.
     await act(async () => seen.bar!.onKeepActions!({ keep, remove }))
     expect(keep).toHaveBeenCalledTimes(1)
+  })
+
+  it('a Keep pressed before their mutations are here is carried out once they are', async () => {
+    const keep = vi.fn(async () => 'h1')
+    const remove = vi.fn(async () => true)
+    act(() => seen.engine!.onPassage(LINE))
+    act(() => seen.bar!.onKeepChange(true))
+    expect(seen.bar!.keepPending).toBe(true)
+    expect(keep).not.toHaveBeenCalled()
+    await act(async () => seen.bar!.onKeepActions!({ keep, remove }))
+    expect(keep).toHaveBeenCalledTimes(1)
+    expect(keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
+    expect(seen.bar!.keepPending).toBe(false)
+    expect(seen.bar!.kept).toBe(true)
+  })
+
+  it('letting a line go, pressed before their mutations are here, is carried out once they are', async () => {
+    const keep = vi.fn(async () => 'h2')
+    const remove = vi.fn(async () => true)
+    act(() => seen.keptRead!.onLines([{ ...LINE, id: 'h1', text: LINE.text }]))
+    act(() => seen.engine!.onPassage(LINE))
+    expect(seen.bar!.kept).toBe(true)
+    act(() => seen.bar!.onKeepChange(false))
+    expect(seen.bar!.keepPending).toBe(true)
+    expect(remove).not.toHaveBeenCalled()
+    await act(async () => seen.bar!.onKeepActions!({ keep, remove }))
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(remove).toHaveBeenCalledWith('h1')
+    expect(keep).not.toHaveBeenCalled()
+    expect(seen.bar!.keepPending).toBe(false)
+    expect(seen.bar!.kept).toBe(false)
   })
 })

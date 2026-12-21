@@ -233,10 +233,29 @@ export function ReaderIsland({
           k.text === passage.text
       )
     : undefined
+  // A press is carried out with Keep's mutations, once, when they are here
+  // (they come with the chosen line's actions): at once, or after their code
+  // arrives (a press as the row is drawn, a keep resumed after sign-in).
+  // Saving shows until it is done.
+  const [waiting, setWaiting] = useState<{
+    run: (mutations: PassageActions) => Promise<unknown>
+  } | null>(null)
+  const press = useCallback(
+    (run: (mutations: PassageActions) => Promise<unknown>) => {
+      setKeepPending(true)
+      setWaiting({ run })
+      LineActsPart.preload()
+    },
+    []
+  )
+  useEffect(() => {
+    if (!waiting || !actions) return
+    setWaiting(null)
+    void waiting.run(actions).finally(() => setKeepPending(false))
+  }, [waiting, actions])
   const keepLine = useCallback(
-    async (line: ChosenLine) => {
-      if (!actions) return
-      const id = await actions.keep(article.id, line)
+    async (mutations: PassageActions, line: ChosenLine) => {
+      const id = await mutations.keep(article.id, line)
       if (id !== null)
         setKept((list) => [
           ...list,
@@ -248,36 +267,21 @@ export function ReaderIsland({
           },
         ])
     },
-    [actions, article.id]
+    [article.id]
   )
-  const onKeepChange = useCallback(
-    async (next: boolean) => {
-      setKeepPending(true)
-      try {
-        if (next && passage) await keepLine(passage)
-        else if (!next && keptHere && actions) {
-          if (await actions.remove(keptHere.id))
-            setKept((list) => list.filter((k) => k !== keptHere))
-        }
-      } finally {
-        setKeepPending(false)
-      }
-    },
-    [actions, keepLine, keptHere, passage]
+  const onKeepChange = (next: boolean) => {
+    if (next && passage) press((mutations) => keepLine(mutations, passage))
+    else if (!next && keptHere)
+      press(async (mutations) => {
+        if (await mutations.remove(keptHere.id))
+          setKept((list) => list.filter((k) => k !== keptHere))
+      })
+  }
+  // A keep resumed after sign-in: kept for the line the engine chose again.
+  const onResumedKeep = useCallback(
+    (line: ChosenLine) => press((mutations) => keepLine(mutations, line)),
+    [press, keepLine]
   )
-  // A keep resumed after sign-in: kept for the line the engine chose again,
-  // once Keep's mutations are here (that line draws their part).
-  const [resumedKeep, setResumedKeep] = useState<ChosenLine | null>(null)
-  const onResumedKeep = useCallback((line: ChosenLine) => {
-    setKeepPending(true)
-    setResumedKeep(line)
-    LineActsPart.preload()
-  }, [])
-  useEffect(() => {
-    if (!resumedKeep || !actions) return
-    setResumedKeep(null)
-    void keepLine(resumedKeep).finally(() => setKeepPending(false))
-  }, [resumedKeep, actions, keepLine])
 
   // Gone from the writer page's dock: no bar, and no message about an
   // article the reader is not on.
@@ -362,7 +366,7 @@ export function ReaderIsland({
           }
           kept={Boolean(keptHere)}
           keepPending={keepPending}
-          onKeepChange={(next) => void onKeepChange(next)}
+          onKeepChange={onKeepChange}
           onLockChange={setLocked}
           onHoldLine={onHoldLine}
           onSent={onSent}
