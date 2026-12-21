@@ -84,16 +84,17 @@ export function LineActs({
   // A keep resumed after sign-in waits for a part drawn for its own line
   // (another line drawn first, chosen by the reader or held by a tip, leaves
   // it waiting), and is carried out there once: it never lands on a line
-  // not asked for. On its line it shows as saving until then.
+  // not asked for. It also waits for a save already under way, which holds
+  // the one saving state. On its line it shows as saving until then.
   const waits = resumed !== null && sameLine(resumed, line)
   const took = useRef<ChosenLine | null>(null)
   useEffect(() => {
-    if (!resumed || !waits || took.current === resumed) return
+    if (!resumed || !waits || pending || took.current === resumed) return
     took.current = resumed
     setResumed(null)
     keepLine(resumed)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resumed, waits])
+  }, [resumed, waits, pending])
   return (
     <>
       <KeepButton

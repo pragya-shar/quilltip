@@ -360,6 +360,48 @@ describe("a chosen line's Keep and Share in the island", () => {
     expect(keepButton()!.getAttribute('aria-busy')).toBe('true')
   })
 
+  it('a keep resumed for a line waits for a save already under way, then keeps its line once, with one row', async () => {
+    // Each keep's answer held until the case gives it, in order.
+    const answers: ((id: string) => void)[] = []
+    mutations.keep.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve))
+    )
+    const answer = (at: number, id: string) =>
+      act(async () => answers[at]!(id))
+    const keptLine = () =>
+      mutations.keep.mock.calls.filter(([, at]) => at === LINE)
+    await partHere()
+    act(() => seen.engine!.onPassage(OTHER))
+    act(() => seen.engine!.onKeep(LINE))
+    // The reader keeps the other line, then chooses the resumed keep's
+    // line before that save answers: the resumed keep waits for it.
+    await press()
+    expect(mutations.keep).toHaveBeenCalledTimes(1)
+    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, OTHER)
+    act(() => seen.engine!.onPassage(LINE))
+    expect(keptLine()).toHaveLength(0)
+    expect(keepButton()!.getAttribute('aria-busy')).toBe('true')
+    await answer(0, 'h2')
+    expect(keptLine()).toHaveLength(1)
+    expect(seen.bar!.keep.resumed).toBeNull()
+    // Saving until its own answer: a press waits.
+    expect(keepButton()!.getAttribute('aria-busy')).toBe('true')
+    await press()
+    expect(keptLine()).toHaveLength(1)
+    await answer(1, 'h1')
+    expect(keepButton()!.getAttribute('aria-pressed')).toBe('true')
+    expect(mutations.keep).toHaveBeenCalledTimes(2)
+    expect(seen.engine!.kept).toEqual([
+      {
+        startOffset: OTHER.startOffset,
+        endOffset: OTHER.endOffset,
+        text: OTHER.text,
+        id: 'h2',
+      },
+      KEPT,
+    ])
+  })
+
   it('a keep resumed while a held tip keeps the bar on its line keeps its own line, once, when the hold lifts', async () => {
     await partHere()
     const HELD = {
