@@ -44,9 +44,9 @@ Production, with the Convex deployment and Stellar testnet values from
 ### Scripts
 
 `script-src` has no `'unsafe-inline'` and no `'unsafe-eval'`. It keeps
-`'self'` and omits `'strict-dynamic'`: Next.js chunks and Vercel Analytics add
-script elements at run time from the same origin, and host entries such as the
-preview toolbar keep working. No route uses `eval` or `new Function`.
+`'self'` and omits `'strict-dynamic'`: Next.js chunks add script elements at
+run time from the same origin, and host entries such as the preview toolbar
+keep working. No route uses `eval` or `new Function`.
 
 ### Connections
 

@@ -160,7 +160,7 @@ export function eraseAgainOnLeave(
 }
 
 export const UNVERIFIED_SIGN_OUT =
-  'Sign-out could not be confirmed on this device. Reconnect and try again.'
+  'Sign-out could not be confirmed. You may still be signed in on this device. Try again.'
 
 /** Whether `call` settles within `limitMs`, whatever its result. */
 async function settlesWithin(call: () => Promise<unknown>, limitMs: number) {

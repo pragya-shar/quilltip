@@ -42,7 +42,8 @@ import {
 } from '@/lib/pocket/claim'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
-import { EARNINGS_WITHDRAW_LEAD } from '../copy'
+import { withdrawalMoney } from '@/lib/pocket/withdrawal'
+import { EARNINGS_PAID_IN_XLM, EARNINGS_WITHDRAW_LEAD } from '../copy'
 import { Rows } from './Rows'
 import { WalletChoice } from './WalletChoice'
 
@@ -436,6 +437,18 @@ export function ClaimFlow({
   const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
   if (step.at === 'review') lastReview.current = step
 
+  // The dollars "Your earnings" states for the amount under review
+  // ("Arrived"), while the contract's amount is the one the earnings read
+  // (`withdrawalMoney`, as Quilltip's own withdrawal shows it). Kept from
+  // the review on: once the claim is paid, the earnings read back is zero.
+  const counted = useRef<{ amount: string; display: string } | null>(null)
+  if (step.at === 'review') {
+    const money = withdrawalMoney(earnings, step.amount)
+    counted.current = money
+      ? { amount: step.amount, display: money.display }
+      : null
+  }
+
   const retry = useCallback(() => {
     if (step.at !== 'problem') return
     const review = lastReview.current
@@ -462,6 +475,12 @@ export function ClaimFlow({
   // ---------------------------------------------------------------------
   const network = networkName()
   const tokens = (stroops: string) => formatTokenAmount(stroops)
+  // "16.2 XLM ($1.95)": XLM leads, as the wallet shows it, with the dollars
+  // the page states for this same amount; XLM alone when they are not known.
+  const paidOut = (stroops: string) =>
+    counted.current?.amount === stroops
+      ? `${tokens(stroops)} (${counted.current.display})`
+      : tokens(stroops)
   const closeButton = (label = 'Close') => (
     <Button variant="primary" size="l" block onClick={close}>
       {label}
@@ -499,7 +518,7 @@ export function ClaimFlow({
         <p className="qt-add__lead">{EARNINGS_WITHDRAW_LEAD}</p>
         <Rows
           rows={[
-            { label: 'Amount', value: tokens(amount) },
+            { label: 'Amount', value: paidOut(amount) },
             { label: 'From', value: 'Your Quilltip earnings' },
             {
               label: 'To',
@@ -519,6 +538,7 @@ export function ClaimFlow({
           Withdraws everything that has arrived, as Stellar testnet counts it
           now.
         </p>
+        <p className="qt-add__fine">{EARNINGS_PAID_IN_XLM}</p>
         {feeOver ? (
           <p className="qt-add__fine">
             The network fee is as much as this amount or more.
@@ -603,7 +623,7 @@ export function ClaimFlow({
               : ' Stellar testnet confirmed it. Your earnings show it as soon as Quilltip reads it back.'
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your earnings show it, and if it did not, this says so and you can try again.'
-              : ` Withdrawing ${step.amount ? tokens(step.amount) : 'your earnings'}. Waiting for Stellar testnet to confirm. You can close this; your earnings update by themselves.`}
+              : ` Withdrawing ${step.amount ? paidOut(step.amount) : 'your earnings'}. Waiting for Stellar testnet to confirm. You can close this; your earnings update by themselves.`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close
@@ -626,7 +646,7 @@ export function ClaimFlow({
         <p className="qt-add__done" role="status">
           <Icon icon={DoneIcon} size={20} />{' '}
           {step.paid
-            ? `Withdrawn. ${tokens(step.paid)} is in your wallet.`
+            ? `Withdrawn. ${paidOut(step.paid)} is in your wallet.`
             : `Withdrawn. ${network} confirmed it, and your earnings are in your wallet.`}
         </p>
         <p className="qt-add__fine">

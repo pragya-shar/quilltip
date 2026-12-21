@@ -10,7 +10,7 @@ Email **<security@quilltip.me>** with:
 - Steps to reproduce
 - Impact assessment (what can an attacker do?)
 
-You should receive acknowledgment within **48 hours**. We aim to release a fix within **7 days** for critical issues.
+We read this address and aim to acknowledge a report within **5 business days**. For a critical issue we aim to release a fix, or switch the affected feature off, within **7 days**.
 
 ## Scope
 
