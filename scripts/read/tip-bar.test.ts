@@ -734,6 +734,109 @@ describe('an earlier tip for the same choice ends', () => {
     }
   )
 
+  it('announces the accepted refresh and holds the button when the subscription skips its prepare', () => {
+    const idle = held()
+    show({ recent: [earlier({ state: 'failed' })] })
+    const recent = [
+      earlier({ state: 'accepted', requestId: 'fresh' }),
+      earlier({ state: 'failed', replacedByRequestId: 'fresh' }),
+    ]
+    show({ recent })
+    expect(barSaid()).not.toBe('Your earlier tip did not complete.')
+    expect(barSaid()).toBe('Your earlier tip was sent.')
+    expect(endRow()).toBe(barSaid())
+    expect(button().textContent).toBe('Sent $1')
+    expect(button().getAttribute('aria-disabled')).toBe('true')
+    press()
+    expect(idle.tip).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(3000))
+    show({ recent: [...recent] })
+    expect(button().textContent).toBe('Tip this line $1')
+    expect(endRow()).toBe('Your earlier tip was sent.')
+  })
+
+  it('follows up to four links to a settled tip and never replays a local Sent', () => {
+    const ids = ['earlier', 'b', 'c', 'd', 'e', 'f']
+    const links = ids
+      .slice(0, -1)
+      .map((requestId, i) =>
+        earlier({ requestId, state: 'failed', replacedByRequestId: ids[i + 1] })
+      )
+    const recent = [
+      ...links.slice(0, 4),
+      earlier({ requestId: 'e', state: 'settled' }),
+    ]
+    held()
+    show({ recent })
+    expect(barSaid()).toBe('Your earlier tip was sent.')
+    held()
+    show({ recent, shown: ['e'] })
+    expect(endRow()).toBeNull()
+    held()
+    show({ recent: [...links, earlier({ requestId: 'f', state: 'accepted' })] })
+    expect(endRow()).toBeNull()
+  })
+
+  it('does not announce success or failure for an incomplete or cyclic link', () => {
+    const original = earlier({ state: 'failed', replacedByRequestId: 'fresh' })
+    for (const recent of [
+      [original],
+      [
+        original,
+        earlier({
+          requestId: 'fresh',
+          state: 'failed',
+          replacedByRequestId: 'earlier',
+        }),
+      ],
+      [
+        original,
+        earlier({ requestId: 'fresh', state: 'uncertain', blocksForMs: 0 }),
+      ],
+    ]) {
+      held()
+      show({ recent })
+      expect(endRow()).toBeNull()
+      expect(barSaid()).toBe('')
+    }
+  })
+
+  it('keeps checking a pending replacement and reports its refusal', () => {
+    const idle = held()
+    const original = earlier({ state: 'failed', replacedByRequestId: 'fresh' })
+    show({
+      recent: [original, earlier({ requestId: 'fresh', blocksForMs: 360001 })],
+    })
+    expect(button().textContent).toBe('Checking this tip $1')
+    expect(button().getAttribute('aria-disabled')).toBe('true')
+    expect(endRow()).toBeNull()
+    press()
+    expect(idle.tip).not.toHaveBeenCalled()
+    show({
+      recent: [original, earlier({ requestId: 'fresh', state: 'failed' })],
+    })
+    expect(barSaid()).toBe('Your earlier tip did not complete.')
+    expect(button().getAttribute('aria-disabled')).toBeNull()
+    // A coalesced refusal reaches the same end.
+    held()
+    show({
+      recent: [original, earlier({ requestId: 'fresh', state: 'failed' })],
+    })
+    expect(barSaid()).toBe('Your earlier tip did not complete.')
+  })
+
+  it('never borrows a receipt for the same choice without a link', () => {
+    held()
+    show({
+      recent: [
+        earlier({ state: 'accepted', requestId: 'another' }),
+        earlier({ state: 'failed' }),
+      ],
+    })
+    expect(barSaid()).toBe('Your earlier tip did not complete.')
+    expect(button().textContent).toBe('Tip this line $1')
+  })
+
   it('failed: the usual button is back in the same render and takes the press, never Sent, and nothing is said about a charge', () => {
     const idle = held()
     show({ recent: [earlier({ state: 'failed' })] })

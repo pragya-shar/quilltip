@@ -11,6 +11,8 @@
 /** A recent tip of the reader's, as `tabs.recentTipOutcomes` lists it. */
 export type RecentOutcome = {
   requestId: string
+  /** Verified by the server for the same reader and choice. */
+  replacedByRequestId?: string
   articleId: string
   amountCents: number
   state: string

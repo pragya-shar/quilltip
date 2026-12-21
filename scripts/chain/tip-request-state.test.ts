@@ -8,6 +8,11 @@
 import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
+import {
+  followHold,
+  heldShown,
+  NO_HOLD,
+} from '../../components/read/heldChoice'
 import { pendingForChoice } from '../../components/read/pendingElsewhere'
 import { api, internal } from '../../convex/_generated/api'
 import { writerPairPage } from '../../convex/tabs'
@@ -318,6 +323,101 @@ describe('checkTipRequests, its bound', () => {
 
 describe('reader recovery and writer evidence on another device', () => {
   it.each(['article', 'line'])(
+    'the %s bar sees the accepted refresh even when the subscription skips its prepare',
+    async (kind) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const reader = as(t, s.readerId)
+      const highlight = kind === 'line' ? HIGHLIGHT : undefined
+      const choice = {
+        articleId: s.articleId,
+        amountCents: 10,
+        line: highlight ?? null,
+      }
+      const read = async () => ({
+        session: 'second device',
+        idle: true,
+        choice,
+        own: () => false,
+        recent: (await reader.query(api.tabs.recentTipOutcomes, {
+          articleId: s.articleId,
+        }))!.outcomes,
+      })
+      await prepare(t, s, { requestId: 'original', highlight })
+      const held = followHold(NO_HOLD, await read())
+      expect(heldShown(held, null).face).toBe('checking')
+      await submit(
+        t,
+        s,
+        await prepare(t, s, { requestId: 'different', cents: 20, highlight })
+      )
+      const stale = followHold(held, await read())
+      // The other amount has a receipt, but there is no link to it.
+      expect(heldShown(stale, null).end).toBe(
+        'Your earlier tip did not complete.'
+      )
+      const next = await reader.mutation(api.tabs.prepareTip, {
+        requestId: 'fresh',
+        replacesRequestId: 'original',
+        articleId: s.articleId,
+        keyId: 0,
+        amountCents: 10,
+        highlight,
+      })
+      const waiting = followHold(stale, await read())
+      expect(waiting.holder?.requestId).toBe('fresh')
+      expect(heldShown(waiting, null)).toMatchObject({
+        face: 'checking',
+        said: 'Checking your earlier tip for this.',
+        end: null,
+      })
+      const accepted = await submit(t, s, next)
+      const final = await read()
+      expect(final.recent.find((r) => r.requestId === 'fresh')).toMatchObject({
+        state: 'accepted',
+        receipt: { receiptId: accepted.receiptId },
+      })
+      for (const previous of [waiting, stale, held]) {
+        expect(heldShown(followHold(previous, final), null)).toEqual({
+          face: 'sent',
+          said: null,
+          end: 'Your earlier tip was sent.',
+        })
+      }
+      expect(
+        final.recent.find((r) => r.requestId === 'original')
+      ).toMatchObject({
+        state: 'failed',
+        receipt: null,
+        replacedByRequestId: 'fresh',
+      })
+      const history = await reader.query(api.tabs.recentTipOutcomes, {})
+      expect(
+        history!.outcomes.find((r) => r.requestId === 'original')
+      ).not.toHaveProperty('replacedByRequestId')
+      expect(
+        await reader.mutation(api.tabs.checkTipRequests, {
+          requestIds: ['original'],
+        })
+      ).toEqual([
+        {
+          requestId: 'original',
+          state: 'closed',
+          replacedByRequestId: 'fresh',
+        },
+      ])
+      // A link alone cannot make a contradictory receipt a success.
+      await t.run(({ db }) =>
+        db.patch(accepted.receiptId, { amountCents: 123 })
+      )
+      expect(heldShown(followHold(held, await read()), null)).toMatchObject({
+        face: 'checking',
+        end: null,
+      })
+    }
+  )
+
+  it.each(['article', 'line'])(
     'an observer waits for a stale %s while the unsigned press can refresh',
     async (kind) => {
       const t = convexTest(schema, modules)
@@ -617,6 +717,14 @@ describe('reader recovery and writer evidence on another device', () => {
           requestIds: ['before'],
         })
       ).toEqual([{ requestId: 'before', state: 'unknown' }])
+      const recent = (await reader.query(api.tabs.recentTipOutcomes, {
+        articleId: s.articleId,
+      }))!.outcomes
+      const before = recent.find((r) => r.requestId === 'before')
+      expect(before).toMatchObject({ state: 'uncertain', receipt: null })
+      expect(before).not.toHaveProperty('replacedByRequestId')
+      if (condition === 'other reader')
+        expect(recent.some((r) => r.requestId === 'after')).toBe(false)
     }
   )
 

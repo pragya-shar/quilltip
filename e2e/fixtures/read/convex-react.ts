@@ -107,6 +107,20 @@ Object.assign(window, {
       settleStore()
       answerRecent()
     },
+    // One article update after a refresh and submit on the other device.
+    acceptReplacement: () => {
+      if (!recentTips || recent !== 'pending')
+        throw new Error('[fixture] no earlier tip')
+      const earlier = recentTips.outcomes[0] as object
+      recentTips = {
+        ...recentTips,
+        outcomes: [
+          { ...earlier, requestId: 'fresh', state: 'accepted' },
+          { ...earlier, state: 'failed', replacedByRequestId: 'fresh' },
+        ],
+      }
+      answerRecent()
+    },
     end: (state: string) => {
       if (!recentTips) throw new Error('[fixture] no recent tips yet')
       recentTips = {

@@ -153,6 +153,37 @@ export function followHold(track: HoldTrack, input: HoldInput): HoldTrack {
     // A hold again: an end shown before is over.
     end = null
   }
+  // A replacement can be accepted between two subscription updates,
+  // even after the old id was shown as failed. Pending rows already
+  // hold the button above. Follow only verified links in this answer.
+  if (end?.outcome === 'failed' && recent) {
+    const byId = (id: string) => recent.find((row) => row.requestId === id)
+    let row = byId(end.requestId)
+    // Same four-hop limit as the waiting tab. A missing or conflicting
+    // result cannot confirm either success or failure.
+    let remaining = 4
+    while (row?.state === 'failed' && row.replacedByRequestId) {
+      const id = row.replacedByRequestId
+      if (remaining === 0 || shown(id)) {
+        end = null
+        break
+      }
+      remaining--
+      row = byId(id)
+      if (row?.state === 'failed') continue
+      end =
+        row && PAID.has(row.state)
+          ? {
+              ...end,
+              requestId: id,
+              own: end.own || input.own(id),
+              outcome: 'sent',
+              face: true,
+            }
+          : null
+      break
+    }
+  }
   return holder === track.holder && end === track.end ? track : { holder, end }
 }
 

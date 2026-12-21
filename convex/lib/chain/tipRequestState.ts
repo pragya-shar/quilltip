@@ -224,10 +224,12 @@ type OutcomeReceipt = {
 async function evidence(
   ctx: QueryCtx,
   row: TipRow,
-  now: number
+  now: number,
+  forArticle = false
 ): Promise<{
   state: OutcomeState
   receipt: OutcomeReceipt | null
+  replacedByRequestId?: string
 }> {
   const unknown = { state: 'uncertain', receipt: null } as const
   if (!row.requestId || !row.tipperId) return unknown
@@ -248,7 +250,16 @@ async function evidence(
       null
     )
     if (result.state === 'open') return { state: 'pending', receipt: null }
-    if (result.state === 'closed') return { state: 'failed', receipt: null }
+    // The article may miss the replacement's pending state. Forward only
+    // the link checked by stateOf. Its receipt belongs to its own row.
+    if (result.state === 'closed')
+      return {
+        state: 'failed',
+        receipt: null,
+        ...(forArticle && result.replacedByRequestId !== undefined
+          ? { replacedByRequestId: result.replacedByRequestId }
+          : {}),
+      }
     return unknown
   }
   const result = await tabReceiptEvidence(ctx, row, r)
@@ -451,7 +462,7 @@ export async function recentOutcomes(
         : null
     const line = row && 'startOffset' in row ? row : hold?.highlight
     const result = row
-      ? await evidence(ctx, row, now)
+      ? await evidence(ctx, row, now, articleId !== undefined)
       : ({
           state:
             hold?.status === 'failed'
