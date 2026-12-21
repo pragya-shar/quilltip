@@ -14,15 +14,35 @@ type Crypto = {
 const { crypto } = (Password() as unknown as { options: { crypto: Crypto } })
   .options
 
-export function hashNewPassword(password: string) {
-  return crypto.hashSecret(password)
+type TimingContext = Pick<ActionCtx, 'runMutation'>
+
+async function timed<T>(
+  ctx: TimingContext,
+  kind: 'hash' | 'verify',
+  work: () => Promise<T>
+): Promise<T> {
+  const start = Date.now()
+  try {
+    return await work()
+  } finally {
+    const ms = Math.max(0, Date.now() - start)
+    try {
+      await ctx.runMutation(internal.auth.passwordTiming, { kind, ms })
+    } catch {
+      // A measurement must never change the provider's answer.
+    }
+  }
+}
+
+export function hashNewPassword(ctx: TimingContext, password: string) {
+  return timed(ctx, 'hash', () => crypto.hashSecret(password))
 }
 
 // The result never leaves this action and its synchronous internal store
 // call. Even on success the store must compare with the CURRENT credential.
 // An account created or changed during the work cannot inherit the answer.
 async function verifyPassword(
-  ctx: Pick<ActionCtx, 'runQuery'>,
+  ctx: Pick<ActionCtx, 'runQuery' | 'runMutation'>,
   id: string,
   password: string
 ) {
@@ -31,7 +51,10 @@ async function verifyPassword(
     { id, now: Date.now() }
   )
   if (hash === false) throw new Error('TooManyFailedAttempts')
-  return hash && (await crypto.verifySecret(password, hash)) ? hash : ''
+  return hash &&
+    (await timed(ctx, 'verify', () => crypto.verifySecret(password, hash)))
+    ? hash
+    : ''
 }
 
 // Only the internal prepared store uses these callbacks. A create always
@@ -84,10 +107,10 @@ export function passwordAction<
           throw new Error('Expected create-only password')
         prepared =
           CREATE_ONLY_PREFIX +
-          (await hashNewPassword(secret.slice(CREATE_ONLY_PREFIX.length)))
+          (await hashNewPassword(ctx, secret.slice(CREATE_ONLY_PREFIX.length)))
         break
       case 'modifyAccount':
-        prepared = await hashNewPassword(secret)
+        prepared = await hashNewPassword(ctx, secret)
         break
       case 'retrieveAccountWithCredentials':
         prepared = await verifyPassword(ctx, id, secret)

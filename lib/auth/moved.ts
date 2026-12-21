@@ -2,3 +2,6 @@
  * (lib/auth/accountMove.ts `AccountMoved`). */
 export const isMoved = (error: unknown) =>
   error instanceof Error && error.name === 'AccountMoved'
+
+/** The standalone form stopped before calling the password provider. */
+export class FreshSignInRequired extends Error {}

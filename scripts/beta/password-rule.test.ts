@@ -6,6 +6,7 @@ import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
 import { Scrypt } from 'lucia'
 import { beforeAll, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
+import { hashNewPassword } from '../../convex/lib/passwordWork'
 import { api, internal } from '../../convex/_generated/api'
 import {
   SIGN_UP_PER_EMAIL_LIMIT,
@@ -502,4 +503,52 @@ test('password precheck and SDK agree on the exact refill boundary', async () =>
     verify.mockRestore()
     vi.useRealTimers()
   }
+})
+
+test('password timing records only kind and whole milliseconds for both verification outcomes', async () => {
+  const t = newTest()
+  const email = 'timing@example.test'
+  const password = 'Synthetic test password'
+  const log = vi.spyOn(console, 'info').mockImplementation(() => {})
+  try {
+    await signUp(t, email, password)
+    await refusal(
+      signIn(t, {
+        flow: 'signIn',
+        email,
+        password: 'Another synthetic password',
+      })
+    )
+    await signIn(t, { flow: 'signIn', email, password })
+    const lines = log.mock.calls.filter(([line]) =>
+      String(line).startsWith('password-work ')
+    )
+    expect(lines.length).toBe(3)
+    for (const [index, args] of lines.entries()) {
+      const kind = index === 0 ? 'hash' : 'verify'
+      expect(
+        args.length === 1 &&
+          new RegExp('^password-work ' + kind + ' [0-9]+ms$').test(
+            String(args[0])
+          )
+      ).toBe(true)
+    }
+  } finally {
+    log.mockRestore()
+  }
+})
+
+test('a timing failure leaves password preparation intact and receives no credential', async () => {
+  const runMutation = vi.fn(async () => {
+    throw new Error('measurement unavailable')
+  })
+  const password = 'Synthetic timing fixture'
+  const hash = await hashNewPassword({ runMutation }, password)
+  expect(await new Scrypt().verify(hash, password)).toBe(true)
+  expect(runMutation.mock.calls.length).toBe(1)
+  const args: unknown[] = runMutation.mock.calls[0]!
+  expect(args.length).toBe(2)
+  expect(Object.keys(args[1] as object).sort()).toEqual(['kind', 'ms'])
+  const timing = args[1] as { kind: unknown; ms: unknown }
+  expect(timing.kind === 'hash' && Number.isInteger(timing.ms)).toBe(true)
 })

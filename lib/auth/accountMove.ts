@@ -28,6 +28,7 @@
  * A retired page never takes a token again. A token whose account does not
  * read, or a stored session that cannot be read, counts as another account.
  */
+import { FreshSignInRequired } from './moved'
 import { flushSync } from 'react-dom'
 import type {
   AuthConfig,
@@ -335,6 +336,16 @@ export async function enter<T>(
     !(provider === 'passkey' && flow === 'register') &&
     (gate.retired || gate.bound || storedToken(gate) !== '')
   ) {
+    // A signed-out sign-in page can still see a stored session. Leave
+    // it untouched and let the reader choose a fresh page explicitly.
+    if (
+      !gate.retired &&
+      !gate.bound &&
+      provider === 'password' &&
+      flow === 'signIn' &&
+      window.location.pathname === '/signin'
+    )
+      throw new FreshSignInRequired()
     loadAfresh()
     throw new AccountMoved()
   }

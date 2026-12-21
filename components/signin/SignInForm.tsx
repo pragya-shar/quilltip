@@ -22,6 +22,7 @@ import {
   knownPasskeyRegistration,
   rememberPasskeyRegistration,
 } from '@/lib/auth/passkeyRegistration'
+import { signInHref } from '@/shell/signInHref'
 import { resetHref } from './resetHref'
 import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
 import { handOverIntent, markIntentSignedIn } from '@/lib/auth/intentStore'
@@ -109,6 +110,7 @@ export function SignInForm({
   const [mode, setMode] = useState<AuthMode>(initialMode)
   const [errors, setErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
+  const [fresh, setFresh] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [waiting, setWaiting] = useState(false)
   // Signing in where passkeys work, the passkey leads only while passkeys
@@ -272,6 +274,12 @@ export function SignInForm({
       setWaiting(true)
       return
     }
+    if (result.failure.code === 'fresh-sign-in') {
+      if (password.current) password.current.value = ''
+      setFormError(result.failure.message)
+      setFresh(true)
+      return
+    }
     // Creating an account with an email that has one (EMAIL_IN_USE): the
     // form signs in with the password typed, for a returning reader who did
     // not switch. If that does not sign in, the form becomes the sign-in
@@ -288,6 +296,11 @@ export function SignInForm({
         return
       }
       if (password.current) password.current.value = ''
+      if (again.failure.code === 'fresh-sign-in') {
+        setFormError('This browser’s sign-in changed. Start again to sign in.')
+        setFresh(true)
+        return
+      }
       // A sign-in that may not be tried now says so; otherwise the account
       // exists and its password is what is asked for.
       if (again.failure.field === 'password')
@@ -311,6 +324,23 @@ export function SignInForm({
     setFormError(null)
   }
 
+  if (fresh)
+    return (
+      <div className="qt-signin">
+        <div ref={notice} tabIndex={-1} className="qt-signin__notice">
+          <Notice tone="failure">{formError}</Notice>
+        </div>
+        <a
+          className="qt-button"
+          data-variant="primary"
+          data-size="l"
+          data-block
+          href={signInHref(returnTo === '/' ? undefined : returnTo)}
+        >
+          Start a fresh sign-in
+        </a>
+      </div>
+    )
   return (
     <div className="qt-signin">
       {formError ? (

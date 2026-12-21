@@ -5,7 +5,7 @@
 // sign-out, so the journey ends with signing in with the new password; a
 // reset that retires a page holding another account signs out all the
 // same; a refused code signs nothing out.
-import { act, createElement } from 'react'
+import { act, createElement, useLayoutEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -86,6 +86,33 @@ const details = {
 }
 
 describe('a password reset', () => {
+  it('keeps the email already filled when a reset link opens the code step', () => {
+    const container = document.createElement('div')
+    const formRoot = createRoot(container)
+    const previous = location.href
+    function EarlyFill() {
+      useLayoutEffect(() => {
+        container.querySelector<HTMLInputElement>('#reset-email')!.value =
+          details.email
+      }, [])
+      return createElement(ResetPassword)
+    }
+    try {
+      history.replaceState(null, '', '/signin/reset#code=12345678')
+      act(() => formRoot.render(createElement(EarlyFill)))
+      expect(
+        container.querySelector<HTMLInputElement>('#reset-code')?.value
+      ).toBe(details.code)
+      expect(location.hash).toBe('')
+      expect(
+        container.querySelector<HTMLInputElement>('#reset-email')?.value
+      ).toBe(details.email)
+    } finally {
+      act(() => formRoot.unmount())
+      history.replaceState(null, '', previous)
+    }
+  })
+
   it.each([false, true])(
     'shows the same code step, including a legacy request limit (%s)',
     async (limited) => {
