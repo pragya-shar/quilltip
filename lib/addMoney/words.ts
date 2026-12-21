@@ -56,6 +56,14 @@ export const NOTHING_ADDED = 'Nothing was added, and nothing was sent.'
 export const WITHDRAWAL_UNDER_WAY =
   'A withdrawal of your balance is under way. Adding money cancels it.'
 
+/**
+ * On the review, when the withdrawal it would cancel can be made now
+ * (`withdrawalReady`): what the reader has, what adding money does to it,
+ * and the wait that starts over.
+ */
+export const withdrawalReadyLine = (days: number) =>
+  `Your balance can now be withdrawn to your wallet. Adding money cancels the withdrawal, and your balance stays here. To withdraw it later, you start again and wait about ${days} days.`
+
 /** The check for a withdrawal had no answer: the sentence the check itself
  * gives for a wait it could not read (lib/tab-ui/depositWithdrawal). */
 export const WITHDRAWAL_UNCHECKED =

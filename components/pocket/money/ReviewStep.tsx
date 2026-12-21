@@ -2,14 +2,18 @@
 
 import { Button } from '@/system/components/Button'
 import { Switch } from '@/system/components/Switch'
+import { warmSheet } from '@/shell/sheets/preload'
 import {
   LEDGER_FINE_PRINT,
   MONEY_ONLY_LINE,
   QUICK_TIPS_DEFINITION,
   TURN_OFF_LATER,
   consentLine,
+  withdrawalReadyLine,
 } from '@/lib/addMoney/words'
 import type { QuickTipsChoice } from '@/lib/addMoney/plan'
+import { UNLOCK_DAYS } from '@/lib/pocket/startWithdrawal'
+import { BALANCE_WITHDRAW_SHEET } from '../sheetIds'
 import { Rows } from './Rows'
 
 /**
@@ -36,6 +40,7 @@ export function ReviewStep({
   unavailableLine = null,
   timeNote = true,
   cancelsWithdrawal,
+  onWithdrawFirst = null,
   primary,
   againLabel,
   busy,
@@ -59,6 +64,9 @@ export function ReviewStep({
   /** With no choice: why quick tips are not offered here. */
   unavailableLine?: string | null
   cancelsWithdrawal: boolean
+  /** With `cancelsWithdrawal`, when that withdrawal can be made now: goes
+   * to it, and leaves this request. Null: nothing is said of that. */
+  onWithdrawFirst?: (() => void) | null
   primary: string
   /** "Also set up quick tips" / "Also renew quick tips". */
   againLabel: string
@@ -86,8 +94,9 @@ export function ReviewStep({
       <Rows rows={rows} />
       {cancelsWithdrawal ? (
         <p className="qt-add__body">
-          A withdrawal of your balance is under way. Adding money cancels it,
-          and your balance stays here.
+          {onWithdrawFirst
+            ? withdrawalReadyLine(UNLOCK_DAYS)
+            : 'A withdrawal of your balance is under way. Adding money cancels it, and your balance stays here.'}
         </p>
       ) : null}
       {choice === 'switch' ? (
@@ -118,9 +127,21 @@ export function ReviewStep({
           // Adding money here cancels the withdrawal: never the primary
           // action, and its button says so before the press.
           <>
-            <Button variant="primary" size="l" block onClick={onNotNow}>
-              Keep the withdrawal
-            </Button>
+            {onWithdrawFirst ? (
+              <Button
+                variant="primary"
+                size="l"
+                block
+                {...warmSheet(BALANCE_WITHDRAW_SHEET)}
+                onClick={onWithdrawFirst}
+              >
+                Withdraw first
+              </Button>
+            ) : (
+              <Button variant="primary" size="l" block onClick={onNotNow}>
+                Keep the withdrawal
+              </Button>
+            )}
             <Button
               variant="secondary"
               block

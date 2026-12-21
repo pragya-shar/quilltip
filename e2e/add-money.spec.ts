@@ -1265,7 +1265,7 @@ test.describe('turning quick tips off', () => {
 test('a withdrawal under way: adding money says it cancels it, on its own button, and is not the primary action', async ({
   page,
 }) => {
-  await open(page, 'connected&closing', '/balance')
+  await open(page, 'connected&closing&unlock=later', '/balance')
   await press(page.getByRole('button', { name: 'Add money' }))
   const s = sheet(page)
   await expect(s).toContainText(
@@ -1282,6 +1282,32 @@ test('a withdrawal under way: adding money says it cancels it, on its own button
   await press(keep)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   expect((await log(page)).signed).toEqual([])
+})
+
+test('a withdrawal that can be made now: the review offers it first, and its sheet opens with nothing signed', async ({
+  page,
+}) => {
+  await open(page, 'connected&closing', '/balance')
+  await press(page.getByRole('button', { name: 'Add money' }))
+  const s = sheet(page)
+  await press(s.getByRole('button', { name: 'Review $10' }))
+  const first = s.getByRole('button', { name: 'Withdraw first' })
+  await expect(first).toHaveAttribute('data-variant', 'primary')
+  await expect(
+    s.getByRole('button', { name: 'Add $10 and cancel the withdrawal' })
+  ).toHaveAttribute('data-variant', 'secondary')
+  await expect(s).toContainText(
+    'Your balance can now be withdrawn to your wallet. Adding money cancels the withdrawal, and your balance stays here. To withdraw it later, you start again and wait about 3 days.'
+  )
+  expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+  await press(first)
+  // One sheet in the other's place, at the review of the withdrawal.
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  const withdraw = page.getByRole('dialog', { name: 'Withdraw your balance' })
+  await expect(
+    withdraw.getByRole('button', { name: 'Withdraw 4 XLM' })
+  ).toBeVisible()
+  expect(await log(page)).toMatchObject({ signed: [], sent: [] })
 })
 
 // Stellar testnet confirms a start in seconds; the balance read follows a

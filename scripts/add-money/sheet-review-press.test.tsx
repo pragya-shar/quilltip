@@ -2,7 +2,8 @@
 /**
  * The review's buttons say what the reader agrees to, and each press
  * carries what its button said: only "… and cancel the withdrawal" agrees
- * to cancel one. "Keep the withdrawal" asks no wallet.
+ * to cancel one. "Keep the withdrawal" asks no wallet, and neither does
+ * "Withdraw first", which goes to the withdrawal when it can be made now.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -12,7 +13,12 @@ import {
   ReviewStep,
   type ReviewPress,
 } from '@/components/pocket/money/ReviewStep'
+import { WITHDRAWAL_UNDER_WAY, withdrawalReadyLine } from '@/lib/addMoney/words'
 import { openSheet, type OpenSheet } from './sheet'
+
+const READY = withdrawalReadyLine(3)
+const UNDER_WAY =
+  'A withdrawal of your balance is under way. Adding money cancels it, and your balance stays here.'
 
 // The fixture's wallet and network take up to 0.5 s a step.
 vi.setConfig({ testTimeout: 20_000 })
@@ -36,10 +42,12 @@ afterEach(() => {
   sessionStorage.clear()
 })
 
-/** The review alone, with every press noted. */
-function review(cancelsWithdrawal: boolean) {
+/** The review alone, with every press noted. `ready`: the withdrawal can be
+ * made now. */
+function review(cancelsWithdrawal: boolean, ready = false) {
   const presses: ReviewPress[] = []
   const notNow = vi.fn()
+  const withdrawFirst = vi.fn()
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -53,6 +61,7 @@ function review(cancelsWithdrawal: boolean) {
         withQuickTips: false,
         consent: null,
         cancelsWithdrawal,
+        onWithdrawFirst: ready ? withdrawFirst : null,
         primary: 'Add $10',
         againLabel: 'Also set up quick tips',
         busy: false,
@@ -72,7 +81,8 @@ function review(cancelsWithdrawal: boolean) {
         .find((b) => (b.textContent ?? '').trim() === name)!
         .click()
     )
-  return { presses, notNow, names, press }
+  const said = () => host!.textContent ?? ''
+  return { presses, notNow, withdrawFirst, names, press, said }
 }
 
 describe('the review’s buttons', () => {
@@ -89,9 +99,30 @@ describe('the review’s buttons', () => {
       'Keep the withdrawal',
       'Add $10 and cancel the withdrawal',
     ])
+    expect(r.said()).toContain(UNDER_WAY)
+    expect(r.said()).not.toContain('can now be withdrawn')
     r.press('Add $10 and cancel the withdrawal')
     expect(r.presses).toEqual([{ cancelsWithdrawal: true }])
     expect(r.notNow).not.toHaveBeenCalled()
+  })
+
+  it('with a withdrawal that can be made now, that comes first, and adding money still says it cancels it and agrees to that', () => {
+    const r = review(true, true)
+    expect(r.said()).toContain(READY)
+    expect(r.said()).not.toContain('under way')
+    expect(r.names()).toEqual([
+      'Withdraw first',
+      'Add $10 and cancel the withdrawal',
+    ])
+    expect(
+      [...host!.querySelectorAll('button')].map((b) => b.dataset.variant)
+    ).toEqual(['primary', 'secondary'])
+    r.press('Withdraw first')
+    expect(r.withdrawFirst).toHaveBeenCalledTimes(1)
+    expect(r.presses).toEqual([])
+    expect(r.notNow).not.toHaveBeenCalled()
+    r.press('Add $10 and cancel the withdrawal')
+    expect(r.presses).toEqual([{ cancelsWithdrawal: true }])
   })
 
   it('with a withdrawal under way, “Keep the withdrawal” agrees to nothing', () => {
@@ -116,7 +147,7 @@ describe('the sheet with its own review, while a withdrawal is under way', () =>
   })
 
   it('sends the deposit with the reader’s consent when “… and cancel the withdrawal” is pressed', async () => {
-    sheet = await openSheet('closing&connected', noted)
+    sheet = await openSheet('closing&unlock=later&connected', noted)
     await sheet.press('Review $10')
     await sheet.press('Add $10 and cancel the withdrawal')
     await sheet.until(
@@ -128,7 +159,7 @@ describe('the sheet with its own review, while a withdrawal is under way', () =>
   })
 
   it('asks no wallet and sends nothing when “Keep the withdrawal” is pressed', async () => {
-    sheet = await openSheet('closing&connected', noted)
+    sheet = await openSheet('closing&unlock=later&connected', noted)
     await sheet.press('Review $10')
     await sheet.press('Keep the withdrawal')
     await sheet.until(() => sheet!.closed(), 'closed')
@@ -148,5 +179,139 @@ describe('the sheet with its own review, while a withdrawal is under way', () =>
     )
     expect(sheet.button('Add $10')).toBeNull()
     expect(sheet.button('Keep the withdrawal')).not.toBeNull()
+  })
+})
+
+describe('the sheet with its own review, once the withdrawal can be made', () => {
+  type Consent = Parameters<AddMoneyServices['approve']>[2]
+  let consents: Consent[] = []
+  const noted = (emulated: AddMoneyServices): Partial<AddMoneyServices> => ({
+    approve: (prepared, address, consent) => {
+      consents.push(consent)
+      return emulated.approve(prepared, address, consent)
+    },
+  })
+  /** The fixture's preparation, with its answer changed. */
+  const prepared =
+    (
+      change: (
+        p: Awaited<ReturnType<AddMoneyServices['prepare']>>
+      ) => Awaited<ReturnType<AddMoneyServices['prepare']>>
+    ) =>
+    (emulated: AddMoneyServices): Partial<AddMoneyServices> => ({
+      ...noted(emulated),
+      prepare: async (op, address) =>
+        change(await emulated.prepare(op, address)),
+    })
+  /** The sheets the shell was asked to open, by the sheet's own copy. */
+  const opened = async () => {
+    const { sheetStack } = await import('@/shell/sheetStack')
+    return sheetStack.get().map(({ id, open, props }) => ({ id, open, props }))
+  }
+  const underWay = (s: OpenSheet) => {
+    expect(s.text()).toContain(UNDER_WAY)
+    expect(s.text()).not.toContain('can now be withdrawn')
+    expect(s.button('Withdraw first')).toBeNull()
+    expect(s.button('Keep the withdrawal')).not.toBeNull()
+    expect(s.button('Add $10 and cancel the withdrawal')).not.toBeNull()
+  }
+  const reviewed = (s: OpenSheet) =>
+    s.until(
+      () => s.button('Add $10 and cancel the withdrawal') !== null,
+      'showed the review'
+    )
+  afterEach(() => {
+    consents = []
+  })
+
+  it('“Withdraw first” closes this sheet and opens the withdrawal, with nothing agreed to, asked or sent', async () => {
+    sheet = await openSheet('closing&connected', noted)
+    // Before the amount nothing has been read for a request: nothing is
+    // said of the unlock.
+    await sheet.until(() => sheet!.button('Review $10') !== null, 'offered')
+    expect(sheet.text()).toContain(WITHDRAWAL_UNDER_WAY)
+    expect(sheet.text()).not.toContain('can now be withdrawn')
+    await sheet.press('Review $10')
+    await reviewed(sheet)
+    expect(sheet.text()).toContain(READY)
+    expect(sheet.button('Keep the withdrawal')).toBeNull()
+    expect(await opened()).toEqual([])
+    await sheet.press('Withdraw first')
+    await sheet.until(() => sheet!.closed(), 'closed')
+    // The step that makes the withdrawal, not the one that starts one.
+    expect(await opened()).toEqual([
+      { id: 'balance-withdraw', open: true, props: undefined },
+    ])
+    await sheet.run(700)
+    expect(consents).toEqual([])
+    expect(window.__wallet.log.signed).toEqual([])
+    expect(window.__wallet.log.sent).toEqual([])
+  })
+
+  it('adding money still needs the press that names the withdrawal, and then goes through', async () => {
+    sheet = await openSheet('closing&connected', noted)
+    await sheet.press('Review $10')
+    await sheet.press('Add $10 and cancel the withdrawal')
+    await sheet.until(
+      () => sheet!.text().includes('Added $10.00.'),
+      'said the money was added'
+    )
+    expect(consents).toEqual([{ cancelsWithdrawal: true }])
+    expect(window.__wallet.log.sent).toEqual(['deposit'])
+    expect(await opened()).toEqual([])
+  })
+
+  it('says nothing of the unlock when the request has no record of the network’s read, though the balance reads unlocked', async () => {
+    sheet = await openSheet(
+      'closing&connected',
+      prepared(({ funding: _, ...rest }) => rest)
+    )
+    await sheet.press('Review $10')
+    await reviewed(sheet)
+    underWay(sheet)
+  })
+
+  it('says nothing of the unlock when the network shows the wait running, though the balance reads unlocked', async () => {
+    sheet = await openSheet(
+      'closing&connected',
+      prepared((p) => ({
+        ...p,
+        funding: {
+          simulationLedger: p.funding!.simulationLedger,
+          unlockLedger: p.funding!.simulationLedger + 1,
+        },
+      }))
+    )
+    await sheet.press('Review $10')
+    await reviewed(sheet)
+    underWay(sheet)
+  })
+
+  it('stops saying it, by itself, once the read behind it is old', async () => {
+    // Two seconds or so before the request would be built again.
+    sheet = await openSheet(
+      'closing&connected',
+      prepared((p) => ({ ...p, maxTime: Math.ceil(Date.now() / 1000) + 32 }))
+    )
+    await sheet.press('Review $10')
+    await reviewed(sheet)
+    expect(sheet.text()).toContain(READY)
+    expect(sheet.button('Withdraw first')).not.toBeNull()
+    await sheet.until(
+      () => sheet!.button('Keep the withdrawal') !== null,
+      'dropped the offer'
+    )
+    underWay(sheet)
+    expect(consents).toEqual([])
+  })
+
+  it('offers no withdrawal to a passkey account, which has no step for one here', async () => {
+    sheet = await openSheet('closing&connected', (emulated) => ({
+      ...noted(emulated),
+      signer: 'passkey',
+    }))
+    await sheet.press('Review $10')
+    await reviewed(sheet)
+    underWay(sheet)
   })
 })

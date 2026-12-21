@@ -7,6 +7,7 @@ import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { Spinner } from '@/system/components/Spinner'
 import { DoneIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
+import { sheetStack } from '@/shell/sheetStack'
 import {
   baseUnitsToCents,
   convertedMoney,
@@ -20,7 +21,8 @@ import { consentFigures, keyUntilDate } from '@/lib/addMoney/consent'
 import { addOperation } from '@/lib/addMoney/operation'
 import { isSender, readerChanged, type Sender } from '@/lib/addMoney/devices'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
-import { needsNewRequest } from '@/lib/addMoney/freshness'
+import { needsNewRequest, recentUntil } from '@/lib/addMoney/freshness'
+import { withdrawalReady } from '@/lib/addMoney/withdrawalReady'
 import { useSentStart } from '@/lib/pocket/sentStart'
 import { noteAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
@@ -62,6 +64,7 @@ import {
 } from '@/lib/addMoney/addedOutcome'
 import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
+import { BALANCE_WITHDRAW_SHEET } from '../sheetIds'
 import { AmountStep } from './AmountStep'
 import { ReviewStep, type ReviewPress } from './ReviewStep'
 import { WalletChoice } from './WalletChoice'
@@ -221,6 +224,30 @@ export function AddMoneyFlow({
     },
     [services]
   )
+
+  // The review offers the withdrawal first only while the read behind that
+  // is recent: drawn again once it is old, with nothing said of it then.
+  const [, drawAgain] = useState(0)
+  const canWithdraw =
+    step.at === 'review' &&
+    services.signer === 'wallet' &&
+    withdrawalReady(step, reading, services.now())
+  useEffect(() => {
+    if (!canWithdraw || step.at !== 'review') return
+    const old = recentUntil(step.prepared, step.preparedAt) + 1
+    const timer = setTimeout(
+      () => drawAgain((n) => n + 1),
+      Math.max(0, old - services.now())
+    )
+    return () => clearTimeout(timer)
+  }, [canWithdraw, step, services])
+
+  /** The reader's withdrawal instead: this request ends, unsigned, and the
+   * sheet that makes the withdrawal opens in its place. */
+  const withdrawFirst = useCallback(() => {
+    close()
+    sheetStack.open(BALANCE_WITHDRAW_SHEET)
+  }, [close])
 
   const leaveForTip = useCallback(
     (sentence: string | null) => {
@@ -916,6 +943,7 @@ export function AddMoneyFlow({
         }
         timeNote={services.signer === 'wallet'}
         cancelsWithdrawal={withdrawing}
+        onWithdrawFirst={canWithdraw ? withdrawFirst : null}
         primary={primaryLabel(
           formatMoney(request.cents, { short: true }),
           request.withQuickTips,
