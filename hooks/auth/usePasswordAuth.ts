@@ -50,7 +50,7 @@ export function usePasswordAuth() {
               field: null,
               code: 'fresh-sign-in',
               message: error.storageUnreadable
-                ? 'This browser couldn’t read its sign-in storage. Your password was not sent.'
+                ? 'Quilltip can’t read this browser’s storage, which signing in needs. Your password was not sent. Allow site storage for Quilltip, then load sign-in again.'
                 : 'This page is out of date. Your password was not sent.',
             },
           }

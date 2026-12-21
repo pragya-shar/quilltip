@@ -52,7 +52,7 @@ it.each([
   [
     'sign-in',
     'unreadable',
-    'This browser couldn’t read its sign-in storage. Your password was not sent.',
+    'Quilltip can’t read this browser’s storage, which signing in needs. Your password was not sent. Allow site storage for Quilltip, then load sign-in again.',
   ],
 ] as const)(
   'standalone %s with storage %s',
