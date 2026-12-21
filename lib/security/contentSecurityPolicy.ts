@@ -128,9 +128,8 @@ export function buildContentSecurityPolicy(
 
   const directives: [string, string[]][] = [
     ['default-src', ["'self'"]],
-    // No 'strict-dynamic': chunks that Next.js and Vercel Analytics add at
-    // run time load from 'self', and host entries (the preview toolbar) keep
-    // working.
+    // No 'strict-dynamic': chunks that Next.js adds at run time load from
+    // 'self', and host entries (the preview toolbar) keep working.
     [
       'script-src',
       [
