@@ -1,6 +1,16 @@
 import { defineTable } from 'convex/server'
 import { v } from 'convex/values'
 
+// Fixed slots for two independent reads. Only canonical transaction hashes
+// and operation event IDs are retained, never envelopes or credentials.
+const fundingRead = v.object({
+  checkedAt: v.number(),
+  txHash: v.string(),
+  eventId: v.optional(v.string()),
+  otherTxHash: v.optional(v.string()),
+  otherEventId: v.optional(v.string()),
+})
+
 /**
  * The fee sponsor (`convex/sponsor.ts`): one row per sponsored call (a
  * balance call, an account deploy or an article's registration), and one fee
@@ -52,13 +62,26 @@ export const sponsorTables = {
         ),
         uncertain: v.optional(v.boolean()),
         conflict: v.optional(v.boolean()),
+        evidence: v.optional(
+          v.object({
+            first: fundingRead,
+            second: v.optional(fundingRead),
+          })
+        ),
         balanceAfter: v.optional(v.string()),
         execution: v.optional(
           v.object({
             txHash: v.string(),
             ledger: v.number(),
+            // Record the most significant difference, in order:
+            // different-credentials, different-expiry, different-nonce, reviewed.
             authorization: v.optional(
-              v.union(v.literal('reviewed'), v.literal('different-nonce'))
+              v.union(
+                v.literal('reviewed'),
+                v.literal('different-nonce'),
+                v.literal('different-expiry'),
+                v.literal('different-credentials')
+              )
             ),
           })
         ),
@@ -76,7 +99,8 @@ export const sponsorTables = {
             v.literal('stopped'),
             v.literal('expired'),
             v.literal('refused'),
-            v.literal('failed')
+            v.literal('failed'),
+            v.literal('unknown')
           )
         ),
       })
