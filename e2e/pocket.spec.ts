@@ -4871,12 +4871,16 @@ test.describe('the earnings wallet', () => {
     }) => {
       await page.goto(`${WRITER}&earlier=old`)
       await expect(earlierLine(page)).toHaveText(
-        `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${OLD} to withdraw them or to resume those articles.`
+        `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${OLD} to withdraw them, and to resume tips on the ones you still publish.`
       )
       await expect(withdrawButton(page)).toHaveCount(0)
     })
 
-    const sharedLine = `Part of what arrived is held for ${OLD}, a wallet you used before: tips on articles still set up for it, and any balance you added from it. Withdraw takes only what your wallet now can collect, and shows that amount before you sign. Change your wallet back to ${OLD} to withdraw the rest or to resume those articles.`
+    const takes =
+      'Withdraw takes only what your wallet now can collect, and shows that amount before you sign.'
+    const sharedWords = (withdraw: boolean) =>
+      `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet.${withdraw ? ` ${takes}` : ''} Change your wallet back to ${OLD} to withdraw those tips, and to resume tips on the ones you still publish.`
+    const sharedLine = sharedWords(true)
 
     test('some articles pay this wallet too: the figure counts both wallets, and the withdrawal says it takes only this wallet’s part', async ({
       page,
@@ -4903,7 +4907,7 @@ test.describe('the earnings wallet', () => {
     }) => {
       await page.goto(`${WRITER}&earlier=partial`)
       await expect(earlierLine(page)).toHaveText(
-        'Pocket did not check all of your articles for a wallet you used before. If one is still set up for an earlier wallet, its tips stay held for that wallet. Withdraw takes only what your wallet now can collect, and shows that amount before you sign.'
+        `Pocket did not check all of your articles for a wallet you used before. If one is still set up for an earlier wallet, its tips stay held for that wallet. ${takes}`
       )
       await expect(
         earnings(page).getByText('Arrived', { exact: true })
@@ -4917,6 +4921,31 @@ test.describe('the earnings wallet', () => {
       await page.goto(`${WRITER}&earlier=partial-old`)
       await expect(earlierLine(page)).toHaveText(sharedLine)
       await expect(withdrawButton(page)).toBeVisible()
+    })
+
+    test('with nothing arrived, it names the earlier wallet and says nothing of what Withdraw takes', async ({
+      page,
+    }) => {
+      await page.goto('/pocket?scenario=none&role=writer&earlier=mixed')
+      await expect(earlierLine(page)).toHaveText(sharedWords(false))
+      await expect(earnings(page)).toContainText('No earnings yet.')
+      await expect(earnings(page)).not.toContainText(takes)
+      await expect(withdrawButton(page)).toHaveCount(0)
+    })
+
+    test('a passkey account is told withdrawing comes later, and nothing of what Withdraw takes', async ({
+      page,
+    }) => {
+      await page.goto(`${WRITER}&earlier=partial-old&passkey`)
+      await expect(earlierLine(page)).toHaveText(sharedWords(false))
+      await expect(
+        earnings(page).getByText(
+          'Withdrawing to a passkey account comes later. Your earnings stay yours here.',
+          { exact: true }
+        )
+      ).toBeVisible()
+      await expect(earnings(page)).not.toContainText(takes)
+      await expect(withdrawButton(page)).toHaveCount(0)
     })
 
     test('a writer with no earlier wallet sees today’s screen', async ({
