@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { applyArticleVerification } from '../../convex/lib/chain/articleStore'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -1652,3 +1653,109 @@ describe('getTipEligibility', () => {
     ).toBe('CHAIN_V2_DISABLED')
   })
 })
+
+// A wallet change between the prepare and the tip event. Use the real
+// article event writer and receipt verifier on synthetic testnet facts.
+it.each(['article', 'passage'])(
+  'a %s tip in flight across a wallet move credits the same writer once',
+  async (kind) => {
+    vi.stubEnv('WALLET_TIPS_ENABLED', 'true')
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const line = kind === 'passage'
+    const prepared = line
+      ? await highlight(t, s)
+      : await direct(t, s.readerId, s.articleId)
+    expect(prepared.items[0]!.authorAddress).toBe(AUTHOR)
+    await t.run(async (ctx) => {
+      const { db } = ctx
+      const article = (await db
+        .query('chainArticles')
+        .withIndex('by_article', (q) => q.eq('articleId', s.articleId))
+        .unique())!
+      await db.patch(s.authorId, { stellarAddress: OTHER_AUTHOR, ...VERIFIED })
+      await db.patch(article._id, {
+        pendingAuthor: OTHER_AUTHOR,
+        pendingAuthorLiveUntil: 6000099,
+      })
+      const submissionId = await db.insert('chainSubmissions', {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        kind: 'author_accept',
+        userId: s.authorId,
+        contractId: CORE,
+        requestId: 'move',
+        clientRefs: [],
+        txHash: HASH2,
+        maxTime: Math.floor(T0 / 1000) + 60,
+        status: 'SUBMITTED',
+        attempts: 0,
+        related: [{ table: 'chainArticles', id: article._id }],
+        createdAt: T0,
+        updatedAt: T0,
+      })
+      expect(
+        await applyArticleVerification(ctx, {
+          submissionId,
+          txHash: HASH2,
+          ledger: 6000000,
+          now: T0,
+          outcome: {
+            status: 'CONFIRMED',
+            needsReview: false,
+            facts: {
+              name: 'author_changed',
+              articleKey: ARTICLE_KEY,
+              previous: AUTHOR,
+              newAuthor: OTHER_AUTHOR,
+            },
+          },
+        })
+      ).toBe('applied')
+      expect((await db.get(article._id))!.authorAddress).toBe(OTHER_AUTHOR)
+    })
+    const result = await submitAndVerify(t, s, prepared, () =>
+      successResponse(HASH, [[eventFor(prepared, 0, { author: OTHER_AUTHOR })]])
+    )
+    expect(result).toMatchObject({
+      status: 'MISMATCH',
+      uiState: 'mismatch_author',
+      mismatchReason: 'author',
+      needsReview: false,
+      canRetry: false,
+    })
+    expect(result.items[0]!.chain?.authorAddress).toBe(OTHER_AUTHOR)
+    await t.mutation(internal.tipEarnings.syncV2TipEarnings, {})
+    expect(
+      (await t.mutation(internal.tipEarnings.syncV2TipEarnings, {})).credited
+    ).toBe(0)
+    const writer = as(t, s.authorId)
+    const reader = as(t, s.readerId)
+    const sent = line
+      ? await reader.query(api.highlightTips.getByTipper, {})
+      : await reader.query(api.tips.getUserSentTips, {})
+    const received = line
+      ? await writer.query(api.highlightTips.getByAuthor, {})
+      : await writer.query(api.tips.getUserReceivedTips, {})
+    const receipt = {
+      status: 'MISMATCH',
+      mismatchReason: 'author',
+      onChainAuthorAddress: OTHER_AUTHOR,
+    }
+    expect(sent).toMatchObject([receipt])
+    expect(received).toMatchObject([receipt])
+    const gross = line ? '20000000' : '40000000'
+    const net = line ? '19500000' : '39000000'
+    const summary = await writer.query(api.tips.getMyEarningsSummary, {})
+    expect(summary).toMatchObject({
+      v2TipCount: 1,
+      earnedBaseUnits: { [TOKEN]: net },
+    })
+    const args = { paginationOpts: { cursor: null, numItems: 10 } }
+    const directList = await writer.query(api.activity.mineDirect, args)
+    expect(directList.page).toMatchObject([
+      { role: 'writer', state: 'on-chain', baseUnits: { gross, net } },
+    ])
+    expect((await reader.query(api.activity.mineDirect, args)).page).toEqual([])
+  }
+)

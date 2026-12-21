@@ -17,6 +17,7 @@ import {
 } from '@/lib/addMoney/live/services'
 import { WalletError } from '@/lib/stellar/v2/wallet-errors'
 import { StepError, type PreparedRequest } from '@/lib/addMoney/services'
+import { failureView } from '@/lib/addMoney/failures'
 import { createSessionKeyStore } from '@/lib/stellar/v2/tab'
 import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
 import {
@@ -203,6 +204,7 @@ function harness(
   return {
     services,
     deps,
+    convex,
     store,
     storage: storage as Storage,
     calls,
@@ -346,6 +348,74 @@ describe('confirming the wallet is the reader’s (the link)', () => {
       'walletLink:createWalletChallenge',
     ])
     expect(deps.wallet.signTransaction).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('a link refused while Quilltip opens the account for a practice gift: the same refusal at either step, and never the reader’s own choice', async () => {
+    const OPENING =
+      'Your wallet can’t be linked while Quilltip opens your account. Once it opens, you can send money to its address from your wallet, so no link is needed. If it can’t be opened, you can link your wallet then.'
+    const signMessage = (h: ReturnType<typeof linking>) =>
+      (h.deps.wallet as unknown as { signMessage: ReturnType<typeof vi.fn> })
+        .signMessage
+    const mutation = (h: ReturnType<typeof linking>) =>
+      h.convex.mutation as unknown as ReturnType<typeof vi.fn>
+
+    // Refused as the request is asked for: the wallet is never asked.
+    const first = linking(() => {})
+    mutation(first).mockImplementationOnce(async (fn: unknown) => {
+      first.calls.push({ name: getFunctionName(fn as never), args: {} })
+      throw Object.assign(new Error('refused'), {
+        data: 'PRACTICE_ACCOUNT_OPENING',
+      })
+    })
+    const atRequest = await first.services
+      .link(new AbortController().signal)
+      .catch((e) => e)
+    expect(atRequest).toBeInstanceOf(StepError)
+    expect((atRequest as StepError).failure).toEqual({
+      kind: 'refused',
+      message: OPENING,
+    })
+    expect(first.asked()).toEqual(['walletLink:createWalletChallenge'])
+    expect(signMessage(first)).not.toHaveBeenCalled()
+    expect(first.deps.wallet.signTransaction).not.toHaveBeenCalled()
+
+    // Refused as the proof is checked: the wallet signed once, the proof
+    // went to Quilltip, and nothing is asked a second time.
+    const second = linking(() => {})
+    const answer = mutation(second).getMockImplementation() as (
+      fn: unknown,
+      args: Record<string, unknown>
+    ) => unknown
+    mutation(second).mockImplementation(
+      async (fn: unknown, args: Record<string, unknown>) => {
+        if (getFunctionName(fn as never) !== 'walletLink:verifyWalletChallenge')
+          return answer(fn, args)
+        second.calls.push({ name: 'walletLink:verifyWalletChallenge', args })
+        return { ok: false, reason: 'PRACTICE_ACCOUNT_OPENING' }
+      }
+    )
+    const atProof = await second.services
+      .link(new AbortController().signal)
+      .catch((e) => e)
+    expect(atProof).toBeInstanceOf(StepError)
+    expect((atProof as StepError).failure).toEqual({
+      kind: 'refused',
+      message: OPENING,
+    })
+    expect(second.asked()).toEqual([
+      'walletLink:createWalletChallenge',
+      'walletLink:verifyWalletChallenge',
+    ])
+    expect(signMessage(second)).toHaveBeenCalledTimes(1)
+    expect(second.deps.wallet.signTransaction).not.toHaveBeenCalled()
+
+    // Neither is the reader's choice (a Cancel, a decline, no answer in
+    // time): the sheet shows the reason, and offers Try again.
+    for (const error of [atRequest, atProof] as StepError[])
+      expect(
+        failureView(error.failure, { balance: null, verb: 'add' })
+      ).toEqual({ body: `${OPENING} No money was sent.`, action: 'try-again' })
     vi.unstubAllGlobals()
   })
 

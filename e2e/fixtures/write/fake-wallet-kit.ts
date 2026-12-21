@@ -8,7 +8,13 @@ import type {
   WalletConnection,
   WalletOption,
 } from '../../../lib/stellar/v2/wallet'
-import { OTHER, PASSPHRASE, WRITER, fixtureMode } from './fake-stellar'
+import { MOVED, OTHER, PASSPHRASE, WRITER, fixtureMode } from './fake-stellar'
+
+/** The account the wallet is on, as the spec asks. */
+const account = () => {
+  const mode = fixtureMode('qt_wallet')
+  return mode === 'other-account' ? OTHER : mode === 'moved' ? MOVED : WRITER
+}
 
 let connection: WalletConnection | null = null
 
@@ -68,7 +74,7 @@ export const wallet = {
     if (mode === 'slow-connect') await new Promise((r) => setTimeout(r, 700))
     const option = OPTIONS.find((o) => o.id === walletId) ?? OPTIONS[3]!
     connection = {
-      address: (mode === 'other-account' ? OTHER : WRITER).publicKey(),
+      address: account().publicKey(),
       walletId: option.id,
       walletName: option.name,
       network: 'TESTNET',
@@ -102,7 +108,7 @@ export const wallet = {
             networkPassphrase: PASSPHRASE,
           }).build() as Transaction)
         : tx
-    signedTx.sign(WRITER)
+    signedTx.sign(account())
     return { signedTxXdr: signedTx.toXDR(), signerAddress: address }
   },
   async disconnect() {

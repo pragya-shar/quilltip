@@ -590,10 +590,21 @@ export type TipCheck = {
   acceptorKeys: string[] | undefined
 }
 
+/** Registration survives unpublishing, so check the article itself. */
+export async function requirePublishedTipArticle(
+  ctx: QueryCtx,
+  articleId: Id<'articles'>
+): Promise<Doc<'articles'>> {
+  const article = await ctx.db.get(articleId)
+  if (!article || !article.published) {
+    tabError('TAB_ARTICLE_UNKNOWN', 'Article not found.')
+  }
+  return article
+}
+
 /**
- * The rules of acceptance that read the article and its writer only, for
- * the reader `reader`: the article registered in this epoch, no self-tip,
- * no splits, the writer's payout address verified. `checkTabTip` runs them;
+ * The article must be published and registered in this epoch, with no
+ * self-tip, no splits and a verified payout address. `checkTabTip` runs these checks;
  * a held first tip runs them before its account exists (`firstTips.hold`).
  */
 export async function checkTipArticle(
@@ -607,8 +618,7 @@ export async function checkTipArticle(
   author: Doc<'users'>
   writerAddress: string
 }> {
-  const article = await ctx.db.get(articleId)
-  if (!article) tabError('TAB_ARTICLE_UNKNOWN', 'Article not found.')
+  const article = await requirePublishedTipArticle(ctx, articleId)
   const chainArticle = (
     await ctx.db
       .query('chainArticles')

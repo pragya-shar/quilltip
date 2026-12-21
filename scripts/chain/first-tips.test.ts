@@ -516,6 +516,18 @@ describe('1. the hold', () => {
     )
   })
 
+  it('refuses a new hold on an unpublished registered article', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    await t.run((ctx) => ctx.db.patch(n.articleId, { published: false }))
+    expect(await errorCode(hold(t, n, { highlight: HIGHLIGHT }))).toBe(
+      'TAB_ARTICLE_UNKNOWN'
+    )
+    expect(
+      await t.run((ctx) => ctx.db.query('firstTipHolds').first())
+    ).toBeNull()
+  })
+
   it('refuses while tips are off', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
@@ -656,6 +668,24 @@ describe('2. the signature', () => {
     expect(row.signature).toBeUndefined()
   })
 
+  it('stores no new signature after the article is unpublished or deleted', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await hold(t, n, { requestId: 'before-unpublish' })
+    const before = await holdRow(t, h.holdId)
+    const args = { holdId: h.holdId, signature: signHeld(h) }
+    const sign = () => asReader(t, n).mutation(api.firstTips.sign, args)
+    await t.run((ctx) => ctx.db.patch(n.articleId, { published: false }))
+    expect((await hold(t, n, { requestId: 'before-unpublish' })).holdId).toBe(
+      h.holdId
+    )
+    expect(await errorCode(sign())).toBe('TAB_ARTICLE_UNKNOWN')
+    expect(await holdRow(t, h.holdId)).toEqual(before)
+    await t.run((ctx) => ctx.db.delete(n.articleId))
+    expect(await errorCode(sign())).toBe('TAB_ARTICLE_UNKNOWN')
+    expect(await holdRow(t, h.holdId)).toEqual(before)
+  })
+
   it('a repeated good signature is answered the same; another is refused', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
@@ -773,6 +803,29 @@ describe('3. acceptance', () => {
       outstanding: TIP.toString(),
       acceptedTodayCents: 100,
     })
+  })
+
+  it('replays an existing signature after unpublishing but refuses acceptance', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    const before = await holdRow(t, h.holdId)
+    await t.run((ctx) => ctx.db.patch(n.articleId, { published: false }))
+    expect(
+      await asReader(t, n).mutation(api.firstTips.sign, {
+        holdId: h.holdId,
+        signature: signHeld(h),
+      })
+    ).toEqual({ status: 'held' })
+    expect(await holdRow(t, h.holdId)).toEqual(before)
+    await gift.land(t, n)
+    expect(await acceptOne(t, h.holdId)).toEqual({
+      status: 'failed',
+      failure: 'TAB_ARTICLE_UNKNOWN',
+    })
+    expect(await receipts(t)).toEqual([])
+    expect(await tipRows(t)).toEqual([])
+    expect((await tabAccount(t))?.outstanding).toBe('0')
   })
 
   it('a stored signature that does not verify fails the hold, and nothing is accepted', async () => {
@@ -1224,6 +1277,18 @@ describe('8. settlement', () => {
       []
     )
     expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'accepted' })
+    await t.run((ctx) => ctx.db.patch(n.articleId, { published: false }))
+    expect(
+      await asReader(t, n).mutation(api.firstTips.sign, {
+        holdId: h.holdId,
+        signature: signHeld(h),
+      })
+    ).toEqual({ status: 'accepted' })
+    expect(await acceptOne(t, h.holdId)).toMatchObject({
+      status: 'accepted',
+      accepted: { alreadyAccepted: true },
+    })
+    expect(await receipts(t)).toHaveLength(1)
     const [voucher] = await t.run((ctx) =>
       ctx.db.query('tabVouchers').collect()
     )

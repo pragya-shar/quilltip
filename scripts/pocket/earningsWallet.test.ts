@@ -79,7 +79,7 @@ describe('the earnings wallet words', () => {
     const lines = WALLET_WORDS.changeEffects(G)
     expect(lines).toEqual([
       'Articles you turn tips on for from now pay the wallet you confirm.',
-      'Articles that already take tips for GAAA…WXYZ pause. Only GAAA…WXYZ can resume them: confirm it again here.',
+      'Articles that already take tips for GAAA…WXYZ pause. Each one moves to your new wallet from its tips step, which GAAA…WXYZ confirms first. Or confirm GAAA…WXYZ again here.',
       'Earnings already held for GAAA…WXYZ, and tips on their way to it, stay held for it. They are safe.',
     ])
     expect(WALLET_WORDS.lostWallet(G)).toBe(
@@ -97,7 +97,7 @@ describe('the earnings wallet words', () => {
 
   it('Done after a change says which articles pay the new wallet and which stay paused', () => {
     expect(WALLET_WORDS.doneNextPocket(G)).toBe(
-      'Articles you turn tips on for from now pay this wallet. Articles set up for GAAA…WXYZ stay paused until you confirm GAAA…WXYZ again.'
+      'Articles you turn tips on for from now pay this wallet. Articles set up for GAAA…WXYZ stay paused until you move each one from its tips step, or confirm GAAA…WXYZ again.'
     )
     expect(WALLET_WORDS.doneNextPocket(null)).toBe(
       'To get tips on an article, open it on your write desk and turn its tips on.'

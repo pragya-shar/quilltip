@@ -120,7 +120,7 @@ export const WITHDRAW_PAUSED =
 /**
  * The server's refusals of `tabs.prepareWithdraw` in the reader's words,
  * never the server's own (it names the tab and the ledger). The failure
- * view adds "Nothing was sent."
+ * view adds "No money was sent."
  */
 const REFUSALS: Record<string, string> = {
   TAB_NO_WITHDRAWAL: NO_WITHDRAWAL,

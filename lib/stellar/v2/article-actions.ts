@@ -76,6 +76,13 @@ const SERVER_COPY: Record<string, ArticleActionMessage> = {
     title: 'Tips on Stellar are not available yet',
     detail: 'This Quilltip deployment has not enabled them. Nothing was sent.',
   },
+  // A move proposed to a wallet for earnings that changed on another
+  // device: refused before anything was saved, so it can start again now.
+  WALLET_CHANGED: {
+    title: 'Your wallet for earnings changed',
+    detail:
+      'Reload this page to see your current wallet, then try again. Nothing was sent.',
+  },
 }
 
 function shorten(address: string): string {

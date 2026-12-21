@@ -33,6 +33,7 @@ import {
   arweaveIdHex,
 } from '../lib/chain/ids'
 import { MAX_TIME_WINDOW_SECONDS } from '../lib/chain/submissionStore'
+import { proposalLapsed } from '../lib/chain/authorMove'
 import { splitProblems, type Split } from '../lib/chain/splits'
 import type { ArticleSubmissionKind } from '../lib/chain/articleEvents'
 import {
@@ -125,23 +126,31 @@ type Context = {
   verifiedAddress: string
 }
 
-/** Auth, ownership, the v2 gate and a verified wallet address. */
+/**
+ * Auth, ownership, the v2 gate and a verified wallet address, in that
+ * order. Sign-in comes first. An article that does not exist and one that
+ * is not the caller's get the same answer, so a refusal never tells anyone
+ * that another writer's article, draft or not, exists. The deployment's
+ * configuration is checked only after both, in fixed words that name no
+ * setting. Ownership is the Quilltip account (`authorId`), not a wallet:
+ * accepting a move is the same writer's call with their new wallet, so it
+ * passes here like every other step.
+ */
 async function authorContext(
   ctx: MutationCtx,
   articleId: Id<'articles'>
 ): Promise<Context> {
-  const chain = requireChainV2Enabled()
-  if (!chain.coreContractId) {
-    fail('CHAIN_CONFIG_MISSING', 'CORE_CONTRACT_ID must be set.')
-  }
   const userId = await getAuthUserId(ctx)
   if (!userId) fail('UNAUTHENTICATED', 'Sign in first.')
   const user = await ctx.db.get(userId)
   if (!user) fail('UNAUTHENTICATED', 'Sign in first.')
   const article = await ctx.db.get(articleId)
-  if (!article) fail('NOT_FOUND', 'Article not found.')
-  if (article.authorId !== userId) {
-    fail('NOT_AUTHOR', 'Only the author can change this article on Stellar.')
+  if (!article || article.authorId !== userId) {
+    fail('NOT_FOUND', 'Article not found.')
+  }
+  const chain = requireChainV2Enabled()
+  if (!chain.coreContractId) {
+    fail('CHAIN_CONFIG_MISSING', 'Tips on Stellar are not available right now.')
   }
   if (!article.published) {
     fail('NOT_PUBLISHED', 'Publish the article first.')
@@ -163,10 +172,13 @@ async function authorContext(
 
 /**
  * The same checks for a passkey writer whose registration the fee sponsor
- * pays (`sponsorStore.reserveRegistration`): the v2 gate, the article is
- * the caller's and published, and the caller's verified address is their
- * own deployed passkey account (a contract address recorded as deployed on
- * this network). A wallet writer, or a passkey account still setting up, is
+ * pays (`sponsorStore.reserveRegistration`), in the same order as
+ * `authorContext`: sign-in, then the article (one that does not exist and
+ * one that is not the caller's get the same answer), then the v2 gate and
+ * the configuration in fixed words that name no setting, then the caller's
+ * verified address is their own deployed passkey account (a contract
+ * address recorded as deployed on this network), then the article is
+ * published. A wallet writer, or a passkey account still setting up, is
  * refused: it signs and pays for itself through `prepareRegistration`.
  */
 export async function passkeyAuthorContext(
@@ -174,12 +186,16 @@ export async function passkeyAuthorContext(
   userId: Id<'users'>,
   articleId: Id<'articles'>
 ): Promise<Context> {
-  const chain = requireChainV2Enabled()
-  if (!chain.coreContractId) {
-    fail('CHAIN_CONFIG_MISSING', 'CORE_CONTRACT_ID must be set.')
-  }
   const user = await ctx.db.get(userId)
   if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
+  const article = await ctx.db.get(articleId)
+  if (!article || article.authorId !== userId) {
+    fail('NOT_FOUND', 'Article not found.')
+  }
+  const chain = requireChainV2Enabled()
+  if (!chain.coreContractId) {
+    fail('CHAIN_CONFIG_MISSING', 'Tips on Stellar are not available right now.')
+  }
   const address = verifiedStellarAddress(user, chain.passphrase)
   const passkeys = address
     ? await ctx.db
@@ -201,11 +217,6 @@ export async function passkeyAuthorContext(
       'SPONSOR_READER_NOT_PASSKEY',
       'Only a verified passkey account is sponsored.'
     )
-  }
-  const article = await ctx.db.get(articleId)
-  if (!article) fail('NOT_FOUND', 'Article not found.')
-  if (article.authorId !== userId) {
-    fail('NOT_AUTHOR', 'Only the author can change this article on Stellar.')
   }
   if (!article.published) {
     fail('NOT_PUBLISHED', 'Publish the article first.')
@@ -314,9 +325,36 @@ async function assertNoOpenSubmission(
   )
 }
 
-async function latestKnownLedger(
-  ctx: MutationCtx
-): Promise<number | undefined> {
+/** Whether Core is paused, by the cached config of the configured set.
+ * A pause refuses a proposal and an acceptance before anything else. */
+async function corePaused(
+  ctx: QueryCtx,
+  chain: {
+    network: string
+    chainEpoch: string
+    coreContractId?: string | null
+  }
+): Promise<boolean> {
+  const config = await ctx.db
+    .query('chainConfig')
+    .withIndex('by_network', (q) =>
+      q.eq('network', chain.network as Doc<'chainConfig'>['network'])
+    )
+    .first()
+  return (
+    !!config &&
+    config.chainEpoch === chain.chainEpoch &&
+    config.coreContractId === chain.coreContractId &&
+    config.paused.core === true
+  )
+}
+
+const MOVE_PAUSED =
+  'Moving tips is on hold while tipping is paused. Try again later.'
+const MOVE_WALLET_CHANGED =
+  'Your wallet for earnings changed. Reload this page to see your current wallet, then try again.'
+
+async function latestKnownLedger(ctx: QueryCtx): Promise<number | undefined> {
   const cursor = await ctx.db
     .query('chainCursor')
     .withIndex('by_network', (q) => q.eq('network', 'TESTNET'))
@@ -558,6 +596,9 @@ export const prepareAuthorProposal = mutation({
     articleId: v.id('articles'),
     requestId: v.string(),
     currentLedger: v.number(),
+    /** The address the page shows as the writer's wallet for earnings: a
+     * move to any other is refused before anything is saved. */
+    newAuthor: v.string(),
   },
   handler: async (ctx, args): Promise<PreparedArticleCall> => {
     const c = await authorContext(ctx, args.articleId)
@@ -568,11 +609,16 @@ export const prepareAuthorProposal = mutation({
       'author_propose'
     )
     if (prior) return toPrepared(prior, c.chain.passphrase, true)
+    if (await corePaused(ctx, c.chain)) fail('PAUSED', MOVE_PAUSED)
 
     const now = Date.now()
     const row = await registeredRow(ctx, c)
     await assertNoOpenSubmission(ctx, row, now)
     const newAuthor = c.verifiedAddress
+    // Changed on another device since the page read it: nothing is saved,
+    // so the move can start again at once with the address now shown.
+    if (args.newAuthor !== newAuthor)
+      fail('WALLET_CHANGED', MOVE_WALLET_CHANGED)
     if (row.authorAddress === newAuthor) {
       fail('SAME_AUTHOR', 'This article already pays your current wallet.')
     }
@@ -582,17 +628,22 @@ export const prepareAuthorProposal = mutation({
         'Your current wallet is a co-author of this article. Use another wallet.'
       )
     }
-    if (row.pendingAuthor === newAuthor) {
-      fail(
-        'ALREADY_PROPOSED',
-        'The move is ready. Accept it with your new wallet.'
-      )
-    }
     if (!Number.isInteger(args.currentLedger) || args.currentLedger < 1) {
       fail('INVALID_PREPARE', 'currentLedger must be a positive integer.')
     }
     const known = await latestKnownLedger(ctx)
     const base = Math.max(args.currentLedger, known ?? 0)
+    // A proposal past its last ledger cannot be accepted any more: Core
+    // takes a new one in its place.
+    if (
+      row.pendingAuthor === newAuthor &&
+      !proposalLapsed(row.pendingAuthorLiveUntil, base)
+    ) {
+      fail(
+        'ALREADY_PROPOSED',
+        'The move is ready. Accept it with your new wallet.'
+      )
+    }
     const submission = await insertArticleSubmission(ctx, c, {
       kind: 'author_propose',
       requestId: args.requestId,
@@ -614,11 +665,18 @@ export const prepareAuthorProposal = mutation({
  * must be the author's verified address.
  */
 export const prepareAuthorAccept = mutation({
-  args: { articleId: v.id('articles'), requestId: v.string() },
+  args: {
+    articleId: v.id('articles'),
+    requestId: v.string(),
+    /** The network's latest ledger as the client read it: the indexer's
+     * can be behind, and Core refuses an acceptance past the last one. */
+    currentLedger: v.number(),
+  },
   handler: async (ctx, args): Promise<PreparedArticleCall> => {
     const c = await authorContext(ctx, args.articleId)
     const prior = await existingRequest(ctx, c, args.requestId, 'author_accept')
     if (prior) return toPrepared(prior, c.chain.passphrase, true)
+    if (await corePaused(ctx, c.chain)) fail('PAUSED', MOVE_PAUSED)
 
     const now = Date.now()
     const row = await registeredRow(ctx, c)
@@ -628,6 +686,20 @@ export const prepareAuthorAccept = mutation({
         'NO_PENDING_AUTHOR',
         'No move to your current wallet is waiting. Start the move first.'
       )
+    }
+    if (!Number.isInteger(args.currentLedger) || args.currentLedger < 1) {
+      fail('INVALID_PREPARE', 'currentLedger must be a positive integer.')
+    }
+    // The later of the client's ledger and the indexer's: a client ledger
+    // below the indexer's is ignored, and a higher one can only make the
+    // caller's own acceptance read as lapsed and be refused, never make a
+    // lapsed proposal read as open. A refusal writes nothing.
+    const ledger = Math.max(
+      args.currentLedger,
+      (await latestKnownLedger(ctx)) ?? 0
+    )
+    if (proposalLapsed(row.pendingAuthorLiveUntil, ledger)) {
+      fail('MOVE_LAPSED', 'The move was not accepted in time. Start it again.')
     }
     const submission = await insertArticleSubmission(ctx, c, {
       kind: 'author_accept',
@@ -673,6 +745,9 @@ export const getRegistration = query({
         ? arweaveIdHex(article.arweaveTxId)
         : null
     const registered = row?.status === 'REGISTERED'
+    const moveLapsed =
+      !!row?.pendingAuthor &&
+      proposalLapsed(row.pendingAuthorLiveUntil, await latestKnownLedger(ctx))
     return {
       v2Enabled: chain.v2Enabled && !!chain.coreContractId,
       network: chain.network,
@@ -724,7 +799,12 @@ export const getRegistration = query({
       canAccept:
         registered &&
         !!verifiedAddress &&
-        row!.pendingAuthor === verifiedAddress,
+        row!.pendingAuthor === verifiedAddress &&
+        !moveLapsed,
+      // A proposal to move the article that can no longer be accepted.
+      moveLapsed,
+      // Core refuses a move while it is paused.
+      corePaused: await corePaused(ctx, chain),
     }
   },
 })

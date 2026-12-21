@@ -672,6 +672,57 @@ describe('rejections', () => {
     expect(await errorCode(prepare(t, s))).toBe('TAB_READER_UNVERIFIED')
   })
 
+  it('refuses new article and passage prepares on an unpublished registered article', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await t.run((ctx) => ctx.db.patch(s.articleId, { published: false }))
+    expect(await errorCode(prepare(t, s))).toBe('TAB_ARTICLE_UNKNOWN')
+    expect(await errorCode(prepare(t, s, { highlight: HIGHLIGHT }))).toBe(
+      'TAB_ARTICLE_UNKNOWN'
+    )
+    expect(await t.run((ctx) => ctx.db.query('tips').first())).toBeNull()
+    expect(
+      await t.run((ctx) => ctx.db.query('highlightTips').first())
+    ).toBeNull()
+  })
+
+  it('replays a prepare after unpublishing but refuses the first submit', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const args = { requestId: 'before-unpublish', highlight: HIGHLIGHT }
+    const p = await prepare(t, s, args)
+    const signature = sign(p)
+    const before = await account(t)
+    await t.run((ctx) => ctx.db.patch(s.articleId, { published: false }))
+    expect(await prepare(t, s, args)).toEqual({ ...p, existing: true })
+    expect(await errorCode(submit(t, s, p, { signature }))).toBe(
+      'TAB_ARTICLE_UNKNOWN'
+    )
+    expect(await receiptStatuses(t)).toEqual([])
+    expect(await account(t)).toEqual(before)
+  })
+
+  it('replays and settles an accepted tip once after unpublishing', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s)
+    const first = await submit(t, s, p)
+    await t.run((ctx) => ctx.db.patch(s.articleId, { published: false }))
+    expect(await submit(t, s, p)).toMatchObject({
+      alreadyAccepted: true,
+      receiptId: first.receiptId,
+    })
+    const gross = BigInt(p.receipt.amount)
+    const event = ev.tabSettled({ cumulative: gross, paidAfter: gross, gross })
+    await ingest(t, event)
+    await ingest(t, event)
+    expect(await receiptStatuses(t)).toEqual(['SETTLED'])
+    expect((await account(t)).outstanding).toBe('0')
+    expect((await earnings(t, s.authorId))?.earnedBaseUnits?.[TOKEN]).toBe(
+      netOf(gross).toString()
+    )
+  })
+
   it('is idempotent on the client reference and refuses a different voucher for it', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
