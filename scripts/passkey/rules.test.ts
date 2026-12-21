@@ -19,7 +19,7 @@ import { Keypair } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
-import type { Id } from '../../convex/_generated/dataModel'
+import type { Doc, Id } from '../../convex/_generated/dataModel'
 import { verifiedStellarAddress } from '../../convex/lib/walletVerification'
 import { newAccountSalt } from '../../convex/lib/passkey/account'
 import {
@@ -131,19 +131,40 @@ async function finish(
   })
 }
 
+function convertFixture(t: T, row: Doc<'passkeyCredentials'>) {
+  return t.run(async (ctx) => {
+    await ctx.db.patch(row._id, { convertedGeneration: 1 })
+    return ctx.db.insert('passkeySigners', {
+      parentId: row._id,
+      credentialId: row.credentialId,
+      publicKey: row.publicKey,
+      publicKeyRaw: row.publicKeyRaw,
+      userHandle: row.userHandle,
+      rpId: row.rpId,
+      counter: row.counter,
+      backupEligible: row.backupEligible,
+      backedUp: row.backedUp,
+      aaguid: row.aaguid,
+      createdAt: row.createdAt,
+      lastUsedAt: row.lastUsedAt,
+      state: 'active',
+    })
+  })
+}
+
 describe('passkey rules', () => {
   it('keeps one account and deploy target when the signer is projected', async () => {
     const t = newTest()
     const { userId, sessionId } = await createAccount(t)
     const row = (await rowOf(t, userId))!
     const as = t.withIdentity({ subject: `${userId}|${sessionId}` })
-    const read = async () => ({
+    const read = async (grantSession = sessionId) => ({
       mine: await as.query(api.passkeys.myPasskey, {}),
       address: await t.run((ctx) => passkeyAccountOf(ctx, userId, PASSPHRASE)),
       protected: await t.run((ctx) => hasPasskeyAccount(ctx, userId)),
       deploy: await t.query(internal.practiceStore.firstGrantDeployRow, {
         userId,
-        sessionId: sessionId as Id<'authSessions'>,
+        sessionId: grantSession as Id<'authSessions'>,
         passphrase: PASSPHRASE,
         now: Date.now(),
       }),
@@ -158,25 +179,28 @@ describe('passkey rules', () => {
     expect(before.deploy).toBe(row._id)
     expect(before.retry).toBe(false)
 
-    const id = await t.run(async (ctx) => {
-      await ctx.db.patch(row._id, { convertedGeneration: 1 })
-      return ctx.db.insert('passkeySigners', {
+    const id = await convertFixture(t, row)
+    // Conversion invalidates the original session's consent. Model a new
+    // binding separately, without upgrading or replacing the old one.
+    expect(await read()).toEqual({ ...before, deploy: null })
+    const fresh = await t.run(async (ctx) => {
+      const expiresAt = Date.now() + 60_000
+      const sessionId = await ctx.db.insert('authSessions', {
+        userId,
+        expirationTime: expiresAt,
+      })
+      await ctx.db.insert('passkeySessionBindings', {
+        sessionId,
+        userId,
         parentId: row._id,
         credentialId: row.credentialId,
-        publicKey: row.publicKey,
-        publicKeyRaw: row.publicKeyRaw,
-        userHandle: row.userHandle,
-        rpId: row.rpId,
-        counter: row.counter,
-        backupEligible: row.backupEligible,
-        backedUp: row.backedUp,
-        aaguid: row.aaguid,
-        createdAt: row.createdAt,
-        lastUsedAt: row.lastUsedAt,
-        state: 'active',
+        generation: 1,
+        verifiedAt: row.lastUsedAt,
+        expiresAt,
       })
+      return sessionId
     })
-    expect(await read()).toEqual(before)
+    expect(await read(fresh)).toEqual(before)
     expect(accountGeneration((await rowOf(t, userId))!)).toBe(1)
     await t.mutation(internal.passkeyAccountStore.claimDeploy, {
       rowId: row._id,
@@ -246,6 +270,39 @@ describe('passkey rules', () => {
     expect(zero).toBe('PASSKEY_NOT_RECOGNIZED')
     expect(stored).toBe(7)
   })
+
+  it.each([false, true])(
+    'retries a single failed account on its original row (converted %s)',
+    async (converted) => {
+      const t = newTest()
+      const { userId, sessionId } = await createAccount(t)
+      const row = (await rowOf(t, userId))!
+      await t.mutation(internal.passkeyAccountStore.claimDeploy, {
+        rowId: row._id,
+      })
+      await finish(t, row._id, {
+        kind: 'failed',
+        error: 'PASSKEY_CONFIG_INVALID',
+        retry: false,
+      })
+      expect((await rowOf(t, userId))?.account?.stage).toBe('failed')
+      if (converted) await convertFixture(t, row)
+      const scheduled = () =>
+        t.run((ctx) => ctx.db.system.query('_scheduled_functions').collect())
+      const before = new Set((await scheduled()).map((job) => job._id))
+      const as = t.withIdentity({ subject: `${userId}|${sessionId}` })
+      expect(
+        await as.mutation(api.passkeyAccountStore.retryMyAccount, {})
+      ).toBe(true)
+      const added = (await scheduled()).filter((job) => !before.has(job._id))
+      expect(added).toHaveLength(1)
+      expect(added[0]).toMatchObject({
+        name: 'passkeyDeploy:deploy',
+        state: { kind: 'pending' },
+        args: [{ rowId: row._id }],
+      })
+    }
+  )
 
   it('the grant lookup skips an account whose own creation differs', async () => {
     const t = newTest()
