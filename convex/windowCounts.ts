@@ -17,6 +17,7 @@
  * deploy and the first settler run after it.
  * `windowCounts:tabHistory` counts retained rows separately from daily traffic.
  */
+import { fundingCounts } from './lib/sponsor/fundingQueue'
 import { ConvexError, v } from 'convex/values'
 import { internalQuery, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
@@ -29,6 +30,9 @@ import {
   FUNDING_SLOTS,
   utcDay,
 } from './sponsorStore'
+
+// Includes fee-only work and parked rows. No account or request identifiers.
+export const funding = internalQuery({ args: {}, handler: fundingCounts })
 
 /** Rows read per index range, plus one to tell a capped count. */
 export const LIMIT = 400

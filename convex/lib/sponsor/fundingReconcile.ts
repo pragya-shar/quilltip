@@ -3,7 +3,7 @@ import { Address } from '@stellar/stellar-sdk'
 import { addDaySpent } from '../../sponsorStore'
 import { readChainEnv } from '../chain/env'
 import { tabAccountForReader, tabKey } from '../chain/tabLedger'
-import { asAdd, byRequest, closeUnreleased, type Add } from './fundingStore'
+import { byRequest, closeUnreleased, type Add } from './fundingStore'
 import {
   matchEffects,
   type DecodeReceipt,
@@ -12,18 +12,8 @@ import {
   type FundingRead,
   type IndexedDeposit,
 } from './fundingProof'
-
-// An open add or an outstanding fee has a next check.
-// Exclude a missing time from the front of the queue even on a damaged row.
-export async function due(ctx: QueryCtx) {
-  const rows = await ctx.db
-    .query('sponsoredCalls')
-    .withIndex('by_funding_due', (q) =>
-      q.gte('fundingNextCheckAt', 0).lte('fundingNextCheckAt', Date.now())
-    )
-    .take(20)
-  return rows.map(asAdd)
-}
+import { claimed, stillCurrent } from './fundingCheckArgs'
+import { alertOnce, nextCheck } from './fundingQueue'
 
 const WINDOW_EVENTS = 2000
 const MAX_DEPOSIT_LOOKUPS = 20
@@ -150,7 +140,7 @@ export async function endFeeReview(ctx: MutationCtx, reviewed: Add) {
   await ctx.db.patch(row._id, {
     funding: { ...row.funding, feeState: 'unprovable' },
     fundingCommitUntil: undefined,
-    fundingNextCheckAt: row.fundingOpen ? Date.now() : undefined,
+    fundingNextCheckAt: nextCheck(row, Date.now(), row.fundingOpen, false),
     updatedAt: row.fundingOpen ? Date.now() : row.updatedAt,
   })
   return true
@@ -240,16 +230,7 @@ export async function reconcile(
   const now = Date.now()
   if (
     (!row.fundingOpen && row.funding.feeState !== 'open') ||
-    row.fundingOpen !== snapshot.fundingOpen ||
-    row.funding.evidence?.first.checkedAt !==
-      snapshot.funding.evidence?.first.checkedAt ||
-    row.funding.conflict !== snapshot.funding.conflict ||
-    row.funding.feeState !== snapshot.funding.feeState ||
-    row._id !== snapshot._id ||
-    row.status !== snapshot.status ||
-    row.txHash !== snapshot.txHash ||
-    row.funding.reference !== snapshot.funding.reference ||
-    row.funding.execution?.txHash !== snapshot.funding.execution?.txHash
+    !stillCurrent(row, claimed(snapshot))
   )
     return
   if (row.status === 'reserved') {
@@ -259,7 +240,6 @@ export async function reconcile(
   }
   const f = { ...row.funding }
   const later = {
-    fundingNextCheckAt: now + 30000,
     // A fee-only pass cannot change the reader's receipt timestamp.
     updatedAt: row.fundingOpen ? now : row.updatedAt,
   }
@@ -267,6 +247,9 @@ export async function reconcile(
   if (f.network !== chain.network || f.chainEpoch !== chain.chainEpoch) {
     await ctx.db.patch(row._id, {
       ...later,
+      fundingParked: 'epoch',
+      fundingAlertedAt: alertOnce(row, now, 'epoch'),
+      fundingNextCheckAt: Number.MAX_SAFE_INTEGER,
       funding: row.fundingOpen ? { ...f, uncertain: true } : f,
     })
     return
@@ -274,6 +257,7 @@ export async function reconcile(
   // The sponsor envelope belongs to the network and epoch. Only a matching
   // Tab and token can establish the reader's outcome.
   const inScope =
+    !row.fundingParked &&
     f.tabContractId === chain.tabContractId &&
     f.tokenContractId === chain.tokenContractId
   const found =
@@ -393,7 +377,17 @@ export async function reconcile(
     status = 'failed'
     feeStroops = '0'
   }
+  const parked =
+    row.fundingParked ??
+    (row.fundingOpen && !inScope
+      ? 'scope'
+      : scan === 'overflow'
+        ? 'overflow'
+        : f.conflict && executionDispute
+          ? 'conflict'
+          : undefined)
   f.uncertain =
+    !!parked ||
     !!executionDispute ||
     (!closed &&
       (!inScope ||
@@ -414,15 +408,16 @@ export async function reconcile(
       pendingFee || status === 'prepared' || status === 'submitting'
         ? row.fundingCommitUntil
         : undefined,
-    fundingNextCheckAt:
-      closed && !pendingFee ? undefined : later.fundingNextCheckAt,
+    fundingParked: parked,
+    fundingAlertedAt:
+      f.conflict || parked
+        ? alertOnce(row, now, f.conflict ? 'conflict' : parked)
+        : row.fundingAlertedAt,
+    fundingNextCheckAt: nextCheck(row, now, !closed, pendingFee, parked),
     entries: closed ? [] : row.entries,
   })
   if (scan === 'overflow') return { pollIndex: false, overflow: true }
   if (f.conflict && !row.funding.conflict) {
-    // The operator can retrieve the evidence by request, without exposing
-    // a reader address, credential, fee or transaction in the alert.
-    console.error('[sponsor] FUNDING_CONFLICT', row.requestId)
     return { pollIndex: false, conflict: true }
   }
   return {

@@ -1,3 +1,4 @@
+import { FUNDING_CHECK } from './lib/sponsor/fundingQueue'
 import { cronJobs } from 'convex/server'
 import { internal } from './_generated/api'
 import { SETTLE_CRON_MINUTES } from './lib/chain/settleSchedule'
@@ -173,6 +174,15 @@ crons.interval(
   'reconcile sponsored calls',
   { minutes: 2 },
   internal.sponsor.reconcile,
+  {}
+)
+
+// The initial check is scheduled at dispatch. Recover interrupted checks
+// and late answers even when the sponsor stops accepting new adds.
+crons.interval(
+  'recover checked adds',
+  { minutes: FUNDING_CHECK.sweepMinutes },
+  internal.sponsorStore.sweepFunding,
   {}
 )
 

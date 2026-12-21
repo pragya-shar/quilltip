@@ -5,6 +5,8 @@
  */
 import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
 import { Asset, StrKey, xdr } from '@stellar/stellar-sdk'
+import { internal } from '../../_generated/api'
+import { retryAt } from './fundingQueue'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import {
@@ -53,6 +55,7 @@ export type Choice = {
   intentId: string
   previousId: string | null
   amount: string
+  quotedCents?: number
   expectedUnlock: number
   cancelWithdrawal: boolean
 } & (
@@ -164,6 +167,7 @@ function view(row: Add) {
     requestId: row.requestId,
     intentId: row.fundingIntentId,
     amountStroops: row.amount,
+    quotedCents: f.quotedCents ?? null,
     call: row.call,
     key: row.key
       ? {
@@ -202,6 +206,8 @@ function view(row: Add) {
       } as const
     refuse('SPONSOR_BAD_STATE', 'Missing funding outcome.')
   }
+  if (row.fundingParked)
+    return { ...request, state: 'under-review', next: 'check' } as const
   if (f.uncertain)
     return {
       ...request,
@@ -346,6 +352,7 @@ function sameTerms(row: Add, choice: Choice) {
   return (
     row.funding.previousId === choice.previousId &&
     row.amount === choice.amount &&
+    row.funding.quotedCents === choice.quotedCents &&
     row.call === choice.call &&
     row.funding.expectedUnlock === choice.expectedUnlock &&
     row.key?.publicKey === choice.key?.publicKey &&
@@ -386,6 +393,8 @@ export async function reserve(
   if (
     !/^[0-9a-f]{32}$/.test(choice.intentId) ||
     !/^[1-9][0-9]{0,30}$/.test(choice.amount) ||
+    (choice.quotedCents !== undefined &&
+      (!Number.isSafeInteger(choice.quotedCents) || choice.quotedCents <= 0)) ||
     choice.cancelWithdrawal !== (choice.expectedUnlock !== 0) ||
     (choice.key && !/^[1-9][0-9]{0,30}$/.test(choice.key.spendLimit))
   )
@@ -401,6 +410,8 @@ export async function reserve(
   if (
     history.kind === 'blocked' ||
     history.open ||
+    // An archival unknown must not admit another choice on the same scope.
+    history.recent[0]?.state === 'unknown' ||
     choice.previousId !== history.latestTerminalRequestId
   )
     return history
@@ -443,6 +454,7 @@ export async function reserve(
     funding: {
       ...scope,
       previousId: choice.previousId,
+      quotedCents: choice.quotedCents,
       parentId: who.parentId,
       binding: who.binding,
       expectedUnlock: choice.expectedUnlock,
@@ -497,6 +509,7 @@ async function requireStage(
     row.status !== status ||
     row.funding.execution ||
     row.funding.uncertain ||
+    row.fundingParked ||
     Date.now() >= row.expiresAt ||
     !b ||
     b.sessionId !== who.binding.sessionId ||
@@ -600,7 +613,7 @@ export async function release(
     feeStroops: fee.toString(),
     funding: { ...row.funding, releasedAt: now },
     updatedAt: now,
-    fundingNextCheckAt: now + 30000,
+    fundingNextCheckAt: retryAt(row.createdAt, now),
   })
 }
 
@@ -651,5 +664,8 @@ export async function dispatch(
     signedAt: Math.floor(now / 1000),
     updatedAt: now,
     fundingNextCheckAt: now,
+  })
+  await ctx.scheduler.runAfter(0, internal.sponsor.checkFunding, {
+    id: row._id,
   })
 }

@@ -122,6 +122,7 @@ export async function prepareAdd(runtime: Runtime, choice: Choice) {
       chainEpoch: row.funding.chainEpoch,
       call: row.call,
       amount: row.amount,
+      quotedCents: row.funding.quotedCents ?? null,
       key: row.key,
       check: spec.funding!,
       entries: prepared.entries,
@@ -154,25 +155,20 @@ export async function submitAdd(
   return { kind: 'checking', requestId } as const
 }
 
-export async function checkAdd(
+export async function readAdd(
   row: Add,
   deps: {
     events: Pick<RpcClient, 'getEvents'>
     server: Pick<SponsorServer, 'getTransaction'>
     decode: DecodeReceipt
     window: (row: Add) => ReturnType<typeof fundingWindow>
-    record: (
-      row: Add,
-      execution: ExecutionEvidence,
-      fee: FeeEvidence
-    ) => Promise<
-      { pollIndex: boolean; overflow?: boolean; conflict?: boolean } | undefined
-    >
-    pollIndex: () => Promise<void>
   }
 ) {
   const execution: ExecutionEvidence =
-    row.status === 'reserved' || row.funding.execution
+    !row.fundingOpen ||
+    row.fundingParked ||
+    row.status === 'reserved' ||
+    row.funding.execution
       ? { kind: 'waiting' }
       : await readExecution(
           row,
@@ -193,6 +189,23 @@ export async function checkAdd(
       }
     }
   }
+  return { execution, fee }
+}
+
+export async function checkAdd(
+  row: Add,
+  deps: Parameters<typeof readAdd>[1] & {
+    record: (
+      row: Add,
+      execution: ExecutionEvidence,
+      fee: FeeEvidence
+    ) => Promise<
+      { pollIndex: boolean; overflow?: boolean; conflict?: boolean } | undefined
+    >
+    pollIndex: () => Promise<void>
+  }
+) {
+  const { execution, fee } = await readAdd(row, deps)
   const outcome = await deps.record(row, execution, fee)
   if (outcome?.pollIndex) await deps.pollIndex()
   return outcome

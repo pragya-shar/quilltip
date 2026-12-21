@@ -21,6 +21,13 @@
  * budget, so concurrent requests cannot overshoot it.
  */
 import { ConvexError, v } from 'convex/values'
+import {
+  sweep,
+  claimDue,
+  checkWindow,
+  finishCheck,
+} from './lib/sponsor/fundingWorker'
+import { claimKey, fundingEvidence } from './lib/sponsor/fundingCheckArgs'
 import { requireProtectedKey } from './lib/chain/keyProtection'
 import { storedSponsoredKey } from './lib/sponsor/run'
 import { StrKey } from '@stellar/stellar-sdk'
@@ -1105,3 +1112,18 @@ export async function signerReadinessRows(ctx: QueryCtx): Promise<{
   }
   return { sponsor: rows.sponsor!, practice: rows.practice! }
 }
+
+// Private recovery only. None of these paths grant signing authority.
+export const sweepFunding = internalMutation({ args: {}, handler: sweep })
+export const claimFunding = internalMutation({
+  args: { id: v.id('sponsoredCalls') },
+  handler: claimDue,
+})
+export const checkFundingWindow = internalQuery({
+  args: { key: claimKey },
+  handler: checkWindow,
+})
+export const finishFunding = internalMutation({
+  args: { key: claimKey, evidence: fundingEvidence },
+  handler: finishCheck,
+})

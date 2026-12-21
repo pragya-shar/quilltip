@@ -9,6 +9,7 @@ import {
 import { Buffer } from 'buffer'
 import { ledgerOfCursor } from '../../chain/indexer'
 import type { Doc } from '../../_generated/dataModel'
+import { fundingWireShape } from '../chain/fundingApplied'
 import { decodeContractEventXdr } from '../chain/events'
 import { bytesToHex, hexToBytes } from '../chain/ids'
 import { toStoredValue } from '../chain/indexerStore'
@@ -191,6 +192,8 @@ function verifyExecution(
   const { raw, invocation, events } = verified
   // An omitted or misplaced event cannot establish a contradiction.
   if (
+    // Check widths and map keys before native conversion loses them.
+    !fundingWireShape(raw.body.v0.topics, raw.body.v0.data) ||
     raw.body.v0.data.toXdr('base64') !== candidate.value ||
     raw.body.v0.topics.length !== candidate.topic.length ||
     raw.body.v0.topics.some((v, i) => v.toXdr('base64') !== candidate.topic[i])

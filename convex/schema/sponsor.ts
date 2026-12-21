@@ -3,12 +3,28 @@ import { v } from 'convex/values'
 
 // Fixed slots for two independent reads. Only canonical transaction hashes
 // and operation event IDs are retained, never envelopes or credentials.
-const fundingRead = v.object({
+export const fundingRead = v.object({
   checkedAt: v.number(),
   txHash: v.string(),
   eventId: v.optional(v.string()),
   otherTxHash: v.optional(v.string()),
   otherEventId: v.optional(v.string()),
+})
+
+// Most significant difference first.
+export const fundingAuthorization = v.union(
+  v.literal('reviewed'),
+  v.literal('different-nonce'),
+  v.literal('different-expiry'),
+  v.literal('different-credentials')
+)
+
+export const fundingReceipt = v.object({
+  companionEventId: v.string(),
+  depositEventId: v.string(),
+  keyId: v.union(v.number(), v.null()),
+  keyEventId: v.union(v.string(), v.null()),
+  cancellationEventId: v.union(v.string(), v.null()),
 })
 
 /**
@@ -24,11 +40,23 @@ export const sponsorTables = {
     fundingIntentId: v.optional(v.string()),
     fundingOpen: v.optional(v.boolean()),
     fundingNextCheckAt: v.optional(v.number()),
+    fundingAlertedAt: v.optional(v.number()),
+    fundingParked: v.optional(
+      v.union(
+        v.literal('damaged'),
+        v.literal('overflow'),
+        v.literal('conflict'),
+        v.literal('epoch'),
+        v.literal('scope')
+      )
+    ),
     // Unsigned requests expire. A dispatched envelope keeps its place
     // until its own fee check ends, even after the deposit is credited.
     fundingCommitUntil: v.optional(v.number()),
     funding: v.optional(
       v.object({
+        // Display only. The transfer and all limits use integer stroops.
+        quotedCents: v.optional(v.number()),
         previousId: v.union(v.string(), v.null()),
         network: v.literal('TESTNET'),
         chainEpoch: v.string(),
@@ -73,27 +101,10 @@ export const sponsorTables = {
           v.object({
             txHash: v.string(),
             ledger: v.number(),
-            // Record the most significant difference, in order:
-            // different-credentials, different-expiry, different-nonce, reviewed.
-            authorization: v.optional(
-              v.union(
-                v.literal('reviewed'),
-                v.literal('different-nonce'),
-                v.literal('different-expiry'),
-                v.literal('different-credentials')
-              )
-            ),
+            authorization: v.optional(fundingAuthorization),
           })
         ),
-        receipt: v.optional(
-          v.object({
-            companionEventId: v.string(),
-            depositEventId: v.string(),
-            keyId: v.union(v.number(), v.null()),
-            keyEventId: v.union(v.string(), v.null()),
-            cancellationEventId: v.union(v.string(), v.null()),
-          })
-        ),
+        receipt: v.optional(fundingReceipt),
         reason: v.optional(
           v.union(
             v.literal('stopped'),

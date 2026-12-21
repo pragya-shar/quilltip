@@ -34,6 +34,8 @@ export function healthProblems(
   // missing is unknown (a slow read), and stays quiet.
   if (report.tabReady === false)
     problems.push('tabReady is false: tab tips cannot be offered')
+  if (report.needsAttention === true)
+    problems.push('needsAttention is true: check the operator counts')
   if (report.commit !== head.commit) {
     const ageMs = now.getTime() - head.committedAt.getTime()
     // An unreadable date gives NaN, which must fail too.
