@@ -224,10 +224,11 @@ export const words = {
   // A press on a phone whose practice key the server renews no more on
   // this session: one passkey sign-in, then tipping goes on.
   renewalTitle: 'Confirm it’s you',
-  renewal: confirmForTip,
+  renewal:
+    'Your tip was not sent. Confirm with your passkey, then send it again.',
   confirmPasskey: 'Confirm with passkey',
   // The same, when this account's passkey cannot be named here.
-  renewalSignIn: confirmForTip,
+  renewalSignIn: 'Your tip was not sent. Sign in, then send it again.',
   signIn: 'Sign in',
   readyTitle: 'Your account is ready',
   refused: {

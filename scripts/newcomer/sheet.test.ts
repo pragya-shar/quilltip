@@ -958,7 +958,7 @@ describe('a press past the renewal window', () => {
         before: {
           title: words.renewalTitle,
           notice:
-            'Your tip was not sent. Sign in again with your passkey to send it.',
+            'Your tip was not sent. Confirm with your passkey, then send it again.',
           offered: [words.confirmPasskey, 'Keep reading'],
         },
         readied: [['cred-own']],
@@ -1036,8 +1036,7 @@ describe('a press past the renewal window, while it runs and with no passkey nam
       opened: open.mock.calls.map((c) => c[0]),
     }).toEqual({
       before: {
-        notice:
-          'Your tip was not sent. Sign in again with your passkey to send it.',
+        notice: 'Your tip was not sent. Sign in, then send it again.',
         offered: [words.signIn, 'Keep reading'],
       },
       opened: ['sign-in'],
