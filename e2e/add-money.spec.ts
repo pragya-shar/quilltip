@@ -1519,7 +1519,7 @@ test('no deposit reads back as the dollars stated: no lumens are named, and the 
   await expect(s).not.toContainText('Your wallet shows it in lumens.')
   await press(s.getByRole('button', { name: 'Review $20' }))
   await expect(s).toContainText(
-    'Quilltip could not prepare this. Nothing was sent.'
+    'Quilltip could not prepare this. No money was sent.'
   )
   await expect(s.getByRole('button', { name: 'Try again' })).toBeVisible()
   await expect(s.getByRole('button', { name: 'Cancel' })).toBeVisible()
@@ -1528,7 +1528,7 @@ test('no deposit reads back as the dollars stated: no lumens are named, and the 
   // sent. A fresh price is what lets it through.
   await press(s.getByRole('button', { name: 'Try again' }))
   await expect(s).toContainText(
-    'Quilltip could not prepare this. Nothing was sent.'
+    'Quilltip could not prepare this. No money was sent.'
   )
   expect(await log(page)).toMatchObject({ signed: [], sent: [] })
   await press(s.getByRole('button', { name: 'Cancel' }))

@@ -271,7 +271,7 @@ describe('refusals and failures in the reader’s words', () => {
     expect(
       withdrawFailureView({ kind: 'refused', message: NOT_UNLOCKED })
     ).toEqual({
-      body: `${NOT_UNLOCKED} Nothing was sent.`,
+      body: `${NOT_UNLOCKED} No money was sent.`,
       action: 'try-again',
     })
     expect(

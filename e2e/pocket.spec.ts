@@ -1719,7 +1719,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
   for (const [next, words, action] of [
     [
       'paused',
-      'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later. Nothing was sent.',
+      'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later. No money was sent.',
       'Try again',
     ],
     [
@@ -2156,7 +2156,7 @@ test.describe('starting the withdrawal of an open balance', () => {
   for (const [next, words] of [
     [
       'paused',
-      'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later. Nothing was sent.',
+      'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later. No money was sent.',
     ],
     [
       'poll-fail',
@@ -3474,7 +3474,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     )
     await withdraw(page)
     await expect(alertOf(page)).toHaveText(
-      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. Nothing was sent.'
+      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. No money was sent.'
     )
     expect(await log(page)).toMatchObject({ signed: 0, sent: 0 })
     await press(flowOf(page).getByRole('button', { name: 'Close' }))
@@ -3500,7 +3500,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       (window as unknown as ClaimWindow).__claim.serverOn()
     )
     await expect(alertOf(page)).toHaveText(
-      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. Nothing was sent.'
+      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. No money was sent.'
     )
     // Signed, then dropped: never sent, and nothing left to follow.
     expect(await log(page)).toMatchObject({ signed: 1, sent: 0 })
