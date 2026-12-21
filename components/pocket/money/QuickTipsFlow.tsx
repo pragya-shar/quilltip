@@ -6,9 +6,9 @@ import { Icon } from '@/system/components/Icon'
 import { Spinner } from '@/system/components/Spinner'
 import { DoneIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
-import { baseUnitsToCents, formatMoney } from '@/lib/payments/money'
+import { formatMoney } from '@/lib/payments/money'
 import type { Money } from '@/lib/payments/types'
-import { consentFigures } from '@/lib/addMoney/consent'
+import { consentFigures, limitCents } from '@/lib/addMoney/consent'
 import { quickTipsOperation } from '@/lib/addMoney/operation'
 import { isSender, readerChanged } from '@/lib/addMoney/devices'
 import {
@@ -371,11 +371,12 @@ export function QuickTipsFlow({
   let limitDollars: string | null = null
   if (variant === 'limit' && price && reading?.deviceKeyId != null) {
     const key = reading.keys.find((k) => k.keyId === reading.deviceKeyId)
-    if (key?.acceptedTotal)
-      limitDollars = formatMoney(
-        baseUnitsToCents(BigInt(key.acceptedTotal), price),
-        { converted: true }
-      )
+    // By the rule a limit is stated with, as the list of devices reads the
+    // same amount (`usedLine`): a limit tipped in full is the limit's figure.
+    const cents = key?.acceptedTotal
+      ? limitCents(key.acceptedTotal, price)
+      : null
+    if (cents !== null) limitDollars = formatMoney(cents, { converted: true })
   }
 
   let body: ReactNode = null

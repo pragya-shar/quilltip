@@ -1350,6 +1350,29 @@ test('no deposit reads back as the dollars stated: no lumens are named, and the 
   expect(await log(page)).toMatchObject({ signed: [], sent: [] })
 })
 
+test('a limit tipped in full reads as one figure in the list of devices and in the sheet that renews it', async ({
+  page,
+}) => {
+  // A $50 limit at $0.123 a Lumen is 406.504065 XLM. Floored again it
+  // would read $49.99 beside the limit's own $50.00.
+  await open(
+    page,
+    'device=ready&connected&other-key&price=0.123&limit=406.504065&used=406.504065',
+    '/balance'
+  )
+  const rows = page.locator('.qt-quick__device')
+  await expect(rows.first()).toContainText('This device')
+  await expect(rows.first()).toContainText(
+    'Used 406.504065 of 406.504065 XLM (≈ $50.00 of $50.00)'
+  )
+  await press(
+    page.getByRole('button', { name: 'Open the sheet for a reached limit' })
+  )
+  await expect(sheet(page)).toContainText(
+    'This device has tipped ≈ $50.00, the most its approval allows.'
+  )
+})
+
 test('the smallest amount is a whole dollar a quarter above the contract floor', async ({
   page,
 }) => {
