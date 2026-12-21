@@ -8,8 +8,10 @@ import { Asset, StrKey, xdr } from '@stellar/stellar-sdk'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import {
+  activeFunding,
   checkCommit,
   consumeBalanceLimits,
+  FUNDING_SLOTS,
   randomRequestId,
   utcDay,
 } from '../../sponsorStore'
@@ -82,6 +84,10 @@ export function asAdd(row: Row | null): Add {
     !row.userId ||
     !row.fundingIntentId ||
     typeof row.fundingOpen !== 'boolean' ||
+    (row.txHash !== undefined) !== (row.funding.feeState !== undefined) ||
+    (row.status === 'pending') !==
+      (row.funding.feeState === 'open' ||
+        row.funding.feeState === 'unprovable') ||
     (row.call !== 'deposit' && row.call !== 'open_session')
   )
     refuse('SPONSOR_BAD_STATE', 'Missing funding record.')
@@ -194,7 +200,6 @@ function view(row: Add) {
       ...request,
       state: 'unresolved',
       next: 'check',
-      reference: row.requestId,
     } as const
   if (f.execution && row.status === 'pending')
     return {
@@ -227,16 +232,31 @@ async function findIntent(ctx: QueryCtx, who: Owner, intentId: string) {
 }
 
 async function recent(ctx: QueryCtx, who: Owner) {
-  const reader = who.scope.reader
-  const rows = (open: boolean) =>
-    ctx.db
-      .query('sponsoredCalls')
-      .withIndex('by_reader_funding_open', (q) =>
-        q.eq('reader', reader).eq('fundingOpen', open)
-      )
-      .order('desc')
-  const open = await rows(true).unique()
-  const closed = await rows(false).take(10)
+  const { reader, network, chainEpoch, tabContractId, tokenContractId } =
+    who.scope
+  // An unfinished transfer fences this address in every epoch. Finished
+  // receipts and the previous-id guard belong to the current scope only.
+  const open = await ctx.db
+    .query('sponsoredCalls')
+    .withIndex('by_reader_funding_open', (q) =>
+      q.eq('reader', reader).eq('fundingOpen', true)
+    )
+    .unique()
+  const closed = await ctx.db
+    .query('sponsoredCalls')
+    .withIndex('by_reader_funding_open', (q) =>
+      q
+        .eq('reader', reader)
+        .eq('fundingOpen', false)
+        .eq('userId', who.userId)
+        .eq('funding.parentId', who.parentId)
+        .eq('funding.network', network)
+        .eq('funding.chainEpoch', chainEpoch)
+        .eq('funding.tabContractId', tabContractId)
+        .eq('funding.tokenContractId', tokenContractId)
+    )
+    .order('desc')
+    .take(10)
   // Stored amounts are decimal strings. Canonical positives sort above
   // '0', as do '00' and '0.0'. Block malformed values on the other side
   // too. Only the exact string '0' is unambiguous without a history review.
@@ -252,13 +272,8 @@ async function recent(ctx: QueryCtx, who: Owner) {
       q.eq('reader', reader).eq('fundingOpen', undefined).lt('amount', '0')
     )
     .first()
-  if (legacy || malformed)
+  if (legacy || malformed || (open && !matches(asAdd(open), who)))
     return { kind: 'blocked', reason: 'prior-add' } as const
-  if (
-    (open && !matches(asAdd(open), who)) ||
-    closed.some((r) => !matches(asAdd(r), who))
-  )
-    refuse('SPONSOR_BAD_STATE', 'Funding history requires reconciliation.')
   return {
     kind: 'current',
     scope: who.scope,
@@ -401,6 +416,10 @@ export async function reserve(
   const { reader, ...scope } = who.scope
   const key = storedSponsoredKey(choice.key)
   const now = Date.now()
+  if (
+    (await activeFunding(ctx, now).take(FUNDING_SLOTS)).length >= FUNDING_SLOTS
+  )
+    refuse('SPONSOR_UNAVAILABLE', 'No money was sent. Please try again later.')
   const requestId = randomRequestId()
   const row = {
     requestId,
@@ -411,6 +430,7 @@ export async function reserve(
     key,
     keyId: null,
     fundingOpen: true,
+    fundingCommitUntil: now + REQUEST_TTL_MS,
     fundingIntentId: choice.intentId,
     fundingNextCheckAt: now + REQUEST_TTL_MS,
     funding: {
@@ -519,6 +539,7 @@ export async function closeUnreleased(
   await ctx.db.patch(row._id, {
     status: 'failed',
     fundingOpen: false,
+    fundingCommitUntil: undefined,
     fundingNextCheckAt: undefined,
     funding: { ...row.funding, binding: undefined, reason },
     updatedAt: Date.now(),
@@ -615,6 +636,8 @@ export async function dispatch(
     refuse('SPONSOR_BAD_STATE', 'Invalid funding dispatch.')
   await ctx.db.patch(row._id, {
     status: 'pending',
+    funding: { ...row.funding, feeState: 'open' },
+    fundingCommitUntil: Number.MAX_SAFE_INTEGER,
     txHash,
     feeStroops: fee,
     maxTime,

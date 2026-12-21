@@ -39,8 +39,9 @@ export const sponsorTables = {
         releasedAt: v.optional(v.number()),
         sponsorSource: v.string(),
         sponsorLedger: v.optional(v.number()),
-        // The envelope outcome can remain unknown after the fee review
-        // ends. Keep its maximum against the original day in that case.
+        // Missing means no sponsor envelope was committed for dispatch.
+        // Dispatch writes 'open' atomically with its hash. 'unprovable'
+        // leaves status pending and the maximum on the original day only.
         feeState: v.optional(
           v.union(
             v.literal('open'),

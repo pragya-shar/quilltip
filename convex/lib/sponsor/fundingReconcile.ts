@@ -10,16 +10,13 @@ import {
   type FeeEvidence,
 } from './fundingProof'
 
-// Every open add has a next check. Closing clears both in the same patch.
+// An open add or an outstanding fee has a next check.
 // Exclude a missing time from the front of the queue even on a damaged row.
 export async function due(ctx: QueryCtx) {
   const rows = await ctx.db
     .query('sponsoredCalls')
     .withIndex('by_funding_due', (q) =>
-      q
-        .eq('fundingOpen', true)
-        .gte('fundingNextCheckAt', 0)
-        .lte('fundingNextCheckAt', Date.now())
+      q.gte('fundingNextCheckAt', 0).lte('fundingNextCheckAt', Date.now())
     )
     .take(20)
   return rows.map(asAdd)
@@ -34,6 +31,35 @@ function sameChain(row: Add) {
     f.tabContractId === chain.tabContractId &&
     f.tokenContractId === chain.tokenContractId
   )
+}
+
+// Local helper for a separately reviewed archival decision. A node outage,
+// expired cursor or change to the active epoch never calls this. The
+// envelope remains pending in the common record. Its maximum stays
+// committed only on the original day and is never recorded as paid.
+export async function endFeeReview(ctx: MutationCtx, reviewed: Add) {
+  const row = await byRequest(ctx, reviewed.requestId)
+  if (
+    row._id !== reviewed._id ||
+    row.status !== 'pending' ||
+    row.funding.feeState !== 'open' ||
+    !row.txHash ||
+    row.txHash !== reviewed.txHash ||
+    row.day !== reviewed.day ||
+    row.feeStroops !== reviewed.feeStroops ||
+    row.funding.reference !== reviewed.funding.reference ||
+    row.funding.chainEpoch !== reviewed.funding.chainEpoch ||
+    !row.maxTime ||
+    Date.now() <= row.maxTime * 1000
+  )
+    return false
+  await ctx.db.patch(row._id, {
+    funding: { ...row.funding, feeState: 'unprovable' },
+    fundingCommitUntil: undefined,
+    fundingNextCheckAt: row.fundingOpen ? Date.now() : undefined,
+    updatedAt: row.fundingOpen ? Date.now() : row.updatedAt,
+  })
+  return true
 }
 
 async function applied(ctx: QueryCtx, row: Add, decode: DecodeReceipt) {
@@ -119,7 +145,9 @@ export async function reconcile(
   const row = await byRequest(ctx, snapshot.requestId)
   const now = Date.now()
   if (
-    !row.fundingOpen ||
+    (!row.fundingOpen && row.funding.feeState !== 'open') ||
+    row.fundingOpen !== snapshot.fundingOpen ||
+    row.funding.feeState !== snapshot.funding.feeState ||
     row._id !== snapshot._id ||
     row.status !== snapshot.status ||
     row.txHash !== snapshot.txHash ||
@@ -133,11 +161,15 @@ export async function reconcile(
     return
   }
   const f = { ...row.funding }
-  const later = { fundingNextCheckAt: now + 30000, updatedAt: now }
+  const later = {
+    fundingNextCheckAt: now + 30000,
+    // A fee-only pass cannot change the reader's receipt timestamp.
+    updatedAt: row.fundingOpen ? now : row.updatedAt,
+  }
   if (!sameChain(row)) {
     await ctx.db.patch(row._id, {
       ...later,
-      funding: { ...f, uncertain: true },
+      funding: row.fundingOpen ? { ...f, uncertain: true } : f,
     })
     return
   }
@@ -145,20 +177,23 @@ export async function reconcile(
   let feeStroops = row.feeStroops
   if (
     status === 'pending' &&
+    f.feeState === 'open' &&
     fee.kind !== 'unknown' &&
     fee.hash === row.txHash
   ) {
     if (fee.kind === 'paid') {
+      f.feeState = 'paid'
       status = fee.success ? 'sent' : 'failed'
       feeStroops = fee.fee
       f.sponsorLedger = fee.ledger
       await addDaySpent(ctx, row.day, BigInt(feeStroops))
     } else {
+      f.feeState = 'absent'
       status = 'failed'
       feeStroops = '0'
     }
   }
-  if (execution.kind === 'found') {
+  if (row.fundingOpen && execution.kind === 'found') {
     const p = execution.proof
     if (
       f.execution &&
@@ -170,8 +205,10 @@ export async function reconcile(
     else Object.assign(f, p)
   }
   if (
-    execution.kind === 'conflict' ||
-    (execution.kind === 'absent' && (f.execution || status === 'sent')) ||
+    (row.fundingOpen && execution.kind === 'conflict') ||
+    (row.fundingOpen &&
+      execution.kind === 'absent' &&
+      (f.execution || status === 'sent')) ||
     (f.execution &&
       status === 'sent' &&
       (row.txHash !== f.execution.txHash ||
@@ -182,12 +219,19 @@ export async function reconcile(
   // Once any transfer is proven, inhibit a delayed dispatch, even if the
   // indexer has yet to apply the deposit. An absent transfer is terminal
   // only after the reference deadline and complete coverage.
-  const pendingFee = status === 'pending'
+  const pendingFee = f.feeState === 'open'
   const added =
-    !!f.execution && (await applied(ctx, { ...row, funding: f }, decode))
+    row.fundingOpen &&
+    !!f.execution &&
+    (await applied(ctx, { ...row, funding: f }, decode))
   const absent =
-    execution.kind === 'absent' && !f.execution && status !== 'sent'
-  const closed = !f.conflict && !pendingFee && (added || absent)
+    execution.kind === 'absent' &&
+    !f.execution &&
+    status !== 'sent' &&
+    status !== 'pending'
+  // Positive evidence is final once indexed, even if another source paid.
+  // An unknown sponsor envelope still precludes claiming nothing landed.
+  const closed = !row.fundingOpen || (!f.conflict && (added || absent))
   if (!row.txHash && (f.execution || absent || now >= row.expiresAt)) {
     status = 'failed'
     feeStroops = '0'
@@ -204,8 +248,13 @@ export async function reconcile(
     feeStroops,
     funding: f,
     fundingOpen: !closed,
-    fundingNextCheckAt: closed ? undefined : later.fundingNextCheckAt,
+    fundingCommitUntil:
+      pendingFee || status === 'prepared' || status === 'submitting'
+        ? row.fundingCommitUntil
+        : undefined,
+    fundingNextCheckAt:
+      closed && !pendingFee ? undefined : later.fundingNextCheckAt,
     entries: closed ? [] : row.entries,
   })
-  return { pollIndex: !!f.execution && !added && !f.conflict }
+  return { pollIndex: !closed && !!f.execution && !added && !f.conflict }
 }

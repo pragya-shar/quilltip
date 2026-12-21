@@ -19,7 +19,6 @@ import {
   addressCredentials,
   balanceCallArgs,
   checkRecordedAuth,
-  checkSignedMatchesPrepared,
 } from './policy'
 import { knownNotLanded, type SponsorServer } from './run'
 
@@ -36,7 +35,11 @@ export type DecodeReceipt = (event: Event) => null | {
 
 type Receipt = NonNullable<Add['funding']['receipt']>
 export type Proof = {
-  execution: { txHash: string; ledger: number }
+  execution: {
+    txHash: string
+    ledger: number
+    authorization: 'reviewed' | 'different-nonce'
+  }
   receipt: Receipt
   balanceAfter: string
 }
@@ -167,14 +170,30 @@ function verifyExecution(
     )
   )
     return null
-  const auth = checkSignedMatchesPrepared(
-    row.entries,
-    (op.auth ?? []).map((e) => e.toXdr('base64')),
-    row.funding.lastValid
+  // Observation only. The sponsor still requires the prepared nonce before
+  // dispatch. Another payer can relay a newly authorized, identical call.
+  // Verify both trees independently, and never issue another authorization.
+  const signed = op.auth ?? []
+  const prepared = row.entries.map((entry) =>
+    xdr.SorobanAuthorizationEntry.fromXdr(entry, 'base64')
   )
-  checkRecordedAuth(auth, spec)
-  if (Number(addressCredentials(auth[0]!)!.signatureExpirationLedger) < ledger)
+  checkRecordedAuth(prepared, spec)
+  checkRecordedAuth(signed, spec)
+  const before = addressCredentials(prepared[0]!)!
+  const after = addressCredentials(signed[0]!)!
+  const expiry = Number(after.signatureExpirationLedger)
+  if (
+    prepared[0]!.credentials.type !== signed[0]!.credentials.type ||
+    !Number.isSafeInteger(expiry) ||
+    expiry < ledger ||
+    expiry > row.funding.lastValid ||
+    after.signature.type === 'scvVoid'
+  )
     return null
+  const authorization =
+    String(before.nonce) === String(after.nonce)
+      ? 'reviewed'
+      : 'different-nonce'
   const tab: Events = []
   for (const [index, raw] of events.contractEventsXdr[0]!.entries()) {
     if (
@@ -193,7 +212,9 @@ function verifyExecution(
     })
   }
   const effects = matchEffects(row, tab, decode)
-  return effects ? { execution: { ledger, txHash }, ...effects } : null
+  return effects
+    ? { execution: { ledger, txHash, authorization }, ...effects }
+    : null
 }
 
 /** Filter by BOTH topics, never by an amount or by the sponsor's source.
@@ -231,6 +252,25 @@ export async function readExecution(
     )
       return { kind: 'gap' }
     const through = ledgerOfCursor(page.cursor)
+    // A page that ignores its own filter says nothing about this intent.
+    // Validate the entire page before counting competing receipts.
+    if (
+      page.events.some(
+        (e) =>
+          e.type !== 'contract' ||
+          e.contractId !== f.tabContractId ||
+          e.inSuccessfulContractCall === false ||
+          !/^[0-9a-f]{64}$/.test(e.txHash) ||
+          e.topic.length !== topics.length ||
+          e.topic.some((v, i) => v !== topics[i]) ||
+          !Number.isSafeInteger(e.ledger) ||
+          e.ledger < f.firstLedger ||
+          !through ||
+          e.ledger > through ||
+          through > page.latestLedger
+      )
+    )
+      return { kind: 'gap' }
     if (page.events.length > 1) return { kind: 'conflict' }
     const candidate = page.events[0]
     if (!candidate) {
@@ -244,17 +284,6 @@ export async function readExecution(
             : 'gap',
       }
     }
-    if (!through || through < candidate.ledger || through > page.latestLedger)
-      return { kind: 'gap' }
-    if (
-      candidate.type !== 'contract' ||
-      candidate.contractId !== f.tabContractId ||
-      candidate.inSuccessfulContractCall === false ||
-      !/^[0-9a-f]{64}$/.test(candidate.txHash) ||
-      candidate.topic.length !== 3 ||
-      candidate.topic.some((v, i) => v !== topics[i])
-    )
-      return { kind: 'conflict' }
     const tx = await server.getTransaction(candidate.txHash)
     if (tx.status === 'NOT_FOUND') return { kind: 'gap' }
     if (
@@ -263,7 +292,14 @@ export async function readExecution(
       tx.ledger !== candidate.ledger
     )
       return { kind: 'conflict' }
-    const proof = verifyExecution(row, tx, passphrase, decode)
+    let proof: Proof | null
+    try {
+      proof = verifyExecution(row, tx, passphrase, decode)
+    } catch {
+      // We have the matching transaction. An invalid authorization or
+      // effect contradicts the review even if the event topics matched.
+      return { kind: 'conflict' }
+    }
     if (!proof || proof.receipt.companionEventId !== candidate.id)
       return { kind: 'conflict' }
     const raw = tx.events.contractEventsXdr[0]!.find(
@@ -285,7 +321,13 @@ export async function readFee(
   passphrase: string
 ): Promise<FeeEvidence> {
   const hash = row.txHash
-  if (row.status !== 'pending' || !hash || !row.signedAt || !row.maxTime)
+  if (
+    row.status !== 'pending' ||
+    row.funding.feeState !== 'open' ||
+    !hash ||
+    !row.signedAt ||
+    !row.maxTime
+  )
     return { kind: 'unknown' }
   try {
     const tx = await server.getTransaction(hash)

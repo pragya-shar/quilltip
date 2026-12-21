@@ -92,10 +92,39 @@ export async function addDaySpent(ctx: MutationCtx, day: string, fee: bigint) {
   else await ctx.db.insert('sponsorDays', { day, spentStroops: next })
 }
 
-/**
- * Fees committed today but not yet paid: what open requests may still cost.
- * Uses the function's own clock, never a caller's.
- */
+// Limit only the admission of reviewed adds. Reserve the slot in the same
+// transaction that reads this range, before releasing any review. Every
+// transition capable of extending the slot checks the original expiry.
+export const FUNDING_SLOTS = 256
+
+export function activeFunding(ctx: QueryCtx, now: number) {
+  return ctx.db
+    .query('sponsoredCalls')
+    .withIndex('by_funding_commit', (q) => q.gt('fundingCommitUntil', now))
+}
+
+export function committedFee(row: Doc<'sponsoredCalls'>, now: number) {
+  if (
+    row.status === 'pending' ||
+    (row.status === 'submitting' && (!row.funding || now < row.expiresAt)) ||
+    (row.status === 'prepared' && now < row.expiresAt)
+  )
+    return BigInt(row.feeStroops)
+  return BigInt(0)
+}
+
+export function carriedFee(
+  row: Doc<'sponsoredCalls'>,
+  day: string,
+  now: number
+) {
+  return row.day < day && row.funding && row.funding.feeState !== 'unprovable'
+    ? committedFee(row, now)
+    : BigInt(0)
+}
+
+/** Today's commitments include an unprovable envelope's maximum on its
+ * original day only. A still open fee carries even on a credited add. */
 export async function dayCommitted(ctx: QueryCtx, day: string) {
   const now = Date.now()
   let sum = BigInt(0)
@@ -104,30 +133,12 @@ export async function dayCommitted(ctx: QueryCtx, day: string) {
       .query('sponsoredCalls')
       .withIndex('by_day_status', (q) => q.eq('day', day).eq('status', status))
       .collect()
-    for (const r of rows) {
-      if (status === 'prepared' && now >= r.expiresAt) continue
-      sum += BigInt(r.feeStroops)
-    }
+    for (const r of rows) sum += committedFee(r, now)
   }
-  // Carry outstanding envelopes over midnight, even during rollback.
-  // Completed fee checks awaiting only the index do not use the budget.
-  for (const status of ['prepared', 'submitting', 'pending'] as const) {
-    const carried = await ctx.db
-      .query('sponsoredCalls')
-      .withIndex('by_funding_day', (q) =>
-        q.eq('fundingOpen', true).eq('status', status).lt('day', day)
-      )
-      .take(257)
-    if (carried.length > 256)
-      sponsorError(
-        'SPONSOR_BUDGET_REACHED',
-        'Earlier funding fees are still being checked.'
-      )
-    for (const r of carried) {
-      if (status === 'prepared' && now >= r.expiresAt) continue
-      sum += BigInt(r.feeStroops)
-    }
-  }
+  // Admission bounds this range. Count every fee even if a historical
+  // import exceeds that bound. Other services have no funding slot gate.
+  for await (const row of activeFunding(ctx, now))
+    sum += carriedFee(row, day, now)
   return sum
 }
 
