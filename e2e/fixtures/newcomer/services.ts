@@ -23,7 +23,8 @@ import { ACCOUNT, session } from './session'
 //   ?prepare=    offline: the sheet opens with no answer (then answers)
 //   ?account=    fail, fail-once
 //   ?gift=       run-out, had-today, paused, network, network-once,
-//                pending-once (sent, confirmed on the second ask)
+//                pending-once (sent, confirmed on the second ask),
+//                account-fee-once (retry declined, a second ask would pay)
 //   ?key=        fail-once, pending-once, run-out, had-today, phones-today,
 //                paused (the
 //                practice money's key, no prompt); ?keyMs= its wait;
@@ -47,6 +48,7 @@ const wait = (time: number) => new Promise((r) => setTimeout(r, time))
 let accountFailures = params.get('account') === 'fail-once' ? 1 : 0
 let pendingOnce = 1
 let giftFailures = params.get('gift') === 'network-once' ? 1 : 0
+let accountFeeOnce = params.get('gift') === 'account-fee-once'
 let prepareFailures = params.get('prepare') === 'offline' ? 1 : 0
 let keyFailures = params.get('key') === 'fail-once' ? 1 : 0
 let keyPending = params.get('key') === 'pending-once' ? 1 : 0
@@ -233,10 +235,19 @@ export const fixtureServices: NewcomerServices = {
     return { publicKey: 'fixture-device-key', extractable: false }
   },
 
+  async retryAccount() {
+    return false
+  },
+
   async grantGift() {
     await wait(ms('giftMs', 1500))
+    if (accountFeeOnce) {
+      accountFeeOnce = false
+      return { ok: false, reason: 'account-fee' }
+    }
     const gift = params.get('gift') as
       | GiftRefusal
+      | 'account-fee-once'
       | 'network-once'
       | 'pending-once'
       | null
@@ -249,7 +260,12 @@ export const fixtureServices: NewcomerServices = {
       pendingOnce -= 1
       return { ok: 'pending' as const }
     }
-    if (gift && gift !== 'network-once' && gift !== 'pending-once')
+    if (
+      gift &&
+      gift !== 'network-once' &&
+      gift !== 'pending-once' &&
+      gift !== 'account-fee-once'
+    )
       return { ok: false, reason: gift }
     session.fund(500)
     return { ok: true }

@@ -705,6 +705,33 @@ test.describe('when it stops', () => {
     })
   }
 
+  test('a declined account retry keeps the fee explanation and stops the tip', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?gift=account-fee-once&openMs=300&giftMs=300')
+    await pressTip(page)
+    await createPasskey(page)
+    const dialog = sheet(page)
+    await dialog.getByRole('button', { name: 'Try again' }).tap()
+    await expect(
+      dialog.locator('.qt-newcomer__actions').getByRole('button')
+    ).toHaveText(['Keep reading'])
+    await expect(dialog.getByRole('heading')).toHaveText(
+      'Your account did not open'
+    )
+    await expect(dialog).toContainText('Stellar testnet fees are higher')
+    await expect(dialog).toContainText(
+      'the tip was not sent. Your passkey is saved.'
+    )
+    await dialog.getByRole('button', { name: 'Keep reading' }).tap()
+    await expect(dialog).toHaveCount(0)
+    await expect(tipButton(page)).not.toContainText('Sent')
+    await expect(caption(page)).toContainText('132 tips')
+  })
+
   test('practice money already on another phone: not sent, said plainly, keep reading', async ({
     page,
     context,

@@ -2228,10 +2228,14 @@ export function createFlow(deps: Deps) {
           return
         }
         accountRetried = true
-        services.retryAccount().then(go, () => {
+        const id = runId
+        const resume = (scheduled: boolean) => {
+          if (ended || id !== runId) return
+          if (scheduled && !closed) return go()
           lock.release()
           set({ name: 'refused', reason })
-        })
+        }
+        services.retryAccount().then(resume, () => resume(false))
         return
       }
       // The first call is still in flight: this try waits for it, and never

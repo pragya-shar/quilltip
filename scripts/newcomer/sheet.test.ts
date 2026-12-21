@@ -55,6 +55,7 @@ const answer = {
   }),
   support: () => 'yes' as 'yes' | 'in-app' | 'no',
   grantGift: async (): Promise<GiftResult> => ({ ok: true }),
+  retryAccount: async () => false,
   // The account the passkey step signed in, naming the page's reader.
   openAccount: async () => ({ account: 'a', user: 'reader-1' }),
   signIn: async (_passkey?: unknown): Promise<{ account: string }> => ({
@@ -81,6 +82,7 @@ const services: NewcomerServices = {
   nearbyPhone: () => answer.nearby,
   deviceKey: async () => ({ publicKey: 'dev', extractable: false }),
   grantGift: () => answer.grantGift(),
+  retryAccount: () => answer.retryAccount(),
   registerGiftKey: async () => ({ ok: true }),
   giftKey: async () => ({ held: false }) as const,
   account: () => 'a',
@@ -366,6 +368,48 @@ describe('true words on every view', () => {
       }).toEqual({ title, notice: sentence, buttons: [...ways] })
     }
   )
+
+  it.each([false, true])(
+    'asks for the gift again only if the account retry was scheduled (%s)',
+    async (scheduled) => {
+      const retry = vi.fn(async () => scheduled)
+      answer.retryAccount = retry
+      const ask = vi.fn(
+        async (): Promise<GiftResult> => ({
+          ok: false,
+          reason: 'account-failed',
+        })
+      )
+      answer.grantGift = ask
+      const el = await show(100)
+      await act(async () => pageFlow(services).create())
+      await settle()
+      expect(buttons(el)).toEqual(['Try again', 'Keep reading'])
+      await act(async () => el.querySelector('button')!.click())
+      await settle()
+      expect(retry).toHaveBeenCalledOnce()
+      expect(ask).toHaveBeenCalledTimes(scheduled ? 2 : 1)
+      expect(notice(el)).toBe(words.refused['account-failed'])
+      expect(buttons(el)).toEqual(['Keep reading'])
+    }
+  )
+
+  it('a late account retry cannot continue a tip after the reader leaves', async () => {
+    let resolve!: (scheduled: boolean) => void
+    answer.retryAccount = () => new Promise((done) => (resolve = done))
+    const ask = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: false, reason: 'account-fee' })
+    )
+    answer.grantGift = ask
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    await act(async () => el.querySelector('button')!.click())
+    await act(async () => pageFlow(services).dismiss())
+    resolve(true)
+    await settle()
+    expect(ask).toHaveBeenCalledOnce()
+  })
 
   it('practice money not for this account: one final sentence, Keep reading only', async () => {
     answer.grantGift = async () => ({ ok: false, reason: 'not-passkey' })

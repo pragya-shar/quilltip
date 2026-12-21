@@ -80,8 +80,15 @@ async function attempt(
   try {
     challenge = await deps.createChallenge({ address, origin: deps.origin })
   } catch (error) {
-    // An older session: a refusal with its own words, never a retry.
-    if (isSignInAgain(error)) throw new WalletOwnershipError('SIGN_IN_AGAIN')
+    // Give the same refusal at either step, without another wallet prompt.
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'data' in error &&
+      (error.data === 'SIGN_IN_AGAIN' ||
+        error.data === 'PRACTICE_ACCOUNT_OPENING')
+    )
+      throw new WalletOwnershipError(error.data)
     throw error
   }
   deps.onStep?.('sign', method)
@@ -137,15 +144,6 @@ export async function proveWalletOwnership(
   return { address: result.address, verifiedAt: result.verifiedAt, method }
 }
 
-/** The server's code for a session too old to change the address. */
-function isSignInAgain(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { data?: unknown }).data === 'SIGN_IN_AGAIN'
-  )
-}
-
 /** Copy for a refused proof. */
 export function ownershipErrorMessage(reason: string): {
   title: string
@@ -162,6 +160,12 @@ export function ownershipErrorMessage(reason: string): {
         title: 'This address is verified on another account',
         detail:
           'Each Stellar address can be verified on one Quilltip account. Remove it there first, or use another wallet.',
+      }
+    case 'PRACTICE_ACCOUNT_OPENING':
+      return {
+        title: 'Your wallet was not linked',
+        detail:
+          'You can’t link a wallet while Quilltip is still opening the account for your practice gift.',
       }
     case 'ADDRESS_IS_ACCOUNT':
       return {
