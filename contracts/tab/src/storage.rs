@@ -122,6 +122,8 @@ pub enum TabKey {
     GrantDay,
     /// What grantors gave a reader in all, ever. Persistent. Absent means 0.
     GrantedTotal(Address),
+    /// Temporary, shared by both checked funding methods.
+    Funding(Address, BytesN<32>),
 }
 
 /// Limits on grants, set by the admin only (`set_grant_limits`). A grantor
