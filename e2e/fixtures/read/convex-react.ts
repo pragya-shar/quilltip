@@ -269,6 +269,15 @@ function useAnswer(query: FunctionReference<'query'>, args: unknown) {
 const NO_ANSWERS: Record<string, undefined> = {}
 export const useQueries = () => NO_ANSWERS
 
+/** A paged read (the writer's own lines on their page): none here, and
+ * never more. */
+export const usePaginatedQuery = () => ({
+  results: [],
+  status: 'Exhausted' as const,
+  isLoading: false,
+  loadMore: () => {},
+})
+
 const everySoOften = (listener: () => void) => {
   const timer = setInterval(listener, 100)
   return () => clearInterval(timer)

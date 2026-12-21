@@ -360,6 +360,55 @@ for (const [width, height] of [
     })
   }
 
+// With larger text there the cap is under half the view, and the receipt
+// is taller than the capped bar: it is held to the bar's height, its top in
+// view, and the rest scrolls inside it (its heading alone may be taller
+// than the bar).
+test('a phone at 200% page zoom and 150% text, 201 by 357: the receipt over a bar capped under half the view starts in the bar, its heading first', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 201, height: 357 })
+  await page.addInitScript(() => {
+    addEventListener('DOMContentLoaded', () => {
+      document.documentElement.style.fontSize = '150%'
+    })
+  })
+  await open(page, '&wallet=connected&pay=signed-out')
+  await openTheBar(page)
+  await expect(dock(page)).not.toHaveAttribute('data-in-flow')
+  const cap = Number(await dock(page).getAttribute('data-capped'))
+  expect(cap).toBeGreaterThan(0)
+  expect(cap).toBeLessThan(357 / 2)
+  await dock(page).evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+  })
+  await expect(action(page)).toHaveText('Use a wallet')
+  await chooseAWallet(page)
+  await verify(page)
+  await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
+  // Once it has risen: its top, and its heading's, at the bar's top, in
+  // view, and the receipt no taller than the bar.
+  await expect
+    .poll(() =>
+      receipt(page)
+        .getByRole('heading')
+        .evaluate((el) => {
+          const view = el.closest('.qt-read__dock')!.getBoundingClientRect()
+          const stands = el.closest('.qt-receipt')!.getBoundingClientRect()
+          const heading = el.getBoundingClientRect()
+          return {
+            top: Math.round(stands.top - view.top),
+            heading:
+              heading.top >= view.top - 0.5 &&
+              heading.top + 16 <= view.bottom &&
+              heading.top >= 0,
+            taller: Math.round(stands.height - view.height),
+          }
+        })
+    )
+    .toEqual({ top: 0, heading: true, taller: 0 })
+})
+
 /** A passkey the phone makes at once, whose account the server never confirms:
  * the challenge comes, and the sign-in after it gets no answer. */
 async function neverConfirmed(page: Page) {
