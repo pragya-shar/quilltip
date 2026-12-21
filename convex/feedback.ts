@@ -1,12 +1,27 @@
-import { ConvexError, v } from 'convex/values'
+import { ConvexError, v, type Infer } from 'convex/values'
 import { getAuthUserId } from '@convex-dev/auth/server'
-import { internalMutation, internalQuery, mutation } from './_generated/server'
+import { internal } from './_generated/api'
+import {
+  internalAction,
+  internalMutation,
+  internalQuery,
+  mutation,
+} from './_generated/server'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { postResendEmail } from './lib/resendEmail'
 
 export const FEEDBACK_MIN_LENGTH = 10
 export const FEEDBACK_MAX_LENGTH = 2_000
 export const FEEDBACK_LIMIT_PER_HOUR = 5
 const HOUR_MS = 60 * 60 * 1000
+
+/** The page path the account page files a deletion request under. */
+export const DELETION_REQUEST_PAGE_PATH = '/you/delete'
+/** Notices sent per hour in total, whoever sent the feedback. */
+export const FEEDBACK_NOTICE_LIMIT_PER_HOUR = 20
+const NOTICE_LIMIT_KEY = 'feedback-notice:global'
+/** Each count in `counts` stops here. */
+export const FEEDBACK_COUNT_CAP = 1_000
 
 const categoryValidator = v.union(
   v.literal('bug'),
@@ -57,15 +72,95 @@ export const submit = mutation({
       )
     }
 
+    const pagePath = cleanPath(args.pagePath)
     await ctx.db.insert('feedback', {
       userId,
       category: args.category,
       message,
-      pagePath: cleanPath(args.pagePath),
+      pagePath,
       status: 'new',
       createdAt: Date.now(),
     })
+    // The notice runs on its own after this commits, so a failed or slow
+    // send cannot fail, delay or undo the submit. It carries the kind only.
+    await ctx.scheduler.runAfter(0, internal.feedback.sendNotice, {
+      kind: pagePath === DELETION_REQUEST_PAGE_PATH ? 'deletion' : 'feedback',
+    })
     return { ok: true as const }
+  },
+})
+
+const noticeKindValidator = v.union(
+  v.literal('deletion'),
+  v.literal('feedback')
+)
+type NoticeKind = Infer<typeof noticeKindValidator>
+
+/**
+ * The notice mail is fixed text: nothing from the row, the sender or their
+ * account is in it. Whoever reads it reads the row on the backend.
+ */
+export function feedbackNoticeEmail(kind: NoticeKind) {
+  return kind === 'deletion'
+    ? {
+        subject: 'Quilltip: a deletion request arrived',
+        text: 'A new account deletion request is in the feedback table with status new, page path /you/delete. Read it on the backend; this mail carries none of its content.',
+      }
+    : {
+        subject: 'Quilltip: new feedback arrived',
+        text: 'A new row is in the feedback table with status new. Read it on the backend; this mail carries none of its content.',
+      }
+}
+
+/** Counts one notice against the hourly total; false when it is spent. */
+export const claimNoticeSlot = internalMutation({
+  args: {},
+  returns: v.boolean(),
+  handler: async (ctx) => {
+    const limit = await consumeFixedWindow(
+      ctx,
+      NOTICE_LIMIT_KEY,
+      FEEDBACK_NOTICE_LIMIT_PER_HOUR,
+      HOUR_MS
+    )
+    return limit.ok
+  },
+})
+
+/**
+ * Tells the one address in `SUPPORT_NOTICE_TO` that a row arrived. Every
+ * outcome is a fixed log line without the address; the action never throws.
+ */
+export const sendNotice = internalAction({
+  args: { kind: noticeKindValidator },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const to = process.env.SUPPORT_NOTICE_TO?.trim()
+    if (!to) {
+      console.warn('[feedback] notice not configured')
+      return null
+    }
+    const key = process.env.AUTH_RESEND_KEY
+    if (!key) {
+      console.warn('[feedback] notice not sent', { reason: 'unavailable' })
+      return null
+    }
+    try {
+      if (!(await ctx.runMutation(internal.feedback.claimNoticeSlot, {}))) {
+        console.warn('[feedback] notice not sent', { reason: 'limit' })
+        return null
+      }
+      const response = await postResendEmail(key, {
+        to,
+        ...feedbackNoticeEmail(args.kind),
+      })
+      if (!response.ok) {
+        console.warn('[feedback] notice not sent', { reason: 'rejected' })
+      }
+    } catch {
+      console.warn('[feedback] notice not sent', { reason: 'error' })
+    }
+    return null
   },
 })
 
@@ -98,6 +193,44 @@ export const listRecent = internalQuery({
         }
       })
     )
+  },
+})
+
+const cappedCount = v.object({ count: v.number(), capped: v.boolean() })
+
+/**
+ * Owner tool: numbers only. Each count stops at `FEEDBACK_COUNT_CAP`;
+ * `capped` says more rows exist than the count shows. Deletion requests are
+ * counted among the new rows read for the first count, so when that count is
+ * capped the deletion count is capped too.
+ */
+export const counts = internalQuery({
+  args: {},
+  returns: v.object({
+    new: cappedCount,
+    reviewed: cappedCount,
+    newDeletionRequests: cappedCount,
+  }),
+  handler: async (ctx) => {
+    const read = (status: 'new' | 'reviewed') =>
+      ctx.db
+        .query('feedback')
+        .withIndex('by_status_created', (q) => q.eq('status', status))
+        .take(FEEDBACK_COUNT_CAP + 1)
+    const capped = (n: number, more = false) => ({
+      count: Math.min(n, FEEDBACK_COUNT_CAP),
+      capped: more || n > FEEDBACK_COUNT_CAP,
+    })
+    const fresh = await read('new')
+    const reviewed = await read('reviewed')
+    const deletions = fresh
+      .slice(0, FEEDBACK_COUNT_CAP)
+      .filter((row) => row.pagePath === DELETION_REQUEST_PAGE_PATH).length
+    return {
+      new: capped(fresh.length),
+      reviewed: capped(reviewed.length),
+      newDeletionRequests: capped(deletions, fresh.length > FEEDBACK_COUNT_CAP),
+    }
   },
 })
 
