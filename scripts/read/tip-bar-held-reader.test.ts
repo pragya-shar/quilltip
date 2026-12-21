@@ -30,9 +30,6 @@ const reading = vi.hoisted(() => ({
   },
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
-vi.mock('@/hooks/passages/usePassageActions', async () =>
-  (await import('./lineActsFirst')).passageActionsStub()
-)
 
 import { SENT_IN_PLACE_MS, TipBar } from '@/components/read/TipBar'
 import type { LiveTipValue } from '@/components/read/LiveTip'
