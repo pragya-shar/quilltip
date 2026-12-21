@@ -1144,6 +1144,52 @@ export async function tipPassage(
   return { passage, highlightKey }
 }
 
+/** The latest attempts on the same article or passage, for one reader.
+ * Also used for an interrupted replacement, after the live window. */
+export function tabChoiceRows(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  {
+    articleId,
+    amountCents,
+    highlight,
+  }: {
+    articleId: Id<'articles'>
+    amountCents: number
+    highlight?: HighlightInput | null
+  },
+  since: number,
+  limit: number
+) {
+  return highlight
+    ? ctx.db
+        .query('highlightTips')
+        .withIndex('by_tab_choice', (q) =>
+          q
+            .eq('tipperId', userId)
+            .eq('channel', 'tab')
+            .eq('articleId', articleId)
+            .eq('amountCents', amountCents)
+            .eq('startOffset', highlight.startOffset)
+            .eq('endOffset', highlight.endOffset)
+            .gte('createdAt', since)
+        )
+        .order('desc')
+        .take(limit)
+    : ctx.db
+        .query('tips')
+        .withIndex('by_tab_choice', (q) =>
+          q
+            .eq('tipperId', userId)
+            .eq('channel', 'tab')
+            .eq('articleId', articleId)
+            .eq('amountCents', amountCents)
+            .gte('createdAt', since)
+        )
+        .order('desc')
+        .take(limit)
+}
+
 export async function prepareTabTip(
   ctx: MutationCtx,
   args: {
@@ -1284,8 +1330,30 @@ export async function prepareTabTip(
   // The caller may replace its own unsigned prepare once the ledger asks
   // for a refresh. The same mutation invalidates it and creates its successor.
   // An accepted predecessor or a different press must never be superseded.
-  const prior = pending[0]
+  let prior: TipRow | undefined = pending[0]
   const replacing = args.replacesRequestId !== undefined
+  if (replacing && !prior) {
+    // A reload can arrive after the original unsigned prepare expired or
+    // was released. Only the newest identical choice may be replaced.
+    // The new row supersedes it atomically, so two resumes cannot win.
+    const [last] = await tabChoiceRows(ctx, args.userId, args, 0, 1)
+    if (
+      last &&
+      last.requestId === args.replacesRequestId &&
+      (last.status === 'EXPIRED' ||
+        (last.status === 'PREPARED' &&
+          args.now >
+            last.createdAt + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS)) &&
+      last.tabPrepare?.tabAccountId === check.account._id &&
+      last.tabPrepare.contentHash === check.chainArticle.contentHash &&
+      last.tokenContractId === check.chain.tokenContractId &&
+      last.chainEpoch === check.chain.chainEpoch &&
+      last.chainHighlightKey === line?.highlightKey &&
+      (!args.highlight ||
+        ('highlightText' in last && last.highlightText === args.highlight.text))
+    )
+      prior = last
+  }
   if (pending.length > 1 || (replacing && !prior)) {
     tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
   }

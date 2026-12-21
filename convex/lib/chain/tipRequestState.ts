@@ -19,6 +19,7 @@ import {
   TAB_PREPARE_TTL_MS,
   TIP_CLOSED_MARGIN_MS,
   tipRowByRequest,
+  tabChoiceRows,
   sequenceTaken,
   tabReceiptEvidence,
   receiptNet,
@@ -347,33 +348,7 @@ export async function hasUncertainChoice(
   const now = Date.now()
   const since = now - TAB_PREPARE_TTL_MS - TIP_CLOSED_MARGIN_MS
   const { articleId, amountCents, highlight } = args
-  const rows = highlight
-    ? await ctx.db
-        .query('highlightTips')
-        .withIndex('by_tab_choice', (q) =>
-          q
-            .eq('tipperId', userId)
-            .eq('channel', 'tab')
-            .eq('articleId', articleId)
-            .eq('amountCents', amountCents)
-            .eq('startOffset', highlight.startOffset)
-            .eq('endOffset', highlight.endOffset)
-            .gte('createdAt', since)
-        )
-        .order('desc')
-        .take(8)
-    : await ctx.db
-        .query('tips')
-        .withIndex('by_tab_choice', (q) =>
-          q
-            .eq('tipperId', userId)
-            .eq('channel', 'tab')
-            .eq('articleId', articleId)
-            .eq('amountCents', amountCents)
-            .gte('createdAt', since)
-        )
-        .order('desc')
-        .take(8)
+  const rows = await tabChoiceRows(ctx, userId, args, since, 8)
   for (const row of rows) {
     if ('startOffset' in row && row.highlightText !== highlight?.text) continue
     if ((await evidence(ctx, row, now)).state === 'uncertain') return true

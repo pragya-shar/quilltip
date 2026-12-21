@@ -317,6 +317,52 @@ describe('reader recovery and writer evidence on another device', () => {
     expect((await voucherRow(t)).seq).toBe(2)
   })
 
+  it.each(['released', 'aged', 'line'])(
+    'resumes a saved replacement after reload when the unsigned predecessor is %s',
+    async (reason) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const reader = as(t, s.readerId)
+      const highlight = reason === 'line' ? HIGHLIGHT : undefined
+      const old = await prepare(t, s, { requestId: 'before-reload', highlight })
+      if (reason === 'aged') {
+        await t.run(async (ctx) =>
+          ctx.db.patch(old.prepareId, {
+            createdAt:
+              Date.now() - TAB_PREPARE_TTL_MS - TIP_CLOSED_MARGIN_MS - 1,
+          })
+        )
+      } else {
+        expect(
+          await reader.mutation(api.tabs.releasePrepare, {
+            requestId: 'before-reload',
+            prepareId: old.prepareId,
+          })
+        ).toBe(true)
+      }
+      const resume = (requestId: string, amountCents = 10) =>
+        reader.mutation(api.tabs.prepareTip, {
+          requestId,
+          replacesRequestId: 'before-reload',
+          articleId: s.articleId,
+          keyId: 0,
+          amountCents,
+          highlight,
+        })
+      expect(await errorCode(resume('different-choice', 20))).toBe(
+        'TAB_TIP_PENDING'
+      )
+      const fresh = await resume('after-reload')
+      expect((await resume('after-reload')).prepareId).toBe(fresh.prepareId)
+      expect(await errorCode(submit(t, s, old))).toBe('TAB_PREPARE_NOT_FOUND')
+      await submit(t, s, fresh)
+      expect(await errorCode(resume('second-replacement'))).toBe(
+        'TAB_TIP_PENDING'
+      )
+      expect((await voucherRow(t)).seq).toBe(1)
+    }
+  )
+
   it('only replaces the same unsigned choice and refuses a late submit or a second replacement', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
