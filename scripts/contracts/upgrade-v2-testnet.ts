@@ -36,10 +36,19 @@ export const USAGE = `Usage: bun scripts/contracts/upgrade-v2-testnet.ts --expec
   --wasm <file>       The new contract Wasm
   --step <name>       Dry run of one step: ${STEPS.join(', ')}
   --review <file>     Fresh independent journal and inventory review for v3 resume
+  --review-sha256 <hash>  Exact file digest from the independent reviewer, supplied separately
   --quiet <file>      JSON quiet statement to check with a dry run
   --max-requests <n>  Requests to the server at most; ${MAX_REQUESTS} when not given`
 
-const OPTIONS = ['expect', 'wasm', 'step', 'quiet', 'review', 'max-requests']
+const OPTIONS = [
+  'expect',
+  'wasm',
+  'step',
+  'quiet',
+  'review',
+  'review-sha256',
+  'max-requests',
+]
 
 function parseArgs(argv: string[]): Map<string, string> {
   const values = new Map<string, string>()
@@ -113,7 +122,10 @@ async function run(
     ...common,
     step: step as StepName,
     ...(reviewPath
-      ? { review: () => readJson(reviewPath, 'the resume review') }
+      ? {
+          review: () => readInput(reviewPath, 'the resume review'),
+          reviewSha256: values.get('review-sha256'),
+        }
       : {}),
     ...(quietPath
       ? { quiet: () => readJson(quietPath, 'the quiet statement') }

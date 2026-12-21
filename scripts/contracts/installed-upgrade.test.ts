@@ -1,5 +1,6 @@
 /** All RPC calls, including sends, terminate in FakeLedger. */
 import {
+  existsSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -26,10 +27,12 @@ import {
 import {
   INSTALLED_ROLES,
   INSTALLED_STEPS,
+  isResume,
   parseExpectation,
   type InstalledExpectation,
   type InstalledStep,
   type ResumeReview,
+  type ResumeStep,
 } from './upgrade-v2/expect'
 import {
   EXPECT,
@@ -40,7 +43,13 @@ import {
   signerFor,
   quietAt,
 } from './upgrade-v2/fake-ledger'
-import { storageDigest, temporary } from './upgrade-v2/installed'
+import { main } from './upgrade-v2-testnet'
+import { STEP } from './upgrade-v2/steps'
+import {
+  installedWindow,
+  storageDigest,
+  temporary,
+} from './upgrade-v2/installed'
 import { INSTALLED_NFT } from './upgrade-v2/installed-id'
 import { StepLog } from './upgrade-v2/log'
 import { report } from './upgrade-v2/report'
@@ -81,9 +90,19 @@ const setRoyalty = (bps: number) =>
 let dir: string, ledger: FakeLedger, e: InstalledExpectation
 const journal = () => readFileSync(e.stepLog)
 const common = () => ({ env, expect: e, deps: ledger.deps })
-function review(): ResumeReview {
+const context = () => ({ ...open(common()), tokensAtUpgrade: 1 })
+const bytes = (value: unknown) => Buffer.from(JSON.stringify(value))
+function pinned(value: unknown) {
+  const raw = bytes(value)
+  return { review: () => raw, reviewSha256: sha256(raw) }
+}
+function review(step: ResumeStep = 'resume'): ResumeReview {
   return {
-    version: 1,
+    version: 2,
+    step,
+    accountsSha256: digest('accounts'),
+    rolesSha256: digest('roles'),
+    approvalsSha256: digest('approvals'),
     runId: e.runId,
     expectation: digest(e),
     journalSha256: sha256(journal()),
@@ -102,7 +121,7 @@ const options = (
   ...common(),
   step,
   quiet: () => quietAt(ledger.now),
-  review,
+  ...(isResume(step) && existsSync(e.stepLog) ? pinned(review(step)) : {}),
   ...extra,
 })
 const dry = (step: InstalledStep, extra?: Partial<RunOptions>) =>
@@ -194,6 +213,57 @@ beforeEach(async () => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
 describe('installed window', () => {
+  it('requires one token on testnet and a matching inventory count on every network', () => {
+    const two = {
+      ...e,
+      state: { ...e.state, tokenCount: 2 },
+      tokens: [
+        ...e.tokens,
+        { ...e.tokens[0]!, article: digest('second article') },
+      ],
+    }
+    expect(parseExpectation(two)).toEqual(two)
+    expect(() =>
+      parseExpectation({
+        ...two,
+        network: 'TESTNET',
+        nftContractId: INSTALLED_NFT,
+      })
+    ).toThrow('exactly one token')
+    expect(() => parseExpectation({ ...two, tokens: e.tokens })).toThrow(
+      'expected count'
+    )
+  })
+  it('requires the whole inventory, including a live owner and zero balance', async () => {
+    ledger.setRemaining(tokenKeys.owner(NFT, 0), -1)
+    await expect(
+      installedWindow(context(), log(), 'restore-roles')
+    ).rejects.toThrow('archive set changed at owner')
+    ledger.setRemaining(tokenKeys.owner(NFT, 0), 100_000)
+    ledger.entries.delete(storedKey(NFT, 'Balance', args.address(author)))
+    await expect(
+      installedWindow(context(), log(), 'restore-roles')
+    ).rejects.toThrow('unexpected token balance')
+  })
+  it('the restore step itself refuses a mix of live and archived memberships', async () => {
+    ledger.setRemaining(roleKeys.count(NFT, 'pauser'), 5)
+    await expect(STEP['restore-roles'].state(context())).rejects.toThrow(
+      'all six archived'
+    )
+  })
+  it('independently checks the reuse lifetime and the installed signer policy', async () => {
+    await beforeUpgrade()
+    ledger.setRemaining(codeKey(e.newWasmSha256), 2_000_000)
+    await expect(installedWindow(context(), log(), 'upgrade')).rejects.toThrow(
+      'extend the target'
+    )
+    ledger.setRemaining(codeKey(e.newWasmSha256), 2_000_001)
+    await installedWindow(context(), log(), 'upgrade')
+    ledger.setAccount(e.admin, BigInt(70_000_000_000), BigInt(7), [owner])
+    await expect(installedWindow(context(), log(), 'upgrade')).rejects.toThrow(
+      'signer policy differs for admin'
+    )
+  })
   it('admits only a complete four-account file and the installed address on testnet', () => {
     expect(parseExpectation(e)).toEqual(e)
     for (const change of [
@@ -235,6 +305,7 @@ describe('installed window', () => {
     expect((await dry('resume')).status).toBe('done')
     expect(log().charged('back')).toBe(BigInt(0))
     expect(log().unproven()).toEqual([])
+    await expect(dry('pause')).rejects.toThrow('the run has ended')
   })
   it('records a separate extension only when due and budgets recovery separately', async () => {
     await beforeUpgrade()
@@ -253,13 +324,203 @@ describe('installed window', () => {
   })
 })
 
+describe('ending a pause without upgrading', () => {
+  it('requires a proven pause and an explicit reviewed admin exit on the old code', async () => {
+    await send('restore-roles')
+    await expect(dry('resume-abort')).rejects.toEqual(fail('LOG_ANCHOR'))
+    await send('pause')
+    const paused = await report(common())
+    expect(paused.next).toBe('upgrade')
+    expect(paused.steps['resume-abort']?.state).toBe('due')
+    for (const step of ['resume', 'resume-rollback', 'rollback-code'] as const)
+      await expect(dry(step)).rejects.toThrow()
+    await expect(
+      dry('resume-abort', pinned(review('resume-rollback')))
+    ).rejects.toEqual(fail('LOG_ANCHOR'))
+    await expect(dry('resume-abort', { quiet: undefined })).rejects.toEqual(
+      fail('QUIET')
+    )
+    const fees = log().charged('forward')
+    const exit = await send('resume-abort')
+    expect(exit.plan?.signer).toBe(e.admin)
+    expect(ledger.wasmHash).toBe(e.oldWasmSha256)
+    expect(ledger.sent.map((tx) => tx.source)).toEqual([
+      e.deployer,
+      pauser,
+      e.admin,
+    ])
+    expect(log().charged('forward')).toBe(fees)
+    expect(log().charged('back')).toBe(BigInt(exit.feeCharged!))
+    expect(log().unproven()).toEqual([])
+    const ended = await report(common())
+    expect(ended.paused).toBe(false)
+    expect(ended.next).toBeNull()
+    for (const step of ['pause', 'upgrade', 'rollback-code'] as const)
+      await expect(dry(step)).rejects.toThrow('the run has ended')
+    await expect(dry('resume-abort')).rejects.toEqual(fail('LOG_ANCHOR'))
+  })
+  it('recovers a landed but unproven pause even after the unused target disappears', async () => {
+    await beforeUpgrade()
+    const lines = journal().toString().trimEnd().split('\n')
+    writeFileSync(e.stepLog, lines.slice(0, -1).join('\n') + '\n')
+    ledger.entries.delete(codeKey(e.newWasmSha256))
+    await expect(dry('resume-abort')).rejects.toEqual(fail('LOG_ANCHOR'))
+    expect((await send('pause')).status).toBe('done')
+    await expect(dry('upgrade')).rejects.toEqual(fail('CODE_MISSING'))
+    expect((await send('resume-abort')).status).toBe('sent')
+    expect(ledger.sent).toHaveLength(3)
+    expect((await report(common())).next).toBeNull()
+  })
+  it('requires fresh anchors and rejects a change of the running code', async () => {
+    await beforeUpgrade()
+    ledger.setInstance(e.newWasmSha256, { Paused: xdr.ScVal.scvBool(true) })
+    await expect(
+      dry(
+        'resume-abort',
+        pinned({ ...review('resume-abort'), runningHash: e.oldWasmSha256 })
+      )
+    ).rejects.toThrow('running hash differs')
+    ledger.setInstance(e.oldWasmSha256, { Paused: xdr.ScVal.scvBool(true) })
+    changeSequence('upgrader')
+    await expect(dry('resume-abort')).rejects.toEqual(fail('UNKNOWN_SEND'))
+    expect(ledger.sent).toHaveLength(2)
+  })
+  it('never treats an upgrade or a rollback as an abort', async () => {
+    await activate()
+    await expect(dry('resume-abort')).rejects.toEqual(fail('LOG_ANCHOR'))
+    await send('rollback-code')
+    await expect(dry('resume-abort')).rejects.toEqual(fail('LOG_ANCHOR'))
+  })
+  it('refuses an outstanding upgrade dispatch before any approval', async () => {
+    await activate()
+    const lines = journal().toString().trimEnd().split('\n')
+    writeFileSync(e.stepLog, lines.slice(0, -2).join('\n') + '\n')
+    expect(log().open()?.step).toBe('upgrade')
+    await expect(dry('resume-abort')).rejects.toEqual(fail('LOG_ANCHOR'))
+    expect(ledger.sent).toHaveLength(3)
+  })
+  it('reserves the larger recovery route and refuses to pause without the admin exit fee', async () => {
+    e.fees.steps['resume-abort'] = '12000000'
+    e.fees.back = '11999999'
+    await expect(dry('restore-roles')).rejects.toEqual(fail('CEILING'))
+    e.fees.back = '12000000'
+    await send('restore-roles')
+    ledger.setAccount(e.admin, BigInt(1))
+    await expect(dry('pause')).rejects.toThrow('admin exit fee')
+  })
+})
+
 describe('resume clearance', () => {
+  it('checks the original out-of-band pin through the final ledger read', async () => {
+    await beforeUpgrade()
+    const original = review('resume-abort')
+    const replacement = { ...original, accountsSha256: digest('other records') }
+    const plan = (await dry('resume-abort')).plan!
+    expect(plan.reviewSha256).toBe(pinned(original).reviewSha256)
+    const revised = (await dry('resume-abort', pinned(replacement))).plan!
+    expect(revised.confirm).not.toBe(plan.confirm)
+    const request = options('resume-abort', {
+      submit: true,
+      confirm: plan.confirm,
+      signers: async () => ({
+        address: e.admin,
+        sign: async (hash) => {
+          const close = Chain.prototype.closeTime
+          vi.spyOn(Chain.prototype, 'closeTime').mockImplementationOnce(
+            async function (this: Chain) {
+              const result = await close.call(this)
+              Object.assign(request, pinned(replacement))
+              return result
+            }
+          )
+          return KEYS.admin.sign(hash)
+        },
+      }),
+    })
+    try {
+      await expect(runStep(request)).rejects.toThrow('review digest differs')
+    } finally {
+      vi.restoreAllMocks()
+    }
+    expect(log().lines.at(-1)?.event).toBe('unsent')
+    expect(ledger.sent).toHaveLength(2)
+  })
+  it('pins the exact review bytes across prompts, even if only whitespace changes', async () => {
+    await beforeUpgrade()
+    const raw = bytes(review('resume-abort'))
+    const changed = Buffer.concat([raw, Buffer.from('\n')])
+    const denied = vi.fn()
+    for (const reviewSha256 of [undefined, sha256(changed)]) {
+      await expect(
+        send('resume-abort', { reviewSha256, signers: denied })
+      ).rejects.toEqual(fail('LOG_ANCHOR'))
+    }
+    expect(denied).not.toHaveBeenCalled()
+    let current = raw
+    await expect(
+      send('resume-abort', {
+        review: () => current,
+        signers: async () => ({
+          address: e.admin,
+          sign: async (hash) => {
+            current = changed
+            return KEYS.admin.sign(hash)
+          },
+        }),
+      })
+    ).rejects.toThrow('review digest differs')
+    expect(log().lines.at(-1)?.event).toBe('unsent')
+    expect(ledger.sent).toHaveLength(2)
+  })
+  it('accepts only the independently pinned file in the dry-run command and refuses duplicate fields', async () => {
+    await beforeUpgrade()
+    const expectation = join(dir, 'expected.json')
+    const quiet = join(dir, 'quiet.json')
+    const file = join(dir, 'review.json')
+    writeFileSync(expectation, bytes(e))
+    writeFileSync(quiet, bytes(quietAt(ledger.now)))
+    const raw = JSON.stringify(review('resume-abort'), null, 2) + '\n'
+    writeFileSync(file, raw)
+    const output: string[] = []
+    const invoke = (...rest: string[]) =>
+      main(
+        [
+          '--expect',
+          expectation,
+          '--step',
+          'resume-abort',
+          '--quiet',
+          quiet,
+          '--review',
+          file,
+          ...rest,
+        ],
+        env,
+        ledger.deps,
+        (s) => output.push(s)
+      )
+    expect(await invoke()).toBe(1)
+    expect(
+      await invoke('--review-sha256', digest(review('resume-abort')))
+    ).toBe(1)
+    expect(
+      await invoke('--review-sha256', sha256(Buffer.from(raw))),
+      output.join('\n')
+    ).toBe(0)
+    const duplicate = raw.replace('{', '{"version":2,')
+    writeFileSync(file, duplicate)
+    expect(
+      await invoke('--review-sha256', sha256(Buffer.from(duplicate)))
+    ).toBe(1)
+    expect(output.join('\n')).toContain('names a field twice')
+    expect(ledger.sent).toHaveLength(2)
+  })
   it('refuses absent, header-only, foreign and replaced journals, even with the same path and live code', async () => {
     await activate()
     const reviewed = review()
     const raw = journal()
     rmSync(e.stepLog)
-    await expect(dry('resume', { review: () => reviewed })).rejects.toEqual(
+    await expect(dry('resume', pinned(reviewed))).rejects.toEqual(
       fail('LOG_ANCHOR')
     )
     expect(() => journal()).toThrow()
@@ -269,9 +530,7 @@ describe('resume clearance', () => {
       raw.toString().replace(e.runId, 'b'.repeat(64)),
     ]) {
       writeFileSync(e.stepLog, value)
-      await expect(dry('resume', { review: () => reviewed })).rejects.toThrow(
-        /LOG/
-      )
+      await expect(dry('resume', pinned(reviewed))).rejects.toThrow(/LOG/)
     }
     writeFileSync(e.stepLog, raw)
     await expect(
@@ -293,6 +552,11 @@ describe('resume clearance', () => {
     const good = review()
     const wrong = '0'.repeat(64)
     for (const change of [
+      { version: 1 },
+      { step: 'resume-abort' },
+      { accountsSha256: undefined },
+      { rolesSha256: 'short' },
+      { approvalsSha256: undefined },
       { ledger: good.ledger - 1 },
       { runId: wrong },
       { runningHash: wrong },
@@ -304,7 +568,7 @@ describe('resume clearance', () => {
       { readAt: new Date(ledger.now - 601000).toISOString() },
     ]) {
       await expect(
-        dry('resume', { review: () => ({ ...good, ...change }) })
+        dry('resume', pinned({ ...good, ...change }))
       ).rejects.toThrow()
     }
     await expect(dry('resume', { review: undefined })).rejects.toEqual(
@@ -317,14 +581,14 @@ describe('resume clearance', () => {
     await expect(
       send('resume', {
         signers: denied,
-        review: () => ({ ...good, runId: wrong }),
+        ...pinned({ ...good, runId: wrong }),
       })
     ).rejects.toEqual(fail('LOG_ANCHOR'))
     expect(denied).not.toHaveBeenCalled()
     let approved = false
     await expect(
       send('resume', {
-        review: () => ({ ...good, rolesClean: !approved }),
+        review: () => bytes({ ...good, rolesClean: !approved }),
         signers: async () => ({
           address: e.admin,
           sign: async (hash) => {
@@ -333,9 +597,9 @@ describe('resume clearance', () => {
           },
         }),
       })
-    ).rejects.toEqual(fail('BAD_FILE'))
+    ).rejects.toEqual(fail('LOG_ANCHOR'))
     expect(log().lines.at(-1)?.event).toBe('unsent')
-    await expect(dry('resume', { review: () => good })).rejects.toEqual(
+    await expect(dry('resume', pinned(good))).rejects.toEqual(
       fail('LOG_ANCHOR')
     )
     expect(ledger.sent).toHaveLength(3)
@@ -490,7 +754,7 @@ describe('drift during approval', () => {
       })
       await expect(
         send('resume', {
-          review: () => evidence,
+          ...pinned(evidence),
           signers: async () => ({ address: e.admin, sign }),
         })
       ).rejects.toThrow()
@@ -561,6 +825,143 @@ describe('reconciliation and fee limits', () => {
       segment.unlock()
     }
   }
+  it.each(['fail', 'drop'] as const)(
+    'rules out abort after an upgrade dispatch (%s), even in a new segment',
+    async (outcome) => {
+      await beforeUpgrade()
+      ledger.next = outcome
+      await expect(send('upgrade')).rejects.toEqual(
+        fail(outcome === 'fail' ? 'TX_FAILED' : 'TX_ABSENT')
+      )
+      expect(ledger.wasmHash).toBe(e.oldWasmSha256)
+      expect(log().landed('upgrade')).toBeUndefined()
+      await expect(dry('resume-abort')).rejects.toEqual(fail('LOG_ANCHOR'))
+      moveAnchors()
+      start()
+      await expect(dry('resume-abort')).rejects.toEqual(fail('LOG_ANCHOR'))
+      expect((await report(common())).steps['resume-abort']?.state).toBe(
+        'waits'
+      )
+      expect(ledger.sent).toHaveLength(3)
+    }
+  )
+  it('binds every record to its predecessor and detects coherent changes between runs', async () => {
+    await beforeUpgrade()
+    const rows = journal().toString().trimEnd().split('\n')
+    let prior = 'Quilltip installed journal v3'
+    for (const row of rows) {
+      const { recordSha256, ...line } = JSON.parse(row)
+      prior = digest([prior, line])
+      expect(recordSha256).toBe(prior)
+    }
+    for (const index of [1, rows.length - 1]) {
+      const changed = [...rows]
+      const line = JSON.parse(changed[index]!)
+      line.at = new Date(Date.parse(line.at) + 1).toISOString()
+      changed[index] = JSON.stringify(line)
+      writeFileSync(e.stepLog, changed.join('\n') + '\n')
+      expect(log).toThrow('hash chain differs')
+    }
+  })
+  it('refuses a mismatched prior digest, active prior lock or newly locked prior segment', async () => {
+    await beforeUpgrade()
+    const first = e
+    moveAnchors()
+    const previous = e.previous!
+    e.previous = { ...previous, journalSha256: digest('different') }
+    expect(start).toThrow('prior journal')
+    e.previous = previous
+    const lock = first.stepLog + '.lock'
+    writeFileSync(lock, 'active')
+    expect(start).toThrow('prior journal')
+    rmSync(lock)
+    start()
+    const current = log()
+    writeFileSync(lock, 'active')
+    expect(() => current.assertCurrent()).toThrow('prior segment is in use')
+  })
+  it('refuses a prior open envelope even when its digest and charges agree', async () => {
+    await beforeUpgrade()
+    const lines = journal().toString().trimEnd().split('\n')
+    writeFileSync(e.stepLog, lines.slice(0, -2).join('\n') + '\n')
+    expect(log().open()?.step).toBe('pause')
+    moveAnchors()
+    expect(start).toThrow('prior journal')
+  })
+  it('inherits an unproven landing and blocks the exit until the proof is recorded', async () => {
+    await beforeUpgrade()
+    const lines = journal().toString().trimEnd().split('\n')
+    writeFileSync(e.stepLog, lines.slice(0, -1).join('\n') + '\n')
+    moveAnchors()
+    start()
+    expect(log().unproven()).toEqual(['pause'])
+    await expect(dry('resume-abort')).rejects.toEqual(fail('LOG_ANCHOR'))
+    expect((await send('pause')).status).toBe('done')
+    expect((await dry('resume-abort')).status).toBe('planned')
+  })
+  it('refuses a circular reference to an ancestor journal', async () => {
+    await beforeUpgrade()
+    moveAnchors()
+    writeFileSync(e.previous!.file, bytes({ ...e, runId: digest('different') }))
+    expect(start).toThrow('circular')
+  })
+  it('creates the segment exclusively even when a file appears after the final check', async () => {
+    await beforeUpgrade()
+    moveAnchors()
+    const current = log()
+    current.lock()
+    try {
+      const check = current.assertCurrent.bind(current)
+      vi.spyOn(current, 'assertCurrent').mockImplementationOnce(() => {
+        check()
+        writeFileSync(e.stepLog, 'occupied', { flag: 'wx' })
+      })
+      expect(() => current.beginRecovery()).toThrow(/EEXIST/)
+      expect(journal().toString()).toBe('occupied')
+    } finally {
+      current.unlock()
+    }
+  })
+  it('detects a lost lock and leaves the new owner alone', async () => {
+    await beforeUpgrade()
+    const current = log()
+    current.lock()
+    const path = e.stepLog + '.lock'
+    writeFileSync(path, 'new owner')
+    expect(() => current.assertCurrent()).toThrow('lost its journal lock')
+    current.unlock()
+    expect(readFileSync(path, 'utf8')).toBe('new owner')
+  })
+  it('refuses a clean in-memory history that differs from the persisted one', async () => {
+    await beforeUpgrade()
+    const current = log()
+    current.requireReviewedHistory()
+    current.append({
+      event: 'unsent',
+      step: 'upgrade',
+      hash: digest('unused'),
+      reason: 'test',
+    })
+    expect(() => current.requireReviewedHistory()).toThrow('persisted')
+  })
+  it('requires the upgrader signer policy and spendable recovery funds even on rollback', async () => {
+    await activate()
+    const sequence = BigInt(e.startSequences.upgrader) + BigInt(1)
+    ledger.setAccount(e.upgrader, BigInt(70_000_000_000), sequence, [owner])
+    await expect(dry('rollback-code')).rejects.toThrow(
+      'signer policy differs for upgrader'
+    )
+    ledger.setAccount(e.upgrader, BigInt(1), sequence)
+    await expect(dry('rollback-code')).rejects.toThrow(
+      'insufficient balance for rollback-code'
+    )
+    ledger.setAccount(e.upgrader, BigInt(70_000_000_000), sequence)
+    await send('rollback-code')
+    ledger.setAccount(e.admin, BigInt(1))
+    await expect(dry('resume-rollback')).rejects.toThrow(
+      'insufficient balance for resume-rollback'
+    )
+  })
   it('requires an explicit new segment and all previous charges after outside activity', async () => {
     await activate()
     changeSequence('upgrader')
@@ -598,7 +999,6 @@ describe('reconciliation and fee limits', () => {
     moveAnchors()
     start()
     const opened = open(common())
-    const { STEP } = await import('./upgrade-v2/steps')
     const { build } = await import('./upgrade-v2/run')
     const planned = STEP['resume-rollback'].plan({
       ...opened,

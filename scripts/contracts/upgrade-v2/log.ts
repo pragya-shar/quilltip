@@ -5,8 +5,8 @@
  *
  * One expectation file has one log. The first line holds the digest of that
  * file, and every later line must agree with the file and with the lines
- * before it. A log that a person edited with care still passes: the sequence
- * numbers on the chain are the only witness from outside.
+ * before it. The v3 hash chain detects damage, not a rewrite or the loss of
+ * a complete tail. Compare with the independent journal digest and ledger.
  */
 import { execFileSync } from 'child_process'
 import { randomUUID } from 'crypto'
@@ -95,6 +95,15 @@ export type LogEvent =
     }
 
 export type LogLine = LogEvent & { at: string }
+// The header binds the expectation, including the digest of the prior segment.
+// Keep the checksum out of LogLine and the two legacy wire formats.
+function installedRecords(lines: LogLine[]): string[] {
+  let previous = 'Quilltip installed journal v3'
+  return lines.map((line) => {
+    previous = digest([previous, line])
+    return JSON.stringify({ ...line, recordSha256: previous }) + '\n'
+  })
+}
 export type Sending = Extract<LogLine, { event: 'sending' }>
 type Outcome = Extract<LogLine, { event: 'outcome' }>
 type Included = Extract<Outcome, { feeCharged: string }>
@@ -380,8 +389,7 @@ export class StepLog {
       !this.lines.length ||
       this.open() ||
       this.unproven().length ||
-      this.lines.map((line) => JSON.stringify(line) + '\n').join('') !==
-        this.saved
+      installedRecords(this.lines).join('') !== this.saved
     )
       throw new Refusal(
         'LOG_ANCHOR',
@@ -406,8 +414,9 @@ export class StepLog {
         .slice(0, -1)
         .split('\n')
         .map((line) => {
-          const value = JSON.parse(line) as LogLine
+          const value = JSON.parse(line) as LogLine & { recordSha256?: string }
           if (repeatsAField(line)) throw new Error('a field twice')
+          if (this.expect.version === 3) delete value.recordSha256
           return value
         })
     } catch {
@@ -415,6 +424,8 @@ export class StepLog {
     }
     if (!lines.every(wellFormed))
       throw new Refusal('LOG', 'the step log has a line of no known shape')
+    if (this.expect.version === 3 && installedRecords(lines).join('') !== raw)
+      throw new Refusal('LOG_ANCHOR', 'installed journal hash chain differs')
     const first = lines[0]!
     if (first.event === 'open' && first.expectation !== this.header.expectation)
       throw new Refusal(
@@ -486,7 +497,10 @@ export class StepLog {
     const flags = O_APPEND | create | O_NOFOLLOW | O_WRONLY
     const fd = openSync(this.path, flags, 0o600)
     try {
-      const raw = JSON.stringify(line) + '\n'
+      const raw =
+        this.expect.version === 3
+          ? installedRecords(this.lines).at(-1)!
+          : JSON.stringify(line) + '\n'
       if (writeSync(fd, raw) !== Buffer.byteLength(raw))
         throw new Refusal('LOG', 'short journal write')
       this.saved += raw
@@ -502,6 +516,15 @@ export class StepLog {
       (line) => line.event === 'sending' || line.event === 'outcome'
     )
     return last?.event === 'sending' ? last : undefined
+  }
+
+  /** A recorded dispatch counts even if its outcome was failed or absent. */
+  dispatched(step: StepName): boolean {
+    return (
+      this.lines.some(
+        (line) => line.event === 'sending' && line.step === step
+      ) || Boolean(this.previous?.dispatched(step))
+    )
   }
 
   private included(): Included[] {

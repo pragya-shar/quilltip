@@ -53,6 +53,7 @@ import {
   type StepName,
 } from './expect'
 import { StepLog } from './log'
+import { parseJson } from './files'
 import { checkOrder, installedWindow } from './installed'
 import { INSTALLED_NFT } from './installed-id'
 import {
@@ -109,8 +110,9 @@ export type RunOptions = {
   wasm?: Uint8Array
   /** Reads the quiet statement from its source, every time it is called. */
   quiet?: () => unknown
-  /** Independent, fresh inventory for an installed resume. */
-  review?: () => unknown
+  /** Reopen on every check. The independent reviewer supplies the pin separately. */
+  review?: () => Uint8Array
+  reviewSha256?: string
   submit?: boolean
   confirm?: string
   signers?: (role: SignerRole, address: string) => Promise<StepSigner>
@@ -120,6 +122,8 @@ export type RunOptions = {
 export type Plan = {
   call: string[]
   signer: string
+  /** Exact bytes cleared by the independent reviewer for this resume only. */
+  reviewSha256?: string
   /**
    * The most this approval covers, in stroops: the ceiling of the step. The
    * fee is simulated again before the send and may come out higher than now.
@@ -415,12 +419,23 @@ export function checkFunding(expect: Expectation, reserve: bigint): void {
 }
 
 /** The ceilings of the steps with which this account undoes the others. */
-export const keptForWayBack = (expect: Expectation, role: SignerRole) =>
-  WAY_BACK.filter(
+export function keptForWayBack(
+  expect: Expectation,
+  role: SignerRole,
+  upgraded = false
+) {
+  if (expect.version === 3 && role === 'admin') {
+    // Before activation only one of these mutually exclusive exits can land.
+    const recover = BigInt(expect.fees.steps['resume-rollback'])
+    const abort = BigInt(expect.fees.steps['resume-abort'])
+    return upgraded || recover >= abort ? recover : abort
+  }
+  return WAY_BACK.filter(
     (step) =>
       stepsFor(expect).includes(step) &&
       accountFor(expect, SIGNER[step]) === accountFor(expect, role)
   ).reduce((sum, step) => sum + BigInt(stepCeiling(expect, step)), BigInt(0))
+}
 
 /**
  * Refuses a step forward that its signer cannot pay for. What the signer needs
@@ -438,7 +453,7 @@ export function checkFunds(
 ): void {
   const role = SIGNER[step]
   const held = account ? spendable(account, reserve) : BigInt(0)
-  const kept = keptForWayBack(expect, role)
+  const kept = keptForWayBack(expect, role, Boolean(log.landed('upgrade')))
   if (held - bid < kept)
     throw new Refusal(
       'FUNDS',
@@ -546,12 +561,23 @@ export async function gate(
       (!account || spendable(account, await chain.baseReserve()) < bid)
     )
       throw new Refusal('FUNDS', 'insufficient balance for ' + step.name)
-    if (step.name !== 'resume-rollback') {
+    if (step.name === 'pause') {
+      const admin = sequences.find((s) => s.role === 'admin')?.account
+      if (
+        !admin ||
+        spendable(admin, await chain.baseReserve()) <
+          keptForWayBack(expect, 'admin')
+      )
+        throw new Refusal('FUNDS', 'reserve the admin exit fee before pausing')
+    }
+    if (step.name !== 'resume-rollback' && step.name !== 'resume-abort') {
       const recover = BigInt(expect.fees.steps['resume-rollback'])
       const rollback = BigInt(expect.fees.steps['rollback-code'])
+      const left = log.left('back')
       if (
-        log.left('back') <
-        recover + (step.name === 'rollback-code' ? bid : rollback)
+        left < recover + (step.name === 'rollback-code' ? bid : rollback) ||
+        (!log.landed('upgrade') &&
+          left < BigInt(expect.fees.steps['resume-abort']))
       )
         throw new Refusal(
           'CEILING',
@@ -680,14 +706,19 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       const proof = await prove({ sent: false, ...log.landed(name) })
       return { step: name, status: 'done', proof }
     }
-    const reviewNow = async () => {
+    const reviewPin = options.reviewSha256
+    const reviewNow = () => {
       if (expect.version !== 3 || !isResume(name)) return undefined
       log.requireReviewedHistory()
-      if (!options.review)
+      if (!options.review || !reviewPin)
         throw new Refusal('LOG_ANCHOR', 'no independent resume review')
+      const bytes = Buffer.from(options.review())
+      if (sha256(bytes) !== reviewPin)
+        throw new Refusal('LOG_ANCHOR', 'independent review digest differs')
       const review = checkReview(
-        await options.review(),
+        parseJson(bytes, 'the resume review'),
         {
+          step: name,
           runId: expect.runId,
           expectation: digest(expect),
           journalSha256: log.journalSha256(),
@@ -698,9 +729,9 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
         deps.now()
       )
       chain.floor = Math.max(chain.floor, review.ledger)
-      return digest(review)
+      return reviewPin
     }
-    const review = await reviewNow()
+    const review = reviewNow()
     const passed = unproven
     const ready = await gate(opened, log, step, sequences, c)
     if (ready === 'done') {
@@ -730,6 +761,7 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
     const plan: Plan = {
       call: planned.call,
       signer: source,
+      ...(review ? { reviewSha256: review } : {}),
       approvedUpTo: ceiling,
       bidEstimate: bid,
       restores: restores.map((key) => entryName(expect, key)),
@@ -772,8 +804,7 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       if (!ready.codeWindow) return
       if (expect.version === 3) {
         log.assertCurrent()
-        if ((await reviewNow()) !== review)
-          throw new Refusal('LOG_ANCHOR', 'the resume review changed')
+        reviewNow()
         if (step.quiet) await quietNow()
       }
       checkSequences(await readSequences(opened, log), expect, name)
@@ -819,6 +850,9 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
           'TOO_LATE',
           `the signature took too long: under ${SEND_SECONDS} seconds are left; run the step again`
         )
+      // The last network read can also take time. Check the independent
+      // pin and age before recording the dispatch, with no further wait.
+      reviewNow()
     } catch (error) {
       const reason = error instanceof Refusal ? error.code : 'a failed read'
       log.append({ event: 'unsent', step: name, hash, reason })

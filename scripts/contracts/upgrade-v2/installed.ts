@@ -142,25 +142,37 @@ function refuse(reason: string): never {
 export function installedStage(log: StepLog) {
   const restored = log.landed('restore-roles')?.ledger
   const paused = log.landed('pause')?.ledger
+  const upgradeSent = log.dispatched('upgrade')
   const upgraded = log.landed('upgrade')?.ledger
   const rolledBack = log.landed('rollback-code')?.ledger
   const resumed = log.landed('resume')?.ledger
   const recovered = log.landed('resume-rollback')?.ledger
+  const aborted = log.landed('resume-abort')?.ledger
   if (
     (paused && (!restored || paused <= restored)) ||
     (upgraded && (!paused || upgraded <= paused)) ||
     (rolledBack && (!upgraded || rolledBack <= upgraded)) ||
     (resumed && (!upgraded || rolledBack || resumed <= upgraded)) ||
-    (recovered && (!rolledBack || recovered <= rolledBack))
+    (recovered && (!rolledBack || recovered <= rolledBack)) ||
+    (aborted && (!paused || upgradeSent || aborted <= paused))
   )
     throw new Refusal('LOG_ANCHOR', 'installed steps are out of order')
   return {
     restored,
     paused,
+    upgradeSent,
     upgraded,
     rolledBack,
-    finished: resumed ?? recovered,
+    finished: resumed ?? recovered ?? aborted,
   }
+}
+
+/** The explicit exit is never selected by the forward plan. */
+export function resumeRoute(stage: ReturnType<typeof installedStage>) {
+  if (!stage.paused) return undefined
+  if (!stage.upgraded)
+    return stage.upgradeSent || stage.finished ? undefined : 'resume-abort'
+  return stage.rolledBack ? 'resume-rollback' : 'resume'
 }
 
 export function checkOrder(
@@ -168,16 +180,16 @@ export function checkOrder(
   log: StepLog,
   step: StepName
 ) {
-  const { restored, paused, upgraded, rolledBack, finished } =
-    installedStage(log)
+  const stage = installedStage(log)
+  const { restored, paused, upgraded, rolledBack, finished } = stage
   if (!log.lines.length && (step !== 'restore-roles' || e.previous))
     throw new Refusal('LOG_ANCHOR', 'the installed journal is missing')
   if (isResume(step)) {
     log.requireReviewedHistory()
-    if (!upgraded || Boolean(rolledBack) !== (step === 'resume-rollback'))
+    if (step !== resumeRoute(stage))
       throw new Refusal(
         'LOG_ANCHOR',
-        'no matching upgrade or rollback in this journal'
+        'no matching pause, upgrade or rollback in this journal'
       )
   }
   if (finished && !isResume(step)) refuse('the run has ended')
@@ -241,11 +253,15 @@ export async function installedWindow(
   const old = await chain.code(e.oldWasmSha256)
   if (!old || old.remaining < ROLLBACK_MIN)
     throw new Refusal('CODE_SHORT', 'insufficient rollback lifetime')
-  const target = await chain.code(e.newWasmSha256)
-  if (!target || target.remaining < 0)
-    throw new Refusal('CODE_MISSING', 'no live target to reuse')
-  if (step === 'upgrade' && !upgraded && target.remaining <= EXTENDED)
-    throw new Refusal('CODE_SHORT', 'extend the target before activation')
+  // A lost unused target cannot strand the old collection. This includes
+  // proving a landed pause after an interruption, before the abort review.
+  if (step !== 'resume-abort' && !(step === 'pause' && paused && !upgraded)) {
+    const target = await chain.code(e.newWasmSha256)
+    if (!target || target.remaining < 0)
+      throw new Refusal('CODE_MISSING', 'no live target to reuse')
+    if (step === 'upgrade' && !upgraded && target.remaining <= EXTENDED)
+      throw new Refusal('CODE_SHORT', 'extend the target before activation')
+  }
   for (const [key, { label, value, optional }] of checks) {
     const entry = await chain.entry(key)
     if (!entry && (optional || value === null)) continue

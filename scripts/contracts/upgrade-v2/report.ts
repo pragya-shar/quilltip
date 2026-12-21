@@ -31,7 +31,7 @@ import {
   type Way,
 } from './expect'
 import { StepLog } from './log'
-import { installedStage, installedWindow } from './installed'
+import { installedStage, installedWindow, resumeRoute } from './installed'
 import {
   archivedOf,
   build,
@@ -187,9 +187,7 @@ async function readSteps(c: StepContext, log: StepLog): Promise<Rows> {
       if (
         (!stage.restored && name !== 'restore-roles') ||
         (!stage.paused && !['restore-roles', 'pause'].includes(name)) ||
-        (isResume(name) &&
-          (!stage.upgraded ||
-            (name === 'resume-rollback') !== Boolean(stage.rolledBack))) ||
+        (isResume(name) && name !== resumeRoute(stage)) ||
         (name === 'rollback-code' && !stage.upgraded)
       ) {
         rows[name] = { state: 'waits' }
@@ -336,7 +334,13 @@ export async function report(options: {
   if (expect.version === 2)
     await check('code-only', () => requireCodeWindow(c, 'forward'))
   else if (expect.version === 3)
-    await check('installed', () => installedWindow(c, log, 'restore-roles'))
+    await check('installed', () =>
+      installedWindow(
+        c,
+        log,
+        stage?.finished && !stage.upgraded ? 'resume-abort' : 'restore-roles'
+      )
+    )
   else await check('the upgrader', () => requireUpgrader(c))
   // And under the old code it needs the admin alone to hand out the role.
   const above = (await chain.entry(roleKeys.admin(id, ATTESTER)))?.data
@@ -490,7 +494,7 @@ export async function report(options: {
     const wayBack =
       stage?.finished || (stage?.rolledBack && role === 'upgrader')
         ? BigInt(0)
-        : keptForWayBack(expect, role)
+        : keptForWayBack(expect, role, Boolean(stage?.upgraded))
     const needed = stage?.finished
       ? BigInt(0)
       : role === 'deployer'
@@ -537,6 +541,11 @@ export async function report(options: {
     ok: blockers.length === 0,
     blockers,
     notes: [
+      ...(stage && resumeRoute(stage) === 'resume-abort'
+        ? [
+            'To end the pause on the original code, review resume-abort separately.',
+          ]
+        : []),
       `these steps need a quiet statement, which this report does not check: ${quiet.join(', ')}`,
     ],
     next,

@@ -27,6 +27,7 @@ import { Refusal } from './errors'
 import {
   installed,
   withMinter,
+  type ResumeStep,
   type UpgradeExpectation as Expectation,
   type StepName,
   type Way,
@@ -831,7 +832,7 @@ const restoreRoles: Step = {
   },
 }
 
-function pauseStep(name: 'pause' | 'resume' | 'resume-rollback'): Step {
+function pauseStep(name: 'pause' | ResumeStep): Step {
   const pause = name === 'pause'
   return {
     name,
@@ -858,6 +859,7 @@ export const STEP: Record<StepName, Step> = {
   pause: pauseStep('pause'),
   resume: pauseStep('resume'),
   'resume-rollback': pauseStep('resume-rollback'),
+  'resume-abort': pauseStep('resume-abort'),
   upload,
   extend,
   upgrade,

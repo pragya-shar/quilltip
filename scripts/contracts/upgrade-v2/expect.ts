@@ -28,12 +28,14 @@ export const INSTALLED_STEPS = [
   'resume',
   'rollback-code',
   'resume-rollback',
+  'resume-abort',
 ] as const
 export const ALL_STEPS = [...new Set([...STEPS, ...INSTALLED_STEPS])]
 export type InstalledStep = (typeof INSTALLED_STEPS)[number]
 export type StepName = (typeof ALL_STEPS)[number]
-export const isResume = (step: StepName) =>
-  step === 'resume' || step === 'resume-rollback'
+export type ResumeStep = Extract<StepName, `resume${string}`>
+export const isResume = (step: StepName): step is ResumeStep =>
+  step === 'resume' || step === 'resume-rollback' || step === 'resume-abort'
 export const CODE_STEPS = [
   'upload',
   'extend',
@@ -45,6 +47,7 @@ export const WAY_BACK: StepName[] = [
   'rollback-code',
   'revoke',
   'resume-rollback',
+  'resume-abort',
 ]
 export const FORWARD = STEPS.filter((step) => !WAY_BACK.includes(step))
 export type Way = 'forward' | 'back'
@@ -60,6 +63,7 @@ export const SIGNER: Record<StepName, SignerRole> = {
   pause: 'pauser',
   resume: 'admin',
   'resume-rollback': 'admin',
+  'resume-abort': 'admin',
   upload: 'deployer',
   extend: 'deployer',
   upgrade: 'upgrader',
@@ -521,7 +525,8 @@ export function checkQuiet(
 // A separate read by the independent operator, never inferred from a dry
 // run. It covers enumeration that a list of RPC keys cannot establish.
 export type ResumeReview = {
-  version: 1
+  version: 2
+  step: ResumeStep
   runId: string
   expectation: string
   journalSha256: string
@@ -531,18 +536,22 @@ export type ResumeReview = {
   accountsReconciled: true
   rolesClean: true
   approvalsClear: true
+  accountsSha256: string
+  rolesSha256: string
+  approvalsSha256: string
 }
 export function checkReview(
   value: unknown,
   expected: Pick<
     ResumeReview,
-    'runId' | 'expectation' | 'journalSha256' | 'runningHash'
+    'step' | 'runId' | 'expectation' | 'journalSha256' | 'runningHash'
   >,
   floor: number,
   now: number
 ) {
   checkFields('resume review', value, {
-    version: oneOf(1),
+    version: oneOf(2),
+    step: oneOf('resume', 'resume-rollback', 'resume-abort'),
     runId: hash,
     expectation: hash,
     journalSha256: hash,
@@ -552,6 +561,9 @@ export function checkReview(
     accountsReconciled: oneOf(true),
     rolesClean: oneOf(true),
     approvalsClear: oneOf(true),
+    accountsSha256: hash,
+    rolesSha256: hash,
+    approvalsSha256: hash,
   })
   const review = value as ResumeReview
   const age = now - Date.parse(review.readAt)

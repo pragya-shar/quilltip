@@ -69,6 +69,7 @@ export function accessOf(
         writes: [instanceKey(id)],
       }
     case 'resume':
+    case 'resume-abort':
     case 'resume-rollback':
       return { reads: code(running), writes: [instanceKey(id)] }
     case 'account':
