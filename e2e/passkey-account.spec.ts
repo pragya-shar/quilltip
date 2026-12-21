@@ -629,7 +629,11 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     await page.waitForTimeout(600)
     await sheet.getByRole('button', { name: 'Go to your article' }).click()
     await expect(page).toHaveURL(new RegExp(`/${handle}/`))
-    await expect(page.getByText('Ines Duarte').first()).toBeVisible()
+    // The byline's link: the header's title names the writer too, and is
+    // hidden until the page is scrolled.
+    await expect(
+      page.getByRole('link', { name: 'Ines Duarte', exact: true }).first()
+    ).toBeVisible()
   })
 
   for (const [when, how] of [

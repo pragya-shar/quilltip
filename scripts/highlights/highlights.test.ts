@@ -105,7 +105,10 @@ test.each(['note', 'visibility', 'restore', 'repeat selection'] as const)(
   'rewriting a legacy highlight through %s bounds its stored presentation',
   async (change) => {
     const { t, owner, ids, selection } = await setup()
-    const id = await owner.mutation(api.highlights.createHighlight, selection)
+    const id = await owner.mutation(api.highlights.createHighlight, {
+      ...selection,
+      isPublic: true,
+    })
     const userName = 'n'.repeat(49) + '🪶'
     const userAvatar = 'https://images.example.test/'.padEnd(513, 'x')
     await t.run(async (ctx) => {
@@ -153,7 +156,10 @@ test.each(['note', 'visibility', 'restore', 'repeat selection'] as const)(
 
 test('public reader counts deduplicate saves, exclude private saves and isolate appreciation by account', async () => {
   const { t, owner, other, selection } = await setup()
-  const id = await owner.mutation(api.highlights.createHighlight, selection)
+  const id = await owner.mutation(api.highlights.createHighlight, {
+    ...selection,
+    isPublic: true,
+  })
   expect(await owner.mutation(api.highlights.createHighlight, selection)).toBe(
     id
   )
@@ -286,7 +292,7 @@ test('long passages sharing the legacy tip-hash prefix keep independent saves an
   const first = await owner.mutation(api.highlights.createHighlight, a)
   const second = await owner.mutation(api.highlights.createHighlight, b)
   expect(second).not.toBe(first)
-  await other.mutation(api.highlights.createHighlight, b)
+  await other.mutation(api.highlights.createHighlight, { ...b, isPublic: true })
   await owner.mutation(api.highlights.setPassageAppreciation, {
     id: first,
     appreciated: true,
@@ -301,4 +307,23 @@ test('long passages sharing the legacy tip-hash prefix keep independent saves an
     appreciated: false,
     personalId: second,
   })
+})
+
+test('a kept line is private unless the reader asks for a public one', async () => {
+  const { t, ids, owner, other, selection } = await setup()
+  // No visibility field, as an older page or another caller sends it.
+  const absent = await owner.mutation(api.highlights.createHighlight, selection)
+  expect((await t.run((ctx) => ctx.db.get(absent)))!.isPublic).toBe(false)
+  const others = () =>
+    other.query(api.highlights.getArticleHighlights, { articleId: ids.article })
+  expect(await others()).toEqual([])
+  // Asked for, it is public, and another reader's list has it.
+  const asked = await owner.mutation(api.highlights.createHighlight, {
+    ...selection,
+    text: 'The words',
+    endOffset: 9,
+    isPublic: true,
+  })
+  expect((await t.run((ctx) => ctx.db.get(asked)))!.isPublic).toBe(true)
+  expect((await others()).map((row) => row._id)).toEqual([asked])
 })

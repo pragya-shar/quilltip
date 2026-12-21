@@ -1799,7 +1799,9 @@ async function offStaysSteady(page: Page) {
       parseFloat(style.paddingBottom)
     return {
       lines: Math.round(text / parseFloat(style.lineHeight)),
-      cut: el.scrollHeight > el.clientHeight,
+      // A cut hides a line or part of one. One pixel is rounding: three
+      // lines of 18.75 px stand in a box of 56 px.
+      cut: el.scrollHeight - el.clientHeight > 1,
     }
   })
   const shortWords = [TIP_FINAL_REFUSAL_SHORT, PRICE_PAUSE_WORDS]

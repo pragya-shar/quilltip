@@ -92,3 +92,29 @@ describe('a page that renames its own address in place', () => {
     act(() => root.unmount())
   })
 })
+
+describe("an article opened at a shared line's address", () => {
+  it("takes the intent saved for the article's own page", () => {
+    const seen: unknown[] = []
+    function Taker({ page }: { page?: string }) {
+      seen.push(useResumedIntent('tip', page))
+      return null
+    }
+    at.pathname = '/p/qudmvvz9'
+    window.history.replaceState(null, '', '/p/qudmvvz9')
+    auth.isAuthenticated = false
+    expect(kept()).toBe(true)
+    markIntentSignedIn()
+    auth.isAuthenticated = true
+    // By the address alone it is another page's, and stays.
+    const byAddress = createRoot(document.createElement('div'))
+    act(() => byAddress.render(createElement(Taker, {})))
+    expect(seen.at(-1)).toBeNull()
+    expect(intentWaitsFor('/tomas/ledger')).toBe(true)
+    act(() => byAddress.unmount())
+    const root = createRoot(document.createElement('div'))
+    act(() => root.render(createElement(Taker, { page: '/tomas/ledger' })))
+    expect(seen.at(-1)).toMatchObject({ kind: 'tip', path: '/tomas/ledger' })
+    act(() => root.unmount())
+  })
+})

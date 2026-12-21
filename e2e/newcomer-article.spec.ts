@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
-import { ARTICLE, ARTICLE_PATH, TITLE } from './fixtures/read/article'
+import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import { FONTS, setInAWideFont } from './helpers/wideFont'
 
 // The article's own tip bar, built with the first-tip path and the wallet
 // tip on (e2e/fixtures/read, READ_FIXTURE_FIRST_TIP=1 and
@@ -171,7 +172,47 @@ const tip = (page: Page) =>
   bar(page).locator('[data-when="signed-out"] .qt-read__signin')
 /** Whose line or article the button tips, or why the last press ended. */
 const who = (page: Page) => bar(page).locator('.qt-read__who')
+/** The bar at rest: one row, with the way to the article's own tip. */
+const rest = (page: Page) => bar(page).locator('.qt-read__rest')
+/** Where the bar is, and where its rule puts it (shell/dockMeasure.ts): in
+ * the page's flow when the open bar takes more than two thirds of the small
+ * view, or more than half of it with less than 8rem left over the bar, and
+ * pinned otherwise. The bar is measured open, as the page measures it, so
+ * the answer holds in any font. */
+const placing = (page: Page) =>
+  bar(page).evaluate((el) => {
+    const dock = el as HTMLElement
+    const ruler = document.createElement('div')
+    ruler.style.cssText =
+      'position:fixed;inset-block-start:0;inset-inline:0;block-size:100svh;visibility:hidden;pointer-events:none;contain:strict'
+    document.body.append(ruler)
+    const view =
+      ruler.getBoundingClientRect().height ||
+      document.documentElement.clientHeight
+    ruler.remove()
+    const rests = dock.hasAttribute('data-rests')
+    if (rests) dock.setAttribute('data-measure', '')
+    const open = dock.offsetHeight
+    if (rests) dock.removeAttribute('data-measure')
+    const rem =
+      parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+    const share = open / view
+    return {
+      inFlow: dock.hasAttribute('data-in-flow'),
+      byRule: rests
+        ? share > 2 / 3 || (share > 1 / 2 && view - open < 8 * rem)
+        : share > 1 / 2,
+    }
+  })
+/** The article's tip, asked for from the bar at rest. */
+async function openBar(page: Page) {
+  await rest(page).getByRole('link', { name: 'Tip the article' }).tap()
+  await expect(tip(page)).toBeVisible()
+}
 const LINE = 'Tomás Reyes wrote this line.'
+/** The start of a longer sentence: two rows on a phone on its side, six or
+ * more at 200% page zoom. */
+const LONGER = 'For thirty years she wrote'
 const WHOLE = 'Tomás Reyes wrote this article.'
 const NOT_MADE = 'No account was made. Nothing was sent.'
 const receipt = (page: Page) => bar(page).locator('.qt-receipt')
@@ -206,8 +247,38 @@ async function tapPesos(page: Page) {
   await page.touchscreen.tap(at.x, at.y)
 }
 
-/** The article signed out, with nothing chosen. */
-async function signedOut(page: Page, run: string, query = '') {
+/** A tap on the sentence that starts with `phrase`. */
+async function tapLine(page: Page, phrase: string) {
+  const at = await page.evaluate((phrase) => {
+    const walker = document.createTreeWalker(
+      document.querySelector('#read-body')!,
+      NodeFilter.SHOW_TEXT
+    )
+    let node = walker.nextNode()
+    while (node && !node.textContent!.includes(phrase)) node = walker.nextNode()
+    const from = node!.textContent!.indexOf(phrase)
+    const text = document.createRange()
+    text.setStart(node!, from)
+    text.setEnd(node!, from + phrase.length)
+    const { top } = text.getClientRects()[0]!
+    scrollBy({ top: top - 120, behavior: 'instant' })
+    const line = text.getClientRects()[0]!
+    return {
+      x: line.left + Math.min(60, line.width / 2),
+      y: line.top + line.height / 2,
+    }
+  }, phrase)
+  await page.touchscreen.tap(at.x, at.y)
+}
+
+/** The article signed out, with nothing chosen, and the bar opened for the
+ * article's tip (`resting`: left as the page opens, one row). */
+async function signedOut(
+  page: Page,
+  run: string,
+  query = '',
+  { resting = false } = {}
+) {
   await page.route(/^https:\/\/www\.youtube-nocookie\.com\//, (route) =>
     route.abort()
   )
@@ -219,11 +290,12 @@ async function signedOut(page: Page, run: string, query = '') {
   ).toBeVisible()
   await page.waitForLoadState('networkidle')
   await expect(who(page)).toHaveText(WHOLE)
+  if (!resting) await openBar(page)
 }
 
 /** Then a line chosen, and its press made ready. */
 async function cold(page: Page, run: string, query = '') {
-  await signedOut(page, run, query)
+  await signedOut(page, run, query, { resting: true })
   await tapPesos(page)
   await expect(who(page)).toHaveText(LINE)
   await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
@@ -347,8 +419,6 @@ test('signed out, the bar is one line, one button at $1 and what a press agrees 
   await cold(page, info.testId)
   // One price: no amounts to choose before a first tip.
   await expect(bar(page).getByRole('radio')).toHaveCount(0)
-  await expect(bar(page).getByRole('button', { name: /^Keep/ })).toHaveCount(0)
-  await expect(bar(page).getByRole('button', { name: /^Share/ })).toHaveCount(0)
   await expect(
     bar(page).getByRole('link', { name: 'Terms', exact: true })
   ).toHaveAttribute('href', '/terms')
@@ -356,22 +426,77 @@ test('signed out, the bar is one line, one button at $1 and what a press agrees 
     await expect(
       bar(page).getByText(name, { exact: true }).filter({ visible: true })
     ).toBeInViewport({ ratio: 1 })
-  // Keeping and sharing the line are on the page, after the title.
-  const keep = page
-    .getByRole('button', { name: /^Keep/ })
-    .filter({ visible: true })
-  await expect(keep).toHaveCount(1)
+  // Keeping and sharing the line are in the bar, after who wrote it, and
+  // nowhere else on the page.
+  for (const name of [/^Keep/, /^Share/]) {
+    const act = page.getByRole('button', { name }).filter({ visible: true })
+    await expect(act).toHaveCount(1)
+    await expect(bar(page).getByRole('button', { name })).toBeInViewport({
+      ratio: 1,
+    })
+    const box = (await act.boundingBox())!
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+  }
   // Said once, and the whole bar keeps under half of the screen.
   await expect(page.getByText(/testnet/).filter({ visible: true })).toHaveCount(
     1
   )
   const { height } = (await bar(page).boundingBox())!
   expect(height).toBeLessThanOrEqual(page.viewportSize()!.height / 2)
-  // With the line let go, the same bar is for the article.
+  // With the line let go the bar rests again; opened, it is for the article.
   await page.keyboard.press('Escape')
   await expect(who(page)).toHaveText(WHOLE)
+  await expect(rest(page)).toBeVisible()
+  await expect(tip(page)).toBeHidden()
+  await openBar(page)
   await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
-  expect((await bar(page).boundingBox())!.height).toBe(height)
+  expect((await bar(page).boundingBox())!.height).toBeLessThanOrEqual(height)
+})
+
+test('signed out, the bar rests as one row until the reader reaches for it', async ({
+  page,
+}, info) => {
+  await signedOut(page, info.testId, '', { resting: true })
+  // One row: how a line is tipped, and the way to the article's own tip.
+  await expect(rest(page)).toHaveText(/Tap a sentence to tip Tomás\./)
+  await expect(tip(page)).toBeHidden()
+  await expect(
+    bar(page).getByRole('button').filter({ visible: true })
+  ).toHaveCount(0)
+  await expect(
+    bar(page).getByRole('link').filter({ visible: true })
+  ).toHaveText(['Tip the article'])
+  // A link: a tap before the page scripts run goes to the sign-in page.
+  const chip = rest(page).getByRole('link', { name: 'Tip the article' })
+  await expect(chip).toHaveAttribute('href', /\?returnTo=/)
+  const box = (await chip.boundingBox())!
+  expect(box.height).toBeGreaterThanOrEqual(44)
+  await expect(chip).toBeInViewport({ ratio: 1 })
+  const atRest = (await bar(page).boundingBox())!.height
+  expect(atRest).toBeLessThanOrEqual(page.viewportSize()!.height / 8)
+  expect((await passkey(page)).asked).toBe(0)
+
+  // Its link opens the bar on the article's tip, with focus on it.
+  await openBar(page)
+  await expect(rest(page)).toBeHidden()
+  await expect(tip(page)).toBeFocused()
+  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  expect((await asks(page)).prepared).toBe(0)
+  // Reading on puts it away again, and the focus it held is on its link.
+  await page.mouse.wheel(0, 240)
+  await expect(rest(page)).toBeVisible()
+  await expect(tip(page)).toBeHidden()
+  await expect(chip).toBeFocused()
+  expect((await bar(page).boundingBox())!.height).toBe(atRest)
+
+  // A line opens it for that line, and keeps it open while the reader reads on.
+  await tapPesos(page)
+  await expect(who(page)).toHaveText(LINE)
+  await expect(tip(page)).toBeVisible()
+  await page.mouse.wheel(0, 240)
+  await page.waitForTimeout(300)
+  await expect(tip(page)).toBeVisible()
+  await expect(who(page)).toHaveText(LINE)
 })
 
 test('"Use a wallet" opens the wallet sheet, and no passkey is asked for', async ({
@@ -695,6 +820,7 @@ test('"Try again" after a press on something else sends the tip the sheet names'
   await page.keyboard.press('Escape')
   await expect(who(page)).toHaveText(WHOLE)
   await page.waitForTimeout(600)
+  await openBar(page)
   await tip(page).tap()
   // The passkey that is up is the line's, and the sheet says so.
   await expect(sheet).toContainText(PESOS)
@@ -756,9 +882,13 @@ test('a line chosen while the article’s tip is under way: the bar says it was 
   await nothing()
 })
 
-for (const [name, width, height, size] of [
-  ['a phone on its side at 200% text', 740, 360, '200%'],
-  ['a phone at 200% page zoom', 195, 422, '100%'],
+// Where the open bar sits: past two thirds of the view it is in the page's
+// flow. A view as narrow as a phone at 200% page zoom is near that line, and
+// the font's width decides the side: there the place is asserted from the
+// rule and the bar's measured height, and at 200% text as a fixed answer too.
+for (const [name, width, height, size, flow] of [
+  ['a phone on its side at 200% text', 740, 360, '200%', true],
+  ['a phone at 200% page zoom', 195, 422, '100%', false],
 ] as const)
   test(`${name}: after a closed passkey the bar, its sentence and its button are in view`, async ({
     page,
@@ -770,7 +900,13 @@ for (const [name, width, height, size] of [
       })
     }, size)
     await cold(page, info.testId)
-    await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+    if (flow) await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+    await expect
+      .poll(async () => {
+        const { inFlow, byRule } = await placing(page)
+        return inFlow === byRule
+      })
+      .toBe(true)
     await tip(page).scrollIntoViewIfNeeded()
     await page.waitForTimeout(500)
     await tip(page).tap()
@@ -800,6 +936,266 @@ for (const [name, width, height, size] of [
     }
   })
 
+/** Where the chosen line is, top to bottom, with the header's room (the
+ * page's `scroll-padding-top`) and how many rows it takes. */
+const chosenLine = (page: Page) =>
+  page.evaluate(() => {
+    const rows = [
+      ...document.querySelectorAll('mark.qt-mark[data-state~="chosen"]'),
+    ]
+      .flatMap((mark) => [...mark.getClientRects()])
+      .filter((row) => row.width > 1 && row.height > 1)
+    return {
+      top: Math.round(Math.min(...rows.map((row) => row.top))),
+      bottom: Math.round(Math.max(...rows.map((row) => row.bottom))),
+      rows: new Set(rows.map((row) => Math.round(row.top))).size,
+      room: Math.round(
+        parseFloat(
+          getComputedStyle(document.documentElement).scrollPaddingTop
+        ) || 0
+      ),
+      // The header's height while it is hidden (its room is then not in
+      // `room`): a line brought under a header that hid since is that
+      // much lower than the room now.
+      hid:
+        parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue(
+            '--qt-pushed-header-h'
+          )
+        ) > 0
+          ? 0
+          : Math.round(
+              document
+                .querySelector('.qt-pushed__header')
+                ?.getBoundingClientRect().height ?? 0
+            ),
+    }
+  })
+
+/** A phone on its side keeps room for its home indicator under the page
+ * (20 px) and for its camera at each side (62 px). No browser here has
+ * them, so the page's own names for them are set. */
+const SIDEWAYS_INSETS =
+  ':root { --qt-safe-bottom: 20px !important; --qt-safe-left: 62px !important; --qt-safe-right: 62px !important; }'
+
+/** The article's text alone made larger, the bar as it was: a sentence is
+ * then taller than the room over the bar in any font. */
+const TALL_TEXT = '#read-body p { font-size: 2.5rem !important; }'
+
+for (const [name, width, height, phrase, kept, style, wide] of [
+  // A phone on its side with the browser's bars shown: the open bar is
+  // under half of what is left. A sentence that fits over the bar is
+  // there whole, clear of the header.
+  ['a phone on its side', 740, 290, LINES.pesos, 'whole', '', false],
+  [
+    'a phone on its side, a longer sentence',
+    740,
+    290,
+    LONGER,
+    'whole',
+    '',
+    false,
+  ],
+  // With the insets a phone has there: the inset under the bar is a
+  // fifth of what the bar may take, and the bar still opens pinned, in
+  // the usual font and in a wide one. (At 812 x 265 in the wide font one
+  // more line of the bar's fine sentence would leave it pinned by a few
+  // pixels only.)
+  ...FONTS.flatMap(
+    ([font, wide]) =>
+      [
+        [
+          `a phone on its side, with its insets, in ${font}`,
+          874,
+          292,
+          LINES.pesos,
+          'whole',
+          SIDEWAYS_INSETS,
+          wide,
+        ],
+        [
+          `a smaller phone on its side, with its insets, in ${font}`,
+          812,
+          265,
+          LINES.pesos,
+          'whole',
+          SIDEWAYS_INSETS,
+          wide,
+        ],
+      ] as const
+  ),
+  // The smallest phone on its side: the bar is still under half, by a
+  // few pixels. One more line of its fine sentence would put it in the
+  // page's flow, as the rule says, and this case would then not hold.
+  ['a small phone on its side', 667, 250, LINES.pesos, 'either', '', false],
+  // A sentence taller than the room over the bar is kept by its start.
+  [
+    'a phone on its side, a sentence taller than the room over the bar',
+    740,
+    290,
+    LONGER,
+    'start',
+    TALL_TEXT,
+    false,
+  ],
+] as const)
+  test(`${name}: the bar rests as one row, and opens pinned under the chosen line`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height })
+    if (style)
+      await page.addInitScript((css) => {
+        addEventListener('DOMContentLoaded', () => {
+          const sheet = document.createElement('style')
+          sheet.textContent = css
+          document.head.append(sheet)
+        })
+      }, style)
+    await signedOut(page, info.testId, '', { resting: true })
+    if (wide) await setInAWideFont(page)
+    const top = () =>
+      bar(page).evaluate((el) => Math.round(el.getBoundingClientRect().top))
+    // At rest: pinned, a small part of the view, and the hint in whole words.
+    await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+    await expect(rest(page)).toBeVisible()
+    const atRest = height - (await top())
+    expect(atRest).toBeLessThan(height / 3)
+    expect(
+      await rest(page)
+        .locator('.qt-read__rest-hint')
+        .evaluate((el) => {
+          const words = document.createRange()
+          words.selectNodeContents(el)
+          return new Set(
+            [...words.getClientRects()]
+              .filter((line) => line.width > 1)
+              .map((line) => Math.round(line.top))
+          ).size
+        })
+    ).toBeLessThanOrEqual(3)
+
+    await tapLine(page, phrase)
+    await expect(who(page)).toHaveText(LINE)
+    await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+    // Longer than the page takes to bring the line over the bar.
+    await page.waitForTimeout(900)
+    // Open: more of the view than at rest (half or more in a narrow one),
+    // still pinned at the foot of the view, with its button in view.
+    await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+    const barTop = await top()
+    expect(height - barTop).toBeGreaterThan(atRest + 24)
+    // On its side the bar keeps under half of the view, inset and all. A
+    // wide font may take one more line there: the bar is pinned all the
+    // same, with two thirds of the view at most.
+    if (width > height)
+      expect(height - barTop).toBeLessThan(wide ? (height * 2) / 3 : height / 2)
+    expect(
+      await bar(page).evaluate((el) =>
+        Math.round(el.getBoundingClientRect().bottom)
+      )
+    ).toBe(height)
+    await expect(tip(page)).toBeInViewport({ ratio: 1 })
+    // The other ways in are in view too, side by side or each on its
+    // row, never one over the other and never under the inset.
+    const ways = await bar(page).evaluate((el) =>
+      [
+        ...el.querySelectorAll<HTMLElement>(
+          '.qt-read__cold-act, .qt-tip__button[data-quiet]'
+        ),
+      ]
+        .filter((way) => way.getClientRects().length > 0)
+        .map((way) => {
+          const words = document.createRange()
+          words.selectNodeContents(way)
+          const box = words.getBoundingClientRect()
+          return {
+            left: box.left,
+            right: box.right,
+            top: box.top,
+            bottom: box.bottom,
+          }
+        })
+    )
+    expect(ways).toHaveLength(2)
+    for (const way of ways) {
+      expect(way.top).toBeGreaterThanOrEqual(barTop)
+      expect(way.bottom).toBeLessThanOrEqual(
+        height - (style === SIDEWAYS_INSETS ? 20 : 0) + 1
+      )
+    }
+    const [first, second] = ways
+    if (!first || !second) throw new Error('The bar has two other ways in.')
+    expect(
+      first.right <= second.left ||
+        second.right <= first.left ||
+        first.bottom <= second.top ||
+        second.bottom <= first.top
+    ).toBe(true)
+    // The chosen line, every row of it: under the header's room, and over
+    // the bar when it fits there. A line taller than that room starts
+    // under the header's room, and the reader reads on from its start.
+    const line = await chosenLine(page)
+    const fits = line.bottom - line.top <= barTop - line.room
+    expect(line.top).toBeGreaterThanOrEqual(line.room - 1)
+    if (kept !== 'either') expect(fits).toBe(kept === 'whole')
+    if (fits) expect(line.bottom).toBeLessThanOrEqual(barTop)
+    else {
+      expect(line.rows).toBeGreaterThanOrEqual(3)
+      expect(line.top).toBeLessThanOrEqual(line.room + line.hid + 1)
+    }
+  })
+
+test('at 200% text on a narrow phone the resting row keeps its link inside the bar', async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 320, height: 700 })
+  await page.addInitScript(() => {
+    addEventListener('DOMContentLoaded', () => {
+      document.documentElement.style.fontSize = '200%'
+    })
+  })
+  await signedOut(page, info.testId, '', { resting: true })
+  await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+  const chip = rest(page).getByRole('link', { name: 'Tip the article' })
+  await expect(chip).toBeInViewport({ ratio: 1 })
+  const seen = await chip.evaluate((el) => {
+    const dock = el.closest('.qt-read__dock')!
+    const inner =
+      dock.getBoundingClientRect().right -
+      parseFloat(getComputedStyle(dock).paddingRight)
+    const box = el.getBoundingClientRect()
+    return {
+      past: Math.round(box.right - inner),
+      height: Math.round(box.height),
+      page: document.documentElement.scrollWidth - innerWidth,
+    }
+  })
+  expect(seen.past).toBeLessThanOrEqual(0)
+  expect(seen.height).toBeGreaterThanOrEqual(44)
+  expect(seen.page).toBeLessThanOrEqual(0)
+})
+
+// A view too short for the open bar and the text over it (a small phone on
+// its side with less than its whole height, as under a split view): the bar
+// is open in the page's flow from the start, as it is for any dock past
+// half, and choosing a line never moves it.
+test('a view too short for the bar on a phone on its side: the bar is open in the flow, at rest and with a line chosen', async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 667, height: 200 })
+  await signedOut(page, info.testId, '', { resting: true })
+  await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+  await expect(rest(page)).toBeHidden()
+  await tapPesos(page)
+  await expect(who(page)).toHaveText(LINE)
+  await page.waitForTimeout(900)
+  await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+  // Nothing covers the line: it is where the reader tapped it.
+  const line = await chosenLine(page)
+  expect(line.top).toBeGreaterThanOrEqual(line.room - 1)
+  expect(line.bottom).toBeLessThanOrEqual(200)
+})
+
 test('after a double tap and a closed passkey, the next tip is for what the bar names', async ({
   page,
 }, info) => {
@@ -812,10 +1208,11 @@ test('after a double tap and a closed passkey, the next tip is for what the bar 
   await answer(page, 'cancelled')
   await expect(who(page)).toHaveText(NOT_MADE)
 
-  // The line let go: the article's own tip.
+  // The line let go: the bar rests, and its button gives the article's tip.
   await page.waitForTimeout(600)
   await page.keyboard.press('Escape')
   await expect(who(page)).toHaveText(WHOLE)
+  await openBar(page)
   await tip(page).tap()
   await expect.poll(async () => (await passkey(page)).asked).toBe(2)
   await expect(page.getByRole('dialog')).toHaveCount(0)
