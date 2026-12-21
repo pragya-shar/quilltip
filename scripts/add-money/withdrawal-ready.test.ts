@@ -90,8 +90,8 @@ describe('a withdrawal that can be made now', () => {
     expect(now({ gift: '1' })).toEqual(READY_PRACTICE_STAYS)
     expect(now({ gift: '39999999' })).toEqual(READY_PRACTICE_STAYS)
     expect(now({ gift: '0' })).toEqual(READY)
-    // The balance read names no practice money when there is none.
-    expect(now({ gift: undefined })).toEqual(READY)
+    // An older answer does not say: never taken as none.
+    expect(now({ gift: undefined })).toEqual(READY_PRACTICE_STAYS)
   })
 
   it('says what adding money does to it, and that the wait starts over', () => {

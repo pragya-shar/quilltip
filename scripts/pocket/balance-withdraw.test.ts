@@ -561,6 +561,23 @@ describe('the reading', () => {
     const older = readingFromSession(session({ status: 'closing' }), input, NOW)
     expect(older.withdrawUnlockLedger).toBeNull()
     expect(balanceWithdrawState(older, NOW).kind).toBe('locked')
+    // An older answer without the gift: not known, never taken as none. The
+    // withdrawal is offered all the same.
+    const silent = readingFromSession(
+      session({
+        status: 'closing',
+        withdrawUnlockLedger: UNLOCK,
+        tokens: [{ confirmed: String(20 * XLM), available: String(20 * XLM) }],
+      }),
+      input,
+      NOW
+    )
+    expect('gift' in silent).toBe(false)
+    expect(balanceWithdrawState(silent, NOW)).toEqual({
+      kind: 'ready',
+      amount: String(20 * XLM),
+      stays: '0',
+    })
   })
 
   it('carries the practice money of an open balance, and no unlock', () => {

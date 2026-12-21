@@ -17,7 +17,8 @@ import { balanceWithdrawState } from '@/lib/pocket/balanceWithdraw'
 
 /** A withdrawal that can be made now. */
 export type ReadyWithdrawal = {
-  /** Practice money stays in the balance: only the reader's own is paid. */
+  /** Practice money stays in the balance, so only the reader's own is paid.
+   * Also true when the balance read does not say how much there is. */
   practiceStays: boolean
 }
 
@@ -33,5 +34,7 @@ export function withdrawalReady(
   if (needsNewRequest(prepared, preparedAt, now)) return null
   const offered = balanceWithdrawState(reading, now)
   if (offered.kind !== 'ready' || offered.amount === '0') return null
-  return { practiceStays: offered.stays !== '0' }
+  return {
+    practiceStays: reading?.gift === undefined || offered.stays !== '0',
+  }
 }
