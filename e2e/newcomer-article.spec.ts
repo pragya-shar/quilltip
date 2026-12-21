@@ -177,8 +177,13 @@ const rest = (page: Page) => bar(page).locator('.qt-read__rest')
 /** Where the bar is, and where its rule puts it (shell/dockMeasure.ts): in
  * the page's flow when the open bar takes more than two thirds of the small
  * view, or more than half of it with less than 8rem left over the bar, and
- * pinned otherwise. The bar is measured open, as the page measures it, so
- * the answer holds in any font. */
+ * pinned otherwise. A bar that rests and is too tall for that stays pinned
+ * all the same, its height capped to leave the larger of 8rem and half the
+ * view over it, while its first rows fit under the cap: down to the tip
+ * button's row, where that row is under the first one (side by side, the
+ * bar is placed as before). The bar is measured open and whole, as the page
+ * measures it, so the answer holds in any font. `capped`: the cap the rule
+ * gives, in CSS px, or 0; `cappedAt`: the one the bar has. */
 const placing = (page: Page) =>
   bar(page).evaluate((el) => {
     const dock = el as HTMLElement
@@ -191,19 +196,52 @@ const placing = (page: Page) =>
       document.documentElement.clientHeight
     ruler.remove()
     const rests = dock.hasAttribute('data-rests')
+    const cappedAt = Number(dock.getAttribute('data-capped') ?? 0)
+    const scrolled = dock.scrollTop
+    // Whole: no cap while it is read, then the bar as it was.
+    if (cappedAt) dock.removeAttribute('data-capped')
     if (rests) dock.setAttribute('data-measure', '')
+    const box = dock.getBoundingClientRect()
     const open = dock.offsetHeight
+    const first = dock.querySelector(':scope > .qt-read__top')
+    const button = dock.querySelector(':scope > .qt-read__dock-row')
+    const inRows =
+      !!first &&
+      !!button &&
+      button.getBoundingClientRect().top >=
+        first.getBoundingClientRect().bottom - 0.5
+    const firstRows =
+      inRows && button ? button.getBoundingClientRect().bottom - box.top : open
     if (rests) dock.removeAttribute('data-measure')
+    if (cappedAt) dock.setAttribute('data-capped', String(cappedAt))
+    dock.scrollTop = scrolled
     const rem =
       parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
     const share = open / view
+    const tooTall = rests
+      ? share > 2 / 3 || (share > 1 / 2 && view - open < 8 * rem)
+      : share > 1 / 2
+    const cap = Math.floor(view - Math.max(8 * rem, view / 2))
+    const capped =
+      rests && tooTall && inRows && firstRows <= cap + 0.5 ? cap : 0
     return {
       inFlow: dock.hasAttribute('data-in-flow'),
-      byRule: rests
-        ? share > 2 / 3 || (share > 1 / 2 && view - open < 8 * rem)
-        : share > 1 / 2,
+      byRule: tooTall && !capped,
+      capped,
+      cappedAt,
     }
   })
+/** "by the rule" when the bar is placed and capped as its rule says, else
+ * both, for the failure's message. */
+const placedByRule = async (page: Page) => {
+  const { inFlow, byRule, capped, cappedAt } = await placing(page)
+  return inFlow === byRule && cappedAt === capped
+    ? 'by the rule'
+    : JSON.stringify({
+        placed: { inFlow, capped: cappedAt },
+        rule: { inFlow: byRule, capped },
+      })
+}
 /** The article's tip, asked for from the bar at rest. */
 async function openBar(page: Page) {
   await rest(page).getByRole('link', { name: 'Tip the article' }).tap()
@@ -931,12 +969,7 @@ for (const [name, width, height, size, flow, fonts] of [
         if (wide) await setInAWideFont(page)
       })
       if (flow) await expect(bar(page)).toHaveAttribute('data-in-flow', '')
-      await expect
-        .poll(async () => {
-          const { inFlow, byRule } = await placing(page)
-          return inFlow === byRule
-        })
-        .toBe(true)
+      await expect.poll(() => placedByRule(page)).toBe('by the rule')
       await tip(page).scrollIntoViewIfNeeded()
       await page.waitForTimeout(500)
       await tip(page).tap()
@@ -1277,8 +1310,9 @@ for (const [width, height] of [
         )
         const top = () =>
           bar(page).evaluate((el) => el.getBoundingClientRect().top)
-        // At rest: pinned, one row.
+        // At rest: pinned, one row, placed and capped as its rule says.
         await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+        await expect.poll(() => placedByRule(page)).toBe('by the rule')
         await expect(rest(page)).toBeInViewport({ ratio: 1 })
         expect(height - (await top())).toBeLessThan(height / 3)
 
@@ -1290,6 +1324,7 @@ for (const [width, height] of [
         await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
         await page.waitForTimeout(900)
         await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+        await expect.poll(() => placedByRule(page)).toBe('by the rule')
         const barTop = await top()
         const placed = await bar(page).evaluate((el) => ({
           bottom: Math.round(el.getBoundingClientRect().bottom),
@@ -1392,12 +1427,14 @@ for (const [font, wide] of FONTS)
     if (wide) await setInAWideFont(page)
     await expect(bar(page)).toHaveAttribute('data-in-flow', '')
     await expect(bar(page)).not.toHaveAttribute('data-capped')
+    await expect.poll(() => placedByRule(page)).toBe('by the rule')
     await expect(rest(page)).toBeHidden()
     await tapLine(page, LINES.pesos)
     await expect(who(page)).toHaveText(LINE)
     await page.waitForTimeout(900)
     await expect(bar(page)).toHaveAttribute('data-in-flow', '')
     await expect(bar(page)).not.toHaveAttribute('data-capped')
+    await expect.poll(() => placedByRule(page)).toBe('by the rule')
     const line = await chosenLine(page)
     expect(line.top).toBeGreaterThanOrEqual(line.room - 1)
   })
