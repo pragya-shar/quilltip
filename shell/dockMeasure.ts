@@ -298,8 +298,7 @@ export function measureDock(
     )
     said = now
     if (!node.hasAttribute('data-capped')) return
-    // The receipt stands over the whole capped bar, from its top.
-    if (opened || node.querySelector(':scope > .qt-receipt')) {
+    if (opened) {
       node.scrollTop = 0
       return
     }
