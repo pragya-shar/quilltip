@@ -28,13 +28,18 @@ const NOT_SENT = {
   unconfirmed: true,
 }
 
+/** Time passes with the page closed. Its 45-second timer cannot read
+ * the hold before the new page opens. */
+function closePage(elapsed = 0) {
+  const clock = Date.now()
+  vi.clearAllTimers()
+  vi.setSystemTime(clock + elapsed)
+}
+
 /** A page load: every module fresh, the browser's storage kept. The store
  * reads the record when it loads, and the lock before it says anything. */
 async function page(user: string | null = null) {
-  // A killed page cannot run its old backstop alongside the new reader.
-  const clock = Date.now()
-  vi.clearAllTimers()
-  vi.setSystemTime(clock)
+  closePage()
   vi.resetModules()
   // Signed in as Convex Auth keeps it: the new page reads it.
   writeToken(user ? `${user}|s1` : null)
@@ -842,9 +847,10 @@ describe(
 
     it('a seven-minute jump leaves one apparent minute but the hold survives a 90-second outage', async () => {
       await pressedAndHeld()
-      vi.advanceTimersByTime(120_000)
-      vi.setSystemTime(Date.now() + 7 * 60_000)
       const offline = server({ 'firstTips:state': [NO_ANSWER] })
+      closePage(120_000)
+      vi.setSystemTime(Date.now() + 7 * 60_000)
+      expect(offline).toEqual([])
       const r = await reloaded()
       await r.step(65_001)
       expect(r.said.at(-1)).toBe('Checking: Your first tip')
@@ -1226,10 +1232,11 @@ describe(
         requestId: 'req-1',
         endsAt: Date.now() + LIFE + 30_000,
       })
-      vi.advanceTimersByTime(before.GIFT_WAIT_MS + 10_000)
       const calls = server({
         'firstTips:state': [{ holdId: 'h1', status: 'accepted' }],
       })
+      closePage(before.GIFT_WAIT_MS + 10_000)
+      expect(calls).toEqual([])
       const r = await reloaded()
       expect({ calls, toasts: r.toasts() }).toEqual({
         calls: ['firstTips:state'],
