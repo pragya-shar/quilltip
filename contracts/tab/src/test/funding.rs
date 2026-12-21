@@ -28,6 +28,17 @@ impl Add {
     }
 
     fn authorize(&self, f: &Fixture, r: &Address) {
+        self.authorize_terms(f, r, START_LEDGER + 500, XLM, Some(self.amount));
+    }
+
+    fn authorize_terms(
+        &self,
+        f: &Fixture,
+        r: &Address,
+        until: u32,
+        limit: i128,
+        transfer: Option<i128>,
+    ) {
         let (name, args) = if self.session {
             (
                 "open_session_checked",
@@ -35,8 +46,8 @@ impl Add {
                     r,
                     self.amount,
                     &self.pk,
-                    START_LEDGER + 500,
-                    XLM,
+                    until,
+                    limit,
                     self.unlock,
                     &self.reference,
                     self.deadline,
@@ -49,7 +60,11 @@ impl Add {
                 (r, self.amount, self.unlock, &self.reference, self.deadline).into_val(&f.e),
             )
         };
-        f.auth_with_transfer(r, name, args, self.amount);
+        if let Some(amount) = transfer {
+            f.auth_with_transfer(r, name, args, amount);
+        } else {
+            f.auth(r, name, args);
+        }
     }
 
     fn invoke(&self, f: &Fixture, r: &Address) -> Result<Option<u32>, Option<crate::TabError>> {
@@ -262,6 +277,16 @@ fn reviewed_terms_and_exact_transfer_are_required() {
             different.pk = root(&f.e, 9);
             different.authorize(&f, &r);
             assert!(add.invoke(&f, &r).is_err());
+        }
+        for transfer in [None, Some(2 * XLM)] {
+            add.authorize_terms(&f, &r, START_LEDGER + 500, XLM, transfer);
+            assert!(add.invoke(&f, &r).is_err());
+        }
+        if session {
+            for (until, limit) in [(START_LEDGER + 501, XLM), (START_LEDGER + 500, 2 * XLM)] {
+                add.authorize_terms(&f, &r, until, limit, Some(XLM));
+                assert!(add.invoke(&f, &r).is_err());
+            }
         }
         let stranger = Address::generate(&f.e);
         add.authorize(&f, &stranger);

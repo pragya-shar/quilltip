@@ -55,7 +55,8 @@ for (const session of [false, true]) {
   const reader = await h.account()
   const id = reader.publicKey()
   const address = scAddress(id)
-  const key = bytes(randomBytes(32))
+  const publicKey = randomBytes(32)
+  const key = bytes(publicKey)
   const until = u32((await h.latestLedger()) + 1000)
   const method = session ? 'open_session' : 'deposit'
   const terms = session
@@ -115,10 +116,13 @@ for (const session of [false, true]) {
       ledger: result.ledger,
       status: result.status,
       fee: result.resultXdr.feeCharged,
+      resultXdr: result.resultXdr.toXdr('base64'),
+      diagnostics: result.diagnosticEventsXdr?.map((e) => e.toXdr('base64')),
       receipt,
       state: await state(),
     })
     assert.equal(result.status, success ? 'SUCCESS' : 'FAILED')
+    if (!success) assert.equal(result.events.contractEventsXdr.flat().length, 0)
     return receipt
   }
   async function direct(fn: string, args: xdr.ScVal[]) {
@@ -220,7 +224,6 @@ for (const session of [false, true]) {
   const unlock = before.account.withdraw_unlock
   const firstLedger = await h.latestLedger()
   const winner = await review(second, unlock)
-  const other = await review(first, unlock, 100, true, winner.ref)
   const receipt = await submit('other relayer, reply lost', winner.tx, second)
   assert.deepEqual(
     receipt.map((e) => e.name),
@@ -231,6 +234,21 @@ for (const session of [false, true]) {
       'funding_applied',
     ]
   )
+  const balance = before.account.balance + XLM
+  for (const event of receipt) assert.equal(event.topics[1], id)
+  assert.deepEqual(receipt[0]!.data, { balance })
+  assert.deepEqual(receipt[1]!.data, { amount: XLM, balance_after: balance })
+  if (session) {
+    assert.equal(receipt[2]!.topics[2], before.account.next_key_id)
+    const registered = receipt[2]!.data as {
+      public_key: Uint8Array
+      valid_until: number
+      spend_limit: bigint
+    }
+    assert(publicKey.equals(registered.public_key))
+    assert.equal(registered.valid_until, scValToNative(until))
+    assert.equal(registered.spend_limit, XLM)
+  }
   const applied = receipt.at(-1)!
   assert.equal(applied.topics[1], id)
   assert.equal(
@@ -284,6 +302,9 @@ for (const session of [false, true]) {
       next_key_id: before.account.next_key_id + Number(session),
     },
   })
+  const cross = await review(second, 0)
+  const other = await review(first, 0, 100, true, cross.ref)
+  await submit('zero wait before and after', cross.tx, second)
   await refuse('fresh authorization across methods', other.tx, first)
   const once = await review(first, 0)
   const replay = (await h.server.prepareTransaction(
@@ -299,5 +320,5 @@ for (const session of [false, true]) {
   const duplicate = await review(second, 0, 100, false, fresh.ref)
   await submit('new review', fresh.tx, first)
   await refuse('same method fresh authorization', duplicate.tx, second)
-  assert.equal((await state()).account.balance, BigInt(5) * XLM)
+  assert.equal((await state()).account.balance, BigInt(6) * XLM)
 }
