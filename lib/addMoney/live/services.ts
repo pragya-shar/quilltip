@@ -95,7 +95,7 @@ import {
   startRefusalWords,
 } from '@/lib/pocket/startWithdrawal'
 import { contractErrorCode } from '@/lib/stellar/v2/errors'
-import { noKeyHere, WITHDRAWAL_UNDER_WAY } from '../words'
+import { noKeyHere, WITHDRAWAL_UNCHECKED, WITHDRAWAL_UNDER_WAY } from '../words'
 
 /** Ledgers close about every 5 seconds. */
 const LEDGER_MS = 5_000
@@ -123,11 +123,25 @@ export class SimulationRefused extends StepError {
   }
 }
 
-/** The press-time check itself failed: as a wait that could not be read. */
+/** The press-time check itself failed, or had no answer in time: as a
+ * wait that could not be read. */
 const WITHDRAWAL_CHECK_FAILED = {
   reason: 'unavailable',
-  message: 'Quilltip could not check for a withdrawal.',
+  message: WITHDRAWAL_UNCHECKED,
 } as const
+
+/**
+ * How long a signed request waits for the press-time check once the
+ * wallet has answered. The check bounds its own read; this bound holds
+ * whatever the check does. With no answer in this time nothing is sent.
+ */
+export const WITHDRAWAL_CHECK_WAIT_MS = 10_000
+
+/** Why the press-time check stops a request that adds money. */
+type WithdrawalStop = {
+  reason: 'changed' | 'unavailable'
+  message: string
+}
 
 /** A built call, ready for `tabContractCall`'s envelope. */
 type ContractCall = ReturnType<typeof tabContractCall>
@@ -1093,19 +1107,30 @@ export function createLiveServices(
       // The same read again at the press, started before the wallet opens
       // and never awaited before it: a wallet's window must open inside
       // the reader's tap. Nothing leaves this step until it has passed.
-      const stillAsAgreed =
-        funds && shown
-          ? deps
-              .withdrawalRefusal(
-                address,
-                {
-                  simulationLedger: shown.simulationLedger,
-                  cancelUnlockLedger: agreed,
-                },
-                c
-              )
-              .catch(() => WITHDRAWAL_CHECK_FAILED)
-          : null
+      // Every other outcome is a stop: a wait that is not the one agreed
+      // to, a wait that could not be read, a check that throws, and a
+      // check with no answer in time.
+      let stillAsAgreed: Promise<WithdrawalStop | null> | null = null
+      if (funds && shown) {
+        try {
+          stillAsAgreed = deps
+            .withdrawalRefusal(
+              address,
+              {
+                simulationLedger: shown.simulationLedger,
+                cancelUnlockLedger: agreed,
+              },
+              c
+            )
+            .catch(() => WITHDRAWAL_CHECK_FAILED)
+        } catch {
+          stillAsAgreed = Promise.resolve(WITHDRAWAL_CHECK_FAILED)
+        }
+      }
+      // The wallet is asked to sign, and only to sign. Every wallet kind
+      // answers through this one call (lib/stellar/v2/wallet), which
+      // returns the signed envelope and submits nothing: a signed request
+      // can be held back here because only this page can send it.
       let signedXdr: string
       try {
         signedXdr = (await wallet.signTransaction(payload.xdr, { address }))
@@ -1114,15 +1139,26 @@ export function createLiveServices(
         setup?.leave()
         throw asStep(error, address)
       }
-      const stop = await stillAsAgreed
-      if (stop) {
-        // Signed, and never sent: the signed envelope ends here.
-        setup?.leave()
-        throw new StepError({
-          kind: 'withdrawal-check',
-          reason: stop.reason,
-          message: stop.message,
-        })
+      if (stillAsAgreed) {
+        const stop = await Promise.race([
+          stillAsAgreed,
+          deps
+            .wait(WITHDRAWAL_CHECK_WAIT_MS)
+            .then(() => WITHDRAWAL_CHECK_FAILED),
+        ])
+        if (stop) {
+          // Approved, and never sent. The signed envelope ends with this
+          // call: it is not kept, written down, reported or sent later,
+          // and Try again builds a new request. Stellar testnet itself
+          // accepts it only until its time bound, `prepared.maxTime`.
+          setup?.leave()
+          throw new StepError({
+            kind: 'withdrawal-check',
+            reason: stop.reason,
+            message: stop.message,
+            approved: true,
+          })
+        }
       }
       // Exactly what was shown, its fee included, or nothing is sent.
       let hash: string

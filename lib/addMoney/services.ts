@@ -172,6 +172,9 @@ export type StepFailure =
       kind: 'withdrawal-check'
       reason: 'changed' | 'unavailable'
       message: string
+      /** The wallet had approved the request when the check stopped it.
+       * The signed request was dropped: Quilltip keeps no copy of it. */
+      approved?: true
     }
   /** The server or the network refused before anything was signed. */
   | {

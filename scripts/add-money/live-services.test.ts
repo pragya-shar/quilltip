@@ -10,6 +10,7 @@ vi.mock('@/lib/stellar/v2/wallet-kit', () => ({ wallet: {} }))
 
 import {
   SimulationRefused,
+  WITHDRAWAL_CHECK_WAIT_MS,
   WITHDRAW_PENDING,
   asStep,
   createLiveServices,
@@ -18,6 +19,7 @@ import {
   type LiveDeps,
 } from '@/lib/addMoney/live/services'
 import { TabError } from '@/lib/stellar/v2/bindings/tab'
+import { WALLETCONNECT_METHODS } from '@/lib/stellar/v2/walletconnect-module'
 import { StepError, type PreparedRequest } from '@/lib/addMoney/services'
 import { createSessionKeyStore } from '@/lib/stellar/v2/tab'
 import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
@@ -123,6 +125,9 @@ function harness(
     refusal?:
       | Awaited<ReturnType<LiveDeps['withdrawalRefusal']>>
       | (() => Promise<Awaited<ReturnType<LiveDeps['withdrawalRefusal']>>>)
+    /** Ends the time a signed request waits for that check. By default the
+     * time never ends: the check answers first. */
+    checkBound?: Promise<void>
   } = {}
 ) {
   const storage = o.storage === null ? null : (o.storage ?? memoryStorage())
@@ -217,7 +222,10 @@ function harness(
     locks: () => locks,
     lockWait: () => o.lockWait ?? new AbortController().signal,
     now: o.now ?? (() => NOW),
-    wait: async () => {},
+    wait: (ms) =>
+      ms === WITHDRAWAL_CHECK_WAIT_MS
+        ? (o.checkBound ?? new Promise<void>(() => {}))
+        : Promise.resolve(),
   }
   const services = createLiveServices(convex, deps)
   const scope = { tabContractId: TAB, readerAddress: READER }
@@ -666,15 +674,24 @@ describe('adding money never cancels a withdrawal the reader did not agree to ca
   it('with a withdrawal under way: the wallet is never asked without the reader’s choice to cancel it', async () => {
     const h = harness({ wait: { ok: true, unlockLedger: UNLOCK } })
     const p = await h.services.prepare(moneyOnly, READER)
+    const asked = h.calls.length
     for (const consent of [undefined, { cancelsWithdrawal: false }]) {
       const error = await h.services.approve(p, READER, consent).catch((e) => e)
-      expect((error as StepError).failure).toMatchObject({
+      // The wallet was never asked, and the failure does not say it was.
+      expect((error as StepError).failure).toEqual({
         kind: 'withdrawal-check',
         reason: 'changed',
+        message:
+          'A withdrawal of your balance is under way. Adding money cancels it.',
       })
     }
     expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+    // Decided from the review's own record: no read of the network, no
+    // question to Quilltip, and no time waited.
     expect(h.deps.withdrawalRefusal).not.toHaveBeenCalled()
+    expect(h.deps.withdrawalWait).toHaveBeenCalledTimes(1)
+    expect(h.calls.length).toBe(asked)
+    expect(h.sent).toEqual([])
   })
 
   it('with the choice to cancel: the press names exactly the wait the review showed', async () => {
@@ -702,33 +719,163 @@ describe('adding money never cancels a withdrawal the reader did not agree to ca
     expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
   })
 
-  it('a wait that is no longer the one agreed to at the press: the request ends there, and nothing is sent', async () => {
-    for (const refusal of [changed, unread]) {
-      let asked = 0
-      const h = harness({
-        refusal: async () => (asked++ === 0 ? refusal : null),
-      })
-      const p = await h.services.prepare(addWithKey, READER)
-      const error = await h.services.approve(p, READER).catch((e) => e)
-      expect((error as StepError).failure).toEqual({
-        kind: 'withdrawal-check',
-        reason: refusal.reason,
-        message: refusal.message,
-      })
-      // Signed once, and nothing sent or noted as sent.
-      expect(h.deps.wallet.signTransaction).toHaveBeenCalledTimes(1)
-      expect(h.sent).toEqual([])
-      expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
-      // The key's setup was left: the next request opens its own.
-      expect(
-        await code(
-          h.services.approve(
-            await h.services.prepare(addWithKey, READER),
-            READER
-          )
-        )
-      ).toBe('no error')
+  /** Everything a dropped request could have left behind. */
+  const traces = (h: ReturnType<typeof harness>) => {
+    const kept: string[] = []
+    for (let i = 0; i < h.storage.length; i++) {
+      const key = h.storage.key(i)!
+      kept.push(key, h.storage.getItem(key) ?? '')
     }
+    return { sent: h.sent, kept: kept.filter((text) => /SIGNED/.test(text)) }
+  }
+
+  /** One stop after the wallet approved: said as approved, and no trace. */
+  async function stoppedAfterApproval(
+    h: ReturnType<typeof harness>,
+    expected: { reason: 'changed' | 'unavailable'; message: string }
+  ) {
+    const said = (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+      (level) => vi.spyOn(console, level).mockImplementation(() => {})
+    )
+    const p = await h.services.prepare(addWithKey, READER)
+    const asked = h.calls.length
+    const error = await h.services.approve(p, READER).catch((e) => e)
+    expect(error).toBeInstanceOf(StepError)
+    expect((error as StepError).failure).toEqual({
+      kind: 'withdrawal-check',
+      reason: expected.reason,
+      message: expected.message,
+      approved: true,
+    })
+    // Signed once. Nothing sent, nothing noted as sent, nothing kept, no
+    // word of it to the console, and nothing more asked of Quilltip.
+    expect(h.deps.wallet.signTransaction).toHaveBeenCalledTimes(1)
+    expect(traces(h)).toEqual({ sent: [], kept: [] })
+    expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
+    expect(h.calls.length).toBe(asked)
+    for (const spy of said) {
+      expect(spy).not.toHaveBeenCalled()
+      spy.mockRestore()
+    }
+    // The error carries the reason, and nothing of the signed request.
+    expect(
+      JSON.stringify([error, (error as StepError).failure, String(error)])
+    ).not.toContain('SIGNED')
+    return error as StepError
+  }
+
+  it('a withdrawal that is not the one agreed to when the wallet answers: approved, dropped, and nothing is sent', async () => {
+    let asked = 0
+    const h = harness({ refusal: async () => (asked++ === 0 ? changed : null) })
+    await stoppedAfterApproval(h, changed)
+    // The key's setup was left: the next request opens its own, and it is
+    // a new request, built and signed again.
+    const again = await h.services.prepare(addWithKey, READER)
+    expect(await code(h.services.approve(again, READER))).toBe('no error')
+    expect(h.deps.wallet.signTransaction).toHaveBeenCalledTimes(2)
+    expect(h.sent).toEqual([])
+  })
+
+  it('a withdrawal that cannot be read when the wallet answers: approved, dropped, and nothing is sent', async () => {
+    const h = harness({ refusal: unread })
+    await stoppedAfterApproval(h, unread)
+  })
+
+  it('a check that fails: a withdrawal that could not be read, and nothing is sent', async () => {
+    const h = harness({
+      refusal: () => Promise.reject(new Error('the node could not be reached')),
+    })
+    await stoppedAfterApproval(h, unread)
+  })
+
+  it('a check that throws as it starts: the wallet may still be asked, and nothing is sent', async () => {
+    const h = harness()
+    vi.mocked(h.deps.withdrawalRefusal).mockImplementation(() => {
+      throw new Error('no connection to make')
+    })
+    await stoppedAfterApproval(h, unread)
+  })
+
+  it('a check with no answer when the wallet has answered: it is waited for a bounded time, and then nothing is sent', async () => {
+    let bound: () => void = () => {}
+    let answer: (value: null) => void = () => {}
+    const h = harness({
+      refusal: () => new Promise<null>((resolve) => (answer = resolve)),
+      checkBound: new Promise<void>((resolve) => (bound = resolve)),
+    })
+    const p = await h.services.prepare(moneyOnly, READER)
+    let outcome: unknown = 'pending'
+    const approving = h.services.approve(p, READER).then(
+      (signed) => (outcome = signed),
+      (error) => (outcome = error)
+    )
+    await vi.waitFor(() =>
+      expect(h.deps.wallet.signTransaction).toHaveBeenCalledTimes(1)
+    )
+    await new Promise((done) => setTimeout(done, 0))
+    // Signed, the check silent: held, and not sent.
+    expect(outcome).toBe('pending')
+    bound()
+    await approving
+    expect((outcome as StepError).failure).toEqual({
+      kind: 'withdrawal-check',
+      reason: 'unavailable',
+      message: unread.message,
+      approved: true,
+    })
+    // An answer that comes after the time is up changes nothing.
+    answer(null)
+    await new Promise((done) => setTimeout(done, 0))
+    expect(traces(h)).toEqual({ sent: [], kept: [] })
+    expect(WITHDRAWAL_CHECK_WAIT_MS).toBe(10_000)
+  })
+
+  it('a check that passes after the reader left the sheet: the signed request is dropped, and nothing is sent', async () => {
+    let answer: (value: null) => void = () => {}
+    let checks = 0
+    const h = harness({
+      // The first check is held; a later one answers at once.
+      refusal: () =>
+        checks++ === 0
+          ? new Promise<null>((resolve) => (answer = resolve))
+          : Promise.resolve(null),
+    })
+    const p = await h.services.prepare(addWithKey, READER)
+    const approving = h.services.approve(p, READER)
+    await vi.waitFor(() =>
+      expect(h.deps.wallet.signTransaction).toHaveBeenCalledTimes(1)
+    )
+    // The sheet closes here. The check then passes, and the sheet drops
+    // what the approval returns (AddMoneyFlow's `sign`).
+    answer(null)
+    h.services.drop(await approving)
+    expect(traces(h)).toEqual({ sent: [], kept: [] })
+    expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
+    // Nothing holds the key's setup: a new request goes on.
+    const again = await h.services.prepare(addWithKey, READER)
+    expect(await code(h.services.approve(again, READER))).toBe('no error')
+  })
+
+  it('asks the wallet to sign and nothing else, so only this page can send what it signed', async () => {
+    const h = harness()
+    const used = new Set<string>()
+    const wallet = h.deps.wallet
+    h.deps.wallet = new Proxy(wallet, {
+      get(target, name, receiver) {
+        used.add(String(name))
+        return Reflect.get(target, name, receiver)
+      },
+    })
+    const services = createLiveServices(h.convex, h.deps)
+    const p = await services.prepare(moneyOnly, READER)
+    await services.approve(p, READER)
+    expect([...used].sort()).toEqual(['getConnection', 'signTransaction'])
+    // A mobile wallet is asked for the same: a signature on the envelope.
+    // No method that signs and sends is requested of any wallet.
+    expect(WALLETCONNECT_METHODS).toEqual({
+      signXdr: 'stellar_signXDR',
+      signMessage: 'stellar_signMessage',
+    })
   })
 
   it('the wallet is asked inside the press: the check at the press is never awaited before it', async () => {
@@ -750,19 +897,6 @@ describe('adding money never cancels a withdrawal the reader did not agree to ca
     expect(settled).toBe(false)
     answer(null)
     expect(await approving).toMatchObject({ kind: 'tx', signedXdr: 'SIGNED' })
-  })
-
-  it('a check that throws is a wait that could not be read: nothing is sent', async () => {
-    const h = harness({
-      refusal: () => Promise.reject(new Error('the node could not be reached')),
-    })
-    const p = await h.services.prepare(moneyOnly, READER)
-    const error = await h.services.approve(p, READER).catch((e) => e)
-    expect((error as StepError).failure).toMatchObject({
-      kind: 'withdrawal-check',
-      reason: 'unavailable',
-    })
-    expect(h.sent).toEqual([])
   })
 
   it('a wallet that declines leaves no unhandled check behind', async () => {

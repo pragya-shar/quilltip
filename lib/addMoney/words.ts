@@ -55,6 +55,16 @@ export const NOTHING_ADDED = 'Nothing was added, and nothing was sent.'
  * because the reader did not choose to cancel the withdrawal. */
 export const WITHDRAWAL_UNDER_WAY =
   'A withdrawal of your balance is under way. Adding money cancels it.'
+
+/** The check for a withdrawal had no answer: the sentence the check itself
+ * gives for a wait it could not read (lib/tab-ui/depositWithdrawal). */
+export const WITHDRAWAL_UNCHECKED =
+  'Quilltip couldn’t check for a withdrawal. Check your balance and try again.'
+
+/** Before the reason, when the wallet had approved a request that the check
+ * then stopped. The reader did something, and is told what became of it. */
+export const APPROVED_NOT_SENT =
+  'You approved this in your wallet, but Quilltip did not send it.'
 export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
 
 /**

@@ -54,8 +54,11 @@
  * does not show yet (the contract refuses the next start as it is built,
  * and a request that adds money reads its wait from the network).
  * `startAtPress` starts one between the review and the press, and
- * `waitUnread` makes the next read of the wait fail. `log.woken` counts the
- * times Quilltip was asked to read the network soon.
+ * `waitUnread` makes the next read of the wait fail. `pressUnanswered`
+ * leaves the check at the press with no answer once the wallet has
+ * approved, and `holdPressCheck` holds that check until
+ * `releasePressCheck()`. `log.woken` counts the times Quilltip was asked to
+ * read the network soon.
  */
 import type { DeviceKind } from '../../../lib/addMoney/plan'
 import {
@@ -166,6 +169,12 @@ declare global {
       startAtPress: boolean
       /** The next read of the withdrawal's wait fails. */
       waitUnread: boolean
+      /** The check at the press has no answer in its time: the approved
+       * request is dropped. */
+      pressUnanswered: boolean
+      /** The check at the press answers only when released. */
+      holdPressCheck: boolean
+      releasePressCheck: () => void
     }
   }
 }
@@ -423,6 +432,9 @@ window.__chain = {
   startedUnseen: false,
   startAtPress: false,
   waitUnread: false,
+  pressUnanswered: false,
+  holdPressCheck: false,
+  releasePressCheck: () => {},
   move(stroops, reader = 'same') {
     const by = BigInt(stroops)
     set({
@@ -700,11 +712,28 @@ export const emulatedServices: AddMoneyServices = {
       window.__chain.startAtPress = false
       window.__chain.startedUnseen = true
     }
+    if (funds && window.__chain.holdPressCheck) {
+      window.__chain.holdPressCheck = false
+      await new Promise<void>((released) => {
+        window.__chain.releasePressCheck = released
+      })
+    }
+    if (funds && window.__chain.pressUnanswered) {
+      window.__chain.pressUnanswered = false
+      throw new StepError({
+        kind: 'withdrawal-check',
+        reason: 'unavailable',
+        message: WAIT_UNREAD,
+        approved: true,
+      })
+    }
+    // The wallet approved, and the request is dropped: said as that.
     if (funds && chainWait() !== agreed)
       throw new StepError({
         kind: 'withdrawal-check',
         reason: 'changed',
         message: WAIT_CHANGED,
+        approved: true,
       })
     return { requestId: prepared.requestId, kind: 'tx', signedXdr: xdr }
   },

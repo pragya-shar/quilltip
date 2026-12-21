@@ -2640,10 +2640,15 @@ test.describe('starting the withdrawal of an open balance', () => {
       window.__chain.startAtPress = true
     })
     await settledPress(add)
+    // The wallet approved: the sheet says what became of that.
     await expect(sheet).toContainText(
-      'Check your balance again. Adding money cancels a withdrawal that’s under way. Nothing was sent.'
+      'You approved this in your wallet, but Quilltip did not send it. Check your balance again. Adding money cancels a withdrawal that’s under way.'
     )
-    expect(await log(page)).toMatchObject({ sent: [], woken: 0 })
+    expect(await log(page)).toMatchObject({
+      signed: ['deposit'],
+      sent: [],
+      woken: 0,
+    })
     await expect(addedLine(page)).toHaveCount(0)
     await settledPress(sheet.getByRole('button', { name: 'Try again' }))
     await expect(sheet.getByRole('button', { name: KEEP })).toBeVisible()
@@ -2673,6 +2678,64 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(
       sheet.getByRole('button', { name: 'Add $10', exact: true })
     ).toBeVisible()
+  })
+
+  test('the check has no answer after the wallet approved: the sheet says the approval was not sent, and Try again builds a new request', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    const sheet = await openAddMoney(page)
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await page.evaluate(() => {
+      window.__chain.pressUnanswered = true
+    })
+    await settledPress(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    )
+    await expect(sheet).toContainText(
+      'You approved this in your wallet, but Quilltip did not send it. Quilltip couldn’t check for a withdrawal. Check your balance and try again.'
+    )
+    expect(await log(page)).toMatchObject({
+      signed: ['deposit'],
+      sent: [],
+      woken: 0,
+    })
+    await expect(addedLine(page)).toHaveCount(0)
+    // A new request: reviewed again, and signed again.
+    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    await settledPress(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    )
+    await expect(sheet).toContainText('Added $10.00.')
+    expect(await log(page)).toMatchObject({
+      signed: ['deposit', 'deposit'],
+      sent: ['deposit'],
+      woken: 1,
+    })
+  })
+
+  test('the reader leaves while an approved request waits for the check: the check then passes, and nothing is sent', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    const sheet = await openAddMoney(page)
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await page.evaluate(() => {
+      window.__chain.holdPressCheck = true
+    })
+    await press(sheet.getByRole('button', { name: 'Add $10', exact: true }))
+    // The wallet has approved; the check has not answered.
+    await expect.poll(async () => (await log(page)).signed).toEqual(['deposit'])
+    await press(sheet.getByRole('button', { name: 'Cancel' }))
+    await expect(sheet).toContainText(
+      'Nothing was added, and nothing was sent.'
+    )
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await page.evaluate(() => window.__chain.releasePressCheck())
+    await page.waitForTimeout(1500)
+    expect(await log(page)).toMatchObject({ sent: [], woken: 0 })
+    await expect(addedLine(page)).toHaveCount(0)
   })
 
   test('Quilltip is asked to read the network once after a confirmed start, and not after one that failed', async ({
