@@ -921,23 +921,46 @@ describe('asking Quilltip to read the network soon', () => {
   })
 
   it('tells nobody when an older backend has no such function, or the request cannot be made', async () => {
-    const rejected = harness({
-      refuse: {
-        'tabs:refreshAfterWalletConfirmation': {
-          code: 'missing',
-          message:
-            'Could not find public function for tabs:refreshAfterWalletConfirmation',
+    // Every rejection nothing took, as the page would report it.
+    const unhandled: unknown[] = []
+    const note = (reason: unknown) => unhandled.push(reason)
+    process.on('unhandledRejection', note)
+    try {
+      const rejected = harness({
+        refuse: {
+          'tabs:refreshAfterWalletConfirmation': {
+            code: 'missing',
+            message:
+              'Could not find public function for tabs:refreshAfterWalletConfirmation',
+          },
         },
-      },
-    })
-    expect(() => rejected.services.wake!()).not.toThrow()
-    // The rejection is taken: nothing is left unhandled.
-    await new Promise((done) => setTimeout(done, 0))
-    const thrown = harness()
-    vi.mocked(thrown.convex.mutation).mockImplementationOnce(() => {
-      throw new Error('no client')
-    })
-    expect(() => thrown.services.wake!()).not.toThrow()
+      })
+      expect(rejected.services.wake!()).toBeUndefined()
+      // The request was made and refused, and the refusal went nowhere.
+      expect(rejected.calls).toEqual([
+        { name: 'tabs:refreshAfterWalletConfirmation', args: {} },
+      ])
+      await new Promise((done) => setTimeout(done, 0))
+      expect(unhandled).toEqual([])
+
+      const offline = harness()
+      vi.mocked(offline.convex.mutation).mockImplementationOnce(() =>
+        Promise.reject(new TypeError('Failed to fetch'))
+      )
+      expect(offline.services.wake!()).toBeUndefined()
+      await new Promise((done) => setTimeout(done, 0))
+      expect(unhandled).toEqual([])
+
+      const thrown = harness()
+      vi.mocked(thrown.convex.mutation).mockImplementationOnce(() => {
+        throw new Error('no client')
+      })
+      expect(() => thrown.services.wake!()).not.toThrow()
+      await new Promise((done) => setTimeout(done, 0))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', note)
+    }
   })
 })
 
