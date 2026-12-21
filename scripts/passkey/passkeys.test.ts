@@ -3,6 +3,7 @@
  * Passkey accounts and sign-in (convex/passkeys.ts, the `passkey` provider in
  * convex/auth.ts), with real Convex Auth and a software authenticator.
  */
+import { bindingIsCurrent } from '../../convex/lib/liveSession'
 import { withSlowPassword } from '../lib/slowPassword'
 import { convexTest } from 'convex-test'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
@@ -3397,4 +3398,143 @@ describe('a passkey account is made signed out only', () => {
     expect(await counts(t)).toMatchObject({ users: 1, credentials: 1 })
     expect((await rowOf(t, who.userId))?.userId).toBe(who.userId)
   })
+})
+
+describe('sessions established by a verified passkey', () => {
+  const bindingFor = (t: T, id: string) =>
+    t.run((ctx) =>
+      ctx.db
+        .query('passkeySessionBindings')
+        .withIndex('by_session', (q) =>
+          q.eq('sessionId', id as Id<'authSessions'>)
+        )
+        .unique()
+    )
+
+  it('binds at registration and replaces only the calling browser on sign-in', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const original = (await bindingFor(t, first.sessionId))!
+    expect(original.credentialId).toBe(first.credential.id)
+    expect(original.generation).toBe(0)
+    expect(original.expiresAt).toBe(
+      (await t.run((ctx) => ctx.db.get(original.sessionId)))!.expirationTime
+    )
+    const other = await createAccount(t)
+    const { begun, response } = await signInWith(t, first.credential)
+    const browser = t.withIdentity({
+      subject: `${first.userId}|${first.sessionId}`,
+    })
+    const result = await browser.action(api.auth.signIn, {
+      provider: 'passkey',
+      params: {
+        flow: 'signIn',
+        challengeId: begun.challengeId,
+        response: JSON.stringify(response),
+      },
+    })
+    const { tokens } = result as {
+      tokens: { token: string; refreshToken: string }
+    }
+    const next = subject(tokens.token)
+    expect(next.sessionId).not.toBe(first.sessionId)
+    const binding = (await bindingFor(t, next.sessionId))!
+    expect(binding.credentialId).toBe(first.credential.id)
+    await t.run(async (ctx) => {
+      expect(await ctx.db.get(original.sessionId)).toBeNull()
+      expect(
+        await ctx.db
+          .query('authRefreshTokens')
+          .withIndex('sessionId', (q) => q.eq('sessionId', original.sessionId))
+          .collect()
+      ).toHaveLength(0)
+      expect(
+        await ctx.db.get(other.sessionId as Id<'authSessions'>)
+      ).toBeTruthy()
+      expect(
+        await ctx.db.query('passkeySessionIssuances').collect()
+      ).toHaveLength(0)
+    })
+    const refreshed = await t.action(api.auth.signIn, {
+      refreshToken: tokens.refreshToken,
+    })
+    expect(
+      subject((refreshed as { tokens: { token: string } }).tokens.token)
+    ).toEqual(next)
+    expect(await bindingFor(t, next.sessionId)).toEqual(binding)
+    await t
+      .withIdentity({ subject: `${next.userId}|${next.sessionId}` })
+      .action(api.auth.signOut, {})
+    expect(await t.run((ctx) => bindingIsCurrent(ctx, binding))).toBe(false)
+  })
+
+  it('keeps concurrent browser bindings independent and refuses refresh after generation changes', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const attempts = await Promise.all([
+      signInWith(t, made.credential, { counter: 0 }),
+      signInWith(t, made.credential, { counter: 0 }),
+    ])
+    const sessions = await Promise.all(
+      attempts.map(async ({ run }) => {
+        const { tokens } = (await run()) as {
+          tokens: { token: string; refreshToken: string }
+        }
+        return { ...subject(tokens.token), refreshToken: tokens.refreshToken }
+      })
+    )
+    expect(new Set(sessions.map((s) => s.sessionId)).size).toBe(2)
+    for (const session of sessions) {
+      const binding = await bindingFor(t, session.sessionId)
+      expect(binding?.userId).toBe(made.userId)
+      expect(binding?.credentialId).toBe(made.credential.id)
+    }
+    const row = (await rowOf(t, made.userId))!
+    await t.run((ctx) => ctx.db.patch(row._id, { convertedGeneration: 1 }))
+    await expect(
+      t.action(api.auth.signIn, { refreshToken: sessions[0]!.refreshToken })
+    ).rejects.toThrow(/SIGN_IN_AGAIN/)
+  })
+
+  it.each(['expired', 'retired', 'deleted', 'consumed'])(
+    'refuses an %s issuance at mint',
+    async (reason) => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const row = (await rowOf(t, made.userId))!
+      const issued = await t.mutation(internal.passkeys.recordSignIn, {
+        rowId: row._id,
+        counter: row.counter + 1,
+        backedUp: true,
+        nonce: 'new-assertion',
+        origin: ORIGIN,
+        rpId: RP,
+        expiresAt: Date.now() + 60000,
+      })
+      const mint = () =>
+        t.mutation(internal.auth.store, {
+          args: { type: 'signIn', ...issued, generateTokens: true },
+        })
+      if (reason === 'consumed') await mint()
+      else
+        await t.run(async (ctx) => {
+          if (reason === 'deleted') await ctx.db.delete(issued.sessionId)
+          if (reason === 'retired')
+            await ctx.db.patch(row._id, { convertedGeneration: 1 })
+          if (reason === 'expired') {
+            const permit = await ctx.db
+              .query('passkeySessionIssuances')
+              .unique()
+            await ctx.db.patch(permit!._id, { expiresAt: Date.now() - 1 })
+          }
+        })
+      await expect(mint()).rejects.toThrow(/SIGN_IN_AGAIN/)
+      if (reason === 'expired') {
+        await t.mutation(internal.passkeys.pruneSessionBindings, {})
+        expect(await bindingFor(t, issued.sessionId)).toBeNull()
+        expect(await t.run((ctx) => ctx.db.get(issued.sessionId))).toBeNull()
+        await expect(mint()).rejects.toThrow(/SIGN_IN_AGAIN/)
+      }
+    }
+  )
 })

@@ -21,6 +21,13 @@ crons.interval(
   {}
 )
 
+crons.interval(
+  'prune passkey session records',
+  { hours: 1 },
+  internal.passkeys.pruneSessionBindings,
+  {}
+)
+
 // Forget per-caller and per-person passkey limits a day after their window.
 crons.interval(
   'prune passkey limits',

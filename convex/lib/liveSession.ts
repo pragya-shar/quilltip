@@ -1,3 +1,5 @@
+import type { Doc, Id } from '../_generated/dataModel'
+import { accountGeneration, soleSigner } from './passkey/accountOf'
 import { getAuthSessionId } from '@convex-dev/auth/server'
 import type { QueryCtx } from '../_generated/server'
 
@@ -10,4 +12,39 @@ export async function callerSignedIn(ctx: QueryCtx): Promise<boolean> {
   const sessionId = await getAuthSessionId(ctx)
   if (sessionId === null) return false
   return (await ctx.db.get(sessionId)) !== null
+}
+
+// The SDK owns session lifetimes. A binding cannot keep a deleted or
+// expired session alive, even between cleanup runs.
+export async function sessionBinding(
+  ctx: QueryCtx,
+  sessionId: Id<'authSessions'>
+) {
+  return ctx.db
+    .query('passkeySessionBindings')
+    .withIndex('by_session', (q) => q.eq('sessionId', sessionId))
+    .unique()
+}
+
+export async function bindingIsCurrent(
+  ctx: QueryCtx,
+  binding: Doc<'passkeySessionBindings'>
+) {
+  const session = await ctx.db.get(binding.sessionId)
+  if (
+    !session ||
+    session.userId !== binding.userId ||
+    session.expirationTime !== binding.expiresAt ||
+    binding.expiresAt <= Date.now()
+  )
+    return false
+  const row = await ctx.db.get(binding.parentId)
+  if (
+    !row ||
+    row.userId !== binding.userId ||
+    accountGeneration(row) !== binding.generation
+  )
+    return false
+  const signer = await soleSigner(ctx, row)
+  return signer?.credentialId === binding.credentialId
 }
