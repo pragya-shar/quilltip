@@ -105,8 +105,8 @@ export const CODE_PINS: CodePins = {
   oldWasmSha256:
     '8dd9df14445554b81ba0e4c6dcb58594dd811860a09f8d0b2ca90f347a1bbf0e',
   newWasmSha256:
-    'cfda5295519879e3d5271634100574d9db44d3be74bcd1e9f5e01474b6999f3f',
-  newWasmBytes: 33_903,
+    'ff49613b4133a57d710ae5f3b07af0b35e6136845fdb0fd52d2c950275e96cb1',
+  newWasmBytes: 37_784,
 }
 
 /** Throws unless `value` has exactly these fields, each of the right shape. */
