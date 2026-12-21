@@ -2669,6 +2669,25 @@ test.describe('receipts and money sheets', () => {
     await stay()
   })
 
+  test('a tip kept unsent offers Send with the amount as a tip button says it', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=sending&role=reader&waiting-tip')
+    const row = page.locator('.qt-pocket:visible').locator('.qt-activity', {
+      hasText: 'Waiting for you',
+    })
+    await expect(row).toHaveCount(1)
+    await press(row.getByRole('button').first())
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText(
+      'Not sent yet. Send it now, or leave it and it is cancelled within a few minutes.'
+    )
+    // "$1", as the tip button names a dollar tip: never "$1.00" on a button.
+    await expect(
+      receipt.getByRole('button', { name: 'Send $1', exact: true })
+    ).toBeVisible()
+  })
+
   test('a passkey account: its receipt for a tip waiting for balance offers no wallet', async ({
     page,
   }) => {
@@ -3118,11 +3137,11 @@ test.describe('receipts and money sheets', () => {
     await expect(label).toHaveCSS('overflow-wrap', 'anywhere')
     await expect(label).toHaveCSS('text-overflow', 'clip')
     await press(button)
-    await expect(
-      page
-        .getByRole('dialog', { name: 'Withdraw' })
-        .getByText(amount, { exact: true })
-    ).toBeVisible()
+    const sheet = page.getByRole('dialog', { name: 'Withdraw' })
+    await expect(sheet.getByText(amount, { exact: true })).toBeVisible()
+    // An XLM amount where "Your earnings" states dollars: the sheet says
+    // why, before the press as after it.
+    await expect(sheet).toContainText(EARNINGS_PAID_IN_XLM)
   })
 
   test('a long check keeps the same status and offers no second send', async ({

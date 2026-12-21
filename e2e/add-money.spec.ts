@@ -1315,6 +1315,30 @@ test('nothing moves under the pointer: leaving the amount field with a wrong amo
   await expect(s).toContainText(/Your balance can take ≈ \$[\d,]+\.\d\d more\./)
 })
 
+test('no deposit reads back as the dollars stated: no lumens are named, and the add is refused in words before the wallet', async ({
+  page,
+}) => {
+  // A price far under any a Lumen has had, with room for $20: the amount
+  // in stroops passes what a number holds exactly, and no amount near it
+  // reads back as $20.00. $10.00 still has one.
+  await open(
+    page,
+    'balance=0&connected&price=0.000000001&ceiling=30000000000&spendable=30000000000'
+  )
+  await press(tipButton(page))
+  const s = sheet(page)
+  await press(s.getByRole('button', { name: 'In lumens' }))
+  await expect(s).toContainText('Your wallet shows it in lumens.')
+  await press(s.getByRole('radio', { name: '$20' }))
+  await expect(s).not.toContainText('Your wallet shows it in lumens.')
+  await press(s.getByRole('button', { name: 'Review $20' }))
+  await expect(s).toContainText(
+    'Quilltip could not prepare this. Nothing was sent.'
+  )
+  await expect(s.getByRole('button', { name: 'Try again' })).toBeVisible()
+  expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+})
+
 test('the smallest amount is a whole dollar a quarter above the contract floor', async ({
   page,
 }) => {

@@ -20,6 +20,8 @@
  *   ?passkey          a first tip with a passkey is available
  *   ?many=<n>         n other devices have quick tips
  *   ?floor=<xlm>      the contract's smallest deposit (default 1, as deployed)
+ *   ?ceiling=<xlm>    the contract's largest balance (default 1000, as deployed)
+ *   ?price=<usd>      another price for a Lumen on purpose (`none`: no price)
  *   ?stop-fails       Quilltip cannot be told to stop a key (it is behind)
  *   ?two-here         this browser holds a second, older live approval
  *
@@ -227,7 +229,10 @@ let reading: Reading = {
       : 'none',
   confirmed: balance,
   available: balance,
-  priceUsd: params.get('price') === 'none' ? null : 0.1273,
+  priceUsd:
+    params.get('price') === 'none'
+      ? null
+      : Number(params.get('price') ?? 0.1273),
   priceAt: now(),
   accepting: !params.has('paused'),
   keys: startKeys,
@@ -461,7 +466,7 @@ export const emulatedServices: AddMoneyServices = {
     // on purpose (in XLM); `?full` puts the balance at its ceiling.
     const maxBalance = params.has('full')
       ? reading.confirmed
-      : (BigInt(1000) * XLM).toString()
+      : xlm(params.get('ceiling'), 1000)
     return {
       spendable: xlm(params.get('spendable'), 500),
       limits: {
