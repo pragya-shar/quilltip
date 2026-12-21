@@ -43,6 +43,26 @@ import {
   type Way,
 } from './expect'
 
+export type StartAcknowledgements = { coordinator: string; tester: string }
+type StartOperation = StepName | 'begin-recovery'
+
+/** A and E supply these words independently. Only their scope can be checked here. */
+function matchesStart(
+  expect: InstalledExpectation,
+  operation: StartOperation,
+  journal: string,
+  ack?: StartAcknowledgements
+) {
+  const scope = [
+    'start',
+    operation,
+    expect.runId,
+    digest(expect),
+    journal,
+  ].join(' ')
+  return ack?.coordinator === 'A ' + scope && ack.tester === 'E ' + scope
+}
+
 export type LogEvent =
   | {
       event: 'open'
@@ -55,6 +75,7 @@ export type LogEvent =
       oldWasmSha256: string
       newWasmSha256: string
     }
+  | ({ event: 'start'; operation: StartOperation } & StartAcknowledgements)
   | {
       event: 'sending'
       step: StepName
@@ -143,6 +164,11 @@ const SHAPES: Record<string, Shape> = {
     oldWasmSha256: isHash,
     newWasmSha256: isHash,
   },
+  start: {
+    operation: (value) => value === 'begin-recovery' || isStep(value),
+    coordinator: isText,
+    tester: isText,
+  },
   sending: {
     ...SENT,
     signer: isText,
@@ -204,11 +230,43 @@ function contradiction(
   const used = new Map<string, number>()
   let open: Sending | undefined
   let ledger = 0
+  let operation: StartOperation | undefined
+  if (expect.version === 3) {
+    const first = lines[1]
+    if (
+      first?.event !== 'start' ||
+      first.operation !== (expect.previous ? 'begin-recovery' : 'restore-roles')
+    )
+      return 'missing initial start acknowledgements'
+  }
+  const records = expect.version === 3 ? installedRecords(lines) : []
   for (const [index, line] of lines.entries()) {
     if ('step' in line && !stepsFor(expect).includes(line.step))
       return 'a step is outside the expectation file'
     if ((line.event === 'open') !== (index === 0))
       return 'its one header is not its first line'
+    if (line.event === 'start') {
+      // The first invocation creates its header after both people acknowledge
+      // an empty file. Later acknowledgements bind every preceding byte.
+      const before = index === 1 ? '' : records.slice(0, index).join('')
+      if (
+        expect.version !== 3 ||
+        (line.operation === 'begin-recovery'
+          ? !expect.previous || index !== 1
+          : !stepsFor(expect).includes(line.operation)) ||
+        !matchesStart(expect, line.operation, sha256(Buffer.from(before)), line)
+      )
+        return 'the start acknowledgements differ'
+      operation = line.operation
+    }
+    if (
+      expect.version === 3 &&
+      (line.event === 'sending' || line.event === 'unsent')
+    ) {
+      if (operation !== line.step)
+        return 'missing start before a signer request'
+      operation = undefined
+    }
     // One that was not sent can be built again, the same to the byte.
     if (line.event === 'unsent' && sent.has(line.hash))
       return 'an envelope was sent and not sent'
@@ -352,12 +410,44 @@ export class StepLog {
     return sha256(Buffer.from(this.saved))
   }
 
+  /** Called under lock before a v3 submit, including a proof-only retry. */
+  recordStart(operation: StartOperation, ack?: StartAcknowledgements) {
+    const before = this.journalSha256()
+    const pair = ack && { coordinator: ack.coordinator, tester: ack.tester }
+    if (
+      !this.locked ||
+      this.expect.version !== 3 ||
+      !pair ||
+      !matchesStart(this.expect, operation, before, pair)
+    )
+      throw new Refusal(
+        'LOG_ANCHOR',
+        'need both start acknowledgements for this run'
+      )
+    if (!this.lines.length) {
+      if (
+        this.previous
+          ? operation !== 'begin-recovery'
+          : operation !== 'restore-roles'
+      )
+        throw new Refusal('LOG_ANCHOR', 'missing installed journal')
+      this.append(this.header)
+    } else if (operation === 'begin-recovery')
+      throw new Refusal('LOG_ANCHOR', 'expected a new recovery segment')
+    this.append({
+      event: 'start',
+      operation,
+      ...pair,
+    })
+    return { before, after: this.journalSha256() }
+  }
+
   // A resume can never create its missing journal. The only new segment
   // after the initial restore must be opened explicitly after reconciliation.
-  beginRecovery(): void {
+  beginRecovery(ack: StartAcknowledgements): void {
     if (!this.locked || !this.previous || this.lines.length)
       throw new Refusal('LOG_ANCHOR', 'expected a new, locked recovery segment')
-    this.append(this.header)
+    this.recordStart('begin-recovery', ack)
   }
 
   assertCurrent(): void {

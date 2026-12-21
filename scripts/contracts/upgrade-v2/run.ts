@@ -52,7 +52,7 @@ import {
   type SignerRole,
   type StepName,
 } from './expect'
-import { StepLog } from './log'
+import { StepLog, type StartAcknowledgements } from './log'
 import { parseJson } from './files'
 import { checkOrder, installedWindow } from './installed'
 import { INSTALLED_NFT } from './installed-id'
@@ -113,6 +113,8 @@ export type RunOptions = {
   /** Reopen on every check. The independent reviewer supplies the pin separately. */
   review?: () => Uint8Array
   reviewSha256?: string
+  /** Required for every v3 journal-writing invocation. */
+  startAcknowledgements?: StartAcknowledgements
   submit?: boolean
   confirm?: string
   signers?: (role: SignerRole, address: string) => Promise<StepSigner>
@@ -673,6 +675,10 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
   const log = new StepLog(expect, deps.now)
   try {
     if (submit) log.lock()
+    const start =
+      submit && expect.version === 3
+        ? log.recordStart(step.name, options.startAcknowledgements)
+        : undefined
     await confirmNetwork(net, deps.fetcher)
     await settleOpen(chain, log)
     const c: StepContext = {
@@ -710,6 +716,13 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
     const reviewNow = () => {
       if (expect.version !== 3 || !isResume(name)) return undefined
       log.requireReviewedHistory()
+      // The reviewer pinned the journal just before the start was recorded.
+      // A newly resolved envelope requires fresh review of its outcome first.
+      if (start && log.journalSha256() !== start.after)
+        throw new Refusal(
+          'LOG_ANCHOR',
+          'review the updated journal before resuming'
+        )
       if (!options.review || !reviewPin)
         throw new Refusal('LOG_ANCHOR', 'no independent resume review')
       const bytes = Buffer.from(options.review())
@@ -721,7 +734,7 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
           step: name,
           runId: expect.runId,
           expectation: digest(expect),
-          journalSha256: log.journalSha256(),
+          journalSha256: start?.before ?? log.journalSha256(),
           runningHash:
             name === 'resume' ? expect.newWasmSha256 : expect.oldWasmSha256,
         },

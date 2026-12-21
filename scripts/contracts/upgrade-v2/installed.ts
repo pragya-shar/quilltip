@@ -32,9 +32,9 @@ import {
 
 const vec = (...entries: xdr.ScVal[]) => xdr.ScVal.scvVec(entries)
 const pauseKey = vec(args.symbol('Paused')).toXDR('base64')
-// Reserve a ledger for every second of the 120-second envelope window.
-// This is a safety margin, not an estimate of the current ledger cadence.
-const SEND_MARGIN = 120
+// Operational margins in ledgers. Rehearsal may require a larger pause buffer.
+const PAUSE_MARGIN = 720
+const ABORT_MARGIN = 120
 
 // Preserve unknown entries and types too. Only the contract's Paused field
 // can change, and its required value follows from the journal.
@@ -264,10 +264,10 @@ export async function installedWindow(
   if (provingPause || step === 'resume-abort') {
     if (!old || old.remaining < 0)
       throw new Refusal('CODE_MISSING', step + ' requires live original code')
-    if (!provingPause && !finished && old.remaining < SEND_MARGIN)
+    if (!provingPause && !finished && old.remaining <= ABORT_MARGIN)
       throw new Refusal('CODE_SHORT', 'insufficient lifetime to send an abort')
   } else {
-    const margin = step === 'pause' && !paused ? SEND_MARGIN : 0
+    const margin = step === 'pause' && !paused ? PAUSE_MARGIN : 0
     if (!old || old.remaining < ROLLBACK_MIN + margin)
       throw new Refusal('CODE_SHORT', 'insufficient rollback lifetime')
   }

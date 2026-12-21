@@ -17,16 +17,18 @@ paused and return for a new decision. The only purpose of repeating an
 unproven landing is to record its proof. Never submit it again for proof.
 The forward plan never selects abort. An abort needs no unused target code.
 It leaves the original collection, history and links in place and ends the run.
-Before sending a pause require 518,520 ledgers of original code lifetime.
-This reserves another 120 ledgers above the rollback floor of 518,400.
-Before sending an abort require at least 120 ledgers. This margin allows
-one ledger per second of the envelope window. Recheck it after each prompt.
+Before sending a pause require at least 519,120 ledgers of original code
+lifetime. Reserve at least 720 ledgers above the rollback floor of 518,400.
+Measure the pause through review and recovery in the combined rehearsal.
+If the allowance is too short, raise the floor and repeat the review.
+Before sending an abort require more than 120 ledgers. Both margins are
+operational allowances. Recheck them after each prompt.
 If the original is missing or archived, reconcile and stop.
 
 After an interruption, record proof of an already landed pause even below
 the floor if the original code is live and no upgrade was dispatched.
 This records an existing outcome and sends nothing. The original must also
-be live to prove a landed abort. If fewer than 120 ledgers remain after
+be live to prove a landed abort. If 120 ledgers or fewer remain after
 proving the pause, reconcile and stop. Never bypass the margin or continue
 to an upgrade with less than the full rollback lifetime.
 
@@ -82,7 +84,29 @@ Only the independent reviewer can clear these fields.
 
 The operator keeps one active machine. Before each run, announce its step,
 run ID and segment out of band to the coordinator and independent tester.
-Both acknowledge and record the start. At the end of every run and every
+Both acknowledge and record the start. Before any v3 journal-writing
+invocation, including proof retries and opening a recovery segment, collect
+the following two private replies separately. A sends the first, E the
+second. Use single spaces, without brackets or a trailing line break.
+
+```text
+A start <operation> <runId> <expectation> <journalSha256>
+E start <operation> <runId> <expectation> <journalSha256>
+```
+
+Use the step name or `begin-recovery` for the operation. The parsed expectation
+digest identifies the segment including its path and prior checkpoint.
+The final field hashes every journal byte before this invocation. For a new
+segment it hashes the empty byte string. Compare against both independent
+records before collecting replies. Supply the two exact strings as
+`startAcknowledgements.coordinator` and `startAcknowledgements.tester` or as
+the same pair to `beginRecovery`. The tool checks them under lock and flushes
+the start record before any prompt. A refusal after that point changes the
+journal. Obtain new acknowledgements and a new resume review on retry.
+A start record documents the two statements. It cannot establish identity
+or substitute for the separate end records. Dry reads leave the log alone.
+
+At the end of every run and every
 segment, including refusals and absent outcomes, send the journal digest
 to both over that channel. Both record it separately. If any start lacks
 its matching end record, stop and reconcile even if the last recorded

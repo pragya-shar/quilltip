@@ -116,12 +116,18 @@ function review(step: ResumeStep = 'resume'): ResumeReview {
     approvalsClear: true,
   }
 }
+function acknowledgements(operation: InstalledStep | 'begin-recovery') {
+  const before = sha256(existsSync(e.stepLog) ? journal() : Buffer.alloc(0))
+  const scope = ['start', operation, e.runId, digest(e), before].join(' ')
+  return { coordinator: 'A ' + scope, tester: 'E ' + scope }
+}
 const options = (
   step: InstalledStep,
   extra: Partial<RunOptions> = {}
 ): RunOptions => ({
   ...common(),
   step,
+  startAcknowledgements: acknowledgements(step),
   quiet: () => quietAt(ledger.now),
   ...(isResume(step) && existsSync(e.stepLog) ? pinned(review(step)) : {}),
   ...extra,
@@ -411,9 +417,9 @@ describe('ending a pause without upgrading', () => {
   it('reserves the send margin above the rollback floor before pausing', async () => {
     await send('restore-roles')
     const old = codeKey(e.oldWasmSha256)
-    ledger.setRemaining(old, 518_519)
+    ledger.setRemaining(old, 519_119)
     await expect(dry('pause')).rejects.toEqual(fail('CODE_SHORT'))
-    ledger.setRemaining(old, 518_520)
+    ledger.setRemaining(old, 519_120)
     expect((await send('pause')).status).toBe('sent')
     expect(log().unproven()).toEqual([])
   })
@@ -424,7 +430,7 @@ describe('ending a pause without upgrading', () => {
     const old = codeKey(e.oldWasmSha256)
     ledger.setRemaining(old, -1)
     await expect(dry('pause')).rejects.toEqual(fail('CODE_MISSING'))
-    ledger.setRemaining(old, 120)
+    ledger.setRemaining(old, 121)
     expect((await send('pause')).status).toBe('done')
     expect(ledger.sent).toHaveLength(2)
     await expect(dry('upgrade')).rejects.toEqual(fail('CODE_SHORT'))
@@ -435,18 +441,18 @@ describe('ending a pause without upgrading', () => {
   it('rechecks the abort margin after the prompt but can prove a landed abort down to its last ledger', async () => {
     await beforeUpgrade()
     const old = codeKey(e.oldWasmSha256)
-    ledger.setRemaining(old, 120)
+    ledger.setRemaining(old, 121)
     await expect(
       send('resume-abort', {
         signers: async () => {
-          ledger.setRemaining(old, 119)
+          ledger.setRemaining(old, 120)
           return signerFor(KEYS.admin)
         },
       })
     ).rejects.toEqual(fail('CODE_SHORT'))
     expect(ledger.sent).toHaveLength(2)
     await expect(dry('resume-abort')).rejects.toEqual(fail('CODE_SHORT'))
-    ledger.setRemaining(old, 120)
+    ledger.setRemaining(old, 121)
     await send('resume-abort')
     const lines = journal().toString().trimEnd().split('\n')
     writeFileSync(e.stepLog, lines.slice(0, -1).join('\n') + '\n')
@@ -514,6 +520,77 @@ describe('ending a pause without upgrading', () => {
   })
 })
 
+describe('installed start records', () => {
+  it('requires two matching start acknowledgements before any prompt or journal write', async () => {
+    const signers = vi.fn()
+    const pair = acknowledgements('restore-roles')
+    for (const startAcknowledgements of [
+      undefined,
+      { ...pair, coordinator: '' },
+      { ...pair, tester: '' },
+      { ...pair, tester: pair.coordinator },
+      acknowledgements('pause'),
+      {
+        ...pair,
+        coordinator: pair.coordinator.replace(e.runId, digest('other run')),
+      },
+      {
+        ...pair,
+        tester: pair.tester.replace(digest(e), digest('other segment')),
+      },
+    ]) {
+      await expect(
+        send('restore-roles', { startAcknowledgements, signers })
+      ).rejects.toEqual(fail('LOG_ANCHOR'))
+      expect(existsSync(e.stepLog)).toBe(false)
+    }
+    expect(signers).not.toHaveBeenCalled()
+    expect(ledger.sent).toHaveLength(0)
+  })
+  it('rechecks the initial start after an interruption, including its scope', async () => {
+    await send('restore-roles')
+    const [first, second] = journal().toString().trimEnd().split('\n')
+    writeFileSync(e.stepLog, first + '\n')
+    expect(log).toThrow('missing initial start')
+    const { recordSha256: previous } = JSON.parse(first!)
+    const line = JSON.parse(second!)
+    delete line.recordSha256
+    line.tester = line.coordinator
+    const changed = JSON.stringify({
+      ...line,
+      recordSha256: digest([previous, line]),
+    })
+    writeFileSync(e.stepLog, first + '\n' + changed + '\n')
+    expect(log).toThrow('start acknowledgements differ')
+  })
+  it('persists both acknowledgements before a prompt and binds retries to the last end digest', async () => {
+    await beforeUpgrade()
+    const operation = 'resume-abort'
+    const prior = journal()
+    const pair = acknowledgements(operation)
+    const signers = vi.fn(async () => {
+      expect(log().lines.at(-1)).toMatchObject({
+        event: 'start',
+        operation,
+        ...pair,
+      })
+      throw new Error('declined at prompt')
+    })
+    await expect(send(operation, { signers })).rejects.toThrow(
+      'declined at prompt'
+    )
+    expect(journal().subarray(0, prior.length)).toEqual(prior)
+    const next = journal()
+    await expect(
+      send(operation, { startAcknowledgements: pair, signers })
+    ).rejects.toEqual(fail('LOG_ANCHOR'))
+    expect(journal()).toEqual(next)
+    expect(signers).toHaveBeenCalledTimes(1)
+    expect(ledger.sent).toHaveLength(2)
+    expect((await send(operation)).status).toBe('sent')
+  })
+})
+
 describe('resume clearance', () => {
   it('checks the original out-of-band pin through the final ledger read', async () => {
     await beforeUpgrade()
@@ -560,14 +637,15 @@ describe('resume clearance', () => {
       ).rejects.toEqual(fail('LOG_ANCHOR'))
     }
     expect(denied).not.toHaveBeenCalled()
-    let current = raw
+    // Each refused submit recorded its own start. Review the new prefix.
+    let current = bytes(review('resume-abort'))
     await expect(
       send('resume-abort', {
         review: () => current,
         signers: async () => ({
           address: e.admin,
           sign: async (hash) => {
-            current = changed
+            current = Buffer.concat([current, Buffer.from('\n')])
             return KEYS.admin.sign(hash)
           },
         }),
@@ -689,10 +767,11 @@ describe('resume clearance', () => {
       })
     ).rejects.toEqual(fail('LOG_ANCHOR'))
     expect(denied).not.toHaveBeenCalled()
+    const refreshed = review()
     let approved = false
     await expect(
       send('resume', {
-        review: () => bytes({ ...good, rolesClean: !approved }),
+        review: () => bytes({ ...refreshed, rolesClean: !approved }),
         signers: async () => ({
           address: e.admin,
           sign: async (hash) => {
@@ -924,7 +1003,7 @@ describe('reconciliation and fee limits', () => {
     const segment = log()
     segment.lock()
     try {
-      segment.beginRecovery()
+      segment.beginRecovery(acknowledgements('begin-recovery'))
     } finally {
       segment.unlock()
     }
@@ -1012,6 +1091,28 @@ describe('reconciliation and fee limits', () => {
     writeFileSync(e.previous!.file, bytes({ ...e, runId: digest('different') }))
     expect(start).toThrow('circular')
   })
+  it('binds opening a recovery segment to its own two acknowledgements', async () => {
+    await beforeUpgrade()
+    const prior = acknowledgements('begin-recovery')
+    moveAnchors()
+    const current = log()
+    current.lock()
+    try {
+      expect(() => current.beginRecovery(prior)).toThrow(
+        'both start acknowledgements'
+      )
+      expect(existsSync(e.stepLog)).toBe(false)
+      const pair = acknowledgements('begin-recovery')
+      current.beginRecovery(pair)
+      expect(log().lines.at(-1)).toMatchObject({
+        event: 'start',
+        operation: 'begin-recovery',
+        ...pair,
+      })
+    } finally {
+      current.unlock()
+    }
+  })
   it('creates the segment exclusively even when a file appears after the final check', async () => {
     await beforeUpgrade()
     moveAnchors()
@@ -1023,7 +1124,9 @@ describe('reconciliation and fee limits', () => {
         check()
         writeFileSync(e.stepLog, 'occupied', { flag: 'wx' })
       })
-      expect(() => current.beginRecovery()).toThrow(/EEXIST/)
+      expect(() =>
+        current.beginRecovery(acknowledgements('begin-recovery'))
+      ).toThrow(/EEXIST/)
       expect(journal().toString()).toBe('occupied')
     } finally {
       current.unlock()
