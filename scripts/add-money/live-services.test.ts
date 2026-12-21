@@ -1457,9 +1457,9 @@ describe('one key setup at a time per reader', () => {
     }
     const h = harness({ locks: failing, storage: page.storage })
     const p = await h.services.prepare(addWithKey, READER)
-    expect(await refusedWith(h.services.approve(p, READER))).toEqual({
-      kind: 'refused',
-      message: 'Another Quilltip tab is busy with quick tips.',
+    expect(await told(h.services.approve(p, READER))).toEqual({
+      body: 'Another Quilltip tab is busy with quick tips. This new request sent no money.',
+      action: 'try-again',
     })
   })
 

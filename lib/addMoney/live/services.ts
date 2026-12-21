@@ -557,7 +557,11 @@ function refusal(
   // Trying again may work: a lock not had, a request that ran out of time
   // before it was sent, a note that could not be written.
   if (result === 'busy')
-    return new StepError({ kind: 'refused', message: BUSY })
+    return new StepError({
+      kind: 'refused',
+      message: BUSY,
+      otherRequest: true,
+    })
   if (result === 'ended')
     return new StepError({ kind: 'refused', message: TOO_LATE })
   if (result === 'not-noted')

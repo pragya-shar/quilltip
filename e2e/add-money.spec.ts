@@ -1369,12 +1369,12 @@ test.describe('what is not a choice stays in the sheet', () => {
       sheet(page).getByRole('button', { name: 'Add $10 and set up quick tips' })
     )
     await expect(sheet(page)).toContainText(
-      /Quick tips are being set up in another Quilltip tab\. Finish there, or try again here after \d\d:\d\d\. Nothing was sent\./
+      /Quick tips are being set up in another Quilltip tab\. Finish there, or try again here after \d\d:\d\d\. This new request sent no money\./
     )
     const retry = sheet(page).getByRole('button', { name: 'Try again' })
     await expect(retry).toHaveAttribute('aria-disabled', 'true')
     await expect(sheet(page)).toContainText(
-      'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now. Nothing was sent.',
+      'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now. This new request sent no money.',
       { timeout: 5_000 }
     )
     await expect(retry).not.toHaveAttribute('aria-disabled', 'true')
