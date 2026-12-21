@@ -591,6 +591,14 @@ test.describe('earnings rows and their total', () => {
       'Arrived',
     ])
     for (let i = 0; i < 3; i++) await rows.nth(i).getByRole('button').click()
+    const ids = await rows.evaluateAll((items) =>
+      items.map((item) => item.getAttribute('data-activity-id'))
+    )
+    expect(ids).toEqual(['receipt-3', 'receipt-2', 'receipt-1'])
+    await expect(page.locator('[data-request-id]')).toHaveCount(0)
+    await expect(
+      rows.getByRole('link', { name: 'View', exact: true })
+    ).toHaveCount(0)
     await expect(rows.getByTestId('row-share')).toHaveText([
       '$0.0975 (you keep 97.5%)',
       '$0.0975 (you keep 97.5%)',
@@ -619,6 +627,15 @@ test.describe('earnings rows and their total', () => {
     const rows = page.getByTestId('activity-row')
     await expect(rows.getByText('Arrived')).toHaveCount(1)
     await expect(rows.getByText(/^Paid$/)).toHaveCount(0)
+    const settled = rows.filter({ hasText: 'Arrived' })
+    await expect(settled).toHaveAttribute('data-request-id', 'seed-3')
+    await settled.getByRole('button').click()
+    await expect(
+      settled.getByRole('link', { name: 'View', exact: true })
+    ).toHaveAttribute(
+      'href',
+      `https://stellar.expert/explorer/testnet/tx/${'ab'.repeat(32)}`
+    )
   })
 })
 

@@ -239,9 +239,16 @@ test('a writer address the route check could not verify: 200 with the readable f
       page.getByRole('heading', { name: 'This page is not here' })
     ).toHaveCount(0)
     await expect(page.getByRole('link', { name: 'Try again' })).toBeVisible()
-    console.log(
-      `unverified writer address: title ${JSON.stringify(await page.title())}`
-    )
+    // Titled for what happened, and kept out of search: not a writer who
+    // does not exist.
+    await expect(page).toHaveTitle('Writer unavailable · Quilltip')
+    const robots = page.locator('meta[name="robots"]')
+    await expect(robots.first()).toHaveAttribute('content', /noindex/)
+    expect(
+      await robots.evaluateAll((tags) =>
+        tags.every((tag) => /noindex/.test(tag.getAttribute('content') ?? ''))
+      )
+    ).toBe(true)
   } finally {
     await routeAnswer(handle, 'off')
   }

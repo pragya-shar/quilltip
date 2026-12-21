@@ -13,6 +13,7 @@ import {
   Operation,
   SorobanDataBuilder,
   StrKey,
+  Transaction,
   nativeToScVal,
   scValToNative,
   xdr,
@@ -457,17 +458,23 @@ describe('runSubmit', () => {
     expect(sent).toHaveLength(1)
   })
 
-  it('sends nothing when the record cannot be written', async () => {
+  it('never signs or submits if reserving the sponsor envelope fails', async () => {
     const { d, p, sent } = await prepared()
-    const onSigned = vi.fn(async () => {
-      throw new Error('database unavailable')
-    })
-    await expect(
-      runSubmit(d, spec, p.entries, signedOf(p.entries), p.maxExpiration, {
-        onSigned,
-      })
-    ).rejects.toThrow('database unavailable')
-    expect(sent).toEqual([])
+    const signed = signedOf(p.entries)
+    const sign = vi.spyOn(Transaction.prototype, 'sign')
+    try {
+      await expect(
+        runSubmit(d, spec, p.entries, signed, p.maxExpiration, {
+          reserveSignature: async () => {
+            throw new Error('database unavailable')
+          },
+        })
+      ).rejects.toThrow('database unavailable')
+      expect(sign).not.toHaveBeenCalled()
+      expect(sent).toEqual([])
+    } finally {
+      sign.mockRestore()
+    }
   })
 
   it('a send that throws after the node may have taken it is pending, not refused', async () => {
