@@ -394,9 +394,15 @@
     position: absolute;
     inset: -12px -8px;
   }
+  /* Keep and Share load after the page (`LineActsPart`): the row holds
+   * their room, two hit squares, before they are here as after. The room
+   * is for Keep and Share together; Keep alone is for a bar away from its
+   * article, which has no chosen line. */
   .qt-read__acts {
     display: flex;
     flex: none;
+    min-width: calc(2 * var(--qt-hit));
+    min-height: var(--qt-hit);
     margin-inline-start: auto;
   }
   .qt-read__acts[data-away] {
