@@ -86,7 +86,13 @@ type Step =
         | 'no-wallet'
         | 'unavailable'
     }
-  | { at: 'wallets'; purpose: 'link' | 'sign'; pendingId: string | null }
+  | {
+      at: 'wallets'
+      purpose: 'link' | 'sign'
+      pendingId: string | null
+      /** One neutral line over the choice, after a step the reader left. */
+      note?: string
+    }
   | { at: 'link'; connection: WalletConnection; busy: boolean }
   | { at: 'amount'; note: string | null }
   | { at: 'preparing'; request: Request }
@@ -205,8 +211,18 @@ export function AddMoneyFlow({
   /** The reader's choice not to go on: never an error. */
   const choseNotTo = useCallback(() => {
     if (entry === 'tip') leaveForTip(NOTHING_ADDED)
+    // No wallet is linked yet (its confirmation was left, or the wallet
+    // never answered): there are no amounts to go back to, so back to the
+    // choice of a wallet.
+    else if (!reading?.address)
+      setStep({
+        at: 'wallets',
+        purpose: 'link',
+        pendingId: null,
+        note: NOTHING_ADDED,
+      })
     else setStep({ at: 'amount', note: NOTHING_ADDED })
-  }, [entry, leaveForTip])
+  }, [entry, leaveForTip, reading?.address])
 
   const fail = useCallback(
     (failure: StepFailure, request: Request | null) => {
@@ -641,14 +657,17 @@ export function AddMoneyFlow({
     )
   } else if (step.at === 'wallets') {
     body = (
-      <WalletChoice
-        title={`Add from a ${network} wallet`}
-        load={services.wallets}
-        pendingId={step.pendingId}
-        onChoose={(row) => choose(row, step.purpose)}
-        onNoWallet={() => setStep({ at: 'stop', why: 'no-wallet' })}
-        note={noWalletLine(reading?.passkeyTipAvailable === true)}
-      />
+      <>
+        {step.note ? <p className="qt-add__note">{step.note}</p> : null}
+        <WalletChoice
+          title={`Add from a ${network} wallet`}
+          load={services.wallets}
+          pendingId={step.pendingId}
+          onChoose={(row) => choose(row, step.purpose)}
+          onNoWallet={() => setStep({ at: 'stop', why: 'no-wallet' })}
+          note={noWalletLine(reading?.passkeyTipAvailable === true)}
+        />
+      </>
     )
   } else if (step.at === 'link') {
     body = (

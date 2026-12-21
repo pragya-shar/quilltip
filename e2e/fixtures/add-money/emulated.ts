@@ -28,7 +28,8 @@
  * the network reports it failed: nothing is read back), paused (the server
  * refuses the next prepare: Quilltip's payments are switched off),
  * late-read (the wallet takes 1.5 s to sign a link, and the account's
- * read names it 1.5 s after that).
+ * read names it 1.5 s after that), unanswered (the wallet never answers a
+ * link; the wait ends after 2 s as the live services end it at their limit).
  *
  * `window.__chain` steers the index: `withhold` keeps the next confirmed
  * request out of the balance until `release()`; `revokeSent` lists the next
@@ -102,6 +103,9 @@ type Next =
   /** The wallet takes 1.5 s to sign a link; the account's read names it
    * 1.5 s after that. */
   | 'late-read'
+  /** The wallet never answers a link: after 2 s the wait ends as the live
+   * services end it at their time limit, as the reader's choice. */
+  | 'unanswered'
 
 type Log = {
   /** Every request the wallet was asked to sign, by kind. */
@@ -493,6 +497,11 @@ export const emulatedServices: AddMoneyServices = {
     connection = null
   },
   async link() {
+    if (window.__wallet.next === 'unanswered') {
+      window.__wallet.next = 'approve'
+      await pause(2000)
+      throw new StepError({ kind: 'cancelled' })
+    }
     await pause(window.__wallet.next === 'late-read' ? 1500 : 300)
     const failure = walletAnswer(connection?.walletName ?? 'Your wallet')
     if (failure) {
