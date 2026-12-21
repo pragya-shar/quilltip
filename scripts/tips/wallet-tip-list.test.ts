@@ -57,7 +57,18 @@ function balance(t: T, userId: Id<'users'>) {
   })
 }
 
-/** A paid wallet tip: prepared, recorded, verified. Returns its hash. */
+// The single writer's credit is the identity of a paid row in their list.
+async function creditId(t: T, p: PreparedWalletTip) {
+  const credit = await t.run((ctx) =>
+    ctx.db
+      .query('directTipCredits')
+      .withIndex('by_tip', (q) => q.eq('tipId', p.items[0]!.tipId))
+      .unique()
+  )
+  return credit!._id
+}
+
+/** A paid wallet tip: prepared, recorded, verified. */
 async function pay(t: T, s: Seeded, i: number, articleId = s.articleId) {
   await freshPrice(t)
   const key = keyOf(0x800 + i)
@@ -76,10 +87,10 @@ async function pay(t: T, s: Seeded, i: number, articleId = s.articleId) {
     txHash: hash,
   })
   await t.finishAllScheduledFunctions(() => vi.runAllTimers())
-  return hash
+  return creditId(t, p)
 }
 
-/** Pages the direct list to the end; returns the hashes and page count. */
+/** Pages the direct list to the end; returns the credit ids and page count. */
 async function pageAll(t: T, userId: Id<'users'>, numItems: number) {
   const seen: string[] = []
   let cursor: string | null = null
@@ -89,7 +100,10 @@ async function pageAll(t: T, userId: Id<'users'>, numItems: number) {
       cursor,
       numItems,
     })
-    seen.push(...next.page.map((e) => e.txHash ?? ''))
+    for (const entry of next.page) {
+      expect(entry).toMatchObject({ requestId: null, txHash: null })
+      seen.push(entry.id)
+    }
     cursor = next.continueCursor
     if (next.isDone) return { seen, pages: pages + 1, done: true }
   }
@@ -113,22 +127,22 @@ describe('the writer’s direct tips', () => {
       })
     }
     const listed = await direct(t, s.authorId, { cursor: null })
-    expect(listed.page.map((e) => e.txHash)).toEqual([HASH])
+    expect(listed.page.map((e) => e.id)).toEqual([await creditId(t, paid)])
     expect(listed.isDone).toBe(true)
   })
 
   it('loads on past fifty paid tips, each once, then ends', async () => {
     const t = newWorld()
     const s = await seed(t)
-    const hashes = new Set<string>()
+    const ids = new Set<string>()
     for (let i = 0; i < 51; i++) {
       vi.advanceTimersByTime(1_000)
-      hashes.add(await pay(t, s, i))
+      ids.add(await pay(t, s, i))
     }
     const { seen, done } = await pageAll(t, s.authorId, 20)
     expect(done).toBe(true)
     expect(seen).toHaveLength(51)
-    expect(new Set(seen)).toEqual(hashes)
+    expect(new Set(seen)).toEqual(ids)
   })
 
   it('twelve paid tips in one millisecond, read one at a time, each once, then ends', async () => {
@@ -164,7 +178,8 @@ describe('the writer’s direct tips', () => {
     const { seen, pages, done } = await pageAll(t, s.authorId, 1)
     expect(done).toBe(true)
     expect(seen).toHaveLength(12)
-    expect(new Set(seen)).toEqual(new Set(sent.map((x) => x.hash)))
+    const ids = await Promise.all(sent.map(({ p }) => creditId(t, p)))
+    expect(new Set(seen)).toEqual(new Set(ids))
     expect(pages).toBeLessThanOrEqual(13)
   })
 
@@ -190,8 +205,8 @@ describe('the writer’s direct tips', () => {
       cursor: page1.continueCursor,
       endCursor: page2.continueCursor,
     })
-    const shown = [...page1b.page, ...page2b.page].map((e) => e.txHash)
-    expect(all.filter((h) => !shown.includes(h))).toEqual([])
+    const shown = [...page1b.page, ...page2b.page].map((e) => e.id)
+    expect(all.filter((id) => !shown.includes(id))).toEqual([])
     expect(shown).toHaveLength(26)
     expect(shown[0]).toBe(all.at(-1))
   })
@@ -199,7 +214,7 @@ describe('the writer’s direct tips', () => {
   it('a split article: each writer’s row shows the share credited to them', async () => {
     const t = newWorld()
     const s = await seed(t)
-    const p = await prepare(t, s.splitId)
+    const p = await prepare(t, s.splitId, { requestId: 'split-request' })
     await sendAndVerify(t, p, () => successResponse(HASH, [[eventFor(p)]]))
     const earned = (userId: Id<'users'>) =>
       t.run((ctx) =>
@@ -223,7 +238,8 @@ describe('the writer’s direct tips', () => {
         amountCents: 50,
         netCents: credited.v2EarnedCents,
         feeCents: 1.25,
-        txHash: HASH,
+        requestId: null,
+        txHash: null,
       })
       const units = Object.values(credited.walletEarnedBaseUnits ?? {})[0]
       expect(page[0]!.baseUnits).toMatchObject({
@@ -321,6 +337,6 @@ describe('with the backend switch off', () => {
     // On again, the tip credited while on is listed.
     vi.stubEnv('WALLET_TIPS_ENABLED', 'true')
     const on = await direct(t, s.authorId, { cursor: null })
-    expect(on.page.map((e) => e.txHash)).toEqual([HASH])
+    expect(on.page.map((e) => e.id)).toEqual([await creditId(t, paid)])
   })
 })

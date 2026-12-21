@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { setInAWideFont } from './helpers/wideFont'
 
 // Today (`/`) on its fixture server: the real components, rendered on the
 // server and hydrated, in the real application shell. The session and
@@ -31,17 +32,27 @@ type Seed = {
   token?: boolean
   places?: object[]
   /** What the last visit of the fixture's person left. */
-  memory?: { draft?: boolean; latest?: string; tips?: boolean }
+  memory?: {
+    draft?: boolean
+    latest?: string
+    tips?: boolean
+    thanks?: boolean
+  }
   /** Articles this browser opened (the article view's cookie). */
   opened?: string
   /** The newest tip this writer saw in Balance here. */
   seen?: number
+  /** The newest thanks Today showed this reader here. */
+  thanksSeen?: number
 }
 
 /** Browser storage as a returning person left it, before any page script. */
-async function seed(page: Page, { token, places, memory, opened, seen }: Seed) {
+async function seed(
+  page: Page,
+  { token, places, memory, opened, seen, thanksSeen }: Seed
+) {
   await page.addInitScript(
-    ({ token, places, memory, opened, seen }) => {
+    ({ token, places, memory, opened, seen, thanksSeen }) => {
       // Only the first load of the test: later loads keep what the page wrote.
       if (sessionStorage.getItem('seeded')) return
       sessionStorage.setItem('seeded', '1')
@@ -61,9 +72,14 @@ async function seed(page: Page, { token, places, memory, opened, seen }: Seed) {
           'quilltip:tips-seen:v1',
           JSON.stringify({ reader1: seen })
         )
+      if (thanksSeen)
+        localStorage.setItem(
+          'quilltip:thanks-seen:v1',
+          JSON.stringify({ reader1: thanksSeen })
+        )
       if (opened) document.cookie = `qt_opened=${opened}; path=/`
     },
-    { token, places, memory, opened, seen }
+    { token, places, memory, opened, seen, thanksSeen }
   )
 }
 
@@ -1335,6 +1351,366 @@ test.describe('tips the writer has not seen', () => {
       ).toBeLessThanOrEqual(width)
       await still(page)
     })
+})
+
+test.describe('a writer’s thanks for the reader’s tip', () => {
+  const memory = { thanks: true }
+  /** When the fixture's writer said thanks (state.ts, THANKS_AT). */
+  const THANKS_AT = Date.UTC(2026, 10, 28, 6)
+  const NAME = 'Tomás thanked you for your tip on “A field of rye”. Read more'
+  const ARTICLE = '/tomas_rivera/a-field-of-rye'
+  const thanks = (page: Page) =>
+    page.getByRole('main').getByRole('link', { name: /thanked you for/ })
+  const seenThanks = (page: Page) =>
+    page.evaluate(() =>
+      JSON.parse(localStorage.getItem('quilltip:thanks-seen:v1') ?? 'null')
+    )
+  const asked = (page: Page) =>
+    page.evaluate(
+      () => (window as unknown as { todayAsked: string[] }).todayAsked
+    )
+
+  // An hour after the thanks: a thanks over 30 days old never shows.
+  test.beforeEach(({ page }) => page.clock.setFixedTime(THANKS_AT + 3600_000))
+
+  test('one row above the opening: who thanked the reader, the article, Read more', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, places: [PLACE], memory })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&thanks=one&delay=500')
+    await hydrated(page)
+    const row = thanks(page)
+    await expect(row).toBeVisible()
+    await expect(row).toHaveAccessibleName(NAME)
+    await expect(row).toHaveAttribute('href', ARTICLE)
+    for (const text of ['Tomás thanked you', 'A field of rye', 'Read more'])
+      await expect(row.getByText(text, { exact: true })).toBeVisible()
+    await expect(row.locator('bdi')).toHaveText('Tomás')
+    await expect(row).not.toContainText(/\d/)
+    expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await expect(page.locator('.qt-today__row')).toHaveCount(2)
+    await still(page)
+  })
+
+  test('shown once, it stays for the visit; the next load has no row and the latest article is back', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory: { ...memory, latest: LATEST_ID } })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&thanks=one&latest=some')
+    await hydrated(page)
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await expect(latest(page)).toHaveCount(0)
+    // Seen once shown, with no press; the row stays while the page does.
+    await expect.poll(() => seenThanks(page)).toEqual({ reader1: THANKS_AT })
+    await page.waitForTimeout(400)
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await still(page)
+
+    await page.reload()
+    await hydrated(page)
+    await expect(latest(page)).toBeVisible()
+    await expect(thanks(page)).toHaveCount(0)
+    await still(page)
+  })
+
+  test('a press opens the article; the next load has no row and holds no space', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&thanks=one')
+    await hydrated(page)
+    await thanks(page).click()
+    await expect(page).toHaveURL(new RegExp(`${ARTICLE}$`))
+    expect(await seenThanks(page)).toEqual({ reader1: THANKS_AT })
+
+    await page.goto('/?auth=signed-in&thanks=one')
+    await ownSpaceFree(page)
+    await hydrated(page)
+    await page.waitForTimeout(600)
+    await expect(thanks(page)).toHaveCount(0)
+    await still(page)
+  })
+
+  test('a thanks newer than the one last shown shows again', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory, thanksSeen: THANKS_AT - 1 })
+    await page.goto('/?auth=signed-in&thanks=one')
+    await hydrated(page)
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await expect.poll(() => seenThanks(page)).toEqual({ reader1: THANKS_AT })
+  })
+
+  test('the thanks shown last time shows no row', async ({ page }) => {
+    await seed(page, { token: true, memory, thanksSeen: THANKS_AT })
+    await page.goto('/?auth=signed-in&thanks=one&delay=200')
+    await hydrated(page)
+    await ownSpaceKept(page)
+    await expect(thanks(page)).toHaveCount(0)
+  })
+
+  test('a thanks the last visit did not know of waits for the next visit', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, places: [PLACE] })
+    await page.goto('/?auth=signed-in&thanks=one')
+    await hydrated(page)
+    await page.waitForTimeout(800)
+    await expect(thanks(page)).toHaveCount(0)
+    expect(await seenThanks(page)).toBeNull()
+    await page.reload()
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+  })
+
+  test('a writer with tips not seen still sees the tips row first', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory: { tips: true, thanks: true } })
+    await page.goto('/?auth=signed-in&tips=one&thanks=one&latest=some')
+    await hydrated(page)
+    await expect(tips(page)).toBeVisible()
+    await page.waitForTimeout(300)
+    await expect(thanks(page)).toHaveCount(0)
+    await expect(latest(page)).toHaveCount(0)
+    // Not shown, so not seen.
+    expect(await seenThanks(page)).toBeNull()
+  })
+
+  test('it comes before the latest article, which has the row at the next load', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-in&thanks=one&latest=some&draft=some')
+    await hydrated(page)
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await expect(latest(page)).toHaveCount(0)
+    await expect(draft(page)).toHaveCount(0)
+    await page.reload()
+    await hydrated(page)
+    await expect(latest(page)).toBeVisible()
+    await expect(thanks(page)).toHaveCount(0)
+  })
+
+  test('thanks=error: no row, and the page stands', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(String(error)))
+    await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-in&thanks=error&latest=some')
+    await hydrated(page)
+    await expect(latest(page)).toBeVisible()
+    await expect(thanks(page)).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+
+  test('signed out there is no row and no request for it', async ({ page }) => {
+    await seed(page, { token: true, memory })
+    await page.goto('/?auth=signed-out&thanks=one&delay=200')
+    await hydrated(page)
+    await ownSpaceKept(page)
+    await page.waitForTimeout(400)
+    await expect(thanks(page)).toHaveCount(0)
+    expect(await asked(page)).not.toContain('thanks:received')
+    await sessionEnds(page)
+    await page.goto('/?thanks=one')
+    await hydrated(page)
+    await page.waitForTimeout(400)
+    await expect(thanks(page)).toHaveCount(0)
+    expect(await asked(page)).not.toContain('thanks:received')
+    // Signed in, the same page asks.
+    await page.goto('/?auth=signed-in&thanks=one')
+    await expect.poll(() => asked(page)).toContain('thanks:received')
+  })
+
+  /** The page reads as hidden (a tab in the background) at its first load
+   * in the test, and as visible after; `showPage` makes it visible now. */
+  const startHidden = (page: Page) =>
+    page.addInitScript(() => {
+      if (!sessionStorage.getItem('visibility-started')) {
+        sessionStorage.setItem('visibility-started', '1')
+        sessionStorage.setItem('page-hidden', '1')
+      }
+      let state = sessionStorage.getItem('page-hidden') ? 'hidden' : 'visible'
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => state,
+      })
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => state === 'hidden',
+      })
+      Object.assign(window, {
+        showPage: () => {
+          state = 'visible'
+          sessionStorage.removeItem('page-hidden')
+          document.dispatchEvent(new Event('visibilitychange'))
+        },
+      })
+    })
+  const showPage = (page: Page) =>
+    page.evaluate(() =>
+      (window as unknown as { showPage: () => void }).showPage()
+    )
+
+  test('a row drawn on a hidden page is not seen; the next load shows it again', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await startHidden(page)
+    await page.goto('/?auth=signed-in&thanks=one')
+    await hydrated(page)
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await page.waitForTimeout(600)
+    expect(await seenThanks(page)).toBeNull()
+
+    // The page was closed unseen: the next load is visible.
+    await page.evaluate(() => sessionStorage.removeItem('page-hidden'))
+    await page.reload()
+    await hydrated(page)
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await expect.poll(() => seenThanks(page)).toEqual({ reader1: THANKS_AT })
+  })
+
+  test('a row drawn on a hidden page is seen when the page shows; the next load has no row', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, memory })
+    await startHidden(page)
+    await page.goto('/?auth=signed-in&thanks=one')
+    await hydrated(page)
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await page.waitForTimeout(300)
+    expect(await seenThanks(page)).toBeNull()
+    await showPage(page)
+    await expect.poll(() => seenThanks(page)).toEqual({ reader1: THANKS_AT })
+    // It stays for this visit.
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+
+    await page.reload()
+    await ownSpaceFree(page)
+    await hydrated(page)
+    await page.waitForTimeout(600)
+    await expect(thanks(page)).toHaveCount(0)
+  })
+
+  // Widths and text sizes, with how the title shows: phones at 100% text
+  // (one line), a phone at 150% text (two lines, the title shortened), a
+  // phone at 200% text and a phone at 200% page zoom, whose view is 201 by
+  // 357 (two lines, the title not drawn).
+  const SIZES = [
+    [320, 844, 100, 'one line'],
+    [360, 844, 100, 'one line'],
+    [393, 852, 150, 'shortened'],
+    [320, 844, 200, 'not drawn'],
+    [201, 357, 100, 'not drawn'],
+  ] as const
+  /** The least a shortened title keeps, in px. Measured at 393 x 852 and
+   * 150% text: 172 in the usual font, 158 in the wide one. */
+  const TITLE_FLOOR = 120
+  for (const [width, height, scale, title] of SIZES)
+    for (const wide of [false, true])
+      test(`at ${width} x ${height}, ${scale}% text, ${wide ? 'a wide font' : 'its usual font'}: “thanked you” and Read more stay whole, the name and the title give way`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height })
+        await seed(page, { token: true, places: [PLACE], memory })
+        await watchShifts(page)
+        if (scale !== 100)
+          await page.addInitScript((scale) => {
+            document.addEventListener('DOMContentLoaded', () => {
+              document.documentElement.style.fontSize = `${scale}%`
+            })
+          }, scale)
+        await page.goto('/?auth=signed-in&thanks=long')
+        await hydrated(page)
+        const row = thanks(page)
+        await expect(row).toBeVisible()
+        // Nothing moved for the row (the text size and the font, set by the
+        // test, move the text themselves).
+        if (scale === 100 && !wide) await still(page)
+        if (wide) await setInAWideFont(page)
+        // The whole sentence is the link's name, whatever is drawn.
+        await expect(row).toHaveAccessibleName(
+          /^Wilhelmina-Alexandra thanked you for your tip on “Notes from three winters.*”\. Read more$/
+        )
+        const parts = await row.evaluate((el) => {
+          const box = (q: string) => {
+            const part = q ? el.querySelector(q)! : el
+            const { left, right, top, bottom } = part.getBoundingClientRect()
+            return {
+              left,
+              right,
+              top,
+              bottom,
+              shown: getComputedStyle(part).visibility === 'visible',
+              cut: part.scrollWidth > part.clientWidth + 0.5,
+              lines: part.getClientRects().length,
+            }
+          }
+          return {
+            row: box(''),
+            label: box('.qt-today__thanks-label'),
+            name: box('.qt-today__thanks-name'),
+            verb: box('.qt-today__thanks-verb'),
+            title: box('.qt-today__row-title'),
+            go: box('.qt-today__row-go'),
+          }
+        })
+        const inside = (
+          part: { left: number; right: number; top: number; bottom: number },
+          box: { left: number; right: number; top: number; bottom: number }
+        ) =>
+          part.left >= box.left - 0.5 &&
+          part.right <= box.right + 0.5 &&
+          part.top >= box.top - 0.5 &&
+          part.bottom <= box.bottom + 0.5
+        expect(parts.row.bottom - parts.row.top).toBeGreaterThanOrEqual(44)
+        expect(parts.row.right).toBeLessThanOrEqual(width)
+        // “thanked you”: all its words, on one line, inside the label, which
+        // clips, and inside the row.
+        expect(parts.verb).toMatchObject({ shown: true, cut: false, lines: 1 })
+        expect(inside(parts.verb, parts.label)).toBe(true)
+        expect(inside(parts.label, parts.row)).toBe(true)
+        // The name gives way before the words.
+        expect(parts.name.right).toBeLessThanOrEqual(parts.verb.left + 0.5)
+        // Read more: whole, inside the row, clear of the label.
+        await expect(row.getByText('Read more', { exact: true })).toBeVisible()
+        expect(parts.go).toMatchObject({ shown: true, cut: false, lines: 1 })
+        expect(inside(parts.go, parts.row)).toBe(true)
+        expect(
+          parts.label.right <= parts.go.left + 0.5 ||
+            parts.label.bottom <= parts.go.top + 0.5
+        ).toBe(true)
+        // The title gives way: shortened, or not drawn when nothing of it
+        // would fit; when drawn, clear of Read more and inside the row.
+        expect(parts.title.cut || !parts.title.shown).toBe(true)
+        if (parts.title.shown) {
+          expect(parts.title.right).toBeLessThanOrEqual(parts.go.left + 0.5)
+          expect(inside(parts.title, parts.row)).toBe(true)
+        }
+        if (title === 'one line') {
+          // All three share the usual row.
+          expect(parts.title.shown).toBe(true)
+          expect(parts.title.right - parts.title.left).toBeGreaterThan(100)
+          expect(parts.label.right).toBeLessThanOrEqual(parts.go.left + 0.5)
+        } else {
+          // The label has the first line, over Read more.
+          expect(parts.label.bottom).toBeLessThanOrEqual(parts.go.top + 0.5)
+        }
+        if (title === 'shortened') {
+          expect(parts.title).toMatchObject({ shown: true, cut: true })
+          expect(parts.title.right - parts.title.left).toBeGreaterThan(
+            TITLE_FLOOR
+          )
+          expect(parts.title.right).toBeLessThanOrEqual(parts.go.left + 0.5)
+        }
+        if (title === 'not drawn') expect(parts.title.shown).toBe(false)
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth)
+        ).toBeLessThanOrEqual(width)
+      })
 })
 
 test('signed out, Your place still shows from this browser; the next visit holds no draft space', async ({
