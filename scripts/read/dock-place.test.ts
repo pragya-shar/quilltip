@@ -1087,8 +1087,10 @@ describe('a bar that rests, too tall open: pinned with its height capped while i
       const drawn = { at: 110 }
       startResting(279, 110, 56, drawnAt(110, drawn))
       expect(placed()).toBe('capped 178, 178px')
+      // The page's move is a scroll event, as in a browser.
       const moves = onScreen().mockImplementation((options) => {
         y += (options as ScrollToOptions).top ?? 0
+        window.dispatchEvent(new Event('scroll'))
       })
       // A control takes focus, and the bar's words come with it: the
       // button's row past the cap, so the bar is in the flow and the page
@@ -1108,6 +1110,21 @@ describe('a bar that rests, too tall open: pinned with its height capped while i
       to.mockRestore()
       Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 })
     }
+  })
+
+  it('a field with the keyboard up holds the drawn check until the blur', async () => {
+    plain(357, 201)
+    const drawn = { at: 110 }
+    startResting(279, 110, 56, drawnAt(110, drawn))
+    const field = dock().querySelector('input')!
+    field.focus()
+    drawn.at = 230
+    dock().append(document.createElement('p'))
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    field.blur()
+    await settle()
+    expect(placed()).toBe('flow')
   })
 
   it('a press in flight holds the drawn check until its result', async () => {
