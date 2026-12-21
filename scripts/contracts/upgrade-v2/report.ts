@@ -15,11 +15,13 @@ import {
   tokenKeys,
   type Entry,
 } from './chain'
-import { ATTESTER, PAUSER, UPGRADER, accessOf } from './envelope'
+import { ATTESTER, PAUSER, UPGRADER, accessOf, restoreKeys } from './envelope'
 import { Refusal, type RefusalCode } from './errors'
 import {
   FORWARD,
   accountFor,
+  isResume,
+  wayOf,
   SIGNER,
   stepCeiling,
   stepsFor,
@@ -29,6 +31,7 @@ import {
   type Way,
 } from './expect'
 import { StepLog } from './log'
+import { installedStage, installedWindow } from './installed'
 import {
   archivedOf,
   build,
@@ -170,11 +173,29 @@ async function refusalOr<T>(read: () => Promise<T>): Promise<T | Refusal> {
 }
 
 type Rows = Record<CodeStep, Row> & Partial<Record<StepName, Row>>
-async function readSteps(c: StepContext): Promise<Rows> {
+async function readSteps(c: StepContext, log: StepLog): Promise<Rows> {
   const rows = {} as Rows
   const notYet = (step: StepName) =>
     ['due', 'waits'].includes(rows[step]!.state)
+  const stage = c.expect.version === 3 ? installedStage(log) : undefined
   for (const name of stepsFor(c.expect)) {
+    if (stage) {
+      if (stage.finished || log.landed(name)) {
+        rows[name] = { state: 'done' }
+        continue
+      }
+      if (
+        (!stage.restored && name !== 'restore-roles') ||
+        (!stage.paused && !['restore-roles', 'pause'].includes(name)) ||
+        (isResume(name) &&
+          (!stage.upgraded ||
+            (name === 'resume-rollback') !== Boolean(stage.rolledBack))) ||
+        (name === 'rollback-code' && !stage.upgraded)
+      ) {
+        rows[name] = { state: 'waits' }
+        continue
+      }
+    }
     const state = await refusalOr(() => STEP[name].state(c))
     if (!(state instanceof Refusal)) {
       rows[name] = { state }
@@ -206,7 +227,17 @@ export async function report(options: {
 
   // Every entry whose lifetime is shown, with the steps that restore it.
   const allowed = stepsFor(expect)
-  const forward = FORWARD.filter((name) => allowed.includes(name))
+  const stage = expect.version === 3 ? installedStage(log) : undefined
+  const forward: StepName[] = stage
+    ? [
+        'restore-roles',
+        'pause',
+        'upload',
+        'extend',
+        'upgrade',
+        stage.rolledBack ? 'resume-rollback' : 'resume',
+      ]
+    : FORWARD.filter((name) => allowed.includes(name))
   const roleChange: StepName[] = expect.version === 1 ? ['grant', 'revoke'] : []
   const minter: [string, StepName[]][] =
     expect.version === 1
@@ -233,6 +264,12 @@ export async function report(options: {
   // One request for them and the accounts: one ledger, and few requests.
   const accounts = [expect.deployer, expect.admin, expect.upgrader]
   if (expect.version === 1) accounts.push(expect.minter)
+  if (expect.version === 3) {
+    accounts.push(expect.pauser)
+    for (const key of restoreKeys(expect))
+      restoredBy.set(key, ['restore-roles'])
+    restoredBy.set(codeKey(newWasmSha256), [])
+  }
   await chain.entries([...restoredBy.keys(), ...accounts.map(accountKey)])
 
   const sequences = await readSequences(opened, log)
@@ -245,8 +282,16 @@ export async function report(options: {
   for (const step of unproven) blockers.push(`${step} landed and is not proven`)
 
   for (const { role, account } of sequences)
-    if (account && !account.masterSigns)
-      blockers.push(`SIGNER: the key of the ${role} cannot sign alone`)
+    if (
+      account &&
+      (!account.masterSigns ||
+        (expect.version === 3 && !account.onlyMasterSigns))
+    )
+      blockers.push(
+        expect.version === 3
+          ? 'SIGNER: signer policy differs for ' + role
+          : `SIGNER: the key of the ${role} cannot sign alone`
+      )
 
   // ---- the contract
 
@@ -259,7 +304,13 @@ export async function report(options: {
       : running === newWasmSha256
         ? 'new'
         : 'unknown'
-  const differences = instance ? stateDifferences(instance, expect) : []
+  const differences = instance
+    ? stateDifferences(
+        instance,
+        expect,
+        stage ? Boolean(stage.paused && !stage.finished) : expect.state.paused
+      )
+    : []
   if (!instance) blockers.push('the contract instance does not exist')
   if (code === 'unknown') blockers.push('the contract runs an unknown code')
   for (const name of differences) blockers.push(`not as expected: ${name}`)
@@ -284,6 +335,8 @@ export async function report(options: {
   // Report every forward blocker even when recovery remains available.
   if (expect.version === 2)
     await check('code-only', () => requireCodeWindow(c, 'forward'))
+  else if (expect.version === 3)
+    await check('installed', () => installedWindow(c, log, 'restore-roles'))
   else await check('the upgrader', () => requireUpgrader(c))
   // And under the old code it needs the admin alone to hand out the role.
   const above = (await chain.entry(roleKeys.admin(id, ATTESTER)))?.data
@@ -301,7 +354,7 @@ export async function report(options: {
   if (minterIsThere && !log.provenSince('extend-role', 'revoke'))
     await check('the minter account', () => minterExists(c))
 
-  const steps = await readSteps(c)
+  const steps = await readSteps(c, log)
   for (const name of allowed)
     if (steps[name]!.state === 'refused')
       blockers.push(`${name}: ${steps[name]!.why}`)
@@ -311,6 +364,10 @@ export async function report(options: {
   // ---- the next step forward, as its own dry run sees it
 
   const next = forward.find((name) => steps[name]!.state !== 'done') ?? null
+  if (next && isResume(next))
+    blockers.push(
+      'resume requires a fresh independent review and quiet statement in the step dry run'
+    )
   if (next)
     await check(`the next step is ${next}`, () =>
       gate(opened, log, STEP[next], sequences, c)
@@ -327,15 +384,17 @@ export async function report(options: {
     const { soroban } = STEP[step]
     const { state } = steps[step]!
     const skipped =
-      step === 'upload' && !wasm
-        ? 'no Wasm file is given'
-        : step === 'extend-role' && state === 'waits'
-          ? 'the entry does not exist yet'
-          : state === 'refused'
-            ? 'the step is refused'
-            : state === 'done'
-              ? (STEP[step].nothing ?? 'the step is done')
-              : undefined
+      stage && (state === 'waits' || isResume(step))
+        ? 'requires the ordered step dry run'
+        : step === 'upload' && !wasm
+          ? 'no Wasm file is given'
+          : step === 'extend-role' && state === 'waits'
+            ? 'the entry does not exist yet'
+            : state === 'refused'
+              ? 'the step is refused'
+              : state === 'done'
+                ? (STEP[step].nothing ?? 'the step is done')
+                : undefined
     if (skipped) {
       simulated.push({ step, skipped })
       continue
@@ -366,7 +425,9 @@ export async function report(options: {
       if (access) {
         const { readOnly, readWrite } = built.footprint
         for (const key of [...readOnly, ...readWrite]) touched.add(key)
-        line.restores = names(built.restores)
+        line.restores = names(
+          step === 'restore-roles' ? archived : built.restores
+        )
         line.footprint = {
           readOnly: names(readOnly),
           readWrite: names(readWrite),
@@ -390,7 +451,7 @@ export async function report(options: {
     return data?.type === 'contractData' ? data.contractData.val : undefined
   }
   const pauser = await valueOf(roleKeys.member(id, PAUSER))
-  if (pauser)
+  if (pauser && expect.version !== 3)
     restoredBy.set(
       roleKeys.has(id, Address.fromScVal(pauser).toString(), PAUSER),
       []
@@ -426,13 +487,20 @@ export async function report(options: {
   if (expect.version === 1 && !minterIsThere)
     await check('the minter account', () => checkFunding(expect, reserve))
   const balances = sequences.map(({ role, account }) => {
-    const wayBack = keptForWayBack(expect, role)
-    const needed =
-      role === 'deployer'
+    const wayBack =
+      stage?.finished || (stage?.rolledBack && role === 'upgrader')
+        ? BigInt(0)
+        : keptForWayBack(expect, role)
+    const needed = stage?.finished
+      ? BigInt(0)
+      : role === 'deployer'
         ? deployerNeeds(expect, log, minterIsThere)
         : forward
             .filter(
-              (name) => SIGNER[name] === role && steps[name]!.state !== 'done'
+              (name) =>
+                wayOf(name) === 'forward' &&
+                SIGNER[name] === role &&
+                steps[name]!.state !== 'done'
             )
             .reduce(
               (sum, name) => sum + BigInt(stepCeiling(expect, name)),

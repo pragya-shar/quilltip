@@ -39,6 +39,7 @@ import {
   rolesFor,
   sequenceFor,
   isResume,
+  checkReview,
   SIGNER,
   WAY_BACK,
   checkQuiet,
@@ -52,6 +53,7 @@ import {
   type StepName,
 } from './expect'
 import { StepLog } from './log'
+import { checkOrder, installedWindow } from './installed'
 import { INSTALLED_NFT } from './installed-id'
 import {
   STEP,
@@ -168,11 +170,6 @@ export function open(options: {
   const { env, wasm, deps, kept } = options
   const net = resolveDeployNetwork(env, OPERATION)
   const expect = parseExpectation(options.expect)
-  if (expect.version === 3)
-    throw new Refusal(
-      'BAD_FILE',
-      'installed run requires the journal and inventory checks'
-    )
   if (expect.network !== net.network)
     throw new Refusal(
       'NETWORK_MISMATCH',
@@ -481,6 +478,13 @@ function checkProven(log: StepLog, step: StepName): void {
     )
 }
 
+async function readWindow(c: StepContext, log: StepLog, name: StepName) {
+  if (c.expect.version === 1) return undefined
+  if (c.expect.version === 3 && name !== 'rollback-code')
+    return installedWindow(c, log, name)
+  return requireCodeWindow(c, wayOf(name))
+}
+
 export type Ready = Built & {
   planned: Planned
   bid: bigint
@@ -503,10 +507,11 @@ export async function gate(
   const { expect, chain } = opened
   checkSequences(sequences, expect, step.name)
   checkProven(log, step.name)
-  const codeWindow =
-    expect.version === 2
-      ? await requireCodeWindow(c, wayOf(step.name))
-      : undefined
+  if (expect.version === 3) {
+    log.assertCurrent()
+    checkOrder(expect, log, step.name)
+  }
+  const codeWindow = await readWindow(c, log, step.name)
   if ((await step.state(c)) === 'done') return 'done'
 
   const role = SIGNER[step.name]
@@ -523,6 +528,11 @@ export async function gate(
     : undefined
   const access = accessOf(step.name, expect, running)
   const archived = await archivedOf(chain, access)
+  if (expect.version === 3 && step.name !== 'restore-roles' && archived.length)
+    throw new Refusal(
+      'RESTORE',
+      'installed steps cannot restore entries inline'
+    )
   const from = { address: source, sequence }
   const built = await build(opened, planned, from, step.soroban)
   checkBuilt(expect, built.tx, planned, access, archived)
@@ -530,7 +540,33 @@ export async function gate(
   checkFee(expect, log, step.name, bid)
   if (wayOf(step.name) === 'forward')
     checkFunds(expect, log, step.name, account, bid, await chain.baseReserve())
-  return { ...built, planned, bid, source, codeWindow }
+  if (expect.version === 3) {
+    if (
+      wayOf(step.name) === 'back' &&
+      (!account || spendable(account, await chain.baseReserve()) < bid)
+    )
+      throw new Refusal('FUNDS', 'insufficient balance for ' + step.name)
+    if (step.name !== 'resume-rollback') {
+      const recover = BigInt(expect.fees.steps['resume-rollback'])
+      const rollback = BigInt(expect.fees.steps['rollback-code'])
+      if (
+        log.left('back') <
+        recover + (step.name === 'rollback-code' ? bid : rollback)
+      )
+        throw new Refusal(
+          'CEILING',
+          'keep enough for recovery and admin resume'
+        )
+    }
+  }
+  return {
+    ...built,
+    restores: step.name === 'restore-roles' ? archived : built.restores,
+    planned,
+    bid,
+    source,
+    codeWindow,
+  }
 }
 
 /**
@@ -626,6 +662,8 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
     /** Reads the result back, and writes down how that went. */
     const prove = async (given: Given) => {
       try {
+        if (expect.version === 3 && name !== 'rollback-code')
+          await installedWindow(c, log, name)
         const { lines } = await step.prove(c, given)
         note('passed', lines)
         return lines
@@ -642,6 +680,27 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       const proof = await prove({ sent: false, ...log.landed(name) })
       return { step: name, status: 'done', proof }
     }
+    const reviewNow = async () => {
+      if (expect.version !== 3 || !isResume(name)) return undefined
+      log.requireReviewedHistory()
+      if (!options.review)
+        throw new Refusal('LOG_ANCHOR', 'no independent resume review')
+      const review = checkReview(
+        await options.review(),
+        {
+          runId: expect.runId,
+          expectation: digest(expect),
+          journalSha256: log.journalSha256(),
+          runningHash:
+            name === 'resume' ? expect.newWasmSha256 : expect.oldWasmSha256,
+        },
+        log.latestLedger(),
+        deps.now()
+      )
+      chain.floor = Math.max(chain.floor, review.ledger)
+      return digest(review)
+    }
+    const review = await reviewNow()
     const passed = unproven
     const ready = await gate(opened, log, step, sequences, c)
     if (ready === 'done') {
@@ -660,7 +719,7 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       return checkQuiet(await options.quiet(), expect, deps.now())
     }
     const quiet =
-      step.quiet && (submit || options.quiet !== undefined)
+      step.quiet && (isResume(name) || submit || options.quiet !== undefined)
         ? await quietNow()
         : undefined
     const { tx, maxTime, restores, planned, source } = ready
@@ -681,6 +740,7 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       // next transaction of the signer.
       confirm: digest([
         digest(expect),
+        ...(review ? [review] : []),
         ...(ready.codeWindow ? [ready.codeWindow] : []),
         quiet && [
           quiet.nftContractId,
@@ -710,17 +770,26 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
     // storage, required role, pause or signing sequence invalidates this simulation.
     const recheck = async () => {
       if (!ready.codeWindow) return
+      if (expect.version === 3) {
+        log.assertCurrent()
+        if ((await reviewNow()) !== review)
+          throw new Refusal('LOG_ANCHOR', 'the resume review changed')
+        if (step.quiet) await quietNow()
+      }
       checkSequences(await readSequences(opened, log), expect, name)
-      const current = await requireCodeWindow(c, wayOf(name))
+      // Keep the complete installed snapshot as the final state read.
+      const due = expect.version === 3 ? await step.state(c) : undefined
+      const current = await readWindow(c, log, name)
       if (
         digest(current) !== digest(ready.codeWindow) ||
-        (await step.state(c)) !== 'due'
+        (due ?? (await step.state(c))) !== 'due'
       )
         throw new Refusal(
           'STATE_DIFFERS',
           'the contract changed after simulation'
         )
     }
+    if (expect.version === 3) await recheck()
     const signer = await options.signers?.(SIGNER[name], source)
     if (!signer) throw new Refusal('SIGNER', 'no signer is given')
     if (signer.address !== source)
@@ -737,9 +806,12 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
     // Signing can wait for a person: what may have changed is read again.
     let closedAt: number
     try {
-      await recheck()
-      if (step.quiet) await quietNow()
+      if (expect.version !== 3) {
+        await recheck()
+        if (step.quiet) await quietNow()
+      }
       await confirmNetwork(net, deps.fetcher)
+      if (expect.version === 3) await recheck()
       closedAt = await chain.closeTime()
       const now = Math.max(closedAt, Math.floor(deps.now() / 1000))
       if (maxTime - now < SEND_SECONDS)
