@@ -13,8 +13,8 @@
  *   document, and creates a permanent copy only when requested and enabled.
  *
  * Errors are `ConvexError({ code })`, with the codes named on each function.
- * `articles.saveDraft` and `articles.publishArticle` stay as they are for the
- * pages that still use them.
+ * `articles.saveDraft` stays as it is for the pages that still use it. Every
+ * publish of a draft goes through `publish`.
  */
 import { articleProfileCopies } from './lib/profileCopies'
 import {
@@ -340,9 +340,10 @@ export const saveDraft = mutation({
  * `document-too-large` (over 800 KB or past the reading view's limits; the
  * article is stored in its reading form), `storage-not-configured` (pictures,
  * and no storage origin to show them from), `image-not-allowed` (a picture the
- * reading view would not show), and the rules `articles.publishArticle` applies
- * except its receiving-wallet rule: `title-required` (with `minLength`:
- * empty, "Untitled" or shorter), `body-empty` (no text), `username-required`.
+ * reading view would not show), and the publish rules `articles.createArticle`
+ * applies except its receiving-wallet rule: `title-required` (with
+ * `minLength`: empty, "Untitled" or shorter), `body-empty` (no text),
+ * `username-required`.
  * No receiving address, excerpt or other preview is required: an article
  * published without an address takes no tips until the writer confirms one
  * and turns tips on.
@@ -388,7 +389,7 @@ export const publish = mutation({
       })
     }
     // Images only from this deployment's storage and the listed hosts, as
-    // `articles.publishArticle` requires: checked first, so a picture from
+    // `articles.createArticle` requires: checked first, so a picture from
     // another site is named as such whatever else is wrong.
     const cover = args.removeCover ? undefined : (extras.cover ?? undefined)
     const refused = refusedImageSource({
@@ -428,7 +429,7 @@ export const publish = mutation({
 
     const user = await ctx.db.get(userId)
     if (!user) throw new ConvexError({ code: 'not-signed-in' })
-    // The publish rules of `articles.publishArticle`, as typed refusals, but
+    // The publish rules of `articles.createArticle`, as typed refusals, but
     // one: publishing needs no receiving address. Tips are a second step
     // (`publishing.registrationState`, `chain/articles` registration), which
     // still requires the confirmed address; until then no tip path accepts

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { imageSourceRefusal } from '../../lib/security/imageSourceRefusal'
+import { publishDraft } from './publishDraft'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -65,6 +66,19 @@ async function expectRefused(promise: Promise<unknown>, src: string) {
   expect((error as ConvexError<string>).data).toBe(imageSourceRefusal(src))
 }
 
+/** `write.publish` refuses a picture from another host with its address. */
+async function expectImageHost(promise: Promise<unknown>, src: string) {
+  const error = await promise.then(
+    () => null,
+    (e: unknown) => e
+  )
+  expect(error).toBeInstanceOf(ConvexError)
+  expect((error as ConvexError<{ code: string }>).data).toEqual({
+    code: 'image-host',
+    message: imageSourceRefusal(src),
+  })
+}
+
 test('a draft autosaves with an image from another host, unchanged (#615)', async () => {
   const { t, draft, writer } = await setup()
   const id = await draft(body(otherConvex), otherConvex)
@@ -78,23 +92,17 @@ test('a draft autosaves with an image from another host, unchanged (#615)', asyn
   expect(row?.published).toBe(false)
 })
 
-test('publishArticle refuses an image from another Convex deployment and names it (#615)', async () => {
+test('publishing refuses an image from another Convex deployment and names it (#615)', async () => {
   const { t, draft, writer } = await setup()
   const id = await draft(body(own, otherConvex))
-  await expectRefused(
-    writer.mutation(api.articles.publishArticle, { id }),
-    otherConvex
-  )
+  await expectImageHost(publishDraft(writer, id), otherConvex)
   expect((await t.run((ctx) => ctx.db.get(id)))?.published).toBe(false)
 })
 
-test('publishArticle refuses a cover from another host (#615)', async () => {
+test('publishing refuses a cover from another host (#615)', async () => {
   const { draft, writer } = await setup()
   const id = await draft(body(own), otherConvex)
-  await expectRefused(
-    writer.mutation(api.articles.publishArticle, { id }),
-    otherConvex
-  )
+  await expectImageHost(publishDraft(writer, id), otherConvex)
 })
 
 test.each([
@@ -122,7 +130,7 @@ test.each([
     },
   ],
   ['as an image node', { type: 'image', attrs: { src: otherConvex } }],
-])('publishArticle refuses an outside image %s (#615)', async (_, node) => {
+])('publishing refuses an outside image %s (#615)', async (_, node) => {
   const { draft, writer } = await setup()
   const id = await draft({
     type: 'doc',
@@ -134,13 +142,10 @@ test.each([
       node,
     ],
   })
-  await expectRefused(
-    writer.mutation(api.articles.publishArticle, { id }),
-    otherConvex
-  )
+  await expectImageHost(publishDraft(writer, id), otherConvex)
 })
 
-test('publishArticle refuses an image without an address, and says so (#615)', async () => {
+test('publishing refuses an image without an address, and says so (#615)', async () => {
   const { draft, writer } = await setup()
   const id = await draft({
     type: 'doc',
@@ -152,19 +157,19 @@ test('publishArticle refuses an image without an address, and says so (#615)', a
       { type: 'resizableImage', attrs: {} },
     ],
   })
-  const error = await writer.mutation(api.articles.publishArticle, { id }).then(
+  const error = await publishDraft(writer, id).then(
     () => null,
     (e: unknown) => e
   )
-  expect((error as ConvexError<string>).data).toMatch(
-    /^An image in this article has no address\./
-  )
+  const data = (error as ConvexError<{ code: string; message: string }>).data
+  expect(data.code).toBe('image-host')
+  expect(data.message).toMatch(/^An image in this article has no address\./)
 })
 
-test('publishArticle publishes own-storage, Unsplash and Arweave images (#615)', async () => {
+test('publishing publishes own-storage, Unsplash and Arweave images (#615)', async () => {
   const { t, draft, writer } = await setup()
   const id = await draft(body(own, unsplash, arweave), own)
-  await writer.mutation(api.articles.publishArticle, { id })
+  await publishDraft(writer, id)
   expect((await t.run((ctx) => ctx.db.get(id)))?.published).toBe(true)
 })
 
@@ -188,7 +193,7 @@ test('createArticle refuses to publish an image from another host, and saves it 
 test('countImageHosts counts allowed and refused addresses per host, by published and draft, across pages, with nothing else (#615)', async () => {
   const { t, draft, writer, authorId } = await setup()
   const published = await draft(body(own, own, unsplash), own)
-  await writer.mutation(api.articles.publishArticle, { id: published })
+  await publishDraft(writer, published)
   // Published before this rule: an outside image readers no longer see.
   await t.run((ctx) =>
     ctx.db.insert('articles', {

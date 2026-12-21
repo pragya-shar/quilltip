@@ -538,13 +538,21 @@ test('a token for another account under the editor, its reload refused: the wire
   const drafts = (await asX.query(api.articles.getUserDrafts, {})) as {
     _id: string
     title: string
+    updatedAt: number
   }[]
-  const id = drafts.find((d) => d.title === `Kept ${stamp}`)!._id
+  const draft = drafts.find((d) => d.title === `Kept ${stamp}`)!
+  const id = draft._id
   const save = await wire.write('articles:updateArticle', {
     id,
     title: `Moved ${stamp}`,
   })
-  const publish = await wire.write('articles:publishArticle', { id })
+  // Arguments the Publish sheet would send for this draft, so only the
+  // connection's identity can refuse it.
+  const publish = await wire.write('write:publish', {
+    id,
+    baseUpdatedAt: draft.updatedAt,
+    shown: { cover: null, tags: [] },
+  })
   expect([save.success, publish.success]).toEqual([false, false])
 
   // Nothing went out as X or as Y on this load: the wire records no frame

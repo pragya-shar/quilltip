@@ -18,7 +18,6 @@ import {
   internalMutation,
   type QueryCtx,
 } from './_generated/server'
-import { internal } from './_generated/api'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import {
   READING_ROOM_HYDRATION_SIZE,
@@ -43,7 +42,7 @@ import { syncArticleUploadReferences } from './lib/uploadReferences'
 import { storedArticleContent } from './lib/articleContent'
 import { assertPublishableImages, withShownCover } from './lib/articleImages'
 import { verifiedStellarAddress } from './lib/walletVerification'
-import { permanentStorageEnabled, storageForViewer } from './permanentStorage'
+import { storageForViewer } from './permanentStorage'
 import {
   ARTICLE_SCHEMA,
   CanonicalArticleError,
@@ -51,10 +50,7 @@ import {
 } from './lib/chain/ids'
 import { CanonicalJsonError } from './lib/chain/canonicalJson'
 import { publishRefusalMessage, publishedDocument } from './lib/write/document'
-import {
-  generateUniqueArticleSlugForAuthor,
-  isPlaceholderArticleSlug,
-} from './lib/articleSlug'
+import { generateUniqueArticleSlugForAuthor } from './lib/articleSlug'
 import {
   buildSearchContent,
   removeTagLinksForArticle,
@@ -1216,113 +1212,6 @@ export async function publishContentAnchor(article: Doc<'articles'>) {
   }
 }
 
-// Publish article
-export const publishArticle = mutation({
-  args: {
-    id: v.id('articles'),
-  },
-  handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx)
-    if (!userId) throw new Error('Not authenticated')
-
-    const article = await ctx.db.get(args.id)
-    if (!article) throw new Error('Article not found')
-    if (article.authorId !== userId) throw new Error('Not authorized')
-    if (article.published) throw new Error('Already published')
-
-    const user = await ctx.db.get(userId)
-    if (!user) throw new Error('User not found')
-    assertAuthorCanReceiveTips(user)
-
-    // Validate article has required content before publishing
-    assertPublishableArticleTitle(article.title)
-    if (!article.content) {
-      throw new ConvexError('Cannot publish: content is required')
-    }
-    // Published in its reading form, as write.publish stores it.
-    const content = publishableReadingContent(
-      article.content,
-      article.coverImage
-    )
-
-    assertArticleListingReady({
-      title: article.title,
-      excerpt: article.excerpt,
-      authorUsername: article.authorUsername,
-    })
-
-    const anchor = await publishContentAnchor({ ...article, content })
-    const now = Date.now()
-
-    let slug = article.slug
-    if (isPlaceholderArticleSlug(article.slug)) {
-      const newSlug = await generateUniqueArticleSlugForAuthor(ctx, {
-        title: article.title,
-        authorId: userId,
-        excludeArticleId: args.id,
-      })
-      if (newSlug !== article.slug) {
-        slug = newSlug
-      }
-    }
-
-    // Schedule an upload only when this deployment stores articles
-    // permanently, and none is already pending or completed.
-    const shouldUpload =
-      permanentStorageEnabled() &&
-      (!article.arweaveStatus || article.arweaveStatus === 'failed')
-
-    await ctx.db.patch(args.id, {
-      ...articleProfileCopies(
-        article.authorUsername,
-        article.authorName,
-        article.authorAvatar
-      ),
-      published: true,
-      publishedAt: now,
-      content,
-      readTime: estimateArticleReadingMinutes(content),
-      searchContent: buildSearchContent(article.title, article.excerpt, {
-        tags: article.tags,
-        content,
-      }),
-      ...(slug !== article.slug ? { slug } : {}),
-      ...(shouldUpload ? { arweaveStatus: 'pending' } : {}),
-      contentHash: anchor.contentHash,
-      contentVersion: anchor.contentVersion,
-      contentHashSchema: ARTICLE_SCHEMA,
-      updatedAt: now,
-    })
-    await syncDeskRow(ctx, args.id)
-
-    const publishedRow = await ctx.db.get(args.id)
-    if (publishedRow) {
-      await replaceTagLinksForArticle(ctx, publishedRow)
-      await syncReadingRoomArticle(ctx, publishedRow._id, publishedRow)
-    }
-    await scheduleShareReconcile(ctx, args.id)
-
-    if (shouldUpload) {
-      // Schedule Arweave upload (runs in background)
-      await ctx.scheduler.runAfter(0, internal.arweave.uploadArticleToArweave, {
-        articleId: args.id,
-      })
-    }
-
-    // Update user's article count
-    await ctx.db.patch(userId, {
-      articleCount: (user.articleCount || 0) + 1,
-      updatedAt: now,
-    })
-
-    return {
-      id: args.id,
-      slug,
-      contentHash: anchor.contentHash,
-      contentVersion: anchor.contentVersion,
-    }
-  },
-})
 // Delete an unpublished draft; published articles remain in Quilltip.
 export const deleteArticle = mutation({
   args: {

@@ -184,11 +184,6 @@ const rewrites = [
       }),
   },
   {
-    label: 'articles.publishArticle',
-    save: ({ writer }: Fixture, id: Id<'articles'>, extra = {}) =>
-      writer.mutation(api.articles.publishArticle, { id, ...extra }),
-  },
-  {
     label: 'write.publish',
     save: ({ writer }: Fixture, id: Id<'articles'>, extra = {}) =>
       writer.mutation(api.write.publish, {

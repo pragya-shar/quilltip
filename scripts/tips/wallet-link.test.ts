@@ -503,22 +503,19 @@ describe('addresses linked before proof was required', () => {
     expect(profile?.stellarAddress).toBeNull()
   })
 
-  it('cannot publish a new article until verified', async () => {
+  it('cannot create a published article until verified', async () => {
     const { t, writer } = await legacy()
-    const draft = await t.run(({ db }) =>
-      db.insert('articles', {
-        slug: 'draft',
-        title: 'Draft',
-        content: { type: 'doc', content: [] },
-        published: false,
-        authorId: writer,
-        authorUsername: 'legacy',
-        createdAt: T0,
-        updatedAt: T0,
-      })
-    )
     await expect(
-      as(t, writer).mutation(api.articles.publishArticle, { id: draft })
+      as(t, writer).mutation(api.articles.createArticle, {
+        title: 'Draft',
+        content: {
+          type: 'doc',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'Words.' }] },
+          ],
+        },
+        published: true,
+      })
     ).rejects.toThrow('Verify your receiving wallet before publishing')
   })
 

@@ -14,7 +14,7 @@ Actors:
 
 ## 5.1 Article registration (enables tips)
 
-1. **C:** The author publishes. **X** `articles.publishArticle` stores the article and computes `content_hash` from `canonicalArticleBytes` ([section 1.4](01-architecture.md#canonical-article-bytes)).
+1. **C:** The author publishes. **X** `write.publish` stores the article and computes `content_hash` from `canonicalArticleBytes` ([section 1.4](01-architecture.md#canonical-article-bytes)).
    - If Arweave upload is enabled, the upload body is the same bytes.
    - **X** stores `arweave_id` once the upload completes.
 2. **C:** After publish, the editor shows "Enable tips" when the article has no registration. **C** calls **X** `chainArticles.prepareRegistration(articleId)`. It computes `article_ref` from the Convex article ID and `article_id` from the author's linked address and `article_ref` ([section 1.4](01-architecture.md#14-identifiers)), stores `article_id` as `chainArticles.articleKey`, returns `{article_ref, article_id, content_hash, arweave_id, splits, contractId, clientRef}` and creates a `chainSubmissions` row (`kind: register`, status `PREPARED`). If the linked address changes before registration succeeds, prepare computes a new `article_id` for the new address.

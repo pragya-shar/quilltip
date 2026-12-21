@@ -1014,35 +1014,11 @@ describe('what a publish stores', () => {
     )
   })
 
-  test('the earlier publish paths refuse a loss too, and store the reading form', async () => {
+  test('articles.createArticle, published, refuses a loss too, and stores the reading form', async () => {
     const w = await setup()
-    // articles.publishArticle
-    const lossy = await w.writer.mutation(api.write.saveDraft, {
-      title: 'The Ferry Timetable',
-      content: crafted,
-    })
-    await w.t.run((ctx) =>
-      ctx.db.patch(lossy.id, { excerpt: 'A morning crossing.' })
-    )
-    await expect(
-      w.writer.mutation(api.articles.publishArticle, { id: lossy.id })
-    ).rejects.toThrow(/readers would not see/)
-    expect((await row(w, lossy.id))!.published).toBe(false)
     const reading = sanitizeReadingDoc(normalised as never, {
       storageOrigin: null,
     })
-    const legacy = await w.writer.mutation(api.write.saveDraft, {
-      title: 'The Ferry Again',
-      content: normalised,
-    })
-    await w.t.run((ctx) =>
-      ctx.db.patch(legacy.id, { excerpt: 'A morning crossing.' })
-    )
-    await w.writer.mutation(api.articles.publishArticle, { id: legacy.id })
-    const viaPublish = (await row(w, legacy.id))!
-    expect(viaPublish.published).toBe(true)
-    expect(viaPublish.content).toEqual(reading)
-    // articles.createArticle, published
     await expect(
       w.writer.mutation(api.articles.createArticle, {
         title: 'The Ferry Once More',
@@ -1254,19 +1230,6 @@ describe('what a publish stores', () => {
       })
       expect(pictures((await row(w, d.id))!.content)).toBe(1)
       expect(JSON.stringify((await row(w, d.id))!.content)).toContain(source)
-      // articles.publishArticle
-      const legacy = await w.writer.mutation(api.write.saveDraft, {
-        title: 'The Ferry Again',
-        content,
-      })
-      await w.t.run((ctx) =>
-        ctx.db.patch(legacy.id, { excerpt: 'A morning crossing.' })
-      )
-      await w.writer.mutation(api.articles.publishArticle, { id: legacy.id })
-      expect(pictures((await row(w, legacy.id))!.content)).toBe(1)
-      expect(JSON.stringify((await row(w, legacy.id))!.content)).toContain(
-        source
-      )
       // articles.createArticle, published
       const created = await w.writer.mutation(api.articles.createArticle, {
         title: 'The Ferry Once More',
@@ -1413,12 +1376,6 @@ describe('what a publish stores', () => {
         )
       ).toBe('image-host')
       expect((await row(w, d.id))!.published).toBe(false)
-      await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
-      await expect(
-        w.writer.mutation(api.articles.publishArticle, { id: d.id })
-      ).rejects.toThrow(
-        /An image from another-deployment\.convex\.cloud cannot be used/
-      )
       await expect(
         w.writer.mutation(api.articles.createArticle, {
           title: 'Another Ferry',
@@ -2097,9 +2054,12 @@ describe('a publish loses nothing a reader would see', () => {
       code: 'document-not-readable',
       part: 'a part readers cannot show',
     })
-    await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
     await expect(
-      w.writer.mutation(api.articles.publishArticle, { id: d.id })
+      w.writer.mutation(api.articles.createArticle, {
+        title: 'Morning crossing',
+        content: withNode({ type: 'constructor' }),
+        published: true,
+      })
     ).rejects.toThrow(
       'Cannot publish: readers would not see a part readers cannot show. Remove it, then publish. Nothing was published.'
     )
@@ -2136,7 +2096,7 @@ describe('a publish loses nothing a reader would see', () => {
     expect(list.attrs).toBeUndefined()
   })
 
-  test('what the reader would change refuses with its own sentence, also through publishArticle; a refused picture keeps its own refusal', async () => {
+  test('what the reader would change refuses with its own sentence, also through createArticle; a refused picture keeps its own refusal', async () => {
     vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
     const w = await setup()
     const caption = withNode({
@@ -2160,9 +2120,12 @@ describe('a publish loses nothing a reader would see', () => {
       problem:
         'A caption is longer than 500 characters. Shorten it, then publish.',
     })
-    await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
     await expect(
-      w.writer.mutation(api.articles.publishArticle, { id: d.id })
+      w.writer.mutation(api.articles.createArticle, {
+        title: 'Morning crossing',
+        content: caption,
+        published: true,
+      })
     ).rejects.toThrow(
       'Cannot publish: A caption is longer than 500 characters. Shorten it, then publish. Nothing was published.'
     )
@@ -2263,11 +2226,12 @@ describe('a publish loses nothing a reader would see', () => {
       code: 'document-not-readable',
       part: 'a table',
     })
-    await w.t.run((ctx) =>
-      ctx.db.patch(d.id, { excerpt: 'A morning crossing.' })
-    )
     await expect(
-      w.writer.mutation(api.articles.publishArticle, { id: d.id })
+      w.writer.mutation(api.articles.createArticle, {
+        title: 'Morning crossing',
+        content: lossy,
+        published: true,
+      })
     ).rejects.toThrow(
       'Cannot publish: readers would not see a table. Remove it, then publish. Nothing was published.'
     )

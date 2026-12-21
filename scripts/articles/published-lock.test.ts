@@ -5,6 +5,7 @@ import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import { PUBLISHED_ARTICLE_LOCKED_MESSAGE } from '../../lib/articles/publishedLock'
+import { publishDraft } from './publishDraft'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -152,7 +153,7 @@ test('a save that arrives after publishing is rejected and keeps the slug', asyn
       stellarAddressVerifiedNetwork: 'Test SDF Network ; September 2015',
     })
   )
-  await author.mutation(api.articles.publishArticle, { id: ids.article })
+  await publishDraft(author, ids.article)
   const published = await t.run((ctx) => ctx.db.get(ids.article))
   expect(published?.published).toBe(true)
 
@@ -170,9 +171,9 @@ test('a save that arrives after publishing is rejected and keeps the slug', asyn
       title: 'A late title',
     })
   )
-  await expect(
-    author.mutation(api.articles.publishArticle, { id: ids.article })
-  ).rejects.toThrow('Already published')
+  await expect(publishDraft(author, ids.article)).rejects.toMatchObject({
+    data: { code: 'already-published' },
+  })
 
   const after = await t.run((ctx) => ctx.db.get(ids.article))
   expect(after).toMatchObject({
@@ -195,7 +196,7 @@ test('a locked article keeps its tag links and reading-room entry', async () => 
       stellarAddressVerifiedNetwork: 'Test SDF Network ; September 2015',
     })
   )
-  await author.mutation(api.articles.publishArticle, { id: ids.article })
+  await publishDraft(author, ids.article)
   const snapshot = () =>
     t.run(async (ctx) => ({
       links: await ctx.db.query('articleTagLinks').collect(),
