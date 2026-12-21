@@ -47,6 +47,8 @@ export type TxDeps = {
   sleep?: (ms: number) => Promise<void>
   /** Called as each step starts, for progress copy. */
   onStep?: (step: TxStep) => void
+  /** A refusal here stops the assembled call before the wallet is asked. */
+  beforeSign?: (simulationLedger: number) => Promise<void>
   /**
    * Awaited after signing and before anything is sent, with the envelope's
    * hash. A throw stops the call here: nothing leaves.
@@ -111,6 +113,7 @@ export async function sendContractCall(
   const sleep = deps.sleep ?? defaultSleep
 
   let prepared: Transaction
+  let simulationLedger: number
   deps.onStep?.('simulating')
   try {
     const tx = await buildCall(deps.server, call)
@@ -127,6 +130,7 @@ export async function sendContractCall(
       }
     }
     prepared = rpc.assembleTransaction(tx, simulation).build()
+    simulationLedger = simulation.latestLedger
   } catch (error) {
     const detail = message(error)
     return {
@@ -136,6 +140,7 @@ export async function sendContractCall(
     }
   }
 
+  if (deps.beforeSign) await deps.beforeSign(simulationLedger)
   let signedXdr: string
   deps.onStep?.('signing')
   try {
