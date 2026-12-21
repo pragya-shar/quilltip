@@ -304,6 +304,35 @@ test('AnalyticsConsent does not render prompt or measure vitals on a private rou
   expect(sent).toEqual([])
 })
 
+test('first load on /contact and /contact#volunteer shows no prompt and sends nothing, enabled or disabled', async () => {
+  for (const enabled of ['true', 'false'] as const) {
+    for (const url of ['/contact', '/contact#volunteer'] as const) {
+      sent.length = 0
+      reporterLoads.length = 0
+      reporterMounts.mockClear()
+      window.localStorage.clear()
+      currentPathname = '/contact'
+      window.history.replaceState(null, '', url)
+      vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', enabled)
+      vi.resetModules()
+      const { AnalyticsConsent } =
+        await import('../../components/analytics/AnalyticsConsent')
+      const { track } = await import('../../lib/analytics/track')
+      const el = document.createElement('div')
+      document.body.append(el)
+      const localRoot = createRoot(el)
+      await act(async () => localRoot.render(createElement(AnalyticsConsent)))
+      await settle()
+      expect(el.textContent, `${enabled} ${url}`).toBe('')
+      expect(reporterMounts).not.toHaveBeenCalled()
+      track('$pageview')
+      expect(sent).toEqual([])
+      await act(async () => localRoot.unmount())
+      el.remove()
+    }
+  }
+})
+
 test('SPA navigation to /contact hides the prompt, unmounts vitals, and sends nothing', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.resetModules()
