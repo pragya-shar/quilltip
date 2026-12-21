@@ -11,7 +11,11 @@ import type { Transaction, xdr } from '@stellar/stellar-sdk'
 
 import { codeKey, instanceKey, roleKeys } from './chain'
 import { Refusal } from './errors'
-import type { Expectation, StepName } from './expect'
+import {
+  withMinter,
+  type UpgradeExpectation as Expectation,
+  type StepName,
+} from './expect'
 
 export const ATTESTER = 'attester'
 export const UPGRADER = 'upgrader'
@@ -50,7 +54,10 @@ export function accessOf(
     case 'extend':
       return { reads: [newCode], writes: [] }
     case 'extend-role':
-      return { reads: [roleKeys.has(id, expect.minter, ATTESTER)], writes: [] }
+      return {
+        reads: [roleKeys.has(id, withMinter(expect).minter, ATTESTER)],
+        writes: [],
+      }
     case 'upgrade':
       return upgradeTo(expect.newWasmSha256)
     case 'rollback-code':
@@ -68,7 +75,7 @@ export function accessOf(
         ],
         // The one holder comes or goes: each of these changes.
         writes: [
-          roleKeys.has(id, expect.minter, ATTESTER),
+          roleKeys.has(id, withMinter(expect).minter, ATTESTER),
           roleKeys.count(id, ATTESTER),
           roleKeys.member(id, ATTESTER),
           roleKeys.existing(id),

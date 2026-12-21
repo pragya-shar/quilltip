@@ -30,7 +30,9 @@ const MAX_REQUESTS = 30
 
 export const USAGE = `Usage: bun scripts/contracts/upgrade-v2-testnet.ts --expect <file> [options]
 
-  --expect <file>     JSON file with the expected values
+  --expect <file>     JSON with expected values (v1 or v2 with mode "code-only")
+                      v2 requires paused=true and only upload, extend, upgrade
+                      and rollback-code fees. Omit minter, minterFunding and otherKeys.
   --wasm <file>       The new contract Wasm
   --step <name>       Dry run of one step: ${STEPS.join(', ')}
   --quiet <file>      JSON quiet statement to check with a dry run

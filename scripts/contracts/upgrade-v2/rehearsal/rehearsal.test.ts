@@ -673,7 +673,7 @@ describe('a contract whose role entries are archived', () => {
     expect(found.steps.revoke).toMatchObject({ state: 'refused' })
     const back = await runStep(options(t, 'rollback-code', realDeps))
     expect(back.status).toBe('planned')
-    record({ twoAttesters: found.steps.revoke.why, rollback: back.status })
+    record({ twoAttesters: found.steps.revoke?.why, rollback: back.status })
 
     await sendOk(nftAs(id, admin).revoke_role({ ...other, caller }))
     await newRun(t)

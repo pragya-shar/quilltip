@@ -24,7 +24,11 @@ import {
 } from './chain'
 import { ATTESTER, PAUSER, UPGRADER } from './envelope'
 import { Refusal } from './errors'
-import type { Expectation, StepName } from './expect'
+import {
+  withMinter,
+  type UpgradeExpectation as Expectation,
+  type StepName,
+} from './expect'
 
 /** Code and role entries are extended to this many ledgers: 120 days. */
 export const EXTEND_TO = 2_073_600
@@ -57,7 +61,6 @@ export type Step = {
   quiet: boolean
   /** False for an operation that simulation does not cover. */
   soroban: boolean
-  fee: (expect: Expectation) => string
   state: (c: StepContext) => Promise<'done' | 'due'>
   plan: (c: StepContext) => Planned
   /** A step of the way back: what it says when there is nothing to undo. */
@@ -92,7 +95,7 @@ export const isPaused = (instance: ContractInstance): unknown =>
 /** Names of the stored values that are not the expected ones. */
 export function stateDifferences(
   instance: ContractInstance,
-  { state, admin, coreContractId }: Expectation
+  { state, admin, coreContractId, version }: Expectation
 ): string[] {
   const stored = instance.named
   const metadata = stored.get('Metadata') as
@@ -109,7 +112,10 @@ export function stateDifferences(
     ['schema version', stored.get('SchemaVersion') === state.schemaVersion],
     [
       'token count',
-      instance.tokens !== null && instance.tokens >= state.tokenCount,
+      instance.tokens !== null &&
+        (version === 2
+          ? instance.tokens === state.tokenCount
+          : instance.tokens >= state.tokenCount),
     ],
     ['pause flag', isPaused(instance) === state.paused],
   ]
@@ -198,8 +204,39 @@ export async function roleHolders(
 /** The role names the upgrader, and its list of holders says the same. */
 export async function requireUpgrader(c: StepContext) {
   const held = await roleHolders(c, UPGRADER, c.expect.upgrader)
-  if (held.index === null || held.member !== c.expect.upgrader)
+  if (
+    held.index === null ||
+    held.member !== c.expect.upgrader ||
+    (c.expect.version === 2 && held.count !== 1)
+  )
     throw new Refusal('STATE_DIFFERS', 'not as expected: upgrader')
+}
+
+async function requireRollbackCode(c: StepContext) {
+  const code = await c.chain.code(c.expect.oldWasmSha256)
+  if (!code || code.remaining < ROLLBACK_MIN)
+    throw new Refusal(
+      'CODE_SHORT',
+      `the old code entry has under ${ROLLBACK_MIN} ledgers left`
+    )
+}
+
+/** A code-only run starts after the pause and ends before resuming.
+ * Keep the way back available throughout, without looking up a minter. */
+export async function requireCodeWindow(c: StepContext) {
+  const instance = await requireKnownCode(c)
+  const wrong = stateDifferences(instance, c.expect)
+  if (wrong.length > 0)
+    throw new Refusal('STATE_DIFFERS', `not as expected: ${wrong.join(', ')}`)
+  await requireRollbackCode(c)
+  await requireUpgrader(c)
+  await requireNoRoleAdmin(c)
+  if (
+    (await view(c, 'get_role_member_count', isCount, args.symbol(ATTESTER))) !==
+    0
+  )
+    throw new Refusal('OTHER_ATTESTER', 'an account holds attester')
+  return { hash: instance.wasmHash, storage: instance.storage }
 }
 
 /** Who a collectible belongs to, and both directions of its article. */
@@ -268,6 +305,7 @@ async function proveCode(
     const grew =
       before.tokens !== null && (instance.tokens ?? -1) > before.tokens
     if (
+      c.expect.version === 2 ||
       given.sent ||
       !grew ||
       !same(rest(instance.storage), rest(before.storage))
@@ -459,8 +497,9 @@ export function checkInterface(wasm: Uint8Array): void {
 }
 
 async function attesterState(c: StepContext): Promise<RoleHolders> {
-  const held = await roleHolders(c, ATTESTER, c.expect.minter)
-  if (held.count > 1 || (held.count === 1 && held.member !== c.expect.minter))
+  const { minter } = withMinter(c.expect)
+  const held = await roleHolders(c, ATTESTER, minter)
+  if (held.count > 1 || (held.count === 1 && held.member !== minter))
     throw new Refusal('OTHER_ATTESTER', 'another account holds attester')
   return held
 }
@@ -475,7 +514,7 @@ async function requireNoRoleAdmin(c: StepContext): Promise<void> {
 }
 
 const hasAttester = (c: StepContext) =>
-  roleKeys.has(c.expect.nftContractId, c.expect.minter, ATTESTER)
+  roleKeys.has(c.expect.nftContractId, withMinter(c.expect).minter, ATTESTER)
 
 /**
  * Whether the minter account is there. One that is there must be as planned:
@@ -483,15 +522,16 @@ const hasAttester = (c: StepContext) =>
  * the stroop, which the network must let it hold.
  */
 export async function minterExists(c: StepContext): Promise<boolean> {
+  const { minter, minterFunding } = withMinter(c.expect)
   const conflict = (what: string) => new Refusal('MINTER_CONFLICT', what)
   for (const role of [PAUSER, UPGRADER])
-    if ((await roleHolders(c, role, c.expect.minter)).index !== null)
+    if ((await roleHolders(c, role, minter)).index !== null)
       throw conflict(`the minter already holds ${role}`)
-  const account = await c.chain.account(c.expect.minter)
+  const account = await c.chain.account(minter)
   if (!account) return false
   if (!account.onlyMasterSigns)
     throw conflict('other keys can sign for the minter')
-  if (account.balance !== BigInt(c.expect.minterFunding))
+  if (account.balance !== BigInt(minterFunding))
     throw conflict('the minter account has not its planned balance')
   if (account.balance < BigInt(2) * (await c.chain.baseReserve()))
     throw conflict('the minter account is below the least balance')
@@ -512,7 +552,6 @@ const upload: Step = {
   name: 'upload',
   quiet: false,
   soroban: true,
-  fee: (e) => e.fees.steps.upload,
   // An archived entry is due too: the same upload restores it.
   state: async (c) => {
     const code = await c.chain.code(c.expect.newWasmSha256)
@@ -541,7 +580,6 @@ const extend: Step = {
   name: 'extend',
   quiet: false,
   soroban: true,
-  fee: (e) => e.fees.steps.extend,
   state: async (c) => {
     const code = await c.chain.code(c.expect.newWasmSha256)
     if (!code) throw new Refusal('CODE_MISSING', 'run the upload step first')
@@ -566,7 +604,6 @@ const upgrade: Step = {
   name: 'upgrade',
   quiet: true,
   soroban: true,
-  fee: (e) => e.fees.steps.upgrade,
   state: async (c) => {
     const { oldWasmSha256, newWasmSha256 } = c.expect
     const instance = await requireInstance(c)
@@ -587,26 +624,28 @@ const account: Step = {
   name: 'account',
   quiet: false,
   soroban: false,
-  fee: (e) => e.fees.steps.account,
   state: async (c) => {
     await requireExpected(c, c.expect.newWasmSha256)
     return (await minterExists(c)) ? 'done' : 'due'
   },
   plan: (c) => {
-    const units = c.expect.minterFunding.padStart(8, '0')
+    const { minter, minterFunding } = withMinter(c.expect)
+    const units = minterFunding.padStart(8, '0')
     return {
       operation: Operation.createAccount({
-        destination: c.expect.minter,
+        destination: minter,
         startingBalance: `${units.slice(0, -7)}.${units.slice(-7)}`,
       }),
-      call: ['create account', c.expect.minter, c.expect.minterFunding],
+      call: ['create account', minter, minterFunding],
     }
   },
   prove: async (c) => {
     if (!(await minterExists(c)))
       throw new Refusal('PROOF', 'the minter account does not exist')
     return {
-      lines: [`the minter account holds ${c.expect.minterFunding} stroops`],
+      lines: [
+        `the minter account holds ${withMinter(c.expect).minterFunding} stroops`,
+      ],
     }
   },
 }
@@ -615,7 +654,6 @@ const grant: Step = {
   name: 'grant',
   quiet: true,
   soroban: true,
-  fee: (e) => e.fees.steps.grant,
   state: async (c) => {
     await requireReadyForRole(c)
     if ((await attesterState(c)).index !== null) return 'done'
@@ -623,12 +661,19 @@ const grant: Step = {
     return 'due'
   },
   plan: (c) =>
-    invokePlan(c, 'grant_role', c.expect.minter, ATTESTER, c.expect.admin),
+    invokePlan(
+      c,
+      'grant_role',
+      withMinter(c.expect).minter,
+      ATTESTER,
+      c.expect.admin
+    ),
   prove: async (c) => {
-    const held = await roleHolders(c, ATTESTER, c.expect.minter)
+    const { minter } = withMinter(c.expect)
+    const held = await roleHolders(c, ATTESTER, minter)
     if (held.index !== 0) throw differs('has_role(minter, attester)')
     if (held.count !== 1) throw differs('the number of attesters')
-    if (held.member !== c.expect.minter) throw differs('the attester')
+    if (held.member !== minter) throw differs('the attester')
     return { lines: ['the minter is the one attester'] }
   },
 }
@@ -637,7 +682,6 @@ const extendRole: Step = {
   name: 'extend-role',
   quiet: false,
   soroban: true,
-  fee: (e) => e.fees.steps['extend-role'],
   state: async (c) => {
     await requireReadyForRole(c)
     const entry = await c.chain.entry(hasAttester(c))
@@ -650,7 +694,10 @@ const extendRole: Step = {
     return entry.remaining > EXTENDED ? 'done' : 'due'
   },
   plan: (c) =>
-    extendPlan(hasAttester(c), `HasRole ${c.expect.minter} ${ATTESTER}`),
+    extendPlan(
+      hasAttester(c),
+      `HasRole ${withMinter(c.expect).minter} ${ATTESTER}`
+    ),
   prove: async (c, given) =>
     proveExtended(
       await c.chain.entry(hasAttester(c)),
@@ -668,17 +715,11 @@ const rollbackCode: Step = {
   nothing: 'nothing to roll back',
   quiet: true,
   soroban: true,
-  fee: (e) => e.fees.steps['rollback-code'],
   state: async (c) => {
     const { oldWasmSha256 } = c.expect
     const instance = await requireKnownCode(c)
     if (instance.wasmHash === oldWasmSha256) return 'done'
-    const code = await c.chain.code(oldWasmSha256)
-    if (!code || code.remaining < ROLLBACK_MIN)
-      throw new Refusal(
-        'CODE_SHORT',
-        `the old code entry has under ${ROLLBACK_MIN} ledgers left`
-      )
+    await requireRollbackCode(c)
     return 'due'
   },
   plan: (c) => upgradePlan(c, c.expect.oldWasmSha256),
@@ -707,11 +748,14 @@ const revoke: Step = {
   nothing: 'nothing to revoke',
   quiet: true,
   soroban: true,
-  fee: (e) => e.fees.steps.revoke,
   // Its one call is for the state that `grant` leaves: one holder, the minter.
   state: async (c) => {
     const { wasmHash } = await requireKnownCode(c)
-    const { index, count } = await roleHolders(c, ATTESTER, c.expect.minter)
+    const { index, count } = await roleHolders(
+      c,
+      ATTESTER,
+      withMinter(c.expect).minter
+    )
     if (index === null && count === 0) return 'done'
     if (index !== 0 || count !== 1)
       throw new Refusal(
@@ -722,9 +766,15 @@ const revoke: Step = {
     return 'due'
   },
   plan: (c) =>
-    invokePlan(c, 'revoke_role', c.expect.minter, ATTESTER, c.expect.admin),
+    invokePlan(
+      c,
+      'revoke_role',
+      withMinter(c.expect).minter,
+      ATTESTER,
+      c.expect.admin
+    ),
   prove: async (c) => {
-    const held = await roleHolders(c, ATTESTER, c.expect.minter)
+    const held = await roleHolders(c, ATTESTER, withMinter(c.expect).minter)
     if (held.index !== null) throw differs('has_role(minter, attester)')
     if (held.count !== 0) throw differs('the number of attesters')
     return { lines: ['nobody holds attester'] }

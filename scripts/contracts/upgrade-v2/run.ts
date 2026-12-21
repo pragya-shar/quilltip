@@ -41,7 +41,9 @@ import {
   parseExpectation,
   wayOf,
   type CodePins,
-  type Expectation,
+  stepCeiling,
+  stepsFor,
+  type UpgradeExpectation as Expectation,
   type SignerRole,
   type StepName,
 } from './expect'
@@ -49,6 +51,7 @@ import { StepLog } from './log'
 import {
   STEP,
   checkInterface,
+  requireCodeWindow,
   type Given,
   type Planned,
   type Step,
@@ -255,7 +258,7 @@ export function checkFee(
   step: StepName,
   bid: bigint
 ): void {
-  const ceiling = expect.fees.steps[step]
+  const ceiling = stepCeiling(expect, step)
   if (bid > BigInt(ceiling))
     throw new Refusal(
       'CEILING',
@@ -370,11 +373,14 @@ export function deployerNeeds(
 ): bigint {
   const left = log.left('forward')
   const fees = left > BigInt(0) ? left : BigInt(0)
-  return minterIsThere ? fees : fees + BigInt(expect.minterFunding)
+  return expect.version === 2 || minterIsThere
+    ? fees
+    : fees + BigInt(expect.minterFunding)
 }
 
 /** Refuses a funding that the network does not let an account hold. */
 export function checkFunding(expect: Expectation, reserve: bigint): void {
+  if (expect.version === 2) return
   const least = reserve * BigInt(2)
   if (BigInt(expect.minterFunding) < least)
     throw new Refusal(
@@ -385,10 +391,10 @@ export function checkFunding(expect: Expectation, reserve: bigint): void {
 
 /** The ceilings of the steps with which this account undoes the others. */
 export const keptForWayBack = (expect: Expectation, role: SignerRole) =>
-  WAY_BACK.filter((step) => expect[SIGNER[step]] === expect[role]).reduce(
-    (sum, step) => sum + BigInt(expect.fees.steps[step]),
-    BigInt(0)
-  )
+  WAY_BACK.filter(
+    (step) =>
+      stepsFor(expect).includes(step) && expect[SIGNER[step]] === expect[role]
+  ).reduce((sum, step) => sum + BigInt(stepCeiling(expect, step)), BigInt(0))
 
 /**
  * Refuses a step forward that its signer cannot pay for. What the signer needs
@@ -450,6 +456,7 @@ export type Ready = Built & {
   planned: Planned
   bid: bigint
   source: string
+  codeWindow?: Awaited<ReturnType<typeof requireCodeWindow>>
 }
 
 /**
@@ -467,6 +474,8 @@ export async function gate(
   const { expect, chain } = opened
   checkSequences(sequences)
   checkProven(log, step.name)
+  const codeWindow =
+    expect.version === 2 ? await requireCodeWindow(c) : undefined
   if ((await step.state(c)) === 'done') return 'done'
 
   const role = SIGNER[step.name]
@@ -490,7 +499,7 @@ export async function gate(
   checkFee(expect, log, step.name, bid)
   if (wayOf(step.name) === 'forward')
     checkFunds(expect, log, step.name, account, bid, await chain.baseReserve())
-  return { ...built, planned, bid, source }
+  return { ...built, planned, bid, source, codeWindow }
 }
 
 /**
@@ -559,9 +568,10 @@ async function signed(tx: Transaction, signer: StepSigner): Promise<string> {
 
 export async function runStep(options: RunOptions): Promise<RunResult> {
   const { submit = false, deps = realDeps } = options
-  const step = STEP[options.step]
   const opened = open({ ...options, deps })
   const { net, expect, chain, wasm } = opened
+  const ceiling = stepCeiling(expect, options.step)
+  const step = STEP[options.step]
   const log = new StepLog(expect, deps.now)
   try {
     if (submit) log.lock()
@@ -619,7 +629,6 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
         : undefined
     const { tx, maxTime, restores, planned, source } = ready
     const bid = String(ready.bid)
-    const ceiling = expect.fees.steps[name]
     const notes = (await step.notes?.(c)) ?? []
     const before = submit ? await step.before?.(c) : undefined
     const latest = await chain.closeTime()
@@ -636,6 +645,7 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       // next transaction of the signer.
       confirm: digest([
         digest(expect),
+        ...(ready.codeWindow ? [ready.codeWindow] : []),
         quiet && [
           quiet.nftContractId,
           quiet.coreContractId,
@@ -660,10 +670,26 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
         `this call has the confirmation value ${plan.confirm}; compare it with the dry run`
       )
 
+    // A human may wait at either signer prompt. A different running hash,
+    // storage, role, pause or sequence invalidates this simulation.
+    const recheck = async () => {
+      if (!ready.codeWindow) return
+      checkSequences(await readSequences(opened, log))
+      const current = await requireCodeWindow(c)
+      if (
+        digest(current) !== digest(ready.codeWindow) ||
+        (await step.state(c)) !== 'due'
+      )
+        throw new Refusal(
+          'STATE_DIFFERS',
+          'the contract changed after simulation'
+        )
+    }
     const signer = await options.signers?.(SIGNER[name], source)
     if (!signer) throw new Refusal('SIGNER', 'no signer is given')
     if (signer.address !== source)
       throw new Refusal('SIGNER', `the signer is not ${source}`)
+    await recheck()
     // The last thing before the signature: getting the signer can take long.
     if (maxTime - (await chain.closeTime()) < SIGN_SECONDS)
       throw new Refusal(
@@ -675,6 +701,7 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
     // Signing can wait for a person: what may have changed is read again.
     let closedAt: number
     try {
+      await recheck()
       if (step.quiet) await quietNow()
       await confirmNetwork(net, deps.fetcher)
       closedAt = await chain.closeTime()

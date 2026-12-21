@@ -32,7 +32,8 @@ import {
   STEPS,
   isTime,
   wayOf,
-  type Expectation,
+  stepsFor,
+  type UpgradeExpectation as Expectation,
   type StepName,
   type Way,
 } from './expect'
@@ -186,6 +187,8 @@ function contradiction(
   let open: Sending | undefined
   let ledger = 0
   for (const [index, line] of lines.entries()) {
+    if ('step' in line && !stepsFor(expect).includes(line.step))
+      return 'a step is outside the expectation file'
     if ((line.event === 'open') !== (index === 0))
       return 'its one header is not its first line'
     // One that was not sent can be built again, the same to the byte.

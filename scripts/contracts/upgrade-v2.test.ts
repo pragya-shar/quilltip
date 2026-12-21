@@ -44,6 +44,8 @@ import { accessOf, checkEnvelope } from './upgrade-v2/envelope'
 import { ReadFailed } from './upgrade-v2/errors'
 import {
   CODE_PINS,
+  CODE_STEPS,
+  type CodeOnlyExpectation,
   STEPS,
   checkQuiet,
   parseExpectation,
@@ -1030,7 +1032,7 @@ describe('what a step needs before it', () => {
       expect(ledger.requests.slice(asked)).not.toContain('getTransaction')
       const found = await report(options('revoke'))
       expect(found.ok).toBe(false)
-      expect(found.steps.revoke.why).toContain('OTHER_ATTESTER')
+      expect(found.steps.revoke?.why).toContain('OTHER_ATTESTER')
       expect((await dry('rollback-code')).status).toBe('planned')
       ledger.set(roleKeys.count(NFT, 'attester'), args.u32(1), 100)
       ledger.set(minterRole, args.u32(1), 100)
@@ -3036,7 +3038,7 @@ describe('the report', () => {
       ...change,
     })
   const states = (found: Awaited<ReturnType<typeof get>>) =>
-    Object.fromEntries(STEPS.map((step) => [step, found.steps[step].state]))
+    Object.fromEntries(STEPS.map((step) => [step, found.steps[step]?.state]))
   const call = (found: Awaited<ReturnType<typeof get>>, step: StepName) =>
     found.simulated.find((line) => line.step === step)!
 
@@ -3469,7 +3471,7 @@ describe('the report', () => {
     const funding = BigInt(EXPECT.minterFunding)
     ledger.setAccount(EXPECT.minter, funding - BigInt(1))
     const found = await blocks('the minter account: MINTER_CONFLICT')
-    expect(found.steps.account.state).toBe('waits')
+    expect(found.steps.account?.state).toBe('waits')
     ledger.setAccount(EXPECT.minter, funding, BigInt(1), [EXPECT.admin])
     await blocks('other keys can sign')
     ledger.setAccount(EXPECT.minter, BigInt(9_999_999))
@@ -3751,4 +3753,248 @@ describe('the command line', () => {
       }
     }
   )
+})
+
+describe('paused code-only upgrade', () => {
+  const pause = (hash = EXPECT.oldWasmSha256) =>
+    ledger.setInstance(hash, { Paused: xdr.ScVal.scvBool(true) })
+  beforeEach(() => pause())
+  function file(): CodeOnlyExpectation {
+    const {
+      minter: _m,
+      minterFunding: _funding,
+      otherKeys: _keys,
+      ...base
+    } = fileOf()
+    const { upload, extend, upgrade, 'rollback-code': back } = base.fees.steps
+    return {
+      ...base,
+      version: 2,
+      mode: 'code-only',
+      state: { ...base.state, paused: true },
+      fees: {
+        ...base.fees,
+        steps: { upload, extend, upgrade, 'rollback-code': back },
+      },
+    }
+  }
+  it('reports, simulates, signs, proves and rolls back without any minter read', async () => {
+    const entries = vi.spyOn(Chain.prototype, 'entries')
+    const signer = vi.fn(signers!)
+    const value = file()
+    const forbidden = vi.fn(() => {
+      throw new Error('unexpected minter lookup')
+    })
+    // Fail even on a property read that never makes an RPC request.
+    for (const name of ['minter', 'minterFunding', 'otherKeys'])
+      Object.defineProperty(value, name, { get: forbidden, enumerable: false })
+    const change = { expect: value, signers: signer }
+    const get = () => report(options('upload', change))
+    const first = await get()
+    expect(first.blockers).toEqual([])
+    expect(first.next).toBe('upload')
+    expect(Object.keys(first.steps)).toEqual(CODE_STEPS)
+    expect(first.simulated.map((row) => row.step)).toEqual(CODE_STEPS)
+    expect(first.balances.find((row) => row.role === 'admin')?.needed).toBe('0')
+    expect(signer).not.toHaveBeenCalled()
+    await sendAll(['upload', 'extend', 'upgrade'], change)
+    expect(await get()).toMatchObject({
+      ok: true,
+      code: 'new',
+      next: null,
+      paused: true,
+    })
+    expect((await send('rollback-code', change)).status).toBe('sent')
+    expect(await get()).toMatchObject({ ok: true, code: 'old', paused: true })
+    expect(sending().map((line) => line.step)).toEqual(CODE_STEPS)
+    expect(signer.mock.calls.map(([role]) => role)).toEqual([
+      'deployer',
+      'deployer',
+      'upgrader',
+      'upgrader',
+    ])
+    expect(forbidden).not.toHaveBeenCalled()
+    const reads = entries.mock.calls.flatMap(([keys]) => keys)
+    expect(reads).not.toContain(accountKey(EXPECT.minter))
+    expect(reads).not.toContain(minterRole)
+  })
+  it.each(['account', 'grant', 'extend-role', 'revoke'] as const)(
+    'excludes %s before any request or signature',
+    async (step) => {
+      const signer = vi.fn(signers!)
+      for (const submit of [false, true])
+        await expect(
+          dry(step, { expect: file(), signers: signer, submit })
+        ).rejects.toMatchObject(refuses('BAD_FILE'))
+      expect(ledger.requests).toEqual([])
+      expect(signer).not.toHaveBeenCalled()
+    }
+  )
+  it('rejects mixed formats, a missing budget, and any opt-out of the pause', () => {
+    const f = file()
+    for (const wrong of [
+      { ...f, mode: 'full' },
+      { ...f, version: 1 },
+      { ...f, minter: EXPECT.minter },
+      { ...f, minterFunding: '1' },
+      { ...f, otherKeys: [] },
+      { ...f, state: EXPECT.state },
+      { ...f, fees: EXPECT.fees },
+      {
+        ...f,
+        fees: { ...f.fees, steps: { ...f.fees.steps, upgrade: undefined } },
+      },
+    ])
+      expect(() => parseExpectation(wrong)).toThrow('BAD_FILE')
+  })
+  it.each(CODE_STEPS)('requires the actual pause even for %s', async (step) => {
+    ledger.setInstance(
+      step === 'rollback-code' ? EXPECT.newWasmSha256 : EXPECT.oldWasmSha256
+    )
+    await expect(dry(step, { expect: file() })).rejects.toMatchObject(
+      refuses('STATE_DIFFERS')
+    )
+  })
+  it('keeps the network, code pins, uploaded bytes and instance bindings', async () => {
+    const f = file()
+    for (const name of ['newWasmSha256', 'oldWasmSha256'] as const)
+      await expect(
+        dry('upload', { expect: { ...f, [name]: '0'.repeat(64) } })
+      ).rejects.toMatchObject(refuses('WRONG_WASM'))
+    await expect(
+      dry('upload', { expect: f, wasm: new Uint8Array(NEW_WASM.length) })
+    ).rejects.toMatchObject(refuses('WRONG_WASM'))
+    await expect(
+      dry('upload', { expect: { ...f, network: 'LOCAL' } })
+    ).rejects.toMatchObject(refuses('NETWORK_MISMATCH'))
+    expect(ledger.requests).toEqual([])
+    await expect(
+      dry('upload', { expect: { ...f, nftContractId: f.coreContractId } })
+    ).rejects.toMatchObject(refuses('CONTRACT_MISSING'))
+    await expect(
+      dry('upload', { expect: { ...f, coreContractId: f.nftContractId } })
+    ).rejects.toMatchObject(refuses('STATE_DIFFERS'))
+    pause('0'.repeat(64))
+    await expect(dry('upload', { expect: f })).rejects.toMatchObject(
+      refuses('UNKNOWN_CODE')
+    )
+    ledger.passphrase = 'another'
+    await expect(dry('upload', { expect: f })).rejects.toBeInstanceOf(
+      NetworkGuardError
+    )
+  })
+  it('requires rollback lifetime, a stable count, and no active attester', async () => {
+    ledger.setRemaining(oldCode, ROLLBACK_MIN - 1)
+    await expect(dry('upload', { expect: file() })).rejects.toMatchObject(
+      refuses('CODE_SHORT')
+    )
+    ledger.setRemaining(oldCode, ROLLBACK_MIN + 100)
+    const f = file()
+    await expect(
+      dry('upload', { expect: { ...f, state: { ...f.state, tokenCount: 0 } } })
+    ).rejects.toMatchObject(refuses('STATE_DIFFERS'))
+    ledger.setRole('attester', EXPECT.minter, 1000)
+    await expect(dry('upload', { expect: f })).rejects.toMatchObject(
+      refuses('OTHER_ATTESTER')
+    )
+  })
+  it.each(CODE_STEPS)(
+    'simulates %s before signing and enforces its own ceiling',
+    async (step) => {
+      const f = file()
+      f.fees.steps[step] = '1'
+      await sendAll(CODE_STEPS.slice(0, CODE_STEPS.indexOf(step)), {
+        expect: f,
+      })
+      const signer = vi.fn(signers!)
+      ledger.failing = step === 'rollback-code' ? 'upgrade' : step
+      await expect(
+        dry(step, { expect: f, submit: true, signers: signer })
+      ).rejects.toMatchObject(refuses('SIMULATION'))
+      ledger.failing = undefined
+      await expect(
+        dry(step, { expect: f, submit: true, signers: signer })
+      ).rejects.toMatchObject(refuses('CEILING'))
+      expect(signer).not.toHaveBeenCalled()
+      expect(ledger.sent).toHaveLength(CODE_STEPS.indexOf(step))
+    }
+  )
+  it('binds even extra instance storage to the dry run', async () => {
+    const f = file()
+    const { plan } = await dry('upload', { expect: f })
+    ledger.setInstance(f.oldWasmSha256, {
+      Paused: xdr.ScVal.scvBool(true),
+      Extra: args.u32(1),
+    })
+    const signer = vi.fn(signers!)
+    await expect(
+      dry('upload', {
+        expect: f,
+        submit: true,
+        confirm: plan!.confirm,
+        signers: signer,
+      })
+    ).rejects.toMatchObject(refuses('CONFIRM'))
+    expect(signer).not.toHaveBeenCalled()
+    expect(ledger.sent).toHaveLength(0)
+  })
+  it('reads the code-only file through the dry-run CLI and excludes account setup', async () => {
+    const path = join(dir, 'code-only.json')
+    const wasm = join(dir, 'new.wasm')
+    writeFileSync(path, JSON.stringify(file()))
+    writeFileSync(wasm, NEW_WASM)
+    const printed: string[] = []
+    const cli = (...args: string[]) =>
+      main(
+        ['--expect', path, '--wasm', wasm, ...args],
+        ENV,
+        ledger.deps,
+        (line) => printed.push(line)
+      )
+    expect(await cli()).toBe(0)
+    expect(Object.keys(JSON.parse(printed[0]!).steps)).toEqual(CODE_STEPS)
+    expect(await cli('--step', 'upload')).toBe(0)
+    expect(await cli('--step', 'grant')).toBe(1)
+    expect(printed.join(' ')).toContain('outside the expectation file')
+    expect(ledger.sent).toHaveLength(0)
+  })
+  it('requires a confirmed simulation, quiet backend and unchanged state through signing', async () => {
+    const change = { expect: file() }
+    await sendAll(['upload', 'extend'], change)
+    await expect(
+      dry('upgrade', { ...change, submit: true, signers })
+    ).rejects.toMatchObject(refuses('CONFIRM'))
+    await expect(
+      send('upgrade', {
+        ...change,
+        quiet: () => ({ ...quietAt(ledger.now), openEnvelopes: 1 }),
+      })
+    ).rejects.toMatchObject(refuses('QUIET'))
+    const sign = vi.fn(async (hash: Buffer) => KEYS.upgrader.sign(hash))
+    await expect(
+      send('upgrade', {
+        ...change,
+        signers: async () => {
+          ledger.setInstance(EXPECT.oldWasmSha256)
+          return { ...signerFor(KEYS.upgrader), sign }
+        },
+      })
+    ).rejects.toMatchObject(refuses('STATE_DIFFERS'))
+    expect(sign).not.toHaveBeenCalled()
+    pause()
+    await expect(
+      send('upgrade', {
+        ...change,
+        signers: async () => ({
+          ...signerFor(KEYS.upgrader),
+          sign: async (hash) => {
+            pause(EXPECT.newWasmSha256)
+            return KEYS.upgrader.sign(hash)
+          },
+        }),
+      })
+    ).rejects.toMatchObject(refuses('STATE_DIFFERS'))
+    expect(events().at(-1)).toBe('unsent')
+    expect(ledger.sent).toHaveLength(2)
+  })
 })

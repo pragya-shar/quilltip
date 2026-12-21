@@ -19,6 +19,13 @@ export const STEPS = [
   'revoke',
 ] as const
 export type StepName = (typeof STEPS)[number]
+export const CODE_STEPS = [
+  'upload',
+  'extend',
+  'upgrade',
+  'rollback-code',
+] as const
+export type CodeStep = (typeof CODE_STEPS)[number]
 export const WAY_BACK: StepName[] = ['rollback-code', 'revoke']
 export const FORWARD = STEPS.filter((step) => !WAY_BACK.includes(step))
 export type Way = 'forward' | 'back'
@@ -186,8 +193,35 @@ export type Expectation = {
   }
 }
 
-const EXPECTATION: Fields = {
-  version: oneOf(1),
+// A different file format binds the reduced authority into both the
+// confirmation and the log. It has no identity or budget for a minter.
+export type CodeOnlyExpectation = Omit<
+  Expectation,
+  'version' | 'minter' | 'minterFunding' | 'otherKeys' | 'fees' | 'state'
+> & {
+  version: 2
+  mode: 'code-only'
+  state: Expectation['state'] & { paused: true }
+  fees: Omit<Expectation['fees'], 'steps'> & { steps: Record<CodeStep, string> }
+}
+export type UpgradeExpectation = Expectation | CodeOnlyExpectation
+
+export const stepsFor = (e: UpgradeExpectation): readonly StepName[] =>
+  e.version === 2 ? CODE_STEPS : STEPS
+
+export function stepCeiling(e: UpgradeExpectation, step: StepName): string {
+  if (!stepsFor(e).includes(step))
+    throw new Refusal('BAD_FILE', 'this step is outside the expectation file')
+  return e.version === 1 ? e.fees.steps[step] : e.fees.steps[step as CodeStep]
+}
+
+export function withMinter(e: UpgradeExpectation): Expectation {
+  if (e.version !== 1)
+    throw new Refusal('BAD_FILE', 'this step requires a minter')
+  return e
+}
+
+const COMMON = {
   network: oneOf('TESTNET', 'LOCAL'),
   nftContractId: contract,
   coreContractId: contract,
@@ -199,12 +233,9 @@ const EXPECTATION: Fields = {
   deployer: account,
   admin: account,
   upgrader: account,
-  minter: account,
   startSequences: { deployer: int64, admin: int64, upgrader: int64 },
   stepLog: fullPath,
   chargedBefore: { forward: int64, back: int64 },
-  otherKeys: (value) => Array.isArray(value) && value.every(account),
-  minterFunding: stroops,
   state: {
     thresholdToken: contract,
     threshold: stroops,
@@ -219,18 +250,48 @@ const EXPECTATION: Fields = {
     inclusion: stroopsTo(BigInt(UINT32_MAX)),
     forward: stroops,
     back: stroops,
+  },
+}
+const EXPECTATION: Fields = {
+  ...COMMON,
+  version: oneOf(1),
+  minter: account,
+  otherKeys: (value) => Array.isArray(value) && value.every(account),
+  minterFunding: stroops,
+  fees: {
+    ...COMMON.fees,
     steps: Object.fromEntries(STEPS.map((step) => [step, stroops])),
   },
 }
+const CODE_EXPECTATION: Fields = {
+  ...COMMON,
+  version: oneOf(2),
+  mode: oneOf('code-only'),
+  state: { ...COMMON.state, paused: oneOf(true) },
+  fees: {
+    ...COMMON.fees,
+    steps: Object.fromEntries(CODE_STEPS.map((step) => [step, stroops])),
+  },
+}
 
-export function parseExpectation(value: unknown): Expectation {
-  checkFields('expectation file', value, EXPECTATION)
-  const expect = value as Expectation
+export function parseExpectation(value: unknown): UpgradeExpectation {
+  const codeOnly =
+    value &&
+    typeof value === 'object' &&
+    'version' in value &&
+    value.version === 2
+  checkFields(
+    'expectation file',
+    value,
+    codeOnly ? CODE_EXPECTATION : EXPECTATION
+  )
+  const expect = value as UpgradeExpectation
   if (expect.oldWasmSha256 === expect.newWasmSha256)
     throw new Refusal(
       'BAD_FILE',
       'expectation file: the two codes are the same'
     )
+  if (expect.version === 2) return expect
   const others = [
     expect.deployer,
     expect.admin,
@@ -284,7 +345,7 @@ const CLOCK_SKEW_MS = 30_000
 /** The statement, when it is for this set, fresh, and says quiet. */
 export function checkQuiet(
   value: unknown,
-  expect: Expectation,
+  expect: UpgradeExpectation,
   now: number
 ): QuietStatement {
   checkFields('quiet statement', value, QUIET)

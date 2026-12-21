@@ -20,7 +20,9 @@ import { Refusal, type RefusalCode } from './errors'
 import {
   FORWARD,
   SIGNER,
-  STEPS,
+  stepCeiling,
+  stepsFor,
+  type CodeStep,
   type SignerRole,
   type StepName,
   type Way,
@@ -49,6 +51,7 @@ import {
   STEP,
   isPaused,
   minterExists,
+  requireCodeWindow,
   requireUpgrader,
   stateDifferences,
   type StepContext,
@@ -99,7 +102,7 @@ export type Report = {
   paused: boolean
   /** The role that administers the attester role, in words; null for none. */
   attesterAdmin: string | null
-  steps: Record<StepName, Row>
+  steps: Rows
   simulated: SimulatedStep[]
   /** Steps that landed without a proof. Their own rerun comes first. */
   unproven: StepName[]
@@ -165,10 +168,12 @@ async function refusalOr<T>(read: () => Promise<T>): Promise<T | Refusal> {
   }
 }
 
-async function readSteps(c: StepContext): Promise<Record<StepName, Row>> {
-  const rows = {} as Record<StepName, Row>
-  const notYet = (step: StepName) => ['due', 'waits'].includes(rows[step].state)
-  for (const name of STEPS) {
+type Rows = Record<CodeStep, Row> & Partial<Record<StepName, Row>>
+async function readSteps(c: StepContext): Promise<Rows> {
+  const rows = {} as Rows
+  const notYet = (step: StepName) =>
+    ['due', 'waits'].includes(rows[step]!.state)
+  for (const name of stepsFor(c.expect)) {
     const state = await refusalOr(() => STEP[name].state(c))
     if (!(state instanceof Refusal)) {
       rows[name] = { state }
@@ -199,7 +204,9 @@ export async function report(options: {
   const blockers: string[] = []
 
   // Every entry whose lifetime is shown, with the steps that restore it.
-  const roleChange: StepName[] = ['grant', 'revoke']
+  const allowed = stepsFor(expect)
+  const forward = FORWARD.filter((name) => allowed.includes(name))
+  const roleChange: StepName[] = expect.version === 1 ? ['grant', 'revoke'] : []
   const restoredBy = new Map<string, StepName[]>([
     [instanceKey(id), []],
     [codeKey(oldWasmSha256), []],
@@ -208,7 +215,6 @@ export async function report(options: {
     [roleKeys.has(id, expect.upgrader, UPGRADER), ['upgrade', 'rollback-code']],
     [roleKeys.member(id, UPGRADER), []],
     [roleKeys.count(id, UPGRADER), []],
-    [roleKeys.has(id, expect.minter, ATTESTER), roleChange],
     [roleKeys.member(id, ATTESTER), roleChange],
     [roleKeys.count(id, ATTESTER), roleChange],
     [roleKeys.admin(id, ATTESTER), []],
@@ -220,10 +226,11 @@ export async function report(options: {
   ])
   // One request for them and the accounts: one ledger, and few requests.
   const accounts = [expect.deployer, expect.admin, expect.upgrader]
-  await chain.entries([
-    ...restoredBy.keys(),
-    ...[...accounts, expect.minter].map(accountKey),
-  ])
+  if (expect.version === 1) {
+    restoredBy.set(roleKeys.has(id, expect.minter, ATTESTER), roleChange)
+    accounts.push(expect.minter)
+  }
+  await chain.entries([...restoredBy.keys(), ...accounts.map(accountKey)])
 
   const sequences = await readSequences(opened, log)
   for (const { role, expected, chain: now } of sequences)
@@ -272,7 +279,8 @@ export async function report(options: {
     if (result instanceof Refusal) blockers.push(`${what}: ${result.message}`)
   }
   // In every phase: the way back needs the upgrader as much as the upgrade.
-  await check('the upgrader', () => requireUpgrader(c))
+  if (expect.version === 2) await check('code-only', () => requireCodeWindow(c))
+  else await check('the upgrader', () => requireUpgrader(c))
   // And under the old code it needs the admin alone to hand out the role.
   const above = (await chain.entry(roleKeys.admin(id, ATTESTER)))?.data
   const attesterAdmin =
@@ -284,20 +292,21 @@ export async function report(options: {
       `ROLE_ADMIN_SET: the role ${attesterAdmin} administers attester`
     )
   // `grant` runs the same check, which an earlier step can keep out of sight.
-  const minterIsThere = (await chain.account(expect.minter)) !== undefined
+  const minterIsThere =
+    expect.version === 1 && (await chain.account(expect.minter)) !== undefined
   if (minterIsThere && !log.provenSince('extend-role', 'revoke'))
     await check('the minter account', () => minterExists(c))
 
   const steps = await readSteps(c)
-  for (const name of STEPS)
-    if (steps[name].state === 'refused')
-      blockers.push(`${name}: ${steps[name].why}`)
-  if (code === 'old' && steps.revoke.state === 'due')
+  for (const name of allowed)
+    if (steps[name]!.state === 'refused')
+      blockers.push(`${name}: ${steps[name]!.why}`)
+  if (code === 'old' && steps.revoke?.state === 'due')
     blockers.push('the minter holds the role while the old code runs')
 
   // ---- the next step forward, as its own dry run sees it
 
-  const next = FORWARD.find((name) => steps[name].state !== 'done') ?? null
+  const next = forward.find((name) => steps[name]!.state !== 'done') ?? null
   if (next)
     await check(`the next step is ${next}`, () =>
       gate(opened, log, STEP[next], sequences, c)
@@ -310,9 +319,9 @@ export async function report(options: {
   const newCodeLive = await live(codeKey(newWasmSha256))
   // Until the new code is there, its two calls are shown with the old one.
   const early = { ...expect, newWasmSha256: oldWasmSha256 }
-  for (const step of STEPS) {
+  for (const step of allowed) {
     const { soroban } = STEP[step]
-    const { state } = steps[step]
+    const { state } = steps[step]!
     const skipped =
       step === 'upload' && !wasm
         ? 'no Wasm file is given'
@@ -410,19 +419,21 @@ export async function report(options: {
   // ---- what each account can pay
 
   const reserve = await chain.baseReserve()
-  if (!minterIsThere)
+  if (expect.version === 1 && !minterIsThere)
     await check('the minter account', () => checkFunding(expect, reserve))
   const balances = sequences.map(({ role, account }) => {
     const wayBack = keptForWayBack(expect, role)
     const needed =
       role === 'deployer'
         ? deployerNeeds(expect, log, minterIsThere)
-        : FORWARD.filter(
-            (name) => SIGNER[name] === role && steps[name].state !== 'done'
-          ).reduce(
-            (sum, name) => sum + BigInt(expect.fees.steps[name]),
-            wayBack
-          )
+        : forward
+            .filter(
+              (name) => SIGNER[name] === role && steps[name]!.state !== 'done'
+            )
+            .reduce(
+              (sum, name) => sum + BigInt(stepCeiling(expect, name)),
+              wayBack
+            )
     const left = account ? spendable(account, reserve) : null
     if (left !== null && left < needed)
       blockers.push(`FUNDS: the ${role} can spend ${left} stroops of ${needed}`)
@@ -441,7 +452,7 @@ export async function report(options: {
     left: String(log.left(way)),
   })
   const closeTime = await chain.closeTime()
-  const quiet = STEPS.filter((name) => STEP[name].quiet)
+  const quiet = allowed.filter((name) => STEP[name].quiet)
 
   return {
     network: net.network,
