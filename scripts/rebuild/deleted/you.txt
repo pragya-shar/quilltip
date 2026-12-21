@@ -15,3 +15,4 @@ components/dashboard/DashboardFeedbackContent.tsx
 components/beta/FeedbackForm.tsx
 e2e/profile-avatar-focus.spec.ts
 e2e/fixtures/avatar
+components/profile/ProfileAvatarEditor.tsx
