@@ -1760,7 +1760,9 @@ export function TipBar({
                 >
                   {(earlier > 0 && live?.earlier?.(earlier)) || 'In Balance'}
                 </button>
-              ) : showsMoney ? (
+              ) : showsMoney && !(notTippable && !walletTip) ? (
+                // "Ready to tip" only where a tip is offered: the line
+                // keeps its room, as the testnet line does below.
                 <BalanceCaption available={available} />
               ) : null}
             </div>
