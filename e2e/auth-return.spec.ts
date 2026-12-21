@@ -406,9 +406,7 @@ test('a wrong password shows the error on the form', async ({ page }) => {
   await page.goto('/dashboard/stats')
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
   await signIn(page, `${account.password}x`)
-  await expect(
-    page.getByText('That email and password do not match.')
-  ).toBeVisible()
+  await expect(page.getByText(AUTH_MESSAGES.wrongPassword)).toBeVisible()
   await expect(page.getByLabel('Password', { exact: true })).toBeFocused()
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
 })
@@ -476,9 +474,7 @@ test('a wrong password while the browser says it is offline: the server answered
     )
     .toBe(true)
   expect(await page.evaluate(() => navigator.onLine)).toBe(false)
-  await expect(
-    page.getByText('That email and password do not match.')
-  ).toBeVisible()
+  await expect(page.getByText(AUTH_MESSAGES.wrongPassword)).toBeVisible()
   await expect(page.getByLabel('Password', { exact: true })).toBeFocused()
   await expect(page.getByText(AUTH_MESSAGES.network)).toHaveCount(0)
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
@@ -1533,4 +1529,70 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
     expect(count('write:publish')).toBe(0)
     await expect(sheet.getByText('Published', { exact: true })).toHaveCount(0)
   })
+})
+
+// Compare the exact server log lines forwarded to the browser's logger.
+// Keep the contents out of test reports even on a mismatch. The runner has
+// no mail credentials, so also accept the shared unavailable-mail response.
+test('reset requests and refused codes give both readers the same browser logs', async ({
+  page,
+}) => {
+  const consoleLines: string[] = []
+  page.on('console', (m) => {
+    if (m.text().includes('[CONVEX A(auth:signIn)]'))
+      consoleLines.push(
+        m.text().replace(/Request ID: [a-z0-9-]+/gi, 'Request ID: omitted')
+      )
+  })
+  const received: string[][] = []
+  page.on('websocket', (socket) => {
+    const ids = new Set<number>()
+    socket.on('framesent', ({ payload }) => {
+      if (typeof payload !== 'string' || !payload.includes('auth:signIn'))
+        return
+      const msg = JSON.parse(payload)
+      if (msg.type === 'Action' && msg.udfPath === 'auth:signIn')
+        ids.add(msg.requestId)
+    })
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string' || !payload.includes('ActionResponse'))
+        return
+      const msg = JSON.parse(payload)
+      if (msg.type === 'ActionResponse' && ids.delete(msg.requestId))
+        received.push(msg.logLines)
+    })
+  })
+  const unknown = 'absent-' + crypto.randomUUID() + '@example.test'
+  for (const verify of [true, false]) {
+    received.length = 0
+    const captures: string[][] = []
+    for (const email of [account.email, unknown]) {
+      consoleLines.length = 0
+      await page.goto(verify ? '/signin/reset#code=00000000' : '/signin/reset')
+      await page.getByLabel('Email', { exact: true }).fill(email)
+      if (verify) {
+        await page.getByLabel('New password').fill('Synthetic test password')
+        await page.getByRole('button', { name: 'Change password' }).click()
+        await expect(page.getByText(/That code didn’t work/)).toBeVisible()
+      } else {
+        await page.getByRole('button', { name: 'Send a code' }).click()
+        await expect(
+          page
+            .getByText('Check your email')
+            .or(page.getByText(/no code was sent/))
+        ).toBeVisible()
+      }
+      captures.push([...consoleLines])
+    }
+    // Errors include a different request ID on each invocation. Compare
+    // without printing the console or the action's arguments on failure.
+    expect(JSON.stringify(captures[0]) === JSON.stringify(captures[1])).toBe(
+      true
+    )
+    expect(received.length).toBe(2)
+    expect(received.every(Array.isArray)).toBe(true)
+    expect(JSON.stringify(received[0]) === JSON.stringify(received[1])).toBe(
+      true
+    )
+  }
 })
