@@ -37,5 +37,5 @@ export const contactNotes = [
   TESTNET_PRACTICE_NOTE,
   MAINNET_COMING_NOTE,
   'Quilltip does not process real-money payments today. Billing, refund, or chargeback requests do not apply to testnet practice funds.',
-  'We aim to respond to general inquiries within a few business days. Security reports receive acknowledgment within 48 hours per our security policy.',
+  'We aim to respond to general inquiries within a few business days, and to acknowledge security reports within 5 business days.',
 ]
