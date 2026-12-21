@@ -24,10 +24,11 @@
  * 1/10,000 of a cent; the screens floor them to whole cents.
  */
 import type { Doc, Id } from './_generated/dataModel'
-import { query, type QueryCtx } from './_generated/server'
+import { internalQuery, query, type QueryCtx } from './_generated/server'
 import type { TokenNetwork } from '../lib/tokens/registry'
 import { roundCents } from './lib/authorEarnings'
 import { collectedCentsOf } from './lib/chain/balanceFigures'
+import { readChainEnv } from './lib/chain/env'
 import {
   primaryToken,
   tokenCodeOf,
@@ -228,6 +229,91 @@ export const mine = query({
       },
       settlement: settlementExpectation(),
       ...(byToken ? { byToken } : {}),
+    }
+  },
+})
+
+/** Registered articles `registrationRequestsCount` reads, plus one to tell
+ * a capped count. */
+export const PROOF_ROW_LIMIT = 50
+/**
+ * The most documents one `registrationRequestsCount` read touches: the rows
+ * read, for each its latest request and its article, and each owner's
+ * requests up to the walk's cap plus one. Below a function's document-read
+ * limit (16,384).
+ */
+export const PROOF_MAX_READS =
+  PROOF_ROW_LIMIT + 1 + PROOF_ROW_LIMIT * (2 + WALLET_WALK_CAP + 1)
+
+/**
+ * For an operator, once after a deploy (internal, no argument, numbers
+ * only): `npx convex run earnings:registrationRequestsCount '{}'`. Counts
+ * registered articles in the current chain epoch whose owner has no
+ * 'register' request naming them, the requests `walletsOf` finds articles
+ * through. `missing` above zero means the earlier-wallet answer can leave
+ * an article out. `unchecked` counts articles whose owner has more requests
+ * than the walk reads (that walk already answers "not complete"),
+ * `ownerless` those whose article is gone, and `capped` says more rows
+ * exist than were read.
+ */
+export const registrationRequestsCount = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const { chainEpoch } = readChainEnv()
+    const rows = await ctx.db.query('chainArticles').take(PROOF_ROW_LIMIT + 1)
+    const requested = new Map<Id<'users'>, Set<Id<'chainArticles'>> | null>()
+    let registered = 0
+    let missing = 0
+    let unchecked = 0
+    let ownerless = 0
+    for (const row of rows.slice(0, PROOF_ROW_LIMIT)) {
+      if (row.chainEpoch !== chainEpoch || row.status !== 'REGISTERED') continue
+      registered++
+      // The owner, from the row's latest request when it has one (a small
+      // document, written only by the article's owner), else the article.
+      const last = row.lastSubmissionId
+        ? await ctx.db.get(row.lastSubmissionId)
+        : null
+      const owner =
+        last?.userId ?? (await ctx.db.get(row.articleId))?.authorId ?? null
+      if (!owner) {
+        ownerless++
+        continue
+      }
+      if (!requested.has(owner)) {
+        const requests = await ctx.db
+          .query('chainSubmissions')
+          .withIndex('by_user_kind_epoch', (q) =>
+            q
+              .eq('userId', owner)
+              .eq('kind', 'register')
+              .eq('chainEpoch', chainEpoch)
+          )
+          .take(WALLET_WALK_CAP + 1)
+        requested.set(
+          owner,
+          requests.length > WALLET_WALK_CAP
+            ? null
+            : new Set(
+                requests.flatMap((r) =>
+                  r.related.flatMap((x) =>
+                    x.table === 'chainArticles' ? [x.id] : []
+                  )
+                )
+              )
+        )
+      }
+      const ids = requested.get(owner)
+      if (ids === null) unchecked++
+      else if (!ids?.has(row._id)) missing++
+    }
+    return {
+      read: Math.min(rows.length, PROOF_ROW_LIMIT),
+      registered,
+      missing,
+      unchecked,
+      ownerless,
+      capped: rows.length > PROOF_ROW_LIMIT,
     }
   },
 })
