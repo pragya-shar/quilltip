@@ -1,9 +1,9 @@
 /// <reference types="vite/client" />
 /**
- * Four mutations that take an article id answer a caller who does not own
- * the article the same way as a caller who names an article that does not
- * exist: the same error class, the same text and the same data, and no
- * table changes. The owner's call works as before.
+ * Four mutations that take an article id, and `uploads.deleteFile`, answer a
+ * caller who does not own the article or file the same way as a caller who
+ * names one that does not exist: the same error class, the same text and the
+ * same data, and no table changes. The owner's call works as before.
  */
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -278,5 +278,80 @@ describe('the owner', () => {
         createdAt: NOW + 5,
       },
     ])
+  })
+})
+
+describe('uploads.deleteFile', () => {
+  async function withFiles() {
+    const w = await setup()
+    const files = await w.t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(
+        new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' })
+      )
+      await ctx.db.insert('uploadOwners', {
+        storageId,
+        userId: w.ids.author,
+        fileType: 'image/jpeg',
+        referencesTracked: true,
+      })
+      const row = {
+        storageId,
+        fileName: 'picture.jpg',
+        fileType: 'image/jpeg',
+        fileSize: 3,
+        uploadType: 'article_image' as const,
+        uploadedBy: w.ids.author,
+        createdAt: 1,
+      }
+      const file = await ctx.db.insert('fileUploads', row)
+      const gone = await ctx.db.insert('fileUploads', row)
+      await ctx.db.delete(gone)
+      return { storageId, file, gone }
+    })
+    return { ...w, files }
+  }
+
+  test('another person and a missing id get the same answer, and nothing is written', async () => {
+    const { t, other, files } = await withFiles()
+    const before = await everything(t)
+    const notMine = await answerOf(
+      other.mutation(api.uploads.deleteFile, { fileId: files.file })
+    )
+    const missing = await answerOf(
+      other.mutation(api.uploads.deleteFile, { fileId: files.gone })
+    )
+    expect(notMine).toEqual(missing)
+    expect(notMine).toEqual({
+      class: 'Error',
+      message: 'File not found',
+      data: null,
+    })
+    expect(await everything(t)).toEqual(before)
+  })
+
+  test("the owner's own missing id gets the same answer too", async () => {
+    const { t, author, files } = await withFiles()
+    const before = await everything(t)
+    expect(
+      await answerOf(
+        author.mutation(api.uploads.deleteFile, { fileId: files.gone })
+      )
+    ).toEqual({ class: 'Error', message: 'File not found', data: null })
+    expect(await everything(t)).toEqual(before)
+  })
+
+  test('the owner deletes the file, its stored bytes and its owner row', async () => {
+    const { t, author, files } = await withFiles()
+    const before = await everything(t)
+    expect(
+      await author.mutation(api.uploads.deleteFile, { fileId: files.file })
+    ).toEqual({ success: true })
+    const after = await everything(t)
+    const changed = Object.keys(after).filter(
+      (table) => JSON.stringify(after[table]) !== JSON.stringify(before[table])
+    )
+    expect(changed.sort()).toEqual(['_storage', 'fileUploads', 'uploadOwners'])
+    expect(await t.run((ctx) => ctx.db.get(files.file))).toBeNull()
+    expect(await t.run((ctx) => ctx.storage.getUrl(files.storageId))).toBeNull()
   })
 })

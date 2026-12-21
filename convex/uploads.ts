@@ -156,8 +156,10 @@ export const deleteFile = mutation({
     if (!userId) throw new Error('Not authenticated')
 
     const file = await ctx.db.get(args.fileId)
-    if (!file) throw new Error('File not found')
-    if (file.uploadedBy !== userId) throw new Error('Not authorized')
+    // A missing file and another person's file get the same answer.
+    if (!file || file.uploadedBy !== userId) {
+      throw new Error('File not found')
+    }
 
     const image = await requireOwnedImage(ctx, file.storageId, userId)
     // Existing ownership rows predate complete saved-reference tracking.
