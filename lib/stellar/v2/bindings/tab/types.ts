@@ -124,7 +124,11 @@ export const TabError = {
   /**
    * `set_grant_limits` with a limit that is not positive.
    */
-  57 : { message: "InvalidGrantLimits" }
+  57 : { message: "InvalidGrantLimits" },
+  58 : { message: "WithdrawalChanged" },
+  59 : { message: "InvalidFundingDeadline" },
+  60 : { message: "InvalidFundingReference" },
+  61 : { message: "FundingAlreadyApplied" }
 }
 
 /**
@@ -263,6 +267,20 @@ export interface KeyRegisteredEvent {
 }
 
 /**
+ * Companion to Deposited. Only Deposited credits the balance.
+ */
+export interface FundingAppliedEvent {
+  name: "FundingApplied";
+  data: {
+    reader: string;
+    reference: Uint8Array;
+    amount?: bigint;
+    expected_unlock?: number;
+    last_valid?: number;
+  };
+}
+
+/**
  * `grant_gift` raised the cap of a reader's granted key by the gift
  * (`spend_limit` is the new cap). The key still spends gift only.
  */
@@ -340,6 +358,21 @@ export interface WithdrawCancelledEvent {
   data: {
     reader: string;
     balance?: bigint;
+  };
+}
+
+/**
+ * Event: SessionFundingApplied
+ */
+export interface SessionFundingAppliedEvent {
+  name: "SessionFundingApplied";
+  data: {
+    reader: string;
+    reference: Uint8Array;
+    amount?: bigint;
+    expected_unlock?: number;
+    last_valid?: number;
+    key_id?: number;
   };
 }
 
@@ -575,5 +608,5 @@ export const PausableError = {
    */
   1001 : { message: "ExpectedPause" }
 }
-    export type ContractEvent = ClaimedEvent | MigratedEvent | DepositedEvent | LimitsSetEvent | WithdrawnEvent | KeyRevokedEvent | TabSettledEvent | AcceptorSetEvent | GiftGrantedEvent | TreasurySetEvent | KeyRegisteredEvent | GrantKeyRaisedEvent | GrantLimitsSetEvent | SessionGrantedEvent | VoucherSkippedEvent | WithdrawStartedEvent | WithdrawCancelledEvent | RoleGrantedEvent | RoleRevokedEvent | RoleAdminChangedEvent | AdminTransferCompletedEvent | AdminTransferInitiatedEvent | PausedEvent | UnpausedEvent;
+    export type ContractEvent = ClaimedEvent | MigratedEvent | DepositedEvent | LimitsSetEvent | WithdrawnEvent | KeyRevokedEvent | TabSettledEvent | AcceptorSetEvent | GiftGrantedEvent | TreasurySetEvent | KeyRegisteredEvent | FundingAppliedEvent | GrantKeyRaisedEvent | GrantLimitsSetEvent | SessionGrantedEvent | VoucherSkippedEvent | WithdrawStartedEvent | WithdrawCancelledEvent | SessionFundingAppliedEvent | RoleGrantedEvent | RoleRevokedEvent | RoleAdminChangedEvent | AdminTransferCompletedEvent | AdminTransferInitiatedEvent | PausedEvent | UnpausedEvent;
     
