@@ -384,38 +384,81 @@ test.describe('from a tip, the sheet finishes once, on this request alone', () =
     await expect(page.getByText(/Quick tips are on/)).toHaveCount(0)
   })
 
-  test('at phone size, a tap within a second of the sheet closing by itself does not press Tip', async ({
+  /**
+   * A first deposit from a tip, until the sheet closes by itself, with the
+   * page's clock standing still. The close is timed in the page, by the
+   * page's clock, as the sheet is marked closing: a slow test run sees the
+   * sheet gone later than that, and cannot move it. Returns a function that
+   * takes the page to so many ms after the close.
+   */
+  const closedByItself = async (page: Page) => {
+    await page.clock.install()
+    await open(page, 'balance=0&connected')
+    await steer(page, 'withhold')
+    await addWithQuickTips(page)
+    await expect.poll(async () => (await log(page)).sent.length).toBe(1)
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5_000)
+    await expect(page.getByRole('dialog')).toHaveCount(1)
+    await page.evaluate(() => {
+      const closing = document.querySelector('dialog[open]')!
+      new MutationObserver((_, observer) => {
+        if (!closing.hasAttribute('data-closing')) return
+        observer.disconnect()
+        document.body.dataset.closedAt = String(performance.now())
+      }).observe(closing, { attributes: true })
+      window.__chain.release()
+    })
+    const sinceClose = () =>
+      page.evaluate(() => {
+        const at = document.body.dataset.closedAt
+        return at === undefined ? null : performance.now() - Number(at)
+      })
+    await expect
+      .poll(async () => {
+        const since = await sinceClose()
+        if (since === null) await page.clock.runFor(50)
+        return since
+      })
+      .not.toBeNull()
+    return async (ms: number) => {
+      await page.clock.runFor(ms - (await sinceClose())!)
+      expect(await sinceClose()).toBe(ms)
+    }
+  }
+
+  test('at phone size, a tap inside a second of the sheet closing by itself does not press Tip, and one after it tips once', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 })
-    await open(page, 'balance=0&connected')
-    await addWithQuickTips(page)
-    await expect(page.getByRole('dialog')).toHaveCount(0)
-    // Past the usual hold after a close, inside the one for a close by itself.
-    await page.waitForTimeout(550)
-    if (hasTouch()) await tipButton(page).tap()
-    else await tipButton(page).click()
-    expect((await log(page)).tips).toBe(0)
-    // Later, a press tips.
-    await page.waitForTimeout(700)
-    await press(tipButton(page))
+    const afterClose = await closedByItself(page)
+    const tap = () =>
+      hasTouch() ? tipButton(page).tap() : tipButton(page).click()
+    // Past the usual hold after a close, inside the one for a close by
+    // itself; then its last millisecond.
+    for (const ms of [450, 999]) {
+      await afterClose(ms)
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      await tap()
+      expect((await log(page)).tips, `a tap ${ms} ms after`).toBe(0)
+    }
+    await afterClose(1_001)
+    await tap()
     expect((await log(page)).tips).toBe(1)
   })
 
-  test('an Enter within a second of the sheet closing by itself does not press Tip', async ({
+  test('an Enter inside a second of the sheet closing by itself does not press Tip, and one after it tips once', async ({
     page,
   }) => {
-    await open(page, 'balance=0&connected')
-    await addWithQuickTips(page)
-    await expect(page.getByRole('dialog')).toHaveCount(0)
-    await expect(tipButton(page)).toBeFocused()
-    await page.waitForTimeout(450)
+    const afterClose = await closedByItself(page)
+    for (const ms of [450, 999]) {
+      await afterClose(ms)
+      await expect(tipButton(page)).toBeFocused()
+      await page.keyboard.press('Enter')
+      expect((await log(page)).tips, `an Enter ${ms} ms after`).toBe(0)
+    }
+    await afterClose(1_001)
     await page.keyboard.press('Enter')
-    expect((await log(page)).tips).toBe(0)
-    // Later, Enter tips.
-    await page.waitForTimeout(800)
-    await page.keyboard.press('Enter')
-    await expect.poll(async () => (await log(page)).tips).toBe(1)
+    expect((await log(page)).tips).toBe(1)
   })
 
   test('a slow confirmation is said once, through the receipt', async ({
