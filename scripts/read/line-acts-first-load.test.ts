@@ -5,15 +5,29 @@ import { describe, expect, it } from 'vitest'
  * A chosen line's Keep and Share (`components/read/LineActs.tsx`), Keep's
  * button and its mutations are not in the first load of the article page
  * or the writer page: the bar loads them as one part (`lineActsPart.ts`).
- * Walks each route's files (its layouts and page) as a bundler does, with
+ * Walks each route's files (its segment's layouts, error screen and
+ * not-found pages, and its page) as a bundler does, with
  * packages left out, following static imports only, and fails if any of
  * the part's modules is reached that way: one more static importer would
  * put it back in the first load.
  */
-const LAYOUTS = ['app/(app)/layout.tsx', 'app/(app)/(public)/layout.tsx']
+/** What every route of the segment can draw: its layouts, its error screen
+ * (a client file in each route's first load) and its not-found page. */
+const SEGMENT = [
+  'app/(app)/layout.tsx',
+  'app/(app)/(public)/layout.tsx',
+  'app/(app)/error.tsx',
+  'app/(app)/not-found.tsx',
+]
 const ROUTES = [
-  ['/[username]/[slug]', 'app/(app)/(public)/[username]/[slug]/page.tsx'],
-  ['/[username]', 'app/(app)/(public)/[username]/(writer)/page.tsx'],
+  ['/[username]/[slug]', ['app/(app)/(public)/[username]/[slug]/page.tsx']],
+  [
+    '/[username]',
+    [
+      'app/(app)/(public)/[username]/(writer)/page.tsx',
+      'app/(app)/(public)/[username]/(writer)/not-found.tsx',
+    ],
+  ],
 ] as const
 /** The part's modules: none may be reached by a static import. */
 const PART = [
@@ -67,8 +81,8 @@ function staticallyReached(meta: Metafile, entries: string[]): Set<string> {
 describe("a chosen line's Keep and Share are not in a page's first load", () => {
   it.each(ROUTES)(
     '%s',
-    async (_route, page) => {
-      const entries = [...LAYOUTS, page]
+    async (_route, files) => {
+      const entries = [...SEGMENT, ...files]
       const meta = await metafile(entries)
       const reached = staticallyReached(meta, entries)
       for (const file of SEEN) expect(reached, file).toContain(file)
