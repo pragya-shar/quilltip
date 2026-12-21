@@ -80,7 +80,8 @@ const SERVER_COPY: Record<string, ArticleActionMessage> = {
   // device: refused before anything was saved, so it can start again now.
   WALLET_CHANGED: {
     title: 'Your wallet for earnings changed',
-    detail: 'Check the wallet shown, then try again. Nothing was sent.',
+    detail:
+      'Reload this page to see your current wallet, then try again. Nothing was sent.',
   },
 }
 

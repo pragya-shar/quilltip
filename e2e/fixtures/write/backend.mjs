@@ -736,7 +736,7 @@ const mutations = {
       if (newAuthor !== held)
         moveFail(
           'WALLET_CHANGED',
-          'Your wallet for earnings changed. Check the wallet shown, then try again.'
+          'Your wallet for earnings changed. Reload this page to see your current wallet, then try again.'
         )
       const base = Math.max(currentLedger, indexerLedger(s))
       if (c.registration.pendingAuthor === to && !lapsedBy(s, c, base))

@@ -342,7 +342,7 @@ async function corePaused(
 const MOVE_PAUSED =
   'Moving tips is on hold while tipping is paused. Try again later.'
 const MOVE_WALLET_CHANGED =
-  'Your wallet for earnings changed. Check the wallet shown, then try again.'
+  'Your wallet for earnings changed. Reload this page to see your current wallet, then try again.'
 
 async function latestKnownLedger(ctx: QueryCtx): Promise<number | undefined> {
   const cursor = await ctx.db

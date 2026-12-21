@@ -4296,7 +4296,7 @@ test.describe('turning tips on after publishing', () => {
     await expect(changed).toBeVisible({ timeout: 10_000 })
     await expect(
       sheet.getByText(
-        'Check the wallet shown, then try again. Nothing was sent. Tips for this article stay paused.',
+        'Reload this page to see your current wallet, then try again. Nothing was sent. Tips for this article stay paused.',
         { exact: true }
       )
     ).toBeVisible()
