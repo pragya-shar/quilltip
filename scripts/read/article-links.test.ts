@@ -7,9 +7,6 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/components/read/read.css', () => ({}))
 vi.mock('@/components/read/ReaderIsland', () => ({ ReaderIsland: () => null }))
-vi.mock('@/components/read/ReadingProgress', () => ({
-  ReadingProgress: () => null,
-}))
 vi.mock('@/shell/PushedHeader', async () => {
   const { createElement } = await import('react')
   return {
