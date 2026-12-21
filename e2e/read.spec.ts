@@ -3229,13 +3229,10 @@ test('each answer that is not the money is one line in the slot, whole at 320 px
     ['PRACTICE_PAUSED', 'Practice money is not available right now.'],
     [
       'PRACTICE_PRICE_UNAVAILABLE',
-      'Dollar amounts are not available right now, so practice money is paused.',
+      'No dollar price right now, so practice money is paused.',
     ],
     ['SIGN_IN_AGAIN', 'Sign in again to get practice money.'],
-    [
-      'none',
-      'No answer about your practice money. Check your connection and try again.',
-    ],
+    ['none', 'No answer came. Check your connection and try again.'],
     ['late', 'Your practice money is on its way.'],
   ] as const) {
     await open(page, `${SPENT_PASSKEY}&refill=${answer}`)
@@ -3246,11 +3243,14 @@ test('each answer that is not the money is one line in the slot, whole at 320 px
     // Focus that was on the button is on the line now, never on the page.
     await expect(line, answer).toBeFocused()
     await expect(refillButton(page)).toHaveCount(0)
-    // The two-line box holds the whole sentence.
-    expect(
-      await line.evaluate((el) => el.scrollHeight - el.clientHeight),
-      answer
-    ).toBeLessThanOrEqual(1)
+    // The two-line box holds the whole sentence. Every sentence is
+    // measured, so one run names each that does not fit.
+    expect
+      .soft(
+        await line.evaluate((el) => el.scrollHeight - el.clientHeight),
+        `${answer}: "${words}" is cut at 320 px`
+      )
+      .toBeLessThanOrEqual(1)
     expect(await refillAsks(page)).toBe(1)
   }
 })

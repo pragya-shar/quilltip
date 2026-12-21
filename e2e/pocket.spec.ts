@@ -729,7 +729,7 @@ test.describe('every money scenario', () => {
     const root = page.locator('.qt-pocket:visible')
     await press(refillButton(root))
     await expect(root.getByRole('status')).toHaveText(
-      'No answer about your practice money. Check your connection and try again.'
+      'No answer came. Check your connection and try again.'
     )
     await press(refillButton(root))
     await expect.poll(() => refillAsks(page)).toBe(2)

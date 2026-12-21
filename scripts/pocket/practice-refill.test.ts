@@ -293,6 +293,19 @@ describe('a surface with one control (the tip bar)', () => {
 })
 
 describe('the words', () => {
+  it('each line the tip bar may show is short enough for its two-line box at 320 px', () => {
+    // The read suite measures the real box (read.spec.ts, "whole at 320
+    // px"), also with Linux's wider fonts: 67 characters fit there, 72 do
+    // not. This keeps a new sentence from reaching a browser run too long.
+    for (const line of [
+      REFILL_ON_ITS_WAY,
+      REFILL_CONFIRMING,
+      REFILL_NO_ANSWER,
+      ...Object.values(REFILL_REFUSED),
+    ])
+      expect(line.length, line).toBeLessThanOrEqual(67)
+  })
+
   it('say testnet practice money with no cash value', () => {
     expect(REFILL_FINE).toBe(
       'Testnet practice money from Quilltip. It has no cash value.'

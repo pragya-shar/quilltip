@@ -134,7 +134,7 @@ export const REFILL_ON_ITS_WAY = PRACTICE_ON_ITS_WAY
 export const REFILL_CONFIRMING =
   'Waiting for Stellar testnet to confirm your last practice money.'
 export const REFILL_NO_ANSWER =
-  'No answer about your practice money. Check your connection and try again.'
+  'No answer came. Check your connection and try again.'
 
 export const REFILL_REFUSED: Record<RefillRefusal, string> = {
   today: "You have had today's practice money.",
@@ -143,8 +143,7 @@ export const REFILL_REFUSED: Record<RefillRefusal, string> = {
     "Today's practice money for refills is given out, for every reader.",
   rate: 'Too many requests for practice money. Try again in a few minutes.',
   paused: 'Practice money is not available right now.',
-  price:
-    'Dollar amounts are not available right now, so practice money is paused.',
+  price: 'No dollar price right now, so practice money is paused.',
   'sign-in': 'Sign in again to get practice money.',
 }
 
