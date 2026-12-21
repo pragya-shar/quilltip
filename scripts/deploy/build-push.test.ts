@@ -7,14 +7,16 @@ import { spawn } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { setTimeout as delay } from 'timers/promises'
 import { fileURLToPath } from 'url'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 
 import vercelConfig from '../../vercel.json'
 import {
   DEPLOY_ARGS,
   REFUSALS,
   FILTER_TOOLS,
+  PUSH_TIMEOUT_MS,
   SELF_TEST_URL,
   SITE_URL,
   SKIP_NOT_MAIN,
@@ -616,6 +618,34 @@ describe('the filtered push with a stand-in CLI', () => {
     }
   })
 
+  // The filter reads origin/main's schema names with about 30 git commands
+  // before it starts the command. No case here but the self-test "here" is
+  // about those names, so the others put a git that fails first on PATH:
+  // the filter then takes the names from the checkout's files alone.
+  const noGit = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'build-push-nogit-'))
+  )
+  fs.symlinkSync('/usr/bin/false', path.join(noGit, 'git'))
+  const QUIET_PATH = `${noGit}${path.delimiter}${process.env.PATH}`
+  afterAll(() => fs.rmSync(noGit, { recursive: true, force: true }))
+
+  /**
+   * Waits until `ready` is true. The case's own budget is the backstop: its
+   * abort signal ends the wait, so nothing polls on after a time-out.
+   */
+  async function until(ready: () => boolean, signal: AbortSignal) {
+    while (!ready()) await delay(20, undefined, { signal })
+  }
+
+  function alive(pid: number) {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /** A stand-in for the Convex CLI: prints `output`, records its call. */
   function standIn(output: string, exit: number, sleep = 0) {
     const dir = fs.realpathSync(
@@ -634,7 +664,9 @@ describe('the filtered push with a stand-in CLI', () => {
         `cat '${dir}/output.txt'`,
         ...(sleep
           ? [
-              `echo $$ > '${dir}/started.txt'`,
+              // Renamed into place, so a started.txt always holds the pid.
+              `echo $$ > '${dir}/started.tmp'`,
+              `mv '${dir}/started.tmp' '${dir}/started.txt'`,
               `sleep ${sleep}`,
               `touch '${dir}/woke.txt'`,
             ]
@@ -650,18 +682,13 @@ describe('the filtered push with a stand-in CLI', () => {
   async function run(
     output: string,
     exit: number,
-    options: {
-      sleep?: number
-      timeoutMs?: number
-      env?: Record<string, string>
-    } = {}
+    options: { env?: Record<string, string> } = {}
   ) {
-    const { cli, dir } = standIn(output, exit, options.sleep)
-    const d = deps(production(options.env))
+    const { cli, dir } = standIn(output, exit)
+    const d = deps(production({ PATH: QUIET_PATH, ...options.env }))
     const outcome = await runBuildPush('push', {
       ...d,
-      push: (env, commit) =>
-        filteredPush(env, commit, cli, ROOT, options.timeoutMs),
+      push: (env, commit) => filteredPush(env, commit, cli, ROOT),
     })
     return { outcome, dir }
   }
@@ -677,7 +704,7 @@ describe('the filtered push with a stand-in CLI', () => {
   })
 
   it('fails the self-test without the success line, on another URL, on an address, or when nothing is withheld', async () => {
-    const env = { PATH: process.env.PATH }
+    const env = { PATH: QUIET_PATH }
     const say = (...lines: string[]) => [
       'bash',
       '-c',
@@ -827,10 +854,11 @@ describe('the filtered push with a stand-in CLI', () => {
     expect(fs.existsSync(path.join(dir, 'woke.txt'))).toBe(false)
   })
 
-  it.each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)(
+  it.for(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)(
     'kills the command when the build push gets %s',
-    async (signal) => {
-      const { cli, dir } = standIn('Bundling', 0, 3)
+    async (signal, { signal: aborted }) => {
+      // The stand-in would sleep past the case's budget: only the kill ends it.
+      const { cli, dir } = standIn('Bundling', 0, 60)
       const driver = path.join(dir, 'driver.ts')
       fs.writeFileSync(
         driver,
@@ -845,7 +873,7 @@ describe('the filtered push with a stand-in CLI', () => {
       // shim that stops when HOME is unset. The push itself gets its own
       // empty HOME (runFiltered); this is only the driver's.
       const driverEnv: Record<string, string | undefined> = {
-        PATH: process.env.PATH,
+        PATH: QUIET_PATH,
         HOME: process.env.HOME,
       }
       const child = spawn('bun', ['--no-env-file', driver], {
@@ -858,11 +886,19 @@ describe('the filtered push with a stand-in CLI', () => {
       const closed = new Promise<number | null>((resolve) =>
         child.on('close', (code) => resolve(code))
       )
+      // The stand-in writes started.txt once it runs: then the driver is
+      // waiting on it. A driver that ends first ends the wait too.
       const started = path.join(dir, 'started.txt')
-      for (let i = 0; i < 100 && !fs.existsSync(started); i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100))
-      }
+      await until(
+        () =>
+          fs.existsSync(started) ||
+          child.exitCode !== null ||
+          child.signalCode !== null,
+        aborted
+      )
       expect(fs.existsSync(started)).toBe(true)
+      const pid = Number(fs.readFileSync(started, 'utf8').trim())
+      expect(pid).toBeGreaterThan(0)
       child.kill(signal)
       const code = await closed
       expect(code).not.toBe(0)
@@ -870,37 +906,57 @@ describe('the filtered push with a stand-in CLI', () => {
       expect(out).toContain(stopLine(signal))
       expect(stopLine(signal)).toContain('may or may not have moved')
       expect(out).not.toContain('returned')
-      await new Promise((resolve) => setTimeout(resolve, 3500))
+      // The driver is gone; the stand-in must go with it, not sleep on.
+      await until(() => !alive(pid), aborted)
       expect(fs.existsSync(path.join(dir, 'woke.txt'))).toBe(false)
     }
   )
 
-  it('stops a push at the time limit and kills the whole command', async () => {
-    // A limit with room for a slow start; the stand-in would sleep far past it.
-    const { outcome, dir } = await run('Bundling', 0, {
-      sleep: 60,
-      timeoutMs: 6000,
-    })
-    expect(outcome.exit).toBe(1)
-    refused(outcome.lines, 'PUSH_TIMEOUT')
-    // The CLI had started, and its process is gone, not left sleeping.
-    const pid = Number(
-      fs.readFileSync(path.join(dir, 'started.txt'), 'utf8').trim()
-    )
-    expect(pid).toBeGreaterThan(0)
-    const alive = () => {
+  it('stops a push at the time limit and kills the whole command', async ({
+    signal: aborted,
+  }) => {
+    // The stand-in would sleep past the case's budget: only the limit ends it.
+    const { cli, dir } = standIn('Bundling', 0, 60)
+    // Only the limit runs on the fake clock, and the clock moves only once
+    // the stand-in runs, so a slow start of the filter cannot use it up.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let settled = false
+      const pending = runBuildPush('push', {
+        ...deps(production({ PATH: QUIET_PATH })),
+        push: (env, commit) => filteredPush(env, commit, cli, ROOT),
+      }).finally(() => {
+        settled = true
+      })
+      const started = path.join(dir, 'started.txt')
+      await until(() => fs.existsSync(started) || settled, aborted)
+      expect(fs.existsSync(started)).toBe(true)
+      const pid = Number(fs.readFileSync(started, 'utf8').trim())
+      expect(pid).toBeGreaterThan(0)
+      const kill = vi.spyOn(process, 'kill')
+      const groupKilled = () =>
+        kill.mock.calls.some(
+          ([target, sent]) => sent === 'SIGKILL' && Number(target) < 0
+        )
       try {
-        process.kill(pid, 0)
-        return true
-      } catch {
-        return false
+        // Not a moment before the limit; at the limit, the whole group.
+        vi.advanceTimersByTime(PUSH_TIMEOUT_MS - 1)
+        expect(kill).not.toHaveBeenCalledWith(expect.anything(), 'SIGKILL')
+        expect(alive(pid)).toBe(true)
+        vi.advanceTimersByTime(1)
+        expect(groupKilled()).toBe(true)
+      } finally {
+        kill.mockRestore()
       }
+      const outcome = await pending
+      expect(outcome.exit).toBe(1)
+      refused(outcome.lines, 'PUSH_TIMEOUT')
+      // The CLI's process is gone, not left sleeping.
+      await until(() => !alive(pid), aborted)
+      expect(fs.existsSync(path.join(dir, 'woke.txt'))).toBe(false)
+    } finally {
+      vi.useRealTimers()
     }
-    for (let i = 0; i < 50 && alive(); i++) {
-      await new Promise((resolve) => setTimeout(resolve, 100))
-    }
-    expect(alive()).toBe(false)
-    expect(fs.existsSync(path.join(dir, 'woke.txt'))).toBe(false)
   })
 
   it('fails the build and prints nothing of a failed schema push', async () => {
