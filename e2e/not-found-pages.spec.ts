@@ -121,6 +121,18 @@ test('without JavaScript, an unknown writer gets 404, the writer not-found title
   expect(robots?.length ?? 0).toBeGreaterThanOrEqual(1)
 })
 
+test('a HEAD request for an unknown writer or article gets 404, as GET does', async ({
+  request,
+}) => {
+  for (const path of [
+    '/qzz-not-a-writer-0000',
+    `/${FIXTURE_WRITER}/no-such-article-0000`,
+  ]) {
+    const response = await request.head(path)
+    expect(response.status(), `HEAD ${path}`).toBe(404)
+  }
+})
+
 test('an unknown writer: 404, "Writer not found · Quilltip", the shell 404 with one h1, one way back to reading, and no refusals', async ({
   page,
 }) => {
