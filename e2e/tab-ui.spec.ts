@@ -680,6 +680,35 @@ test('the writer sees which waiting tips depend on a reader top-up', async ({
   ).toBeVisible()
 })
 
+test('the collect notes count no readers, and an unpaid tip is unpaid only in part', async ({
+  page,
+}) => {
+  // One reader with two keys to this writer: the server's count is 2.
+  await open(page, 'collect-unpaid')
+  const panel = page.locator('main')
+  await expect(
+    visibleText(
+      page,
+      'Some tips were paid only in part, or not paid, when a reader’s tab closed or its key ran out. The unpaid part will not arrive.'
+    )
+  ).toBeVisible()
+  // The part that was paid is in the writer's share, to the stroop.
+  await expect(visibleText(page, '0.14625 XLM').first()).toBeVisible()
+  await expect(panel).not.toContainText(/will not be paid/)
+  await expect(panel).not.toContainText(/\d+ readers|One reader/)
+
+  await open(page, 'collect-shortfall')
+  await expect(
+    visibleText(
+      page,
+      '0.4875 XLM of what is waiting is from tabs that ran short. Each of those tips can settle only after its reader adds funds.'
+    )
+  ).toBeVisible()
+  await expect(panel).not.toContainText(
+    /\d+ readers|one reader|It settles after/
+  )
+})
+
 // --- Fund form bounds ---------------------------------------------------------
 
 test('a wallet below the minimum deposit is told so, with no inverted range', async ({
