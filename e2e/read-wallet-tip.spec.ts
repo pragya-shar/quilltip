@@ -329,14 +329,14 @@ for (const [width, height] of [
       await chooseAWallet(page)
       await stands(page, 'sending')
       await expect(action(page)).toHaveText('On its way $1')
-      expect(await inTheBar(action(page))).toBe(true)
+      await expect.poll(() => inTheBar(action(page))).toBe(true)
       expect(await page.evaluate(() => Math.round(scrollY))).toBe(pageAt)
       await verify(page)
       await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
-      await receipt(page).evaluate((el) =>
-        Promise.all(el.getAnimations().map((rise) => rise.finished))
-      )
-      expect(await inTheBar(receipt(page).getByRole('heading'))).toBe(true)
+      // Once it has risen: its rise may start a frame after it is there.
+      await expect
+        .poll(() => inTheBar(receipt(page).getByRole('heading')))
+        .toBe(true)
     })
 
     test(`a phone at 200% page zoom, ${width} by ${height}, in ${font}: a wallet tip cancelled from the foot of the bar shows its reason in the bar, and the way back`, async ({
@@ -349,7 +349,7 @@ for (const [width, height] of [
       await expect(reason(page)).toHaveText(
         'You cancelled in your wallet. Nothing was sent.'
       )
-      expect(await inTheBar(reason(page))).toBe(true)
+      await expect.poll(() => inTheBar(reason(page))).toBe(true)
       expect(await page.evaluate(() => Math.round(scrollY))).toBe(pageAt)
       // The way back is in view, or a scroll inside the bar away.
       await dock(page).evaluate((el) => {

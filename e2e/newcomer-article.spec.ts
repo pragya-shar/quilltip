@@ -950,6 +950,19 @@ for (const [name, width, height, size, flow, fonts] of [
       await expect(who(page)).toHaveText(NOT_MADE)
       // Longer than a move of the page takes.
       await page.waitForTimeout(900)
+      // In a capped bar the words take its width, with Keep and Share
+      // under them.
+      if ((await bar(page).getAttribute('data-capped')) !== null) {
+        const words = (await who(page).boundingBox())!
+        for (const name of ['Keep this line', 'Share']) {
+          const under = (await bar(page)
+            .getByRole('button', { name })
+            .boundingBox())!
+          expect(under.y, name).toBeGreaterThanOrEqual(
+            words.y + words.height - 0.5
+          )
+        }
+      }
       // Every line of each, with nothing over it (the page's header is).
       for (const part of [who(page), tip(page)]) {
         await expect.poll(() => wholeInView(part)).toBe(true)
