@@ -328,30 +328,25 @@ describe('Required in ci.yml', () => {
     for (const name of needs) expect(job).toContain(`needs.${name}.result`)
   })
 
-  // Starts bash once for each of its nine checks, which a busy machine slows.
-  it(
-    'passes a job skipped only when What changed planned it off',
-    { timeout: 30_000 },
-    () => {
-      expect(
-        required({ PLAN_CONTRACTS: 'false', CONTRACTS_RESULT: 'skipped' })
-      ).toBe(0)
-      expect(required({ CONTRACTS_RESULT: 'skipped' })).toBe(1)
-      expect(
-        required({ PLAN_FIXTURES: '[]', E2E_FIXTURES_RESULT: 'skipped' })
-      ).toBe(0)
-      expect(required({ E2E_FIXTURES_RESULT: 'skipped' })).toBe(1)
-      expect(
-        required({ PLAN_APP: 'false', PERF_BUDGET_RESULT: 'skipped' })
-      ).toBe(0)
-      expect(required({ PLAN_APP: '', PERF_BUDGET_RESULT: 'skipped' })).toBe(1)
-      expect(
-        required({ PLAN_APP: 'false', E2E_AUTH_WEBKIT_RESULT: 'skipped' })
-      ).toBe(0)
-      expect(required({ E2E_AUTH_WEBKIT_RESULT: 'skipped' })).toBe(1)
-      expect(required({ E2E_AUTH_WEBKIT_RESULT: 'failure' })).toBe(1)
-    }
-  )
+  it('passes a job skipped only when What changed planned it off', () => {
+    expect(
+      required({ PLAN_CONTRACTS: 'false', CONTRACTS_RESULT: 'skipped' })
+    ).toBe(0)
+    expect(required({ CONTRACTS_RESULT: 'skipped' })).toBe(1)
+    expect(
+      required({ PLAN_FIXTURES: '[]', E2E_FIXTURES_RESULT: 'skipped' })
+    ).toBe(0)
+    expect(required({ E2E_FIXTURES_RESULT: 'skipped' })).toBe(1)
+    expect(required({ PLAN_APP: 'false', PERF_BUDGET_RESULT: 'skipped' })).toBe(
+      0
+    )
+    expect(required({ PLAN_APP: '', PERF_BUDGET_RESULT: 'skipped' })).toBe(1)
+    expect(
+      required({ PLAN_APP: 'false', E2E_AUTH_WEBKIT_RESULT: 'skipped' })
+    ).toBe(0)
+    expect(required({ E2E_AUTH_WEBKIT_RESULT: 'skipped' })).toBe(1)
+    expect(required({ E2E_AUTH_WEBKIT_RESULT: 'failure' })).toBe(1)
+  })
 
   it('fails when a job failed or was cancelled, planned or not', () => {
     expect(required({ PLAN_APP: 'false', PRODUCTION_RESULT: 'failure' })).toBe(

@@ -49,8 +49,7 @@ export function privateReferences(
 }
 
 describe('no references to private planning records', () => {
-  // Starts git and reads every tracked file, which a busy machine slows down.
-  it('finds none in tracked files', { timeout: 30_000 }, () => {
+  it('finds none in tracked files', () => {
     const files = execFileSync('git', ['ls-files'], { cwd: root })
       .toString()
       .split('\n')

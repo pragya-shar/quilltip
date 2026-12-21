@@ -124,33 +124,28 @@ describe('links from the shell to legacy pages never prefetch', () => {
     expect(servedByLegacy('/tomas', tree)).toBe(true)
   })
 
-  // Starts git and reads each file it lists, which a busy machine slows down.
-  it(
-    'sends every link of the shell and its surfaces through AppLink',
-    { timeout: 30_000 },
-    () => {
-      // The same places as the lint rule in eslint.config.mjs.
-      const surfaces = SURFACE_PACKAGES.map((name) => `components/${name}`)
-      const files = execFileSync(
-        'git',
-        ['ls-files', 'system', 'shell', 'app/(app)', ...surfaces],
-        {
-          cwd: root,
-        }
-      )
-        .toString()
-        .split('\n')
-        .filter((file) => /\.tsx?$/.test(file))
-      const direct = files.filter(
-        (file) =>
-          file !== 'system/components/AppLink.tsx' &&
-          /import\s+Link\b[^;]*from\s+'next\/link'/.test(
-            readFileSync(path.join(root, file), 'utf8')
-          )
-      )
-      expect(direct).toEqual([])
-    }
-  )
+  it('sends every link of the shell and its surfaces through AppLink', () => {
+    // The same places as the lint rule in eslint.config.mjs.
+    const surfaces = SURFACE_PACKAGES.map((name) => `components/${name}`)
+    const files = execFileSync(
+      'git',
+      ['ls-files', 'system', 'shell', 'app/(app)', ...surfaces],
+      {
+        cwd: root,
+      }
+    )
+      .toString()
+      .split('\n')
+      .filter((file) => /\.tsx?$/.test(file))
+    const direct = files.filter(
+      (file) =>
+        file !== 'system/components/AppLink.tsx' &&
+        /import\s+Link\b[^;]*from\s+'next\/link'/.test(
+          readFileSync(path.join(root, file), 'utf8')
+        )
+    )
+    expect(direct).toEqual([])
+  })
 })
 
 describe('links to pages behind the route check', () => {

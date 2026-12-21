@@ -308,9 +308,7 @@ describe('class C entries', () => {
 })
 
 describe('the repository', () => {
-  // Each repository case starts git and reads every tracked file, which a
-  // busy machine slows down.
-  it('has no old spelling outside the allowlist', { timeout: 30_000 }, () => {
+  it('has no old spelling outside the allowlist', () => {
     const result = run({ root: repoRoot, check: true, log: () => {} })
     expect(
       result.changed.map((o) => `${o.path}:${o.line}`),
@@ -318,18 +316,14 @@ describe('the repository', () => {
     ).toEqual([])
   })
 
-  it(
-    'still has every stored or signed text that class C entries keep',
-    { timeout: 30_000 },
-    () => {
-      const result = run({ root: repoRoot, check: true, log: () => {} })
-      expect(
-        result.lostData.map((e) => e.match),
-        LOST_DATA_HINT
-      ).toEqual([])
-      expect(result.ok).toBe(true)
-    }
-  )
+  it('still has every stored or signed text that class C entries keep', () => {
+    const result = run({ root: repoRoot, check: true, log: () => {} })
+    expect(
+      result.lostData.map((e) => e.match),
+      LOST_DATA_HINT
+    ).toEqual([])
+    expect(result.ok).toBe(true)
+  })
 
   // An entry without a path keeps its text in every file, so each one is a
   // visible change to this list.
