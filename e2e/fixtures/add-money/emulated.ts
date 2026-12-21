@@ -26,7 +26,9 @@
  * `window.__wallet.next`: approve (default), slow, decline, close, blocked,
  * wrong-network, wrong-account, offline, fail, locked, poll-fail (sent, then
  * the network reports it failed: nothing is read back), paused (the server
- * refuses the next prepare: Quilltip's payments are switched off).
+ * refuses the next prepare: Quilltip's payments are switched off),
+ * late-read (the wallet takes 1.5 s to sign a link, and the account's
+ * read names it 1.5 s after that).
  *
  * `window.__chain` steers the index: `withhold` keeps the next confirmed
  * request out of the balance until `release()`; `revokeSent` lists the next
@@ -97,6 +99,9 @@ type Next =
   | 'held'
   /** The server refuses the next prepare: payments are switched off. */
   | 'paused'
+  /** The wallet takes 1.5 s to sign a link; the account's read names it
+   * 1.5 s after that. */
+  | 'late-read'
 
 type Log = {
   /** Every request the wallet was asked to sign, by kind. */
@@ -488,15 +493,19 @@ export const emulatedServices: AddMoneyServices = {
     connection = null
   },
   async link() {
-    await pause(300)
+    await pause(window.__wallet.next === 'late-read' ? 1500 : 300)
     const failure = walletAnswer(connection?.walletName ?? 'Your wallet')
     if (failure) {
       window.__wallet.next = 'approve'
       throw new StepError(failure)
     }
     window.__wallet.log.signed.push('link')
-    set({ address: connection!.address })
-    return connection!.address
+    const address = connection!.address
+    if (window.__wallet.next === 'late-read') {
+      window.__wallet.next = 'approve'
+      setTimeout(() => set({ address }), 1500)
+    } else set({ address })
+    return address
   },
   async prepare(op: Operation) {
     await pause(200)

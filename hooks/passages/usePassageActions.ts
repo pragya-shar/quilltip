@@ -8,8 +8,8 @@ import { showToast } from '@/system/toast'
 import type { Passage } from '@/hooks/read/passageOffsets'
 
 /**
- * The reader's Keep toggle. Set up the mutations when the reader opens
- * the article, and load the action logic when they use the toggle.
+ * The reader's Keep toggle. Set up the mutations when a chosen line's Keep
+ * is drawn, and load the action logic when they use the toggle.
  */
 export function usePassageActions({ quiet = false }: { quiet?: boolean } = {}) {
   const create = useMutation(api.highlights.createHighlight)

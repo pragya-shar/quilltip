@@ -240,14 +240,15 @@ export const COLLECT = {
   collect: (amount: string) => `Collect ${amount}`,
   nothing: 'Nothing to collect yet. Settled tips show here.',
   none: 'No tab tips yet. When readers tip you from a tab, they show here.',
-  unpaid: (n: number) =>
-    n === 1
-      ? 'One reader’s tab closed or its key ran out before some tips settled, so those tips will not be paid.'
-      : `${n} readers’ tabs closed or their keys ran out before some tips settled, so those tips will not be paid.`,
-  shortfall: (n: number, amount: string) =>
-    n === 1
-      ? `${amount} of what is waiting is from one reader whose tab ran short. It settles after that reader adds funds to their tab.`
-      : `${amount} of what is waiting is from ${n} readers whose tabs ran short. It settles after they add funds to their tabs.`,
+  // No count of readers in either note: the server counts a reader's key
+  // with this writer, and one reader can hold several keys. A tip that
+  // closed unpaid may be paid in part, and that part is in the totals
+  // above, so the note speaks only of the part that is not paid.
+  unpaid:
+    'Some tips were paid only in part, or not paid, when a reader’s tab closed or its key ran out. The unpaid part will not arrive.',
+  // No promise: a reader may never add funds.
+  shortfall: (amount: string) =>
+    `${amount} of what is waiting is from tabs that ran short. Each of those tips can settle only after its reader adds funds.`,
   feeExplainer:
     'The fee and your share are from the settlement events on chain.',
 } as const

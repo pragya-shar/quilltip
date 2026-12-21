@@ -4453,6 +4453,11 @@ test.describe('review cases', () => {
     await expect(receipt).toContainText('$0.0975, after Quilltip’s $0.0025')
     await expect(receipt).toContainText('0.7657388 XLM')
     await expect(receipt).not.toContainText('0.7853732 XLM')
+    // Arrived, so it has a transaction: the reader's own, which names their
+    // account. A writer's receipt never links it.
+    await expect(receipt).toContainText('Arrived')
+    await expect(receipt).not.toContainText('Public record')
+    await expect(receipt.getByRole('link', { name: /^View/ })).toHaveCount(0)
   })
 
   test('a tip paid in part shows what was paid on both sides', async ({
@@ -4628,5 +4633,356 @@ test.describe('focus, contrast and fit', () => {
       }))
       expect(sheet.scroll, `sheet at ${width}`).toBeLessThanOrEqual(sheet.width)
     }
+  })
+})
+
+test.describe('the earnings wallet', () => {
+  // A writer confirms, or changes, the wallet their earnings go to. The
+  // sheet's wallet steps are the emulated wallet's
+  // (e2e/fixtures/add-money/emulated.ts): `?linked=no` starts with none.
+  const NONE =
+    '/pocket?scenario=ready&role=writer&withdraw=off-no-wallet&linked=no'
+  const CONFIRMED = '/pocket?scenario=ready&role=writer&withdraw=off'
+  const TITLE = 'Your earnings wallet'
+
+  const log = (page: Page) =>
+    page.evaluate(() => window.__wallet.log) as Promise<{ signed: string[] }>
+  const answer = (page: Page, next: string) =>
+    page.evaluate((n) => {
+      ;(window.__wallet as { next: string }).next = n
+    }, next)
+  async function settledPress(target: Locator) {
+    await target.page().waitForTimeout(450)
+    await press(target)
+  }
+  const earnings = (page: Page) =>
+    page.getByRole('region', { name: 'Your earnings' })
+  const sheetOf = (page: Page) => page.getByRole('dialog', { name: TITLE })
+
+  test('a writer with no wallet confirms one: what it does first, one signed message, then where earnings go', async ({
+    page,
+  }) => {
+    await page.goto(NONE)
+    await expect(
+      earnings(page).getByText(
+        'Tips need a wallet for your earnings. Confirm one here. No money moves when you confirm.',
+        { exact: true }
+      )
+    ).toBeVisible()
+    const opener = earnings(page).getByRole('button', {
+      name: 'Confirm your earnings wallet',
+    })
+    await press(opener)
+    const sheet = sheetOf(page)
+    await expect(sheet).toContainText(
+      'Your earnings go to a Stellar testnet wallet you confirm. Confirming signs a short message in your wallet. No money moves and there is no fee.'
+    )
+    await expect(sheet).toContainText(
+      'Quilltip runs on Stellar testnet. Tips have no cash value.'
+    )
+    await settledPress(sheet.getByRole('button', { name: 'Choose a wallet' }))
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    // Connected, nothing signed yet: the press that signs is the writer's.
+    await expect(sheet).toContainText('GABC…WXYZ')
+    expect((await log(page)).signed).toEqual([])
+    await expect(
+      sheet.getByRole('button', { name: 'Confirm wallet' })
+    ).toBeVisible()
+    await settledPress(sheet.getByRole('button', { name: 'Confirm wallet' }))
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Your earnings now go to GABC…WXYZ on Stellar testnet.')
+    await expect(sheet).toContainText(
+      'To get tips on an article, open it on your write desk and turn its tips on.'
+    )
+    expect((await log(page)).signed).toEqual(['link'])
+    await settledPress(sheet.getByRole('button', { name: 'Done' }))
+    await expect(sheet).toHaveCount(0)
+    // Focus returns to what opened the sheet.
+    expect((await focused(page)).text).toBe('Confirm your earnings wallet')
+  })
+
+  test('declining in the wallet links nothing and says so', async ({
+    page,
+  }) => {
+    await page.goto(NONE)
+    await press(
+      earnings(page).getByRole('button', {
+        name: 'Confirm your earnings wallet',
+      })
+    )
+    const sheet = sheetOf(page)
+    await settledPress(sheet.getByRole('button', { name: 'Choose a wallet' }))
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    await expect(
+      sheet.getByRole('button', { name: 'Confirm wallet' })
+    ).toBeVisible()
+    // Only now: connecting reads the wallet's next answer too.
+    await answer(page, 'decline')
+    await settledPress(sheet.getByRole('button', { name: 'Confirm wallet' }))
+    await expect(
+      sheet.getByText('Nothing was linked. Your earnings wallet is as it was.')
+    ).toBeVisible()
+    expect((await log(page)).signed).toEqual([])
+    await expect(
+      sheet.getByRole('button', { name: 'Choose a wallet' })
+    ).toBeVisible()
+  })
+
+  test('a double press on Confirm wallet asks the wallet once', async ({
+    page,
+  }) => {
+    await page.goto(NONE)
+    await press(
+      earnings(page).getByRole('button', {
+        name: 'Confirm your earnings wallet',
+      })
+    )
+    const sheet = sheetOf(page)
+    await settledPress(sheet.getByRole('button', { name: 'Choose a wallet' }))
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    const confirm = sheet.getByRole('button', { name: 'Confirm wallet' })
+    await expect(confirm).toBeVisible()
+    await page.waitForTimeout(450)
+    // Two presses in one task, before React can re-render the busy state:
+    // only the flow's own guard stops the second from signing again.
+    await confirm.evaluate((button: HTMLElement) => {
+      button.click()
+      button.click()
+    })
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Your earnings now go to GABC…WXYZ on Stellar testnet.')
+    expect((await log(page)).signed).toEqual(['link'])
+  })
+
+  test('a change says what pauses and what stays safe before any wallet is asked, and confirms the new wallet', async ({
+    page,
+  }) => {
+    await page.goto(CONFIRMED)
+    await expect(
+      earnings(page).getByText('Your earnings go to GABC…WXYZ.', {
+        exact: true,
+      })
+    ).toBeVisible()
+    await press(earnings(page).getByRole('button', { name: 'Change wallet' }))
+    const sheet = sheetOf(page)
+    await expect(sheet).toContainText(
+      'Your earnings go to GABC…WXYZ. You can confirm another Stellar testnet wallet instead.'
+    )
+    await expect(sheet).toContainText(
+      'Articles that already take tips for GABC…WXYZ pause. Only GABC…WXYZ can resume them: confirm it again here.'
+    )
+    // Said before any wallet is asked, for a writer who lost that wallet.
+    await expect(sheet).toContainText(
+      'If you no longer have GABC…WXYZ, those articles cannot take tips again for now.'
+    )
+    await expect(sheet.getByRole('link', { name: 'Get help' })).toHaveAttribute(
+      'href',
+      '/support'
+    )
+    await expect(sheet).toContainText(
+      'Earnings already held for GABC…WXYZ, and tips on their way to it, stay held for it. They are safe.'
+    )
+    // The account has one wallet: its balance stays with the old one.
+    await expect(sheet).toContainText(
+      'Your balance stays with GABC…WXYZ, and shows none until you confirm GABC…WXYZ again.'
+    )
+    expect((await log(page)).signed).toEqual([])
+    await settledPress(
+      sheet.getByRole('button', { name: 'Choose another wallet' })
+    )
+    await answer(page, 'wrong-account')
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    await expect(
+      sheet.getByRole('button', { name: 'Confirm wallet' })
+    ).toBeVisible()
+    await settledPress(sheet.getByRole('button', { name: 'Confirm wallet' }))
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Your earnings now go to GDEF…STUV on Stellar testnet.')
+    await expect(sheet).toContainText(
+      'Articles you turn tips on for from now pay this wallet. Articles set up for GABC…WXYZ stay paused until you confirm GABC…WXYZ again.'
+    )
+    expect((await log(page)).signed).toEqual(['link'])
+  })
+
+  test('Done waits for the account to name the new wallet, and Cancel is off while the wallet is asked', async ({
+    page,
+  }) => {
+    await page.goto(NONE)
+    await press(
+      earnings(page).getByRole('button', {
+        name: 'Confirm your earnings wallet',
+      })
+    )
+    const sheet = sheetOf(page)
+    await settledPress(sheet.getByRole('button', { name: 'Choose a wallet' }))
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    const confirm = sheet.getByRole('button', { name: 'Confirm wallet' })
+    await expect(confirm).toBeVisible()
+    await answer(page, 'late-read')
+    await settledPress(confirm)
+    // While the wallet is asked, Cancel cannot claim nothing was linked.
+    await expect(sheet.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Your wallet is confirmed. Updating your account.')
+    await expect(sheet.getByRole('button', { name: 'Done' })).toHaveCount(0)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Your earnings now go to GABC…WXYZ on Stellar testnet.')
+    expect((await log(page)).signed).toEqual(['link'])
+  })
+
+  test('a change waits while the balance is being withdrawn', async ({
+    page,
+  }) => {
+    await page.goto(`${CONFIRMED}&closing`)
+    await press(earnings(page).getByRole('button', { name: 'Change wallet' }))
+    const sheet = sheetOf(page)
+    await expect(sheet).toContainText(
+      'Your balance is being withdrawn to GABC…WXYZ. You can change your wallet once that withdrawal is done.'
+    )
+    await expect(sheet.getByRole('button', { name: /Choose/ })).toHaveCount(0)
+    expect((await log(page)).signed).toEqual([])
+  })
+
+  test('choosing the wallet already confirmed signs nothing', async ({
+    page,
+  }) => {
+    await page.goto(CONFIRMED)
+    await press(earnings(page).getByRole('button', { name: 'Change wallet' }))
+    const sheet = sheetOf(page)
+    await settledPress(
+      sheet.getByRole('button', { name: 'Choose another wallet' })
+    )
+    await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
+    await expect(sheet).toContainText(
+      'GABC…WXYZ is already your earnings wallet. Nothing changed.'
+    )
+    expect((await log(page)).signed).toEqual([])
+  })
+
+  test('a passkey account is offered no wallet', async ({ page }) => {
+    await page.goto('/pocket?scenario=ready&role=writer&passkey')
+    await expect(earnings(page)).toBeVisible()
+    await expect(
+      earnings(page).getByRole('button', {
+        name: /Confirm your earnings wallet|Change wallet/,
+      })
+    ).toHaveCount(0)
+  })
+
+  test('opened by id on a passkey account, the sheet says why and offers nothing', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/pocket?scenario=ready&role=writer&passkey&open=pocket-wallet'
+    )
+    const sheet = sheetOf(page)
+    await expect(sheet).toContainText(
+      'Your earnings go to your passkey account.'
+    )
+    await expect(sheet.getByRole('button', { name: /Choose/ })).toHaveCount(0)
+  })
+  test.describe('after a change, money held for the earlier wallet', () => {
+    const WRITER = '/pocket?scenario=ready&role=writer'
+    const OLD = 'GOLD…WXYZ'
+    const withdrawButton = (page: Page) =>
+      earnings(page).getByRole('button', { name: EARNINGS_WITHDRAW_LABEL })
+    const earlierLine = (page: Page) =>
+      earnings(page).locator('[data-earlier-wallet]')
+
+    test('every article pays the earlier wallet: Pocket names it, says how to reach it, and offers no withdrawal this wallet cannot make', async ({
+      page,
+    }) => {
+      await page.goto(`${WRITER}&earlier=old`)
+      await expect(earlierLine(page)).toHaveText(
+        `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${OLD} to withdraw them, and to resume tips on the ones you still publish.`
+      )
+      await expect(withdrawButton(page)).toHaveCount(0)
+    })
+
+    const takes =
+      'Withdraw takes only what your wallet now can collect, and shows that amount before you sign.'
+    const sharedWords = (withdraw: boolean) =>
+      `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet.${withdraw ? ` ${takes}` : ''} Change your wallet back to ${OLD} to withdraw those tips, and to resume tips on the ones you still publish.`
+    const sharedLine = sharedWords(true)
+
+    test('some articles pay this wallet too: the figure counts both wallets, and the withdrawal says it takes only this wallet’s part', async ({
+      page,
+    }) => {
+      await page.goto(`${WRITER}&earlier=mixed`)
+      await expect(earlierLine(page)).toHaveText(sharedLine)
+      await expect(
+        earnings(page).getByText('Arrived, all your wallets', { exact: true })
+      ).toBeVisible()
+      await expect(earnings(page)).not.toContainText(
+        'Withdraw what has arrived'
+      )
+      await expect(
+        earnings(page).getByText(
+          'Your wallet pays a small Stellar testnet network fee to withdraw.',
+          { exact: true }
+        )
+      ).toBeVisible()
+      await expect(withdrawButton(page)).toBeVisible()
+    })
+
+    test('with more articles than were checked and none of those on an earlier wallet, it says not all were checked and names none', async ({
+      page,
+    }) => {
+      await page.goto(`${WRITER}&earlier=partial`)
+      await expect(earlierLine(page)).toHaveText(
+        `Pocket did not check all of your articles for a wallet you used before. If one is still set up for an earlier wallet, its tips stay held for that wallet. ${takes}`
+      )
+      await expect(
+        earnings(page).getByText('Arrived', { exact: true })
+      ).toBeVisible()
+      await expect(withdrawButton(page)).toBeVisible()
+    })
+
+    test('with more articles than were read and one on an earlier wallet, it is named and the withdrawal says it takes only this wallet’s part', async ({
+      page,
+    }) => {
+      await page.goto(`${WRITER}&earlier=partial-old`)
+      await expect(earlierLine(page)).toHaveText(sharedLine)
+      await expect(withdrawButton(page)).toBeVisible()
+    })
+
+    test('with nothing arrived, it names the earlier wallet and says nothing of what Withdraw takes', async ({
+      page,
+    }) => {
+      await page.goto('/pocket?scenario=none&role=writer&earlier=mixed')
+      await expect(earlierLine(page)).toHaveText(sharedWords(false))
+      await expect(earnings(page)).toContainText('No earnings yet.')
+      await expect(earnings(page)).not.toContainText(takes)
+      await expect(withdrawButton(page)).toHaveCount(0)
+    })
+
+    test('a passkey account is told withdrawing comes later, and nothing of what Withdraw takes', async ({
+      page,
+    }) => {
+      await page.goto(`${WRITER}&earlier=partial-old&passkey`)
+      await expect(earlierLine(page)).toHaveText(sharedWords(false))
+      await expect(
+        earnings(page).getByText(
+          'Withdrawing to a passkey account comes later. Your earnings stay yours here.',
+          { exact: true }
+        )
+      ).toBeVisible()
+      await expect(earnings(page)).not.toContainText(takes)
+      await expect(withdrawButton(page)).toHaveCount(0)
+    })
+
+    test('a writer with no earlier wallet sees today’s screen', async ({
+      page,
+    }) => {
+      await page.goto(WRITER)
+      await expect(withdrawButton(page)).toBeVisible()
+      await expect(earlierLine(page)).toHaveCount(0)
+      await expect(earnings(page)).not.toContainText('a wallet you used before')
+    })
   })
 })

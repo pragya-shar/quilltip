@@ -30,6 +30,7 @@ vi.mock('@/shell/balance', () => ({
 }))
 
 import { TipBar } from '@/components/read/TipBar'
+import { noKeep } from './lineActsFirst'
 import { Sheet } from '@/system/components/Sheet'
 import { resetPresses } from '@/system/pressGuard'
 import type { LiveTipValue } from '@/components/read/LiveTip'
@@ -141,9 +142,7 @@ beforeEach(() => {
     firstPaint: FIRST as never,
     live: null,
     passage: LINE,
-    kept: false,
-    keepPending: false,
-    onKeepChange: () => {},
+    keep: noKeep,
     onLockChange: () => {},
     onSent: () => {},
   }

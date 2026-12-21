@@ -32,6 +32,7 @@ vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
 import { ColdFine } from '@/components/read/ColdFine'
 import { TipBar } from '@/components/read/TipBar'
+import { noKeep } from './lineActsFirst'
 import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 
 const ARTICLE = {
@@ -60,9 +61,7 @@ function serverHtml(over: Partial<Props> = {}) {
     firstPaint: FIRST as never,
     live: null,
     passage: null,
-    kept: false,
-    keepPending: false,
-    onKeepChange: () => {},
+    keep: noKeep,
     onLockChange: () => {},
     onSent: () => {},
     ...over,

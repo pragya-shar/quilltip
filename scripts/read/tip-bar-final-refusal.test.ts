@@ -37,6 +37,7 @@ import {
   SENT_IN_PLACE_MS,
   TipBar,
 } from '@/components/read/TipBar'
+import { noKeep } from './lineActsFirst'
 import { paymentsStore } from '@/lib/payments/store'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
@@ -145,9 +146,7 @@ function Harness({ chosen, live: value, article = ARTICLE }: HarnessProps) {
     firstPaint: FIRST as never,
     live: value,
     passage: target,
-    kept: false,
-    keepPending: false,
-    onKeepChange: () => {},
+    keep: noKeep,
     onLockChange: (on: boolean) => void lockReports.push(on),
     onSent: () => {},
     onHoldLine: setHeld,

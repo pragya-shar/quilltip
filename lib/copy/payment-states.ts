@@ -341,29 +341,33 @@ export const FAILED_COPY_BY_FLOW = {
   },
 } as const satisfies Partial<Record<PaymentFlow, CopyBlock>>
 
-/** Tab tip results that read differently for the reader and the writer. */
+/** Tab tip results that read differently for the reader and the writer.
+ * An unpaid or rejected receipt can have a paid part (settlement may pay
+ * part of a pair before it closes), so the words say the tip was not
+ * settled in full and claim no refund and no charge either way: the tab's
+ * own balance and the row's paid part are the source. */
 export const TAB_TIP_RESULT = {
   unpaid: {
     reader: {
-      title: 'Not paid',
+      title: 'Not paid in full',
       detail:
-        'This tip was not settled before its quick-tip key ran out, so it was not paid. The amount is back in your tab balance.',
+        'This tip was not settled in full before its quick-tip key ran out. Your tab shows its current balance.',
     },
     writer: {
-      title: 'Not paid',
-      detail: 'This tip was not settled in time, so it will not be paid.',
+      title: 'Not paid in full',
+      detail:
+        'This tip was not settled in full in time. The rest will not be paid.',
     },
   },
   rejected: {
     reader: {
       title: 'Not settled',
       detail:
-        'Quilltip could not settle this tip, so it was not paid and your tab was not charged for it. We are checking it.',
+        'Quilltip could not settle this tip in full. Your tab shows its current balance. We are checking it.',
     },
     writer: {
       title: 'Not settled',
-      detail:
-        'Quilltip could not settle this tip, so it was not paid to you. We are checking it.',
+      detail: 'Quilltip could not settle this tip in full. We are checking it.',
     },
   },
 } as const
@@ -597,7 +601,7 @@ export const STATUS_LABEL: Record<PaymentPhase, string> = {
   accepted: 'Settling',
   settled: 'Settled',
   shortfall: 'Waiting for balance',
-  unpaid: 'Not paid',
+  unpaid: 'Not paid in full',
   rejected: 'Not settled',
   'void-reset': 'Cleared by reset',
 }

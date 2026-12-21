@@ -143,6 +143,7 @@ import type * as lib_publishedArticle from "../lib/publishedArticle.js";
 import type * as lib_readingForm from "../lib/readingForm.js";
 import type * as lib_readingRoomIndex from "../lib/readingRoomIndex.js";
 import type * as lib_receiptParties from "../lib/receiptParties.js";
+import type * as lib_resendEmail from "../lib/resendEmail.js";
 import type * as lib_signInAgain from "../lib/signInAgain.js";
 import type * as lib_sponsor_clientError from "../lib/sponsor/clientError.js";
 import type * as lib_sponsor_policy from "../lib/sponsor/policy.js";
@@ -368,6 +369,7 @@ declare const fullApi: ApiFromModules<{
   "lib/readingForm": typeof lib_readingForm;
   "lib/readingRoomIndex": typeof lib_readingRoomIndex;
   "lib/receiptParties": typeof lib_receiptParties;
+  "lib/resendEmail": typeof lib_resendEmail;
   "lib/signInAgain": typeof lib_signInAgain;
   "lib/sponsor/clientError": typeof lib_sponsor_clientError;
   "lib/sponsor/policy": typeof lib_sponsor_policy;

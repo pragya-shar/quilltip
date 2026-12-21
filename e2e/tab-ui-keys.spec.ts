@@ -100,7 +100,7 @@ test('the fixture start tries the engine’s rejected key support check again an
 const RESULTS: Array<[string, string]> = [
   ['tip-accepted', 'Tip sent from your tab'],
   ['tip-shortfall', 'Waiting for the tab balance'],
-  ['tip-unpaid', 'Not paid'],
+  ['tip-unpaid', 'Not paid in full'],
   ['tip-rejected', 'Not settled'],
   ['tip-void', 'Cleared by a testnet reset'],
 ]
