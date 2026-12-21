@@ -163,9 +163,12 @@ export function ownershipErrorMessage(reason: string): {
       }
     case 'PRACTICE_ACCOUNT_OPENING':
       return {
-        title: 'Your wallet was not linked',
+        title: 'Your account is still opening',
+        // Some sheets show the detail alone, so it says what became of the
+        // wallet. Once the account is open, a link is refused for good
+        // (ADDRESS_IS_ACCOUNT); if it never opens, a link works.
         detail:
-          'Quilltip is still opening your account, so your wallet wasn’t linked. Wait until you see your practice gift in Pocket.',
+          'Your wallet can’t be linked while Quilltip opens your account. Once it opens, you can send money to its address from your wallet, so no link is needed. If it can’t be opened, you can link your wallet then.',
       }
     case 'ADDRESS_IS_ACCOUNT':
       return {

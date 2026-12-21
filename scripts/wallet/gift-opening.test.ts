@@ -15,7 +15,7 @@ it.each(['challenge', 'verification'])(
   async (at) => {
     const reason = 'PRACTICE_ACCOUNT_OPENING'
     const detail =
-      'Quilltip is still opening your account, so your wallet wasn’t linked. Wait until you see your practice gift in Pocket.'
+      'Your wallet can’t be linked while Quilltip opens your account. Once it opens, you can send money to its address from your wallet, so no link is needed. If it can’t be opened, you can link your wallet then.'
     const wallet = {
       getConnection: () => ({ address: 'wallet' }),
       signMessage: vi.fn(async () => ({ signedMessage: 'signed' })),
@@ -42,7 +42,12 @@ it.each(['challenge', 'verification'])(
     expect(wallet.signMessage).toHaveBeenCalledTimes(at === 'challenge' ? 0 : 1)
     expect(verifyChallenge).toHaveBeenCalledTimes(at === 'challenge' ? 0 : 1)
     expect(wallet.signTransaction).not.toHaveBeenCalled()
-    expect(ownershipFailureMessage(error)).toMatchObject({ detail })
+    // The title says what is under way, the detail what it means for the
+    // wallet: read one after the other, they say nothing twice.
+    expect(ownershipFailureMessage(error)).toEqual({
+      title: 'Your account is still opening',
+      detail,
+    })
     const step = asStep(error)
     expect(step.failure).toEqual({ kind: 'refused', message: detail })
     expect(linkFailureView(asLinkFailure(step))?.body).toBe(detail)
