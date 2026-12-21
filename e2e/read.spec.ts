@@ -3276,6 +3276,23 @@ test('a refusal that can pass gives the press back; one that cannot stays a line
     "You have had today's practice money."
   )
   await expect(refillButton(page)).toHaveCount(0)
+
+  // The server has no session, and this browser still shows the signed-in
+  // bar: the line is never left with no control. The press comes back, and
+  // a press asks again.
+  await open(page, `${SPENT_PASSKEY}&refill=SIGN_IN_AGAIN`)
+  await refillButton(page).focus()
+  await page.keyboard.press('Enter')
+  await expect(refillLine(page)).toHaveText(
+    'Sign in again to get practice money.'
+  )
+  await page.clock.fastForward(8000)
+  await expect(refillButton(page)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(refillLine(page)).toHaveText(
+    'Sign in again to get practice money.'
+  )
+  expect(await refillAsks(page)).toBe(2)
 })
 
 test('practice money on its way turns into the tip button when it lands', async ({

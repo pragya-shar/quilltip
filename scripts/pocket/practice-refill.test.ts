@@ -194,13 +194,21 @@ describe('one press', () => {
     }
   })
 
-  it('signed out on the server: say so, no press', () => {
+  it('signed out on the server: say so, and keep the press', () => {
     for (const code of ['SIGN_IN_AGAIN', 'NOT_SIGNED_IN'])
       expect(refillAfter({ ok: false, code })).toEqual({
         phase: 'said',
         why: 'sign-in',
       })
-    expect(refillPressable({ phase: 'said', why: 'sign-in' })).toBe(false)
+    // The browser may still believe it is signed in: no line without a
+    // control. A press asks again.
+    const state: RefillState = { phase: 'said', why: 'sign-in' }
+    expect(refillPressable(state)).toBe(true)
+    expect(refillView(state)).toEqual({
+      button: 'idle',
+      line: REFILL_REFUSED['sign-in'],
+    })
+    expect(refillNext(state, press)).toEqual({ phase: 'asking' })
   })
 
   it('no answer: said plainly, and a press asks again', () => {
@@ -239,6 +247,7 @@ describe('a surface with one control (the tip bar)', () => {
       { phase: 'said', why: 'rate' },
       { phase: 'said', why: 'paused' },
       { phase: 'said', why: 'price' },
+      { phase: 'said', why: 'sign-in' },
     ] as RefillState[])
       expect(refillNext(state, { type: 'again' })).toEqual(REFILL_START)
     for (const state of [
@@ -249,7 +258,6 @@ describe('a surface with one control (the tip bar)', () => {
       { phase: 'said', why: 'today' },
       { phase: 'said', why: 'all' },
       { phase: 'said', why: 'given-out' },
-      { phase: 'said', why: 'sign-in' },
     ] as RefillState[])
       expect(refillNext(state, { type: 'again' })).toBe(state)
   })

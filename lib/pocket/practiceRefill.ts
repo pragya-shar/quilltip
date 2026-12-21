@@ -87,13 +87,24 @@ export function refillAfter(answer: RefillAnswer): RefillState {
   return { phase: 'said', why: REFUSED[answer.code] ?? 'paused' }
 }
 
-/** Whether a press asks now: never while an ask is open or a grant is on
- * its way, and never after a "no" that the same day cannot change. */
+/**
+ * Whether a press asks now: never while an ask is open or a grant is on
+ * its way, and never after a "no" that the same day cannot change.
+ *
+ * "Sign in again" keeps the press. The server has no session for this
+ * browser, but the browser may believe it is signed in until its token is
+ * next renewed; a line with no control would leave that reader nowhere to
+ * go. A press there asks again and gets the same true answer, and once the
+ * browser learns it is signed out the surface shows its own sign-in.
+ */
 export function refillPressable(state: RefillState): boolean {
   if (state.phase === 'offer' || state.phase === 'no-answer') return true
   return (
     state.phase === 'said' &&
-    (state.why === 'rate' || state.why === 'paused' || state.why === 'price')
+    (state.why === 'rate' ||
+      state.why === 'paused' ||
+      state.why === 'price' ||
+      state.why === 'sign-in')
   )
 }
 
