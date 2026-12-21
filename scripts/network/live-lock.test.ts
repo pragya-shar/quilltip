@@ -112,25 +112,30 @@ describe('live run lock', () => {
     expect(results.filter((c) => c[0] === 'LIVE_LOCK_BUSY')).toHaveLength(3)
   })
 
-  it('takes over from a killed holder on this host and reports it', () => {
-    const dead = endedPid()
-    expect(processIsAlive(dead)).toBe(false)
-    const holder = acquireLiveLock(
-      read(),
-      lockEnv({ pid: dead, host: os.hostname() })
-    )
-    expect(holder.replaced).toBeNull()
-    const next = acquireLiveLock(
-      read(),
-      lockEnv({ host: os.hostname(), isAlive: processIsAlive })
-    )
-    expect(next.replaced?.pid).toBe(dead)
-    expect(next.replaced?.tool).toBe('live-read')
-    expect(
-      JSON.parse(fs.readFileSync(lockFile(), 'utf8')).nonce as string
-    ).toBe(next.holder.nonce)
-    next.release()
-  })
+  // Starts a process to get a pid that has ended, which a busy machine slows.
+  it(
+    'takes over from a killed holder on this host and reports it',
+    { timeout: 30_000 },
+    () => {
+      const dead = endedPid()
+      expect(processIsAlive(dead)).toBe(false)
+      const holder = acquireLiveLock(
+        read(),
+        lockEnv({ pid: dead, host: os.hostname() })
+      )
+      expect(holder.replaced).toBeNull()
+      const next = acquireLiveLock(
+        read(),
+        lockEnv({ host: os.hostname(), isAlive: processIsAlive })
+      )
+      expect(next.replaced?.pid).toBe(dead)
+      expect(next.replaced?.tool).toBe('live-read')
+      expect(
+        JSON.parse(fs.readFileSync(lockFile(), 'utf8')).nonce as string
+      ).toBe(next.holder.nonce)
+      next.release()
+    }
+  )
 
   it('never takes over from a live process on this host, even when asked', () => {
     acquireLiveLock(read(), lockEnv({ pid: process.pid, host: os.hostname() }))
@@ -357,24 +362,29 @@ describe('live run lock', () => {
     expect(text).not.toContain(lockFile())
   })
 
-  it('finds a running Convex CLI by its build folder', () => {
-    const roots = [path.join(dir, 'builds')]
-    fs.mkdirSync(roots[0]!, { recursive: true })
-    const script = path.join(roots[0]!, 'sleeper.js')
-    fs.writeFileSync(script, 'setTimeout(() => {}, 20000)')
-    const child = spawn(process.execPath, [script])
-    try {
-      const deadline = Date.now() + 5000
-      let found: number[] | null = []
-      while (Date.now() < deadline) {
-        found = runningLiveChildren(roots)
-        if (found?.includes(child.pid!)) break
+  // Starts node and reads the process list, which a busy machine slows down.
+  it(
+    'finds a running Convex CLI by its build folder',
+    { timeout: 30_000 },
+    () => {
+      const roots = [path.join(dir, 'builds')]
+      fs.mkdirSync(roots[0]!, { recursive: true })
+      const script = path.join(roots[0]!, 'sleeper.js')
+      fs.writeFileSync(script, 'setTimeout(() => {}, 60_000)')
+      const child = spawn(process.execPath, [script])
+      try {
+        const deadline = Date.now() + 20_000
+        let found: number[] | null = []
+        while (Date.now() < deadline) {
+          found = runningLiveChildren(roots)
+          if (found?.includes(child.pid!)) break
+        }
+        expect(found).toContain(child.pid)
+      } finally {
+        child.kill('SIGKILL')
       }
-      expect(found).toContain(child.pid)
-    } finally {
-      child.kill('SIGKILL')
     }
-  })
+  )
 
   it('release removes only its own lock', () => {
     const first = acquireLiveLock(read(), lockEnv())
