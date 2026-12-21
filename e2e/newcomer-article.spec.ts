@@ -1587,6 +1587,93 @@ test('a short view, 320 by 256: every control reached by Tab in the capped bar i
   ).toBe(0)
 })
 
+// During a first tip the capped bar keeps its height (its parts are only
+// unseen), so the reader may have scrolled it when the receipt comes. The
+// receipt stands over the bar from its top, in a bar that no longer
+// scrolls (read.css): its heading is whole in the bar's view all the same.
+for (const when of ['before the press', 'while the tip is sent'] as const)
+  test(`a phone at 200% page zoom, 201 by 357: the reader scrolls the capped bar ${when}, and the receipt's heading is whole in its view, the page held still`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 201, height: 357 })
+    await cold(page, info.testId)
+    await heldStill(page)
+    await expect(bar(page)).toHaveAttribute('data-capped')
+    await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+    // A turn of the wheel over the bar, less than the room over its
+    // button's row: the bar scrolls, and the button stays whole in view.
+    const scrollBar = async () => {
+      const { room, x, y } = await bar(page).evaluate((el) => {
+        const view = el.getBoundingClientRect()
+        const row = el
+          .querySelector(':scope > .qt-read__dock-row')!
+          .getBoundingClientRect()
+        const top =
+          view.top + (parseFloat(getComputedStyle(el).paddingTop) || 0)
+        return {
+          room: Math.min(
+            row.top - top,
+            el.scrollHeight - el.clientHeight - el.scrollTop
+          ),
+          x: view.left + view.width / 2,
+          y: view.top + view.height / 2,
+        }
+      })
+      expect(room).toBeGreaterThan(8)
+      await page.mouse.move(x, y)
+      await page.mouse.wheel(0, Math.min(30, Math.floor(room) - 4))
+      await expect
+        .poll(() => bar(page).evaluate((el) => el.scrollTop))
+        .toBeGreaterThan(0)
+      await heldStill(page)
+    }
+    const late = when === 'while the tip is sent'
+    if (!late) await scrollBar()
+    await expect.poll(() => wholeInView(tip(page))).toBe(true)
+    // The answer to the tip waits until it is let go.
+    if (late) await page.request.get(`/api/hold?run=${info.testId}`)
+    // A tap where the button is drawn: a tap on the locator could scroll
+    // the bar to it first.
+    const button = (await tip(page).boundingBox())!
+    await page.touchscreen.tap(
+      button.x + button.width / 2,
+      button.y + button.height / 2
+    )
+    await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+    await answer(page, 'make')
+    if (late) {
+      await expect
+        .poll(async () => (await sent(page, info.testId)).requests, {
+          timeout: 15_000,
+        })
+        .toBe(1)
+      await scrollBar()
+    }
+    const pageAt = await page.evaluate(() => Math.round(scrollY))
+    if (late) await page.request.get(`/api/release?run=${info.testId}`)
+    const heading = receipt(page).getByRole('heading')
+    await expect(heading).toHaveText('Sent $1 to Tomás Reyes', {
+      timeout: 15_000,
+    })
+    // Once the receipt has risen: read on its way up, its heading passes
+    // through the view.
+    await receipt(page).evaluate((el) =>
+      Promise.all(
+        el
+          .getAnimations({ subtree: true })
+          .filter(
+            (run) => run.effect?.getComputedTiming().iterations !== Infinity
+          )
+          .map((run) => run.finished.catch(() => undefined))
+      )
+    )
+    await heldStill(page)
+    expect({
+      heading: await wholeInView(heading),
+      page: await page.evaluate(() => Math.round(scrollY)),
+    }).toEqual({ heading: true, page: pageAt })
+  })
+
 // Focus that comes into a capped bar scrolls the bar and leaves the page where
 // it is (read.css): the chosen line, brought above a capped bar at once, stays
 // there, and a scroll of the page already under way goes on to its end.
