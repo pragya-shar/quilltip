@@ -85,8 +85,6 @@ export async function firstConnection(ctx: MutationCtx, args: Reservation) {
   // Only a not-queued failure leaves a charge on a failed grant. The
   // page asks for the hold and gift concurrently, so its request ID may
   // be the only link until the signed hold reaches us.
-  // A page retry while the hold is still in flight can use its new
-  // proof. Once the press has a hold it stays with the original counter.
   const samePress = requestId && requestId === charge?.requestId
   const holdId = args.retryHoldId ?? charge?.retryFor
   const hold =
@@ -95,7 +93,12 @@ export async function firstConnection(ctx: MutationCtx, args: Reservation) {
         ? await ctx.db.get(holdId)
         : await liveHoldOf(ctx, prior.userId, now)
       : null
-  if (scheduled || (samePress && (hold || charge?.retryFor))) {
+  // Only the page can supply a fresh proof after its hold ends or if
+  // another press owns the live hold. A scheduled retry must always
+  // prove the original signed hold and use its original counter.
+  const livePress =
+    samePress && hold && hold.requestId === requestId && holdIsLive(hold, now)
+  if (scheduled || livePress) {
     if (
       !holds ||
       !prior ||
@@ -175,10 +178,12 @@ export async function reserveConnection(
   // One affordable grant still fits when the entire day's budget buys
   // fewer than four. The global checks already passed for this amount.
   if (used > BigInt(0) && next > args.budget / BigInt(4)) {
+    // A held retry can still be using the previous day's counter.
+    const resetAt = Date.parse(args.day) + DAY
     throw new ConvexError({
       code: 'PRACTICE_CONNECTION_LIMIT',
-      message: "This connection has reached today's practice money limit.",
-      resetAt: Date.parse(args.day) + DAY,
+      message: 'This gift exceeds the practice money limit on this connection.',
+      ...(resetAt > Date.now() ? { resetAt } : {}),
     })
   }
   const reservedStroops = next.toString()

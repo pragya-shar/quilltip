@@ -251,7 +251,7 @@ export const words = {
       'Practice money is not available for this account, so the tip was not sent.',
     'run-out': "Today's practice money has run out, so the tip was not sent.",
     'connection-limit':
-      'Practice money for new readers on this connection is used up for today.',
+      'This gift would exceed the limit for new readers on this connection.',
     'had-today':
       "This account already had today's practice money, so the tip was not sent.",
     network: 'Stellar testnet did not answer, so the tip was not sent.',

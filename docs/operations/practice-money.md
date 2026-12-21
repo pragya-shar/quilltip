@@ -76,15 +76,20 @@ Refresh an old page before requesting a new gift.
 An identical retry gets the existing outcome before the limit is checked.
 An unsigned failure or a transfer the node did not queue frees its share
 once. A new ask that straddles UTC midnight waits for a fresh proof.
-A retry of a live signed hold keeps the original connection, principal day
-and fee day, even across midnight. The request ID binds a late hold to the
-same press if the gift failed before the hold arrived. A lost reply leaves
-the reservation counted until its outcome is known.
+A page retry with a matching live hold keeps the original connection,
+principal day and fee day, even across midnight. This also applies while
+the hold awaits a signature. A scheduled retry requires the original live
+signed hold. The request ID binds a late hold to the same press if the
+gift failed before the hold arrived. Once the hold ends, or if another
+press owns the live hold, the page needs a fresh connection proof. A lost
+reply leaves the reservation counted until its outcome is known.
 
 The public offer checks shared readiness and cannot predict whether this
-connection has room. A refusal (`PRACTICE_CONNECTION_LIMIT`) shows the next
-UTC midnight in local time and offers **Keep reading**. The reset does
-not guarantee a gift. Never ask a reader to repeat an uncertain payment.
+connection has room. A refusal (`PRACTICE_CONNECTION_LIMIT`) offers
+**Keep reading**. It shows the next UTC midnight in local time only for a
+current-day limit. A hold still using yesterday's counter has no future
+reset to show. A reset does not guarantee a gift. Never ask a reader to
+repeat an uncertain payment.
 
 ## A grant before the passkey account is deployed
 
