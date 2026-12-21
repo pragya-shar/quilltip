@@ -305,7 +305,7 @@ test('sign-up answers EMAIL_IN_USE while sign-in is resting for the account', as
       flow: 'signIn',
     }).catch(() => null)
   expect(await failure(signIn(t, { email, password, flow: 'signIn' }))).toBe(
-    'TOO_MANY_ATTEMPTS'
+    'INVALID_CREDENTIALS'
   )
   expect(await failure(signUp(t, email, password))).toBe('EMAIL_IN_USE')
 })
@@ -322,7 +322,7 @@ test('an account stored with capitals is matched as stored: sign-up answers EMAI
       flow: 'signIn',
     }).catch(() => null)
   expect(await failure(signIn(t, { email, password, flow: 'signIn' }))).toBe(
-    'TOO_MANY_ATTEMPTS'
+    'INVALID_CREDENTIALS'
   )
   expect(await failure(signUp(t, email, password))).toBe('EMAIL_IN_USE')
 })
@@ -479,7 +479,7 @@ test('password precheck and SDK agree on the exact refill boundary', async () =>
     expect(await probe()).toBe('TooManyFailedAttempts')
     // The prepared store creates a separate SDK instance for this operation.
     expect(calls[beforeProbe]?.[0].signIn?.maxFailedAttempsPerHour).toBe(limit)
-    expect(await refusal(login())).toBe('TOO_MANY_ATTEMPTS')
+    expect(await refusal(login())).toBe('INVALID_CREDENTIALS')
     expect(verify).not.toHaveBeenCalled()
     // Action time is explicit even if a previous query result is cached.
     expect(

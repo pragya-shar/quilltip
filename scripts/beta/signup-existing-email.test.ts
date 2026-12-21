@@ -182,7 +182,7 @@ describe('ordinary flows still work', () => {
     const t = await withAccount()
     for (let i = 0; i < 10; i++) await signIn(t, WRONG(i))
     expect(await signIn(t, PASSWORD)).toEqual({
-      error: 'TOO_MANY_ATTEMPTS',
+      error: 'INVALID_CREDENTIALS',
     })
     await t.run(async (ctx) => {
       for (const row of await ctx.db.query('authRateLimits').collect()) {
@@ -475,6 +475,27 @@ async function tableSizes(t: T) {
 }
 
 describe('sign-up only creates', () => {
+  test('an unrelated store failure keeps its own error during signup', async () => {
+    const t = convexTest(schema, {
+      ...modules,
+      '../../convex/auth.ts': async () => ({
+        ...(await import('../../convex/auth')),
+        preparedStore: internalMutation({
+          args: { args: v.any() },
+          handler: async () => {
+            throw new Error('Fixture store unavailable')
+          },
+        }),
+      }),
+    })
+    expect(await signUp(t, PASSWORD)).toEqual({
+      error: 'plain: Fixture store unavailable',
+    })
+    expect(
+      await t.run((ctx) => ctx.db.query('authAccounts').first())
+    ).toBeNull()
+  })
+
   test('an account created after the hold ran out still gets EMAIL_IN_USE, and nothing is added', async () => {
     const t = convexTest(schema, racingModules)
     expect(gotTokens(await signUp(t, PASSWORD, OTHER))).toBe(true)
@@ -489,6 +510,24 @@ describe('sign-up only creates', () => {
       (await ctx.db.query('authAccounts').collect()).map((a) => a._id),
     ])
     expect(counted).toEqual(accounts)
+  })
+
+  test('an account created during signup is still refused without its address when already limited', async () => {
+    const t = convexTest(schema, racingModules)
+    expect(gotTokens(await signUp(t, PASSWORD, OTHER))).toBe(true)
+    await t.run(async (ctx) => {
+      const account = (await ctx.db.query('authAccounts').first())!
+      await ctx.db.insert('authRateLimits', {
+        identifier: account._id,
+        attemptsLeft: 0,
+        lastAttemptTime: Date.now(),
+      })
+    })
+    const before = await tableSizes(t)
+    const outcome = await signUp(t, PASSWORD)
+    expect(JSON.stringify(outcome).includes(EMAIL)).toBe(false)
+    expect(outcome).toEqual(EMAIL_IN_USE)
+    expect(await tableSizes(t)).toEqual(before)
   })
 
   test('the library refuses the sign-up secret for an id that has an account', async () => {

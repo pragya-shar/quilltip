@@ -748,7 +748,9 @@ test.describe('errors are plain, specific and land on their field', () => {
     await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
     const field = dialog.getByLabel('Password', { exact: true })
     await expect(field).toHaveAttribute('aria-invalid', 'true')
-    await expect(dialog).toContainText('That email and password do not match.')
+    await expect(dialog).toContainText(
+      'Check your email and password. After several wrong tries, wait a few minutes before trying again.'
+    )
     await expect.poll(async () => (await activeId(page)).name).toBe('password')
     await expect(tipButton(page)).toHaveAttribute('data-sends', '0')
   })
