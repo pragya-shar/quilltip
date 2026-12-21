@@ -14,14 +14,16 @@ import { figureState, type MoneyValue } from '@/system/money/figure'
 type Figure = typeof import('@/shell/balanceFigure')
 let figure: Figure | null = null
 
-/** The amount as MoneyFigure draws it, as plain text: "≈$18.40" for a
- * converted value, by the figure's own rule (figureState), and the
- * figure's "Balance" when there is no amount to show. */
-function plainAmount(available: MoneyValue | null): string {
+/** The amount as MoneyFigure draws it, as plain text: the "≈" for a
+ * converted value, by the figure's own rule (figureState), then "$18.40".
+ * Null where the figure says "Balance": no amount to show. */
+function plainAmount(
+  available: MoneyValue | null
+): { approx: boolean; amount: string } | null {
   const state = figureState(available, available ? 'ready' : 'unavailable')
-  if (state.kind !== 'value') return 'Balance'
+  if (state.kind !== 'value') return null
   const { approx, sign, symbol, whole, fraction } = state.parts
-  return `${approx ? '≈' : ''}${sign}${symbol}${whole}${fraction}`
+  return { approx, amount: `${sign}${symbol}${whole}${fraction}` }
 }
 
 /**
@@ -54,6 +56,7 @@ export function BalanceCaption({
       live = false
     }
   }, [code])
+  const plain = code ? null : plainAmount(available)
   return (
     <div className="qt-balance-caption">
       <button
@@ -74,9 +77,16 @@ export function BalanceCaption({
             label={available ? 'ready to tip' : undefined}
             unavailableText="Balance"
           />
-        ) : (
+        ) : plain ? (
           <span className="qt-balance-caption__plain">
-            {plainAmount(available)}
+            {plain.approx ? (
+              <span className="qt-balance-caption__approx">≈</span>
+            ) : null}
+            {plain.amount}
+          </span>
+        ) : (
+          <span className="qt-balance-caption__plain" data-unavailable="">
+            Balance
           </span>
         )}
         <span className="qt-balance-caption__more" aria-hidden="true">
