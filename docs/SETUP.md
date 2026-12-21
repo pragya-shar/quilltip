@@ -206,7 +206,14 @@ the article will be stored permanently.
   `waitlist:invite` (dry run unless `"apply": true`) and send the invitation
   yourself. A new account with the same email marks the entry `joined`.
 - **Feedback:** signed-in people send feedback from Send feedback on `/you`
-  (5 per person per hour). Read it with `feedback:listRecent`.
+  (5 per person per hour). Read it with `feedback:listRecent`;
+  `feedback:counts` gives the numbers of new, reviewed and new deletion
+  requests only.
+- **Feedback notice:** `SUPPORT_NOTICE_TO` on Convex is the one address told
+  when feedback or a deletion request arrives. The mail is fixed text and goes
+  through the password reset mail's provider and sender (`AUTH_RESEND_KEY`,
+  `AUTH_EMAIL_FROM`), at most 20 an hour. Without `SUPPORT_NOTICE_TO` no
+  notice is sent.
 - **Usage metrics:** `betaMetrics:getUsageMetrics` is an internal action for
   people with deployment access. It reads each table in pages and excludes
   test accounts unless called with `{"excludeTestAccounts": false}`.
