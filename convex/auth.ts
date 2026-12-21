@@ -455,6 +455,10 @@ const config: ConvexAuthConfig = {
                       })) ?? typed,
                   }
           if (params.flow === 'reset-verification') {
+            // Only signup adds a server prefix. Check the raw replacement
+            // before the provider validates or consumes the reset code.
+            if (!passwordMeetsRule(params.newPassword))
+              throw new ConvexError('INVALID_PASSWORD')
             try {
               return await baseAuthorize(params, passwordAction(ctx))
             } catch (error) {

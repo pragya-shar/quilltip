@@ -606,3 +606,19 @@ test('a password change during verification invalidates the earlier result', asy
       .tokens
   ).toBeTruthy()
 })
+
+test('reset validates the raw password before consuming the code', async () => {
+  const t = newTest()
+  await signUp(t)
+  await signIn(t, { flow: 'reset', email: EMAIL })
+  const code = lastCode()!
+  const reset = (newPassword: string) =>
+    signIn(t, { flow: 'reset-verification', email: EMAIL, code, newPassword })
+  for (const value of [
+    '\u0000create-only\u0000' + NEW_PASSWORD,
+    NEW_PASSWORD + '\u0000',
+  ]) {
+    expect(await errorData(reset(value))).toBe('INVALID_PASSWORD')
+  }
+  expect((await reset(NEW_PASSWORD)).tokens).toBeTruthy()
+})
