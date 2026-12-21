@@ -477,8 +477,16 @@ test('region table keeps privacy copy and relay host aligned on EU only', async 
     regionLabel: label,
   })
   expect(offCopy).toContain('currently turned off on Quilltip')
+  expect(offCopy).toContain('page-speed ratings and ranges')
+  expect(offCopy).toContain('when you send feedback (and which kind you chose)')
+  expect(offCopy).toContain('without individual article links, writer handles')
+  expect(offCopy).toContain('sign-in, and contact routes')
   expect(offCopy).toContain('hosted in the EU')
   expect(onCopy).toContain('turned on for this site')
+  expect(onCopy).toContain('page-speed ratings and ranges')
+  expect(onCopy).toContain('when you send feedback (and which kind you chose)')
+  expect(onCopy).toContain('without individual article links, writer handles')
+  expect(onCopy).toContain('sign-in, and contact routes')
   expect(onCopy).toContain('hosted in the EU')
 
   // The privacy page renders through the shared region and dynamic copy helpers,
