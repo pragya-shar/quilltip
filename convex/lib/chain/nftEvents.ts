@@ -42,6 +42,9 @@ export const NFT_CONTRACT_ERRORS = {
   76: 'AdminRenounceDisabled',
   77: 'WrongToken',
   78: 'InvalidTabTotal',
+  79: 'InvalidSale',
+  80: 'InvalidProvenance',
+  81: 'RoyaltyReceiverCannotBuy',
 } as const
 
 /**

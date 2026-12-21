@@ -128,6 +128,12 @@ impl QuillTipArticleNft {
         mint_to_author(e, article_id, author, core_total, tab_total)
     }
 
+    /// Atomic paid transfer at a Core-approved price in base units. The
+    /// signed price must allow an exact 10% payment to the original author.
+    pub fn sell(e: &Env, sale: crate::Sale) {
+        crate::sale::settle(e, sale);
+    }
+
     /// The token minted for an article, if any.
     pub fn token_of_article(e: &Env, article_id: BytesN<32>) -> Option<u32> {
         storage::token_of_article(e, &article_id)
