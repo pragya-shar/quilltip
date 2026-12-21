@@ -475,6 +475,27 @@ async function tableSizes(t: T) {
 }
 
 describe('sign-up only creates', () => {
+  test('an unrelated store failure keeps its own error during signup', async () => {
+    const t = convexTest(schema, {
+      ...modules,
+      '../../convex/auth.ts': async () => ({
+        ...(await import('../../convex/auth')),
+        preparedStore: internalMutation({
+          args: { args: v.any() },
+          handler: async () => {
+            throw new Error('Fixture store unavailable')
+          },
+        }),
+      }),
+    })
+    expect(await signUp(t, PASSWORD)).toEqual({
+      error: 'plain: Fixture store unavailable',
+    })
+    expect(
+      await t.run((ctx) => ctx.db.query('authAccounts').first())
+    ).toBeNull()
+  })
+
   test('an account created after the hold ran out still gets EMAIL_IN_USE, and nothing is added', async () => {
     const t = convexTest(schema, racingModules)
     expect(gotTokens(await signUp(t, PASSWORD, OTHER))).toBe(true)

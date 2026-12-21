@@ -1531,12 +1531,9 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
   })
 })
 
-// Compare the exact server log lines forwarded to the browser's logger.
-// Keep the contents out of test reports even on a mismatch. The runner has
-// no mail credentials, so also accept the shared unavailable-mail response.
-test('reset requests and refused codes give both readers the same browser logs', async ({
-  page,
-}) => {
+// Capture only this page's sign-in responses. Never include the arguments,
+// response body or console contents in assertions printed on failure.
+function watchSignIn(page: Page) {
   const consoleLines: string[] = []
   page.on('console', (m) => {
     if (m.text().includes('[CONVEX A(auth:signIn)]'))
@@ -1544,7 +1541,12 @@ test('reset requests and refused codes give both readers the same browser logs',
         m.text().replace(/Request ID: [a-z0-9-]+/gi, 'Request ID: omitted')
       )
   })
-  const received: string[][] = []
+  const received: {
+    success: boolean
+    result: unknown
+    errorData?: unknown
+    logLines: string[]
+  }[] = []
   page.on('websocket', (socket) => {
     const ids = new Set<number>()
     socket.on('framesent', ({ payload }) => {
@@ -1559,9 +1561,81 @@ test('reset requests and refused codes give both readers the same browser logs',
         return
       const msg = JSON.parse(payload)
       if (msg.type === 'ActionResponse' && ids.delete(msg.requestId))
-        received.push(msg.logLines)
+        received.push({
+          success: msg.success,
+          result:
+            typeof msg.result === 'string'
+              ? msg.result.replace(
+                  /Request ID: [a-z0-9-]+/gi,
+                  'Request ID: omitted'
+                )
+              : msg.result,
+          errorData: msg.errorData,
+          logLines: msg.logLines,
+        })
     })
   })
+  return { consoleLines, received }
+}
+
+test('password refusals have the same browser console and response', async ({
+  page,
+}) => {
+  const url = new URL(CONVEX_URL!)
+  if (!['127.0.0.1', 'localhost'].includes(url.hostname))
+    throw new Error('Local backend required')
+  const client = new ConvexHttpClient(url.origin, { logger: false })
+  const email = crypto.randomUUID() + '@example.test'
+  const password = crypto.randomUUID()
+  const wrong = password + '-wrong'
+  const created = await client.action(api.auth.signIn, {
+    provider: 'password',
+    params: { flow: 'signUp', email, password },
+  })
+  expect(!!created.tokens).toBe(true)
+  const { consoleLines, received } = watchSignIn(page)
+  async function refusal(address: string, value: string) {
+    await page.goto('/signin')
+    consoleLines.length = 0
+    received.length = 0
+    await page.getByLabel('Email', { exact: true }).fill(address)
+    await page.getByLabel('Password', { exact: true }).fill(value)
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await expect(page.getByText(AUTH_MESSAGES.wrongPassword)).toBeVisible()
+    expect(received.length).toBe(1)
+    expect(received[0]?.success).toBe(false)
+    expect(received[0]?.errorData === 'INVALID_CREDENTIALS').toBe(true)
+    return {
+      console: JSON.stringify(consoleLines),
+      response: JSON.stringify(received[0]),
+    }
+  }
+  const unknown = await refusal(crypto.randomUUID() + '@example.test', wrong)
+  const known = await refusal(email, wrong)
+  // The first wrong password spent one attempt. Fill the nine remaining
+  // slots on this fixture only, then submit its correct password once.
+  for (let i = 1; i < 10; i++) {
+    await expect(
+      client.action(api.auth.signIn, {
+        provider: 'password',
+        params: { flow: 'signIn', email, password: wrong },
+      })
+    ).rejects.toMatchObject({ data: 'INVALID_CREDENTIALS' })
+  }
+  const limited = await refusal(email, password)
+  for (const other of [known, limited]) {
+    expect(other.console === unknown.console, 'same console').toBe(true)
+    expect(other.response === unknown.response, 'same response').toBe(true)
+  }
+})
+
+// Compare the exact server log lines forwarded to the browser's logger.
+// Keep the contents out of test reports even on a mismatch. The runner has
+// no mail credentials, so also accept the shared unavailable-mail response.
+test('reset requests and refused codes give both readers the same browser logs', async ({
+  page,
+}) => {
+  const { consoleLines, received } = watchSignIn(page)
   const unknown = 'absent-' + crypto.randomUUID() + '@example.test'
   for (const verify of [true, false]) {
     received.length = 0
@@ -1590,9 +1664,10 @@ test('reset requests and refused codes give both readers the same browser logs',
       true
     )
     expect(received.length).toBe(2)
-    expect(received.every(Array.isArray)).toBe(true)
-    expect(JSON.stringify(received[0]) === JSON.stringify(received[1])).toBe(
-      true
-    )
+    expect(received.every((entry) => Array.isArray(entry.logLines))).toBe(true)
+    expect(
+      JSON.stringify(received[0]?.logLines) ===
+        JSON.stringify(received[1]?.logLines)
+    ).toBe(true)
   }
 })
