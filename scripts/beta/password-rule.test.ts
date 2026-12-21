@@ -433,3 +433,59 @@ test('the bound is 256 characters, counted as the reader sees them', async () =>
     (await signUp(t, 'eight@emoji.test', '🙂🙂🙂🙂🙂🙂🙂🙂')).tokens
   ).toBeTruthy()
 })
+
+test('password precheck and SDK agree on the exact refill boundary', async () => {
+  const t = newTest()
+  const email = 'refill@example.test'
+  const password = 'a long passphrase'
+  await signUp(t, email, password)
+  const now = Date.now() + 1000
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(now)
+  const verify = vi.spyOn(Scrypt.prototype, 'verify')
+  try {
+    const id = await t.run(async (ctx) => {
+      const account = (await ctx.db.query('authAccounts').first())!
+      return ctx.db.insert('authRateLimits', {
+        identifier: account._id,
+        attemptsLeft: 0,
+        lastAttemptTime: now,
+      })
+    })
+    const login = () => signIn(t, { email, password, flow: 'signIn' })
+    const refill = now + 360000
+    vi.setSystemTime(refill - 1)
+    // Ask the pinned SDK independently, without the action precheck.
+    const probe = () =>
+      t.mutation(internal.auth.preparedStore, {
+        args: {
+          type: 'retrieveAccountWithCredentials',
+          provider: 'password',
+          account: { id: email, secret: '' },
+        },
+      })
+    expect(await probe()).toBe('TooManyFailedAttempts')
+    expect(await refusal(login())).toBe('TOO_MANY_ATTEMPTS')
+    expect(verify).not.toHaveBeenCalled()
+    // Action time is explicit even if a previous query result is cached.
+    expect(
+      (await t.query(internal.auth.passwordForCheck, {
+        id: email,
+        now: refill - 1,
+      })) === false
+    ).toBe(true)
+    expect(
+      typeof (await t.query(internal.auth.passwordForCheck, {
+        id: email,
+        now: refill,
+      }))
+    ).toBe('string')
+    vi.setSystemTime(refill)
+    expect(await login().then((r) => !!r.tokens)).toBe(true)
+    expect(verify).toHaveBeenCalledTimes(1)
+    expect(await t.run((ctx) => ctx.db.get(id))).toBeNull()
+  } finally {
+    verify.mockRestore()
+    vi.useRealTimers()
+  }
+})

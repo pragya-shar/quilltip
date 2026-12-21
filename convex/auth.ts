@@ -393,13 +393,15 @@ const unpreparedCrypto: CredentialsOptions['crypto'] = {
 }
 const baseAuthorize = passwordOptions.authorize
 
+const PASSWORD_ATTEMPTS_PER_HOUR = 10
+
 // A server-only preview. The SDK rechecks its limiter and current secret
 // atomically in the store, including concurrent failures. Mirror the pinned
 // SDK's refill here to skip expensive verification while already limited.
 export const passwordForCheck = internalQuery({
-  args: { id: v.string() },
+  args: { id: v.string(), now: v.number() },
   returns: v.union(v.string(), v.null(), v.literal(false)),
-  handler: async (ctx, { id }) => {
+  handler: async (ctx, { id, now }) => {
     const account = await ctx.db
       .query('authAccounts')
       .withIndex('providerAndAccountId', (q) =>
@@ -414,7 +416,7 @@ export const passwordForCheck = internalQuery({
     if (
       limit &&
       limit.attemptsLeft +
-        ((Date.now() - limit.lastAttemptTime) * 10) / 3600000 <
+        (now - limit.lastAttemptTime) * (PASSWORD_ATTEMPTS_PER_HOUR / 3600000) <
         1
     )
       return false as const
@@ -423,6 +425,7 @@ export const passwordForCheck = internalQuery({
 })
 
 const config: ConvexAuthConfig = {
+  signIn: { maxFailedAttempsPerHour: PASSWORD_ATTEMPTS_PER_HOUR },
   providers: [
     {
       ...password,

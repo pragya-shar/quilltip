@@ -28,7 +28,7 @@ async function verifyPassword(
 ) {
   const hash: string | null | false = await ctx.runQuery(
     internal.auth.passwordForCheck,
-    { id }
+    { id, now: Date.now() }
   )
   if (hash === false) throw new Error('TooManyFailedAttempts')
   return hash && (await crypto.verifySecret(password, hash)) ? hash : ''
