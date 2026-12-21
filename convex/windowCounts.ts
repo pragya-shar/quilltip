@@ -15,6 +15,7 @@
  *
  * `windowCounts:otherContracts` is a second read, for the time between a
  * deploy and the first settler run after it.
+ * `windowCounts:tabHistory` counts retained rows separately from daily traffic.
  */
 import { ConvexError, v } from 'convex/values'
 import { internalQuery, type QueryCtx } from './_generated/server'
@@ -71,6 +72,39 @@ type Count = { count: number; capped: boolean }
 const counted = (rows: unknown[]): Count => ({
   count: Math.min(rows.length, LIMIT),
   capped: rows.length > LIMIT,
+})
+
+const countResult = v.object({ count: v.number(), capped: v.boolean() })
+
+/**
+ * Count each table separately across accounts and epochs, including expired
+ * and finished rows. Never add the four counts together.
+ * - tabSessionKeys counts keys, including unused and revoked keys.
+ * - tabVouchers counts account, key and writer combinations, not tips.
+ * - firstTipHolds counts holds, including ones that never led to payment.
+ * - tabWithdrawals counts writers' collect requests, including those that
+ *   sent nothing. This is neither reader withdrawals nor a legacy table.
+ * A capped result means strictly more than LIMIT rows.
+ * Keep these four bounded reads out of the routine readiness check.
+ */
+export const tabHistory = internalQuery({
+  args: {},
+  returns: v.object({
+    tabSessionKeys: countResult,
+    tabVouchers: countResult,
+    firstTipHolds: countResult,
+    tabWithdrawals: countResult,
+  }),
+  handler: async (ctx) => ({
+    tabSessionKeys: counted(
+      await ctx.db.query('tabSessionKeys').take(LIMIT + 1)
+    ),
+    tabVouchers: counted(await ctx.db.query('tabVouchers').take(LIMIT + 1)),
+    firstTipHolds: counted(await ctx.db.query('firstTipHolds').take(LIMIT + 1)),
+    tabWithdrawals: counted(
+      await ctx.db.query('tabWithdrawals').take(LIMIT + 1)
+    ),
+  }),
 })
 
 async function readiness(ctx: QueryCtx, service: string) {

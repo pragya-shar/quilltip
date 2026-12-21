@@ -6,6 +6,8 @@
  * - `forReceipts`: whether receipts were thanked, answered per receipt only
  *   to its writer or to the reader who owns it.
  * - `pending`: for the signed-in writer, the newest tips not yet thanked.
+ * - `received`: for the signed-in reader, the newest thanks for their tips
+ *   whose article is public now.
  *
  * Both sides stay anonymous: the writer still sees "A reader", and no read
  * here returns a reader's id, handle, name or a tip amount. Nothing here
@@ -29,6 +31,8 @@ import {
 export const THANKS_READ_LIMIT = 50
 /** `pending` looks at the writer's newest this many receipts. */
 export const PENDING_SCAN = 20
+/** `received` looks at the reader's newest this many thanks. */
+export const RECEIVED_SCAN = 10
 
 function refuse(code: string, message: string): never {
   throw new ConvexError({ code, message })
@@ -184,5 +188,54 @@ export const pending = query({
         href: publishedArticleHref(article, writer),
       },
     }
+  },
+})
+
+/**
+ * The reader's notice: among the newest RECEIVED_SCAN thanks for their tips,
+ * the newest whose receipt is of the current epoch, whose tip counts now (by
+ * the rule `forReceipts` and `pending` use) and whose article has a public
+ * link now. Returns when it was said, its writer's public name and its
+ * article; null when there is none or the caller is signed out. When the
+ * reader last looked is kept on their device, not here. No amount, no
+ * count and no receipt id.
+ */
+export const received = query({
+  args: {},
+  returns: v.union(
+    v.null(),
+    v.object({
+      newestAt: v.number(),
+      /** The writer's public name (their name, else their username). The
+       * web shows its first word. */
+      writerName: v.string(),
+      article: v.object({ title: v.string(), href: v.string() }),
+    })
+  ),
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx)
+    if (!userId) return null
+    const epoch = currentChainEpoch()
+    const thanks = await ctx.db
+      .query('tipThanks')
+      .withIndex('by_reader_created', (q) => q.eq('readerUserId', userId))
+      .order('desc')
+      .take(RECEIVED_SCAN)
+    for (const row of thanks) {
+      const receipt = await ctx.db.get(row.receiptId)
+      if (!receipt || receipt.chainEpoch !== epoch) continue
+      if (!(await receiptCounted(ctx, receipt))) continue
+      const article = await ctx.db.get(receipt.articleId)
+      const writer = await ctx.db.get(receipt.authorId)
+      // An article that is unpublished or gone: the next thanks may link.
+      const href = publishedArticleHref(article, writer)
+      if (!article || !writer || !href) continue
+      return {
+        newestAt: row.createdAt,
+        writerName: writerDisplayName(writer),
+        article: { title: article.title.trim() || 'Article', href },
+      }
+    }
+    return null
   },
 })
