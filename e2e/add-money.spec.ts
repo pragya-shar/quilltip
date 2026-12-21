@@ -109,7 +109,7 @@ test.describe('from a tip, a first deposit (A)', () => {
     const toast = page.getByRole('status')
     await expect(toast).toContainText('$10.00 added')
     await expect(toast).toContainText(
-      /Quick tips are on until \w{3} \d{1,2} \w{3}, \d{2}:\d{2}\. No tip was sent\./
+      /Quick tips are on until \w{3} \d{1,2} \w{3}, \d{2}:\d{2}\. No tip was sent\. Stellar testnet\. No cash value\.$/
     )
     await expect(tipButton(page)).toHaveText('Tip this line $1')
     await expect(tipButton(page)).toBeFocused()
@@ -689,6 +689,10 @@ test.describe('from the balance, once added', () => {
     await steer(page, 'revokeSent')
     await addWithQuickTips(page)
     await expect(sheet(page)).toContainText('Added $10.00.')
+    // Said once, as the toast is from a tip.
+    await expect(
+      sheet(page).getByRole('status').filter({ hasText: 'Added $10.00.' })
+    ).toHaveCount(1)
     await expect(sheet(page)).toContainText(
       'Quick tips are not on for this device.'
     )
@@ -926,8 +930,10 @@ test.describe('from the balance (B and C)', () => {
     await expect(
       sheet(page).getByRole('button', { name: 'Add $10 and renew quick tips' })
     ).toBeVisible()
+    // 50 XLM is $6.365 at the fixture's price: the limit is one figure
+    // here, in the consent line and in the list of devices, rounded.
     await expect(sheet(page)).toContainText(
-      /This replaces this device's current approval, which allows up to 50 XLM \(≈ \$6\.36\) until /
+      /This replaces this device's current approval, which allows up to 50 XLM \(≈ \$6\.37\) until /
     )
     await expect(
       sheet(page).getByRole('button', { name: 'Add money only' })
@@ -1303,6 +1309,68 @@ test('nothing moves under the pointer: leaving the amount field with a wrong amo
   // The press lands: the error is said after it, never during it.
   await press(review)
   await expect(s).toContainText('The smallest you can add is $1.')
+  // Too much: the room is a converted figure, and says so.
+  await field.fill('99999')
+  await press(review)
+  await expect(s).toContainText(/Your balance can take ≈ \$[\d,]+\.\d\d more\./)
+})
+
+test('no deposit reads back as the dollars stated: no lumens are named, and the add is refused in words before the wallet', async ({
+  page,
+}) => {
+  // A price far under any a Lumen has had, with room for $20: the amount
+  // in stroops passes what a number holds exactly, and no amount near it
+  // reads back as $20.00. $10.00 still has one.
+  await open(
+    page,
+    'balance=0&connected&price=0.000000001&ceiling=30000000000&spendable=30000000000'
+  )
+  await press(tipButton(page))
+  const s = sheet(page)
+  await press(s.getByRole('button', { name: 'In lumens' }))
+  await expect(s).toContainText('Your wallet shows it in lumens.')
+  await press(s.getByRole('radio', { name: '$20' }))
+  await expect(s).not.toContainText('Your wallet shows it in lumens.')
+  await press(s.getByRole('button', { name: 'Review $20' }))
+  await expect(s).toContainText(
+    'Quilltip could not prepare this. Nothing was sent.'
+  )
+  await expect(s.getByRole('button', { name: 'Try again' })).toBeVisible()
+  await expect(s.getByRole('button', { name: 'Cancel' })).toBeVisible()
+  expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+  // The same price and the same room: refused again, and still nothing
+  // sent. A fresh price is what lets it through.
+  await press(s.getByRole('button', { name: 'Try again' }))
+  await expect(s).toContainText(
+    'Quilltip could not prepare this. Nothing was sent.'
+  )
+  expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+  await press(s.getByRole('button', { name: 'Cancel' }))
+  await expect(s).toBeHidden()
+  expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+})
+
+test('a limit tipped in full reads as one figure in the list of devices and in the sheet that renews it', async ({
+  page,
+}) => {
+  // A $50 limit at $0.123 a Lumen is 406.504065 XLM. Floored again it
+  // would read $49.99 beside the limit's own $50.00.
+  await open(
+    page,
+    'device=ready&connected&other-key&price=0.123&limit=406.504065&used=406.504065',
+    '/balance'
+  )
+  const rows = page.locator('.qt-quick__device')
+  await expect(rows.first()).toContainText('This device')
+  await expect(rows.first()).toContainText(
+    'Used 406.504065 of 406.504065 XLM (≈ $50.00 of $50.00)'
+  )
+  await press(
+    page.getByRole('button', { name: 'Open the sheet for a reached limit' })
+  )
+  await expect(sheet(page)).toContainText(
+    'This device has tipped ≈ $50.00, the most its approval allows.'
+  )
 })
 
 test('the smallest amount is a whole dollar a quarter above the contract floor', async ({
@@ -1372,6 +1440,30 @@ const hostsWhole = (wallet: Locator) =>
         if (lines.length !== 1 || !inside) bad.push(word[0])
       }
     return bad
+  })
+
+for (const [font, wideFont] of FONTS)
+  test(`320 wide in ${font}: the toast after a first deposit keeps whole words, with its testnet line`, async ({
+    page,
+  }) => {
+    test.skip(!/-390$/.test(test.info().project.name), 'widths set here')
+    await page.setViewportSize({ width: 320, height: 800 })
+    await open(page, 'balance=0')
+    if (wideFont) await setInAWideFont(page)
+    await toReview(page)
+    const add = sheet(page).getByRole('button', {
+      name: 'Add $10 and set up quick tips',
+    })
+    await press(add)
+    await connectAlbedo(page)
+    await press(add)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const toast = page.getByRole('status')
+    await expect(toast).toContainText(
+      'No tip was sent. Stellar testnet. No cash value.'
+    )
+    expect(await notWhole(toast)).toEqual([])
+    expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
   })
 
 // A phone page zoomed to 200% is half as wide: 320 and 375 become 160 and

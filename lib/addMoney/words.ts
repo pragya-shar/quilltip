@@ -3,7 +3,11 @@
  * figures they carry. The reader never sees "tab", "contract", "key" or
  * "session": the balance, this device, your wallet, quick tips.
  */
-import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
+import {
+  formatMoney,
+  formatTokenAmount,
+  spokenMoney,
+} from '@/lib/payments/money'
 import { shortAddress } from '@/lib/payments/format'
 import type { QuickTipsVariant } from './plan'
 
@@ -33,6 +37,11 @@ export function noWalletLine(passkeyTipAvailable: boolean): string {
 export const TESTNET_FOOT =
   'Quilltip runs on Stellar testnet. Tips have no cash value.'
 
+/** The testnet line's short form, as the dock and a receipt say it
+ * (`TESTNET_NOTE_SHORT`, system/components/TestnetNote): where a figure
+ * shows away from a sheet's foot, in a toast. */
+export const TESTNET_SHORT = 'Stellar testnet. No cash value.'
+
 /** The one definition, in these words wherever the choice appears. */
 export const QUICK_TIPS_DEFINITION =
   'Quick tips: tip from your balance on this device without approving each tip.'
@@ -57,6 +66,8 @@ export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
  * closes over the tip. `amount` is the figure as shown ("≈" when it is
  * converted). The reader signed and sent a deposit (and a key with it,
  * with quick tips), so it says no tip was sent, never that nothing was.
+ * It shows a figure over the page, away from the sheet's foot, so it ends
+ * with the testnet line's short form.
  */
 export function addedToast(
   amount: string,
@@ -75,7 +86,7 @@ export function addedToast(
     parts.push(`Quick tips are on until ${state.quickTips.until}.`)
   if (state.short) parts.push(`Still not enough to tip ${state.short}.`)
   else if (state.ready && !state.quickTips) parts.push('Ready to tip.')
-  parts.push('No tip was sent.')
+  parts.push('No tip was sent.', TESTNET_SHORT)
   return { title: `${amount} added`, description: parts.join(' ') }
 }
 
@@ -211,6 +222,15 @@ export function replacesLine(input: {
     : `${lead} ${cap}.`
 }
 
+/**
+ * "$0.1234": one Lumen's price as the balance's own sheet states it (the
+ * money layer's `price.perToken`, lib/payments/views.ts): four decimals,
+ * floored. One price, one form.
+ */
+export function priceWords(priceUsd: number): string {
+  return formatMoney(Math.floor(priceUsd * 10_000 + 1e-6) / 100)
+}
+
 /** "≈ $0.01": a fee in dollars, to the cent. */
 export function feeDollars(feeCents: number): string {
   return formatMoney(Math.round(feeCents), { converted: true })
@@ -235,12 +255,19 @@ export function feeRow(
     : `${xlm} (${feeDollars(feeCents)}), ${who}`
 }
 
-/** The fee as a screen reader says it, in Lumens. */
+/** The fee as a screen reader says it: Lumens, then the dollars the row
+ * shows ("about 1 cent"), so the spoken row says what the visible one does. */
 export function feeSpoken(
   feeStroops: string,
-  paidBy: 'wallet' | 'quilltip' = 'wallet'
+  paidBy: 'wallet' | 'quilltip' = 'wallet',
+  feeCents: number | null = null
 ): string {
-  return `${formatTokenAmount(feeStroops).replace('XLM', 'lumens')}, ${paidByWords(paidBy)}`
+  const lumens = formatTokenAmount(feeStroops).replace('XLM', 'lumens')
+  const dollars =
+    feeCents === null
+      ? ''
+      : `, ${spokenMoney(Math.round(feeCents), { converted: true })}`
+  return `${lumens}${dollars}, ${paidByWords(paidBy)}`
 }
 
 /** "Albedo · GABC…WXYZ" */

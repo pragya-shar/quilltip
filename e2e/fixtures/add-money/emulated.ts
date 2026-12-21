@@ -20,8 +20,12 @@
  *   ?passkey          a first tip with a passkey is available
  *   ?many=<n>         n other devices have quick tips
  *   ?floor=<xlm>      the contract's smallest deposit (default 1, as deployed)
+ *   ?ceiling=<xlm>    the contract's largest balance (default 1000, as deployed)
+ *   ?price=<usd>      another price for a Lumen on purpose (`none`: no price)
  *   ?stop-fails       Quilltip cannot be told to stop a key (it is behind)
  *   ?two-here         this browser holds a second, older live approval
+ *   ?limit=<xlm>      this device's quick-tips limit (default 50)
+ *   ?used=<xlm>       how much of it this device has tipped (default 12)
  *
  * `window.__wallet.next`: approve (default), slow, decline, close, blocked,
  * wrong-network, wrong-account, offline, fail, locked, poll-fail (sent, then
@@ -176,8 +180,8 @@ if (device === 'ready' || device === 'expired' || device === 'unchecked')
         ? ledger.sequence + DAY / 2
         : ledger.sequence + 5 * DAY,
     revoked: false,
-    spendLimit: (BigInt(50) * XLM).toString(),
-    acceptedTotal: (BigInt(12) * XLM).toString(),
+    spendLimit: xlm(params.get('limit'), 50),
+    acceptedTotal: xlm(params.get('used'), 12),
     here: true,
     retired: false,
   })
@@ -227,7 +231,10 @@ let reading: Reading = {
       : 'none',
   confirmed: balance,
   available: balance,
-  priceUsd: params.get('price') === 'none' ? null : 0.1273,
+  priceUsd:
+    params.get('price') === 'none'
+      ? null
+      : Number(params.get('price') ?? 0.1273),
   priceAt: now(),
   accepting: !params.has('paused'),
   keys: startKeys,
@@ -461,7 +468,7 @@ export const emulatedServices: AddMoneyServices = {
     // on purpose (in XLM); `?full` puts the balance at its ceiling.
     const maxBalance = params.has('full')
       ? reading.confirmed
-      : (BigInt(1000) * XLM).toString()
+      : xlm(params.get('ceiling'), 1000)
     return {
       spendable: xlm(params.get('spendable'), 500),
       limits: {

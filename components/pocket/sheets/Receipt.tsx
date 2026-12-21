@@ -6,6 +6,7 @@ import { Button } from '@/system/components/Button'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
+import { labelAmount } from '@/system/money/tip'
 import { sheetStack } from '@/shell/sheetStack'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { usePocketSource } from '@/lib/pocket/source'
@@ -209,7 +210,7 @@ export default function ReceiptBody({
               close()
             }}
           >
-            {`Send ${item.amount.display}`}
+            {`Send ${labelAmount(item.amount)}`}
           </Button>
         </div>
       ) : reader && words.waitingForBalance && way === 'add' ? (

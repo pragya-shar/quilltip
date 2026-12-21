@@ -16,7 +16,11 @@ import {
 import type { Money } from '@/lib/payments/types'
 import { shortAddress } from '@/lib/payments/format'
 import { amountOffer, type AmountOffer } from '@/lib/addMoney/amounts'
-import { consentFigures, keyUntilDate } from '@/lib/addMoney/consent'
+import {
+  consentFigures,
+  keyUntilDate,
+  limitCents,
+} from '@/lib/addMoney/consent'
 import { addOperation } from '@/lib/addMoney/operation'
 import { isSender, readerChanged, type Sender } from '@/lib/addMoney/devices'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
@@ -262,6 +266,8 @@ export function AddMoneyFlow({
           needCents: need?.cents ?? null,
         })
       : null
+  // The room the amounts are offered from: no deposit passes it.
+  const maxStroops = offer?.kind === 'amounts' ? offer.maxStroops : null
 
   // While a withdrawal is under way tipping is paused, and adding money
   // cancels the withdrawal: money only, said on the button itself.
@@ -273,8 +279,22 @@ export function AddMoneyFlow({
   const prepare = useCallback(
     (request: Request) => {
       if (!reading?.address) return
-      const op = addOperation(reading, request.cents, request.withQuickTips)
-      if (!op) return
+      const op = addOperation(
+        reading,
+        request.cents,
+        request.withQuickTips,
+        maxStroops
+      )
+      if (!op) {
+        // With a price, no deposit reads back as this amount within the
+        // room: refused here, and said. Never one sent short.
+        if (reading.priceUsd)
+          fail(
+            { kind: 'refused', message: 'Quilltip could not prepare this.' },
+            request
+          )
+        return
+      }
       const n = ++attempt.current
       setStep({ at: 'preparing', request })
       services
@@ -303,7 +323,7 @@ export function AddMoneyFlow({
             )
         )
     },
-    [reading, services, fail]
+    [reading, services, fail, maxStroops]
   )
 
   const sign = useCallback(
@@ -795,7 +815,7 @@ export function AddMoneyFlow({
         ? replacesLine({
             signer: services.signer,
             spendLimit: current.spendLimit,
-            capCents: baseUnitsToCents(BigInt(current.spendLimit), price),
+            capCents: limitCents(current.spendLimit, price),
             until: keyUntilDate(current.validUntilLedger, reading.ledger),
           })
         : null
@@ -831,7 +851,11 @@ export function AddMoneyFlow({
             // Only a wallet reader pays it, and only a wallet's prompt shows it.
             show: prepared.fee.paidBy === 'wallet',
             value: feeRow(prepared.fee.stroops, feeCents, prepared.fee.paidBy),
-            spoken: feeSpoken(prepared.fee.stroops, prepared.fee.paidBy),
+            spoken: feeSpoken(
+              prepared.fee.stroops,
+              prepared.fee.paidBy,
+              feeCents
+            ),
           },
           {
             label: 'Your balance after',
@@ -918,7 +942,7 @@ export function AddMoneyFlow({
   } else if (step.at === 'added') {
     body = (
       <div className="qt-add__step">
-        <p className="qt-add__done">
+        <p className="qt-add__done" role="status">
           <Icon icon={DoneIcon} size={20} /> Added{' '}
           {formatMoney(step.request.cents)}.
         </p>
