@@ -124,7 +124,14 @@ export type FixtureState = {
   settleDelayMs: number
   /** Pair state per `keyId|writer`. */
   pairs: Record<string, { seq: number; cumulative: string; leaves: string[] }>
-  prepared: Record<string, PreparedTabTip>
+  prepared: Record<
+    string,
+    PreparedTabTip & {
+      requestId: string
+      articleId: string
+      released?: boolean
+    }
+  >
   accepted: Record<string, SubmittedTabTip>
   nextKeyId: number
   calls: string[]
@@ -594,6 +601,7 @@ export function prepareTip(
   state: FixtureState,
   args: {
     requestId: string
+    replacesRequestId?: string
     articleId: string
     amountCents: number
     keyId: number
@@ -601,10 +609,9 @@ export function prepareTip(
 ): PreparedTabTip {
   state.calls.push('prepareTip')
   const existing = Object.values(state.prepared).find(
-    (p) =>
-      (p as PreparedTabTip & { requestId?: string }).requestId ===
-      args.requestId
+    (p) => p.requestId === args.requestId
   )
+  if (existing?.released) throw new FixtureError('TAB_NOT_ACCEPTED')
   if (existing) return { ...structuredClone(existing), existing: true }
   const refusal = state.prepareRefusal.tip
   if (refusal) throw new FixtureError(refusal)
@@ -628,6 +635,25 @@ export function prepareTip(
   }
   if (BigInt(state.tab.available) < amount)
     throw new FixtureError('TAB_OVER_BALANCE')
+  // Like prepareTabTip, keep the same selection pending across pages.
+  // The fixture has a single reader and no passage selections.
+  const pending = Object.values(state.prepared).find(
+    (p) =>
+      p.articleId === args.articleId &&
+      p.amount === amount.toString() &&
+      !p.released &&
+      !state.accepted[p.prepareId] &&
+      p.expiresAt > Date.now()
+  )
+  if (pending || args.replacesRequestId) {
+    if (
+      !pending ||
+      pending.requestId !== args.replacesRequestId ||
+      pending.keyId !== args.keyId
+    )
+      throw new FixtureError('TAB_TIP_PENDING')
+    pending.released = true
+  }
   const pairId = `${args.keyId}|${FIXTURE_WRITER}`
   const pair = state.pairs[pairId] ?? { seq: 0, cumulative: '0', leaves: [] }
   const n = Object.keys(state.prepared).length + 1
@@ -640,9 +666,10 @@ export function prepareTip(
     highlightId: null,
     seq: pair.seq + 1,
   }
-  const prepared: PreparedTabTip & { requestId: string } = {
+  const prepared: FixtureState['prepared'][string] = {
     prepareId: `prep-${n}`,
     requestId: args.requestId,
+    articleId: args.articleId,
     tabContractId: FIXTURE_TAB,
     readerAddress: FIXTURE_READER,
     writer: FIXTURE_WRITER,
@@ -659,6 +686,22 @@ export function prepareTip(
   return structuredClone(prepared)
 }
 
+export function releasePrepare(
+  state: FixtureState,
+  args: { requestId: string; prepareId: string }
+): boolean {
+  state.calls.push('releasePrepare')
+  const row = state.prepared[args.prepareId]
+  if (
+    !row ||
+    row.requestId !== args.requestId ||
+    state.accepted[args.prepareId]
+  )
+    return false
+  row.released = true
+  return true
+}
+
 export function submitTip(
   state: FixtureState,
   args: { prepareId: string; receipt: StoredReceipt; signature: string },
@@ -667,6 +710,7 @@ export function submitTip(
   state.calls.push('submitTip')
   const prepared = state.prepared[args.prepareId]
   if (!prepared) throw new FixtureError('TAB_PREPARE_NOT_FOUND')
+  if (prepared.released) throw new FixtureError('TAB_NOT_ACCEPTED')
   const done = state.accepted[args.prepareId]
   if (done) {
     if (done.voucher.signature !== args.signature)

@@ -231,6 +231,7 @@ export function createFixtureServices(params: {
     prepareWithdrawStart: () => post('prepare', { method: 'withdraw_start' }),
     prepareWithdraw: () => post('prepare', { method: 'withdraw' }),
     prepareTip: (args) => post('prepareTip', args),
+    releasePrepare: (args) => post('releasePrepare', args),
     submitTip: (args) => post('submitTip', args),
 
     latestLedger: async () => {
@@ -292,7 +293,25 @@ export function createFixtureServices(params: {
     locksSupported: () => true,
     reservations: browserReservationDeps,
     signingDeps: (readerAddress) => ({
-      keys: keyStore(),
+      // Count the actual voucher signing call, independent of storage,
+      // browser key support checks and identical network resubmissions.
+      keys: {
+        ...keyStore(),
+        async get(scope, id) {
+          const key = await keyStore().get(scope, id)
+          if (!key) return null
+          return {
+            ...key,
+            sign(message) {
+              keyCalls.push({
+                step: 'sign voucher',
+                ms: Math.round(performance.now()),
+              })
+              return key.sign(message)
+            },
+          }
+        },
+      },
       ledger: createLocalLedger(),
       networkPassphrase: FIXTURE_PASSPHRASE,
       tabContractId: FIXTURE_TAB,

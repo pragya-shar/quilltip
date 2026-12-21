@@ -13,6 +13,7 @@ import {
   applyOperation,
   prepareOperation,
   prepareTip,
+  releasePrepare,
   sendOperation,
   serverKey,
   settleTip,
@@ -227,6 +228,8 @@ async function api(url, request) {
       } catch (error) {
         return refusal(error)
       }
+    case '/api/releasePrepare':
+      return json(releasePrepare(state, body))
     case '/api/submitTip':
       try {
         await delay(120)
