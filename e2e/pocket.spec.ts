@@ -4871,7 +4871,7 @@ test.describe('the earnings wallet', () => {
     }) => {
       await page.goto(`${WRITER}&earlier=old`)
       await expect(earlierLine(page)).toHaveText(
-        `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${OLD} to withdraw them, and to resume tips on the ones you still publish.`
+        `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${OLD} to withdraw them. To resume tips on an article you still publish, move it to your current wallet from its tips step, or change your wallet back to ${OLD}.`
       )
       await expect(withdrawButton(page)).toHaveCount(0)
     })
@@ -4879,7 +4879,7 @@ test.describe('the earnings wallet', () => {
     const takes =
       'Withdraw takes only what your wallet now can collect, and shows that amount before you sign.'
     const sharedWords = (withdraw: boolean) =>
-      `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet.${withdraw ? ` ${takes}` : ''} Change your wallet back to ${OLD} to withdraw those tips, and to resume tips on the ones you still publish.`
+      `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet.${withdraw ? ` ${takes}` : ''} Change your wallet back to ${OLD} to withdraw those tips. To resume tips on an article you still publish, move it to your current wallet from its tips step, or change your wallet back to ${OLD}.`
     const sharedLine = sharedWords(true)
 
     test('some articles pay this wallet too: the figure counts both wallets, and the withdrawal says it takes only this wallet’s part', async ({

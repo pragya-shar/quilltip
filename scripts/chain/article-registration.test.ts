@@ -36,6 +36,9 @@ const AUTHOR = seedAddress(31)
 const NEW_WALLET = seedAddress(32)
 const COAUTHOR = seedAddress(33)
 const STRANGER = seedAddress(34)
+/** A wallet the writer confirmed and then replaced on another device: what
+ * a stale page still shows. */
+const REPLACED = seedAddress(35)
 const HASH = 'c3'.repeat(32)
 const HASH2 = 'd4'.repeat(32)
 const CONTENT_HASH = 'ab'.repeat(32)
@@ -1209,6 +1212,26 @@ describe('author change', () => {
     expect(await codeOf(propose())).toBe('SAME_AUTHOR')
   })
 
+  it('says the wallet changed before it says the article already pays it', async () => {
+    // The page shows a replaced wallet; on another device the writer
+    // confirmed the wallet Core already pays. Every later refusal speaks of
+    // the server's wallet, which the page does not show, so this one comes
+    // first.
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await registerArticle(t, s)
+    expect(
+      await codeOf(
+        as(t, s.authorId).mutation(api.chain.articles.prepareAuthorProposal, {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_000_500,
+          newAuthor: REPLACED,
+        })
+      )
+    ).toBe('WALLET_CHANGED')
+  })
+
   it('refuses a proposal to a wallet other than the one the page showed, and saves nothing', async () => {
     const { t, s } = await moveSetup()
     const saved = () =>
@@ -1222,14 +1245,15 @@ describe('author change', () => {
         )?.lastSubmissionId,
       }))
     const before = await saved()
-    // The page still shows the wallet the writer replaced on another device.
+    // The page still shows a wallet the writer confirmed and then replaced
+    // on another device: one it can send, neither Core's nor the current.
     expect(
       await codeOf(
         as(t, s.authorId).mutation(api.chain.articles.prepareAuthorProposal, {
           articleId: s.articleId,
           requestId: rid(),
           currentLedger: 6_000_500,
-          newAuthor: AUTHOR,
+          newAuthor: REPLACED,
         })
       )
     ).toBe('WALLET_CHANGED')
