@@ -67,7 +67,11 @@ import { WALLET_LINKED } from './passkeyAccountStore'
 import { callerSignedIn } from './lib/liveSession'
 import { readChainEnv } from './lib/chain/env'
 import { payoutWallet, walletNetwork } from './lib/chain/payoutWallet'
-import { passkeyAccountOf } from './lib/passkey/accountOf'
+import {
+  originalCredential,
+  passkeyAccountOf,
+  soleSigner,
+} from './lib/passkey/accountOf'
 import { isStellarAddressVerified } from './lib/walletVerification'
 import {
   READER_HANDLE_ALPHABET,
@@ -1418,6 +1422,10 @@ export const myPasskey = query({
     v.null(),
     v.object({
       backedUp: v.boolean(),
+      signer: v.union(
+        v.null(),
+        v.object({ credentialId: v.string(), publicKey: v.string() })
+      ),
       account: v.union(
         v.null(),
         v.object({
@@ -1451,11 +1459,9 @@ export const myPasskey = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return null
-    const row = await ctx.db
-      .query('passkeyCredentials')
-      .withIndex('by_user', (q) => q.eq('userId', userId))
-      .first()
+    const row = await originalCredential(ctx, userId)
     if (!row) return null
+    const signer = await soleSigner(ctx, row)
     const a = row.account
     const birth =
       a?.stage === 'deployed' &&
@@ -1491,7 +1497,15 @@ export const myPasskey = query({
       ? { contractId: scoped.contractId, network: scoped.network }
       : null
     return {
-      backedUp: row.backedUp,
+      backedUp: signer?.backedUp ?? false,
+      // Keep the same disclosure boundary as the original birth proof.
+      signer:
+        birth && signer
+          ? {
+              credentialId: signer.credentialId,
+              publicKey: signer.publicKeyRaw,
+            }
+          : null,
       account:
         a && !signInOnly
           ? {

@@ -81,7 +81,7 @@ import { tipFieldsValidator } from './lib/chain/tipArgs'
 import { failHoldsOfGift, signedHoldOfGift } from './lib/chain/firstTipHold'
 import { noteStage } from './lib/firstTipStages'
 import { verifiedStellarAddress } from './lib/walletVerification'
-import { passkeyAccountOf } from './lib/passkey/accountOf'
+import { originalCredential, passkeyAccountOf } from './lib/passkey/accountOf'
 
 /**
  * A grant is reserved before the deploy only for an account written this
@@ -1527,20 +1527,20 @@ export const firstGrantDeployRow = internalQuery({
     if (verified && StrKey.isValidContract(verified)) return null
     const passkey = await firstAskAccount(ctx, args)
     if (!passkey || passkey.stage !== 'pending') return null
-    const rows = await ctx.db
-      .query('passkeyCredentials')
-      .withIndex('by_user', (q) => q.eq('userId', args.userId))
-      .take(10)
-    const row = rows.find(
-      (r) =>
-        r.account?.contractId === passkey.contractId &&
-        r.account.network === args.passphrase &&
-        r.account.stage === 'pending' &&
-        r.account.attempts === 0 &&
-        // Given back once: the scheduled run and its retries own it.
-        !r.account.givenBack
+    const row = await originalCredential(ctx, args.userId)
+    const account = row?.account
+    if (
+      !row ||
+      !account ||
+      account.contractId !== passkey.contractId ||
+      account.network !== args.passphrase ||
+      account.stage !== 'pending' ||
+      account.attempts !== 0 ||
+      // Given back once: the scheduled run and its retries own it.
+      account.givenBack
     )
-    return row?._id ?? null
+      return null
+    return row._id
   },
 })
 
