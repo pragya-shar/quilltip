@@ -18,6 +18,14 @@ function empty(status: number) {
   return new NextResponse(null, { status })
 }
 
+/** Honours Do Not Track and Global Privacy Control headers on the server. */
+function requestOptsOut(request: Request): boolean {
+  return (
+    request.headers.get('sec-gpc') === '1' ||
+    request.headers.get('dnt') === '1'
+  )
+}
+
 /** Rejects requests a browser marks as coming from another site. */
 function isCrossSite(request: Request): boolean {
   const fetchSite = request.headers.get('sec-fetch-site')
@@ -80,6 +88,7 @@ export async function POST(request: Request) {
     return empty(503)
   }
   if (isCrossSite(request)) return empty(403)
+  if (requestOptsOut(request)) return empty(204)
 
   const text = await readLimited(request, MAX_BODY)
   if (text === null) return empty(413)
