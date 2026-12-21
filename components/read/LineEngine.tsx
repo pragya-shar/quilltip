@@ -156,10 +156,16 @@ export function keepInView(span: PaintedSpan) {
         : rect.top < top
           ? rect.top - top
           : 0
+  // Over a capped bar (large text, page zoom) the move is short and
+  // instant: a focus that comes into the bar as a smooth move starts can
+  // make WebKit drop that move, and the line would stay under the bar. A
+  // bar capped after a smooth move was asked changes its height, and the
+  // call that follows (keepInViewSoon) asks the place again, instant.
+  const instant = reduce || !!dock?.hasAttribute('data-capped')
   if (delta)
     window.scrollTo({
       top: window.scrollY + delta,
-      behavior: reduce ? 'instant' : 'smooth',
+      behavior: instant ? 'instant' : 'smooth',
     })
 }
 

@@ -965,6 +965,13 @@
     .qt-read__dock[data-capped] {
       scroll-padding-block-end: calc(var(--qt-safe-bottom) + 6px);
     }
+    /* The same for the receipt over the capped bar, which scrolls in its own
+     * box (dockReceipt.css puts back the room its controls take off there). */
+    :root[data-docked]
+      .qt-read__dock[data-capped]:not([data-in-flow])
+      > .qt-receipt {
+      scroll-padding-block-end: calc(var(--qt-safe-bottom) + 6px);
+    }
   }
 
   /* A short, wide screen (a phone on its side): the dock's lines on the

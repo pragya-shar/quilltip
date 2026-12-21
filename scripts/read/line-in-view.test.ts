@@ -4,7 +4,8 @@
 // name the same place, and a later call for another place takes the move
 // there. The page here moves the way WebKit's does: a smooth move runs at
 // the next frame, and a distance asked for meanwhile is added to the move
-// under way.
+// under way; an instant move ends a move under way. Over a capped bar, and
+// with less motion, the move is instant.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { keepInView } from '@/components/read/LineEngine'
 import { READ_BODY_ID } from '@/components/read/readIds'
@@ -127,6 +128,47 @@ describe('keepInView', () => {
     expect(moves).toEqual([{ top: 1200 - ROOM, behavior: 'instant' }])
     keepInView(LINE)
     expect(moves).toHaveLength(1)
+  })
+
+  it('over a bar with no cap the line glides to its place: one smooth move', () => {
+    barTop = 250
+    lineAt = 1300
+    lineHeight = 30
+    keepInView(LINE)
+    expect(moves).toEqual([{ top: 1300 + 30 - (250 - 8), behavior: 'smooth' }])
+    frame()
+    expect(lineAt + lineHeight - y).toBe(barTop - 8)
+  })
+
+  it('over a capped bar the line comes at once, and a call after it does not move the page', () => {
+    document.querySelector('.qt-read__dock')!.setAttribute('data-capped', '178')
+    barTop = 250
+    lineAt = 1300
+    lineHeight = 30
+    keepInView(LINE)
+    expect(moves).toEqual([{ top: 1300 + 30 - (250 - 8), behavior: 'instant' }])
+    expect(lineAt + lineHeight - y).toBe(barTop - 8)
+    keepInView(LINE)
+    expect(moves).toHaveLength(1)
+  })
+
+  it('a bar capped after a smooth move was asked: the next call asks the place again, at once, and the move ends there', () => {
+    barTop = 200
+    lineAt = 1300
+    lineHeight = 30
+    keepInView(LINE)
+    expect(moves.at(-1)?.behavior).toBe('smooth')
+    // The cap lowers the bar's top before the move has run.
+    document.querySelector('.qt-read__dock')!.setAttribute('data-capped', '178')
+    barTop = 250
+    keepInView(LINE)
+    expect(moves.at(-1)).toEqual({
+      top: 1300 + 30 - (250 - 8),
+      behavior: 'instant',
+    })
+    expect(lineAt + lineHeight - y).toBe(barTop - 8)
+    frame()
+    expect(lineAt + lineHeight - y).toBe(barTop - 8)
   })
 
   it('a line already clear of the bar and the header leaves the page where it is', () => {

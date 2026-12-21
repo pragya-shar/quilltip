@@ -409,6 +409,61 @@ test('a phone at 200% page zoom and 150% text, 201 by 357: the receipt over a ba
     .toEqual({ top: 0, heading: true, taller: 0 })
 })
 
+// The receipt over a capped bar scrolls in its own box: Tab and Shift+Tab over
+// its controls bring each one whole into it, and the page stays where it is.
+test('a phone at 200% page zoom, 320 by 256: Tab and Shift+Tab over the receipt over a capped bar bring each control whole into it, and the page stays', async ({
+  page,
+  browserName,
+}) => {
+  await page.setViewportSize({ width: 320, height: 256 })
+  await open(page, '&wallet=connected&pay=signed-out')
+  await tapLine(page, LINES.pesos)
+  await expect(dock(page)).toHaveAttribute('data-open', '')
+  await expect(dock(page)).toHaveAttribute('data-capped')
+  await dock(page).evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+  })
+  await chooseAWallet(page)
+  await verify(page)
+  await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
+  await stillBox(page, receipt(page))
+  const controls = receipt(page)
+    .locator('a[href], button')
+    .filter({ visible: true })
+  const names = await controls.evaluateAll((els) =>
+    els.map((el) => (el as HTMLElement).innerText.trim())
+  )
+  expect(names.length).toBeGreaterThan(1)
+  const pageAt = await page.evaluate(() => Math.round(scrollY))
+  await controls.first().focus()
+  const order = [...names, ...names.toReversed().slice(1)]
+  for (const [at, name] of order.entries()) {
+    if (at > 0) {
+      const back = at >= names.length ? 'Shift+' : ''
+      await page.keyboard.press(
+        browserName === 'webkit' ? `Alt+${back}Tab` : `${back}Tab`
+      )
+    }
+    const focused = await page.evaluate(async () => {
+      await new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done))
+      )
+      const el = document.activeElement as HTMLElement
+      const box = el.getBoundingClientRect()
+      const view = el.closest('.qt-receipt')?.getBoundingClientRect()
+      return {
+        name: el.innerText.trim(),
+        whole:
+          !!view &&
+          box.top >= Math.max(0, view.top) - 0.5 &&
+          box.bottom <= Math.min(innerHeight, view.bottom) + 0.5,
+        page: Math.round(scrollY),
+      }
+    })
+    expect(focused).toEqual({ name, whole: true, page: pageAt })
+  }
+})
+
 /** A passkey the phone makes at once, whose account the server never confirms:
  * the challenge comes, and the sign-in after it gets no answer. */
 async function neverConfirmed(page: Page) {
