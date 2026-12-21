@@ -925,38 +925,44 @@ describe('asking Quilltip to read the network soon', () => {
     const unhandled: unknown[] = []
     const note = (reason: unknown) => unhandled.push(reason)
     process.on('unhandledRejection', note)
+    // A plain function, not a spy: a spy takes the rejections of what it
+    // returns, and nothing would be left to see.
+    const answering = (answer: () => Promise<unknown>) => {
+      const h = harness()
+      let asked = 0
+      ;(h.convex as { mutation: unknown }).mutation = () => {
+        asked += 1
+        return answer()
+      }
+      return { wake: () => h.services.wake!(), asked: () => asked }
+    }
+    const settled = () => new Promise((done) => setTimeout(done, 0))
     try {
-      const rejected = harness({
-        refuse: {
-          'tabs:refreshAfterWalletConfirmation': {
-            code: 'missing',
-            message:
-              'Could not find public function for tabs:refreshAfterWalletConfirmation',
-          },
-        },
-      })
-      expect(rejected.services.wake!()).toBeUndefined()
-      // The request was made and refused, and the refusal went nowhere.
-      expect(rejected.calls).toEqual([
-        { name: 'tabs:refreshAfterWalletConfirmation', args: {} },
-      ])
-      await new Promise((done) => setTimeout(done, 0))
+      const missing = answering(() =>
+        Promise.reject(
+          new Error(
+            'Could not find public function for tabs:refreshAfterWalletConfirmation'
+          )
+        )
+      )
+      expect(missing.wake()).toBeUndefined()
+      expect(missing.asked()).toBe(1)
+      await settled()
       expect(unhandled).toEqual([])
 
-      const offline = harness()
-      vi.mocked(offline.convex.mutation).mockImplementationOnce(() =>
+      const offline = answering(() =>
         Promise.reject(new TypeError('Failed to fetch'))
       )
-      expect(offline.services.wake!()).toBeUndefined()
-      await new Promise((done) => setTimeout(done, 0))
+      expect(offline.wake()).toBeUndefined()
+      await settled()
       expect(unhandled).toEqual([])
 
-      const thrown = harness()
-      vi.mocked(thrown.convex.mutation).mockImplementationOnce(() => {
+      const thrown = answering(() => {
         throw new Error('no client')
       })
-      expect(() => thrown.services.wake!()).not.toThrow()
-      await new Promise((done) => setTimeout(done, 0))
+      expect(() => thrown.wake()).not.toThrow()
+      expect(thrown.asked()).toBe(1)
+      await settled()
       expect(unhandled).toEqual([])
     } finally {
       process.off('unhandledRejection', note)
