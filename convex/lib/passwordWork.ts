@@ -44,17 +44,20 @@ export function hashNewPassword(ctx: TimingContext, password: string) {
 async function verifyPassword(
   ctx: Pick<ActionCtx, 'runQuery' | 'runMutation'>,
   id: string,
-  password: string
+  password: string,
+  purpose: 'provider' | 'confirmation'
 ) {
   const hash: string | null | false = await ctx.runQuery(
     internal.auth.passwordForCheck,
     { id, now: Date.now() }
   )
   if (hash === false) throw new Error('TooManyFailedAttempts')
-  return hash &&
-    (await timed(ctx, 'verify', () => crypto.verifySecret(password, hash)))
-    ? hash
-    : ''
+  if (!hash) return ''
+  const verify = () => crypto.verifySecret(password, hash)
+  // Confirmation and passkey attachment retain their existing call order.
+  const matches =
+    purpose === 'provider' ? await timed(ctx, 'verify', verify) : await verify()
+  return matches ? hash : ''
 }
 
 // Only the internal prepared store uses these callbacks. A create always
@@ -86,7 +89,7 @@ export function preparedCrypto(value: string): Crypto {
 // prepared value. All other calls retain the SDK's store and session handling.
 export function passwordAction<
   T extends Pick<ActionCtx, 'runMutation' | 'runQuery'>,
->(ctx: T): T {
+>(ctx: T, purpose: 'provider' | 'confirmation' = 'provider'): T {
   const runMutation: ActionCtx['runMutation'] = async (ref, ...rest) => {
     const input = rest[0] as FunctionArgs<typeof internal.auth.preparedStore>
     const args = input?.args
@@ -113,7 +116,7 @@ export function passwordAction<
         prepared = await hashNewPassword(ctx, secret)
         break
       case 'retrieveAccountWithCredentials':
-        prepared = await verifyPassword(ctx, id, secret)
+        prepared = await verifyPassword(ctx, id, secret, purpose)
         break
       default:
         throw new Error('Unsupported password operation')
@@ -130,9 +133,12 @@ export async function checkAccountPassword(
   id: string,
   password: string
 ) {
-  const { account } = await retrieveAccount(passwordAction(ctx), {
-    provider: 'password',
-    account: { id, secret: password },
-  })
+  const { account } = await retrieveAccount(
+    passwordAction(ctx, 'confirmation'),
+    {
+      provider: 'password',
+      account: { id, secret: password },
+    }
+  )
   return account.userId
 }
