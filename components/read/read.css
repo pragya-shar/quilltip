@@ -396,7 +396,8 @@
   }
   /* Keep and Share load after the page (`LineActsPart`): the row holds
    * their room, two hit squares, before they are here as after. The room
-   * is for Keep and Share together; the row never draws Keep alone. */
+   * is for Keep and Share together; Keep alone is for a bar away from its
+   * article, which has no chosen line. */
   .qt-read__acts {
     display: flex;
     flex: none;
