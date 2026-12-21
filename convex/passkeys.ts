@@ -64,7 +64,7 @@ import {
   type CallerGate,
 } from './lib/passkey/callerGate'
 import { WALLET_LINKED } from './passkeyAccountStore'
-import { callerSignedIn, sessionBinding } from './lib/liveSession'
+import { callerSignedIn, insertSessionBinding } from './lib/liveSession'
 import { readChainEnv } from './lib/chain/env'
 import { payoutWallet, walletNetwork } from './lib/chain/payoutWallet'
 import {
@@ -1007,7 +1007,11 @@ async function bindSession(
   rowId: Id<'passkeyCredentials'>
 ): Promise<BoundSession> {
   const row = await ctx.db.get(rowId)
-  if (!row || row.convertedGeneration !== undefined)
+  if (
+    !row ||
+    row.convertedGeneration !== undefined ||
+    (await originalCredential(ctx, row.userId))?._id !== rowId
+  )
     fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
   const userId = row.userId
   const previous = await getAuthSessionId(ctx)
@@ -1022,15 +1026,11 @@ async function bindSession(
   )
     throw new ConvexError('SIGN_IN_AGAIN')
   const sessionId = ctx.db.normalizeId('authSessions', created.sessionId)
-  if (
-    !sessionId ||
-    (previous && (await ctx.db.get(previous))) ||
-    (await sessionBinding(ctx, sessionId))
-  )
+  if (!sessionId || (previous && (await ctx.db.get(previous))))
     throw new ConvexError('SIGN_IN_AGAIN')
   const session = await ctx.db.get(sessionId)
   if (session?.userId !== userId) throw new ConvexError('SIGN_IN_AGAIN')
-  const bindingId = await ctx.db.insert('passkeySessionBindings', {
+  const bindingId = await insertSessionBinding(ctx, {
     parentId: row._id,
     credentialId: row.credentialId,
     generation: accountGeneration(row),

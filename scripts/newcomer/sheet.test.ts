@@ -595,6 +595,9 @@ describe('true words on every view', () => {
     try {
       const { el, tap, ready } = await signedInStartAs('user-a')
       await tap('Get $5 and tip $1')
+      expect(notice(el)).toBe(
+        'Your tip was not sent. Sign in again with your passkey to send it.'
+      )
       const offered = buttons(el)
       const prepared = ready.mock.calls.map((c) => c[0])
       await tap('Sign in and tip $1')
@@ -954,7 +957,8 @@ describe('a press past the renewal window', () => {
       }).toEqual({
         before: {
           title: words.renewalTitle,
-          notice: words.renewal,
+          notice:
+            'Your tip was not sent. Sign in again with your passkey to send it.',
           offered: [words.confirmPasskey, 'Keep reading'],
         },
         readied: [['cred-own']],
@@ -1032,7 +1036,8 @@ describe('a press past the renewal window, while it runs and with no passkey nam
       opened: open.mock.calls.map((c) => c[0]),
     }).toEqual({
       before: {
-        notice: words.renewalSignIn,
+        notice:
+          'Your tip was not sent. Sign in again with your passkey to send it.',
         offered: [words.signIn, 'Keep reading'],
       },
       opened: ['sign-in'],

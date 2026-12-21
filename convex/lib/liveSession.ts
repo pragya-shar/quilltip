@@ -1,7 +1,8 @@
 import type { Doc, Id } from '../_generated/dataModel'
 import { accountGeneration, soleSigner } from './passkey/accountOf'
 import { getAuthSessionId } from '@convex-dev/auth/server'
-import type { QueryCtx } from '../_generated/server'
+import { ConvexError } from 'convex/values'
+import type { MutationCtx, QueryCtx } from '../_generated/server'
 
 /**
  * Whether the caller is signed in now: its token names a session whose row
@@ -48,4 +49,14 @@ export async function bindingIsCurrent(
     return false
   const signer = await soleSigner(ctx, row)
   return signer?.credentialId === binding.credentialId
+}
+
+// Keep the indexed read and insert in the session creation transaction.
+export async function insertSessionBinding(
+  ctx: MutationCtx,
+  binding: Omit<Doc<'passkeySessionBindings'>, '_id' | '_creationTime'>
+) {
+  if (await sessionBinding(ctx, binding.sessionId))
+    throw new ConvexError('SIGN_IN_AGAIN')
+  return ctx.db.insert('passkeySessionBindings', binding)
 }

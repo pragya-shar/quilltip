@@ -58,8 +58,9 @@ export async function passkeySessionCredential(
     binding.parentId !== credential._id ||
     binding.verifiedAt !== credential.lastUsedAt ||
     !(await bindingIsCurrent(ctx, binding, o.now)) ||
-    !(made >= credential.lastUsedAt) ||
-    made - credential.lastUsedAt > PASSKEY_SESSION_LINK_MS ||
+    // The binding identifies the ceremony. Database creation time can
+    // precede the mutation clock. Preserve the link and age limits.
+    Math.abs(made - binding.verifiedAt) > PASSKEY_SESSION_LINK_MS ||
     o.now - made > KEY_SESSION_MS
   ) {
     refuse(SIGN_IN_AGAIN, 'Sign in again with your passkey.')

@@ -3,7 +3,10 @@
  * Passkey accounts and sign-in (convex/passkeys.ts, the `passkey` provider in
  * convex/auth.ts), with real Convex Auth and a software authenticator.
  */
-import { bindingIsCurrent } from '../../convex/lib/liveSession'
+import {
+  bindingIsCurrent,
+  insertSessionBinding,
+} from '../../convex/lib/liveSession'
 import { withSlowPassword } from '../lib/slowPassword'
 import { convexTest } from 'convex-test'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
@@ -3433,6 +3436,90 @@ describe('sessions established by a verified passkey', () => {
     expect(await bindingFor(t, second)).toBeNull()
     expect(await deployRow(second)).toBeNull()
     expect(await deployRow(original.sessionId)).toBe(original.parentId)
+  })
+
+  it('refuses a second binding for the same session', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const original = (await bindingFor(t, first.sessionId))!
+    const {
+      sessionId,
+      userId,
+      parentId,
+      credentialId,
+      generation,
+      verifiedAt,
+      expiresAt,
+    } = original
+    await expect(
+      t.run((ctx) =>
+        insertSessionBinding(ctx, {
+          sessionId,
+          userId,
+          parentId,
+          credentialId,
+          generation,
+          verifiedAt,
+          expiresAt,
+        })
+      )
+    ).rejects.toThrow('SIGN_IN_AGAIN')
+    expect(await bindingFor(t, first.sessionId)).toEqual(original)
+  })
+
+  it('does not bind an account with two original passkey rows', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const other = await createAccount(t)
+    const row = (await rowOf(t, other.userId))!
+    await t.run((ctx) => ctx.db.patch(row._id, { userId: first.userId }))
+    const { run } = await signInWith(t, first.credential)
+    expect(await errorCode(run())).toBe('PASSKEY_NOT_RECOGNIZED')
+  })
+
+  it('reserves a first grant with the session returned by passkey sign-in', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const { run } = await signInWith(t, first.credential)
+    const result = (await run()) as { tokens: { token: string } }
+    const { userId, sessionId } = subject(result.tokens.token)
+    const now = Date.now()
+    await t.run((ctx) =>
+      ctx.db.insert('xlmPriceCache', {
+        priceUsd: 1,
+        source: 'test',
+        fetchedAt: now,
+      })
+    )
+    const budget = '50000000000'
+    const reservation = await t.mutation(internal.practiceStore.reserve, {
+      userId,
+      sessionId: sessionId as Id<'authSessions'>,
+      kind: 'session',
+      cents: 500,
+      marginPct: 0,
+      minGrantStroops: '10000000',
+      devicePublicKey: 'ab'.repeat(32),
+      passphrase: PASSPHRASE,
+      tabContractId: StrKey.encodeContract(Buffer.alloc(32, 7)),
+      chainEpoch: 'testnet-epoch',
+      dailyBudgetStroops: budget,
+      totalBudgetStroops: budget,
+      readerDailyStroops: budget,
+      readerTotalStroops: budget,
+      dailyFeeBudgetStroops: budget,
+      keyDays: 7,
+      now,
+    })
+    if (!('grantId' in reservation)) throw new Error('Expected a first grant')
+    expect(await t.run((ctx) => ctx.db.get(reservation.grantId))).toMatchObject(
+      {
+        userId: first.userId,
+        sessionId,
+        credentialId: first.credential.id,
+        status: 'pending',
+      }
+    )
   })
 
   it('binds at registration and replaces only the calling browser on sign-in', async () => {
