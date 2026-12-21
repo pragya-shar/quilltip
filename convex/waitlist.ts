@@ -179,6 +179,9 @@ export async function markWaitlistJoined(
 
 // No user lookup or automatic email. The operator confirms ownership,
 // independence and study consent separately before scheduling a session.
+// Ten places. Bound retained requests and scheduled work even if every
+// attempt uses a different address. Email is available at capacity.
+const PILOT_CAPACITY = 100
 const SIGNUP_LIFETIME = 90 * 24 * 60 * 60 * 1000
 export const volunteer = mutation({
   args: {
@@ -200,6 +203,13 @@ export const volunteer = mutation({
       throw new ConvexError(
         'Please try again in a minute or volunteer by email at support@quilltip.me.'
       )
+    // Make the same decision for new and previously listed addresses.
+    const retained = await ctx.db.query('pilotVolunteers').take(PILOT_CAPACITY)
+    if (retained.length >= PILOT_CAPACITY) {
+      throw new ConvexError(
+        'The signup list is full. You can still volunteer by email at support@quilltip.me.'
+      )
+    }
     const key = emailKey(email)
     const existing = await ctx.db
       .query('pilotVolunteers')
@@ -241,7 +251,10 @@ export const volunteerCount = internalQuery({
   args: {},
   returns: v.object({ count: v.number(), more: v.boolean() }),
   handler: async (ctx) => {
-    const rows = await ctx.db.query('pilotVolunteers').take(101)
-    return { count: Math.min(100, rows.length), more: rows.length > 100 }
+    const rows = await ctx.db.query('pilotVolunteers').take(PILOT_CAPACITY + 1)
+    return {
+      count: Math.min(PILOT_CAPACITY, rows.length),
+      more: rows.length > PILOT_CAPACITY,
+    }
   },
 })

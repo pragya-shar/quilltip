@@ -156,6 +156,52 @@ test.describe('with script', () => {
     expect(exposed).toEqual([])
   })
 
+  test('Contact stays usable if the script never loads', async ({ page }) => {
+    await page.route('**/*.js', (route) => route.abort())
+    await page.goto('/contact#volunteer')
+    await expect(page.getByText(/To volunteer by email/)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Volunteer' })).toBeDisabled()
+    await expect(page.locator('#volunteer a')).toHaveAttribute(
+      'href',
+      'mailto:support@quilltip.me'
+    )
+  })
+
+  test('writer can sign up with large text and keyboard controls', async ({
+    page,
+  }) => {
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(e.name))
+    await page.goto('/contact#volunteer')
+    await page.addStyleTag({ content: 'html { font-size: 200% !important }' })
+    const form = page.getByRole('form', { name: 'Volunteer signup' })
+    const writer = form.getByLabel('Write', { exact: true })
+    await expect(writer).toBeEnabled()
+    await writer.focus()
+    await page.keyboard.press('Space')
+    await expect(writer).toBeChecked()
+    const phone = form.getByLabel('Android with Chrome')
+    await phone.focus()
+    await page.keyboard.press('Space')
+    await expect(phone).toBeChecked()
+    await form.getByLabel('Email address').fill('writer@example.test')
+    const consent = form.getByRole('checkbox')
+    await consent.focus()
+    await page.keyboard.press('Space')
+    await expect(consent).toBeChecked()
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth
+      )
+    ).toBeLessThanOrEqual(0)
+    for (const label of await form.locator('label:has(input)').all()) {
+      expect((await label.boundingBox())!.height).toBeGreaterThanOrEqual(HIT_PX)
+    }
+    await form.getByRole('button', { name: 'Volunteer' }).press('Enter')
+    await expect(page.getByText(/Thanks for volunteering/)).toBeFocused()
+    expect(errors).toEqual([])
+  })
+
   test('landmarks: one main, no banner, the Main navigation', async ({
     page,
   }) => {
@@ -198,6 +244,17 @@ test.describe('with no script', () => {
       'href',
       'mailto:support@quilltip.me'
     )
+  })
+
+  test('privacy explains the study purpose, deletion and retention', async ({
+    page,
+  }) => {
+    await page.goto('/privacy')
+    await expect(
+      page.getByText(
+        /Study volunteers:.*up to 90 days.*only to arrange that study.*support@quilltip.me/
+      )
+    ).toBeVisible()
   })
 
   test('the policies read in full with no script', async ({ page }) => {

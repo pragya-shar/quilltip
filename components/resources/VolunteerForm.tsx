@@ -1,0 +1,91 @@
+'use client'
+
+import { useMutation } from 'convex/react'
+import { ConvexError } from 'convex/values'
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import { api } from '@/convex/_generated/api'
+
+const subscribe = () => () => {}
+
+// Render the controls in the initial page to reserve their space. Until
+// hydration the fieldset is inert and the email alternative is visible.
+export function VolunteerForm({ children }: { children: ReactNode }) {
+  const ready = useSyncExternalStore(
+    subscribe,
+    () => true,
+    () => false
+  )
+  const volunteer = useMutation(api.waitlist.volunteer)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const [done, setDone] = useState(false)
+  const receipt = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (done) receipt.current?.focus()
+  }, [done])
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!ready || pending) return
+    const data = new FormData(event.currentTarget)
+    const role = data.get('role')
+    const device = data.get('device')
+    if (
+      (role !== 'reader' && role !== 'writer') ||
+      (device !== 'iphone' && device !== 'android') ||
+      data.get('consent') !== 'pilot-contact-v1'
+    ) {
+      setError('Choose a role and phone, then confirm we can email you.')
+      return
+    }
+    setPending(true)
+    setError('')
+    try {
+      await volunteer({
+        email: String(data.get('email') ?? ''),
+        role,
+        device,
+        consent: 'pilot-contact-v1',
+        website: String(data.get('website') ?? ''),
+      })
+      setDone(true)
+    } catch (cause) {
+      setError(
+        cause instanceof ConvexError && typeof cause.data === 'string'
+          ? cause.data
+          : 'We couldn’t save your interest. Please try again or email support@quilltip.me.'
+      )
+    } finally {
+      setPending(false)
+    }
+  }
+
+  if (done)
+    return (
+      <p ref={receipt} tabIndex={-1} role="status">
+        Thanks for volunteering. If there’s a match, we’ll email you. Signing up
+        twice won’t change your first choices.
+      </p>
+    )
+  return (
+    <form
+      method="post"
+      aria-label="Volunteer signup"
+      onSubmit={submit}
+      aria-busy={pending}
+    >
+      <fieldset disabled={!ready || pending} className="qt-volunteer">
+        {children}
+      </fieldset>
+      {pending && <p role="status">Saving your interest…</p>}
+      {error && <p role="alert">{error}</p>}
+    </form>
+  )
+}

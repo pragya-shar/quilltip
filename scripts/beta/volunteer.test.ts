@@ -134,3 +134,35 @@ test('operator summary reports overflow without returning contact details', asyn
     more: true,
   })
 })
+
+test('at capacity an existing and a new address get the same email alternative until a slot opens', async () => {
+  const t = setup()
+  await t.run(async (ctx) => {
+    for (let n = 0; n < 99; n++) {
+      const email = 'candidate' + n + '@example.test'
+      await ctx.db.insert('pilotVolunteers', {
+        email,
+        emailKey: email,
+        device: 'android',
+        role: 'writer',
+        consent: 'pilot-contact-v1',
+        consentAt: Date.now(),
+      })
+    }
+  })
+  await t.mutation(api.waitlist.volunteer, input)
+  expect(await t.query(internal.waitlist.volunteerCount, {})).toEqual({
+    count: 100,
+    more: false,
+  })
+  const next = { ...input, email: 'next@example.test' }
+  for (const signup of [input, next])
+    await expect(t.mutation(api.waitlist.volunteer, signup)).rejects.toThrow(
+      'list is full'
+    )
+  const first = (await rows(t))[0]!
+  await t.mutation(internal.waitlist.expireVolunteer, { id: first._id })
+  await t.mutation(api.waitlist.volunteer, next)
+  expect((await rows(t)).map((r) => r.email)).toContain(next.email)
+  expect(await rows(t)).toHaveLength(100)
+})

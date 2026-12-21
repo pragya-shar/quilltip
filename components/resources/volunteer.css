@@ -6,6 +6,7 @@
     font-size: var(--qt-text-ui);
     line-height: var(--qt-lh-ui);
   }
+  .qt-volunteer,
   .qt-volunteer fieldset {
     min-inline-size: 0;
     border: none;
@@ -18,11 +19,13 @@
   }
   .qt-volunteer label:not(.qt-field__label) {
     display: inline-flex;
+    max-inline-size: 100%;
+    box-sizing: border-box;
     min-height: var(--qt-hit);
     align-items: center;
     gap: var(--qt-space-2);
     cursor: pointer;
-    margin-inline-end: var(--qt-space-4);
+    padding-inline-end: var(--qt-space-4);
   }
   .qt-volunteer input:is([type='radio'], [type='checkbox']) {
     flex: none;
