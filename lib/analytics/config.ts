@@ -4,7 +4,6 @@
 // addresses never reach the provider and no third-party script is loaded.
 import {
   WEB_VITAL_BANDS,
-  WEB_VITAL_DEVICES,
   WEB_VITAL_METRICS,
   WEB_VITAL_RATINGS,
   WEB_VITAL_ROUTES,
@@ -206,7 +205,6 @@ const EVENT_PROPERTIES: Record<
     rating: WEB_VITAL_RATINGS,
     band: WEB_VITAL_BANDS,
     route: WEB_VITAL_ROUTES,
-    device: WEB_VITAL_DEVICES,
   },
 }
 

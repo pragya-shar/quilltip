@@ -15,9 +15,10 @@ export function activateAnalytics() {
 
 /**
  * Records one product event when analytics is enabled and the visitor has
- * allowed it. Sends only the event name, a safe public page path (never a
- * private route, query string, or fragment), and allowlisted properties.
- * Never throws.
+ * allowed it. Sends only the event name, the kind of public page (never a
+ * private route, article link, writer handle, query string, or fragment), and
+ * allowlisted properties, with `referrerPolicy: 'no-referrer'` so no page URL
+ * is sent in a `Referer` header. Never throws.
  */
 export function track(
   event: AnalyticsEvent,
@@ -42,13 +43,17 @@ export function track(
   if (resolved.path !== null) payload.path = resolved.path
   const body = JSON.stringify(payload)
   try {
-    if (navigator.sendBeacon?.('/api/analytics', body)) return
-    void fetch('/api/analytics', {
-      method: 'POST',
-      body,
-      keepalive: true,
-      headers: { 'content-type': 'application/json' },
-    }).catch(() => undefined)
+    if (typeof fetch === 'function') {
+      void fetch('/api/analytics', {
+        method: 'POST',
+        body,
+        keepalive: true,
+        referrerPolicy: 'no-referrer',
+        headers: { 'content-type': 'application/json' },
+      }).catch(() => undefined)
+      return
+    }
+    navigator.sendBeacon?.('/api/analytics', body)
   } catch {
     // Analytics must never break the page.
   }
