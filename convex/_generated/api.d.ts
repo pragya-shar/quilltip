@@ -135,6 +135,7 @@ import type * as lib_passkey_webauthn from "../lib/passkey/webauthn.js";
 import type * as lib_passwordResetEmail from "../lib/passwordResetEmail.js";
 import type * as lib_passwordWork from "../lib/passwordWork.js";
 import type * as lib_practiceConfig from "../lib/practiceConfig.js";
+import type * as lib_practiceConnection from "../lib/practiceConnection.js";
 import type * as lib_practiceDeployWait from "../lib/practiceDeployWait.js";
 import type * as lib_practiceKeyDays from "../lib/practiceKeyDays.js";
 import type * as lib_practiceTokens from "../lib/practiceTokens.js";
@@ -362,6 +363,7 @@ declare const fullApi: ApiFromModules<{
   "lib/passwordResetEmail": typeof lib_passwordResetEmail;
   "lib/passwordWork": typeof lib_passwordWork;
   "lib/practiceConfig": typeof lib_practiceConfig;
+  "lib/practiceConnection": typeof lib_practiceConnection;
   "lib/practiceDeployWait": typeof lib_practiceDeployWait;
   "lib/practiceKeyDays": typeof lib_practiceKeyDays;
   "lib/practiceTokens": typeof lib_practiceTokens;
