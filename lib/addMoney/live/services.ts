@@ -12,6 +12,12 @@
  * above a ceiling; the wallet signs exactly that envelope, and a signed
  * envelope whose hash differs is never sent.
  *
+ * Standing rule: the wallet is asked to sign only, and this page alone
+ * sends. A wallet path that signs and sends in one call needs the check
+ * for a withdrawal awaited before its prompt, for every call that adds
+ * money. Held by scripts/add-money/live-services.test.ts and
+ * scripts/wallet/wallet-adapter.test.ts.
+ *
  * The network, the wallet and the key store come in through `LiveDeps`, so
  * a test can stand in for each at this seam.
  */
