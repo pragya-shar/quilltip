@@ -699,6 +699,13 @@ export function AddMoneyFlow({
           } else backToReview()
         })
         .catch((error) => {
+          // Only while the sheet is still at this choice of a wallet. A
+          // connect can stay open (a wallet's window, a code to scan)
+          // after an earlier confirmation's answer moved the sheet on:
+          // its end then changes nothing, least of all a deposit.
+          const now = stepNow.current
+          if (left.current || now.at !== 'wallets' || now.purpose !== purpose)
+            return
           const failure =
             error instanceof StepError
               ? error.failure

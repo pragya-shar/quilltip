@@ -128,12 +128,18 @@ type Next =
   /** The wallet signs a link and the proof is sent; Quilltip's answer
    * waits for `answerLink()`. */
   | 'answer-held'
+  /** The next connect stays open (a wallet's window, a code to scan)
+   * until `answerConnect()` says how it ends. */
+  | 'connect-held'
 
 type Log = {
   /** Every request the wallet was asked to sign, by kind. */
   signed: string[]
   /** Every transaction sent to the network. */
   sent: string[]
+  /** Link proofs that went on to Quilltip: a signature made after the
+   * request was stopped is not one. */
+  proofs: number
   /** Tips sent (the article's tip button). Add money must never add one. */
   tips: number
   /** Keys stopped in Quilltip (turn off). */
@@ -154,6 +160,9 @@ declare global {
       /** Lets Quilltip answer the earliest link whose proof it holds
        * (`answer-held`). */
       answerLink: () => void
+      /** Ends the connect that was held (`connect-held`): connected,
+       * declined by the reader, or failed. */
+      answerConnect: (how: 'connect' | 'decline' | 'fail') => void
     }
     __chain: {
       withhold: boolean
@@ -194,17 +203,27 @@ declare global {
       /** The check at the press answers only when released. */
       holdPressCheck: boolean
       releasePressCheck: () => void
+      /** The account's wallet is linked from another tab or device: the
+       * reading names its address from now on. */
+      linkedElsewhere: () => void
     }
   }
 }
 /** Links whose proof Quilltip holds, in the order sent. */
 const heldLinks: Array<() => void> = []
+/** The connect that is held open, if any. */
+let heldConnect: ((how: 'connect' | 'decline' | 'fail') => void) | null = null
 window.__wallet = {
   next: 'approve',
   answerLink: () => heldLinks.shift()?.(),
+  answerConnect: (how) => {
+    heldConnect?.(how)
+    heldConnect = null
+  },
   log: {
     signed: [],
     sent: [],
+    proofs: 0,
     tips: 0,
     stopped: [],
     retired: [],
@@ -460,6 +479,7 @@ window.__chain = {
   pressUnanswered: false,
   holdPressCheck: false,
   releasePressCheck: () => {},
+  linkedElsewhere: () => set({ address: ADDRESS }),
   move(stroops, reader = 'same') {
     const by = BigInt(stroops)
     set({
@@ -552,6 +572,20 @@ export const emulatedServices: AddMoneyServices = {
   async connect(walletId) {
     await pause(300)
     const row = WALLETS.find((w) => w.id === walletId)!
+    if (window.__wallet.next === 'connect-held') {
+      window.__wallet.next = 'approve'
+      const how = await new Promise<'connect' | 'decline' | 'fail'>(
+        (answered) => {
+          heldConnect = answered
+        }
+      )
+      if (how === 'decline') throw new StepError({ kind: 'cancelled' })
+      if (how === 'fail')
+        throw new StepError({
+          kind: 'wallet-failed',
+          message: `${row.name} reported a problem.`,
+        })
+    }
     const failure = walletAnswer(row.name)
     if (failure) {
       window.__wallet.next = 'approve'
@@ -587,6 +621,7 @@ export const emulatedServices: AddMoneyServices = {
     // after the reader went back is not sent to Quilltip, so nothing links.
     window.__wallet.log.signed.push('link')
     if (stop?.aborted) throw new StepError({ kind: 'cancelled' })
+    window.__wallet.log.proofs += 1
     // Sent: from here the reader's going back stops nothing, as with the
     // live services once the proof has reached Quilltip.
     if (window.__wallet.next === 'answer-held') {

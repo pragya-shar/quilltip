@@ -8,7 +8,11 @@
 import { shortAddress } from '@/lib/payments/format'
 import { formatTokenAmount } from '@/lib/payments/money'
 import type { StepFailure } from './services'
-import { APPROVED_NOT_SENT, heldElsewhereWords } from './words'
+import {
+  APPROVED_NOT_SENT,
+  OTHER_REQUEST_ENDING,
+  heldElsewhereWords,
+} from './words'
 
 export type FailureAction =
   | 'try-again'
@@ -90,7 +94,7 @@ export function failureView(
       }
     case 'refused':
       return {
-        body: `${failure.message} No money was sent.`,
+        body: `${failure.message} ${failure.otherRequest ? OTHER_REQUEST_ENDING : 'No money was sent.'}`,
         action: failure.retry === false ? 'none' : 'try-again',
       }
     // Try again builds the request and reads the withdrawal again; the
@@ -106,7 +110,7 @@ export function failureView(
       }
     case 'held-elsewhere':
       return {
-        body: `${heldElsewhereWords(failure.until, context.now ?? Date.now())} Nothing was sent.`,
+        body: `${heldElsewhereWords(failure.until, context.now ?? Date.now())} ${OTHER_REQUEST_ENDING}`,
         action: 'try-again',
         retryAt: failure.until,
       }

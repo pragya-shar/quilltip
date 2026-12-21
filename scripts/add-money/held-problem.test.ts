@@ -45,7 +45,7 @@ describe('a setup another tab holds, in the sheet', () => {
       )!
     expect(words().getAttribute('aria-live')).toBe('polite')
     expect(words().textContent).toMatch(
-      /^Quick tips are being set up in another Quilltip tab\. Finish there, or try again here after \d\d:\d\d\. Nothing was sent\.$/
+      /^Quick tips are being set up in another Quilltip tab\. Finish there, or try again here after \d\d:\d\d\. This new request sent no money\.$/
     )
     expect(retry().getAttribute('aria-disabled')).toBe('true')
     act(() => retry().click())
@@ -60,7 +60,7 @@ describe('a setup another tab holds, in the sheet', () => {
       await vi.advanceTimersByTimeAsync(1)
     })
     expect(words().textContent).toBe(
-      'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now. Nothing was sent.'
+      'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now. This new request sent no money.'
     )
     expect(retry().getAttribute('aria-disabled')).not.toBe('true')
     act(() => retry().click())

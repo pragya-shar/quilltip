@@ -428,6 +428,26 @@ describe('a refusal that cannot be tried again', () => {
       )
     ).toEqual({ body: 'Busy. No money was sent.', action: 'try-again' })
   })
+
+  it('speaks of the new request only where another one may still add money', () => {
+    const context = { balance: null, verb: 'add', now: 1_000 } as const
+    expect(
+      failureView(
+        { kind: 'refused', message: 'Wait.', retry: false, otherRequest: true },
+        context
+      )
+    ).toEqual({
+      body: 'Wait. This new request sent no money.',
+      action: 'none',
+    })
+    expect(
+      failureView({ kind: 'held-elsewhere', until: 1_000 }, context)
+    ).toEqual({
+      body: 'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now. This new request sent no money.',
+      action: 'try-again',
+      retryAt: 1_000,
+    })
+  })
 })
 
 describe('a quick tips setup another tab holds', () => {

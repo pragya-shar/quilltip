@@ -192,6 +192,11 @@ export function formatTime(at: number, timeZone?: string): string {
   return formatUntil(new Date(at), timeZone).split(', ')[1] ?? ''
 }
 
+/** The ending where another request of the reader's, in this page or
+ * another tab, may still go through and add money: it speaks of the new
+ * request only. */
+export const OTHER_REQUEST_ENDING = 'This new request sent no money.'
+
 /**
  * Another tab holds the reader's quick tips setup until `until` (device
  * clock): after it, this browser lets the reader set up here. No countdown:
