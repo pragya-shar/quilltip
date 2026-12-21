@@ -312,6 +312,14 @@ test('relay refuses private routes, share codes, wallet keys, secrets, and malfo
     '/wallet/practice',
     '/contact',
     '/contact#volunteer',
+    '/contact/',
+    '/Contact',
+    '/CONTACT',
+    '/%63ontact',
+    '/YOU',
+    '/Write/new',
+    '/Pocket/',
+    '/Dashboard/wallet',
     '/system',
     '/api/analytics',
     `/G${'A'.repeat(55)}`,
@@ -354,40 +362,67 @@ test('relay refuses private routes, share codes, wallet keys, secrets, and malfo
   expect(upstream).toHaveBeenCalledTimes(1)
 })
 
-test('region table keeps privacy copy and relay host aligned for eu and us', async () => {
+test('relay forwards no visitor headers (IP, user agent, cookie, referer) upstream', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')
+  const { POST } = await loadRoute()
+
+  const response = await POST(
+    post(
+      { event: '$pageview', distinctId: ID, path: '/' },
+      {
+        ...SAME_ORIGIN_HEADERS,
+        'x-forwarded-for': '203.0.113.9',
+        'x-real-ip': '203.0.113.9',
+        'user-agent': 'Mozilla/5.0 VisitorAgent',
+        cookie: 'session=visitor_cookie_secret',
+        referer: 'https://quilltip.test/write/l-private-draft',
+      }
+    )
+  )
+  expect(response.status).toBe(204)
+  expect(upstream).toHaveBeenCalledTimes(1)
+  const call = upstream.mock.calls[0] as unknown as [string, RequestInit]
+  const headers = call[1].headers as Record<string, string>
+  expect(headers).toEqual({ 'content-type': 'application/json' })
+  const serializedCall = JSON.stringify(call)
+  expect(serializedCall).not.toContain('203.0.113.9')
+  expect(serializedCall).not.toContain('VisitorAgent')
+  expect(serializedCall).not.toContain('visitor_cookie_secret')
+  expect(serializedCall).not.toContain('l-private-draft')
+})
+
+test('region table keeps privacy copy and relay host aligned on EU only', async () => {
   const { ANALYTICS_REGIONS, analyticsPrivacyRegionLabel } = await loadConfig()
   const { analyticsPrivacyParagraph, privacySections } =
     await import('../../lib/copy/legal-privacy')
 
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')
+  vi.stubEnv('ANALYTICS_REGION', 'eu')
+  vi.stubEnv('ANALYTICS_POSTHOG_HOST', '')
 
-  for (const region of ['eu', 'us'] as const) {
-    upstream.mockClear()
-    vi.stubEnv('ANALYTICS_REGION', region)
-    vi.stubEnv('ANALYTICS_POSTHOG_HOST', '')
-    const { POST } = await loadRoute()
-    const response = await POST(
-      post({ event: '$pageview', distinctId: ID, path: '/' })
-    )
-    expect(response.status).toBe(204)
-    expect(sentBody().url).toBe(`${ANALYTICS_REGIONS[region].host}/i/v0/e/`)
-    const label = analyticsPrivacyRegionLabel(region)
-    expect(label).toBe(ANALYTICS_REGIONS[region].privacyLabel)
+  const { POST } = await loadRoute()
+  const response = await POST(
+    post({ event: '$pageview', distinctId: ID, path: '/' })
+  )
+  expect(response.status).toBe(204)
+  expect(sentBody().url).toBe(`${ANALYTICS_REGIONS.eu.host}/i/v0/e/`)
+  const label = analyticsPrivacyRegionLabel('eu')
+  expect(label).toBe('the EU')
 
-    const offCopy = analyticsPrivacyParagraph({
-      enabled: false,
-      regionLabel: label,
-    })
-    const onCopy = analyticsPrivacyParagraph({
-      enabled: true,
-      regionLabel: label,
-    })
-    expect(offCopy).toContain('currently turned off on Quilltip')
-    expect(offCopy).toContain(`hosted in ${label}`)
-    expect(onCopy).toContain('turned on for this site')
-    expect(onCopy).toContain(`hosted in ${label}`)
-  }
+  const offCopy = analyticsPrivacyParagraph({
+    enabled: false,
+    regionLabel: label,
+  })
+  const onCopy = analyticsPrivacyParagraph({
+    enabled: true,
+    regionLabel: label,
+  })
+  expect(offCopy).toContain('currently turned off on Quilltip')
+  expect(offCopy).toContain('hosted in the EU')
+  expect(onCopy).toContain('turned on for this site')
+  expect(onCopy).toContain('hosted in the EU')
 
   // The privacy page renders through the shared region and dynamic copy helpers,
   // and the policy sections no longer claim Vercel Analytics.
@@ -402,14 +437,15 @@ test('region table keeps privacy copy and relay host aligned for eu and us', asy
   ).not.toContain('Vercel Analytics')
 })
 
-test('relay fails closed with 503 when host disagrees with region or region is invalid', async () => {
+test('relay refuses US region and any non-EU host or invalid region with 503', async () => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   try {
     vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
     vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_secret_should_not_log')
 
-    vi.stubEnv('ANALYTICS_REGION', 'eu')
-    vi.stubEnv('ANALYTICS_POSTHOG_HOST', 'https://us.i.posthog.com')
+    // US region with default host -> refused.
+    vi.stubEnv('ANALYTICS_REGION', 'us')
+    vi.stubEnv('ANALYTICS_POSTHOG_HOST', '')
     let { POST } = await loadRoute()
     let { analyticsServerKey } = await loadConfig()
     expect(analyticsServerKey()).toBeNull()
@@ -418,8 +454,9 @@ test('relay fails closed with 503 when host disagrees with region or region is i
         .status
     ).toBe(503)
 
+    // US region with US host -> still refused.
     vi.stubEnv('ANALYTICS_REGION', 'us')
-    vi.stubEnv('ANALYTICS_POSTHOG_HOST', 'https://eu.i.posthog.com')
+    vi.stubEnv('ANALYTICS_POSTHOG_HOST', 'https://us.i.posthog.com')
     ;({ POST } = await loadRoute())
     ;({ analyticsServerKey } = await loadConfig())
     expect(analyticsServerKey()).toBeNull()
@@ -428,6 +465,18 @@ test('relay fails closed with 503 when host disagrees with region or region is i
         .status
     ).toBe(503)
 
+    // EU region with US host -> refused.
+    vi.stubEnv('ANALYTICS_REGION', 'eu')
+    vi.stubEnv('ANALYTICS_POSTHOG_HOST', 'https://us.i.posthog.com')
+    ;({ POST } = await loadRoute())
+    ;({ analyticsServerKey } = await loadConfig())
+    expect(analyticsServerKey()).toBeNull()
+    expect(
+      (await POST(post({ event: '$pageview', distinctId: ID, path: '/' })))
+        .status
+    ).toBe(503)
+
+    // Arbitrary host -> refused.
     vi.stubEnv('ANALYTICS_REGION', 'eu')
     vi.stubEnv('ANALYTICS_POSTHOG_HOST', 'https://collector.example.test')
     ;({ POST } = await loadRoute())
@@ -436,7 +485,8 @@ test('relay fails closed with 503 when host disagrees with region or region is i
         .status
     ).toBe(503)
 
-    vi.stubEnv('ANALYTICS_REGION', 'ap')
+    // Invalid region value -> refused without echoing the raw value into logs.
+    vi.stubEnv('ANALYTICS_REGION', 'phc_pasted_by_mistake')
     vi.stubEnv('ANALYTICS_POSTHOG_HOST', '')
     ;({ POST } = await loadRoute())
     expect(
@@ -446,9 +496,9 @@ test('relay fails closed with 503 when host disagrees with region or region is i
 
     expect(upstream).not.toHaveBeenCalled()
     expect(warn).toHaveBeenCalled()
-    expect(JSON.stringify(warn.mock.calls)).not.toContain(
-      'phc_secret_should_not_log'
-    )
+    const logged = JSON.stringify(warn.mock.calls)
+    expect(logged).not.toContain('phc_secret_should_not_log')
+    expect(logged).not.toContain('phc_pasted_by_mistake')
   } finally {
     warn.mockRestore()
   }
