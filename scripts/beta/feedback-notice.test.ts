@@ -5,7 +5,8 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import {
   FEEDBACK_COUNT_CAP,
-  FEEDBACK_NOTICE_LIMIT_PER_HOUR,
+  FEEDBACK_NOTICE_DAILY_BUDGET,
+  FEEDBACK_NOTICE_TIMEOUT_MS,
 } from '../../convex/feedback'
 import { deliverResetEmail } from '../../convex/lib/passwordResetEmail'
 
@@ -46,6 +47,8 @@ afterEach(() => {
   delete process.env.SUPPORT_NOTICE_TO
   delete process.env.AUTH_RESEND_KEY
   delete process.env.AUTH_EMAIL_FROM
+  delete process.env.SITE_URL
+  vi.useRealTimers()
 })
 
 function configure() {
@@ -231,27 +234,186 @@ test('a slow provider does not hold up the submit', async () => {
   expect(calls).toHaveLength(1)
 })
 
-test('notices stop at the hourly total while rows are still stored', async () => {
-  const t = newTest()
-  configure()
-  // Five people, five each: the per-person feedback limit is five an hour.
-  const people = await Promise.all(
+// Five people: the per-person feedback limit is five an hour.
+async function seedPeople(t: T) {
+  return Promise.all(
     ['ana', 'ben', 'cy', 'dee', 'eli'].map((name) => seedPerson(t, name))
   )
-  const total = FEEDBACK_NOTICE_LIMIT_PER_HOUR + 1
-  for (let i = 0; i < total; i++) {
-    await people[i % people.length]!.person.mutation(api.feedback.submit, {
+}
+
+const turns = new WeakMap<object, number>()
+
+async function submitMany(
+  t: T,
+  people: Awaited<ReturnType<typeof seedPeople>>,
+  n: number,
+  pagePath?: string
+) {
+  for (let i = 0; i < n; i++) {
+    // Take turns across calls, so no one passes their own hourly limit.
+    const turn = turns.get(people) ?? 0
+    turns.set(people, turn + 1)
+    await people[turn % people.length]!.person.mutation(api.feedback.submit, {
       category: 'idea',
       message: MESSAGE,
+      pagePath,
     })
     await flush(t)
   }
-  expect(FEEDBACK_NOTICE_LIMIT_PER_HOUR).toBe(20)
-  expect(await feedbackRows(t)).toHaveLength(total)
-  expect(calls).toHaveLength(FEEDBACK_NOTICE_LIMIT_PER_HOUR)
+}
+
+function subjects() {
+  return calls.map((call) => JSON.parse(String(call.init.body)).subject)
+}
+
+const LIMIT_LINE = JSON.stringify([
+  '[feedback] notice not sent',
+  { reason: 'limit' },
+])
+
+test('each kind stops at its daily budget while rows are still stored', async () => {
+  const t = newTest()
+  configure()
+  const people = await seedPeople(t)
+  expect(FEEDBACK_NOTICE_DAILY_BUDGET).toEqual({ deletion: 10, feedback: 10 })
+  await submitMany(t, people, 11)
+  expect(calls).toHaveLength(10)
+  expect(lines).toEqual([LIMIT_LINE])
+  await submitMany(t, people, 11, '/you/delete')
+  expect(calls).toHaveLength(20)
+  expect(subjects().filter((s) => s.includes('deletion'))).toHaveLength(10)
+  expect(lines).toEqual([LIMIT_LINE, LIMIT_LINE])
+  expect(await feedbackRows(t)).toHaveLength(22)
+})
+
+test('a burst of ordinary feedback leaves the deletion notices untouched', async () => {
+  const t = newTest()
+  configure()
+  const people = await seedPeople(t)
+  await submitMany(t, people, 12)
+  expect(calls).toHaveLength(10)
+  await submitMany(t, people, 1, '/you/delete')
+  expect(calls).toHaveLength(11)
+  expect(subjects().at(-1)).toBe('Quilltip: a deletion request arrived')
+})
+
+test('a spent budget opens again after a day, not before', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const start = Date.UTC(2026, 0, 5, 9)
+  vi.setSystemTime(start)
+  const t = newTest()
+  configure()
+  const people = await seedPeople(t)
+  await submitMany(t, people, 11)
+  expect(calls).toHaveLength(10)
+  vi.setSystemTime(start + 23 * 60 * 60 * 1000)
+  await submitMany(t, people, 1)
+  expect(calls).toHaveLength(10)
+  vi.setSystemTime(start + 24 * 60 * 60 * 1000)
+  await submitMany(t, people, 1)
+  expect(calls).toHaveLength(11)
+  expect(lines).toEqual([LIMIT_LINE, LIMIT_LINE])
+})
+
+test('without the provider key nothing is sent and no budget is used', async () => {
+  const t = newTest()
+  process.env.SUPPORT_NOTICE_TO = NOTICE_TO
+  const { person } = await seedPerson(t, 'reader')
+  await person.mutation(api.feedback.submit, {
+    category: 'bug',
+    message: MESSAGE,
+  })
+  await flush(t)
+  expect(calls).toEqual([])
   expect(lines).toEqual([
-    JSON.stringify(['[feedback] notice not sent', { reason: 'limit' }]),
+    JSON.stringify(['[feedback] notice not sent', { reason: 'unavailable' }]),
   ])
+  const counters = await t.run((ctx) => ctx.db.query('rateLimits').collect())
+  expect(
+    counters.filter((row) => row.key.startsWith('feedback-notice'))
+  ).toEqual([])
+})
+
+test('a limiter that fails ends in one fixed line and no mail', async () => {
+  const t = newTest()
+  configure()
+  const { person } = await seedPerson(t, 'reader')
+  // Two counter rows under one key make the limiter's lookup throw.
+  await t.run(async (ctx) => {
+    for (let i = 0; i < 2; i++) {
+      await ctx.db.insert('rateLimits', {
+        key: 'feedback-notice:feedback',
+        windowStart: Date.now(),
+        count: 0,
+      })
+    }
+  })
+  expect(
+    await person.mutation(api.feedback.submit, {
+      category: 'bug',
+      message: MESSAGE,
+    })
+  ).toEqual({ ok: true })
+  await flush(t)
+  expect(calls).toEqual([])
+  expect(await feedbackRows(t)).toHaveLength(1)
+  expect(lines).toEqual([
+    JSON.stringify(['[feedback] notice not sent', { reason: 'error' }]),
+  ])
+})
+
+test('a provider that never answers is given up after the timeout', async () => {
+  const t = newTest()
+  configure()
+  const { person } = await seedPerson(t, 'reader')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  stubProvider(
+    () =>
+      new Promise<Response>((_, reject) => {
+        const signal = calls.at(-1)?.init.signal
+        if (!signal) return reject(new Error('no signal'))
+        signal.addEventListener('abort', () => reject(signal.reason))
+      })
+  )
+  expect(
+    await person.mutation(api.feedback.submit, {
+      category: 'bug',
+      message: MESSAGE,
+    })
+  ).toEqual({ ok: true })
+  await vi.advanceTimersByTimeAsync(0)
+  await vi.waitFor(() => expect(calls).toHaveLength(1), { interval: 1 })
+  expect(lines).toEqual([])
+  await vi.advanceTimersByTimeAsync(FEEDBACK_NOTICE_TIMEOUT_MS)
+  vi.useRealTimers()
+  await t.finishInProgressScheduledFunctions()
+  expect(lines).toEqual([
+    JSON.stringify(['[feedback] notice not sent', { reason: 'timeout' }]),
+  ])
+  expect(await feedbackRows(t)).toHaveLength(1)
+})
+
+test('a queued notice holds nothing personal for another version to print', async () => {
+  const t = newTest()
+  configure()
+  const { userId, person } = await seedPerson(t, 'quietreader')
+  await person.mutation(api.feedback.submit, {
+    category: 'other',
+    message: MESSAGE,
+    pagePath: '/you/delete',
+  })
+  const [row] = await feedbackRows(t)
+  const jobs = await t.run((ctx) =>
+    ctx.db.system.query('_scheduled_functions').collect()
+  )
+  expect(jobs.map((job) => [job.name, job.args])).toEqual([
+    ['feedback:sendNotice', [{ kind: 'deletion' }]],
+  ])
+  const stored = JSON.stringify(jobs)
+  for (const secret of [MESSAGE, 'quietreader', NOTICE_TO, userId, row!._id]) {
+    expect(stored).not.toContain(secret)
+  }
+  await flush(t)
 })
 
 test('counts returns numbers only, each with a cap flag', async () => {
@@ -335,5 +497,4 @@ test('the reset mail request is the same request it was', async () => {
   expect(JSON.stringify(configured)).toBe(
     JSON.stringify(expected('Quilltip <no-reply@example.test>'))
   )
-  delete process.env.SITE_URL
 })

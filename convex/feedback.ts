@@ -14,12 +14,18 @@ export const FEEDBACK_MIN_LENGTH = 10
 export const FEEDBACK_MAX_LENGTH = 2_000
 export const FEEDBACK_LIMIT_PER_HOUR = 5
 const HOUR_MS = 60 * 60 * 1000
+const DAY_MS = 24 * HOUR_MS
 
 /** The page path the account page files a deletion request under. */
 export const DELETION_REQUEST_PAGE_PATH = '/you/delete'
-/** Notices sent per hour in total, whoever sent the feedback. */
-export const FEEDBACK_NOTICE_LIMIT_PER_HOUR = 20
-const NOTICE_LIMIT_KEY = 'feedback-notice:global'
+/**
+ * Notices sent a day, per kind, each with its own counter. The notices share
+ * the reset mail's provider key, so they stay far below its daily allowance,
+ * and a burst of ordinary feedback cannot spend a deletion request's notices.
+ */
+export const FEEDBACK_NOTICE_DAILY_BUDGET = { deletion: 10, feedback: 10 }
+/** A provider call that has not answered by then is given up. */
+export const FEEDBACK_NOTICE_TIMEOUT_MS = 10_000
 /** Each count in `counts` stops here. */
 export const FEEDBACK_COUNT_CAP = 1_000
 
@@ -112,16 +118,16 @@ export function feedbackNoticeEmail(kind: NoticeKind) {
       }
 }
 
-/** Counts one notice against the hourly total; false when it is spent. */
+/** Counts one notice against its kind's daily budget; false when spent. */
 export const claimNoticeSlot = internalMutation({
-  args: {},
+  args: { kind: noticeKindValidator },
   returns: v.boolean(),
-  handler: async (ctx) => {
+  handler: async (ctx, args) => {
     const limit = await consumeFixedWindow(
       ctx,
-      NOTICE_LIMIT_KEY,
-      FEEDBACK_NOTICE_LIMIT_PER_HOUR,
-      HOUR_MS
+      `feedback-notice:${args.kind}`,
+      FEEDBACK_NOTICE_DAILY_BUDGET[args.kind],
+      DAY_MS
     )
     return limit.ok
   },
@@ -145,20 +151,31 @@ export const sendNotice = internalAction({
       console.warn('[feedback] notice not sent', { reason: 'unavailable' })
       return null
     }
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      if (!(await ctx.runMutation(internal.feedback.claimNoticeSlot, {}))) {
+      const claimed = await ctx.runMutation(internal.feedback.claimNoticeSlot, {
+        kind: args.kind,
+      })
+      if (!claimed) {
         console.warn('[feedback] notice not sent', { reason: 'limit' })
         return null
       }
-      const response = await postResendEmail(key, {
-        to,
-        ...feedbackNoticeEmail(args.kind),
-      })
+      timer = setTimeout(() => controller.abort(), FEEDBACK_NOTICE_TIMEOUT_MS)
+      const response = await postResendEmail(
+        key,
+        { to, ...feedbackNoticeEmail(args.kind) },
+        { signal: controller.signal }
+      )
       if (!response.ok) {
         console.warn('[feedback] notice not sent', { reason: 'rejected' })
       }
     } catch {
-      console.warn('[feedback] notice not sent', { reason: 'error' })
+      console.warn('[feedback] notice not sent', {
+        reason: controller.signal.aborted ? 'timeout' : 'error',
+      })
+    } finally {
+      clearTimeout(timer)
     }
     return null
   },

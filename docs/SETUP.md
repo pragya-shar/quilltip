@@ -183,6 +183,7 @@ own HTTP-action origin, provided by Convex and used in `convex/auth.config.ts`.
 | Permanent publishing   | `ARWEAVE_ENABLED=false` by default                                                                                       | `ARWEAVE_ENABLED`, `ARWEAVE_WALLET_KEY` when intentionally enabled |
 | Product analytics      | `NEXT_PUBLIC_ANALYTICS_ENABLED=false` by default; server-only `ANALYTICS_POSTHOG_KEY`, optional `ANALYTICS_POSTHOG_HOST` | None                                                               |
 | Password reset         | None                                                                                                                     | `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`; uses `SITE_URL` for the link |
+| Feedback notice        | None                                                                                                                     | `SUPPORT_NOTICE_TO`; uses `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`     |
 
 Frontend/backend tipping IDs and network must match. `NEXT_PUBLIC_STELLAR_NETWORK`
 and `STELLAR_NETWORK` take `TESTNET`, `MAINNET`, or `LOCAL`; the guard refuses
@@ -212,8 +213,18 @@ the article will be stored permanently.
 - **Feedback notice:** `SUPPORT_NOTICE_TO` on Convex is the one address told
   when feedback or a deletion request arrives. The mail is fixed text and goes
   through the password reset mail's provider and sender (`AUTH_RESEND_KEY`,
-  `AUTH_EMAIL_FROM`), at most 20 an hour. Without `SUPPORT_NOTICE_TO` no
-  notice is sent.
+  `AUTH_EMAIL_FROM`). Without `SUPPORT_NOTICE_TO` no notice is sent.
+  - Because the key is shared with reset mail, notices have two small daily
+    budgets, so they cannot use up the provider's daily allowance that reset
+    codes need: 10 a day for deletion requests and 10 a day for all other
+    feedback, each counted on its own. A burst of ordinary feedback cannot
+    spend the deletion notices. Past a budget the row is stored as usual and
+    only the notice is skipped.
+  - Without `AUTH_EMAIL_FROM`, Resend's shared test sender is used. It
+    delivers only to the Resend account owner, so a notice to any other
+    address is refused and nobody is told; set a verified sender first.
+  - When a budget was spent, `feedback:counts` (internal) shows how many new
+    rows and new deletion requests are waiting.
 - **Usage metrics:** `betaMetrics:getUsageMetrics` is an internal action for
   people with deployment access. It reads each table in pages and excludes
   test accounts unless called with `{"excludeTestAccounts": false}`.
