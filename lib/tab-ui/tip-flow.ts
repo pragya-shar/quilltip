@@ -6,9 +6,8 @@
  * 2. `signTabTip`: no wallet prompt. On `retry_prepare`, prepare once more
  *    with a new `requestId`. On `stop`, do not sign.
  * 3. `tabs.submitTip`. A lost response (a network error) resubmits the same
- *    `submit` argument, never a new signature. A refusal of the submit (the
- *    balance, a limit, the key or the pair changed) prepares once more from
- *    the start (payment-states.md, matrix note 11).
+ *    `submit` argument, never a new signature. Once signed, a new
+ *    voucher requires another press.
  * 4. `commitAcceptedTip` after every acceptance.
  *
  * The result is never "settled": the server accepts the tip, and settlement
@@ -21,6 +20,7 @@ import type {
   SubmitTipArgs,
   SubmittedTabTip,
 } from '@/lib/stellar/v2/tab'
+import { tipOutcome } from '@/system/money/tipOutcome'
 import type { TabTipHighlight } from './types'
 
 export type TabTipInput = {
@@ -41,8 +41,13 @@ export type TabTipOutcome =
       /** An earlier identical submit was accepted (a lost response). */
       alreadyAccepted: boolean
     }
-  /** Convex refused with a `TAB_*` (or other) code. Nothing was paid. */
-  | { kind: 'refused'; code: string; message: string | null }
+  /** Check the code with tipOutcome before treating it as a final refusal. */
+  | {
+      kind: 'refused'
+      code: string
+      message: string | null
+      earlierRequestId?: string
+    }
   /** `signTabTip` refused to sign. Nothing was paid. */
   | { kind: 'stopped'; reason: StopReason; message: string }
   /**
@@ -53,8 +58,17 @@ export type TabTipOutcome =
   /** Prepare could not be reached. Nothing was signed. */
   | { kind: 'unreachable' }
 
+type PrepareArgs = TabTipInput & {
+  requestId: string
+  replacesRequestId?: string
+}
+export type ReleasePrepare = (args: {
+  requestId: string
+  prepareId: string
+}) => Promise<boolean>
 export type TabTipDeps = {
-  prepareTip(args: TabTipInput & { requestId: string }): Promise<PreparedTabTip>
+  releasePrepare?: ReleasePrepare
+  prepareTip(args: PrepareArgs): Promise<PreparedTabTip>
   submitTip(args: SubmitTipArgs): Promise<SubmittedTabTip>
   sign(prepared: PreparedTabTip): Promise<SignTabTipResult>
   commit(accepted: SubmittedTabTip): Promise<void>
@@ -69,25 +83,10 @@ export const RESEND_BACKOFF_MS = [1_000, 2_000, 4_000] as const
 /** Network retries of a prepare (same `requestId`, so it is idempotent). */
 export const PREPARE_RESENDS = 2
 
-/** Submit refusals that prepare again would not cure: report them. */
-const FINAL_SUBMIT_CODES = new Set([
-  'TAB_INVALID_SIGNATURE',
-  'TAB_RECEIPT_MISMATCH',
-  'TAB_DUPLICATE_REFERENCE',
-  'UNAUTHENTICATED',
-  // Made on the device: the account changed, or the voucher could not be
-  // saved. A fresh prepare would rename a voucher that may be accepted.
-  'NOT_THIS_READER',
-  'NOT_SENT',
-  // Made on the device: a call went unanswered for too long (the balance
-  // send queue). The voucher may still be accepted; nothing new is sent.
-  'NO_ANSWER',
-])
-
 /** The `code` of a `ConvexError` (its `data`), or null for other errors. */
 export function convexErrorCode(
   error: unknown
-): { code: string; message: string | null } | null {
+): { code: string; message: string | null; earlierRequestId?: string } | null {
   if (typeof error !== 'object' || error === null) return null
   let data = (error as { data?: unknown }).data
   if (typeof data === 'string') {
@@ -98,10 +97,15 @@ export function convexErrorCode(
     }
   }
   if (typeof data !== 'object' || data === null) return null
-  const { code, message } = data as { code?: unknown; message?: unknown }
-  return typeof code === 'string'
-    ? { code, message: typeof message === 'string' ? message : null }
-    : null
+  const { code, message, earlierRequestId } = data as Record<string, unknown>
+  if (typeof code !== 'string') return null
+  return {
+    code,
+    message: typeof message === 'string' ? message : null,
+    ...(code === 'TAB_TIP_PENDING' && typeof earlierRequestId === 'string'
+      ? { earlierRequestId }
+      : {}),
+  }
 }
 
 const defaultSleep = (ms: number) =>
@@ -109,7 +113,7 @@ const defaultSleep = (ms: number) =>
 
 async function prepareWithResend(
   deps: TabTipDeps,
-  args: TabTipInput & { requestId: string },
+  args: PrepareArgs,
   sleep: (ms: number) => Promise<void>
 ): Promise<PreparedTabTip | TabTipOutcome> {
   for (let attempt = 0; ; attempt++) {
@@ -128,37 +132,80 @@ function isOutcome(value: unknown): value is TabTipOutcome {
   return typeof value === 'object' && value !== null && 'kind' in value
 }
 
+async function release(
+  close: ReleasePrepare | undefined,
+  requestId: string,
+  prepareId: string
+) {
+  if (!close) return true
+  try {
+    return await close({ requestId, prepareId })
+  } catch {
+    return false
+  }
+}
+
+/** A refused mutation rolls back its writes. Close the original prepare
+ * separately, even on a replay. A competing acceptance wins over a refusal. */
+export async function afterSubmitRefusal(
+  refusal: { code: string; message: string | null },
+  close: ReleasePrepare | undefined,
+  requestId: string,
+  prepareId: string
+): Promise<TabTipOutcome> {
+  const { code } = refusal
+  if (code === 'TAB_TIP_PENDING' || code === 'TAB_FIRST_TIP_HELD')
+    return { kind: 'unconfirmed' }
+  if (
+    code !== 'TAB_NOT_ACCEPTED' &&
+    tipOutcome(code) === 'refused' &&
+    !(await release(close, requestId, prepareId))
+  )
+    return { kind: 'unconfirmed' }
+  return { kind: 'refused', ...refusal }
+}
+
 export async function runTabTip(
   deps: TabTipDeps,
   input: TabTipInput
 ): Promise<TabTipOutcome> {
   const sleep = deps.sleep ?? defaultSleep
-  let signRetried = false
-  let submitRetried = false
+  let replacesRequestId: string | undefined
 
   for (;;) {
     deps.onStep?.('preparing')
+    const requestId = deps.newRequestId()
     const prepared = await prepareWithResend(
       deps,
-      { ...input, requestId: deps.newRequestId() },
+      {
+        ...input,
+        requestId,
+        ...(replacesRequestId ? { replacesRequestId } : {}),
+      },
       sleep
     )
     if (isOutcome(prepared)) return prepared
 
+    const close = () =>
+      release(deps.releasePrepare, requestId, prepared.prepareId)
     deps.onStep?.('signing')
     const signed = await deps.sign(prepared)
     if (signed.kind === 'retry_prepare') {
-      if (signRetried) {
+      // This can follow key.sign. Another tab may already be submitting.
+      if (signed.reason === 'concurrent_update') return { kind: 'unconfirmed' }
+      if (replacesRequestId) {
+        if (!(await close())) return { kind: 'unconfirmed' }
         return {
           kind: 'refused',
           code: 'TAB_RETRY_EXHAUSTED',
           message: null,
         }
       }
-      signRetried = true
+      replacesRequestId = requestId
       continue
     }
     if (signed.kind === 'stop') {
+      if (!(await close())) return { kind: 'unconfirmed' }
       return { kind: 'stopped', reason: signed.reason, message: signed.message }
     }
 
@@ -192,9 +239,11 @@ export async function runTabTip(
       }
     }
     if (!refusal) return { kind: 'unconfirmed' }
-    if (submitRetried || FINAL_SUBMIT_CODES.has(refusal.code)) {
-      return { kind: 'refused', ...refusal }
-    }
-    submitRetried = true
+    return afterSubmitRefusal(
+      refusal,
+      deps.releasePrepare,
+      requestId,
+      prepared.prepareId
+    )
   }
 }

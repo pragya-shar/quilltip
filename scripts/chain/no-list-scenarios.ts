@@ -618,6 +618,20 @@ async function twoTips(t: T) {
   pinClientRefs()
   await tip(t, ids, { requestId: 'first' })
   await tip(t, ids, { requestId: 'second', articleId: ids.otherArticleId })
+  // Recreate the two historical rows the baseline starts from. Their
+  // prepares predate the optional article version. Keep comparing every
+  // stored field and every change the jobs make against the original traces.
+  await run(t, async ({ db }) => {
+    for (const row of await db.query('tips').collect()) {
+      if (!row.tabPrepare) continue
+      const prepare = { ...row.tabPrepare }
+      if (!('contentVersion' in prepare)) continue
+      if (prepare.contentVersion !== 1)
+        throw Error('Unexpected article version')
+      delete prepare.contentVersion
+      await db.patch(row._id, { tabPrepare: prepare })
+    }
+  })
   vi.setSystemTime(Date.now() + 60_000)
 }
 

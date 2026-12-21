@@ -554,6 +554,28 @@ export const TAB_REFUSAL_COPY = {
     detail:
       'Quick tips are paused until it matches Stellar again. Tip from your wallet for now.',
   },
+  earlierTip: {
+    title: 'Checking your earlier tip',
+    detail:
+      'You can keep reading. Wait for the result before sending it again.',
+  },
+  notAccepted: {
+    title: 'That tip did not complete',
+    detail: 'Check the amount in Activity before you tip again.',
+  },
+  writerRequired: {
+    title: 'Verify your earnings address',
+    detail: 'Use the address where you receive tips to view these payments.',
+  },
+  voucherIncomplete: {
+    title: 'Your payment file is incomplete',
+    detail:
+      'Quilltip couldn’t verify all the details needed to settle these tips.',
+  },
+  pageRequired: {
+    title: 'There’s more payment history',
+    detail: 'Load every page before using the total or saving a file.',
+  },
   giftToppingUp: {
     title: 'Practice money is topping up',
     detail: 'Try again tomorrow.',

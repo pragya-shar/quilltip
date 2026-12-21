@@ -103,19 +103,19 @@ export async function releaseHeld(
   deps: HeldTipDeps,
   held: Pick<HeldFirstTip, 'holdId' | 'writer' | 'leafHash'>
 ): Promise<'accepted' | 'released' | 'unknown'> {
-  let status: unknown
+  let result: { status?: unknown; failure?: unknown } | null
   try {
-    status = (
-      (await deps.call('mutation', api.firstTips.release, {
-        holdId: held.holdId,
-      })) as { status?: unknown } | null
-    )?.status
+    result = (await deps.call('mutation', api.firstTips.release, {
+      holdId: held.holdId,
+    })) as typeof result
   } catch {
     // A lost session or missing row gives no evidence about the original press.
     return 'unknown'
   }
-  if (status === 'accepted') return 'accepted'
-  if (status !== 'failed') return 'unknown'
+  if (result?.status === 'accepted') return 'accepted'
+  // An accepted receipt that later closed still owns its signed leaf.
+  if (result?.status !== 'failed' || result.failure === 'TAB_NOT_ACCEPTED')
+    return 'unknown'
   // Never accepted now: its leaf, written ahead, is never promoted.
   await deps.scope
     .then((scope) =>
@@ -300,16 +300,17 @@ export async function heldEnd(
   const start = now()
   for (;;) {
     if (signal?.aborted || now() > held.endsAt) return 'ended'
-    let state: { status?: unknown } | null | undefined
+    let state: { status?: unknown; failure?: unknown } | null | undefined
     try {
       state = (await deps.call('query', api.firstTips.state, {
         requestId: held.requestId,
-      })) as { status?: unknown } | null
+      })) as typeof state
     } catch {
       // No answer: read again.
       state = undefined
     }
-    if (state?.status === 'failed') return 'failed'
+    if (state?.status === 'failed')
+      return state.failure === 'TAB_NOT_ACCEPTED' ? 'ended' : 'failed'
     if (state?.status === 'accepted') return 'accepted'
     if (state?.status === 'unsigned') {
       const after = await releaseHeld(deps, held)

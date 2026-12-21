@@ -148,7 +148,12 @@ export function TabTipDialogSection({
   const check = checkAt(now)
 
   const running = state.phase === 'running'
-  const result = outcome?.kind === 'accepted' || outcome?.kind === 'unconfirmed'
+  const unresolved =
+    outcome?.kind === 'unconfirmed' ||
+    tip.earlier === 'checking' ||
+    tip.earlier === 'unknown'
+  const result =
+    outcome?.kind === 'accepted' || unresolved || tip.earlier !== null
   const phase: TabTipDialogPhase = running
     ? 'busy'
     : result
@@ -329,6 +334,7 @@ export function TabTipDialogSection({
 
       <TabTipOutcomeNotice
         refusal={refusal}
+        earlier={tip.earlier}
         outcome={outcome}
         free={ready ? availability.free : undefined}
         manageHref={manageHref}
@@ -360,12 +366,12 @@ export function TabTipDialogSection({
 
       {phase === 'result' ? (
         <div className="tip-actions">
-          {outcome?.kind === 'unconfirmed' && onDone ? (
+          {unresolved && onDone ? (
             <Button type="button" className="tip-primary" onClick={onDone}>
               {TAB_TIP_DIALOG.done}
             </Button>
           ) : null}
-          {outcome?.kind === 'unconfirmed' ? (
+          {unresolved ? (
             <Link href={manageHref} className="tip-tab-link">
               {TAB_ACTIONS.manage}
             </Link>

@@ -2,8 +2,8 @@
 /**
  * The tab screens' calls end to end on a local network (issue #449):
  * open a tab, register a quick-tip key, three tab tips signed by the browser
- * tab library, settlement by the settler code, the writer's claim, closing
- * the tab, and the withdrawal after the 3-day delay. Every balance is
+ * tab library, settlement by the settler or a writer using an exported
+ * file, the writer's claim, closing the tab and an early withdrawal. Every balance is
  * checked on chain, to the stroop.
  *
  * What runs for real:
@@ -36,7 +36,7 @@ import { join } from 'path'
 import { convexTest } from 'convex-test'
 import { IDBFactory } from 'fake-indexeddb'
 import { Keypair, TransactionBuilder, rpc } from '@stellar/stellar-sdk'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
@@ -47,8 +47,12 @@ import { runSettlementCycle } from '../../convex/lib/chain/settler'
 import { localKeySubmitter } from '../../convex/lib/chain/settlementSubmitter'
 import { convexSettlementLedger } from '../../convex/tabSettler'
 import { Client as TabClient } from '../../lib/stellar/v2/bindings/tab'
-import { bytesToHex } from '../../lib/stellar/v2/tab/bytes'
-import { publicKeyOf } from '../../lib/stellar/v2/tab/encoding'
+import { bytesToHex, hexToBytes } from '../../lib/stellar/v2/tab/bytes'
+import {
+  acceptancePayloadBytes,
+  publicKeyOf,
+  signEd25519,
+} from '../../lib/stellar/v2/tab/encoding'
 import {
   commitAcceptedTip,
   createLocalLedger,
@@ -56,6 +60,7 @@ import {
   receiptLeafHex,
   receiptsRootHex,
   signTabTip,
+  voucherPayloadFor,
   type PreparedTabTip,
   type SessionKeyScope,
   type SignTabTipDeps,
@@ -164,7 +169,7 @@ async function call(
   return { outcome, res }
 }
 
-beforeAll(async () => {
+beforeEach(async () => {
   expect(wasmDir, 'QUILLTIP_WASM_DIR').not.toBe('')
   await h.assertLocalNetwork()
   {
@@ -192,7 +197,12 @@ beforeAll(async () => {
 }, 900_000)
 
 describe('tab screens on a local network', () => {
-  it('opens a tab, tips three times from a key, settles, collects, and closes with the withdrawal locked', async () => {
+  it('opens a tab, tips three times from a key, settles, collects, and closes with the withdrawal locked', () =>
+    exercise('settler'))
+  it('settles from a writer’s voucher file while deposits are paused and the settler is offline', () =>
+    exercise('writer'))
+
+  async function exercise(by: 'writer' | 'settler') {
     const firstLedger = await h.latestLedger()
     convexEnv()
     const t = convexTest(schema, modules)
@@ -339,6 +349,23 @@ describe('tab screens on a local network', () => {
       leaves.push(receiptLeafHex(receipt))
       cumulative += amount
       const root = receiptsRootHex(leaves)
+      const acceptanceSignature = bytesToHex(
+        signEd25519(
+          acceptorSeed,
+          acceptancePayloadBytes(
+            voucherPayloadFor({
+              tabContractId: tabId,
+              networkPassphrase: LOCAL_PASSPHRASE,
+              reader: reader.publicKey(),
+              writer: writer.publicKey(),
+              keyId: 1,
+              publicKey: second.publicKey(),
+              cumulative: cumulative.toString(),
+              receiptsRoot: root,
+            })
+          )
+        )
+      )
       const accepted: SubmittedTabTip = {
         status: 'ACCEPTED',
         receiptId: `r${i}`,
@@ -354,7 +381,7 @@ describe('tab screens on a local network', () => {
           receiptsRoot: root,
           signature: signed.submit.signature,
           acceptor: bytesToHex(publicKeyOf(acceptorSeed)),
-          acceptanceSignature: '00'.repeat(64),
+          acceptanceSignature,
         },
         alreadyAccepted: false,
       }
@@ -364,6 +391,7 @@ describe('tab screens on a local network', () => {
         root,
         leaves,
         signature: signed.submit.signature,
+        acceptanceSignature,
         cumulative,
       })
       expect((await commitAcceptedTip(accepted, signing)).status).toBe(
@@ -381,11 +409,76 @@ describe('tab screens on a local network', () => {
     tab = await asReader.query(api.tabs.getMyTab, {})
     expect(tab?.outstanding).toBe(cumulative.toString())
     expect(tab?.available).toBe((deposit - cumulative).toString())
+    // Another device knows neither the request ids nor the browser ledger.
+    const reopened = t.withIdentity({ subject: `${ids.readerId}|another` })
+    const outcomes = async () =>
+      (await reopened.query(api.tabs.recentTipOutcomes, {
+        articleId: ids.articleId,
+      }))!.outcomes.sort((a, b) => a.receipt!.seq - b.receipt!.seq)
+    const accepted = await outcomes()
+    expect(accepted.map((o) => o.state)).toEqual(amounts.map(() => 'accepted'))
+    expect(accepted.map((o) => o.receipt?.grossBaseUnits)).toEqual(
+      amounts.map(String)
+    )
+    const receipts = accepted.map((o) => o.receipt!.receiptId)
+    expect(new Set(receipts).size).toBe(amounts.length)
 
-    // 4. The settler settles the pair.
-    let settled
-    {
-      settled = await runSettlementCycle({
+    // 4. Only the writer's exported bytes and local signing key are
+    // available to the second path. The fixture stores local signatures
+    // in the testnet-shaped mirror, so the binding always uses LOCAL.
+    if (by === 'writer') {
+      const pause = await view(admin).pause({ caller: admin.publicKey() })
+      expect((await pause.signAndSend()).getTransactionResponse?.status).toBe(
+        'SUCCESS'
+      )
+      const blocked = await call(reader, {
+        method: 'deposit',
+        amount: XLM.toString(),
+      })
+      expect(blocked.outcome).toMatchObject({
+        status: 'simulation_failed',
+        error: { name: 'EnforcedPause' },
+      })
+      const page = await asWriter.query(api.tabs.writerVoucherPage, {
+        paginationOpts: { cursor: null, numItems: 10 },
+      })
+      expect(page.isDone).toBe(true)
+      expect(page.page).toHaveLength(1)
+      const file = new Blob([JSON.stringify(page.page)], {
+        type: 'application/json',
+      })
+      const [saved] = JSON.parse(await file.text()) as typeof page.page
+      expect(saved).toMatchObject({
+        version: 1,
+        tabContractId: tabId,
+        tokenContractId: h.nativeSac,
+        writer: writer.publicKey(),
+      })
+      expect(saved).not.toHaveProperty('seq')
+      expect(saved).not.toHaveProperty('paidOnChain')
+      const entry = saved!
+      const tx = await view(writer).settle_own({
+        writer: writer.publicKey(),
+        vouchers: [
+          {
+            reader: entry.reader,
+            writer: entry.writer,
+            key_id: entry.keyId,
+            cumulative: BigInt(entry.cumulative),
+            receipts_root: hexToBytes(entry.receiptsRoot),
+            signature: hexToBytes(entry.signature),
+            acceptor: hexToBytes(entry.acceptor),
+            acceptance_signature: hexToBytes(entry.acceptanceSignature),
+          },
+        ],
+      })
+      const sent = await tx.signAndSend()
+      expect(sent.getTransactionResponse?.status).toBe('SUCCESS')
+      expect(
+        await run(t, (ctx) => ctx.db.query('tabSettlements').first())
+      ).toBeNull()
+    } else {
+      const settled = await runSettlementCycle({
         holder: 'tab-ui-settler',
         passphrase: LOCAL_PASSPHRASE,
         tabContractId: tabId,
@@ -420,11 +513,30 @@ describe('tab screens on a local network', () => {
         sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
         pollAttempts: 30,
       })
+      expect(settled).toMatchObject({ status: 'confirmed', submitted: 1 })
     }
-    expect(settled).toMatchObject({ status: 'confirmed', submitted: 1 })
     await ingest()
+    await ingest()
+    expect(
+      (
+        await asWriter.query(api.tabs.writerVoucherPage, {
+          paginationOpts: { cursor: null, numItems: 10 },
+        })
+      ).page
+    ).toEqual([])
     const fee = feeOf(cumulative)
     const net = cumulative - fee
+    const recovered = await outcomes()
+    expect(recovered.map((o) => o.receipt?.receiptId)).toEqual(receipts)
+    expect(
+      recovered.every((o) => o.state === 'settled' && o.receipt?.settledEventId)
+    ).toBe(true)
+    expect(
+      recovered.reduce(
+        (sum, o) => sum + BigInt(o.receipt!.netBaseUnits),
+        BigInt(0)
+      )
+    ).toBe(net)
     tips = await asReader.query(api.tabActivity.getMyTabTips, {})
     expect(tips?.tips.map((r) => r.status)).toEqual([
       'SETTLED',
@@ -495,7 +607,7 @@ describe('tab screens on a local network', () => {
     expect(before.reader - (await balances()).reader).toBe(
       deposit + openFee + keyFee + closeFee
     )
-  })
+  }
 })
 
 /** Writes what `tabs.submitTip` stores for an accepted tab tip. */
@@ -511,6 +623,7 @@ async function acceptRow(
     root: string
     leaves: string[]
     signature: string
+    acceptanceSignature: string
     cumulative: bigint
   }
 ) {
@@ -526,7 +639,22 @@ async function acceptRow(
         q.eq('tabAccountId', account._id).eq('keyId', 1)
       )
       .first())!
+    const requestId = `local-tip-${a.receipt.seq}`
     const tipRowId = await ctx.db.insert('tips', {
+      requestId,
+      stellarNetwork: 'TESTNET',
+      chainEpoch: EPOCH,
+      tokenContractId: h.nativeSac,
+      expectedTipperAddress: reader.publicKey(),
+      expectedAuthorAddress: writer.publicKey(),
+      chainArticleKey: a.receipt.articleId,
+      tabPrepare: {
+        tabAccountId: account._id,
+        keyId: 1,
+        seq: a.receipt.seq,
+        cumulativeBefore: (a.cumulative - BigInt(a.receipt.amount)).toString(),
+        contentHash: a.receipt.contentHash,
+      },
       articleId: a.ids.articleId,
       tipperId: a.ids.readerId,
       authorId: a.ids.writerId,
@@ -542,7 +670,8 @@ async function acceptRow(
       createdAt: now,
       updatedAt: now,
     })
-    await ctx.db.insert('tabReceipts', {
+    const tabReceiptId = await ctx.db.insert('tabReceipts', {
+      requestId,
       network: 'TESTNET',
       chainEpoch: EPOCH,
       tabAccountId: account._id,
@@ -562,12 +691,13 @@ async function acceptRow(
       receiptsRoot: a.root,
       voucherSignature: a.signature,
       acceptorPublicKey: bytesToHex(publicKeyOf(acceptorSeed)),
-      acceptanceSignature: '00'.repeat(64),
+      acceptanceSignature: a.acceptanceSignature,
       // Hours past the due age, so the pair is due.
       acceptedAt: now - 7 * 3600 * 1000,
       createdAt: now,
       updatedAt: now,
     })
+    await ctx.db.patch(tipRowId, { tabReceiptId })
     const existing = await ctx.db
       .query('tabVouchers')
       .withIndex('by_pair', (q) =>
@@ -582,6 +712,10 @@ async function acceptRow(
       receiptsRoot: a.root,
       leafHashes: [...a.leaves],
       signature: a.signature,
+      acceptance: {
+        acceptor: bytesToHex(publicKeyOf(acceptorSeed)),
+        signature: a.acceptanceSignature,
+      },
       seq: a.receipt.seq,
       unsettled: true,
       oldestUnsettledAt: now - 7 * 3600 * 1000,
@@ -601,10 +735,6 @@ async function acceptRow(
         keyId: 1,
         writerAddress: writer.publicKey(),
         authorId: a.ids.writerId,
-        acceptance: {
-          acceptor: bytesToHex(publicKeyOf(acceptorSeed)),
-          signature: '00'.repeat(64),
-        },
         paidOnChain: '0',
         settleBy: key.validUntilLedger + 7 * 17_280,
         state: 'ACTIVE',

@@ -956,12 +956,13 @@ const S: Scenario[] = [
   },
   {
     id: 'tip-stale',
-    title: 'Quick tip: stale, retried once',
+    title: 'Quick tip: stale, waits for another press',
     view: 'tip',
     device: 'ready',
     seed: (s) => {
       open(s)
       s.submitRefusal = { code: 'TAB_STALE_PREPARE', times: 1 }
+      s.settleAs = null
     },
   },
   {
