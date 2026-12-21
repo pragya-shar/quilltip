@@ -247,6 +247,19 @@ test('any other unknown address: 404, "Page not found · Quilltip"', async ({
   await expect(page).toHaveTitle('Page not found · Quilltip')
 })
 
+test('without JavaScript, a route word in capitals is no writer: /API answers 404 and /Shelf goes home', async ({
+  request,
+}) => {
+  // A route word in another case reaches the writer page, which never calls
+  // it a missing writer: a framework or route-handler word is not found,
+  // and a reserved word with no page of its own goes home.
+  const api = await request.get('/API', { maxRedirects: 0 })
+  expect(api.status(), '/API').toBe(404)
+  const shelf = await request.get('/Shelf', { maxRedirects: 0 })
+  expect(shelf.status(), '/Shelf').toBe(307)
+  expect(shelf.headers()['location'], '/Shelf location').toBe('/')
+})
+
 test('an address whose first segment no handle can have keeps its 404', async ({
   request,
 }) => {
