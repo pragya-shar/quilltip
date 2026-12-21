@@ -6,8 +6,8 @@ import type { AnalyticsEvent } from './config'
 
 /**
  * Fixed public routes whose path is safe to record after opt-in consent.
- * Private signed-in, writing, account, wallet, operator, reset, share-code
- * and internal routes are intentionally excluded.
+ * Private signed-in, writing, account, wallet, operator, reset, share-code,
+ * contact, and internal routes are intentionally excluded.
  */
 export const SAFE_PUBLIC_STATIC_PATHS: ReadonlySet<string> = new Set([
   '/',
@@ -16,7 +16,6 @@ export const SAFE_PUBLIC_STATIC_PATHS: ReadonlySet<string> = new Set([
   '/privacy',
   '/terms',
   '/support',
-  '/contact',
   '/search',
   '/signin',
 ])

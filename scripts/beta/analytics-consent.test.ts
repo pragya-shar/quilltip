@@ -252,6 +252,7 @@ test('private routes, free text, identities, wallets, and secrets never leave th
     '/dashboard/stats',
     '/ops/chain',
     '/wallet/practice',
+    '/contact',
     '/system',
   ]
 

@@ -310,6 +310,7 @@ test('relay refuses private routes, share codes, wallet keys, secrets, and malfo
     '/dashboard/stats',
     '/ops/chain',
     '/wallet/practice',
+    '/contact',
     '/system',
     '/api/analytics',
     `/G${'A'.repeat(55)}`,
