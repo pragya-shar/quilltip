@@ -15,6 +15,7 @@ import {
   type AddedInput,
   type AddedOutcome,
 } from '@/lib/addMoney/addedOutcome'
+import { depositStroops } from '@/lib/addMoney/amounts'
 import type { DeviceKey, Reading } from '@/lib/addMoney/services'
 import {
   NEW_APPROVAL_LATE,
@@ -186,7 +187,13 @@ const nothingMovedThatDidNot = (table: Row[]) =>
     }
     if (o.toast) {
       if (!input.receipt) return 'a toast before the confirmation'
-      if (!/No tip was sent\.$/.test(o.toast.description))
+      // A deposit's toast names a figure, so the testnet line follows; a
+      // key's toast has no figure and ends on the sentence itself.
+      const end =
+        input.signed === 'key'
+          ? /No tip was sent\.$/
+          : /No tip was sent\. Stellar testnet\. No cash value\.$/
+      if (!end.test(o.toast.description))
         return 'a toast that does not say no tip was sent'
       if (input.signed !== 'key' && o.toast.title !== '$10.00 added')
         return 'a deposit toast that does not name the amount'
@@ -378,5 +385,27 @@ describe('the state, from the reading', () => {
     expect(
       input(reading({ keys: [key(7, { spendLimit: null }), key(8)] })).room
     ).toBe('unknown')
+  })
+
+  it('$1.00 added for a $1 tip covers the tip, and the toast does not say "still not enough"', () => {
+    // $0.123 a Lumen: the plain conversion of $1.00 read back as 99 cents.
+    const priceUsd = 0.123
+    const added = depositStroops(100, priceUsd)!
+    const state = addedInput({
+      path: 'tip',
+      publicKey: null,
+      known: reading({ available: added, confirmed: added, priceUsd }),
+      needCents: 100,
+      receipt: true,
+      late: false,
+    })
+    expect(state.balance).toBe('covers')
+    const { toast } = addedOutcome(state, {
+      amount: '$1.00',
+      until: null,
+      tip: '$1',
+    })
+    expect(toast?.title).toBe('$1.00 added')
+    expect(toast?.description).not.toMatch(/Still not enough/)
   })
 })

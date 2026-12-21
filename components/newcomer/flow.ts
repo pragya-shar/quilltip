@@ -2223,15 +2223,31 @@ export function createFlow(deps: Deps) {
         (view.reason === 'account-failed' || view.reason === 'account-fee')
       ) {
         const { reason } = view
-        if (accountRetried || !services.retryAccount) {
+        const sheet = ui.shown?.() ?? null
+        if (
+          accountRetried ||
+          !services.retryAccount ||
+          closed ||
+          (ui.shown && sheet === null)
+        ) {
           lock.release()
           return
         }
         accountRetried = true
-        services.retryAccount().then(go, () => {
+        const id = runId
+        const resume = (scheduled: boolean) => {
+          if (ended || id !== runId) return
+          // Keep reading closes the entry before the sheet unmounts.
+          // A reopened sheet cannot inherit the old press either.
+          if (closed || (ui.shown && ui.shown() !== sheet)) {
+            lock.release()
+            return
+          }
+          if (scheduled) return go()
           lock.release()
           set({ name: 'refused', reason })
-        })
+        }
+        services.retryAccount().then(resume, () => resume(false))
         return
       }
       // The first call is still in flight: this try waits for it, and never
