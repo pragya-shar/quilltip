@@ -116,20 +116,37 @@ test('a forged "missing" on an article load is replaced by the proxy\'s answer',
   expect(route).toBe('found a1:1')
 })
 
-// A missing writer, article or page: the page renders its not-found screen
-// with a 404, and the proxy names no address to fetch. A rewrite carried the
-// request's host, which a server bound to 127.0.0.1 alone took for another
-// site and fetched from localhost, timing out (#542).
+// A missing writer, article or page: the proxy passes the request on with
+// its headers and the "missing" answer, and sets no status. The page reads
+// the answer and calls notFound(), which sets the 404 and renders the
+// route's not-found screen in the shell, with the request's nonce. A status
+// set here makes the host serve the site's prerendered 404 instead, whose
+// inline scripts carry no nonce. The proxy names no address to fetch either:
+// a rewrite carried the request's host, which a server bound to 127.0.0.1
+// alone took for another site and fetched from localhost, timing out (#542).
 test.each([
   ['a missing writer', `/${MISSING_WRITER}`],
   ['a missing article', `/${MISSING_WRITER}/no-such-article`],
   ['a missing page', `/${MISSING_WRITER}-page`],
-])('%s answers 404 in place, with no rewrite', async (_, path) => {
-  const response = await load(path)
-  expect(response.status).toBe(404)
-  expect(response.headers.get('x-middleware-rewrite')).toBeNull()
-  expect(response.headers.get('x-middleware-next')).toBe('1')
-  const { names, route } = passed(response)
-  expect(names).toContain('accept')
-  expect(route).toBe('missing')
-})
+  ['a missing writer, by HEAD', `/${MISSING_WRITER}`, 'HEAD'],
+])(
+  '%s goes on to its page with no status of its own and no rewrite',
+  async (_, path, method = 'GET') => {
+    const response = await proxy(
+      new NextRequest(`http://localhost${path}`, {
+        method,
+        headers: { accept: 'text/html', [ARTICLE_ROUTE_HEADER]: FORGED },
+      })
+    )
+    // The same answer as a found page's: only the route header differs.
+    const found = await load('/fixture-writer')
+    expect(response.status).toBe(found.status)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('x-middleware-rewrite')).toBeNull()
+    expect(response.headers.get('x-middleware-next')).toBe('1')
+    expect(response.headers.get('location')).toBeNull()
+    const { names, route } = passed(response)
+    expect(names).toContain('accept')
+    expect(route).toBe('missing')
+  }
+)

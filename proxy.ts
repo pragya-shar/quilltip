@@ -225,7 +225,8 @@ async function hedgedRouteRead(target: {
 
 /**
  * Check `/articles`, writer and article URLs before the page renders, so a
- * missing one answers 404, an earlier handle redirects, and an unreachable
+ * missing one's page answers 404 at once (its notFound(), told by the
+ * route header), an earlier handle redirects, and an unreachable
  * backend answers 503 (#609). (These pages once streamed behind a root
  * loading boundary that fixed the status at 200; they no longer do, #428.)
  * Every full load of these pages makes one backend read here; `/` makes none.
@@ -483,23 +484,22 @@ export async function proxy(request: NextRequest) {
     requestHeaders.set(NONCE_HEADER, nonce)
   }
 
-  // Missing: the page still renders its not-found screen; only the status
-  // changes. Not a rewrite to the same address: Next.js compares a
-  // rewrite's host with the one the server was started on, and a server
-  // bound to one interface (127.0.0.1) took it for another site and fetched
-  // it from localhost, which timed out (#542). Moved: a temporary redirect
-  // to the writer's current handle. Writers can switch back to an earlier
-  // handle, so browsers must not cache the redirect (a cached Alice -> Bob
-  // would loop once Alice is current).
+  // Missing: the request goes on like any other, with the "missing" answer
+  // in its headers. The page reads it and calls notFound(), which sets the
+  // 404 and renders the route's not-found screen in the shell, per request,
+  // with this request's nonce. No status here: a host that sees a 404 from
+  // the proxy serves the site's prerendered 404 instead, a bare page whose
+  // inline scripts carry no nonce, so the policy refuses them. Not a rewrite
+  // to the same address: Next.js compares a rewrite's host with the one the
+  // server was started on, and a server bound to one interface (127.0.0.1)
+  // took it for another site and fetched it from localhost, which timed out
+  // (#542). Moved: a temporary redirect to the writer's current handle.
+  // Writers can switch back to an earlier handle, so browsers must not cache
+  // the redirect (a cached Alice -> Bob would loop once Alice is current).
   const response =
-    check?.kind === 'missing'
-      ? NextResponse.next({
-          status: 404,
-          request: { headers: requestHeaders },
-        })
-      : check?.kind === 'moved'
-        ? NextResponse.redirect(movedUrl(request, check.username), 307)
-        : NextResponse.next({ request: { headers: requestHeaders } })
+    check?.kind === 'moved'
+      ? NextResponse.redirect(movedUrl(request, check.username), 307)
+      : NextResponse.next({ request: { headers: requestHeaders } })
 
   if (check?.kind === 'moved') {
     response.headers.set('Cache-Control', 'no-store')

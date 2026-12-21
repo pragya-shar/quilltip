@@ -297,9 +297,12 @@ describe('a healthy backend', () => {
     expect(forwarded(home, READ_DEADLINE_HEADER)).toBeNull()
   })
 
-  it('answers a missing writer with 404 and stamps "missing"', async () => {
+  it('stamps "missing" on a missing writer and leaves the 404 to the page', async () => {
     const response = await request('/nobody')
-    expect(response.status).toBe(404)
+    // The page's notFound() sets the status; a status here would make the
+    // host serve its prerendered 404 instead of the shell's.
+    expect(response.status).toBe(200)
+    expect(response.headers.get('x-middleware-next')).toBe('1')
     expect(forwarded(response, ARTICLE_ROUTE_HEADER)).toBe('missing')
   })
 
@@ -577,7 +580,7 @@ describe('route checks for one path, one at a time (#630)', () => {
     expect(answerOf(before).response.status).toBe(200)
     expect(answerOf(before).at).toBe(300)
     expect(answerOf(after).at).toBe(600)
-    expect(answerOf(after).response.status).toBe(404)
+    // The page reads "missing" and answers 404 itself.
     expect(forwarded(answerOf(after).response, ARTICLE_ROUTE_HEADER)).toBe(
       'missing'
     )
