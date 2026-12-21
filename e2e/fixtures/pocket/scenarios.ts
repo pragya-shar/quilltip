@@ -214,8 +214,9 @@ export function scenario(
 
 /**
  * One 10¢ tip of the reader's as the server lists it, arrived (with its
- * public record) or sent. A confirmed payment shows as sent again until its
- * index evidence is there, so the same tip can move both ways.
+ * public record) or sent. For up to an hour after it settles, a confirmed
+ * payment shows as sent until its index evidence is there, so the same tip
+ * can move both ways.
  */
 export function liveTip(
   now: number,
