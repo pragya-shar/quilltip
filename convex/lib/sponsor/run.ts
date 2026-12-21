@@ -18,6 +18,8 @@ import {
 import { Buffer } from 'buffer'
 import { requireProtectedKey } from '../chain/keyProtection'
 import {
+  addressCredentials,
+  fundingMode,
   checkDeployPayload,
   checkRecordedAuthFor,
   checkResourceFee,
@@ -521,6 +523,12 @@ export function storedSponsoredKey(
   return { publicKey, validUntil, spendLimit }
 }
 
+function requireFundingRoute(spec: SponsoredCallSpec) {
+  if (spec.call === 'register_article' || spec.amount <= BigInt(0)) return
+  if (fundingMode() !== (spec.funding ? 'checked' : 'legacy'))
+    refuse('SPONSOR_UNAVAILABLE', 'This funding route is unavailable.')
+}
+
 /**
  * Simulates a sponsored call (a balance call or an article's registration)
  * in recording mode and checks the auth it asks for.
@@ -531,6 +539,7 @@ export async function runPrepare(
   now: number
 ): Promise<PreparedEntries> {
   if ('key' in spec && spec.key) requireProtectedKey(spec.key.extractable)
+  requireFundingRoute(spec)
   const built = sponsoredCallArgs(spec)
   await checkFloor(d)
   await checkReaderAccount(d, spec.reader)
@@ -539,6 +548,17 @@ export async function runPrepare(
     d,
     await buildTx(d, Operation.invokeContractFunction(built), maxTime)
   )
+  const maxExpiration =
+    'funding' in spec && spec.funding
+      ? spec.funding.lastValid
+      : sim.latestLedger + SIGNATURE_EXPIRY_LEDGERS
+  if (
+    'funding' in spec &&
+    spec.funding &&
+    (maxExpiration <= sim.latestLedger ||
+      maxExpiration > sim.latestLedger + SIGNATURE_EXPIRY_LEDGERS)
+  )
+    refuse('SPONSOR_INVALID', 'Funding review is outside its ledger window.')
   const auth = sim.result?.auth ?? []
   const { contexts } = checkRecordedAuthFor(auth, spec)
   const resourceFee = BigInt(sim.minResourceFee)
@@ -547,7 +567,7 @@ export async function runPrepare(
     entries: auth.map((e) => e.toXDR('base64')),
     contexts,
     latestLedger: sim.latestLedger,
-    maxExpiration: sim.latestLedger + SIGNATURE_EXPIRY_LEDGERS,
+    maxExpiration,
     feeStroops: resourceFee + BigInt(BASE_FEE),
     maxTime,
   }
@@ -596,12 +616,24 @@ export async function runSubmit(
   maxExpiration: number,
   hooks: SendHooks = {}
 ): Promise<Confirmed> {
+  requireFundingRoute(spec)
+  const funding = spec.call === 'register_article' ? undefined : spec.funding
   const signed = checkSignedMatchesPrepared(
     prepared,
     signedEntries,
-    maxExpiration
+    funding ? Math.min(maxExpiration, funding.lastValid) : maxExpiration
   )
   const built = sponsoredCallArgs(spec)
+  if (spec.call !== 'register_article' && funding) {
+    checkRecordedAuthFor(signed, spec)
+    if (
+      !hooks.reserveSignature ||
+      spec.tabContractId !== d.cfg.tabContractId ||
+      spec.tokenContractId !== d.cfg.tokenContractId
+    )
+      refuse('SPONSOR_INVALID', 'Funding requires a matching reservation.')
+    await checkReaderAccount(d, spec.reader)
+  }
   await checkFloor(d)
   const tx = await buildTx(
     d,
@@ -609,6 +641,16 @@ export async function runSubmit(
     Math.floor(Date.now() / 1000) + SUBMIT_TIME_BOUND_S
   )
   const sim = await simulate(d, tx)
+  if (
+    funding &&
+    (sim.latestLedger >=
+      Number(addressCredentials(signed[0]!)?.signatureExpirationLedger) ||
+      funding.lastValid > sim.latestLedger + SIGNATURE_EXPIRY_LEDGERS)
+  )
+    refuse(
+      'SPONSOR_INVALID',
+      'Funding authorization is outside its ledger window.'
+    )
   checkResourceFee(spec.call, BigInt(sim.minResourceFee))
   return signSendConfirm(d, tx, sim, feeCap(spec.call), hooks)
 }

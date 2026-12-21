@@ -48,6 +48,7 @@ import { applyFailure } from './lib/chain/submissionStore'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import {
+  fundingMode,
   OPEN_REGISTRATIONS_PER_USER,
   PER_USER_PER_DAY,
   PER_USER_PER_HOUR,
@@ -83,7 +84,7 @@ export async function daySpent(ctx: QueryCtx, day: string) {
   return { row, spent: row ? BigInt(row.spentStroops) : BigInt(0) }
 }
 
-async function addDaySpent(ctx: MutationCtx, day: string, fee: bigint) {
+export async function addDaySpent(ctx: MutationCtx, day: string, fee: bigint) {
   if (fee <= BigInt(0)) return
   const { row, spent } = await daySpent(ctx, day)
   const next = (spent + fee).toString()
@@ -108,10 +109,29 @@ export async function dayCommitted(ctx: QueryCtx, day: string) {
       sum += BigInt(r.feeStroops)
     }
   }
+  // Carry outstanding envelopes over midnight, even during rollback.
+  // Completed fee checks awaiting only the index do not use the budget.
+  for (const status of ['prepared', 'submitting', 'pending'] as const) {
+    const carried = await ctx.db
+      .query('sponsoredCalls')
+      .withIndex('by_funding_day', (q) =>
+        q.eq('fundingOpen', true).eq('status', status).lt('day', day)
+      )
+      .take(257)
+    if (carried.length > 256)
+      sponsorError(
+        'SPONSOR_BUDGET_REACHED',
+        'Earlier funding fees are still being checked.'
+      )
+    for (const r of carried) {
+      if (status === 'prepared' && now >= r.expiresAt) continue
+      sum += BigInt(r.feeStroops)
+    }
+  }
   return sum
 }
 
-async function checkCommit(
+export async function checkCommit(
   ctx: MutationCtx,
   day: string,
   commit: bigint,
@@ -158,7 +178,18 @@ async function checkBudgetOpen(
   }
 }
 
-function randomRequestId(): string {
+export async function consumeBalanceLimits(
+  ctx: MutationCtx,
+  userId: Id<'users'>,
+  now: number
+) {
+  await consumeLimits(ctx, now, [
+    [`sponsor:hour:${userId}`, PER_USER_PER_HOUR, HOUR_MS],
+    [`sponsor:day:${userId}`, PER_USER_PER_DAY, DAY_MS],
+  ])
+}
+
+export function randomRequestId(): string {
   const bytes = new Uint8Array(16)
   crypto.getRandomValues(bytes)
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
@@ -179,6 +210,26 @@ const callValidator = v.union(
   v.literal('register_key'),
   v.literal('revoke_key')
 )
+
+// Keep the original route only for readers who have never used checked
+// funding. A rollback must never turn a retry into an unchecked deposit.
+async function requireOriginalRoute(
+  ctx: QueryCtx,
+  reader: string,
+  amount: string
+) {
+  if (amount === '0') return
+  if (
+    fundingMode() !== 'legacy' ||
+    (await ctx.db
+      .query('sponsoredCalls')
+      .withIndex('by_reader_funding_open', (q) =>
+        q.eq('reader', reader).gte('fundingOpen', false)
+      )
+      .first())
+  )
+    sponsorError('SPONSOR_UNAVAILABLE', 'This funding route is unavailable.')
+}
 
 /**
  * Checks the caller and the limits, then records the request. The reader is
@@ -211,12 +262,10 @@ export const reserve = internalMutation({
         'Only a verified passkey account is sponsored.'
       )
     }
+    await requireOriginalRoute(ctx, reader, args.amount)
     const day = utcDay(args.now)
     await checkBudgetOpen(ctx, day, BigInt(args.dailyBudgetStroops))
-    await consumeLimits(ctx, args.now, [
-      [`sponsor:hour:${args.userId}`, PER_USER_PER_HOUR, HOUR_MS],
-      [`sponsor:day:${args.userId}`, PER_USER_PER_DAY, DAY_MS],
-    ])
+    await consumeBalanceLimits(ctx, args.userId, args.now)
     const requestId = randomRequestId()
     await ctx.db.insert('sponsoredCalls', {
       requestId,
@@ -496,12 +545,13 @@ export const recordPrepared = internalMutation({
   },
   handler: async (ctx, args) => {
     const row = await byRequest(ctx, args.requestId)
-    if (row.status !== 'reserved') {
+    if (row.funding || row.status !== 'reserved') {
       sponsorError(
         'SPONSOR_BAD_STATE',
         'The request is not awaiting preparation.'
       )
     }
+    await requireOriginalRoute(ctx, row.reader, row.amount)
     await checkCommit(
       ctx,
       row.day,
@@ -583,9 +633,15 @@ export const claim = internalMutation({
         : (SPONSORED_CALLS as readonly string[]).includes(row.call)
           ? 'balance'
           : null
-    if (kind !== args.kind || (kind === 'register_article' && !row.article)) {
+    if (
+      row.funding ||
+      kind !== args.kind ||
+      (kind === 'register_article' && !row.article)
+    ) {
       sponsorError('SPONSOR_BAD_STATE', 'This request is of another kind.')
     }
+    if (kind === 'balance')
+      await requireOriginalRoute(ctx, row.reader, row.amount)
     if (row.status !== 'prepared') {
       sponsorError('SPONSOR_BAD_STATE', 'This request was already used.')
     }
@@ -628,9 +684,10 @@ export const markSigned = internalMutation({
   },
   handler: async (ctx, args) => {
     const row = await byRequest(ctx, args.requestId)
-    if (row.status !== 'submitting') {
+    if (row.funding || row.status !== 'submitting') {
       sponsorError('SPONSOR_BAD_STATE', 'The request is not being submitted.')
     }
+    await requireOriginalRoute(ctx, row.reader, row.amount)
     if (!Number.isSafeInteger(args.maxTime) || args.maxTime <= 0) {
       sponsorError(
         'SPONSOR_BAD_STATE',
@@ -682,7 +739,7 @@ export const finish = internalMutation({
   },
   handler: async (ctx, args) => {
     const row = await byRequest(ctx, args.requestId)
-    if (row.status === 'sent' || row.status === 'failed') return
+    if (row.funding || row.status === 'sent' || row.status === 'failed') return
     await ctx.db.patch(row._id, {
       status: 'sent',
       txHash: args.txHash,
@@ -709,7 +766,7 @@ export const fail = internalMutation({
   },
   handler: async (ctx, args) => {
     const row = await byRequest(ctx, args.requestId)
-    if (row.status === 'sent' || row.status === 'failed') return
+    if (row.funding || row.status === 'sent' || row.status === 'failed') return
     if (row.status === 'pending' && !args.force) return
     await ctx.db.patch(row._id, {
       status: 'failed',
@@ -749,12 +806,14 @@ export const openRows = internalQuery({
       .withIndex('by_status_updated', (q) =>
         q.eq('status', 'pending').lt('updatedAt', args.now - args.olderThanMs)
       )
+      .filter((q) => q.eq(q.field('fundingOpen'), undefined))
       .take(50)
     const abandoned = await ctx.db
       .query('sponsoredCalls')
       .withIndex('by_status_updated', (q) =>
         q.eq('status', 'submitting').lt('updatedAt', args.now - REQUEST_TTL_MS)
       )
+      .filter((q) => q.eq(q.field('fundingOpen'), undefined))
       .take(50)
     return {
       pending: pending.map((r) => ({
