@@ -631,6 +631,12 @@ describe('adding a passkey on a hosted deployment counts the caller', () => {
     expect(
       await t.mutation(internal.passkeys.attachPasskey, {
         userId,
+        sessionId: await t.run((ctx) =>
+          ctx.db.insert('authSessions', {
+            userId,
+            expirationTime: Date.now() + 600000,
+          })
+        ),
         verified,
         userHandle: 'h',
         caller,
