@@ -49,6 +49,9 @@ export function AmountStep({
   const [lumens, setLumens] = useState(false)
   const typed = parseDollars(text)
   const cents = chosen === 'other' ? typed : chosen
+  // The deposit as it would be sent; null when this amount has none.
+  const sized =
+    cents === null ? null : depositStroops(cents, priceUsd, offer.maxStroops)
   const problemWords = (problem: ReturnType<typeof checkOther>) =>
     problem === 'empty'
       ? 'Enter an amount in dollars.'
@@ -127,12 +130,11 @@ export function AmountStep({
         {formatMoney(offer.maxCents, { converted: true })} right now.
       </p>
       {walletLine ? <p className="qt-add__fine">{walletLine}</p> : null}
-      {lumens && cents !== null ? (
+      {lumens && cents !== null && sized !== null ? (
         <p className="qt-add__fine" role="status">
-          {formatMoney(cents)} is{' '}
-          {formatTokenAmount(depositStroops(cents, priceUsd))} at today’s price
-          of {formatMoney(priceUsd * 100)} a lumen. Your wallet shows it in
-          lumens.{priceAt ? ` Price at ${priceAt}.` : ''}
+          {formatMoney(cents)} is {formatTokenAmount(sized)} at today’s price of{' '}
+          {formatMoney(priceUsd * 100)} a lumen. Your wallet shows it in lumens.
+          {priceAt ? ` Price at ${priceAt}.` : ''}
         </p>
       ) : null}
       <Button

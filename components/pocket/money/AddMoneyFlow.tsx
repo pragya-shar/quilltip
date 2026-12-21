@@ -262,6 +262,8 @@ export function AddMoneyFlow({
           needCents: need?.cents ?? null,
         })
       : null
+  // The room the amounts are offered from: no deposit passes it.
+  const maxStroops = offer?.kind === 'amounts' ? offer.maxStroops : null
 
   // While a withdrawal is under way tipping is paused, and adding money
   // cancels the withdrawal: money only, said on the button itself.
@@ -273,8 +275,22 @@ export function AddMoneyFlow({
   const prepare = useCallback(
     (request: Request) => {
       if (!reading?.address) return
-      const op = addOperation(reading, request.cents, request.withQuickTips)
-      if (!op) return
+      const op = addOperation(
+        reading,
+        request.cents,
+        request.withQuickTips,
+        maxStroops
+      )
+      if (!op) {
+        // With a price, no deposit reads back as this amount within the
+        // room: refused here, and said. Never one sent short.
+        if (reading.priceUsd)
+          fail(
+            { kind: 'refused', message: 'Quilltip could not prepare this.' },
+            request
+          )
+        return
+      }
       const n = ++attempt.current
       setStep({ at: 'preparing', request })
       services
@@ -303,7 +319,7 @@ export function AddMoneyFlow({
             )
         )
     },
-    [reading, services, fail]
+    [reading, services, fail, maxStroops]
   )
 
   const sign = useCallback(
