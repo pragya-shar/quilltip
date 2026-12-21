@@ -17,9 +17,7 @@ import {
   earningsStayHere,
   passkeyWithdrawalLater,
   walletCollect,
-  walletCollectLater,
-  walletCollectFee,
-  walletCollectLine,
+  walletCollectGuidance,
   withdrawalLater,
   withdrawalMoney,
   withdrawalUnavailable,
@@ -94,13 +92,15 @@ export function EarningsSection({
   const canWithdraw = readyToWithdraw && withdrawal.canRequest && withdrawAmount
   // Quilltip's withdrawal off: a classic wallet account withdraws with its
   // own wallet (`Tab.claim`) in the same Withdraw sheet.
-  const earlier = earlierWallet(earnings)
   const collect = walletCollect({
     latest: withdraw?.latest,
     walletAddress: wallet,
     passkey: passkey ? true : profile,
     earnings,
   })
+  // A Withdraw button sits beside the line only when `collect` offers it
+  // (the help is not shown while a withdrawal is ready or open).
+  const earlier = earlierWallet(earnings, collect === 'collect')
   const guidance =
     walletLoading ||
     (classicWallet && withdraw?.latest?.state === 'off' && profile === null)
@@ -111,17 +111,11 @@ export function EarningsSection({
           ? earningsStayHere
           : !classicWallet
             ? withdrawalLater
-            : collect === 'collect'
-              ? earlier && earlier.kind !== 'held'
-                ? walletCollectFee
-                : walletCollectLine
-              : collect === 'earlier'
-                ? null
-                : collect === 'nothing'
-                  ? walletCollectLater
-                  : liveUnavailable
-                    ? withdrawalUnavailable
-                    : withdrawalView(withdrawal).message
+            : collect
+              ? walletCollectGuidance(collect, earlier)
+              : liveUnavailable
+                ? withdrawalUnavailable
+                : withdrawalView(withdrawal).message
   const status =
     earnings.status === 'ready'
       ? 'ready'
