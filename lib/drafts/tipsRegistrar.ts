@@ -6,6 +6,7 @@
  * Stellar client) loads on that press; these are the words, the state and
  * the fee rule the Publish sheet shows around it. No React here.
  */
+import { SUPPORT_PATH } from '@/lib/navigation/supportPath'
 import type { ConvexReactClient } from 'convex/react'
 import { WRITER_SHARE } from './writerShare'
 
@@ -171,12 +172,14 @@ export function tipsState(
     case 'held_for_review':
       return { kind: 'review' }
     case 'registered':
-      return state.payoutOutdated
-        ? {
-            kind: 'paused',
-            address: detail?.registration?.authorAddress ?? null,
-          }
-        : { kind: 'on' }
+      if (!state.payoutOutdated) return { kind: 'on' }
+      // Which wallet the article pays is in its record: not known until
+      // that arrives, so no way on is offered before it.
+      if (detail === undefined) return { kind: 'loading' }
+      return {
+        kind: 'paused',
+        address: detail?.registration?.authorAddress ?? null,
+      }
     case 'not_registered':
       if (state.next === 'retry') return { kind: 'failed' }
       if (state.next === 'verify_wallet') return { kind: 'no-address' }
@@ -209,6 +212,9 @@ export type StepView = {
   notice: { tone: 'info' | 'failure'; title?: string; text: string } | null
   /** The way to fix what holds tips back, elsewhere in Quilltip. */
   fix: { label: string; href: string } | null
+  /** Confirm the earnings wallet (the Pocket's sheet, over this step):
+   * the button's words, or null. */
+  wallet: string | null
   /** A quiet line under the action (the testnet line). */
   foot: string | null
 }
@@ -232,15 +238,24 @@ export const SIGNED_OUT_TIPS = 'Shown once you are signed in'
 export const TIPS_NOT_HERE = 'Not available right now'
 export const TIPS_NOT_HERE_STEP =
   'Readers can read this article and keep its lines. Tips are not available on Quilltip right now.'
-/** A writer with no confirmed receiving address, while the new app has no
- * step to add one: said, with no link to the earlier pages. */
-export const NEEDS_ADDRESS = 'Need an address for your earnings'
+/** A writer with no confirmed earnings address, before publishing: no
+ * wallet word on the way to a first article, and nothing to do yet. */
+export const NEEDS_ADDRESS = 'Set up after publishing'
+/** The same writer, once published: the step offers `SET_UP_TIPS`, which
+ * opens the Pocket's earnings wallet sheet. The word "wallet" first
+ * appears there, after the writer's own press. */
 export const NEEDS_ADDRESS_STEP =
-  'Tips need a Stellar testnet address for your earnings, and it cannot be added here yet. Your article is published and reads as usual.'
-/** A writer who signed in with email and has no wallet: plain words, as
- * there is no step for them yet. */
-export const EMAIL_NO_TIPS_STEP =
-  'Tips are not available for email sign-in yet. Your article is published and reads as usual.'
+  'Your article is published. Tips are off until you set them up.'
+/** A writer who signed in with email and has no wallet yet: the same
+ * sentence and the same button as any writer with no wallet. */
+export const EMAIL_NO_TIPS_STEP = NEEDS_ADDRESS_STEP
+/** The quiet button that opens the Pocket's earnings wallet sheet
+ * (components/pocket/sheetIds.ts `WALLET_SHEET`) for a writer with none. */
+export const SET_UP_TIPS = 'Set up tips'
+/** The same sheet's button for a writer whose wallet changed (paused
+ * tips), the same words as lib/pocket/earningsWallet.ts
+ * `CONFIRM_WALLET_LABEL`. */
+export const CONFIRM_WALLET = 'Confirm your earnings wallet'
 /** Under Turn on tips, once, quiet: the one testnet line of the sheet. */
 export const TESTNET_FOOT = 'Stellar testnet. No cash value.'
 /** The step's code for a writer whose browser has no wallet that works on
@@ -304,6 +319,7 @@ export function tipsStepView(input: {
     busy: false,
     notice: null,
     fix: null,
+    wallet: null,
     ...over,
     // The testnet line goes under the action, once, wherever one is offered.
     foot: over.foot ?? (over.action ? TESTNET_FOOT : null),
@@ -334,16 +350,23 @@ export function tipsStepView(input: {
     case 'on':
       return view({ words: `On. ${KEEP}` })
     case 'paused':
-      // No step in the new app confirms an address yet: said, with no link
-      // to the earlier pages.
-      return view({
-        words: recorded.address
-          ? `Tips for this article are paused. They go to ${short(recorded.address)}, which is no longer your confirmed address for earnings, and it cannot be confirmed here yet.`
-          : 'Tips for this article are paused. They go to an address that is no longer your confirmed address for earnings, and it cannot be confirmed here yet.',
-      })
+      // The article pays the wallet it was turned on for. Confirming that
+      // wallet again resumes its tips; with no address known, no way is
+      // offered.
+      return recorded.address
+        ? view({
+            words: `Tips for this article are paused. They go to ${short(recorded.address)}, which is no longer your confirmed wallet for earnings. Confirm ${short(recorded.address)} again to resume them.`,
+            wallet: CONFIRM_WALLET,
+          })
+        : view({
+            words:
+              'Tips for this article are paused. They go to a wallet that is no longer your confirmed wallet for earnings.',
+            fix: { label: 'Get help', href: SUPPORT_PATH },
+          })
     case 'no-address':
       return view({
         words: input.noWallet ? EMAIL_NO_TIPS_STEP : NEEDS_ADDRESS_STEP,
+        wallet: SET_UP_TIPS,
       })
     case 'review':
       return view({ words: REVIEW })
