@@ -31,7 +31,7 @@ import {
   type Choice,
   type SignerPolicy,
 } from '../../convex/lib/sponsor/fundingStore'
-import { dayCommitted, utcDay } from '../../convex/sponsorStore'
+import { checkCommit, dayCommitted, utcDay } from '../../convex/sponsorStore'
 import {
   balanceCallArgs,
   contractFn,
@@ -917,5 +917,262 @@ describe('recovery uses the actual execution and the independently charged fee',
     expect(
       await second.run((ctx) => result(ctx, policy, choice.intentId))
     ).toMatchObject({ request: { state: 'not-added', reason: 'expired' } })
+  })
+})
+
+describe('incomplete or conflicting evidence', () => {
+  it('requires both the approval and the envelope history before reporting no add', async () => {
+    const { t, get, id, take, send, second, policy } = await published(choice)
+    await take(id)
+    await send(id)
+    const row = await get()
+    const missing = (window: ReturnType<typeof page>) =>
+      ({
+        getTransaction: async () => ({
+          ...window,
+          status: 'NOT_FOUND',
+          txHash: hash,
+        }),
+      }) as unknown as SponsorServer
+    const full = page()
+    const absent = await readExecution(
+      row,
+      { getEvents: async () => full },
+      missing(full),
+      PASSPHRASE,
+      decode
+    )
+    expect(absent.kind).toBe('absent')
+    for (const window of [
+      { ...full, oldestLedger: LEDGER + 2 },
+      { ...full, oldestLedgerCloseTime: row.signedAt! + 1 },
+      { ...full, latestLedgerCloseTime: row.maxTime! },
+      { ...full, latestLedger: row.funding.lastValid },
+    ]) {
+      const fee = await readFee(row, missing(window), PASSPHRASE)
+      expect(fee.kind).toBe('unknown')
+      await t.run((ctx) => reconcile(ctx, row, absent, fee, decode))
+      expect((await get()).fundingOpen).toBe(true)
+    }
+    const done = await readFee(row, missing(full), PASSPHRASE)
+    expect(done).toEqual({ kind: 'absent', hash })
+    await t.run((ctx) => reconcile(ctx, row, absent, done, decode))
+    expect(await second.run((ctx) => current(ctx, policy))).toMatchObject({
+      open: null,
+      recent: [{ state: 'not-added', reason: 'expired' }],
+    })
+    expect(await t.run((ctx) => ctx.db.query('sponsorDays').collect())).toEqual(
+      []
+    )
+  })
+
+  it('an earlier scan cannot erase a hash committed before it returned', async () => {
+    const { t, get, id, take, send } = await published(choice)
+    await take(id)
+    const stale = await get()
+    await send(id)
+    await t.run((ctx) =>
+      reconcile(ctx, stale, { kind: 'absent' }, { kind: 'unknown' }, decode)
+    )
+    expect(await get()).toMatchObject({
+      fundingOpen: true,
+      status: 'pending',
+      txHash: hash,
+    })
+  })
+
+  it('an unrelated transfer of the same amount with a different reference cannot complete this review', async () => {
+    const { t, get, second, policy } = await published(choice)
+    const row = await get()
+    const other = {
+      ...row,
+      funding: {
+        ...row.funding,
+        reference: row.funding.reference.slice(0, 8) + '09'.repeat(28),
+      },
+    }
+    const tx = transaction(other, source)
+    const server = {
+      getTransaction: async () => tx.answer,
+    } as unknown as SponsorServer
+    const mismatch = await readExecution(
+      row,
+      { getEvents: async () => page([tx.events.at(-1)!]) },
+      server,
+      PASSPHRASE,
+      decode
+    )
+    expect(mismatch.kind).toBe('conflict')
+    await t.run((ctx) =>
+      reconcile(ctx, row, mismatch, { kind: 'unknown' }, decode)
+    )
+    const fresh = await get()
+    await t.run((ctx) =>
+      reconcile(ctx, fresh, { kind: 'absent' }, { kind: 'unknown' }, decode)
+    )
+    expect(await second.run((ctx) => current(ctx, policy))).toMatchObject({
+      open: { state: 'unresolved' },
+    })
+  })
+})
+
+describe('funding record boundaries', () => {
+  it('schedules every open transition, clears the time on closure and skips a damaged row with no date', async () => {
+    const { t, first, policy, begin, publish, take, send } = await setup()
+    const row = await begin()
+    const read = () => t.run((ctx) => byRequest(ctx, row.requestId))
+    const check = async () => {
+      expect(await read()).toMatchObject({
+        fundingOpen: true,
+        fundingNextCheckAt: expect.any(Number),
+      })
+    }
+    await check()
+    await publish(row.requestId)
+    await check()
+    await take(row.requestId)
+    await check()
+    await send(row.requestId)
+    await check()
+    const pending = await read()
+    expect(await t.run((ctx) => due(ctx))).toHaveLength(1)
+    await t.run((ctx) =>
+      ctx.db.patch(row._id, { fundingNextCheckAt: undefined })
+    )
+    expect(await t.run((ctx) => due(ctx))).toEqual([])
+    // A damaged schedule must not make a second add possible.
+    expect(await first.run((ctx) => current(ctx, policy))).toMatchObject({
+      open: { state: 'checking' },
+    })
+    await t.run((ctx) =>
+      reconcile(
+        ctx,
+        pending,
+        { kind: 'absent' },
+        { kind: 'absent', hash },
+        decode
+      )
+    )
+    const closed = await read()
+    expect(closed.fundingOpen).toBe(false)
+    expect(closed.fundingNextCheckAt).toBeUndefined()
+  })
+
+  it('treats only the canonical zero as empty in earlier decimal amounts', async () => {
+    const { t, first, userId, policy } = await setup()
+    vi.stubEnv('CHECKED_TAB_FUNDING', 'false')
+    const { requestId } = await t.mutation(internal.sponsorStore.reserve, {
+      userId,
+      call: 'deposit',
+      amount: '1',
+      key: null,
+      keyId: null,
+      passphrase: PASSPHRASE,
+      dailyBudgetStroops: '100000000',
+      now: Date.now(),
+    })
+    const prior = await t.run((ctx) =>
+      ctx.db
+        .query('sponsoredCalls')
+        .withIndex('by_request', (q) => q.eq('requestId', requestId))
+        .unique()
+    )
+    vi.stubEnv('CHECKED_TAB_FUNDING', 'true')
+    for (const amount of [
+      '0',
+      '1',
+      '9',
+      '10',
+      '1000000000000000000',
+      '00',
+      '0.0',
+      '-1',
+      '',
+      ' 1',
+    ]) {
+      await t.run((ctx) => ctx.db.patch(prior!._id, { amount }))
+      const state = await first.run((ctx) => current(ctx, policy))
+      if (amount === '0') expect(state.kind).toBe('current')
+      else expect(state).toEqual({ kind: 'blocked', reason: 'prior-add' })
+    }
+  })
+
+  it('checks every sponsored transaction for a duplicate hash and replays a status without granting another dispatch', async () => {
+    const { t, first, begin, publish, take, send, second, policy } =
+      await setup()
+    const row = await begin()
+    await publish(row.requestId)
+    await take(row.requestId)
+    await t.run((ctx) =>
+      ctx.db.insert('sponsoredCalls', {
+        reader,
+        call: 'register_key',
+        amount: '0',
+        key: null,
+        keyId: null,
+        requestId: 'unrelated',
+        txHash: hash,
+        entries: [],
+        status: 'sent',
+        maxExpiration: 1,
+        day: utcDay(Date.now()),
+        feeStroops: '5',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        expiresAt: Date.now(),
+      })
+    )
+    await expect(send(row.requestId)).rejects.toThrow()
+    const sendNew = () =>
+      first.run((ctx) =>
+        dispatch(
+          ctx,
+          policy,
+          row.requestId,
+          '77'.repeat(32),
+          '1000000',
+          Math.floor(Date.now() / 1000) + 120,
+          source
+        )
+      )
+    await sendNew()
+    await expect(sendNew()).rejects.toThrow()
+    for (let i = 0; i < 2; i++) {
+      expect(
+        await second.run((ctx) => result(ctx, policy, choice.intentId))
+      ).toMatchObject({
+        request: { state: 'checking', sponsorTxHash: '77'.repeat(32) },
+      })
+    }
+  })
+
+  it('orders budget days over a year boundary and denies new approvals while commitments do not fit', async () => {
+    vi.setSystemTime(Date.UTC(2026, 11, 31, 23, 59, 59))
+    const { t, begin, publish, take, send } = await setup()
+    const row = await begin()
+    await publish(row.requestId)
+    await take(row.requestId)
+    await send(row.requestId)
+    vi.advanceTimersByTime(2000)
+    const today = utcDay(Date.now())
+    expect([row.day, today]).toEqual(['2026-12-31', '2027-01-01'])
+    expect(await t.run((ctx) => dayCommitted(ctx, today))).toBe(BigInt(1000000))
+    await expect(
+      t.run((ctx) => checkCommit(ctx, today, BigInt(1), BigInt(1000000)))
+    ).rejects.toThrow(/SPONSOR_BUDGET_REACHED/)
+  })
+
+  it('losing the initiating credential does not erase pending evidence or permit a new claim', async () => {
+    const { t, get, id, take, second, policy } = await published(choice)
+    const row = await get()
+    await t.run((ctx) => ctx.db.delete(row.funding.parentId))
+    await expect(take(id)).rejects.toThrow()
+    expect(await second.run((ctx) => current(ctx, policy))).toEqual({
+      kind: 'blocked',
+      reason: 'account',
+    })
+    expect((await get()).fundingOpen).toBe(true)
+    vi.advanceTimersByTime(30001)
+    expect(await t.run((ctx) => due(ctx))).toHaveLength(1)
   })
 })

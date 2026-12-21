@@ -10,11 +10,16 @@ import {
   type FeeEvidence,
 } from './fundingProof'
 
+// Every open add has a next check. Closing clears both in the same patch.
+// Exclude a missing time from the front of the queue even on a damaged row.
 export async function due(ctx: QueryCtx) {
   const rows = await ctx.db
     .query('sponsoredCalls')
     .withIndex('by_funding_due', (q) =>
-      q.eq('fundingOpen', true).lte('fundingNextCheckAt', Date.now())
+      q
+        .eq('fundingOpen', true)
+        .gte('fundingNextCheckAt', 0)
+        .lte('fundingNextCheckAt', Date.now())
     )
     .take(20)
   return rows.map(asAdd)

@@ -237,14 +237,23 @@ async function recent(ctx: QueryCtx, who: Owner) {
       .order('desc')
   const open = await rows(true).unique()
   const closed = await rows(false).take(10)
-  // Do not infer an old positive call's chain from today's settings.
+  // Stored amounts are decimal strings. Canonical positives sort above
+  // '0', as do '00' and '0.0'. Block malformed values on the other side
+  // too. Only the exact string '0' is unambiguous without a history review.
   const legacy = await ctx.db
     .query('sponsoredCalls')
     .withIndex('by_reader_funding_amount', (q) =>
       q.eq('reader', reader).eq('fundingOpen', undefined).gt('amount', '0')
     )
     .first()
-  if (legacy) return { kind: 'blocked', reason: 'prior-add' } as const
+  const malformed = await ctx.db
+    .query('sponsoredCalls')
+    .withIndex('by_reader_funding_amount', (q) =>
+      q.eq('reader', reader).eq('fundingOpen', undefined).lt('amount', '0')
+    )
+    .first()
+  if (legacy || malformed)
+    return { kind: 'blocked', reason: 'prior-add' } as const
   if (
     (open && !matches(asAdd(open), who)) ||
     closed.some((r) => !matches(asAdd(r), who))
@@ -586,6 +595,8 @@ export async function dispatch(
   maxTime: number,
   source: string
 ) {
+  // A pending replay reads result() instead. Only a still-unhashed claim
+  // can receive permission to sign, and all sponsored calls share the index.
   const { row } = await requireStage(ctx, policy, requestId, 'submitting')
   const now = Date.now()
   if (
