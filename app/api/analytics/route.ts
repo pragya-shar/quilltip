@@ -27,19 +27,31 @@ function requestOptsOut(request: Request): boolean {
   )
 }
 
-/** Rejects requests a browser marks as coming from another site. */
+/**
+ * Requires proof that a browser sent the request from this site.
+ * Browser `fetch` POSTs and `navigator.sendBeacon` POSTs send `Origin`
+ * (and modern browsers also send `Sec-Fetch-Site: same-origin`). Requests
+ * missing both headers, carrying a non-same-origin `Sec-Fetch-Site`, or
+ * carrying a mismatched/invalid `Origin` are refused with 403.
+ */
 function isCrossSite(request: Request): boolean {
   const fetchSite = request.headers.get('sec-fetch-site')
-  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+  if (fetchSite !== null && fetchSite !== 'same-origin') {
     return true
   }
   const origin = request.headers.get('origin')
-  if (!origin) return false
-  try {
-    return new URL(origin).host !== new URL(request.url).host
-  } catch {
-    return true
+  if (origin !== null) {
+    try {
+      const originUrl = new URL(origin)
+      if (originUrl.protocol !== 'https:' && originUrl.protocol !== 'http:') {
+        return true
+      }
+      return originUrl.host !== new URL(request.url).host
+    } catch {
+      return true
+    }
   }
+  return fetchSite !== 'same-origin'
 }
 
 /** Reads at most `limit` bytes; returns null when the body is larger. */
