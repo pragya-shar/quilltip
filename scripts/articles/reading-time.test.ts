@@ -83,8 +83,6 @@ test('saved draft edits set the reading estimate published to the Reading Room, 
     title,
     content: body(201),
   })
-  // Suppress permanent storage in this isolated in-memory fixture.
-  await t.run((ctx) => ctx.db.patch(id, { arweaveStatus: 'verified' }))
   await publishDraft(author, id)
   expect(
     (await t.query(api.articles.listArticles, {})).articles[0]?.readTime

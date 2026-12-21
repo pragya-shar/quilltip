@@ -13,8 +13,8 @@
  *   document, and creates a permanent copy only when requested and enabled.
  *
  * Errors are `ConvexError({ code })`, with the codes named on each function.
- * `articles.saveDraft` stays as it is for the pages that still use it. Every
- * publish of a draft goes through `publish`.
+ * `articles.saveDraft` stays for existing clients and tests; no page calls it.
+ * Every publish of a draft goes through `publish`.
  */
 import { articleProfileCopies } from './lib/profileCopies'
 import {

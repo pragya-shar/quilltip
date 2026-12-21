@@ -553,7 +553,10 @@ test('a token for another account under the editor, its reload refused: the wire
     baseUpdatedAt: draft.updatedAt,
     shown: { cover: null, tags: [] },
   })
-  expect([save.success, publish.success]).toEqual([false, false])
+  expect(
+    [save.success, publish.success],
+    JSON.stringify([save.result, publish.result])
+  ).toEqual([false, false])
 
   // Nothing went out as X or as Y on this load: the wire records no frame
   // from the first connection after, and no session on the one new one.

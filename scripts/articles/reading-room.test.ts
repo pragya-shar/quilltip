@@ -323,8 +323,6 @@ test('Reading Room cards show the subtitle stored at publication and keep it whe
   }
   expect(await cards()).toEqual([])
 
-  // Suppress permanent storage in this isolated in-memory fixture.
-  await t.run((ctx) => ctx.db.patch(id, { arweaveStatus: 'verified' }))
   await publishDraft(author, id)
   // Publishing stores the body's first line as the subtitle.
   const excerpt = 'First sentence. Second sentence.'

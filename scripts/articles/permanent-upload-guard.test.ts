@@ -1,17 +1,40 @@
 /// <reference types="vite/client" />
 /**
  * A permanent copy cannot be taken back, so only an explicit request makes
- * one. Every reference to a function of `convex/arweave.ts` is listed here
- * with the function that holds it; a new one fails until it is listed. The
- * one public holder, `write.publish`, schedules the upload only when the
- * caller sends `permanentCopy: true`, and no other public publish path
- * schedules it at all.
+ * one.
+ *
+ * What the static part checks (`./sourceScan.ts`, comments blanked):
+ * - Every place in `convex/` where the word `arweave` stands on its own in
+ *   code or in a string: `internal.arweave.x`, `api.arweave.x`, a destructured
+ *   `{ arweave: ... }`, a name string or template string `arweave:x`, an
+ *   import or re-export from `./arweave`, and an import of
+ *   `lib/arweave/client`. Each is listed with the declaration that holds it.
+ * - Every place that names a holder that is not public: an internal function
+ *   by `internal.module.name` or `'module:name'`, and a helper by its name in
+ *   its own file or in a file that imports from its module; followed until
+ *   only public holders remain. The only public holder is `write.publish`.
+ * - Only `convex/arweave.ts` imports the upload client.
+ * Each spelling it must see is proven below on a changed copy of the sources.
+ *
+ * What it cannot see: a module or function name built at run time (joined
+ * strings, a computed key on `internal`), a helper reached through another
+ * name (assigned to a variable and passed on), code outside `convex/`, and a
+ * function in `lib/` that `convex/` imports under another name and that
+ * uploads. The behaviour cases cover the public publish paths, with storage
+ * on: no upload without `permanentCopy: true`.
  */
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import { publishDraft } from './publishDraft'
+import {
+  convexFiles,
+  publicHolders,
+  reach,
+  withoutComments,
+  type Sources,
+} from './sourceScan'
 
 // No network: an upload would only be recorded, and none is expected to run.
 const uploads = vi.hoisted(() => [] as unknown[])
@@ -25,83 +48,195 @@ vi.mock('../../lib/arweave/client', () => ({
 }))
 
 const modules = import.meta.glob('../../convex/**/*.ts')
-const convexSources = import.meta.glob('../../convex/**/*.ts', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>
+const sources = convexFiles(
+  import.meta.glob('../../convex/**/*.ts', {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  }) as Record<string, string>
+)
 
-const PUBLIC_KINDS = new Set(['query', 'mutation', 'action', 'httpAction'])
+/** The word `arweave` on its own, with the text around it that names it. */
+const ARWEAVE = /[\w.$'"`/:{}-]*\barweave\b[\w.$'"`/:-]*/
 
-/** Every reference to a `convex/arweave.ts` function, with its holder. */
-function arweaveReferences() {
-  const found: {
-    file: string
-    holder: string
-    kind: string
-    target: string
-  }[] = []
-  for (const [path, source] of Object.entries(convexSources)) {
-    if (path.includes('/_generated/')) continue
-    const file = path.replace('../../convex/', '')
-    const holders = [
-      ...source.matchAll(/export const (\w+)\s*=\s*(\w+)\s*\(/g),
-    ].map((m) => ({ at: m.index, name: m[1]!, kind: m[2]! }))
-    // `internal.arweave.x`, `internal.arweave['x']`, the module itself, or
-    // a function name string; `arweaveHelpers` is another module.
-    const references = [
-      ...source.matchAll(
-        /\b(?:internal|api)\.arweave(?:\.(\w+)|\[['"](\w+)['"]\]|(?!\w))/g
-      ),
-      ...source.matchAll(/['"]arweave:(\w+)['"]/g),
-    ]
-    for (const reference of references) {
-      const holder = holders.filter((h) => h.at < reference.index).at(-1)
-      found.push({
-        file,
-        holder: holder?.name ?? '(module)',
-        kind: holder?.kind ?? '(module)',
-        target: reference[1] ?? reference[2] ?? '(module)',
-      })
-    }
-  }
-  return found.sort((a, b) =>
-    `${a.file} ${a.holder}`.localeCompare(`${b.file} ${b.holder}`)
-  )
-}
+const uploaders = (files: Sources) => publicHolders(reach(files, ARWEAVE))
 
-test('every reference to a convex/arweave.ts function is listed with its holder', () => {
-  expect(arweaveReferences()).toEqual([
+test('every place in convex/ that names the arweave module, and every function that reaches one, is listed', () => {
+  const entry = (file: string, holder: string, kind: string, via: string) => ({
+    file,
+    holder,
+    kind,
+    via,
+  })
+  expect(reach(sources, ARWEAVE)).toEqual([
+    // The upload: its client, its body builder, its URL, and its record.
+    entry(
+      'arweave.ts',
+      'uploadArticleToArweave',
+      'internalAction',
+      "'../lib/arweave/articleUpload'"
+    ),
+    entry(
+      'arweave.ts',
+      'uploadArticleToArweave',
+      'internalAction',
+      "'../lib/arweave/client'"
+    ),
+    entry(
+      'arweave.ts',
+      'uploadArticleToArweave',
+      'internalAction',
+      '`https://arweave.net/$'
+    ),
+    entry(
+      'arweave.ts',
+      'uploadArticleToArweave',
+      'internalAction',
+      'internal.arweaveHelpers.recordArweaveUpload'
+    ),
     // The verification retries itself while the upload is unconfirmed.
-    {
-      file: 'arweave.ts',
-      holder: 'verifyArweaveUpload',
-      kind: 'internalAction',
-      target: 'verifyArweaveUpload',
-    },
+    entry(
+      'arweave.ts',
+      'verifyArweaveUpload',
+      'internalAction',
+      "'../lib/arweave/client'"
+    ),
+    entry(
+      'arweave.ts',
+      'verifyArweaveUpload',
+      'internalAction',
+      'internal.arweave.verifyArweaveUpload'
+    ),
     // A recorded upload schedules its verification; it uploads nothing.
-    {
-      file: 'arweaveHelpers.ts',
-      holder: 'recordArweaveUpload',
-      kind: 'internalMutation',
-      target: 'verifyArweaveUpload',
-    },
+    entry(
+      'arweaveHelpers.ts',
+      'recordArweaveUpload',
+      'internalMutation',
+      'internal.arweave.verifyArweaveUpload'
+    ),
     // Publishing, only with `permanentCopy: true` (tested below).
-    {
-      file: 'write.ts',
-      holder: 'publish',
-      kind: 'mutation',
-      target: 'uploadArticleToArweave',
-    },
+    entry(
+      'write.ts',
+      'publish',
+      'mutation',
+      'internal.arweave.uploadArticleToArweave'
+    ),
   ])
 })
 
-test('the only public function that can schedule the upload is write.publish', () => {
-  const publicUploaders = arweaveReferences()
-    .filter((r) => r.target !== 'verifyArweaveUpload')
-    .filter((r) => PUBLIC_KINDS.has(r.kind) || r.kind === '(module)')
-    .map((r) => `${r.file} ${r.holder}`)
-  expect(publicUploaders).toEqual(['write.ts publish'])
+test('the only public function that can reach the upload is write.publish', () => {
+  expect(uploaders(sources)).toEqual(['write.ts publish'])
+})
+
+test('only convex/arweave.ts imports the upload client', () => {
+  const importers = Object.entries(sources)
+    .filter(([, source]) =>
+      /lib\/arweave\/client/.test(withoutComments(source))
+    )
+    .map(([file]) => file)
+  expect(importers).toEqual(['arweave.ts'])
+})
+
+/** A public mutation in a new file of `convex/`, with `body` as its handler. */
+const probeFile = (body: string, head = '') => `${head}
+import { internal } from './_generated/api'
+import { mutation, action } from './_generated/server'
+
+export const again = mutation({
+  args: {},
+  handler: async (ctx) => {
+${body}
+  },
+})
+`
+
+const spellings: [string, (files: Sources) => Sources, string[]][] = [
+  [
+    'a destructured alias',
+    (files) => ({
+      ...files,
+      'probe.ts': probeFile(`    const { arweave: copier } = internal
+    await ctx.scheduler.runAfter(0, copier.uploadArticleToArweave, {} as never)`),
+    }),
+    ['probe.ts again', 'write.ts publish'],
+  ],
+  [
+    'a template-string name',
+    (files) => ({
+      ...files,
+      'probe.ts': probeFile(
+        `    await ctx.scheduler.runAfter(0, makeFunctionReference<'action'>(\`arweave:uploadArticleToArweave\`), {} as never)`,
+        "import { makeFunctionReference } from 'convex/server'"
+      ),
+    }),
+    ['probe.ts again', 'write.ts publish'],
+  ],
+  [
+    'a re-export from another module',
+    (files) => ({
+      ...files,
+      'copyAgain.ts': `export { uploadArticleToArweave as uploadAgain } from './arweave'\n`,
+      'probe.ts': probeFile(
+        '    await ctx.scheduler.runAfter(0, internal.copyAgain.uploadAgain, {} as never)'
+      ),
+    }),
+    ['copyAgain.ts (module)', 'write.ts publish'],
+  ],
+  [
+    'a reference moved into a helper below publish',
+    (files) => {
+      const call =
+        /ctx\.scheduler\.runAfter\(0, internal\.arweave\.uploadArticleToArweave, \{\s*articleId: article\._id,\s*\}\)/
+      expect(files['write.ts']).toMatch(call)
+      return {
+        ...files,
+        'write.ts': `${files['write.ts']!.replace(call, 'scheduleCopy(ctx, article._id)')}
+export async function scheduleCopy(ctx: MutationCtx, articleId: Id<'articles'>) {
+  await ctx.scheduler.runAfter(0, internal.arweave.uploadArticleToArweave, { articleId })
+}
+`,
+        'articles.ts': `import { scheduleCopy } from './write'
+${files['articles.ts']}
+export const again = mutation({
+  args: { id: v.id('articles') },
+  handler: async (ctx, args) => {
+    await scheduleCopy(ctx, args.id)
+  },
+})
+`,
+      }
+    },
+    ['articles.ts (module)', 'articles.ts again', 'write.ts publish'],
+  ],
+  [
+    'a direct import of the upload client',
+    (files) => ({
+      ...files,
+      'probe.ts': probeFile(
+        "    const { uploadArticle } = await import('../lib/arweave/client')\n    void uploadArticle"
+      ),
+    }),
+    ['probe.ts again', 'write.ts publish'],
+  ],
+]
+
+test.each(spellings)(
+  'the guard sees %s, and names its public holder',
+  (_, change, holders) => {
+    const changed = change(sources)
+    expect(reach(changed, ARWEAVE)).not.toEqual(reach(sources, ARWEAVE))
+    expect(uploaders(changed)).toEqual(holders)
+  }
+)
+
+test('a comment that names the module is not a reference', () => {
+  const changed = {
+    ...sources,
+    'probe.ts': probeFile(
+      '    // internal.arweave.uploadArticleToArweave\n    /* arweave:x */'
+    ),
+  }
+  expect(reach(changed, ARWEAVE)).toEqual(reach(sources, ARWEAVE))
 })
 
 const content = {
@@ -191,6 +326,24 @@ test('with storage on, articles.createArticle published schedules no upload', as
   expect(await scheduledArweaveJobs()).toEqual([])
   expect(await statuses()).toEqual([null])
 })
+
+test.each(['pending', 'uploaded', 'verified'])(
+  'with storage on, write.publish with permanentCopy true on a %s copy schedules nothing and keeps the status',
+  async (status) => {
+    const { t, author, scheduledArweaveJobs, statuses } = await setup()
+    const { id } = await author.mutation(api.write.saveDraft, {
+      title: 'Guarded words',
+      content,
+    })
+    await t.run((ctx) => ctx.db.patch(id, { arweaveStatus: status }))
+    await publishDraft(author, id, { permanentCopy: true })
+
+    expect((await t.run((ctx) => ctx.db.get(id)))?.published).toBe(true)
+    expect(await scheduledArweaveJobs()).toEqual([])
+    expect(await statuses()).toEqual([status])
+    expect(uploads).toEqual([])
+  }
+)
 
 test('with storage on, write.publish with permanentCopy true schedules one upload', async () => {
   const { author, scheduledArweaveJobs, statuses } = await setup()

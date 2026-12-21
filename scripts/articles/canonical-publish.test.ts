@@ -207,7 +207,6 @@ test('an article published before keeps its stored hash and is not re-uploaded',
 
 test('republishing changed content moves to the next content version', async () => {
   const { t, author, authorId, id } = await setup()
-  await t.run((ctx) => ctx.db.patch(id, { arweaveStatus: 'verified' }))
   await publishDraft(author, id)
 
   // Same bytes after a return to draft: same version and hash.

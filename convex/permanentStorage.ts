@@ -2,8 +2,9 @@ import { v } from 'convex/values'
 import { query } from './_generated/server'
 
 /**
- * True when publishing on this deployment uploads the article to permanent
- * storage (Arweave): `ARWEAVE_ENABLED` is `true` and the upload wallet is
+ * True when this deployment can upload an article to permanent storage
+ * (Arweave), as publishing does when the writer asks for a permanent copy:
+ * `ARWEAVE_ENABLED` is `true` and the upload wallet is
  * configured, the same conditions `arweave:uploadArticleToArweave` needs.
  * Returns a boolean only; no configuration value leaves the backend.
  */
