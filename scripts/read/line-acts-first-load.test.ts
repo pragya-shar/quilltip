@@ -23,11 +23,7 @@ const PART = [
   'components/read/ShareLineButton.tsx',
 ]
 /** Modules each walk must see statically, so an absence means something. */
-const SEEN = [
-  'components/read/TipBar.tsx',
-  'components/read/ReaderIsland.tsx',
-  'components/read/lineActsPart.ts',
-]
+const SEEN = ['components/read/TipBar.tsx', 'components/read/ReaderIsland.tsx']
 
 async function metafile(entries: string[]): Promise<Metafile> {
   const result = await build({
@@ -76,8 +72,9 @@ describe("a chosen line's Keep and Share are not in a page's first load", () => 
       const meta = await metafile(entries)
       const reached = staticallyReached(meta, entries)
       for (const file of SEEN) expect(reached, file).toContain(file)
-      for (const file of PART) expect(reached, file).not.toContain(file)
+      expect(PART.filter((file) => reached.has(file))).toEqual([])
       // Still bundled, behind the part's dynamic import: the bar draws it.
+      expect(reached).toContain('components/read/lineActsPart.ts')
       expect(Object.keys(meta.inputs)).toContain('components/read/LineActs.tsx')
     },
     60_000
