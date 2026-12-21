@@ -13,6 +13,9 @@ import { AUTH_MESSAGES } from '@/lib/auth/authErrors'
 import { PASSKEY_HINT_MS, PASSKEY_LOOK } from '@/lib/passkey/promptWait'
 
 const auth = vi.hoisted(() => ({
+  phase: 'signed-out',
+  mark: vi.fn(),
+  after: vi.fn(async () => []),
   submits: [] as string[],
   release: null as null | ((ok: boolean) => void),
 }))
@@ -26,7 +29,7 @@ vi.mock('@/lib/convex/useQueryState', () => ({
   useQueryState: () => ({ status: 'success', data: false }),
 }))
 vi.mock('@/hooks/auth/useAuthPhase', () => ({
-  useAuthPhase: () => 'signed-out',
+  useAuthPhase: () => auth.phase,
 }))
 vi.mock('@/hooks/auth/usePasskeySupported', () => ({
   usePasskeySupported: () => true,
@@ -34,7 +37,11 @@ vi.mock('@/hooks/auth/usePasskeySupported', () => ({
 vi.mock('@/components/auth/useEarlySubmit', () => ({
   useEarlySubmit: () => ({}),
 }))
-vi.mock('@/lib/auth/afterSignIn', () => ({ runAfterSignIn: async () => [] }))
+vi.mock('@/lib/auth/afterSignIn', () => ({ runAfterSignIn: auth.after }))
+vi.mock('@/lib/auth/intentStore', async (original) => ({
+  ...(await original<typeof import('@/lib/auth/intentStore')>()),
+  markIntentSignedIn: auth.mark,
+}))
 vi.mock('@/hooks/auth/usePasswordAuth', async () => {
   const { useState } = await import('react')
   return {
@@ -90,6 +97,7 @@ vi.mock('@/hooks/auth/usePasskeyAuth', async () => {
   }
 })
 
+const { default: Sheet } = await import('@/components/signin/sheets/SignIn')
 const { SignInForm } = await import('@/components/signin/SignInForm')
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -98,6 +106,9 @@ const { SignInForm } = await import('@/components/signin/SignInForm')
 let root: Root
 let host: HTMLDivElement
 beforeEach(() => {
+  auth.mark.mockClear()
+  auth.after.mockClear()
+  auth.phase = 'signed-out'
   auth.submits = []
   auth.release = null
   passkey.runs = 0
@@ -250,4 +261,154 @@ describe('a passkey prompt nobody answers', () => {
       vi.useRealTimers()
     }
   })
+})
+
+it.each(['sign-in', 'create'] as const)(
+  'announces a slow %s once per threshold without another submission',
+  async (mode) => {
+    vi.useFakeTimers()
+    try {
+      draw(mode)
+      await fillAndSend()
+      const status = () =>
+        host.querySelector('[role=status][aria-live=polite]')?.textContent
+      const advance = async (ms: number) => {
+        await act(async () => {
+          vi.advanceTimersByTime(ms)
+        })
+      }
+      const initial =
+        mode === 'create' ? 'Creating your account…' : 'Signing in…'
+      expect(status()).toBe(initial)
+      await advance(3999)
+      expect(status()).toBe(initial)
+      await advance(1)
+      const slow =
+        'This is taking a little longer. You don’t need to press again.'
+      expect(status()).toBe(slow)
+      await fillAndSend()
+      await advance(20999)
+      expect(status()).toBe(slow)
+      await advance(1)
+      expect(status()).toBe(
+        'Still waiting for Quilltip. You can keep this page open, or check your connection.'
+      )
+      await advance(30000)
+      expect(auth.submits).toEqual([mode])
+      const field = host.querySelector<HTMLInputElement>(
+        'input[name=password]'
+      )!
+      await act(async () => auth.release!(true))
+      expect(host.textContent).toContain('Checking your sign-in…')
+      await advance(14999)
+      expect(host.textContent).toContain('Checking your sign-in…')
+      await advance(1)
+      expect(field.value).toBe('')
+      expect(host.textContent).toContain('Reload and check')
+      expect(host.querySelector('form')).toBeNull()
+      expect(auth.submits).toEqual([mode])
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+)
+
+it.each(['dismiss', 'change', 'refusal'])(
+  'stops waiting on %s and ignores stale progress',
+  async (reason) => {
+    vi.useFakeTimers()
+    try {
+      draw('sign-in')
+      await fillAndSend()
+      if (reason === 'dismiss') act(() => root.render(null))
+      if (reason === 'change')
+        act(() => {
+          window.dispatchEvent(new StorageEvent('storage', { key: null }))
+        })
+      await act(async () => auth.release!(reason !== 'refusal'))
+      await act(async () => {
+        vi.advanceTimersByTime(26000)
+      })
+      expect(host.textContent).not.toMatch(
+        /Still waiting|Checking your sign-in|Reload and check/
+      )
+      if (reason === 'change')
+        expect(host.textContent).toContain('Your session changed')
+      if (reason === 'refusal')
+        expect(host.querySelector('form')).not.toBeNull()
+      expect(auth.submits).toEqual(['sign-in'])
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+)
+
+it('returns once after a slow answer and backend confirmation', async () => {
+  vi.useFakeTimers()
+  const back = vi.fn()
+  const render = () =>
+    root.render(createElement(SignInForm, { onSignedIn: back }))
+  try {
+    act(render)
+    await fillAndSend()
+    await act(async () => {
+      vi.advanceTimersByTime(25001)
+    })
+    await act(async () => auth.release!(true))
+    expect(back).not.toHaveBeenCalled()
+    auth.phase = 'signed-in'
+    await act(async () => render())
+    await act(async () => {
+      vi.advanceTimersByTime(30000)
+      render()
+    })
+    expect(back).toHaveBeenCalledTimes(1)
+    expect(host.textContent).not.toContain('Reload and check')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('a late success while the sheet is closing cannot mark or run another account’s intent', async () => {
+  const close = vi.fn()
+  const props = { mode: 'create' as const }
+  const show = (open: boolean) =>
+    root.render(createElement(Sheet, { open, close, props }))
+  act(() => show(true))
+  await fillAndSend()
+  act(() => show(false))
+  // The shell keeps the body mounted during the exit animation.
+  expect(host.querySelector('form')).not.toBeNull()
+  auth.phase = 'signed-in'
+  await act(async () => auth.release!(true))
+  expect(auth.mark).not.toHaveBeenCalled()
+  expect(auth.after).not.toHaveBeenCalled()
+  expect(close).not.toHaveBeenCalled()
+})
+
+it('this tab’s own successful storage write does not show the other-tab warning', async () => {
+  vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://fixture.test')
+  const key = '__convexAuthJWT_httpsfixturetest'
+  const close = vi.fn()
+  const show = () =>
+    root.render(
+      createElement(Sheet, { open: true, close, props: { mode: 'sign-in' } })
+    )
+  try {
+    act(show)
+    await fillAndSend()
+    // The SDK writes in this window. Only sibling windows receive the
+    // browser storage event. Dispatching a token event here models a peer.
+    localStorage.setItem(key, 'inert-own-write')
+    await act(async () => auth.release!(true))
+    expect(host.textContent).not.toContain('Your session changed')
+    expect(host.textContent).toContain('Checking your sign-in…')
+    auth.phase = 'signed-in'
+    await act(async () => show())
+    expect(auth.mark).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+  } finally {
+    localStorage.removeItem(key)
+    vi.unstubAllEnvs()
+  }
 })

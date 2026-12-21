@@ -21,14 +21,15 @@ export type AuthFailure = {
 }
 
 /**
- * Every failure says plainly what did not happen: a sign-in sent nothing,
- * and a failed sign-up made no account and sent nothing.
+ * A lost reply cannot establish whether the operation completed.
  */
 export const AUTH_MESSAGES = {
   network:
     'We could not reach Quilltip, so you are not signed in and nothing was sent. Check your connection and try again.',
+  unconfirmed:
+    'We couldn’t confirm whether you signed in. Check your connection, then reload to see your account.',
   networkCreate:
-    'We could not reach Quilltip, so no account was made and nothing was sent. Check your connection and try again.',
+    'We couldn’t confirm whether your account was created. Check your connection, then reload to see.',
   wrongPassword:
     'Check your email and password. After several wrong tries, wait a few minutes before trying again.',
   emailInUse:
@@ -63,7 +64,7 @@ function codeOf(error: unknown): string | null {
 }
 
 /** Whether the failure is the connection's, as the browser reports it. */
-function isNetwork(error: unknown): boolean {
+export function isNetwork(error: unknown): boolean {
   if (error instanceof TypeError) return true
   const text = error instanceof Error ? error.message.toLowerCase() : ''
   return /failed to fetch|networkerror|network request failed|load failed|connection lost|websocket/.test(
@@ -83,7 +84,10 @@ export function authFailure(
     return {
       field: null,
       message:
-        mode === 'create' ? AUTH_MESSAGES.networkCreate : AUTH_MESSAGES.network,
+        mode === 'create'
+          ? AUTH_MESSAGES.networkCreate
+          : AUTH_MESSAGES.unconfirmed,
+      code: 'lost-reply',
     }
   if (mode === 'create') {
     if (code === 'EMAIL_IN_USE')

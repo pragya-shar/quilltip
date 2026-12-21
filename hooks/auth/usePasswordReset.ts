@@ -10,9 +10,13 @@ import {
   resetRequestErrorCopy,
   resetVerifyErrorCopy,
 } from '@/lib/auth/passwordReset'
-import { AUTH_MESSAGES } from '@/lib/auth/authErrors'
+import {
+  AUTH_MESSAGES,
+  isNetwork as connectionLost,
+} from '@/lib/auth/authErrors'
 
 export type ResetFailure = {
+  uncertain?: boolean
   field: 'email' | 'code' | 'password' | null
   message: string
 }
@@ -31,7 +35,7 @@ function codeOf(error: unknown): string | null {
  * its connection. */
 const isNetwork = (error: unknown) =>
   !codeOf(error) &&
-  (error instanceof TypeError ||
+  (connectionLost(error) ||
     (typeof navigator !== 'undefined' && !navigator.onLine))
 
 /**
@@ -48,6 +52,7 @@ export function usePasswordReset() {
   const signIn = useSignIn()
   const { signOut } = useAuthActions()
   const [pending, setPending] = useState(false)
+  const [saving, setSaving] = useState(false)
   const running = useRef(false)
 
   const once = useCallback(
@@ -90,6 +95,7 @@ export function usePasswordReset() {
   const setNewPassword = useCallback(
     (details: { email: string; code: string; password: string }) =>
       once(async (): Promise<ResetFailure | 'done'> => {
+        setSaving(true)
         try {
           await signIn('password', {
             email: details.email.trim(),
@@ -100,9 +106,16 @@ export function usePasswordReset() {
         } catch (error) {
           if (!isMoved(error)) {
             if (isNetwork(error))
-              return { field: null, message: AUTH_MESSAGES.network }
+              return {
+                field: null,
+                uncertain: true,
+                message:
+                  'We couldn’t confirm whether your password changed. Check your connection, then try signing in with your new password.',
+              }
             return verifyFailure(codeOf(error))
           }
+        } finally {
+          setSaving(false)
         }
         let timer: ReturnType<typeof setTimeout> | undefined
         await Promise.race([
@@ -118,7 +131,7 @@ export function usePasswordReset() {
     [once, signIn, signOut]
   )
 
-  return { requestCode, setNewPassword, pending }
+  return { requestCode, setNewPassword, pending, saving }
 }
 
 /** What a refused code or password says, and where. */

@@ -150,7 +150,7 @@ test.describe('a kept intent comes back, and nothing is sent', () => {
     const dialog = await openFromTip(page, '/article?slow-confirm')
     await fill(dialog, EMAIL, PASSWORD)
     await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
-    await expect(dialog.getByText('Signing you in…')).toBeVisible()
+    await expect(dialog.getByText('Checking your sign-in…')).toBeVisible()
     await expect(tipButton(page)).toHaveAttribute('data-phase', 'confirming')
     await expect(dialog).toBeHidden()
     await expect(tipButton(page)).toHaveAttribute('data-phase', 'signed-in')
@@ -762,11 +762,11 @@ test.describe('errors are plain, specific and land on their field', () => {
     await fill(dialog, EMAIL, PASSWORD)
     await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
     await expect(dialog).toContainText(
-      'We could not reach Quilltip, so you are not signed in and nothing was sent. Check your connection and try again.'
+      'We couldn’t confirm whether you signed in. Check your connection, then reload to see your account.'
     )
     await expect
       .poll(async () => (await activeId(page)).text)
-      .toContain('We could not reach Quilltip')
+      .toContain('We couldn’t confirm whether you signed in.')
   })
 
   test('an empty form points at the first field to fix', async ({ page }) => {

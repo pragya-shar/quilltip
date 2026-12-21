@@ -135,3 +135,56 @@ it.each([
     }
   }
 )
+
+it.each(['sign-in', 'create'] as const)(
+  'a lost %s reply leaves only a safe GET with the sentence intact',
+  async (initialMode) => {
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    h.send.mockClear()
+    h.back.mockClear()
+    h.send.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const target = '/article#sentence-4'
+    try {
+      await act(async () =>
+        root.render(
+          createElement(SignInPage, {
+            initialMode,
+            returnTo: target,
+            plan: { kind: 'in-app', target },
+            passkeyRegistration: false,
+            children: null,
+          })
+        )
+      )
+      host.querySelector<HTMLInputElement>('input[name=email]')!.value =
+        'reader@example.test'
+      const password = host.querySelector<HTMLInputElement>(
+        'input[name=password]'
+      )!
+      password.value = 'Synthetic-example-2'
+      await act(async () => {
+        host
+          .querySelector('form')!
+          .dispatchEvent(
+            new Event('submit', { bubbles: true, cancelable: true })
+          )
+        await vi.dynamicImportSettled()
+      })
+      expect(h.send).toHaveBeenCalledTimes(1)
+      expect(h.back).not.toHaveBeenCalled()
+      expect(password.value).toBe('')
+      expect(host.textContent).toContain(
+        initialMode === 'create'
+          ? 'We couldn’t confirm whether your account was created. Check your connection, then reload to see.'
+          : 'We couldn’t confirm whether you signed in.'
+      )
+      expect(host.querySelector('form')).toBeNull()
+      expect(host.querySelector('a')?.getAttribute('href')).toBe(
+        '/signin?returnTo=%2Farticle%23sentence-4'
+      )
+    } finally {
+      act(() => root.unmount())
+    }
+  }
+)

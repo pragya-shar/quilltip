@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({
   steps: [] as string[],
   fail: null as unknown,
+  delay: null as Promise<void> | null,
   moved: false,
   signOutAnswers: true,
 }))
@@ -38,6 +39,7 @@ vi.mock('@convex-dev/auth/react', () => ({
   useAuthActions: () => ({
     signIn: async (_provider: string, params: { flow: string }) => {
       h.steps.push(`signIn ${params.flow}`)
+      if (h.delay) await h.delay
       if (h.fail) throw h.fail
       return { signingIn: params.flow === 'reset-verification' }
     },
@@ -221,4 +223,56 @@ describe('a password reset', () => {
       delete (navigator as { onLine?: boolean }).onLine
     }
   })
+})
+
+it('a slow password save announces the wait and a lost answer never replays the code', async () => {
+  const container = document.createElement('div')
+  const formRoot = createRoot(container)
+  const previous = location.href
+  let finish!: () => void
+  h.delay = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  h.fail = new Error('connection lost')
+  vi.useFakeTimers()
+  try {
+    history.replaceState(null, '', '/signin/reset#code=12345678')
+    act(() =>
+      formRoot.render(createElement(ResetPassword, { returnTo: '/pocket' }))
+    )
+    container.querySelector<HTMLInputElement>('#reset-email')!.value =
+      details.email
+    const password =
+      container.querySelector<HTMLInputElement>('#reset-password')!
+    password.value = details.password
+    const code = container.querySelector<HTMLInputElement>('#reset-code')!
+    await act(async () => {
+      container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await vi.dynamicImportSettled()
+    })
+    expect(container.textContent).toContain('Saving your password…')
+    await act(async () => {
+      vi.advanceTimersByTime(4000)
+    })
+    expect(container.textContent).toContain('You don’t need to press again.')
+    await act(async () => {
+      vi.advanceTimersByTime(21000)
+    })
+    expect(container.textContent).toContain('Still waiting for Quilltip.')
+    await act(async () => finish())
+    expect(container.textContent).toContain(
+      'couldn’t confirm whether your password changed'
+    )
+    expect(code.value).toBe('')
+    expect(password.value).toBe('')
+    expect(container.querySelector('form')).toBeNull()
+    expect(h.steps).toEqual(['signIn reset-verification'])
+  } finally {
+    h.delay = null
+    vi.useRealTimers()
+    act(() => formRoot.unmount())
+    history.replaceState(null, '', previous)
+  }
 })
