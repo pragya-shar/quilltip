@@ -400,9 +400,7 @@ export async function otherDeposit(
       deposit[0]?.toXdr('base64') !==
         xdr.ScVal.scvSymbol('deposited').toXdr('base64') ||
       deposit[1]?.toXdr('base64') !== reader ||
-      Address.fromScAddress(call.contractAddress).toString() !==
-        f.tabContractId ||
-      call.args[0]?.toXdr('base64') !== reader
+      Address.fromScAddress(call.contractAddress).toString() !== f.tabContractId
     )
       return false
     const name = call.functionName.toString()
@@ -412,7 +410,14 @@ export async function otherDeposit(
     const checked =
       (name === 'deposit_checked' && call.args.length === 5) ||
       (name === 'open_session_checked' && call.args.length === 8)
-    if (!ordinary && !checked) return false
+    // Both practice calls also emit deposited. The treasury is the
+    // first argument, the reader is second. Require the direct call
+    // in this exact transaction and no funding companion below.
+    const gift =
+      (name === 'grant_session' && call.args.length === 6) ||
+      (name === 'grant_gift' && call.args.length === 4)
+    if (!ordinary && !checked && !gift) return false
+    if (call.args[gift ? 1 : 0]?.toXdr('base64') !== reader) return false
     const reference = checked ? call.args[call.args.length - 2] : undefined
     if (
       checked &&

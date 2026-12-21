@@ -124,6 +124,7 @@ function observe(f: Add['funding'], read: FundingRead) {
     f.evidence = { first, second: current }
     f.conflict = true
   } else f.evidence = { first: current }
+  return true
 }
 
 // Local helper for a separately reviewed archival decision. A node outage,
@@ -313,12 +314,16 @@ export async function reconcile(
       ? row.txHash !== winner.txHash || ledger !== winner.ledger
       : row.txHash === winner.txHash)
   if (feeMismatch && (!f.evidence || feeOnly())) {
-    observe(f, {
+    const recorded = observe(f, {
       checkedAt,
       txHash: row.txHash!,
       otherTxHash: winner.txHash,
       otherEventId: f.receipt!.companionEventId,
     })
+    // A booked fee will never be fetched again. The winning proof and
+    // the stored outcome already disagree. Keep the actual observation,
+    // report it once and let the indexed receipt stand independently.
+    if (recorded && f.feeState !== 'open') f.conflict = true
   } else if (!feeMismatch && charge && feeOnly() && !f.conflict) {
     delete f.evidence
   }

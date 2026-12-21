@@ -521,7 +521,8 @@ function transaction(
   payer: string,
   nonce = 9,
   change?: Change,
-  applicationOrder = 1
+  applicationOrder = 1,
+  operation?: xdr.Operation
 ) {
   const invoke = balanceCallArgs(callSpec(row, change))
   if (change === 'argument') invoke.args[1] = i128(XLM + BigInt(1))
@@ -530,10 +531,11 @@ function transaction(
     fee: '1000000',
   })
     .addOperation(
-      Operation.invokeContractFunction({
-        ...invoke,
-        auth: [authorization(row, true, nonce, change)],
-      })
+      operation ??
+        Operation.invokeContractFunction({
+          ...invoke,
+          auth: [authorization(row, true, nonce, change)],
+        })
     )
     .setTimebounds(0, Math.floor(Date.now() / 1000) + 120)
     .build()
@@ -1509,7 +1511,149 @@ async function localEvents(
   })
 }
 
+// Direct treasury invocations use the same argument positions as practice.ts.
+// The reader's own add is still only a prepared request during the gift.
+function practiceDeposit(
+  row: Add,
+  name: 'grant_session' | 'grant_gift',
+  to = reader,
+  companion = false
+) {
+  const args = [
+    new Address(source).toScVal(),
+    new Address(to).toScVal(),
+    i128(XLM),
+  ]
+  if (name === 'grant_session')
+    args.push(bytes(SESSION_PUBLIC), u32(VALID_UNTIL), i128(XLM))
+  else args.push(xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Raise'), u32(0)]))
+  const op = Operation.invokeContractFunction({
+    contract: TAB,
+    function: name,
+    args,
+  })
+  return transaction(row, source, 10, companion ? undefined : 'ordinary', 1, op)
+}
+
 describe('checking an empty funding window', () => {
+  for (const name of ['grant_session', 'grant_gift'] as const)
+    it(`recognizes our direct ${name} only from its own recorded transaction`, async () => {
+      const { t, get } = await published(choice)
+      const row = await get()
+      const gift = practiceDeposit(row, name)
+      await advanceIndex(t)
+      await ingestAnyOrder(t, gift.events[0]!)
+      const wrong = practiceDeposit(row, name, source)
+      await emptyScan(t, row, wrong.answer)
+      expect((await get()).fundingOpen).toBe(true)
+      const { getTransaction } = await emptyScan(t, await get(), gift.answer)
+      expect(getTransaction).toHaveBeenCalledExactlyOnceWith(gift.answer.txHash)
+      expect(await get()).toMatchObject({
+        fundingOpen: false,
+        funding: { reason: 'expired' },
+      })
+      expect((await get()).funding.execution).toBeUndefined()
+    })
+
+  for (const variant of [
+    'wrapper',
+    'unknown function',
+    'another recipient',
+    'companion',
+  ] as const)
+    it(`holds the deposit for review on ${variant}`, async () => {
+      const { t, get } = await published(choice)
+      const row = await get()
+      const direct = balanceCallArgs(callSpec(row, 'ordinary'))
+      let tx: ReturnType<typeof transaction>
+      if (variant === 'another recipient')
+        tx = practiceDeposit(row, 'grant_session', source)
+      else if (variant === 'companion')
+        tx = practiceDeposit(row, 'grant_gift', reader, true)
+      else
+        tx = transaction(
+          row,
+          source,
+          10,
+          'ordinary',
+          1,
+          Operation.invokeContractFunction({
+            ...direct,
+            contract:
+              variant === 'wrapper'
+                ? StrKey.encodeContract(Buffer.alloc(32, 7))
+                : TAB,
+            function:
+              variant === 'unknown function' ? 'other_call' : direct.function,
+          })
+        )
+      await advanceIndex(t)
+      await ingestAnyOrder(t, tx.events[0]!)
+      await emptyScan(t, row, tx.answer)
+      expect((await get()).fundingOpen).toBe(true)
+    })
+
+  for (const mismatch of ['reader', 'reference'] as const)
+    it(`holds an unrelated checked call with another companion ${mismatch}`, async () => {
+      const { t, get } = await published(choice)
+      const row = await get()
+      const different = {
+        ...row,
+        funding: {
+          ...row.funding,
+          reference: row.funding.reference.slice(0, 8) + '01'.repeat(28),
+        },
+      }
+      const other = transaction(different, source)
+      const topics =
+        other.answer.events.contractEventsXdr[0]!.at(-1)!.body.v0.topics
+      if (mismatch === 'reader') topics[1] = new Address(source).toScVal()
+      else topics[2] = bytes(row.funding.reference)
+      await advanceIndex(t)
+      await ingestAnyOrder(t, other.events[0]!)
+      await emptyScan(t, row, other.answer)
+      expect((await get()).fundingOpen).toBe(true)
+    })
+
+  it('ignores a funding event from another network in the same epoch', async () => {
+    const { t, get } = await published(choice)
+    await advanceIndex(t)
+    await localEvents(t, 1, { type: 'funding_applied' })
+    await t.run(async ({ db }) => {
+      const event = (await db
+        .query('chainEvents')
+        .withIndex('by_type_ledger', (q) => q.eq('type', 'funding_applied'))
+        .unique())!
+      await db.patch(event._id, {
+        network: 'MAINNET',
+        topics: [
+          'funding_applied',
+          reader,
+          (await db.query('sponsoredCalls').unique())!.funding!.reference,
+        ],
+      })
+    })
+    await emptyScan(t, await get())
+    expect((await get()).fundingOpen).toBe(false)
+  })
+
+  // A one-element array coerces to valid hex in RegExp.test. The type check matters.
+  for (const bad of [['ab'.repeat(32)], 'abcd'])
+    it(`holds a malformed local reference ${bad}`, async () => {
+      const { t, get } = await published(choice)
+      await advanceIndex(t)
+      await localEvents(t, 1, { type: 'funding_applied' })
+      await t.run(async ({ db }) => {
+        const event = (await db
+          .query('chainEvents')
+          .withIndex('by_type_ledger', (q) => q.eq('type', 'funding_applied'))
+          .unique())!
+        await db.patch(event._id, { topics: ['funding_applied', reader, bad] })
+      })
+      await emptyScan(t, await get())
+      expect((await get()).fundingOpen).toBe(true)
+    })
+
   it('requires the current cursor to reach the deadline again inside the closing mutation', async () => {
     const { t, get } = await published(choice)
     const row = await get()
@@ -1692,6 +1836,192 @@ async function dispatchedAdd() {
 }
 
 describe('separate funding and fee evidence', () => {
+  for (const success of [true, false])
+    it(`reports a booked ${success ? 'success with a different winner' : 'failure with the same winner'} immediately and once`, async () => {
+      const { t, row, tx, get, second, policy } = await dispatchedAdd()
+      const fee = await readFee(
+        row,
+        {
+          getTransaction: vi.fn().mockResolvedValue({
+            ...tx.answer,
+            status: success ? 'SUCCESS' : 'FAILED',
+          }),
+        },
+        PASSPHRASE
+      )
+      await t.run((ctx) =>
+        reconcile(ctx, row, { kind: 'waiting' }, fee, decode)
+      )
+      const booked = await get()
+      expect(booked).toMatchObject({
+        fundingOpen: true,
+        status: success ? 'sent' : 'failed',
+        feeStroops: '7654',
+        funding: { feeState: 'paid' },
+      })
+      vi.advanceTimersByTime(30000)
+      const winner = success
+        ? transaction(booked, Keypair.random().publicKey(), 10, undefined, 2)
+        : tx
+      const proof = await observeTransaction(booked, winner)
+      expect(proof.kind).toBe('found')
+      await ingestAnyOrder(t, ...winner.events)
+      await indexCompanion(t, winner.events.at(-1)!.id)
+      const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const record = () =>
+          t.run((ctx) =>
+            reconcile(ctx, booked, proof, { kind: 'unknown' }, decode)
+          )
+        expect(await record()).toEqual({ pollIndex: false, conflict: true })
+        await record()
+        const settled = await get()
+        expect(settled).toMatchObject({
+          fundingOpen: false,
+          feeStroops: '7654',
+          funding: {
+            conflict: true,
+            feeState: 'paid',
+            execution: { txHash: winner.answer.txHash },
+          },
+        })
+        expect(settled.funding.evidence).toEqual({
+          first: {
+            checkedAt: Date.now(),
+            txHash: tx.answer.txHash,
+            otherTxHash: winner.answer.txHash,
+            otherEventId: winner.events.at(-1)!.id,
+          },
+        })
+        expect(settled.fundingNextCheckAt).toBeUndefined()
+        expect(
+          await second.run((ctx) => result(ctx, policy, choice.intentId))
+        ).toMatchObject({
+          request: {
+            state: 'added',
+            execution: { txHash: winner.answer.txHash },
+          },
+        })
+        expect(alert).toHaveBeenCalledExactlyOnceWith(
+          '[sponsor] FUNDING_CONFLICT',
+          row.requestId
+        )
+        expect(
+          await t.run((ctx) => ctx.db.query('sponsorDays').collect())
+        ).toMatchObject([{ day: row.day, spentStroops: '7654' }])
+      } finally {
+        alert.mockRestore()
+      }
+    })
+
+  it('keeps the maximum and slot for an absent fee on another Tab', async () => {
+    const { t, row, tx, get } = await dispatchedAdd()
+    await advanceIndex(t)
+    vi.stubEnv('TAB_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 7)))
+    const answer = { ...page(), status: 'NOT_FOUND', txHash: tx.answer.txHash }
+    await emptyScan(t, row, answer)
+    expect(await get()).toMatchObject({
+      status: 'pending',
+      fundingOpen: true,
+      feeStroops: '1000000',
+      funding: { feeState: 'open' },
+    })
+    expect(
+      await t.run((ctx) => activeFunding(ctx, Date.now()).take(2))
+    ).toHaveLength(1)
+    expect(await t.run((ctx) => dayCommitted(ctx, '2027-01-01'))).toBe(
+      BigInt(1000000)
+    )
+  })
+
+  it('requires a clear window before reporting a successful sponsor without an event', async () => {
+    const { t, row, tx, get } = await dispatchedAdd()
+    await emptyScan(t, row, tx.answer)
+    const sent = await get()
+    expect(sent.status).toBe('sent')
+    expect(sent.funding.evidence).toBeUndefined()
+    expect(sent.fundingOpen).toBe(true)
+  })
+
+  it('preserves an execution disagreement across an empty scan with a successful sponsor', async () => {
+    const { t, row, tx, get } = await dispatchedAdd()
+    const disagreement = await observeTransaction(
+      row,
+      transaction(row, source, 10, 'amount')
+    )
+    const fee = await readFee(
+      row,
+      { getTransaction: vi.fn().mockResolvedValue(tx.answer) },
+      PASSPHRASE
+    )
+    await t.run((ctx) => reconcile(ctx, row, disagreement, fee, decode))
+    const prior = await get()
+    expect(prior.funding.evidence?.first.eventId).toBeDefined()
+    vi.advanceTimersByTime(30000)
+    await advanceIndex(t)
+    await emptyScan(t, prior)
+    expect((await get()).funding.evidence).toEqual(prior.funding.evidence)
+  })
+
+  it('requires a new clear read for a landed sponsor without an event', async () => {
+    const { t, row, tx, get } = await dispatchedAdd()
+    await advanceIndex(t)
+    await emptyScan(t, row, tx.answer)
+    const first = await get()
+    await emptyScan(t, first)
+    expect((await get()).funding.conflict).toBeUndefined()
+    vi.advanceTimersByTime(30000)
+    const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await emptyScan(t, await get())
+      const held = await get()
+      expect(held.funding.conflict).toBe(true)
+      expect(held.funding.evidence?.second).toEqual({
+        txHash: row.txHash,
+        checkedAt: Date.now(),
+      })
+      expect(held.fundingOpen).toBe(true)
+      expect(alert).toHaveBeenCalledExactlyOnceWith(
+        '[sponsor] FUNDING_CONFLICT',
+        row.requestId
+      )
+    } finally {
+      alert.mockRestore()
+    }
+  })
+
+  it('keeps a found result under review after a stored execution conflict', async () => {
+    const { t, get } = await published(choice)
+    const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const sameTransaction = transaction(await get(), source, 10, 'amount')
+      for (let i = 0; i < 2; i++) {
+        const row = await get()
+        const bad = await observeTransaction(row, sameTransaction)
+        await t.run((ctx) =>
+          reconcile(ctx, row, bad, { kind: 'unknown' }, decode)
+        )
+        vi.advanceTimersByTime(30000)
+      }
+      const prior = await get()
+      expect(prior.funding.conflict).toBe(true)
+      const tx = transaction(prior, source)
+      const good = await observeTransaction(prior, tx)
+      expect(good.kind).toBe('found')
+      await ingestAnyOrder(t, ...tx.events)
+      await indexCompanion(t, tx.events.at(-1)!.id)
+      await t.run((ctx) =>
+        reconcile(ctx, prior, good, { kind: 'unknown' }, decode)
+      )
+      const held = await get()
+      expect(held.fundingOpen).toBe(true)
+      expect(held.funding.execution).toBeUndefined()
+      expect(held.funding.evidence).toEqual(prior.funding.evidence)
+    } finally {
+      alert.mockRestore()
+    }
+  })
+
   it('closes a verified add through a fee dispute and clears that dispute on a consistent answer', async () => {
     const { t, prior, second, policy, get } = await relayedAdd(choice)
     const paid = {
