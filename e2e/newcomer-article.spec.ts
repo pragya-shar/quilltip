@@ -946,13 +946,18 @@ test('a line chosen while the article’s tip is under way: the bar says it was 
 /** Waits until the page and the bar hold still: the bar's box, the chosen
  * line and the page's scroll read the same twice, 150 ms apart. A move of
  * the page (a line brought above the bar, the bar put in the flow) has
- * then ended. */
+ * then ended. Each read waits for two of the page's frames first, so still
+ * means still across frames: a page that draws no frame for a while is
+ * waited for, not read as still. */
 const heldStill = async (page: Page) => {
   let last = ''
   await expect
     .poll(
       async () => {
-        const now = await page.evaluate(() => {
+        const now = await page.evaluate(async () => {
+          await new Promise((drawn) =>
+            requestAnimationFrame(() => requestAnimationFrame(drawn))
+          )
           const box = document
             .querySelector('.qt-read__dock')
             ?.getBoundingClientRect()
