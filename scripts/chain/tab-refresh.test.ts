@@ -89,11 +89,13 @@ describe('a reader asks for a normal index poll after wallet confirmation', () =
     expect(await polls(t)).toEqual([])
     vi.setSystemTime(T0 + 1000)
     expect(await page.mutation(wake, {})).toBeNull()
-    const jobs = await polls(t)
-    expect(jobs).toMatchObject([
-      { name: getFunctionName(internal.chain.indexer.pollEvents), args: [{}] },
+    expect(await polls(t)).toEqual([
+      {
+        name: getFunctionName(internal.chain.indexer.pollEvents),
+        args: [{}],
+        scheduledTime: Date.now(),
+      },
     ])
-    expect(jobs[0]!.scheduledTime).toBe(Date.now())
     expect(await snapshot()).toEqual(before)
   })
 
