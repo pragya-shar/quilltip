@@ -10,7 +10,13 @@ import {
 } from './fundingCheckArgs'
 import { fundingAppliedOf } from '../chain/fundingApplied'
 import { readChainEnv } from '../chain/env'
-import { alertOnce, due, FUNDING_CHECK, nextCheck } from './fundingQueue'
+import {
+  alertOverdue,
+  due,
+  FUNDING_CHECK,
+  nextCheck,
+  reportChange,
+} from './fundingQueue'
 import { fundingWindow, reconcile } from './fundingReconcile'
 import { asAdd, closeUnreleased, specForAdd, type Add } from './fundingStore'
 import { checkSpec } from './policy'
@@ -53,10 +59,10 @@ export async function claimDue(
     )
       throw new Error('Invalid funding record')
   } catch {
+    reportChange(raw, 'damaged')
     await ctx.db.patch(id, {
       fundingParked: 'damaged',
       fundingNextCheckAt: Number.MAX_SAFE_INTEGER,
-      fundingAlertedAt: alertOnce(raw, now, 'damaged'),
     })
     return null
   }
@@ -92,16 +98,17 @@ export async function claimDue(
         row.fundingOpen,
         f.feeState === 'open'
       ),
-      fundingAlertedAt: alertOnce(row, now),
+      fundingAlertedAt: alertOverdue(row, now),
     })
     return null
   }
   const parked =
     nextCheck(row, now, row.fundingOpen, f.feeState === 'open', reason) ===
     Number.MAX_SAFE_INTEGER
+  reportChange(row, reason)
   const patch = {
     fundingParked: reason,
-    fundingAlertedAt: alertOnce(row, now, reason),
+    fundingAlertedAt: reason ? row.fundingAlertedAt : alertOverdue(row, now),
     fundingNextCheckAt: parked
       ? Number.MAX_SAFE_INTEGER
       : now + FUNDING_CHECK.claim,

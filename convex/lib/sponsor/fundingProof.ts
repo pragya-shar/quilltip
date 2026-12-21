@@ -49,7 +49,7 @@ export type ExecutionEvidence =
   | { kind: 'found'; proof: Proof; checkedAt: number }
   | { kind: 'contradiction'; read: FundingRead }
   | { kind: 'absent'; checkedAt: number; unrelated?: IndexedDeposit[] }
-  | { kind: 'waiting' | 'gap' }
+  | { kind: 'waiting' | 'gap' | 'unavailable' }
 export type FeeEvidence =
   | {
       kind: 'paid'
@@ -282,14 +282,19 @@ export async function readExecution(
     new Address(row.reader).toScVal(),
     xdr.ScVal.scvBytes(Buffer.from(hexToBytes(f.reference))),
   ].map((v) => v.toXdr('base64'))
+  let page: Awaited<ReturnType<typeof events.getEvents>>
   try {
-    const page = await events.getEvents({
+    page = await events.getEvents({
       startLedger: f.firstLedger,
       filters: [
         { type: 'contract', contractIds: [f.tabContractId], topics: [topics] },
       ],
       pagination: { limit: 2 },
     })
+  } catch {
+    return { kind: 'unavailable' }
+  }
+  try {
     if (
       !Number.isSafeInteger(page.oldestLedger) ||
       !Number.isSafeInteger(page.latestLedger) ||

@@ -63,6 +63,7 @@ import {
 } from '../../convex/lib/sponsor/fundingReconcile'
 import { operationEventId } from '../../convex/lib/chain/ownEvents'
 import * as chainRpc from '../../convex/lib/chain/rpc'
+import * as chainEnv from '../../convex/lib/chain/env'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import type { SponsorServer } from '../../convex/lib/sponsor/run'
 import {
@@ -86,6 +87,7 @@ import {
 import {
   due,
   FUNDING_CHECK,
+  needsAttention,
   retryAt,
 } from '../../convex/lib/sponsor/fundingQueue'
 import { claimed } from '../../convex/lib/sponsor/fundingCheckArgs'
@@ -2890,6 +2892,9 @@ describe('funding record boundaries', () => {
     expect(await t.run((ctx) => activeFunding(ctx, now).collect())).toEqual([
       sent,
     ])
+    vi.setSystemTime(sent.fundingNextCheckAt! - 1)
+    expect(await t.run((ctx) => due(ctx))).toEqual([])
+    vi.advanceTimersByTime(1)
     expect(await t.run((ctx) => due(ctx))).toEqual([sent._id])
     await t.run((ctx) =>
       ctx.db.patch(sent._id, {
@@ -2918,6 +2923,7 @@ describe('funding record boundaries', () => {
     await check()
     await advanceIndex(t)
     const pending = await read()
+    vi.setSystemTime(pending.fundingNextCheckAt!)
     expect(await t.run((ctx) => due(ctx))).toHaveLength(1)
     await t.run((ctx) =>
       ctx.db.patch(row._id, { fundingNextCheckAt: undefined })
@@ -3145,6 +3151,7 @@ describe('checked add worker', () => {
         node.getEvents.mockResolvedValue(page([tx.events.at(-1)!]))
         node.getTransaction.mockResolvedValue(tx.answer as never)
         await take(id)
+        const sentAt = Date.now()
         await first.run((ctx) =>
           dispatchAndWake(
             ctx,
@@ -3162,10 +3169,18 @@ describe('checked add worker', () => {
         expect(jobs).toMatchObject([
           { name: 'sponsor:checkFunding', args: [{ id: row._id }] },
         ])
+        const dueAt = (await get()).fundingNextCheckAt!
+        expect(dueAt - sentAt).toBeGreaterThanOrEqual(10_000)
+        expect(dueAt - sentAt).toBeLessThan(10_010)
+        expect(Math.abs(jobs[0]!.scheduledTime - dueAt)).toBeLessThan(10)
+        vi.advanceTimersByTime(9_999)
+        expect(await t.mutation(store.sweepFunding, {})).toBe(0)
+        expect(node.getEvents).not.toHaveBeenCalled()
         await ingestAnyOrder(t, ...tx.events)
         await indexCompanion(t, tx.events.at(-1)!.id)
         vi.stubEnv('CHECKED_TAB_FUNDING', 'false')
         vi.stubEnv('SPONSOR_ENABLED', 'false')
+        vi.advanceTimersByTime(10)
         await flush(t)
         expect(await get()).toMatchObject({
           fundingOpen: false,
@@ -3188,10 +3203,202 @@ describe('checked add worker', () => {
       }
     )
 
+  it('reports a different winner after an overdue alert even when the receipt closes', async () => {
+    const { t, row, get, tx } = await dispatchedAdd()
+    const node = nodeAnswers()
+    const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const run = () => t.action(internal.sponsor.checkFunding, { id: row._id })
+    node.getTransaction.mockResolvedValue(tx.answer as never)
+    node.getEvents.mockRejectedValue(new Error('offline'))
+    vi.advanceTimersByTime(10_010)
+    await run()
+    expect((await get()).funding.feeState).toBe('paid')
+    vi.setSystemTime(row.createdAt + 900_000)
+    await run()
+    const overdue = await get()
+    const winner = transaction(
+      overdue,
+      Keypair.random().publicKey(),
+      10,
+      undefined,
+      2
+    )
+    await ingestAnyOrder(t, ...winner.events)
+    await indexCompanion(t, winner.events.at(-1)!.id)
+    node.getEvents.mockResolvedValue(page([winner.events.at(-1)!]))
+    node.getTransaction.mockResolvedValue(winner.answer as never)
+    vi.setSystemTime(overdue.fundingNextCheckAt!)
+    await run()
+    await run()
+    expect(await get()).toMatchObject({
+      fundingOpen: false,
+      fundingAlertedAt: row.createdAt + 900_000,
+      funding: { conflict: true, execution: { txHash: winner.answer.txHash } },
+    })
+    expect(alert.mock.calls).toEqual([
+      ['[sponsor] FUNDING_OVERDUE', row.requestId],
+      ['[sponsor] FUNDING_CONFLICT', row.requestId],
+    ])
+  })
+
+  it('alerts on a change of parking reason without consuming the overdue stamp', async () => {
+    const { t, row, get } = await dispatchedAdd()
+    const node = nodeAnswers()
+    const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const run = () => t.action(internal.sponsor.checkFunding, { id: row._id })
+    vi.stubEnv('TAB_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 76)))
+    vi.advanceTimersByTime(10_010)
+    await run()
+    vi.setSystemTime((await get()).fundingNextCheckAt!)
+    vi.stubEnv('CHAIN_EPOCH', 'retired')
+    await run()
+    await run()
+    expect(alert.mock.calls).toEqual([
+      ['[sponsor] FUNDING_SCOPE', row.requestId],
+      ['[sponsor] FUNDING_EPOCH', row.requestId],
+    ])
+    expect((await get()).fundingAlertedAt).toBeUndefined()
+    expect(node.getTransaction).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the same approval usable when the event search fails before dispatch', async () => {
+    const { t, get, id, take, send, second, policy } = await published(choice)
+    const row = await get()
+    const node = nodeAnswers()
+    node.getEvents.mockRejectedValue(new Error('offline'))
+    const check = async () => {
+      vi.setSystemTime((await get()).fundingNextCheckAt!)
+      await t.action(internal.sponsor.checkFunding, { id: row._id })
+    }
+    await check()
+    expect(await second.run((ctx) => current(ctx, policy))).toMatchObject({
+      open: { requestId: id, state: 'review-released' },
+    })
+    await take(id)
+    await check()
+    await send(id)
+    await expect(send(id)).rejects.toThrow()
+    await check()
+    expect(node.getEvents).toHaveBeenCalledTimes(3)
+    expect(await get()).toMatchObject({
+      status: 'pending',
+      txHash: hash,
+      fundingOpen: true,
+      funding: { uncertain: true, feeState: 'open' },
+    })
+  })
+
+  it('does not clear a previously observed gap when a later search fails', async () => {
+    const { t, get, take, id } = await published(choice)
+    const row = await get()
+    const node = nodeAnswers()
+    node.getEvents
+      .mockResolvedValueOnce(page([transaction(row, source).events.at(-1)!]))
+      .mockRejectedValueOnce(new Error('offline'))
+    for (let attempt = 0; attempt < 2; attempt++) {
+      vi.setSystemTime((await get()).fundingNextCheckAt!)
+      await t.action(internal.sponsor.checkFunding, { id: row._id })
+      expect((await get()).funding.uncertain).toBe(true)
+      await expect(take(id)).rejects.toThrow()
+    }
+    expect(node.getTransaction).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a failed search unresolved at expiry and never accepts a late approval', async () => {
+    const { t, get, take, id } = await published(choice)
+    const row = await get()
+    nodeAnswers().getEvents.mockRejectedValue(new Error('offline'))
+    vi.setSystemTime(row.expiresAt)
+    await t.action(internal.sponsor.checkFunding, { id: row._id })
+    expect(await get()).toMatchObject({
+      fundingOpen: true,
+      funding: { uncertain: true },
+    })
+    await expect(take(id)).rejects.toThrow()
+  })
+
+  it('discards an in-flight answer when only the approval status changes', async () => {
+    const { t, get, take, id, send } = await published(choice)
+    const row = await get()
+    vi.setSystemTime(row.fundingNextCheckAt!)
+    const prior = await t.mutation(store.claimFunding, { id: row._id })
+    await take(id)
+    const signing = await get()
+    expect(signing.fundingNextCheckAt).toBe(prior!.fundingNextCheckAt)
+    await t.mutation(store.finishFunding, {
+      key: claimed(prior!),
+      evidence: { execution: { kind: 'gap' }, fee: { kind: 'unknown' } },
+    })
+    expect(await get()).toEqual(signing)
+    await send(id)
+  })
+
+  it('wakes the indexer once for a verified winner still missing its indexed effects', async () => {
+    const { t, get, row, tx } = await dispatchedAdd()
+    vi.advanceTimersByTime(10_010)
+    const prior = await t.mutation(store.claimFunding, { id: row._id })
+    const execution = await observeTransaction(row, tx)
+    expect(execution.kind).toBe('found')
+    const finish = () =>
+      t.mutation(store.finishFunding, {
+        key: claimed(prior!),
+        evidence: { execution, fee: { kind: 'unknown' } },
+      })
+    await finish()
+    await finish()
+    expect(await get()).toMatchObject({
+      fundingOpen: true,
+      funding: { execution: { txHash: tx.answer.txHash } },
+    })
+    expect(
+      await t.run((ctx) =>
+        ctx.db.system.query('_scheduled_functions').collect()
+      )
+    ).toMatchObject([{ name: 'chain/indexer:pollEvents', args: [{}] }])
+  })
+
+  it('rejects stale scope, fee and execution data even with the same claim time', async () => {
+    const { t, get, row } = await dispatchedAdd()
+    vi.setSystemTime(row.fundingNextCheckAt!)
+    const current = await t.mutation(store.claimFunding, { id: row._id })
+    const key = claimed(current!)
+    const before = await get()
+    for (const change of [
+      { requestId: 'other' },
+      { reference: 'fe'.repeat(32) },
+      { open: false },
+      { feeHash: hash },
+      { feeState: 'paid' },
+      { parked: 'scope' },
+      { firstRead: Date.now() },
+      { disputed: true },
+      { winner: hash },
+    ]) {
+      await t.mutation(store.finishFunding, {
+        key: { ...key, ...change },
+        evidence: {
+          execution: { kind: 'waiting' },
+          fee: {
+            kind: 'paid',
+            success: true,
+            hash: row.txHash!,
+            ledger: LEDGER + 120,
+            fee: '7654',
+            checkedAt: Date.now(),
+          },
+        },
+      })
+      expect(await get(), JSON.stringify(change)).toEqual(before)
+    }
+    expect(await t.run((ctx) => ctx.db.query('sponsorDays').collect())).toEqual(
+      []
+    )
+  })
+
   it('reclaims an interrupted check after two minutes and refuses late and duplicate closes', async () => {
     const { t, row, get, tx } = await dispatchedAdd()
     const claim = () => t.mutation(store.claimFunding, { id: row._id })
-    vi.advanceTimersByTime(10)
+    vi.advanceTimersByTime(10_010)
     const prior = await claim()
     expect(prior!.fundingNextCheckAt).toBe(Date.now() + 120000)
     const fee = {
@@ -3224,7 +3431,7 @@ describe('checked add worker', () => {
   it('allows no result at the sixty second limit and backs off even on an exception', async () => {
     const { t, row, get } = await dispatchedAdd()
     const claim = () => t.mutation(store.claimFunding, { id: row._id })
-    vi.advanceTimersByTime(10)
+    vi.advanceTimersByTime(10_010)
     const before = await claim()
     vi.advanceTimersByTime(60_000)
     await t.mutation(store.finishFunding, {
@@ -3257,6 +3464,38 @@ describe('checked add worker', () => {
     expect(retryAt(0, 10 * 86400_000)).toBe(10 * 86400_000 + 6 * 3600_000)
     expect(FUNDING_CHECK.reads).toBe(24)
   })
+  for (const field of ['date', 'ledger', 'signature'] as const)
+    it(
+      'parks a damaged ' + field + ' before any fee or event read',
+      async () => {
+        const { t, get, row } = await dispatchedAdd()
+        const node = nodeAnswers()
+        const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const bad = {
+          date: { createdAt: row.createdAt + 60_000 },
+          ledger: {
+            funding: { ...row.funding, firstLedger: row.funding.lastValid + 1 },
+          },
+          signature: { signedAt: undefined },
+        }
+        await t.run((ctx) => ctx.db.patch(row._id, bad[field]))
+        vi.setSystemTime(row.fundingNextCheckAt!)
+        await t.action(internal.sponsor.checkFunding, { id: row._id })
+        expect(await get()).toMatchObject({
+          fundingOpen: true,
+          fundingParked: 'damaged',
+          fundingCommitUntil: Number.MAX_SAFE_INTEGER,
+          funding: { feeState: 'open' },
+        })
+        expect(alert).toHaveBeenCalledExactlyOnceWith(
+          '[sponsor] FUNDING_DAMAGED',
+          row.requestId
+        )
+        expect(node.getEvents).not.toHaveBeenCalled()
+        expect(node.getTransaction).not.toHaveBeenCalled()
+      }
+    )
+
   it('moves twenty damaged rows aside four at a time without starving a healthy review', async () => {
     const { t, begin, rows } = await setup()
     const node = nodeAnswers()
@@ -3287,7 +3526,7 @@ describe('checked add worker', () => {
         (r) =>
           r.fundingParked === 'damaged' &&
           r.fundingNextCheckAt === Number.MAX_SAFE_INTEGER &&
-          r.fundingAlertedAt !== undefined
+          r.fundingAlertedAt === undefined
       )
     ).toHaveLength(20)
     expect(await t.run((ctx) => byRequest(ctx, good.requestId))).toMatchObject({
@@ -3303,6 +3542,22 @@ describe('checked add worker', () => {
     expect((await health(t)).needsAttention).toBe(true)
     expect(node.getEvents).not.toHaveBeenCalled()
     expect(node.getTransaction).not.toHaveBeenCalled()
+  })
+
+  it('still alerts once when configuration cannot be read', async () => {
+    const { t, get, row } = await dispatchedAdd()
+    const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.stubEnv('TAB_CONTRACT_ID', 'invalid')
+    vi.setSystemTime(row.createdAt + 900_000)
+    for (let i = 0; i < 2; i++) {
+      expect(await t.mutation(store.claimFunding, { id: row._id })).toBeNull()
+      vi.setSystemTime((await get()).fundingNextCheckAt!)
+    }
+    expect(alert).toHaveBeenCalledExactlyOnceWith(
+      '[sponsor] FUNDING_OVERDUE',
+      row.requestId
+    )
+    expect((await get()).funding.feeState).toBe('open')
   })
 
   it('alerts once at fifteen minutes before any read even if the worker dies', async () => {
@@ -3346,7 +3601,7 @@ describe('checked add worker', () => {
     const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
     await advanceIndex(t)
     await localEvents(t, 21)
-    vi.advanceTimersByTime(10)
+    vi.advanceTimersByTime(10_010)
     const run = () => t.action(internal.sponsor.checkFunding, { id: row._id })
     await run()
     expect(await get()).toMatchObject({
@@ -3403,11 +3658,28 @@ describe('checked add worker', () => {
       })
   })
 
+  it('skips the read if the epoch changes between the claim and the action', async () => {
+    const { t, row, get } = await dispatchedAdd()
+    const node = nodeAnswers()
+    const original = chainEnv.readChainEnv()
+    vi.spyOn(chainEnv, 'readChainEnv').mockImplementationOnce(() => {
+      vi.stubEnv('CHAIN_EPOCH', 'replacement')
+      return original
+    })
+    vi.setSystemTime(row.fundingNextCheckAt!)
+    await t.action(internal.sponsor.checkFunding, { id: row._id })
+    const after = await get()
+    expect(after.fundingParked).toBeUndefined()
+    expect(after.funding.feeState).toBe('open')
+    expect(node.getEvents).not.toHaveBeenCalled()
+    expect(node.getTransaction).not.toHaveBeenCalled()
+  })
+
   it('never asks a replacement epoch about an old envelope', async () => {
     const { t, row, get } = await dispatchedAdd()
     const node = nodeAnswers()
     const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
-    vi.advanceTimersByTime(10)
+    vi.advanceTimersByTime(10_010)
     vi.stubEnv('CHAIN_EPOCH', 'other')
     await t.action(internal.sponsor.checkFunding, { id: row._id })
     expect(node.getEvents).not.toHaveBeenCalled()
@@ -3451,6 +3723,34 @@ describe('checked add worker', () => {
     expect(await get()).toEqual(after)
   })
 
+  for (const limit of ['duration', 'reads'] as const)
+    it('stops before the next RPC at the limit on ' + limit, async () => {
+      const { t, get, row, tx } = await dispatchedAdd()
+      const node = nodeAnswers()
+      node.getTransaction.mockResolvedValue(tx.answer as never)
+      node.getEvents.mockImplementationOnce(async () => {
+        if (limit === 'duration') vi.setSystemTime(Date.now() + 60_000)
+        return page([], LEDGER, LEDGER + 100)
+      })
+      vi.setSystemTime(row.fundingNextCheckAt!)
+      // Exercise the same limit without needing a page larger than the
+      // worker's normal worst case. The production budget is checked above.
+      const reads = FUNDING_CHECK.reads
+      if (limit === 'reads') FUNDING_CHECK.reads = 1
+      try {
+        await t.action(internal.sponsor.checkFunding, { id: row._id })
+      } finally {
+        FUNDING_CHECK.reads = reads
+      }
+      expect(node.getEvents).toHaveBeenCalledOnce()
+      expect(node.getTransaction).not.toHaveBeenCalled()
+      expect(await get()).toMatchObject({
+        fundingOpen: true,
+        fundingCommitUntil: Number.MAX_SAFE_INTEGER,
+        funding: { feeState: 'open' },
+      })
+    })
+
   it('holds the maximum and stops a stuck read without a signing retry', async () => {
     const { t, row, get } = await dispatchedAdd()
     const node = nodeAnswers()
@@ -3460,7 +3760,7 @@ describe('checked add worker', () => {
       started.resolve()
       return late.promise
     })
-    vi.advanceTimersByTime(10)
+    vi.advanceTimersByTime(10_010)
     const job = t.action(internal.sponsor.checkFunding, { id: row._id })
     await started.promise
     await vi.advanceTimersByTimeAsync(10_000)
@@ -3512,6 +3812,22 @@ describe('checked add worker', () => {
       '[sponsor] FUNDING_SCOPE',
       row.requestId
     )
+  })
+
+  it('returns unknown when the funding count cannot be read', async () => {
+    const { t } = await setup()
+    const result = await t.run((ctx) =>
+      needsAttention({
+        ...ctx,
+        db: {
+          ...ctx.db,
+          query: () => {
+            throw new Error('unavailable')
+          },
+        },
+      })
+    )
+    expect(result).toBeNull()
   })
 
   it('returns unknown instead of a false all clear when the internal count is capped', async () => {

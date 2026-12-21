@@ -11,6 +11,7 @@ type Reason = NonNullable<Row['fundingParked']>
 const MINUTE = 60_000
 export const FUNDING_CHECK = {
   sweepMinutes: 1,
+  firstDelay: 10_000,
   batch: 4,
   reads: 24,
   duration: MINUTE,
@@ -27,14 +28,28 @@ export function retryAt(createdAt: number, now: number) {
   return now + delay
 }
 
-export function alertOnce(row: Row, now: number, reason?: Reason) {
-  if (row.fundingAlertedAt !== undefined) return row.fundingAlertedAt
-  if (!reason && now - row.createdAt < FUNDING_CHECK.overdue) return
+function report(row: Row, reason: Reason | 'overdue') {
   // Only the opaque request ID goes into the internal operator log.
-  console.error(
-    '[sponsor] FUNDING_' + (reason ?? 'overdue').toUpperCase(),
-    row.requestId
+  console.error('[sponsor] FUNDING_' + reason.toUpperCase(), row.requestId)
+}
+
+// The stored reason and conflict flag already identify the first transition.
+// A fee conflict can arrive even when the reader's receipt closes normally.
+export function reportChange(row: Row, parked?: Reason, conflict = false) {
+  if (conflict && !row.funding?.conflict) report(row, 'conflict')
+  if (parked && parked !== row.fundingParked && parked !== 'conflict')
+    report(row, parked)
+}
+
+export function alertOverdue(row: Row, now: number) {
+  if (row.fundingAlertedAt !== undefined) return row.fundingAlertedAt
+  if (
+    row.fundingParked ||
+    row.funding?.conflict ||
+    now - row.createdAt < FUNDING_CHECK.overdue
   )
+    return
+  report(row, 'overdue')
   return now
 }
 

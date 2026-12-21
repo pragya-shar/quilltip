@@ -6,7 +6,7 @@
 import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
 import { Asset, StrKey, xdr } from '@stellar/stellar-sdk'
 import { internal } from '../../_generated/api'
-import { retryAt } from './fundingQueue'
+import { FUNDING_CHECK, retryAt } from './fundingQueue'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import {
@@ -663,9 +663,14 @@ export async function dispatch(
     maxTime,
     signedAt: Math.floor(now / 1000),
     updatedAt: now,
-    fundingNextCheckAt: now,
+    fundingNextCheckAt: now + FUNDING_CHECK.firstDelay,
   })
-  await ctx.scheduler.runAfter(0, internal.sponsor.checkFunding, {
-    id: row._id,
-  })
+  // This mutation precedes the send. Give the ledger time to include it.
+  await ctx.scheduler.runAfter(
+    FUNDING_CHECK.firstDelay,
+    internal.sponsor.checkFunding,
+    {
+      id: row._id,
+    }
+  )
 }

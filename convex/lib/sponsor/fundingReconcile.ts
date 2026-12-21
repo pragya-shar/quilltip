@@ -13,7 +13,7 @@ import {
   type IndexedDeposit,
 } from './fundingProof'
 import { claimed, stillCurrent } from './fundingCheckArgs'
-import { alertOnce, nextCheck } from './fundingQueue'
+import { nextCheck, reportChange } from './fundingQueue'
 
 const WINDOW_EVENTS = 2000
 const MAX_DEPOSIT_LOOKUPS = 20
@@ -245,10 +245,10 @@ export async function reconcile(
   }
   const chain = readChainEnv()
   if (f.network !== chain.network || f.chainEpoch !== chain.chainEpoch) {
+    reportChange(row, 'epoch')
     await ctx.db.patch(row._id, {
       ...later,
       fundingParked: 'epoch',
-      fundingAlertedAt: alertOnce(row, now, 'epoch'),
       fundingNextCheckAt: Number.MAX_SAFE_INTEGER,
       funding: row.fundingOpen ? { ...f, uncertain: true } : f,
     })
@@ -386,6 +386,11 @@ export async function reconcile(
         : f.conflict && executionDispute
           ? 'conflict'
           : undefined)
+  // A failed search tells us nothing new while the same approval is
+  // still usable. Never clear an earlier gap or ignore a returned event.
+  const unavailable =
+    execution.kind === 'unavailable' &&
+    (row.txHash !== undefined || now >= row.expiresAt || !!f.uncertain)
   f.uncertain =
     !!parked ||
     !!executionDispute ||
@@ -393,11 +398,12 @@ export async function reconcile(
       (!inScope ||
         execution.kind === 'contradiction' ||
         execution.kind === 'absent' ||
-        (!f.execution && execution.kind === 'gap')))
+        (!f.execution && (execution.kind === 'gap' || unavailable))))
   if (closed) {
     delete f.binding
     if (absent) f.reason = f.sponsorLedger !== undefined ? 'failed' : 'expired'
   }
+  reportChange(row, parked, f.conflict)
   await ctx.db.patch(row._id, {
     ...later,
     status,
@@ -409,10 +415,6 @@ export async function reconcile(
         ? row.fundingCommitUntil
         : undefined,
     fundingParked: parked,
-    fundingAlertedAt:
-      f.conflict || parked
-        ? alertOnce(row, now, f.conflict ? 'conflict' : parked)
-        : row.fundingAlertedAt,
     fundingNextCheckAt: nextCheck(row, now, !closed, pendingFee, parked),
     entries: closed ? [] : row.entries,
   })

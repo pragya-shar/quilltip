@@ -67,7 +67,13 @@ export function stillCurrent(
 const checkedAt = v.number()
 const hash = v.string()
 const execution = v.union(
-  v.object({ kind: v.union(v.literal('waiting'), v.literal('gap')) }),
+  v.object({
+    kind: v.union(
+      v.literal('waiting'),
+      v.literal('gap'),
+      v.literal('unavailable')
+    ),
+  }),
   v.object({
     kind: v.literal('found'),
     checkedAt,
