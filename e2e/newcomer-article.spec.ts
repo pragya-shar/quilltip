@@ -980,15 +980,21 @@ const heldStill = async (page: Page) => {
  * so (the bar's own view is then that much narrower). */
 const CLASSIC_SCROLLBAR = '.qt-read__dock::-webkit-scrollbar { width: 30px; }'
 
+/** The key that walks the bar's controls: WebKit on macOS tabs to buttons
+ * and links with Alt+Tab, unless the system's keyboard navigation is on. */
+const tabTo = (browserName: string, back = false) =>
+  `${browserName === 'webkit' ? 'Alt+' : ''}${back ? 'Shift+' : ''}Tab`
+
 // Where the open bar sits: at 200% text on a phone on its side it is in
 // the page's flow. A view as narrow as a phone at 200% page zoom is near
 // the shares, and the font's width decides the side: there the place is
 // asserted from the rule and the bar's measured height, and at 200% text as
-// a fixed answer too. With larger text there, the words of a closed passkey
-// push the button's row past the cap as the capped bar draws them: the bar
-// is then in the flow, in view with its words. With a classic scrollbar the
-// engine decides which; the bar, its words and its button are in view
-// either way.
+// a fixed answer too. With larger text there, in the wide font (as wide on
+// every machine), the words of a closed passkey push the button's row past
+// the cap as the capped bar draws them: the bar is then in the flow, in view
+// with its words. In the usual font, and with a classic scrollbar, the
+// machine's font and engine decide which; the bar, its words and its button
+// are in view either way.
 for (const [name, width, height, size, flow, fonts, style, after] of [
   [
     'a phone on its side at 200% text',
@@ -1037,6 +1043,16 @@ for (const [name, width, height, size, flow, fonts, style, after] of [
     '137.5%',
     false,
     [FONTS[0]],
+    '',
+    'either',
+  ],
+  [
+    'a phone at 200% page zoom and 137.5% text, 201 by 357',
+    201,
+    357,
+    '137.5%',
+    false,
+    [FONTS[1]],
     '',
     'flow',
   ],
@@ -1410,6 +1426,7 @@ for (const [width, height] of [
     ] as const)
       test(`a phone at 200% page zoom, ${width} by ${height}, in ${font}, ${sentence} chosen: the bar stays pinned under it with the article's room over it, and every control is in reach`, async ({
         page,
+        browserName,
       }, info) => {
         await page.setViewportSize({ width, height })
         if (wide) await wideFromTheStart(page)
@@ -1501,7 +1518,7 @@ for (const [width, height] of [
         const order = [...names, ...names.toReversed().slice(1)]
         for (const [at, name] of order.entries()) {
           if (at > 0)
-            await page.keyboard.press(at < names.length ? 'Tab' : 'Shift+Tab')
+            await page.keyboard.press(tabTo(browserName, at >= names.length))
           const place = await focusPlace(page)
           expect({
             name: place.name,
@@ -1523,6 +1540,7 @@ for (const [width, height] of [
 for (const motion of ['no-preference', 'reduce'] as const)
   test(`a phone at 200% page zoom, 201 by 357, ${motion === 'reduce' ? 'with less motion asked for' : 'with motion'}: focus and a Tab in the bar while the chosen line is still being brought above it leave the line above the bar`, async ({
     page,
+    browserName,
   }, info) => {
     // With less motion the line comes at once: its move and the focus may
     // fall in one frame.
@@ -1532,7 +1550,7 @@ for (const motion of ['no-preference', 'reduce'] as const)
     await tapLine(page, LINES.pesos)
     // At once, while the page is still to move or moving.
     await bar(page).getByRole('button', { name: 'Keep this line' }).focus()
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(tabTo(browserName))
     await expect(bar(page).getByRole('button', { name: 'Share' })).toBeFocused()
     await heldStill(page)
     await expect(bar(page)).toHaveAttribute('data-capped')
