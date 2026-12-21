@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
-// The balance in the dock says "ready to tip": it is drawn only where the
-// article offers a tip. On an article that takes no tip, and has no tip from
-// a wallet either, the bar shows no balance, as it shows no testnet line.
-import { createElement } from 'react'
+// The balance in the dock says "ready to tip": it is drawn only where a
+// balance can tip the article. On an article that takes no tip from a
+// balance, the bar shows no balance, also when a wallet can tip it, and also
+// when the money layer says so after the page has loaded.
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -47,25 +49,58 @@ const FIRST = {
   },
 }
 
-/** The signed-in reader's bar, drawn by a build with Tip from wallet on or
- * off (a build constant, read when the module loads). */
-async function bar(article: object, walletTip: boolean) {
+/** The bar's code, from a build with Tip from wallet on or off (a build
+ * constant, read when the module loads). */
+async function tipBar(walletTip: boolean) {
   vi.resetModules()
   vi.stubEnv('NEXT_PUBLIC_WALLET_TIP', walletTip ? 'on' : '')
-  const { TipBar } = await import('@/components/read/TipBar')
-  const props = {
+  return (await import('@/components/read/TipBar')).TipBar
+}
+const props = (article: object, live: unknown = null) =>
+  ({
     article,
     firstPaint: FIRST,
-    live: null,
+    live,
     passage: null,
     keep: noKeep,
     onLockChange: () => {},
     onSent: () => {},
-  } as never
+  }) as never
+
+/** The signed-in reader's bar as the server draws it. */
+async function bar(article: object, walletTip: boolean) {
+  const TipBar = await tipBar(walletTip)
   const host = document.createElement('div')
-  host.innerHTML = renderToString(createElement(TipBar, props))
+  host.innerHTML = renderToString(createElement(TipBar, props(article)))
   return host
 }
+
+/** The money layer's tip control, with what it says of this article. */
+const live = (unavailable: string | null) => ({
+  tip: {
+    state: { phase: 'idle' },
+    amount: { cents: 100, display: '$1.00' },
+    blocked: null,
+    amounts: [],
+    setAmount: () => {},
+    tip: async () => {},
+    reset: () => {},
+    ready: true,
+    warming: false,
+    queued: false,
+    missed: false,
+    unavailable,
+    signedOut: null,
+  },
+  balance: { status: 'ready', limits: null },
+  short: (m: object) => m,
+  outcome: null,
+  keyHold: 'unknown',
+  keyCause: null,
+  ways: null,
+  sent: () => '',
+  pause: { before: '', atPress: '', figure: '' },
+})
 
 const caption = (host: HTMLElement) =>
   host.querySelector('.qt-read__note-line .qt-balance-caption')
@@ -86,11 +121,45 @@ describe("the balance in a signed-in reader's bar", () => {
     expect(caption(host)).toBeNull()
   })
 
-  it('is drawn on an article that takes no tip from a balance but takes one from a wallet', async () => {
+  it('is not drawn on an article that takes a tip from a wallet only', async () => {
     const host = await bar(
       { ...ARTICLE, tippable: false, walletTippable: true },
       true
     )
+    expect(host.querySelector('.qt-read__note-line')).not.toBeNull()
+    expect(caption(host)).toBeNull()
+  })
+
+  it('is drawn by a build with Tip from wallet on, on an article that takes tips', async () => {
+    const host = await bar(ARTICLE, true)
     expect(caption(host)?.textContent).toContain('$18.40')
+  })
+
+  it('is not drawn by a build with Tip from wallet on, on an article that takes no tip', async () => {
+    const host = await bar({ ...ARTICLE, tippable: false }, true)
+    expect(host.querySelector('.qt-read__note-line')).not.toBeNull()
+    expect(caption(host)).toBeNull()
+  })
+
+  it('goes when the money layer says, after the page has loaded, that the article takes no tip', async () => {
+    const TipBar = await tipBar(false)
+    ;(
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      act(() => root.render(createElement(TipBar, props(ARTICLE, live(null)))))
+      expect(caption(host)?.textContent).toContain('$18.40')
+      act(() =>
+        root.render(createElement(TipBar, props(ARTICLE, live('not-tippable'))))
+      )
+      expect(host.querySelector('.qt-read__note-line')).not.toBeNull()
+      expect(caption(host)).toBeNull()
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
   })
 })
