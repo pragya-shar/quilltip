@@ -46,6 +46,7 @@ import * as extend from './extend-v2-testnet'
 import * as redeploy from './redeploy-v2-testnet'
 import * as restore from './restore-v2-testnet'
 import * as roles from './roles-v2-testnet'
+import { INSTALLED_NFT } from './upgrade-v2/installed-id'
 import { parseOpsArgs, type OpsContext } from './ops-v2/common'
 import {
   classify,
@@ -910,6 +911,32 @@ describe('roles actions', () => {
       roles: { pauser: [keys.pauser], upgrader: upgraders, settler: [] },
     },
   ]
+
+  it('refuses a direct resume by address, even under another label in a batch', () => {
+    const installed = { ...current(true)[0]!, id: INSTALLED_NFT }
+    const unpause = { action: 'unpause' } as const
+    expect(() =>
+      roles.planAction(o, [...current(true), installed], unpause)
+    ).toThrow('upgrade runner')
+    expect(() =>
+      roles.planAction(
+        o,
+        [{ ...installed, contract: 'nft', paused: false }],
+        unpause
+      )
+    ).toThrow('upgrade runner')
+    expect(() =>
+      roles.planAction(o, [{ ...installed, id: 'alias' }], unpause)
+    ).toThrow('canonical')
+    expect(
+      roles.planAction(o, [{ ...current(true)[0]!, contract: 'nft' }], unpause)
+    ).toHaveLength(1)
+    expect(
+      roles.planAction(o, [{ ...installed, paused: false }], {
+        action: 'pause',
+      })
+    ).toHaveLength(1)
+  })
 
   it('pauses with the pauser and unpauses with the admin, skipping a state already in place', () => {
     const pause = roles.planAction(o, current(false), { action: 'pause' })
