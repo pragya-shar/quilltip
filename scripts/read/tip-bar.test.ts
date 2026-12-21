@@ -2,15 +2,7 @@
 // The tip bar's money path: one press, one tip, for what the button shows.
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
@@ -33,12 +25,9 @@ const reading = vi.hoisted(() => ({
   },
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
-vi.mock('@/hooks/passages/usePassageActions', () => ({
-  usePassageActions: () => ({
-    keep: async () => null,
-    remove: async () => false,
-  }),
-}))
+vi.mock('@/hooks/passages/usePassageActions', async () =>
+  (await import('./lineActsFirst')).passageActionsStub()
+)
 
 import { TipBar, type SentTip } from '@/components/read/TipBar'
 import type { LiveTipValue } from '@/components/read/LiveTip'
@@ -52,14 +41,11 @@ import { useDayLimit } from '@/components/read/dayLimit'
 import { tipStops } from '@/components/read/tipStops'
 import { setUpOf } from '@/components/read/setUpWords'
 import { heldWays } from '@/components/read/heldWays'
-import { LineActsPart } from '@/components/read/lineActsPart'
+import { lineActsFirst } from './lineActsFirst'
 
 // A chosen line's Keep and Share load after the page: here before any
 // test draws a line.
-beforeAll(async () => {
-  LineActsPart.preload()
-  await vi.waitFor(() => expect(LineActsPart.status()).toBe('ready'))
-})
+lineActsFirst()
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
