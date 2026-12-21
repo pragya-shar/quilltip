@@ -3520,6 +3520,49 @@ describe('sessions established by a verified passkey', () => {
     ).rejects.toThrow(/SIGN_IN_AGAIN/)
   })
 
+  it('caps issuance at one minute and keeps the minted session through hourly cleanup', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const row = (await rowOf(t, made.userId))!
+    const now = Date.now() + 1000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const issued = await t.mutation(internal.passkeys.recordSignIn, {
+        rowId: row._id,
+        counter: row.counter + 1,
+        backedUp: true,
+        nonce: 'fresh-assertion',
+        origin: ORIGIN,
+        rpId: RP,
+        expiresAt: now + 120_000,
+      })
+      const binding = (await bindingFor(t, issued.sessionId))!
+      expect(binding.verifiedAt).toBe(now)
+      expect(binding.expiresAt).toBeGreaterThan(now + 3_600_000)
+      const permit = () =>
+        t.run((ctx) => ctx.db.query('passkeySessionIssuances').unique())
+      expect(await permit()).toMatchObject({
+        sessionId: issued.sessionId,
+        bindingId: binding._id,
+        expiresAt: now + 60_000,
+      })
+      const minted = await t.mutation(internal.auth.store, {
+        args: { type: 'signIn', ...issued, generateTokens: true },
+      })
+      expect(minted).toMatchObject({
+        sessionId: issued.sessionId,
+        tokens: { token: expect.any(String), refreshToken: expect.any(String) },
+      })
+      expect(await permit()).toBeNull()
+      clock.mockReturnValue(now + 3_600_000)
+      await t.mutation(internal.passkeys.pruneSessionBindings, {})
+      expect(await bindingFor(t, issued.sessionId)).toEqual(binding)
+      expect(await t.run((ctx) => bindingIsCurrent(ctx, binding))).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it.each(['expired', 'retired', 'deleted', 'consumed'])(
     'refuses an %s issuance at mint',
     async (reason) => {
