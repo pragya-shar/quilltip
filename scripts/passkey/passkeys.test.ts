@@ -3411,6 +3411,30 @@ describe('sessions established by a verified passkey', () => {
         .unique()
     )
 
+  it('keeps registration consent out of a second fresh session for the same user', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const original = (await bindingFor(t, first.sessionId))!
+    const second = await t.run((ctx) =>
+      ctx.db.insert('authSessions', {
+        userId: first.userId,
+        expirationTime: original.expiresAt,
+      })
+    )
+    const now = Date.now()
+    const deployRow = (sessionId: Id<'authSessions'>) =>
+      t.query(internal.practiceStore.firstGrantDeployRow, {
+        userId: first.userId,
+        sessionId,
+        passphrase: PASSPHRASE,
+        now,
+      })
+    expect(await deployRow(original.sessionId)).toBe(original.parentId)
+    expect(await bindingFor(t, second)).toBeNull()
+    expect(await deployRow(second)).toBeNull()
+    expect(await deployRow(original.sessionId)).toBe(original.parentId)
+  })
+
   it('binds at registration and replaces only the calling browser on sign-in', async () => {
     const t = newTest()
     const first = await createAccount(t)
