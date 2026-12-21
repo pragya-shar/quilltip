@@ -24,6 +24,9 @@ const ROOM = 16
 let reduce = false
 /** The page's height: its largest offset is this less the view. */
 let pageHeight = 0
+/** The window's height and the root's: the same, unless a case sets them. */
+let inner = VIEW
+let client = VIEW
 
 /** The next frame: the move under way runs to its end. */
 const frame = () => {
@@ -35,6 +38,8 @@ beforeEach(() => {
   y = 1000
   to = null
   pageHeight = 5000
+  inner = VIEW
+  client = VIEW
   moves.length = 0
   reduce = false
   document.body.innerHTML = `<div id="${READ_BODY_ID}"><p>A date, a name, a coin. She wrote it in pencil.</p></div><div class="qt-read__dock"></div>`
@@ -45,11 +50,11 @@ beforeEach(() => {
   })
   Object.defineProperty(window, 'innerHeight', {
     configurable: true,
-    get: () => VIEW,
+    get: () => inner,
   })
   Object.defineProperty(document.documentElement, 'clientHeight', {
     configurable: true,
-    get: () => VIEW,
+    get: () => client,
   })
   Object.defineProperty(document.documentElement, 'scrollHeight', {
     configurable: true,
@@ -175,6 +180,69 @@ describe('keepInView', () => {
     frame()
     expect(moves).toHaveLength(0)
     expect(lineMovesStarted()).toBe(counted)
+  })
+
+  it('a page past the end taken here (the window taller than the root) does not move up for a line under the bar', () => {
+    // A classic horizontal scrollbar: the window is 15 px taller than the
+    // root, and the page is at its real end.
+    inner = VIEW + 15
+    pageHeight = 1000 + VIEW
+    barTop = 250
+    lineAt = 1300
+    lineHeight = 30
+    const counted = lineMovesStarted()
+    keepInView(LINE)
+    frame()
+    expect(moves).toHaveLength(0)
+    expect(lineMovesStarted()).toBe(counted)
+  })
+
+  it("a line above the header's room moves up to it, and the move is counted", () => {
+    barTop = 250
+    lineAt = 1000 + 5
+    lineHeight = 30
+    const counted = lineMovesStarted()
+    keepInView(LINE)
+    frame()
+    expect(moves).toEqual([{ top: 1000 + 5 - ROOM, behavior: 'smooth' }])
+    expect(lineAt - y).toBe(ROOM)
+    expect(lineMovesStarted()).toBe(counted + 1)
+  })
+
+  it('the same line at the top of the page is not a move: no scroll, not counted', () => {
+    y = 0
+    barTop = 250
+    lineAt = 5
+    lineHeight = 30
+    const counted = lineMovesStarted()
+    keepInView(LINE)
+    frame()
+    expect(moves).toHaveLength(0)
+    expect(lineMovesStarted()).toBe(counted)
+  })
+
+  it("with a phone browser's bars hidden (the window taller than the root), the move goes to the page's height less the window's", () => {
+    inner = VIEW + 15
+    y = 900
+    pageHeight = 1000 + VIEW
+    barTop = 250
+    lineAt = 1300
+    lineHeight = 30
+    keepInView(LINE)
+    frame()
+    expect(moves).toEqual([{ top: pageHeight - inner, behavior: 'smooth' }])
+  })
+
+  it("with the page pinched in (the root taller than the window), the move goes to the page's height less the root's", () => {
+    inner = VIEW - 20
+    y = 900
+    pageHeight = 1000 + VIEW
+    barTop = 250
+    lineAt = 1300
+    lineHeight = 30
+    keepInView(LINE)
+    frame()
+    expect(moves).toEqual([{ top: pageHeight - client, behavior: 'smooth' }])
   })
 
   it('a line already clear of the bar and the header leaves the page where it is', () => {

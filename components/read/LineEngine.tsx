@@ -167,8 +167,10 @@ export function keepInView(span: PaintedSpan) {
     page.scrollHeight - Math.max(window.innerHeight, page.clientHeight)
   const place = Math.max(0, Math.min(window.scrollY + delta, end))
   // Less than a pixel to go may make no scroll event (whole-pixel offsets):
-  // not a move. A counted move always moves the page.
-  if (Math.abs(place - window.scrollY) < 1) return
+  // not a move. Nor is a place the other way (the page already past the end
+  // taken here): the line would go further under the bar. A counted move
+  // always moves the page, toward the line.
+  if ((place - window.scrollY) * Math.sign(delta) < 1) return
   // A focus in the bar that comes now does not put the page back.
   lineMoveStarts()
   window.scrollTo({ top: place, behavior: reduce ? 'instant' : 'smooth' })
