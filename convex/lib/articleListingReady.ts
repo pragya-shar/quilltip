@@ -1,4 +1,3 @@
-import { ConvexError } from 'convex/values'
 import { getArticlePreview } from './articlePreview'
 
 export function isPlaceholderListingTitle(title: string): boolean {
@@ -32,18 +31,4 @@ export function getListingReadyPublishError(input: {
     return 'Please replace "Untitled" with a real title before publishing'
   }
   return null
-}
-
-export function assertArticleListingReady(article: {
-  title: string
-  excerpt?: string
-  authorUsername?: string
-}): void {
-  const title = article.title.trim()
-  if (title.length === 0 || isPlaceholderListingTitle(title)) {
-    throw new ConvexError('Cannot publish: add a real title (not "Untitled")')
-  }
-  if (!article.authorUsername?.trim()) {
-    throw new ConvexError('Cannot publish: author username is required')
-  }
 }

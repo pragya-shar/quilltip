@@ -14,6 +14,9 @@
  *   its own file or in a file that imports from its module; followed until
  *   only public holders remain. The only public holder is `write.publish`.
  * - Only `convex/arweave.ts` imports the upload client.
+ * - Every `db.insert`, `db.patch` or `db.replace` in `convex/` that sets
+ *   `published` to anything but `false`, with its holder, followed the same
+ *   way: only `write.publish` publishes an article.
  * Each spelling it must see is proven below on a changed copy of the sources.
  *
  * What it cannot see: a module or function name built at run time (joined
@@ -28,9 +31,11 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import { publishDraft } from './publishDraft'
+import { CREATE_PUBLISHED_REFUSAL } from '../../convex/articles'
 import {
   convexFiles,
   publicHolders,
+  publishedWrites,
   reach,
   withoutComments,
   type Sources,
@@ -229,6 +234,33 @@ test.each(spellings)(
   }
 )
 
+test('the only place in convex/ that writes a published article is write.publish', () => {
+  expect(reach(sources, publishedWrites)).toEqual([
+    {
+      file: 'write.ts',
+      holder: 'publish',
+      kind: 'mutation',
+      via: 'published: true',
+    },
+  ])
+})
+
+test('the published-write list sees a create that may publish', () => {
+  const draftOnly = /^(\s*)published: false,$/m
+  expect(sources['articles.ts']).toMatch(draftOnly)
+  const changed = {
+    ...sources,
+    'articles.ts': sources['articles.ts']!.replace(
+      draftOnly,
+      '$1published: args.published || false,'
+    ),
+  }
+  expect(publicHolders(reach(changed, publishedWrites))).toEqual([
+    'articles.ts createArticle',
+    'write.ts publish',
+  ])
+})
+
 test('a comment that names the module is not a reference', () => {
   const changed = {
     ...sources,
@@ -315,16 +347,29 @@ test('with storage on, a failed copy is not retried without permanentCopy', asyn
   expect(await statuses()).toEqual(['failed'])
 })
 
-test('with storage on, articles.createArticle published schedules no upload', async () => {
-  const { author, scheduledArweaveJobs, statuses } = await setup()
-  await author.mutation(api.articles.createArticle, {
-    title: 'Guarded words',
-    content,
-    published: true,
-  })
-
-  expect(await scheduledArweaveJobs()).toEqual([])
-  expect(await statuses()).toEqual([null])
+test('with storage on, articles.createArticle refuses published: true in fixed words and stores and schedules nothing', async () => {
+  const { t, author } = await setup()
+  await expect(
+    author.mutation(api.articles.createArticle, {
+      title: 'Guarded words',
+      content,
+      tags: ['Stories'],
+      published: true,
+    })
+  ).rejects.toMatchObject({ data: CREATE_PUBLISHED_REFUSAL })
+  expect(CREATE_PUBLISHED_REFUSAL).toBe(
+    'Cannot publish: save the article as a draft, then publish it.'
+  )
+  expect(
+    await t.run(async (ctx) => ({
+      articles: await ctx.db.query('articles').collect(),
+      desk: await ctx.db.query('deskRows').collect(),
+      tagLinks: await ctx.db.query('articleTagLinks').collect(),
+      room: await ctx.db.query('readingRoomArticles').collect(),
+      scheduled: await ctx.db.system.query('_scheduled_functions').collect(),
+    }))
+  ).toEqual({ articles: [], desk: [], tagLinks: [], room: [], scheduled: [] })
+  expect(uploads).toEqual([])
 })
 
 test.each(['pending', 'uploaded', 'verified'])(

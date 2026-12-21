@@ -511,8 +511,8 @@ test('search backfills a large catalog and follows public writes without changin
   const id = await author.mutation(api.articles.createArticle, {
     title: 'Narrow Mangrove',
     content,
-    published: true,
   })
+  await publishDraft(author, id)
   expect((await browse({ search: 'mangrove' })).articles[0]?._id).toBe(id)
   await t.mutation(internal.articles.setAllArticlesToDraft, {})
   expect((await browse({ search: 'mangrove' })).total).toBe(0)

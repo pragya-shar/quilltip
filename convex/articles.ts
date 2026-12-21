@@ -40,7 +40,7 @@ import {
 } from './lib/readingRoomIndex'
 import { syncArticleUploadReferences } from './lib/uploadReferences'
 import { storedArticleContent } from './lib/articleContent'
-import { assertPublishableImages, withShownCover } from './lib/articleImages'
+import { withShownCover } from './lib/articleImages'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { storageForViewer } from './permanentStorage'
 import {
@@ -49,21 +49,14 @@ import {
   articleContentHashHex,
 } from './lib/chain/ids'
 import { CanonicalJsonError } from './lib/chain/canonicalJson'
-import { publishRefusalMessage, publishedDocument } from './lib/write/document'
 import { generateUniqueArticleSlugForAuthor } from './lib/articleSlug'
 import {
   buildSearchContent,
   removeTagLinksForArticle,
   replaceTagLinksForArticle,
 } from './lib/articleListing'
-import {
-  assertPublishableArticleTitle,
-  isPlaceholderArticleTitle,
-} from './lib/articleTitle'
-import {
-  assertArticleListingReady,
-  isArticleListingReady,
-} from './lib/articleListingReady'
+import { isPlaceholderArticleTitle } from './lib/articleTitle'
+import { isArticleListingReady } from './lib/articleListingReady'
 import {
   fetchArticlesByTagSearch,
   searchListingArticles,
@@ -73,18 +66,16 @@ import {
   paginateBrowseArticles,
   paginateReadingRoomMatches,
 } from './lib/articleBrowseSort'
-import {
-  extractTextFromTiptapJson,
-  tiptapJsonHasNonEmptyText,
-} from './lib/tiptapContent'
+import { extractTextFromTiptapJson } from './lib/tiptapContent'
 import { scheduleShareReconcile } from './shares'
 import { forgetDraftClientIds } from './lib/write/clientIds'
 import { nextUpdatedAt } from './lib/write/clock'
 import { syncDeskRow } from './lib/write/deskRow'
 
 const WRITER_NOTES_MAX_LENGTH = 5000
-const PUBLISH_RECEIVING_WALLET_ERROR =
-  'Verify your receiving wallet before publishing so readers can tip this article'
+/** `createArticle` makes drafts only; `write.publish` publishes them. */
+export const CREATE_PUBLISHED_REFUSAL =
+  'Cannot publish: save the article as a draft, then publish it.'
 
 /**
  * An article row without its private fields: the writer's notes, and the
@@ -133,31 +124,6 @@ function validateArticleInput(args: {
       `Writer notes must be ${WRITER_NOTES_MAX_LENGTH} characters or less`
     )
   }
-}
-
-function assertAuthorCanReceiveTips(user: Doc<'users'>) {
-  // Readers can tip only a wallet the writer proved control of. A refusal for
-  // the writer: a ConvexError, so production keeps its text (#633).
-  if (!verifiedStellarAddress(user)) {
-    throw new ConvexError(PUBLISH_RECEIVING_WALLET_ERROR)
-  }
-}
-
-function publishableReadingContent(content: unknown, coverImage?: string) {
-  const reading = publishedDocument(content)
-  // A refused source has a specific message that survives the Convex client.
-  // Read the original images, before the reader drops any it cannot display.
-  if (reading.ok || reading.code === 'image-not-allowed') {
-    assertPublishableImages({ content, coverImage })
-  }
-  if (!reading.ok)
-    throw new ConvexError(
-      publishRefusalMessage(reading.code, reading.part, reading.problem)
-    )
-  if (!tiptapJsonHasNonEmptyText(reading.content)) {
-    throw new ConvexError('Cannot publish: article body is empty')
-  }
-  return reading.content
 }
 
 const browseSortValidator = v.union(
@@ -961,28 +927,16 @@ export const createArticle = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new Error('Not authenticated')
+    // Drafts only: an article is published from its draft by write.publish.
+    if (args.published) throw new ConvexError(CREATE_PUBLISHED_REFUSAL)
     // Validate input
     validateArticleInput(args)
 
-    // Created published: stored in its reading form, as write.publish
-    // stores an article; a draft is stored as sent.
-    let content = storedArticleContent(args.content)
-    if (args.published) {
-      assertPublishableArticleTitle(args.title)
-      content = publishableReadingContent(content, args.coverImage)
-    }
+    // A draft is stored as sent.
+    const content = storedArticleContent(args.content)
 
     const user = await ctx.db.get(userId)
     if (!user) throw new Error('User not found')
-
-    if (args.published) {
-      assertAuthorCanReceiveTips(user)
-      assertArticleListingReady({
-        title: args.title,
-        excerpt: args.excerpt,
-        authorUsername: user.username,
-      })
-    }
 
     const finalSlug = await generateUniqueArticleSlugForAuthor(ctx, {
       title: args.title,
@@ -997,8 +951,7 @@ export const createArticle = mutation({
       content,
       excerpt: args.excerpt,
       coverImage: args.coverImage,
-      published: args.published || false,
-      publishedAt: args.published ? now : undefined,
+      published: false,
       authorId: userId,
       ...articleProfileCopies(user.username, user.name, user.avatar),
       tags: args.tags || [],
@@ -1020,14 +973,6 @@ export const createArticle = mutation({
       content,
     })
     await syncDeskRow(ctx, articleId)
-
-    if (args.published) {
-      const row = await ctx.db.get(articleId)
-      if (row) {
-        await replaceTagLinksForArticle(ctx, row)
-        await syncReadingRoomArticle(ctx, row._id, row)
-      }
-    }
 
     return articleId
   },

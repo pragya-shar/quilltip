@@ -18,7 +18,6 @@
  */
 import type { JSONContent } from '@tiptap/core'
 import { articleReadingText, countWords } from '../../../lib/reading-time'
-import { UNREADABLE_PICTURE_REFUSAL } from '../../../lib/security/imageSourceRefusal'
 import {
   sanitizeReadingDoc,
   type ReadingSources,
@@ -225,26 +224,6 @@ export function isStorageAddress(src: unknown): boolean {
     return new URL(src).pathname.startsWith('/api/storage/')
   } catch {
     return false
-  }
-}
-
-/** A refusal message for the article mutations' string-valued Convex errors. */
-export function publishRefusalMessage(
-  code: PublishRefusal,
-  part?: string,
-  problem?: string
-): string {
-  switch (code) {
-    case 'document-too-large':
-      return 'Cannot publish: the article is too large'
-    case 'storage-not-configured':
-      return 'Quilltip cannot publish pictures right now: a setting is missing. Your draft is kept. Nothing was published.'
-    case 'image-not-allowed':
-      return UNREADABLE_PICTURE_REFUSAL
-    case 'document-not-readable':
-      return problem
-        ? `Cannot publish: ${problem} Nothing was published.`
-        : `Cannot publish: readers would not see ${part ?? 'part of this article'}. Remove it, then publish. Nothing was published.`
   }
 }
 

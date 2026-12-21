@@ -195,11 +195,51 @@ function holderAt(code: string, decls: Declared[], index: number): Declared {
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
 
+/** Places in comment-blanked code, each with the text that names it. */
+export type Finder = (code: string) => { index: number; via: string }[]
+
+/** A finder for every match of `pattern`. */
+export function matches(pattern: RegExp): Finder {
+  return (code) =>
+    [...code.matchAll(new RegExp(pattern.source, 'g'))].map((m) => ({
+      index: m.index,
+      via: m[0],
+    }))
+}
+
 /**
- * Every place in `sources` that `seed` matches, and every place that names a
+ * Every `db.insert`, `db.patch` or `db.replace` whose arguments set
+ * `published` to anything but the literal `false`.
+ */
+export const publishedWrites: Finder = (code) => {
+  const found: { index: number; via: string }[] = []
+  for (const call of code.matchAll(
+    /\bdb\s*\.\s*(?:insert|patch|replace)\s*\(/g
+  )) {
+    let depth = 0
+    let end = call.index + call[0].length - 1
+    for (; end < code.length; end += 1) {
+      if (code[end] === '(') depth += 1
+      else if (code[end] === ')' && --depth === 0) break
+    }
+    const args = code.slice(call.index, end + 1)
+    for (const m of args.matchAll(
+      /\bpublished\b\s*(?::\s*([^,\n}]+?)\s*(?=[,\n}])|(?=\s*[,}]))/g
+    )) {
+      const value = m[1]?.trim() ?? '(shorthand)'
+      if (value !== 'false')
+        found.push({ index: call.index + m.index, via: `published: ${value}` })
+    }
+  }
+  return found
+}
+
+/**
+ * Every place in `sources` that `seed` finds, and every place that names a
  * non-public holder of one, followed until only public holders remain.
  */
-export function reach(sources: Sources, seed: RegExp): Reach[] {
+export function reach(sources: Sources, seed: RegExp | Finder): Reach[] {
+  const find = seed instanceof RegExp ? matches(seed) : seed
   const code: Sources = {}
   const decls: Record<string, Declared[]> = {}
   for (const [file, source] of Object.entries(sources)) {
@@ -223,9 +263,7 @@ export function reach(sources: Sources, seed: RegExp): Reach[] {
     }
   }
   for (const file of Object.keys(code)) {
-    for (const m of code[file]!.matchAll(new RegExp(seed.source, 'g'))) {
-      add(file, m.index, m[0])
-    }
+    for (const { index, via } of find(code[file]!)) add(file, index, via)
   }
   while (queue.length) {
     const { file, holder } = queue.shift()!
