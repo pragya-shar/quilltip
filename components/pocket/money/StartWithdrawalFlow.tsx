@@ -208,6 +208,8 @@ export function StartWithdrawalFlow({
             // Also with the sheet closed: the balance outside it says the
             // withdrawal started, until the balance read shows it.
             confirmSentStart(hash, services.now())
+            // Quilltip is asked to read the network soon. Best effort.
+            services.wake?.()
             if (!left.current)
               setStep((s) =>
                 s.at === 'sending' ? { ...s, polled: 'SUCCESS' } : s

@@ -50,6 +50,11 @@ export const MONEY_ONLY_LINE =
   'Only money is added. This device will ask your wallet before it tips.'
 
 export const NOTHING_ADDED = 'Nothing was added, and nothing was sent.'
+
+/** Before an amount, and where a request that adds money is stopped
+ * because the reader did not choose to cancel the withdrawal. */
+export const WITHDRAWAL_UNDER_WAY =
+  'A withdrawal of your balance is under way. Adding money cancels it.'
 export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
 
 /**

@@ -48,6 +48,8 @@ import {
 import { holdCrossTabLock } from '@/lib/browser/crossTabLock'
 
 const PASSPHRASE = 'Test SDF Network ; September 2015'
+/** The ledger the harness's envelopes are simulated at. */
+const SIMULATED_AT = 1_234
 const TAB = StrKey.encodeContract(Buffer.alloc(32, 7))
 const READER = Keypair.random().publicKey()
 const STRANGER = Keypair.random().publicKey()
@@ -115,6 +117,12 @@ function harness(
     hash?: string
     /** The simulation refuses the call, with this error text. */
     simulation?: string
+    /** What the network shows of a withdrawal as the request is built. */
+    wait?: Awaited<ReturnType<LiveDeps['withdrawalWait']>>
+    /** What the check at the press answers; a function decides per call. */
+    refusal?:
+      | Awaited<ReturnType<LiveDeps['withdrawalRefusal']>>
+      | (() => Promise<Awaited<ReturnType<LiveDeps['withdrawalRefusal']>>>)
   } = {}
 ) {
   const storage = o.storage === null ? null : (o.storage ?? memoryStorage())
@@ -170,8 +178,15 @@ function harness(
         xdr: 'UNSIGNED',
         hash: envelopeHash,
         fee: o.fee ?? '953987',
+        simulationLedger: SIMULATED_AT,
       }
     },
+    withdrawalWait: vi.fn(
+      async () => o.wait ?? { ok: true as const, unlockLedger: null }
+    ),
+    withdrawalRefusal: vi.fn(async () =>
+      typeof o.refusal === 'function' ? o.refusal() : (o.refusal ?? null)
+    ),
     parse: (signedXdr) => ({
       hash: signedXdr === 'SIGNED' ? (o.signedHash ?? envelopeHash) : 'x',
       source: o.source ?? READER,
@@ -210,6 +225,7 @@ function harness(
   return {
     services,
     deps,
+    convex,
     store,
     storage: storage as Storage,
     calls,
@@ -564,6 +580,230 @@ describe('the live services sign and send exactly what was shown', () => {
       await failed.services.poll(hash, q.maxTime, new AbortController().signal)
     ).toBe('FAILED')
     expect(sentKeyRequests(TAB, READER, failed.storage)).toEqual([])
+  })
+})
+
+describe('adding money never cancels a withdrawal the reader did not agree to cancel', () => {
+  const moneyOnly = { ...addWithKey, withQuickTips: false }
+  const UNLOCK = 1_053_074
+  // The check's own words, as it returns them.
+  const changed = {
+    reason: 'changed',
+    message:
+      'Check your balance again. Adding money cancels a withdrawal that’s under way.',
+  } as const
+  const unread = {
+    ok: false,
+    reason: 'unavailable',
+    message:
+      'Quilltip couldn’t check for a withdrawal. Check your balance and try again.',
+  } as const
+
+  it('reads the wait from the network once the envelope is built, for a deposit and for opening with an amount', async () => {
+    for (const op of [moneyOnly, addWithKey]) {
+      const h = harness({ wait: { ok: true, unlockLedger: UNLOCK } })
+      const p = await h.services.prepare(op, READER)
+      expect(p.funding).toEqual({
+        simulationLedger: SIMULATED_AT,
+        unlockLedger: UNLOCK,
+      })
+      // For this reader, at the envelope's own simulation ledger.
+      expect(h.deps.withdrawalWait).toHaveBeenCalledTimes(1)
+      expect(
+        vi.mocked(h.deps.withdrawalWait).mock.calls[0]!.slice(0, 2)
+      ).toEqual([READER, SIMULATED_AT])
+    }
+    const none = harness()
+    expect((await none.services.prepare(moneyOnly, READER)).funding).toEqual({
+      simulationLedger: SIMULATED_AT,
+      unlockLedger: null,
+    })
+  })
+
+  it('builds no review when the wait cannot be read', async () => {
+    const h = harness({ wait: unread })
+    const error = await h.services.prepare(moneyOnly, READER).catch((e) => e)
+    expect((error as StepError).failure).toEqual({
+      kind: 'withdrawal-check',
+      reason: 'unavailable',
+      message: unread.message,
+    })
+    expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+  })
+
+  it('reads no wait for a call that adds no money', async () => {
+    for (const op of [
+      { kind: 'withdraw-start' as const },
+      {
+        kind: 'quick-tips' as const,
+        balance: String(20 * XLM),
+        priceUsd: 0.125,
+      },
+      { kind: 'turn-off' as const, keyId: 3 },
+    ]) {
+      const h = harness()
+      const p = await h.services.prepare(op, READER)
+      expect(p.funding).toBeUndefined()
+      expect(await code(h.services.approve(p, READER))).toBe('no error')
+      expect(h.deps.withdrawalWait).not.toHaveBeenCalled()
+      expect(h.deps.withdrawalRefusal).not.toHaveBeenCalled()
+    }
+  })
+
+  it('with no withdrawal under way: the press checks for none, and signs', async () => {
+    const h = harness()
+    const p = await h.services.prepare(moneyOnly, READER)
+    await h.services.approve(p, READER)
+    expect(
+      vi.mocked(h.deps.withdrawalRefusal).mock.calls[0]!.slice(0, 2)
+    ).toEqual([
+      READER,
+      { simulationLedger: SIMULATED_AT, cancelUnlockLedger: null },
+    ])
+    expect(h.deps.wallet.signTransaction).toHaveBeenCalledTimes(1)
+  })
+
+  it('with a withdrawal under way: the wallet is never asked without the reader’s choice to cancel it', async () => {
+    const h = harness({ wait: { ok: true, unlockLedger: UNLOCK } })
+    const p = await h.services.prepare(moneyOnly, READER)
+    for (const consent of [undefined, { cancelsWithdrawal: false }]) {
+      const error = await h.services.approve(p, READER, consent).catch((e) => e)
+      expect((error as StepError).failure).toMatchObject({
+        kind: 'withdrawal-check',
+        reason: 'changed',
+      })
+    }
+    expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+    expect(h.deps.withdrawalRefusal).not.toHaveBeenCalled()
+  })
+
+  it('with the choice to cancel: the press names exactly the wait the review showed', async () => {
+    const h = harness({ wait: { ok: true, unlockLedger: UNLOCK } })
+    const p = await h.services.prepare(moneyOnly, READER)
+    await h.services.approve(p, READER, { cancelsWithdrawal: true })
+    expect(vi.mocked(h.deps.withdrawalRefusal).mock.calls[0]![1]).toEqual({
+      simulationLedger: SIMULATED_AT,
+      cancelUnlockLedger: UNLOCK,
+    })
+    expect(h.deps.wallet.signTransaction).toHaveBeenCalledTimes(1)
+  })
+
+  it('never signs a request that adds money and carries no read of the wait', async () => {
+    const h = harness()
+    const p = await h.services.prepare(moneyOnly, READER)
+    const bare: PreparedRequest = { ...p }
+    delete bare.funding
+    expect(await code(h.services.approve(bare, READER))).toBe(
+      'withdrawal-check'
+    )
+    expect(
+      await code(h.services.approve(bare, READER, { cancelsWithdrawal: true }))
+    ).toBe('withdrawal-check')
+    expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+  })
+
+  it('a wait that is no longer the one agreed to at the press: the request ends there, and nothing is sent', async () => {
+    for (const refusal of [changed, unread]) {
+      let asked = 0
+      const h = harness({
+        refusal: async () => (asked++ === 0 ? refusal : null),
+      })
+      const p = await h.services.prepare(addWithKey, READER)
+      const error = await h.services.approve(p, READER).catch((e) => e)
+      expect((error as StepError).failure).toEqual({
+        kind: 'withdrawal-check',
+        reason: refusal.reason,
+        message: refusal.message,
+      })
+      // Signed once, and nothing sent or noted as sent.
+      expect(h.deps.wallet.signTransaction).toHaveBeenCalledTimes(1)
+      expect(h.sent).toEqual([])
+      expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
+      // The key's setup was left: the next request opens its own.
+      expect(
+        await code(
+          h.services.approve(
+            await h.services.prepare(addWithKey, READER),
+            READER
+          )
+        )
+      ).toBe('no error')
+    }
+  })
+
+  it('the wallet is asked inside the press: the check at the press is never awaited before it', async () => {
+    let answer: (value: null) => void = () => {}
+    const h = harness({
+      refusal: () => new Promise<null>((resolve) => (answer = resolve)),
+    })
+    const p = await h.services.prepare(moneyOnly, READER)
+    const approving = h.services.approve(p, READER)
+    // The check has not answered, and the wallet is already asked.
+    await vi.waitFor(() =>
+      expect(h.deps.wallet.signTransaction).toHaveBeenCalledTimes(1)
+    )
+    let settled = false
+    void approving.then(() => (settled = true))
+    await Promise.resolve()
+    await Promise.resolve()
+    // Signed, and held back until the check has passed.
+    expect(settled).toBe(false)
+    answer(null)
+    expect(await approving).toMatchObject({ kind: 'tx', signedXdr: 'SIGNED' })
+  })
+
+  it('a check that throws is a wait that could not be read: nothing is sent', async () => {
+    const h = harness({
+      refusal: () => Promise.reject(new Error('the node could not be reached')),
+    })
+    const p = await h.services.prepare(moneyOnly, READER)
+    const error = await h.services.approve(p, READER).catch((e) => e)
+    expect((error as StepError).failure).toMatchObject({
+      kind: 'withdrawal-check',
+      reason: 'unavailable',
+    })
+    expect(h.sent).toEqual([])
+  })
+
+  it('a wallet that declines leaves no unhandled check behind', async () => {
+    const h = harness({
+      refusal: () => Promise.reject(new Error('the node could not be reached')),
+    })
+    vi.mocked(h.deps.wallet.signTransaction).mockRejectedValueOnce(
+      new Error('declined')
+    )
+    const p = await h.services.prepare(moneyOnly, READER)
+    expect(await code(h.services.approve(p, READER))).not.toBe('no error')
+  })
+})
+
+describe('asking Quilltip to read the network soon', () => {
+  it('asks once, with nothing in the request, and waits for nothing', async () => {
+    const h = harness()
+    expect(h.services.wake!()).toBeUndefined()
+    expect(h.calls).toEqual([
+      { name: 'tabs:refreshAfterWalletConfirmation', args: {} },
+    ])
+  })
+
+  it('tells nobody when an older backend has no such function, or the request cannot be made', async () => {
+    const rejected = harness({
+      refuse: {
+        'tabs:refreshAfterWalletConfirmation': {
+          code: 'missing',
+          message:
+            'Could not find public function for tabs:refreshAfterWalletConfirmation',
+        },
+      },
+    })
+    expect(() => rejected.services.wake!()).not.toThrow()
+    // The rejection is taken: nothing is left unhandled.
+    await new Promise((done) => setTimeout(done, 0))
+    const thrown = harness()
+    vi.mocked(thrown.convex.mutation).mockImplementationOnce(() => {
+      throw new Error('no client')
+    })
+    expect(() => thrown.services.wake!()).not.toThrow()
   })
 })
 

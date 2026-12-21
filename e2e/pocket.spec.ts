@@ -1876,6 +1876,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     page.evaluate(() => window.__wallet.log) as Promise<{
       signed: string[]
       sent: string[]
+      woken: number
     }>
   const answer = (page: Page, next: string) =>
     page.evaluate((n) => {
@@ -2498,7 +2499,11 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(addedLine(page)).toHaveCount(0)
     await expect(figure(page)).not.toHaveText(before)
     await expect.poll(() => addedNote(page)).toBeNull()
-    expect((await log(page)).signed).toEqual(['deposit'])
+    expect(await log(page)).toMatchObject({
+      signed: ['deposit'],
+      sent: ['deposit'],
+      woken: 1,
+    })
   })
 
   test('a deposit that the balance shows at once leaves no line behind', async ({
@@ -2561,6 +2566,130 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(
       root(page).getByRole('link', { name: 'Add testnet money' })
     ).toBeVisible()
+  })
+
+  // Adding money cancels a withdrawal's wait. The sheet reads the wait
+  // from the network as it builds the request, so a start the balance does
+  // not show yet is on the review, and only the button that names the
+  // withdrawal cancels it.
+  const openAddMoney = async (page: Page) => {
+    await press(root(page).getByRole('link', { name: 'Add testnet money' }))
+    return page.getByRole('dialog', { name: 'Add money' })
+  }
+  const KEEP = 'Keep the withdrawal'
+  const ADD_AND_CANCEL = 'Add $10 and cancel the withdrawal'
+
+  test('a withdrawal started elsewhere that the balance does not show: the review of Add money names it, and Keep the withdrawal signs nothing', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    await page.evaluate(() => {
+      window.__chain.startedUnseen = true
+    })
+    const sheet = await openAddMoney(page)
+    // The balance still reads open: nothing is said before the amount.
+    await expect(
+      sheet.getByRole('button', { name: 'Review $10' })
+    ).toBeVisible()
+    await expect(sheet).not.toContainText('A withdrawal of your balance')
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    const keep = sheet.getByRole('button', { name: KEEP })
+    await expect(keep).toHaveAttribute('data-variant', 'primary')
+    await expect(
+      sheet.getByRole('button', { name: ADD_AND_CANCEL })
+    ).toHaveAttribute('data-variant', 'secondary')
+    await expect(sheet).toContainText(
+      'A withdrawal of your balance is under way. Adding money cancels it, and your balance stays here.'
+    )
+    await expect(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    ).toHaveCount(0)
+    await expect(sheet).not.toContainText('quick tips')
+    await settledPress(keep)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(await log(page)).toMatchObject({ signed: [], sent: [], woken: 0 })
+  })
+
+  test('the button that names the withdrawal adds the money: one signature, one send, and Quilltip is asked once to read the network', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    await page.evaluate(() => {
+      window.__chain.startedUnseen = true
+    })
+    const sheet = await openAddMoney(page)
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await settledPress(sheet.getByRole('button', { name: ADD_AND_CANCEL }))
+    await expect(sheet).toContainText('Added $10.00.')
+    expect(await log(page)).toMatchObject({
+      signed: ['deposit'],
+      sent: ['deposit'],
+      woken: 1,
+    })
+  })
+
+  test('a withdrawal that starts between the review and the press: nothing is sent, and the next review names the withdrawal', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    const sheet = await openAddMoney(page)
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    const add = sheet.getByRole('button', { name: 'Add $10', exact: true })
+    await expect(add).toBeVisible()
+    await page.evaluate(() => {
+      window.__chain.startAtPress = true
+    })
+    await settledPress(add)
+    await expect(sheet).toContainText(
+      'Check your balance again. Adding money cancels a withdrawal that’s under way. Nothing was sent.'
+    )
+    expect(await log(page)).toMatchObject({ sent: [], woken: 0 })
+    await expect(addedLine(page)).toHaveCount(0)
+    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    await expect(sheet.getByRole('button', { name: KEEP })).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: ADD_AND_CANCEL })
+    ).toBeVisible()
+    expect((await log(page)).sent).toEqual([])
+  })
+
+  test('the withdrawal cannot be checked: no review, nothing signed, and Try again reads it again', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    await page.evaluate(() => {
+      window.__chain.waitUnread = true
+    })
+    const sheet = await openAddMoney(page)
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await expect(sheet).toContainText(
+      'Quilltip couldn’t check for a withdrawal. Check your balance and try again. Nothing was sent.'
+    )
+    await expect(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    ).toHaveCount(0)
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    await expect(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    ).toBeVisible()
+  })
+
+  test('Quilltip is asked to read the network once after a confirmed start, and not after one that failed', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toContainText('Withdrawal started.')
+    expect((await log(page)).woken).toBe(1)
+    // A new page, and a start the network does not confirm.
+    const again = await openSheet(page, '&connected')
+    await answer(page, 'poll-fail')
+    await settledPress(startButton(again))
+    await expect(
+      again.locator('.qt-add__content').getByRole('alert')
+    ).toContainText('This did not go through.')
+    expect((await log(page)).woken).toBe(0)
   })
 
   test('a start that was never sent leaves the button as it was', async ({

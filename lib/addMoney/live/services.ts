@@ -49,6 +49,10 @@ import {
 import type { TabCall } from '@/lib/tab-ui/types'
 import { OPERATION_TTL_SECONDS } from '@/lib/tab-ui/operation-flow'
 import {
+  depositWithdrawalRefusal,
+  readDepositWithdrawal,
+} from '@/lib/tab-ui/depositWithdrawal'
+import {
   StepError,
   type AddMoneyServices,
   type ChainFacts,
@@ -58,6 +62,7 @@ import {
   type PreparedRequest,
   type Reading,
   type WalletRow,
+  addsMoney,
 } from '../services'
 import type { DeviceKind } from '../plan'
 import { stepFailureFromWallet } from '../walletFailure'
@@ -90,7 +95,7 @@ import {
   startRefusalWords,
 } from '@/lib/pocket/startWithdrawal'
 import { contractErrorCode } from '@/lib/stellar/v2/errors'
-import { noKeyHere } from '../words'
+import { noKeyHere, WITHDRAWAL_UNDER_WAY } from '../words'
 
 /** Ledgers close about every 5 seconds. */
 const LEDGER_MS = 5_000
@@ -118,6 +123,12 @@ export class SimulationRefused extends StepError {
   }
 }
 
+/** The press-time check itself failed: as a wait that could not be read. */
+const WITHDRAWAL_CHECK_FAILED = {
+  reason: 'unavailable',
+  message: 'Quilltip could not check for a withdrawal.',
+} as const
+
 /** A built call, ready for `tabContractCall`'s envelope. */
 type ContractCall = ReturnType<typeof tabContractCall>
 
@@ -134,7 +145,32 @@ export type LiveDeps = {
   assemble(
     call: ContractCall,
     c: SiteConfig
-  ): Promise<{ xdr: string; hash: string; fee: string }>
+  ): Promise<{
+    xdr: string
+    hash: string
+    fee: string
+    /** The ledger the envelope was simulated at. */
+    simulationLedger: number
+  }>
+  /**
+   * The withdrawal wait the network shows for the reader, read at or after
+   * `simulationLedger` (lib/tab-ui/depositWithdrawal): the envelope's
+   * source and sequence are fixed by then.
+   */
+  withdrawalWait(
+    reader: string,
+    simulationLedger: number,
+    c: SiteConfig
+  ): ReturnType<typeof readDepositWithdrawal>
+  /**
+   * That read again at the press, against the wait the reader agreed to
+   * cancel (null: none): null when it is exactly that one.
+   */
+  withdrawalRefusal(
+    reader: string,
+    input: { simulationLedger: number; cancelUnlockLedger: number | null },
+    c: SiteConfig
+  ): ReturnType<typeof depositWithdrawalRefusal>
   /** The hash and the source account of a signed envelope. */
   parse(signedXdr: string, c: SiteConfig): { hash: string; source: string }
   send(
@@ -215,8 +251,23 @@ export function liveDeps(): LiveDeps {
         xdr: prepared.toXDR(),
         hash: bytesToHex(prepared.hash()),
         fee: prepared.fee,
+        simulationLedger: simulation.latestLedger,
       }
     },
+    withdrawalWait: (reader, simulationLedger, c) =>
+      readDepositWithdrawal(rpcServer(c), {
+        tabContractId: c.tabContractId,
+        networkPassphrase: c.passphrase,
+        reader,
+        simulationLedger,
+      }),
+    withdrawalRefusal: (reader, input, c) =>
+      depositWithdrawalRefusal(rpcServer(c), {
+        tabContractId: c.tabContractId,
+        networkPassphrase: c.passphrase,
+        reader,
+        ...input,
+      }),
     parse(signedXdr, c) {
       const tx = TransactionBuilder.fromXDR(
         signedXdr,
@@ -894,7 +945,7 @@ export function createLiveServices(
             feeStroops: built.fee,
             ceilingStroops: FEE_CEILING_STROOPS.toString(),
           })
-        return {
+        const prepared: PreparedRequest = {
           requestId: crypto.randomUUID(),
           call: server.call.method as PreparedRequest['call'],
           contractId: c.tabContractId,
@@ -905,6 +956,30 @@ export function createLiveServices(
           maxTime,
           ledgerOffset,
           payload: { kind: 'tx', xdr: built.xdr, hash: built.hash },
+        }
+        if (!addsMoney(prepared)) return prepared
+        // Adding money cancels a withdrawal's wait. The index can be behind
+        // a start from another tab or device, so the wait is read from the
+        // network now, after the envelope's source and sequence are fixed:
+        // the review shows it, and a later start by this wallet uses the
+        // sequence, so this envelope could no longer land.
+        const wait = await deps.withdrawalWait(
+          address,
+          built.simulationLedger,
+          c
+        )
+        if (!wait.ok)
+          throw new StepError({
+            kind: 'withdrawal-check',
+            reason: wait.reason,
+            message: wait.message,
+          })
+        return {
+          ...prepared,
+          funding: {
+            simulationLedger: built.simulationLedger,
+            unlockLedger: wait.unlockLedger,
+          },
         }
       } catch (error) {
         // A start the contract refuses because a withdrawal already started
@@ -941,11 +1016,25 @@ export function createLiveServices(
         import('@/lib/stellar/v2/wallet-signature'),
       ]).catch(() => {})
     },
-    async approve(prepared, address) {
+    async approve(prepared, address, consent) {
       const c = deps.config()
       if (prepared.payload.kind !== 'tx')
         throw new StepError({ kind: 'not-ours' })
       const payload = prepared.payload
+      // A call that adds money is approved only for the wait the reader
+      // was shown: none, or the one the pressed button said it cancels.
+      // With no record of that read, or another wait than the one agreed
+      // to, the wallet is never asked.
+      const funds = addsMoney(prepared)
+      const shown = prepared.funding
+      const agreed =
+        shown && consent?.cancelsWithdrawal ? shown.unlockLedger : null
+      if (funds && (!shown || shown.unlockLedger !== agreed))
+        throw new StepError({
+          kind: 'withdrawal-check',
+          reason: 'changed',
+          message: WITHDRAWAL_UNDER_WAY,
+        })
       // The device key in the call must be one this browser holds, and one
       // no request was sent for yet: the contract gives a second
       // registration of the same public key a new key id with its own cap,
@@ -1001,6 +1090,22 @@ export function createLiveServices(
           throw refusal('sent-elsewhere', 'no-lock', joined)
         }
       }
+      // The same read again at the press, started before the wallet opens
+      // and never awaited before it: a wallet's window must open inside
+      // the reader's tap. Nothing leaves this step until it has passed.
+      const stillAsAgreed =
+        funds && shown
+          ? deps
+              .withdrawalRefusal(
+                address,
+                {
+                  simulationLedger: shown.simulationLedger,
+                  cancelUnlockLedger: agreed,
+                },
+                c
+              )
+              .catch(() => WITHDRAWAL_CHECK_FAILED)
+          : null
       let signedXdr: string
       try {
         signedXdr = (await wallet.signTransaction(payload.xdr, { address }))
@@ -1008,6 +1113,16 @@ export function createLiveServices(
       } catch (error) {
         setup?.leave()
         throw asStep(error, address)
+      }
+      const stop = await stillAsAgreed
+      if (stop) {
+        // Signed, and never sent: the signed envelope ends here.
+        setup?.leave()
+        throw new StepError({
+          kind: 'withdrawal-check',
+          reason: stop.reason,
+          message: stop.message,
+        })
       }
       // Exactly what was shown, its fee included, or nothing is sent.
       let hash: string
@@ -1142,6 +1257,18 @@ export function createLiveServices(
         if (held) await deps.keys().forget(scope, held.info.publicKey)
       } catch {
         // Nothing held here.
+      }
+    },
+    wake() {
+      // Asks Quilltip to read the network soon. An older backend has no
+      // such function, and the request can fail: neither is told to
+      // anyone, and the regular read each minute still follows.
+      try {
+        void convex
+          .mutation(api.tabs.refreshAfterWalletConfirmation, {})
+          .catch(() => {})
+      } catch {
+        // Not asked.
       }
     },
     async poll(hash, maxTime, signal) {

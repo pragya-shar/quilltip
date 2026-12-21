@@ -93,6 +93,13 @@ export function failureView(
         body: `${failure.message} Nothing was sent.`,
         action: failure.retry === false ? 'none' : 'try-again',
       }
+    // Try again builds the request and reads the withdrawal again; the
+    // review that follows shows what is there now.
+    case 'withdrawal-check':
+      return {
+        body: `${failure.message} Nothing was sent.`,
+        action: 'try-again',
+      }
     case 'held-elsewhere':
       return {
         body: `${heldElsewhereWords(failure.until, context.now ?? Date.now())} Nothing was sent.`,
