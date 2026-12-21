@@ -17,7 +17,12 @@ import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { DAY_LEDGERS, tabAccountForReader } from './lib/chain/tabLedger'
 import { readTabReadiness } from './lib/chain/tabReadiness'
-import { settlementExpectation } from './lib/moneyViews'
+import {
+  indexedPair,
+  receiptDisplayStatus,
+  settledTxHash,
+  settlementExpectation,
+} from './lib/moneyViews'
 import { receiptArticlePublication } from './lib/publishedArticle'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
@@ -27,7 +32,6 @@ export const DEFAULT_TIP_LIMIT = 20
 export const MAX_TIP_LIMIT = 50
 
 const VOUCHER_SCAN = 1000
-const SETTLEMENT_SCAN = 200
 
 type Me = {
   userId: Doc<'users'>['_id']
@@ -90,50 +94,6 @@ function oldestUnsettled(vouchers: Doc<'tabVouchers'>[]): number | null {
     if (at !== undefined && (oldest === null || at < oldest)) oldest = at
   }
   return oldest
-}
-
-async function eventTx(
-  ctx: QueryCtx,
-  eventId: string | undefined
-): Promise<string | null> {
-  if (!eventId) return null
-  const event = await ctx.db
-    .query('chainEvents')
-    .withIndex('by_event_id', (q) => q.eq('eventId', eventId))
-    .first()
-  return event?.txHash ?? null
-}
-
-/**
- * The transaction that settled a receipt: its own `TabSettled` event or
- * settlement record when stored, else the pair's latest `TabSettled`, which
- * paid every receipt up to the pair's paid amount.
- */
-async function settlementTx(
-  ctx: QueryCtx,
-  receipt: Doc<'tabReceipts'>,
-  vouchers: Doc<'tabVouchers'>[]
-): Promise<string | null> {
-  const own = await eventTx(ctx, receipt.settledEventId)
-  if (own) return own
-  if (receipt.settlementId) {
-    const settlement = await ctx.db.get(receipt.settlementId)
-    if (settlement?.txHash) return settlement.txHash
-  }
-  const pair = vouchers.find(
-    (v) =>
-      v.keyId === receipt.keyId && v.writerAddress === receipt.writerAddress
-  )
-  if (!pair) return null
-  const fromEvent = await eventTx(ctx, pair.lastSettledEventId)
-  if (fromEvent) return fromEvent
-  // Settled by the settler: its confirmed settlement lists the pair.
-  const recent = await ctx.db
-    .query('tabSettlements')
-    .withIndex('by_status', (q) => q.eq('status', 'CONFIRMED'))
-    .order('desc')
-    .take(SETTLEMENT_SCAN)
-  return recent.find((s) => s.voucherIds.includes(pair._id))?.txHash ?? null
 }
 
 export type TabTipRow = {
@@ -206,13 +166,10 @@ export const getMyTabTips = query({
     for (const receipt of latest) {
       const row = await ctx.db.get(receipt.tipRowId)
       const author = await ctx.db.get(receipt.authorId)
-      const settledTxHash =
-        receipt.status === 'SETTLED'
-          ? await settlementTx(ctx, receipt, vouchers)
-          : null
+      const indexed = await indexedPair(ctx, receipt, row)
       tips.push({
         receiptId: receipt._id,
-        status: receipt.status,
+        status: receiptDisplayStatus(receipt, indexed),
         amount: receipt.amount,
         writer: receipt.writerAddress,
         keyId: receipt.keyId,
@@ -223,7 +180,7 @@ export const getMyTabTips = query({
         authorUsername: author?.username ?? null,
         highlight: receipt.highlightId !== undefined,
         acceptedAt: receipt.acceptedAt,
-        settledTxHash,
+        settledTxHash: await settledTxHash(ctx, receipt, indexed),
       })
     }
     const settleWindowEndsSoon = windowEndsSoon(

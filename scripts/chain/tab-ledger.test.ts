@@ -3654,6 +3654,20 @@ describe('tab screens read models (tabActivity)', () => {
     )
     expect(bySeq[2]).toEqual(['SETTLED', '22'.repeat(32)])
     expect(bySeq[1]).toEqual(['SETTLED', '11'.repeat(32)])
+    await t.run(async (ctx) => {
+      const older = (await ctx.db.query('tabReceipts').collect()).find(
+        (r) => r.seq === 1
+      )!
+      await ctx.db.patch(older._id, { settledEventId: undefined })
+    })
+    const missing = await as(t, s.readerId).query(
+      api.tabActivity.getMyTabTips,
+      {}
+    )
+    expect(missing?.tips.find((r) => r.seq === 1)).toMatchObject({
+      status: 'SETTLED',
+      settledTxHash: null,
+    })
   })
 
   it('shows no tab to another user who verified the same address', async () => {
