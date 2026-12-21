@@ -133,6 +133,19 @@ test('a HEAD request for an unknown writer or article gets 404, as GET does', as
   }
 })
 
+test('without JavaScript, an unknown article and an unknown shared line get 404 and every script with its nonce', async ({
+  request,
+}) => {
+  for (const path of [
+    `/${FIXTURE_WRITER}/no-such-article-0000`,
+    UNKNOWN_SHARE_PATH,
+  ]) {
+    const response = await request.get(path)
+    expect(response.status(), path).toBe(404)
+    await expectNoncedScripts(response, path)
+  }
+})
+
 test('an unknown writer: 404, "Writer not found · Quilltip", the shell 404 with one h1, one way back to reading, and no refusals', async ({
   page,
 }) => {
@@ -164,7 +177,8 @@ for (const width of [375, 768, 1440])
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 })
-    await page.goto('/qzz-not-a-writer-0000')
+    const response = await page.goto('/qzz-not-a-writer-0000')
+    expect(response?.status()).toBe(404)
     const main = page.getByRole('main')
     await expect(
       main.getByRole('heading', { level: 1, name: 'This page is not here' })
@@ -220,7 +234,11 @@ test('an unknown shared line: 404, the shell 404, "Page not found · Quilltip", 
 
 test('any other unknown address: 404, "Page not found · Quilltip"', async ({
   page,
+  request,
 }) => {
+  // An address that matches no route: the prerendered global not-found,
+  // outside this change (its scripts carry no nonce).
+  expect((await request.get('/qa-missing-route/deep/path')).status()).toBe(404)
   const response = await page.goto('/qa-missing-route/deep/path')
   expect(response?.status()).toBe(404)
   await expect(
