@@ -37,6 +37,7 @@ import {
   type WalletRow,
 } from '@/lib/addMoney/services'
 import {
+  LINK_WAITING,
   NOTHING_ADDED,
   TESTNET_FOOT,
   noWalletLine,
@@ -170,6 +171,10 @@ export function AddMoneyFlow({
   // only (`attempt`), so the sheet works again at once.
   const left = useRef(false)
   const attempt = useRef(0)
+  // The wallet's confirmation (step 1 of 2): which ask is the current one,
+  // and the way to end it when the reader goes back.
+  const linkAttempt = useRef(0)
+  const linkStop = useRef<AbortController | null>(null)
   const isCurrent = (n: number) => !left.current && attempt.current === n
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(
@@ -195,6 +200,9 @@ export function AddMoneyFlow({
       // A poll under way runs on: a failure it finds ends the confirming
       // state at once (its note goes), even with the sheet closed.
       left.current = true
+      // A wallet still asked to confirm it is the reader's: a signature
+      // that arrives now links nothing.
+      linkStop.current?.abort()
       if (madeConnection.current) void services.disconnect()
     },
     [services]
@@ -567,24 +575,40 @@ export function AddMoneyFlow({
   )
 
   const link = useCallback(() => {
-    if (step.at !== 'link') return
+    if (step.at !== 'link' || step.busy) return
+    const n = ++linkAttempt.current
+    const stop = new AbortController()
+    linkStop.current = stop
     setStep({ ...step, busy: true })
     services
-      .link()
+      .link(stop.signal)
       .then(() => {
+        // Also after the reader went back: a proof that reached Quilltip
+        // before that press did link the wallet, and the sheet says what is
+        // true. A signature that arrives after the press is never sent on
+        // (`stop`), so it ends in the catch below, unheard.
         if (left.current) return
         setLinkedHere(true)
         setStep({ at: 'checking' })
       })
-      .catch((error) =>
+      .catch((error) => {
+        if (linkAttempt.current !== n) return
         fail(
           error instanceof StepError
             ? error.failure
             : { kind: 'refused', message: 'Your wallet was not linked.' },
           null
         )
-      )
+      })
   }, [step, services, fail])
+
+  /** Cancel at the wallet's confirmation, also while the wallet is asked:
+   * that request ends here, and the sheet goes back. */
+  const leaveLink = useCallback(() => {
+    linkAttempt.current++
+    linkStop.current?.abort()
+    choseNotTo()
+  }, [choseNotTo])
 
   const onPrimary = useCallback(() => {
     if (step.at !== 'review' || step.busy) return
@@ -690,7 +714,12 @@ export function AddMoneyFlow({
         >
           Confirm wallet
         </Button>
-        <Button variant="quiet" block disabled={step.busy} onClick={choseNotTo}>
+        {step.busy ? (
+          <p className="qt-add__fine" role="status">
+            {LINK_WAITING}
+          </p>
+        ) : null}
+        <Button variant="quiet" block onClick={leaveLink}>
           Cancel
         </Button>
       </div>

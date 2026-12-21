@@ -200,8 +200,11 @@ export type AddMoneyServices = {
   /** Ends a connection this sheet made. */
   disconnect(): Promise<void>
   /** Proves the connected wallet is the reader's and links it (a message,
-   * or a transaction that is never sent). Throws `StepError`. */
-  link(): Promise<string>
+   * or a transaction that is never sent). Throws `StepError`. Once `stop`
+   * is aborted (the reader went back while the wallet was asked), the
+   * wallet is asked nothing more and a signature that arrives is never
+   * sent to Quilltip: nothing is linked, and it ends as `cancelled`. */
+  link(stop?: AbortSignal): Promise<string>
   /** Builds and simulates the request with the linked address as source:
    * no wallet is asked. Throws `StepError`. */
   prepare(op: Operation, address: string): Promise<PreparedRequest>

@@ -818,18 +818,27 @@ export function createLiveServices(
     async disconnect() {
       await wallet.disconnect().catch(() => {})
     },
-    async link() {
+    async link(stop) {
+      // The reader went back while the wallet was asked: no second request
+      // to the wallet, and no proof to Quilltip.
+      const left = () => {
+        if (stop?.aborted) throw new StepError({ kind: 'cancelled' })
+      }
       try {
         const result = await proveWalletOwnership({
           wallet,
           origin: window.location.origin,
-          createChallenge: (args) =>
-            convex.mutation(api.walletLink.createWalletChallenge, args),
-          verifyChallenge: (args) =>
-            convex.mutation(api.walletLink.verifyWalletChallenge, {
+          createChallenge: (args) => {
+            left()
+            return convex.mutation(api.walletLink.createWalletChallenge, args)
+          },
+          verifyChallenge: (args) => {
+            left()
+            return convex.mutation(api.walletLink.verifyWalletChallenge, {
               ...args,
               challengeId: args.challengeId as Id<'walletChallenges'>,
-            }),
+            })
+          },
         })
         return result.address
       } catch (error) {

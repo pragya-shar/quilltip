@@ -50,6 +50,10 @@ export const MONEY_ONLY_LINE =
   'Only money is added. This device will ask your wallet before it tips.'
 
 export const NOTHING_ADDED = 'Nothing was added, and nothing was sent.'
+/** While the wallet is asked to confirm it is the reader's. The way back is
+ * said: a request the wallet does not answer is the reader's to leave. */
+export const LINK_WAITING =
+  'Waiting for your wallet. Don’t see the request? Open your wallet. To choose another wallet, press Cancel.'
 export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
 
 /**

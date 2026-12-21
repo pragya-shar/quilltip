@@ -956,7 +956,6 @@ test.describe('from the balance, a wallet confirmation that is left', () => {
     await expect(s.getByRole('button', { name: /Albedo/ })).toBeVisible()
     await expect(s).toContainText(NOTHING)
     await expect(s).not.toContainText('Checking your wallet.')
-    expect((await log(page)).signed).toEqual([])
   }
 
   test('Cancel, or a decline in the wallet, goes back to the choice of a wallet, and the wallet can be confirmed after all', async ({
@@ -965,6 +964,7 @@ test.describe('from the balance, a wallet confirmation that is left', () => {
     await toConfirm(page)
     await press(cancel(page))
     await atWallets(page)
+    expect((await log(page)).signed).toEqual([])
     // Chosen again: the line is gone, and the wallet declines this time.
     await connectAlbedo(page)
     await expect(sheet(page)).toContainText('Step 1 of 2')
@@ -980,35 +980,72 @@ test.describe('from the balance, a wallet confirmation that is left', () => {
     expect((await log(page)).signed).toEqual(['link'])
   })
 
-  test('a wallet that never answers: the wait ends at the choice of a wallet, not at a spinner', async ({
+  test('a wallet that never answers: the wait says the way back, and ends by itself at the choice of a wallet', async ({
     page,
   }) => {
     await toConfirm(page)
     await answer(page, 'unanswered')
     await press(confirm(page))
-    // While the wallet is asked, Cancel cannot be pressed.
-    await expect(cancel(page)).toBeDisabled()
+    // Announced, and it names the way back.
+    await expect(
+      sheet(page).getByText(
+        'Waiting for your wallet. Don’t see the request? Open your wallet. To choose another wallet, press Cancel.'
+      )
+    ).toHaveAttribute('role', 'status')
+    await expect(cancel(page)).toBeEnabled()
     await atWallets(page)
   })
 
-  test('closed while the wallet is asked, Add money opens at the choice of a wallet again', async ({
-    page,
-  }) => {
-    await toConfirm(page)
-    await answer(page, 'unanswered')
-    await press(confirm(page))
-    await expect(cancel(page)).toBeDisabled()
-    await press(sheet(page).getByRole('button', { name: 'Close' }))
-    await expect(page.getByRole('dialog')).toHaveCount(0)
-    // The wait ends with the sheet closed: nothing opens by itself.
-    await page.waitForTimeout(2200)
-    await expect(page.getByRole('dialog')).toHaveCount(0)
+  /** Add money opened again: no wallet is linked, so the choice of a wallet
+   * and never the amounts. */
+  const opensUnlinked = async (page: Page) => {
     await press(page.getByRole('button', { name: 'Add money' }))
     const s = sheet(page)
     await expect(s.getByRole('button', { name: /Albedo/ })).toBeVisible()
     await expect(s).not.toContainText(NOTHING)
     await expect(s).not.toContainText('Checking your wallet.')
-    expect((await log(page)).signed).toEqual([])
+    await expect(s.getByRole('button', { name: /^Review/ })).toHaveCount(0)
+  }
+
+  test('Cancel while the wallet is asked goes back at once, and a signature that arrives after it links nothing', async ({
+    page,
+  }) => {
+    await toConfirm(page)
+    // The wallet signs 3 s after it is asked.
+    await answer(page, 'slow')
+    await press(confirm(page))
+    await press(cancel(page))
+    await atWallets(page)
+    // The reader goes on: the wallet chosen again, its confirmation shown.
+    await connectAlbedo(page)
+    const s = sheet(page)
+    await expect(s).toContainText('Step 1 of 2')
+    // The first request's signature arrives: the sheet stays where the
+    // reader is, and nothing was linked.
+    await expect.poll(async () => (await log(page)).signed).toEqual(['link'])
+    await page.waitForTimeout(600)
+    await expect(s).toContainText('Step 1 of 2')
+    await expect(confirm(page)).toBeEnabled()
+    await expect(s).not.toContainText(NOTHING)
+    await expect(s.getByRole('button', { name: /^Review/ })).toHaveCount(0)
+    // And the account has no wallet: opened again, it asks for one.
+    await press(s.getByRole('button', { name: 'Close' }))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await opensUnlinked(page)
+  })
+
+  test('closed while the wallet is asked, a signature that arrives after it links nothing and opens nothing', async ({
+    page,
+  }) => {
+    await toConfirm(page)
+    await answer(page, 'slow')
+    await press(confirm(page))
+    await press(sheet(page).getByRole('button', { name: 'Close' }))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect.poll(async () => (await log(page)).signed).toEqual(['link'])
+    await page.waitForTimeout(600)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await opensUnlinked(page)
   })
 })
 

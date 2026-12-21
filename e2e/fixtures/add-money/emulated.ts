@@ -496,20 +496,27 @@ export const emulatedServices: AddMoneyServices = {
   async disconnect() {
     connection = null
   },
-  async link() {
+  async link(stop?: AbortSignal) {
     if (window.__wallet.next === 'unanswered') {
       window.__wallet.next = 'approve'
       await pause(2000)
       throw new StepError({ kind: 'cancelled' })
     }
-    await pause(window.__wallet.next === 'late-read' ? 1500 : 300)
+    // The address is the one asked about. As the live services, a sheet
+    // closed during the wait ends its connection and still holds the request.
+    const address = connection!.address
+    const slow = window.__wallet.next === 'slow'
+    if (slow) window.__wallet.next = 'approve'
+    await pause(slow ? 3000 : window.__wallet.next === 'late-read' ? 1500 : 300)
     const failure = walletAnswer(connection?.walletName ?? 'Your wallet')
     if (failure) {
       window.__wallet.next = 'approve'
       throw new StepError(failure)
     }
+    // The wallet signed. As the live services: a signature that arrives
+    // after the reader went back is not sent to Quilltip, so nothing links.
     window.__wallet.log.signed.push('link')
-    const address = connection!.address
+    if (stop?.aborted) throw new StepError({ kind: 'cancelled' })
     if (window.__wallet.next === 'late-read') {
       window.__wallet.next = 'approve'
       setTimeout(() => set({ address }), 1500)
