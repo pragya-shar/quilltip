@@ -63,7 +63,7 @@ export function fundingAppliedOf(
     last_valid: lastValid,
     key_id: keyId,
   } = data as Record<string, unknown>
-  const session = Object.hasOwn(data, 'key_id')
+  const session = Object.prototype.hasOwnProperty.call(data, 'key_id')
   if (
     Object.keys(data).length !== (session ? 4 : 3) ||
     typeof amount !== 'string' ||
