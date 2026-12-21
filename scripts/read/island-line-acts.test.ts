@@ -18,7 +18,10 @@ const seen = vi.hoisted(() => ({
     onPassage: (line: unknown) => void
     kept: unknown[]
   },
-  bar: null as null | { keep: LineKeep },
+  bar: null as null | {
+    keep: LineKeep
+    onHoldLine?: (line: unknown) => void
+  },
   keptRead: null as null | { onLines: (lines: unknown[]) => void },
   // The case's own copy of the part, which the bar draws.
   part: null as null | {
@@ -49,7 +52,12 @@ vi.mock('@/components/read/LineEngine', () => ({
 vi.mock('@/components/read/TipBar', async () => {
   const { createElement } = await import('react')
   return {
-    TipBar: (props: { article: unknown; passage: unknown; keep: LineKeep }) => {
+    TipBar: (props: {
+      article: unknown
+      passage: unknown
+      keep: LineKeep
+      onHoldLine?: (line: unknown) => void
+    }) => {
       seen.bar = props
       return props.passage
         ? createElement(seen.part!.Part as never, {
@@ -317,7 +325,7 @@ describe("a chosen line's Keep and Share in the island", () => {
     expect(mutations.keep).toHaveBeenCalledTimes(1)
   })
 
-  it('a keep resumed after sign-in is dropped when the reader chooses another line, and lands on no line later', async () => {
+  it('a keep resumed for a line the reader left for another waits, lands nowhere else, and is kept once when its line is chosen again', async () => {
     act(() => seen.engine!.onPassage(LINE))
     act(() => seen.engine!.onKeep(LINE))
     // Let go and another line chosen before the code comes.
@@ -325,11 +333,51 @@ describe("a chosen line's Keep and Share in the island", () => {
     act(() => seen.engine!.onPassage(OTHER))
     await letLoads()
     expect(keepButton()!.getAttribute('aria-busy')).toBeNull()
-    expect(seen.bar!.keep.resumed).toBeNull()
-    // Back on its line: it was dropped, so nothing is kept.
-    act(() => seen.engine!.onPassage(LINE))
     expect(keepButton()!.getAttribute('aria-pressed')).toBe('false')
     expect(mutations.keep).not.toHaveBeenCalled()
+    expect(seen.bar!.keep.resumed).toEqual(LINE)
+    // Back on its line: the keep the reader asked for, once.
+    act(() => seen.engine!.onPassage(LINE))
+    expect(mutations.keep).toHaveBeenCalledTimes(1)
+    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
+    expect(seen.bar!.keep.resumed).toBeNull()
+    act(() => seen.engine!.onPassage(OTHER))
+    act(() => seen.engine!.onPassage({ ...LINE }))
+    expect(mutations.keep).toHaveBeenCalledTimes(1)
+  })
+
+  it('a keep resumed while the reader has another line chosen (the engine tells its line one draw later) keeps its line, once', async () => {
+    await partHere()
+    act(() => seen.engine!.onPassage(OTHER))
+    // The engine resumes the keep for its line while the bar still draws
+    // the other line, and tells the island the new line next.
+    act(() => seen.engine!.onKeep(LINE))
+    expect(mutations.keep).not.toHaveBeenCalled()
+    expect(keepButton()!.getAttribute('aria-busy')).toBeNull()
+    act(() => seen.engine!.onPassage(LINE))
+    expect(mutations.keep).toHaveBeenCalledTimes(1)
+    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
+    expect(keepButton()!.getAttribute('aria-busy')).toBe('true')
+  })
+
+  it('a keep resumed while a held tip keeps the bar on its line keeps its own line, once, when the hold lifts', async () => {
+    await partHere()
+    const HELD = {
+      ...LINE,
+      text: 'A held line.',
+      startOffset: 60,
+      endOffset: 72,
+    }
+    // A tip held for a line: the bar's target stays that line.
+    act(() => seen.bar!.onHoldLine!(HELD))
+    expect(keepButton()).not.toBeNull()
+    act(() => seen.engine!.onKeep(LINE))
+    expect(mutations.keep).not.toHaveBeenCalled()
+    // The hold lifts and the engine's line reaches the island.
+    act(() => seen.bar!.onHoldLine!(null))
+    act(() => seen.engine!.onPassage(LINE))
+    expect(mutations.keep).toHaveBeenCalledTimes(1)
+    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
   })
 
   it('a keep resumed after sign-in is carried out once for its line, through a redraw and a part drawn anew', async () => {

@@ -3514,7 +3514,7 @@ test('a signed-out Keep is kept after sign-in, once, across a full load', async 
   expect(await mutations()).toHaveLength(1)
 })
 
-test('a signed-out Keep whose Keep and Share do not load after sign-in: the failure is said once, and the keep never lands on another line', async ({
+test('a signed-out Keep whose Keep and Share do not load after sign-in: the failure is said once, the keep never lands on another line, and its own line gets it once', async ({
   page,
 }) => {
   await open(page, '&pay=signed-out')
@@ -3530,6 +3530,7 @@ test('a signed-out Keep whose Keep and Share do not load after sign-in: the fail
   const mutations = async () =>
     (await (await page.request.get(`/api/mutations?run=${run}`)).json()) as {
       name: string
+      args: { text?: string }
     }[]
   expect(await mutations()).toEqual([])
   // The file can come now: another line has Keep, unpressed and ready,
@@ -3542,6 +3543,16 @@ test('a signed-out Keep whose Keep and Share do not load after sign-in: the fail
   await expect(keep).not.toHaveAttribute('aria-busy', 'true')
   await page.waitForTimeout(500)
   expect(await mutations()).toEqual([])
+  // Back on the line the reader asked to keep: kept there, once.
+  await tapLine(page, 'rarely remembers')
+  await expect(
+    actsRow(page).getByRole('button', { name: 'Keep this line' })
+  ).toHaveAttribute('aria-pressed', 'true')
+  await expect
+    .poll(async () => (await mutations()).map((m) => [m.name, m.args.text]))
+    .toEqual([['highlights:createHighlight', LINES.quote]])
+  await page.waitForTimeout(500)
+  expect(await mutations()).toHaveLength(1)
   // Said once: no second word for the same failure.
   expect(await failed.count()).toBeLessThanOrEqual(1)
 })

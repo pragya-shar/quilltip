@@ -31,8 +31,7 @@ export type LineKeep = {
   pending: boolean
   setPending: (pending: boolean) => void
   /** A keep resumed after sign-in, for the line the engine chose again:
-   * waiting until a part is drawn for a line, then carried out for that
-   * line or, for any other, dropped. */
+   * waiting until a part is drawn for that line, then carried out once. */
   resumed: ChosenLine | null
   setResumed: (line: null) => void
 }
@@ -82,19 +81,19 @@ export function LineActs({
           ])
       })
     )
-  // A keep resumed after sign-in, taken by the first part drawn while it
-  // waits: carried out once if the part is for its line, else dropped (the
-  // reader chose another line), so it never lands on a line not asked for.
-  // Until then it shows as saving on its line.
+  // A keep resumed after sign-in waits for a part drawn for its own line
+  // (another line drawn first, chosen by the reader or held by a tip, leaves
+  // it waiting), and is carried out there once: it never lands on a line
+  // not asked for. On its line it shows as saving until then.
   const waits = resumed !== null && sameLine(resumed, line)
   const took = useRef<ChosenLine | null>(null)
   useEffect(() => {
-    if (!resumed || took.current === resumed) return
+    if (!resumed || !waits || took.current === resumed) return
     took.current = resumed
     setResumed(null)
-    if (waits) keepLine(resumed)
+    keepLine(resumed)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resumed])
+  }, [resumed, waits])
   return (
     <>
       <KeepButton

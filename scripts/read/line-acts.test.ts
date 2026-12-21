@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 // A chosen line's Keep and Share (components/read/LineActs.tsx), drawn
-// alone: a keep resumed after sign-in is carried out once, for its own
-// line only, also when React runs effects twice (strict mode) or draws the
-// part again before the island's update lands; it shows as saving while it
-// waits; and a signed-out Keep only signs in.
+// alone: a keep resumed after sign-in is carried out once, on its own line
+// only, also when React runs effects twice (strict mode) or draws the part
+// again before the island's update lands; on another line it waits; on its
+// line it shows as saving; and a signed-out Keep only signs in.
 import { StrictMode, act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -29,7 +29,11 @@ const LINE = {
 
 let root: Root
 let host: HTMLElement
-const draw = (keep: LineKeep, signIn: (() => void) | null = null) =>
+const draw = (
+  keep: LineKeep,
+  signIn: (() => void) | null = null,
+  line: ChosenLine = LINE
+) =>
   act(async () =>
     root.render(
       createElement(
@@ -37,7 +41,7 @@ const draw = (keep: LineKeep, signIn: (() => void) | null = null) =>
         null,
         createElement(LineActs, {
           article: ARTICLE,
-          line: LINE,
+          line,
           share: false,
           keep,
           signIn,
@@ -97,14 +101,22 @@ describe("a chosen line's Keep, drawn alone", () => {
     expect(keep.getAttribute('aria-disabled')).toBe('true')
   })
 
-  it('a keep resumed for another line is dropped, and this line is not kept', async () => {
+  it('a keep resumed for another line waits: this line is not kept, and the keep is not dropped', async () => {
     const other = { ...LINE, text: 'Another line.', startOffset: 40 }
     const keep = state({ resumed: other as ChosenLine })
     await draw(keep)
     expect(mutations.keep).not.toHaveBeenCalled()
-    expect(keep.setResumed).toHaveBeenCalledWith(null)
+    expect(keep.setResumed).not.toHaveBeenCalled()
     expect(keep.setPending).not.toHaveBeenCalled()
     expect(host.querySelector('.qt-keep')!.getAttribute('aria-busy')).toBeNull()
+    // Drawn for its own line: carried out there, once.
+    await draw(keep, null, other as ChosenLine)
+    expect(mutations.keep).toHaveBeenCalledTimes(1)
+    expect(mutations.keep).toHaveBeenCalledWith(
+      'k17a8bcd9efgh0jkmnpqrstvwxyz12345',
+      other
+    )
+    expect(keep.setResumed).toHaveBeenCalledWith(null)
   })
 
   it('signed out, Keep signs in and keeps nothing', async () => {

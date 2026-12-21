@@ -219,8 +219,9 @@ export function ReaderIsland({
 
   // Keep is a toggle on the chosen line, carried out in its part
   // (`LineActs`), which the island hands its Keep state: a save under way,
-  // and a keep resumed after sign-in, waiting for a part to be drawn (also
-  // through a failed load, so Try again still keeps the line).
+  // and a keep resumed after sign-in, waiting for a part drawn for its line
+  // (also through a failed load, so Try again still keeps the line); it
+  // ends when carried out or when the page is left.
   const [keepPending, setKeepPending] = useState(false)
   const [resumed, setResumed] = useState<ChosenLine | null>(null)
   // Their code did not come after its retries: with a line chosen, the
