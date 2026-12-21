@@ -112,7 +112,7 @@ export function EarningsSection({
           : !classicWallet
             ? withdrawalLater
             : collect === 'collect'
-              ? earlier?.shared
+              ? earlier && earlier.kind !== 'held'
                 ? walletCollectFee
                 : walletCollectLine
               : collect === 'earlier'
@@ -214,7 +214,9 @@ export function EarningsSection({
           value={available}
           status={status}
           size="xl"
-          label={earlier?.shared ? 'Arrived, all your wallets' : 'Arrived'}
+          label={
+            earlier?.kind === 'shared' ? 'Arrived, all your wallets' : 'Arrived'
+          }
           unavailableText="Not available right now"
         />
       )}

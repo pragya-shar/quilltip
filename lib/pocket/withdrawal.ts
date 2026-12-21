@@ -54,27 +54,43 @@ export const walletCollectLater =
   'Once tips arrive, you can withdraw them with your own wallet.'
 const stillChecking = 'Still checking. Your earnings are safe either way.'
 
+const takesOnlyThisWallet =
+  'Withdraw takes only what your wallet now can collect, and shows that amount before you sign.'
+
 /**
- * A wallet the writer changed from, from `EarningsView.wallets`: null when
- * no article read is set up for one (an unread article is not guessed at).
- * `shared` when Withdraw can still be offered (an article pays the verified
- * wallet, or not every article was read): "Arrived" then counts money only
- * the earlier wallet can withdraw. The newest earlier wallet is named; there
- * may be others, so no sentence says it is the only one.
+ * What "Your earnings" says of a wallet the writer changed from, from
+ * `EarningsView.wallets`; null when every article was checked and none is
+ * set up for one.
+ * - `held`: every article pays the earlier wallet, so Withdraw is not
+ *   offered and the line says how to reach the money.
+ * - `shared`: an earlier wallet was found and Withdraw stays offered (an
+ *   article pays the verified wallet, or not every article was checked):
+ *   "Arrived" then counts money only the earlier wallet can withdraw.
+ * - `unchecked`: none found, but not every article was checked (past the
+ *   server's cap), so the line says that instead of claiming none.
+ * The newest earlier wallet is named; there may be others, so no sentence
+ * says it is the only one.
  */
 export function earlierWallet(
   earnings: EarningsView
-): { line: string; shared: boolean } | null {
+): { line: string; kind: 'held' | 'shared' | 'unchecked' } | null {
   const wallets = earnings.status === 'ready' ? earnings.wallets : null
-  if (!wallets?.earlier) return null
+  if (!wallets) return null
+  if (!wallets.earlier)
+    return wallets.complete
+      ? null
+      : {
+          kind: 'unchecked',
+          line: `Pocket did not check all of your articles for a wallet you used before. If one is still set up for an earlier wallet, its tips stay held for that wallet. ${takesOnlyThisWallet}`,
+        }
   const old = shortAddress(wallets.earlier)
   if (!heldForEarlier(earnings))
     return {
-      shared: true,
-      line: `Part of what arrived is held for ${old}, a wallet you used before: tips on articles still set up for it, and any balance you added from it. Withdraw takes only what your wallet now can collect, and shows that amount before you sign. Change your wallet back to ${old} to withdraw the rest or to resume those articles.`,
+      kind: 'shared',
+      line: `Part of what arrived is held for ${old}, a wallet you used before: tips on articles still set up for it, and any balance you added from it. ${takesOnlyThisWallet} Change your wallet back to ${old} to withdraw the rest or to resume those articles.`,
     }
   return {
-    shared: false,
+    kind: 'held',
     line: `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${old} to withdraw them or to resume those articles.`,
   }
 }

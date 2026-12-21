@@ -4898,16 +4898,17 @@ test.describe('the earnings wallet', () => {
       await expect(withdrawButton(page)).toBeVisible()
     })
 
-    test('with more articles than were read and none of those on an earlier wallet, nothing is said of one', async ({
+    test('with more articles than were checked and none of those on an earlier wallet, it says not all were checked and names none', async ({
       page,
     }) => {
       await page.goto(`${WRITER}&earlier=partial`)
-      await expect(withdrawButton(page)).toBeVisible()
-      await expect(earlierLine(page)).toHaveCount(0)
-      await expect(earnings(page)).not.toContainText('a wallet you used before')
+      await expect(earlierLine(page)).toHaveText(
+        'Pocket did not check all of your articles for a wallet you used before. If one is still set up for an earlier wallet, its tips stay held for that wallet. Withdraw takes only what your wallet now can collect, and shows that amount before you sign.'
+      )
       await expect(
         earnings(page).getByText('Arrived', { exact: true })
       ).toBeVisible()
+      await expect(withdrawButton(page)).toBeVisible()
     })
 
     test('with more articles than were read and one on an earlier wallet, it is named and the withdrawal says it takes only this wallet’s part', async ({
