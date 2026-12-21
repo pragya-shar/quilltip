@@ -306,6 +306,16 @@ describe('a healthy backend', () => {
     expect(forwarded(response, ARTICLE_ROUTE_HEADER)).toBe('missing')
   })
 
+  it.each(['/_NEXT', '/_Vercel'])(
+    '%s with no answer from the check carries no status: the writer page answers it',
+    async (path) => {
+      backend.mode = 'function-error'
+      const response = await request(path)
+      expect(response.status).toBe(200)
+      expect(forwarded(response, ARTICLE_ROUTE_HEADER)).toBe('unknown')
+    }
+  )
+
   it('makes no read for / or for a path that starts with @', async () => {
     await request('/')
     await request('/@fixture-writer')

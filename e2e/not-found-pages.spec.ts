@@ -20,6 +20,13 @@ import { FIXTURE_WRITER } from '../scripts/perf/convex-fixture'
 
 test.use({ reducedMotion: 'reduce' })
 
+/**
+ * An unknown handle of the shape a real one has (HANDLE_PATTERN in
+ * lib/profile/handleRules.ts: a letter or digit, then letters, digits and
+ * underscores). The other unknown writer addresses here have hyphens.
+ */
+const HANDLE_SHAPED_UNKNOWN = '/qzz_not_a_writer_0000'
+
 /** A share code in the right form that names no share. */
 const UNKNOWN_SHARE_PATH = '/p/zzzz2222'
 
@@ -119,6 +126,31 @@ test('without JavaScript, an unknown writer gets 404, the writer not-found title
     `unknown writer, server HTML noindex tags: ${robots?.length ?? 0}`
   )
   expect(robots?.length ?? 0).toBeGreaterThanOrEqual(1)
+})
+
+test('without JavaScript, an unknown handle shaped like a real one gets 404 and every script with its nonce', async ({
+  request,
+}) => {
+  const response = await request.get(HANDLE_SHAPED_UNKNOWN)
+  expect(response.status()).toBe(404)
+  await expectNoncedScripts(response, 'handle-shaped unknown writer')
+})
+
+test('an unknown handle shaped like a real one: 404, the writer not-found screen and title, no refusals', async ({
+  page,
+}) => {
+  const refusals = await recordRefusals(page)
+  const response = await page.goto(HANDLE_SHAPED_UNKNOWN)
+  expect(response?.status()).toBe(404)
+  await expectNoncedScripts(response, 'handle-shaped unknown writer')
+  await expect(
+    page
+      .getByRole('main')
+      .getByRole('heading', { level: 1, name: 'This page is not here' })
+  ).toBeVisible()
+  await expect(page).toHaveTitle('Writer not found · Quilltip')
+  expect(await headings(page)).toEqual(['This page is not here'])
+  expect(await refusals(), 'handle-shaped unknown writer refusals').toEqual([])
 })
 
 test('a HEAD request for an unknown writer or article gets 404, as GET does', async ({
@@ -258,6 +290,17 @@ test('without JavaScript, a route word in capitals is no writer: /API answers 40
   const shelf = await request.get('/Shelf', { maxRedirects: 0 })
   expect(shelf.status(), '/Shelf').toBe(307)
   expect(shelf.headers()['location'], '/Shelf location').toBe('/')
+})
+
+test('a framework word in capitals after an underscore (/_NEXT, /_Vercel) answers 404, as before', async ({
+  request,
+}) => {
+  // A "missing" answer keeps the proxy's 404 (no handle starts with "_");
+  // without an answer the writer page finds a framework word in any case.
+  for (const path of ['/_NEXT', '/_Vercel']) {
+    const response = await request.get(path, { maxRedirects: 0 })
+    expect(response.status(), path).toBe(404)
+  }
 })
 
 test('an address whose first segment no handle can have keeps its 404', async ({

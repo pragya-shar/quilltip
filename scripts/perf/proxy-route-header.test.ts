@@ -162,6 +162,10 @@ test.each([
   '/_global-error',
   '/_not-found',
   '/_anything',
+  // A framework word in another case: not excluded by publicContentPath
+  // (exact case), so the check runs, and the rule keeps the 404.
+  '/_NEXT',
+  '/_Vercel',
   '/_global-error/x',
   '/_not-found/x',
   '/_anything/x',
