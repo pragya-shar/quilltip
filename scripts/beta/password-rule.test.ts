@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { convexAuth } from '@convex-dev/auth/server'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
@@ -23,6 +24,13 @@ import {
 // make thirty of them: give these tests more than the default 5 s on a
 // shared runner.
 vi.setConfig({ testTimeout: 30_000 })
+
+// Observe the actual SDK configuration without replacing its implementation.
+// Omitting the explicit limit otherwise passes while the SDK defaults to ten.
+vi.mock(import('@convex-dev/auth/server'), async (importOriginal) => {
+  const sdk = await importOriginal()
+  return { ...sdk, convexAuth: vi.fn(sdk.convexAuth) }
+})
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const newTest = () => convexTest(schema, modules)
@@ -453,7 +461,10 @@ test('password precheck and SDK agree on the exact refill boundary', async () =>
       })
     })
     const login = () => signIn(t, { email, password, flow: 'signIn' })
-    const refill = now + 360000
+    const calls = vi.mocked(convexAuth).mock.calls
+    const limit = calls[0]?.[0].signIn?.maxFailedAttempsPerHour
+    expect(limit).toBe(10)
+    const refill = now + Math.ceil(3_600_000 / limit!)
     vi.setSystemTime(refill - 1)
     // Ask the pinned SDK independently, without the action precheck.
     const probe = () =>
@@ -464,7 +475,10 @@ test('password precheck and SDK agree on the exact refill boundary', async () =>
           account: { id: email, secret: '' },
         },
       })
+    const beforeProbe = calls.length
     expect(await probe()).toBe('TooManyFailedAttempts')
+    // The prepared store creates a separate SDK instance for this operation.
+    expect(calls[beforeProbe]?.[0].signIn?.maxFailedAttempsPerHour).toBe(limit)
     expect(await refusal(login())).toBe('TOO_MANY_ATTEMPTS')
     expect(verify).not.toHaveBeenCalled()
     // Action time is explicit even if a previous query result is cached.
