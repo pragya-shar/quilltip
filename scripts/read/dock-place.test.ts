@@ -1356,6 +1356,41 @@ describe('a capped bar brings what it says into its own view, never moving the p
       expect(to).not.toHaveBeenCalled()
       button().blur()
       await frames(4)
+      // Its scroll over and two frames still: the hold is back.
+      y = 734
+      button().focus()
+      await frames()
+      expect(to).toHaveBeenCalledWith({
+        left: 0,
+        top: 720,
+        behavior: 'instant',
+      })
+      scrolled(720)
+      button().blur()
+      await frames(4)
+      to.mockClear()
+      // A focus first, then a line move whose one scroll event (less
+      // motion: an instant move) comes while the hold waits: the page is
+      // left to the line, and the hold is back once the page is still.
+      button().focus()
+      await frames()
+      lineMoveStarts()
+      scrolled(750)
+      await frames()
+      expect(to).not.toHaveBeenCalled()
+      button().blur()
+      await frames(4)
+      y = 764
+      button().focus()
+      await frames()
+      expect(to).toHaveBeenCalledWith({
+        left: 0,
+        top: 750,
+        behavior: 'instant',
+      })
+      scrolled(750)
+      button().blur()
+      await frames(4)
       to.mockClear()
       // Without a cap, focus leaves the page alone.
       to.mockClear()

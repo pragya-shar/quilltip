@@ -332,7 +332,9 @@ export function measureDock(
       putBack = null
       return
     }
-    if (still) return
+    // The hold's wait does not count its own focus's move; a line move's
+    // scroll counts, so the hold comes back after it.
+    if (still && !lineOnItsWay()) return
     moving = true
     calm = 0
     if (!ticking) ticking = requestAnimationFrame(tick)
