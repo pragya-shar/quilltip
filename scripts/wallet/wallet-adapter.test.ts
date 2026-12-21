@@ -376,6 +376,22 @@ describe('signTransaction', () => {
     })
   })
 
+  test('asks the kit to sign and never to sign and send: the signed envelope comes back to the page', async () => {
+    const fake = fakeKit()
+    // The kit also offers one call that signs and sends, for the wallets
+    // that support it. Quilltip never uses it: what is signed is sent by
+    // the page, or not at all.
+    const signAndSubmitTransaction = vi.fn()
+    Object.assign(fake.kit, { signAndSubmitTransaction })
+    const wallet = adapterFor(fake)
+    await wallet.connect()
+    await expect(wallet.signTransaction('AAAA')).resolves.toMatchObject({
+      signedTxXdr: 'AAAA:signed',
+    })
+    expect(fake.kit.signTransaction).toHaveBeenCalledTimes(1)
+    expect(signAndSubmitTransaction).not.toHaveBeenCalled()
+  })
+
   test('needs a connection first', async () => {
     const error = await rejection(adapterFor(fakeKit()).signTransaction('AAAA'))
     expect(error.kind).toBe('locked')
