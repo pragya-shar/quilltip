@@ -5,6 +5,7 @@
  * a grant's record before its send, what the client is told, and how the
  * reconciler closes grants. Each test names the rule it proves.
  */
+import { bindFixtureSession } from './fixtures/passkeySession'
 import { setTimeout as nodeSetTimeout } from 'node:timers'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -687,6 +688,7 @@ async function setup(over: Record<string, string | undefined> = {}) {
       provider: 'passkey',
       providerAccountId: 'cred-reader1',
     })
+    await bindFixtureSession(ctx, sid)
     return sid
   })
   return {

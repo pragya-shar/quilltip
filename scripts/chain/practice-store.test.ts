@@ -6,6 +6,7 @@
  * a failed grant gives its budget back, a sent or hashed one never fails
  * without the network's answer. The sign-in gate of the actions too.
  */
+import { bindFixtureSession } from './fixtures/passkeySession'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
@@ -111,6 +112,7 @@ async function passkeySession(
         .filter((q) => q.eq(q.field('userId'), userId))
         .first()
       if (credential) await ctx.db.patch(credential._id, { lastUsedAt: made })
+      await bindFixtureSession(ctx, sessionId)
       return sessionId
     })
   } finally {
@@ -583,6 +585,7 @@ describe("the first grant takes the device key only from the passkey's own sessi
           .filter((q) => q.eq(q.field('userId'), userId))
           .first()
         if (c) await ctx.db.patch(c._id, { lastUsedAt: usedAt })
+        await bindFixtureSession(ctx, id)
         return id
       })
     } finally {
@@ -614,6 +617,18 @@ describe("the first grant takes the device key only from the passkey's own sessi
       []
     )
   }
+
+  it('refuses a fresh unbound session before reserving a grant', async () => {
+    const t = convexTest(schema, modules)
+    const id = await user(t)
+    const s = await session(t, id, T0)
+    await t.run(async (ctx) => {
+      const binding = await ctx.db.query('passkeySessionBindings').unique()
+      await ctx.db.delete(binding!._id)
+    })
+    expect(await first(t, id, s, T0 + MIN)).toBe('SIGN_IN_AGAIN')
+    await nothingUsed(t)
+  })
 
   it('records the credential id of the passkey that made the session', async () => {
     const t = convexTest(schema, modules)

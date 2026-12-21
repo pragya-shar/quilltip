@@ -28,14 +28,15 @@ export async function sessionBinding(
 
 export async function bindingIsCurrent(
   ctx: QueryCtx,
-  binding: Doc<'passkeySessionBindings'>
+  binding: Doc<'passkeySessionBindings'>,
+  now = Date.now()
 ) {
   const session = await ctx.db.get(binding.sessionId)
   if (
     !session ||
     session.userId !== binding.userId ||
     session.expirationTime !== binding.expiresAt ||
-    binding.expiresAt <= Date.now()
+    binding.expiresAt <= now
   )
     return false
   const row = await ctx.db.get(binding.parentId)
