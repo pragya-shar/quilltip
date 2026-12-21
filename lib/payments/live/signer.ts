@@ -304,6 +304,7 @@ export function createSigner(readerAddress: string): Signer {
                 keyId: prepared.keyId,
                 writer: prepared.writer,
                 cumulative,
+                expiresAt: prepared.expiresAt,
               }
               let saved = false
               try {

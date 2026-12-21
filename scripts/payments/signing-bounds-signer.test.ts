@@ -519,9 +519,13 @@ for (const { kind, keyId } of KINDS) {
     })
 
     it('saves the pair before the press’s first signature, from the ledger’s matched state', async () => {
-      const ok = await send(keyId, entryOf())
+      const expiresAt = 1_811_234_567_890
+      const ok = await send(keyId, entryOf(), undefined, (prepared) => ({
+        ...prepared,
+        expiresAt,
+      }))
       expect(ok.calls.bases).toEqual([
-        { keyId, writer: WRITER_G, cumulative: '0' },
+        { keyId, writer: WRITER_G, cumulative: '0', expiresAt },
       ])
     })
 
@@ -663,6 +667,7 @@ for (const { kind, keyId } of KINDS) {
           keyId,
           writer: WRITER_G,
           cumulative: '0',
+          expiresAt: signedPrepare!.expiresAt,
         })
         resumed.enqueue(kept!)
         await resumed.idle()

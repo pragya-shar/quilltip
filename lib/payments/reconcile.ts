@@ -35,7 +35,8 @@ import type { FoundTip } from './types'
 /** The server's prepare window (`TAB_PREPARE_TTL_MS`) and its margin
  * (`TIP_CLOSED_MARGIN_MS`): past this, a tip with nothing prepared under its
  * id can no longer be accepted. */
-export const SERVER_WINDOW_MS = 300_000 + 60_000
+const CLOSED_MARGIN_MS = 60_000
+export const SERVER_WINDOW_MS = 300_000 + CLOSED_MARGIN_MS
 
 export type AcceptedFacts = {
   receiptId: string
@@ -150,8 +151,21 @@ function provesNone(
   const signedKey =
     (entry.signBase && !entry.submit && answer.requestId === entry.requestId) ||
     (entry.submit && answer.requestId === PREPARE_KEY + entry.submit.prepareId)
-  if (signedKey && answer.checkedAt === undefined) return false
-  return (answer.checkedAt ?? now) - entry.createdAt > SERVER_WINDOW_MS
+  // Before signing, the prepare and the later check both use server time.
+  // Never compare either to the device's press time. Without that deadline,
+  // older signing evidence still needs an explicit answer for its own key.
+  const expiresAt = entry.signBase?.expiresAt
+  if (signedKey || expiresAt !== undefined) {
+    return (
+      expiresAt !== undefined &&
+      Number.isSafeInteger(expiresAt) &&
+      expiresAt > 0 &&
+      answer.checkedAt !== undefined &&
+      Number.isSafeInteger(answer.checkedAt) &&
+      answer.checkedAt > expiresAt + CLOSED_MARGIN_MS
+    )
+  }
+  return now - entry.createdAt > SERVER_WINDOW_MS
 }
 
 /**

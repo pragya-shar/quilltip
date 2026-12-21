@@ -35,7 +35,13 @@ export type SignedSubmit = {
 }
 
 /** The pair state before a press's first signature (lib/payments/tip.ts). */
-export type SignBase = { keyId: number; writer: string; cumulative: string }
+export type SignBase = {
+  keyId: number
+  writer: string
+  cumulative: string
+  /** Server clock, from the prepare reserved before signing. Absent on older devices. */
+  expiresAt?: number
+}
 
 export type OutboxEntry = {
   requestId: string

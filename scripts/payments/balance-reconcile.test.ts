@@ -259,8 +259,64 @@ describe('the control while a tip is not known', () => {
 
 describe('a signed tip, and a tip renamed by a fresh prepare', () => {
   const late = NOW - SERVER_WINDOW_MS - 1
+  it.each([false, true])(
+    'the device was a day slow at the press, with a saved voucher %s',
+    (saved) => {
+      const signBase = {
+        keyId: 0,
+        writer: 'writer',
+        cumulative: '1',
+        expiresAt: NOW + 300_000,
+      }
+      const slow = entry({
+        createdAt: NOW - 86_400_000,
+        signBase,
+        ...(saved
+          ? { submit: { prepareId: 'p1', signature: 's' } as never }
+          : {}),
+      })
+      const check = (checkedAt: number) =>
+        conclude(
+          slow,
+          new Map<string, RequestAnswer>([
+            ['r1', { requestId: 'r1', state: 'none', checkedAt }],
+            [
+              'prepare:p1',
+              { requestId: 'prepare:p1', state: 'none', checkedAt },
+            ],
+          ]),
+          NOW + 86_400_000
+        )
+      expect(check(NOW)).toBeNull()
+      expect(check(signBase.expiresAt + 60_000)).toBeNull()
+      expect(check(signBase.expiresAt + 60_001)?.job).toEqual({
+        status: 'failed',
+        code: EXPIRED_CONFIRMED,
+      })
+    }
+  )
+
+  it('old signing evidence without server expiry cannot time out on absence alone', () => {
+    const old = entry({
+      createdAt: late,
+      signBase: { keyId: 0, writer: 'writer', cumulative: '1' },
+    })
+    expect(
+      end(old, { requestId: 'r1', state: 'none', checkedAt: NOW }, NOW)
+    ).toBeNull()
+    expect(end(old, { requestId: 'r1', state: 'closed' }, NOW)?.job).toEqual({
+      status: 'failed',
+      code: EXPIRED_CONFIRMED,
+    })
+  })
+
   it('checks a fresh signing base immediately and ends a missing prepare only after the server window', () => {
-    const signBase = { keyId: 0, writer: 'writer', cumulative: '1' }
+    const signBase = {
+      keyId: 0,
+      writer: 'writer',
+      cumulative: '1',
+      expiresAt: NOW + 300_000,
+    }
     const fresh = entry({ signBase, createdAt: NOW })
     expect(idsToCheck([fresh], new Set(), NOW)).toEqual(['r1'])
     const missing = { requestId: 'r1', state: 'none' } as const
@@ -280,7 +336,13 @@ describe('a signed tip, and a tip renamed by a fresh prepare', () => {
 
   it('a saved voucher needs dated absence of its own prepare as well as every request', () => {
     const signed = entry({
-      createdAt: late,
+      createdAt: NOW + 86_400_000,
+      signBase: {
+        keyId: 0,
+        writer: 'writer',
+        cumulative: '1',
+        expiresAt: NOW - 60_001,
+      },
       submit: { prepareId: 'p1', signature: 's' } as never,
     })
     const answers = new Map<string, RequestAnswer>([
