@@ -13,12 +13,14 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 
 import { LOCAL_PASSPHRASE } from './deploy-v2/network'
 import {
+  accountKey,
   args,
   codeKey,
   digest,
   roleKeys,
   sha256,
   storedKey,
+  tokenKeys,
   Chain,
 } from './upgrade-v2/chain'
 import {
@@ -38,7 +40,7 @@ import {
   signerFor,
   quietAt,
 } from './upgrade-v2/fake-ledger'
-import { storageDigest } from './upgrade-v2/installed'
+import { storageDigest, temporary } from './upgrade-v2/installed'
 import { INSTALLED_NFT } from './upgrade-v2/installed-id'
 import { StepLog } from './upgrade-v2/log'
 import { report } from './upgrade-v2/report'
@@ -126,6 +128,16 @@ const activate = async () => {
   await beforeUpgrade()
   await send('upgrade')
 }
+function changeSequence(role: (typeof INSTALLED_ROLES)[number]) {
+  const data = ledger.entries.get(accountKey(e[role]))!.data
+  if (data.type !== 'account') throw new Error()
+  ledger.setAccount(
+    e[role],
+    data.account.balance,
+    BigInt(data.account.seqNum) + BigInt(1)
+  )
+}
+
 beforeEach(async () => {
   dir = mkdtempSync(join(realpathSync(tmpdir()), 'installed-'))
   ledger = new FakeLedger()
@@ -345,5 +357,338 @@ describe('resume clearance', () => {
     await expect(dry('resume')).rejects.toEqual(fail('LOG_ANCHOR'))
     expect(log().open()?.step).toBe('upgrade')
     expect(ledger.sent).toHaveLength(3)
+  })
+})
+
+describe('drift during approval', () => {
+  const dirty: [string, () => void][] = [
+    [
+      'admin transfer',
+      () => ledger.set(temporary(NFT, 'PendingAdmin'), args.address(owner), 40),
+    ],
+    [
+      'attester count',
+      () => ledger.set(roleKeys.count(NFT, 'attester'), args.u32(1), 100),
+    ],
+    [
+      'attester index',
+      () =>
+        ledger.set(roleKeys.member(NFT, 'attester'), args.address(author), 100),
+    ],
+    [
+      'attester membership',
+      () => ledger.set(roleKeys.has(NFT, owner, 'attester'), args.u32(0), 20),
+    ],
+    [
+      'unexpected role',
+      () => ledger.set(roleKeys.existing(NFT), args.symbol('other'), 300),
+    ],
+    [
+      'pauser count',
+      () => ledger.set(roleKeys.count(NFT, 'pauser'), args.u32(2), 100),
+    ],
+    [
+      'upgrader member',
+      () =>
+        ledger.set(roleKeys.member(NFT, 'upgrader'), args.address(owner), 100),
+    ],
+    [
+      'code',
+      () =>
+        ledger.setInstance(e.oldWasmSha256, {
+          Paused: xdr.ScVal.scvBool(true),
+        }),
+    ],
+    ['pause', () => ledger.setInstance(e.newWasmSha256)],
+    [
+      'storage',
+      () =>
+        ledger.setInstance(e.newWasmSha256, {
+          Paused: xdr.ScVal.scvBool(true),
+          Other: args.u32(1),
+        }),
+    ],
+    [
+      'approval',
+      () =>
+        ledger.set(
+          temporary(NFT, 'Approval', args.u32(0)),
+          args.address(owner),
+          40
+        ),
+    ],
+    [
+      'operator',
+      () =>
+        ledger.set(
+          temporary(
+            NFT,
+            'ApprovalForAll',
+            args.address(owner),
+            args.address(author)
+          ),
+          args.u32(1),
+          40
+        ),
+    ],
+    ['royalty', () => setRoyalty(999)],
+    [
+      'owner',
+      () => ledger.set(tokenKeys.owner(NFT, 0), args.address(author), 40),
+    ],
+    [
+      'balance',
+      () =>
+        ledger.set(
+          storedKey(NFT, 'Balance', args.address(author)),
+          args.u32(1),
+          40
+        ),
+    ],
+    [
+      'reverse mapping',
+      () =>
+        ledger.set(
+          tokenKeys.minted(NFT, args.bytes(ledger.token.article)),
+          args.u32(1),
+          40
+        ),
+    ],
+    [
+      'extra signer',
+      () => ledger.setAccount(e.admin, BigInt(90000000), BigInt(7), [owner]),
+    ],
+    [
+      'thresholds',
+      () =>
+        ledger.setAccount(
+          e.admin,
+          BigInt(90000000),
+          BigInt(7),
+          [],
+          undefined,
+          [1, 0, 0, 1]
+        ),
+    ],
+    ...['attester', 'upgrader', 'pauser'].map(
+      (role) =>
+        [
+          role + ' admin',
+          () =>
+            ledger.set(roleKeys.admin(NFT, role), args.symbol('other'), 100),
+        ] as [string, () => void]
+    ),
+  ]
+  it.each(dirty)(
+    'drops the signed resume on a change to %s',
+    async (_label, change) => {
+      await activate()
+      const evidence = review()
+      const sign = vi.fn(async (hash: Buffer) => {
+        change()
+        return KEYS.admin.sign(hash)
+      })
+      await expect(
+        send('resume', {
+          review: () => evidence,
+          signers: async () => ({ address: e.admin, sign }),
+        })
+      ).rejects.toThrow()
+      expect(sign).toHaveBeenCalledOnce()
+      expect(ledger.sent).toHaveLength(3)
+      expect(log().lines.at(-1)?.event).toBe('unsent')
+    }
+  )
+  it.each(INSTALLED_ROLES)(
+    'detects an outside %s send, reports it and preserves only the paused rollback exception',
+    async (role) => {
+      await activate()
+      changeSequence(role)
+      const r = await report(common())
+      expect(r.ok).toBe(false)
+      expect(
+        r.blockers.some((s) =>
+          s.includes('the ' + role + ' has the sequence number')
+        )
+      ).toBe(true)
+      await expect(dry('resume')).rejects.toEqual(fail('UNKNOWN_SEND'))
+      await expect(dry('upgrade')).rejects.toEqual(fail('UNKNOWN_SEND'))
+      if (role === 'upgrader')
+        await expect(dry('rollback-code')).rejects.toEqual(fail('UNKNOWN_SEND'))
+      else {
+        expect((await send('rollback-code')).status).toBe('sent')
+        await expect(dry('resume-rollback')).rejects.toEqual(
+          fail('UNKNOWN_SEND')
+        )
+      }
+    }
+  )
+})
+
+describe('reconciliation and fee limits', () => {
+  function moveAnchors() {
+    const previousLog = log()
+    const file = join(dir, e.runId + '.json')
+    writeFileSync(file, JSON.stringify(e))
+    const sequence = (role: (typeof INSTALLED_ROLES)[number]) => {
+      const a = ledger.entries.get(accountKey(e[role]))!.data
+      if (a.type !== 'account') throw new Error()
+      return String(a.account.seqNum)
+    }
+    e = {
+      ...e,
+      runId: digest(e),
+      stepLog: join(dir, e.runId + '.jsonl'),
+      previous: { file, journalSha256: sha256(journal()) },
+      startSequences: {
+        deployer: sequence('deployer'),
+        admin: sequence('admin'),
+        upgrader: sequence('upgrader'),
+        pauser: sequence('pauser'),
+      },
+      chargedBefore: {
+        forward: String(previousLog.charged('forward')),
+        back: String(previousLog.charged('back')),
+      },
+    }
+  }
+  function start() {
+    const segment = log()
+    segment.lock()
+    try {
+      segment.beginRecovery()
+    } finally {
+      segment.unlock()
+    }
+  }
+  it('requires an explicit new segment and all previous charges after outside activity', async () => {
+    await activate()
+    changeSequence('upgrader')
+    await expect(dry('rollback-code')).rejects.toEqual(fail('UNKNOWN_SEND'))
+    const first = e
+    moveAnchors()
+    const recovered = e
+    e = { ...e, chargedBefore: { forward: '0', back: '0' } }
+    expect(start).toThrow('carry over')
+    e = { ...recovered, fees: { ...e.fees, back: '9999999' } }
+    expect(start).toThrow('scope')
+    e = recovered
+    await expect(dry('rollback-code')).rejects.toEqual(fail('LOG_ANCHOR'))
+    start()
+    expect((await send('rollback-code')).status).toBe('sent')
+    expect(String(log().charged('forward'))).toBe(e.chargedBefore.forward)
+    const prior = journal()
+    changeSequence('admin')
+    moveAnchors()
+    const last = e
+    e = { ...e, chargedBefore: { ...e.chargedBefore, back: '0' } }
+    expect(start).toThrow('carry over')
+    e = last
+    start()
+    expect((await dry('resume-rollback')).status).toBe('planned')
+    writeFileSync(first.stepLog, prior)
+    await expect(dry('resume-rollback')).rejects.toThrow(/LOG_ANCHOR/)
+    expect(ledger.sent).toHaveLength(4)
+  })
+  it('proves the contract would allow unpause, rolls back dirty, and requires cleanup and reconciliation', async () => {
+    await activate()
+    ledger.setRole('attester', author)
+    changeSequence('admin')
+    await send('rollback-code')
+    moveAnchors()
+    start()
+    const opened = open(common())
+    const { STEP } = await import('./upgrade-v2/steps')
+    const { build } = await import('./upgrade-v2/run')
+    const planned = STEP['resume-rollback'].plan({
+      ...opened,
+      tokensAtUpgrade: 1,
+    })
+    const simulated = await build(
+      opened,
+      planned,
+      { address: e.admin, sequence: BigInt(e.startSequences.admin) },
+      true
+    )
+    expect(simulated.tx.source).toBe(e.admin)
+    expect((await report(common())).blockers).toContainEqual(
+      expect.stringContaining('unexpected attester')
+    )
+    await expect(dry('resume-rollback')).rejects.toEqual(fail('STATE_DIFFERS'))
+    expect(ledger.sent).toHaveLength(4)
+    ledger.entries.delete(roleKeys.member(NFT, 'attester'))
+    ledger.entries.delete(roleKeys.has(NFT, author, 'attester'))
+    ledger.set(roleKeys.count(NFT, 'attester'), args.u32(0), 100_000)
+    changeSequence('admin')
+    await expect(dry('resume-rollback')).rejects.toEqual(fail('UNKNOWN_SEND'))
+    moveAnchors()
+    start()
+    expect((await send('resume-rollback')).status).toBe('sent')
+  })
+  it('cannot restore a changed set or charge a fee beyond its field or reserve', async () => {
+    const key = roleKeys.count(NFT, 'pauser')
+    ledger.setRemaining(key, 5)
+    await expect(dry('restore-roles')).rejects.toEqual(fail('RESTORE'))
+    ledger.setRemaining(key, -1)
+    ledger.footprint = (found) => ({
+      ...found,
+      readWrite: found.readWrite.slice(1),
+    })
+    await expect(dry('restore-roles')).rejects.toEqual(fail('RESTORE'))
+    ledger.footprint = (found) => found
+    ledger.surcharge = 4_294_967_295
+    await expect(dry('restore-roles')).rejects.toEqual(fail('CEILING'))
+    ledger.surcharge = 0
+    e.fees.back = '9999999'
+    await expect(dry('restore-roles')).rejects.toEqual(fail('CEILING'))
+    expect(ledger.sent).toHaveLength(0)
+  })
+  it('refuses a missing or archived target and a short prior code before restoring', async () => {
+    ledger.setRemaining(codeKey(e.oldWasmSha256), 518399)
+    await expect(dry('restore-roles')).rejects.toEqual(fail('CODE_SHORT'))
+    ledger.setRemaining(codeKey(e.oldWasmSha256), 518400)
+    ledger.setRemaining(codeKey(e.newWasmSha256), -1)
+    await expect(dry('restore-roles')).rejects.toEqual(fail('CODE_MISSING'))
+    ledger.entries.delete(codeKey(e.newWasmSha256))
+    await expect(dry('restore-roles')).rejects.toEqual(fail('CODE_MISSING'))
+  })
+  it('rejects signature-time pauser movement and lost worker quiet without a send', async () => {
+    await activate()
+    let signing = false
+    await expect(
+      send('resume', {
+        quiet: () => quietAt(ledger.now, { openEnvelopes: signing ? 1 : 0 }),
+        signers: async () => ({
+          address: e.admin,
+          sign: async (hash) => {
+            signing = true
+            return KEYS.admin.sign(hash)
+          },
+        }),
+      })
+    ).rejects.toEqual(fail('QUIET'))
+    await expect(
+      send('resume', {
+        signers: async () => ({
+          address: e.admin,
+          sign: async (hash) => {
+            changeSequence('pauser')
+            return KEYS.admin.sign(hash)
+          },
+        }),
+      })
+    ).rejects.toEqual(fail('UNKNOWN_SEND'))
+    expect(ledger.sent).toHaveLength(3)
+  })
+  it('prevents the legacy signer path on the installed address', async () => {
+    await expect(
+      runStep({
+        ...common(),
+        step: 'upload',
+        expect: { ...EXPECT, network: 'LOCAL', nftContractId: INSTALLED_NFT },
+        submit: true,
+      })
+    ).rejects.toEqual(fail('BAD_FILE'))
+    expect(ledger.sent).toHaveLength(0)
   })
 })
