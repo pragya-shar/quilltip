@@ -341,13 +341,15 @@ export const FAILED_COPY_BY_FLOW = {
   },
 } as const satisfies Partial<Record<PaymentFlow, CopyBlock>>
 
-/** Tab tip results that read differently for the reader and the writer. */
+/** Tab tip results that read differently for the reader and the writer.
+ * Neither knows whether part of the tip was paid, so the reader's words
+ * claim no refund and no charge: the tab's own balance is the source. */
 export const TAB_TIP_RESULT = {
   unpaid: {
     reader: {
       title: 'Not paid',
       detail:
-        'This tip was not settled before its quick-tip key ran out, so it was not paid. The amount is back in your tab balance.',
+        'This tip was not settled before its quick-tip key ran out, so it was not paid. Your tab shows its current balance.',
     },
     writer: {
       title: 'Not paid',
@@ -358,7 +360,7 @@ export const TAB_TIP_RESULT = {
     reader: {
       title: 'Not settled',
       detail:
-        'Quilltip could not settle this tip, so it was not paid and your tab was not charged for it. We are checking it.',
+        'Quilltip could not settle this tip, so it was not paid. Your tab shows its current balance. We are checking it.',
     },
     writer: {
       title: 'Not settled',

@@ -92,9 +92,17 @@ describe('every status the backend writes has a label (#547)', () => {
       /not settled yet\. Settles on Stellar testnet, usually within a minute\./
     )
     expect(receiptStatusNote({ status: 'SHORTFALL' })).toMatch(/next top-up/)
-    expect(receiptStatusNote({ status: 'UNPAID', direction: 'sent' })).toMatch(
-      /back in your tab balance/
+    // No paid part is known here, so no refund or no-charge claim.
+    expect(receiptStatusNote({ status: 'UNPAID', direction: 'sent' })).toBe(
+      'This tip was not settled before its quick-tip key ran out, so it was not paid. Your tab shows its current balance.'
     )
+    expect(receiptStatusNote({ status: 'REJECTED', direction: 'sent' })).toBe(
+      'Quilltip could not settle this tip, so it was not paid. Your tab shows its current balance. We are checking it.'
+    )
+    for (const status of ['UNPAID', 'REJECTED'])
+      expect(
+        receiptStatusNote({ status, direction: 'sent' }) ?? ''
+      ).not.toMatch(/back in your|not charged|refund/i)
     expect(
       receiptStatusNote({ status: 'UNPAID', direction: 'received' })
     ).toMatch(/will not be paid/)
