@@ -1,17 +1,16 @@
 import { NextResponse } from 'next/server'
 import {
-  analyticsServerKey,
+  analyticsServerConfig,
   cleanEventProperties,
   isAnalyticsEvent,
 } from '@/lib/analytics/config'
 
 // Same-origin relay to PostHog. The provider sees this server, not the
 // visitor, so no visitor IP address is shared. Disabled (204) unless both the
-// public flag and the server key are set. The upstream host and path are
-// fixed, the body is small and capped, and only known events and properties
-// are forwarded.
+// public flag and the server key are set, and fails closed (503) when the
+// region and host disagree. The upstream host is allowlisted, the body is
+// small and capped, and only known events and properties are forwarded.
 
-const DEFAULT_HOST = 'https://eu.i.posthog.com'
 const MAX_BODY = 2_048
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -71,8 +70,15 @@ function cleanPath(value: unknown): string {
 }
 
 export async function POST(request: Request) {
-  const key = analyticsServerKey()
-  if (!key) return empty(204)
+  const config = analyticsServerConfig()
+  if (config.status === 'disabled') return empty(204)
+  if (config.status === 'misconfigured') {
+    console.warn('[analytics] misconfigured relay; refusing to send', {
+      reason: config.reason,
+      region: config.region,
+    })
+    return empty(503)
+  }
   if (isCrossSite(request)) return empty(403)
 
   const text = await readLimited(request, MAX_BODY)
@@ -98,17 +104,13 @@ export async function POST(request: Request) {
     return empty(400)
   }
   const path = cleanPath(payload.path)
-  const host = (process.env.ANALYTICS_POSTHOG_HOST || DEFAULT_HOST).replace(
-    /\/$/,
-    ''
-  )
 
   try {
-    await fetch(`${host}/i/v0/e/`, {
+    const upstream = await fetch(`${config.host}/i/v0/e/`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        api_key: key,
+        api_key: config.key,
         event: payload.event,
         distinct_id: payload.distinctId,
         properties: {
@@ -122,8 +124,18 @@ export async function POST(request: Request) {
       }),
       signal: AbortSignal.timeout(3_000),
     })
+    if (!upstream.ok) {
+      console.warn('[analytics] upstream rejected event', {
+        status: upstream.status,
+        region: config.region,
+      })
+      return empty(502)
+    }
   } catch {
-    // Dropped events are acceptable; never surface provider errors.
+    console.warn('[analytics] upstream request failed', {
+      region: config.region,
+    })
+    return empty(502)
   }
   return empty(204)
 }
