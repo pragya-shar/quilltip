@@ -2547,13 +2547,20 @@ describe('15. the gift’s own answers reach the hold', () => {
       await closeUnpaidPair(ctx, pair._id, Date.now())
     })
     const reader = asReader(t, n)
+    const closed = { status: 'failed', failure: 'TAB_NOT_ACCEPTED' }
     expect(
       await reader.query(api.firstTips.state, { requestId: row.requestId })
-    ).toMatchObject({ status: 'failed' })
+    ).toMatchObject(closed)
+    expect(
+      await t.query(internal.firstTips.holdOf, {
+        userId: row.userId,
+        requestId: row.requestId,
+      })
+    ).toMatchObject(closed)
     expect(
       await reader.mutation(api.firstTips.release, { holdId: h.holdId })
-    ).toEqual({ status: 'failed' })
-    expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'failed' })
+    ).toEqual(closed)
+    expect(await acceptOne(t, h.holdId)).toMatchObject(closed)
     expect(await receipts(t)).toHaveLength(1)
   })
 

@@ -616,7 +616,9 @@ function tokenReader(token: string): string | null {
 async function readHold(
   requestId: string,
   user: string
-): Promise<{ lifeMs: unknown } | 'accepted' | 'failed' | 'stale' | undefined> {
+): Promise<
+  { lifeMs: unknown } | 'accepted' | 'failed' | 'closed' | 'stale' | undefined
+> {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL
   const token = sessionToken()
   if (!url || !token || tokenReader(token) !== user) return undefined
@@ -630,6 +632,7 @@ async function readHold(
     })) as {
       holdId?: unknown
       status?: unknown
+      failure?: unknown
       lifeMs?: unknown
       expiredMs?: unknown
     } | null
@@ -639,21 +642,23 @@ async function readHold(
     if (found.status === 'accepted') return 'accepted'
     // Only a confirmed failure can be too old to announce. Allow another
     // hold's lifetime after expiry for a reader returning to the page.
-    if (found.status === 'failed')
-      return typeof found.expiredMs === 'number' &&
+    if (found.status === 'failed') {
+      if (
+        typeof found.expiredMs === 'number' &&
         found.expiredMs > HELD_LIFE_LIMIT_MS
-        ? 'stale'
-        : 'failed'
+      )
+        return 'stale'
+      return found.failure === 'TAB_NOT_ACCEPTED' ? 'closed' : 'failed'
+    }
     if (found.status !== 'unsigned' || typeof found.holdId !== 'string')
       return undefined
     const after = (await call('mutation', api.firstTips.release, {
       holdId: found.holdId,
-    })) as { status?: unknown } | null
-    return after?.status === 'accepted'
-      ? 'accepted'
-      : after?.status === 'failed'
-        ? 'failed'
-        : undefined
+    })) as { status?: unknown; failure?: unknown } | null
+    if (after?.status === 'accepted') return 'accepted'
+    if (after?.status === 'failed')
+      return after.failure === 'TAB_NOT_ACCEPTED' ? 'closed' : 'failed'
+    return undefined
   } catch {
     return undefined
   }
@@ -665,6 +670,7 @@ async function readHold(
  * - held: "Your first tip is still on its way.", with no press on its bar
  *   (the bar shows the tip as sending), read again until it ends;
  * - accepted: it was sent, and the page says so;
+ * - closed: the accepted tip did not complete, with no claim about charges;
  * - failed: "not sent", unless it expired long before this load;
  * - no answer: the bar says it is checking, with no press, until the
  *   server answers or the hold's life has passed on this page's count;
@@ -718,9 +724,13 @@ async function restoreHeld(
   for (;;) {
     const answer = await readHold(held.requestId, user)
     if (!stillOurs()) return stop()
-    if (answer === 'accepted') {
+    if (answer === 'accepted' || answer === 'closed') {
       set(IDLE)
       endGiftWait()
+      if (answer === 'closed') {
+        showToast({ title: 'Your first tip did not complete.', tone: 'info' })
+        return
+      }
       const about = started.about
       showToast({
         title: about

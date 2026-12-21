@@ -2454,14 +2454,20 @@ export const grantFirst = action({
       })
       if (held) {
         if (held.status === 'unsigned') return granted
-        if (held.status === 'failed') return { ...granted, hold: 'failed' }
-        const answer = await acceptHold(ctx, { holdId: held.holdId }).catch(
-          (): AcceptAnswer => ({ status: 'waiting', why: 'error' })
+        const answer: AcceptAnswer =
+          held.status === 'failed'
+            ? { status: 'failed', failure: held.failure ?? 'HOLD_FAILED' }
+            : await acceptHold(ctx, { holdId: held.holdId }).catch(
+                (): AcceptAnswer => ({ status: 'waiting', why: 'error' })
+              )
+        // Follow the original receipt through firstTips.state. A receipt
+        // that closed after acceptance cannot promise a reader no charge.
+        if (
+          answer.status === 'none' ||
+          (answer.status === 'failed' && answer.failure === 'TAB_NOT_ACCEPTED')
         )
-        return {
-          ...granted,
-          hold: answer.status === 'none' ? 'waiting' : answer.status,
-        }
+          return { ...granted, hold: 'waiting' }
+        return { ...granted, hold: answer.status }
       }
       if (!granted.ready || granted.keyId === null) return granted
       try {

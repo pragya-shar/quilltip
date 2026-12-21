@@ -541,11 +541,12 @@ export const sign = mutation({
  * Lets go of the caller's hold that is not accepted yet: the page could not
  * sign it, or ends its press unsent. The hold fails (`HOLD_RELEASED`) and is
  * never accepted. Answers the row's status after that: `accepted` when
- * Quilltip accepted it first.
+ * Quilltip accepted it first. A closed receipt must not be reported
+ * as a hold that was never accepted.
  */
 export const release = mutation({
   args: { holdId: v.id('firstTipHolds') },
-  handler: async (ctx, args): Promise<{ status: HoldRow['status'] }> => {
+  handler: async (ctx, args): Promise<HoldResult> => {
     const userId = await requireUserId(ctx)
     const row = await ctx.db.get(args.holdId)
     if (!row || row.userId !== userId) {
@@ -555,9 +556,19 @@ export const release = mutation({
       await failRow(ctx, row, 'HOLD_RELEASED', Date.now())
       return { status: 'failed' }
     }
-    return { status: await resolvedHold(ctx, row) }
+    return holdResult(row, await resolvedHold(ctx, row))
   },
 })
+
+type HoldResult = { status: HoldRow['status']; failure?: string }
+
+/** A terminal receipt can include a partial payment. Keep that history
+ * distinct from a hold that failed before the writer could be credited. */
+function holdResult(row: HoldRow, status: HoldRow['status']): HoldResult {
+  return row.status === 'accepted' && status === 'failed'
+    ? { status, failure: 'TAB_NOT_ACCEPTED' }
+    : { status }
+}
 
 async function resolvedHold(ctx: QueryCtx, row: HoldRow) {
   if (row.status !== 'accepted') return row.status
@@ -619,7 +630,10 @@ export const state = query({
       holdId: row._id,
       status,
       ready: status === 'held' && (await giftFor(ctx, row)) !== null,
-      failure: status === 'failed' ? (row.failure ?? 'HOLD_FAILED') : null,
+      failure:
+        status === 'failed'
+          ? (holdResult(row, status).failure ?? row.failure ?? 'HOLD_FAILED')
+          : null,
       ...timing,
     }
   },
@@ -738,7 +752,8 @@ async function acceptRow(
   if (row.status === 'accepted') {
     const status = await holdReceiptState(ctx, row)
     if (!status) return { status: 'waiting', why: 'error' }
-    if (status === 'failed') return { status: 'failed', failure: 'HOLD_FAILED' }
+    if (status === 'failed')
+      return { status: 'failed', failure: 'TAB_NOT_ACCEPTED' }
     // The same submit again: `submitTabTip` answers the same acceptance.
     const accepted = await submitTabTip(ctx, {
       userId: row.userId,
@@ -870,10 +885,7 @@ export const holdOf = internalQuery({
   handler: async (
     ctx,
     args
-  ): Promise<{
-    holdId: Id<'firstTipHolds'>
-    status: HoldRow['status']
-  } | null> => {
+  ): Promise<({ holdId: Id<'firstTipHolds'> } & HoldResult) | null> => {
     const row = await ctx.db
       .query('firstTipHolds')
       .withIndex('by_request', (q) => q.eq('requestId', args.requestId))
@@ -881,7 +893,7 @@ export const holdOf = internalQuery({
     if (!row || row.userId !== args.userId) return null
     const status =
       row.status === 'accepted' ? await holdReceiptState(ctx, row) : row.status
-    return status ? { holdId: row._id, status } : null
+    return status ? { holdId: row._id, ...holdResult(row, status) } : null
   },
 })
 

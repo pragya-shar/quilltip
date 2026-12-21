@@ -676,6 +676,29 @@ describe(
       })
     })
 
+    it.each(['state', 'release'] as const)(
+      'a closed receipt at %s never promises no charge on reload',
+      async (method) => {
+        await pressedAndHeld()
+        const closed = { status: 'failed', failure: 'TAB_NOT_ACCEPTED' }
+        const calls = server({
+          'firstTips:state': [
+            method === 'state' ? closed : { holdId: 'h1', status: 'unsigned' },
+          ],
+          'firstTips:release': [closed],
+        })
+        const r = await reloaded()
+        expect(r.said).toEqual(['idle'])
+        expect(r.toasts()).toEqual(['Your first tip did not complete.'])
+        expect(record()).toBeNull()
+        expect(calls).toEqual(
+          method === 'state'
+            ? ['firstTips:state']
+            : ['firstTips:state', 'firstTips:release']
+        )
+      }
+    )
+
     it('accepted before the reload: sent at once, nothing else said', async () => {
       await pressedAndHeld()
       server({ 'firstTips:state': [{ holdId: 'h1', status: 'accepted' }] })
