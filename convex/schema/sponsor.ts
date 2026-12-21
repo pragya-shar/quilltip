@@ -14,6 +14,9 @@ export const sponsorTables = {
     fundingIntentId: v.optional(v.string()),
     fundingOpen: v.optional(v.boolean()),
     fundingNextCheckAt: v.optional(v.number()),
+    // Unsigned requests expire. A dispatched envelope keeps its place
+    // until its own fee check ends, even after the deposit is credited.
+    fundingCommitUntil: v.optional(v.number()),
     funding: v.optional(
       v.object({
         previousId: v.union(v.string(), v.null()),
@@ -36,11 +39,27 @@ export const sponsorTables = {
         releasedAt: v.optional(v.number()),
         sponsorSource: v.string(),
         sponsorLedger: v.optional(v.number()),
+        // The envelope outcome can remain unknown after the fee review
+        // ends. Keep its maximum against the original day in that case.
+        feeState: v.optional(
+          v.union(
+            v.literal('open'),
+            v.literal('paid'),
+            v.literal('absent'),
+            v.literal('unprovable')
+          )
+        ),
         uncertain: v.optional(v.boolean()),
         conflict: v.optional(v.boolean()),
         balanceAfter: v.optional(v.string()),
         execution: v.optional(
-          v.object({ txHash: v.string(), ledger: v.number() })
+          v.object({
+            txHash: v.string(),
+            ledger: v.number(),
+            authorization: v.optional(
+              v.union(v.literal('reviewed'), v.literal('different-nonce'))
+            ),
+          })
         ),
         receipt: v.optional(
           v.object({
@@ -139,11 +158,20 @@ export const sponsorTables = {
   })
     .index('by_request', ['requestId'])
     .index('by_owner_funding_intent', ['userId', 'fundingIntentId'])
-    .index('by_reader_funding_open', ['reader', 'fundingOpen'])
+    .index('by_reader_funding_open', [
+      'reader',
+      'fundingOpen',
+      'userId',
+      'funding.parentId',
+      'funding.network',
+      'funding.chainEpoch',
+      'funding.tabContractId',
+      'funding.tokenContractId',
+    ])
     .index('by_reader_funding_amount', ['reader', 'fundingOpen', 'amount'])
-    .index('by_funding_due', ['fundingOpen', 'fundingNextCheckAt'])
+    .index('by_funding_due', ['fundingNextCheckAt'])
     .index('by_funding_tx', ['txHash'])
-    .index('by_funding_day', ['fundingOpen', 'status', 'day'])
+    .index('by_funding_commit', ['fundingCommitUntil'])
     .index('by_user_created', ['userId', 'createdAt'])
     .index('by_day_status', ['day', 'status'])
     .index('by_status_updated', ['status', 'updatedAt'])
