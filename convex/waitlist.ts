@@ -6,7 +6,8 @@ import {
   type MutationCtx,
 } from './_generated/server'
 import type { Id } from './_generated/dataModel'
-import { normalizeEmail } from './lib/email'
+import { internal } from './_generated/api'
+import { emailKey, signUpAddress, normalizeEmail } from './lib/email'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 
 // Spam protection without third-party scripts:
@@ -175,3 +176,57 @@ export async function markWaitlistJoined(
     userId,
   })
 }
+
+// No user lookup or automatic email. The operator confirms ownership,
+// independence and study consent separately before scheduling a session.
+const SIGNUP_LIFETIME = 90 * 24 * 60 * 60 * 1000
+export const volunteer = mutation({
+  args: {
+    email: v.string(),
+    role: v.union(v.literal('reader'), v.literal('writer')),
+    device: v.union(v.literal('iphone'), v.literal('android')),
+    consent: v.literal('pilot-contact-v1'),
+    website: v.string(),
+  },
+  returns: v.object({ ok: v.literal(true) }),
+  handler: async (ctx, args) => {
+    const email = signUpAddress(args.email)
+    if (!email) throw new ConvexError('Enter a valid email address.')
+    if (args.website.trim()) return { ok: true as const }
+    const limit = await consumeFixedWindow(ctx, 'pilot:volunteer', 15, 60_000)
+    if (!limit.ok) throw new ConvexError('Please try again in a minute.')
+    const key = emailKey(email)
+    const existing = await ctx.db
+      .query('pilotVolunteers')
+      .withIndex('by_email_key', (q) => q.eq('emailKey', key))
+      .unique()
+    if (!existing) {
+      const consentAt = Date.now()
+      const id = await ctx.db.insert('pilotVolunteers', {
+        email,
+        emailKey: key,
+        role: args.role,
+        device: args.device,
+        consent: args.consent,
+        consentAt,
+      })
+      // Pass only the row ID so a withdrawal can remove the contact details
+      // immediately and a later signup has an independent lifetime.
+      await ctx.scheduler.runAt(
+        consentAt + SIGNUP_LIFETIME,
+        internal.waitlist.expireVolunteer,
+        { id }
+      )
+    }
+    return { ok: true as const }
+  },
+})
+
+export const expireVolunteer = internalMutation({
+  args: { id: v.id('pilotVolunteers') },
+  returns: v.null(),
+  handler: async (ctx, { id }) => {
+    if (await ctx.db.get(id)) await ctx.db.delete(id)
+    return null
+  },
+})

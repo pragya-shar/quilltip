@@ -1,3 +1,5 @@
+import { ConvexProvider, type ConvexReactClient } from 'convex/react'
+import { getFunctionName, type FunctionReference } from 'convex/server'
 import { AppShell } from '../../../shell/AppShell'
 import { SheetHost } from '../../../shell/SheetHost'
 import { ToastRegion } from '../../../system/components/ToastRegion'
@@ -6,9 +8,32 @@ import ContactPage from '../../../app/(app)/(public)/contact/page'
 import PrivacyPage from '../../../app/(app)/(public)/privacy/page'
 import TermsPage from '../../../app/(app)/(public)/terms/page'
 
+// Exercise the real form with no live contacts or backend writes.
+const client = {
+  async mutation(
+    ref: FunctionReference<'mutation'>,
+    args: Record<string, unknown>
+  ) {
+    if (
+      getFunctionName(ref) !== 'waitlist:volunteer' ||
+      args.consent !== 'pilot-contact-v1' ||
+      args.website !== '' ||
+      args.role !== 'reader' ||
+      args.device !== 'iphone' ||
+      args.email !== 'pilot@example.test'
+    )
+      throw new Error('Fixture refused this signup')
+    return { ok: true }
+  },
+} as unknown as ConvexReactClient
+
 const PAGES: Record<string, () => React.ReactNode> = {
   '/support': () => <SupportPage />,
-  '/contact': () => <ContactPage />,
+  '/contact': () => (
+    <ConvexProvider client={client}>
+      <ContactPage />
+    </ConvexProvider>
+  ),
   '/privacy': () => <PrivacyPage />,
   '/terms': () => <TermsPage />,
 }

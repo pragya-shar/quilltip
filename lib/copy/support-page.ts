@@ -70,5 +70,6 @@ export const supportSections: InfoSection[] = [
 export const supportResourceLinks = [
   { label: 'Wallet setup and practice', href: '/wallet/practice#wallet-help' },
   { label: 'GitHub Issues', href: SUPPORT_GITHUB_URL },
+  { label: 'Volunteer to read or write', href: '/contact#volunteer' },
   { label: 'Contact', href: '/contact' },
 ]

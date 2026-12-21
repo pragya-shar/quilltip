@@ -1,0 +1,36 @@
+@layer surfaces {
+  .qt-volunteer {
+    display: grid;
+    gap: var(--qt-space-4);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+  }
+  .qt-volunteer fieldset {
+    min-inline-size: 0;
+    border: none;
+    padding: 0;
+    margin: 0;
+  }
+  .qt-volunteer legend {
+    padding: 0;
+    font-weight: 600;
+  }
+  .qt-volunteer label:not(.qt-field__label) {
+    display: inline-flex;
+    min-height: var(--qt-hit);
+    align-items: center;
+    gap: var(--qt-space-2);
+    cursor: pointer;
+    margin-inline-end: var(--qt-space-4);
+  }
+  .qt-volunteer input:is([type='radio'], [type='checkbox']) {
+    flex: none;
+    width: 1.2em;
+    height: 1.2em;
+    accent-color: var(--qt-ink);
+  }
+  .qt-volunteer button {
+    justify-self: start;
+  }
+}
