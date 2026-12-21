@@ -4716,14 +4716,12 @@ test.describe('the earnings wallet', () => {
     const confirm = sheet.getByRole('button', { name: 'Confirm wallet' })
     await expect(confirm).toBeVisible()
     await page.waitForTimeout(450)
-    if (hasTouch()) {
-      // Two taps at one place: the second lands on whatever is there then.
-      const at = (await confirm.boundingBox())!
-      const x = at.x + at.width / 2
-      const y = at.y + at.height / 2
-      await page.touchscreen.tap(x, y)
-      await page.touchscreen.tap(x, y)
-    } else await confirm.dblclick()
+    // Two presses in one task, before React can re-render the busy state:
+    // only the flow's own guard stops the second from signing again.
+    await confirm.evaluate((button: HTMLElement) => {
+      button.click()
+      button.click()
+    })
     await expect(
       sheet.locator('.qt-add__content').getByRole('status')
     ).toContainText('Your earnings now go to GABC…WXYZ on Stellar testnet.')
@@ -4756,7 +4754,7 @@ test.describe('the earnings wallet', () => {
       '/support'
     )
     await expect(sheet).toContainText(
-      'Earnings already held for GABC…WXYZ stay held for it. They are safe.'
+      'Earnings already held for GABC…WXYZ, and tips on their way to it, stay held for it. They are safe.'
     )
     // The account has one wallet: its balance stays with the old one.
     await expect(sheet).toContainText(
@@ -4878,22 +4876,46 @@ test.describe('the earnings wallet', () => {
       await expect(withdrawButton(page)).toHaveCount(0)
     })
 
-    test('some articles pay this wallet too: the line stays, and so does the withdrawal', async ({
+    const sharedLine = `Part of what arrived is held for ${OLD}, a wallet you used before: tips on articles still set up for it, and any balance you added from it. Withdraw takes only what your wallet now can collect, and shows that amount before you sign. Change your wallet back to ${OLD} to withdraw the rest or to resume those articles.`
+
+    test('some articles pay this wallet too: the figure counts both wallets, and the withdrawal says it takes only this wallet’s part', async ({
       page,
     }) => {
       await page.goto(`${WRITER}&earlier=mixed`)
-      await expect(earlierLine(page)).toContainText(OLD)
+      await expect(earlierLine(page)).toHaveText(sharedLine)
+      await expect(
+        earnings(page).getByText('Arrived, all your wallets', { exact: true })
+      ).toBeVisible()
+      await expect(earnings(page)).not.toContainText(
+        'Withdraw what has arrived'
+      )
+      await expect(
+        earnings(page).getByText(
+          'Your wallet pays a small Stellar testnet network fee to withdraw.',
+          { exact: true }
+        )
+      ).toBeVisible()
       await expect(withdrawButton(page)).toBeVisible()
     })
 
-    test('with more articles than were read, no address is claimed and the withdrawal stays', async ({
+    test('with more articles than were checked and none of those on an earlier wallet, it says not all were checked and names none', async ({
       page,
     }) => {
       await page.goto(`${WRITER}&earlier=partial`)
       await expect(earlierLine(page)).toHaveText(
-        'Some of your articles may be set up for a wallet you used before. Their tips stay held for that wallet.'
+        'Pocket did not check all of your articles for a wallet you used before. If one is still set up for an earlier wallet, its tips stay held for that wallet. Withdraw takes only what your wallet now can collect, and shows that amount before you sign.'
       )
-      await expect(earlierLine(page)).not.toContainText('…')
+      await expect(
+        earnings(page).getByText('Arrived', { exact: true })
+      ).toBeVisible()
+      await expect(withdrawButton(page)).toBeVisible()
+    })
+
+    test('with more articles than were read and one on an earlier wallet, it is named and the withdrawal says it takes only this wallet’s part', async ({
+      page,
+    }) => {
+      await page.goto(`${WRITER}&earlier=partial-old`)
+      await expect(earlierLine(page)).toHaveText(sharedLine)
       await expect(withdrawButton(page)).toBeVisible()
     })
 

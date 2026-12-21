@@ -91,7 +91,7 @@ const NAMES = ['xlm', 'usdc'] as const
 async function world(names: readonly Name[] = NAMES) {
   if (names.length === 1) vi.stubEnv('BALANCE_CONTRACTS', '')
   const t = convexTest(schema, modules)
-  const s = await seed(t, { open: false })
+  const s = await seed(t, { open: false, requests: true })
   let ledger = LEDGER + 1
 
   const feed = (name: Name, ...events: RawRpcEvent[]) =>

@@ -87,7 +87,7 @@ export const WALLET_WORDS = {
   changeEffects: (address: string, balance = false) => [
     'Articles you turn tips on for from now pay the wallet you confirm.',
     `Articles that already take tips for ${shortAddress(address)} pause. Each one moves to your new wallet from its tips step, which ${shortAddress(address)} confirms first. Or confirm ${shortAddress(address)} again here.`,
-    `Earnings already held for ${shortAddress(address)} stay held for it. They are safe.`,
+    `Earnings already held for ${shortAddress(address)}, and tips on their way to it, stay held for it. They are safe.`,
     ...(balance
       ? [
           `Your balance stays with ${shortAddress(address)}, and shows none until you confirm ${shortAddress(address)} again.`,

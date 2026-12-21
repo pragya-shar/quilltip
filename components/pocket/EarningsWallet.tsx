@@ -8,7 +8,7 @@ import {
   earningsWalletAction,
   earningsWalletState,
 } from '@/lib/pocket/earningsWallet'
-import { WALLET_SHEET } from './sheetIds'
+import { WALLET_SHEET } from './walletSheet'
 
 /**
  * Where a writer's earnings go, under "Your earnings": the confirmed

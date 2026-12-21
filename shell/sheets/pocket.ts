@@ -30,12 +30,6 @@ export const sheets: SheetDeclarations = {
     title: 'Withdraw your balance',
     load: () => import('@/components/pocket/sheets/BalanceWithdraw'),
   },
-  // The wallet a writer's earnings go to; the write desk's tips step opens
-  // it too. A fixed title keeps every first load small.
-  'pocket-wallet': {
-    title: 'Your earnings wallet',
-    load: () => import('@/components/pocket/sheets/YourWallet'),
-  },
   'pocket-exact-amount': {
     title: 'Exact amount',
     load: () => import('@/components/pocket/sheets/ExactAmount'),

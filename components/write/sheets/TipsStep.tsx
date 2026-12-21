@@ -34,7 +34,7 @@ import {
 import { showToast } from '@/system/toast'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
-import { WALLET_SHEET } from '@/components/pocket/sheetIds'
+import { WALLET_SHEET } from '@/components/pocket/walletSheet'
 
 const ACTION_WORDS = {
   'turn-on': 'Turn on tips',

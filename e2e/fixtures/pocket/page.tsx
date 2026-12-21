@@ -63,7 +63,9 @@ import { holdReceipts } from './convex-react'
 //               or after a first answer
 //   ?earlier=   the writer's articles pay a wallet they changed from
 //               (EARLIER_WALLET): old (every article), mixed (some pay the
-//               verified wallet too), partial (not every article read)
+//               verified wallet too), partial (not every article read,
+//               none of those read on an earlier wallet), partial-old (not
+//               every article read, one of those read on EARLIER_WALLET)
 //   ?writer-converted, ?unwired  see below
 //   ?passkey    the account is a passkey account (no wallet can fund it);
 //               ?passkey=loading: the account kind has not answered yet;
@@ -265,6 +267,7 @@ const earlierWallets = {
   old: { earlier: EARLIER_WALLET, current: false, complete: true },
   mixed: { earlier: EARLIER_WALLET, current: true, complete: true },
   partial: { earlier: null, current: false, complete: false },
+  'partial-old': { earlier: EARLIER_WALLET, current: false, complete: false },
 } as const
 const earlier = params.get('earlier') as keyof typeof earlierWallets | null
 
