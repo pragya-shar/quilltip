@@ -7,6 +7,7 @@ import {
 } from './helpers/systemAudit'
 import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
 import {
+  EARNINGS_PAID_IN_XLM,
   EARNINGS_WITHDRAW_LABEL,
   EARNINGS_WITHDRAW_LEAD,
 } from '../components/pocket/copy'
@@ -286,7 +287,7 @@ const SCENARIOS: Record<string, Expect> = {
     earnings: null,
     texts: [
       'Practice money from Quilltip. On this phone, tips from it need no approval. It can only be tipped.',
-      'Adding your own money comes later.',
+      'Adding your own money comes later. Stellar testnet. No cash value.',
       /\$1\.00[\s\S]* in tips on its way to writers\. It is already taken out of what you can tip\./,
     ],
     absent: [
@@ -301,7 +302,9 @@ const SCENARIOS: Record<string, Expect> = {
   'practice-spent': {
     spend: '$0.00',
     earnings: null,
-    texts: ['Adding your own money comes later.'],
+    texts: [
+      'Adding your own money comes later. Stellar testnet. No cash value.',
+    ],
     absent: [
       /≈/,
       /Lumens/,
@@ -631,8 +634,9 @@ test.describe('every money scenario', () => {
     for (const scenario of ['ready', 'none', 'empty']) {
       await page.goto(`/pocket?scenario=${scenario}&role=reader&passkey`)
       const root = page.locator('.qt-pocket:visible')
+      // No wallet line names testnet here, so this line does.
       await expect(root, scenario).toContainText(
-        'Adding your own money comes later.'
+        'Adding your own money comes later. Stellar testnet. No cash value.'
       )
       await expect(root, scenario).not.toContainText(/wallet/i)
       await expect(
@@ -641,6 +645,48 @@ test.describe('every money scenario', () => {
       ).toHaveCount(0)
     }
   })
+
+  for (const scale of [100, 200])
+    for (const [font, wideFont] of FONTS)
+      test(`at ${scale}% text in ${font} the line under a passkey reader’s money stays whole at 320 and 375`, async ({
+        page,
+      }) => {
+        // The widths are set here: one phone project of each browser.
+        test.skip(
+          !test.info().project.name.endsWith('-390'),
+          'one project per browser'
+        )
+        await page.addInitScript((scale) => {
+          document.addEventListener('DOMContentLoaded', () => {
+            document.documentElement.style.fontSize = `${scale}%`
+          })
+        }, scale)
+        for (const scenario of [
+          'practice',
+          'practice-spent',
+          'ready&role=reader&passkey',
+        ])
+          for (const width of [320, 375]) {
+            const at = `${scenario} at ${width}`
+            await page.setViewportSize({ width, height: 844 })
+            await page.goto(`/pocket?scenario=${scenario}`)
+            if (wideFont) await setInAWideFont(page)
+            const line = page
+              .locator('.qt-pocket:visible')
+              .getByText(
+                'Adding your own money comes later. Stellar testnet. No cash value.'
+              )
+            await expect(line, at).toBeVisible()
+            await settled(page)
+            // Width alone: a font's tall line box is not a broken word.
+            expect(await brokenOrWide(line), at).toEqual([])
+            const overflow = await horizontalOverflow(page)
+            expect(
+              overflow.scrollWidth,
+              `${at}: ${overflow.offenders}`
+            ).toBeLessThanOrEqual(overflow.width)
+          }
+      })
 
   test('says how money arrives today, at any balance, and promises no practice money', async ({
     page,
@@ -1352,6 +1398,53 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     ).toBeNull()
   })
 
+  test('practice money that stays is named in the dollars the balance states, beside its XLM', async ({
+    page,
+  }) => {
+    // The page reads the balance the sheet reads (`start`): 17 XLM of the
+    // reader's own and 3 XLM of practice money. The page's button passes
+    // the dollars it states to the sheet.
+    await page.goto(`${READY}&connected&gift=3&start`)
+    const line = root(page).getByText(/Includes \$\d+\.\d\d of practice money/)
+    await expect(line).toBeVisible()
+    const stated = (await line.innerText()).match(/\$\d+\.\d\d/)![0]
+    await press(root(page).getByRole('button', { name: LABEL }))
+    await expect(sheetOf(page)).toContainText(
+      `${stated} of practice money (3 XLM) stays in your balance. It can only be tipped.`
+    )
+    // A page that states no practice money: the sheet says the XLM alone,
+    // never dollars of its own.
+    const sheet = await openSheet(page, '&connected&gift=3')
+    await expect(sheet).toContainText(
+      '3 XLM of practice money stays in your balance. It can only be tipped.'
+    )
+    await expect(sheet).not.toContainText(/\$\d+\.\d\d of practice money/)
+  })
+
+  for (const [font, wideFont] of FONTS)
+    test(`at 320 in ${font} the line for practice money that stays keeps whole words with its dollars`, async ({
+      page,
+    }) => {
+      test.skip(
+        !test.info().project.name.endsWith('-390'),
+        'one project per browser'
+      )
+      await page.setViewportSize({ width: 320, height: 844 })
+      await page.goto(`${READY}&connected&gift=3&start`)
+      if (wideFont) await setInAWideFont(page)
+      await press(root(page).getByRole('button', { name: LABEL }))
+      const sheet = sheetOf(page)
+      await expect(sheet).toContainText(
+        /\$\d+\.\d\d of practice money \(3 XLM\) stays in your balance\./
+      )
+      await settled(page)
+      expect(await brokenOrWide(sheet.locator('.qt-add'))).toEqual([])
+      const overflow = await horizontalOverflow(page)
+      expect(overflow.scrollWidth, `${overflow.offenders}`).toBeLessThanOrEqual(
+        overflow.width
+      )
+    })
+
   test('a withdrawal on its way is followed after a reload, never signed again', async ({
     page,
   }) => {
@@ -1654,7 +1747,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
   for (const [next, words, action] of [
     [
       'paused',
-      'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later. Nothing was sent.',
+      'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later. No money was sent.',
       'Try again',
     ],
     [
@@ -2092,7 +2185,7 @@ test.describe('starting the withdrawal of an open balance', () => {
   for (const [next, words] of [
     [
       'paused',
-      'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later. Nothing was sent.',
+      'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later. No money was sent.',
     ],
     [
       'poll-fail',
@@ -2179,7 +2272,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(
       sheet.locator('.qt-add__content').getByRole('alert')
     ).toHaveText(
-      'A withdrawal of your balance has already started. Your balance can be withdrawn once it unlocks. Nothing was sent.'
+      'A withdrawal of your balance has already started. Your balance can be withdrawn once it unlocks. No money was sent.'
     )
     await expect(startButton(sheet)).toHaveCount(0)
     await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(
@@ -3178,6 +3271,25 @@ test.describe('receipts and money sheets', () => {
     await stay()
   })
 
+  test('a tip kept unsent offers Send with the amount as a tip button says it', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=sending&role=reader&waiting-tip')
+    const row = page.locator('.qt-pocket:visible').locator('.qt-activity', {
+      hasText: 'Waiting for you',
+    })
+    await expect(row).toHaveCount(1)
+    await press(row.getByRole('button').first())
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText(
+      'Not sent yet. Send it now, or leave it and it is cancelled within a few minutes.'
+    )
+    // "$1", as the tip button names a dollar tip: never "$1.00" on a button.
+    await expect(
+      receipt.getByRole('button', { name: 'Send $1', exact: true })
+    ).toBeVisible()
+  })
+
   test('a passkey account: its receipt for a tip waiting for balance offers no wallet', async ({
     page,
   }) => {
@@ -3604,10 +3716,14 @@ test.describe('receipts and money sheets', () => {
     await press(page.getByRole('button', { name: 'Withdraw $0.6825' }))
     const sheet = page.getByRole('dialog', { name: 'Withdraw' })
     await expect(sheet.locator('.qt-money__digits')).toHaveText('$0.6825')
+    // Dollars, as the page states them: nothing to explain yet.
+    await expect(sheet).not.toContainText(EARNINGS_PAID_IN_XLM)
     await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
     await expect(
       sheet.getByText('Received. 1 XLM is in your wallet.', { exact: true })
     ).toBeVisible()
+    // An XLM figure where the page stated dollars: one sentence says why.
+    await expect(sheet).toContainText(EARNINGS_PAID_IN_XLM)
     await expect(sheet.getByText(/Received.*\$0.6825/)).toHaveCount(0)
   })
 
@@ -3623,11 +3739,11 @@ test.describe('receipts and money sheets', () => {
     await expect(label).toHaveCSS('overflow-wrap', 'anywhere')
     await expect(label).toHaveCSS('text-overflow', 'clip')
     await press(button)
-    await expect(
-      page
-        .getByRole('dialog', { name: 'Withdraw' })
-        .getByText(amount, { exact: true })
-    ).toBeVisible()
+    const sheet = page.getByRole('dialog', { name: 'Withdraw' })
+    await expect(sheet.getByText(amount, { exact: true })).toBeVisible()
+    // An XLM amount where "Your earnings" states dollars: the sheet says
+    // why, before the press as after it.
+    await expect(sheet).toContainText(EARNINGS_PAID_IN_XLM)
   })
 
   test('a long check keeps the same status and offers no second send', async ({
@@ -3703,6 +3819,8 @@ test.describe('receipts and money sheets', () => {
 test.describe('withdrawing earnings with the writer’s own wallet', () => {
   // The fixture's earnings, as the contract counts them, and its fee.
   const AMOUNT = '5.3601721 XLM'
+  // With the dollars "Your earnings" states for that same amount.
+  const PAID = `${AMOUNT} ($0.6825)`
   const FEE = '0.0105354 XLM'
   const NOTE_KEY = 'quilltip-earnings-claim-sent'
   type Next =
@@ -3778,6 +3896,8 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
 
   async function review(page: Page, query = '') {
     await page.goto(`/pocket?scenario=ready&role=writer${query}`)
+    const stated = digits(page.locator('.qt-pocket:visible'), 'Arrived')
+    await expect(stated).toHaveText('$0.6825')
     await press(
       earningsOf(page).getByRole('button', {
         name: EARNINGS_WITHDRAW_LABEL,
@@ -3787,8 +3907,9 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await expect(
       sheet.getByRole('button', { name: 'Withdraw', exact: true })
     ).toBeVisible()
-    // The amount as the contract counts it, before any wallet step.
-    await expect(flowOf(page).locator('dd').first()).toHaveText(AMOUNT)
+    // The amount as the contract counts it, before any wallet step, with
+    // the page's own dollars for it: one figure for one amount.
+    await expect(flowOf(page).locator('dd').first()).toHaveText(PAID)
     return sheet
   }
 
@@ -3804,6 +3925,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
   }) => {
     const sheet = await review(page)
     await expect(sheet).toContainText(EARNINGS_WITHDRAW_LEAD)
+    await expect(sheet).toContainText(EARNINGS_PAID_IN_XLM)
     await expect(sheet).toContainText('Your Quilltip earnings')
     // A word joiner holds the short address on one line.
     await expect(sheet).toContainText(/GABC…\u2060?WXYZ/)
@@ -3815,7 +3937,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     // No wallet connected yet: choose one. An installed one signs at once.
     await press(sheet.getByRole('button', { name: /Freighter/ }))
     await expect(
-      sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+      sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
     ).toBeVisible()
     await expect(sheet).toContainText(
       'It went to your wallet GABC…WXYZ on Stellar testnet.'
@@ -3954,7 +4076,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     )
     await withdraw(page)
     await expect(alertOf(page)).toHaveText(
-      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. Nothing was sent.'
+      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. No money was sent.'
     )
     expect(await log(page)).toMatchObject({ signed: 0, sent: 0 })
     await press(flowOf(page).getByRole('button', { name: 'Close' }))
@@ -3980,7 +4102,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       (window as unknown as ClaimWindow).__claim.serverOn()
     )
     await expect(alertOf(page)).toHaveText(
-      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. Nothing was sent.'
+      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. No money was sent.'
     )
     // Signed, then dropped: never sent, and nothing left to follow.
     expect(await log(page)).toMatchObject({ signed: 1, sent: 0 })
@@ -4023,7 +4145,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     const sheet = await review(page, '&claim-connected')
     await withdraw(page)
     await expect(
-      sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+      sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
     ).toBeVisible()
     await press(sheet.getByRole('button', { name: 'Done' }))
     await expect(sheet).toBeHidden()
@@ -4089,7 +4211,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await withdraw(page)
     await expect(
       sheet.getByText(
-        `Withdrawing ${AMOUNT}. Waiting for Stellar testnet to confirm.`,
+        `Withdrawing ${PAID}. Waiting for Stellar testnet to confirm.`,
         { exact: false }
       )
     ).toBeVisible()
@@ -4133,6 +4255,8 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await page.evaluate(() =>
       (window as unknown as ClaimWindow).__claim.release()
     )
+    // The reopened sheet did not show the review, and the earnings read
+    // back as paid: the XLM alone, never dollars it cannot tie to it.
     await expect(
       sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
     ).toBeVisible()
@@ -4151,7 +4275,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await expect(message).not.toHaveAttribute('tabindex')
     await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
     await expect(
-      sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+      sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
     ).toBeVisible()
     // The done step's message is read once: it holds the focus, and is
     // focusable for as long as it does.
@@ -4176,7 +4300,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
         button.click()
       })
     await expect(
-      sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+      sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
     ).toBeVisible()
     expect(await log(page)).toMatchObject({ signed: 1, sent: 1 })
   })
@@ -4208,7 +4332,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await freighter.focus()
     await page.keyboard.press('Enter')
     await expect(
-      sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+      sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
     ).toBeVisible()
     await expect(said(page)).toHaveCount(1)
     expect(
@@ -4265,7 +4389,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
               await go.scrollIntoViewIfNeeded()
               await press(go)
               await expect(
-                sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+                sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
               ).toBeVisible()
               await sheet
                 .getByRole('button', { name: 'Done' })
@@ -5373,7 +5497,7 @@ test.describe('the earnings wallet', () => {
       'Your earnings go to GABC…WXYZ. You can confirm another Stellar testnet wallet instead.'
     )
     await expect(sheet).toContainText(
-      'Articles that already take tips for GABC…WXYZ pause. Only GABC…WXYZ can resume them: confirm it again here.'
+      'Articles that already take tips for GABC…WXYZ pause. Each one moves to your new wallet from its tips step, which GABC…WXYZ confirms first. Or confirm GABC…WXYZ again here.'
     )
     // Said before any wallet is asked, for a writer who lost that wallet.
     await expect(sheet).toContainText(
@@ -5404,7 +5528,7 @@ test.describe('the earnings wallet', () => {
       sheet.locator('.qt-add__content').getByRole('status')
     ).toContainText('Your earnings now go to GDEF…STUV on Stellar testnet.')
     await expect(sheet).toContainText(
-      'Articles you turn tips on for from now pay this wallet. Articles set up for GABC…WXYZ stay paused until you confirm GABC…WXYZ again.'
+      'Articles you turn tips on for from now pay this wallet. Articles set up for GABC…WXYZ stay paused until you move each one from its tips step, or confirm GABC…WXYZ again.'
     )
     expect((await log(page)).signed).toEqual(['link'])
   })
@@ -5501,7 +5625,7 @@ test.describe('the earnings wallet', () => {
     }) => {
       await page.goto(`${WRITER}&earlier=old`)
       await expect(earlierLine(page)).toHaveText(
-        `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${OLD} to withdraw them, and to resume tips on the ones you still publish.`
+        `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${OLD} to withdraw them. To resume tips on an article you still publish, move it to your current wallet from its tips step, or change your wallet back to ${OLD}.`
       )
       await expect(withdrawButton(page)).toHaveCount(0)
     })
@@ -5509,7 +5633,7 @@ test.describe('the earnings wallet', () => {
     const takes =
       'Withdraw takes only what your wallet now can collect, and shows that amount before you sign.'
     const sharedWords = (withdraw: boolean) =>
-      `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet.${withdraw ? ` ${takes}` : ''} Change your wallet back to ${OLD} to withdraw those tips, and to resume tips on the ones you still publish.`
+      `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet.${withdraw ? ` ${takes}` : ''} Change your wallet back to ${OLD} to withdraw those tips. To resume tips on an article you still publish, move it to your current wallet from its tips step, or change your wallet back to ${OLD}.`
     const sharedLine = sharedWords(true)
 
     test('some articles pay this wallet too: the figure counts both wallets, and the withdrawal says it takes only this wallet’s part', async ({

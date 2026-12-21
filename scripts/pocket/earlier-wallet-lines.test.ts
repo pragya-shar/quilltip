@@ -62,11 +62,11 @@ function lines(
   }
 }
 
-const held = `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${old} to withdraw them, and to resume tips on the ones you still publish.`
+const held = `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${old} to withdraw them. To resume tips on an article you still publish, move it to your current wallet from its tips step, or change your wallet back to ${old}.`
 const takes =
   'Withdraw takes only what your wallet now can collect, and shows that amount before you sign.'
 const shared = (withdraw: boolean) =>
-  `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet.${withdraw ? ` ${takes}` : ''} Change your wallet back to ${old} to withdraw those tips, and to resume tips on the ones you still publish.`
+  `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet.${withdraw ? ` ${takes}` : ''} Change your wallet back to ${old} to withdraw those tips. To resume tips on an article you still publish, move it to your current wallet from its tips step, or change your wallet back to ${old}.`
 const unchecked = (withdraw: boolean) =>
   `Pocket did not check all of your articles for a wallet you used before. If one is still set up for an earlier wallet, its tips stay held for that wallet.${withdraw ? ` ${takes}` : ''}`
 
@@ -85,6 +85,12 @@ describe('the earnings lines after a wallet change', () => {
           expect(all).not.toMatch(/resume those articles/)
           expect(all).not.toMatch(/resume tips on the articles/)
           if (earlierKey !== 'old') expect(all).not.toMatch(/balance you added/)
+          // A named earlier wallet comes with both ways to resume an
+          // article's tips: its tips step, or changing back.
+          if (earlierKey !== 'partial')
+            expect(all).toMatch(
+              /move it to your current wallet from its tips step, or change your wallet back to GOLD…WXYZ\./
+            )
           // What Withdraw takes is said only beside a Withdraw button.
           expect(all.includes(takes)).toBe(collect === 'collect')
           if (passkey) {

@@ -13,6 +13,10 @@ export type BalanceWithdrawProps =
   | {
       /** Its first step: start the withdrawal of an open balance. */
       start?: boolean
+      /** The dollars the balance page states for the practice money in the
+       * balance ("$1.00"), so the sheet names the same figure; the page
+       * passes it, and the sheet reads no balance of its own for it. */
+      practice?: string
       /** It opens in another sheet's place, from a press on that sheet. */
       inPlace?: boolean
     }

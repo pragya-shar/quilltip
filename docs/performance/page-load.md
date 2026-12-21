@@ -626,8 +626,11 @@ ten faces.** Screenshots at 375 and 1440 px are in the report for #405.
 ### Field data
 
 Real-visit page speed is recorded only where product analytics is enabled
-(`NEXT_PUBLIC_ANALYTICS_ENABLED=true` and `ANALYTICS_POSTHOG_KEY` set) and
-only after a visitor allows analytics; it is off locally and by default.
+(`NEXT_PUBLIC_ANALYTICS_ENABLED=true`, `ANALYTICS_POSTHOG_KEY` set, and
+`ANALYTICS_REGION` matching any configured `ANALYTICS_POSTHOG_HOST`), only on
+safe public routes (excluding private account, writing, wallet, dashboard,
+operator, reset, and share-code routes), and only after a visitor allows
+analytics; it is off locally and by default.
 After consent, `components/analytics/WebVitalsReporter.tsx` (loaded on
 demand, not in any first load) sends one `web_vital` event per measure
 through the existing same-origin relay (`/api/analytics`). Each event carries

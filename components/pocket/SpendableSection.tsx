@@ -3,6 +3,7 @@
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
+import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 import { AddIcon, ForwardIcon, PendingIcon } from '@/system/icons'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
@@ -247,7 +248,16 @@ export function SpendableSection({
             <Button
               variant="primary"
               {...warmSheet(BALANCE_WITHDRAW_SHEET)}
-              onClick={() => sheetStack.open(BALANCE_WITHDRAW_SHEET)}
+              onClick={() =>
+                sheetStack.open(
+                  BALANCE_WITHDRAW_SHEET,
+                  practiceIn
+                    ? ({
+                        practice: practiceIn.display,
+                      } satisfies BalanceWithdrawProps)
+                    : undefined
+                )
+              }
             >
               {left === 'own'
                 ? BALANCE_WITHDRAW_LABEL
@@ -269,7 +279,11 @@ export function SpendableSection({
           ) : balance.practice?.grantWaiting ? (
             <p className="qt-pocket__fine">{PRACTICE_ON_ITS_WAY}</p>
           ) : null}
-          <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
+          {/* The figure's own group says testnet: "practice money" alone
+              does not. */}
+          <p className="qt-pocket__fine">
+            {ADD_MONEY_LATER} {TESTNET_NOTE_SHORT}
+          </p>
         </div>
       ) : addMoney && way === 'add' ? (
         <Button
@@ -293,8 +307,11 @@ export function SpendableSection({
         </div>
       ) : status === 'ready' && way === 'later' && !closing ? (
         // A passkey account: no wallet line and no way to its page. Not
-        // while closing: the closing words say what it can do then.
-        <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
+        // while closing: the closing words say what it can do then. The
+        // wallet's line above names testnet; this one does too.
+        <p className="qt-pocket__fine">
+          {ADD_MONEY_LATER} {TESTNET_NOTE_SHORT}
+        </p>
       ) : null}
       {canStart && startSent ? (
         // A start this tab sent, not in the balance read yet: no second

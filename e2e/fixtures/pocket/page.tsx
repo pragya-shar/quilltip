@@ -19,6 +19,7 @@ import {
 } from '../../../lib/pocket/source'
 import { useSayThanks, useThanks } from '../../../hooks/payments/useThanks'
 import { useSupporterNumber } from '../../../hooks/payments/useSupporterNumber'
+import { money } from '../../../lib/payments/money'
 import { paymentsStore } from '../../../lib/payments/store'
 import { tipCounts } from '../../../lib/payments/tipCounts'
 import type {
@@ -100,6 +101,8 @@ import { holdReceipts } from './convex-react'
 //               without a reload
 //   ?open-start with ?open=balance-withdraw: the sheet at its first step,
 //               the start of the withdrawal
+//   ?waiting-tip  the reader's tip that is sending was kept unsent (an
+//               account switch): a $1 tip that goes only on their press
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
 // fixture's server, so they survive a reload the way the server's do.
 
@@ -155,6 +158,21 @@ if (params.has('writer'))
         ? { ...item.counterparty, name: writerName }
         : { name: 'Writer', username: null },
     })),
+  }
+// `?waiting-tip`: see above. Its receipt offers Send.
+if (params.has('waiting-tip'))
+  base.reader = {
+    ...base.reader,
+    items: base.reader.items.map((item) =>
+      item.status === 'sending'
+        ? {
+            ...item,
+            waiting: true as const,
+            requestId: item.requestId ?? 'request-waiting',
+            amount: money(100),
+          }
+        : item
+    ),
   }
 holdReceipts(
   [...base.reader.items, ...base.writer.items].map((item) => ({

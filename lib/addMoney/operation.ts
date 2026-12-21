@@ -74,14 +74,19 @@ export function readingFromSession(
  * Adding `cents`, with or without quick tips, at the reading's price. The
  * approval's cap counts from what the balance can tip with after the
  * deposit (`available`), the figure the review shows as the balance after.
+ * The deposit is sized to read back as `cents` (`depositStroops`), within
+ * `maxStroops`: the room the amounts were offered from. Null with no
+ * price, and when no such deposit exists: nothing is then prepared.
  */
 export function addOperation(
   reading: Pick<Reading, 'priceUsd' | 'available'>,
   cents: number,
-  withQuickTips: boolean
+  withQuickTips: boolean,
+  maxStroops: string | null = null
 ): Extract<Operation, { kind: 'add' }> | null {
   if (!reading.priceUsd) return null
-  const amount = depositStroops(cents, reading.priceUsd)
+  const amount = depositStroops(cents, reading.priceUsd, maxStroops)
+  if (amount === null) return null
   return {
     kind: 'add',
     amount,

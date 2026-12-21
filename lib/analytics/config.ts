@@ -2,19 +2,6 @@
 // The provider (PostHog) also needs ANALYTICS_POSTHOG_KEY on the server; see
 // docs/SETUP.md. Events go through /api/analytics on this site, so visitor IP
 // addresses never reach the provider and no third-party script is loaded.
-export const ANALYTICS_ENABLED =
-  process.env.NEXT_PUBLIC_ANALYTICS_ENABLED === 'true'
-
-/**
- * Server only: the provider key when analytics is enabled and configured,
- * otherwise null. The consent prompt, the privacy controls and the relay all
- * stay off without it.
- */
-export function analyticsServerKey(): string | null {
-  if (process.env.NEXT_PUBLIC_ANALYTICS_ENABLED !== 'true') return null
-  return process.env.ANALYTICS_POSTHOG_KEY || null
-}
-
 import {
   WEB_VITAL_BANDS,
   WEB_VITAL_DEVICES,
@@ -22,6 +9,170 @@ import {
   WEB_VITAL_RATINGS,
   WEB_VITAL_ROUTES,
 } from './webVitals'
+
+export const ANALYTICS_ENABLED =
+  process.env.NEXT_PUBLIC_ANALYTICS_ENABLED === 'true'
+
+/**
+ * Single source of truth for PostHog hosting in the EU, its allowlisted
+ * ingestion host, and the region wording used on the privacy page.
+ * Non-EU regions (including "us") are intentionally refused.
+ */
+export const ANALYTICS_REGIONS = {
+  eu: {
+    region: 'eu',
+    host: 'https://eu.i.posthog.com',
+    privacyLabel: 'the EU',
+  },
+} as const
+
+export type AnalyticsRegion = keyof typeof ANALYTICS_REGIONS
+
+export const DEFAULT_ANALYTICS_REGION: AnalyticsRegion = 'eu'
+
+export function parseAnalyticsRegion(
+  value: string | undefined
+): AnalyticsRegion | null {
+  const normalized = value?.trim().toLowerCase() ?? ''
+  if (!normalized || normalized === 'eu') return 'eu'
+  return null
+}
+
+/** Configured PostHog region (defaults to "eu"), or null when invalid. */
+export function analyticsRegion(): AnalyticsRegion | null {
+  return parseAnalyticsRegion(process.env.ANALYTICS_REGION)
+}
+
+/** Human-readable region phrase for the privacy page, from the same table. */
+export function analyticsPrivacyRegionLabel(
+  region: AnalyticsRegion | null | undefined = analyticsRegion()
+): string {
+  return ANALYTICS_REGIONS[region ?? DEFAULT_ANALYTICS_REGION].privacyLabel
+}
+
+function normalizeAllowlistedHost(raw: string): string | null {
+  try {
+    const parsed = new URL(raw)
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return null
+    }
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
+
+function normalizeLoopbackHost(raw: string): string | null {
+  try {
+    const parsed = new URL(raw)
+    if (
+      parsed.protocol !== 'http:' ||
+      (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') ||
+      !parsed.port ||
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return null
+    }
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
+
+export type AnalyticsServerConfig =
+  | { status: 'disabled' }
+  | {
+      status: 'misconfigured'
+      reason: 'invalid_region' | 'host_region_mismatch'
+      region: string
+    }
+  | {
+      status: 'ready'
+      key: string
+      region: AnalyticsRegion
+      host: string
+      isLoopback: boolean
+    }
+
+/**
+ * Server only: resolves the PostHog relay configuration and fails closed when
+ * the region is invalid or the configured host disagrees with the region.
+ * A local loopback sink (127.0.0.1 / localhost) is permitted only outside
+ * Vercel when ANALYTICS_ALLOW_LOOPBACK_HOST=true is explicitly set.
+ */
+export function analyticsServerConfig(): AnalyticsServerConfig {
+  if (process.env.NEXT_PUBLIC_ANALYTICS_ENABLED !== 'true') {
+    return { status: 'disabled' }
+  }
+  const key = process.env.ANALYTICS_POSTHOG_KEY?.trim() ?? ''
+  if (!key) return { status: 'disabled' }
+
+  const rawRegion = process.env.ANALYTICS_REGION
+  const region = parseAnalyticsRegion(rawRegion)
+  if (!region) {
+    return {
+      status: 'misconfigured',
+      reason: 'invalid_region',
+      region: 'invalid',
+    }
+  }
+
+  const expectedHost = ANALYTICS_REGIONS[region].host
+  const rawHost = process.env.ANALYTICS_POSTHOG_HOST?.trim() ?? ''
+  if (!rawHost) {
+    return {
+      status: 'ready',
+      key,
+      region,
+      host: expectedHost,
+      isLoopback: false,
+    }
+  }
+
+  const normalizedHttps = normalizeAllowlistedHost(rawHost)
+  if (normalizedHttps === expectedHost) {
+    return {
+      status: 'ready',
+      key,
+      region,
+      host: expectedHost,
+      isLoopback: false,
+    }
+  }
+
+  if (
+    !process.env.VERCEL &&
+    process.env.ANALYTICS_ALLOW_LOOPBACK_HOST === 'true'
+  ) {
+    const loopback = normalizeLoopbackHost(rawHost)
+    if (loopback) {
+      return { status: 'ready', key, region, host: loopback, isLoopback: true }
+    }
+  }
+
+  return { status: 'misconfigured', reason: 'host_region_mismatch', region }
+}
+
+/**
+ * Server only: the provider key when analytics is enabled and validly
+ * configured, otherwise null. The consent prompt, privacy controls and relay
+ * all stay off without it.
+ */
+export function analyticsServerKey(): string | null {
+  const config = analyticsServerConfig()
+  return config.status === 'ready' ? config.key : null
+}
 
 export const ANALYTICS_EVENTS = [
   '$pageview',

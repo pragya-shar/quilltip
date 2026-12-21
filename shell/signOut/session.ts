@@ -163,20 +163,16 @@ async function signOutOnce(
       }),
     ])
     clearTimeout(timer)
-    if (!answered) {
-      const erased = await eraseUnderRefreshLock(
-        storage,
-        undefined,
-        undefined,
-        startedWith
-      )
-      if (!erased) return 'unverified'
-      eraseAgainOnLeave(storage, undefined, startedWith)
-    } else {
-      // The library erased outside the refresh lock: a refresh in another
-      // tab that answers after it could write a token back.
-      await eraseUnderRefreshLock(storage, undefined, undefined, startedWith)
-    }
+    // Even a resolved SDK call erases outside the refresh lock. Verify
+    // the original session is gone before claiming either kind of success.
+    const erased = await eraseUnderRefreshLock(
+      storage,
+      undefined,
+      undefined,
+      startedWith
+    )
+    if (!erased) return 'unverified'
+    if (!answered) eraseAgainOnLeave(storage, undefined, startedWith)
     await settleSignedOut(storage, run, { unfinished })
     return answered ? 'confirmed' : 'this-device'
   } finally {

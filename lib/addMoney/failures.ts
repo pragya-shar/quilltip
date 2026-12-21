@@ -90,7 +90,7 @@ export function failureView(
       }
     case 'refused':
       return {
-        body: `${failure.message} Nothing was sent.`,
+        body: `${failure.message} No money was sent.`,
         action: failure.retry === false ? 'none' : 'try-again',
       }
     // Try again builds the request and reads the withdrawal again; the

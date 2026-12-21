@@ -46,6 +46,10 @@ export default function BalanceWithdrawSheet({
   return props?.start ? (
     <StartWithdrawalFlow {...flow} />
   ) : (
-    <BalanceWithdrawFlow {...flow} inPlace={props?.inPlace} />
+    <BalanceWithdrawFlow
+      {...flow}
+      inPlace={props?.inPlace}
+      practice={props?.practice ?? null}
+    />
   )
 }

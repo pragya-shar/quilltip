@@ -555,7 +555,11 @@ export function StartWithdrawalFlow({
                 feeCents,
                 prepared.fee.paidBy
               ),
-              spoken: feeSpoken(prepared.fee.stroops, prepared.fee.paidBy),
+              spoken: feeSpoken(
+                prepared.fee.stroops,
+                prepared.fee.paidBy,
+                feeCents
+              ),
             },
           ]}
         />
