@@ -169,7 +169,8 @@ export function guardAuthStore<
   },
   Result,
 >(
-  sdk: RegisteredMutation<'internal', Args, Result>
+  sdk: RegisteredMutation<'internal', Args, Result>,
+  prepare?: (input: Args) => { store: typeof sdk; input: Args }
 ): RegisteredMutation<'internal', Args, Result> {
   // Convex's registered-function protocol supplies these to the runtime and
   // to convex-test. Reuse them so the SDK's internal argument and return
@@ -186,7 +187,10 @@ export function guardAuthStore<
   ) {
     throw new Error('The authentication store runtime is incompatible.')
   }
-  const store = internalMutation((ctx, input: Args) => {
+  const store = internalMutation((ctx, original: Args) => {
+    const prepared = prepare?.(original)
+    const input = prepared?.input ?? original
+    const handler = ((prepared?.store ?? runtime) as typeof runtime)._handler
     const { type, provider } = input.args
     if (
       type !== 'createAccountFromCredentials' &&
@@ -194,7 +198,7 @@ export function guardAuthStore<
       type !== 'verifyCodeAndSignIn' &&
       type !== 'userOAuth'
     ) {
-      return runtime._handler(ctx, input)
+      return handler(ctx, input)
     }
     const reset =
       provider === 'resend-password-reset' &&
@@ -203,7 +207,7 @@ export function guardAuthStore<
       type === 'createAccountFromCredentials' && provider === 'password'
         ? input.args.account?.id
         : undefined
-    return runtime._handler(
+    return handler(
       { ...ctx, db: checkedWriter(ctx.db, reset, newPasswordId) },
       input
     )

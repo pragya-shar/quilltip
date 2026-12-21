@@ -132,6 +132,7 @@ import type * as lib_passkey_sessionCredential from "../lib/passkey/sessionCrede
 import type * as lib_passkey_signInChallenge from "../lib/passkey/signInChallenge.js";
 import type * as lib_passkey_webauthn from "../lib/passkey/webauthn.js";
 import type * as lib_passwordResetEmail from "../lib/passwordResetEmail.js";
+import type * as lib_passwordWork from "../lib/passwordWork.js";
 import type * as lib_practiceConfig from "../lib/practiceConfig.js";
 import type * as lib_practiceDeployWait from "../lib/practiceDeployWait.js";
 import type * as lib_practiceKeyDays from "../lib/practiceKeyDays.js";
@@ -356,6 +357,7 @@ declare const fullApi: ApiFromModules<{
   "lib/passkey/signInChallenge": typeof lib_passkey_signInChallenge;
   "lib/passkey/webauthn": typeof lib_passkey_webauthn;
   "lib/passwordResetEmail": typeof lib_passwordResetEmail;
+  "lib/passwordWork": typeof lib_passwordWork;
   "lib/practiceConfig": typeof lib_practiceConfig;
   "lib/practiceDeployWait": typeof lib_practiceDeployWait;
   "lib/practiceKeyDays": typeof lib_practiceKeyDays;
