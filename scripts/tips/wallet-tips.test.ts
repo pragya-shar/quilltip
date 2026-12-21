@@ -399,7 +399,8 @@ describe('reconciliation', () => {
       netCents: 97.5,
       feeCents: 2.5,
       state: 'on-chain',
-      txHash: HASH,
+      requestId: null,
+      txHash: null,
     })
   })
 

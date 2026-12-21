@@ -19,6 +19,7 @@ vi.mock('@/lib/seo/publicQuery', async (original) => ({
 const { proxy } = await import('../../proxy')
 
 const CONVEX_URL = 'https://example-deployment-123.convex.cloud'
+const UPLOAD_ADDRESS = 'https://example-deployment-123.convex.site/image-upload'
 
 function directives(policy: string): Map<string, string[]> {
   return new Map(
@@ -102,6 +103,22 @@ describe('content security policy on proxy responses', () => {
       "'self'",
       CONVEX_URL,
       'wss://example-deployment-123.convex.cloud',
+      UPLOAD_ADDRESS,
+      'https://horizon-testnet.stellar.org',
+      'https://soroban-testnet.stellar.org',
+      'https://friendbot.stellar.org',
+    ])
+  })
+
+  it('gives a preview the same connections, for its own backend', async () => {
+    vi.stubEnv('VERCEL_ENV', 'preview')
+    vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://preview-otter-1.convex.cloud')
+    const connectSrc = policyOf(await pageResponse('/')).get('connect-src')
+    expect(connectSrc).toEqual([
+      "'self'",
+      'https://preview-otter-1.convex.cloud',
+      'wss://preview-otter-1.convex.cloud',
+      'https://preview-otter-1.convex.site/image-upload',
       'https://horizon-testnet.stellar.org',
       'https://soroban-testnet.stellar.org',
       'https://friendbot.stellar.org',
@@ -193,9 +210,16 @@ describe('buildContentSecurityPolicy', () => {
         NEXT_PUBLIC_CONVEX_URL: 'http://127.0.0.1:3210',
       })
     )
-    expect(policy.get('connect-src')).toEqual(
-      expect.arrayContaining(['http://127.0.0.1:3210', 'ws://127.0.0.1:3210'])
-    )
+    expect(policy.get('connect-src')).toEqual([
+      "'self'",
+      'http://127.0.0.1:3210',
+      'ws://127.0.0.1:3210',
+      // A local backend serves HTTP actions on its next port.
+      'http://127.0.0.1:3211/image-upload',
+      'https://horizon-testnet.stellar.org',
+      'https://soroban-testnet.stellar.org',
+      'https://friendbot.stellar.org',
+    ])
   })
 
   it('names no mainnet Stellar endpoint by default', () => {

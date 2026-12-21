@@ -6,6 +6,8 @@ import { ReadItIcon, WriteIcon } from '@/system/icons'
 import type { DraftSummary } from './draftRow'
 import type { LatestSummary } from './latestRow'
 import type { OwnKind } from './ownRows'
+import { ThanksRow } from './ThanksRow'
+import type { ThanksSummary } from './thanksNotice'
 import { TipsRow } from './TipsRow'
 import type { TipsSummary } from './tipsNotice'
 
@@ -13,15 +15,18 @@ import type { TipsSummary } from './tipsNotice'
 export function OwnRow({
   kind,
   tips,
+  thanks,
   latest,
   draft,
 }: {
   kind: OwnKind
   tips: TipsSummary | null | undefined
+  thanks?: ThanksSummary | null
   latest: LatestSummary | null | undefined
   draft: DraftSummary | null | undefined
 }) {
   if (kind === 'tips' && tips) return <TipsRow tips={tips} />
+  if (kind === 'thanks' && thanks) return <ThanksRow thanks={thanks} />
   if (kind === 'latest' && latest) {
     const from = latest.newest ? 'Latest from' : 'More from'
     return (

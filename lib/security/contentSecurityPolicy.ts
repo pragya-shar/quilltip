@@ -11,6 +11,7 @@
  */
 
 import { imagePolicySources } from '@/lib/security/imageSources'
+import { uploadPolicySources } from '@/lib/security/uploadDestination'
 import { STELLAR_NETWORK_DEFAULTS } from '@/lib/stellar/network'
 import { WALLETCONNECT_PROJECT_ID_PATTERN } from '@/lib/stellar/v2/walletconnect-gate'
 
@@ -160,6 +161,9 @@ export function buildContentSecurityPolicy(
       unique([
         "'self'",
         ...convexConnectSources(env.NEXT_PUBLIC_CONVEX_URL),
+        // Image uploads go to the deployment's HTTP-actions origin, which is
+        // another origin (lib/security/uploadDestination.ts).
+        ...uploadPolicySources(env.NEXT_PUBLIC_CONVEX_URL),
         ...STELLAR_TESTNET_ORIGINS,
         ...configuredOrigin(env.NEXT_PUBLIC_HORIZON_URL),
         ...configuredOrigin(env.NEXT_PUBLIC_SOROBAN_RPC_URL),

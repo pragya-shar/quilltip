@@ -267,7 +267,7 @@ function entry(r: Receipt, role: 'reader' | 'writer') {
   ).toString()
   return {
     id: r.id,
-    requestId: r.requestId,
+    requestId: role === 'reader' ? r.requestId : null,
     role,
     counterparty:
       role === 'reader'
@@ -290,7 +290,7 @@ function entry(r: Receipt, role: 'reader' | 'writer') {
     state: state_,
     notPaidReason: reason,
     at: r.at,
-    txHash: r.txHash,
+    txHash: role === 'reader' ? r.txHash : null,
     baseUnits: { token: 'XLM', gross: r.base, net },
   }
 }

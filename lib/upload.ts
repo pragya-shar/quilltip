@@ -1,5 +1,9 @@
 /**
- * File upload utilities for handling image uploads to Convex Storage
+ * File upload utilities for handling image uploads to Convex Storage.
+ *
+ * The file is posted to the address the upload ticket carries, on another
+ * origin than the page and the Convex client. The page policy allows that
+ * address in `connect-src` (lib/security/uploadDestination.ts).
  */
 
 import { ConvexReactClient } from 'convex/react'

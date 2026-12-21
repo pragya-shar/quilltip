@@ -1491,19 +1491,42 @@ describe('a grant before the passkey account is deployed', () => {
         })
       const release = (c: string) =>
         t.mutation(internal.practiceStore.releaseClaim, { grantId, claim: c })
-      expect(await claim('a')).toEqual({ ok: true })
+      expect(await claim('a', now - 16_000)).toEqual({ ok: true })
+      expect((await grants(t))[0]!.signClaimAt).toBeGreaterThanOrEqual(now)
       expect(await claim('b')).toEqual({ ok: false, why: 'busy' })
       expect(await claim('a')).toEqual({ ok: true })
       await release('b')
       expect(await claim('b')).toEqual({ ok: false, why: 'busy' })
       await release('a')
       expect(await claim('b')).toEqual({ ok: true })
-      // Older than its life (15 s): the run that held it stopped.
-      expect(await claim('c', now + 14_999)).toEqual({
+      // Clock skew in either action cannot age a live claim.
+      expect(await claim('c', now + 60_000)).toEqual({
         ok: false,
         why: 'busy',
       })
-      expect(await claim('c', now + 15_001)).toEqual({ ok: true })
+      await t.run((ctx) =>
+        ctx.db.patch(grantId, { signClaimAt: Date.now() - 16_000 })
+      )
+      expect(await claim('c')).toEqual({ ok: true })
+      // The late holder cannot fail the reservation of its successor.
+      expect(
+        (
+          await outcome(
+            t.mutation(internal.practiceStore.markSigned, {
+              grantId,
+              txHash: 'd'.repeat(64),
+              maxTime: Math.floor(now / 1000) + 60,
+              claim: 'b',
+              beforeSign: true,
+              now,
+            })
+          )
+        ).code
+      ).toBe('PRACTICE_BAD_STATE')
+      expect((await grants(t))[0]).toMatchObject({
+        signClaim: 'c',
+        status: 'pending',
+      })
       const sign = (c?: string) =>
         outcome(
           t.mutation(internal.practiceStore.markSigned, {
