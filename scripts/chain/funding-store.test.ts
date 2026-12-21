@@ -64,6 +64,7 @@ import {
 import { operationEventId } from '../../convex/lib/chain/ownEvents'
 import * as chainRpc from '../../convex/lib/chain/rpc'
 import * as chainEnv from '../../convex/lib/chain/env'
+import * as fundingRun from '../../convex/lib/sponsor/fundingRun'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import type { SponsorServer } from '../../convex/lib/sponsor/run'
 import {
@@ -85,6 +86,7 @@ import {
 } from './tab-kit'
 
 import {
+  alertOverdue,
   due,
   FUNDING_CHECK,
   needsAttention,
@@ -3241,6 +3243,54 @@ describe('checked add worker', () => {
     ])
   })
 
+  it('logs a parked conflict once across repeated fee checks', async () => {
+    const { t, row, get } = await dispatchedAdd()
+    const node = nodeAnswers()
+    const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const other = transaction(row, Keypair.random().publicKey(), 10, 'argument')
+    node.getEvents.mockResolvedValue(page([other.events.at(-1)!]))
+    node.getTransaction.mockImplementation(async (hash) => {
+      if (hash === other.answer.txHash) return other.answer as never
+      throw new Error('Fee unavailable')
+    })
+    const check = async () => {
+      vi.setSystemTime((await get()).fundingNextCheckAt!)
+      await t.action(internal.sponsor.checkFunding, { id: row._id })
+    }
+    await check()
+    expect(alert).not.toHaveBeenCalled()
+    await check()
+    expect(await get()).toMatchObject({
+      fundingParked: 'conflict',
+      funding: { conflict: true, feeState: 'open' },
+    })
+    node.getTransaction.mockClear()
+    for (let i = 0; i < 3; i++) await check()
+    expect(node.getEvents).toHaveBeenCalledTimes(2)
+    expect(node.getTransaction.mock.calls).toEqual(Array(3).fill([row.txHash]))
+    expect(alert).toHaveBeenCalledExactlyOnceWith(
+      '[sponsor] FUNDING_CONFLICT',
+      row.requestId
+    )
+  })
+
+  it('suppresses overdue alerts for either a parked row or a stored conflict', async () => {
+    const { row } = await dispatchedAdd()
+    const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const now = row.createdAt + 900_000
+    expect(
+      alertOverdue({ ...row, fundingParked: 'scope' }, now)
+    ).toBeUndefined()
+    const funding = { ...row.funding, conflict: true }
+    expect(alertOverdue({ ...row, funding }, now)).toBeUndefined()
+    expect(alert).not.toHaveBeenCalled()
+    expect(alertOverdue(row, now)).toBe(now)
+    expect(alert).toHaveBeenCalledExactlyOnceWith(
+      '[sponsor] FUNDING_OVERDUE',
+      row.requestId
+    )
+  })
+
   it('alerts on a change of parking reason without consuming the overdue stamp', async () => {
     const { t, row, get } = await dispatchedAdd()
     const node = nodeAnswers()
@@ -3675,6 +3725,29 @@ describe('checked add worker', () => {
     expect(node.getTransaction).not.toHaveBeenCalled()
   })
 
+  it('logs an epoch change during a check and preserves the original hold', async () => {
+    const { t, row, get, tx } = await dispatchedAdd()
+    const node = nodeAnswers()
+    const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+    node.getTransaction.mockImplementationOnce(async () => {
+      vi.stubEnv('CHAIN_EPOCH', 'replacement')
+      return tx.answer as never
+    })
+    vi.setSystemTime(row.fundingNextCheckAt!)
+    await t.action(internal.sponsor.checkFunding, { id: row._id })
+    expect(node.getTransaction).toHaveBeenCalledWith(row.txHash)
+    expect(alert).toHaveBeenCalledExactlyOnceWith(
+      '[sponsor] FUNDING_EPOCH',
+      row.requestId
+    )
+    expect(await get()).toMatchObject({
+      fundingParked: 'epoch',
+      fundingNextCheckAt: Number.MAX_SAFE_INTEGER,
+      fundingCommitUntil: Number.MAX_SAFE_INTEGER,
+      funding: { chainEpoch: row.funding.chainEpoch, feeState: 'open' },
+    })
+  })
+
   it('never asks a replacement epoch about an old envelope', async () => {
     const { t, row, get } = await dispatchedAdd()
     const node = nodeAnswers()
@@ -3750,6 +3823,47 @@ describe('checked add worker', () => {
         funding: { feeState: 'open' },
       })
     })
+
+  it('ends the whole check at sixty seconds even after both RPCs finish', async () => {
+    const { t, row, get, tx } = await dispatchedAdd()
+    const node = nodeAnswers()
+    node.getTransaction.mockResolvedValue(tx.answer as never)
+    const started = Promise.withResolvers<void>()
+    const late = Promise.withResolvers<'hold'>()
+    // Stall only the local index query, outside both per-RPC timers.
+    const read = fundingRun.readAdd
+    vi.spyOn(fundingRun, 'readAdd').mockImplementationOnce((add, deps) =>
+      read(add, {
+        ...deps,
+        window: () => {
+          started.resolve()
+          return late.promise
+        },
+      })
+    )
+    vi.setSystemTime(row.fundingNextCheckAt!)
+    const start = Date.now()
+    const job = t.action(internal.sponsor.checkFunding, { id: row._id })
+    try {
+      await started.promise
+      expect(node.getEvents).toHaveBeenCalledOnce()
+      expect(node.getTransaction).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect((await get()).fundingNextCheckAt).toBe(start + 120_000)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await get()).toMatchObject({
+        fundingOpen: true,
+        funding: { feeState: 'open' },
+        fundingCommitUntil: Number.MAX_SAFE_INTEGER,
+        fundingNextCheckAt: start + 60_000 + 30_000,
+      })
+    } finally {
+      late.resolve('hold')
+      await job
+    }
+    await vi.advanceTimersByTimeAsync(1)
+    expect((await get()).funding.feeState).toBe('open')
+  })
 
   it('holds the maximum and stops a stuck read without a signing retry', async () => {
     const { t, row, get } = await dispatchedAdd()
