@@ -1061,6 +1061,8 @@ a contract in the same window as its deployment, before any deposit. While the
 setting is absent, the jobs run as they did before it existed, with the
 differences at the end of this section.
 
+Before the first listing, require both counts from `balanceBackfill:otherTokenRows` to be zero as described in [Collected earnings](#collected-earnings).
+
 `TAB_CONTRACT_ID` does not change while a deployment holds data; only a
 [testnet reset](#testnet-reset) changes it, after it closes the chain epoch. If
 a former `TAB_CONTRACT_ID` were listed as another contract, its position would
