@@ -67,6 +67,9 @@ export type PocketSource = {
   /** A start of the balance's withdrawal this tab sent, which the balance
    * read does not show yet (./sentStart). Absent: none. */
   useSentStart?(balance: BalanceView): SentStart
+  /** A deposit this tab saw Stellar testnet confirm, which the balance read
+   * does not show yet (./addedDeposit). Absent: none. */
+  useAddedDeposit?(): { cents: number } | null
   /** The reader's supporter number for a tip, by its request id; null while
    * not known and when there is none. Absent: never a number. */
   useSupporterNumber?(requestId: string | null): number | null

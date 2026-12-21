@@ -48,6 +48,7 @@ import { TodayStandIn } from './TodayStandIn'
 import { withdrawalFixture } from './withdrawal'
 import { chainView } from './closingSessions'
 import { useSentStart } from '@/lib/pocket/sentStart'
+import { useAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { holdReceipts } from './convex-react'
 
 // The balance inside the real application shell, on the money layer's own
@@ -352,6 +353,12 @@ const source: PocketSource = {
     useSentStart(
       useSyncExternalStore(subscribeChain, readingNow).userId,
       balance.status === 'closing'
+    ),
+  // The emulated reader's own note and the emulated index's receipt.
+  useAddedDeposit: () =>
+    useAddedDeposit(
+      useSyncExternalStore(subscribeChain, readingNow).userId,
+      emulatedServices.useDepositReceipt
     ),
   // The real hooks, over ./convex-react.
   useSupporterNumber,

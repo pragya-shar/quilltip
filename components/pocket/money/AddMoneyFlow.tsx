@@ -22,6 +22,7 @@ import { isSender, readerChanged, type Sender } from '@/lib/addMoney/devices'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { useSentStart } from '@/lib/pocket/sentStart'
+import { noteAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import {
   addMoneyPlan,
@@ -346,6 +347,17 @@ export function AddMoneyFlow({
             prepared.maxTime,
             new AbortController().signal
           )
+          // Also with the sheet closed: the balance outside it says the
+          // deposit is confirmed, until the balance read shows it.
+          if (result === 'SUCCESS')
+            noteAddedDeposit({
+              userId: reading.userId,
+              address: reading.address!,
+              hash,
+              amount: prepared.amount,
+              cents: request.cents,
+              confirmedAt: services.now(),
+            })
           if (left.current) return
           if (result === 'FAILED') fail({ kind: 'failed' }, request)
           else if (result === 'TIMEOUT') fail({ kind: 'expired' }, request)

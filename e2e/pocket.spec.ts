@@ -410,6 +410,34 @@ const SCENARIOS: Record<string, Expect> = {
 }
 
 test.describe('a writer with earnings and nothing to tip with', () => {
+  test('a deposit confirmed from this tab that the balance does not show yet is said above the quiet line', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=writer-zero')
+    await page.evaluate(() => {
+      sessionStorage.setItem(
+        'quilltip-balance-deposit-added',
+        JSON.stringify({
+          userId: 'reader',
+          address: 'GREADER',
+          hash: 'tx-deposit',
+          amount: '785373993',
+          cents: 1000,
+          confirmedAt: Date.now(),
+        })
+      )
+    })
+    await page.reload()
+    const root = page.locator('.qt-pocket:visible')
+    await expect(
+      root.getByRole('status').filter({
+        hasText:
+          '$10.00 added on Stellar testnet. Your balance shows it in a few minutes.',
+      })
+    ).toBeVisible()
+    await expect(root.locator('section[aria-label="Add money"]')).toBeVisible()
+  })
+
   for (const kind of ['wallet', 'passkey'] as const)
     test(`sees the earnings first, then one quiet line (${kind} account)`, async ({
       page,
@@ -2331,6 +2359,208 @@ test.describe('starting the withdrawal of an open balance', () => {
     await page.evaluate(() => window.__chain.answerPoll())
     await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
     await expect(spend(page).getByText(SENT_NOTE)).toHaveCount(0)
+  })
+
+  test('a confirmed start the balance still does not show: the note outlasts the request’s own six minutes and ends 15 minutes after the confirmation', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.goto(at('&connected'))
+    await page.evaluate((key) => {
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          kind: 'start',
+          address: 'GREADER',
+          userId: 'reader',
+          hash: 'tx-withdraw_start',
+          maxTime: Math.floor(Date.now() / 1000) + 300,
+          nothingSent: true,
+          confirmedAt: Date.now(),
+        })
+      )
+    }, NOTE)
+    await page.reload()
+    await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
+    // Past the request's time bound and its minute: still said.
+    await page.clock.fastForward(7 * 60_000)
+    await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    // At the bound, with the balance still read as open: the page goes by
+    // the balance read alone again, and both actions are back.
+    await page.clock.fastForward(8 * 60_000 + 1_000)
+    await expect(spend(page).getByText(STARTED_NOTE)).toHaveCount(0)
+    await expect(root(page).getByRole('button', { name: LABEL })).toBeVisible()
+    await expect(
+      root(page).getByRole('link', { name: 'Add testnet money' })
+    ).toBeVisible()
+  })
+
+  test('the note is this tab’s alone: a second tab on the same open balance still offers the start and adding money', async ({
+    page,
+    context,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toHaveText(CONFIRMED)
+    await closeSheet(sheet)
+    await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
+    const second = await context.newPage()
+    await second.goto(at('&connected'))
+    await expect(
+      root(second).getByRole('button', { name: LABEL })
+    ).toBeVisible()
+    await expect(
+      root(second).getByRole('link', { name: 'Add testnet money' })
+    ).toBeVisible()
+    await expect(spend(second).getByText(STARTED_NOTE)).toHaveCount(0)
+    await second.close()
+  })
+
+  // A deposit the network confirmed while the balance read is behind: the
+  // sheet says Added, and the figure outside it is still the earlier one.
+  const ADDED_NOTE = 'quilltip-balance-deposit-added'
+  const ADDED_LINE =
+    '$10.00 added on Stellar testnet. Your balance shows it in a few minutes.'
+  const addedLine = (page: Page) =>
+    root(page).getByRole('status').filter({ hasText: ADDED_LINE })
+  const addedNote = (page: Page) =>
+    page.evaluate((key) => sessionStorage.getItem(key), ADDED_NOTE)
+  const figure = (page: Page) =>
+    spend(page).locator('.qt-money__digits').first()
+  /** A note as the sheet writes it, then the page loaded again to read it. */
+  async function seedAdded(
+    page: Page,
+    over: { userId?: string; agoMs?: number } = {}
+  ) {
+    await page.evaluate(
+      ([key, userId, agoMs]) => {
+        sessionStorage.setItem(
+          key,
+          JSON.stringify({
+            userId,
+            address: 'GREADER',
+            hash: 'tx-deposit',
+            amount: '785373993',
+            cents: 1000,
+            confirmedAt: Date.now() - agoMs,
+          })
+        )
+      },
+      [ADDED_NOTE, over.userId ?? 'reader', over.agoMs ?? 0] as const
+    )
+    await page.reload()
+  }
+
+  test('a deposit Stellar testnet confirmed that the balance does not show yet: the page says it is added once the sheet is closed, and the line goes when the balance shows it', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    const before = (await figure(page).textContent())!
+    await expect(addedLine(page)).toHaveCount(0)
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await press(root(page).getByRole('link', { name: 'Add testnet money' }))
+    const sheet = page.getByRole('dialog', { name: 'Add money' })
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await settledPress(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    )
+    await expect(sheet).toContainText('Added $10.00.')
+    await settledPress(sheet.getByRole('button', { name: 'Done' }))
+    await expect(sheet).toHaveCount(0)
+    // Not applied by the index yet: the earlier figure, and the line.
+    await expect(figure(page)).toHaveText(before)
+    await expect(addedLine(page)).toBeVisible()
+    // What this tab keeps: the account, the wallet, the transaction, the
+    // two amounts and the time. No key.
+    const kept = JSON.parse((await addedNote(page))!)
+    expect(Object.keys(kept).sort()).toEqual([
+      'address',
+      'amount',
+      'cents',
+      'confirmedAt',
+      'hash',
+      'userId',
+    ])
+    expect(kept).toMatchObject({
+      userId: 'reader',
+      hash: 'tx-deposit',
+      cents: 1000,
+    })
+    // The index applies the deposit: the figure holds it, the line goes,
+    // and the note with it.
+    await page.evaluate(() => window.__chain.release())
+    await expect(addedLine(page)).toHaveCount(0)
+    await expect(figure(page)).not.toHaveText(before)
+    await expect.poll(() => addedNote(page)).toBeNull()
+    expect((await log(page)).signed).toEqual(['deposit'])
+  })
+
+  test('a deposit that the balance shows at once leaves no line behind', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    const before = (await figure(page).textContent())!
+    await press(root(page).getByRole('link', { name: 'Add testnet money' }))
+    const sheet = page.getByRole('dialog', { name: 'Add money' })
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await settledPress(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    )
+    await expect(sheet).toContainText('Added $10.00.')
+    await settledPress(sheet.getByRole('button', { name: 'Done' }))
+    await expect(figure(page)).not.toHaveText(before)
+    await expect(addedLine(page)).toHaveCount(0)
+    await expect.poll(() => addedNote(page)).toBeNull()
+  })
+
+  test('a reload while a confirmed deposit is not in the balance: the line is still there', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    // The emulated chain starts again with each load: the earlier figure,
+    // as a balance the index has not caught up on reads.
+    await seedAdded(page)
+    await expect(addedLine(page)).toBeVisible()
+    await expect(
+      root(page).getByRole('link', { name: 'Add testnet money' })
+    ).toBeVisible()
+  })
+
+  test('another account’s confirmed deposit, and one confirmed more than 15 minutes ago, say nothing', async ({
+    page,
+  }) => {
+    for (const over of [{ userId: 'another-reader' }, { agoMs: 16 * 60_000 }]) {
+      await page.goto(at('&connected'))
+      await seedAdded(page, over)
+      await expect(
+        root(page).getByRole('button', { name: LABEL })
+      ).toBeVisible()
+      await expect(addedLine(page)).toHaveCount(0)
+    }
+  })
+
+  test('a confirmed deposit the balance still does not show: the line outlasts six minutes and goes 15 minutes after the confirmation', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.goto(at('&connected'))
+    await seedAdded(page)
+    await expect(addedLine(page)).toBeVisible()
+    await page.clock.fastForward(7 * 60_000)
+    await expect(addedLine(page)).toBeVisible()
+    await page.clock.fastForward(8 * 60_000 + 1_000)
+    await expect(addedLine(page)).toHaveCount(0)
+    // The page is the balance read's alone again.
+    await expect(root(page).getByRole('button', { name: LABEL })).toBeVisible()
+    await expect(
+      root(page).getByRole('link', { name: 'Add testnet money' })
+    ).toBeVisible()
   })
 
   test('a start that was never sent leaves the button as it was', async ({

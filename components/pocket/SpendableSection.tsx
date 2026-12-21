@@ -13,6 +13,7 @@ import {
   type BalanceWithdrawProps,
 } from './sheetIds'
 import { usePocketSource } from '@/lib/pocket/source'
+import { addedDepositWords } from '@/lib/pocket/addedDeposit'
 import { AddMoneyLink } from './money/AddMoneyLink'
 import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
@@ -88,7 +89,19 @@ export function SpendableSection({
   const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
   const passkey = usePasskeyAccount()
   const startSent = (source.useSentStart ?? noStartSent)(balance)
-  if (quiet) return <QuietAdd balance={balance} passkey={passkey} />
+  const added = (source.useAddedDeposit ?? noDepositAdded)()
+  // A deposit Stellar testnet confirmed that the figure does not hold yet:
+  // said until the balance read shows it, so the earlier figure is never
+  // the only word after "Added".
+  const addedLine =
+    added && (balance.status === 'ready' || balance.status === 'closing') ? (
+      <p className="qt-pocket__line" role="status">
+        <Icon icon={PendingIcon} size={16} />
+        <span>{addedDepositWords(source.format.money(added.cents))}</span>
+      </p>
+    ) : null
+  if (quiet)
+    return <QuietAdd balance={balance} passkey={passkey} lead={addedLine} />
   // How this account can add money (`addMoneyWay`): a passkey account,
   // which no wallet can fund, is never sent to the wallet's page.
   const way = addMoneyWay(balance, passkey)
@@ -213,6 +226,7 @@ export function SpendableSection({
       {status === 'ready' && balance.pricePausedUntil && !noPrice ? (
         <p className="qt-pocket__fine">{PRICE_PAUSE_BALANCE_WORDS}</p>
       ) : null}
+      {addedLine}
       {outgoing ? (
         <p className="qt-pocket__line">
           <Icon icon={PendingIcon} size={16} />
@@ -328,3 +342,6 @@ const walletAccount = () => false
 
 /** A source that does not say: no start was sent from here. */
 const noStartSent = () => null
+
+/** A source that does not say: no deposit was confirmed from here. */
+const noDepositAdded = () => null
