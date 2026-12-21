@@ -46,7 +46,9 @@ import {
 import { main } from './upgrade-v2-testnet'
 import { STEP } from './upgrade-v2/steps'
 import {
+  installedStage,
   installedWindow,
+  resumeRoute,
   storageDigest,
   temporary,
 } from './upgrade-v2/installed'
@@ -325,6 +327,21 @@ describe('installed window', () => {
 })
 
 describe('ending a pause without upgrading', () => {
+  it('refuses a recorded abort at or before the pause and never reopens an ended exit', async () => {
+    await beforeUpgrade()
+    const current = log()
+    const stage = installedStage(current)
+    expect(resumeRoute(stage)).toBe('resume-abort')
+    expect(
+      resumeRoute({ ...stage, finished: stage.paused! + 1 })
+    ).toBeUndefined()
+    expect(resumeRoute({ ...stage, upgradeSent: true })).toBeUndefined()
+    const landed = current.landed.bind(current)
+    vi.spyOn(current, 'landed').mockImplementation((name) =>
+      name === 'resume-abort' ? { ledger: stage.paused! } : landed(name)
+    )
+    expect(() => installedStage(current)).toThrow('out of order')
+  })
   it('requires a proven pause and an explicit reviewed admin exit on the old code', async () => {
     await send('restore-roles')
     await expect(dry('resume-abort')).rejects.toEqual(fail('LOG_ANCHOR'))
@@ -391,7 +408,53 @@ describe('ending a pause without upgrading', () => {
     await send('rollback-code')
     await expect(dry('resume-abort')).rejects.toEqual(fail('LOG_ANCHOR'))
   })
-  it('allows a reviewed abort with live original code below the rollback floor, and no other step', async () => {
+  it('reserves the send margin above the rollback floor before pausing', async () => {
+    await send('restore-roles')
+    const old = codeKey(e.oldWasmSha256)
+    ledger.setRemaining(old, 518_519)
+    await expect(dry('pause')).rejects.toEqual(fail('CODE_SHORT'))
+    ledger.setRemaining(old, 518_520)
+    expect((await send('pause')).status).toBe('sent')
+    expect(log().unproven()).toEqual([])
+  })
+  it('proves a landed pause below the floor without sending it again', async () => {
+    await beforeUpgrade()
+    const lines = journal().toString().trimEnd().split('\n')
+    writeFileSync(e.stepLog, lines.slice(0, -1).join('\n') + '\n')
+    const old = codeKey(e.oldWasmSha256)
+    ledger.setRemaining(old, -1)
+    await expect(dry('pause')).rejects.toEqual(fail('CODE_MISSING'))
+    ledger.setRemaining(old, 120)
+    expect((await send('pause')).status).toBe('done')
+    expect(ledger.sent).toHaveLength(2)
+    await expect(dry('upgrade')).rejects.toEqual(fail('CODE_SHORT'))
+    expect((await send('resume-abort')).status).toBe('sent')
+    expect(ledger.sent).toHaveLength(3)
+    expect(log().unproven()).toEqual([])
+  })
+  it('rechecks the abort margin after the prompt but can prove a landed abort down to its last ledger', async () => {
+    await beforeUpgrade()
+    const old = codeKey(e.oldWasmSha256)
+    ledger.setRemaining(old, 120)
+    await expect(
+      send('resume-abort', {
+        signers: async () => {
+          ledger.setRemaining(old, 119)
+          return signerFor(KEYS.admin)
+        },
+      })
+    ).rejects.toEqual(fail('CODE_SHORT'))
+    expect(ledger.sent).toHaveLength(2)
+    await expect(dry('resume-abort')).rejects.toEqual(fail('CODE_SHORT'))
+    ledger.setRemaining(old, 120)
+    await send('resume-abort')
+    const lines = journal().toString().trimEnd().split('\n')
+    writeFileSync(e.stepLog, lines.slice(0, -1).join('\n') + '\n')
+    ledger.setRemaining(old, 0)
+    expect((await send('resume-abort')).status).toBe('done')
+    expect(ledger.sent).toHaveLength(3)
+  })
+  it('allows a reviewed abort below the rollback floor while forward steps remain closed', async () => {
     await beforeUpgrade()
     const old = codeKey(e.oldWasmSha256)
     ledger.setRemaining(old, 518_399)
@@ -943,6 +1006,9 @@ describe('reconciliation and fee limits', () => {
   it('refuses a circular reference to an ancestor journal', async () => {
     await beforeUpgrade()
     moveAnchors()
+    expect(() => new StepLog(e, ledger.deps.now, [e.stepLog])).toThrow(
+      'circular'
+    )
     writeFileSync(e.previous!.file, bytes({ ...e, runId: digest('different') }))
     expect(start).toThrow('circular')
   })

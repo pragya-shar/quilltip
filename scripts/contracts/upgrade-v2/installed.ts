@@ -32,6 +32,9 @@ import {
 
 const vec = (...entries: xdr.ScVal[]) => xdr.ScVal.scvVec(entries)
 const pauseKey = vec(args.symbol('Paused')).toXDR('base64')
+// Reserve a ledger for every second of the 120-second envelope window.
+// This is a safety margin, not an estimate of the current ledger cadence.
+const SEND_MARGIN = 120
 
 // Preserve unknown entries and types too. Only the contract's Paused field
 // can change, and its required value follows from the journal.
@@ -212,7 +215,7 @@ export async function installedWindow(
 ) {
   const e = installed(c.expect)
   const id = e.nftContractId
-  const { restored, paused, upgraded, rolledBack, finished } =
+  const { restored, paused, upgradeSent, upgraded, rolledBack, finished } =
     installedStage(log)
   const checks = inventory(e)
   const roleSet = new Set(restoreKeys(e))
@@ -251,15 +254,29 @@ export async function installedWindow(
       )
   }
   const old = await chain.code(e.oldWasmSha256)
-  // An abort keeps the original executable. There is no code to roll back.
-  if (step === 'resume-abort') {
+  // A pause can land just before a long interruption. Recording that fact
+  // must remain possible even when it is too late to proceed with an upgrade.
+  const provingPause =
+    step === 'pause' &&
+    paused &&
+    !upgradeSent &&
+    log.unproven().includes('pause')
+  if (provingPause || step === 'resume-abort') {
     if (!old || old.remaining < 0)
-      throw new Refusal('CODE_MISSING', 'abort requires live original code')
-  } else if (!old || old.remaining < ROLLBACK_MIN)
-    throw new Refusal('CODE_SHORT', 'insufficient rollback lifetime')
+      throw new Refusal('CODE_MISSING', step + ' requires live original code')
+    if (!provingPause && !finished && old.remaining < SEND_MARGIN)
+      throw new Refusal('CODE_SHORT', 'insufficient lifetime to send an abort')
+  } else {
+    const margin = step === 'pause' && !paused ? SEND_MARGIN : 0
+    if (!old || old.remaining < ROLLBACK_MIN + margin)
+      throw new Refusal('CODE_SHORT', 'insufficient rollback lifetime')
+  }
   // A lost unused target cannot strand the old collection. This includes
   // proving a landed pause after an interruption, before the abort review.
-  if (step !== 'resume-abort' && !(step === 'pause' && paused && !upgraded)) {
+  if (
+    step !== 'resume-abort' &&
+    !(step === 'pause' && paused && !upgradeSent)
+  ) {
     const target = await chain.code(e.newWasmSha256)
     if (!target || target.remaining < 0)
       throw new Refusal('CODE_MISSING', 'no live target to reuse')

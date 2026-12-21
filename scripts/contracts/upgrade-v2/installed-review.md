@@ -17,9 +17,18 @@ paused and return for a new decision. The only purpose of repeating an
 unproven landing is to record its proof. Never submit it again for proof.
 The forward plan never selects abort. An abort needs no unused target code.
 It leaves the original collection, history and links in place and ends the run.
-Only this exit may use live original code with fewer than 518,400 ledgers
-remaining. All other steps retain the rollback lifetime requirement. If the
-original is missing or archived, reconcile and stop.
+Before sending a pause require 518,520 ledgers of original code lifetime.
+This reserves another 120 ledgers above the rollback floor of 518,400.
+Before sending an abort require at least 120 ledgers. This margin allows
+one ledger per second of the envelope window. Recheck it after each prompt.
+If the original is missing or archived, reconcile and stop.
+
+After an interruption, record proof of an already landed pause even below
+the floor if the original code is live and no upgrade was dispatched.
+This records an existing outcome and sends nothing. The original must also
+be live to prove a landed abort. If fewer than 120 ledgers remain after
+proving the pause, reconcile and stop. Never bypass the margin or continue
+to an upgrade with less than the full rollback lifetime.
 
 Set a separate `fees.steps["resume-abort"]` ceiling. Before pausing, reserve
 the larger of the abort fee and the rollback plus recovery resume fees, with
@@ -71,15 +80,20 @@ Only the independent reviewer can clear these fields.
   review ledger and read their current entries. Known-key reads alone cannot
   exclude other operators. Stop if history or current state is unavailable.
 
-The operator keeps one active machine. At the end of every run and every
-segment, send the journal digest out of band to the coordinator and independent
-tester. Both record it separately. Before any resume compare the file with
+The operator keeps one active machine. Before each run, announce its step,
+run ID and segment out of band to the coordinator and independent tester.
+Both acknowledge and record the start. At the end of every run and every
+segment, including refusals and absent outcomes, send the journal digest
+to both over that channel. Both record it separately. If any start lacks
+its matching end record, stop and reconcile even if the last recorded
+digest matches the file. Before any resume compare the file with
 both last recorded digests. The record chain has no key. A whole chain can be
 rewritten and a complete tail can be dropped. Only the independent comparison
 detects a missing refusal before send or a missing upgrade dispatch followed
 by an absent outcome. The latter would reopen the abort route. Stop if either
-record is missing or differs. Keep the worker quiet. Recheck the review, journal and on-chain
-state around any prompt. A changed review requires a new dry run.
+record is missing or differs. Keep the worker quiet. Recheck the review,
+journal and on-chain state around any prompt. A changed review requires
+a new dry run.
 
 ## Holder custody
 
