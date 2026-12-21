@@ -2,8 +2,10 @@ import { ConvexError } from 'convex/values'
 import { expect, it, vi } from 'vitest'
 import { ownershipFailureMessage } from '@/hooks/useWalletOwnership'
 import { asStep } from '@/lib/addMoney/live/services'
+import { ADD_MONEY_LATER } from '@/lib/pocket/addMoneyWay'
 import { asLinkFailure, linkFailureView } from '@/lib/pocket/earningsWallet'
 import {
+  ownershipErrorMessage,
   proveWalletOwnership,
   WalletOwnershipError,
 } from '@/lib/stellar/v2/wallet-ownership'
@@ -15,7 +17,7 @@ it.each(['challenge', 'verification'])(
   async (at) => {
     const reason = 'PRACTICE_ACCOUNT_OPENING'
     const detail =
-      'Your wallet can’t be linked while Quilltip opens your account. Once it opens, you can send money to its address from your wallet, so no link is needed. If it can’t be opened, you can link your wallet then.'
+      'Your wallet can’t be linked while Quilltip opens your account. Once it opens, your account uses its own address, so no wallet is linked. If it can’t be opened, you can link your wallet then.'
     const wallet = {
       getConnection: () => ({ address: 'wallet' }),
       signMessage: vi.fn(async () => ({ signedMessage: 'signed' })),
@@ -53,3 +55,14 @@ it.each(['challenge', 'verification'])(
     expect(linkFailureView(asLinkFailure(step))?.body).toBe(detail)
   }
 )
+
+it('an account with an address of its own is told that no wallet is linked, and never to send money there', () => {
+  const said = ownershipErrorMessage('ADDRESS_IS_ACCOUNT')
+  expect(said).toEqual({
+    title: 'Your account already has its address',
+    detail:
+      'Your passkey made a Stellar address for this account, so no wallet is linked. Adding your own money comes later.',
+  })
+  // Pocket's own sentence for the same reader: the two never disagree.
+  expect(said.detail).toContain(ADD_MONEY_LATER)
+})

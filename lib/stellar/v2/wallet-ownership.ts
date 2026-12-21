@@ -168,13 +168,13 @@ export function ownershipErrorMessage(reason: string): {
         // wallet. Once the account is open, a link is refused for good
         // (ADDRESS_IS_ACCOUNT); if it never opens, a link works.
         detail:
-          'Your wallet can’t be linked while Quilltip opens your account. Once it opens, you can send money to its address from your wallet, so no link is needed. If it can’t be opened, you can link your wallet then.',
+          'Your wallet can’t be linked while Quilltip opens your account. Once it opens, your account uses its own address, so no wallet is linked. If it can’t be opened, you can link your wallet then.',
       }
     case 'ADDRESS_IS_ACCOUNT':
       return {
         title: 'Your account already has its address',
         detail:
-          'Your passkey made a Stellar address for this account. Send money to that address from your wallet instead.',
+          'Your passkey made a Stellar address for this account, so no wallet is linked. Adding your own money comes later.',
       }
     case 'ORIGIN_NOT_ALLOWED':
     case 'ORIGIN_MISMATCH':

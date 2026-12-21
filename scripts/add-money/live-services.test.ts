@@ -327,7 +327,7 @@ describe('confirming the wallet is the reader’s (the link)', () => {
 
   it('a link refused while Quilltip opens the account for a practice gift: the same refusal at either step, and never the reader’s own choice', async () => {
     const OPENING =
-      'Your wallet can’t be linked while Quilltip opens your account. Once it opens, you can send money to its address from your wallet, so no link is needed. If it can’t be opened, you can link your wallet then.'
+      'Your wallet can’t be linked while Quilltip opens your account. Once it opens, your account uses its own address, so no wallet is linked. If it can’t be opened, you can link your wallet then.'
     const signMessage = (h: ReturnType<typeof linking>) =>
       (h.deps.wallet as unknown as { signMessage: ReturnType<typeof vi.fn> })
         .signMessage
