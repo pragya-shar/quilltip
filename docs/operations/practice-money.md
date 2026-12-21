@@ -7,14 +7,11 @@ What a grant puts at stake is the treasury's money. These settings bound it.
 
 ## Caps and budgets
 
-Every value is a positive integer, written in digits only. The four caps
-and budgets in stroops are checked in the reservation
-(`practiceStore.reserve`), in the same transaction that records the grant,
-before the treasury signs anything and before any network read. A failed
-grant gives its amount back. The gift and the key's life set what a grant
-is; the floor and the ceiling are readiness checks. The caps are per
-account: a person with many accounts is bound only by the budgets for
-everyone.
+Every value is a positive integer, written in digits only. The reservation
+(`practiceStore.reserve`) checks the reader caps and shared budgets in
+the transaction that records the grant, before the treasury signs. First
+gifts also share a limit on the connection they come from. The floor and
+ceiling are readiness checks.
 
 | Setting                             | Default                 | First contact (one synthetic reader)                        | What it bounds                               |
 | ----------------------------------- | ----------------------- | ----------------------------------------------------------- | -------------------------------------------- |
@@ -54,6 +51,35 @@ fee at most 3 times a UTC day (`LATER_FEES_PER_DAY`); the fourth answers
 The Tab also limits grants made through it, per reader, per key and per UTC
 day (below). A granted key lives at most 7 days. How many keys a reader gets,
 and re-keying a gift with no money, are limited by the server only.
+
+### First gifts on a shared connection
+
+Each IPv4 address or IPv6 /64 can reserve up to one quarter of
+`PRACTICE_DAILY_BUDGET_STROOPS` each UTC day, rounded down. With the
+default budget that is 125 XLM. The first gift on an unused connection
+can exceed that share if all the other budgets allow it. Count the actual
+principal reserved in stroops. Daily renewals, additional keys and tips
+from an existing balance use none of this allowance.
+
+The site sends the signed-in request through `POST /api/practice/first`.
+New hosted reservations require the site's trusted caller header and the
+existing passkey gate secret on both services. Verify those before rollout.
+The proof is specific to first gifts and the current UTC day. The two
+temporary tables retain a daily group identifier and the grant's link to
+its counter, without the raw address. The passkey limits job prunes past
+days. A browser on an earlier build can still recover its existing grant.
+Refresh an old page before requesting a new gift.
+
+An identical retry gets the existing outcome before the limit is checked.
+An unsigned failure or a transfer the node did not queue frees its share
+once. A scheduled retry for a signed hold uses that connection's allowance
+again only while the same hold and day remain valid. A lost reply leaves
+the reservation counted until its outcome is known.
+
+The public offer checks shared readiness and cannot predict whether this
+connection has room. A refusal (`PRACTICE_CONNECTION_LIMIT`) shows the next
+UTC midnight in local time and offers **Keep reading**. The reset does
+not guarantee a gift. Never ask a reader to repeat an uncertain payment.
 
 ## A grant before the passkey account is deployed
 
