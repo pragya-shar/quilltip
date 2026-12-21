@@ -719,9 +719,13 @@ test.describe('when it stops', () => {
     await expect(
       dialog.locator('.qt-newcomer__actions').getByRole('button')
     ).toHaveText(['Keep reading'])
-    await expect(dialog.getByRole('heading')).toHaveText(
-      'Your account did not open'
-    )
+    await expect(
+      dialog.getByRole('heading', {
+        level: 3,
+        name: 'Your account did not open',
+        exact: true,
+      })
+    ).toBeVisible()
     await expect(dialog).toContainText('Stellar testnet fees are higher')
     await expect(dialog).toContainText(
       'the tip was not sent. Your passkey is saved.'
