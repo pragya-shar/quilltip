@@ -174,6 +174,56 @@ describe('when the figure arrives', () => {
   })
 })
 
+/** An element's structure as drawn: tag, classes, attributes and text,
+ * without the plain line's own marker class and without the figure's
+ * visually hidden words (the button's label names it in both states). */
+type Shape = { tag: string; attrs: string[]; text?: string; kids: Shape[] }
+function shape(el: Element): Shape {
+  const kids = [...el.children]
+    .filter((kid) => !kid.classList.contains('qt-visually-hidden'))
+    .map(shape)
+  const attrs = [...el.attributes]
+    .map((a) =>
+      a.name === 'class'
+        ? `class=${a.value.replace(/\s*qt-balance-caption__plain/, '')}`
+        : `${a.name}=${a.value}`
+    )
+    .sort()
+  return kids.length
+    ? { tag: el.tagName, attrs, kids }
+    : { tag: el.tagName, attrs, text: el.textContent ?? '', kids }
+}
+
+describe("the plain line is the figure's markup", () => {
+  it('draws the same elements, classes, attributes and text as the figure for the same value', async () => {
+    const cases = [
+      ['exact', exact],
+      ['converted', converted],
+      ['under a dollar', { cents: 50, display: '$0.50' }],
+      ['whole dollars', { cents: 500, display: '$5' }],
+      ['none', null],
+    ] as const
+    const differ: string[] = []
+    for (const [name, value] of cases) {
+      const code = figureCode()
+      const BalanceCaption = await freshCaption()
+      act(() => root.render(<BalanceCaption available={value} />))
+      const before = shape(host.querySelector('.qt-balance-caption__plain')!)
+      code.arrive()
+      await drawn()
+      const after = shape(full()!)
+      if (JSON.stringify(before) !== JSON.stringify(after))
+        differ.push(
+          `${name}: ${JSON.stringify(before)} != ${JSON.stringify(after)}`
+        )
+      act(() => root.unmount())
+      root = createRoot(host)
+      vi.doUnmock('@/shell/balanceFigure')
+    }
+    expect(differ).toEqual([])
+  })
+})
+
 describe('when the figure does not load', () => {
   it('keeps the plain amount, and the button still opens the balance', async () => {
     const code = figureCode()

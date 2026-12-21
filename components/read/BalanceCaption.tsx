@@ -15,15 +15,11 @@ type Figure = typeof import('@/shell/balanceFigure')
 let figure: Figure | null = null
 
 /** The amount's parts as MoneyFigure draws them: the "≈" for a converted
- * value, by the figure's own rule (figureState), the sign, then "$18.40".
- * Null where the figure says "Balance": no amount to show. */
-function plainAmount(
-  available: MoneyValue | null
-): { approx: boolean; sign: string; amount: string } | null {
+ * value, by the figure's own rule (figureState), the sign, "$", the dollars
+ * and any fraction. Null where the figure says "Balance": no amount. */
+function plainAmount(available: MoneyValue | null) {
   const state = figureState(available, available ? 'ready' : 'unavailable')
-  if (state.kind !== 'value') return null
-  const { approx, sign, symbol, whole, fraction } = state.parts
-  return { approx, sign, amount: `${symbol}${whole}${fraction}` }
+  return state.kind === 'value' ? state.parts : null
 }
 
 /**
@@ -88,16 +84,24 @@ export function BalanceCaption({
             data-size="s"
             data-tone="default"
             data-state={plain ? 'value' : 'unavailable'}
+            data-under-dollar={plain?.whole === '0' || undefined}
           >
             {plain ? (
               <span className="qt-money__figure">
-                {plain.approx ? (
-                  <span className="qt-money__approx">≈</span>
-                ) : null}
-                {plain.sign ? (
-                  <span className="qt-money__sign">{plain.sign}</span>
-                ) : null}
-                {plain.amount}
+                {/* MoneyDigits' markup, without its change marker. */}
+                <span aria-hidden="true" className="qt-money__digits">
+                  {plain.approx ? (
+                    <span className="qt-money__approx">≈</span>
+                  ) : null}
+                  {plain.sign ? (
+                    <span className="qt-money__sign">{plain.sign}</span>
+                  ) : null}
+                  <span className="qt-money__symbol">{plain.symbol}</span>
+                  <span className="qt-money__whole">{plain.whole}</span>
+                  {plain.fraction ? (
+                    <span className="qt-money__fraction">{plain.fraction}</span>
+                  ) : null}
+                </span>
               </span>
             ) : (
               <span className="qt-money__figure" data-unavailable="">
