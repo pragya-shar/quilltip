@@ -1341,23 +1341,21 @@ describe('a capped bar brings what it says into its own view, never moving the p
       })
       scrolled(650)
       to.mockClear()
-      // A line move that does not move the page (the page is at its place
-      // already): once the page has stayed still, the hold is back.
+      // A smooth line move whose first scroll event comes two frames after
+      // its start, with a focus between: the move is still on its way, and
+      // the page is left to it.
       button().blur()
       scrolled(700)
       await frames(4)
       to.mockClear()
       lineMoveStarts()
-      await frames(10)
-      y = 714
+      await frames(2)
       button().focus()
+      scrolled(720)
       await frames()
-      expect(to).toHaveBeenCalledWith({
-        left: 0,
-        top: 700,
-        behavior: 'instant',
-      })
-      scrolled(700)
+      expect(to).not.toHaveBeenCalled()
+      button().blur()
+      await frames(4)
       to.mockClear()
       // Without a cap, focus leaves the page alone.
       to.mockClear()

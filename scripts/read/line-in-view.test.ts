@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { keepInView } from '@/components/read/LineEngine'
 import { READ_BODY_ID } from '@/components/read/readIds'
+import { lineMovesStarted } from '@/shell/pageMove'
 
 /** Where the page is, and where a move under way takes it. */
 let y = 0
@@ -21,6 +22,8 @@ let barTop = 0
 const VIEW = 400
 const ROOM = 16
 let reduce = false
+/** The page's height: its largest offset is this less the view. */
+let pageHeight = 0
 
 /** The next frame: the move under way runs to its end. */
 const frame = () => {
@@ -31,6 +34,7 @@ const frame = () => {
 beforeEach(() => {
   y = 1000
   to = null
+  pageHeight = 5000
   moves.length = 0
   reduce = false
   document.body.innerHTML = `<div id="${READ_BODY_ID}"><p>A date, a name, a coin. She wrote it in pencil.</p></div><div class="qt-read__dock"></div>`
@@ -42,6 +46,14 @@ beforeEach(() => {
   Object.defineProperty(window, 'innerHeight', {
     configurable: true,
     get: () => VIEW,
+  })
+  Object.defineProperty(document.documentElement, 'clientHeight', {
+    configurable: true,
+    get: () => VIEW,
+  })
+  Object.defineProperty(document.documentElement, 'scrollHeight', {
+    configurable: true,
+    get: () => pageHeight,
   })
   vi.spyOn(window, 'matchMedia').mockImplementation(
     (query: string) =>
@@ -127,6 +139,42 @@ describe('keepInView', () => {
     expect(moves).toEqual([{ top: 1200 - ROOM, behavior: 'instant' }])
     keepInView(LINE)
     expect(moves).toHaveLength(1)
+  })
+
+  it('at the end of the page a line under the bar is not a move: no scroll, not counted', () => {
+    pageHeight = 1000 + VIEW
+    barTop = 250
+    lineAt = 1300
+    lineHeight = 30
+    const counted = lineMovesStarted()
+    keepInView(LINE)
+    frame()
+    expect(moves).toHaveLength(0)
+    expect(lineMovesStarted()).toBe(counted)
+  })
+
+  it('short of the end of the page, the move goes to the end and is counted', () => {
+    pageHeight = 1050 + VIEW
+    barTop = 250
+    lineAt = 1300
+    lineHeight = 30
+    const counted = lineMovesStarted()
+    keepInView(LINE)
+    frame()
+    expect(moves).toEqual([{ top: 1050, behavior: 'smooth' }])
+    expect(lineMovesStarted()).toBe(counted + 1)
+  })
+
+  it('less than a pixel to go is not a move: no scroll, not counted', () => {
+    barTop = 250
+    lineHeight = 30
+    // The line ends half a pixel under its place above the bar.
+    lineAt = 1000 + barTop - 8 - lineHeight + 0.5
+    const counted = lineMovesStarted()
+    keepInView(LINE)
+    frame()
+    expect(moves).toHaveLength(0)
+    expect(lineMovesStarted()).toBe(counted)
   })
 
   it('a line already clear of the bar and the header leaves the page where it is', () => {

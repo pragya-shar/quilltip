@@ -158,12 +158,20 @@ export function keepInView(span: PaintedSpan) {
           ? rect.top - top
           : 0
   if (!delta) return
+  // The place, kept within the page: its largest offset is taken as the
+  // page's height less the larger of the window's height (larger with a
+  // phone browser's bars hidden) and the root's (larger with the page
+  // pinched in), so the place is never past the end the page can reach.
+  const page = document.documentElement
+  const end =
+    page.scrollHeight - Math.max(window.innerHeight, page.clientHeight)
+  const place = Math.max(0, Math.min(window.scrollY + delta, end))
+  // Less than a pixel to go may make no scroll event (whole-pixel offsets):
+  // not a move. A counted move always moves the page.
+  if (Math.abs(place - window.scrollY) < 1) return
   // A focus in the bar that comes now does not put the page back.
   lineMoveStarts()
-  window.scrollTo({
-    top: window.scrollY + delta,
-    behavior: reduce ? 'instant' : 'smooth',
-  })
+  window.scrollTo({ top: place, behavior: reduce ? 'instant' : 'smooth' })
 }
 
 let stopFollowing: (() => void) | null = null

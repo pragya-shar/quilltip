@@ -1,5 +1,5 @@
 import { firstTipUnderWay, firstTipState } from './firstTipState'
-import { lineMovesStarted, onLineMoveStart } from './pageMove'
+import { lineMovesStarted } from './pageMove'
 
 /** Reading comes first: a sticky dock taller than this share of the
  * small viewport sits in the page's flow instead (`data-in-flow`, and
@@ -337,13 +337,6 @@ export function measureDock(
     calm = 0
     if (!ticking) ticking = requestAnimationFrame(tick)
   }
-  // A line move counts from its start, scroll event or not: one that does
-  // not move the page (at its place already, or less than a pixel off) is
-  // taken up by the same two calm frames.
-  const lineMoved = () => {
-    calm = 0
-    if (!ticking) ticking = requestAnimationFrame(tick)
-  }
   const lineOnItsWay = () => lineMovesStarted() !== lineStill
   const focusIn = (event: FocusEvent) => {
     if (!node.hasAttribute('data-capped')) return
@@ -512,7 +505,6 @@ export function measureDock(
     ],
   })
   const unsubscribe = firstTipState.subscribe(holdEnded)
-  const lineMoveStops = onLineMoveStart(lineMoved)
   document.addEventListener('focusout', focusLeft)
   node.addEventListener('focusin', focusIn)
   // The visible area moves the lift only, never the placement.
@@ -534,7 +526,6 @@ export function measureDock(
     marks.disconnect()
     node.removeEventListener('animationend', report)
     unsubscribe()
-    lineMoveStops()
     document.removeEventListener('focusout', focusLeft)
     node.removeEventListener('focusin', focusIn)
     cancelAnimationFrame(still)
