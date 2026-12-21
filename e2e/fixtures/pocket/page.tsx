@@ -24,9 +24,12 @@ import { tipCounts } from '../../../lib/payments/tipCounts'
 import type {
   ActivityItem,
   ActivityView,
+  BalanceView,
   EarningsView,
   Money,
 } from '../../../lib/pocket/types'
+import type { RefillAsk } from '../../../lib/pocket/practiceRefill'
+import { practiceAgainSession, practiceView } from './practiceSessions'
 import {
   SCENARIOS,
   elsewhereTip,
@@ -62,6 +65,13 @@ import { holdReceipts } from './convex-react'
 //   ?earnings=, ?earnings-later=  loading or unavailable, from the start
 //               or after a first answer
 //   ?writer-converted, ?unwired  see below
+//   ?refill=    practice money again can be asked for (with ?passkey and
+//               a practice scenario): `ok` (granted, and the balance shows
+//               the whole gift at once), `late` (granted, on its way until
+//               `landRefill()`), `slow` (no answer until `answerRefill()`),
+//               `none` (no answer came), or a code of `practice.grantDaily`
+//               (PRACTICE_TODAY_USED, ...). `refillAsks` counts the asks.
+//               `?giftCents=` is the gift's size, when the server says it.
 //   ?passkey    the account is a passkey account (no wallet can fund it);
 //               ?passkey=loading: the account kind has not answered yet;
 //               ?passkey=linked: a passkey account with a classic wallet
@@ -291,9 +301,66 @@ const afterClosing = {
   open: scenario('ready', NOW, 'reader').balance,
 }
 const startsOpen = params.has('start')
+// Practice money again (`?refill=`): the fixture's server. An ask is
+// answered as the address says; a grant shows in the balance at once, or
+// once `landRefill()` is called.
+const refill = params.get('refill')
+const giftCents = Number(params.get('giftCents')) || null
+let refilled: 'no' | 'waiting' | 'landed' = 'no'
+const refillListeners = new Set<() => void>()
+const setRefilled = (next: typeof refilled) => {
+  refilled = next
+  refillListeners.forEach((listener) => listener())
+}
+const subscribeRefill = (listener: () => void) => {
+  refillListeners.add(listener)
+  return () => void refillListeners.delete(listener)
+}
+let answerHeldRefill: (() => void) | null = null
+const refillAsk: RefillAsk = async () => {
+  ;(window as unknown as { refillAsks: number }).refillAsks += 1
+  if (refill === 'slow')
+    await new Promise<void>((resolve) => (answerHeldRefill = resolve))
+  else await new Promise((resolve) => setTimeout(resolve, 150))
+  if (refill === 'none') return { ok: false, code: null }
+  if (refill === 'ok' || refill === 'slow') {
+    setRefilled('landed')
+    return { ok: true, ready: true }
+  }
+  if (refill === 'late') {
+    setRefilled('waiting')
+    return { ok: true, ready: false }
+  }
+  return { ok: false, code: refill }
+}
+Object.assign(window, {
+  refillAsks: 0,
+  answerRefill: () => answerHeldRefill?.(),
+  landRefill: () => setRefilled('landed'),
+})
+const withPractice = (
+  balance: BalanceView,
+  over: Partial<NonNullable<BalanceView['practice']>>
+): BalanceView =>
+  balance.practice
+    ? { ...balance, practice: { ...balance.practice, ...over } }
+    : balance
+const refillBalances = {
+  no: withPractice(views.balance, giftCents ? { giftCents } : {}),
+  waiting: withPractice(views.balance, {
+    grantWaiting: true,
+    ...(giftCents ? { giftCents } : {}),
+  }),
+  landed: withPractice(
+    practiceView(practiceAgainSession(NOW), NOW),
+    giftCents ? { giftCents } : {}
+  ),
+}
 function useFixtureBalance() {
   const chain = useSyncExternalStore(subscribeChain, readingNow)
+  const again = useSyncExternalStore(subscribeRefill, () => refilled)
   if (startsOpen) return chainView(chain, NOW) ?? afterClosing.none
+  if (refill) return refillBalances[again]
   if (!followsChain || chain.status === 'closing') return views.balance
   return afterClosing[chain.status]
 }
@@ -327,6 +394,7 @@ const source: PocketSource = {
   claimServices: withdrawals.claimServices,
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
+  ...(refill ? { usePracticeAsk: () => refillAsk } : {}),
   // The real hooks, over ./convex-react.
   useSupporterNumber,
   useThanks,

@@ -14,6 +14,7 @@ import {
 } from './sheetIds'
 import { usePocketSource } from '@/lib/pocket/source'
 import { AddMoneyLink } from './money/AddMoneyLink'
+import { PracticeRefill } from './PracticeRefill'
 import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
 import {
@@ -46,6 +47,10 @@ import {
  * its exact dollars, no token amount, no wallet and no quick tips, since a
  * reader who holds it approves nothing for it. In a balance that also holds
  * the reader's own money, one line says how much of the figure it is.
+ * A passkey account with less than one gift of it left can ask for
+ * practice money again from here (`PracticeRefill`); "Adding your own money
+ * comes later." stays beside it, since practice money is never the reader's
+ * own.
  *
  * A balance being withdrawn is what comes back to the reader, not what can
  * be tipped: two lines say when it unlocks (a day, "soon", or unlocked,
@@ -248,9 +253,19 @@ export function SpendableSection({
                 : null}
               It can only be tipped.
             </p>
-          ) : balance.practice?.grantWaiting ? (
-            <p className="qt-pocket__fine">{PRACTICE_ON_ITS_WAY}</p>
           ) : null}
+          {/* Practice money again, where this phone can ask for it; else
+              the line for a grant on its way, as before. */}
+          <PracticeRefill
+            balance={balance}
+            passkey={passkey}
+            otherwise={
+              balance.practice?.grantWaiting &&
+              !(available && available.cents > 0) ? (
+                <p className="qt-pocket__fine">{PRACTICE_ON_ITS_WAY}</p>
+              ) : null
+            }
+          />
           <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
         </div>
       ) : addMoney && way === 'add' ? (

@@ -10,6 +10,8 @@
  *   practice money left is exactly $4.00.
  * - `practice-spent`: the same reader once the gift is spent. Tokens are
  *   left over from the margin; they are never shown.
+ * - `practiceAgainSession`: that reader after practice money again (a
+ *   refill), back at the whole gift.
  * - `practice-and-own`: practice money and money of the reader's own, both
  *   in one balance (the two pots; not offered in the first release).
  */
@@ -112,6 +114,21 @@ export function practiceSpentSession(now: number): NonNullable<SessionRead> {
     confirmed: left,
     outstanding: BigInt(0),
     gift: { available: left.toString(), availableCents: 0, converted: false },
+    own: NO_OWN,
+    pendingCents: 0,
+  })
+}
+
+/** The same reader after practice money again: topped up to the gift. */
+export function practiceAgainSession(now: number): NonNullable<SessionRead> {
+  return session(now, {
+    confirmed: GIFT_UNITS,
+    outstanding: BigInt(0),
+    gift: {
+      available: GIFT_UNITS.toString(),
+      availableCents: 500,
+      converted: false,
+    },
     own: NO_OWN,
     pendingCents: 0,
   })

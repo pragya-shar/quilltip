@@ -4,6 +4,7 @@ import { createContext, useContext } from 'react'
 import type { ThanksView } from '@/lib/payments/thanks'
 import type { ClaimServices } from './claim'
 import { liveSource } from './liveSource'
+import type { RefillAsk } from './practiceRefill'
 import type { ActivityView, BalanceView, EarningsView } from './types'
 import type { Withdrawal } from './useWithdrawal'
 
@@ -63,6 +64,10 @@ export type PocketSource = {
   /** Whether this account is a passkey account, which no wallet can fund:
    * null until known. Absent: a wallet account. */
   usePasskeyAccount?(): boolean | null
+  /** Practice money again for a passkey account
+   * (`lib/pocket/practiceRefill.ts`): one ask; null where the money layer
+   * cannot ask. Absent: never offered. */
+  usePracticeAsk?(): RefillAsk | null
   /** The reader's supporter number for a tip, by its request id; null while
    * not known and when there is none. Absent: never a number. */
   useSupporterNumber?(requestId: string | null): number | null

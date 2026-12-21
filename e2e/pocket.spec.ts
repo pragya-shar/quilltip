@@ -614,6 +614,155 @@ test.describe('every money scenario', () => {
     }
   })
 
+  // Practice money again for a passkey account (`PracticeRefill`): one
+  // press, no approval, and one true sentence for each answer.
+  const REFILL =
+    '/pocket?scenario=practice-spent&role=reader&passkey&giftCents=500'
+  const refillButton = (root: Locator) =>
+    root.getByRole('button', { name: 'Get practice money' })
+  const refillAsks = (page: Page) =>
+    page.evaluate(
+      () => (window as unknown as { refillAsks: number }).refillAsks
+    )
+
+  test('a passkey reader out of practice money gets it again with one press, and tips on', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=ok`)
+    const root = page.locator('.qt-pocket:visible')
+    await expect(digits(root, 'Ready to tip')).toHaveText('$0.00')
+    await expect(refillButton(root)).toBeVisible()
+    // What the money is, and that it is not the reader's own.
+    await expect(root).toContainText(
+      'Testnet practice money from Quilltip. It has no cash value.'
+    )
+    await expect(root).toContainText('Adding your own money comes later.')
+    await expect(root).not.toContainText(/wallet|tomorrow|once a day/i)
+    await press(refillButton(root))
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    // The whole gift is back: nothing more to ask for, and no sheet opened.
+    await expect(refillButton(root)).toHaveCount(0)
+    await expect(page.getByRole('dialog', { name: /practice/i })).toHaveCount(0)
+    await expect(root).toContainText('It can only be tipped.')
+    await expect(root).toContainText('Adding your own money comes later.')
+    expect(await refillAsks(page)).toBe(1)
+  })
+
+  test('a second press while the first has no answer asks nothing more', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=slow`)
+    const root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    const busy = root.getByRole('button', { name: 'Getting practice money' })
+    await expect(busy).toHaveAttribute('aria-busy', 'true')
+    await busy.dispatchEvent('click')
+    await busy.dispatchEvent('click')
+    expect(await refillAsks(page)).toBe(1)
+    await expect(digits(root, 'Ready to tip')).toHaveText('$0.00')
+    await page.evaluate(() =>
+      (window as unknown as { answerRefill(): void }).answerRefill()
+    )
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    expect(await refillAsks(page)).toBe(1)
+  })
+
+  test('each refusal of practice money says its own true sentence and offers no press', async ({
+    page,
+  }) => {
+    for (const [code, said] of [
+      ['PRACTICE_TODAY_USED', "You have had today's practice money."],
+      [
+        'PRACTICE_CAP_REACHED',
+        'You have had all the practice money for this account.',
+      ],
+      ['PRACTICE_BUSY', "Today's practice money is given out."],
+    ] as const) {
+      await page.goto(`${REFILL}&refill=${code}`)
+      const root = page.locator('.qt-pocket:visible')
+      await press(refillButton(root))
+      await expect(root.getByRole('status'), code).toHaveText(said)
+      await expect(refillButton(root), code).toHaveCount(0)
+      await expect(digits(root, 'Ready to tip'), code).toHaveText('$0.00')
+      await expect(root, code).toContainText(
+        'Adding your own money comes later.'
+      )
+      await expect(root, code).not.toContainText(/tomorrow|come back/i)
+      expect(await refillAsks(page), code).toBe(1)
+    }
+  })
+
+  test('practice money that waits for Stellar testnet is a state, with no press, until it shows', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=PRACTICE_INDEX_WAITING`)
+    let root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    await expect(root.getByRole('status')).toHaveText(
+      'Waiting for Stellar testnet to confirm your last practice money.'
+    )
+    await expect(refillButton(root)).toHaveCount(0)
+
+    // Granted, not yet indexed: on its way, then in the balance.
+    await page.goto(`${REFILL}&refill=late`)
+    root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    await expect(root.getByRole('status')).toHaveText(
+      'Your practice money is on its way.'
+    )
+    await expect(refillButton(root)).toHaveCount(0)
+    await expect(digits(root, 'Ready to tip')).toHaveText('$0.00')
+    await page.evaluate(() =>
+      (window as unknown as { landRefill(): void }).landRefill()
+    )
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    expect(await refillAsks(page)).toBe(1)
+  })
+
+  test('no answer about practice money is said plainly, and a press asks again', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=none`)
+    const root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    await expect(root.getByRole('status')).toHaveText(
+      'No answer about your practice money. Check your connection and try again.'
+    )
+    await press(refillButton(root))
+    await expect.poll(() => refillAsks(page)).toBe(2)
+  })
+
+  test('practice money again is offered only to a passkey account below one gift', async ({
+    page,
+  }) => {
+    // A wallet account, and a backend that cannot ask: never.
+    for (const url of [
+      '/pocket?scenario=practice-spent&role=reader&refill=ok&giftCents=500',
+      '/pocket?scenario=practice-spent&role=reader&passkey',
+    ]) {
+      await page.goto(url)
+      const root = page.locator('.qt-pocket:visible')
+      await expect(root, url).toContainText(
+        'Adding your own money comes later.'
+      )
+      await expect(refillButton(root), url).toHaveCount(0)
+      await expect(root, url).not.toContainText('It has no cash value.')
+    }
+    // $4.00 of a $5.00 gift left: offered once the gift's size is known,
+    // beside the practice money's own line.
+    await page.goto(
+      '/pocket?scenario=practice&role=reader&passkey&refill=ok&giftCents=500'
+    )
+    let root = page.locator('.qt-pocket:visible')
+    await expect(refillButton(root)).toBeVisible()
+    await expect(root).toContainText('It can only be tipped.')
+    // The gift's size not known: $4.00 still pays the usual tip, so not yet.
+    await page.goto('/pocket?scenario=practice&role=reader&passkey&refill=ok')
+    root = page.locator('.qt-pocket:visible')
+    await expect(root).toContainText('It can only be tipped.')
+    await expect(refillButton(root)).toHaveCount(0)
+  })
+
   test('says how money arrives today, at any balance, and promises no practice money', async ({
     page,
   }) => {
