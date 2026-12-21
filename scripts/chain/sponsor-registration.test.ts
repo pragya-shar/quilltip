@@ -871,6 +871,23 @@ describe("W5: only the caller's own published article", () => {
     expect(await calls(t)).toEqual([])
   })
 
+  it("a wallet writer asking for another writer's article reads 'not found', not 'no passkey account'", async () => {
+    const { t, as, articleId } = await setup({
+      writer: { address: g(4), stage: null },
+    })
+    const other = await addWriter(t, 'other', { address: STRANGER })
+    const theirs = await addArticle(t, other, { slug: 'theirs' })
+    expect(await outcome(prepare(as, theirs))).toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Article not found.',
+    })
+    // The account's own refusal comes only for the writer's own article.
+    expect((await outcome(prepare(as, articleId))).code).toBe(
+      'SPONSOR_READER_NOT_PASSKEY'
+    )
+    expect(await calls(t)).toEqual([])
+  })
+
   it('answers for the article before the configuration, in words that name no setting', async () => {
     const { t, as, id, articleId } = await setup({
       env: { CORE_CONTRACT_ID: '' },
