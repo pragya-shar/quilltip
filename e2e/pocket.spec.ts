@@ -620,6 +620,10 @@ test.describe('every money scenario', () => {
     '/pocket?scenario=practice-spent&role=reader&passkey&giftCents=500'
   const refillButton = (root: Locator) =>
     root.getByRole('button', { name: 'Get practice money' })
+  /** The press's answer: the status line beside it, not the Activity
+   * list's own. */
+  const refillSaid = (root: Locator) =>
+    root.getByRole('region', { name: 'Ready to tip' }).getByRole('status')
   const refillAsks = (page: Page) =>
     page.evaluate(
       () => (window as unknown as { refillAsks: number }).refillAsks
@@ -684,7 +688,7 @@ test.describe('every money scenario', () => {
       await page.goto(`${REFILL}&refill=${code}`)
       const root = page.locator('.qt-pocket:visible')
       await press(refillButton(root))
-      await expect(root.getByRole('status'), code).toHaveText(said)
+      await expect(refillSaid(root), code).toHaveText(said)
       await expect(refillButton(root), code).toHaveCount(0)
       await expect(digits(root, 'Ready to tip'), code).toHaveText('$0.00')
       await expect(root, code).toContainText(
@@ -701,7 +705,7 @@ test.describe('every money scenario', () => {
     await page.goto(`${REFILL}&refill=PRACTICE_INDEX_WAITING`)
     let root = page.locator('.qt-pocket:visible')
     await press(refillButton(root))
-    await expect(root.getByRole('status')).toHaveText(
+    await expect(refillSaid(root)).toHaveText(
       'Waiting for Stellar testnet to confirm your last practice money.'
     )
     await expect(refillButton(root)).toHaveCount(0)
@@ -710,7 +714,7 @@ test.describe('every money scenario', () => {
     await page.goto(`${REFILL}&refill=late`)
     root = page.locator('.qt-pocket:visible')
     await press(refillButton(root))
-    await expect(root.getByRole('status')).toHaveText(
+    await expect(refillSaid(root)).toHaveText(
       'Your practice money is on its way.'
     )
     await expect(refillButton(root)).toHaveCount(0)
@@ -728,7 +732,7 @@ test.describe('every money scenario', () => {
     await page.goto(`${REFILL}&refill=none`)
     const root = page.locator('.qt-pocket:visible')
     await press(refillButton(root))
-    await expect(root.getByRole('status')).toHaveText(
+    await expect(refillSaid(root)).toHaveText(
       'No answer came. Check your connection and try again.'
     )
     await press(refillButton(root))
