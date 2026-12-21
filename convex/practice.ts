@@ -95,6 +95,8 @@ import {
   practiceConfig,
   type EnvLike,
 } from './lib/practiceConfig'
+import type { CallerGate } from './lib/passkey/callerGate'
+import { firstGate } from './lib/practiceConnection'
 import { tokensFor } from './lib/practiceTokens'
 import { codeOf, errorDetail, toClientError } from './lib/sponsor/clientError'
 import { NotQueued, READINESS_TTL_MS, refuse } from './lib/sponsor/policy'
@@ -114,6 +116,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_NOT_READY',
   'PRACTICE_EMPTY',
   'PRACTICE_BUSY',
+  'PRACTICE_CONNECTION_LIMIT',
   'PRACTICE_TODAY_USED',
   'PRACTICE_ALREADY_STARTED',
   'PRACTICE_NOT_STARTED',
@@ -144,13 +147,14 @@ export { GRANT_FEE_CAP, practiceConfig }
 
 type Config = ReturnType<typeof practiceConfig>
 
-type PracticeErrorData = { code: string; message: string }
+type PracticeErrorData = { code: string; message: string; resetAt?: number }
 
 /** Refusals of ours whose sentences were written for the client. */
 const CLIENT_CODES = new Set([
   'NOT_SIGNED_IN',
   'PRACTICE_PAUSED',
   'PRACTICE_BUSY',
+  'PRACTICE_CONNECTION_LIMIT',
   'PRACTICE_TODAY_USED',
   'PRACTICE_ALREADY_STARTED',
   'PRACTICE_NOT_STARTED',
@@ -195,6 +199,11 @@ function toPracticeError(
       error instanceof ConvexError
         ? (error.data as PracticeErrorData).message
         : (error as Error).message
+    if (code === 'PRACTICE_CONNECTION_LIMIT' && error instanceof ConvexError) {
+      const { resetAt } = error.data as PracticeErrorData
+      if (typeof resetAt === 'number')
+        return new ConvexError({ code, message, resetAt })
+    }
     return new ConvexError({ code, message })
   }
   if (code && !code.startsWith('SPONSOR_')) {
@@ -682,6 +691,7 @@ export const checkReadiness = internalAction({
 type GrantArgs =
   | {
       kind: 'session'
+      gate?: CallerGate
       devicePublicKey: string
       /** The caller's session: `reserve` checks the passkey made it. */
       sessionId: Id<'authSessions'> | null
@@ -1189,6 +1199,7 @@ async function grantSteps(
   const reserved = await ctx.runMutation(internal.practiceStore.reserve, {
     userId,
     kind: g.kind,
+    ...(g.kind === 'session' && g.gate ? { gate: g.gate } : {}),
     cents: g.kind === 'key' ? 0 : cfg.giftCents,
     marginPct: cfg.marginPct,
     minGrantStroops: cfg.minGrantStroops.toString(),
@@ -2354,6 +2365,7 @@ export const warm = action({
  */
 export const grantFirst = action({
   args: {
+    gate: firstGate,
     devicePublicKey: v.string(),
     extractable: v.optional(v.boolean()),
     /**
@@ -2413,6 +2425,7 @@ export const grantFirst = action({
           userId,
           {
             kind: 'session',
+            gate: args.gate,
             devicePublicKey: args.devicePublicKey,
             sessionId,
             // A mark that failed only means no early reads.

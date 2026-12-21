@@ -265,6 +265,37 @@ describe('true words on every view', () => {
     })
   })
 
+  it('a first gift refused on this connection shows the local reset and only Keep reading', async () => {
+    const resetAt = Date.UTC(2026, 11, 22)
+    const grant = vi.fn(
+      async (): Promise<GiftResult> => ({
+        ok: false,
+        reason: 'connection-limit',
+        resetAt,
+      })
+    )
+    answer.grantGift = grant
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect(text(el)).toContain('Your tip was not sent')
+    expect(notice(el)).toContain('on this connection')
+    expect(notice(el)).toContain(
+      new Date(resetAt).toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    )
+    expect(notice(el)).toContain(
+      new Date(resetAt).toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+      })
+    )
+    expect(buttons(el)).toEqual(['Keep reading'])
+    expect(grant).toHaveBeenCalledTimes(1)
+  })
+
   it('every refusal says "not sent" and never "Sent"', async () => {
     const seen: Record<string, unknown> = {}
     for (const reason of [

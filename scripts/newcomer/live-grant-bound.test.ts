@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getFunctionName } from 'convex/server'
 import { grantOverHttp, readerToken } from './grantHttp'
-import { api } from '@/convex/_generated/api'
 import { browser, freeze, type Page } from '../add-money/stand-ins'
 
 /**
@@ -362,7 +361,7 @@ describe("each guard of the run's reader", () => {
         .grantGift({ extractable: false, devicePublicKey: KEY })
       const [, init] = (
         fetchImpl.mock.calls as unknown as [string, RequestInit][]
-      ).find(([url]) => url.endsWith('/api/action'))!
+      ).find(([url]) => url.endsWith('/api/practice/first'))!
       expect((init.headers as Record<string, string>).Authorization).toBe(
         `Bearer ${readerToken('reader-1', 's1')}`
       )
@@ -679,7 +678,7 @@ describe('the grant, signed in with the session token', () => {
         .grantGift({ extractable: false, devicePublicKey: KEY })
       const [url, init] = (
         fetchImpl.mock.calls as unknown as [string, RequestInit][]
-      ).find(([u]) => u.endsWith('/api/action'))!
+      ).find(([u]) => u.endsWith('/api/practice/first'))!
       expect({
         answer,
         pageClient: c.convex.action.mock.calls.length,
@@ -691,7 +690,7 @@ describe('the grant, signed in with the session token', () => {
       }).toEqual({
         answer: { ok: true },
         pageClient: 0,
-        url: 'https://example.invalid/api/action',
+        url: '/api/practice/first',
         // Exactly these: the token in one header, nothing else.
         headers: {
           'Content-Type': 'application/json',
@@ -699,12 +698,8 @@ describe('the grant, signed in with the session token', () => {
         },
         // Never to another address, and no cookie.
         redirect: 'error',
-        credentials: undefined,
-        body: {
-          path: getFunctionName(api.practice.grantFirst),
-          format: 'convex_encoded_json',
-          args: [{ devicePublicKey: KEY, extractable: false }],
-        },
+        credentials: 'omit',
+        body: { devicePublicKey: KEY, extractable: false },
       })
     } finally {
       vi.unstubAllGlobals()
