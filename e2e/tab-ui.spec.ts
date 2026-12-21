@@ -539,7 +539,7 @@ test('recent tab tips label every receipt status', async ({ page }) => {
     'Settling',
     'Settled',
     'Waiting for balance',
-    'Not paid',
+    'Not paid in full',
     'Not settled',
     'Cleared by reset',
   ])

@@ -170,6 +170,17 @@ describe('a writer’s tip, its row and its receipt', () => {
     sharesIfPaidInFull(tip)
   })
 
+  it('half paid, waiting: its control names the status before the part that arrived, and the share is the whole tip’s', () => {
+    const tip = shown(BigInt(5_000_000), 'shortfall')
+    expect(tip.fact('Status')).toBe('Paid in part, the rest is waiting')
+    expect(tip.rowStatus).toBe('Paid in part, the rest is waiting')
+    expect(tip.rowLabel).toMatch(
+      /^A reader, Paid in part, the rest is waiting, plus .*cents, open receipt$/
+    )
+    expect(tip.fact('Arrived so far')).toMatch(/arrived;.*is waiting$/)
+    sharesIfPaidInFull(tip)
+  })
+
   it('paid in full: Arrived, with the share', () => {
     const tip = shown(GROSS, null)
     expect(tip.fact('Status')).toBe('Arrived')
@@ -205,6 +216,17 @@ describe('a reader’s tip, its row and its receipt', () => {
     readerSharesIfPaidInFull(tip)
   })
 
+  it('half paid, waiting: its control names the status before what was paid, and the share is the whole tip’s', () => {
+    const tip = shown(BigInt(5_000_000), 'shortfall', 'reader')
+    expect(tip.fact('Status')).toBe('Paid in part, the rest is waiting')
+    expect(tip.rowStatus).toBe('Paid in part, the rest is waiting')
+    expect(tip.rowLabel).toMatch(
+      /^Theo Park, Paid in part, the rest is waiting, minus .*cents, open receipt$/
+    )
+    expect(tip.fact('Paid so far')).toMatch(/reached the writer;.*is waiting$/)
+    readerSharesIfPaidInFull(tip)
+  })
+
   it('waiting for balance: the share is the whole tip’s', () => {
     const tip = shown(BigInt(0), 'shortfall', 'reader')
     expect(tip.fact('Status')).toBe('Waiting for balance')
@@ -220,6 +242,9 @@ describe('a reader’s tip, its row and its receipt', () => {
     )
     expect(tip.fact('Writer’s share if paid in full')).toBeNull()
     expect(tip.fact('Writer’s share')).toBeNull()
+    // Its token amount still says it is the whole tip as sent.
+    expect(tip.fact('Tip as sent, in tokens')).toMatch(/^1\b/)
+    expect(tip.fact('Exact amount')).toBeNull()
   })
 
   it('paid in full: the plain labels', () => {
