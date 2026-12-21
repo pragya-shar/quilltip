@@ -27,7 +27,10 @@ vi.mock('@/shell/balance', () => ({
     status: 'ready',
   }),
 }))
-const actions = vi.hoisted(() => ({ keep: vi.fn(), remove: vi.fn() }))
+const actions = vi.hoisted(() => ({
+  keep: vi.fn(async () => null),
+  remove: vi.fn(async () => false),
+}))
 vi.mock('@/hooks/passages/usePassageActions', () => ({
   usePassageActions: () => actions,
 }))
@@ -48,6 +51,7 @@ vi.mock('@/components/read/lineActsLoader', () => ({
 import { TipBar } from '@/components/read/TipBar'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import { LineActsPart } from '@/components/read/lineActsPart'
+import type { LineKeep } from '@/components/read/LineActs'
 
 const ARTICLE = {
   id: 'k17a8bcd9efgh0jkmnpqrstvwxyz12345',
@@ -79,7 +83,15 @@ let root: Root
 let host: HTMLElement
 type Props = Parameters<typeof TipBar>[0]
 let props: Props
-const onKeepActions = vi.fn()
+const setPending = vi.fn()
+const KEEP: LineKeep = {
+  kept: [],
+  setKept: () => {},
+  pending: false,
+  setPending,
+  resumed: null,
+  setResumed: () => {},
+}
 
 function render(over: Partial<Props> = {}) {
   props = { ...props, ...over }
@@ -103,12 +115,9 @@ beforeEach(() => {
     firstPaint: FIRST as never,
     live: null,
     passage: null,
-    kept: false,
-    keepPending: false,
-    onKeepChange: () => {},
     onLockChange: () => {},
     onSent: () => {},
-    onKeepActions,
+    keep: KEEP,
   }
 })
 afterEach(() => {
@@ -123,7 +132,6 @@ describe("a chosen line's Keep and Share in the tip bar", () => {
     expect(row()).not.toBeNull()
     expect(row()!.childElementCount).toBe(0)
     expect(LineActsPart.status()).toBe('loading')
-    expect(onKeepActions).not.toHaveBeenCalled()
     render({ passage: null })
     expect(row()).toBeNull()
   })
@@ -139,8 +147,15 @@ describe("a chosen line's Keep and Share in the tip bar", () => {
     expect(names(row()!)).toEqual(['Keep this line', 'Share'])
     const keep = row()!.querySelector('.qt-keep')!
     expect(keep.getAttribute('aria-pressed')).toBe('false')
-    // Keep's mutations reach the island.
-    expect(onKeepActions).toHaveBeenLastCalledWith(actions)
+    // A press keeps the line with the part's own mutations, and Saving is
+    // the island's.
+    await act(async () => (keep as HTMLButtonElement).click())
+    expect(actions.keep).toHaveBeenCalledTimes(1)
+    expect(actions.keep).toHaveBeenCalledWith(
+      'k17a8bcd9efgh0jkmnpqrstvwxyz12345',
+      LINE
+    )
+    expect(setPending.mock.calls).toEqual([[true], [false]])
     // The keyboard meets them before the tip control, as before.
     const order = names(host.querySelector('[data-dock]')!)
     const tip = order.findIndex((name) => /^Tip /.test(name))
@@ -154,10 +169,22 @@ describe("a chosen line's Keep and Share in the tip bar", () => {
     const keep = row()!.querySelector<HTMLButtonElement>('.qt-keep')!
     act(() => keep.focus())
     expect(document.activeElement).toBe(keep)
-    render({ keepPending: true })
+    render({ keep: { ...KEEP, pending: true } })
     expect(document.activeElement).toBe(keep)
     expect(keep.getAttribute('aria-busy')).toBe('true')
-    render({ keepPending: false, kept: true })
+    render({
+      keep: {
+        ...KEEP,
+        kept: [
+          {
+            startOffset: LINE.startOffset,
+            endOffset: LINE.endOffset,
+            text: LINE.text,
+            id: 'h1' as never,
+          },
+        ],
+      },
+    })
     expect(document.activeElement).toBe(keep)
     expect(keep.getAttribute('aria-pressed')).toBe('true')
     // The same line chosen again (a new object): the row is not drawn anew.

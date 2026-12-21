@@ -32,7 +32,7 @@ import { targetsShown } from './targetsShown'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
 import type { Money, TipController, TipPhase } from '@/hooks/read/payments'
 import type { FirstTipRequest } from '@/lib/payments/types'
-import type { PassageActions } from '@/hooks/passages/usePassageActions'
+import type { LineKeep } from './LineActs'
 import { BalanceCaption } from './BalanceCaption'
 import type { SentReceipt } from './receipt'
 import { loadReceipt } from './receiptLoader'
@@ -99,11 +99,8 @@ type TipBarProps = {
     line: ChosenLine | null,
     activation: SelectionActivation
   ) => boolean
-  /** Whether the chosen line is kept, and a save is under way. */
-  kept: boolean
-  keepPending: boolean
-  /** Keeps the chosen line, or lets it go. */
-  onKeepChange: (keep: boolean) => void
+  /** The island's Keep state, for the chosen line's Keep (`LineActs`). */
+  keep: LineKeep
   /** True while a tip is held, queued or sending: lines must not change. */
   onLockChange: (locked: boolean) => void
   /**
@@ -136,8 +133,6 @@ type TipBarProps = {
   /** The page opens on a line of its own (a shared line): a newcomer's bar
    * is open from the first paint, not at rest. */
   startOpen?: boolean
-  /** Keep's mutations, once the chosen line's actions have loaded. */
-  onKeepActions?: (actions: PassageActions) => void
   /**
    * The bar is away from its article (the writer page's dock): no line
    * engine runs here to resume a signed-out tip, so sign-in carries no
@@ -297,9 +292,7 @@ export function TipBar({
   onRetryLive = () => {},
   passage,
   selectionMatches,
-  kept,
-  keepPending,
-  onKeepChange,
+  keep,
   onLockChange,
   onHoldLine = () => {},
   onSent,
@@ -310,7 +303,6 @@ export function TipBar({
   holdBand = () => null,
   note = null,
   fine,
-  onKeepActions,
   away = false,
   newcomerKit,
   closed = false,
@@ -1619,15 +1611,10 @@ export function TipBar({
         article={article}
         line={passage}
         share={!away}
-        kept={kept}
-        pending={keepPending}
-        onKeep={(next) => {
-          if (!signedOut) return onKeepChange(next)
-          // Signed out: sign in first, carrying the line; nothing is
-          // kept by signing in alone.
-          signInWith('keep', signInHref(returnTo))
-        }}
-        onActions={onKeepActions}
+        keep={keep}
+        signIn={
+          signedOut ? () => signInWith('keep', signInHref(returnTo)) : null
+        }
       />
     </div>
   ) : null

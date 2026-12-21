@@ -38,7 +38,7 @@ import { useDayLimit } from '@/components/read/dayLimit'
 import { tipStops } from '@/components/read/tipStops'
 import { setUpOf } from '@/components/read/setUpWords'
 import { heldWays } from '@/components/read/heldWays'
-import { lineActsFirst } from './lineActsFirst'
+import { lineActsFirst, noKeep } from './lineActsFirst'
 
 // A chosen line's Keep and Share load after the page: here before any
 // test draws a line.
@@ -151,9 +151,7 @@ beforeEach(() => {
     firstPaint: FIRST as never,
     live: null,
     passage: null,
-    kept: false,
-    keepPending: false,
-    onKeepChange: () => {},
+    keep: noKeep,
     onLockChange: () => {},
     onSent: (tip) => void sent.push(tip),
   }

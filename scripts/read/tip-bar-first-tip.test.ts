@@ -96,7 +96,7 @@ import { paymentsStore } from '@/lib/payments/store'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { dismissToast, toastStore } from '@/system/toast'
 import { heldWays } from '@/components/read/heldWays'
-import { lineActsFirst } from './lineActsFirst'
+import { lineActsFirst, noKeep } from './lineActsFirst'
 
 // A chosen line's Keep and Share load after the page: here before any
 // test draws a line.
@@ -217,9 +217,7 @@ beforeEach(() => {
     firstPaint: FIRST as never,
     live: live(controller()),
     passage: LINE,
-    kept: false,
-    keepPending: false,
-    onKeepChange: () => {},
+    keep: noKeep,
     onLockChange: (locked) => void locks.push(locked),
     onHoldLine: (line) => void heldLines.push(line),
     onSent: () => {},

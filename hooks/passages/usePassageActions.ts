@@ -7,9 +7,6 @@ import type { Id } from '@/convex/_generated/dataModel'
 import { showToast } from '@/system/toast'
 import type { Passage } from '@/hooks/read/passageOffsets'
 
-/** Keep and its undo, as the reader's Keep toggle calls them. */
-export type PassageActions = ReturnType<typeof usePassageActions>
-
 /**
  * The reader's Keep toggle. Set up the mutations when the reader opens
  * the article, and load the action logic when they use the toggle.

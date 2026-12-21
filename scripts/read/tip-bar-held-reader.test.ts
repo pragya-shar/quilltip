@@ -43,7 +43,7 @@ import { useHeldTip } from '@/components/read/useHeldTip'
 import { paymentsStore } from '@/lib/payments/store'
 import { dockAddMoney } from '@/lib/pocket/addMoneyWay'
 import { heldWays } from '@/components/read/heldWays'
-import { lineActsFirst } from './lineActsFirst'
+import { lineActsFirst, noKeep } from './lineActsFirst'
 
 // A chosen line's Keep and Share load after the page: here before any
 // test draws a line.
@@ -155,9 +155,7 @@ beforeEach(() => {
     firstPaint: FIRST as never,
     live: null,
     passage: L1,
-    kept: false,
-    keepPending: false,
-    onKeepChange: () => {},
+    keep: noKeep,
     onLockChange: (on) => void locks.push(on),
     onSent: () => {},
   } as Props
