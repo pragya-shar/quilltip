@@ -597,14 +597,12 @@ export const claim = internalMutation({
     if (kind === 'register_article') {
       // The article is read again before anything is signed: one deleted,
       // unpublished or no longer the caller's after the prepare is not
-      // registered at the sponsor's cost. The request stays unclaimed.
+      // registered at the sponsor's cost. The request stays unclaimed. One
+      // deleted and one now another writer's get the same answer, as at
+      // the prepare.
       const article = row.articleId ? await ctx.db.get(row.articleId) : null
-      if (!article) sponsorError('NOT_FOUND', 'Article not found.')
-      if (article.authorId !== row.userId) {
-        sponsorError(
-          'NOT_AUTHOR',
-          'Only the author can change this article on Stellar.'
-        )
+      if (!article || article.authorId !== row.userId) {
+        sponsorError('NOT_FOUND', 'Article not found.')
       }
       if (!article.published) {
         sponsorError('NOT_PUBLISHED', 'Publish the article first.')

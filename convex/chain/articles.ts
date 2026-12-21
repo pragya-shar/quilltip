@@ -172,10 +172,13 @@ async function authorContext(
 
 /**
  * The same checks for a passkey writer whose registration the fee sponsor
- * pays (`sponsorStore.reserveRegistration`): the v2 gate, the article is
- * the caller's and published, and the caller's verified address is their
- * own deployed passkey account (a contract address recorded as deployed on
- * this network). A wallet writer, or a passkey account still setting up, is
+ * pays (`sponsorStore.reserveRegistration`), in the same order as
+ * `authorContext`: sign-in, then the article (one that does not exist and
+ * one that is not the caller's get the same answer), then the v2 gate and
+ * the configuration in fixed words that name no setting, then the caller's
+ * verified address is their own deployed passkey account (a contract
+ * address recorded as deployed on this network), then the article is
+ * published. A wallet writer, or a passkey account still setting up, is
  * refused: it signs and pays for itself through `prepareRegistration`.
  */
 export async function passkeyAuthorContext(
@@ -183,12 +186,16 @@ export async function passkeyAuthorContext(
   userId: Id<'users'>,
   articleId: Id<'articles'>
 ): Promise<Context> {
-  const chain = requireChainV2Enabled()
-  if (!chain.coreContractId) {
-    fail('CHAIN_CONFIG_MISSING', 'CORE_CONTRACT_ID must be set.')
-  }
   const user = await ctx.db.get(userId)
   if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
+  const article = await ctx.db.get(articleId)
+  if (!article || article.authorId !== userId) {
+    fail('NOT_FOUND', 'Article not found.')
+  }
+  const chain = requireChainV2Enabled()
+  if (!chain.coreContractId) {
+    fail('CHAIN_CONFIG_MISSING', 'Tips on Stellar are not available right now.')
+  }
   const address = verifiedStellarAddress(user, chain.passphrase)
   const passkeys = address
     ? await ctx.db
@@ -210,11 +217,6 @@ export async function passkeyAuthorContext(
       'SPONSOR_READER_NOT_PASSKEY',
       'Only a verified passkey account is sponsored.'
     )
-  }
-  const article = await ctx.db.get(articleId)
-  if (!article) fail('NOT_FOUND', 'Article not found.')
-  if (article.authorId !== userId) {
-    fail('NOT_AUTHOR', 'Only the author can change this article on Stellar.')
   }
   if (!article.published) {
     fail('NOT_PUBLISHED', 'Publish the article first.')

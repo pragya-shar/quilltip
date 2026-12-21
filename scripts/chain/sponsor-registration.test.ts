@@ -844,12 +844,59 @@ describe('W4: no registration before the account exists', () => {
 })
 
 describe("W5: only the caller's own published article", () => {
-  it("refuses another writer's article", async () => {
+  it("refuses another writer's article as if it did not exist", async () => {
     const { t, as } = await setup()
     const other = await addWriter(t, 'other', { address: STRANGER })
     const theirs = await addArticle(t, other, { slug: 'theirs' })
-    expect((await outcome(prepare(as, theirs))).code).toBe('NOT_AUTHOR')
+    expect((await outcome(prepare(as, theirs))).code).toBe('NOT_FOUND')
     expect(await calls(t)).toEqual([])
+  })
+
+  it("answers alike for a deleted article and another writer's", async () => {
+    const { t, as, id } = await setup()
+    const other = await addWriter(t, 'other', { address: STRANGER })
+    const theirs = await addArticle(t, other, { slug: 'theirs' })
+    const gone = await addArticle(t, id, { slug: 'gone' })
+    await t.run((ctx) => ctx.db.delete(gone))
+    const answer = async (a: Id<'articles'>) => {
+      const { code, message } = await outcome(prepare(as, a))
+      return { code, message }
+    }
+    const missing = await answer(gone)
+    expect(missing).toEqual({
+      code: 'NOT_FOUND',
+      message: 'Article not found.',
+    })
+    expect(await answer(theirs)).toEqual(missing)
+    expect(await calls(t)).toEqual([])
+  })
+
+  it('answers for the article before the configuration, in words that name no setting', async () => {
+    const { t, as, id, articleId } = await setup({
+      env: { CORE_CONTRACT_ID: '' },
+    })
+    const other = await addWriter(t, 'other', { address: STRANGER })
+    const theirs = await addArticle(t, other, { slug: 'theirs' })
+    expect((await outcome(prepare(as, theirs))).code).toBe('NOT_FOUND')
+    expect((await outcome(prepare(as, articleId))).code).toBe(
+      'CHAIN_CONFIG_MISSING'
+    )
+    // The store's own refusal, before the client's words replace it.
+    const store = await outcome(
+      t.mutation(internal.sponsorStore.reserveRegistration, {
+        userId: id,
+        articleId,
+        contentVersion: 1,
+        contentHash: HASH,
+        arweaveId: null,
+        dailyBudgetStroops: '0',
+        now: Date.now(),
+      })
+    )
+    expect(store).toMatchObject({
+      code: 'CHAIN_CONFIG_MISSING',
+      message: 'Tips on Stellar are not available right now.',
+    })
   })
 
   it('refuses an unpublished article', async () => {
@@ -1278,7 +1325,7 @@ describe('the article is read again before signing', () => {
     ['deleted', 'NOT_FOUND', (t, a) => t.run((ctx) => ctx.db.delete(a))],
     [
       "now another writer's",
-      'NOT_AUTHOR',
+      'NOT_FOUND',
       async (t, a) => {
         const other = await addWriter(t, 'other', { address: STRANGER })
         await t.run((ctx) => ctx.db.patch(a, { authorId: other }))
