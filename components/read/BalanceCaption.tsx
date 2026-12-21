@@ -14,16 +14,16 @@ import { figureState, type MoneyValue } from '@/system/money/figure'
 type Figure = typeof import('@/shell/balanceFigure')
 let figure: Figure | null = null
 
-/** The amount as MoneyFigure draws it, as plain text: the "≈" for a
- * converted value, by the figure's own rule (figureState), then "$18.40".
+/** The amount's parts as MoneyFigure draws them: the "≈" for a converted
+ * value, by the figure's own rule (figureState), the sign, then "$18.40".
  * Null where the figure says "Balance": no amount to show. */
 function plainAmount(
   available: MoneyValue | null
-): { approx: boolean; amount: string } | null {
+): { approx: boolean; sign: string; amount: string } | null {
   const state = figureState(available, available ? 'ready' : 'unavailable')
   if (state.kind !== 'value') return null
   const { approx, sign, symbol, whole, fraction } = state.parts
-  return { approx, amount: `${sign}${symbol}${whole}${fraction}` }
+  return { approx, sign, amount: `${symbol}${whole}${fraction}` }
 }
 
 /**
@@ -32,8 +32,10 @@ function plainAmount(
  * 18 dollars 40 ready to tip. Open balance". Hidden from 1024 px, where the
  * rail shows the balance. The "≈" comes from the figure's `converted`.
  * Until the figure's code is here, and for good if it does not load, the
- * amount shows as plain text in the same place ("≈$18.40"), and the button
- * opens the balance. Once the full line is drawn it stays.
+ * line is drawn as plain text in the figure's own markup and classes
+ * (system/components/money.css), with its words, so the full line takes its
+ * place without a visible change, and the button opens the balance. Once the
+ * full line is drawn it stays.
  */
 export function BalanceCaption({
   available,
@@ -77,16 +79,34 @@ export function BalanceCaption({
             label={available ? 'ready to tip' : undefined}
             unavailableText="Balance"
           />
-        ) : plain ? (
-          <span className="qt-balance-caption__plain">
-            {plain.approx ? (
-              <span className="qt-balance-caption__approx">≈</span>
-            ) : null}
-            {plain.amount}
-          </span>
         ) : (
-          <span className="qt-balance-caption__plain" data-unavailable="">
-            Balance
+          // The figure's markup at size "s" without its code: the same
+          // classes draw it, and the caption's rules hide the words at large
+          // text as they hide the figure's.
+          <span
+            className="qt-money qt-balance-caption__plain"
+            data-size="s"
+            data-tone="default"
+            data-state={plain ? 'value' : 'unavailable'}
+          >
+            {plain ? (
+              <span className="qt-money__figure">
+                {plain.approx ? (
+                  <span className="qt-money__approx">≈</span>
+                ) : null}
+                {plain.sign ? (
+                  <span className="qt-money__sign">{plain.sign}</span>
+                ) : null}
+                {plain.amount}
+              </span>
+            ) : (
+              <span className="qt-money__figure" data-unavailable="">
+                <span className="qt-money__unavailable">Balance</span>
+              </span>
+            )}
+            {available ? (
+              <span className="qt-money__label">ready to tip</span>
+            ) : null}
           </span>
         )}
         <span className="qt-balance-caption__more" aria-hidden="true">

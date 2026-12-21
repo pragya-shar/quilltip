@@ -49,31 +49,6 @@
     overflow: hidden;
     white-space: nowrap;
   }
-  /* Until the figure's code is here: the amount as plain text, drawn as
-   * the figure draws it at size "s" (system/components/money.css), so the
-   * full line takes its place without a jump. */
-  .qt-balance-caption__plain {
-    font-family: var(--qt-font-ui);
-    font-size: var(--qt-money-s);
-    font-weight: var(--qt-weight-ui-strong);
-    line-height: 1;
-    font-variant-numeric: tabular-nums lining-nums;
-    white-space: nowrap;
-    direction: ltr;
-    unicode-bidi: isolate;
-  }
-  .qt-balance-caption__approx {
-    margin-inline-end: 0.08em;
-    font-weight: var(--qt-weight-ui);
-    color: var(--qt-ink-2);
-  }
-  /* "Balance", as the figure's words for no amount. */
-  .qt-balance-caption__plain[data-unavailable] {
-    font-size: var(--qt-text-ui);
-    line-height: var(--qt-lh-ui);
-    font-weight: var(--qt-weight-ui);
-    color: var(--qt-ink-3);
-  }
   .qt-balance-caption__more {
     display: inline-flex;
     color: var(--qt-ink-3);

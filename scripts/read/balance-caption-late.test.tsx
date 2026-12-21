@@ -72,9 +72,17 @@ afterEach(() => {
 
 const button = () =>
   host.querySelector<HTMLButtonElement>('.qt-balance-caption__open')!
+/** The plain line's amount, or null once the figure is drawn. */
 const plain = () =>
-  host.querySelector('.qt-balance-caption__plain')?.textContent ?? null
-const full = () => host.querySelector('.qt-money')
+  host.querySelector('.qt-balance-caption__plain .qt-money__figure')
+    ?.textContent ?? null
+/** The plain line's words beside the amount. */
+const plainWords = () =>
+  host.querySelector('.qt-balance-caption__plain .qt-money__label')
+    ?.textContent ?? null
+/** The figure itself, drawn by its loaded code. */
+const full = () =>
+  host.querySelector('.qt-money:not(.qt-balance-caption__plain)')
 
 /** Lets settled imports and their state updates through. */
 async function settle() {
@@ -116,6 +124,25 @@ describe('before the figure is here', () => {
     })
   })
 
+  it('draws the figure\'s words beside a value, and none beside "Balance"', async () => {
+    figureCode()
+    const BalanceCaption = await freshCaption()
+    const words: Record<string, string | null> = {}
+    for (const [name, value] of [
+      ['exact', exact],
+      ['converted', converted],
+      ['none', null],
+    ] as const) {
+      act(() => root.render(<BalanceCaption available={value} />))
+      words[name] = plainWords()
+    }
+    expect(words).toEqual({
+      exact: 'ready to tip',
+      converted: 'ready to tip',
+      none: null,
+    })
+  })
+
   it('keeps the spoken label and opens the balance', async () => {
     figureCode()
     const BalanceCaption = await freshCaption()
@@ -133,7 +160,10 @@ describe('when the figure arrives', () => {
     const code = figureCode()
     const BalanceCaption = await freshCaption()
     act(() => root.render(<BalanceCaption available={converted} />))
-    expect(plain()).toBe('≈$18.40')
+    expect({ plain: plain(), words: plainWords() }).toEqual({
+      plain: '≈$18.40',
+      words: 'ready to tip',
+    })
     code.arrive()
     await drawn()
     expect({
