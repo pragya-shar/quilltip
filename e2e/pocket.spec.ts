@@ -1421,6 +1421,23 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await expect(sheet).not.toContainText(/\$\d+\.\d\d of practice money/)
   })
 
+  test('“Withdraw first” in Add money names practice money that stays in the same dollars', async ({
+    page,
+  }) => {
+    await page.goto(`${READY}&connected&gift=3&start`)
+    const line = root(page).getByText(/Includes \$\d+\.\d\d of practice money/)
+    await expect(line).toBeVisible()
+    const stated = (await line.innerText()).match(/\$\d+\.\d\d/)![0]
+    await press(root(page).getByRole('link', { name: 'Add testnet money' }))
+    const add = page.getByRole('dialog', { name: 'Add money' })
+    await settledPress(add.getByRole('button', { name: 'Review $10' }))
+    await settledPress(add.getByRole('button', { name: 'Withdraw first' }))
+    await expect(sheetOf(page)).toContainText(
+      `${stated} of practice money (3 XLM) stays in your balance. It can only be tipped.`
+    )
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+  })
+
   for (const [font, wideFont] of FONTS)
     test(`at 320 in ${font} the line for practice money that stays keeps whole words with its dollars`, async ({
       page,

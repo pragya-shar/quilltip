@@ -171,11 +171,15 @@ type Step =
 export function AddMoneyFlow({
   services,
   need,
+  practice,
   close,
 }: {
   services: AddMoneyServices
   /** The tip the balance could not cover, when a tip opened the sheet. */
   need: Money | null
+  /** The practice money in the balance, in the dollars the balance page
+   * states: the withdraw sheet opened from here names the same figure. */
+  practice?: string
   close: () => void
 }) {
   const reading = services.useReading()
@@ -277,8 +281,9 @@ export function AddMoneyFlow({
     close()
     sheetStack.open(BALANCE_WITHDRAW_SHEET, {
       inPlace: true,
+      ...(practice && { practice }),
     } satisfies BalanceWithdrawProps)
-  }, [close])
+  }, [close, practice])
 
   const leaveForTip = useCallback(
     (sentence: string | null) => {

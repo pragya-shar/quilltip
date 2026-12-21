@@ -9,6 +9,9 @@ import { useAddMoneyServices } from '../money/services'
 export type AddMoneyProps = {
   /** The tip the balance could not cover, when a tip opened the sheet. */
   need?: Money
+  /** The dollars the balance page states for the practice money in the
+   * balance: handed on to the withdraw sheet, never shown here. */
+  practice?: string
 } | null
 
 /**
@@ -33,6 +36,7 @@ export default function AddMoneySheet({
     <AddMoneyFlow
       services={loaded.services}
       need={props?.need ?? null}
+      practice={props?.practice}
       close={close}
     />
   )

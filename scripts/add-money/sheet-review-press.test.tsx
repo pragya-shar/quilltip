@@ -271,6 +271,22 @@ describe('the sheet with its own review, once the withdrawal can be made', () =>
     expect(sheet.button('Withdraw first')).not.toBeNull()
   })
 
+  it('hands the practice money on in the dollars the balance page stated, never shown in this sheet', async () => {
+    sheet = await openSheet('closing&connected&gift=1', noted, '$0.12')
+    await sheet.press('Review $10')
+    await reviewed(sheet)
+    expect(sheet.text()).not.toContain('$0.12')
+    await sheet.press('Withdraw first')
+    await sheet.until(() => sheet!.closed(), 'closed')
+    expect(await opened()).toEqual([
+      {
+        id: 'balance-withdraw',
+        open: true,
+        props: { inPlace: true, practice: '$0.12' },
+      },
+    ])
+  })
+
   it('adding money still needs the press that names the withdrawal, and then goes through', async () => {
     sheet = await openSheet('closing&connected', noted)
     await sheet.press('Review $10')

@@ -16,6 +16,7 @@ import {
 import { usePocketSource } from '@/lib/pocket/source'
 import { addedDepositWords } from '@/lib/pocket/addedDeposit'
 import { AddMoneyLink } from './money/AddMoneyLink'
+import type { AddMoneyProps } from './sheets/AddMoney'
 import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
 import {
@@ -290,7 +291,14 @@ export function SpendableSection({
           variant={compact ? 'secondary' : 'primary'}
           icon={AddIcon}
           {...warmSheet(ADD_MONEY_SHEET)}
-          onClick={() => sheetStack.open(ADD_MONEY_SHEET)}
+          onClick={() =>
+            sheetStack.open(
+              ADD_MONEY_SHEET,
+              practiceIn
+                ? ({ practice: practiceIn.display } satisfies AddMoneyProps)
+                : undefined
+            )
+          }
         >
           Add money
         </Button>
@@ -303,7 +311,9 @@ export function SpendableSection({
           <p className="qt-pocket__fine">
             Money comes from a Stellar testnet wallet.
           </p>
-          <AddMoneyLink>Add testnet money</AddMoneyLink>
+          <AddMoneyLink practice={practiceIn?.display}>
+            Add testnet money
+          </AddMoneyLink>
         </div>
       ) : status === 'ready' && way === 'later' && !closing ? (
         // A passkey account: no wallet line and no way to its page. Not

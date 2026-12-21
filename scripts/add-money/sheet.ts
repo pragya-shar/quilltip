@@ -42,11 +42,13 @@ const WAIT_MS = 5_000
 
 /**
  * Opens the sheet from the balance. `over` replaces some of the fixture's
- * services, for an answer the fixture has no switch for.
+ * services, for an answer the fixture has no switch for. `practice`: the
+ * dollars the balance page states for the practice money in the balance.
  */
 export async function openSheet(
   search: string,
-  over: (emulated: AddMoneyServices) => Partial<AddMoneyServices> = () => ({})
+  over: (emulated: AddMoneyServices) => Partial<AddMoneyServices> = () => ({}),
+  practice?: string
 ): Promise<OpenSheet> {
   vi.resetModules()
   history.replaceState(null, '', `/?${search}`)
@@ -67,6 +69,7 @@ export async function openSheet(
       createElement(AddMoneyFlow, {
         services,
         need: null,
+        practice,
         close: () => {
           closed = true
         },
