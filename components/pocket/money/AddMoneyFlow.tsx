@@ -21,6 +21,7 @@ import { addOperation } from '@/lib/addMoney/operation'
 import { isSender, readerChanged, type Sender } from '@/lib/addMoney/devices'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
+import { useSentStart } from '@/lib/pocket/sentStart'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import {
   addMoneyPlan,
@@ -150,6 +151,16 @@ export function AddMoneyFlow({
   close: () => void
 }) {
   const reading = services.useReading()
+  // A withdrawal is under way when the balance reads so, and also when this
+  // tab sent its start and the balance read does not show it yet: the
+  // server still reads the balance as open then, and a deposit would cancel
+  // the withdrawal with no word said. Both get the same words and the same
+  // explicit choice.
+  const startSent = useSentStart(
+    reading?.userId ?? null,
+    reading?.status === 'closing'
+  )
+  const withdrawing = reading?.status === 'closing' || startSent !== null
   // This device's quick tips as last read (`settleReading`).
   const known = useSettledReading(reading)
   const entry = need ? 'tip' : 'balance'
@@ -265,10 +276,9 @@ export function AddMoneyFlow({
 
   // While a withdrawal is under way tipping is paused, and adding money
   // cancels the withdrawal: money only, said on the button itself.
-  const plan =
-    reading?.status === 'closing'
-      ? ({ quickTipsByDefault: false, verb: 'set-up', choice: 'none' } as const)
-      : addMoneyPlan({ entry, device: reading?.device ?? null })
+  const plan = withdrawing
+    ? ({ quickTipsByDefault: false, verb: 'set-up', choice: 'none' } as const)
+    : addMoneyPlan({ entry, device: reading?.device ?? null })
 
   const prepare = useCallback(
     (request: Request) => {
@@ -362,13 +372,9 @@ export function AddMoneyFlow({
   // A withdrawal that starts while a review with quick tips is open: the
   // request is prepared again, money only, before anything is signed.
   useEffect(() => {
-    if (
-      step.at === 'review' &&
-      reading?.status === 'closing' &&
-      step.prepared.key
-    )
+    if (step.at === 'review' && withdrawing && step.prepared.key)
       prepare({ ...step.request, withQuickTips: false })
-  }, [step, reading?.status, prepare])
+  }, [step, withdrawing, prepare])
 
   // Added follows this request's own confirmation, by its own hash, and
   // nothing else: another deposit raising the balance is not this one.
@@ -750,7 +756,7 @@ export function AddMoneyFlow({
           priceAt={priceAt}
           note={step.note}
           lead={
-            reading?.status === 'closing'
+            withdrawing
               ? 'A withdrawal of your balance is under way. Adding money cancels it.'
               : availableMoney
                 ? need
@@ -844,13 +850,12 @@ export function AddMoneyFlow({
         consent={consent}
         replaces={replaces}
         unavailableLine={
-          reading.status !== 'closing' &&
-          reading.device === 'storage-unavailable'
+          !withdrawing && reading.device === 'storage-unavailable'
             ? noKeyReviewLine(reading.deviceCause ?? 'no-storage')
             : null
         }
         timeNote={services.signer === 'wallet'}
-        cancelsWithdrawal={reading.status === 'closing'}
+        cancelsWithdrawal={withdrawing}
         primary={primaryLabel(
           formatMoney(request.cents, { short: true }),
           request.withQuickTips,

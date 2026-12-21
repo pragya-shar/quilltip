@@ -2172,6 +2172,155 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(status(sheet)).toContainText('Withdrawal started.')
   })
 
+  // The network answers in seconds; the balance follows once the index has
+  // read it, a minute or more later. In between, the balance outside the
+  // sheet offers no second start.
+  const SENT_NOTE =
+    'You asked to start a withdrawal. If it went through, your balance shows it in a few minutes.'
+  const STARTED_NOTE =
+    'Your withdrawal started on Stellar testnet. Your balance shows it in a few minutes.'
+  const SENT_LABEL = 'Check the withdrawal'
+  const CONFIRMED =
+    'Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.'
+  const closeSheet = (sheet: Locator) =>
+    settledPress(
+      sheet.locator('.qt-add__content').getByRole('button', { name: 'Close' })
+    )
+
+  test('a start confirmed and not read back yet: the closed sheet leaves no second start, and its control follows the same request', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toHaveText(CONFIRMED)
+    await closeSheet(sheet)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    const said = spend(page).getByText(STARTED_NOTE)
+    await expect(said).toBeVisible()
+    await expect(said).toHaveAttribute('role', 'status')
+    await expect(root(page).getByText('Comes back to you')).toHaveCount(0)
+    const check = spend(page).getByRole('button', { name: SENT_LABEL })
+    await expect(check).toHaveAttribute('data-variant', 'quiet')
+    await settledPress(check)
+    // The same request, followed: the wallet is not asked again.
+    await expect(sheetOf(page)).toContainText(CONFIRMED)
+    await expect(startButton(sheetOf(page))).toHaveCount(0)
+    await page.evaluate(() => window.__chain.release())
+    await expect(status(sheetOf(page))).toContainText('Withdrawal started.')
+    expect(await log(page)).toMatchObject({
+      signed: ['withdraw_start'],
+      sent: ['withdraw_start'],
+    })
+    expect(await note(page)).toBeNull()
+    await settledPress(
+      sheetOf(page)
+        .locator('.qt-add__content')
+        .getByRole('button', { name: 'Done' })
+    )
+    await expect(root(page).getByText('Comes back to you')).toBeVisible()
+    await expect(spend(page).getByText(STARTED_NOTE)).toHaveCount(0)
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+  })
+
+  test('read back while the sheet is closed: the balance changes by itself, and the note says nothing more', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toHaveText(CONFIRMED)
+    await closeSheet(sheet)
+    await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
+    const kept = JSON.parse((await note(page))!)
+    expect(kept).toMatchObject({
+      kind: 'start',
+      hash: 'tx-withdraw_start',
+      userId: 'reader',
+    })
+    expect(typeof kept.confirmedAt).toBe('number')
+    await page.evaluate(() => window.__chain.release())
+    await expect(root(page).getByText('Comes back to you')).toBeVisible()
+    await expect(spend(page).getByText(STARTED_NOTE)).toHaveCount(0)
+    await expect(
+      spend(page).getByRole('button', { name: SENT_LABEL })
+    ).toHaveCount(0)
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    // Marked as shown, or taken by the flow that followed it: either way
+    // it says nothing more outside the sheet, also for a later, open
+    // balance.
+    await expect
+      .poll(async () => {
+        const left = await note(page)
+        return left === null || JSON.parse(left).shown === true
+      })
+      .toBe(true)
+    await page.evaluate(() => window.__chain.cancelWithdrawal())
+    await expect(root(page).getByRole('button', { name: LABEL })).toBeVisible()
+    await expect(spend(page).getByText(STARTED_NOTE)).toHaveCount(0)
+  })
+
+  test('a reload while a sent start is not read back: still no second start', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toHaveText(CONFIRMED)
+    await closeSheet(sheet)
+    // The emulated chain starts again with the page: an open balance, as a
+    // balance the index has not caught up on reads. The tab's note stays.
+    await page.reload()
+    await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    await expect(
+      spend(page).getByRole('button', { name: SENT_LABEL })
+    ).toBeVisible()
+  })
+
+  test('a start sent and not yet answered by the network says it was asked for, never that it started', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.holdPoll = true
+      window.__chain.withhold = true
+    })
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toContainText('Starting the withdrawal.')
+    await closeSheet(sheet)
+    await expect(spend(page).getByText(SENT_NOTE)).toBeVisible()
+    await expect(spend(page).getByText(STARTED_NOTE)).toHaveCount(0)
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    // The network's answer comes with the sheet closed: the words follow.
+    await page.evaluate(() => window.__chain.answerPoll())
+    await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
+    await expect(spend(page).getByText(SENT_NOTE)).toHaveCount(0)
+  })
+
+  test('a start that was never sent leaves the button as it was', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await answer(page, 'decline')
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toHaveText(
+      'No withdrawal started, and nothing was sent.'
+    )
+    expect(await note(page)).toBeNull()
+    await settledPress(sheet.getByRole('button', { name: 'Not now' }))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(root(page).getByRole('button', { name: LABEL })).toBeVisible()
+    await expect(spend(page).getByText(SENT_NOTE)).toHaveCount(0)
+  })
+
   test('a read back that stays behind says the reader need not do anything, and Started still waits for it', async ({
     page,
   }) => {
@@ -2214,8 +2363,10 @@ test.describe('starting the withdrawal of an open balance', () => {
       sheet.locator('.qt-add__content').getByRole('button', { name: 'Close' })
     )
     await expect(sheet).toHaveCount(0)
-    // Still open in the index: the control is there, and follows the one sent.
-    await settledPress(root(page).getByRole('button', { name: LABEL }))
+    // Still open in the index: no second start is offered, and the control
+    // in its place follows the one sent.
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    await settledPress(root(page).getByRole('button', { name: SENT_LABEL }))
     await expect(status(sheetOf(page))).toContainText(
       'Starting the withdrawal.'
     )
@@ -2238,8 +2389,8 @@ test.describe('starting the withdrawal of an open balance', () => {
     })
     await settledPress(startButton(sheet))
     await expect(status(sheet)).toContainText('Starting the withdrawal.')
-    // What this tab keeps: the kind, the address, the hash and the time
-    // bound. No key and no amount.
+    // What this tab keeps: the kind, the address, the account, the hash and
+    // the time bound. No key and no amount.
     const kept = JSON.parse((await note(page))!)
     expect(Object.keys(kept).sort()).toEqual([
       'address',
@@ -2247,6 +2398,7 @@ test.describe('starting the withdrawal of an open balance', () => {
       'kind',
       'maxTime',
       'nothingSent',
+      'userId',
     ])
     expect(kept).toMatchObject({
       kind: 'start',
@@ -2257,7 +2409,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await page.evaluate(() => {
       window.__chain.holdPoll = true
     })
-    await press(root(page).getByRole('button', { name: LABEL }))
+    await press(root(page).getByRole('button', { name: SENT_LABEL }))
     const again = sheetOf(page)
     await expect(status(again)).toContainText('Starting the withdrawal.')
     await expect(startButton(again)).toHaveCount(0)

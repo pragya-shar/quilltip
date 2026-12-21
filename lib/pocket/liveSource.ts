@@ -1,5 +1,6 @@
 'use client'
 
+import { useSyncExternalStore } from 'react'
 import { useConvex } from 'convex/react'
 import { useActivity } from '@/hooks/payments/useActivity'
 import { useBalance } from '@/hooks/payments/useBalance'
@@ -8,7 +9,16 @@ import { useSupporterNumber } from '@/hooks/payments/useSupporterNumber'
 import { useSayThanks, useThanks } from '@/hooks/payments/useThanks'
 import { usePasskeyAccount } from '@/hooks/profile/usePasskeyAccount'
 import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
+import { figuresShown, paymentsStore } from '@/lib/payments/store'
+import { useSentStart } from './sentStart'
 import type { PocketSource } from './source'
+
+/** The account whose figures are shown, from the session pair
+ * (`<userId>|<sessionId>`); null while they may not be shown. */
+const shownAccount = () => {
+  const s = paymentsStore.get()
+  return figuresShown(s) && s.owner ? (s.owner.split('|')[0] ?? null) : null
+}
 /**
  * The balance on the money layer (hooks/payments). Only the balance's own
  * components import this, and they load with the sheet or panel when it
@@ -28,6 +38,11 @@ export const liveSource: PocketSource = {
   // reached through the "Add testnet money" link, which opens it.
   useAddMoney: () => null,
   usePasskeyAccount,
+  useSentStart: (balance) =>
+    useSentStart(
+      useSyncExternalStore(paymentsStore.subscribe, shownAccount, () => null),
+      balance.status === 'closing'
+    ),
   useSupporterNumber,
   useThanks,
   useSayThanks,

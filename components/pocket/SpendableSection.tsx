@@ -20,6 +20,9 @@ import {
   BALANCE_END_WITHDRAWAL_LABEL,
   BALANCE_WITHDRAW_LABEL,
   CLOSING_LABEL,
+  START_CONFIRMED_NOTE,
+  START_SENT_LABEL,
+  START_SENT_NOTE,
   START_WITHDRAWAL_LABEL,
   closingWords,
   unlockedLeft,
@@ -84,6 +87,7 @@ export function SpendableSection({
   const addMoney = source.useAddMoney()
   const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
   const passkey = usePasskeyAccount()
+  const startSent = (source.useSentStart ?? noStartSent)(balance)
   if (quiet) return <QuietAdd balance={balance} passkey={passkey} />
   // How this account can add money (`addMoneyWay`): a passkey account,
   // which no wallet can fund, is never sent to the wallet's page.
@@ -278,7 +282,27 @@ export function SpendableSection({
         // while closing: the closing words say what it can do then.
         <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
       ) : null}
-      {canStart ? (
+      {canStart && startSent ? (
+        // A start this tab sent, not in the balance read yet: no second
+        // start is offered. The control opens the same sheet, which follows
+        // the request already sent and never asks the wallet again.
+        <div className="qt-pocket__add">
+          <p className="qt-pocket__fine" role="status">
+            {startSent === 'started' ? START_CONFIRMED_NOTE : START_SENT_NOTE}
+          </p>
+          <Button
+            variant="quiet"
+            {...warmSheet(BALANCE_WITHDRAW_SHEET)}
+            onClick={() =>
+              sheetStack.open(BALANCE_WITHDRAW_SHEET, {
+                start: true,
+              } satisfies BalanceWithdrawProps)
+            }
+          >
+            {START_SENT_LABEL}
+          </Button>
+        </div>
+      ) : canStart ? (
         <Button
           variant="quiet"
           {...warmSheet(BALANCE_WITHDRAW_SHEET)}
@@ -301,3 +325,6 @@ export function SpendableSection({
 
 /** A source that does not say: a wallet account. */
 const walletAccount = () => false
+
+/** A source that does not say: no start was sent from here. */
+const noStartSent = () => null

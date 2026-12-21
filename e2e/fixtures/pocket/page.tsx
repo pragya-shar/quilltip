@@ -47,6 +47,7 @@ import { ElsewherePage } from './ElsewherePage'
 import { TodayStandIn } from './TodayStandIn'
 import { withdrawalFixture } from './withdrawal'
 import { chainView } from './closingSessions'
+import { useSentStart } from '@/lib/pocket/sentStart'
 import { holdReceipts } from './convex-react'
 
 // The balance inside the real application shell, on the money layer's own
@@ -346,6 +347,12 @@ const source: PocketSource = {
   claimServices: withdrawals.claimServices,
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
+  // The emulated reader's own note, as the live source reads the account's.
+  useSentStart: (balance) =>
+    useSentStart(
+      useSyncExternalStore(subscribeChain, readingNow).userId,
+      balance.status === 'closing'
+    ),
   // The real hooks, over ./convex-react.
   useSupporterNumber,
   useThanks,

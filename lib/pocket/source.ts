@@ -4,6 +4,7 @@ import { createContext, useContext } from 'react'
 import type { ThanksView } from '@/lib/payments/thanks'
 import type { ClaimServices } from './claim'
 import { liveSource } from './liveSource'
+import type { SentStart } from './sentStart'
 import type { ActivityView, BalanceView, EarningsView } from './types'
 import type { Withdrawal } from './useWithdrawal'
 
@@ -63,6 +64,9 @@ export type PocketSource = {
   /** Whether this account is a passkey account, which no wallet can fund:
    * null until known. Absent: a wallet account. */
   usePasskeyAccount?(): boolean | null
+  /** A start of the balance's withdrawal this tab sent, which the balance
+   * read does not show yet (./sentStart). Absent: none. */
+  useSentStart?(balance: BalanceView): SentStart
   /** The reader's supporter number for a tip, by its request id; null while
    * not known and when there is none. Absent: never a number. */
   useSupporterNumber?(requestId: string | null): number | null
