@@ -102,8 +102,8 @@ const EXPECT: Record<string, string | RegExp> = {
   'collect-none': 'No tab tips yet',
   'collect-delayed': 'Taking longer than usual',
   'collect-settlement-off': 'Tab settlement is paused on Stellar testnet',
-  'collect-shortfall': /from one reader whose tab ran short/,
-  'collect-unpaid': /tips will not be paid/,
+  'collect-shortfall': /is from tabs that ran short/,
+  'collect-unpaid': /The unpaid part will not arrive/,
   'collect-unverified': 'Confirm this wallet is yours',
   'collect-disconnected': 'Connect your wallet',
   'collect-paused': 'Ready to collect',
@@ -675,7 +675,7 @@ test('the writer sees which waiting tips depend on a reader top-up', async ({
   await expect(
     visibleText(
       page,
-      '0.4875 XLM of what is waiting is from one reader whose tab ran short. It settles after that reader adds funds to their tab.'
+      '0.4875 XLM of what is waiting is from tabs that ran short. Each of those tips can settle only after its reader adds funds.'
     )
   ).toBeVisible()
 })
