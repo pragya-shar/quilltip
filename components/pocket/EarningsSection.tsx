@@ -13,11 +13,12 @@ import { usePocketSource } from '@/lib/pocket/source'
 import type { EarningsView } from '@/lib/pocket/types'
 import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
 import {
-  earlierWalletLine,
+  earlierWallet,
   earningsStayHere,
   passkeyWithdrawalLater,
   walletCollect,
   walletCollectLater,
+  walletCollectFee,
   walletCollectLine,
   withdrawalLater,
   withdrawalMoney,
@@ -93,6 +94,7 @@ export function EarningsSection({
   const canWithdraw = readyToWithdraw && withdrawal.canRequest && withdrawAmount
   // Quilltip's withdrawal off: a classic wallet account withdraws with its
   // own wallet (`Tab.claim`) in the same Withdraw sheet.
+  const earlier = earlierWallet(earnings)
   const collect = walletCollect({
     latest: withdraw?.latest,
     walletAddress: wallet,
@@ -110,7 +112,9 @@ export function EarningsSection({
           : !classicWallet
             ? withdrawalLater
             : collect === 'collect'
-              ? walletCollectLine
+              ? earlier?.shared
+                ? walletCollectFee
+                : walletCollectLine
               : collect === 'earlier'
                 ? null
                 : collect === 'nothing'
@@ -127,14 +131,13 @@ export function EarningsSection({
   const ready = status === 'ready'
   const counts = ready ? earnings.counts : null
   const pendingCount = counts?.pending ?? 0
-  const earlier = earlierWalletLine(earnings)
   const withdrawalHelp =
     ready && !readyToWithdraw && !canViewWithdrawal && (guidance || earlier) ? (
       <>
         {guidance ? <p className="qt-pocket__plain">{guidance}</p> : null}
         {earlier ? (
           <p className="qt-pocket__plain" data-earlier-wallet="">
-            {earlier}
+            {earlier.line}
           </p>
         ) : null}
       </>
@@ -211,7 +214,7 @@ export function EarningsSection({
           value={available}
           status={status}
           size="xl"
-          label="Arrived"
+          label={earlier?.shared ? 'Arrived, all your wallets' : 'Arrived'}
           unavailableText="Not available right now"
         />
       )}

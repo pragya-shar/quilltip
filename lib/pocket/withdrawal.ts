@@ -45,28 +45,38 @@ export const passkeyWithdrawalLater =
  * has arrived (`walletCollect` is `collect`). */
 export const walletCollectLine =
   'Withdraw what has arrived with your own wallet. Your wallet pays a small Stellar testnet network fee.'
+/** As above, when part of what arrived is held for an earlier wallet
+ * (`earlierWallet(...).shared`), whose line says what Withdraw takes. */
+export const walletCollectFee =
+  'Your wallet pays a small Stellar testnet network fee to withdraw.'
 /** As above, with nothing arrived yet (`nothing`). */
 export const walletCollectLater =
   'Once tips arrive, you can withdraw them with your own wallet.'
 const stillChecking = 'Still checking. Your earnings are safe either way.'
 
 /**
- * What "Your earnings" says about a wallet the writer changed from, from
- * `EarningsView.wallets`; null when nothing is known of one. The newest
- * earlier wallet is named; there may be others, so the sentence does not
- * say it is the only one. With the articles not all read, no address is
- * claimed.
+ * A wallet the writer changed from, from `EarningsView.wallets`: null when
+ * no article read is set up for one (an unread article is not guessed at).
+ * `shared` when Withdraw can still be offered (an article pays the verified
+ * wallet, or not every article was read): "Arrived" then counts money only
+ * the earlier wallet can withdraw. The newest earlier wallet is named; there
+ * may be others, so no sentence says it is the only one.
  */
-export function earlierWalletLine(earnings: EarningsView): string | null {
+export function earlierWallet(
+  earnings: EarningsView
+): { line: string; shared: boolean } | null {
   const wallets = earnings.status === 'ready' ? earnings.wallets : null
-  if (!wallets) return null
-  if (wallets.earlier && wallets.complete) {
-    const old = shortAddress(wallets.earlier)
-    return `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${old} to withdraw them or to resume those articles.`
+  if (!wallets?.earlier) return null
+  const old = shortAddress(wallets.earlier)
+  if (!heldForEarlier(earnings))
+    return {
+      shared: true,
+      line: `Part of what arrived is held for ${old}, a wallet you used before: tips on articles still set up for it, and any balance you added from it. Withdraw takes only what your wallet now can collect, and shows that amount before you sign. Change your wallet back to ${old} to withdraw the rest or to resume those articles.`,
+    }
+  return {
+    shared: false,
+    line: `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${old} to withdraw them or to resume those articles.`,
   }
-  if (!wallets.complete)
-    return 'Some of your articles may be set up for a wallet you used before. Their tips stay held for that wallet.'
-  return null
 }
 
 /** Every article read, and none pays the verified wallet: what arrived is
@@ -142,7 +152,7 @@ const positiveUnits = (value: string | null | undefined): boolean => {
  * of `off`). Only for a classic wallet (G…) account: a passkey account has
  * no wallet to sign with, and an account with no linked wallet has no
  * address the earnings were paid to. `earlier` when every article pays a
- * wallet the writer changed from (`earlierWalletLine` says so instead of a
+ * wallet the writer changed from (`earlierWallet` says so instead of a
  * button that could only find nothing). `collect` needs the server to count
  * something arrived; the sheet then reads the contract before any wallet
  * step and offers nothing when it holds nothing.
