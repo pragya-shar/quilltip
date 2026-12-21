@@ -4,4 +4,8 @@ export const isMoved = (error: unknown) =>
   error instanceof Error && error.name === 'AccountMoved'
 
 /** The standalone form stopped before calling the password provider. */
-export class FreshSignInRequired extends Error {}
+export class FreshSignInRequired extends Error {
+  constructor(readonly storageUnreadable: boolean) {
+    super('Fresh sign-in required')
+  }
+}

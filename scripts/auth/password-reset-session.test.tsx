@@ -5,7 +5,7 @@
 // sign-out, so the journey ends with signing in with the new password; a
 // reset that retires a page holding another account signs out all the
 // same; a refused code signs nothing out.
-import { act, createElement, useLayoutEffect } from 'react'
+import { act, createElement, StrictMode, useLayoutEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -99,7 +99,11 @@ describe('a password reset', () => {
     }
     try {
       history.replaceState(null, '', '/signin/reset#code=12345678')
-      act(() => formRoot.render(createElement(EarlyFill)))
+      act(() =>
+        formRoot.render(
+          createElement(StrictMode, null, createElement(EarlyFill))
+        )
+      )
       expect(
         container.querySelector<HTMLInputElement>('#reset-code')?.value
       ).toBe(details.code)

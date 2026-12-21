@@ -552,3 +552,19 @@ test('a timing failure leaves password preparation intact and receives no creden
   const timing = args[1] as { kind: unknown; ms: unknown }
   expect(timing.kind === 'hash' && Number.isInteger(timing.ms)).toBe(true)
 })
+
+test('password timing omits invalid timing samples and accepts both boundaries', async () => {
+  const t = newTest()
+  const log = vi.spyOn(console, 'info').mockImplementation(() => {})
+  try {
+    for (const ms of [-1, 0.5, 60001, NaN, Infinity, 0, 60000]) {
+      await t.mutation(internal.auth.passwordTiming, { kind: 'verify', ms })
+    }
+    expect(log.mock.calls).toEqual([
+      ['password-work verify 0ms'],
+      ['password-work verify 60000ms'],
+    ])
+  } finally {
+    log.mockRestore()
+  }
+})

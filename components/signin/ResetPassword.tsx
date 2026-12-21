@@ -57,6 +57,7 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
     // The request form is replaced on a link visit. Keep anything already
     // typed or autofilled before this effect, ahead of a remembered address.
     const address = email.current?.value || recallResetEmail()
+    // Strict Mode can repeat the effect after the fragment has gone.
     setPrefill((old) => ({ email: address, code: fromLink || old.code }))
     if (fromLink) setStep('verify')
     // A kept intent the sheet did not hand to this page is not its own.

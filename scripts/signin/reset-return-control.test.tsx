@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { it, expect, vi } from 'vitest'
 const h = vi.hoisted(() => ({
   gate: { url: 'https://fixture.test', bound: null, retired: false },
-  send: vi.fn(async () => {
+  send: vi.fn(async (_provider: string, _params: { flow: string }) => {
     throw new Error('fixture stop')
   }),
   back: vi.fn(),
@@ -37,28 +37,57 @@ vi.stubEnv('NEXT_PUBLIC_SIGN_IN_PATH', '/signin')
 const { SignInPage } = await import('@/components/signin/SignInPage')
 vi.unstubAllEnvs()
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-it.each([false, true])(
-  'standalone submit, retained marker %s',
-  async (retained) => {
+const key = '__convexAuthJWT_httpsfixturetest'
+const marker = 'inert-fixture-marker'
+const stopped = 'This page is out of date. Your password was not sent.'
+it.each([
+  ['sign-in', 'clean', null],
+  ['sign-in', 'stored', stopped],
+  ['create', 'stored', stopped],
+  [
+    'create',
+    'after signup',
+    'This page is out of date. Load sign-in again to continue.',
+  ],
+  [
+    'sign-in',
+    'unreadable',
+    'This browser couldn’t read its sign-in storage. Your password was not sent.',
+  ],
+] as const)(
+  'standalone %s with storage %s',
+  async (initialMode, state, message) => {
     window.history.replaceState(null, '', '/signin?returnTo=%2Fpocket')
     localStorage.clear()
     h.send.mockClear()
-    if (retained)
-      localStorage.setItem(
-        '__convexAuthJWT_httpsfixturetest',
-        'inert-fixture-marker'
-      )
+    h.back.mockClear()
+    if (state === 'stored') localStorage.setItem(key, marker)
+    if (state === 'after signup')
+      h.send.mockImplementationOnce(async () => {
+        localStorage.setItem(key, marker)
+        throw Object.assign(new Error('existing account'), {
+          data: 'EMAIL_IN_USE',
+        })
+      })
     const assign = vi
       .spyOn(window.location, 'assign')
       .mockImplementation(() => {})
     const host = document.createElement('div')
     document.body.appendChild(host)
     const root = createRoot(host)
+    const get = localStorage.getItem.bind(localStorage)
+    const read = vi
+      .spyOn(localStorage, 'getItem')
+      .mockImplementation((name) => {
+        if (state === 'unreadable' && name === key)
+          throw new Error('storage unavailable')
+        return get(name)
+      })
     try {
       await act(async () =>
         root.render(
           createElement(SignInPage, {
-            initialMode: 'sign-in',
+            initialMode,
             returnTo: '/pocket',
             plan: { kind: 'in-app', target: '/pocket' },
             passkeyRegistration: false,
@@ -68,34 +97,39 @@ it.each([false, true])(
       )
       host.querySelector<HTMLInputElement>('input[name=email]')!.value =
         'reader@example.test'
-      host.querySelector<HTMLInputElement>('input[name=password]')!.value =
-        'Synthetic-example-2'
+      const password = host.querySelector<HTMLInputElement>(
+        'input[name=password]'
+      )!
+      password.value = 'Synthetic-example-2'
       await act(async () => {
         host.querySelector<HTMLButtonElement>('button[type=submit]')!.click()
         await vi.dynamicImportSettled()
       })
       expect(h.back).not.toHaveBeenCalled()
-      expect(h.send).toHaveBeenCalledTimes(retained ? 0 : 1)
-      // Product expectation: never silently navigate to Today on an unsent submit.
+      expect(h.send.mock.calls.map(([, params]) => params.flow)).toEqual(
+        state === 'clean'
+          ? ['signIn']
+          : state === 'after signup'
+            ? ['signUp']
+            : []
+      )
       expect(assign).not.toHaveBeenCalled()
-      if (retained) {
-        expect(host.textContent).toContain('Your password was not sent.')
+      if (message) {
+        expect(password.value).toBe('')
+        if (state === 'after signup')
+          expect(host.textContent).not.toContain('Your password was not sent.')
+        expect(host.textContent).toContain(message)
         const fresh = host.querySelector<HTMLAnchorElement>(
           'a[href^="/signin?"]'
         )
-        expect(fresh?.textContent).toBe('Start a fresh sign-in')
+        expect(fresh?.textContent).toBe('Load sign-in again')
         expect(fresh?.getAttribute('href')).toBe('/signin?returnTo=%2Fpocket')
-        expect(
-          host.querySelector<HTMLInputElement>('input[name=password]')?.value ??
-            ''
-        ).toBe('')
-        expect(localStorage.getItem('__convexAuthJWT_httpsfixturetest')).toBe(
-          'inert-fixture-marker'
-        )
+        if (state !== 'unreadable') expect(get(key)).toBe(marker)
       }
     } finally {
       act(() => root.unmount())
       host.remove()
+      read.mockRestore()
       localStorage.clear()
       assign.mockRestore()
     }

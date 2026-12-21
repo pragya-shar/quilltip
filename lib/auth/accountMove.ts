@@ -331,21 +331,22 @@ export async function enter<T>(
 ): Promise<T> {
   const flow = params?.flow
   if (flow === 'reset') return signIn(provider, params)
-  if (
+  const guarded =
     flow !== 'reset-verification' &&
-    !(provider === 'passkey' && flow === 'register') &&
-    (gate.retired || gate.bound || storedToken(gate) !== '')
-  ) {
+    !(provider === 'passkey' && flow === 'register')
+  const stored =
+    guarded && !gate.retired && !gate.bound ? storedToken(gate) : ''
+  if (guarded && (gate.retired || gate.bound || stored !== '')) {
     // A signed-out sign-in page can still see a stored session. Leave
     // it untouched and let the reader choose a fresh page explicitly.
     if (
       !gate.retired &&
       !gate.bound &&
       provider === 'password' &&
-      flow === 'signIn' &&
+      (flow === 'signIn' || flow === 'signUp') &&
       window.location.pathname === '/signin'
     )
-      throw new FreshSignInRequired()
+      throw new FreshSignInRequired(stored === undefined)
     loadAfresh()
     throw new AccountMoved()
   }

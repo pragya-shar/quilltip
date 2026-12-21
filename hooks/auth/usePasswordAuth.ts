@@ -49,8 +49,9 @@ export function usePasswordAuth() {
             failure: {
               field: null,
               code: 'fresh-sign-in',
-              message:
-                'This browser’s sign-in changed. Your password was not sent.',
+              message: error.storageUnreadable
+                ? 'This browser couldn’t read its sign-in storage. Your password was not sent.'
+                : 'This page is out of date. Your password was not sent.',
             },
           }
         // The page loads afresh instead: nothing goes on here.

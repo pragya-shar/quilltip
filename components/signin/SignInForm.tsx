@@ -297,7 +297,9 @@ export function SignInForm({
       }
       if (password.current) password.current.value = ''
       if (again.failure.code === 'fresh-sign-in') {
-        setFormError('This browser’s sign-in changed. Start again to sign in.')
+        setFormError(
+          'This page is out of date. Load sign-in again to continue.'
+        )
         setFresh(true)
         return
       }
@@ -337,7 +339,7 @@ export function SignInForm({
           data-block
           href={signInHref(returnTo === '/' ? undefined : returnTo)}
         >
-          Start a fresh sign-in
+          Load sign-in again
         </a>
       </div>
     )

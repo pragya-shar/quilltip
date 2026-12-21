@@ -14,6 +14,9 @@ type Crypto = {
 const { crypto } = (Password() as unknown as { options: { crypto: Crypto } })
   .options
 
+// A minute is the reporting ceiling, never a deadline for password work.
+export const MAX_PASSWORD_TIMING_MS = 60_000
+
 type TimingContext = Pick<ActionCtx, 'runMutation'>
 
 async function timed<T>(
@@ -25,7 +28,7 @@ async function timed<T>(
   try {
     return await work()
   } finally {
-    const ms = Math.max(0, Date.now() - start)
+    const ms = Math.min(MAX_PASSWORD_TIMING_MS, Math.max(0, Date.now() - start))
     try {
       await ctx.runMutation(internal.auth.passwordTiming, { kind, ms })
     } catch {

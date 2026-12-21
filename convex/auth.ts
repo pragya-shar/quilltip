@@ -1,5 +1,6 @@
 import {
   CREATE_ONLY_PREFIX,
+  MAX_PASSWORD_TIMING_MS,
   hashNewPassword,
   passwordAction,
   preparedCrypto,
@@ -402,6 +403,8 @@ export const passwordTiming = internalMutation({
   },
   returns: v.null(),
   handler: async (_ctx, { kind, ms }) => {
+    if (!Number.isInteger(ms) || ms < 0 || ms > MAX_PASSWORD_TIMING_MS)
+      return null
     console.info(`password-work ${kind} ${ms}ms`)
     return null
   },
