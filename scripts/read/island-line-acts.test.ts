@@ -243,4 +243,30 @@ describe("a chosen line's Keep and Share in the island", () => {
     expect(seen.bar!.keepPending).toBe(false)
     expect(seen.bar!.kept).toBe(false)
   })
+
+  it('a line let go while its keep is on its way is still kept, once, and Saving ends', async () => {
+    let answer: (id: string) => void = () => {}
+    const keep = vi.fn(
+      () => new Promise<string | null>((resolve) => (answer = resolve))
+    )
+    const remove = vi.fn(async () => true)
+    await act(async () => seen.bar!.onKeepActions!({ keep, remove }))
+    act(() => seen.engine!.onPassage(LINE))
+    await act(async () => seen.bar!.onKeepChange(true))
+    expect(keep).toHaveBeenCalledTimes(1)
+    expect(seen.bar!.keepPending).toBe(true)
+    // Let go before the server answers.
+    act(() => seen.engine!.onPassage(null))
+    await act(async () => answer('h1'))
+    expect(keep).toHaveBeenCalledTimes(1)
+    expect(seen.bar!.keepPending).toBe(false)
+    expect(seen.engine!.kept).toEqual([
+      {
+        startOffset: LINE.startOffset,
+        endOffset: LINE.endOffset,
+        text: LINE.text,
+        id: 'h1',
+      },
+    ])
+  })
 })

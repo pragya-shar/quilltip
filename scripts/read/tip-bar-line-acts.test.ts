@@ -149,7 +149,7 @@ describe("a chosen line's Keep and Share in the tip bar", () => {
     expect(order.indexOf('Share')).toBeLessThan(tip)
   })
 
-  it('a redraw of the row keeps focus on Keep: saving, kept, and let go', () => {
+  it('a redraw of the row keeps focus on Keep: saving, kept, and the same line chosen again', () => {
     render({ passage: LINE })
     const keep = row()!.querySelector<HTMLButtonElement>('.qt-keep')!
     act(() => keep.focus())
