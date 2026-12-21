@@ -5,6 +5,7 @@
  * for a wrong account or a fee past the ceiling, a closed picker always
  * settles, and a connection this step made goes when nothing was sent.
  */
+import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { articleId as chainArticleId, articleRef } from '@/lib/stellar/v2/ids'
 import { bytesToHex } from '@/convex/lib/chain/ids'
@@ -13,6 +14,7 @@ import { FEE_CEILING_STROOPS } from '@/lib/drafts/tipsRegistrar'
 import {
   FIXTURE_CORE,
   MOVED,
+  OTHER,
   PASSPHRASE,
   WRITER,
 } from '../../e2e/fixtures/write/fake-stellar'
@@ -367,8 +369,11 @@ describe('moving a paused article', () => {
     detail: 'Check your connection and try again. Nothing was sent.',
   }
 
-  /** The account's answer to the first step: a proposal to `newAuthor`. */
-  function moveAccount(o: { newAuthor?: string } = {}) {
+  /** The account's answer to the first step: a proposal to `newAuthor`,
+   * or its refusal. */
+  function moveAccount(
+    o: { newAuthor?: string; refusal?: { code: string; message: string } } = {}
+  ) {
     const calls: { name: string; args: Record<string, unknown> }[] = []
     const convex = {
       mutation: async (_ref: unknown, args: Record<string, unknown>) => {
@@ -377,6 +382,7 @@ describe('moving a paused article', () => {
           return null
         }
         calls.push({ name: 'prepare', args })
+        if (o.refusal) throw new ConvexError(o.refusal)
         const ref = articleRef(ARTICLE)
         return {
           submissionId: 's1',
@@ -399,6 +405,72 @@ describe('moving a paused article', () => {
     }
     return { convex: convex as never, calls }
   }
+
+  /** The step's result, or word that it went on to ask for a wallet. One
+   * wait that always ends: none is left running into the next test. */
+  async function resultOrPicker(step: Promise<unknown>) {
+    const results: unknown[] = []
+    void step.then((result) => results.push(result))
+    await vi.waitFor(() =>
+      expect(results.length > 0 || walletPicker.isOpen()).toBe(true)
+    )
+    return results.length > 0 ? results[0] : 'the picker opened'
+  }
+
+  it('a proposal prepared for another address than the page showed: refused before any wallet is asked', async () => {
+    const { convex, calls } = moveAccount({ newAuthor: OTHER.publicKey() })
+    const signed = vi.spyOn(wallet, 'signTransaction')
+    const step = proposeMove({
+      articleId: ARTICLE,
+      convex,
+      onPhase: () => {},
+      to: MOVED.publicKey(),
+    })
+    expect(await resultOrPicker(step)).toEqual(NOT_PREPARED)
+    expect(calls).toMatchObject([
+      {
+        name: 'prepare',
+        args: { newAuthor: MOVED.publicKey(), currentLedger: 100 },
+      },
+    ])
+    expect(sheets.opened).toEqual([])
+    expect(signed).not.toHaveBeenCalled()
+  })
+
+  it('a proposal prepared for the address the page showed goes on to the wallet', async () => {
+    const { convex } = moveAccount()
+    const step = proposeMove({
+      articleId: ARTICLE,
+      convex,
+      onPhase: () => {},
+      to: MOVED.publicKey(),
+    })
+    expect(await resultOrPicker(step)).toBe('the picker opened')
+    sheets.sheetStack.close('write-wallet')
+    await expect(step).resolves.toEqual({ status: 'cancelled' })
+  })
+
+  it('a wallet for earnings changed on another device: said in the step’s own words, and no wallet is asked', async () => {
+    const { convex } = moveAccount({
+      refusal: { code: 'WALLET_CHANGED', message: 'The account’s own words.' },
+    })
+    const signed = vi.spyOn(wallet, 'signTransaction')
+    const step = proposeMove({
+      articleId: ARTICLE,
+      convex,
+      onPhase: () => {},
+      to: MOVED.publicKey(),
+    })
+    expect(await resultOrPicker(step)).toEqual({
+      status: 'failed',
+      code: 'WALLET_CHANGED',
+      title: 'Your wallet for earnings changed',
+      detail:
+        'Reload this page to see your current wallet, then try again. Nothing was sent.',
+    })
+    expect(sheets.opened).toEqual([])
+    expect(signed).not.toHaveBeenCalled()
+  })
 
   describe('the network’s latest ledger', () => {
     beforeEach(() => {
