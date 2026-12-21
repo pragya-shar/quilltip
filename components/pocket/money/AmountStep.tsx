@@ -10,6 +10,7 @@ import {
   parseDollars,
   type AmountOffer,
 } from '@/lib/addMoney/amounts'
+import { priceWords } from '@/lib/addMoney/words'
 
 type Offer = Extract<AmountOffer, { kind: 'amounts' }>
 
@@ -58,7 +59,7 @@ export function AmountStep({
       : problem === 'below'
         ? `The smallest you can add is ${short(offer.minCents)}.`
         : problem === 'above'
-          ? `Your balance can take ${formatMoney(offer.maxCents)} more.`
+          ? `Your balance can take ${formatMoney(offer.maxCents, { converted: true })} more.`
           : null
   const review = () => {
     if (chosen === 'other') {
@@ -133,7 +134,7 @@ export function AmountStep({
       {lumens && cents !== null && sized !== null ? (
         <p className="qt-add__fine" role="status">
           {formatMoney(cents)} is {formatTokenAmount(sized)} at today’s price of{' '}
-          {formatMoney(priceUsd * 100)} a lumen. Your wallet shows it in lumens.
+          {priceWords(priceUsd)} a lumen. Your wallet shows it in lumens.
           {priceAt ? ` Price at ${priceAt}.` : ''}
         </p>
       ) : null}

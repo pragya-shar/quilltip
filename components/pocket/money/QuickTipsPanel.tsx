@@ -9,7 +9,7 @@ import {
   formatMoney,
   formatTokenAmount,
 } from '@/lib/payments/money'
-import { keyUntil } from '@/lib/addMoney/consent'
+import { keyUntil, limitCents } from '@/lib/addMoney/consent'
 import {
   quickTipsRows,
   shortQuickTipsRows,
@@ -34,7 +34,8 @@ function used(
   const a = formatMoney(baseUnitsToCents(BigInt(accepted), price), {
     converted: true,
   })
-  const l = formatMoney(baseUnitsToCents(BigInt(limit), price), {
+  // The limit as every other line states it (`limitCents`).
+  const l = formatMoney(limitCents(limit, price) ?? 0, {
     converted: true,
   }).replace('≈ ', '')
   return `${xlm} (${a} of ${l})`

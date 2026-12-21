@@ -427,7 +427,8 @@ export function QuickTipsFlow({
               ),
               spoken: feeSpoken(
                 step.prepared.fee.stroops,
-                step.prepared.fee.paidBy
+                step.prepared.fee.paidBy,
+                feeCents
               ),
             },
           ]}

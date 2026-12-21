@@ -187,7 +187,13 @@ const nothingMovedThatDidNot = (table: Row[]) =>
     }
     if (o.toast) {
       if (!input.receipt) return 'a toast before the confirmation'
-      if (!/No tip was sent\.$/.test(o.toast.description))
+      // A deposit's toast names a figure, so the testnet line follows; a
+      // key's toast has no figure and ends on the sentence itself.
+      const end =
+        input.signed === 'key'
+          ? /No tip was sent\.$/
+          : /No tip was sent\. Stellar testnet\. No cash value\.$/
+      if (!end.test(o.toast.description))
         return 'a toast that does not say no tip was sent'
       if (input.signed !== 'key' && o.toast.title !== '$10.00 added')
         return 'a deposit toast that does not name the amount'
