@@ -1153,6 +1153,16 @@ describe('a capped bar brings what it says into its own view, never moving the p
     expect(dock().scrollTop).toBe(23)
   })
 
+  it("words taller than the bar's view are scrolled up to their top, not their foot", async () => {
+    capped()
+    dock().scrollTop = 0
+    // 200 px of words under a view of 170 (357 less 179 and its padding).
+    say('qt-tip__note', 250, 450)
+    await settle()
+    // Its top comes to the view's top (250 - 187); its foot stays under.
+    expect(dock().scrollTop).toBe(63)
+  })
+
   it('what is in view already, or was said before, moves nothing', async () => {
     capped()
     dock().scrollTop = 30
