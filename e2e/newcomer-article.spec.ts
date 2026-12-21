@@ -1539,6 +1539,54 @@ for (const [width, height] of [
         }
       })
 
+// A view so short that the capped bar is little taller than a control (320
+// by 256, a cap of 128 px): a control reached by Tab, forward or back, is
+// brought whole into the bar's view with only the home indicator's room
+// under it (read.css), and the page never moves for it.
+test('a short view, 320 by 256: every control reached by Tab in the capped bar is whole in its view, and the page holds still', async ({
+  page,
+  browserName,
+}, info) => {
+  await page.setViewportSize({ width: 320, height: 256 })
+  await signedOut(page, info.testId, '', { resting: true })
+  await tapLine(page, LINES.pesos)
+  await expect(who(page)).toHaveText(LINE)
+  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  await heldStill(page)
+  await expect(bar(page)).toHaveAttribute('data-capped')
+  await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+  const names = await controls(page)
+  expect(names).toContain('Tip Tomás $1')
+  const pageAt = await page.evaluate(() => {
+    document.querySelector('.qt-read__dock')!.scrollTop = 0
+    const at = scrollY
+    const moved = { far: 0 }
+    ;(window as { moved?: typeof moved }).moved = moved
+    addEventListener('scroll', () => {
+      moved.far = Math.max(moved.far, Math.abs(scrollY - at))
+    })
+    return Math.round(at)
+  })
+  await bar(page).getByRole('button', { name: names[0] }).focus()
+  const order = [...names, ...names.toReversed().slice(1)]
+  for (const [at, name] of order.entries()) {
+    if (at > 0)
+      await page.keyboard.press(tabTo(browserName, at >= names.length))
+    expect(await focusPlace(page)).toEqual({
+      name,
+      inBar: true,
+      whole: true,
+      page: pageAt,
+    })
+  }
+  // Not even for a frame between the keys.
+  expect(
+    await page.evaluate(
+      () => (window as { moved?: { far: number } }).moved!.far
+    )
+  ).toBe(0)
+})
+
 // Focus that comes into a capped bar scrolls the bar and leaves the page where
 // it is (read.css): the chosen line, brought above a capped bar at once, stays
 // there, and a scroll of the page already under way goes on to its end.
