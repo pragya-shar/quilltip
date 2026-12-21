@@ -34,7 +34,7 @@ export const termsSections: LegalSection[] = [
     paragraphs: [
       'You must provide accurate registration information and keep your account credentials secure. You are responsible for all activity under your account.',
       'You must be at least 13 years old to use the Service. If you are under 18, you may use the Service only with permission from a parent or legal guardian who accepts these Terms on your behalf.',
-      'We may suspend or terminate accounts that violate these Terms, applicable law, or our community standards.',
+      'We may suspend or close accounts that violate these Terms or applicable law.',
     ],
   },
   {
@@ -69,7 +69,7 @@ export const termsSections: LegalSection[] = [
     title: '7. Acceptable use and moderation',
     paragraphs: [
       'You may not use the Service for illegal activity, harassment, fraud, malware distribution, spam, or impersonation. You may not attempt to disrupt, scrape, or reverse engineer the Service without permission.',
-      'We may remove or restrict content that violates law, these Terms, or community guidelines. As described in our product documentation, we may remove violating material from the Quilltip interface while decentralized copies may still exist elsewhere.',
+      'We may remove or restrict content that violates law or these Terms. We can remove material from the Quilltip interface; copies on public networks or in permanent storage may still exist elsewhere.',
     ],
   },
   {
