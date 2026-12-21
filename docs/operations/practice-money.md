@@ -63,17 +63,22 @@ from an existing balance use none of this allowance.
 
 The site sends the signed-in request through `POST /api/practice/first`.
 New hosted reservations require the site's trusted caller header and the
-existing passkey gate secret on both services. Verify those before rollout.
+existing passkey gate secret on both services. The production check reads
+`GET /api/practice/first` on the new build. A bare `true` verifies agreement
+without reading either secret or requesting a gift.
 The proof is specific to first gifts and the current UTC day. The two
 temporary tables retain a daily group identifier and the grant's link to
 its counter, without the raw address. The passkey limits job prunes past
-days. A browser on an earlier build can still recover its existing grant.
+days after a 20-minute grace period for a late hold and its retry. A
+browser on an earlier build can still recover its existing grant.
 Refresh an old page before requesting a new gift.
 
 An identical retry gets the existing outcome before the limit is checked.
 An unsigned failure or a transfer the node did not queue frees its share
-once. A scheduled retry for a signed hold uses that connection's allowance
-again only while the same hold and day remain valid. A lost reply leaves
+once. A new ask that straddles UTC midnight waits for a fresh proof.
+A retry of a live signed hold keeps the original connection, principal day
+and fee day, even across midnight. The request ID binds a late hold to the
+same press if the gift failed before the hold arrived. A lost reply leaves
 the reservation counted until its outcome is known.
 
 The public offer checks shared readiness and cannot predict whether this

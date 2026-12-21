@@ -278,8 +278,8 @@ export const words = {
       hour: 'numeric',
       minute: '2-digit',
     })
-    const day = reset.toLocaleDateString(undefined, {
-      month: 'short',
+    const day = reset.toLocaleDateString('en-US', {
+      month: 'long',
       day: 'numeric',
     })
     return ` The limit resets at ${time} on ${day}.`

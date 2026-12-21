@@ -22,9 +22,14 @@ export type CallerGate = { caller: string; at: number; mac: string }
  * route opens no other. 'passkey': the passkey routes (registration and
  * adding a passkey share one per-caller count). 'handle-check': the link
  * check before sign-up (app/api/handles/check). 'practice-first': the
- * first-gift budget for this connection on this UTC day.
+ * first-gift budget for this connection on this UTC day. 'practice-check':
+ * read-only check of the two services, never valid for a gift.
  */
-export type GatePurpose = 'passkey' | 'handle-check' | 'practice-first'
+export type GatePurpose =
+  | 'passkey'
+  | 'handle-check'
+  | 'practice-first'
+  | 'practice-check'
 
 /** A signed key is accepted for this long after it was signed. */
 export const GATE_MAX_AGE_MS = 60_000

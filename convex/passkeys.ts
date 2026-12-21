@@ -32,6 +32,7 @@
  * made does not. The sponsor's key and the account caps are also checked
  * before the ceremony, so a device is not left with a passkey for nothing.
  */
+import { HOLD_LIFE_MS } from './lib/chain/firstTipHold'
 import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
 import { checkAccountPassword } from './lib/passwordWork'
 import { StrKey } from '@stellar/stellar-sdk'
@@ -1571,8 +1572,11 @@ export const pruneLimits = internalMutation({
       if (rows.length === PRUNE_PAGE) full = true
     }
     // A practice connection is scoped to one UTC calendar day, not a
-    // rolling window. Drop both its counter and any unresolved links.
-    const day = new Date(Date.now()).toISOString().slice(0, 10)
+    // rolling window. Allow an in-flight hold and its retry to finish
+    // across midnight before pruning its original counter and link.
+    const day = new Date(Date.now() - 2 * HOLD_LIFE_MS)
+      .toISOString()
+      .slice(0, 10)
     const charges = await ctx.db
       .query('practiceFirstCharges')
       .withIndex('by_day', (q) => q.lt('day', day))

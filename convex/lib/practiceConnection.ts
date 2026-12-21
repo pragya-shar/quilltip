@@ -6,6 +6,7 @@ import { ConvexError, v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
 import {
+  HOLD_LIFE_MS,
   firstTipHoldsEnabled,
   holdIsLive,
   liveHoldOf,
@@ -30,6 +31,7 @@ const DAY = 86_400_000
 type Reservation = {
   gate?: CallerGate
   retryHoldId?: Id<'firstTipHolds'>
+  requestId?: string
   previous?: Doc<'practiceGrants'>
   reader: string
   sessionId?: Id<'authSessions'>
@@ -37,9 +39,6 @@ type Reservation = {
   chainEpoch: string
   tabContractId: string
   day: string
-  amount: bigint
-  budget: bigint
-  grantId: Id<'practiceGrants'>
 }
 
 function unavailable(): never {
@@ -56,66 +55,16 @@ async function chargeOf(ctx: MutationCtx, grantId: Id<'practiceGrants'>) {
     .unique()
 }
 
-/** A scheduled ask has no browser. Only the same still-signed press
- * can use the refunded grant's counter, never a different day's share.
- * The session and its credential were checked again in reserve. */
-async function retryCaller(
-  ctx: MutationCtx,
-  args: Reservation,
-  charge: Doc<'practiceFirstCharges'> | null,
-  now: number
-) {
-  const prior = args.previous
-  if (
-    !firstTipHoldsEnabled() ||
-    args.gate ||
-    !args.retryHoldId ||
-    !prior ||
-    prior.status !== 'failed' ||
-    prior.indexedAt !== undefined ||
-    !prior.txHash ||
-    prior.day !== args.day ||
-    !charge ||
-    charge.retryFor !== args.retryHoldId ||
-    charge.day !== args.day
-  )
-    unavailable()
-  const hold = await ctx.db.get(args.retryHoldId)
-  if (
-    !hold ||
-    hold.status !== 'held' ||
-    !hold.signature ||
-    !holdIsLive(hold, now) ||
-    hold.userId !== prior.userId ||
-    hold.reader !== prior.reader ||
-    hold.reader !== args.reader ||
-    !hold.sessionId ||
-    hold.sessionId !== prior.sessionId ||
-    hold.sessionId !== args.sessionId ||
-    hold.devicePublicKey !== prior.devicePublicKey?.toLowerCase() ||
-    hold.devicePublicKey !== args.devicePublicKey?.toLowerCase() ||
-    hold.network !== 'TESTNET' ||
-    hold.chainEpoch !== args.chainEpoch ||
-    hold.tabContractId !== args.tabContractId ||
-    hold.day !== args.day
-  )
-    unavailable()
-  const row = await ctx.db.get(charge.connectionId)
-  if (!row || row.day !== args.day) unavailable()
-  return row.caller
-}
-
-export async function reserveConnection(ctx: MutationCtx, args: Reservation) {
+/** Choose one UTC day for the connection, principal and fees together.
+ * A returning browser must still prove its connection. A scheduled ask
+ * has no page and must instead prove it is for the original signed hold. */
+export async function firstConnection(ctx: MutationCtx, args: Reservation) {
   const now = Date.now()
   const start = Math.floor(now / DAY) * DAY
-  const prior =
-    args.previous?.status === 'failed'
-      ? await chargeOf(ctx, args.previous._id)
-      : null
-  let caller: string
-  if (args.retryHoldId && process.env.PASSKEY_GATE_SECRET?.trim()) {
-    caller = await retryCaller(ctx, args, prior, now)
-  } else {
+  const scheduled =
+    !!args.retryHoldId && !!process.env.PASSKEY_GATE_SECRET?.trim()
+  let caller: string | undefined
+  if (!scheduled) {
     const gate = await openGate(
       process.env,
       args.gate,
@@ -124,15 +73,97 @@ export async function reserveConnection(ctx: MutationCtx, args: Reservation) {
       'practice-first'
     )
     if (!gate.ok) unavailable()
-    if (gate.caller === null) return // Local site and local backend without a secret.
-    if (!args.gate || args.gate.at < start || args.gate.at >= start + DAY)
-      unavailable()
+    if (gate.caller === null) return null // Local site and backend without a secret.
     caller = gate.caller
   }
-  if (args.day !== new Date(now).toISOString().slice(0, 10)) unavailable()
-  // A browser retry can win this race too, with a fresh proof. Consume
-  // the old link only if the new reservation commits.
-  if (prior?.retryFor) await ctx.db.delete(prior._id)
+
+  const prior = args.previous
+  const charge =
+    prior?.status === 'failed' ? await chargeOf(ctx, prior._id) : null
+  const holds = firstTipHoldsEnabled()
+  const requestId = holds ? args.requestId : undefined
+  // Only a not-queued failure leaves a charge on a failed grant. The
+  // page asks for the hold and gift concurrently, so its request ID may
+  // be the only link until the signed hold reaches us.
+  // A page retry while the hold is still in flight can use its new
+  // proof. Once the press has a hold it stays with the original counter.
+  const samePress = requestId && requestId === charge?.requestId
+  const holdId = args.retryHoldId ?? charge?.retryFor
+  const hold =
+    holds && prior && charge && (scheduled || samePress)
+      ? holdId
+        ? await ctx.db.get(holdId)
+        : await liveHoldOf(ctx, prior.userId, now)
+      : null
+  if (scheduled || (samePress && (hold || charge?.retryFor))) {
+    if (
+      !holds ||
+      !prior ||
+      !charge ||
+      (scheduled && args.gate) ||
+      prior.indexedAt !== undefined ||
+      !prior.txHash ||
+      prior.day !== charge.day ||
+      !hold ||
+      (charge.retryFor ? charge.retryFor !== hold._id : !charge.requestId) ||
+      (charge.requestId && hold.requestId !== charge.requestId) ||
+      (scheduled && (hold.status !== 'held' || !hold.signature)) ||
+      !holdIsLive(hold, now) ||
+      hold.userId !== prior.userId ||
+      hold.reader !== prior.reader ||
+      hold.reader !== args.reader ||
+      !hold.sessionId ||
+      hold.sessionId !== prior.sessionId ||
+      hold.sessionId !== args.sessionId ||
+      hold.devicePublicKey !== prior.devicePublicKey?.toLowerCase() ||
+      hold.devicePublicKey !== args.devicePublicKey?.toLowerCase() ||
+      hold.network !== 'TESTNET' ||
+      hold.chainEpoch !== args.chainEpoch ||
+      hold.tabContractId !== args.tabContractId ||
+      Math.abs(hold.createdAt - prior.createdAt) > HOLD_LIFE_MS
+    )
+      unavailable()
+    const row = await ctx.db.get(charge.connectionId)
+    if (!row || row.day !== prior.day) unavailable()
+    await ctx.db.delete(charge._id)
+    return {
+      day: prior.day,
+      caller: row.caller,
+      requestId: hold.requestId,
+      retryFor: hold._id,
+    }
+  }
+  if (!caller || !args.gate) unavailable()
+  // The site, action and mutation can straddle midnight. Ask again
+  // through the site for today's proof, without failing a signed hold.
+  if (
+    args.gate.at < start ||
+    args.gate.at >= start + DAY ||
+    args.day !== new Date(now).toISOString().slice(0, 10)
+  ) {
+    throw new ConvexError({
+      code: 'PRACTICE_PENDING',
+      message: 'Checking the new practice day.',
+    })
+  }
+  // A new browser press supersedes the old link only on commit.
+  if (charge) await ctx.db.delete(charge._id)
+  return { day: args.day, caller, requestId }
+}
+
+export async function reserveConnection(
+  ctx: MutationCtx,
+  args: {
+    day: string
+    caller: string
+    requestId?: string
+    retryFor?: Id<'firstTipHolds'>
+    amount: bigint
+    budget: bigint
+    grantId: Id<'practiceGrants'>
+  }
+) {
+  const { caller } = args
   const row = await ctx.db
     .query('practiceFirstConnections')
     .withIndex('by_day_caller', (q) =>
@@ -147,7 +178,7 @@ export async function reserveConnection(ctx: MutationCtx, args: Reservation) {
     throw new ConvexError({
       code: 'PRACTICE_CONNECTION_LIMIT',
       message: "This connection has reached today's practice money limit.",
-      resetAt: start + DAY,
+      resetAt: Date.parse(args.day) + DAY,
     })
   }
   const reservedStroops = next.toString()
@@ -163,6 +194,8 @@ export async function reserveConnection(ctx: MutationCtx, args: Reservation) {
     day: args.day,
     grantId: args.grantId,
     connectionId,
+    ...(args.requestId ? { requestId: args.requestId } : {}),
+    ...(args.retryFor ? { retryFor: args.retryFor } : {}),
   })
 }
 
@@ -175,7 +208,7 @@ export async function resolveConnection(
 ) {
   if (grant.kind !== 'session') return
   const charge = await chargeOf(ctx, grant._id)
-  if (!charge || charge.retryFor) return
+  if (!charge) return
   if (outcome !== 'keep') {
     const row = await ctx.db.get(charge.connectionId)
     if (row) {
@@ -194,11 +227,18 @@ export async function resolveConnection(
           hold.sessionId === grant.sessionId &&
           hold.reader === grant.reader &&
           hold.devicePublicKey === grant.devicePublicKey?.toLowerCase() &&
-          hold.day === grant.day
+          (!charge.retryFor || charge.retryFor === hold._id) &&
+          (!charge.requestId || charge.requestId === hold.requestId)
         ) {
-          await ctx.db.patch(charge._id, { retryFor: hold._id })
+          await ctx.db.patch(charge._id, {
+            retryFor: hold._id,
+            requestId: hold.requestId,
+          })
           return
         }
+        // The matching hold may still be in flight. Never detach a link
+        // already pinned to a specific hold, or attach a different press.
+        if (!hold && !charge.retryFor && charge.requestId) return
       }
     }
   }

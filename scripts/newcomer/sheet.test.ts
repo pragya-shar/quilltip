@@ -287,8 +287,8 @@ describe('true words on every view', () => {
       })
     )
     expect(notice(el)).toContain(
-      new Date(resetAt).toLocaleDateString(undefined, {
-        month: 'short',
+      new Date(resetAt).toLocaleDateString('en-US', {
+        month: 'long',
         day: 'numeric',
       })
     )

@@ -5,6 +5,28 @@ import { parseTipFields } from '@/convex/lib/chain/tipArgs'
 import { sameOrigin } from '@/lib/passkey/callerAddress'
 import { gateFor } from '@/lib/passkey/routeGate'
 
+// Match the page's two-minute grant wait (GRANT_ASK_LIMIT_MS). Deployment,
+// RPC confirmation and up to 30s of indexing can all run in one ask.
+export const maxDuration = 120
+
+/** Production check. The GET has no grant or account inputs. */
+export async function GET(request: Request) {
+  let agrees = false
+  try {
+    const url = process.env.NEXT_PUBLIC_CONVEX_URL
+    const gate = await gateFor(request, 'practice-check')
+    if (url && gate) {
+      const client = new ConvexHttpClient(url, { logger: false })
+      agrees =
+        (await client.query(api.practiceStore.firstGateAgrees, { gate })) ===
+        true
+    }
+  } catch {
+    // A timeout or an older backend cannot prove agreement.
+  }
+  return NextResponse.json(agrees, { headers: { 'Cache-Control': 'no-store' } })
+}
+
 /** A new first gift needs the site's proof of the connection. A replay
  * can still recover a grant if this request has no trusted address.
  * Convex decides which it is in the reservation transaction. */

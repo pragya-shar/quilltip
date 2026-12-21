@@ -346,7 +346,7 @@ describe('first grant connection budget', () => {
   const secret = 'fixture secret for the first grant only'
   const proof = (
     ip = '192.0.2.1',
-    purpose: 'practice-first' | 'passkey' = 'practice-first'
+    purpose: 'practice-first' | 'passkey' | 'practice-check' = 'practice-first'
   ) =>
     gateFor(
       new Request('https://example.test/api/practice/first', {
@@ -379,6 +379,40 @@ describe('first grant connection budget', () => {
     await price(t, priceUsd)
     return { ...a, sessionId }
   }
+
+  it('the public gate check proves agreement without a gift, reservation, counter, handle or challenge', async () => {
+    const t = convexTest(schema, modules)
+    const gate = await proof('192.0.2.1', 'practice-check')
+    const check = () => t.query(api.practiceStore.firstGateAgrees, { gate })
+    expect(await check()).toBe(true)
+    expect(
+      await t.query(api.practiceStore.firstGateAgrees, { gate: await proof() })
+    ).toBe(false)
+    expect(
+      await code(
+        t.mutation(internal.practiceStore.reserve, {
+          ...(await first(t)),
+          gate,
+        })
+      )
+    ).toBe('PRACTICE_NOT_READY')
+    vi.stubEnv('PASSKEY_GATE_SECRET', 'other')
+    expect(await check()).toBe(false)
+    vi.stubEnv('PASSKEY_GATE_SECRET', '')
+    expect(await check()).toBe(false)
+    await t.run(async (ctx) => {
+      for (const table of [
+        'practiceGrants',
+        'practiceDays',
+        'practiceFirstCharges',
+        'practiceFirstConnections',
+        'rateLimits',
+        'passkeyChallenges',
+      ] as const) {
+        expect(await ctx.db.query(table).collect()).toEqual([])
+      }
+    })
+  })
 
   it('serializes the last slot, keeps another network open, and replays before verifying a gate', async () => {
     const t = convexTest(schema, modules)
@@ -518,6 +552,43 @@ describe('first grant connection budget', () => {
     }
   )
 
+  it.each([-10_000, 10_000])(
+    'a proof and reservation on opposite sides of midnight (offset %i) wait for a fresh ask without a charge',
+    async (offset) => {
+      const t = convexTest(schema, modules)
+      const midnight = NOW + DAY / 2
+      vi.setSystemTime(midnight + offset)
+      const gate = await proof()
+      vi.setSystemTime(midnight - offset)
+      const a = await first(t)
+      expect(
+        await code(t.mutation(internal.practiceStore.reserve, { ...a, gate }))
+      ).toBe('PRACTICE_PENDING')
+      const fresh = await proof()
+      expect(
+        await code(
+          t.mutation(internal.practiceStore.reserve, {
+            ...a,
+            now: midnight + offset,
+            gate: fresh,
+          })
+        )
+      ).toBe('PRACTICE_PENDING')
+      expect(await given(t)).toBeNull()
+      expect(
+        await t.run((ctx) => ctx.db.query('practiceFirstConnections').collect())
+      ).toEqual([])
+      expect(
+        await code(
+          t.mutation(internal.practiceStore.reserve, { ...a, gate: fresh })
+        )
+      ).toBe('ALLOWED')
+      expect(
+        (await t.run((ctx) => ctx.db.query('practiceGrants').unique()))?.day
+      ).toBe(new Date(midnight - offset).toISOString().slice(0, 10))
+    }
+  )
+
   it('scopes a connection to a UTC day and purpose, splits IPv6 at /64, and prunes only the previous day', async () => {
     const t = convexTest(schema, modules)
     vi.setSystemTime(NOW + DAY / 2 - 2000)
@@ -534,10 +605,11 @@ describe('first grant connection budget', () => {
     const a = await first(t)
     expect(
       await code(t.mutation(internal.practiceStore.reserve, { ...a, gate }))
-    ).toBe('PRACTICE_NOT_READY')
+    ).toBe('PRACTICE_PENDING')
     const fresh = (await proof('2001:db8:1:2::5'))!
     expect(fresh.caller).not.toBe(gate.caller)
     await t.mutation(internal.practiceStore.reserve, { ...a, gate: fresh })
+    vi.setSystemTime(NOW + DAY / 2 + 21 * 60_000)
     await t.mutation(internal.passkeys.pruneLimits, {})
     const counters = await t.run((ctx) =>
       ctx.db.query('practiceFirstConnections').collect()

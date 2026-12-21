@@ -17,7 +17,9 @@ export const practiceTables = {
     day: v.string(),
     grantId: v.id('practiceGrants'),
     connectionId: v.id('practiceFirstConnections'),
-    /** Already refunded. Only this hold may ask again without a page. */
+    /** Only this press may retry a refunded gift, even if its hold was late. */
+    requestId: v.optional(v.string()),
+    /** Once known, only this signed hold may ask again without a page. */
     retryFor: v.optional(v.id('firstTipHolds')),
   })
     .index('by_grant', ['grantId'])

@@ -61,7 +61,7 @@ import {
 import { Buffer } from 'buffer'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { ConvexError, v } from 'convex/values'
-import type { PreparedTabTip } from './lib/chain/tabLedger'
+import { validRequestId, type PreparedTabTip } from './lib/chain/tabLedger'
 import { parseTipFields } from './lib/chain/tipArgs'
 import { api, internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
@@ -692,6 +692,7 @@ type GrantArgs =
   | {
       kind: 'session'
       gate?: CallerGate
+      requestId?: string
       /** Only the hold's scheduled retry can continue without a page. */
       retryHoldId?: Id<'firstTipHolds'>
       devicePublicKey: string
@@ -1202,6 +1203,7 @@ async function grantSteps(
     userId,
     kind: g.kind,
     ...(g.kind === 'session' && g.gate ? { gate: g.gate } : {}),
+    ...(g.kind === 'session' && g.requestId ? { requestId: g.requestId } : {}),
     ...(g.kind === 'session' && g.retryHoldId
       ? { retryHoldId: g.retryHoldId }
       : {}),
@@ -2432,6 +2434,8 @@ export const grantFirst = action({
           {
             kind: 'session',
             gate: args.gate,
+            requestId:
+              tip && validRequestId(tip.requestId) ? tip.requestId : undefined,
             devicePublicKey: args.devicePublicKey,
             sessionId,
             // A mark that failed only means no early reads.

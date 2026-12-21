@@ -5579,7 +5579,7 @@ describe('a held first tip, from the gift’s own path', () => {
     expect(heldAccept.calls).toEqual([{ holdId, sent: 1, prepares: 0 }])
   })
 
-  async function unqueuedHeldGift() {
+  async function unqueuedHeldGift(late?: 'same' | 'other') {
     const secret = 'first gift held fixture'
     const s = await setup({
       FIRST_TIP_HOLD_ENABLED: 'true',
@@ -5590,7 +5590,7 @@ describe('a held first tip, from the gift’s own path', () => {
     await indexed(s.t)
     await waitingForAccount(s)
     const articleId = await article(s.t)
-    const holdId = await holdFor(s, articleId)
+    const early = late ? null : await holdFor(s, articleId)
     const gate = (await gateFor(
       new Request('https://example.test/api/practice/first', {
         headers: { 'x-vercel-forwarded-for': '192.0.2.1' },
@@ -5617,12 +5617,107 @@ describe('a held first tip, from the gift’s own path', () => {
       attempt: 2,
     })
     expect(await given(s.t)).toEqual(['0'])
+    const holdId =
+      early ??
+      (await holdFor(s, articleId, {
+        requestId: late === 'other' ? 'different-press' : TIP.requestId,
+      }))
     expect((await holdOf(s.t, holdId)).status).toBe('held')
     expect(node.sent).toHaveLength(1)
     node.send = 'pending'
     heldAccept.answer = { status: 'accepted', accepted: {} }
     return { ...s, holdId, gate }
   }
+
+  it.each(['same', 'other'] as const)(
+    'a not-queued gift before the hold arrives can only be retried by its own press (%s)',
+    async (late) => {
+      const s = await unqueuedHeldGift(late)
+      await s.t.action(internal.practice.askGiftAgain, { holdId: s.holdId })
+      expect(node.sent).toHaveLength(late === 'same' ? 2 : 1)
+      expect(heldAccept.calls).toHaveLength(late === 'same' ? 1 : 0)
+      const rows = await grants(s.t)
+      expect(rows.map((g) => g.status)).toEqual(
+        late === 'same' ? ['failed', 'sent'] : ['failed']
+      )
+      expect(await given(s.t)).toEqual([rows[1]?.amount ?? '0'])
+    }
+  )
+
+  it.each(['scheduled', 'browser'] as const)(
+    'a %s retry after midnight preserves the signed press, original day, fee and connection',
+    async (source) => {
+      const midnight = Date.UTC(2026, 11, 22)
+      const realNow = Date.now
+      let delta = midnight - 10_000 - realNow()
+      const clock = vi
+        .spyOn(Date, 'now')
+        .mockImplementation(() => realNow() + delta)
+      try {
+        const s = await unqueuedHeldGift()
+        delta = midnight + 1_000 - realNow()
+        await s.t.mutation(internal.passkeys.pruneLimits, {})
+        if (source === 'scheduled') {
+          await s.t.action(internal.practice.askGiftAgain, { holdId: s.holdId })
+        } else {
+          const gate = await gateFor(
+            new Request('https://example.test/api/practice/first', {
+              headers: { 'x-vercel-forwarded-for': '192.0.2.77' },
+            }),
+            'practice-first',
+            { VERCEL: '1', PASSKEY_GATE_SECRET: 'first gift held fixture' }
+          )
+          expect(gate!.caller).not.toEqual(s.gate.caller)
+          const result = await outcome(
+            s.as.action(api.practice.grantFirst, {
+              gate,
+              devicePublicKey: DEVICE,
+              extractable: false,
+              tip: {
+                ...TIP,
+                articleId: (await holdOf(s.t, s.holdId)).articleId,
+              },
+            })
+          )
+          expect(result.code).toBe('ALLOWED')
+        }
+        const rows = await grants(s.t)
+        expect(rows.map((g) => [g.status, g.day])).toEqual([
+          ['failed', '2026-12-21'],
+          ['sent', '2026-12-21'],
+        ])
+        expect(node.sent).toHaveLength(2)
+        expect(heldAccept.calls).toEqual([
+          { holdId: s.holdId, sent: 2, prepares: 0 },
+        ])
+        expect(
+          await s.t.run((ctx) =>
+            ctx.db.query('practiceFirstConnections').collect()
+          )
+        ).toMatchObject([
+          {
+            day: '2026-12-21',
+            caller: s.gate.caller,
+            reservedStroops: rows[1]!.amount,
+          },
+        ])
+        expect(
+          await s.t.run((ctx) => ctx.db.query('practiceDays').collect())
+        ).toMatchObject([
+          {
+            day: '2026-12-21',
+            givenStroops: rows[1]!.amount,
+            feeStroops: rows[1]!.feeStroops,
+          },
+        ])
+        expect(
+          await s.t.run((ctx) => ctx.db.query('practiceFirstCharges').collect())
+        ).toEqual([])
+      } finally {
+        clock.mockRestore()
+      }
+    }
+  )
 
   it('a hosted held retry uses the same connection once after the page closes', async () => {
     const s = await unqueuedHeldGift()

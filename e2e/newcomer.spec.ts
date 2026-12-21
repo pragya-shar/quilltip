@@ -724,6 +724,7 @@ test.describe('when it stops', () => {
       })
     )
     await expect(sheet(page)).toContainText('on this connection')
+    await expect(sheet(page)).toContainText(/on December 2[12]\./)
     await expect(sheet(page)).toContainText(time)
     await expect(
       sheet(page).locator('.qt-newcomer__actions').getByRole('button')

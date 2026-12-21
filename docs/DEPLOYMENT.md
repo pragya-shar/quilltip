@@ -255,6 +255,10 @@ needs no secret. It fails when:
   `tacit-salmon-216`, or does not name the head of `main` more than 30 minutes
   after that commit, or answers `tabReady: false` (tab tips cannot be
   offered; an unknown `null` passes);
+- once the site serves the head of `main`, `GET /api/practice/first` fails
+  to return HTTP 200 with the JSON boolean `true`. This checks the trusted
+  caller header and agreement on the passkey gate secret without a grant,
+  challenge or account lookup. It cannot verify available funds.
 - the public practice offer (`practiceOffer:offer`, the query the signed-out
   first-tip sheet calls) answers `none`: newcomers get no practice money.
   [Practice money](operations/practice-money.md#the-signed-out-offer) lists

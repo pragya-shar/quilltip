@@ -22,6 +22,11 @@ export async function gateFor(
   const group = callerGroup(request.headers, env)
   if (!secret || !group) return undefined
   const now = Date.now()
+  // The production check requires a trusted caller header just as a gift
+  // does, but signs only a fixed label and the server's time. No request
+  // data, even the network group, goes into this check.
+  if (purpose === 'practice-check')
+    return signGate(secret, await callerKey(secret, purpose), now, purpose)
   // A first-grant counter cannot be joined with a registration caller or
   // with this network's counter on a different UTC day.
   const input =

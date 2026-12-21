@@ -3,19 +3,26 @@ import { getFunctionName } from 'convex/server'
 import { openGate, type CallerGate } from '../../convex/lib/passkey/callerGate'
 import { firstGrant } from '../../components/newcomer/live/passkeyHttp'
 
-const { action } = vi.hoisted(() => ({ action: vi.fn() }))
+const { action, query } = vi.hoisted(() => ({
+  action: vi.fn(),
+  query: vi.fn(),
+}))
 vi.mock('convex/browser', () => ({
   ConvexHttpClient: class {
     token: string | null = null
     setAuth(token: string) {
       this.token = token
     }
+    query(fn: never, args: unknown) {
+      return query(this.token, getFunctionName(fn), args)
+    }
     action(fn: never, args: unknown) {
       return action(this.token, getFunctionName(fn), args)
     }
   },
 }))
-const { POST } = await import('../../app/api/practice/first/route')
+const { POST, GET, maxDuration } =
+  await import('../../app/api/practice/first/route')
 
 const secret = 'test first gift routing'
 const origin = 'https://app.example.test'
@@ -45,6 +52,7 @@ beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://example.convex.cloud')
   vi.stubEnv('VERCEL', '1')
   vi.stubEnv('PASSKEY_GATE_SECRET', secret)
+  query.mockReset()
   action.mockReset().mockResolvedValue({})
 })
 afterEach(() => {
@@ -52,6 +60,88 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 describe('the first practice gift route', () => {
+  it('checks only the server’s own proof, and returns a bare no-store boolean', async () => {
+    expect(maxDuration).toBe(120)
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+    try {
+      query.mockResolvedValue(true)
+      for (const address of [ip, '192.0.2.1']) {
+        const result = await GET(
+          new Request(origin + '/api/practice/first?gate=' + address, {
+            headers: {
+              'x-vercel-forwarded-for': address,
+              authorization: 'Bearer ignored',
+              'x-gate': address,
+            },
+          })
+        )
+        expect(result.headers.get('cache-control')).toBe('no-store')
+        expect(await result.text()).toBe('true')
+      }
+      expect(query.mock.calls).toHaveLength(2)
+      expect(query.mock.calls[1]).toEqual(query.mock.calls[0])
+      const [token, path, args] = query.mock.calls[0]!
+      expect([token, path, Object.keys(args)]).toEqual([
+        null,
+        'practiceStore:firstGateAgrees',
+        ['gate'],
+      ])
+      expect(
+        (
+          await openGate(
+            process.env,
+            args.gate,
+            false,
+            Date.now(),
+            'practice-check'
+          )
+        ).ok
+      ).toBe(true)
+      expect(
+        (
+          await openGate(
+            process.env,
+            args.gate,
+            false,
+            Date.now(),
+            'practice-first'
+          )
+        ).ok
+      ).toBe(false)
+      expect(action).not.toHaveBeenCalled()
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('reports false on a missing header, missing site configuration, mismatch, bad answer or outage', async () => {
+    const get = async (address = ip) =>
+      (
+        await GET(
+          new Request(origin + '/api/practice/first', {
+            headers: {
+              'x-vercel-forwarded-for': address,
+              'x-forwarded-for': ip,
+            },
+          })
+        )
+      ).text()
+    expect(await get('')).toBe('false')
+    vi.stubEnv('VERCEL', '')
+    expect(await get()).toBe('false')
+    vi.stubEnv('VERCEL', '1')
+    vi.stubEnv('PASSKEY_GATE_SECRET', '')
+    expect(await get()).toBe('false')
+    expect(query).not.toHaveBeenCalled()
+    vi.stubEnv('PASSKEY_GATE_SECRET', secret)
+    query
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce({ agrees: true, extra: ip })
+      .mockRejectedValueOnce(new Error(ip))
+    for (let i = 0; i < 3; i++) expect(await get()).toBe('false')
+    expect(query).toHaveBeenCalledTimes(3)
+    expect(action).not.toHaveBeenCalled()
+  })
   it('requires same origin, a bearer, and only the grant fields, never a caller proof from a browser', async () => {
     expect((await post(fields, { origin: 'https://other.test' })).status).toBe(
       403
