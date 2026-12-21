@@ -109,9 +109,13 @@ function anchorTop(block: Element): number {
  * screen; a line already clear stays where the reader's eye is. A line
  * too tall for the room is kept by its start. A bar in the
  * page's flow (large text) covers no line: with it on screen the reader is at
- * the bar, and the page stays there.
+ * the bar, and the page stays there. The page moves to a place, not by a
+ * distance: a second call before the first move has run (the bar's rows
+ * arriving in the same frame) names the same place and is the same move,
+ * where a distance would be added to the move under way (WebKit); a call
+ * for another place takes the move there.
  */
-function keepInView(span: PaintedSpan) {
+export function keepInView(span: PaintedSpan) {
   const root = body()
   if (!root) return
   const rect = rangeAt(
@@ -156,7 +160,10 @@ function keepInView(span: PaintedSpan) {
   if (!delta) return
   // A focus in the bar that comes now does not put the page back.
   lineMoveStarts()
-  window.scrollBy({ top: delta, behavior: reduce ? 'instant' : 'smooth' })
+  window.scrollTo({
+    top: window.scrollY + delta,
+    behavior: reduce ? 'instant' : 'smooth',
+  })
 }
 
 let stopFollowing: (() => void) | null = null

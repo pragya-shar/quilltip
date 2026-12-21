@@ -1,0 +1,141 @@
+// @vitest-environment happy-dom
+// The chosen line is brought into view by one move to its place: calls that
+// come before that move has run (the bar's rows arriving in the same frame)
+// name the same place, and a later call for another place takes the move
+// there. The page here moves the way WebKit's does: a smooth move runs at
+// the next frame, and a distance asked for meanwhile is added to the move
+// under way.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { keepInView } from '@/components/read/LineEngine'
+import { READ_BODY_ID } from '@/components/read/readIds'
+
+/** Where the page is, and where a move under way takes it. */
+let y = 0
+let to: number | null = null
+const moves: { top: number; behavior: unknown }[] = []
+/** The chosen line's place in the page, and its height. */
+let lineAt = 0
+let lineHeight = 0
+/** The bar's top in the view. */
+let barTop = 0
+const VIEW = 400
+const ROOM = 16
+let reduce = false
+
+/** The next frame: the move under way runs to its end. */
+const frame = () => {
+  if (to !== null) y = to
+  to = null
+}
+
+beforeEach(() => {
+  y = 1000
+  to = null
+  moves.length = 0
+  reduce = false
+  document.body.innerHTML = `<div id="${READ_BODY_ID}"><p>A date, a name, a coin. She wrote it in pencil.</p></div><div class="qt-read__dock"></div>`
+  document.documentElement.style.scrollPaddingTop = `${ROOM}px`
+  Object.defineProperty(window, 'scrollY', {
+    configurable: true,
+    get: () => y,
+  })
+  Object.defineProperty(window, 'innerHeight', {
+    configurable: true,
+    get: () => VIEW,
+  })
+  vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) =>
+      ({ matches: reduce && query.includes('reduce') }) as MediaQueryList
+  )
+  const at = (top: number, height: number) =>
+    ({
+      top,
+      bottom: top + height,
+      height,
+      left: 0,
+      right: 100,
+      width: 100,
+    }) as DOMRect
+  vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(() =>
+    at(lineAt - y, lineHeight)
+  )
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      return this.classList.contains('qt-read__dock')
+        ? at(barTop, VIEW - barTop)
+        : at(0, 0)
+    }
+  )
+  const move = (options: ScrollToOptions, by: boolean) => {
+    const top = Number(options.top)
+    moves.push({ top, behavior: options.behavior })
+    const target = by ? (to ?? y) + top : top
+    if (options.behavior === 'instant') {
+      y = target
+      to = null
+    } else to = target
+  }
+  window.scrollBy = ((options: ScrollToOptions) =>
+    move(options, true)) as typeof window.scrollBy
+  window.scrollTo = ((options: ScrollToOptions) =>
+    move(options, false)) as typeof window.scrollTo
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  document.body.innerHTML = ''
+})
+
+const LINE = { startOffset: 0, endOffset: 23 }
+
+describe('keepInView', () => {
+  it('two calls before the first move has run are one move: the line starts under the header', () => {
+    // A line taller than the room between the header and the bar.
+    barTop = 250
+    lineAt = 1200
+    lineHeight = 300
+    keepInView(LINE)
+    keepInView(LINE)
+    frame()
+    expect(lineAt - y).toBe(ROOM)
+    expect(new Set(moves.map((move) => move.top)).size).toBe(1)
+    // Still: nothing more to move.
+    keepInView(LINE)
+    frame()
+    expect(lineAt - y).toBe(ROOM)
+  })
+
+  it('a call for another place, as the bar grows, takes the move there', () => {
+    lineAt = 1300
+    lineHeight = 30
+    barTop = 300
+    keepInView(LINE)
+    // The bar's rows arrive: its top is higher, so is the line's place.
+    barTop = 250
+    keepInView(LINE)
+    frame()
+    expect(lineAt + lineHeight - y).toBe(barTop - 8)
+  })
+
+  it('with less motion the line comes at once, and a call after it does not move the page', () => {
+    reduce = true
+    barTop = 250
+    lineAt = 1200
+    lineHeight = 300
+    keepInView(LINE)
+    expect(lineAt - y).toBe(ROOM)
+    expect(moves).toEqual([{ top: 1200 - ROOM, behavior: 'instant' }])
+    keepInView(LINE)
+    expect(moves).toHaveLength(1)
+  })
+
+  it('a line already clear of the bar and the header leaves the page where it is', () => {
+    barTop = 250
+    lineAt = 1100
+    lineHeight = 30
+    keepInView(LINE)
+    frame()
+    expect(y).toBe(1000)
+    expect(moves).toHaveLength(0)
+  })
+})
