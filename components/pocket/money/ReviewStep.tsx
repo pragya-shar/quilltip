@@ -41,6 +41,7 @@ export function ReviewStep({
   timeNote = true,
   cancelsWithdrawal,
   onWithdrawFirst = null,
+  practiceStays = false,
   primary,
   againLabel,
   busy,
@@ -67,6 +68,8 @@ export function ReviewStep({
   /** With `cancelsWithdrawal`, when that withdrawal can be made now: goes
    * to it, and leaves this request. Null: nothing is said of that. */
   onWithdrawFirst?: (() => void) | null
+  /** With `onWithdrawFirst`: practice money stays in the balance. */
+  practiceStays?: boolean
   primary: string
   /** "Also set up quick tips" / "Also renew quick tips". */
   againLabel: string
@@ -95,7 +98,7 @@ export function ReviewStep({
       {cancelsWithdrawal ? (
         <p className="qt-add__body">
           {onWithdrawFirst
-            ? withdrawalReadyLine(UNLOCK_DAYS)
+            ? withdrawalReadyLine(UNLOCK_DAYS, practiceStays)
             : 'A withdrawal of your balance is under way. Adding money cancels it, and your balance stays here.'}
         </p>
       ) : null}

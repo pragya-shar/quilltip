@@ -1,6 +1,6 @@
 /**
  * Whether the review of Add money may say that the withdrawal it would
- * cancel can be made now, and offer that first.
+ * cancel can be made now, and offer that first. Null: it may not.
  *
  * Told by the network alone: the wait's unlock ledger, as read for this
  * request, against the ledger the request was built at. The contract pays a
@@ -15,16 +15,23 @@ import { needsNewRequest } from './freshness'
 import type { PreparedRequest, Reading } from './services'
 import { balanceWithdrawState } from '@/lib/pocket/balanceWithdraw'
 
+/** A withdrawal that can be made now. */
+export type ReadyWithdrawal = {
+  /** Practice money stays in the balance: only the reader's own is paid. */
+  practiceStays: boolean
+}
+
 export function withdrawalReady(
   request: { prepared: PreparedRequest; preparedAt: number },
   reading: Reading | undefined,
   now: number
-): boolean {
+): ReadyWithdrawal | null {
   const { prepared, preparedAt } = request
   const read = prepared.funding
-  if (!read || read.unlockLedger === null) return false
-  if (read.simulationLedger < read.unlockLedger) return false
-  if (needsNewRequest(prepared, preparedAt, now)) return false
+  if (!read || read.unlockLedger === null) return null
+  if (read.simulationLedger < read.unlockLedger) return null
+  if (needsNewRequest(prepared, preparedAt, now)) return null
   const offered = balanceWithdrawState(reading, now)
-  return offered.kind === 'ready' && offered.amount !== '0'
+  if (offered.kind !== 'ready' || offered.amount === '0') return null
+  return { practiceStays: offered.stays !== '0' }
 }

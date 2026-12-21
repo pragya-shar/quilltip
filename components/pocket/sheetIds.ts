@@ -9,8 +9,15 @@ export const ADD_MONEY_SHEET = 'add-money'
 export const WITHDRAW_SHEET = 'withdraw'
 /** The reader's own closing balance, once unlocked, to their wallet. */
 export const BALANCE_WITHDRAW_SHEET = 'balance-withdraw'
-/** Its props for the first step: start the withdrawal of an open balance. */
-export type BalanceWithdrawProps = { start?: boolean } | null | undefined
+export type BalanceWithdrawProps =
+  | {
+      /** Its first step: start the withdrawal of an open balance. */
+      start?: boolean
+      /** It opens in another sheet's place, from a press on that sheet. */
+      inPlace?: boolean
+    }
+  | null
+  | undefined
 /** The wallet a writer's earnings go to: confirm it, or replace it. Other
  * surfaces open it by this id (the write desk's tips step, with
  * `{ from: 'write' }`); declared once their code loads (`walletSheet.ts`). */

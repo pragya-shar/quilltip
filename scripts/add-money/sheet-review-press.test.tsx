@@ -16,7 +16,8 @@ import {
 import { WITHDRAWAL_UNDER_WAY, withdrawalReadyLine } from '@/lib/addMoney/words'
 import { openSheet, type OpenSheet } from './sheet'
 
-const READY = withdrawalReadyLine(3)
+const READY = withdrawalReadyLine(3, false)
+const READY_PRACTICE_STAYS = withdrawalReadyLine(3, true)
 const UNDER_WAY =
   'A withdrawal of your balance is under way. Adding money cancels it, and your balance stays here.'
 
@@ -44,7 +45,11 @@ afterEach(() => {
 
 /** The review alone, with every press noted. `ready`: the withdrawal can be
  * made now. */
-function review(cancelsWithdrawal: boolean, ready = false) {
+function review(
+  cancelsWithdrawal: boolean,
+  ready = false,
+  practiceStays = false
+) {
   const presses: ReviewPress[] = []
   const notNow = vi.fn()
   const withdrawFirst = vi.fn()
@@ -62,6 +67,7 @@ function review(cancelsWithdrawal: boolean, ready = false) {
         consent: null,
         cancelsWithdrawal,
         onWithdrawFirst: ready ? withdrawFirst : null,
+        practiceStays,
         primary: 'Add $10',
         againLabel: 'Also set up quick tips',
         busy: false,
@@ -123,6 +129,13 @@ describe('the review’s buttons', () => {
     expect(r.notNow).not.toHaveBeenCalled()
     r.press('Add $10 and cancel the withdrawal')
     expect(r.presses).toEqual([{ cancelsWithdrawal: true }])
+  })
+
+  it('with practice money in the balance, only the money the reader added is said to be withdrawn', () => {
+    const r = review(true, true, true)
+    expect(r.said()).toContain(READY_PRACTICE_STAYS)
+    expect(r.said()).not.toContain('Your balance can now be withdrawn')
+    expect(r.names()[0]).toBe('Withdraw first')
   })
 
   it('with a withdrawal under way, “Keep the withdrawal” agrees to nothing', () => {
@@ -238,14 +251,24 @@ describe('the sheet with its own review, once the withdrawal can be made', () =>
     expect(await opened()).toEqual([])
     await sheet.press('Withdraw first')
     await sheet.until(() => sheet!.closed(), 'closed')
-    // The step that makes the withdrawal, not the one that starts one.
+    // The step that makes the withdrawal, not the one that starts one, and
+    // told that it opens in this sheet's place.
     expect(await opened()).toEqual([
-      { id: 'balance-withdraw', open: true, props: undefined },
+      { id: 'balance-withdraw', open: true, props: { inPlace: true } },
     ])
     await sheet.run(700)
     expect(consents).toEqual([])
     expect(window.__wallet.log.signed).toEqual([])
     expect(window.__wallet.log.sent).toEqual([])
+  })
+
+  it('with practice money in the balance, says that the money the reader added can be withdrawn', async () => {
+    sheet = await openSheet('closing&connected&gift=1', noted)
+    await sheet.press('Review $10')
+    await reviewed(sheet)
+    expect(sheet.text()).toContain(READY_PRACTICE_STAYS)
+    expect(sheet.text()).not.toContain('Your balance can now be withdrawn')
+    expect(sheet.button('Withdraw first')).not.toBeNull()
   })
 
   it('adding money still needs the press that names the withdrawal, and then goes through', async () => {

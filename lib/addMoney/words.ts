@@ -59,10 +59,11 @@ export const WITHDRAWAL_UNDER_WAY =
 /**
  * On the review, when the withdrawal it would cancel can be made now
  * (`withdrawalReady`): what the reader has, what adding money does to it,
- * and the wait that starts over.
+ * and the wait that starts over. Practice money is never paid out, so with
+ * some of it in the balance only the money the reader added is named.
  */
-export const withdrawalReadyLine = (days: number) =>
-  `Your balance can now be withdrawn to your wallet. Adding money cancels the withdrawal, and your balance stays here. To withdraw it later, you start again and wait about ${days} days.`
+export const withdrawalReadyLine = (days: number, practiceStays: boolean) =>
+  `${practiceStays ? 'The money you added' : 'Your balance'} can now be withdrawn to your wallet. Adding money cancels the withdrawal, and your balance stays here. To withdraw it later, you start again and wait about ${days} days.`
 
 /** The check for a withdrawal had no answer: the sentence the check itself
  * gives for a wait it could not read (lib/tab-ui/depositWithdrawal). */

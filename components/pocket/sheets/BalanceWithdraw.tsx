@@ -38,8 +38,14 @@ export default function BalanceWithdrawSheet({
         Checking your balance.
       </p>
     )
-  const Flow = props?.start ? StartWithdrawalFlow : BalanceWithdrawFlow
-  return (
-    <Flow services={loaded.services} close={close} loadingSaid={saidLoading} />
+  const flow = {
+    services: loaded.services,
+    close,
+    loadingSaid: saidLoading,
+  }
+  return props?.start ? (
+    <StartWithdrawalFlow {...flow} />
+  ) : (
+    <BalanceWithdrawFlow {...flow} inPlace={props?.inPlace} />
   )
 }

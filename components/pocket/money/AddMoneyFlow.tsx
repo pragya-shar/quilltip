@@ -64,7 +64,7 @@ import {
 } from '@/lib/addMoney/addedOutcome'
 import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
-import { BALANCE_WITHDRAW_SHEET } from '../sheetIds'
+import { BALANCE_WITHDRAW_SHEET, type BalanceWithdrawProps } from '../sheetIds'
 import { AmountStep } from './AmountStep'
 import { ReviewStep, type ReviewPress } from './ReviewStep'
 import { WalletChoice } from './WalletChoice'
@@ -228,10 +228,11 @@ export function AddMoneyFlow({
   // The review offers the withdrawal first only while the read behind that
   // is recent: drawn again once it is old, with nothing said of it then.
   const [, drawAgain] = useState(0)
-  const canWithdraw =
-    step.at === 'review' &&
-    services.signer === 'wallet' &&
-    withdrawalReady(step, reading, services.now())
+  const ready =
+    step.at === 'review' && services.signer === 'wallet'
+      ? withdrawalReady(step, reading, services.now())
+      : null
+  const canWithdraw = ready !== null
   useEffect(() => {
     if (!canWithdraw || step.at !== 'review') return
     const old = recentUntil(step.prepared, step.preparedAt) + 1
@@ -246,7 +247,9 @@ export function AddMoneyFlow({
    * sheet that makes the withdrawal opens in its place. */
   const withdrawFirst = useCallback(() => {
     close()
-    sheetStack.open(BALANCE_WITHDRAW_SHEET)
+    sheetStack.open(BALANCE_WITHDRAW_SHEET, {
+      inPlace: true,
+    } satisfies BalanceWithdrawProps)
   }, [close])
 
   const leaveForTip = useCallback(
@@ -944,6 +947,7 @@ export function AddMoneyFlow({
         timeNote={services.signer === 'wallet'}
         cancelsWithdrawal={withdrawing}
         onWithdrawFirst={canWithdraw ? withdrawFirst : null}
+        practiceStays={ready?.practiceStays}
         primary={primaryLabel(
           formatMoney(request.cents, { short: true }),
           request.withQuickTips,
