@@ -224,7 +224,7 @@ describe('the Tips words before and after publishing', () => {
         [
           "registered to an address no longer confirmed",
           "Paused: they go to an address that is no longer your confirmed one.",
-          "Tips for this article are paused. They go to GABC…WXYZ, which is no longer your confirmed wallet for earnings. Confirm GABC…WXYZ again to resume them.",
+          "Tips for this article are paused. They go to GABC…WXYZ, which is no longer your wallet for earnings. To move them to GDVE…ZA57, GABC…WXYZ confirms the move first, then GDVE…ZA57 accepts it. Each asks your wallet once and costs a network fee on Stellar testnet.",
         ],
       ]
     `)

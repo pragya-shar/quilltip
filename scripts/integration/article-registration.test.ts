@@ -53,6 +53,8 @@ import {
 import { decodeRpcEvent } from '../../convex/lib/chain/events'
 import { toStoredValue } from '../../convex/lib/chain/indexerStore'
 import { createRpcClient, type RpcFetch } from '../../convex/lib/chain/rpc'
+import { proposalLapsed } from '../../convex/lib/chain/authorMove'
+import { moveState } from '../../lib/drafts/tipsRegistrar'
 import { Harness, LOCAL_PASSPHRASE } from './harness'
 
 const wasmDir = process.env.QUILLTIP_WASM_DIR ?? ''
@@ -339,6 +341,97 @@ describe('article registration on a local network', () => {
       code: 'WRONG_ACCOUNT',
     })
     expect(run.submitted).toEqual([])
+  })
+
+  it('a proposal not accepted by its last ledger: Core refuses the acceptance, and takes a second proposal', async () => {
+    const proposeUntil = async (liveUntil: number) => {
+      const run = await act(
+        {
+          kind: 'author_propose',
+          signer: author.publicKey(),
+          articleKey,
+          articleRef: null,
+          author: null,
+          contentHash: null,
+          arweaveId: null,
+          splits: [],
+          newAuthor: newWallet.publicKey(),
+          liveUntilLedger: liveUntil,
+        },
+        author
+      )
+      expect(run.result.status).toBe('submitted')
+      const proposed = await verify(
+        'author_propose',
+        {
+          articleKey,
+          signer: author.publicKey(),
+          newAuthor: newWallet.publicKey(),
+          liveUntilLedger: liveUntil,
+        },
+        run.submitted[0]!
+      )
+      expect(proposed.outcome.status).toBe('CONFIRMED')
+    }
+    // A proposal with a short life, then the network moves past it.
+    const shortUntil = (await h.latestLedger()) + 10
+    await proposeUntil(shortUntil)
+    let latest = await h.latestLedger()
+    for (let i = 0; i < 120 && latest <= shortUntil; i++) {
+      await new Promise((r) => setTimeout(r, 1_000))
+      latest = await h.latestLedger()
+    }
+    expect(latest).toBeGreaterThan(shortUntil)
+
+    // The account and the page judge it lapsed by that same ledger.
+    expect(proposalLapsed(shortUntil, latest)).toBe(true)
+    expect(proposalLapsed(shortUntil, shortUntil)).toBe(false)
+    expect(
+      moveState(
+        {
+          v2Enabled: true,
+          registration: {
+            status: 'REGISTERED',
+            authorAddress: author.publicKey(),
+            pendingAuthor: newWallet.publicKey(),
+            pendingAuthorLiveUntil: shortUntil,
+          },
+          submission: null,
+          payoutOutdated: true,
+          canAccept: true,
+          moveLapsed: false,
+        },
+        Date.now(),
+        latest
+      )
+    ).toEqual({ stage: 'start', lapsed: true })
+
+    // Core refuses its acceptance in simulation: nothing is signed or sent.
+    const late = await act(
+      {
+        kind: 'author_accept',
+        signer: newWallet.publicKey(),
+        articleKey,
+        articleRef: null,
+        author: author.publicKey(),
+        contentHash: null,
+        arweaveId: null,
+        splits: [],
+        newAuthor: newWallet.publicKey(),
+        liveUntilLedger: null,
+      },
+      newWallet
+    )
+    expect(late.result).toMatchObject({
+      status: 'failed',
+      stage: 'simulation',
+      code: 'NoPendingAuthor',
+    })
+    expect(late.submitted).toEqual([])
+
+    // A second proposal is taken in its place; the next test replaces it
+    // again, while it is live, and accepts that one.
+    await proposeUntil((await h.latestLedger()) + 7 * DAY)
   })
 
   it('moves the article to a new wallet in two single-signer transactions', async () => {
