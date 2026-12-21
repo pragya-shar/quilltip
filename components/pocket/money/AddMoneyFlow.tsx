@@ -7,6 +7,7 @@ import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { Spinner } from '@/system/components/Spinner'
 import { DoneIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
+import { sheetStack } from '@/shell/sheetStack'
 import {
   baseUnitsToCents,
   convertedMoney,
@@ -24,7 +25,10 @@ import {
 import { addOperation } from '@/lib/addMoney/operation'
 import { isSender, readerChanged, type Sender } from '@/lib/addMoney/devices'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
-import { needsNewRequest } from '@/lib/addMoney/freshness'
+import { needsNewRequest, recentUntil } from '@/lib/addMoney/freshness'
+import { withdrawalReady } from '@/lib/addMoney/withdrawalReady'
+import { useSentStart } from '@/lib/pocket/sentStart'
+import { noteAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import {
   addMoneyPlan,
@@ -33,6 +37,7 @@ import {
 } from '@/lib/addMoney/plan'
 import {
   StepError,
+  addsMoney,
   type AddMoneyServices,
   type ChainFacts,
   type PreparedRequest,
@@ -55,6 +60,7 @@ import {
   noKeyReviewLine,
   signingLine,
   smallestUnitLine,
+  WITHDRAWAL_UNDER_WAY,
 } from '@/lib/addMoney/words'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import {
@@ -64,8 +70,9 @@ import {
 } from '@/lib/addMoney/addedOutcome'
 import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
+import { BALANCE_WITHDRAW_SHEET, type BalanceWithdrawProps } from '../sheetIds'
 import { AmountStep } from './AmountStep'
-import { ReviewStep } from './ReviewStep'
+import { ReviewStep, type ReviewPress } from './ReviewStep'
 import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
 import { SaidOnChange } from './SaidOnChange'
@@ -77,6 +84,10 @@ type Request = {
   cents: number
   withQuickTips: boolean
 }
+
+/** The network showed a withdrawal's wait as this request was built. */
+const cancelsWait = (prepared: PreparedRequest) =>
+  prepared.funding != null && prepared.funding.unlockLedger !== null
 
 /** The reader and the wallet a deposit was sent for. */
 
@@ -112,6 +123,8 @@ type Step =
       prepared: PreparedRequest
       preparedAt: number
       busy: boolean
+      /** The balance read showed a withdrawal when this request was built. */
+      sawWithdrawal: boolean
     }
   | { at: 'signing'; request: Request; prepared: PreparedRequest }
   | {
@@ -158,18 +171,40 @@ type Step =
 export function AddMoneyFlow({
   services,
   need,
+  practice,
   close,
 }: {
   services: AddMoneyServices
   /** The tip the balance could not cover, when a tip opened the sheet. */
   need: Money | null
+  /** The practice money in the balance, in the dollars the balance page
+   * states: the withdraw sheet opened from here names the same figure. */
+  practice?: string
   close: () => void
 }) {
   const reading = services.useReading()
+  // A withdrawal is under way when the balance reads so, and also when this
+  // tab sent its start and the balance read does not show it yet: the
+  // server still reads the balance as open then, and a deposit would cancel
+  // the withdrawal with no word said. Both get the same words and the same
+  // explicit choice.
+  const startSent = useSentStart(
+    reading?.userId ?? null,
+    reading?.status === 'closing'
+  )
+  const withdrawingRead = reading?.status === 'closing' || startSent !== null
+  const withdrawingNow = useRef(withdrawingRead)
+  withdrawingNow.current = withdrawingRead
   // This device's quick tips as last read (`settleReading`).
   const known = useSettledReading(reading)
   const entry = need ? 'tip' : 'balance'
   const [step, setStep] = useState<Step>({ at: 'checking' })
+  // Also when the network showed a wait as the request was built: a start
+  // from another tab or device that the balance read does not show yet.
+  const withdrawing =
+    withdrawingRead ||
+    ((step.at === 'review' || step.at === 'signing') &&
+      cancelsWait(step.prepared))
   const [facts, setFacts] = useState<ChainFacts | null>(null)
   const [linkedHere, setLinkedHere] = useState(false)
   const [connection, setConnection] = useState<WalletConnection | null>(() =>
@@ -221,6 +256,34 @@ export function AddMoneyFlow({
     },
     [services]
   )
+
+  // The review offers the withdrawal first only while the read behind that
+  // is recent: drawn again once it is old, with nothing said of it then.
+  const [, drawAgain] = useState(0)
+  const ready =
+    step.at === 'review' && services.signer === 'wallet'
+      ? withdrawalReady(step, reading, services.now())
+      : null
+  const canWithdraw = ready !== null
+  useEffect(() => {
+    if (!canWithdraw || step.at !== 'review') return
+    const old = recentUntil(step.prepared, step.preparedAt) + 1
+    const timer = setTimeout(
+      () => drawAgain((n) => n + 1),
+      Math.max(0, old - services.now())
+    )
+    return () => clearTimeout(timer)
+  }, [canWithdraw, step, services])
+
+  /** The reader's withdrawal instead: this request ends, unsigned, and the
+   * sheet that makes the withdrawal opens in its place. */
+  const withdrawFirst = useCallback(() => {
+    close()
+    sheetStack.open(BALANCE_WITHDRAW_SHEET, {
+      inPlace: true,
+      ...(practice && { practice }),
+    } satisfies BalanceWithdrawProps)
+  }, [close, practice])
 
   const leaveForTip = useCallback(
     (sentence: string | null) => {
@@ -311,10 +374,9 @@ export function AddMoneyFlow({
 
   // While a withdrawal is under way tipping is paused, and adding money
   // cancels the withdrawal: money only, said on the button itself.
-  const plan =
-    reading?.status === 'closing'
-      ? ({ quickTipsByDefault: false, verb: 'set-up', choice: 'none' } as const)
-      : addMoneyPlan({ entry, device: reading?.device ?? null })
+  const plan = withdrawing
+    ? ({ quickTipsByDefault: false, verb: 'set-up', choice: 'none' } as const)
+    : addMoneyPlan({ entry, device: reading?.device ?? null })
 
   const prepare = useCallback(
     (request: Request) => {
@@ -347,6 +409,7 @@ export function AddMoneyFlow({
             prepared,
             preparedAt: services.now(),
             busy: false,
+            sawWithdrawal: withdrawingNow.current,
           })
         })
         .catch(
@@ -367,12 +430,17 @@ export function AddMoneyFlow({
   )
 
   const sign = useCallback(
-    (request: Request, prepared: PreparedRequest) => {
+    (request: Request, prepared: PreparedRequest, press: ReviewPress) => {
       if (!reading?.address) return
       const n = ++attempt.current
       setStep({ at: 'signing', request, prepared })
       services
-        .approve(prepared, reading.address)
+        .approve(prepared, reading.address, {
+          // What the pressed button said, and nothing this page knows of
+          // a withdrawal: a press on a button that does not say it cancels
+          // one never agrees to cancel one.
+          cancelsWithdrawal: press.cancelsWithdrawal,
+        })
         .then(async (signed) => {
           // Cancelled while the wallet was open: never sent, and its
           // reservation goes.
@@ -396,6 +464,19 @@ export function AddMoneyFlow({
             prepared.maxTime,
             new AbortController().signal
           )
+          // Also with the sheet closed: the balance outside it says the
+          // deposit is confirmed, until the balance read shows it.
+          // Quilltip is asked to read the network soon. Best effort.
+          if (result === 'SUCCESS' && addsMoney(prepared)) services.wake?.()
+          if (result === 'SUCCESS')
+            noteAddedDeposit({
+              userId: reading.userId,
+              address: reading.address!,
+              hash,
+              amount: prepared.amount,
+              cents: request.cents,
+              confirmedAt: services.now(),
+            })
           if (left.current) return
           if (result === 'FAILED') fail({ kind: 'failed' }, request)
           else if (result === 'TIMEOUT') fail({ kind: 'expired' }, request)
@@ -420,15 +501,19 @@ export function AddMoneyFlow({
   )
 
   // A withdrawal that starts while a review with quick tips is open: the
-  // request is prepared again, money only, before anything is signed.
+  // request is prepared again, money only, before anything is signed. So
+  // is a review built before the balance read showed the withdrawal: the
+  // new request reads the wait from the network, so the button that says
+  // it cancels the withdrawal names the wait that is there. Once for each
+  // review (`sawWithdrawal`): the two reads can disagree for a while.
   useEffect(() => {
+    if (step.at !== 'review') return
     if (
-      step.at === 'review' &&
-      reading?.status === 'closing' &&
-      step.prepared.key
+      (withdrawing && step.prepared.key) ||
+      (withdrawingRead && !step.sawWithdrawal)
     )
       prepare({ ...step.request, withQuickTips: false })
-  }, [step, reading?.status, prepare])
+  }, [step, withdrawing, withdrawingRead, prepare])
 
   // Added follows this request's own confirmation, by its own hash, and
   // nothing else: another deposit raising the balance is not this one.
@@ -549,6 +634,13 @@ export function AddMoneyFlow({
   // The review to return to after a wallet is connected for it.
   const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
   if (step.at === 'review') lastReview.current = step
+  // The last press on a review, with the request it was made on: an
+  // extension chosen after it signs on that press, for that request only.
+  // With no press on the request, the review is shown again.
+  const pressed = useRef<{
+    prepared: PreparedRequest
+    press: ReviewPress
+  } | null>(null)
   const backToReview = useCallback(() => {
     const r = lastReview.current
     if (r) setStep({ ...r, busy: false })
@@ -588,7 +680,12 @@ export function AddMoneyFlow({
           // asks it to sign. A web wallet opens a window, which needs a
           // fresh press: back to the review with the wallet named.
           const review = lastReview.current
-          if (row.access === 'installed' && review) {
+          const agreed = pressed.current
+          if (
+            row.access === 'installed' &&
+            review &&
+            agreed?.prepared === review.prepared
+          ) {
             // The same rule as the button: an old request is prepared again.
             if (
               needsNewRequest(
@@ -598,7 +695,7 @@ export function AddMoneyFlow({
               )
             )
               prepare(review.request)
-            else sign(review.request, review.prepared)
+            else sign(review.request, review.prepared, agreed.press)
           } else backToReview()
         })
         .catch((error) => {
@@ -671,20 +768,24 @@ export function AddMoneyFlow({
     choseNotTo()
   }, [choseNotTo])
 
-  const onPrimary = useCallback(() => {
-    if (step.at !== 'review' || step.busy) return
-    // Old, or near its time bound: prepared again and shown again first.
-    if (needsNewRequest(step.prepared, step.preparedAt, services.now())) {
-      prepare(step.request)
-      return
-    }
-    const current = services.connection()
-    if (!current || current.address !== reading?.address) {
-      setStep({ at: 'wallets', purpose: 'sign', pendingId: null })
-      return
-    }
-    sign(step.request, step.prepared)
-  }, [step, services, reading, prepare, sign])
+  const onPrimary = useCallback(
+    (press: ReviewPress) => {
+      if (step.at !== 'review' || step.busy) return
+      // Old, or near its time bound: prepared again and shown again first.
+      if (needsNewRequest(step.prepared, step.preparedAt, services.now())) {
+        prepare(step.request)
+        return
+      }
+      pressed.current = { prepared: step.prepared, press }
+      const current = services.connection()
+      if (!current || current.address !== reading?.address) {
+        setStep({ at: 'wallets', purpose: 'sign', pendingId: null })
+        return
+      }
+      sign(step.request, step.prepared, press)
+    },
+    [step, services, reading, prepare, sign]
+  )
 
   const retry = useCallback(() => {
     if (step.at !== 'problem') return
@@ -859,8 +960,8 @@ export function AddMoneyFlow({
           priceAt={priceAt}
           note={step.note}
           lead={
-            reading?.status === 'closing'
-              ? 'A withdrawal of your balance is under way. Adding money cancels it.'
+            withdrawing
+              ? WITHDRAWAL_UNDER_WAY
               : availableMoney
                 ? need
                   ? `You have ${availableMoney.display}. Nothing is sent until you tap Tip again.`
@@ -957,13 +1058,14 @@ export function AddMoneyFlow({
         consent={consent}
         replaces={replaces}
         unavailableLine={
-          reading.status !== 'closing' &&
-          reading.device === 'storage-unavailable'
+          !withdrawing && reading.device === 'storage-unavailable'
             ? noKeyReviewLine(reading.deviceCause ?? 'no-storage')
             : null
         }
         timeNote={services.signer === 'wallet'}
-        cancelsWithdrawal={reading.status === 'closing'}
+        cancelsWithdrawal={withdrawing}
+        onWithdrawFirst={canWithdraw ? withdrawFirst : null}
+        practiceStays={ready?.practiceStays}
         primary={primaryLabel(
           formatMoney(request.cents, { short: true }),
           request.withQuickTips,

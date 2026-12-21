@@ -68,6 +68,30 @@ export const LINK_WAITING =
  * sheet says so. No money moved, as the line before it said. */
 export const LINKED_AFTER_CANCEL =
   'Your wallet is linked. Its confirmation reached Quilltip before you pressed Cancel.'
+
+/** Before an amount, and where a request that adds money is stopped
+ * because the reader did not choose to cancel the withdrawal. */
+export const WITHDRAWAL_UNDER_WAY =
+  'A withdrawal of your balance is under way. Adding money cancels it.'
+
+/**
+ * On the review, when the withdrawal it would cancel can be made now
+ * (`withdrawalReady`): what the reader has, what adding money does to it,
+ * and the wait that starts over. Practice money is never paid out, so with
+ * some of it in the balance only the money the reader added is named.
+ */
+export const withdrawalReadyLine = (days: number, practiceStays: boolean) =>
+  `${practiceStays ? 'The money you added' : 'Your balance'} can now be withdrawn to your wallet. Adding money cancels the withdrawal, and your balance stays here. To withdraw it later, you start again and wait about ${days} days.`
+
+/** The check for a withdrawal had no answer: the sentence the check itself
+ * gives for a wait it could not read (lib/tab-ui/depositWithdrawal). */
+export const WITHDRAWAL_UNCHECKED =
+  'Quilltip couldn’t check for a withdrawal. Check your balance and try again.'
+
+/** Before the reason, when the wallet had approved a request that the check
+ * then stopped. The reader did something, and is told what became of it. */
+export const APPROVED_NOT_SENT =
+  'You approved this in your wallet, but Quilltip did not send it.'
 export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
 
 /**

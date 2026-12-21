@@ -57,11 +57,20 @@
  * `paidUnread` makes what it paid unreadable. A start of a withdrawal
  * (`withdraw_start`) applies as the index would: the balance is being
  * withdrawn, unlocking 3 days of ledgers ahead; `startedElsewhere()` is
- * one started from another device.
+ * one started from another device, and `startedUnseen` is one the balance
+ * does not show yet (the contract refuses the next start as it is built,
+ * and a request that adds money reads its wait from the network).
+ * `startAtPress` starts one between the review and the press, and
+ * `waitUnread` makes the next read of the wait fail. `pressUnanswered`
+ * leaves the check at the press with no answer once the wallet has
+ * approved, and `holdPressCheck` holds that check until
+ * `releasePressCheck()`. `log.woken` counts the times Quilltip was asked to
+ * read the network soon.
  */
 import type { DeviceKind } from '../../../lib/addMoney/plan'
 import {
   StepError,
+  addsMoney,
   type AddMoneyServices,
   type DepositReceipt,
   type DeviceKey,
@@ -78,7 +87,11 @@ import {
   NO_WITHDRAWAL,
   WITHDRAW_PAUSED,
 } from '../../../lib/pocket/balanceWithdraw'
-import { startRefusal } from '../../../lib/pocket/startWithdrawal'
+import {
+  ALREADY_STARTED,
+  startRefusal,
+} from '../../../lib/pocket/startWithdrawal'
+import { WITHDRAWAL_UNDER_WAY } from '../../../lib/addMoney/words'
 
 const XLM = BigInt(10_000_000)
 const DAY = 17_280
@@ -129,6 +142,8 @@ type Log = {
   retired: number[]
   /** Keys this browser's copy was deleted of after a turn off on chain. */
   forgotten: number[]
+  /** Times Quilltip was asked to read the network soon (`wake`). */
+  woken: number
 }
 
 declare global {
@@ -165,6 +180,20 @@ declare global {
       spendAtSend: boolean
       paidUnread: boolean
       startedElsewhere: () => void
+      /** A withdrawal started elsewhere that the balance does not show
+       * yet: the contract refuses a start as it is built. */
+      startedUnseen: boolean
+      /** A withdrawal starts elsewhere between the review and the press:
+       * the check at the press finds it, and nothing is sent. */
+      startAtPress: boolean
+      /** The next read of the withdrawal's wait fails. */
+      waitUnread: boolean
+      /** The check at the press has no answer in its time: the approved
+       * request is dropped. */
+      pressUnanswered: boolean
+      /** The check at the press answers only when released. */
+      holdPressCheck: boolean
+      releasePressCheck: () => void
     }
   }
 }
@@ -180,6 +209,7 @@ window.__wallet = {
     stopped: [],
     retired: [],
     forgotten: [],
+    woken: 0,
   },
 }
 
@@ -331,6 +361,19 @@ const startRefused = () =>
     status: reading.status,
     tokens: [{ confirmed: reading.confirmed, gift: reading.gift }],
   })
+/** The wait the network itself shows: the one the index has read, or one
+ * started elsewhere that it has not read yet. Null: none. */
+const chainWait = () =>
+  reading.status === 'closing'
+    ? (reading.withdrawUnlockLedger ?? null)
+    : window.__chain.startedUnseen
+      ? ledger.sequence + 3 * DAY
+      : null
+// The check's own words (lib/tab-ui/depositWithdrawal).
+const WAIT_CHANGED =
+  'Check your balance again. Adding money cancels a withdrawal that’s under way.'
+const WAIT_UNREAD =
+  'Quilltip couldn’t check for a withdrawal. Check your balance and try again.'
 /** What each withdrawal paid when the contract ran it, by hash. */
 const paidOnChain = new Map<string, string>()
 /** What `Tab.withdraw` pays now: the balance less the unspent practice
@@ -411,6 +454,12 @@ window.__chain = {
   spendAtSend: false,
   paidUnread: false,
   startedElsewhere: applyStart,
+  startedUnseen: false,
+  startAtPress: false,
+  waitUnread: false,
+  pressUnanswered: false,
+  holdPressCheck: false,
+  releasePressCheck: () => {},
   move(stroops, reader = 'same') {
     const by = BigInt(stroops)
     set({
@@ -566,6 +615,13 @@ export const emulatedServices: AddMoneyServices = {
       // As the live services refuse it, from the server's balance.
       const refused = startRefused()
       if (refused) throw new StepError({ kind: 'refused', message: refused })
+      // As the live services say the contract's own refusal of a start.
+      if (window.__chain.startedUnseen)
+        throw new StepError({
+          kind: 'refused',
+          message: ALREADY_STARTED,
+          retry: false,
+        })
       return {
         requestId: `request-start-${nextKey++}`,
         call: 'withdraw_start',
@@ -625,7 +681,23 @@ export const emulatedServices: AddMoneyServices = {
         : op.kind === 'quick-tips'
           ? 'register_key'
           : `revoke_key:${op.keyId}`
+    // As the live services read the wait for a request that adds money.
+    const adds = op.kind === 'add' && BigInt(op.amount) > BigInt(0)
+    if (adds && window.__chain.waitUnread) {
+      window.__chain.waitUnread = false
+      throw new StepError({
+        kind: 'withdrawal-check',
+        reason: 'unavailable',
+        message: WAIT_UNREAD,
+      })
+    }
     return {
+      ...(adds && {
+        funding: {
+          simulationLedger: ledger.sequence,
+          unlockLedger: chainWait(),
+        },
+      }),
       requestId: `request-${nextKey}`,
       call: kind.split(':')[0] as PreparedRequest['call'],
       contractId: 'CB2O'.padEnd(52, 'A') + 'TLFK',
@@ -642,7 +714,23 @@ export const emulatedServices: AddMoneyServices = {
     } satisfies PreparedRequest
   },
   async warm() {},
-  async approve(prepared) {
+  async approve(prepared, _address, consent) {
+    // As live: only for the wait the review showed, none or the one the
+    // pressed button said it cancels; the wallet is not asked otherwise.
+    const funds = addsMoney(prepared)
+    const agreed =
+      prepared.funding && consent?.cancelsWithdrawal
+        ? prepared.funding.unlockLedger
+        : null
+    if (
+      funds &&
+      (!prepared.funding || prepared.funding.unlockLedger !== agreed)
+    )
+      throw new StepError({
+        kind: 'withdrawal-check',
+        reason: 'changed',
+        message: WITHDRAWAL_UNDER_WAY,
+      })
     await pause(window.__wallet.next === 'slow' ? 3000 : 400)
     const failure = walletAnswer(connection?.walletName ?? 'Your wallet')
     if (failure) {
@@ -663,7 +751,39 @@ export const emulatedServices: AddMoneyServices = {
     }
     const xdr = prepared.payload.kind === 'tx' ? prepared.payload.xdr : ''
     window.__wallet.log.signed.push(xdr)
+    // The read at the press ran while the wallet was open: a wait that is
+    // not the one agreed to ends the request here, signed and never sent.
+    if (funds && window.__chain.startAtPress) {
+      window.__chain.startAtPress = false
+      window.__chain.startedUnseen = true
+    }
+    if (funds && window.__chain.holdPressCheck) {
+      window.__chain.holdPressCheck = false
+      await new Promise<void>((released) => {
+        window.__chain.releasePressCheck = released
+      })
+    }
+    if (funds && window.__chain.pressUnanswered) {
+      window.__chain.pressUnanswered = false
+      throw new StepError({
+        kind: 'withdrawal-check',
+        reason: 'unavailable',
+        message: WAIT_UNREAD,
+        approved: true,
+      })
+    }
+    // The wallet approved, and the request is dropped: said as that.
+    if (funds && chainWait() !== agreed)
+      throw new StepError({
+        kind: 'withdrawal-check',
+        reason: 'changed',
+        message: WAIT_CHANGED,
+        approved: true,
+      })
     return { requestId: prepared.requestId, kind: 'tx', signedXdr: xdr }
+  },
+  wake() {
+    window.__wallet.log.woken += 1
   },
   async submit(signed, prepared) {
     const xdr = prepared.payload.kind === 'tx' ? prepared.payload.xdr : ''

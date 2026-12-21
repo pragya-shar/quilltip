@@ -109,8 +109,26 @@ export type WalletConnection = {
   walletName: string
 }
 
-/** The name the sheets use. */
-export type PreparedRequest = PreparedBalanceCall
+/**
+ * The name the sheets use. A call that adds money (a deposit, or opening
+ * with an amount) also says what the network showed of a withdrawal when
+ * its envelope was built: adding money cancels a withdrawal's wait, so the
+ * review shows it and the approval is checked against it.
+ */
+export type PreparedRequest = PreparedBalanceCall & {
+  funding?: {
+    /** The ledger the envelope was simulated at. */
+    simulationLedger: number
+    /** The wait's unlock ledger as read at or after that ledger; null:
+     * no withdrawal is under way. */
+    unlockLedger: number | null
+  }
+}
+
+/** Whether the call adds money to the balance, which cancels a wait. */
+export const addsMoney = (prepared: PreparedBalanceCall) =>
+  prepared.call === 'deposit' ||
+  (prepared.call === 'open_session' && BigInt(prepared.amount) > BigInt(0))
 
 /** What the reader asked for. */
 export type Operation =
@@ -147,6 +165,17 @@ export type StepFailure =
   | { kind: 'not-ours' }
   | { kind: 'envelope-changed' }
   | { kind: 'offline' }
+  /** The check for a withdrawal that adding money would cancel stopped the
+   * request, and nothing was sent: the wait is not the one the reader
+   * agreed to (`changed`), or it could not be read (`unavailable`). */
+  | {
+      kind: 'withdrawal-check'
+      reason: 'changed' | 'unavailable'
+      message: string
+      /** The wallet had approved the request when the check stopped it.
+       * The signed request was dropped: Quilltip keeps no copy of it. */
+      approved?: true
+    }
   /** The server or the network refused before anything was signed. */
   | {
       kind: 'refused'
@@ -221,10 +250,15 @@ export type AddMoneyServices = {
    * The approval (`BalanceSigner.approve`): asks the wallet to sign exactly
    * `prepared`, then checks the signed envelope is the one shown. Called
    * from the tap. Throws `StepError`.
+   *
+   * `consent.cancelsWithdrawal`: the reader pressed the button that says
+   * adding this money cancels the withdrawal the review showed. Without
+   * it, a call that adds money is refused while a wait is under way.
    */
   approve(
-    prepared: PreparedBalanceCall,
-    address: string
+    prepared: PreparedRequest,
+    address: string,
+    consent?: { cancelsWithdrawal: boolean }
   ): Promise<SignedBalanceCall>
   /** Sends a signed call; resolves its transaction hash. Throws
    * `StepError`. */
@@ -232,6 +266,13 @@ export type AddMoneyServices = {
     signed: SignedBalanceCall,
     prepared: PreparedBalanceCall
   ): Promise<string>
+  /**
+   * Tells Quilltip that Stellar testnet confirmed a wallet's deposit or
+   * start of a withdrawal, so the balance is read sooner. Best effort: it
+   * waits for nothing, changes no outcome and reports no error. Absent
+   * where nothing can be told.
+   */
+  wake?(): void
   /** Polls until the network has a result or the time bound passes. */
   poll(
     hash: string,

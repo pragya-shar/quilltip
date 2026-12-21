@@ -1500,7 +1500,7 @@ test.describe('turning quick tips off', () => {
 test('a withdrawal under way: adding money says it cancels it, on its own button, and is not the primary action', async ({
   page,
 }) => {
-  await open(page, 'connected&closing', '/balance')
+  await open(page, 'connected&closing&unlock=later', '/balance')
   await press(page.getByRole('button', { name: 'Add money' }))
   const s = sheet(page)
   await expect(s).toContainText(
@@ -1517,6 +1517,180 @@ test('a withdrawal under way: adding money says it cancels it, on its own button
   await press(keep)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   expect((await log(page)).signed).toEqual([])
+})
+
+test('a withdrawal that can be made now: the review offers it first, and its sheet opens with nothing signed', async ({
+  page,
+}) => {
+  await open(page, 'connected&closing', '/balance')
+  await press(page.getByRole('button', { name: 'Add money' }))
+  const s = sheet(page)
+  await press(s.getByRole('button', { name: 'Review $10' }))
+  const first = s.getByRole('button', { name: 'Withdraw first' })
+  await expect(first).toHaveAttribute('data-variant', 'primary')
+  await expect(
+    s.getByRole('button', { name: 'Add $10 and cancel the withdrawal' })
+  ).toHaveAttribute('data-variant', 'secondary')
+  await expect(s).toContainText(
+    'Your balance can now be withdrawn to your wallet. Adding money cancels the withdrawal, and your balance stays here. To withdraw it later, you start again and wait about 3 days.'
+  )
+  expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+  await press(first)
+  // One sheet in the other's place, at the review of the withdrawal.
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  const withdraw = page.getByRole('dialog', { name: 'Withdraw your balance' })
+  await expect(
+    withdraw.getByRole('button', { name: 'Withdraw 4 XLM' })
+  ).toBeVisible()
+  expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+})
+
+test('a withdrawal that can be made now, with practice money in the balance: only the money the reader added is said to be withdrawn', async ({
+  page,
+}) => {
+  await open(page, 'connected&closing&gift=1', '/balance')
+  await press(page.getByRole('button', { name: 'Add money' }))
+  const s = sheet(page)
+  await press(s.getByRole('button', { name: 'Review $10' }))
+  await expect(s).toContainText(
+    'The money you added can now be withdrawn to your wallet. Adding money cancels the withdrawal, and your balance stays here. To withdraw it later, you start again and wait about 3 days.'
+  )
+  await expect(s).not.toContainText('Your balance can now be withdrawn')
+  expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+  await press(s.getByRole('button', { name: 'Withdraw first' }))
+  await expect(
+    page
+      .getByRole('dialog', { name: 'Withdraw your balance' })
+      .getByRole('button', { name: 'Withdraw 3 XLM' })
+  ).toBeVisible()
+})
+
+test('a doubled tap on “Withdraw first” asks no wallet: its second tap does nothing in the sheet that opens, for a second', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await open(page, 'connected&closing', '/balance')
+  await press(page.getByRole('button', { name: 'Add money' }))
+  const s = sheet(page)
+  await press(s.getByRole('button', { name: 'Review $10' }))
+  const first = s.getByRole('button', { name: 'Withdraw first' })
+  await expect(first).toBeVisible()
+  // The page's clock stands still from here, past the hold on this review.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000)
+  // The opening is timed in the page, by the page's clock: a slow test run
+  // cannot move it.
+  await page.evaluate(() => {
+    new MutationObserver((_, observer) => {
+      if (!document.querySelector('[data-sheet="balance-withdraw"]')) return
+      observer.disconnect()
+      document.body.dataset.openedAt = String(performance.now())
+    }).observe(document.body, { childList: true, subtree: true })
+  })
+  const sinceOpening = () =>
+    page.evaluate(() => {
+      const at = document.body.dataset.openedAt
+      return at === undefined ? null : performance.now() - Number(at)
+    })
+  const tap = (target: Locator) => (hasTouch() ? target.tap() : target.click())
+  await tap(first)
+  await expect
+    .poll(async () => {
+      const since = await sinceOpening()
+      // Small steps: the sheet must open on the heels of the tap.
+      if (since === null) await page.clock.runFor(5)
+      return since
+    })
+    .not.toBeNull()
+  const flow = page.locator('[data-sheet="balance-withdraw"]')
+  const withdraw = flow.getByRole('button', { name: 'Withdraw 4 XLM' })
+  const afterOpening = async (ms: number) => {
+    await page.clock.runFor(ms - (await sinceOpening())!)
+    expect(await sinceOpening()).toBe(ms)
+  }
+  // The request takes 200 ms: its review draws under the finger. Then past
+  // the usual hold after a change, and the last millisecond of the second.
+  for (const ms of [300, 700, 999]) {
+    await afterOpening(ms)
+    await expect(flow).toHaveAttribute('data-step', 'review')
+    await tap(withdraw)
+    await expect(flow, `a tap ${ms} ms after`).toHaveAttribute(
+      'data-step',
+      'review'
+    )
+  }
+  await page.clock.runFor(500)
+  await expect(flow).toHaveAttribute('data-step', 'review')
+  expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+  // Later, one press goes to the wallet.
+  await tap(withdraw)
+  await expect(flow).toHaveAttribute('data-step', 'signing')
+})
+
+// Stellar testnet confirms a start in seconds; the balance read follows a
+// minute or more later and says "open" until then. The tab that sent the
+// start knows better from its own note (lib/pocket/balanceWithdraw.ts).
+test.describe('a withdrawal this tab started that the balance read does not show yet', () => {
+  const noted = (page: Page, over: Record<string, unknown>) =>
+    page.evaluate((extra) => {
+      sessionStorage.setItem(
+        'quilltip-balance-withdraw-sent',
+        JSON.stringify({
+          kind: 'start',
+          address: 'GREADER',
+          userId: 'reader',
+          hash: 'tx-withdraw_start',
+          maxTime: Math.floor(Date.now() / 1000) + 300,
+          nothingSent: true,
+          ...extra,
+        })
+      )
+    }, over)
+
+  for (const [name, over] of [
+    ['confirmed by the network', { confirmedAt: Date.now() }],
+    ['sent, and not answered yet', {}],
+  ] as const)
+    test(`${name}: adding money says it cancels the withdrawal, on its own button, with no quick tips`, async ({
+      page,
+    }) => {
+      // The balance reads open: no `closing` in the query.
+      await open(page, 'connected', '/balance')
+      await noted(page, over)
+      await press(page.getByRole('button', { name: 'Add money' }))
+      const s = sheet(page)
+      await expect(s).toContainText(
+        'A withdrawal of your balance is under way. Adding money cancels it.'
+      )
+      await press(s.getByRole('button', { name: 'Review $10' }))
+      const keep = s.getByRole('button', { name: 'Keep the withdrawal' })
+      const add = s.getByRole('button', {
+        name: 'Add $10 and cancel the withdrawal',
+      })
+      await expect(keep).toHaveAttribute('data-variant', 'primary')
+      await expect(add).toHaveAttribute('data-variant', 'secondary')
+      await expect(s).not.toContainText('quick tips')
+      await press(keep)
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      expect((await log(page)).signed).toEqual([])
+    })
+
+  test('another account’s note, a note already shown by the balance and one past its time say nothing: the sheet is the open balance’s', async ({
+    page,
+  }) => {
+    for (const over of [
+      { userId: 'another-reader', confirmedAt: Date.now() },
+      { confirmedAt: Date.now(), shown: true },
+      { maxTime: Math.floor(Date.now() / 1000) - 120 },
+      { confirmedAt: Date.now() - 16 * 60_000 },
+    ]) {
+      await open(page, 'connected', '/balance')
+      await noted(page, over)
+      await press(page.getByRole('button', { name: 'Add money' }))
+      const s = sheet(page)
+      await expect(s.getByRole('button', { name: 'Review $10' })).toBeVisible()
+      await expect(s).not.toContainText('A withdrawal of your balance')
+    }
+  })
 })
 
 test('nothing moves under the pointer: leaving the amount field with a wrong amount does not move the button', async ({

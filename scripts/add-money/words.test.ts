@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { consentFigures, keyUntil, limitCents } from '@/lib/addMoney/consent'
 import { failureView } from '@/lib/addMoney/failures'
+import type { StepFailure } from '@/lib/addMoney/services'
 import {
   heldElsewhereWords,
   balanceQuickTipsLine,
@@ -21,6 +22,7 @@ import {
   replacesLine,
   signingLine,
   TESTNET_SHORT,
+  WITHDRAWAL_UNCHECKED,
 } from '@/lib/addMoney/words'
 import { baseUnitsToCents, formatMoney } from '@/lib/payments/money'
 import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
@@ -190,6 +192,47 @@ describe('wallet errors, from the existing mapping', () => {
     expect(
       failureView({ kind: 'cancelled' }, { balance: null, verb: 'add' })
     ).toBeNull()
+  })
+
+  it('says a request the wallet approved and Quilltip dropped in its own sentence, apart from one the wallet was never asked for', () => {
+    const changed =
+      'Check your balance again. Adding money cancels a withdrawal that’s under way.'
+    const unread =
+      'Quilltip couldn’t check for a withdrawal. Check your balance and try again.'
+    const view = (failure: StepFailure) =>
+      failureView(failure, { balance: null, verb: 'add' })
+    // Never asked: the reason, and that nothing was sent.
+    expect(
+      view({ kind: 'withdrawal-check', reason: 'changed', message: changed })
+    ).toEqual({ body: `${changed} Nothing was sent.`, action: 'try-again' })
+    expect(
+      view({ kind: 'withdrawal-check', reason: 'unavailable', message: unread })
+    ).toEqual({ body: `${unread} Nothing was sent.`, action: 'try-again' })
+    // Approved: what the reader did, what became of it, then the reason.
+    expect(
+      view({
+        kind: 'withdrawal-check',
+        reason: 'changed',
+        message: changed,
+        approved: true,
+      })
+    ).toEqual({
+      body: `You approved this in your wallet, but Quilltip did not send it. ${changed}`,
+      action: 'try-again',
+    })
+    expect(
+      view({
+        kind: 'withdrawal-check',
+        reason: 'unavailable',
+        message: unread,
+        approved: true,
+      })
+    ).toEqual({
+      body: `You approved this in your wallet, but Quilltip did not send it. ${unread}`,
+      action: 'try-again',
+    })
+    // One sentence for a wait that could not be read, whoever found it.
+    expect(WITHDRAWAL_UNCHECKED).toBe(unread)
   })
 
   it('keeps a blocked window in the sheet, naming the wallet', () => {

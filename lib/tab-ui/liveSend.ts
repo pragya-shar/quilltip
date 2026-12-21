@@ -1,6 +1,8 @@
 import { v2Config } from '@/lib/stellar/v2/config'
 import { sendContractCall, type RpcLike } from '@/lib/stellar/v2/tx'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
+import { depositWithdrawalRefusal } from './depositWithdrawal'
+import { DepositWithdrawalStop } from './operation-flow'
 import { tabContractCall } from './tab-calls'
 import type { TabServices } from './types'
 
@@ -14,9 +16,27 @@ export function liveTabSend(
   server: () => RpcLike,
   ...[request, onStep, beforeSend]: Parameters<TabServices['send']>
 ): ReturnType<TabServices['send']> {
+  const rpc = server()
+  const { call, tabContractId, networkPassphrase, source } = request
+  const funding =
+    call.method === 'deposit' ||
+    (call.method === 'open_session' && BigInt(call.amount) > BigInt(0))
   return sendContractCall(
     {
-      server: server(),
+      server: rpc,
+      beforeSign: funding
+        ? async (simulationLedger) => {
+            const stop = await depositWithdrawalRefusal(rpc, {
+              tabContractId,
+              networkPassphrase,
+              reader: source,
+              simulationLedger,
+              cancelUnlockLedger:
+                call.method === 'deposit' ? call.cancelUnlockLedger : null,
+            })
+            if (stop) throw new DepositWithdrawalStop(stop.message)
+          }
+        : undefined,
       beforeSend,
       sign: async (xdr) =>
         (await wallet.signTransaction(xdr, { address: request.source }))

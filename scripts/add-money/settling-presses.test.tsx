@@ -1,0 +1,125 @@
+// @vitest-environment happy-dom
+/**
+ * The money sheets' double-tap guard (`hooks/addMoney/useSettlingPresses`):
+ * a sheet that opens in another one's place holds pointer clicks for the
+ * time it asks for as it opens, and no change of its content ends that hold
+ * early.
+ */
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  AFTER_PRESS_MS,
+  SETTLE_MS,
+  useSettlingPresses,
+  watchPointer,
+} from '@/hooks/addMoney/useSettlingPresses'
+import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+/** The page's clock, as the guard reads it. */
+let clock = 0
+let root: Root
+let host: HTMLDivElement
+let pressed = 0
+
+function Sheet({ step, openingMs }: { step: string; openingMs?: number }) {
+  const ref = useSettlingPresses<HTMLDivElement>(step, openingMs)
+  return createElement(
+    'div',
+    { ref },
+    createElement('button', { onClick: () => (pressed += 1) }, step)
+  )
+}
+
+const show = (step: string, at: number, openingMs?: number) => {
+  clock = at
+  return act(() => root.render(createElement(Sheet, { step, openingMs })))
+}
+
+/** A finger's press on the page at `at`, before the sheet is there. */
+function pressBefore(at: number) {
+  clock = at
+  document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  document.body.dispatchEvent(new Event('pointerup', { bubbles: true }))
+}
+
+/** A click on the sheet's button at `at`: a pointer's, or a key's. */
+function click(at: number, by: 'pointer' | 'key' = 'pointer') {
+  clock = at
+  host
+    .querySelector('button')!
+    .dispatchEvent(
+      new MouseEvent('click', { bubbles: true, detail: by === 'key' ? 0 : 1 })
+    )
+}
+
+beforeEach(() => {
+  vi.spyOn(performance, 'now').mockImplementation(() => clock)
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  pressed = 0
+  // As the sheet before it does, whose press opened this one.
+  watchPointer()
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.restoreAllMocks()
+})
+
+describe('a sheet that opens in another one’s place', () => {
+  it('holds pointer clicks for the time it asks for, also once its review draws, and then lets them through', async () => {
+    pressBefore(10_000)
+    await show('checking', 10_020, SELF_CLOSE_HOLD_MS)
+    await show('review', 10_100, SELF_CLOSE_HOLD_MS)
+    click(10_100 + SETTLE_MS + 50)
+    click(10_020 + SELF_CLOSE_HOLD_MS - 1)
+    expect(pressed).toBe(0)
+    click(10_020 + SELF_CLOSE_HOLD_MS)
+    expect(pressed).toBe(1)
+  })
+
+  it('holds a review that draws late in that time for the usual time more', async () => {
+    pressBefore(20_000)
+    await show('checking', 20_020, SELF_CLOSE_HOLD_MS)
+    await show('review', 20_900, SELF_CLOSE_HOLD_MS)
+    click(20_900 + SETTLE_MS - 1)
+    expect(pressed).toBe(0)
+    click(20_900 + SETTLE_MS)
+    expect(pressed).toBe(1)
+  })
+
+  it('lets a key press through', async () => {
+    pressBefore(30_000)
+    await show('review', 30_020, SELF_CLOSE_HOLD_MS)
+    click(30_050, 'key')
+    expect(pressed).toBe(1)
+  })
+
+  it('asks for the longer time only as it opens: later changes hold for the usual time', async () => {
+    await show('checking', 40_000, SELF_CLOSE_HOLD_MS)
+    const at = 40_000 + SELF_CLOSE_HOLD_MS + AFTER_PRESS_MS
+    pressBefore(at)
+    await show('review', at + 20, SELF_CLOSE_HOLD_MS)
+    click(at + 20 + SETTLE_MS - 1)
+    expect(pressed).toBe(0)
+    click(at + 20 + SETTLE_MS)
+    expect(pressed).toBe(1)
+  })
+})
+
+describe('a sheet that opens by itself', () => {
+  it('holds pointer clicks for the usual time after a press, as before', async () => {
+    pressBefore(50_000)
+    await show('review', 50_020)
+    click(50_020 + SETTLE_MS - 1)
+    expect(pressed).toBe(0)
+    click(50_020 + SETTLE_MS)
+    expect(pressed).toBe(1)
+  })
+})
