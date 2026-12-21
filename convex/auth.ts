@@ -441,7 +441,7 @@ const config: ConvexAuthConfig = {
           // account id and the user's email, through `profile`, which the
           // library calls with these params. Sign-in, reset and reset
           // verification use the stored id. Reset requests resolve it only
-          // after the intake and per-address limits, inside consumeRequest.
+          // after the per-address check inside consumeRequest.
           const typed =
             typeof given.email === 'string' ? deliveryEmail(given.email) : null
           if (given.flow === 'reset') {

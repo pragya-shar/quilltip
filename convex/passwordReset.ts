@@ -3,10 +3,10 @@ import { findPasswordAccount } from './auth'
 import { internal } from './_generated/api'
 import { internalAction, internalMutation } from './_generated/server'
 import { emailKey, normalizeEmail } from './lib/email'
-import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { consumeFixedWindow, peekFixedWindow } from './lib/fixedWindowLimit'
 import { deliverResetEmail } from './lib/passwordResetEmail'
 
-// Bound all address writes before lookup. The delivery reservation uses the
+// Bound unknown-address writes only. The delivery reservation uses the
 // original global key so a rollout cannot grant a second mail allowance.
 export const RESET_INTAKE_LIMIT = 300
 export const RESET_PER_EMAIL_LIMIT = 3
@@ -18,29 +18,32 @@ export const consumeRequest = internalMutation({
   args: { email: v.string() },
   returns: v.union(v.string(), v.null()),
   handler: async (ctx, args): Promise<string | null> => {
-    const intake = await consumeFixedWindow(
-      ctx,
-      'password-reset:intake',
-      RESET_INTAKE_LIMIT,
-      WINDOW_MS
-    )
-    if (!intake.ok) return null
-
     // Older stored addresses can exceed today's sign-up length limit.
     // Keep their shared fallback counter without changing lookup eligibility.
     const key = normalizeEmail(args.email) ? emailKey(args.email) : 'invalid'
-    const perEmail = await consumeFixedWindow(
-      ctx,
+    const address = [
       `password-reset:${key}`,
       RESET_PER_EMAIL_LIMIT,
-      RESET_PER_EMAIL_WINDOW_MS
-    )
-    if (!perEmail.ok) return null
+      RESET_PER_EMAIL_WINDOW_MS,
+    ] as const
+    if (!(await peekFixedWindow(ctx, ...address)).ok) return null
 
-    // Resolve and reserve together. Stop before invoking the provider:
-    // issuing a replacement code would retire the previous one.
+    // One transaction: an unknown address cannot reserve mail, and a full
+    // intake counter cannot stop delivery to an existing account.
     const { account } = await findPasswordAccount(ctx, args.email)
-    if (!account || !(await ctx.db.get(account.userId))) return null
+    if (!account || !(await ctx.db.get(account.userId))) {
+      const intake = await consumeFixedWindow(
+        ctx,
+        'password-reset:intake',
+        RESET_INTAKE_LIMIT,
+        WINDOW_MS
+      )
+      if (intake.ok) await consumeFixedWindow(ctx, ...address)
+      return null
+    }
+
+    // Reserve before asking the provider to replace a working code.
+    if (!(await consumeFixedWindow(ctx, ...address)).ok) return null
     const delivery = await consumeFixedWindow(
       ctx,
       'password-reset:global',

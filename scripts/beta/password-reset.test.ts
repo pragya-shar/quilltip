@@ -535,17 +535,48 @@ test('50 unknown addresses spend no delivery capacity', async () => {
   expect(sent.map((m) => m.to)).toEqual([[EMAIL]])
 })
 
-test('intake stops at 300 before any further address writes, silently', async () => {
+test.each([false, true])(
+  'unknown requests cannot block mail, distinct addresses: %s',
+  async (distinct) => {
+    const t = newTest()
+    await signUp(t)
+    const answer = await request(t, 'nobody@example.test')
+    for (let i = 1; i <= 305; i++) {
+      const email = distinct
+        ? `unregistered${i}@example.test`
+        : 'nobody@example.test'
+      const result = await t.action(api.auth.signIn, {
+        provider: 'password',
+        params: { email, flow: 'reset' },
+      })
+      expect(result).toEqual(answer)
+    }
+    expect(await request(t)).toEqual(answer)
+    expect(sent.map((m) => m.to)).toEqual([[EMAIL]])
+    expect(await count(t, intake)).toBe(distinct ? 300 : 3)
+    expect(await count(t, delivery)).toBe(1)
+    const rows = await t.run(async (ctx) =>
+      (await ctx.db.query('rateLimits').collect()).filter((row) =>
+        row.key.startsWith('password-reset:')
+      )
+    )
+    // Intake + delivery + one registered address + up to 300 unknowns.
+    expect(rows).toHaveLength(distinct ? 303 : 4)
+    expect(await count(t, 'password-reset:unregistered305@example.test')).toBe(
+      0
+    )
+  },
+  30_000
+)
+
+test('only the first three requests for an account reserve mail, none spend intake', async () => {
   const t = newTest()
   await signUp(t)
-  await seedCount(t, intake, 299)
-  const answer = await request(t, 'none@example.test')
-  expect(await request(t)).toEqual(answer)
-  expect(await request(t, 'new@example.test')).toEqual(answer)
-  expect(await count(t, intake)).toBe(300)
-  expect(await count(t, 'password-reset:' + EMAIL)).toBe(0)
-  expect(await count(t, 'password-reset:new@example.test')).toBe(0)
-  expect(sent).toEqual([])
+  const answer = await request(t)
+  for (let i = 0; i < 3; i++) expect(await request(t)).toEqual(answer)
+  expect(await count(t, intake)).toBe(0)
+  expect(await count(t, delivery)).toBe(3)
+  expect(sent).toHaveLength(3)
 })
 
 test('two concurrent requests share the last delivery slot silently', async () => {
