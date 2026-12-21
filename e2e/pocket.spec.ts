@@ -676,7 +676,10 @@ test.describe('every money scenario', () => {
         'PRACTICE_CAP_REACHED',
         'You have had all the practice money for this account.',
       ],
-      ['PRACTICE_BUSY', "Today's practice money is given out."],
+      [
+        'PRACTICE_BUSY',
+        "Today's practice money for refills is given out, for every reader.",
+      ],
     ] as const) {
       await page.goto(`${REFILL}&refill=${code}`)
       const root = page.locator('.qt-pocket:visible')

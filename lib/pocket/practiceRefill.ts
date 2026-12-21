@@ -19,7 +19,9 @@ export type RefillRefusal =
   | 'today'
   /** This reader's amount in all is used: no more is promised. */
   | 'all'
-  /** Everyone's amount, or the fee budget, for today is used. */
+  /** Today's amount for refills (the share of the day's budget that later
+   * grants may take), everyone's amount, or the fee budget is used: true
+   * for every reader, and never this reader's own limit. */
   | 'given-out'
   | 'rate'
   | 'paused'
@@ -119,7 +121,8 @@ export const REFILL_NO_ANSWER =
 export const REFILL_REFUSED: Record<RefillRefusal, string> = {
   today: "You have had today's practice money.",
   all: 'You have had all the practice money for this account.',
-  'given-out': "Today's practice money is given out.",
+  'given-out':
+    "Today's practice money for refills is given out, for every reader.",
   rate: 'Too many requests for practice money. Try again in a few minutes.',
   paused: 'Practice money is not available right now.',
   price:

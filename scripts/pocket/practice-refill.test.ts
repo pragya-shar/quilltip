@@ -152,8 +152,15 @@ describe('one press', () => {
     })
     expect(said('PRACTICE_BUSY')).toEqual({
       button: null,
-      line: "Today's practice money is given out.",
+      line: "Today's practice money for refills is given out, for every reader.",
     })
+  })
+
+  it("the day's amount for everyone does not read as the reader's own limit", () => {
+    expect(REFILL_REFUSED['given-out']).toMatch(/for every reader/)
+    expect(REFILL_REFUSED['given-out']).not.toMatch(/\byou\b|your/i)
+    for (const own of ['today', 'all'] as const)
+      expect(REFILL_REFUSED[own]).toMatch(/^You have had/)
   })
 
   it('no refusal promises more money or names tomorrow', () => {
