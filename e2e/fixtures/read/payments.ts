@@ -257,6 +257,7 @@ async function tip(target: TipTarget) {
     // A refusal comes back from the server too: one round trip (held by
     // `/api/hold` like an answer), so "Sending" shows first, as it does.
     ok =
+      refusedAfterRefill() !== null ||
       scenario === 'failed' ||
       scenario === 'failed-final' ||
       scenario === 'price-at-press' ||
@@ -275,6 +276,9 @@ async function tip(target: TipTarget) {
   // `failed`: a confirmed refusal (nothing was charged). `failed-unknown`:
   // a code the table has no row for, which proves nothing either way.
   // `failed-final`: a refusal no retry can change, as the engine marks it.
+  const afterRefill = refusedAfterRefill()
+  if (!ok && afterRefill !== null)
+    return set({ phase: { phase: 'failed', code: afterRefill, amount } })
   if (!ok)
     return set({
       finalFor: scenario === 'failed-final' ? targetKey(target) : null,
@@ -380,9 +384,16 @@ const practiceOf = (left: Money = money(0)): Partial<BalanceView> =>
 // `late`: granted, in the balance only after `landRefill()`; `slow`: no
 // answer until `answerRefill()`, then as `ok`; `none`: no answer at all;
 // any other value: the server's refusal code. `refillAsks` counts the asks.
+// `afterRefill=<code>`: see `refusedAfterRefill`.
 const refill = params.get('refill')
 const GIFT_CENTS = 500
 let refilled: 'no' | 'waiting' | 'landed' = 'no'
+// `afterRefill=<code>`: once the grant is in the balance, the server
+// refuses every tip from this phone with that code (a grant that raised
+// another phone's key: `TAB_GIFT_TOPPING_UP`). The balance and the
+// practice key here stay as they are.
+const refusedAfterRefill = () =>
+  refilled === 'landed' ? params.get('afterRefill') : null
 let answerRefill: (() => void) | null = null
 function landRefill() {
   // The cents left before the grant: none with no balance, else the state's.

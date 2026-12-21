@@ -53,8 +53,11 @@ function reasonFor(
           : { leave: ANOTHER }),
       }
     case 'TAB_GIFT_TOPPING_UP':
+      // The practice cents cover the tip, and its tokens, this key's
+      // allowance or the balance do not. Nothing here knows that a grant,
+      // another device or another day changes that, so none is promised.
       return {
-        words: 'Your practice money is being topped up.',
+        words: 'This tip can’t be sent with practice money right now.',
         leave: KEEP_READING,
       }
     case 'TAB_DAILY_LIMIT':

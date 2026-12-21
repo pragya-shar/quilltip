@@ -3357,6 +3357,42 @@ test('practice money again is offered only where a press can get it', async ({
   await expect(caption).toContainText('$5.40')
 })
 
+test('a tip this phone’s practice key cannot send after a refill is refused in plain words, and nothing more is asked', async ({
+  page,
+}) => {
+  // The grant raised the account's newest key, which is not this phone's:
+  // the money is in the balance, and the server refuses this phone's tip.
+  await open(
+    page,
+    '&pay=needs-funds&holds=practice&acct=passkey&refill=ok&afterRefill=TAB_GIFT_TOPPING_UP'
+  )
+  const dock = page.locator('.qt-read__dock')
+  const caption = dock.locator('.qt-balance-caption')
+  await refillButton(page).click()
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(caption).toContainText('$5.40')
+  await press(page, tipButton(page))
+  const note = page.locator('.qt-tip__note').filter({
+    hasText: 'This tip can’t be sent with practice money right now.',
+  })
+  await expect(note).toBeVisible()
+  await expect(note).toContainText('You were not charged.')
+  await expect(dock).not.toContainText(/topped up|tomorrow/i)
+  // Nothing was sent, the money is as it was, and one grant was asked for.
+  expect((await server(page)).accepted).toHaveLength(0)
+  await expect(caption).toContainText('$5.40')
+  expect(await refillAsks(page)).toBe(1)
+  // Leaving it asks for no second grant and no new key: no press for
+  // either comes back.
+  await page.waitForTimeout(600)
+  await press(page, dock.getByRole('button', { name: 'Keep reading' }))
+  await expect(refillButton(page)).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(await refillAsks(page)).toBe(1)
+  expect((await server(page)).accepted).toHaveLength(0)
+  await expect(caption).toContainText('$5.40')
+})
+
 test('while the account kind is not known, nothing flashes and the row keeps its height', async ({
   page,
 }) => {

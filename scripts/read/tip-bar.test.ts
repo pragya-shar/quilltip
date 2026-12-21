@@ -357,6 +357,18 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
       canSetUp: true,
     })
 
+  it('a practice tip the cents cover and the key or tokens do not: no promise of a top-up, a device or a day', () => {
+    const said = refusal('TAB_GIFT_TOPPING_UP')
+    expect(said.words).toBe(
+      'This tip can’t be sent with practice money right now. You were not charged.'
+    )
+    expect(said.leave).toBe('Keep reading')
+    expect(said.way).toBeUndefined()
+    expect(said.words).not.toMatch(
+      /top|tomorrow|today|another (phone|device)|again|soon/i
+    )
+  })
+
   // A press, the tip in flight, then the failure its job reported.
   const failedAfter = (code: string, requestId = 'r9') => {
     render({
