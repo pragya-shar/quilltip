@@ -520,6 +520,7 @@ export const renewalChallenge = mutation({
 export const reserve = internalMutation({
   args: {
     gate: firstGate,
+    retryHoldId: v.optional(v.id('firstTipHolds')),
     userId: v.id('users'),
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
     /** Practice money this grant gives, in US cents (0 for `key`). */
@@ -1005,6 +1006,15 @@ export const reserve = internalMutation({
     if (args.kind === 'session') {
       await reserveConnection(ctx, {
         gate: args.gate,
+        retryHoldId: args.retryHoldId,
+        // The index orders this reader's grants by creation. Never fall
+        // back to an earlier refusal on another device or connection.
+        previous: allMine.filter((g) => g.kind === 'session').pop(),
+        reader,
+        sessionId: args.sessionId,
+        devicePublicKey: args.devicePublicKey,
+        chainEpoch: args.chainEpoch,
+        tabContractId: args.tabContractId,
         day,
         amount,
         budget: BigInt(args.dailyBudgetStroops),
@@ -1311,7 +1321,11 @@ async function failGrant(
   // charged, so the commitment goes back. Any other signed grant closed by
   // force keeps it (a failed transaction pays).
   const feeBack = !row.txHash || args.noFee === true
-  await resolveConnection(ctx, row, feeBack ? 'unsent' : 'keep')
+  await resolveConnection(
+    ctx,
+    row,
+    args.noFee ? 'not-queued' : feeBack ? 'unsent' : 'keep'
+  )
   if (feeBack && row.feeStroops) {
     await addDayFees(ctx, row.day, -BigInt(row.feeStroops), row.kind)
   }

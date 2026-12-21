@@ -692,6 +692,8 @@ type GrantArgs =
   | {
       kind: 'session'
       gate?: CallerGate
+      /** Only the hold's scheduled retry can continue without a page. */
+      retryHoldId?: Id<'firstTipHolds'>
       devicePublicKey: string
       /** The caller's session: `reserve` checks the passkey made it. */
       sessionId: Id<'authSessions'> | null
@@ -1200,6 +1202,9 @@ async function grantSteps(
     userId,
     kind: g.kind,
     ...(g.kind === 'session' && g.gate ? { gate: g.gate } : {}),
+    ...(g.kind === 'session' && g.retryHoldId
+      ? { retryHoldId: g.retryHoldId }
+      : {}),
     cents: g.kind === 'key' ? 0 : cfg.giftCents,
     marginPct: cfg.marginPct,
     minGrantStroops: cfg.minGrantStroops.toString(),
@@ -2239,6 +2244,7 @@ export const askGiftAgain = internalAction({
     try {
       granted = await grant(ctx, ask.userId, {
         kind: 'session',
+        retryHoldId: args.holdId,
         devicePublicKey: ask.devicePublicKey,
         sessionId: ask.sessionId,
       })

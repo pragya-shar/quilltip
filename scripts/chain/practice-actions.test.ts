@@ -5526,8 +5526,8 @@ describe('a held first tip, from the gift’s own path', () => {
     expect(heldAccept.calls).toEqual([])
   })
 
-  it('the scheduled send accepts the hold waiting on its device’s gift, once sent; another device’s is not asked', async () => {
-    const s = await setup()
+  type ReaderSetup = Awaited<ReturnType<typeof setup>>
+  async function waitingForAccount(s: ReaderSetup) {
     vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '0')
     await s.t.run(async (ctx) => {
       const user = (await ctx.db.query('users').first())!
@@ -5541,13 +5541,8 @@ describe('a held first tip, from the gift’s own path', () => {
         account: { ...row.account!, stage: 'pending', updatedAt: Date.now() },
       })
     })
-    expect((await first(s.as)).code).toBe('PRACTICE_PENDING')
-    const articleId = await article(s.t)
-    const holdId = await holdFor(s, articleId)
-    await holdFor(s, articleId, {
-      requestId: 'other-device',
-      device: 'cd'.repeat(32),
-    })
+  }
+  async function accountDeployed(s: ReaderSetup) {
     await s.t.run(async (ctx) => {
       const user = (await ctx.db.query('users').first())!
       const row = (await ctx.db.query('passkeyCredentials').first())!
@@ -5560,6 +5555,19 @@ describe('a held first tip, from the gift’s own path', () => {
         stellarAddressVerifiedNetwork: PASSPHRASE,
       })
     })
+  }
+
+  it('the scheduled send accepts the hold waiting on its device’s gift, once sent; another device’s is not asked', async () => {
+    const s = await setup()
+    await waitingForAccount(s)
+    expect((await first(s.as)).code).toBe('PRACTICE_PENDING')
+    const articleId = await article(s.t)
+    const holdId = await holdFor(s, articleId)
+    await holdFor(s, articleId, {
+      requestId: 'other-device',
+      device: 'cd'.repeat(32),
+    })
+    await accountDeployed(s)
     heldAccept.answer = { status: 'accepted', accepted: {} }
     const grantId = (await grants(s.t))[0]!._id
     expect(heldAccept.calls).toEqual([])
@@ -5569,6 +5577,148 @@ describe('a held first tip, from the gift’s own path', () => {
     })
     expect((await grants(s.t))[0]!.status).toBe('sent')
     expect(heldAccept.calls).toEqual([{ holdId, sent: 1, prepares: 0 }])
+  })
+
+  async function unqueuedHeldGift() {
+    const secret = 'first gift held fixture'
+    const s = await setup({
+      FIRST_TIP_HOLD_ENABLED: 'true',
+      PASSKEY_GATE_SECRET: secret,
+      CONVEX_CLOUD_URL: 'https://example.convex.cloud',
+      PRACTICE_DAILY_BUDGET_STROOPS: '2000000000',
+    })
+    await indexed(s.t)
+    await waitingForAccount(s)
+    const articleId = await article(s.t)
+    const holdId = await holdFor(s, articleId)
+    const gate = (await gateFor(
+      new Request('https://example.test/api/practice/first', {
+        headers: { 'x-vercel-forwarded-for': '192.0.2.1' },
+      }),
+      'practice-first',
+      { VERCEL: '1', PASSKEY_GATE_SECRET: secret }
+    ))!
+    // The page closes with the first gift still waiting on deployment.
+    // The scheduled send is refused before the node queues it.
+    const result = await outcome(
+      s.as.action(api.practice.grantFirst, {
+        devicePublicKey: DEVICE,
+        extractable: false,
+        gate,
+        tip: { ...TIP, articleId },
+      })
+    )
+    expect(result.code).toBe('PRACTICE_PENDING')
+    expect(node.sent).toHaveLength(0)
+    await accountDeployed(s)
+    node.send = 'try_again'
+    await s.t.action(internal.practice.sendWhenDeployed, {
+      grantId: (await grants(s.t))[0]!._id,
+      attempt: 2,
+    })
+    expect(await given(s.t)).toEqual(['0'])
+    expect((await holdOf(s.t, holdId)).status).toBe('held')
+    expect(node.sent).toHaveLength(1)
+    node.send = 'pending'
+    heldAccept.answer = { status: 'accepted', accepted: {} }
+    return { ...s, holdId, gate }
+  }
+
+  it('a hosted held retry uses the same connection once after the page closes', async () => {
+    const s = await unqueuedHeldGift()
+    expect((await first(s.as)).code).toBe('PRACTICE_NOT_READY')
+    const holdId = s.holdId
+    await s.t.action(internal.practice.askGiftAgain, { holdId })
+    expect(heldAccept.calls).toEqual([{ holdId, sent: 2, prepares: 0 }])
+    const rows = await grants(s.t)
+    expect(rows.map((g) => g.status)).toEqual(['failed', 'sent'])
+    expect(await given(s.t)).toEqual([rows[1]!.amount])
+    expect(
+      await s.t.run((ctx) => ctx.db.query('practiceFirstConnections').collect())
+    ).toMatchObject([
+      { caller: s.gate.caller, reservedStroops: rows[1]!.amount },
+    ])
+    expect(
+      await s.t.run((ctx) => ctx.db.query('practiceFirstCharges').collect())
+    ).toEqual([])
+    expect((await first(s.as)).code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(2)
+  })
+
+  it('a hosted held retry racing a returning page sends one replacement and charges once', async () => {
+    const s = await unqueuedHeldGift()
+    const [page] = await Promise.all([
+      outcome(
+        s.as.action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          extractable: false,
+          gate: s.gate,
+          tip: { ...TIP, articleId: (await holdOf(s.t, s.holdId)).articleId },
+        })
+      ),
+      s.t.action(internal.practice.askGiftAgain, { holdId: s.holdId }),
+    ])
+    expect(['ALLOWED', 'PRACTICE_PENDING']).toContain(page.code)
+    const rows = await grants(s.t)
+    expect(rows.map((g) => g.status)).toEqual(['failed', 'sent'])
+    expect(node.sent).toHaveLength(2)
+    expect(await given(s.t)).toEqual([rows[1]!.amount])
+    expect(
+      (
+        await s.t.run((ctx) =>
+          ctx.db.query('practiceFirstConnections').unique()
+        )
+      )?.reservedStroops
+    ).toBe(rows[1]!.amount)
+    expect(
+      await s.t.run((ctx) => ctx.db.query('practiceFirstCharges').collect())
+    ).toEqual([])
+    expect(firstPrepare.calls).toEqual([])
+    expect(heldAccept.calls).toContainEqual({
+      holdId: s.holdId,
+      sent: 2,
+      prepares: 0,
+    })
+  })
+
+  it.each([
+    'another hold',
+    'full connection',
+    'different day',
+    'different epoch',
+  ] as const)('a hosted held retry cannot spend on a %s', async (reason) => {
+    const s = await unqueuedHeldGift()
+    let holdId = s.holdId
+    if (reason === 'another hold') {
+      await s.t.run((ctx) => ctx.db.patch(holdId, { status: 'failed' }))
+      holdId = await holdFor(s, await article(s.t), { requestId: 'new-press' })
+    } else if (reason === 'different epoch') {
+      await s.t.run((ctx) => ctx.db.patch(holdId, { chainEpoch: 'old-epoch' }))
+    } else {
+      await s.t.run(async (ctx) => {
+        const counter = (await ctx.db
+          .query('practiceFirstConnections')
+          .unique())!
+        await ctx.db.patch(
+          counter._id,
+          reason === 'different day'
+            ? { day: '2000-01-01' }
+            : { reservedStroops: '500000000' }
+        )
+      })
+    }
+    await s.t.action(internal.practice.askGiftAgain, { holdId })
+    expect(heldAccept.calls).toEqual([])
+    expect(node.sent).toHaveLength(1)
+    expect(await given(s.t)).toEqual(['0'])
+    expect(await grants(s.t)).toHaveLength(1)
+    expect(await holdOf(s.t, holdId)).toMatchObject({
+      status: 'failed',
+      failure:
+        reason === 'full connection'
+          ? 'PRACTICE_CONNECTION_LIMIT'
+          : 'PRACTICE_NOT_READY',
+    })
   })
 
   it('askGiftAgain: under the hold’s session and key, the gift is asked again and the hold accepted once it is sent', async () => {
