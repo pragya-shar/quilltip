@@ -246,8 +246,8 @@ export const createHighlight = mutation({
 
     // Highlights are made on published articles only, by every reader and
     // by the writer too: a row stores the article's title, slug and author
-    // handle, and is public by default. Highlights kept before an article
-    // was unpublished stay as they are.
+    // handle, and is private unless asked otherwise. Highlights kept
+    // before an article was unpublished stay as they are.
     const article = await ctx.db.get(args.articleId)
     if (!article || !article.published) throw new Error('Article not found')
 
@@ -307,7 +307,9 @@ export const createHighlight = mutation({
       highlightId, // Store the hash for linking with tips
       color: args.color || '#FFEB3B',
       note: args.note,
-      isPublic: args.isPublic !== false,
+      // Private unless the reader asks for a public one: a caller that
+      // leaves the field out never makes a kept line public.
+      isPublic: args.isPublic === true,
       createdAt: now,
       updatedAt: now,
     })

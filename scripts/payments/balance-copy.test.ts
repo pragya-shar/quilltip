@@ -167,6 +167,50 @@ describe('row wording', () => {
     })
   })
 
+  it('a tip with no part shown as paid did not complete, with no charge or refund claimed on either side', () => {
+    const none = {
+      state: 'not-paid' as const,
+      notPaidReason: 'expired' as const,
+      amountCents: 25,
+      netCents: 24.375,
+      paidCents: 0,
+      paidNetCents: 0,
+    }
+    for (const role of ['reader', 'writer'] as const) {
+      const words = copyOf({ ...none, role })
+      expect(words).toMatchObject({
+        label: 'Did not complete',
+        detail: 'This tip did not complete.',
+      })
+      expect(JSON.stringify(words)).not.toMatch(
+        /charged|refund|back in your balance/
+      )
+    }
+  })
+
+  it('a part paid whose writer share reads $0.00 is a part for the writer, with no amount said', () => {
+    const sliver = {
+      state: 'not-paid' as const,
+      amountCents: 100,
+      netCents: 97.5,
+      paidCents: 0.00001,
+      paidNetCents: 0,
+    }
+    expect(
+      copyOf({ ...sliver, notPaidReason: 'expired' as const })
+    ).toMatchObject({
+      label: 'Paid in part',
+      detail: 'Part of this tip arrived. The rest did not complete.',
+    })
+    expect(
+      copyOf({ ...sliver, notPaidReason: 'shortfall' as const })
+    ).toMatchObject({
+      label: 'Paid in part',
+      detail:
+        "Part of this tip arrived. The rest is waiting on the reader's balance.",
+    })
+  })
+
   it('collected money is never a row state', () => {
     const states = ['accepted', 'on-chain', 'not-paid'] as const
     for (const state of states)

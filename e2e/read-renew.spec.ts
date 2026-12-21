@@ -247,6 +247,8 @@ test('signed out: the sign-in link, as before, and no key request', async ({
   page,
 }) => {
   await open(page, '&pay=signed-out&renew=ok')
+  // A newcomer's bar rests as one row: its own link opens it.
+  await tap(page, dock(page).getByRole('link', { name: 'Tip the article' }))
   await expect(
     dock(page).locator('.qt-read__signin').filter({ visible: true })
   ).toBeVisible()

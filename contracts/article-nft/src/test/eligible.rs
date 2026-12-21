@@ -32,7 +32,7 @@ use crate::{
 /// Code of the article NFT deployed on testnet before `mint_eligible`
 /// existed, read from the network. SHA-256
 /// `8dd9df14445554b81ba0e4c6dcb58594dd811860a09f8d0b2ca90f347a1bbf0e`.
-const V3_WASM: &[u8] = include_bytes!("../../testdata/nft_v3_8dd9df14.wasm");
+pub(super) const V3_WASM: &[u8] = include_bytes!("../../testdata/nft_v3_8dd9df14.wasm");
 
 const XLM: i128 = 10_000_000;
 

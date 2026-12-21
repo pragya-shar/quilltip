@@ -1,7 +1,7 @@
 /**
  * Contract error codes to user messages (docs/architecture/v2/06-app-integration.md,
  * section 6.1 step 3). Covers Core (1 to 21), Tab (30 to 52), the article NFT
- * (70 to 76), the OpenZeppelin codes the contracts use (pause 1000+,
+ * (70 to 76 and 79 to 81), the OpenZeppelin codes the contracts use (pause 1000+,
  * access control 2000+, role transfer 2200+, non-fungible token 200+) and
  * the Stellar Asset Contract that moves XLM (1 to 15).
  *
@@ -79,6 +79,9 @@ const NFT: Record<number, string> = {
   74: 'This NFT does not exist.',
   75: 'The royalty cannot be changed.',
   76: 'The admin role cannot be given up.',
+  79: 'This sale cannot go ahead. Check the sale terms and whether sales are paused.',
+  80: 'The article edition, original author or royalty does not match this sale.',
+  81: 'The original author cannot buy back this collectible through a sale.',
 }
 
 const OPEN_ZEPPELIN: Record<number, string> = {

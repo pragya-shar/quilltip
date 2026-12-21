@@ -93,7 +93,18 @@ fn mint_eligible(e: Env, attester: Address, article_id: BytesN<32>, token: Addre
   - The OpenZeppelin 0.8.0 `NonFungibleRoyalties` trait has no default implementations for `set_default_royalty`, `set_token_royalty` and `remove_token_royalty`. Each takes an `operator` argument and leaves access control to the contract.
   - This contract implements all three to fail with `RoyaltyImmutable` (I-20).
   - The receiver does not change on transfer.
-  - Royalty is information for marketplaces. This contract has no sale function.
+  - Ordinary transfers have no sale price and collect no royalty. External marketplaces can read `royalty_info`. A paid transfer through `sell` enforces the royalty.
+
+```rust
+fn sell(e: &Env, sale: Sale)
+```
+
+Both the seller and buyer authorize the same terms. The seller must own the token. The buyer also authorizes both payments. The sale transfers the collectible only. It leaves article rights, Core authorship, tip splits and storage consent unchanged.
+
+- `token_id` identifies the collectible. The original registrant and `article_ref` must derive its stored article ID. The signed `content_hash` and `content_version` must match Core’s current edition.
+- `seller` and `buyer` must differ. The royalty receiver set at mint must be the original registrant. A change of author before mint that breaks this match prevents a sale. The original author cannot buy back the collectible through `sell` because the author would pay the royalty to themselves.
+- Both contracts must be unpaused. The current ledger must be at or before `valid_until`. Core must allow the payment `asset`. The `price` in base units must be positive, meet Core’s minimum for that asset, fit in a signed 64-bit integer and be divisible by ten.
+- The buyer pays 90% to the seller and 10% to the original registrant. If the original author cannot receive that asset, the sale in that asset fails. A failed transfer or payment rolls back the entire sale. The indexer uses the standard `transfer` event to update ownership once. It records `ArticleSold` separately from tips.
 
 **Views:**
 
@@ -130,25 +141,29 @@ fn mint_eligible(e: Env, attester: Address, article_id: BytesN<32>, token: Addre
 
 ## 4.4 Events and errors
 
-| Event                                                      | Topics                                       | Data                                                                  |
-| ---------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------- |
-| `ArticleNftMinted`                                         | `article_nft_minted`, `article_id`, `author` | `token_id`, `total_at_mint` (Core total), `tab_total` (0 from `mint`) |
-| `ThresholdSet`                                             | `threshold_set`                              | `token`, `threshold`                                                  |
-| OpenZeppelin `mint`, `transfer`, `approve`, royalty events | per OpenZeppelin                             | per OpenZeppelin                                                      |
+| Event                                                      | Topics                                       | Data                                                                                        |
+| ---------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `ArticleNftMinted`                                         | `article_nft_minted`, `article_id`, `author` | `token_id`, `total_at_mint` (Core total), `tab_total` (0 from `mint`)                       |
+| `ArticleSold`                                              | `article_sold`, `token_id`, `article_id`     | `content_hash`, `content_version`, `seller`, `buyer`, `asset`, `price`, `author`, `royalty` |
+| `ThresholdSet`                                             | `threshold_set`                              | `token`, `threshold`                                                                        |
+| OpenZeppelin `mint`, `transfer`, `approve`, royalty events | per OpenZeppelin                             | per OpenZeppelin                                                                            |
 
 `NftError` (70–89):
 
-| Code | Name                    |
-| ---- | ----------------------- |
-| 70   | `BelowThreshold`        |
-| 71   | `AlreadyMinted`         |
-| 72   | `InvalidThreshold`      |
-| 73   | `AlreadyMigrated`       |
-| 74   | `UnknownToken`          |
-| 75   | `RoyaltyImmutable`      |
-| 76   | `AdminRenounceDisabled` |
-| 77   | `WrongToken`            |
-| 78   | `InvalidTabTotal`       |
+| Code | Name                       |
+| ---- | -------------------------- |
+| 70   | `BelowThreshold`           |
+| 71   | `AlreadyMinted`            |
+| 72   | `InvalidThreshold`         |
+| 73   | `AlreadyMigrated`          |
+| 74   | `UnknownToken`             |
+| 75   | `RoyaltyImmutable`         |
+| 76   | `AdminRenounceDisabled`    |
+| 77   | `WrongToken`               |
+| 78   | `InvalidTabTotal`          |
+| 79   | `InvalidSale`              |
+| 80   | `InvalidProvenance`        |
+| 81   | `RoyaltyReceiverCannotBuy` |
 
 ## 4.5 Resource note
 

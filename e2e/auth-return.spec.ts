@@ -1476,7 +1476,11 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
     await page.waitForTimeout(600)
     await sheet.getByRole('button', { name: 'Go to your article' }).click()
     await expect(page).toHaveURL(new RegExp(`/${handle}/`))
-    await expect(page.getByText('Noor Haddad').first()).toBeVisible()
+    // The byline's link: the header's title names the writer too, and is
+    // hidden until the page is scrolled.
+    await expect(
+      page.getByRole('link', { name: 'Noor Haddad', exact: true }).first()
+    ).toBeVisible()
     // One article, under the link chosen.
     await page.goto(`/${handle}`)
     await expect(page.getByRole('link', { name: /The shelf/ })).toHaveCount(1)

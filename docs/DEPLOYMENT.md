@@ -37,8 +37,97 @@ the reverted backend and the reverted site together. Vercel's Instant
 Rollback restores the site only, not the backend, and stops automatic
 promotion until someone undoes it: while it holds, a merge to `main` still
 pushes the backend but does not promote its site. Undo the rollback before
-the next merge. A revert does not restore data: take a manual Convex backup
-before a risky data change.
+the next merge. A revert does not restore data: see
+[what a revert leaves in place](#what-a-revert-leaves-in-place), and take a
+snapshot before a risky data change ([restore a snapshot](#restore-a-snapshot)).
+
+### What a revert leaves in place
+
+A revert changes code. It does not change:
+
+- rows the newer code wrote, and values in fields the newer schema added;
+- the deployment's settings, switches included;
+- scheduled functions already queued: a queued job runs the reverted code
+  with the arguments the newer code gave it. If the reverted code does not
+  accept those arguments, the job fails and the deployment's log shows them;
+- contract state on Stellar.
+
+A revert cannot push when the release it undoes added a field, or widened a
+value, and rows already hold it. Convex checks every stored row against the
+pushed schema, and a row that holds a field the older schema does not name
+fails that check: the build ends `PUSH_FAILED`, the site is not promoted, and
+building the commit again fails the same way. The undo is then a forward
+change that reverts the behavior and keeps the schema lines.
+
+To keep a plain revert possible, add a new field as optional in one release,
+and write it in a later release: a revert of the later release then keeps
+the field in the schema. Make a field required, or remove an old field, only
+in a release after that. An optional field also lets the forward change keep
+the schema line while older code writes rows without it.
+
+Not rehearsed: a revert through the build push, a revert that ends
+`PUSH_FAILED`, and Vercel's Instant Rollback.
+
+### Restore a snapshot
+
+Rehearsed on a local backend only, on 2026-12-20 with Convex CLI 1.48.0,
+without the switches of step 2 and without the chain of step 7. The live
+deployment has no restore on record.
+
+Take a snapshot with `convex export --include-file-storage --path <file>`.
+Without that option it holds no stored files (covers, avatars, pictures in
+articles). A snapshot holds every table, account rows with password hashes
+and sessions included: keep it out of the repository and off shared
+machines. It holds no deployment settings and no scheduled functions. Check
+that the file's `_storage/` folder holds files. With it, record its size and
+SHA-256, the commit of the last push in the Convex deploy history (each push
+names its commit), and the names (not the values) of the deployment's
+settings. After a failed or partial push that commit is not the head of
+`main`.
+
+To bring one back:
+
+1. Check out the snapshot's commit, so that the schema matches its rows.
+2. Turn off `SETTLEMENT_ENABLED` ([payments settings](SETUP.md#payments-v2))
+   and every other switch that lets the backend sign or send a transaction,
+   and let running jobs end. Jobs queued on the deployment stay queued and
+   run on the restored data.
+3. Export the damaged state first, the same way, and record its size and
+   SHA-256 too.
+4. Push the functions and schema of the commit from step 1. If this push
+   fails, stop and change no row by hand: the damaged rows do not match the
+   snapshot's schema, and that case was not rehearsed. Until step 5 ends,
+   the site runs these functions on the damaged data; whether to hold the
+   site for that time was not rehearsed either.
+5. Run `convex import --replace-all <file>` at a private terminal, never in
+   CI or a shared log, and without `-y`: read the change summary before you
+   confirm. When a row does not match the schema, the import stops, changes
+   nothing, and prints that whole row. On an error, change nothing by hand:
+   push the schema that matches the snapshot and run this step again.
+6. Compare the row count of each table with the snapshot's, and open one
+   cover, one picture in an article and one avatar.
+7. Compare balances with the Tab contract and let the indexer catch up.
+   Then turn the switches on again, one at a time.
+
+In the rehearsal every row, document id, creation time and stored file came
+back exactly: with `--replace` on a damaged backend, and with
+`--replace-all` on an empty one and on one that already held the data. Each
+failed import left the data unchanged. Everything written after the snapshot
+is lost. Prefer the same deployment. On a new one the data is complete, but
+the settings and the scheduled functions are missing, picture addresses
+stored in rows still name the old deployment, and the site must be built
+against it. Sign-in there needs the signing key: with the key copied, the
+old refresh tokens worked again in the rehearsal; old access tokens did not.
+
+Not rehearsed: a snapshot the size of the live deployment's, and the chain
+side of a restore (the settler and the indexer acting on a state older than
+the contract's). No tool in this repository imports data. The
+[testnet guard](SETUP.md#testnet-guard) counts an import as deploy work and
+refuses deploy work on a live deployment. Its one opening,
+`QUILLTIP_SITE_BACKEND_DEPLOY` for `tacit-salmon-216`, is for
+`bun run deploy:backend` only, which pushes and does not import. A restore
+of `tacit-salmon-216` is decided and run by the repository owners when it is
+needed.
 
 ### The backend push in the build
 
@@ -95,14 +184,14 @@ line naming `https://tacit-salmon-216.convex.cloud`. Otherwise the build
 fails, Vercel keeps the earlier site, and the last line names what
 happened:
 
-| Label                   | Backend                   | Next step                                                                                                                                                        |
-| ----------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PUSH_FAILED`           | may or may not have moved | No success line. A failure while the push finishes can leave the new backend live. Read the deploy history in the Convex dashboard, then build the commit again. |
-| `PUSH_PROMPTED`         | keeps its last push       | The CLI asked a question, for example for a new index on a large table; it asks before a push starts. Stage the change by hand.                                  |
-| `PUSH_TIMEOUT`          | may or may not have moved | The push ran past 20 minutes and was stopped. Read the deploy history in the Convex dashboard.                                                                   |
-| `PUSHED_ELSEWHERE`      | another deployment moved  | Stop releases and check which deployment the key opens.                                                                                                          |
-| `PUSHED_FILTER_STOPPED` | the new backend is live   | The old site still serves it. Build the commit again; if it stops again, revert on `main` and merge.                                                             |
-| `stopped by <signal>`   | may or may not have moved | The build stopped the script (SIGTERM, SIGINT or SIGHUP), and the script killed the push. Read the deploy history, then build the newest commit of `main` again. |
+| Label                   | Backend                   | Next step                                                                                                                                                                                                                                                                            |
+| ----------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PUSH_FAILED`           | may or may not have moved | No success line. A failure while the push finishes can leave the new backend live. Read the deploy history in the Convex dashboard, then build the commit again. If the build undoes a release and fails again, see [what a revert leaves in place](#what-a-revert-leaves-in-place). |
+| `PUSH_PROMPTED`         | keeps its last push       | The CLI asked a question, for example for a new index on a large table; it asks before a push starts. Stage the change by hand.                                                                                                                                                      |
+| `PUSH_TIMEOUT`          | may or may not have moved | The push ran past 20 minutes and was stopped. Read the deploy history in the Convex dashboard.                                                                                                                                                                                       |
+| `PUSHED_ELSEWHERE`      | another deployment moved  | Stop releases and check which deployment the key opens.                                                                                                                                                                                                                              |
+| `PUSHED_FILTER_STOPPED` | the new backend is live   | The old site still serves it. Build the commit again; if it stops again, revert on `main` and merge.                                                                                                                                                                                 |
+| `stopped by <signal>`   | may or may not have moved | The build stopped the script (SIGTERM, SIGINT or SIGHUP), and the script killed the push. Read the deploy history, then build the newest commit of `main` again.                                                                                                                     |
 
 The push names its commit in the Convex deploy history (`--message`
 with the full commit id), so the history shows which commit each push

@@ -18,7 +18,11 @@ import { clearReturnTop } from '@/components/read/returnLine'
  * The package's hook reads its auth phase; this base has Convex auth only.
  */
 export function useResumedIntent<K extends SignInIntent['kind']>(
-  kind: K
+  kind: K,
+  /** The page the surface saves its intents for, when the address may be
+   * another one: an article opened at a shared line's address (/p/<code>)
+   * saves them for the article's own. Default: the address. */
+  at?: string
 ): Extract<SignInIntent, { kind: K }> | null {
   const { isAuthenticated, isLoading } = useConvexAuth()
   const pathname = usePathname()
@@ -32,9 +36,9 @@ export function useResumedIntent<K extends SignInIntent['kind']>(
     // rename in place (shell/address.ts) keeps Next's internal history
     // state, so the router's path does not follow it. The router's path
     // only says when to look again.
-    const taken = takeIntent(kind, window.location.pathname)
+    const taken = takeIntent(kind, at ?? window.location.pathname)
     if (taken) setIntent(taken)
-  }, [isAuthenticated, isLoading, kind, pathname])
+  }, [isAuthenticated, isLoading, kind, pathname, at])
   // Signed out in another tab: this tab learns it here. What it kept for a
   // return (a line, an amount, the line's place) is not for the next
   // person, so it goes. An intent kept while signed out from the start is
