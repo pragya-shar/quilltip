@@ -68,7 +68,8 @@ export const KEPT_LINE = {
 }
 
 // `recent=pending`: a $1 tip of this reader's to the article has no outcome
-// yet (made on another device, or before a reload). `recent=paid`: a
+// yet (made on another device, or before a reload). `recent=refreshable`:
+// its sequence was taken and the original can still refresh. `recent=paid`: a
 // settled tip on the quote's last sentence. `recent=own`: none at first;
 // a press of the payments fixture's `pay=pending-own` lists its own request
 // as pending (`recent.add`), as the server's prepared row does.
@@ -77,6 +78,12 @@ export const KEPT_LINE = {
 // `recent.switchAccount()`: another reader signs in in this tab: a new
 // session pair, a new current user, and their own tips (none).
 const recent = params.get('recent')
+const earlier = {
+  requestId: 'earlier',
+  articleId: ARTICLE._id,
+  amountCents: 100,
+  passage: null,
+}
 let recentTips: { userId: string; outcomes: unknown[]; more: boolean } | null =
   null
 let recentAnswers = 0
@@ -109,9 +116,8 @@ Object.assign(window, {
     },
     // One article update after a refresh and submit on the other device.
     acceptReplacement: () => {
-      if (!recentTips || recent !== 'pending')
+      if (!recentTips || (recent !== 'pending' && recent !== 'refreshable'))
         throw new Error('[fixture] no earlier tip')
-      const earlier = recentTips.outcomes[0] as object
       recentTips = {
         ...recentTips,
         outcomes: [
@@ -412,16 +418,20 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
             recent === 'own'
               ? []
               : [
-                  {
-                    requestId: 'earlier',
-                    articleId: ARTICLE._id,
-                    amountCents: 100,
-                    state: recent === 'paid' ? 'settled' : 'pending',
-                    passage:
-                      recent === 'paid'
-                        ? { text, startOffset, endOffset }
-                        : null,
-                  },
+                  recent === 'refreshable'
+                    ? {
+                        ...earlier,
+                        state: 'failed',
+                        mayRefresh: true,
+                        blocksForMs: 360_001,
+                      }
+                    : recent === 'paid'
+                      ? {
+                          ...earlier,
+                          state: 'settled',
+                          passage: { text, startOffset, endOffset },
+                        }
+                      : { ...earlier, state: 'pending' },
                 ],
           more: false,
         }

@@ -53,6 +53,22 @@ describe('a tip for the present choice with no outcome yet', () => {
     )
   })
 
+  it('holds only the exact refreshable choice with time left from the server', () => {
+    const row = tip({ state: 'failed', mayRefresh: true, blocksForMs: 1 })
+    expect(pendingForChoice([row], choice)).toEqual(theirs)
+    expect(pendingForChoice([row], { ...choice, line: null })).toBeNull()
+    expect(pendingForChoice([row], { ...choice, amountCents: 50 })).toBeNull()
+    expect(pendingForChoice([row], { ...choice, articleId: 'a2' })).toBeNull()
+    for (const change of [
+      { blocksForMs: 0 },
+      { blocksForMs: undefined },
+      { blocksForMs: -1 },
+      { mayRefresh: undefined },
+      { state: 'accepted' },
+    ])
+      expect(pendingForChoice([{ ...row, ...change }], choice)).toBeNull()
+  })
+
   it('is found for the article when no line is chosen and the tip had none', () => {
     const whole = { ...choice, line: null }
     expect(pendingForChoice([tip({ passage: null })], whole)).toEqual(theirs)

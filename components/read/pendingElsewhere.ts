@@ -2,10 +2,8 @@
  * Whether a tip for the reader's present choice is already on its way with
  * no outcome yet: made on another device, here before a reload, or by a
  * press of this page that stopped. The bar holds a new press for the same
- * choice while one is pending or uncertain. The server refuses a repeat for
- * the same choice too, also a press made before this read has answered, so
- * the bar does not wait for the first answer before it takes a press: a
- * refused press ends in the `TAB_TIP_PENDING` words.
+ * choice while one is pending, uncertain or able to refresh. A press made
+ * before this read has answered still goes through the server's own check.
  */
 
 /** A recent tip of the reader's, as `tabs.recentTipOutcomes` lists it. */
@@ -13,6 +11,8 @@ export type RecentOutcome = {
   requestId: string
   /** Verified by the server for the same reader and choice. */
   replacedByRequestId?: string
+  /** The old id is closed but the original press can still refresh. */
+  mayRefresh?: true
   articleId: string
   amountCents: number
   state: string
@@ -22,8 +22,8 @@ export type RecentOutcome = {
 }
 
 /** A subscription need not change just because a prepare has aged out.
- * Count down only the server's remaining reservation. The outcome stays
- * unknown and another press still goes through the server's own check. */
+ * Count down only the server's remaining interval. An uncertain receipt
+ * stays uncertain. A possible refresh stops holding the choice at zero. */
 export function watchChoiceDeadlines(
   rows: readonly RecentOutcome[] | undefined,
   update: (rows: readonly RecentOutcome[] | undefined) => void
@@ -73,8 +73,12 @@ export function pendingForChoice(
   if (!outcomes || amountCents === null) return null
   let ours: ChoiceHolder | null = null
   for (const outcome of outcomes) {
+    const refreshing =
+      outcome.state === 'failed' &&
+      outcome.mayRefresh &&
+      (outcome.blocksForMs ?? 0) > 0
     if (
-      !OPEN.has(outcome.state) ||
+      (!OPEN.has(outcome.state) && !refreshing) ||
       outcome.blocksForMs === 0 ||
       outcome.articleId !== articleId ||
       outcome.amountCents !== amountCents

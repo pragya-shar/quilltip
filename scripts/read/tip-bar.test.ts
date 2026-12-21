@@ -39,7 +39,10 @@ import { tipStops } from '@/components/read/tipStops'
 import { setUpOf } from '@/components/read/setUpWords'
 import { heldWays } from '@/components/read/heldWays'
 import { heldShown, useHeldChoice } from '@/components/read/heldChoice'
-import type { RecentOutcome } from '@/components/read/pendingElsewhere'
+import {
+  watchChoiceDeadlines,
+  type RecentOutcome,
+} from '@/components/read/pendingElsewhere'
 import { EARLIER_CHECKING } from '@/components/read/refusalWords'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
@@ -733,6 +736,52 @@ describe('an earlier tip for the same choice ends', () => {
       expect(barSaid()).toBe('')
     }
   )
+
+  it('keeps the line button and status checking only for the remaining server interval', () => {
+    const idle = held()
+    const stop = watchChoiceDeadlines(
+      [earlier({ state: 'failed', mayRefresh: true, blocksForMs: 7321 })],
+      (recent) => show({ recent })
+    )
+    vi.setSystemTime(Date.now() + 86_400_000)
+    act(() => vi.advanceTimersByTime(7320))
+    expect(button().textContent).toBe('Checking this tip $1')
+    expect(button().getAttribute('aria-disabled')).toBe('true')
+    expect(status()).toBe('Checking your earlier tip for this.')
+    expect(endRow()).toBeNull()
+    expect(barSaid()).toBe('')
+    press()
+    expect(idle.tip).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(1))
+    expect(button().textContent).toBe('Tip this line $1')
+    expect(button().getAttribute('aria-disabled')).toBeNull()
+    expect(barSaid()).toBe('Your earlier tip did not complete.')
+    expect(endRow()).toBe(barSaid())
+    stop()
+  })
+
+  it('keeps checking until the refresh lands without announcing a failure in between', () => {
+    const idle = held()
+    show({
+      recent: [
+        earlier({ state: 'failed', mayRefresh: true, blocksForMs: 4200 }),
+      ],
+    })
+    expect(status()).toBe('Checking your earlier tip for this.')
+    expect(endRow()).toBeNull()
+    expect(barSaid()).toBe('')
+    press()
+    expect(idle.tip).not.toHaveBeenCalled()
+    show({
+      recent: [
+        earlier({ state: 'failed', replacedByRequestId: 'fresh' }),
+        earlier({ state: 'accepted', requestId: 'fresh' }),
+      ],
+    })
+    expect(button().textContent).toBe('Sent $1')
+    expect(barSaid()).toBe('Your earlier tip was sent.')
+    expect(endRow()).toBe(barSaid())
+  })
 
   it('announces the accepted refresh and holds the button when the subscription skips its prepare', () => {
     const idle = held()

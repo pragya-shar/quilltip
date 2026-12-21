@@ -52,7 +52,7 @@ export type TipRequestState =
       state: 'closed'
       code?: typeof TAB_NOT_ACCEPTED
       replacedByRequestId?: string
-      /** Only a waiting tab keeps checking for a pre-sign replacement. */
+      /** The original press may still replace its unsigned prepare. */
       mayRefresh?: true
     }
   | { requestId: string; state: 'none'; checkedAt: number }
@@ -230,6 +230,7 @@ async function evidence(
   state: OutcomeState
   receipt: OutcomeReceipt | null
   replacedByRequestId?: string
+  mayRefresh?: true
 }> {
   const unknown = { state: 'uncertain', receipt: null } as const
   if (!row.requestId || !row.tipperId) return unknown
@@ -250,12 +251,15 @@ async function evidence(
       null
     )
     if (result.state === 'open') return { state: 'pending', receipt: null }
-    // The article may miss the replacement's pending state. Forward only
-    // the link checked by stateOf. Its receipt belongs to its own row.
+    // The article follows the press while the old id stays closed. Only
+    // stateOf can identify a possible refresh or verify a replacement.
     if (result.state === 'closed')
       return {
         state: 'failed',
         receipt: null,
+        ...(forArticle && result.mayRefresh
+          ? { mayRefresh: result.mayRefresh }
+          : {}),
         ...(forArticle && result.replacedByRequestId !== undefined
           ? { replacedByRequestId: result.replacedByRequestId }
           : {}),
@@ -472,6 +476,10 @@ export async function recentOutcomes(
                 : 'pending',
           receipt: null,
         } as const)
+    const blocks =
+      result.state === 'uncertain' ||
+      result.state === 'pending' ||
+      ('mayRefresh' in result && result.mayRefresh)
     outcomes.push({
       requestId: item.requestId!,
       articleId: item.articleId,
@@ -494,9 +502,7 @@ export async function recentOutcomes(
           ? (article.contentVersion ?? null)
           : null),
       createdAt: item.createdAt,
-      ...(result.state === 'uncertain' || result.state === 'pending'
-        ? { blocksForMs: blocksForMs(item, now) }
-        : {}),
+      ...(blocks ? { blocksForMs: blocksForMs(item, now) } : {}),
       ...result,
     })
   }

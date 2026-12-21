@@ -351,11 +351,35 @@ describe('reader recovery and writer evidence on another device', () => {
         s,
         await prepare(t, s, { requestId: 'different', cents: 20, highlight })
       )
-      const stale = followHold(held, await read())
-      // The other amount has a receipt, but there is no link to it.
-      expect(heldShown(stale, null).end).toBe(
-        'Your earlier tip did not complete.'
+      const afterRace = await read()
+      const stale = followHold(held, afterRace)
+      // The other amount has a receipt. The original press may still refresh.
+      expect(heldShown(stale, null)).toEqual({
+        face: 'checking',
+        said: 'Checking your earlier tip for this.',
+        end: null,
+      })
+      expect(followHold(NO_HOLD, afterRace)).toEqual(stale)
+      expect(
+        afterRace.recent.find((r) => r.requestId === 'original')
+      ).toMatchObject({
+        state: 'failed',
+        receipt: null,
+        mayRefresh: true,
+        blocksForMs: TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + 1,
+      })
+      const beforeLink = await reader.query(api.tabs.recentTipOutcomes, {})
+      const original = beforeLink!.outcomes.find(
+        (r) => r.requestId === 'original'
       )
+      expect(original).toMatchObject({ state: 'failed', receipt: null })
+      expect(original).not.toHaveProperty('mayRefresh')
+      expect(original).not.toHaveProperty('blocksForMs')
+      expect(
+        (await as(t, s.authorId).query(api.tabs.recentTipOutcomes, {
+          articleId: s.articleId,
+        }))!.outcomes
+      ).toEqual([])
       const next = await reader.mutation(api.tabs.prepareTip, {
         requestId: 'fresh',
         replacesRequestId: 'original',
@@ -391,6 +415,9 @@ describe('reader recovery and writer evidence on another device', () => {
         receipt: null,
         replacedByRequestId: 'fresh',
       })
+      expect(
+        final.recent.find((r) => r.requestId === 'original')
+      ).not.toHaveProperty('mayRefresh')
       const history = await reader.query(api.tabs.recentTipOutcomes, {})
       expect(
         history!.outcomes.find((r) => r.requestId === 'original')
@@ -505,26 +532,64 @@ describe('reader recovery and writer evidence on another device', () => {
     }
   )
 
-  it('ends the wait for an abandoned stale prepare at the server deadline', async () => {
-    const t = convexTest(schema, modules)
-    const s = await seed(t)
-    const stale = await prepare(t, s, { requestId: 'stale' })
-    const other = await prepare(t, s, { requestId: 'different', cents: 20 })
-    await submit(t, s, other)
-    const row = await t.run((ctx) => ctx.db.get(stale.prepareId))
-    const deadline = row!.createdAt + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS
-    const read = () =>
-      as(t, s.readerId).mutation(api.tabs.checkTipRequests, {
-        requestIds: ['stale'],
+  it.each(['deadline', 'release'])(
+    'ends the wait for an abandoned stale prepare at %s',
+    async (reason) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const stale = await prepare(t, s, { requestId: 'stale' })
+      const other = await prepare(t, s, { requestId: 'different', cents: 20 })
+      await submit(t, s, other)
+      const row = await t.run((ctx) => ctx.db.get(stale.prepareId))
+      const deadline =
+        row!.createdAt + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS
+      const read = () =>
+        as(t, s.readerId).mutation(api.tabs.checkTipRequests, {
+          requestIds: ['stale'],
+        })
+      const article = async () => ({
+        session: 'second device',
+        idle: true,
+        choice: { articleId: s.articleId, amountCents: 10, line: null },
+        own: () => false,
+        recent: (await as(t, s.readerId).query(api.tabs.recentTipOutcomes, {
+          articleId: s.articleId,
+        }))!.outcomes,
       })
-    vi.setSystemTime(deadline)
-    expect(await read()).toEqual([
-      { requestId: 'stale', state: 'closed', mayRefresh: true },
-    ])
-    vi.setSystemTime(deadline + 1)
-    expect(await read()).toEqual([{ requestId: 'stale', state: 'closed' }])
-    vi.setSystemTime(T0)
-  })
+      if (reason === 'deadline') vi.setSystemTime(deadline)
+      expect(await read()).toEqual([
+        { requestId: 'stale', state: 'closed', mayRefresh: true },
+      ])
+      const before = await article()
+      const held = followHold(NO_HOLD, before)
+      expect(heldShown(held, null).face).toBe('checking')
+      if (reason === 'deadline') {
+        expect(
+          before.recent.find((r) => r.requestId === 'stale')
+        ).toMatchObject({ blocksForMs: 1 })
+        vi.setSystemTime(deadline + 1)
+      } else {
+        expect(
+          await as(t, s.readerId).mutation(api.tabs.releasePrepare, {
+            requestId: 'stale',
+            prepareId: stale.prepareId,
+          })
+        ).toBe(true)
+      }
+      expect(await read()).toEqual([{ requestId: 'stale', state: 'closed' }])
+      const after = await article()
+      const ended = after.recent.find((r) => r.requestId === 'stale')
+      expect(ended).toMatchObject({ state: 'failed', receipt: null })
+      expect(ended).not.toHaveProperty('mayRefresh')
+      expect(ended).not.toHaveProperty('blocksForMs')
+      expect(heldShown(followHold(held, after), null)).toEqual({
+        face: null,
+        said: null,
+        end: 'Your earlier tip did not complete.',
+      })
+      vi.setSystemTime(T0)
+    }
+  )
 
   it('a stale line closes on both devices as soon as another choice takes its sequence', async () => {
     const t = convexTest(schema, modules)

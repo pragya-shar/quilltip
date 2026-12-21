@@ -600,29 +600,38 @@ test('an earlier tip for the same choice that is accepted: the button reads Sent
   await expect(end).toHaveCount(0)
 })
 
-test('an earlier tip refreshed and accepted between article updates is announced as sent', async ({
-  page,
-}) => {
-  await open(page, '&recent=pending')
-  const dock = page.locator('.qt-read__dock')
-  await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
-  await page.evaluate(() =>
-    (
-      window as unknown as { recent: { acceptReplacement(): void } }
-    ).recent.acceptReplacement()
-  )
-  await expect(barButton(page)).toHaveAccessibleName('Sent $1')
-  await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
-  await expect(dock.locator('.qt-read__said')).toHaveText(
-    'Your earlier tip was sent.'
-  )
-  await expect(dock).not.toContainText('did not complete')
-  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
-  await expect(dock.locator('[data-row="earlier-end"]')).toHaveText(
-    'Your earlier tip was sent.'
-  )
-  expect((await server(page)).requests).toBe(0)
-})
+for (const recent of ['pending', 'refreshable']) {
+  test(`an earlier tip refreshed and accepted between article updates is announced as sent (${recent})`, async ({
+    page,
+  }) => {
+    await open(page, `&recent=${recent}`)
+    const dock = page.locator('.qt-read__dock')
+    await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
+    await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
+    await expect(
+      dock
+        .getByRole('status')
+        .filter({ hasText: 'Checking your earlier tip for this.' })
+    ).toHaveCount(1)
+    await expect(dock).not.toContainText('did not complete')
+    await page.evaluate(() =>
+      (
+        window as unknown as { recent: { acceptReplacement(): void } }
+      ).recent.acceptReplacement()
+    )
+    await expect(barButton(page)).toHaveAccessibleName('Sent $1')
+    await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
+    await expect(dock.locator('.qt-read__said')).toHaveText(
+      'Your earlier tip was sent.'
+    )
+    await expect(dock).not.toContainText('did not complete')
+    await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+    await expect(dock.locator('[data-row="earlier-end"]')).toHaveText(
+      'Your earlier tip was sent.'
+    )
+    expect((await server(page)).requests).toBe(0)
+  })
+}
 
 test('an earlier tip for the same choice that failed: the usual button at once, the bar says it did not complete, and a press is a new tip', async ({
   page,
