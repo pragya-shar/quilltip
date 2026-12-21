@@ -175,15 +175,15 @@ Production releases follow [deployment](DEPLOYMENT.md) and are outside the guard
 `SITE_URL` is the app/auth redirect origin on Convex; `CONVEX_SITE_URL` is Convex's
 own HTTP-action origin, provided by Convex and used in `convex/auth.config.ts`.
 
-| Feature                | Local Next.js environment                                                                                                                                                     | Convex deployment environment                                      |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| App/auth               | Generated Convex URL                                                                                                                                                          | `SITE_URL`; Auth signing configuration                             |
-| Article/highlight tips | `NEXT_PUBLIC_CORE_CONTRACT_ID`, `NEXT_PUBLIC_TOKEN_CONTRACT_ID`                                                                                                               | `CHAIN_V2_ENABLED`, `CORE_CONTRACT_ID`, `STELLAR_NETWORK=TESTNET`  |
-| Article NFT            | `NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID`                                                                                                                                         | `NFT_CONTRACT_ID`; `SITE_URL` sets each token's metadata URL       |
-| Permanent publishing   | `ARWEAVE_ENABLED=false` by default                                                                                                                                            | `ARWEAVE_ENABLED`, `ARWEAVE_WALLET_KEY` when intentionally enabled |
-| Product analytics      | `NEXT_PUBLIC_ANALYTICS_ENABLED=false` by default; server-only `ANALYTICS_POSTHOG_KEY`, `ANALYTICS_REGION` (`eu` default, or `us`), optional matching `ANALYTICS_POSTHOG_HOST` | None                                                               |
-| Password reset         | None                                                                                                                                                                          | `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`; uses `SITE_URL` for the link |
-| Feedback notice        | None                                                                                                                                                                          | `SUPPORT_NOTICE_TO`; uses `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`     |
+| Feature                | Local Next.js environment                                                                                                                                          | Convex deployment environment                                      |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| App/auth               | Generated Convex URL                                                                                                                                               | `SITE_URL`; Auth signing configuration                             |
+| Article/highlight tips | `NEXT_PUBLIC_CORE_CONTRACT_ID`, `NEXT_PUBLIC_TOKEN_CONTRACT_ID`                                                                                                    | `CHAIN_V2_ENABLED`, `CORE_CONTRACT_ID`, `STELLAR_NETWORK=TESTNET`  |
+| Article NFT            | `NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID`                                                                                                                              | `NFT_CONTRACT_ID`; `SITE_URL` sets each token's metadata URL       |
+| Permanent publishing   | `ARWEAVE_ENABLED=false` by default                                                                                                                                 | `ARWEAVE_ENABLED`, `ARWEAVE_WALLET_KEY` when intentionally enabled |
+| Product analytics      | `NEXT_PUBLIC_ANALYTICS_ENABLED=false` by default; server-only `ANALYTICS_POSTHOG_KEY`, `ANALYTICS_REGION=eu` (EU only), optional matching `ANALYTICS_POSTHOG_HOST` | None                                                               |
+| Password reset         | None                                                                                                                                                               | `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`; uses `SITE_URL` for the link |
+| Feedback notice        | None                                                                                                                                                               | `SUPPORT_NOTICE_TO`; uses `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`     |
 
 Frontend/backend tipping IDs and network must match. `NEXT_PUBLIC_STELLAR_NETWORK`
 and `STELLAR_NETWORK` take `TESTNET`, `MAINNET`, or `LOCAL`; the guard refuses
@@ -239,24 +239,27 @@ the article will be stored permanently.
   `testAccounts:backfillInternalAccountsByDomain '{"domain":"example.com"}'`
   (dry run unless `"apply": true`; pass `continueCursor` back as `cursor`
   until `isDone`). It only sets the flag and never runs on its own.
-- **Product analytics:** PostHog (EU cloud by default), off by default. Set
-  `NEXT_PUBLIC_ANALYTICS_ENABLED=true`, `ANALYTICS_REGION=eu` (default; or
-  `us`), and the server-only `ANALYTICS_POSTHOG_KEY` (the project API key) on
-  the Next.js deployment. If `ANALYTICS_POSTHOG_HOST` is set, it must match
-  the allowlisted PostHog host for `ANALYTICS_REGION`
-  (`https://eu.i.posthog.com` for `eu`, `https://us.i.posthog.com` for `us`);
-  otherwise the relay fails closed (`503`) and analytics controls stay off.
-  (For local non-Vercel verification against a loopback sink, set
-  `ANALYTICS_ALLOW_LOOPBACK_HOST=true` alongside an `http://127.0.0.1:<port>`
-  host.) Nothing is sent until a visitor allows analytics, and Do Not Track or
-  Global Privacy Control count as a refusal on both the browser (clearing any
-  stored identifier) and the server relay. Events go through `/api/analytics`
-  with same-origin header verification so visitor IP addresses are not shared
-  with PostHog. Only `$pageview`, `waitlist_joined`, `feedback_sent`, and
+- **Product analytics:** PostHog (EU cloud only), off by default. Set
+  `NEXT_PUBLIC_ANALYTICS_ENABLED=true`, `ANALYTICS_REGION=eu` (default; only
+  `eu` is accepted, and `us` or any other value fails closed with `503`), and
+  the server-only `ANALYTICS_POSTHOG_KEY` (the EU project API key) on the
+  Next.js deployment. If `ANALYTICS_POSTHOG_HOST` is set, it must equal
+  `https://eu.i.posthog.com`; otherwise the relay fails closed (`503`) and
+  analytics controls stay off. (For local non-Vercel verification against a
+  loopback sink, set `ANALYTICS_ALLOW_LOOPBACK_HOST=true` alongside an
+  `http://127.0.0.1:<port>` host.) Nothing is sent until a visitor allows
+  analytics, and Do Not Track or Global Privacy Control count as a refusal on
+  both the browser (clearing any stored identifier) and the server relay.
+  Events go through `/api/analytics` with same-origin header verification so
+  visitor IP addresses are not shared with PostHog. Same-origin header
+  verification stops third-party pages in a browser, not a forged request from
+  a non-browser script; the relay's 2,048-byte body limit, fixed event list,
+  property allowlists, UUID-only `distinct_id`, and path allowlist are the
+  protection there. Only `$pageview`, `waitlist_joined`, `feedback_sent`, and
   `web_vital` are accepted, with fixed allowlisted properties and safe public
   paths only (private account, writing, wallet, dashboard, operator, reset,
-  and share-code routes are excluded; `feedback_sent` carries no page path).
-  Upstream rejections return `502` and log status and region only.
+  contact, and share-code routes are excluded; `feedback_sent` carries no page
+  path). Upstream rejections return `502` and log status and region only.
   - **Before enabling collection on a live deployment:** confirm the PostHog
     EU project settings (event retention period matching the privacy page,
     "Discard client IP data" on, GeoIP enrichment off, session recording off,

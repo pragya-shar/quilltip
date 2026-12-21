@@ -14,19 +14,15 @@ export const ANALYTICS_ENABLED =
   process.env.NEXT_PUBLIC_ANALYTICS_ENABLED === 'true'
 
 /**
- * Single source of truth for PostHog hosting regions, their allowlisted
- * ingestion hosts, and the region wording used on the privacy page.
+ * Single source of truth for PostHog hosting in the EU, its allowlisted
+ * ingestion host, and the region wording used on the privacy page.
+ * Non-EU regions (including "us") are intentionally refused.
  */
 export const ANALYTICS_REGIONS = {
   eu: {
     region: 'eu',
     host: 'https://eu.i.posthog.com',
     privacyLabel: 'the EU',
-  },
-  us: {
-    region: 'us',
-    host: 'https://us.i.posthog.com',
-    privacyLabel: 'the United States',
   },
 } as const
 
@@ -38,8 +34,7 @@ export function parseAnalyticsRegion(
   value: string | undefined
 ): AnalyticsRegion | null {
   const normalized = value?.trim().toLowerCase() ?? ''
-  if (!normalized) return DEFAULT_ANALYTICS_REGION
-  if (normalized === 'eu' || normalized === 'us') return normalized
+  if (!normalized || normalized === 'eu') return 'eu'
   return null
 }
 
@@ -129,7 +124,7 @@ export function analyticsServerConfig(): AnalyticsServerConfig {
     return {
       status: 'misconfigured',
       reason: 'invalid_region',
-      region: (rawRegion ?? '').trim().slice(0, 32) || 'unknown',
+      region: 'invalid',
     }
   }
 
