@@ -133,6 +133,7 @@ const refusal = (code: string) =>
 type Stage = 'setting-up' | 'ready' | 'failed'
 function convexWith(answers: {
   grantFirst: (args?: Record<string, unknown>) => Promise<unknown>
+  retryAccount?: boolean
 }) {
   let stage: Stage = 'setting-up'
   const watchers = new Set<() => void>()
@@ -153,12 +154,12 @@ function convexWith(answers: {
     action: vi.fn(async (_path: unknown, args?: Record<string, unknown>) =>
       answers.grantFirst(args)
     ),
-    // The renewal's one-time value; other mutations answer nothing.
-    mutation: vi.fn(async (fn: unknown) =>
-      getFunctionName(fn as never) === 'practiceStore:renewalChallenge'
-        ? { nonce: 'n1' }
-        : {}
-    ),
+    mutation: vi.fn(async (fn: unknown) => {
+      const name = getFunctionName(fn as never)
+      if (name === 'passkeyAccountStore:retryMyAccount')
+        return answers.retryAccount ?? false
+      return name === 'practiceStore:renewalChallenge' ? { nonce: 'n1' } : {}
+    }),
     watchQuery: vi.fn((fn: unknown) => ({
       onUpdate(cb: () => void) {
         watchers.add(cb)
@@ -234,6 +235,19 @@ async function load() {
 
 beforeEach(() => reservation.reset())
 afterEach(() => vi.useRealTimers())
+
+it.each([false, true])(
+  'returns the account retry decision (%s) to the sheet',
+  async (scheduled) => {
+    const m = await load()
+    const c = convexWith({ grantFirst: vi.fn(), retryAccount: scheduled })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    expect(await m.liveServices().retryAccount!()).toBe(scheduled)
+    expect(getFunctionName(c.convex.mutation.mock.calls[0]![0] as never)).toBe(
+      'passkeyAccountStore:retryMyAccount'
+    )
+  }
+)
 
 describe('the grant, when its answer is late', () => {
   it('the deploy succeeds but its reply is lost: waiting, then the same grant, one key', async () => {
