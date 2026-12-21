@@ -47,6 +47,9 @@ export type AmountOffer =
       kind: 'amounts'
       minCents: number
       maxCents: number
+      /** What the balance and the wallet have room for, in stroops: the
+       * figure `maxCents` is read from. No deposit passes it. */
+      maxStroops: string
       segments: number[]
       /** A typed amount can go beyond the segments. */
       other: boolean
@@ -57,6 +60,7 @@ export type AmountOffer =
     }
 
 const ZERO = BigInt(0)
+const ONE = BigInt(1)
 
 function ceilCents(stroops: bigint, price: number): number {
   const floor = baseUnitsToCents(stroops, price)
@@ -116,6 +120,7 @@ export function amountOffer(input: AmountInput): AmountOffer {
     kind: 'amounts',
     minCents,
     maxCents,
+    maxStroops: top.toString(),
     segments,
     other: maxCents > minCents,
     chosen,
@@ -147,7 +152,44 @@ export function checkOther(
   return null
 }
 
-/** The deposit in stroops for a dollar amount at today's price. */
-export function depositStroops(cents: number, priceUsd: number): string {
-  return centsToBaseUnits(cents, priceUsd).toString()
+/** How far above the plain conversion the search looks. One stroop is far
+ * under a cent at any price a Lumen has, and one step is enough at every
+ * price and amount the tests cover: the rest is headroom. */
+const READ_BACK_STEPS = 8
+
+/**
+ * The deposit in stroops for a dollar amount at today's price: the smallest
+ * amount the balance reads back as those cents (`baseUnitsToCents`, which
+ * floors, as the server does).
+ *
+ * The plain conversion floors to the stroop, and the read back floors
+ * again, so the two together lost a cent: "Add $10.00" stood beside a
+ * balance after of "≈ $9.99". The amount here is above the plain conversion
+ * by a stroop or two, never by a cent.
+ *
+ * `max` (stroops) is what the balance and the wallet have room for
+ * (`maxStroops` of the offer). An amount within the offer does not reach
+ * it, since the offer's largest amount is read from that same figure.
+ *
+ * It fails closed. Null, and so no deposit, with no price, when no amount
+ * within the search reads back as exactly those cents, and when the amount
+ * would pass `max` (the two were read at different prices): a deposit is
+ * never sent short of the dollars stated, and never past the room.
+ */
+export function depositStroops(
+  cents: number,
+  priceUsd: number,
+  max?: string | null
+): string | null {
+  let stroops = centsToBaseUnits(cents, priceUsd)
+  if (stroops <= ZERO) return null
+  for (
+    let step = 0;
+    step < READ_BACK_STEPS && baseUnitsToCents(stroops, priceUsd) < cents;
+    step++
+  )
+    stroops += ONE
+  if (baseUnitsToCents(stroops, priceUsd) !== cents) return null
+  if (max != null && stroops > BigInt(max)) return null
+  return stroops.toString()
 }

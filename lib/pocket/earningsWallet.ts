@@ -11,11 +11,11 @@
  * Replacing the wallet changes where tips go for articles whose tips are
  * turned on from then. An article already registered to the old address
  * pauses (`lib/drafts/tipsRegistrar.ts`, `paused`), and turning its tips
- * on again is refused (`convex/chain/articles.ts`, ALREADY_REGISTERED):
- * only the old address resumes it, by being confirmed again. (Core can
- * also move an article to a new author, proposed by the old address;
- * no screen offers that yet.) Without the old wallet those articles
- * cannot take tips for now. Earnings already settled for the old address
+ * on again is refused (`convex/chain/articles.ts`, ALREADY_REGISTERED).
+ * Its tips step moves it to the new address: the old address proposes the
+ * move, the new one accepts it (Core `propose_author`, `accept_author`).
+ * Confirming the old address again resumes it too. Without the old wallet
+ * those articles cannot take tips for now. Earnings already settled for the old address
  * stay held in the balance contract for that address only
  * (`contracts/tab`, `claim` pays its recipient and no one else), so
  * nothing is lost.
@@ -86,7 +86,7 @@ export const WALLET_WORDS = {
    * one wallet: the balance it tips from is the old wallet's too. */
   changeEffects: (address: string, balance = false) => [
     'Articles you turn tips on for from now pay the wallet you confirm.',
-    `Articles that already take tips for ${shortAddress(address)} pause. Only ${shortAddress(address)} can resume them: confirm it again here.`,
+    `Articles that already take tips for ${shortAddress(address)} pause. Each one moves to your new wallet from its tips step, which ${shortAddress(address)} confirms first. Or confirm ${shortAddress(address)} again here.`,
     `Earnings already held for ${shortAddress(address)}, and tips on their way to it, stay held for it. They are safe.`,
     ...(balance
       ? [
@@ -117,7 +117,7 @@ export const WALLET_WORDS = {
   /** After a change from `previous`, or a first wallet (null). */
   doneNextPocket: (previous: string | null) =>
     previous
-      ? `Articles you turn tips on for from now pay this wallet. Articles set up for ${shortAddress(previous)} stay paused until you confirm ${shortAddress(previous)} again.`
+      ? `Articles you turn tips on for from now pay this wallet. Articles set up for ${shortAddress(previous)} stay paused until you move each one from its tips step, or confirm ${shortAddress(previous)} again.`
       : 'To get tips on an article, open it on your write desk and turn its tips on.',
   /** The account has not shown the new wallet after a while. */
   readingSlow:

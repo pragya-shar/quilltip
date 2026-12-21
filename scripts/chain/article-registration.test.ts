@@ -36,6 +36,9 @@ const AUTHOR = seedAddress(31)
 const NEW_WALLET = seedAddress(32)
 const COAUTHOR = seedAddress(33)
 const STRANGER = seedAddress(34)
+/** A wallet the writer confirmed and then replaced on another device: what
+ * a stale page still shows. */
+const REPLACED = seedAddress(35)
 const HASH = 'c3'.repeat(32)
 const HASH2 = 'd4'.repeat(32)
 const CONTENT_HASH = 'ab'.repeat(32)
@@ -134,6 +137,25 @@ const as = (t: T, id: Id<'users'>) =>
 
 let requestCounter = 0
 const rid = () => `req-${++requestCounter}`
+
+/** A refusal's code and words, all a caller learns from it. */
+async function answerOf(
+  promise: Promise<unknown>
+): Promise<{ code: string; message: string }> {
+  try {
+    await promise
+  } catch (error) {
+    if (error instanceof ConvexError) {
+      const { code, message } = error.data as {
+        code: string
+        message: string
+      }
+      return { code, message }
+    }
+    throw error
+  }
+  throw new Error('expected a ConvexError')
+}
 
 async function codeOf(promise: Promise<unknown>): Promise<string> {
   try {
@@ -549,7 +571,7 @@ describe('prepareRegistration', () => {
       ).toBe('UNAUTHENTICATED')
     })
 
-    it('refuses someone who is not the author', async () => {
+    it('refuses someone who is not the author as if the article did not exist', async () => {
       const t = convexTest(schema, modules)
       const s = await seed(t)
       expect(
@@ -559,7 +581,7 @@ describe('prepareRegistration', () => {
             requestId: rid(),
           })
         )
-      ).toBe('NOT_AUTHOR')
+      ).toBe('NOT_FOUND')
     })
 
     it('refuses an author without a wallet', async () => {
@@ -1074,13 +1096,19 @@ describe('author change', () => {
         as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
           articleId: s.articleId,
           requestId: rid(),
+          currentLedger: 6_000_500,
         })
       )
     ).toBe('NO_PENDING_AUTHOR')
 
     const propose = await as(t, s.authorId).mutation(
       api.chain.articles.prepareAuthorProposal,
-      { articleId: s.articleId, requestId: rid(), currentLedger: 6_000_500 }
+      {
+        articleId: s.articleId,
+        requestId: rid(),
+        currentLedger: 6_000_500,
+        newAuthor: NEW_WALLET,
+      }
     )
     expect(propose).toMatchObject({
       kind: 'author_propose',
@@ -1111,7 +1139,7 @@ describe('author change', () => {
 
     const accept = await as(t, s.authorId).mutation(
       api.chain.articles.prepareAuthorAccept,
-      { articleId: s.articleId, requestId: rid() }
+      { articleId: s.articleId, requestId: rid(), currentLedger: 6_000_500 }
     )
     expect(accept).toMatchObject({
       kind: 'author_accept',
@@ -1198,8 +1226,310 @@ describe('author change', () => {
         articleId: s.articleId,
         requestId: rid(),
         currentLedger: 6_000_500,
+        newAuthor: AUTHOR,
       })
     expect(await codeOf(propose())).toBe('SAME_AUTHOR')
+  })
+
+  it('says the wallet changed before it says the article already pays it', async () => {
+    // The page shows a replaced wallet; on another device the writer
+    // confirmed the wallet Core already pays. Every later refusal speaks of
+    // the server's wallet, which the page does not show, so this one comes
+    // first.
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await registerArticle(t, s)
+    expect(
+      await codeOf(
+        as(t, s.authorId).mutation(api.chain.articles.prepareAuthorProposal, {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_000_500,
+          newAuthor: REPLACED,
+        })
+      )
+    ).toBe('WALLET_CHANGED')
+  })
+
+  it('refuses a proposal to a wallet other than the one the page showed, and saves nothing', async () => {
+    const { t, s } = await moveSetup()
+    const saved = () =>
+      t.run(async (ctx) => ({
+        submissions: (await ctx.db.query('chainSubmissions').collect()).length,
+        last: (
+          await ctx.db
+            .query('chainArticles')
+            .withIndex('by_article', (q) => q.eq('articleId', s.articleId))
+            .first()
+        )?.lastSubmissionId,
+      }))
+    const before = await saved()
+    // The page still shows a wallet the writer confirmed and then replaced
+    // on another device: one it can send, neither Core's nor the current.
+    expect(
+      await codeOf(
+        as(t, s.authorId).mutation(api.chain.articles.prepareAuthorProposal, {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_000_500,
+          newAuthor: REPLACED,
+        })
+      )
+    ).toBe('WALLET_CHANGED')
+    expect(await saved()).toEqual(before)
+    // With the wallet now shown, the move starts at once: nothing waits.
+    expect(
+      await as(t, s.authorId).mutation(
+        api.chain.articles.prepareAuthorProposal,
+        {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_000_500,
+          newAuthor: NEW_WALLET,
+        }
+      )
+    ).toMatchObject({ kind: 'author_propose', newAuthor: NEW_WALLET })
+  })
+
+  it('takes a new proposal once one was not accepted in time, and offers no acceptance of it', async () => {
+    const { t, s, reg } = await moveSetup()
+    await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
+      events: [
+        rpcEvent(
+          proposed({
+            articleKey: reg.articleKey,
+            newAuthor: NEW_WALLET,
+            liveUntil: 6_100_000,
+          }),
+          HASH2
+        ),
+      ],
+    })
+    const registration = () =>
+      as(t, s.authorId).query(api.chain.articles.getRegistration, {
+        articleId: s.articleId,
+      })
+    const propose = (currentLedger: number) =>
+      as(t, s.authorId).mutation(api.chain.articles.prepareAuthorProposal, {
+        articleId: s.articleId,
+        requestId: rid(),
+        currentLedger,
+        newAuthor: NEW_WALLET,
+      })
+    expect(await registration()).toMatchObject({
+      canAccept: true,
+      moveLapsed: false,
+    })
+    // Still open by the ledger the writer's client reads: it waits.
+    expect(await codeOf(propose(6_100_000))).toBe('ALREADY_PROPOSED')
+    // The indexer is behind; the network, as the writer's client reads it,
+    // is past the last ledger: Core would refuse, so nothing is prepared.
+    expect(
+      await codeOf(
+        as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_100_001,
+        })
+      )
+    ).toBe('MOVE_LAPSED')
+
+    // The network moved past its last ledger.
+    await t.run((ctx) =>
+      ctx.db.insert('chainCursor', {
+        network: 'TESTNET',
+        chainEpoch: 'testnet-test',
+        lastLedger: 6_100_001,
+        lastLedgerCloseTime: Math.floor(Date.now() / 1000),
+        latestLedger: 6_100_001,
+        oldestLedger: 5_900_000,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: Date.now(),
+      })
+    )
+    expect(await registration()).toMatchObject({
+      canAccept: false,
+      moveLapsed: true,
+      payoutOutdated: true,
+    })
+    expect(
+      await codeOf(
+        as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_000_500,
+        })
+      )
+    ).toBe('MOVE_LAPSED')
+    // A ledger from the client behind the indexer's: the later one counts.
+    expect(await propose(6_000_500)).toMatchObject({
+      kind: 'author_propose',
+      signer: AUTHOR,
+      newAuthor: NEW_WALLET,
+      liveUntilLedger: 6_100_001 + 7 * 17_280,
+    })
+  })
+
+  it('accepts at the proposal’s last ledger and refuses one after it, as Core does', async () => {
+    const { t, s, reg } = await moveSetup()
+    await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
+      events: [
+        rpcEvent(
+          proposed({
+            articleKey: reg.articleKey,
+            newAuthor: NEW_WALLET,
+            liveUntil: 6_100_000,
+          }),
+          HASH2
+        ),
+      ],
+    })
+    const accept = (currentLedger: number) =>
+      as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
+        articleId: s.articleId,
+        requestId: rid(),
+        currentLedger,
+      })
+    // The indexer at the last ledger: still open.
+    await t.run((ctx) =>
+      ctx.db.insert('chainCursor', {
+        network: 'TESTNET',
+        chainEpoch: 'testnet-test',
+        lastLedger: 6_100_000,
+        lastLedgerCloseTime: Math.floor(Date.now() / 1000),
+        latestLedger: 6_100_000,
+        oldestLedger: 5_900_000,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: Date.now(),
+      })
+    )
+    expect(
+      await as(t, s.authorId).query(api.chain.articles.getRegistration, {
+        articleId: s.articleId,
+      })
+    ).toMatchObject({ canAccept: true, moveLapsed: false })
+    expect(await codeOf(accept(6_100_001))).toBe('MOVE_LAPSED')
+    expect(await accept(6_100_000)).toMatchObject({
+      kind: 'author_accept',
+      signer: NEW_WALLET,
+    })
+  })
+
+  it('takes the later of the client’s ledger and the indexer’s: a lower one is ignored, a higher one refuses only that acceptance and writes nothing', async () => {
+    const { t, s, reg } = await moveSetup()
+    await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
+      events: [
+        rpcEvent(
+          proposed({
+            articleKey: reg.articleKey,
+            newAuthor: NEW_WALLET,
+            liveUntil: 6_100_000,
+          }),
+          HASH2
+        ),
+      ],
+    })
+    const accept = (currentLedger: number) =>
+      as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
+        articleId: s.articleId,
+        requestId: rid(),
+        currentLedger,
+      })
+    const submissions = () =>
+      t.run(
+        async (ctx) => (await ctx.db.query('chainSubmissions').collect()).length
+      )
+    const before = await submissions()
+    const pending = (await chainRow(t, s))?.pendingAuthorLiveUntil
+
+    // Absurdly high: only this acceptance is refused, and nothing is written.
+    expect(await codeOf(accept(2_000_000_000))).toBe('MOVE_LAPSED')
+    expect(await submissions()).toBe(before)
+    expect((await chainRow(t, s))?.pendingAuthor).toBe(NEW_WALLET)
+    expect((await chainRow(t, s))?.pendingAuthorLiveUntil).toBe(pending)
+    expect(
+      await as(t, s.authorId).query(api.chain.articles.getRegistration, {
+        articleId: s.articleId,
+      })
+    ).toMatchObject({ canAccept: true, moveLapsed: false })
+
+    // The indexer past the last ledger; a client ledger below it is ignored.
+    await t.run((ctx) =>
+      ctx.db.insert('chainCursor', {
+        network: 'TESTNET',
+        chainEpoch: 'testnet-test',
+        lastLedger: 6_100_001,
+        lastLedgerCloseTime: Math.floor(Date.now() / 1000),
+        latestLedger: 6_100_001,
+        oldestLedger: 5_900_000,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: Date.now(),
+      })
+    )
+    expect(await codeOf(accept(1))).toBe('MOVE_LAPSED')
+    expect(await submissions()).toBe(before)
+  })
+
+  it('refuses a proposal and an acceptance while Core is paused, and says so', async () => {
+    const { t, s, reg } = await moveSetup()
+    await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
+      events: [
+        rpcEvent(
+          proposed({
+            articleKey: reg.articleKey,
+            newAuthor: NEW_WALLET,
+            liveUntil: 6_100_000,
+          }),
+          HASH2
+        ),
+      ],
+    })
+    const paused = (core: boolean) =>
+      t.run(async (ctx) => {
+        const row = await ctx.db.query('chainConfig').first()
+        if (row) await ctx.db.delete(row._id)
+        await ctx.db.insert('chainConfig', {
+          network: 'TESTNET',
+          chainEpoch: 'testnet-test',
+          coreContractId: CORE,
+          paused: { core },
+          refreshedAt: Date.now(),
+        })
+      })
+    const registration = () =>
+      as(t, s.authorId).query(api.chain.articles.getRegistration, {
+        articleId: s.articleId,
+      })
+    await paused(true)
+    expect(await registration()).toMatchObject({ corePaused: true })
+    expect(
+      await codeOf(
+        as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_000_500,
+        })
+      )
+    ).toBe('PAUSED')
+    expect(
+      await codeOf(
+        as(t, s.authorId).mutation(api.chain.articles.prepareAuthorProposal, {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_100_500,
+          newAuthor: NEW_WALLET,
+        })
+      )
+    ).toBe('PAUSED')
+    await paused(false)
+    expect(await registration()).toMatchObject({ corePaused: false })
   })
 
   it('refuses an accept signed by an address that was not proposed', async () => {
@@ -1222,6 +1552,7 @@ describe('author change', () => {
         as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
           articleId: s.articleId,
           requestId: rid(),
+          currentLedger: 6_000_500,
         })
       )
     ).toBe('NO_PENDING_AUTHOR')
@@ -1288,5 +1619,101 @@ describe('recheck', () => {
       submissionId: p.submissionId,
     })
     expect((await submissionRow(t, p.submissionId))?.status).toBe('CONFIRMED')
+  })
+})
+
+describe('what a refusal tells someone about an article that is not theirs', () => {
+  /** An id in the articles table that names no article. */
+  async function goneId(t: T): Promise<Id<'articles'>> {
+    return t.run(async (ctx) => {
+      const id = await ctx.db.insert('articles', {
+        slug: 'gone',
+        title: 'Gone',
+        content: { type: 'doc', content: [] },
+        published: true,
+        authorId: (await ctx.db.query('users').first())!._id,
+        authorUsername: 'writer',
+        createdAt: 0,
+        updatedAt: 0,
+      })
+      await ctx.db.delete(id)
+      return id
+    })
+  }
+
+  const calls = {
+    prepareRegistration: (t: T, user: Id<'users'>, articleId: Id<'articles'>) =>
+      as(t, user).mutation(api.chain.articles.prepareRegistration, {
+        articleId,
+        requestId: rid(),
+      }),
+    prepareContentUpdate: (
+      t: T,
+      user: Id<'users'>,
+      articleId: Id<'articles'>
+    ) =>
+      as(t, user).mutation(api.chain.articles.prepareContentUpdate, {
+        articleId,
+        requestId: rid(),
+      }),
+    prepareAuthorProposal: (
+      t: T,
+      user: Id<'users'>,
+      articleId: Id<'articles'>
+    ) =>
+      as(t, user).mutation(api.chain.articles.prepareAuthorProposal, {
+        articleId,
+        requestId: rid(),
+        currentLedger: 6_000_500,
+        newAuthor: STRANGER,
+      }),
+    prepareAuthorAccept: (t: T, user: Id<'users'>, articleId: Id<'articles'>) =>
+      as(t, user).mutation(api.chain.articles.prepareAuthorAccept, {
+        articleId,
+        requestId: rid(),
+        currentLedger: 6_000_500,
+      }),
+  }
+
+  for (const [name, call] of Object.entries(calls))
+    it(`${name}: another writer's article and a missing id get the identical answer`, async () => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const theirs = await answerOf(call(t, s.otherId, s.articleId))
+      const missing = await answerOf(call(t, s.otherId, await goneId(t)))
+      expect(theirs).toEqual(missing)
+      expect(theirs).toEqual({
+        code: 'NOT_FOUND',
+        message: 'Article not found.',
+      })
+    })
+
+  it('asks for sign-in before anything about the deployment', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    vi.stubEnv('CORE_CONTRACT_ID', '')
+    expect(
+      await codeOf(
+        t.mutation(api.chain.articles.prepareRegistration, {
+          articleId: s.articleId,
+          requestId: rid(),
+        })
+      )
+    ).toBe('UNAUTHENTICATED')
+    // Someone else's article: the same answer as a missing one, still.
+    expect(
+      await codeOf(calls.prepareRegistration(t, s.otherId, s.articleId))
+    ).toBe('NOT_FOUND')
+  })
+
+  it('tells the author a missing configuration in words that name no setting', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    vi.stubEnv('CORE_CONTRACT_ID', '')
+    const answer = await answerOf(
+      calls.prepareRegistration(t, s.authorId, s.articleId)
+    )
+    expect(answer.code).toBe('CHAIN_CONFIG_MISSING')
+    expect(answer.message).not.toMatch(/[A-Z]{2,}_[A-Z_]+/)
   })
 })

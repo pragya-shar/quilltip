@@ -25,9 +25,15 @@
 
 import { ConvexError, v } from 'convex/values'
 import { getAuthUserId } from '@convex-dev/auth/server'
-import { internalMutation, mutation, query } from './_generated/server'
+import {
+  internalMutation,
+  mutation,
+  query,
+  type QueryCtx,
+} from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { countsAsGiven } from './lib/practiceTotals'
 import {
   WALLET_CHALLENGE_TTL_MS,
   challengeMessage,
@@ -43,8 +49,9 @@ import {
   walletLinkState,
   walletNetworkPassphrase,
 } from './lib/walletVerification'
-import { hasPasskeyAccount } from './lib/passkey/accountOf'
+import { hasPasskeyAccount, passkeyAccountOf } from './lib/passkey/accountOf'
 import { SIGN_IN_AGAIN, hasFreshSession } from './lib/freshSession'
+import { RETRY_LOST_MS } from './passkeyAccountStore'
 
 export const CHALLENGES_PER_USER = 10
 export const CHALLENGE_WINDOW_MS = 10 * 60 * 1000
@@ -56,6 +63,7 @@ export type CreateChallengeError =
   | 'ORIGIN_NOT_ALLOWED'
   | 'RATE_LIMITED'
   | 'ADDRESS_IS_ACCOUNT'
+  | 'PRACTICE_ACCOUNT_OPENING'
   | 'SIGN_IN_AGAIN'
 
 /** Reasons `verifyWalletChallenge` returns for a refused proof. */
@@ -69,7 +77,40 @@ export type VerifyChallengeFailure =
   | 'TRANSACTION_CHANGED'
   | 'ADDRESS_IN_USE'
   | 'ADDRESS_IS_ACCOUNT'
+  | 'PRACTICE_ACCOUNT_OPENING'
   | 'SIGN_IN_AGAIN'
+
+/**
+ * Linking a wallet would cancel the next deploy attempt. A first gift can
+ * already be on its way or have landed at that exact contract address.
+ * Check inside each mutation, including proofs issued before the gift.
+ * A gift closed with an unknown outcome may have landed (`countsAsGiven`).
+ * A retry that never started (`RETRY_LOST_MS`) defers no link: that wait has
+ * no end of its own.
+ */
+async function firstGiftOpening(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  network: string
+): Promise<boolean> {
+  const account = await passkeyAccountOf(ctx, userId, network)
+  if (account?.retrySince === undefined) return false
+  if (Date.now() - account.retrySince > RETRY_LOST_MS) return false
+
+  const grants = ctx.db
+    .query('practiceGrants')
+    .withIndex('by_reader', (q) => q.eq('reader', account.contractId))
+    .order('desc')
+  for await (const grant of grants) {
+    if (
+      grant.userId === userId &&
+      grant.kind === 'session' &&
+      countsAsGiven(grant)
+    )
+      return true
+  }
+  return false
+}
 
 /**
  * Origins allowed to request a challenge: SITE_URL's origin, any in
@@ -139,6 +180,10 @@ export const createWalletChallenge = mutation({
     if (!(await hasFreshSession(ctx, userId))) {
       throw new ConvexError(SIGN_IN_AGAIN)
     }
+    const network = walletNetworkPassphrase()
+    if (await firstGiftOpening(ctx, userId, network)) {
+      throw new ConvexError('PRACTICE_ACCOUNT_OPENING')
+    }
     const limit = await consumeFixedWindow(
       ctx,
       `wallet-challenge:${userId}`,
@@ -150,7 +195,7 @@ export const createWalletChallenge = mutation({
     const now = Date.now()
     const fields: Omit<WalletChallengeFields, 'userId'> = {
       address,
-      networkPassphrase: walletNetworkPassphrase(),
+      networkPassphrase: network,
       origin,
       nonce: newNonce(),
       issuedAt: now,
@@ -229,6 +274,10 @@ export const verifyWalletChallenge = mutation({
     if (challenge.networkPassphrase !== network) {
       await settle('NETWORK_MISMATCH')
       return fail('NETWORK_MISMATCH')
+    }
+    if (await firstGiftOpening(ctx, userId, network)) {
+      await settle('PRACTICE_ACCOUNT_OPENING')
+      return fail('PRACTICE_ACCOUNT_OPENING')
     }
     const check = checkWalletProof(fieldsOf(challenge), args.proof)
     if (!check.ok) {

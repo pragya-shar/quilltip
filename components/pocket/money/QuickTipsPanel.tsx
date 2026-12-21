@@ -4,12 +4,8 @@ import { useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
-import {
-  baseUnitsToCents,
-  formatMoney,
-  formatTokenAmount,
-} from '@/lib/payments/money'
-import { keyUntil } from '@/lib/addMoney/consent'
+import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
+import { keyUntil, limitCents } from '@/lib/addMoney/consent'
 import {
   quickTipsRows,
   shortQuickTipsRows,
@@ -23,21 +19,23 @@ import {
   balanceQuickTipsLine,
 } from '@/lib/addMoney/words'
 
-function used(
+/**
+ * "Used 3 of 50 XLM (≈ $0.38 of $6.37)". Both sides are read by the one
+ * rule every line states a limit with (`limitCents`), so a limit used in
+ * full reads as the same figure twice, never as a cent short of itself.
+ */
+export function usedLine(
   accepted: string | null,
   limit: string | null,
   price: number | null
 ): string | null {
   if (!accepted || !limit) return null
   const xlm = `Used ${formatTokenAmount(accepted).replace(' XLM', '')} of ${formatTokenAmount(limit)}`
-  if (!price) return xlm
-  const a = formatMoney(baseUnitsToCents(BigInt(accepted), price), {
-    converted: true,
-  })
-  const l = formatMoney(baseUnitsToCents(BigInt(limit), price), {
-    converted: true,
-  }).replace('≈ ', '')
-  return `${xlm} (${a} of ${l})`
+  const a = limitCents(accepted, price)
+  const l = limitCents(limit, price)
+  if (a === null || l === null) return xlm
+  const of = formatMoney(l, { converted: true }).replace('≈ ', '')
+  return `${xlm} (${formatMoney(a, { converted: true })} of ${of})`
 }
 
 /**
@@ -94,7 +92,7 @@ export function QuickTipsPanel({ services }: { services: AddMoneyServices }) {
           <ul className="qt-quick__devices">
             {rows.map(({ key, unconfirmed }) => {
               const until = keyUntil(key.validUntilLedger, reading.ledger)
-              const usage = used(
+              const usage = usedLine(
                 key.acceptedTotal,
                 key.spendLimit,
                 reading.priceUsd

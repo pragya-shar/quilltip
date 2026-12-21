@@ -270,6 +270,8 @@ export function TurnOffFlow({
 
   const network = networkName()
   const price = reading?.priceUsd ?? null
+  const feeCentsOf = (prepared: PreparedRequest) =>
+    price ? (Number(prepared.fee.stroops) / 1e7) * price * 100 : null
   const walletRow = (prepared: PreparedRequest) => [
     {
       label: 'Wallet',
@@ -284,10 +286,14 @@ export function TurnOffFlow({
       show: prepared.fee.paidBy === 'wallet',
       value: feeRow(
         prepared.fee.stroops,
-        price ? (Number(prepared.fee.stroops) / 1e7) * price * 100 : null,
+        feeCentsOf(prepared),
         prepared.fee.paidBy
       ),
-      spoken: feeSpoken(prepared.fee.stroops, prepared.fee.paidBy),
+      spoken: feeSpoken(
+        prepared.fee.stroops,
+        prepared.fee.paidBy,
+        feeCentsOf(prepared)
+      ),
     },
   ]
 

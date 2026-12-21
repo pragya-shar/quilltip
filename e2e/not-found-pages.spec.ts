@@ -1,13 +1,100 @@
-import { expect, test, type Page } from '@playwright/test'
+import {
+  expect,
+  test,
+  type APIResponse,
+  type Page,
+  type Response,
+} from '@playwright/test'
 import { FIXTURE_WRITER } from '../scripts/perf/convex-fixture'
 
 /**
  * The not-found pages (#731): a 404 status, a page title of their own (not
  * the site default), one h1, and the recovery links. Runs in the Early Taps
  * suite against a production build with the fixture backend.
+ *
+ * A missing writer, article or shared line is rendered for its request, in
+ * the shell, with the request's nonce: the proxy passes the request on and
+ * the page's notFound() sets the 404. The content security policy refuses
+ * nothing on these pages.
  */
 
 test.use({ reducedMotion: 'reduce' })
+
+/**
+ * An unknown handle of the shape a real one has (HANDLE_PATTERN in
+ * lib/profile/handleRules.ts: a letter or digit, then letters, digits and
+ * underscores). The other unknown writer addresses here have hyphens.
+ */
+const HANDLE_SHAPED_UNKNOWN = '/qzz_not_a_writer_0000'
+
+/** A share code in the right form that names no share. */
+const UNKNOWN_SHARE_PATH = '/p/zzzz2222'
+
+type Refusal = { directive: string; blocked: string; sample: string }
+
+/**
+ * Collects the policy's refusals on the page's documents: the
+ * `securitypolicyviolation` events and the console's policy messages. Read
+ * the result before the page leaves the document it checks.
+ */
+async function recordRefusals(page: Page): Promise<() => Promise<string[]>> {
+  const messages: string[] = []
+  page.on('console', (message) => {
+    if (/Content.Security.Policy/i.test(message.text()))
+      messages.push(message.text())
+  })
+  await page.addInitScript(() => {
+    const store = window as unknown as { __refusals: Refusal[] }
+    store.__refusals = []
+    document.addEventListener('securitypolicyviolation', (event) => {
+      store.__refusals.push({
+        directive: event.effectiveDirective,
+        blocked: event.blockedURI,
+        sample: event.sample,
+      })
+    })
+  })
+  return async () => {
+    // Hydration, lazy chunks and live queries run first; a page may keep a
+    // request open, so the idle wait is bounded.
+    await page
+      .waitForLoadState('networkidle', { timeout: 5000 })
+      .catch(() => {})
+    await page.waitForTimeout(1000)
+    const events = await page.evaluate(
+      () => (window as unknown as { __refusals: Refusal[] }).__refusals
+    )
+    return [
+      ...events.map(
+        (event) =>
+          `${event.directive} refused ${event.blocked || 'inline'} ${event.sample}`
+      ),
+      ...messages,
+    ]
+  }
+}
+
+/**
+ * Every script in the server HTML carries the response's nonce, so the
+ * policy refuses none of them, with or without JavaScript.
+ */
+async function expectNoncedScripts(
+  response: Response | APIResponse | null,
+  what: string
+) {
+  expect(response, `${what} response`).toBeTruthy()
+  const headers = response!.headers()
+  const policy = headers['content-security-policy'] ?? ''
+  const nonce = policy.match(/(?:^|; )script-src [^;]*'nonce-([^']+)'/)?.[1]
+  expect(nonce, `${what} script-src nonce`).toBeTruthy()
+  const html = await response!.text()
+  const scripts = html.match(/<script\b[^>]*>/g) ?? []
+  expect(scripts.length, `${what} renders scripts`).toBeGreaterThan(0)
+  const without = scripts.filter((tag) => !tag.includes(`nonce="${nonce}"`))
+  expect(without, `${what} scripts without the response nonce`).toEqual([])
+  // Not the prerendered site 404, whose words are these.
+  expect(html, `${what} is the site 404`).not.toContain('This page is missing.')
+}
 
 async function headings(page: Page) {
   return page.locator('h1').allInnerTexts()
@@ -19,25 +106,20 @@ async function noindex(page: Page) {
     .evaluateAll((tags) => tags.map((tag) => tag.getAttribute('content')))
 }
 
-test('without JavaScript, an unknown writer gets 404, a not-found title (not the site default) and noindex', async ({
+test('without JavaScript, an unknown writer gets 404, the writer not-found title, noindex, and every script with its nonce', async ({
   request,
 }) => {
-  // Which not-found title the server HTML has depends on who answers: the
-  // app's server renders the writer segment's not-found ("Writer not found"),
-  // while a host that serves the prerendered site 404 for every missing URL
-  // gives the general one. Never the site default.
+  // The writer segment's not-found, rendered for this request: never the
+  // site default, and never the prerendered site 404.
   const response = await request.get('/qzz-not-a-writer-0000')
   expect(response.status()).toBe(404)
+  await expectNoncedScripts(response, 'unknown writer')
   const html = await response.text()
   const titles = [...html.matchAll(/<title>([^<]*)<\/title>/g)].map((m) => m[1])
   console.log(`unknown writer, server HTML titles: ${JSON.stringify(titles)}`)
-  expect(titles).toHaveLength(1)
-  expect([
-    'Writer not found · Quilltip',
-    'Page not found · Quilltip',
-  ]).toContain(titles[0])
-  // At least one: ours. A server that adds its own to every 404 (next start)
-  // gives a second, identical tag; the deployed host adds none.
+  expect(titles).toEqual(['Writer not found · Quilltip'])
+  // At least one: ours. Next.js adds its own to a 404 it renders, which
+  // gives a second, identical tag.
   const robots = html.match(/<meta name="robots" content="[^"]*noindex[^"]*"/g)
   console.log(
     `unknown writer, server HTML noindex tags: ${robots?.length ?? 0}`
@@ -45,11 +127,63 @@ test('without JavaScript, an unknown writer gets 404, a not-found title (not the
   expect(robots?.length ?? 0).toBeGreaterThanOrEqual(1)
 })
 
-test('an unknown writer: 404, "Writer not found · Quilltip", the shell 404 with one h1, and one way back to reading', async ({
+test('without JavaScript, an unknown handle shaped like a real one gets 404 and every script with its nonce', async ({
+  request,
+}) => {
+  const response = await request.get(HANDLE_SHAPED_UNKNOWN)
+  expect(response.status()).toBe(404)
+  await expectNoncedScripts(response, 'handle-shaped unknown writer')
+})
+
+test('an unknown handle shaped like a real one: 404, the writer not-found screen and title, no refusals', async ({
   page,
 }) => {
+  const refusals = await recordRefusals(page)
+  const response = await page.goto(HANDLE_SHAPED_UNKNOWN)
+  expect(response?.status()).toBe(404)
+  await expectNoncedScripts(response, 'handle-shaped unknown writer')
+  await expect(
+    page
+      .getByRole('main')
+      .getByRole('heading', { level: 1, name: 'This page is not here' })
+  ).toBeVisible()
+  await expect(page).toHaveTitle('Writer not found · Quilltip')
+  expect(await headings(page)).toEqual(['This page is not here'])
+  expect(await refusals(), 'handle-shaped unknown writer refusals').toEqual([])
+})
+
+test('a HEAD request for an unknown writer or article gets 404, as GET does', async ({
+  request,
+}) => {
+  for (const path of [
+    '/qzz-not-a-writer-0000',
+    `/${FIXTURE_WRITER}/no-such-article-0000`,
+  ]) {
+    const response = await request.head(path)
+    expect(response.status(), `HEAD ${path}`).toBe(404)
+  }
+})
+
+test('without JavaScript, an unknown article and an unknown shared line get 404 and every script with its nonce', async ({
+  request,
+}) => {
+  for (const path of [
+    `/${FIXTURE_WRITER}/no-such-article-0000`,
+    UNKNOWN_SHARE_PATH,
+  ]) {
+    const response = await request.get(path)
+    expect(response.status(), path).toBe(404)
+    await expectNoncedScripts(response, path)
+  }
+})
+
+test('an unknown writer: 404, "Writer not found · Quilltip", the shell 404 with one h1, one way back to reading, and no refusals', async ({
+  page,
+}) => {
+  const refusals = await recordRefusals(page)
   const response = await page.goto('/qzz-not-a-writer-0000')
   expect(response?.status()).toBe(404)
+  await expectNoncedScripts(response, 'unknown writer')
   const main = page.getByRole('main')
   await expect(
     main.getByRole('heading', { level: 1, name: 'This page is not here' })
@@ -62,6 +196,7 @@ test('an unknown writer: 404, "Writer not found · Quilltip", the shell 404 with
   await expect(links).toHaveAttribute('href', '/')
   await expect(main.getByRole('searchbox')).toHaveCount(0)
   console.log(`writer 404 tree: ${JSON.stringify(await main.ariaSnapshot())}`)
+  expect(await refusals(), 'unknown writer policy refusals').toEqual([])
 
   await links.click()
   await expect(page).toHaveURL((url) => url.pathname === '/')
@@ -73,7 +208,8 @@ for (const width of [375, 768, 1440])
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 })
-    await page.goto('/qzz-not-a-writer-0000')
+    const response = await page.goto('/qzz-not-a-writer-0000')
+    expect(response?.status()).toBe(404)
     const main = page.getByRole('main')
     await expect(
       main.getByRole('heading', { level: 1, name: 'This page is not here' })
@@ -91,11 +227,13 @@ for (const width of [375, 768, 1440])
     console.log(`unknown writer links at ${width}px: ${JSON.stringify(links)}`)
   })
 
-test('an unknown article under a real writer: the shell 404, "Page not found · Quilltip", one h1, noindex', async ({
+test('an unknown article under a real writer: the shell 404, "Page not found · Quilltip", one h1, noindex, no refusals', async ({
   page,
 }) => {
+  const refusals = await recordRefusals(page)
   const response = await page.goto(`/${FIXTURE_WRITER}/no-such-article-0000`)
   expect(response?.status()).toBe(404)
+  await expectNoncedScripts(response, 'unknown article')
   await expect(
     page.getByRole('heading', { level: 1, name: 'This page is not here' })
   ).toBeVisible()
@@ -105,17 +243,76 @@ test('an unknown article under a real writer: the shell 404, "Page not found · 
   await expect(
     page.getByRole('main').getByRole('link', { name: 'Go to reading' })
   ).toHaveAttribute('href', '/')
+  expect(await refusals(), 'unknown article policy refusals').toEqual([])
+})
+
+test('an unknown shared line: 404, the shell 404, "Page not found · Quilltip", noindex, no refusals', async ({
+  page,
+}) => {
+  // The proxy checks no /p/ address: the page's own read answers 404.
+  const refusals = await recordRefusals(page)
+  const response = await page.goto(UNKNOWN_SHARE_PATH)
+  expect(response?.status()).toBe(404)
+  await expectNoncedScripts(response, 'unknown shared line')
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'This page is not here' })
+  ).toBeVisible()
+  await expect(page).toHaveTitle('Page not found · Quilltip')
+  expect(await headings(page)).toEqual(['This page is not here'])
+  expect(await noindex(page)).toContain('noindex')
+  expect(await refusals(), 'unknown shared line policy refusals').toEqual([])
 })
 
 test('any other unknown address: 404, "Page not found · Quilltip"', async ({
   page,
+  request,
 }) => {
+  // An address that matches no route: the prerendered global not-found,
+  // outside this change (its scripts carry no nonce).
+  expect((await request.get('/qa-missing-route/deep/path')).status()).toBe(404)
   const response = await page.goto('/qa-missing-route/deep/path')
   expect(response?.status()).toBe(404)
   await expect(
     page.getByRole('heading', { level: 1, name: 'This page is missing.' })
   ).toBeVisible()
   await expect(page).toHaveTitle('Page not found · Quilltip')
+})
+
+test('without JavaScript, a route word in capitals is no writer: /API answers 404 and /Shelf goes home', async ({
+  request,
+}) => {
+  // A route word in another case reaches the writer page, which never calls
+  // it a missing writer: a framework or route-handler word is not found,
+  // and a reserved word with no page of its own goes home.
+  const api = await request.get('/API', { maxRedirects: 0 })
+  expect(api.status(), '/API').toBe(404)
+  const shelf = await request.get('/Shelf', { maxRedirects: 0 })
+  expect(shelf.status(), '/Shelf').toBe(307)
+  expect(shelf.headers()['location'], '/Shelf location').toBe('/')
+})
+
+test('a framework word in capitals after an underscore (/_NEXT, /_Vercel) answers 404, as before', async ({
+  request,
+}) => {
+  // A "missing" answer keeps the proxy's 404 (no handle starts with "_");
+  // without an answer the writer page finds a framework word in any case.
+  for (const path of ['/_NEXT', '/_Vercel']) {
+    const response = await request.get(path, { maxRedirects: 0 })
+    expect(response.status(), path).toBe(404)
+  }
+})
+
+test('an address whose first segment no handle can have keeps its 404', async ({
+  request,
+}) => {
+  // Handles start with a letter or digit, so this is never a writer or an
+  // article; the proxy keeps its 404 for it, as before. The fixed addresses
+  // with a page of their own (/_global-error, /404, /500, /index) are held by
+  // the unit cases in scripts/perf/proxy-route-header.test.ts. A row here
+  // would not prove the rule: this server answers /_global-error with that
+  // page's stored 500 whatever the proxy says.
+  const response = await request.get('/_qzz-nothing-0000')
+  expect(response.status()).toBe(404)
 })
 
 /** Every <title> in the document, in order: the page must have one. */
@@ -125,35 +322,34 @@ async function titleElements(page: Page) {
     .evaluateAll((tags) => tags.map((tag) => tag.textContent))
 }
 
-test('an unknown writer served the prerendered site 404, as the host serves it: one title, kept after load, and the next page owns its title', async ({
+test("an unknown writer: the page's own 404 in the shell with its nonces, one title kept after hydration, no refusals, and the next page owns its title", async ({
   page,
 }) => {
-  // A host that answers a missing URL with the prerendered site 404. That
-  // page is server HTML with no client code: at a writer address it keeps
-  // its own words and its one title.
-  await page.route('**/qzz-not-a-writer-0000', async (route) => {
-    const siteNotFound = await route.fetch({
-      url: new URL('/qa-missing-route/deep/path', route.request().url()).href,
-    })
-    await route.fulfill({ response: siteNotFound })
-  })
+  // The page's own notFound(): the writer not-found in the shell, with this
+  // request's nonce on every script. Hydrated, it keeps its words and its
+  // one title. This server runs the page whatever status the proxy sets, so
+  // the case proves the page's answer, not the proxy's.
+  const refusals = await recordRefusals(page)
   const response = await page.goto('/qzz-not-a-writer-0000')
   expect(response?.status()).toBe(404)
+  await expectNoncedScripts(response, 'unknown writer')
   const main = page.getByRole('main')
   await expect(
-    main.getByRole('heading', { level: 1, name: 'This page is missing.' })
+    main.getByRole('heading', { level: 1, name: 'This page is not here' })
   ).toBeVisible()
-  await page.waitForLoadState('networkidle')
-  await page.waitForTimeout(2_000)
-  expect(await titleElements(page)).toEqual(['Page not found · Quilltip'])
-  expect(await headings(page)).toEqual(['This page is missing.'])
+  await page.waitForFunction(() =>
+    Boolean((window as { next?: { router?: unknown } }).next?.router)
+  )
+  expect(await refusals(), 'unknown writer policy refusals').toEqual([])
+  expect(await titleElements(page)).toEqual(['Writer not found · Quilltip'])
+  expect(await headings(page)).toEqual(['This page is not here'])
 
   // Away from the 404: the destination's title is the only one.
-  await main.getByRole('link', { name: 'Go home', exact: true }).click()
+  await main.getByRole('link', { name: 'Go to reading', exact: true }).click()
   await expect(page).toHaveURL((url) => url.pathname === '/')
   await expect(page).not.toHaveTitle(/not found/i)
   const destination = await titleElements(page)
-  console.log(`after leaving the site 404: ${JSON.stringify(destination)}`)
+  console.log(`after leaving the writer 404: ${JSON.stringify(destination)}`)
   expect(destination).toHaveLength(1)
   expect(destination[0]).toBe(await page.title())
 })
@@ -261,10 +457,12 @@ test('a writer gone inside the route check’s found window: 404, the writer not
   const handle = `qzz-gone-writer-${browserName}`
   // The route check finds the writer, so the proxy keeps "found" for 60 s.
   // The page's own read finds no writer: 404.
+  const refusals = await recordRefusals(page)
   await routeAnswer(handle, 'found')
   try {
     const first = await page.goto(`/${handle}`)
     expect(first?.status()).toBe(404)
+    await expectNoncedScripts(first, 'writer gone, first load')
     // Inside the window the proxy does not ask again: the only route check
     // of the second load is the page's own moved-handle lookup, after its
     // read found no writer. A proxy that asked again would add its own.
@@ -282,4 +480,5 @@ test('a writer gone inside the route check’s found window: 404, the writer not
   await expect(page).toHaveTitle('Writer not found · Quilltip')
   expect(await headings(page)).toEqual(['This page is not here'])
   expect(await noindex(page)).toContain('noindex')
+  expect(await refusals(), 'writer gone policy refusals').toEqual([])
 })

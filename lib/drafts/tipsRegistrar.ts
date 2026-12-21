@@ -37,6 +37,9 @@ export type TipsRegistrar = (input: {
   /** Aborted when the writer leaves the step: no further step starts, and
    * the wallet is never asked to sign after it. */
   signal?: AbortSignal
+  /** For a move: the writer's confirmed address as this page knows it.
+   * A proposal to any other address is refused before a wallet is asked. */
+  to?: string
 }) => Promise<RegistrarResult>
 
 /**
@@ -110,10 +113,35 @@ export type TipsState =
   | { kind: 'review' }
   | { kind: 'on' }
   /** Registered, but tips are refused: the article pays `address`, which
-   * is no longer the writer's confirmed receiving address. */
-  | { kind: 'paused'; address: string | null }
+   * is no longer the writer's confirmed receiving address. `move` is where
+   * moving it to the confirmed address stands. */
+  | { kind: 'paused'; address: string | null; move: MoveState }
   /** The writer has no confirmed receiving address yet. */
   | { kind: 'no-address' }
+
+/**
+ * Moving a paused article to the writer's confirmed address: two requests,
+ * each in its own wallet. The address the article pays proposes the move
+ * (`propose`); the confirmed address accepts it (`accept`).
+ */
+export type MoveStep = 'propose' | 'accept'
+export type MoveState =
+  /** Nothing asked yet, or a proposal that lapsed: the move starts. */
+  | { stage: 'start'; lapsed: boolean }
+  /** Prepared, not sent: a new request is accepted from `until` (ms). */
+  | { stage: 'unfinished'; step: MoveStep; until: number }
+  /** Sent; waiting until it is confirmed. */
+  | { stage: 'checking'; step: MoveStep }
+  /** Proposed and confirmed, while the network's latest ledger is read:
+   * no acceptance is offered before it says the move is still open. */
+  | { stage: 'reading' }
+  /** Proposed and confirmed: the confirmed address accepts it next.
+   * `failed`: its last acceptance was sent and not confirmed. */
+  | { stage: 'accept'; failed: boolean }
+  /** The last proposal was sent and not confirmed. */
+  | { stage: 'failed' }
+  /** Core is paused: no move can be proposed or accepted until it resumes. */
+  | { stage: 'held' }
 
 /** The account's state of the step (`publishing.registrationState`). */
 export type RegistrationState =
@@ -145,15 +173,88 @@ export function needsRequestDetail(
 /** The account's record (`chain.articles.getRegistration`), as read here. */
 export type Registration = {
   v2Enabled: boolean
-  registration: { status: string; authorAddress?: string } | null
+  registration: {
+    status: string
+    authorAddress?: string
+    /** The address a move was proposed to, until it is accepted. */
+    pendingAuthor?: string | null
+    /** The proposal's last ledger: it can be accepted up to this one. */
+    pendingAuthorLiveUntil?: number | null
+  } | null
   submission: {
+    /** `register`, `author_propose`, `author_accept`… */
+    kind?: string
     status: string
     needsReview: boolean
     /** Seconds since 1970: the request's time bound. */
     maxTime?: number
   } | null
   payoutOutdated?: boolean
+  /** A move to the writer's confirmed address waits for its acceptance. */
+  canAccept?: boolean
+  /** A move proposal that can no longer be accepted. */
+  moveLapsed?: boolean
+  /** Core is paused: it refuses a move until it resumes. */
+  corePaused?: boolean
 } | null
+
+/**
+ * The network's latest ledger as this page read it: a number, `'reading'`
+ * while it is asked, or `null` when it could not be read.
+ */
+export type LedgerRead = number | 'reading' | null
+
+/**
+ * Where moving a paused article stands, from the account's record and,
+ * when given, the network's latest ledger. The account judges a proposal
+ * lapsed by the ledger its indexer last saw, which can be behind the
+ * network but never ahead of it: a proposal it calls lapsed has lapsed. One
+ * it still offers is checked against the network's own latest ledger
+ * first, so an acceptance Core would refuse is never offered. A ledger
+ * that could not be read leaves the account's judgment, and the
+ * acceptance's own check before anything is signed.
+ */
+export function moveState(
+  detail: Registration | undefined,
+  now: number = Date.now(),
+  ledger?: LedgerRead
+): MoveState {
+  const submission = detail?.submission
+  const step: MoveStep | null =
+    submission?.kind === 'author_propose'
+      ? 'propose'
+      : submission?.kind === 'author_accept'
+        ? 'accept'
+        : null
+  const liveUntil = detail?.registration?.pendingAuthorLiveUntil
+  // Core refuses an acceptance once its ledger is past the last one.
+  const pastLastLedger =
+    typeof ledger === 'number' && typeof liveUntil === 'number'
+      ? ledger > liveUntil
+      : false
+  const offered = detail?.canAccept === true
+  const canAccept = offered && !pastLastLedger
+  const lapsed =
+    detail?.moveLapsed === true ||
+    (!!detail?.registration?.pendingAuthor && pastLastLedger)
+  const accept = (failed: boolean): MoveState =>
+    ledger === 'reading' ? { stage: 'reading' } : { stage: 'accept', failed }
+  if (submission && step && submission.status === 'SUBMITTED')
+    return { stage: 'checking', step }
+  if (detail?.corePaused === true) return { stage: 'held' }
+  if (submission && step) {
+    if (submission.status === 'PREPARED') {
+      const until = (submission.maxTime ?? 0) * 1000
+      if (until > now) return { stage: 'unfinished', step, until }
+    }
+    if (submission.status === 'FAILED' || submission.status === 'EXPIRED') {
+      if (canAccept) return accept(step === 'accept')
+      if (step === 'propose') return { stage: 'failed' }
+    }
+  }
+  if (canAccept) return accept(false)
+  return { stage: 'start', lapsed }
+}
 
 /**
  * The tips state of a published article: the account's state of the step,
@@ -162,7 +263,8 @@ export type Registration = {
 export function tipsState(
   state: RegistrationState | null | undefined,
   detail?: Registration | undefined,
-  now: number = Date.now()
+  now: number = Date.now(),
+  ledger?: LedgerRead
 ): TipsState {
   if (state === undefined) return { kind: 'loading' }
   if (state === null) return { kind: 'off' }
@@ -179,6 +281,7 @@ export function tipsState(
       return {
         kind: 'paused',
         address: detail?.registration?.authorAddress ?? null,
+        move: moveState(detail ?? undefined, now, ledger),
       }
     case 'not_registered':
       if (state.next === 'retry') return { kind: 'failed' }
@@ -206,7 +309,8 @@ export type StepView = {
   words: string
   /** Where tips go, under the row, while the action is offered. */
   where: string | null
-  action: 'turn-on' | 'try-again' | null
+  /** `move` and `accept`: the two steps of moving a paused article. */
+  action: 'turn-on' | 'try-again' | 'move' | 'accept' | null
   /** The action is running: the button stays, ignoring presses. */
   busy: boolean
   notice: { tone: 'info' | 'failure'; title?: string; text: string } | null
@@ -310,6 +414,9 @@ export function tipsStepView(input: {
   /** The writer has no wallet at all (`walletLink.getMyWalletLink`
    * 'none'): an email sign-in. */
   noWallet?: boolean
+  /** Which request `phase` and `result` are of: turning tips on (the
+   * default) or a step of moving a paused article. */
+  run?: 'turn-on' | MoveStep
 }): StepView {
   const { recorded, phase, result } = input
   const network = input.network ?? stellarNetworkName()
@@ -327,6 +434,24 @@ export function tipsStepView(input: {
   const where = input.address
     ? `They go to your receiving address ${input.address}. Your wallet asks you to approve this once, from that address.`
     : null
+
+  // "No longer your wallet" is said only while it is true: the address the
+  // article pays differs from the confirmed one this page shows. Equal, the
+  // account has not caught up with a wallet confirmed again yet.
+  if (
+    recorded.kind === 'paused' &&
+    recorded.address &&
+    input.address &&
+    short(recorded.address) === input.address
+  )
+    return view({ words: CHECKING })
+  if (recorded.kind === 'paused' && recorded.address && input.address)
+    return pausedView(
+      { ...input, recorded, network },
+      recorded.address,
+      input.address,
+      view
+    )
 
   if (phase)
     return view({
@@ -395,7 +520,7 @@ export function tipsStepView(input: {
       notice: {
         tone: 'failure',
         title: 'Tips were not turned on',
-        text: `${network} did not confirm the request, or it expired. Your article is published; tips are off.`,
+        text: `${network} did not confirm the request, or the request ran out of time. Your article is published; tips are off.`,
       },
     })
   }
@@ -444,6 +569,158 @@ export function tipsStepView(input: {
       action: 'try-again',
     })
   return view({ words: `${OFF} ${KEEP}`, where, action: 'turn-on' })
+}
+
+/**
+ * A paused article the writer can move to their confirmed address (`to`,
+ * shortened): the address it pays (`from`) proposes the move, then `to`
+ * accepts it, each in its own wallet. While neither has been asked the
+ * step also says what happens without `from`, with Get help.
+ */
+function pausedView(
+  input: {
+    recorded: Extract<TipsState, { kind: 'paused' }>
+    phase: RegistrarPhase | null
+    result: RegistrarResult | null
+    feeStroops: string | null
+    title: string
+    network: string
+    run?: 'turn-on' | MoveStep
+  },
+  fromAddress: string,
+  to: string,
+  view: (over: Partial<StepView> & { words: string }) => StepView
+): StepView {
+  const from = short(fromAddress)
+  const move = input.recorded.move
+  const run: MoveStep = input.run === 'accept' ? 'accept' : 'propose'
+  const title = input.title.trim() || 'Untitled'
+  const fee = input.feeStroops
+    ? ` Network fee: ${formatXlm(input.feeStroops)} on ${input.network}.`
+    : ''
+  const lost = `If you no longer have ${from}, tips for this article cannot move.`
+  const help = { label: 'Get help', href: SUPPORT_PATH }
+  const action = (step: MoveStep) => (step === 'propose' ? 'move' : 'accept')
+
+  if (input.phase)
+    return view({
+      words:
+        input.phase === 'connecting'
+          ? `Choose the wallet that holds ${run === 'propose' ? from : to}.`
+          : input.phase === 'signing'
+            ? run === 'propose'
+              ? `Approve in your wallet: move tips for “${title}” from ${from} to ${to}.${fee}`
+              : `Approve in your wallet: accept tips for “${title}” at ${to}.${fee}`
+            : PHASE_WORDS[input.phase],
+      action: action(run),
+      busy: true,
+    })
+
+  // This device's own request, while the account's record has not caught
+  // up with it: sent, it is being checked; not sent, it is said once. Only
+  // a step of the move counts: turning tips on was another request.
+  const result =
+    input.run === 'propose' || input.run === 'accept' ? input.result : null
+  const sameStep =
+    (run === 'propose' &&
+      (move.stage === 'start' ||
+        move.stage === 'failed' ||
+        (move.stage === 'unfinished' && move.step === 'propose'))) ||
+    (run === 'accept' &&
+      (move.stage === 'accept' ||
+        (move.stage === 'unfinished' && move.step === 'accept')))
+  const checking = (step: MoveStep) =>
+    view({
+      words:
+        step === 'propose'
+          ? `Checking the move from ${from}. This can take a minute.`
+          : `Checking that tips go to ${to}. This can take a minute.`,
+    })
+  if (result?.status === 'submitted' && sameStep && move.stage !== 'failed')
+    return checking(run)
+  // Core refuses an acceptance of a move that is no longer open (error 19)
+  // whether it lapsed, was cancelled or was replaced: it cannot tell them
+  // apart, so neither do these words. The account's own MOVE_LAPSED is a
+  // known lapse. Either way the move starts again from the old address.
+  const code = result?.status === 'failed' ? result.code : null
+  const notOpen =
+    run === 'accept' && (code === 'NoPendingAuthor' || code === 'MOVE_LAPSED')
+  const onHold = code === 'PAUSED' || code === 'EnforcedPause'
+  const notice: StepView['notice'] = notOpen
+    ? {
+        tone: 'failure',
+        title: 'This move is no longer open',
+        text: `Start it again with ${from}. Nothing was signed.`,
+      }
+    : onHold
+      ? {
+          tone: 'info',
+          title: 'Moving tips is on hold',
+          text: `Tipping is paused on ${input.network}. Nothing was signed. Tips for this article stay paused.`,
+        }
+      : !sameStep || !result || result.status === 'submitted'
+        ? null
+        : result.status === 'cancelled'
+          ? {
+              tone: 'info',
+              text: 'Nothing was signed. Tips for this article stay paused.',
+            }
+          : {
+              tone: 'failure',
+              title: result.title,
+              text: `${result.detail} Tips for this article stay paused.`,
+            }
+
+  // A move found no longer open starts again, whatever the record says yet.
+  const shown: MoveState =
+    notOpen && (move.stage === 'accept' || move.stage === 'reading')
+      ? { stage: 'start', lapsed: false }
+      : move
+  switch (shown.stage) {
+    case 'checking':
+      return checking(shown.step)
+    case 'held':
+      return view({
+        words: `Tips for this article are paused. They go to ${from}, which is no longer your wallet for earnings. Moving them to ${to} is on hold while tipping is paused on ${input.network}. Nothing is asked of your wallet until it resumes.`,
+        where: lost,
+        fix: help,
+      })
+    case 'unfinished':
+      return view({
+        words: `The wallet step was not finished, so nothing was sent. Tips for this article stay paused. A new request can start after ${shortTime(shown.until)}.`,
+        action: action(shown.step),
+        notice,
+      })
+    case 'reading':
+      return view({
+        words: `${from} confirmed the move. Checking that it can still be accepted.`,
+      })
+    case 'accept':
+      return view({
+        words: `${from} confirmed the move. Accept it with ${to} to resume tips for this article.`,
+        action: 'accept',
+        notice: notice ?? (shown.failed ? notConfirmed(input.network) : null),
+      })
+    case 'failed':
+    case 'start':
+      return view({
+        words: `Tips for this article are paused. They go to ${from}, which is no longer your wallet for earnings. To move them to ${to}, ${from} confirms the move first, then ${to} accepts it. Each asks your wallet once and costs a network fee on ${input.network}.`,
+        where: `${shown.stage === 'start' && shown.lapsed && !notOpen ? 'The last move was not accepted in time, so it starts again. ' : ''}${lost}`,
+        action: 'move',
+        fix: help,
+        notice:
+          notice ??
+          (shown.stage === 'failed' ? notConfirmed(input.network) : null),
+      })
+  }
+}
+
+function notConfirmed(network: string): StepView['notice'] {
+  return {
+    tone: 'failure',
+    title: 'The move was not confirmed',
+    text: `${network} did not confirm the request, or the request ran out of time. Tips for this article stay paused.`,
+  }
 }
 
 function short(address: string): string {
