@@ -355,6 +355,8 @@ test('relay refuses private routes, share codes, wallet keys, secrets, and malfo
 
 test('region table keeps privacy copy and relay host aligned for eu and us', async () => {
   const { ANALYTICS_REGIONS, analyticsPrivacyRegionLabel } = await loadConfig()
+  const { analyticsPrivacyParagraph, privacySections } =
+    await import('../../lib/copy/legal-privacy')
 
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')
@@ -369,17 +371,34 @@ test('region table keeps privacy copy and relay host aligned for eu and us', asy
     )
     expect(response.status).toBe(204)
     expect(sentBody().url).toBe(`${ANALYTICS_REGIONS[region].host}/i/v0/e/`)
-    expect(analyticsPrivacyRegionLabel(region)).toBe(
-      ANALYTICS_REGIONS[region].privacyLabel
-    )
+    const label = analyticsPrivacyRegionLabel(region)
+    expect(label).toBe(ANALYTICS_REGIONS[region].privacyLabel)
+
+    const offCopy = analyticsPrivacyParagraph({
+      enabled: false,
+      regionLabel: label,
+    })
+    const onCopy = analyticsPrivacyParagraph({
+      enabled: true,
+      regionLabel: label,
+    })
+    expect(offCopy).toContain('currently turned off on Quilltip')
+    expect(offCopy).toContain(`hosted in ${label}`)
+    expect(onCopy).toContain('turned on for this site')
+    expect(onCopy).toContain(`hosted in ${label}`)
   }
 
-  // The privacy page text matches the default EU region label.
+  // The privacy page renders through the shared region and dynamic copy helpers,
+  // and the policy sections no longer claim Vercel Analytics.
   const privacySource = readFileSync(
     path.resolve(__dirname, '../../app/(app)/(public)/privacy/page.tsx'),
     'utf8'
   )
-  expect(privacySource).toContain(analyticsPrivacyRegionLabel('eu'))
+  expect(privacySource).toContain('analyticsPrivacyRegionLabel')
+  expect(privacySource).toContain('analyticsPrivacyParagraph')
+  expect(
+    privacySections.flatMap((section) => section.paragraphs).join(' ')
+  ).not.toContain('Vercel Analytics')
 })
 
 test('relay fails closed with 503 when host disagrees with region or region is invalid', async () => {
