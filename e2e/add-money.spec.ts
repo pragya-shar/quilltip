@@ -1150,6 +1150,32 @@ test.describe('from the balance, a wallet confirmation that is left', () => {
       expect((await log(page)).sent).toHaveLength(1)
     })
 
+  test('a connect left open that connects once the wallet is linked and the amounts are shown: the amounts stay', async ({
+    page,
+  }) => {
+    await toConfirm(page)
+    await answer(page, 'answer-held')
+    await press(confirm(page))
+    await expect.poll(async () => (await log(page)).signed).toEqual(['link'])
+    await press(cancel(page))
+    await atWallets(page)
+    await answer(page, 'connect-held')
+    await connectAlbedo(page)
+    await page.evaluate(() => window.__wallet.answerLink())
+    const s = sheet(page)
+    await expect(s.getByText(LINKED)).toBeVisible()
+    const review = s.getByRole('button', { name: 'Review $10' })
+    await expect(review).toBeVisible()
+    // No request was built yet: only the sheet's own step says the choice
+    // of a wallet is over.
+    await page.evaluate(() => window.__wallet.answerConnect('connect'))
+    await page.waitForTimeout(600)
+    await expect(review).toBeVisible()
+    await expect(s.getByText(LINKED)).toBeVisible()
+    await expect(s).not.toContainText('Step 1 of 2')
+    expect((await log(page)).signed).toEqual(['link'])
+  })
+
   test('a second confirmation still with the wallet when the first one’s answer links: its signature is never sent on', async ({
     page,
   }) => {
