@@ -298,7 +298,11 @@ export function measureDock(
     )
     said = now
     if (!node.hasAttribute('data-capped')) return
-    if (opened) {
+    // The receipt stands over the whole capped bar, from its top. During a
+    // first tip the bar keeps its height (its parts are only unseen), so
+    // the reader may have scrolled it; the receipt would then be drawn that
+    // far up, its heading cut off, in a bar that no longer scrolls.
+    if (opened || node.querySelector(':scope > .qt-receipt')) {
       node.scrollTop = 0
       return
     }

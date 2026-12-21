@@ -1184,6 +1184,17 @@ describe('a capped bar brings what it says into its own view, never moving the p
     expect(dock().scrollTop).toBe(0)
   })
 
+  it('a receipt over a bar the reader has scrolled shows from the bar’s top', async () => {
+    capped()
+    // During a first tip the bar keeps its height, so it can be scrolled.
+    dock().scrollTop = 30
+    const receipt = document.createElement('div')
+    receipt.className = 'qt-receipt'
+    dock().append(receipt)
+    await settle()
+    expect(dock().scrollTop).toBe(0)
+  })
+
   it('a bar with no cap is never scrolled', async () => {
     plain(500)
     startResting(279, 110)
