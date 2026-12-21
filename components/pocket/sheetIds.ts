@@ -13,7 +13,7 @@ export const BALANCE_WITHDRAW_SHEET = 'balance-withdraw'
 export type BalanceWithdrawProps = { start?: boolean } | null | undefined
 /** The wallet a writer's earnings go to: confirm it, or replace it. Other
  * surfaces open it by this id (the write desk's tips step, with
- * `{ from: 'write' }`). */
+ * `{ from: 'write' }`); declared once their code loads (`walletSheet.ts`). */
 export const WALLET_SHEET = 'pocket-wallet'
 export type WalletSheetProps = { from?: 'pocket' | 'write' } | null | undefined
 export const RECEIPT_SHEET = 'pocket-receipt'
