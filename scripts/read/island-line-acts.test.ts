@@ -366,8 +366,7 @@ describe("a chosen line's Keep and Share in the island", () => {
     mutations.keep.mockImplementation(
       () => new Promise((resolve) => answers.push(resolve))
     )
-    const answer = (at: number, id: string) =>
-      act(async () => answers[at]!(id))
+    const answer = (at: number, id: string) => act(async () => answers[at]!(id))
     const keptLine = () =>
       mutations.keep.mock.calls.filter(([, at]) => at === LINE)
     await partHere()

@@ -3537,9 +3537,9 @@ test('a signed-out Keep whose Keep and Share do not load after sign-in: the fail
   // come (the drawn part tries again after 500 ms): that line has Keep,
   // unpressed and ready, and the earlier keep is not made under it.
   await tapLine(page, 'person next to')
-  await expect(
-    page.locator('mark.qt-mark[data-state="chosen"]')
-  ).toContainText('person next to')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toContainText(
+    'person next to'
+  )
   await releaseLineActs(page)
   const keep = actsRow(page).getByRole('button', { name: 'Keep this line' })
   await expect(keep).toBeVisible()
