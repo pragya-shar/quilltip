@@ -4745,7 +4745,7 @@ test.describe('the earnings wallet', () => {
       'Your earnings go to GABC…WXYZ. You can confirm another Stellar testnet wallet instead.'
     )
     await expect(sheet).toContainText(
-      'Articles that already take tips for GABC…WXYZ pause. Only GABC…WXYZ can resume them: confirm it again here.'
+      'Articles that already take tips for GABC…WXYZ pause. Each one moves to your new wallet from its tips step, which GABC…WXYZ confirms first. Or confirm GABC…WXYZ again here.'
     )
     // Said before any wallet is asked, for a writer who lost that wallet.
     await expect(sheet).toContainText(
@@ -4776,7 +4776,7 @@ test.describe('the earnings wallet', () => {
       sheet.locator('.qt-add__content').getByRole('status')
     ).toContainText('Your earnings now go to GDEF…STUV on Stellar testnet.')
     await expect(sheet).toContainText(
-      'Articles you turn tips on for from now pay this wallet. Articles set up for GABC…WXYZ stay paused until you confirm GABC…WXYZ again.'
+      'Articles you turn tips on for from now pay this wallet. Articles set up for GABC…WXYZ stay paused until you move each one from its tips step, or confirm GABC…WXYZ again.'
     )
     expect((await log(page)).signed).toEqual(['link'])
   })
