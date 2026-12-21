@@ -12,6 +12,7 @@ import {
   FEEDBACK_PAGE_PATH,
   feedbackPagePath,
 } from '@/components/you/FeedbackForm'
+import { DELETION_REQUEST_PAGE_PATH } from '../../convex/feedback'
 
 test('sign-out empties the profile edits not yet confirmed', async () => {
   pendingProfile.set({ name: 'Previous Person', username: 'prev_one' })
@@ -57,6 +58,8 @@ test('the older avatar draws only an image this deployment stores', () => {
 test('feedback is stored with its page, and a deletion request with its own', () => {
   expect(feedbackPagePath('delete')).toBe(DELETE_REQUEST_PAGE_PATH)
   expect(DELETE_REQUEST_PAGE_PATH).toBe('/you/delete')
+  // The server sends a deletion notice for exactly this path.
+  expect(DELETION_REQUEST_PAGE_PATH).toBe(DELETE_REQUEST_PAGE_PATH)
   expect(feedbackPagePath(undefined)).toBe(FEEDBACK_PAGE_PATH)
   expect(FEEDBACK_PAGE_PATH).toBe('/you')
   expect(feedbackPagePath('delete', '/elsewhere')).toBe('/you/delete')

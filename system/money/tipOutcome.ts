@@ -5,11 +5,15 @@ import type { StopReason } from '@/lib/stellar/v2/tab'
 
 /**
  * What a tip's failure code means for the reader: three outcomes, never two.
- * Money back is promised only on a confirmed refusal.
+ * A charge is ruled out only on a confirmed refusal, and not for every one.
  * - 'sent': accepted. The server answers an exact repeat of an accepted
  *   submit with the acceptance itself, so no code means sent.
  * - 'refused': the server refused this request, or it stopped before
- *   anything was signed or sent. Nothing was paid.
+ *   anything was signed or sent, or the answer is final for this replay.
+ *   For every code but those in `CHARGE_NOT_CLAIMED` (system/money/tip.ts)
+ *   nothing was paid. `TAB_NOT_ACCEPTED`: a receipt accepted earlier closed
+ *   unpaid, rejected or reset, and a partial payment may have come before
+ *   the closure, so no surface may claim "not charged" for it.
  * - 'unknown': anything else, the signed tip with no answer first among
  *   them, and a duplicate reference: a receipt exists for this tip's
  *   reference but differs from this submit, so only that receipt says what
@@ -31,6 +35,10 @@ const outcomes = {
   TAB_KEY_REVOKED: 'refused',
   TAB_KEY_UNPROTECTED: 'refused',
   TAB_KEY_ALREADY_REGISTERED: 'refused',
+  // A writer's own reads refuse with these; no tip press does.
+  TAB_WRITER_REQUIRED: 'refused',
+  TAB_VOUCHER_INCOMPLETE: 'refused',
+  TAB_PAGE_REQUIRED: 'refused',
   TAB_PAIR_CLOSED: 'refused',
   TAB_NO_ACCOUNT: 'refused',
   TAB_CLOSED: 'refused',
@@ -47,6 +55,8 @@ const outcomes = {
   TAB_PRICE_UNAVAILABLE: 'refused',
   TAB_RECONCILE_PENDING: 'refused',
   TAB_FIRST_TIP_HELD: 'refused',
+  // This request was refused; the earlier one for the same choice decides.
+  TAB_TIP_PENDING: 'refused',
   TAB_PREPARE_EXPIRED: 'refused',
   TAB_PREPARE_NOT_FOUND: 'refused',
   TAB_STALE_PREPARE: 'refused',
@@ -61,6 +71,12 @@ const outcomes = {
   TAB_ACCOUNT_OTHER_USER: 'refused',
   TAB_INVALID_SIGNATURE: 'refused',
   TAB_RECEIPT_MISMATCH: 'refused',
+  // A replay refused for a receipt accepted earlier that closed unpaid,
+  // rejected or reset: final for the replay. Unlike the rows above, this
+  // code makes no promise about a charge (a partial payment may have come
+  // before the closure), and the reader's words for it say none
+  // (`CHARGE_NOT_CLAIMED`).
+  TAB_NOT_ACCEPTED: 'refused',
   STOPPED_wrong_tab: 'refused',
   STOPPED_wrong_reader: 'refused',
   STOPPED_malformed: 'refused',

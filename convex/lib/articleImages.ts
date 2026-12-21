@@ -1,6 +1,4 @@
-import { ConvexError } from 'convex/values'
 import { isAllowedImageSource } from '../../lib/security/imageSources'
-import { imageSourceRefusal } from '../../lib/security/imageSourceRefusal'
 
 /** Node types that carry an article image. */
 const IMAGE_NODE_TYPES = new Set(['image', 'resizableImage'])
@@ -36,23 +34,11 @@ export function articleImageSources(content: unknown): unknown[] {
 }
 
 /**
- * Refuses to publish an article whose cover or body holds an image from
- * outside this deployment's storage and the listed hosts
- * (`lib/security/imageSources.ts`; the deployment's own origin is
- * `CONVEX_CLOUD_URL`, the origin of `ctx.storage.getUrl` addresses). Drafts
- * are never checked: an autosave keeps a writer's work as it is (#615).
- */
-export function assertPublishableImages(article: {
-  content: unknown
-  coverImage?: string
-}): void {
-  const refused = refusedImageSource(article)
-  if (refused !== null) throw new ConvexError(imageSourceRefusal(refused.src))
-}
-
-/**
- * The first image source `assertPublishableImages` refuses, or null: for a
- * caller that refuses in its own shape (`write.publish`).
+ * The first image source in the cover or body from outside this deployment's
+ * storage and the listed hosts (`lib/security/imageSources.ts`; the
+ * deployment's own origin is `CONVEX_CLOUD_URL`, the origin of
+ * `ctx.storage.getUrl` addresses), or null. `write.publish` refuses it.
+ * Drafts are never checked: an autosave keeps a writer's work as it is (#615).
  */
 export function refusedImageSource(article: {
   content: unknown

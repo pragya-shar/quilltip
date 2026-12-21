@@ -22,6 +22,7 @@ import { firstLineOf } from '../../convex/lib/write/document'
 import { deskFieldsOf, syncDeskRow } from '../../convex/lib/write/deskRow'
 import type { MutationCtx } from '../../convex/_generated/server'
 import { CORE, seedAddress } from '../chain/fixtures'
+import { publishDraft } from './publishDraft'
 
 vi.mock('../../lib/arweave/client', () => ({
   parseWalletKey: () => ({}),
@@ -687,7 +688,7 @@ describe('the first line is a safe string', () => {
 })
 
 describe('every article writer keeps the rows equal', () => {
-  test('articles.createArticle, publishArticle and saveDraft (create and update)', async () => {
+  test('articles.createArticle, write.publish and articles.saveDraft (create and update)', async () => {
     const w = await setup()
     tRef = w.t
     const created = await w.writer.mutation(api.articles.createArticle, {
@@ -696,7 +697,7 @@ describe('every article writer keeps the rows equal', () => {
     })
     await expectRowsMatch(w)
     vi.advanceTimersByTime(1)
-    await w.writer.mutation(api.articles.publishArticle, { id: created })
+    await publishDraft(w.writer, created)
     await expectRowsMatch(w)
     const draft = await w.writer.mutation(api.articles.saveDraft, {
       title: 'Old draft',

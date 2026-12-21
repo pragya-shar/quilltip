@@ -74,5 +74,12 @@ export const firstTipTables = {
     updatedAt: v.number(),
   })
     .index('by_request', ['requestId'])
-    .index('by_user_created', ['userId', 'createdAt']),
+    .index('by_user_created', ['userId', 'createdAt'])
+    .index('by_accepted_choice', [
+      'userId',
+      'articleId',
+      'amountCents',
+      'status',
+      'expiresAt',
+    ]),
 }

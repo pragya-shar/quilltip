@@ -47,6 +47,15 @@ describe('sheets declared after the page (declareSheets)', () => {
     expect(typeof sheet?.load).toBe('function')
   })
 
+  it('the earnings wallet sheet is declared by the surfaces that open it, not with the page', async () => {
+    const { declaredSheet } = await import('@/shell/sheets')
+    expect(SHEET_DECLARATIONS['pocket-wallet']).toBeUndefined()
+    const { WALLET_SHEET } = await import('@/components/pocket/walletSheet')
+    const sheet = declaredSheet(WALLET_SHEET)
+    expect(sheet?.title).toBe('Your earnings wallet')
+    expect(typeof sheet?.load).toBe('function')
+  })
+
   it('refuses an id already declared', async () => {
     const { declareSheets } = await import('@/shell/declareLater')
     expect(() =>

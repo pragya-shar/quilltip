@@ -12,7 +12,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
-import { KeepButton } from '@/system/components/KeepButton'
+import { LineActsPart } from './lineActsPart'
 import { TipButtonFace } from '@/system/components/TipButtonFace'
 import { TipControl } from '@/system/components/TipControl'
 import { watchFocusSlot } from '@/system/focusSlot'
@@ -32,6 +32,7 @@ import { targetsShown } from './targetsShown'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
 import type { Money, TipController, TipPhase } from '@/hooks/read/payments'
 import type { FirstTipRequest } from '@/lib/payments/types'
+import type { LineKeep } from './LineActs'
 import { BalanceCaption } from './BalanceCaption'
 import type { SentReceipt } from './receipt'
 import { loadReceipt } from './receiptLoader'
@@ -98,11 +99,8 @@ type TipBarProps = {
     line: ChosenLine | null,
     activation: SelectionActivation
   ) => boolean
-  /** Whether the chosen line is kept, and a save is under way. */
-  kept: boolean
-  keepPending: boolean
-  /** Keeps the chosen line, or lets it go. */
-  onKeepChange: (keep: boolean) => void
+  /** The island's Keep state, for the chosen line's Keep (`LineActs`). */
+  keep: LineKeep
   /** True while a tip is held, queued or sending: lines must not change. */
   onLockChange: (locked: boolean) => void
   /**
@@ -135,8 +133,6 @@ type TipBarProps = {
   /** The page opens on a line of its own (a shared line): a newcomer's bar
    * is open from the first paint, not at rest. */
   startOpen?: boolean
-  /** Beside Keep for a chosen line (the article: Share). */
-  lineAction?: ReactNode
   /**
    * The bar is away from its article (the writer page's dock): no line
    * engine runs here to resume a signed-out tip, so sign-in carries no
@@ -296,9 +292,7 @@ export function TipBar({
   onRetryLive = () => {},
   passage,
   selectionMatches,
-  kept,
-  keepPending,
-  onKeepChange,
+  keep,
   onLockChange,
   onHoldLine = () => {},
   onSent,
@@ -309,7 +303,6 @@ export function TipBar({
   holdBand = () => null,
   note = null,
   fine,
-  lineAction,
   away = false,
   newcomerKit,
   closed = false,
@@ -1277,6 +1270,10 @@ export function TipBar({
     held = (
       <TipControl
         refusal={live?.refusal}
+        // The same choice, sent before, has no outcome yet, or was just
+        // accepted: the button reads as that tip, since a press would only
+        // be refused for it. Another amount or another line is another tip.
+        earlier={live?.heldChoice}
         onLeave={() => {
           tip.reset()
           ways?.followWay(live?.refusal?.way, need)
@@ -1338,6 +1335,7 @@ export function TipBar({
     tip.unavailable === null &&
     tip.blocked === null &&
     tip.amount !== null &&
+    !live?.heldChoice &&
     state.phase === 'idle'
   useEffect(() => {
     if (!live || !tip.ready || !aligned) return
@@ -1544,14 +1542,17 @@ export function TipBar({
   const shut = !signedOut && (showDisabledTip || state.phase === 'found')
   const stopShown = stopped && shut
   const offSaid =
-    !signedOut &&
-    ways?.offSaid(
-      stopShown,
-      pauseMet,
-      paused && shut,
-      paused && showsMoney,
-      pauseWords
-    )
+    (!signedOut &&
+      ways?.offSaid(
+        stopShown,
+        pauseMet,
+        paused && shut,
+        paused && showsMoney,
+        pauseWords
+      )) ||
+    null
+  // How an earlier tip for the present choice ended, in the same row.
+  const endSaid = (!offSaid && !signedOut && live?.heldEnd) || null
   // The off row describes the tip button while it shows: the button keeps
   // its words and takes no press. A stop's sentence is said once when it
   // comes (the pause's words are said by the effects above).
@@ -1561,11 +1562,11 @@ export function TipBar({
       'button.qt-tip__button'
     )
     if (!button) return
-    if (offSaid) button.setAttribute('aria-describedby', offId)
+    if (offSaid || endSaid) button.setAttribute('aria-describedby', offId)
     else button.removeAttribute('aria-describedby')
   })
   // So is a press that made no passkey.
-  const once = stopShown ? offSaid : firstRow
+  const once = stopShown ? offSaid : firstRow || endSaid
   useEffect(() => {
     if (!once) return
     setSaid(once)
@@ -1608,23 +1609,23 @@ export function TipBar({
   }
   // Keep and Share for the chosen line, at the end of the bar's first row:
   // beside the line's writer, and in reach while the header is away.
-  const acts = (
+  // Their code loads after the page (`LineActsPart`); the row's room is
+  // kept until it is here (read.css).
+  const acts = passage ? (
     // Away while a press is under way (`locks`), with their room kept: the
     // bar does not move under the reader's finger.
     <div className="qt-read__acts" data-away={locks ? '' : undefined}>
-      <KeepButton
-        kept={kept}
-        pending={keepPending}
-        onChange={(next) => {
-          if (!signedOut) return onKeepChange(next)
-          // Signed out: sign in first, carrying the line; nothing is
-          // kept by signing in alone.
-          signInWith('keep', signInHref(returnTo))
-        }}
+      <LineActsPart.Part
+        article={article}
+        line={passage}
+        share={!away}
+        keep={keep}
+        signIn={
+          signedOut ? () => signInWith('keep', signInHref(returnTo)) : null
+        }
       />
-      {lineAction}
     </div>
-  )
+  ) : null
   const available = reading.available
   // The balance left, on a receipt: not while the pause draws it at an
   // older price, and not for a tip the wallet paid.
@@ -1709,12 +1710,17 @@ export function TipBar({
             priceRefused
           )
         : null}
-      {offSaid ? (
+      {offSaid || endSaid ? (
         // Why tipping is off here for now (a stop, or the price pause): its
         // own row above the first row, with a line chosen or not, so the
-        // dock changes height only when tipping goes off or comes back.
-        <p id={offId} className="qt-read__off" data-row="stopped">
-          {offSaid}
+        // dock changes height only when tipping goes off or comes back. An
+        // earlier tip's end stands in it too.
+        <p
+          id={offId}
+          className="qt-read__off"
+          data-row={offSaid ? 'stopped' : 'earlier-end'}
+        >
+          {offSaid || endSaid}
         </p>
       ) : null}
       {receipt ? (

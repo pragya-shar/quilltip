@@ -33,6 +33,7 @@ import type {
   TabCall,
   TabLimits,
   TabTipRow,
+  TabTipHighlight,
   WalletFunds,
 } from '../../../lib/tab-ui/types'
 import {
@@ -124,7 +125,16 @@ export type FixtureState = {
   settleDelayMs: number
   /** Pair state per `keyId|writer`. */
   pairs: Record<string, { seq: number; cumulative: string; leaves: string[] }>
-  prepared: Record<string, PreparedTabTip>
+  prepared: Record<
+    string,
+    PreparedTabTip & {
+      requestId: string
+      articleId: string
+      highlight?: TabTipHighlight | null
+      released?: boolean
+      replacedByRequestId?: string
+    }
+  >
   accepted: Record<string, SubmittedTabTip>
   nextKeyId: number
   calls: string[]
@@ -325,7 +335,8 @@ export function tipRow(
 export class FixtureError extends Error {
   constructor(
     readonly code: string,
-    message = code
+    message = code,
+    readonly earlierRequestId?: string
   ) {
     super(message)
   }
@@ -594,6 +605,8 @@ export function prepareTip(
   state: FixtureState,
   args: {
     requestId: string
+    replacesRequestId?: string
+    highlight?: TabTipHighlight | null
     articleId: string
     amountCents: number
     keyId: number
@@ -601,10 +614,9 @@ export function prepareTip(
 ): PreparedTabTip {
   state.calls.push('prepareTip')
   const existing = Object.values(state.prepared).find(
-    (p) =>
-      (p as PreparedTabTip & { requestId?: string }).requestId ===
-      args.requestId
+    (p) => p.requestId === args.requestId
   )
+  if (existing?.released) throw new FixtureError('TAB_PREPARE_EXPIRED')
   if (existing) return { ...structuredClone(existing), existing: true }
   const refusal = state.prepareRefusal.tip
   if (refusal) throw new FixtureError(refusal)
@@ -628,7 +640,54 @@ export function prepareTip(
   }
   if (BigInt(state.tab.available) < amount)
     throw new FixtureError('TAB_OVER_BALANCE')
-  const pairId = `${args.keyId}|${FIXTURE_WRITER}`
+  // The fixture has one reader. Match the actual article, amount and
+  // passage and keep the same sixty-second reconciliation margin.
+  const now = Date.now()
+  const matching = Object.values(state.prepared).filter(
+    (p) =>
+      p.articleId === args.articleId &&
+      p.amount === amount.toString() &&
+      p.highlight?.startOffset === args.highlight?.startOffset &&
+      p.highlight?.endOffset === args.highlight?.endOffset &&
+      p.highlight?.text === args.highlight?.text
+  )
+  const recent = matching.filter((p) => now <= p.expiresAt + 60_000)
+  for (const row of recent.slice(-8)) {
+    const accepted = state.accepted[row.prepareId]
+    if (
+      accepted &&
+      !state.tips.some(
+        (t) =>
+          t.receiptId === accepted.receiptId &&
+          t.amount === row.amount &&
+          t.seq === row.seq
+      )
+    )
+      throw new FixtureError('TAB_TIP_PENDING')
+  }
+  const pending = recent.filter(
+    (p) => !p.released && !state.accepted[p.prepareId]
+  )
+  const replacing = args.replacesRequestId !== undefined
+  const prior = pending[0] ?? (replacing ? matching.at(-1) : undefined)
+  if (pending.length > 1 || (replacing && !prior))
+    throw new FixtureError('TAB_TIP_PENDING')
+  if (prior) {
+    const retire = replacing
+      ? prior.requestId === args.replacesRequestId &&
+        prior.replacedByRequestId === undefined &&
+        prior.readerAddress === FIXTURE_READER &&
+        prior.keyId === args.keyId
+      : (state.pairs[prior.keyId + '|' + prior.writer]?.seq ?? 0) >= prior.seq
+    if (!retire || state.accepted[prior.prepareId])
+      throw new FixtureError(
+        'TAB_TIP_PENDING',
+        'Checking the earlier tip.',
+        prior.requestId
+      )
+    prior.released = true
+  }
+  const pairId = args.keyId + '|' + FIXTURE_WRITER
   const pair = state.pairs[pairId] ?? { seq: 0, cumulative: '0', leaves: [] }
   const n = Object.keys(state.prepared).length + 1
   const receipt: StoredReceipt = {
@@ -640,9 +699,11 @@ export function prepareTip(
     highlightId: null,
     seq: pair.seq + 1,
   }
-  const prepared: PreparedTabTip & { requestId: string } = {
+  const prepared: FixtureState['prepared'][string] = {
     prepareId: `prep-${n}`,
     requestId: args.requestId,
+    articleId: args.articleId,
+    highlight: args.highlight ?? null,
     tabContractId: FIXTURE_TAB,
     readerAddress: FIXTURE_READER,
     writer: FIXTURE_WRITER,
@@ -656,7 +717,63 @@ export function prepareTip(
     existing: false,
   }
   state.prepared[prepared.prepareId] = prepared
+  if (replacing && prior) prior.replacedByRequestId = prepared.requestId
   return structuredClone(prepared)
+}
+
+export function checkEarlierTip(state: FixtureState, requestId: string) {
+  const row = Object.values(state.prepared).find(
+    (p) => p.requestId === requestId
+  )
+  if (!row || row.readerAddress !== FIXTURE_READER) return 'unknown'
+  const receipt = state.accepted[row.prepareId]
+  if (receipt) {
+    const tip = state.tips.find((t) => t.receiptId === receipt.receiptId)
+    if (!tip || tip.amount !== row.amount || tip.seq !== row.seq)
+      return 'unknown'
+    return ['REJECTED', 'VOID_RESET', 'UNPAID'].includes(tip.status)
+      ? 'closed'
+      : 'accepted'
+  }
+  if (row.replacedByRequestId !== undefined) {
+    const next = Object.values(state.prepared).find(
+      (p) => p.requestId === row.replacedByRequestId
+    )
+    if (
+      !row.released ||
+      !next ||
+      next === row ||
+      next.readerAddress !== FIXTURE_READER ||
+      next.articleId !== row.articleId ||
+      next.keyId !== row.keyId ||
+      next.writer !== row.writer ||
+      next.amount !== row.amount ||
+      next.highlight?.startOffset !== row.highlight?.startOffset ||
+      next.highlight?.endOffset !== row.highlight?.endOffset ||
+      next.highlight?.text !== row.highlight?.text
+    )
+      return 'unknown'
+    return { replacedByRequestId: next.requestId }
+  }
+  // This fixture returns the observer's view. Even a taken sequence
+  // can still refresh until the original prepare is released or ages out.
+  return row.released || Date.now() > row.expiresAt + 60_000 ? 'closed' : 'open'
+}
+
+export function releasePrepare(
+  state: FixtureState,
+  args: { requestId: string; prepareId: string }
+): boolean {
+  state.calls.push('releasePrepare')
+  const row = state.prepared[args.prepareId]
+  if (
+    !row ||
+    row.requestId !== args.requestId ||
+    state.accepted[args.prepareId]
+  )
+    return false
+  row.released = true
+  return true
 }
 
 export function submitTip(
@@ -666,13 +783,16 @@ export function submitTip(
 ): SubmittedTabTip | { lost: true } {
   state.calls.push('submitTip')
   const prepared = state.prepared[args.prepareId]
-  if (!prepared) throw new FixtureError('TAB_PREPARE_NOT_FOUND')
+  if (!prepared || prepared.released)
+    throw new FixtureError('TAB_PREPARE_NOT_FOUND')
   const done = state.accepted[args.prepareId]
   if (done) {
     if (done.voucher.signature !== args.signature)
       throw new FixtureError('TAB_DUPLICATE_REFERENCE')
     return { ...structuredClone(done), alreadyAccepted: true }
   }
+  if (Date.now() > prepared.expiresAt)
+    throw new FixtureError('TAB_PREPARE_EXPIRED')
   if (state.submitRefusal && state.submitRefusal.times > 0) {
     state.submitRefusal.times -= 1
     throw new FixtureError(state.submitRefusal.code)

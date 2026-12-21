@@ -1,11 +1,8 @@
-import {
-  LEGAL_CONTACT_EMAIL,
-  LEGAL_LAST_UPDATED,
-  type LegalSection,
-} from '@/lib/copy/legal-shared'
+import { LEGAL_CONTACT_EMAIL, type LegalSection } from '@/lib/copy/legal-shared'
 import { TESTNET_PRACTICE_NOTE } from '@/lib/copy/network-status'
 
-export const privacyLastUpdated = LEGAL_LAST_UPDATED
+/** The day the text below last changed on the site. */
+export const privacyLastUpdated = 'December 22, 2026'
 
 export const privacySections: LegalSection[] = [
   {
@@ -33,7 +30,7 @@ export const privacySections: LegalSection[] = [
     title: '3. How we use information',
     paragraphs: [
       'We use collected information to provide and improve the Service, authenticate users, publish and display content, process tips and withdrawals on testnet, prevent abuse, respond to support requests, and comply with legal obligations.',
-      'We may use aggregated or de-identified data for analytics and product improvement.',
+      'With your permission, we may use optional product analytics (see below) to understand and improve the Service.',
     ],
   },
   {
@@ -43,7 +40,7 @@ export const privacySections: LegalSection[] = [
       'Service providers: We use infrastructure providers (including hosting, database, and authentication services such as Convex) to operate the Service. They process data on our behalf under contractual safeguards.',
       'Blockchain networks: Tips, withdrawals, and NFT activity are recorded on the Stellar network and may be visible to anyone via public explorers.',
       'Decentralized storage: When enabled, article content may be stored on networks such as Arweave, where data may be permanent and publicly accessible.',
-      'Analytics: We use Vercel Analytics to understand how the Service is used. Analytics data is generally aggregated and does not include article body text. Optional product analytics runs only with your permission; see "Optional product analytics" below.',
+      'Analytics: Optional product analytics runs only with your permission; see "Optional product analytics" below.',
       'Legal requirements: We may disclose information if required by law, court order, or to protect the rights, safety, and security of Quilltip, our users, or others.',
     ],
   },
@@ -51,7 +48,7 @@ export const privacySections: LegalSection[] = [
     id: 'cookies',
     title: '5. Cookies and session data',
     paragraphs: [
-      'We use cookies and similar technologies to keep you signed in, remember preferences, and secure the Service. You can control cookies through your browser settings, but disabling them may limit functionality.',
+      'We use cookies and similar technologies to keep you signed in, remember preferences, secure the Service and, only if you allow optional product analytics, store a random analytics identifier in your browser. You can control cookies through your browser settings, but disabling them may limit functionality.',
     ],
   },
   {
@@ -106,3 +103,20 @@ export const privacySections: LegalSection[] = [
     ],
   },
 ]
+
+/**
+ * Dynamic on/off description for the Privacy Policy's optional analytics
+ * section, paired with the region label from `lib/analytics/config.ts`.
+ */
+export function analyticsPrivacyParagraph({
+  enabled,
+  regionLabel,
+}: {
+  enabled: boolean
+  regionLabel: string
+}): string {
+  const lead = enabled
+    ? 'Product analytics is turned on for this site, and we ask before recording anything. If you allow it, we count page views and page-speed ratings on public pages, plus a few basic actions, recording only the public page path without search terms or other query details and excluding private account, dashboard, writing, and wallet routes. Events go'
+    : 'Product analytics is currently turned off on Quilltip. If we turn it on, we will ask before recording anything. If you allow it, we would count page views and page-speed ratings on public pages, plus a few basic actions, recording only the public page path without search terms or other query details and excluding private account, dashboard, writing, and wallet routes. Events would go'
+  return `${lead} through Quilltip’s own server to PostHog, hosted in ${regionLabel}, so your IP address is not shared with them. If you allow it, this browser stores a random analytics identifier until you turn analytics off or enable Do Not Track or Global Privacy Control. We never include what you write, your name, your email address, or your wallet address. Do Not Track and Global Privacy Control are treated as a refusal.`
+}

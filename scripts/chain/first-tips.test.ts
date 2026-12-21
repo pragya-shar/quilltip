@@ -14,7 +14,11 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { HeldTip } from '../../convex/firstTips'
-import { netOf, prepareTabTip } from '../../convex/lib/chain/tabLedger'
+import {
+  closeUnpaidPair,
+  netOf,
+  prepareTabTip,
+} from '../../convex/lib/chain/tabLedger'
 import {
   HOLD_GIFT_ASKS,
   HOLD_LIFE_MS,
@@ -512,6 +516,18 @@ describe('1. the hold', () => {
     )
   })
 
+  it('refuses a new hold on an unpublished registered article', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    await t.run((ctx) => ctx.db.patch(n.articleId, { published: false }))
+    expect(await errorCode(hold(t, n, { highlight: HIGHLIGHT }))).toBe(
+      'TAB_ARTICLE_UNKNOWN'
+    )
+    expect(
+      await t.run((ctx) => ctx.db.query('firstTipHolds').first())
+    ).toBeNull()
+  })
+
   it('refuses while tips are off', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
@@ -652,6 +668,24 @@ describe('2. the signature', () => {
     expect(row.signature).toBeUndefined()
   })
 
+  it('stores no new signature after the article is unpublished or deleted', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await hold(t, n, { requestId: 'before-unpublish' })
+    const before = await holdRow(t, h.holdId)
+    const args = { holdId: h.holdId, signature: signHeld(h) }
+    const sign = () => asReader(t, n).mutation(api.firstTips.sign, args)
+    await t.run((ctx) => ctx.db.patch(n.articleId, { published: false }))
+    expect((await hold(t, n, { requestId: 'before-unpublish' })).holdId).toBe(
+      h.holdId
+    )
+    expect(await errorCode(sign())).toBe('TAB_ARTICLE_UNKNOWN')
+    expect(await holdRow(t, h.holdId)).toEqual(before)
+    await t.run((ctx) => ctx.db.delete(n.articleId))
+    expect(await errorCode(sign())).toBe('TAB_ARTICLE_UNKNOWN')
+    expect(await holdRow(t, h.holdId)).toEqual(before)
+  })
+
   it('a repeated good signature is answered the same; another is refused', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
@@ -769,6 +803,29 @@ describe('3. acceptance', () => {
       outstanding: TIP.toString(),
       acceptedTodayCents: 100,
     })
+  })
+
+  it('replays an existing signature after unpublishing but refuses acceptance', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    const before = await holdRow(t, h.holdId)
+    await t.run((ctx) => ctx.db.patch(n.articleId, { published: false }))
+    expect(
+      await asReader(t, n).mutation(api.firstTips.sign, {
+        holdId: h.holdId,
+        signature: signHeld(h),
+      })
+    ).toEqual({ status: 'held' })
+    expect(await holdRow(t, h.holdId)).toEqual(before)
+    await gift.land(t, n)
+    expect(await acceptOne(t, h.holdId)).toEqual({
+      status: 'failed',
+      failure: 'TAB_ARTICLE_UNKNOWN',
+    })
+    expect(await receipts(t)).toEqual([])
+    expect(await tipRows(t)).toEqual([])
+    expect((await tabAccount(t))?.outstanding).toBe('0')
   })
 
   it('a stored signature that does not verify fails the hold, and nothing is accepted', async () => {
@@ -1220,6 +1277,18 @@ describe('8. settlement', () => {
       []
     )
     expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'accepted' })
+    await t.run((ctx) => ctx.db.patch(n.articleId, { published: false }))
+    expect(
+      await asReader(t, n).mutation(api.firstTips.sign, {
+        holdId: h.holdId,
+        signature: signHeld(h),
+      })
+    ).toEqual({ status: 'accepted' })
+    expect(await acceptOne(t, h.holdId)).toMatchObject({
+      status: 'accepted',
+      accepted: { alreadyAccepted: true },
+    })
+    expect(await receipts(t)).toHaveLength(1)
     const [voucher] = await t.run((ctx) =>
       ctx.db.query('tabVouchers').collect()
     )
@@ -1444,7 +1513,7 @@ const holdState = (t: T, n: Newcomer, requestId: string) =>
   asReader(t, n).query(api.firstTips.state, { requestId })
 
 describe('12. turning held tips off releases every live hold', () => {
-  it('on, hold, sign, off, gift lands: both prepares take today’s path, and the hold ends failed', async () => {
+  it('turning off closes the hold and allows only one new prepare', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
     const h = await signed(t, n)
@@ -1471,10 +1540,9 @@ describe('12. turning held tips off releases every live hold', () => {
       status: 'failed',
       failure: 'HOLD_OFF',
     })
-    expect(await grantPrepare(t, n, 'today-grant')).toMatchObject({
-      seq: 1,
-      cumulativeBefore: '0',
-    })
+    expect(await errorCode(grantPrepare(t, n, 'today-grant'))).toBe(
+      'TAB_TIP_PENDING'
+    )
     await drain(t)
     expect(await holdRow(t, h.holdId)).toMatchObject({
       status: 'failed',
@@ -2448,26 +2516,238 @@ describe('15. the gift’s own answers reach the hold', () => {
     expect(await receipts(t2)).toHaveLength(1)
   })
 
-  it('missing acceptance evidence stays unknown on reload and release', async () => {
+  it('another device follows the hold into exactly one committed tip', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    const reader = () => asReader(t, n).query(api.tabs.recentTipOutcomes, {})
+    const row = await holdRow(t, h.holdId)
+    expect((await reader())?.outcomes).toMatchObject([
+      { requestId: row.requestId, state: 'pending', receipt: null },
+    ])
+    const onArticle = () =>
+      asReader(t, n).query(api.tabs.recentTipOutcomes, {
+        articleId: row.articleId,
+      })
+    expect((await onArticle())?.outcomes).toEqual((await reader())?.outcomes)
+    await gift.land(t, n)
+    await acceptOne(t, h.holdId)
+    const answers = (await reader())!.outcomes
+    expect((await onArticle())?.outcomes).toEqual(answers)
+    expect(answers).toHaveLength(1)
+    expect(answers[0]).toMatchObject({
+      requestId: row.requestId,
+      state: 'accepted',
+      receipt: { seq: 1, grossBaseUnits: row.amount },
+    })
+  })
+
+  it('follows a gift and a repeat tip from another device through separate settlements', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    // Only the original device has the signing key. This session starts
+    // without any local request ids, saved submits or receipt history.
+    const otherSession = await t.run((ctx) =>
+      ctx.db.insert('authSessions', {
+        userId: n.readerId,
+        expirationTime: Date.now() + DAY_MS,
+      })
+    )
+    const read = async () => {
+      const other = asReader(t, { ...n, sessionId: otherSession })
+      const result = await other.query(api.tabs.recentTipOutcomes, {})
+      return result!.outcomes.map((o) => [o.requestId, o.state]).sort()
+    }
+    const writerId = await t.run(
+      async (ctx) => (await ctx.db.get(n.articleId))!.authorId
+    )
+    const writer = t.withIdentity({ subject: writerId })
+    const expectWriter = async (pending: bigint, earned: bigint) => {
+      const totals = await writer.query(api.tabs.getWriterPending, {})
+      expect(totals?.totals[TOKEN]).toEqual({
+        pending: pending.toString(),
+        earned: earned.toString(),
+      })
+    }
+    const first = await signed(t, n, { requestId: 'first' })
+    expect(await read()).toEqual([['first', 'pending']])
+    await gift.land(t, n)
+    const accept = () => acceptOne(t, first.holdId)
+    await accept()
+    expect(await accept()).toMatchObject({
+      status: 'accepted',
+      accepted: { alreadyAccepted: true },
+    })
+    expect(await read()).toEqual([['first', 'accepted']])
+    await expectWriter(netOf(TIP), BigInt(0))
+
+    const reader = asReader(t, n)
+    const p = (await reader.mutation(api.tabs.prepareTip, {
+      requestId: 'second',
+      articleId: n.articleId,
+      amountCents: 100,
+      keyId: 0,
+    })) as HeldTip & { prepareId: Id<'tips'> }
+    expect(await read()).toEqual([
+      ['first', 'accepted'],
+      ['second', 'pending'],
+    ])
+    const submit = {
+      prepareId: p.prepareId,
+      receipt: p.receipt,
+      signature: signHeld({ ...p, readerAddress: READER_C }),
+    }
+    const send = () => reader.mutation(api.tabs.submitTip, submit)
+    await send()
+    expect(await send()).toMatchObject({ alreadyAccepted: true })
+    expect(await read()).toEqual([
+      ['first', 'accepted'],
+      ['second', 'accepted'],
+    ])
+    await expectWriter(netOf(TIP * BigInt(2)), BigInt(0))
+
+    // The first settlement covers only the first receipt. Replay both
+    // requests and the event at each step. Neither side can count twice.
+    for (const seq of [1, 2]) {
+      const cumulative = TIP * BigInt(seq)
+      const event = ev.tabSettled(
+        {
+          reader: READER_C,
+          cumulative,
+          paidAfter: cumulative,
+          gross: TIP,
+          fee: TIP - netOf(TIP),
+        },
+        { ledger: LEDGER + seq }
+      )
+      await ingest(t, event)
+      await ingest(t, event)
+      expect(await accept()).toMatchObject({
+        status: 'accepted',
+        accepted: { alreadyAccepted: true },
+      })
+      expect(await send()).toMatchObject({ alreadyAccepted: true })
+      expect(await read()).toEqual([
+        ['first', 'settled'],
+        ['second', seq === 1 ? 'accepted' : 'settled'],
+      ])
+      await expectWriter(seq === 1 ? netOf(TIP) : BigInt(0), netOf(cumulative))
+      expect(await receipts(t)).toHaveLength(2)
+      expect(await tabAccount(t)).toMatchObject({
+        confirmedBalance: (GIFT - cumulative).toString(),
+        outstanding: (TIP * BigInt(2) - cumulative).toString(),
+        acceptedTodayCents: 200,
+      })
+    }
+  })
+
+  it('an accepted hold with a missing tip stays uncertain but its choice lock expires', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
     const h = await signed(t, n)
     await gift.land(t, n)
-    expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'accepted' })
+    await acceptOne(t, h.holdId)
     const row = await holdRow(t, h.holdId)
-    await t.run((ctx) => ctx.db.delete(row.receiptId!))
+    await t.run(async (ctx) => {
+      await ctx.db.delete(row.tipRowId!)
+      await ctx.db.patch(h.holdId, { expiresAt: Date.now() - 60_000 })
+    })
+    const reader = asReader(t, n)
+    const read = async () =>
+      (await reader.query(api.tabs.recentTipOutcomes, {
+        articleId: row.articleId,
+      }))!.outcomes
+    const press = () =>
+      reader.mutation(api.tabs.prepareTip, {
+        articleId: row.articleId,
+        amountCents: row.amountCents,
+        keyId: 0,
+        requestId: 'after-hold',
+      })
+    await expect(press()).rejects.toThrow('Checking the earlier tip.')
+    await t.run((ctx) =>
+      ctx.db.patch(h.holdId, { expiresAt: Date.now() - 60_001 })
+    )
+    expect(await read()).toMatchObject([
+      { state: 'uncertain', blocksForMs: 0, receipt: null },
+    ])
+    expect((await press()).seq).toBe(2)
+  })
+
+  it('a closed receipt resolves the accepted hold without another submission', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    await gift.land(t, n)
+    await acceptOne(t, h.holdId)
+    const row = await holdRow(t, h.holdId)
+    await t.run(async (ctx) => {
+      const pair = (await ctx.db.query('tabVouchers').unique())!
+      await closeUnpaidPair(ctx, pair._id, Date.now())
+    })
+    const reader = asReader(t, n)
+    const closed = { status: 'failed', failure: 'TAB_NOT_ACCEPTED' }
     expect(
-      await asReader(t, n).query(api.firstTips.state, {
+      await reader.query(api.firstTips.state, { requestId: row.requestId })
+    ).toMatchObject(closed)
+    expect(
+      await t.query(internal.firstTips.holdOf, {
+        userId: row.userId,
         requestId: row.requestId,
       })
-    ).toBeNull()
+    ).toMatchObject(closed)
     expect(
-      await errorCode(
-        asReader(t, n).mutation(api.firstTips.release, { holdId: h.holdId })
-      )
-    ).toBe('HOLD_UNCONFIRMED')
-    expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'waiting' })
+      await reader.mutation(api.firstTips.release, { holdId: h.holdId })
+    ).toEqual(closed)
+    expect(await acceptOne(t, h.holdId)).toMatchObject(closed)
+    expect(await receipts(t)).toHaveLength(1)
   })
+
+  it.each(['receipt', 'voucher'])(
+    'a missing %s stays unknown on reload and release',
+    async (missing) => {
+      const t = convexTest(schema, modules)
+      const n = await seedNewcomer(t)
+      const h = await signed(t, n)
+      await gift.land(t, n)
+      expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'accepted' })
+      const row = await holdRow(t, h.holdId)
+      await t.run(async (ctx) => {
+        if (missing === 'receipt') return ctx.db.delete(row.receiptId!)
+        const voucher = await ctx.db.query('tabVouchers').unique()
+        await ctx.db.delete(voucher!._id)
+      })
+      const reader = asReader(t, n)
+      expect(
+        (await reader.query(api.tabs.recentTipOutcomes, {}))?.outcomes
+      ).toMatchObject([{ state: 'uncertain', receipt: null }])
+      expect(
+        await errorCode(
+          reader.mutation(api.tabs.submitTip, {
+            prepareId: row.tipRowId!,
+            receipt: h.receipt,
+            signature: signHeld(h),
+          })
+        )
+      ).toBe('TAB_TIP_PENDING')
+      expect(
+        await reader.mutation(api.tabs.checkTipRequests, {
+          requestIds: [row.requestId],
+        })
+      ).toMatchObject([{ state: 'unknown' }])
+      expect(
+        await asReader(t, n).query(api.firstTips.state, {
+          requestId: row.requestId,
+        })
+      ).toBeNull()
+      expect(
+        await errorCode(
+          asReader(t, n).mutation(api.firstTips.release, { holdId: h.holdId })
+        )
+      ).toBe('HOLD_UNCONFIRMED')
+      expect(await acceptOne(t, h.holdId)).toMatchObject({ status: 'waiting' })
+    }
+  )
 
   it('an accepted hold’s own request id: the prepare and the submit answer that acceptance', async () => {
     const t = convexTest(schema, modules)
@@ -2566,15 +2846,17 @@ describe('16. a hold the page did not sign blocks nothing', () => {
     })
   }
 
-  it('another tip, and the press under its own id, are prepared while a hold is unsigned', async () => {
+  it('an unsigned hold permits a new prepare but a second overlapping id cannot race it', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
     const h = await hold(t, n)
     await gift.land(t, n)
     expect(await pagePrepare(t, n, 'another')).toMatchObject({ seq: 1 })
     expect(
-      await grantPrepare(t, n, (await holdRow(t, h.holdId)).requestId)
-    ).toMatchObject({ seq: 1 })
+      await errorCode(
+        grantPrepare(t, n, (await holdRow(t, h.holdId)).requestId)
+      )
+    ).toBe('TAB_TIP_PENDING')
   })
 
   it("the press's hold answer was lost: today's path is accepted, then a late signature of the old hold is refused, and only one tip exists", async () => {

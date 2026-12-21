@@ -13,16 +13,17 @@ import { usePocketSource } from '@/lib/pocket/source'
 import type { EarningsView } from '@/lib/pocket/types'
 import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
 import {
+  earlierWallet,
   earningsStayHere,
   passkeyWithdrawalLater,
   walletCollect,
-  walletCollectLater,
-  walletCollectLine,
+  walletCollectGuidance,
   withdrawalLater,
   withdrawalMoney,
   withdrawalUnavailable,
   withdrawalView,
 } from '@/lib/pocket/withdrawal'
+import { EarningsWallet } from './EarningsWallet'
 import { WithdrawFigure } from './WithdrawFigure'
 import { EARNINGS_WITHDRAW_LABEL, tipsCount } from './copy'
 import { WITHDRAW_SHEET } from './sheetIds'
@@ -97,6 +98,9 @@ export function EarningsSection({
     passkey: passkey ? true : profile,
     earnings,
   })
+  // A Withdraw button sits beside the line only when `collect` offers it
+  // (the help is not shown while a withdrawal is ready or open).
+  const earlier = earlierWallet(earnings, collect === 'collect')
   const guidance =
     walletLoading ||
     (classicWallet && withdraw?.latest?.state === 'off' && profile === null)
@@ -107,13 +111,11 @@ export function EarningsSection({
           ? earningsStayHere
           : !classicWallet
             ? withdrawalLater
-            : collect === 'collect'
-              ? walletCollectLine
-              : collect === 'nothing'
-                ? walletCollectLater
-                : liveUnavailable
-                  ? withdrawalUnavailable
-                  : withdrawalView(withdrawal).message
+            : collect
+              ? walletCollectGuidance(collect, earlier)
+              : liveUnavailable
+                ? withdrawalUnavailable
+                : withdrawalView(withdrawal).message
   const status =
     earnings.status === 'ready'
       ? 'ready'
@@ -124,9 +126,21 @@ export function EarningsSection({
   const counts = ready ? earnings.counts : null
   const pendingCount = counts?.pending ?? 0
   const withdrawalHelp =
-    ready && !readyToWithdraw && !canViewWithdrawal ? (
-      <p className="qt-pocket__plain">{guidance}</p>
+    ready && !readyToWithdraw && !canViewWithdrawal && (guidance || earlier) ? (
+      <>
+        {guidance ? <p className="qt-pocket__plain">{guidance}</p> : null}
+        {earlier ? (
+          <p className="qt-pocket__plain" data-earlier-wallet="">
+            {earlier.line}
+          </p>
+        ) : null}
+      </>
     ) : null
+  // Where earnings go, with the way to confirm or change it: shown once
+  // the earnings are read, never for a passkey account.
+  const earningsWallet = ready ? (
+    <EarningsWallet address={wallet} passkey={passkey ? true : profile} />
+  ) : null
   const heading = (
     <Heading level={headingLevel} variant="section" id="pocket-earnings">
       Your earnings
@@ -158,6 +172,7 @@ export function EarningsSection({
           <TestnetNote />
         </div>
         {withdrawalHelp}
+        {earningsWallet}
       </section>
     )
   const available = ready && !updating ? earnings.available : null
@@ -193,7 +208,9 @@ export function EarningsSection({
           value={available}
           status={status}
           size="xl"
-          label="Arrived"
+          label={
+            earlier?.kind === 'shared' ? 'Arrived, all your wallets' : 'Arrived'
+          }
           unavailableText="Not available right now"
         />
       )}
@@ -268,6 +285,7 @@ export function EarningsSection({
           dollars at the time.
         </p>
       ) : null}
+      {earningsWallet}
       <div className="qt-pocket__share">
         <p className="qt-pocket__fine">
           These are your share. You keep 97.5% of every tip.

@@ -1,6 +1,7 @@
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { shortAddress } from '@/lib/payments/format'
 import type { EarningsView } from './types'
 import type { WithdrawalPageStatus } from './withdrawalStore'
 
@@ -44,10 +45,85 @@ export const passkeyWithdrawalLater =
  * has arrived (`walletCollect` is `collect`). */
 export const walletCollectLine =
   'Withdraw what has arrived with your own wallet. Your wallet pays a small Stellar testnet network fee.'
+/** As above, beside an earlier-wallet line that says what Withdraw takes
+ * (`earlierWallet(..., true)`, `shared` or `unchecked`). */
+export const walletCollectFee =
+  'Your wallet pays a small Stellar testnet network fee to withdraw.'
 /** As above, with nothing arrived yet (`nothing`). */
 export const walletCollectLater =
   'Once tips arrive, you can withdraw them with your own wallet.'
 const stillChecking = 'Still checking. Your earnings are safe either way.'
+
+const takesOnlyThisWallet =
+  'Withdraw takes only what your wallet now can collect, and shows that amount before you sign.'
+
+/**
+ * What "Your earnings" says of a wallet the writer changed from, from
+ * `EarningsView.wallets`; null when every article was checked and none is
+ * set up for one. The rows prove only which wallet each registered article
+ * pays, not how much of what arrived is whose, so no line divides the
+ * figure. Articles that are unpublished or deleted count (their money is
+ * held all the same), so nothing promises they take tips again.
+ * - `held`: every article pays the earlier wallet, so Withdraw is not
+ *   offered and the line says how to reach the money.
+ * - `shared`: an earlier wallet was found and Withdraw may be offered (an
+ *   article pays the verified wallet, or not every article was checked).
+ * - `unchecked`: none found, but not every article was checked (past the
+ *   server's cap), so the line says that instead of claiming none.
+ * `withdraw`: a Withdraw button is beside the line, so it also says what
+ * Withdraw takes; never without one.
+ * The newest earlier wallet is named; there may be others, so no sentence
+ * says it is the only one.
+ */
+export function earlierWallet(
+  earnings: EarningsView,
+  withdraw: boolean
+): { line: string; kind: 'held' | 'shared' | 'unchecked' } | null {
+  const wallets = earnings.status === 'ready' ? earnings.wallets : null
+  if (!wallets) return null
+  const takes = withdraw ? ` ${takesOnlyThisWallet}` : ''
+  if (!wallets.earlier)
+    return wallets.complete
+      ? null
+      : {
+          kind: 'unchecked',
+          line: `Pocket did not check all of your articles for a wallet you used before. If one is still set up for an earlier wallet, its tips stay held for that wallet.${takes}`,
+        }
+  const old = shortAddress(wallets.earlier)
+  // Two ways to resume an article's tips: move it from its tips step, or
+  // change back. Only changing back reaches what is already held.
+  const resume = `To resume tips on an article you still publish, move it to your current wallet from its tips step, or change your wallet back to ${old}.`
+  if (!heldForEarlier(earnings))
+    return {
+      kind: 'shared',
+      line: `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet.${takes} Change your wallet back to ${old} to withdraw those tips. ${resume}`,
+    }
+  return {
+    kind: 'held',
+    line: `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${old} to withdraw them. ${resume}`,
+  }
+}
+
+/** What "Your earnings" says of withdrawing with the writer's own wallet
+ * while Quilltip's withdrawal is off (`walletCollect` not null), beside the
+ * earlier-wallet line. */
+export function walletCollectGuidance(
+  collect: 'collect' | 'nothing' | 'earlier',
+  earlier: ReturnType<typeof earlierWallet>
+): string | null {
+  if (collect === 'earlier') return null
+  if (collect === 'nothing') return walletCollectLater
+  return earlier && earlier.kind !== 'held'
+    ? walletCollectFee
+    : walletCollectLine
+}
+
+/** Every article read, and none pays the verified wallet: what arrived is
+ * held for an earlier one, so withdrawing with this wallet finds nothing. */
+function heldForEarlier(earnings: EarningsView): boolean {
+  const wallets = earnings.status === 'ready' ? earnings.wallets : null
+  return Boolean(wallets?.earlier && !wallets.current && wallets.complete)
+}
 
 export function withdrawalView(
   status: WithdrawalPageStatus,
@@ -114,7 +190,9 @@ const positiveUnits = (value: string | null | undefined): boolean => {
  * can start, and none is running (the server shows a running one instead
  * of `off`). Only for a classic wallet (G…) account: a passkey account has
  * no wallet to sign with, and an account with no linked wallet has no
- * address the earnings were paid to. `collect` needs the server to count
+ * address the earnings were paid to. `earlier` when every article pays a
+ * wallet the writer changed from (`earlierWallet` says so instead of a
+ * button that could only find nothing). `collect` needs the server to count
  * something arrived; the sheet then reads the contract before any wallet
  * step and offers nothing when it holds nothing.
  */
@@ -126,11 +204,12 @@ export function walletCollect(input: {
   /** A passkey account: true; null while not known. */
   passkey: boolean | null
   earnings: EarningsView
-}): 'collect' | 'nothing' | null {
+}): 'collect' | 'nothing' | 'earlier' | null {
   const { latest, walletAddress, passkey, earnings } = input
   if (latest?.state !== 'off') return null
   if (passkey !== false || !walletAddress?.startsWith('G')) return null
   if (earnings.status !== 'ready') return null
+  if (heldForEarlier(earnings)) return 'earlier'
   return positiveUnits(earnings.exact?.available) ||
     (!earnings.exact && (earnings.available?.cents ?? 0) > 0)
     ? 'collect'

@@ -533,6 +533,210 @@ test('the amounts stand in the bar: one tap chooses, none sends, and the press s
   expect((await server(page)).accepted.map((tip) => tip.cents)).toEqual([200])
 })
 
+test('a tip for the same choice with no outcome yet: the button reads as that tip being checked and takes no press, and another amount or a line can be tipped', async ({
+  page,
+}) => {
+  await open(page, '&recent=pending')
+  const dock = page.locator('.qt-read__dock')
+  const checking = barButton(page).filter({ hasText: 'Checking this tip' })
+  await expect(checking).toBeVisible()
+  // Named by the words it shows, the amount with them.
+  await expect(checking).toHaveAccessibleName('Checking this tip $1')
+  await expect(checking).toHaveAttribute('aria-disabled', 'true')
+  await expect(tipButton(page)).toHaveCount(0)
+  // Its words are whole beside the amounts.
+  expect(
+    await checking.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+  ).toBe(true)
+  const before = (await dock.boundingBox())!
+  await checking.click({ force: true })
+  expect((await server(page)).requests).toBe(0)
+  // Another amount is another tip, and choosing one moves nothing.
+  const amounts = dock
+    .locator('[data-when="held"]')
+    .getByRole('group', { name: 'Amount' })
+  await press(page, amounts.locator('label').filter({ hasText: '$2' }))
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $2')
+  expect(await dock.boundingBox()).toEqual(before)
+  await press(page, amounts.locator('label').filter({ hasText: '$1' }))
+  await expect(checking).toBeVisible()
+  await expect(tipButton(page)).toHaveCount(0)
+  // So is a line: the earlier tip was to the article.
+  await tapLine(page, 'person next to')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('an earlier tip for the same choice that is accepted: the button reads Sent $1, the bar says so, and the usual button returns', async ({
+  page,
+}) => {
+  await open(page, '&recent=pending')
+  const dock = page.locator('.qt-read__dock')
+  await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
+  await page.evaluate(() =>
+    (window as unknown as { recent: { end(state: string): void } }).recent.end(
+      'accepted'
+    )
+  )
+  await expect(barButton(page)).toHaveAccessibleName('Sent $1')
+  await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
+  const end = dock.locator('[data-row="earlier-end"]')
+  await expect(end).toHaveText('Your earlier tip was sent.')
+  await expect(dock.locator('.qt-read__said')).toHaveText(
+    'Your earlier tip was sent.'
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  // The sentence stands with the usual button, until another amount.
+  await expect(end).toHaveText('Your earlier tip was sent.')
+  expect((await server(page)).requests).toBe(0)
+  await press(
+    page,
+    dock
+      .locator('[data-when="held"]')
+      .getByRole('group', { name: 'Amount' })
+      .locator('label')
+      .filter({ hasText: '$2' })
+  )
+  await expect(end).toHaveCount(0)
+})
+
+for (const recent of ['pending', 'refreshable']) {
+  test(`an earlier tip refreshed and accepted between article updates is announced as sent (${recent})`, async ({
+    page,
+  }) => {
+    await open(page, `&recent=${recent}`)
+    const dock = page.locator('.qt-read__dock')
+    await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
+    await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
+    await expect(
+      dock
+        .getByRole('status')
+        .filter({ hasText: 'Checking your earlier tip for this.' })
+    ).toHaveCount(1)
+    await expect(dock).not.toContainText('did not complete')
+    await page.evaluate(() =>
+      (
+        window as unknown as { recent: { acceptReplacement(): void } }
+      ).recent.acceptReplacement()
+    )
+    await expect(barButton(page)).toHaveAccessibleName('Sent $1')
+    await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
+    await expect(dock.locator('.qt-read__said')).toHaveText(
+      'Your earlier tip was sent.'
+    )
+    await expect(dock).not.toContainText('did not complete')
+    await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+    await expect(dock.locator('[data-row="earlier-end"]')).toHaveText(
+      'Your earlier tip was sent.'
+    )
+    expect((await server(page)).requests).toBe(0)
+  })
+}
+
+test('an earlier tip for the same choice that failed: the usual button at once, the bar says it did not complete, and a press is a new tip', async ({
+  page,
+}) => {
+  await open(page, '&recent=pending')
+  const dock = page.locator('.qt-read__dock')
+  await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
+  await page.evaluate(() =>
+    (window as unknown as { recent: { end(state: string): void } }).recent.end(
+      'failed'
+    )
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  const end = dock.locator('[data-row="earlier-end"]')
+  await expect(end).toHaveText('Your earlier tip did not complete.')
+  await expect(dock).not.toContainText('Sent')
+  await expect(dock).not.toContainText('charged')
+  await press(page, tipButton(page))
+  await expect(receiptIn(page).getByRole('heading')).toHaveText(
+    'Sent $1 to Tomás Reyes'
+  )
+  expect((await server(page)).accepted.map((tip) => tip.cents)).toEqual([100])
+  await expect(end).toHaveCount(0)
+})
+
+type RecentFixture = {
+  recent: { end(state: string): void; switchAccount(): void }
+}
+const endRecent = (page: Page, state: string) =>
+  page.evaluate(
+    (state) => (window as unknown as RecentFixture).recent.end(state),
+    state
+  )
+
+/** A press whose own request is listed as pending, and is then refused
+ * because that request holds the choice: the bar holds it as this tip. */
+async function heldByOwnTip(page: Page) {
+  await open(page, '&recent=own&pay=pending-own')
+  const dock = page.locator('.qt-read__dock')
+  await press(page, tipButton(page))
+  await expect(dock).toContainText('Checking your tip for this.')
+  await expect(dock).not.toContainText('earlier')
+  await page.waitForTimeout(600)
+  await press(page, dock.getByRole('button', { name: 'Keep reading' }))
+  await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
+  await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
+  await expect(dock).not.toContainText('earlier')
+  return dock
+}
+
+test('this page’s own tip, refused because it holds the choice, then accepted: the button reads Sent $1 and the bar says it was sent', async ({
+  page,
+}) => {
+  const dock = await heldByOwnTip(page)
+  await endRecent(page, 'accepted')
+  await expect(barButton(page)).toHaveAccessibleName('Sent $1')
+  const end = dock.locator('[data-row="earlier-end"]')
+  await expect(end).toHaveText('Sent $1. You tipped Tomás.')
+  await expect(dock).not.toContainText('earlier')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+})
+
+test('this page’s own tip, refused because it holds the choice, then failed: the usual button at once, and the bar says the tip did not complete', async ({
+  page,
+}) => {
+  const dock = await heldByOwnTip(page)
+  await endRecent(page, 'failed')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  const end = dock.locator('[data-row="earlier-end"]')
+  await expect(end).toHaveText('Your tip did not complete.')
+  await expect(dock.locator('.qt-read__said')).toHaveText(
+    'Your tip did not complete.'
+  )
+  await expect(dock).not.toContainText('Sent')
+  await expect(dock).not.toContainText('charged')
+})
+
+test('another reader signs in in the same tab: the usual button, and nothing said of the first reader’s tip', async ({
+  page,
+}) => {
+  await open(page, '&recent=pending')
+  const dock = page.locator('.qt-read__dock')
+  await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
+  await endRecent(page, 'accepted')
+  await expect(barButton(page)).toHaveAccessibleName('Sent $1')
+  await page.evaluate(() =>
+    (window as unknown as RecentFixture).recent.switchAccount()
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(dock.locator('[data-row="earlier-end"]')).toHaveCount(0)
+  await expect(dock).not.toContainText('Sent')
+  await expect(dock).not.toContainText('earlier')
+})
+
+test('a line paid for on an earlier visit is marked as tipped', async ({
+  page,
+}) => {
+  await open(page, '&recent=paid')
+  const mark = page.locator('#read-body mark.qt-mark[data-state="mine"]')
+  await expect(mark).toHaveText('It rarely remembers anyone.')
+  // The mark is of that line only, and the bar offers a new tip as usual.
+  await expect(mark).toHaveCount(1)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+})
+
 test('the tip bar works by keyboard: amount, then tip', async ({ page }) => {
   test.skip(touch(page), 'Keyboard on the desktop projects')
   await open(page)
@@ -1107,7 +1311,7 @@ test('Keep is a toggle that saves the chosen line privately, never a tip', async
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   const keptDrawn = async () =>
     (await page.locator('mark.qt-mark[data-state="kept"]').count()) > 0
-  expect(await keptDrawn()).toBe(true)
+  await expect.poll(keptDrawn).toBe(true)
   await expect(page.getByText('Kept on your Shelf.')).toHaveCount(0)
   const mutations = async () =>
     (await (await page.request.get(`/api/mutations?run=${run}`)).json()) as {
@@ -1126,7 +1330,7 @@ test('Keep is a toggle that saves the chosen line privately, never a tip', async
     ['highlights:createHighlight', undefined],
     ['highlights:deleteHighlight', 'h1'],
   ])
-  expect(await keptDrawn()).toBe(false)
+  await expect.poll(keptDrawn).toBe(false)
   expect((await server(page)).requests).toBe(0)
 })
 
@@ -1197,6 +1401,243 @@ test("Share beside Keep opens the chosen line's Share sheet with its own address
     .toMatch(/^(copied|https?:\/\/[^/]+\/p\/k7m2p9qa)$/)
   await expect(keep).toHaveAttribute('aria-pressed', 'false')
   expect((await server(page)).requests).toBe(0)
+})
+
+// A chosen line's Keep and Share load after the page (components/read/
+// lineActsPart.ts). The fixture holds or fails their file (`?line-acts=`,
+// e2e/fixtures/read/lineActsLoader.ts): the build is one file, so the hold
+// is at the part's loader, where a page's chunk would be.
+type LineActsChunk =
+  typeof import('./fixtures/read/lineActsLoader').lineActsChunk
+const lineActsChunk = (page: Page) =>
+  page.evaluate(() => {
+    const { ready, attempts } = (
+      window as Window & { lineActsChunk?: LineActsChunk }
+    ).lineActsChunk!
+    return { ready, attempts }
+  })
+const releaseLineActs = (page: Page) =>
+  page.evaluate(() =>
+    (
+      window as Window & { lineActsChunk?: LineActsChunk }
+    ).lineActsChunk!.release()
+  )
+const actsRow = (page: Page) =>
+  page.locator('.qt-read__dock .qt-read__top .qt-read__acts')
+/** The dock, its first row and what is in it, and the tip control, as
+ * whole pixels. */
+const barRects = (page: Page) =>
+  page.evaluate(() => {
+    const at = (selector: string) => {
+      const box = document
+        .querySelector(`.qt-read__dock ${selector}`.trim())!
+        .getBoundingClientRect()
+      return [box.x, box.y, box.width, box.height].map(Math.round)
+    }
+    return {
+      dock: at(''),
+      top: at('.qt-read__top'),
+      note: at('.qt-read__note'),
+      acts: at('.qt-read__acts'),
+      control: at('.qt-read__control'),
+    }
+  })
+
+for (const [view, size] of [
+  ['its own size', null],
+  ['a phone on its side', { width: 812, height: 265 }],
+] as const)
+  for (const [font, wide] of FONTS)
+    test(`Keep and Share coming after the line move nothing in the bar, at ${view}, in ${font}`, async ({
+      page,
+    }) => {
+      if (size) await page.setViewportSize(size)
+      await open(page, '&line-acts=slow')
+      if (wide) await setInAWideFont(page)
+      const dock = page.locator('.qt-read__dock')
+      // The money layer has reported: nothing else changes the bar now.
+      await expect(dock.locator('.qt-read__dock-row[data-live]')).toHaveCount(1)
+      await tapLine(page, 'rarely remembers')
+      await expect(actsRow(page)).toHaveCount(1)
+      await settled(page)
+      // Their file is still held: the row is there, empty, with its room.
+      expect((await lineActsChunk(page)).ready).toBe(false)
+      await expect(actsRow(page).locator('button')).toHaveCount(0)
+      const before = await barRects(page)
+      // The layout in the frame they are drawn in.
+      await page.evaluate(() => {
+        const row = document.querySelector('.qt-read__dock .qt-read__acts')!
+        const seen = new MutationObserver(() => {
+          seen.disconnect()
+          const box = (selector: string) => {
+            const b = document
+              .querySelector(`.qt-read__dock ${selector}`.trim())!
+              .getBoundingClientRect()
+            return [b.x, b.y, b.width, b.height].map(Math.round)
+          }
+          Object.assign(window, {
+            actsArrived: {
+              dock: box(''),
+              top: box('.qt-read__top'),
+              note: box('.qt-read__note'),
+              acts: box('.qt-read__acts'),
+              control: box('.qt-read__control'),
+            },
+          })
+        })
+        seen.observe(row, { childList: true })
+      })
+      await releaseLineActs(page)
+      const keep = actsRow(page).getByRole('button', { name: 'Keep this line' })
+      const share = actsRow(page).getByRole('button', {
+        name: 'Share',
+        exact: true,
+      })
+      await expect(keep).toBeVisible()
+      await expect(share).toBeVisible()
+      const arrived = await page.evaluate(
+        () => (window as Window & { actsArrived?: unknown }).actsArrived
+      )
+      await settled(page)
+      expect(arrived).toEqual(before)
+      expect(await barRects(page)).toEqual(before)
+      // Keep, then Share, each a 44 px target, filling the row's room.
+      const [keepBox, shareBox] = await Promise.all([
+        keep.boundingBox(),
+        share.boundingBox(),
+      ])
+      expect(shareBox!.x).toBeGreaterThan(keepBox!.x)
+      expect(Math.round(keepBox!.height)).toBeGreaterThanOrEqual(44)
+      expect(Math.round(shareBox!.height)).toBeGreaterThanOrEqual(44)
+      expect(Math.round(keepBox!.width + shareBox!.width)).toBe(before.acts[2])
+    })
+
+test('Keep and Share are asked for once the page is idle, and are there with the first line', async ({
+  page,
+}) => {
+  await open(page)
+  // Nothing chosen, nothing pressed: asked for, and here.
+  await expect
+    .poll(() => lineActsChunk(page))
+    .toEqual({ attempts: 1, ready: true })
+  await tapLine(page, 'rarely remembers')
+  const row = actsRow(page)
+  await expect(
+    row.getByRole('button', { name: 'Keep this line' })
+  ).toBeVisible()
+  await expect(
+    row.getByRole('button', { name: 'Share', exact: true })
+  ).toBeVisible()
+})
+
+test('with no idle moment, Keep and Share are asked for at the first press in the text', async ({
+  page,
+}) => {
+  // The browser never idles: only a sign of a choice asks for them.
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      requestIdleCallback: () => 0,
+      cancelIdleCallback: () => {},
+    })
+  })
+  await open(page)
+  await page.waitForTimeout(2500)
+  expect(await lineActsChunk(page)).toEqual({ attempts: 0, ready: false })
+  await tapLine(page, 'rarely remembers')
+  await expect(
+    actsRow(page).getByRole('button', { name: 'Keep this line' })
+  ).toBeVisible()
+  expect((await lineActsChunk(page)).attempts).toBe(1)
+})
+
+test('Keep and Share that do not load are said once, with Try again, and come back with the next line chosen by keys', async ({
+  page,
+}) => {
+  test.skip(touch(page), 'Keyboard on the desktop projects')
+  await open(page, '&line-acts=fail')
+  await page.locator('#read-body').focus()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  const said = page.getByText('This did not load.', { exact: true })
+  // After the retries while the line is drawn: said once, with Try again.
+  await expect(said).toHaveCount(1, { timeout: 15_000 })
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
+  await expect(actsRow(page).locator('button')).toHaveCount(0)
+  // The file can come now: the next line, by keys only, brings them.
+  await releaseLineActs(page)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(
+    actsRow(page).getByRole('button', { name: 'Keep this line' })
+  ).toBeVisible()
+  await expect(
+    actsRow(page).getByRole('button', { name: 'Share', exact: true })
+  ).toBeVisible()
+  expect(await said.count()).toBeLessThanOrEqual(1)
+})
+
+test('Keep and Share that failed to load once come with the line', async ({
+  page,
+}) => {
+  await open(page, '&line-acts=fail-once')
+  // The idle load failed, with no line drawn: nothing is tried on its own.
+  await expect
+    .poll(() => lineActsChunk(page))
+    .toEqual({ attempts: 1, ready: false })
+  await tapLine(page, 'rarely remembers')
+  await expect(
+    actsRow(page).getByRole('button', { name: 'Keep this line' })
+  ).toBeVisible()
+  await expect(
+    actsRow(page).getByRole('button', { name: 'Share', exact: true })
+  ).toBeVisible()
+})
+
+test('Keep and Share that do not load leave the bar as it is, and come back with the next line, with no reload', async ({
+  page,
+}) => {
+  await open(page, '&line-acts=fail')
+  await page.evaluate(() => Object.assign(window, { sameDocument: true }))
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock.locator('.qt-read__dock-row[data-live]')).toHaveCount(1)
+  await tapLine(page, 'rarely remembers')
+  await settled(page)
+  const before = await barRects(page)
+  // Tried again while the line is drawn (500, 2000 and 5000 ms), then left
+  // for the next sign of a choice.
+  const attempts = async () => (await lineActsChunk(page)).attempts
+  await expect.poll(attempts, { timeout: 15_000 }).toBeGreaterThanOrEqual(3)
+  let last = -1
+  await expect
+    .poll(
+      async () => {
+        const now = await attempts()
+        const still = now === last
+        last = now
+        return still
+      },
+      { intervals: [6000], timeout: 30_000 }
+    )
+    .toBe(true)
+  // Meanwhile: the row keeps its room, empty, and the tip is there.
+  await expect(actsRow(page).locator('button')).toHaveCount(0)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  expect(await barRects(page)).toEqual(before)
+  // The file can come now: the next line asks for it again.
+  await releaseLineActs(page)
+  await tapLine(page, 'person next to')
+  await expect(
+    actsRow(page).getByRole('button', { name: 'Keep this line' })
+  ).toBeVisible()
+  await expect(
+    actsRow(page).getByRole('button', { name: 'Share', exact: true })
+  ).toBeVisible()
+  expect(
+    await page.evaluate(
+      () => (window as Window & { sameDocument?: boolean }).sameDocument
+    )
+  ).toBe(true)
 })
 
 const RECEIPT_SHARE_PATH = '/p/k7m2p9qa'
@@ -3275,6 +3716,53 @@ test('a signed-out Keep is kept after sign-in, once, across a full load', async 
   ).toBeVisible()
   await page.waitForTimeout(500)
   expect(await mutations()).toHaveLength(1)
+})
+
+test('a signed-out Keep whose Keep and Share do not load after sign-in: the failure is said once, the keep never lands on another line, and its own line gets it once', async ({
+  page,
+}) => {
+  await open(page, '&pay=signed-out')
+  await tapLine(page, 'rarely remembers')
+  await press(page, page.locator('.qt-read__dock').locator('.qt-keep'))
+  await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
+  await signedIn(page)
+  // Back on the article, with the part's file failing every load.
+  await open(page, '&line-acts=fail')
+  const failed = page.getByText('This did not load.', { exact: true })
+  // Its retries while the line is drawn (500, 2000 and 5000 ms), then said.
+  await expect(failed).toHaveCount(1, { timeout: 15_000 })
+  const mutations = async () =>
+    (await (await page.request.get(`/api/mutations?run=${run}`)).json()) as {
+      name: string
+      args: { text?: string }
+    }[]
+  expect(await mutations()).toEqual([])
+  // Another line is chosen while the file still fails, then the file can
+  // come (the drawn part tries again after 500 ms): that line has Keep,
+  // unpressed and ready, and the earlier keep is not made under it.
+  await tapLine(page, 'person next to')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toContainText(
+    'person next to'
+  )
+  await releaseLineActs(page)
+  const keep = actsRow(page).getByRole('button', { name: 'Keep this line' })
+  await expect(keep).toBeVisible()
+  await expect(keep).toHaveAttribute('aria-pressed', 'false')
+  await expect(keep).not.toHaveAttribute('aria-busy', 'true')
+  await page.waitForTimeout(500)
+  expect(await mutations()).toEqual([])
+  // Back on the line the reader asked to keep: kept there, once.
+  await tapLine(page, 'rarely remembers')
+  await expect(
+    actsRow(page).getByRole('button', { name: 'Keep this line' })
+  ).toHaveAttribute('aria-pressed', 'true')
+  await expect
+    .poll(async () => (await mutations()).map((m) => [m.name, m.args.text]))
+    .toEqual([['highlights:createHighlight', LINES.quote]])
+  await page.waitForTimeout(500)
+  expect(await mutations()).toHaveLength(1)
+  // Said once: no second word for the same failure.
+  expect(await failed.count()).toBeLessThanOrEqual(1)
 })
 
 test('an article not registered for tips offers no tip, to anyone', async ({

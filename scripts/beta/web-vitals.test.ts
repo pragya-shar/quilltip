@@ -170,3 +170,39 @@ test('the relay drops values outside each list', async () => {
   expect(JSON.stringify(body)).not.toContain('someone@example.com')
   expect(JSON.stringify(body)).not.toContain('/q/slug')
 })
+
+test('the relay refuses web_vital events on private routes', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')
+  vi.resetModules()
+  const { POST } = await import('../../app/api/analytics/route')
+  for (const privatePath of [
+    '/write/l-secret',
+    '/dashboard/stats',
+    '/pocket',
+  ]) {
+    const response = await POST(
+      new Request('https://quilltip.test/api/analytics', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'sec-fetch-site': 'same-origin',
+        },
+        body: JSON.stringify({
+          event: 'web_vital',
+          distinctId: ID,
+          path: privatePath,
+          properties: {
+            metric: 'LCP',
+            rating: 'good',
+            band: '1500-1999',
+            route: 'other',
+            device: 'mobile',
+          },
+        }),
+      })
+    )
+    expect(response.status, privatePath).toBe(400)
+  }
+  expect(upstream).not.toHaveBeenCalled()
+})

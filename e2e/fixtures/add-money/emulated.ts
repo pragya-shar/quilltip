@@ -20,13 +20,22 @@
  *   ?passkey          a first tip with a passkey is available
  *   ?many=<n>         n other devices have quick tips
  *   ?floor=<xlm>      the contract's smallest deposit (default 1, as deployed)
+ *   ?ceiling=<xlm>    the contract's largest balance (default 1000, as deployed)
+ *   ?price=<usd>      another price for a Lumen on purpose (`none`: no price)
  *   ?stop-fails       Quilltip cannot be told to stop a key (it is behind)
  *   ?two-here         this browser holds a second, older live approval
+ *   ?limit=<xlm>      this device's quick-tips limit (default 50)
+ *   ?used=<xlm>       how much of it this device has tipped (default 12)
  *
  * `window.__wallet.next`: approve (default), slow, decline, close, blocked,
  * wrong-network, wrong-account, offline, fail, locked, poll-fail (sent, then
  * the network reports it failed: nothing is read back), paused (the server
- * refuses the next prepare: Quilltip's payments are switched off).
+ * refuses the next prepare: Quilltip's payments are switched off),
+ * late-read (the wallet takes 1.5 s to sign a link, and the account's
+ * read names it 1.5 s after that), unanswered (the wallet never answers a
+ * link; the wait ends after 2 s as the live services end it at their limit),
+ * answer-held (the wallet signs a link and the proof goes to Quilltip, whose
+ * answer waits for `window.__wallet.answerLink()`, the earliest first).
  *
  * `window.__chain` steers the index: `withhold` keeps the next confirmed
  * request out of the balance until `release()`; `revokeSent` lists the next
@@ -97,6 +106,15 @@ type Next =
   | 'held'
   /** The server refuses the next prepare: payments are switched off. */
   | 'paused'
+  /** The wallet takes 1.5 s to sign a link; the account's read names it
+   * 1.5 s after that. */
+  | 'late-read'
+  /** The wallet never answers a link: after 2 s the wait ends as the live
+   * services end it at their time limit, as the reader's choice. */
+  | 'unanswered'
+  /** The wallet signs a link and the proof is sent; Quilltip's answer
+   * waits for `answerLink()`. */
+  | 'answer-held'
 
 type Log = {
   /** Every request the wallet was asked to sign, by kind. */
@@ -115,7 +133,13 @@ type Log = {
 
 declare global {
   interface Window {
-    __wallet: { next: Next; log: Log }
+    __wallet: {
+      next: Next
+      log: Log
+      /** Lets Quilltip answer the earliest link whose proof it holds
+       * (`answer-held`). */
+      answerLink: () => void
+    }
     __chain: {
       withhold: boolean
       revokeSent: boolean
@@ -144,8 +168,11 @@ declare global {
     }
   }
 }
+/** Links whose proof Quilltip holds, in the order sent. */
+const heldLinks: Array<() => void> = []
 window.__wallet = {
   next: 'approve',
+  answerLink: () => heldLinks.shift()?.(),
   log: {
     signed: [],
     sent: [],
@@ -171,8 +198,8 @@ if (device === 'ready' || device === 'expired' || device === 'unchecked')
         ? ledger.sequence + DAY / 2
         : ledger.sequence + 5 * DAY,
     revoked: false,
-    spendLimit: (BigInt(50) * XLM).toString(),
-    acceptedTotal: (BigInt(12) * XLM).toString(),
+    spendLimit: xlm(params.get('limit'), 50),
+    acceptedTotal: xlm(params.get('used'), 12),
     here: true,
     retired: false,
   })
@@ -222,7 +249,10 @@ let reading: Reading = {
       : 'none',
   confirmed: balance,
   available: balance,
-  priceUsd: params.get('price') === 'none' ? null : 0.1273,
+  priceUsd:
+    params.get('price') === 'none'
+      ? null
+      : Number(params.get('price') ?? 0.1273),
   priceAt: now(),
   accepting: !params.has('paused'),
   keys: startKeys,
@@ -456,7 +486,7 @@ export const emulatedServices: AddMoneyServices = {
     // on purpose (in XLM); `?full` puts the balance at its ceiling.
     const maxBalance = params.has('full')
       ? reading.confirmed
-      : (BigInt(1000) * XLM).toString()
+      : xlm(params.get('ceiling'), 1000)
     return {
       spendable: xlm(params.get('spendable'), 500),
       limits: {
@@ -487,16 +517,40 @@ export const emulatedServices: AddMoneyServices = {
   async disconnect() {
     connection = null
   },
-  async link() {
-    await pause(300)
+  async link(stop?: AbortSignal) {
+    if (window.__wallet.next === 'unanswered') {
+      window.__wallet.next = 'approve'
+      await pause(2000)
+      throw new StepError({ kind: 'cancelled' })
+    }
+    // The address is the one asked about. As the live services, a sheet
+    // closed during the wait ends its connection and still holds the request.
+    const address = connection!.address
+    const slow = window.__wallet.next === 'slow'
+    if (slow) window.__wallet.next = 'approve'
+    await pause(slow ? 3000 : window.__wallet.next === 'late-read' ? 1500 : 300)
     const failure = walletAnswer(connection?.walletName ?? 'Your wallet')
     if (failure) {
       window.__wallet.next = 'approve'
       throw new StepError(failure)
     }
+    // The wallet signed. As the live services: a signature that arrives
+    // after the reader went back is not sent to Quilltip, so nothing links.
     window.__wallet.log.signed.push('link')
-    set({ address: connection!.address })
-    return connection!.address
+    if (stop?.aborted) throw new StepError({ kind: 'cancelled' })
+    // Sent: from here the reader's going back stops nothing, as with the
+    // live services once the proof has reached Quilltip.
+    if (window.__wallet.next === 'answer-held') {
+      window.__wallet.next = 'approve'
+      await new Promise<void>((answered) => {
+        heldLinks.push(answered)
+      })
+    }
+    if (window.__wallet.next === 'late-read') {
+      window.__wallet.next = 'approve'
+      setTimeout(() => set({ address }), 1500)
+    } else set({ address })
+    return address
   },
   async prepare(op: Operation) {
     await pause(200)

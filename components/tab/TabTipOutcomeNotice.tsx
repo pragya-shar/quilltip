@@ -1,10 +1,13 @@
 'use client'
 
+import Link from 'next/link'
+
 import {
   PaymentNotice,
   type NoticeAction,
   WalletGate,
 } from '@/components/payments'
+import type { EarlierTip } from '@/hooks/tab/useTabTip'
 import type { TabRefusal } from '@/lib/payments/failures'
 import type { TabTipOutcome } from '@/lib/tab-ui/tip-flow'
 import { NoticeActionButton } from '@/components/payments/NoticeActionButton'
@@ -17,12 +20,14 @@ import { TAB_ACTIONS, TAB_KEY_PROTECTION, TAB_TIP } from '@/lib/copy/tab'
  */
 export function TabTipOutcomeNotice({
   refusal,
+  earlier,
   outcome,
   free,
   manageHref,
   walletAction,
   headingLevel = 4,
 }: {
+  earlier?: EarlierTip | null
   refusal: TabRefusal | null
   outcome: TabTipOutcome | null
   /** Free tab balance, for "not enough in your tab". */
@@ -33,6 +38,19 @@ export function TabTipOutcomeNotice({
   headingLevel?: 2 | 3 | 4 | 5 | 6
 }) {
   const manage = { href: manageHref, label: TAB_ACTIONS.manage }
+  if (earlier && earlier !== 'checking') {
+    return (
+      <p role="status" className="tab-subtle">
+        {TAB_TIP.earlier[earlier]}
+        {earlier === 'unknown' ? (
+          <>
+            {' '}
+            <Link href="/pocket#pocket-activity">View Activity</Link>
+          </>
+        ) : null}
+      </p>
+    )
+  }
   if (refusal) {
     if (refusal.kind === 'notice') {
       const kind = refusal.notice.kind

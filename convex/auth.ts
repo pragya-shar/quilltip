@@ -40,7 +40,6 @@ import {
   passwordResetConfigured,
 } from './lib/passwordResetEmail'
 
-export const PASSWORD_RESET_RATE_LIMITED = 'PASSWORD_RESET_RATE_LIMITED'
 export const PASSWORD_RESET_INVALID_CODE = 'PASSWORD_RESET_INVALID_CODE'
 
 // Sign-up and sign-in answer with these codes. A production deployment
@@ -56,7 +55,6 @@ export {
   INVALID_EMAIL,
 } from './lib/authUserWrites'
 export const INVALID_CREDENTIALS = 'INVALID_CREDENTIALS'
-export const TOO_MANY_ATTEMPTS = 'TOO_MANY_ATTEMPTS'
 
 // Sign-up refusals per lookup key (`emailKey`): only answers for an email that
 // already has an account (or is being created), never a new account's
@@ -338,7 +336,7 @@ export const endSignUp = internalMutation({
 const SIGN_IN_FAILURES: Record<string, string> = {
   InvalidAccountId: INVALID_CREDENTIALS,
   InvalidSecret: INVALID_CREDENTIALS,
-  TooManyFailedAttempts: TOO_MANY_ATTEMPTS,
+  TooManyFailedAttempts: INVALID_CREDENTIALS,
 }
 
 const password = Password({
@@ -441,10 +439,26 @@ const config: ConvexAuthConfig = {
           // Sign-up stores the address as entered (ends trimmed) as the
           // account id and the user's email, through `profile`, which the
           // library calls with these params. Sign-in, reset and reset
-          // verification run with the stored id of the account the email
-          // names (`passwordAccountId`), so any case variant finds it.
+          // verification use the stored id. Reset requests resolve it only
+          // after the per-address check inside consumeRequest.
           const typed =
             typeof given.email === 'string' ? deliveryEmail(given.email) : null
+          if (given.flow === 'reset') {
+            if (!passwordResetConfigured())
+              throw new ConvexError(RESET_UNAVAILABLE)
+            if (given.code !== undefined) return null
+            const email: string | null = await ctx.runMutation(
+              internal.passwordReset.consumeRequest,
+              { email: typed ?? '' }
+            )
+            if (email === null) return null
+            try {
+              return await baseAuthorize({ ...given, email }, ctx)
+            } catch {
+              // Keep the request answer uniform. Action logs reach the caller.
+              return null
+            }
+          }
           const params =
             typed === null
               ? given
@@ -519,11 +533,14 @@ const config: ConvexAuthConfig = {
               // Only if another sign-up created the account after the hold
               // ran out (an action stopped for longer than SIGN_UP_CLAIM_MS):
               // the create-only secret (`CREATE_ONLY_PREFIX`) makes the
-              // library refuse with a plain error; answer with the code.
+              // library refuse. Both SDK errors include the address, even
+              // when the other account has already hit its sign-in limit.
               if (
                 !(error instanceof ConvexError) &&
                 error instanceof Error &&
-                error.message.endsWith(' already exists')
+                (error.message === `Account ${email} already exists` ||
+                  error.message ===
+                    `Sign-up refused for existing account ${email}: too many failed attempts`)
               ) {
                 throw new ConvexError(EMAIL_IN_USE)
               }
@@ -539,30 +556,12 @@ const config: ConvexAuthConfig = {
               if (error instanceof ConvexError) throw error
               const code =
                 error instanceof Error ? SIGN_IN_FAILURES[error.message] : null
-              // One code for an unknown email and a wrong password.
+              // The limiter still applies. All password refusals look alike.
               if (code) throw new ConvexError(code)
               throw error
             }
           }
-          if (params.flow !== 'reset') return baseAuthorize(params, ctx)
-          if (!passwordResetConfigured()) {
-            throw new ConvexError(RESET_UNAVAILABLE)
-          }
-          const allowed: boolean = await ctx.runMutation(
-            internal.passwordReset.consumeRequest,
-            { email: String(params.email ?? '') }
-          )
-          if (!allowed) throw new ConvexError(PASSWORD_RESET_RATE_LIMITED)
-          try {
-            return await baseAuthorize(params, ctx)
-          } catch {
-            // Unknown email (or any other refusal): answer as usual, and log
-            // nothing. A development deployment sends an action's own log
-            // lines to the caller, so a line here would tell which emails
-            // have accounts. Delivery is scheduled separately, so it cannot
-            // change this response or its timing.
-            return null
-          }
+          return baseAuthorize(params, ctx)
         },
       },
     } as typeof password,

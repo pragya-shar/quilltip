@@ -855,7 +855,7 @@ export function liveServices(): NewcomerServices {
 
     async retryAccount() {
       const { convex } = await deps()
-      await convex.mutation(api.passkeyAccountStore.retryMyAccount, {})
+      return convex.mutation(api.passkeyAccountStore.retryMyAccount, {})
     },
 
     dispose(create) {

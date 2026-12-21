@@ -341,29 +341,33 @@ export const FAILED_COPY_BY_FLOW = {
   },
 } as const satisfies Partial<Record<PaymentFlow, CopyBlock>>
 
-/** Tab tip results that read differently for the reader and the writer. */
+/** Tab tip results that read differently for the reader and the writer.
+ * An unpaid or rejected receipt can have a paid part (settlement may pay
+ * part of a pair before it closes), so the words say the tip was not
+ * settled in full and claim no refund and no charge either way: the tab's
+ * own balance and the row's paid part are the source. */
 export const TAB_TIP_RESULT = {
   unpaid: {
     reader: {
-      title: 'Not paid',
+      title: 'Not paid in full',
       detail:
-        'This tip was not settled before its quick-tip key ran out, so it was not paid. The amount is back in your tab balance.',
+        'This tip was not settled in full before its quick-tip key ran out. Your tab shows its current balance.',
     },
     writer: {
-      title: 'Not paid',
-      detail: 'This tip was not settled in time, so it will not be paid.',
+      title: 'Not paid in full',
+      detail:
+        'This tip was not settled in full in time. The rest will not be paid.',
     },
   },
   rejected: {
     reader: {
       title: 'Not settled',
       detail:
-        'Quilltip could not settle this tip, so it was not paid and your tab was not charged for it. We are checking it.',
+        'Quilltip could not settle this tip in full. Your tab shows its current balance. We are checking it.',
     },
     writer: {
       title: 'Not settled',
-      detail:
-        'Quilltip could not settle this tip, so it was not paid to you. We are checking it.',
+      detail: 'Quilltip could not settle this tip in full. We are checking it.',
     },
   },
 } as const
@@ -550,6 +554,28 @@ export const TAB_REFUSAL_COPY = {
     detail:
       'Quick tips are paused until it matches Stellar again. Tip from your wallet for now.',
   },
+  earlierTip: {
+    title: 'Checking your earlier tip',
+    detail:
+      'You can keep reading. Wait for the result before sending it again.',
+  },
+  notAccepted: {
+    title: 'That tip did not complete',
+    detail: 'Check the amount in Activity before you tip again.',
+  },
+  writerRequired: {
+    title: 'Verify your earnings address',
+    detail: 'Use the address where you receive tips to view these payments.',
+  },
+  voucherIncomplete: {
+    title: 'Your payment file is incomplete',
+    detail:
+      'Quilltip couldn’t verify all the details needed to settle these tips.',
+  },
+  pageRequired: {
+    title: 'There’s more payment history',
+    detail: 'Load every page before using the total or saving a file.',
+  },
   giftToppingUp: {
     title: 'Practice money is topping up',
     detail: 'Try again tomorrow.',
@@ -597,7 +623,7 @@ export const STATUS_LABEL: Record<PaymentPhase, string> = {
   accepted: 'Settling',
   settled: 'Settled',
   shortfall: 'Waiting for balance',
-  unpaid: 'Not paid',
+  unpaid: 'Not paid in full',
   rejected: 'Not settled',
   'void-reset': 'Cleared by reset',
 }

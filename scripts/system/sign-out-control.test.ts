@@ -4,8 +4,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SignOutWarning } from '@/shell/signOut'
 import { SignOutControl } from '@/shell/signOut/SignOutControl'
+import * as device from '@/shell/signOut/thisDevice'
 import { SignOutViewerContext } from '@/shell/signOut/viewer'
-import { setSignOutFlowLoader } from '@/shell/signOut/loadSignOutFlow'
+import {
+  SIGN_OUT_LOAD_MS,
+  setSignOutFlowLoader,
+} from '@/shell/signOut/loadSignOutFlow'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -128,4 +132,167 @@ describe('SignOutControl', () => {
       setSignOutFlowLoader(() => import('@/shell/signOut/signOutFlow'))
     }
   })
+
+  it('restores the warning and focuses Sign out on an unverified mount', () => {
+    const signOut = vi.fn(async () => {})
+    act(() =>
+      root.render(
+        createElement(SignOutControl, { signOut, initiallyUnverified: true })
+      )
+    )
+    expect(host.textContent).toContain(
+      'Sign-out could not be confirmed. You may still be signed in on this device. Try again.'
+    )
+    expect(document.activeElement).toBe(signOutButton())
+    expect(signOut).not.toHaveBeenCalled()
+  })
+
+  it('reports a rejected fallback and allows retry', async () => {
+    const onUnverified = vi.fn()
+    const fallback = vi
+      .spyOn(device, 'endOnThisDevice')
+      .mockRejectedValueOnce(new Error('Could not clear storage'))
+      .mockResolvedValueOnce(false)
+    setSignOutFlowLoader(() => Promise.reject(new Error('chunk failed')))
+    try {
+      act(() =>
+        root.render(
+          createElement(SignOutControl, {
+            signOut: async () => {},
+            onUnverified,
+          })
+        )
+      )
+      expect(document.activeElement).not.toBe(signOutButton())
+      await pressSignOut()
+      const retry = () =>
+        [...host.querySelectorAll('button')].find(
+          (b) => b.textContent === 'Sign out on this device'
+        )!
+      await act(async () => retry().click())
+      expect(onUnverified).toHaveBeenCalledTimes(1)
+      expect(host.textContent).toContain(device.UNVERIFIED_SIGN_OUT)
+      await act(async () => retry().click())
+      expect(fallback).toHaveBeenCalledTimes(2)
+      expect(onUnverified).toHaveBeenCalledTimes(2)
+    } finally {
+      fallback.mockRestore()
+      setSignOutFlowLoader(() => import('@/shell/signOut/signOutFlow'))
+    }
+  })
+
+  it('lets a writer stay and immediately ask again', async () => {
+    const signOut = vi.fn(async () => {})
+    act(() => root.render(control(signOut, async () => 'writer-1')))
+    await pressSignOut()
+    const stay = () =>
+      [...document.querySelectorAll('button')].find(
+        (b) => b.textContent === 'Stay'
+      )!
+    await act(async () => stay().click())
+    expect(signOutButton().getAttribute('aria-disabled')).not.toBe('true')
+    await pressSignOut()
+    expect(stay()).toBeTruthy()
+    expect(signOut).not.toHaveBeenCalled()
+  })
+
+  it('times out a pending import and retries without waiting for it', async () => {
+    const flow = await import('@/shell/signOut/signOutFlow')
+    const loader = vi.fn(() => Promise.resolve(flow))
+    loader.mockImplementationOnce(() => new Promise(() => {}))
+    setSignOutFlowLoader(loader)
+    vi.useFakeTimers()
+    try {
+      const signOut = vi.fn(async () => {})
+      act(() => root.render(control(signOut, async () => 'writer-1')))
+      await act(async () => signOutButton().click())
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SIGN_OUT_LOAD_MS)
+      })
+      expect(host.textContent).toContain('Sign-out did not load.')
+      expect(signOutButton().getAttribute('aria-disabled')).not.toBe('true')
+      await act(async () => signOutButton().click())
+      expect(loader).toHaveBeenCalledTimes(2)
+      expect(document.body.textContent).toContain(
+        '2 drafts are only on this device.'
+      )
+      expect(signOut).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+      setSignOutFlowLoader(() => import('@/shell/signOut/signOutFlow'))
+    }
+  })
+
+  it('ignores a late import after explicit device sign-out', async () => {
+    const flow = await import('@/shell/signOut/signOutFlow')
+    let release!: (value: typeof flow) => void
+    setSignOutFlowLoader(
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        })
+    )
+    const signOut = vi.fn(async () => {})
+    const replace = vi
+      .spyOn(window.location, 'replace')
+      .mockImplementation(() => {})
+    vi.useFakeTimers()
+    try {
+      act(() => root.render(control(signOut)))
+      await act(async () => signOutButton().click())
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SIGN_OUT_LOAD_MS)
+      })
+      expect(signOut).not.toHaveBeenCalled()
+      vi.useRealTimers()
+      await act(async () => {
+        ;[...host.querySelectorAll('button')]
+          .find((b) => b.textContent === 'Sign out on this device')!
+          .click()
+        await vi.dynamicImportSettled()
+      })
+      expect(replace).toHaveBeenCalledWith('/signin')
+      const checkSignOut = vi.fn(flow.checkSignOut)
+      await act(async () => release({ ...flow, checkSignOut }))
+      expect(checkSignOut).not.toHaveBeenCalled()
+      expect(signOut).toHaveBeenCalledTimes(1)
+    } finally {
+      replace.mockRestore()
+      vi.useRealTimers()
+      setSignOutFlowLoader(() => import('@/shell/signOut/signOutFlow'))
+    }
+  })
+
+  it.each(['reject', 'unverified'])(
+    'shows a warning and allows an immediate retry after %s',
+    async (failure) => {
+      const flow = await import('@/shell/signOut/signOutFlow')
+      const leaveHere = vi
+        .fn<typeof flow.leaveHere>()
+        .mockResolvedValue('unverified')
+      if (failure === 'reject')
+        leaveHere.mockRejectedValueOnce(new Error('erase failed'))
+      setSignOutFlowLoader(async () => ({ ...flow, leaveHere }))
+      try {
+        const onUnverified = vi.fn()
+        act(() =>
+          root.render(
+            createElement(SignOutControl, {
+              signOut: async () => {},
+              warnings: [drafts],
+              onUnverified,
+            })
+          )
+        )
+        await pressSignOut()
+        expect(onUnverified).toHaveBeenCalledTimes(1)
+        expect(host.textContent).toContain('Sign-out could not be confirmed')
+        expect(signOutButton().getAttribute('aria-disabled')).not.toBe('true')
+        await pressSignOut()
+        expect(leaveHere).toHaveBeenCalledTimes(2)
+      } finally {
+        setSignOutFlowLoader(() => import('@/shell/signOut/signOutFlow'))
+      }
+    }
+  )
 })
