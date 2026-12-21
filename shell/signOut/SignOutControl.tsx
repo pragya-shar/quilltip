@@ -55,6 +55,8 @@ export function SignOutControl({
   variant = 'secondary',
 }: SignOutControlProps) {
   const viewer = useSignOutViewer()
+  const button = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
+  const focusOnMount = useRef(initiallyUnverified)
   // Who is signing out, asked when the sign-out starts, for the actions
   // that run before it too.
   const who = useRef<string | null>(null)
@@ -65,7 +67,10 @@ export function SignOutControl({
   const [unverified, setUnverified] = useState(initiallyUnverified)
   const [unloaded, setUnloaded] = useState(false)
 
-  useEffect(() => warmSignOutFlowWhenIdle(), [])
+  useEffect(() => {
+    if (focusOnMount.current) button.current?.focus()
+    return warmSignOutFlowWhenIdle()
+  }, [])
 
   const failed = () => {
     setUnverified(true)
@@ -133,6 +138,7 @@ export function SignOutControl({
   return (
     <>
       <Button
+        ref={button}
         variant={variant}
         loading={checking || (leaving && !said)}
         onClick={() => void start()}

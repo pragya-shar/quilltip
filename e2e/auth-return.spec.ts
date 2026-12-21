@@ -742,7 +742,7 @@ test.describe('Sign out on You never does nothing', () => {
     const button = page.getByRole('button', { name: 'Sign out', exact: true })
     await button.click()
     await expect(
-      page.getByText(/Sign-out could not be confirmed on this device/)
+      page.getByText('You may still be signed in on this device. Try again.')
     ).toBeVisible({ timeout: 15_000 })
     await expect(page).toHaveURL('/you')
     await expect(button).toBeEnabled()
@@ -824,7 +824,7 @@ test.describe('signing out from a legacy page ends the session first', () => {
     await expect(
       page
         .getByRole('alert')
-        .filter({ hasText: 'Sign-out could not be confirmed on this device.' })
+        .filter({ hasText: 'You may still be signed in on this device.' })
     ).toBeVisible({ timeout: 15_000 })
     await expect(page).toHaveURL('/dashboard/stats')
     expect((await storedSession(page)).length).toBeGreaterThan(0)

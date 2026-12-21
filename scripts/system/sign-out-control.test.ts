@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SignOutWarning } from '@/shell/signOut'
 import { SignOutControl } from '@/shell/signOut/SignOutControl'
+import * as device from '@/shell/signOut/thisDevice'
 import { SignOutViewerContext } from '@/shell/signOut/viewer'
 import {
   SIGN_OUT_LOAD_MS,
@@ -132,6 +133,54 @@ describe('SignOutControl', () => {
     }
   })
 
+  it('restores the warning and focuses Sign out on an unverified mount', () => {
+    const signOut = vi.fn(async () => {})
+    act(() =>
+      root.render(
+        createElement(SignOutControl, { signOut, initiallyUnverified: true })
+      )
+    )
+    expect(host.textContent).toContain(
+      'Sign-out could not be confirmed. You may still be signed in on this device. Try again.'
+    )
+    expect(document.activeElement).toBe(signOutButton())
+    expect(signOut).not.toHaveBeenCalled()
+  })
+
+  it('reports a rejected fallback and allows retry', async () => {
+    const onUnverified = vi.fn()
+    const fallback = vi
+      .spyOn(device, 'endOnThisDevice')
+      .mockRejectedValueOnce(new Error('Could not clear storage'))
+      .mockResolvedValueOnce(false)
+    setSignOutFlowLoader(() => Promise.reject(new Error('chunk failed')))
+    try {
+      act(() =>
+        root.render(
+          createElement(SignOutControl, {
+            signOut: async () => {},
+            onUnverified,
+          })
+        )
+      )
+      expect(document.activeElement).not.toBe(signOutButton())
+      await pressSignOut()
+      const retry = () =>
+        [...host.querySelectorAll('button')].find(
+          (b) => b.textContent === 'Sign out on this device'
+        )!
+      await act(async () => retry().click())
+      expect(onUnverified).toHaveBeenCalledTimes(1)
+      expect(host.textContent).toContain(device.UNVERIFIED_SIGN_OUT)
+      await act(async () => retry().click())
+      expect(fallback).toHaveBeenCalledTimes(2)
+      expect(onUnverified).toHaveBeenCalledTimes(2)
+    } finally {
+      fallback.mockRestore()
+      setSignOutFlowLoader(() => import('@/shell/signOut/signOutFlow'))
+    }
+  })
+
   it('lets a writer stay and immediately ask again', async () => {
     const signOut = vi.fn(async () => {})
     act(() => root.render(control(signOut, async () => 'writer-1')))
@@ -225,8 +274,18 @@ describe('SignOutControl', () => {
         leaveHere.mockRejectedValueOnce(new Error('erase failed'))
       setSignOutFlowLoader(async () => ({ ...flow, leaveHere }))
       try {
-        act(() => root.render(control(async () => {})))
+        const onUnverified = vi.fn()
+        act(() =>
+          root.render(
+            createElement(SignOutControl, {
+              signOut: async () => {},
+              warnings: [drafts],
+              onUnverified,
+            })
+          )
+        )
         await pressSignOut()
+        expect(onUnverified).toHaveBeenCalledTimes(1)
         expect(host.textContent).toContain('Sign-out could not be confirmed')
         expect(signOutButton().getAttribute('aria-disabled')).not.toBe('true')
         await pressSignOut()
