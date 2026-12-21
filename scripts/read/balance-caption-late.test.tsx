@@ -89,7 +89,7 @@ async function drawn() {
       await settle()
       if (!full()) throw new Error('the full line is not drawn yet')
     },
-    { timeout: 5000 }
+    { timeout: 2000 }
   )
 }
 
@@ -149,11 +149,17 @@ describe('when the figure does not load', () => {
     const code = figureCode()
     const BalanceCaption = await freshCaption()
     act(() => root.render(<BalanceCaption available={exact} />))
+    // The caption takes the refusal: nothing is left unhandled.
+    const unhandled: unknown[] = []
+    const take = (reason: unknown) => unhandled.push(reason)
+    process.on('unhandledRejection', take)
     code.refuse()
     await settle()
-    expect({ plain: plain(), full: full() }).toEqual({
+    process.off('unhandledRejection', take)
+    expect({ plain: plain(), full: full(), unhandled }).toEqual({
       plain: '$18.40',
       full: null,
+      unhandled: [],
     })
     act(() => button().click())
     expect(open).toHaveBeenCalledWith('pocket')
