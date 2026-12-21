@@ -157,6 +157,21 @@ describe('a sign-out always ends on this device', () => {
     expect(isSigningOut()).toBe(false)
   })
 
+  it('a resolved call with a retained credential stays unverified until a retry erases it', async () => {
+    const storage = memoryStorage({ [REFRESH]: 'r' })
+    const cleanup = vi.fn(async () => {})
+    const remove = storage.removeItem
+    storage.removeItem = () => {}
+    const attempt = () =>
+      signOutHere(async () => {}, storage, WHO, cleanup, null)
+    expect(await attempt()).toBe('unverified')
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(isSigningOut()).toBe(false)
+    storage.removeItem = remove
+    expect(await attempt()).toBe('confirmed')
+    expect(storage.getItem(REFRESH)).toBeNull()
+  })
+
   it('a rejected call with no stored sign-in confirms only local sign-out', async () => {
     const storage = memoryStorage({ [TOKEN]: 't', [SIGNED_IN_MARKER]: '1' })
     const outcome = await signOutHere(

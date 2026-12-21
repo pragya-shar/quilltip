@@ -3,12 +3,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
-import { loadSignOutFlow, warmSignOutFlowWhenIdle } from './loadSignOutFlow'
+import { loadForSignOut, warmSignOutFlowWhenIdle } from './loadSignOutFlow'
 import { endOnThisDevice, UNVERIFIED_SIGN_OUT } from './thisDevice'
 import type { SignOutWarning } from './types'
 import { useSignOutViewer } from './viewer'
 
-type Flow = Awaited<ReturnType<typeof loadSignOutFlow>>
+type Flow = Awaited<ReturnType<typeof loadForSignOut>>
 
 type SignOutControlProps = {
   /** Convex Auth's `useAuthActions().signOut`. */
@@ -21,6 +21,9 @@ type SignOutControlProps = {
   /** The packages' warnings by default (shell/signOut/<package>.ts). */
   warnings?: readonly SignOutWarning[]
   limitMs?: number
+  /** The profile can disappear while the SDK is still erasing storage. */
+  onUnverified?: () => void
+  initiallyUnverified?: boolean
   /** The button's weight: secondary by default; quiet where another
    * action on the screen must lead (the confirm sheet's "Not you?"). */
   variant?: 'secondary' | 'quiet'
@@ -47,6 +50,8 @@ export function SignOutControl({
   demo,
   warnings,
   limitMs,
+  onUnverified,
+  initiallyUnverified = false,
   variant = 'secondary',
 }: SignOutControlProps) {
   const viewer = useSignOutViewer()
@@ -57,10 +62,15 @@ export function SignOutControl({
   const [checking, setChecking] = useState(false)
   const [said, setSaid] = useState<string[] | null>(null)
   const [leaving, setLeaving] = useState(false)
-  const [unverified, setUnverified] = useState(false)
+  const [unverified, setUnverified] = useState(initiallyUnverified)
   const [unloaded, setUnloaded] = useState(false)
 
   useEffect(() => warmSignOutFlowWhenIdle(), [])
+
+  const failed = () => {
+    setUnverified(true)
+    onUnverified?.()
+  }
 
   const leave = async () => {
     const loaded = flow.current
@@ -69,7 +79,7 @@ export function SignOutControl({
     try {
       const outcome = await loaded.leaveHere(signOut, who.current, !!demo)
       if (outcome === 'unverified') {
-        setUnverified(true)
+        failed()
         return
       }
       if (outcome === 'this-device') {
@@ -83,6 +93,8 @@ export function SignOutControl({
       // the session stays in this page's memory or connection.
       if (demo) demo()
       else window.location.assign(signedOutTo)
+    } catch {
+      failed()
     } finally {
       setLeaving(false)
       setSaid(null)
@@ -98,7 +110,7 @@ export function SignOutControl({
     setUnloaded(false)
     try {
       try {
-        flow.current = await loadSignOutFlow()
+        flow.current = await loadForSignOut()
       } catch {
         setUnloaded(true)
         return
@@ -153,7 +165,9 @@ export function SignOutControl({
             onClick={() => {
               setLeaving(true)
               void endOnThisDevice(signOut)
-                .then((ended) => setUnverified(!ended))
+                .then((ended) => {
+                  if (!ended) failed()
+                }, failed)
                 .finally(() => setLeaving(false))
             }}
           >

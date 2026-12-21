@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import { useAuthActions } from '@convex-dev/auth/react'
 import { Avatar } from '@/system/components/Avatar'
 import { Icon } from '@/system/components/Icon'
@@ -78,6 +79,25 @@ export function YouView() {
       : null
   const { signOut } = useAuthActions()
 
+  const signOutHere = async () => {
+    // Nothing the person was about to do waits for the next person.
+    clearIntent()
+    await signOut()
+  }
+
+  // The SDK can clear its in-memory session before we can verify that
+  // storage is empty. Keep the warning and retry available across that swap.
+  const [unverified, setUnverified] = useState(false)
+  const control = (
+    <SignOutControl
+      signOut={signOutHere}
+      initiallyUnverified={unverified}
+      onUnverified={() => setUnverified(true)}
+    />
+  )
+  if (unverified && view.status !== 'ready')
+    return <div className="qt-you">{control}</div>
+
   if (view.status === 'loading')
     return (
       <div className="qt-you" aria-busy="true">
@@ -114,12 +134,6 @@ export function YouView() {
   const { profile } = view
   const chosen = !isGeneratedHandle(profile.username)
   const named = chosen || profile.name !== profile.username
-  const signOutHere = async () => {
-    // Nothing the person was about to do waits for the next person.
-    clearIntent()
-    await signOut()
-  }
-
   return (
     <div className="qt-you">
       <div className="qt-you__head">
@@ -180,9 +194,7 @@ export function YouView() {
         <Heading level={2} variant="section" id="you-account">
           Account
         </Heading>
-        <div className="qt-you__sign-out">
-          <SignOutControl signOut={signOutHere} />
-        </div>
+        <div className="qt-you__sign-out">{control}</div>
         {/* Only when the backend says which kind of account this is: a
             sentence for the wrong kind would promise what is not true. */}
         {/* With a dollar amount, the testnet line under it: once on a

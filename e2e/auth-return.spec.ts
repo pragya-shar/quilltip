@@ -723,6 +723,39 @@ test.describe('Sign out on You never does nothing', () => {
     expect(watch.uninspected, 'the watch could not inspect a chunk').toBe(false)
   })
 
+  test('You keeps the warning and retry when the browser silently keeps a stored credential', async ({
+    page,
+  }) => {
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    const original = await page.evaluateHandle(() => {
+      const remove = Storage.prototype.removeItem
+      Storage.prototype.removeItem = function (key: string) {
+        if (key.startsWith('__convexAuthRefreshToken')) return
+        return remove.call(this, key)
+      }
+      return remove
+    })
+    const button = page.getByRole('button', { name: 'Sign out', exact: true })
+    await button.click()
+    await expect(
+      page.getByText(/Sign-out could not be confirmed on this device/)
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(page).toHaveURL('/you')
+    await expect(button).toBeEnabled()
+    await page.evaluate((remove) => {
+      Storage.prototype.removeItem = remove
+    }, original)
+    await button.click()
+    await expect(page).toHaveURL('/', { timeout: 15_000 })
+    expect(await storedSession(page)).toEqual([])
+    await page.goto('/you')
+    await expect(page.getByText('Sign in to see your account.')).toBeVisible()
+  })
+
   test('offline, with its code warmed, the press signs out on this device', async ({
     page,
   }) => {
