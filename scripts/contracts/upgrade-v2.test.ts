@@ -3063,6 +3063,7 @@ describe('the report', () => {
       revoke: 'done',
     })
     expect(found.steps.extend.why).toContain('CODE_MISSING')
+    expect(found.lifetimes[7]?.entry).toBe(`HasRole ${EXPECT.minter} attester`)
     expect(found.sequences).toEqual(
       ['deployer', 'admin', 'upgrader'].map((role) => ({
         role,
@@ -3778,6 +3779,184 @@ describe('paused code-only upgrade', () => {
       },
     }
   }
+  // A bad forward result must still permit recovery. Exercise the checks
+  // before and after the signature by submitting on the fake ledger.
+  const forwardOnly = [
+    {
+      problem: 'schema drift',
+      code: 'STATE_DIFFERS',
+      change: () =>
+        ledger.setInstance(EXPECT.newWasmSha256, {
+          Paused: xdr.ScVal.scvBool(true),
+          SchemaVersion: args.u32(2),
+        }),
+    },
+    {
+      problem: 'an attester granted after the upgrade',
+      code: 'OTHER_ATTESTER',
+      change: () => ledger.setRole('attester', KEYS.other.publicKey()),
+    },
+    {
+      problem: 'a second upgrader',
+      code: 'STATE_DIFFERS',
+      change: () => {
+        ledger.set(roleKeys.count(NFT, 'upgrader'), args.u32(2), 100)
+        ledger.members.set(1, args.address(KEYS.other.publicKey()))
+      },
+    },
+    {
+      problem: 'an attester role admin',
+      code: 'ROLE_ADMIN_SET',
+      change: () =>
+        ledger.set(roleKeys.admin(NFT, 'attester'), args.symbol('lead'), 100),
+    },
+  ]
+  it.each(forwardOnly)(
+    'stops forward steps but rolls back after $problem',
+    async ({ change, code }) => {
+      const config = { expect: file() }
+      await sendAll(['upload', 'extend', 'upgrade'], config)
+      change()
+      await expect(dry('upgrade', config)).rejects.toEqual(refuses(code))
+      const result = await send('rollback-code', config)
+      expect(result.status).toBe('sent')
+      expect(result.proof.join(' ')).toContain('stored values are byte-equal')
+      expect(ledger.wasmHash).toBe(EXPECT.oldWasmSha256)
+      expect((await dry('rollback-code', config)).status).toBe('done')
+      expect(ledger.sent).toHaveLength(4)
+    }
+  )
+  it('still requires the paused pinned candidate, live rollback code and the named upgrader', async () => {
+    const config = { expect: file() }
+    const rollback = () => dry('rollback-code', config)
+    await sendAll(['upload', 'extend', 'upgrade'], config)
+    pause('0'.repeat(64))
+    await expect(rollback()).rejects.toEqual(refuses('UNKNOWN_CODE'))
+    ledger.setInstance(EXPECT.newWasmSha256)
+    await expect(rollback()).rejects.toEqual(refuses('STATE_DIFFERS'))
+    pause(EXPECT.newWasmSha256)
+    ledger.setRemaining(oldCode, ROLLBACK_MIN - 1)
+    await expect(rollback()).rejects.toEqual(refuses('CODE_SHORT'))
+    ledger.setRemaining(oldCode, ROLLBACK_MIN)
+    ledger.entries.delete(roleKeys.has(NFT, EXPECT.upgrader, 'upgrader'))
+    await expect(rollback()).rejects.toThrow('not as expected: upgrader')
+    expect(ledger.sent).toHaveLength(3)
+  })
+  it('rechecks the pause after the rollback signature', async () => {
+    const config = { expect: file() }
+    await sendAll(['upload', 'extend', 'upgrade'], config)
+    await expect(
+      send('rollback-code', {
+        ...config,
+        signers: async () => ({
+          ...signerFor(KEYS.upgrader),
+          sign: async (hash) => {
+            ledger.setInstance(EXPECT.newWasmSha256)
+            return KEYS.upgrader.sign(hash)
+          },
+        }),
+      })
+    ).rejects.toEqual(refuses('STATE_DIFFERS'))
+    expect(events().at(-1)).toBe('unsent')
+    expect(ledger.sent).toHaveLength(3)
+  })
+  it('recovers from a failed upgrade proof but drops a stale rollback signature', async () => {
+    const config = { expect: file() }
+    const schema = (version: number) =>
+      ledger.setInstance(EXPECT.newWasmSha256, {
+        Paused: xdr.ScVal.scvBool(true),
+        SchemaVersion: args.u32(version),
+      })
+    await sendAll(['upload', 'extend'], config)
+    ledger.onRequest = (method) => {
+      if (method === 'getTransaction' && ledger.sent.length === 3) schema(2)
+    }
+    await expect(send('upgrade', config)).rejects.toThrow(
+      'PROOF: the stored state differs'
+    )
+    ledger.onRequest = () => {}
+    await expect(
+      send('rollback-code', {
+        ...config,
+        signers: async () => ({
+          ...signerFor(KEYS.upgrader),
+          sign: async (hash) => {
+            schema(3)
+            return KEYS.upgrader.sign(hash)
+          },
+        }),
+      })
+    ).rejects.toEqual(refuses('STATE_DIFFERS'))
+    expect(events().at(-1)).toBe('unsent')
+    expect(ledger.sent).toHaveLength(3)
+    expect((await send('rollback-code', config)).status).toBe('sent')
+    expect(ledger.wasmHash).toBe(EXPECT.oldWasmSha256)
+    expect(ledger.sent).toHaveLength(4)
+  })
+  it('refuses a changed counter even on a later proof of an unproven upgrade', async () => {
+    const config = { expect: file() }
+    await sendAll(['upload', 'extend'], config)
+    ledger.onRequest = (method) => {
+      if (method === 'getTransaction' && ledger.sent.length === 3)
+        ledger.setInstance(EXPECT.newWasmSha256, {
+          Paused: xdr.ScVal.scvBool(true),
+          TokenIdCounter: args.u32(2),
+        })
+    }
+    await expect(send('upgrade', config)).rejects.toThrow(
+      'PROOF: the stored state differs'
+    )
+    ledger.onRequest = () => {}
+    await expect(dry('upgrade', config)).rejects.toThrow(
+      'PROOF: the stored state differs'
+    )
+    expect(ledger.sent).toHaveLength(3)
+  })
+  it('rejects a well-formed proof for an excluded step in a matching log', async () => {
+    const config = { expect: file() }
+    await send('upload', config)
+    const proof = logLines().at(-1)!
+    expect(proof.event).toBe('proof')
+    fs.appendFileSync(
+      logPath,
+      JSON.stringify({ ...proof, step: 'grant' }) + '\n'
+    )
+    await expect(dry('extend', config)).rejects.toThrow(
+      'a step is outside the expectation file'
+    )
+    expect(ledger.sent).toHaveLength(1)
+  })
+  it('drops the upload if the code becomes live while the signer is open', async () => {
+    const sign = vi.fn(async (hash: Buffer) => KEYS.deployer.sign(hash))
+    await expect(
+      send('upload', {
+        expect: file(),
+        signers: async () => {
+          ledger.setCode(NEW_WASM, EXTENDED + 1)
+          return { ...signerFor(KEYS.deployer), sign }
+        },
+      })
+    ).rejects.toEqual(refuses('STATE_DIFFERS'))
+    expect(sign).not.toHaveBeenCalled()
+    expect(ledger.sent).toHaveLength(0)
+  })
+  it('checks the signer sequence after a signature even when code and storage match', async () => {
+    await expect(
+      send('upload', {
+        expect: file(),
+        signers: async () => ({
+          ...signerFor(KEYS.deployer),
+          sign: async (hash) => {
+            ledger.setAccount(EXPECT.deployer, BigInt(70000000000), BigInt(8))
+            return KEYS.deployer.sign(hash)
+          },
+        }),
+      })
+    ).rejects.toEqual(refuses('UNKNOWN_SEND'))
+    expect(events().at(-1)).toBe('unsent')
+    expect(ledger.sent).toHaveLength(0)
+  })
+
   it('reports, simulates, signs, proves and rolls back without any minter read', async () => {
     const entries = vi.spyOn(Chain.prototype, 'entries')
     const signer = vi.fn(signers!)

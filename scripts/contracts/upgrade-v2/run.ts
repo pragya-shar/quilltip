@@ -475,7 +475,9 @@ export async function gate(
   checkSequences(sequences)
   checkProven(log, step.name)
   const codeWindow =
-    expect.version === 2 ? await requireCodeWindow(c) : undefined
+    expect.version === 2
+      ? await requireCodeWindow(c, wayOf(step.name))
+      : undefined
   if ((await step.state(c)) === 'done') return 'done'
 
   const role = SIGNER[step.name]
@@ -675,7 +677,7 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
     const recheck = async () => {
       if (!ready.codeWindow) return
       checkSequences(await readSequences(opened, log))
-      const current = await requireCodeWindow(c)
+      const current = await requireCodeWindow(c, wayOf(name))
       if (
         digest(current) !== digest(ready.codeWindow) ||
         (await step.state(c)) !== 'due'

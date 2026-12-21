@@ -207,6 +207,10 @@ export async function report(options: {
   const allowed = stepsFor(expect)
   const forward = FORWARD.filter((name) => allowed.includes(name))
   const roleChange: StepName[] = expect.version === 1 ? ['grant', 'revoke'] : []
+  const minter: [string, StepName[]][] =
+    expect.version === 1
+      ? [[roleKeys.has(id, expect.minter, ATTESTER), roleChange]]
+      : []
   const restoredBy = new Map<string, StepName[]>([
     [instanceKey(id), []],
     [codeKey(oldWasmSha256), []],
@@ -215,6 +219,7 @@ export async function report(options: {
     [roleKeys.has(id, expect.upgrader, UPGRADER), ['upgrade', 'rollback-code']],
     [roleKeys.member(id, UPGRADER), []],
     [roleKeys.count(id, UPGRADER), []],
+    ...minter,
     [roleKeys.member(id, ATTESTER), roleChange],
     [roleKeys.count(id, ATTESTER), roleChange],
     [roleKeys.admin(id, ATTESTER), []],
@@ -226,10 +231,7 @@ export async function report(options: {
   ])
   // One request for them and the accounts: one ledger, and few requests.
   const accounts = [expect.deployer, expect.admin, expect.upgrader]
-  if (expect.version === 1) {
-    restoredBy.set(roleKeys.has(id, expect.minter, ATTESTER), roleChange)
-    accounts.push(expect.minter)
-  }
+  if (expect.version === 1) accounts.push(expect.minter)
   await chain.entries([...restoredBy.keys(), ...accounts.map(accountKey)])
 
   const sequences = await readSequences(opened, log)
@@ -278,8 +280,9 @@ export async function report(options: {
     const result = await refusalOr(async () => run())
     if (result instanceof Refusal) blockers.push(`${what}: ${result.message}`)
   }
-  // In every phase: the way back needs the upgrader as much as the upgrade.
-  if (expect.version === 2) await check('code-only', () => requireCodeWindow(c))
+  // Report every forward blocker even when recovery remains available.
+  if (expect.version === 2)
+    await check('code-only', () => requireCodeWindow(c, 'forward'))
   else await check('the upgrader', () => requireUpgrader(c))
   // And under the old code it needs the admin alone to hand out the role.
   const above = (await chain.entry(roleKeys.admin(id, ATTESTER)))?.data

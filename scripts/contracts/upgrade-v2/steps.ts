@@ -28,6 +28,7 @@ import {
   withMinter,
   type UpgradeExpectation as Expectation,
   type StepName,
+  type Way,
 } from './expect'
 
 /** Code and role entries are extended to this many ledgers: 120 days. */
@@ -202,12 +203,12 @@ export async function roleHolders(
 }
 
 /** The role names the upgrader, and its list of holders says the same. */
-export async function requireUpgrader(c: StepContext) {
+export async function requireUpgrader(c: StepContext, way: Way = 'forward') {
   const held = await roleHolders(c, UPGRADER, c.expect.upgrader)
   if (
     held.index === null ||
     held.member !== c.expect.upgrader ||
-    (c.expect.version === 2 && held.count !== 1)
+    (c.expect.version === 2 && way === 'forward' && held.count !== 1)
   )
     throw new Refusal('STATE_DIFFERS', 'not as expected: upgrader')
 }
@@ -221,21 +222,31 @@ async function requireRollbackCode(c: StepContext) {
     )
 }
 
-/** A code-only run starts after the pause and ends before resuming.
- * Keep the way back available throughout, without looking up a minter. */
-export async function requireCodeWindow(c: StepContext) {
+/** A forward check can be the reason to roll back. During recovery guard
+ * the pause and the named upgrader, then compare against the actual storage
+ * at simulation so a further change during approval still stops the send. */
+export async function requireCodeWindow(c: StepContext, way: Way) {
   const instance = await requireKnownCode(c)
-  const wrong = stateDifferences(instance, c.expect)
-  if (wrong.length > 0)
-    throw new Refusal('STATE_DIFFERS', `not as expected: ${wrong.join(', ')}`)
+  if (way === 'back') {
+    if (isPaused(instance) !== true)
+      throw new Refusal('STATE_DIFFERS', 'not as expected: pause flag')
+  } else {
+    const wrong = stateDifferences(instance, c.expect)
+    if (wrong.length > 0)
+      throw new Refusal('STATE_DIFFERS', `not as expected: ${wrong.join(', ')}`)
+    await requireNoRoleAdmin(c)
+    if (
+      (await view(
+        c,
+        'get_role_member_count',
+        isCount,
+        args.symbol(ATTESTER)
+      )) !== 0
+    )
+      throw new Refusal('OTHER_ATTESTER', 'an account holds attester')
+  }
   await requireRollbackCode(c)
-  await requireUpgrader(c)
-  await requireNoRoleAdmin(c)
-  if (
-    (await view(c, 'get_role_member_count', isCount, args.symbol(ATTESTER))) !==
-    0
-  )
-    throw new Refusal('OTHER_ATTESTER', 'an account holds attester')
+  await requireUpgrader(c, way)
   return { hash: instance.wasmHash, storage: instance.storage }
 }
 
