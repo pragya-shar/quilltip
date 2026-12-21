@@ -3779,6 +3779,91 @@ describe('paused code-only upgrade', () => {
       },
     }
   }
+  function outsideSend(role: 'deployer' | 'admin' | 'upgrader') {
+    const address = EXPECT[role]
+    const data = ledger.entries.get(accountKey(address))?.data
+    if (data?.type !== 'account') throw new Error('missing test account')
+    ledger.setAccount(
+      address,
+      data.account.balance,
+      data.account.seqNum + BigInt(1)
+    )
+  }
+  it.each(['admin', 'deployer'] as const)(
+    'an outside %s send blocks forward steps but not the paused rollback',
+    async (role) => {
+      const config = { expect: file() }
+      await sendAll(['upload', 'extend', 'upgrade'], config)
+      outsideSend(role)
+      if (role === 'admin') ledger.setRole('attester', KEYS.other.publicKey())
+      await expect(dry('upgrade', config)).rejects.toEqual(
+        refuses('UNKNOWN_SEND')
+      )
+      const read = await report(options('rollback-code', config))
+      expect(read.blockers).toContainEqual(
+        expect.stringContaining(`the ${role} has the sequence number`)
+      )
+      if (role === 'admin')
+        expect(read.blockers).toContain(
+          'code-only: OTHER_ATTESTER: an account holds attester'
+        )
+      expect((await send('rollback-code', config)).status).toBe('sent')
+      expect(ledger.wasmHash).toBe(EXPECT.oldWasmSha256)
+      expect((await dry('rollback-code', config)).status).toBe('done')
+      expect(ledger.sent).toHaveLength(4)
+    }
+  )
+  it('requires a new file and log after an outside upgrader send and keeps the charges', async () => {
+    const config = { expect: file() }
+    await sendAll(['upload', 'extend', 'upgrade'], config)
+    const original = logPath
+    const before = readFileSync(original)
+    const forward = String(spent(['upload', 'extend', 'upgrade']))
+    outsideSend('upgrader')
+    await expect(dry('rollback-code', config)).rejects.toEqual(
+      refuses('UNKNOWN_SEND')
+    )
+    // The fixture accounts for the extra send. Carry both prior totals forward.
+    newRun({ chargedBefore: { forward, back: '1500' } })
+    const recovery = { expect: file() }
+    const done = await send('rollback-code', recovery)
+    expect(done.status).toBe('sent')
+    expect(readFileSync(original)).toEqual(before)
+    const read = await report(options('rollback-code', recovery))
+    expect(read.budgets.forward.charged).toEqual(forward)
+    expect(read.budgets.back.charged).toEqual(
+      String(BigInt(1500) + BigInt(done.feeCharged!))
+    )
+    expect(ledger.sent).toHaveLength(4)
+  })
+  it.each([
+    ['upgrade', 'OTHER_ATTESTER'],
+    ['rollback-code', 'UNKNOWN_SEND'],
+  ] as const)(
+    'drops the %s signature when approval changes the role or signer sequence',
+    async (step, code) => {
+      const config = { expect: file() }
+      await sendAll(['upload', 'extend'], config)
+      if (step === 'rollback-code') await send('upgrade', config)
+      const count = ledger.sent.length
+      await expect(
+        send(step, {
+          ...config,
+          signers: async () => ({
+            ...signerFor(KEYS.upgrader),
+            sign: async (hash) => {
+              if (step === 'upgrade')
+                ledger.setRole('attester', KEYS.other.publicKey())
+              else outsideSend('upgrader')
+              return KEYS.upgrader.sign(hash)
+            },
+          }),
+        })
+      ).rejects.toEqual(refuses(code))
+      expect(events().at(-1)).toBe('unsent')
+      expect(ledger.sent).toHaveLength(count)
+    }
+  )
   // A bad forward result must still permit recovery. Exercise the checks
   // before and after the signature by submitting on the fake ledger.
   const forwardOnly = [

@@ -335,12 +335,16 @@ export async function readSequences(
   return read
 }
 
-/**
- * Throws unless the log accounts for everything the signing accounts sent
- * since the start. A log that is new, shortened or another one does not.
- */
-function checkSequences(sequences: Sequence[]): void {
+function checkSequences(
+  sequences: Sequence[],
+  expect: Expectation,
+  step: StepName
+): void {
   for (const { role, expected, chain } of sequences) {
+    // An admin grant can itself be the reason to roll back. Only the
+    // upgrader signs that call. The report still flags all three accounts.
+    if (expect.version === 2 && step === 'rollback-code' && role !== 'upgrader')
+      continue
     if (chain === null)
       throw new Refusal('SIGNER', `the ${role} account does not exist`)
     if (chain > expected)
@@ -472,7 +476,7 @@ export async function gate(
   c: StepContext
 ): Promise<'done' | Ready> {
   const { expect, chain } = opened
-  checkSequences(sequences)
+  checkSequences(sequences, expect, step.name)
   checkProven(log, step.name)
   const codeWindow =
     expect.version === 2
@@ -604,7 +608,7 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
     const sequences = await readSequences(opened, log)
     const unproven = log.unproven()
     if (unproven.includes(name)) {
-      checkSequences(sequences)
+      checkSequences(sequences, expect, name)
       const proof = await prove({ sent: false, ...log.landed(name) })
       return { step: name, status: 'done', proof }
     }
@@ -673,10 +677,10 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       )
 
     // A human may wait at either signer prompt. A different running hash,
-    // storage, role, pause or sequence invalidates this simulation.
+    // storage, required role, pause or signing sequence invalidates this simulation.
     const recheck = async () => {
       if (!ready.codeWindow) return
-      checkSequences(await readSequences(opened, log))
+      checkSequences(await readSequences(opened, log), expect, name)
       const current = await requireCodeWindow(c, wayOf(name))
       if (
         digest(current) !== digest(ready.codeWindow) ||
