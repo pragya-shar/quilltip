@@ -940,9 +940,14 @@
   .qt-read__dock[data-capped] .qt-read__who[data-said] {
     font-size: var(--qt-text-ui);
   }
-  /* The receipt stands over the capped bar whole (dockReceipt.css). */
+  /* The receipt stands over the capped bar whole (dockReceipt.css), no
+   * taller than the bar, so its top is never cut: more of it scrolls
+   * inside it. */
   .qt-read__dock[data-capped]:has(> .qt-receipt) {
     overflow: hidden;
+  }
+  .qt-read__dock[data-capped] > .qt-receipt {
+    max-height: 100%;
   }
 
   /* A short, wide screen (a phone on its side): the dock's lines on the
@@ -1080,6 +1085,10 @@
     .qt-read__progress,
     .qt-read__tick {
       background: CanvasText;
+    }
+    /* Forced colours drop the shade: a line says the capped bar scrolls. */
+    .qt-read__dock[data-capped] {
+      border-block-end: 1px solid CanvasText;
     }
     ::highlight(qt-read-chosen) {
       text-decoration-color: CanvasText;
