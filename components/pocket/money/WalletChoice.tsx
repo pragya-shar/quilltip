@@ -1,9 +1,20 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@/system/components/Button'
 import { Spinner } from '@/system/components/Spinner'
 import type { WalletRow } from '@/lib/addMoney/services'
+
+/** "Opens wallet.xbull.app in a new window": a host name may wrap after
+ * any of its dots, so a narrow row never breaks it inside a word. */
+function breakAfterDots(text: string): ReactNode {
+  return text.split(/(?<=\.)(?=\S)/).map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 ? <wbr /> : null}
+      {part}
+    </Fragment>
+  ))
+}
 
 /** A phone browser has no extensions: install links lead nowhere there. */
 function onPhone(): boolean {
@@ -104,7 +115,9 @@ export function WalletChoice({
                 </span>
                 <span className="qt-add__wallet-text">
                   <span className="qt-add__wallet-name">{row.name}</span>
-                  <span className="qt-add__wallet-how">{row.howToUse}</span>
+                  <span className="qt-add__wallet-how">
+                    {breakAfterDots(row.howToUse)}
+                  </span>
                 </span>
                 <span className="qt-add__wallet-go">
                   {pendingId === row.id ? <Spinner /> : 'Connect'}
