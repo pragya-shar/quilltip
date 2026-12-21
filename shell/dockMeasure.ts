@@ -1,4 +1,5 @@
 import { firstTipUnderWay, firstTipState } from './firstTipState'
+import { lineMovesStarted } from './pageMove'
 
 /** Reading comes first: a sticky dock taller than this share of the
  * small viewport sits in the page's flow instead (`data-in-flow`, and
@@ -61,6 +62,16 @@ const IN_FLIGHT = ['sending', 'checking', 'sent'].reduce(
  * change the dock's height. */
 const ENDED =
   '.qt-tip:not([data-phase="idle"]):not([data-phase="unavailable"]), .qt-read__dock-retry, [data-wraps]'
+/** How many frames after a focus in a capped dock its page hold waits for
+ * the browser's move for it: WebKit makes it in a task after the focus,
+ * by the next frame, or a frame or two later on a busy page. */
+const FOCUS_MOVE_FRAMES = 3
+/** An end that stands in the bar, as the bar as drawn sees it (`keepDrawn`):
+ * as ENDED, but a wallet tip's control only with its reason shown. Its
+ * control has no phase of its own, so ENDED takes it for an end even idle,
+ * and a bar with it would never be checked as drawn. */
+const STANDS =
+  '.qt-tip:not(.qt-read__wallet-tip):not([data-phase="idle"]):not([data-phase="unavailable"]), .qt-read__wallet-tip[data-phase], .qt-read__wallet-tip .qt-tip__note, .qt-read__dock-retry, [data-wraps]'
 /** A field that brings a keyboard up: not a checkbox, a radio, a slider
  * or a button input, nor an element made not editable. */
 const FIELDS =
@@ -148,6 +159,12 @@ export function measureDock(
   let owed = false
   let decided = false
   let newView = false
+  // What the last decision was made from, and the inputs whose cap the bar
+  // as drawn did not hold (`keepDrawn`).
+  let inputs = ''
+  let refused = ''
+  // A focus's page hold, waiting for the next frame.
+  let still = 0
   // The ruler's box: a new width, or a larger small viewport, is a new view
   // at once; a smaller one at the same width waits to be settled. Its
   // height is the root's client height (the same height in iOS Safari)
@@ -161,13 +178,17 @@ export function measureDock(
       newView = true
     } else if (height < small) settleLater()
   }
+  // From a tap to its result, and while a field has the keyboard up, the
+  // dock holds still.
+  const stillHeld = () =>
+    !!document.activeElement?.matches(FIELDS) ||
+    firstTipUnderWay() ||
+    !!node.querySelector(IN_FLIGHT)
   const place = () => {
     if (!sticky) return
     if (
       !small ||
-      document.activeElement?.matches(FIELDS) ||
-      firstTipUnderWay() ||
-      node.querySelector(IN_FLIGHT) ||
+      stillHeld() ||
       (decided && !newView && node.querySelector(ENDED))
     ) {
       owed = true
@@ -183,9 +204,11 @@ export function measureDock(
       ? share > IN_FLOW_ABOVE_ASKED ||
         (share > IN_FLOW_ABOVE && small - open < ROOM_ABOVE_ASKED_REM * rem)
       : share > IN_FLOW_ABOVE
-    // Too tall open, but its first rows fit under the cap: pinned, capped.
+    // Too tall open, but its first rows fit under the cap: pinned, capped,
+    // unless the bar as drawn did not hold that cap for these same inputs.
+    inputs = [wide, small, rem, open, head].join(' ')
     const cap = rests && tooTall ? restingCap(small, rem) : 0
-    const fits = cap > 0 && head <= cap
+    const fits = cap > 0 && head <= cap && refused !== inputs
     capped(fits ? cap : 0)
     inFlow(tooTall && !fits)
   }
@@ -211,21 +234,57 @@ export function measureDock(
     if (cap !== null) node.removeAttribute('data-capped')
     if (rests) node.setAttribute('data-measure', '')
     const open = node.offsetHeight
+    const head = firstRows() ?? open
+    if (rests) node.removeAttribute('data-measure')
+    if (cap !== null) node.setAttribute('data-capped', cap)
+    if (flow) inFlow(true)
+    if (scrolled) node.scrollTop = scrolled
+    return { open, head, rests }
+  }
+  // The height down to the end of the first rows, in the layout as it is
+  // now, or none where there are no such rows in view or they sit side by
+  // side.
+  const firstRows = () => {
     const start = node.querySelector<HTMLElement>(HEAD_START)
     const end = node.querySelector<HTMLElement>(HEAD_END)
     const inRows =
       !start ||
       start.offsetParent !== node ||
       (!!end && end.offsetTop >= start.offsetTop + start.offsetHeight)
-    const head =
-      end && end.offsetParent === node && inRows
-        ? end.offsetTop + end.offsetHeight
-        : open
-    if (rests) node.removeAttribute('data-measure')
-    if (cap !== null) node.setAttribute('data-capped', cap)
-    if (flow) inFlow(true)
-    if (scrolled) node.scrollTop = scrolled
-    return { open, head, rests }
+    return end && end.offsetParent === node && inRows
+      ? end.offsetTop + end.offsetHeight
+      : null
+  }
+  // The capped bar as it is drawn: there a press's words take the bar's
+  // width (read.css), and a classic scrollbar some of it, so first rows that
+  // fit measured whole may not fit drawn. Then the bar sits in the flow, and
+  // is capped again only once an input of the decision changes: one way, so
+  // it never flickers. Not while the dock holds still, nor while an end
+  // stands in it (it is read there, the bar as it is). A bar the reader saw
+  // capped (`seen`) stays in view with what it just said: the page moves
+  // under it to its place in the flow, its top where it was, or higher so
+  // that its first rows end in the view.
+  const keepDrawn = (seen: boolean) => {
+    const cap = Number(node.getAttribute('data-capped'))
+    if (!cap || stillHeld()) return
+    if (decided && !newView && node.querySelector(STANDS)) return
+    if ((firstRows() ?? 0) <= cap) return
+    refused = inputs
+    const was = node.getBoundingClientRect().top
+    capped(0)
+    inFlow(true)
+    // Not capped now: a focus's page hold no longer applies.
+    cancelAnimationFrame(still)
+    still = 0
+    if (!seen) return
+    const pad = parseFloat(getComputedStyle(node).paddingBottom) || 0
+    const rows = Math.min(
+      node.offsetHeight,
+      (firstRows() ?? node.offsetHeight) + pad
+    )
+    const to = Math.max(0, Math.min(was, window.innerHeight - rows))
+    const now = node.getBoundingClientRect().top
+    if (now !== to) window.scrollBy({ top: now - to, behavior: 'instant' })
   }
   // The cap, as `--qt-dock-cap` for read.css and `data-capped` (its value
   // in px, for tests), or none.
@@ -241,23 +300,64 @@ export function measureDock(
   // Focus in a capped dock scrolls the dock, not the page. WebKit also
   // moves the page for a control in the dock's lower part (its box, less
   // the pinned dock's negative scroll margin, shell/shell.css, has no
-  // height left): the page is put back before the frame is drawn, where
-  // the last scroll event saw it (WebKit has moved it before the focus
-  // event).
-  let still = 0
+  // height left), before the focus event or in a task after it: the page
+  // is put back in the next frame, before it is drawn. Left alone: a page
+  // that is moving (a fling, a line on its way: a scroll event in the
+  // frames before), and the chosen line brought into view
+  // (shell/pageMove.ts), until the page is still.
   let pageAt = { x: window.scrollX, y: window.scrollY }
-  const pageMoved = () => {
-    pageAt = { x: window.scrollX, y: window.scrollY }
+  // The page moves until two frames pass with no scroll event. The hold's
+  // own moves (the focus's, while it waits, and its putting back) are not
+  // counted. `lineStill`: the line moves started when the page was last
+  // still.
+  let moving = false
+  let calm = 0
+  let ticking = 0
+  let lineStill = lineMovesStarted()
+  let putBack: number | null = null
+  const tick = () => {
+    calm++
+    if (calm < 2) {
+      ticking = requestAnimationFrame(tick)
+      return
+    }
+    ticking = 0
+    moving = false
+    lineStill = lineMovesStarted()
   }
+  const pageMoved = () => {
+    if (window.scrollX === pageAt.x && window.scrollY === pageAt.y) return
+    pageAt = { x: window.scrollX, y: window.scrollY }
+    if (putBack === window.scrollY) {
+      putBack = null
+      return
+    }
+    if (still) return
+    moving = true
+    calm = 0
+    if (!ticking) ticking = requestAnimationFrame(tick)
+  }
+  const lineOnItsWay = () => lineMovesStarted() !== lineStill
   const focusIn = (event: FocusEvent) => {
     if (!node.hasAttribute('data-capped')) return
     if (!(event.target instanceof Node) || !node.contains(event.target)) return
+    if (moving || lineOnItsWay()) return
     const { x, y } = pageAt
+    const before = window.scrollX !== x || window.scrollY !== y
+    const hold = (frames: number) => {
+      still = requestAnimationFrame(() => {
+        still = 0
+        if (lineOnItsWay()) return
+        // This frame's scroll events came first: a move the focus made
+        // after its event is in `pageAt` now.
+        if (before || pageAt.x !== x || pageAt.y !== y) {
+          putBack = y
+          window.scrollTo({ left: x, top: y, behavior: 'instant' })
+        } else if (frames > 1) hold(frames - 1)
+      })
+    }
     cancelAnimationFrame(still)
-    still = requestAnimationFrame(() => {
-      if (window.scrollY !== y)
-        window.scrollTo({ left: x, top: y, behavior: 'instant' })
-    })
+    hold(FOCUS_MOVE_FRAMES)
   }
   // A capped dock that opens shows its first rows; a new word from the bar
   // (a press under way, its end, a wallet tip's state) is scrolled into the
@@ -302,6 +402,7 @@ export function measureDock(
   // A hold that ends: the decision it held.
   const holdEnded = () => {
     if (owed) resized()
+    else keepDrawn(true)
   }
   // Focus leaves a field before it lands elsewhere: decide after.
   let left = 0
@@ -315,7 +416,9 @@ export function measureDock(
     node.style.position = on ? 'static' : ''
   }
   const resized = () => {
+    const seen = node.hasAttribute('data-capped')
     place()
+    keepDrawn(seen)
     report()
   }
   // A box changed: the ruler (a new view, or a shorter one) or the dock.
@@ -341,8 +444,11 @@ export function measureDock(
         // The bar's content may be lifted inside it (the editor's toolbar
         // rises above the keyboard by a transform): its highest edge.
         let top = node.getBoundingClientRect().top
-        for (const child of node.children)
-          top = Math.min(top, child.getBoundingClientRect().top)
+        // A capped bar scrolls inside itself: what it holds above its top is
+        // scrolled out of view, not drawn, so its own top is the edge.
+        if (!node.hasAttribute('data-capped'))
+          for (const child of node.children)
+            top = Math.min(top, child.getBoundingClientRect().top)
         const lift = Math.max(0, Math.min(bottom, bottom - top))
         root.style.setProperty('--qt-dock-h', `${Math.round(lift)}px`)
       })
@@ -423,6 +529,7 @@ export function measureDock(
     document.removeEventListener('focusout', focusLeft)
     node.removeEventListener('focusin', focusIn)
     cancelAnimationFrame(still)
+    cancelAnimationFrame(ticking)
     clearTimeout(left)
     clearTimeout(quiet)
     if (sticky) inFlow(false)

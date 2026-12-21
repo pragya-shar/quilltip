@@ -12,6 +12,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SETTLED_AFTER_MS, measureDock, restingCap } from '@/shell/dockMeasure'
+import { lineMoveStarts } from '@/shell/pageMove'
 
 type View = {
   /** The viewport's width (the ruler's), CSS px. */
@@ -804,16 +805,27 @@ describe('a field with the keyboard up holds the decision until the blur', () =>
  * `open` px open, and its first rows (to the end of the tip button's row)
  * `head` px from its top. Returns each height read, with whether the dock
  * was open, capped and pinned for it. */
-function startResting(open: number, head: number, rest = 56) {
-  dock().setAttribute('data-rests', '')
+/** The tip button's row, 52 px, ending `head` px from the dock's top (or
+ * where `at` says, read each time). */
+function buttonRow(head: number, at = () => head) {
   const row = document.createElement('div')
   row.className = 'qt-read__dock-row'
   dock().append(row)
   Object.defineProperties(row, {
     offsetParent: { configurable: true, get: () => dock() },
-    offsetTop: { configurable: true, get: () => head - 52 },
+    offsetTop: { configurable: true, get: () => at() - 52 },
     offsetHeight: { configurable: true, get: () => 52 },
   })
+}
+
+function startResting(
+  open: number,
+  head: number,
+  rest = 56,
+  at?: () => number
+) {
+  dock().setAttribute('data-rests', '')
+  buttonRow(head, at)
   const reads: string[] = []
   Object.defineProperty(dock(), 'offsetHeight', {
     configurable: true,
@@ -885,8 +897,10 @@ describe('a bar that rests, too tall open: pinned with its height capped while i
     [357, 279, 165, 24, true, 'capped 165, 165px'],
     [357, 279, 166, 24, true, 'flow'],
     // A bar that does not rest (a signed-in reader's) keeps the half, with
-    // no cap: in the flow past it.
+    // no cap, though its first rows would fit under one: in the flow past
+    // it.
     [357, 279, 110, 16, false, 'flow'],
+    [300, 290, 60, 16, false, 'flow'],
     [357, 170, 110, 16, false, 'pinned'],
   ] as const)
     it(`${open} px open, its first rows ${head}, in ${small} at ${rem} px text${rests ? '' : ', not a bar that rests'}: ${expected}`, () => {
@@ -894,6 +908,7 @@ describe('a bar that rests, too tall open: pinned with its height capped while i
       plain(small)
       if (rests) startResting(open, head)
       else {
+        buttonRow(head)
         dockPinned = dockInFlow = open
         start(open)
       }
@@ -964,6 +979,151 @@ describe('a bar that rests, too tall open: pinned with its height capped while i
     stop?.()
     stop = null
     expect(placed()).toBe('pinned')
+  })
+
+  /** The first rows' end as the bar draws them: `drawn` there, the
+   * measured `head` whole. */
+  const drawnAt = (head: number, drawn: { at: number }) => () =>
+    dock().hasAttribute('data-measure') ? head : drawn.at
+
+  /** The dock's top on the screen: 179 pinned, 5000 in the flow; and the
+   * page's moves. */
+  const onScreen = () => {
+    Object.defineProperty(dock(), 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: inFlow() ? 5000 : 179 }) as DOMRect,
+    })
+    return vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+  }
+
+  it('first rows that fit measured whole but not as the capped bar draws them: in the flow, until an input changes', async () => {
+    plain(357, 201)
+    const moves = onScreen()
+    // A classic scrollbar narrows the capped bar: its rows end at 190.
+    const drawn = { at: 190 }
+    startResting(279, 110, 56, drawnAt(110, drawn))
+    expect(placed()).toBe('flow')
+    // Placed so from the start: the page is not moved for it.
+    expect(moves).not.toHaveBeenCalled()
+    moves.mockRestore()
+    // The same inputs: it stays in the flow, however often it is asked.
+    show({ width: 201, small: 357, large: 357, zoom: 1 })
+    dock().setAttribute('data-open', '')
+    await settle()
+    frames()
+    expect(placed()).toBe('flow')
+    // A new view is a new input: capped again, and held as drawn there.
+    drawn.at = 150
+    plain(377, 201)
+    expect(placed()).toBe('capped 188, 188px')
+  })
+
+  it("a press's words that make the drawn rows too tall put the capped bar in the flow, once", async () => {
+    plain(357, 201)
+    const drawn = { at: 110 }
+    // 300 px as drawn, whole in the flow.
+    startResting(279, 110, 300, drawnAt(110, drawn))
+    expect(placed()).toBe('capped 178, 178px')
+    // A passkey closed: the words take the capped bar's width and push the
+    // button's row to 230.
+    const moves = onScreen()
+    drawn.at = 230
+    const words = document.createElement('p')
+    words.className = 'qt-read__who'
+    dock().prepend(words)
+    words.setAttribute('data-said', '')
+    await settle()
+    expect(placed()).toBe('flow')
+    // The bar the reader saw stays in view with its words: the page moves
+    // under it to the bar's place in the flow, its first rows (230 px)
+    // ending at the foot of the view (357), so its top is at 127, not 179.
+    expect(moves).toHaveBeenCalledWith({ top: 4873, behavior: 'instant' })
+    moves.mockRestore()
+    // The words go and the bar is placed again from the same inputs: no
+    // way back to capped, so no flicker.
+    drawn.at = 110
+    words.removeAttribute('data-said')
+    await settle()
+    grow(60)
+    expect(placed()).toBe('flow')
+  })
+
+  it('a wallet tip’s reason standing in the capped bar holds the drawn check; its idle control does not', async () => {
+    plain(357, 201)
+    const drawn = { at: 110 }
+    startResting(279, 110, 56, drawnAt(110, drawn))
+    const wallet = document.createElement('div')
+    wallet.className = 'qt-tip qt-read__wallet-tip'
+    dock().append(wallet)
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    // Its reason pushes the button's row past the cap: read in the capped
+    // bar, which holds.
+    drawn.at = 230
+    const reason = document.createElement('p')
+    reason.className = 'qt-tip__note'
+    wallet.append(reason)
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    // The reason goes and the bar's own words push the row past: the idle
+    // control holds nothing, so the bar is in the flow.
+    reason.remove()
+    const words = document.createElement('p')
+    words.setAttribute('data-said', '')
+    dock().prepend(words)
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('a capped bar put in the flow drops the page hold a focus left for the next frame', async () => {
+    let y = 400
+    Object.defineProperty(window, 'scrollY', {
+      configurable: true,
+      get: () => y,
+    })
+    const to = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    try {
+      plain(357, 201)
+      const drawn = { at: 110 }
+      startResting(279, 110, 56, drawnAt(110, drawn))
+      expect(placed()).toBe('capped 178, 178px')
+      const moves = onScreen().mockImplementation((options) => {
+        y += (options as ScrollToOptions).top ?? 0
+      })
+      // A control takes focus, and the bar's words come with it: the
+      // button's row past the cap, so the bar is in the flow and the page
+      // moves under it.
+      dock().querySelector('button')!.focus()
+      drawn.at = 230
+      const words = document.createElement('p')
+      words.setAttribute('data-said', '')
+      dock().prepend(words)
+      await settle()
+      expect(placed()).toBe('flow')
+      expect(moves).toHaveBeenCalled()
+      await new Promise((done) => requestAnimationFrame(done))
+      expect(to).not.toHaveBeenCalled()
+      moves.mockRestore()
+    } finally {
+      to.mockRestore()
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 })
+    }
+  })
+
+  it('a press in flight holds the drawn check until its result', async () => {
+    plain(357, 201)
+    const drawn = { at: 110 }
+    startResting(279, 110, 56, drawnAt(110, drawn))
+    const tip = dock().querySelector('.qt-tip')!
+    tip.setAttribute('data-phase', 'sending')
+    await settle()
+    drawn.at = 230
+    dock().append(document.createElement('p'))
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    tip.setAttribute('data-phase', 'idle')
+    await settle()
+    expect(placed()).toBe('flow')
   })
 })
 
@@ -1047,26 +1207,123 @@ describe('a capped bar brings what it says into its own view, never moving the p
     expect(dock().scrollTop).toBe(85)
   })
 
-  it('focus in the capped bar puts back a page the browser moved for it', async () => {
+  it("the toasts sit on the capped bar's own top, whatever it holds scrolled out above it", async () => {
+    capped()
+    dock().scrollTop = 100
+    // Its first row, scrolled out of view above the bar's top.
+    boxAt(dock().firstElementChild!, 79, 130)
+    window.dispatchEvent(new Event('scroll'))
+    await new Promise((done) => requestAnimationFrame(done))
+    await new Promise((done) => requestAnimationFrame(done))
+    await new Promise((done) => requestAnimationFrame(done))
+    expect(document.documentElement.style.getPropertyValue('--qt-dock-h')).toBe(
+      '178px'
+    )
+  })
+
+  it('focus in the capped bar puts back a page the browser moved for it, and leaves a page that moves or the chosen line on its way', async () => {
     let y = 0
     Object.defineProperty(window, 'scrollY', {
       configurable: true,
       get: () => y,
     })
     const to = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    const button = () => dock().querySelector('button')!
+    /** The page at `top`, as a scroll event at a frame's start says. */
+    const scrolled = (top: number) => {
+      y = top
+      window.dispatchEvent(new Event('scroll'))
+    }
+    const frames = async (count = 1) => {
+      for (let n = 0; n < count; n++)
+        await new Promise((done) => requestAnimationFrame(done))
+    }
     try {
       capped()
-      y = 500
-      window.dispatchEvent(new Event('scroll'))
-      // The browser moves the page as it brings a control into view.
+      scrolled(500)
+      await frames(3)
+      // The browser moves the page as it brings a control into view,
+      // before the focus event.
       y = 514
-      dock().querySelector('button')!.focus()
-      await new Promise((done) => requestAnimationFrame(done))
+      button().focus()
+      // The next frame's scroll event comes before the hold's frame.
+      scrolled(514)
+      await frames()
       expect(to).toHaveBeenCalledWith({
         left: 0,
         top: 500,
         behavior: 'instant',
       })
+      to.mockClear()
+      // Its putting back is the hold's own move: at once, a focus whose
+      // move comes in a task after its event, from the page as still, is
+      // put back too (its scroll event comes before the hold's frame).
+      scrolled(500)
+      button().blur()
+      button().focus()
+      scrolled(514)
+      await frames()
+      expect(to).toHaveBeenCalledWith({
+        left: 0,
+        top: 500,
+        behavior: 'instant',
+      })
+      scrolled(500)
+      button().blur()
+      await frames(3)
+      to.mockClear()
+      // On a busy page that move comes a frame or two later: put back then.
+      button().focus()
+      await frames(2)
+      scrolled(514)
+      await frames()
+      expect(to).toHaveBeenCalledWith({
+        left: 0,
+        top: 500,
+        behavior: 'instant',
+      })
+      scrolled(500)
+      button().blur()
+      await frames(3)
+      to.mockClear()
+      // A page that moves at the focus (a fling, a line on its way: a
+      // scroll event in the frames before) is not the browser's move for
+      // it: left alone.
+      scrolled(520)
+      button().focus()
+      scrolled(560)
+      await frames()
+      expect(to).not.toHaveBeenCalled()
+      button().blur()
+      await frames(3)
+      // The chosen line brought into view, from before the focus or after
+      // it: left alone, though the page moved before the hold's frame.
+      lineMoveStarts()
+      button().focus()
+      scrolled(600)
+      await frames()
+      expect(to).not.toHaveBeenCalled()
+      button().blur()
+      await frames(3)
+      button().focus()
+      lineMoveStarts()
+      scrolled(640)
+      await frames()
+      expect(to).not.toHaveBeenCalled()
+      // Once the page is still, the hold puts back the browser's move again.
+      button().blur()
+      scrolled(650)
+      await frames(3)
+      y = 664
+      button().focus()
+      await frames()
+      expect(to).toHaveBeenCalledWith({
+        left: 0,
+        top: 650,
+        behavior: 'instant',
+      })
+      scrolled(650)
+      to.mockClear()
       // Without a cap, focus leaves the page alone.
       to.mockClear()
       plain(500)

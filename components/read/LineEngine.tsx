@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { sheetStack } from '@/shell/sheetStack'
+import { lineMoveStarts } from '@/shell/pageMove'
 import { parseReadAnchor, readAnchor } from '@/lib/tiptap/readAnchors'
 import { sentenceSpans } from '@/hooks/read/sentences'
 import { normalizePassageText } from '@/lib/passages/sentences'
@@ -152,8 +153,10 @@ function keepInView(span: PaintedSpan) {
         : rect.top < top
           ? rect.top - top
           : 0
-  if (delta)
-    window.scrollBy({ top: delta, behavior: reduce ? 'instant' : 'smooth' })
+  if (!delta) return
+  // A focus in the bar that comes now does not put the page back.
+  lineMoveStarts()
+  window.scrollBy({ top: delta, behavior: reduce ? 'instant' : 'smooth' })
 }
 
 let stopFollowing: (() => void) | null = null
