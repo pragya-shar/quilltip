@@ -171,6 +171,26 @@ describe('keepInView', () => {
     expect(lineAt + lineHeight - y).toBe(barTop - 8)
   })
 
+  it("a line above the header's room moves up to it: one smooth move over a bar with no cap", () => {
+    barTop = 250
+    lineAt = 1000 + 5
+    lineHeight = 30
+    keepInView(LINE)
+    expect(moves).toEqual([{ top: 1000 + 5 - ROOM, behavior: 'smooth' }])
+    frame()
+    expect(lineAt - y).toBe(ROOM)
+  })
+
+  it("over a capped bar a line above the header's room is brought to it at once", () => {
+    document.querySelector('.qt-read__dock')!.setAttribute('data-capped', '178')
+    barTop = 250
+    lineAt = 1000 + 5
+    lineHeight = 30
+    keepInView(LINE)
+    expect(moves).toEqual([{ top: 1000 + 5 - ROOM, behavior: 'instant' }])
+    expect(lineAt - y).toBe(ROOM)
+  })
+
   it('a line already clear of the bar and the header leaves the page where it is', () => {
     barTop = 250
     lineAt = 1100
