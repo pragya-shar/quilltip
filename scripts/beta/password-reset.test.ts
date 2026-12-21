@@ -104,6 +104,48 @@ test('reset requests answer the same for known and unknown emails', async () => 
   expect(sent[0]?.text).not.toContain(encodeURIComponent(EMAIL))
 })
 
+test('a reset request logs nothing, for a known or an unknown email', async () => {
+  const t = newTest()
+  await signUp(t)
+  // A development deployment sends an action's own log lines to the
+  // caller's console, so any line here could tell the two apart.
+  const lines: string[] = []
+  const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+    (level) =>
+      vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+        lines.push(JSON.stringify(args))
+      })
+  )
+  const request = async (email: string) => {
+    lines.length = 0
+    const outcome = await t
+      .action(api.auth.signIn, {
+        provider: 'password',
+        params: { email, flow: 'reset' },
+      })
+      .then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error: String(error) })
+      )
+    // Convex Auth's own line, written inside its nested store mutation; a
+    // nested function's lines do not reach the caller.
+    const own = lines.filter((line) => !line.includes('`auth:store` type: '))
+    return { outcome, lines: own }
+  }
+  try {
+    const known = await request(EMAIL)
+    const unknown = await request('nobody@example.test')
+    expect(known.outcome).toEqual({ value: { tokens: null } })
+    expect(unknown.outcome).toEqual(known.outcome)
+    expect(known.lines).toEqual([])
+    expect(unknown.lines).toEqual([])
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+  }
+  await flush(t)
+  expect(sent).toHaveLength(1)
+})
+
 test('a valid code sets the new password once', async () => {
   const t = newTest()
   await signUp(t)
