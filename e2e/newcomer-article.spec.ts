@@ -1674,6 +1674,92 @@ for (const when of ['before the press', 'while the tip is sent'] as const)
     }).toEqual({ heading: true, page: pageAt })
   })
 
+// After a first tip the receipt stands over a capped bar that keeps its height
+// under it, so the bar could still be scrolled. Tab and Shift+Tab over the
+// receipt's controls scroll the receipt in its own box: each control is
+// whole in it, the bar under it stays at its top, and the page stays.
+test('a phone at 200% page zoom, 320 by 256: after a first tip, Tab and Shift+Tab over the receipt over the capped bar bring each control whole into it, and neither the bar nor the page moves', async ({
+  page,
+  browserName,
+}, info) => {
+  await page.setViewportSize({ width: 320, height: 256 })
+  await cold(page, info.testId)
+  await heldStill(page)
+  await expect(bar(page)).toHaveAttribute('data-capped')
+  await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+  await expect.poll(() => wholeInView(tip(page))).toBe(true)
+  // A tap where the button is drawn: a tap on the locator could scroll the
+  // bar to it first.
+  const button = (await tip(page).boundingBox())!
+  await page.touchscreen.tap(
+    button.x + button.width / 2,
+    button.y + button.height / 2
+  )
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  await answer(page, 'make')
+  await expect(receipt(page).getByRole('heading')).toHaveText(
+    'Sent $1 to Tomás Reyes',
+    { timeout: 15_000 }
+  )
+  // Once the receipt has risen.
+  await receipt(page).evaluate((el) =>
+    Promise.all(
+      el
+        .getAnimations({ subtree: true })
+        .filter(
+          (run) => run.effect?.getComputedTiming().iterations !== Infinity
+        )
+        .map((run) => run.finished.catch(() => undefined))
+    )
+  )
+  await heldStill(page)
+  await expect(bar(page)).toHaveAttribute('data-capped')
+  // The bar under the receipt has room to scroll: a walk that kept it still
+  // proves something only then.
+  expect(
+    await bar(page).evaluate((el) => el.scrollHeight - el.clientHeight)
+  ).toBeGreaterThan(0)
+  const controls = receipt(page)
+    .locator('a[href], button')
+    .filter({ visible: true })
+  const names = await controls.evaluateAll((els) =>
+    els.map((el) => (el as HTMLElement).innerText.trim())
+  )
+  expect(names.length).toBeGreaterThan(1)
+  const pageAt = await page.evaluate(() => Math.round(scrollY))
+  await controls.first().focus()
+  const order = [...names, ...names.toReversed().slice(1)]
+  for (const [at, name] of order.entries()) {
+    if (at > 0)
+      await page.keyboard.press(tabTo(browserName, at >= names.length))
+    const place = await page.evaluate(async () => {
+      // Once the frame after the key is drawn.
+      await new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done))
+      )
+      const focused = document.activeElement as HTMLElement
+      const dock = document.querySelector<HTMLElement>('.qt-read__dock')!
+      const stands = dock.querySelector(':scope > .qt-receipt')!
+      const view = stands.getBoundingClientRect()
+      const box = focused.getBoundingClientRect()
+      return {
+        name: focused.innerText.trim(),
+        whole:
+          stands.contains(focused) &&
+          box.top >= Math.max(0, view.top) - 0.5 &&
+          box.bottom <= Math.min(innerHeight, view.bottom) + 0.5,
+        bar: dock.scrollTop,
+        // The receipt's top against the bar's top, inside its edge.
+        top: Math.round(
+          view.top - (dock.getBoundingClientRect().top + dock.clientTop)
+        ),
+        page: Math.round(scrollY),
+      }
+    })
+    expect(place).toEqual({ name, whole: true, bar: 0, top: 0, page: pageAt })
+  }
+})
+
 // Focus that comes into a capped bar scrolls the bar and leaves the page where
 // it is (read.css): the chosen line, brought above a capped bar at once, stays
 // there, and a scroll of the page already under way goes on to its end.
