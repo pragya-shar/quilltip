@@ -1081,7 +1081,12 @@ describe('author change', () => {
 
     const propose = await as(t, s.authorId).mutation(
       api.chain.articles.prepareAuthorProposal,
-      { articleId: s.articleId, requestId: rid(), currentLedger: 6_000_500 }
+      {
+        articleId: s.articleId,
+        requestId: rid(),
+        currentLedger: 6_000_500,
+        newAuthor: NEW_WALLET,
+      }
     )
     expect(propose).toMatchObject({
       kind: 'author_propose',
@@ -1199,8 +1204,48 @@ describe('author change', () => {
         articleId: s.articleId,
         requestId: rid(),
         currentLedger: 6_000_500,
+        newAuthor: AUTHOR,
       })
     expect(await codeOf(propose())).toBe('SAME_AUTHOR')
+  })
+
+  it('refuses a proposal to a wallet other than the one the page showed, and saves nothing', async () => {
+    const { t, s } = await moveSetup()
+    const saved = () =>
+      t.run(async (ctx) => ({
+        submissions: (await ctx.db.query('chainSubmissions').collect()).length,
+        last: (
+          await ctx.db
+            .query('chainArticles')
+            .withIndex('by_article', (q) => q.eq('articleId', s.articleId))
+            .first()
+        )?.lastSubmissionId,
+      }))
+    const before = await saved()
+    // The page still shows the wallet the writer replaced on another device.
+    expect(
+      await codeOf(
+        as(t, s.authorId).mutation(api.chain.articles.prepareAuthorProposal, {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_000_500,
+          newAuthor: AUTHOR,
+        })
+      )
+    ).toBe('WALLET_CHANGED')
+    expect(await saved()).toEqual(before)
+    // With the wallet now shown, the move starts at once: nothing waits.
+    expect(
+      await as(t, s.authorId).mutation(
+        api.chain.articles.prepareAuthorProposal,
+        {
+          articleId: s.articleId,
+          requestId: rid(),
+          currentLedger: 6_000_500,
+          newAuthor: NEW_WALLET,
+        }
+      )
+    ).toMatchObject({ kind: 'author_propose', newAuthor: NEW_WALLET })
   })
 
   it('takes a new proposal once one was not accepted in time, and offers no acceptance of it', async () => {
@@ -1227,6 +1272,7 @@ describe('author change', () => {
         articleId: s.articleId,
         requestId: rid(),
         currentLedger,
+        newAuthor: NEW_WALLET,
       })
     expect(await registration()).toMatchObject({
       canAccept: true,
@@ -1435,6 +1481,7 @@ describe('author change', () => {
           articleId: s.articleId,
           requestId: rid(),
           currentLedger: 6_100_500,
+          newAuthor: NEW_WALLET,
         })
       )
     ).toBe('PAUSED')

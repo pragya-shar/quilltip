@@ -291,17 +291,20 @@ const registerTips = articleCall(
  * counts from the network's latest. */
 export const proposeMove = articleCall(
   async ({ articleId, convex, runtime, to }) => {
+    // The move goes only to the address this page shows as the writer's:
+    // the server refuses any other before saving anything (WALLET_CHANGED),
+    // and none is ever put to the wallet that signs it.
+    if (!to) throw new Error('No wallet for earnings to move to')
     const prepared = await convex.mutation(
       api.chain.articles.prepareAuthorProposal,
       {
         articleId,
         requestId: crypto.randomUUID(),
         currentLedger: await runtime.latestLedger(),
+        newAuthor: to,
       }
     )
-    // The move goes only to the address this page shows as the writer's:
-    // any other is never put to the wallet that signs it.
-    if (!to || prepared.newAuthor !== to)
+    if (prepared.newAuthor !== to)
       throw new Error('The move names another address')
     return prepared
   },

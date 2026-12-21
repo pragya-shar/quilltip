@@ -341,6 +341,8 @@ async function corePaused(
 
 const MOVE_PAUSED =
   'Moving tips is on hold while tipping is paused. Try again later.'
+const MOVE_WALLET_CHANGED =
+  'Your wallet for earnings changed. Check the wallet shown, then try again.'
 
 async function latestKnownLedger(ctx: QueryCtx): Promise<number | undefined> {
   const cursor = await ctx.db
@@ -584,6 +586,9 @@ export const prepareAuthorProposal = mutation({
     articleId: v.id('articles'),
     requestId: v.string(),
     currentLedger: v.number(),
+    /** The address the page shows as the writer's wallet for earnings: a
+     * move to any other is refused before anything is saved. */
+    newAuthor: v.string(),
   },
   handler: async (ctx, args): Promise<PreparedArticleCall> => {
     const c = await authorContext(ctx, args.articleId)
@@ -600,6 +605,10 @@ export const prepareAuthorProposal = mutation({
     const row = await registeredRow(ctx, c)
     await assertNoOpenSubmission(ctx, row, now)
     const newAuthor = c.verifiedAddress
+    // Changed on another device since the page read it: nothing is saved,
+    // so the move can start again at once with the address now shown.
+    if (args.newAuthor !== newAuthor)
+      fail('WALLET_CHANGED', MOVE_WALLET_CHANGED)
     if (row.authorAddress === newAuthor) {
       fail('SAME_AUTHOR', 'This article already pays your current wallet.')
     }

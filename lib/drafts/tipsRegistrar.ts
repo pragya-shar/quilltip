@@ -704,7 +704,7 @@ function pausedView(
     case 'failed':
     case 'start':
       return view({
-        words: `Tips for this article are paused. They go to ${from}, which is no longer your wallet for earnings. To move them to ${to}, ${from} confirms the move first, then ${to} accepts it. Each asks your wallet once and costs a network fee. ${input.network}.`,
+        words: `Tips for this article are paused. They go to ${from}, which is no longer your wallet for earnings. To move them to ${to}, ${from} confirms the move first, then ${to} accepts it. Each asks your wallet once and costs a network fee on ${input.network}.`,
         where: `${shown.stage === 'start' && shown.lapsed && !notOpen ? 'The last move was not accepted in time, so it starts again. ' : ''}${lost}`,
         action: 'move',
         fix: help,

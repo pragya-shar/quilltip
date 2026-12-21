@@ -4131,7 +4131,7 @@ test.describe('turning tips on after publishing', () => {
       sheet.getByText(/^Tips for this article are paused\. They go to /)
     ).toHaveText(
       new RegExp(
-        `^Tips for this article are paused\. They go to ${ADDRESS}, which is no longer your wallet for earnings\. To move them to ${ADDRESS}, ${ADDRESS} confirms the move first, then ${ADDRESS} accepts it\. Each asks your wallet once and costs a network fee\. Stellar testnet\.$`
+        `^Tips for this article are paused\. They go to ${ADDRESS}, which is no longer your wallet for earnings\. To move them to ${ADDRESS}, ${ADDRESS} confirms the move first, then ${ADDRESS} accepts it\. Each asks your wallet once and costs a network fee on Stellar testnet\.$`
       )
     )
     await expect(
@@ -4277,6 +4277,33 @@ test.describe('turning tips on after publishing', () => {
       sheet.getByRole('button', { name: 'Move tips to your wallet' })
     ).toBeVisible()
     await expect(sheet.getByText(/expired/)).toHaveCount(0)
+  })
+
+  test('a wallet for earnings changed on another device: the move is refused before anything is saved, says so, and starts again at once', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await pausedAs(context, page)
+    await control('/__chain?walletChangedElsewhere=1')
+    await press(
+      page,
+      sheet.getByRole('button', { name: 'Move tips to your wallet' })
+    )
+    const changed = sheet.getByText('Your wallet for earnings changed', {
+      exact: true,
+    })
+    await chooseIfAsked(page, changed)
+    await expect(changed).toBeVisible({ timeout: 10_000 })
+    await expect(
+      sheet.getByText(
+        'Check the wallet shown, then try again. Nothing was sent. Tips for this article stay paused.',
+        { exact: true }
+      )
+    ).toBeVisible()
+    await expect(sheet).not.toContainText('Check your connection')
+    await expect(sheet).not.toContainText('A new request can start after')
+    await control('/__chain?walletChangedElsewhere=0')
+    await propose(page, sheet)
   })
 
   test('while Core is paused: nothing is asked of a wallet, and it says why', async ({

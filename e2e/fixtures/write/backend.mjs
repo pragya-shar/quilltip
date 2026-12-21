@@ -725,11 +725,19 @@ const mutations = {
   'chain/articles:prepareAuthorProposal': (
     s,
     user,
-    { articleId, requestId, currentLedger }
+    { articleId, requestId, currentLedger, newAuthor }
   ) =>
     prepareMove(s, user, articleId, requestId, 'author_propose', (c) => {
       const to = confirmedOf(s).publicKey()
       if (s.corePaused === true) moveFail('PAUSED', MOVE_PAUSED)
+      // Changed on another device: the account holds a newer wallet than
+      // the page shows (`/__chain?walletChangedElsewhere=1`).
+      const held = s.walletChangedElsewhere === true ? CHANGED_ELSEWHERE : to
+      if (newAuthor !== held)
+        moveFail(
+          'WALLET_CHANGED',
+          'Your wallet for earnings changed. Check the wallet shown, then try again.'
+        )
       const base = Math.max(currentLedger, indexerLedger(s))
       if (c.registration.pendingAuthor === to && !lapsedBy(s, c, base))
         moveFail(
@@ -800,6 +808,10 @@ const actions = {
 }
 
 /** The writer's confirmed address: `MOVED` once their wallet changed. */
+/** A wallet confirmed on another device that this page has not read. */
+const CHANGED_ELSEWHERE =
+  'GNEWAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+
 function confirmedOf(s) {
   return s.payoutOutdated === true ? MOVED : WRITER
 }

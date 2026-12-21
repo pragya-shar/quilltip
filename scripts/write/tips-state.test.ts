@@ -483,7 +483,7 @@ describe('moving a paused article to the confirmed wallet', () => {
   it('offers the move, says who asks what, and what holds without the old wallet', () => {
     const shown = view(paused({ stage: 'start', lapsed: false }))
     expect(shown.words).toBe(
-      'Tips for this article are paused. They go to GOLD…WXYZ, which is no longer your wallet for earnings. To move them to GABC…WXYZ, GOLD…WXYZ confirms the move first, then GABC…WXYZ accepts it. Each asks your wallet once and costs a network fee. Stellar testnet.'
+      'Tips for this article are paused. They go to GOLD…WXYZ, which is no longer your wallet for earnings. To move them to GABC…WXYZ, GOLD…WXYZ confirms the move first, then GABC…WXYZ accepts it. Each asks your wallet once and costs a network fee on Stellar testnet.'
     )
     expect(shown.where).toBe(
       'If you no longer have GOLD…WXYZ, tips for this article cannot move.'
