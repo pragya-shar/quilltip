@@ -103,6 +103,50 @@ function deps(o: {
 const lost = () => Promise.reject(new Error('network'))
 
 describe('a resend is never saved again', () => {
+  it.each([false, true])(
+    'closes only the refused prepare before offering a new press (reload %s)',
+    async (reload) => {
+      const { d, calls } = deps({
+        submit: () => Promise.reject({ data: { code: 'TAB_OVER_BALANCE' } }),
+      })
+      const released: unknown[] = []
+      d.releasePrepare = async (args) => {
+        released.push(args)
+        return true
+      }
+      const submit = { prepareId: 'p-req-1', signature: 's' } as SignedSubmit
+      const out = await sendBalanceTip(entry(reload ? { submit } : {}), 0, d)
+      expect(out).toMatchObject({ kind: 'refused', code: 'TAB_OVER_BALANCE' })
+      expect(released).toEqual([{ requestId: 'req-1', prepareId: 'p-req-1' }])
+      expect(calls.submits).toHaveLength(1)
+      expect(calls.prepares).toHaveLength(reload ? 0 : 1)
+    }
+  )
+
+  it.each([
+    'TAB_TIP_PENDING',
+    'TAB_DUPLICATE_REFERENCE',
+    'UNAUTHENTICATED',
+    'TAB_NOT_ACCEPTED',
+  ])('does not release a prepare for %s', async (code) => {
+    const { d } = deps({ submit: () => Promise.reject({ data: { code } }) })
+    let releases = 0
+    d.releasePrepare = async () => {
+      releases++
+      return true
+    }
+    await sendBalanceTip(entry(), 0, d)
+    expect(releases).toBe(0)
+  })
+
+  it('keeps checking when another submit may have beaten the release', async () => {
+    const { d } = deps({
+      submit: () => Promise.reject({ data: { code: 'TAB_DAILY_LIMIT' } }),
+    })
+    d.releasePrepare = async () => false
+    expect(await sendBalanceTip(entry(), 0, d)).toEqual({ kind: 'unconfirmed' })
+  })
+
   it('saves the voucher once and resends it, even when a second save would fail', async () => {
     const { d, calls } = deps({
       submit: (n) => (n < 3 ? lost() : Promise.resolve(acceptedOf())),
@@ -258,10 +302,39 @@ describe('rules of the flow around a failed save or rename', () => {
       sign: (p, n) =>
         n === 1 ? signedOf(p) : ({ kind: 'retry_prepare' } as SignTabTipResult),
     })
+    const released: string[] = []
+    d.releasePrepare = async ({ requestId }) => {
+      released.push(requestId)
+      return true
+    }
     const out = await sendBalanceTip(entry(), 0, d)
+    expect(released).toEqual(['req-1'])
     expect(out).toMatchObject({ kind: 'refused', code: 'NOT_SENT' })
     expect(calls.submits).toHaveLength(0)
     expect(calls.renames).toEqual([])
+  })
+
+  it('a reload between rename and prepare supplies the same predecessor', async () => {
+    const { d, calls } = deps({ submit: async () => acceptedOf() })
+    const seen: unknown[] = []
+    d.prepareTip = async (args) => {
+      seen.push(args)
+      return prepared(args.requestId)
+    }
+    await sendBalanceTip(
+      entry({
+        requestId: 'fresh-1',
+        originId: 'req-1',
+        replacesRequestId: 'req-1',
+      }),
+      0,
+      d
+    )
+    expect(seen).toMatchObject([
+      { requestId: 'fresh-1', replacesRequestId: 'req-1' },
+    ])
+    expect(calls.saves).toBe(1)
+    expect(calls.submits).toHaveLength(1)
   })
 
   it('a rename that cannot be saved stops the flow before a second prepare', async () => {
@@ -446,6 +519,7 @@ describe('the queue tells the other tabs every id a tip has had', () => {
     expect(outbox.list('u')[0]).toMatchObject({
       requestId: 'fresh-1',
       originId: 'req-1',
+      replacesRequestId: 'req-1',
     })
   })
 })

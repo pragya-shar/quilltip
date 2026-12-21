@@ -357,7 +357,7 @@ const deposited: ChainEventHandler = async (ctx, event) => {
     balance,
     statusChange(account, event.doc.eventId, 'OPEN', undefined)
   )
-  await unblockAccountPairs(ctx, account._id, event.now)
+  await unblockAccountPairs(ctx, account._id, event.now, event.doc.eventId)
   return 'done'
 }
 

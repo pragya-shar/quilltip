@@ -103,6 +103,19 @@ describe('the writer route: the page and its title agree', () => {
     expect((await generateMetadata(args)).robots).toEqual({ index: false })
   })
 
+  it.each(['_NEXT', '_Vercel'])(
+    '%s, a framework word in another case, is a 404 with no read and no proxy answer needed',
+    async (username) => {
+      const request = {
+        params: Promise.resolve({ username }),
+        searchParams: Promise.resolve({}),
+      }
+      await expect(WriterPage(request)).rejects.toThrow('NEXT_NOT_FOUND')
+      expect(reads.proxyMissing).not.toHaveBeenCalled()
+      expect(reads.page).not.toHaveBeenCalled()
+    }
+  )
+
   it("the proxy's missing answer is a 404 with no read", async () => {
     reads.proxyMissing.mockResolvedValue(true)
     await expect(WriterPage(args)).rejects.toThrow('NEXT_NOT_FOUND')

@@ -29,7 +29,8 @@ export const AUTH_MESSAGES = {
     'We could not reach Quilltip, so you are not signed in and nothing was sent. Check your connection and try again.',
   networkCreate:
     'We could not reach Quilltip, so no account was made and nothing was sent. Check your connection and try again.',
-  wrongPassword: 'That email and password do not match.',
+  wrongPassword:
+    'Check your email and password. After several wrong tries, wait a few minutes before trying again.',
   emailInUse:
     'We could not create an account with this email. If it is yours, sign in or reset your password.',
   tooManyCreate:
@@ -43,8 +44,6 @@ export const AUTH_MESSAGES = {
     'You are already signed in, so no new account was made. Load the page again to go on.',
   accountExists:
     'You already have an account with this email. Enter its password to sign in.',
-  tooMany:
-    'Too many tries, so you are not signed in and nothing was sent. Try again in an hour, or reset your password.',
   generic:
     'That did not work, so you are not signed in and nothing was sent. Try again in a moment.',
   genericCreate:
@@ -114,10 +113,8 @@ export function authFailure(
       return { field: null, message: AUTH_MESSAGES.alreadySignedIn }
     return { field: null, message: AUTH_MESSAGES.genericCreate }
   }
-  // Signing in: one code for an unknown email and a wrong password.
-  if (code === 'INVALID_CREDENTIALS')
+  // Older backends can still return a separate limit code.
+  if (code === 'INVALID_CREDENTIALS' || code === 'TOO_MANY_ATTEMPTS')
     return { field: 'password', message: AUTH_MESSAGES.wrongPassword }
-  if (code === 'TOO_MANY_ATTEMPTS')
-    return { field: null, message: AUTH_MESSAGES.tooMany }
   return { field: null, message: AUTH_MESSAGES.generic }
 }

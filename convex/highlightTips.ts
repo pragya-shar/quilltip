@@ -1,3 +1,4 @@
+import { historyTips } from './lib/moneyViews'
 import { getTipArticleSummary } from './lib/tipArticleSummary'
 import { internalQuery, query } from './_generated/server'
 import { paginationOptsValidator } from 'convex/server'
@@ -98,7 +99,7 @@ export const getByTipper = query({
       .order('desc')
       .take(LIST_LIMIT)
     return await Promise.all(
-      tips.map(async (tip) => ({
+      (await historyTips(ctx, tips, 'sent')).map(async (tip) => ({
         ...tip,
         contractVersion: contractVersionOf(tip),
         sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
@@ -122,7 +123,7 @@ export const listMySent = query({
         numItems: clampPageSize(args.paginationOpts.numItems),
       })
     const page = await Promise.all(
-      result.page.map(async (tip) => ({
+      (await historyTips(ctx, result.page, 'sent')).map(async (tip) => ({
         ...ownTipFields(tip),
         highlightId: tip.highlightId,
         highlightText: tip.highlightText,
@@ -155,7 +156,7 @@ export const getByAuthor = query({
       .filter((tip) => paidToExpectedAuthor(tip, verifiedStellarAddress(user)))
       .slice(0, LIST_LIMIT)
     return await Promise.all(
-      tips.map(async (tip) => ({
+      (await historyTips(ctx, tips, 'received')).map(async (tip) => ({
         ...tip,
         contractVersion: contractVersionOf(tip),
         sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
@@ -180,17 +181,21 @@ export const listMyReceived = query({
         numItems: clampPageSize(args.paginationOpts.numItems),
       })
     const page = await Promise.all(
-      result.page
-        .filter((tip) =>
-          paidToExpectedAuthor(tip, verifiedStellarAddress(user))
+      (
+        await historyTips(
+          ctx,
+          result.page.filter((tip) =>
+            paidToExpectedAuthor(tip, verifiedStellarAddress(user))
+          ),
+          'received'
         )
-        .map(async (tip) => ({
-          ...ownTipFields(tip),
-          highlightId: tip.highlightId,
-          highlightText: tip.highlightText,
-          tipper: await enrichWithUser(ctx, tip.tipperId),
-          sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
-        }))
+      ).map(async (tip) => ({
+        ...ownTipFields(tip),
+        highlightId: tip.highlightId,
+        highlightText: tip.highlightText,
+        tipper: await enrichWithUser(ctx, tip.tipperId),
+        sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
+      }))
     )
     return { ...result, page }
   },

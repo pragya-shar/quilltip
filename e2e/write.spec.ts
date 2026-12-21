@@ -2193,9 +2193,27 @@ test.describe('publishing', () => {
     await noWallet('the Publish sheet')
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    // The tips step has answered before the screen is checked.
+    await expect(
+      sheet.getByText(
+        'Your article is published. Tips are off until you set them up.'
+      )
+    ).toBeVisible()
     await noWallet('published')
     expect((await account()).articles[0]!.published).toBe(true)
     expect(walletCode).toEqual([])
+    // The way to tips: one quiet button. The word "wallet" first appears
+    // in the sheet it opens, with the testnet line, after this press.
+    const setUp = sheet.getByRole('button', { name: 'Set up tips' })
+    await expect(setUp).toBeVisible()
+    expect((await setUp.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await press(page, setUp)
+    const walletSheet = page.getByRole('dialog', {
+      name: 'Your earnings wallet',
+    })
+    await expect(walletSheet).toContainText(
+      'Quilltip runs on Stellar testnet. Tips have no cash value.'
+    )
   })
 
   test('a first article asks for a name and a link, then goes live with the line card and Copy link', async ({
@@ -4057,11 +4075,13 @@ test.describe('turning tips on after publishing', () => {
     ).toBeVisible()
   })
 
-  test('registered, but paying an address no longer confirmed: paused, with the way to confirm it', async ({
-    context,
-    page,
-  }) => {
-    const sheet = await publishAs(context, page)
+  /** Tips on, then the writer's confirmed wallet changes: paused. */
+  async function pausedAs(
+    context: BrowserContext,
+    page: Page,
+    cookies: Record<string, string> = {}
+  ) {
+    const sheet = await publishAs(context, page, cookies)
     await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
     await chooseFreighter(page)
     await expect(
@@ -4070,13 +4090,276 @@ test.describe('turning tips on after publishing', () => {
     await control('/__chain?payoutOutdated=1')
     await expect(
       sheet.getByText(/^Tips for this article are paused\. They go to /)
-    ).toBeVisible({
-      timeout: 5_000,
-    })
-    await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
+    ).toBeVisible({ timeout: 5_000 })
+    return sheet
+  }
+  const ADDRESS = '[A-Z2-7]{4}…[A-Z2-7]{4}'
+  const wallet = (context: BrowserContext, value: string) =>
+    context.addCookies([{ name: 'qt_wallet', value, url: BASE }])
+  const ledger = (context: BrowserContext, value: number) =>
+    context.addCookies([{ name: 'qt_ledger', value: String(value), url: BASE }])
+  const accepting = new RegExp(
+    `^${ADDRESS} confirmed the move\. Accept it with ${ADDRESS} to resume tips for this article\.$`
+  )
+  /** The picker opens only when no wallet on the signing address is
+   * connected yet (the one that turned tips on may still be). */
+  async function chooseIfAsked(page: Page, next: Locator) {
+    const row = page
+      .getByRole('dialog', { name: 'Choose your wallet' })
+      .getByRole('button', { name: /Freighter/ })
+    await expect(row.or(next).first()).toBeVisible({ timeout: 10_000 })
+    if (await row.isVisible()) {
+      await settle(page)
+      await row.click()
+    }
+  }
+  async function propose(page: Page, sheet: Locator) {
+    await press(
+      page,
+      sheet.getByRole('button', { name: 'Move tips to your wallet' })
+    )
+    await chooseIfAsked(page, sheet.getByText(accepting))
+    await expect(sheet.getByText(accepting)).toBeVisible({ timeout: 10_000 })
+  }
+
+  test('paused for a wallet no longer confirmed: the move takes the old wallet, then the new, and says what holds without the old one', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await pausedAs(context, page)
     await expect(
-      sheet.getByRole('button', { name: /turn on tips/i })
+      sheet.getByText(/^Tips for this article are paused\. They go to /)
+    ).toHaveText(
+      new RegExp(
+        `^Tips for this article are paused\. They go to ${ADDRESS}, which is no longer your wallet for earnings\. To move them to ${ADDRESS}, ${ADDRESS} confirms the move first, then ${ADDRESS} accepts it\. Each asks your wallet once and costs a network fee on Stellar testnet\.$`
+      )
+    )
+    await expect(
+      sheet.getByText(
+        new RegExp(
+          `^If you no longer have ${ADDRESS}, tips for this article cannot move\.$`
+        )
+      )
+    ).toBeVisible()
+    await expect(sheet.getByRole('link', { name: 'Get help' })).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'Move tips to your wallet' })
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', {
+        name: /turn on tips|Confirm your earnings wallet/i,
+      })
     ).toHaveCount(0)
+  })
+
+  test('the move in two steps with a reload between them: the old wallet proposes, the new one accepts, and tips resume', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await pausedAs(context, page)
+    await propose(page, sheet)
+    await page.reload()
+    await expect(page.getByText(accepting)).toBeVisible({ timeout: 10_000 })
+    await wallet(context, 'moved')
+    await press(page, page.getByRole('button', { name: 'Accept the move' }))
+    await chooseFreighter(page)
+    await expect(
+      page.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+    const kinds = (
+      (await chainOf())!.submissions as unknown as {
+        status: string
+        prepared: { kind: string }
+      }[]
+    ).map((x) => `${x.prepared.kind} ${x.status}`)
+    expect(kinds).toEqual([
+      'register CONFIRMED',
+      'author_propose CONFIRMED',
+      'author_accept CONFIRMED',
+    ])
+  })
+
+  test('a ledger read that never answers: the step waits to its time bound, then offers the acceptance as it does when the read fails', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await pausedAs(context, page)
+    await propose(page, sheet)
+    // A connection that stalls: the network's latest ledger has no answer.
+    await context.addCookies([{ name: 'qt_ledger', value: 'never', url: BASE }])
+    await page.reload()
+    await expect(
+      page.getByText(
+        new RegExp(
+          `^${ADDRESS} confirmed the move\. Checking that it can still be accepted\.$`
+        )
+      )
+    ).toBeVisible({ timeout: 10_000 })
+    await expect(
+      page.getByRole('button', { name: 'Accept the move' })
+    ).toHaveCount(0)
+    // The read's bound is ten seconds.
+    await expect(page.getByText(accepting)).toBeVisible({ timeout: 20_000 })
+    // The acceptance reads the ledger again before anything is signed.
+    await ledger(context, 100)
+    await wallet(context, 'moved')
+    await press(page, page.getByRole('button', { name: 'Accept the move' }))
+    await chooseFreighter(page)
+    await expect(
+      page.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+  })
+
+  test('declined in the wallet, or accepted with the old wallet: nothing signed, said so, and tips stay paused', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await pausedAs(context, page)
+    await wallet(context, 'refuse')
+    await press(
+      page,
+      sheet.getByRole('button', { name: 'Move tips to your wallet' })
+    )
+    const refused = sheet.getByText(/Tips for this article stay paused\.$/)
+    await chooseIfAsked(page, refused)
+    await expect(refused).toBeVisible({ timeout: 10_000 })
+    await expect(
+      sheet.getByRole('button', { name: 'Move tips to your wallet' })
+    ).toBeVisible()
+    await wallet(context, 'approve')
+    await propose(page, sheet)
+    // The old wallet cannot accept: it names the wallet that can.
+    await press(page, sheet.getByRole('button', { name: 'Accept the move' }))
+    await chooseFreighter(page)
+    await expect(
+      sheet.getByText(new RegExp(`^Switch your wallet to ${ADDRESS}$`))
+    ).toBeVisible({ timeout: 10_000 })
+    await expect(
+      sheet.getByRole('button', { name: 'Accept the move' })
+    ).toBeVisible()
+    expect(
+      (
+        (await chainOf())!.submissions as unknown as {
+          prepared: { kind: string }
+          status: string
+        }[]
+      ).filter(
+        (x) => x.prepared.kind === 'author_accept' && x.status === 'CONFIRMED'
+      )
+    ).toEqual([])
+  })
+
+  test('a proposal past its last ledger while the indexer is behind: no acceptance offered, and a new proposal is taken', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await pausedAs(context, page)
+    await propose(page, sheet)
+    // The network is past the proposal's last ledger (100 + 7 days); the
+    // account's indexer still reads ledger 100.
+    await ledger(context, 100 + 7 * 17_280 + 1)
+    await page.reload()
+    await expect(
+      page.getByText(
+        new RegExp(
+          `^The last move was not accepted in time, so it starts again\. If you no longer have ${ADDRESS}, tips for this article cannot move\.$`
+        )
+      )
+    ).toBeVisible({ timeout: 10_000 })
+    await expect(
+      page.getByRole('button', { name: 'Accept the move' })
+    ).toHaveCount(0)
+    await press(
+      page,
+      page.getByRole('button', { name: 'Move tips to your wallet' })
+    )
+    await chooseIfAsked(page, page.getByText(accepting))
+    await expect(page.getByText(accepting)).toBeVisible({ timeout: 10_000 })
+    await wallet(context, 'moved')
+    await press(page, page.getByRole('button', { name: 'Accept the move' }))
+    await chooseFreighter(page)
+    await expect(
+      page.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+  })
+
+  test('an acceptance pressed after the move closed: refused before any wallet, and the move starts again', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await pausedAs(context, page)
+    await propose(page, sheet)
+    // The page read the network while the move was open; it closes now.
+    await ledger(context, 100 + 7 * 17_280 + 1)
+    await wallet(context, 'moved')
+    await press(page, sheet.getByRole('button', { name: 'Accept the move' }))
+    await expect(sheet.getByText('This move is no longer open')).toBeVisible({
+      timeout: 10_000,
+    })
+    await expect(
+      sheet.getByText(
+        new RegExp(`^Start it again with ${ADDRESS}\. Nothing was signed\.$`)
+      )
+    ).toBeVisible()
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Move tips to your wallet' })
+    ).toBeVisible()
+    await expect(sheet.getByText(/expired/)).toHaveCount(0)
+  })
+
+  test('a wallet for earnings changed on another device: the move is refused before anything is saved, says so, and starts again at once', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await pausedAs(context, page)
+    await control('/__chain?walletChangedElsewhere=1')
+    await press(
+      page,
+      sheet.getByRole('button', { name: 'Move tips to your wallet' })
+    )
+    const changed = sheet.getByText('Your wallet for earnings changed', {
+      exact: true,
+    })
+    await chooseIfAsked(page, changed)
+    await expect(changed).toBeVisible({ timeout: 10_000 })
+    await expect(
+      sheet.getByText(
+        'Reload this page to see your current wallet, then try again. Nothing was sent. Tips for this article stay paused.',
+        { exact: true }
+      )
+    ).toBeVisible()
+    await expect(sheet).not.toContainText('Check your connection')
+    await expect(sheet).not.toContainText('A new request can start after')
+    await control('/__chain?walletChangedElsewhere=0')
+    await propose(page, sheet)
+  })
+
+  test('while Core is paused: nothing is asked of a wallet, and it says why', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await pausedAs(context, page)
+    await control('/__chain?corePaused=1')
+    await expect(
+      sheet.getByText(
+        new RegExp(
+          `^Tips for this article are paused\. They go to ${ADDRESS}, which is no longer your wallet for earnings\. Moving them to ${ADDRESS} is on hold while tipping is paused on Stellar testnet\. Nothing is asked of your wallet until it resumes\.$`
+        )
+      )
+    ).toBeVisible({ timeout: 10_000 })
+    await expect(
+      sheet.getByRole('button', {
+        name: /Move tips|Accept the move|turn on tips/i,
+      })
+    ).toHaveCount(0)
+    await expect(sheet.getByRole('link', { name: 'Get help' })).toBeVisible()
+    await control('/__chain?corePaused=0')
+    await expect(
+      sheet.getByRole('button', { name: 'Move tips to your wallet' })
+    ).toBeVisible({ timeout: 10_000 })
   })
 
   test('a reload before signing: the wallet step was not finished; pressing too soon says when to try', async ({
@@ -4315,7 +4598,7 @@ test.describe('turning tips on after publishing', () => {
     ).toBeVisible()
   })
 
-  test('an email writer with no wallet publishes, and is told plainly that tips are not available for email sign-in yet', async ({
+  test('an email writer with no wallet publishes, and the tips step offers Set up tips before Turn on tips', async ({
     context,
     page,
   }) => {
@@ -4326,24 +4609,54 @@ test.describe('turning tips on after publishing', () => {
     await expect(status(page)).toHaveText('Saved')
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
-    await expect(
-      sheet.getByText('Need an address for your earnings')
-    ).toBeVisible()
+    await expect(sheet.getByText('Set up after publishing')).toBeVisible()
+    await expect(sheet.getByText(/wallet/i)).toHaveCount(0)
     await expect(sheet.getByText('Not ready to publish')).toHaveCount(0)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
       sheet.getByText(
-        'Tips are not available for email sign-in yet. Your article is published and reads as usual.'
+        'Your article is published. Tips are off until you set them up.'
       )
     ).toBeVisible()
+    await expect(sheet.getByText(/wallet/i)).toHaveCount(0)
     await expect(sheet.getByText(/Stellar|address/)).toHaveCount(0)
-    // No way to the earlier pages: the new app has no address step yet.
+    // The way on is the Pocket's earnings wallet sheet, over this step;
+    // never the earlier pages, and no Turn on tips before a wallet.
+    await expect(
+      sheet.getByRole('button', { name: 'Set up tips' })
+    ).toBeVisible()
     await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })
     ).toHaveCount(0)
     expect((await account()).articles[0]!.published).toBe(true)
+    // At 360 px and at 200% text: both sentences wrap whole, and the
+    // button stays a full target.
+    await page.setViewportSize({ width: 360, height: 640 })
+    const words = sheet.getByText(
+      'Your article is published. Tips are off until you set them up.'
+    )
+    const setUp = sheet.getByRole('button', { name: 'Set up tips' })
+    for (const size of ['100%', '200%']) {
+      await page.evaluate((fontSize) => {
+        document.documentElement.style.fontSize = fontSize
+      }, size)
+      await expect(words).toBeVisible()
+      expect(
+        await words.evaluate((p) => p.scrollWidth <= p.clientWidth + 1),
+        `the words at ${size}`
+      ).toBe(true)
+      const box = (await setUp.boundingBox())!
+      expect(box.height, `the button at ${size}`).toBeGreaterThanOrEqual(44)
+      expect(box.x + box.width, `the button at ${size}`).toBeLessThanOrEqual(
+        360
+      )
+      const wide = await horizontalOverflow(page)
+      expect(wide.scrollWidth, `the page at ${size}`).toBeLessThanOrEqual(
+        wide.width
+      )
+    }
   })
 
   test('no wallet works on this page: one sentence, Not now, and the step says so with only the way to the article; a wallet that cannot work is never listed', async ({

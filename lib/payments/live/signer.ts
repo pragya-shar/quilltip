@@ -21,7 +21,6 @@ import {
 } from '@/lib/stellar/v2/tab'
 import { bytesToHex } from '@/lib/stellar/v2/tab/bytes'
 import { articleId, articleRef } from '@/lib/stellar/v2/ids'
-import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
 import { tipOutcome } from '@/system/money/tipOutcome'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
 import {
@@ -305,6 +304,7 @@ export function createSigner(readerAddress: string): Signer {
                 keyId: prepared.keyId,
                 writer: prepared.writer,
                 cumulative,
+                expiresAt: prepared.expiresAt,
               }
               let saved = false
               try {
@@ -333,37 +333,33 @@ export function createSigner(readerAddress: string): Signer {
         }
         return result
       }
+      let submitted: SubmitTipArgs | undefined
       const outcome = await sendBalanceTip(entry, keyId, {
         ...deps,
         submitTip: async (args) => {
           // It may leave the device now: no longer forgotten as unsent.
           if (unsent?.prepareId === args.prepareId) unsent = null
-          try {
-            return await deps.submitTip(args)
-          } catch (error) {
-            // A confirmed refusal: the voucher was not accepted, so the
-            // ledger forgets it. If the server later shows it as accepted,
-            // that is a mismatch, and the key stops.
-            // Codes only this device makes are never the server's refusal:
-            // from the server, they leave the outcome not known.
-            const code = convexErrorCode(error)?.code
-            if (
-              code &&
-              !DEVICE_CODES.has(code) &&
-              tipOutcome(code) === 'refused' &&
-              signedFor
-            )
-              // Only the refused voucher itself: its sequence and leaf, so a
-              // voucher that left under the same prepare id stays held.
-              await forgetRefused(signedFor, args).catch(() => {})
-            throw error
-          }
+          submitted = args
+          return deps.submitTip(args)
         },
         sign,
         commit: async (accepted) => {
           await commitAcceptedTip(accepted, signing)
         },
       })
+      // The refusal alone is not final. Closing the prepare can still lose
+      // to an acceptance on another device. Wait for the flow's decision.
+      // A closed receipt ends retries, but the server did accept its leaf
+      // before the pair closed. Keep that evidence in the local ledger.
+      if (
+        submitted &&
+        signedFor &&
+        outcome.kind === 'refused' &&
+        outcome.code !== 'TAB_NOT_ACCEPTED' &&
+        !DEVICE_CODES.has(outcome.code) &&
+        tipOutcome(outcome.code) === 'refused'
+      )
+        await forgetRefused(signedFor, submitted).catch(() => {})
       // Signed, then not saved, so never sent: the reader reads "Nothing was
       // sent", and the ledger must not keep it for a later press's base.
       const left = unsent as {

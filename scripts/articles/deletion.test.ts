@@ -108,7 +108,7 @@ test.each([false, true])(
     ).rejects.toThrow('Not authenticated')
     await expect(
       other.mutation(api.articles.deleteArticle, { id: ids.article })
-    ).rejects.toThrow('Not authorized')
+    ).rejects.toThrow('Article not found')
     expect(await t.run((ctx) => ctx.db.get(ids.article))).not.toBeNull()
   }
 )

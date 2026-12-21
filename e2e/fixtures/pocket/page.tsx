@@ -19,6 +19,7 @@ import {
 } from '../../../lib/pocket/source'
 import { useSayThanks, useThanks } from '../../../hooks/payments/useThanks'
 import { useSupporterNumber } from '../../../hooks/payments/useSupporterNumber'
+import { money } from '../../../lib/payments/money'
 import { paymentsStore } from '../../../lib/payments/store'
 import { tipCounts } from '../../../lib/payments/tipCounts'
 import type {
@@ -61,6 +62,11 @@ import { holdReceipts } from './convex-react'
 //   ?paged      lists come in pages of two ("Show more")
 //   ?earnings=, ?earnings-later=  loading or unavailable, from the start
 //               or after a first answer
+//   ?earlier=   the writer's articles pay a wallet they changed from
+//               (EARLIER_WALLET): old (every article), mixed (some pay the
+//               verified wallet too), partial (not every article read,
+//               none of those read on an earlier wallet), partial-old (not
+//               every article read, one of those read on EARLIER_WALLET)
 //   ?writer-converted, ?unwired  see below
 //   ?passkey    the account is a passkey account (no wallet can fund it);
 //               ?passkey=loading: the account kind has not answered yet;
@@ -93,6 +99,8 @@ import { holdReceipts } from './convex-react'
 //               without a reload
 //   ?open-start with ?open=balance-withdraw: the sheet at its first step,
 //               the start of the withdrawal
+//   ?waiting-tip  the reader's tip that is sending was kept unsent (an
+//               account switch): a $1 tip that goes only on their press
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
 // fixture's server, so they survive a reload the way the server's do.
 
@@ -148,6 +156,21 @@ if (params.has('writer'))
         ? { ...item.counterparty, name: writerName }
         : { name: 'Writer', username: null },
     })),
+  }
+// `?waiting-tip`: see above. Its receipt offers Send.
+if (params.has('waiting-tip'))
+  base.reader = {
+    ...base.reader,
+    items: base.reader.items.map((item) =>
+      item.status === 'sending'
+        ? {
+            ...item,
+            waiting: true as const,
+            requestId: item.requestId ?? 'request-waiting',
+            amount: money(100),
+          }
+        : item
+    ),
   }
 holdReceipts(
   [...base.reader.items, ...base.writer.items].map((item) => ({
@@ -256,7 +279,21 @@ function usePaged(view: ActivityView): ActivityView {
  * `?earnings-later=loading|unavailable`: earnings answer first, then fall
  * into that state, as when figures reload or the server stops answering.
  */
-function useEarningsState(view: EarningsView): EarningsView {
+export const EARLIER_WALLET =
+  'GOLDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWXYZ'
+const earlierWallets = {
+  old: { earlier: EARLIER_WALLET, current: false, complete: true },
+  mixed: { earlier: EARLIER_WALLET, current: true, complete: true },
+  partial: { earlier: null, current: false, complete: false },
+  'partial-old': { earlier: EARLIER_WALLET, current: false, complete: false },
+} as const
+const earlier = params.get('earlier') as keyof typeof earlierWallets | null
+
+function useEarningsState(given: EarningsView): EarningsView {
+  const view =
+    earlier && earlierWallets[earlier] && given.status === 'ready'
+      ? { ...given, wallets: earlierWallets[earlier] }
+      : given
   const later = params.get('earnings-later')
   const [fallen, setFallen] = useState(false)
   useEffect(() => {

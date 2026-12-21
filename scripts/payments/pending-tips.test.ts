@@ -20,6 +20,16 @@ const entry = (o: Partial<OutboxEntry>): OutboxEntry => ({
 const none = () => false
 
 describe('the tips with no outcome yet', () => {
+  it('keeps unresolved tips from another device and counts a renamed local tip once', () => {
+    expect(
+      pendingByArticle([entry({ originId: 'first' })], [], none, [
+        { articleId: 'a-1', requestId: 'first', state: 'pending' },
+        { articleId: 'a-2', requestId: 'other', state: 'uncertain' },
+        { articleId: 'a-3', requestId: 'done', state: 'settled' },
+      ])
+    ).toEqual({ 'a-1': [['first', 'r-1']], 'a-2': [['other']] })
+  })
+
   it('lists an entry by its article, and drops it at an outcome', () => {
     expect(pendingByArticle([entry({})], [], none)).toEqual({
       'a-1': [['r-1']],

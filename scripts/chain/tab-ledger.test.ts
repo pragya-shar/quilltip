@@ -187,6 +187,7 @@ describe('preparing passage tips', () => {
       })
       if (editorText) {
         const alternate = await prepare(t, s, {
+          cents: 11,
           highlight: { ...highlight, text: editorText },
         })
         expect(alternate.receipt.highlightId).toBe(prepared.receipt.highlightId)
@@ -216,6 +217,7 @@ describe('preparing passage tips', () => {
     }
     const implicit = await prepare(t, s, { highlight })
     const explicit = await prepare(t, s, {
+      cents: 11,
       highlight: { ...highlight, ...hints },
     })
     expect(implicit.receipt.highlightId).toMatch(/^[a-f0-9]{64}$/)
@@ -526,7 +528,7 @@ describe('rejections', () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     const first = await prepare(t, s)
-    const second = await prepare(t, s)
+    const second = await prepare(t, s, { cents: 11 })
     expect(second.receipt.seq).toBe(1)
     await submit(t, s, first)
     // The second was prepared for seq 1; the pair is now at seq 1.
@@ -564,7 +566,7 @@ describe('rejections', () => {
   it('refuses tips while a withdrawal is pending, and resumes after a deposit', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
-    const p = await prepare(t, s)
+    const p = await prepare(t, s, { cents: 11 })
     await ingest(
       t,
       ev.withdrawStarted(BigInt(10) * XLM, LEDGER + 3 * DAY_LEDGERS)
@@ -670,6 +672,57 @@ describe('rejections', () => {
     expect(await errorCode(prepare(t, s))).toBe('TAB_READER_UNVERIFIED')
   })
 
+  it('refuses new article and passage prepares on an unpublished registered article', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await t.run((ctx) => ctx.db.patch(s.articleId, { published: false }))
+    expect(await errorCode(prepare(t, s))).toBe('TAB_ARTICLE_UNKNOWN')
+    expect(await errorCode(prepare(t, s, { highlight: HIGHLIGHT }))).toBe(
+      'TAB_ARTICLE_UNKNOWN'
+    )
+    expect(await t.run((ctx) => ctx.db.query('tips').first())).toBeNull()
+    expect(
+      await t.run((ctx) => ctx.db.query('highlightTips').first())
+    ).toBeNull()
+  })
+
+  it('replays a prepare after unpublishing but refuses the first submit', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const args = { requestId: 'before-unpublish', highlight: HIGHLIGHT }
+    const p = await prepare(t, s, args)
+    const signature = sign(p)
+    const before = await account(t)
+    await t.run((ctx) => ctx.db.patch(s.articleId, { published: false }))
+    expect(await prepare(t, s, args)).toEqual({ ...p, existing: true })
+    expect(await errorCode(submit(t, s, p, { signature }))).toBe(
+      'TAB_ARTICLE_UNKNOWN'
+    )
+    expect(await receiptStatuses(t)).toEqual([])
+    expect(await account(t)).toEqual(before)
+  })
+
+  it('replays and settles an accepted tip once after unpublishing', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s)
+    const first = await submit(t, s, p)
+    await t.run((ctx) => ctx.db.patch(s.articleId, { published: false }))
+    expect(await submit(t, s, p)).toMatchObject({
+      alreadyAccepted: true,
+      receiptId: first.receiptId,
+    })
+    const gross = BigInt(p.receipt.amount)
+    const event = ev.tabSettled({ cumulative: gross, paidAfter: gross, gross })
+    await ingest(t, event)
+    await ingest(t, event)
+    expect(await receiptStatuses(t)).toEqual(['SETTLED'])
+    expect((await account(t)).outstanding).toBe('0')
+    expect((await earnings(t, s.authorId))?.earnedBaseUnits?.[TOKEN]).toBe(
+      netOf(gross).toString()
+    )
+  })
+
   it('is idempotent on the client reference and refuses a different voucher for it', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
@@ -703,7 +756,7 @@ describe('rejections', () => {
   it('refuses an expired prepare and the 257th receipt of a pair', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
-    const p = await prepare(t, s)
+    const p = await prepare(t, s, { cents: 11 })
     vi.setSystemTime(T0 + 301_000)
     expect(await errorCode(submit(t, s, p))).toBe('TAB_PREPARE_EXPIRED')
     vi.setSystemTime(T0)
@@ -721,7 +774,7 @@ describe('concurrency', () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     const a = await prepare(t, s)
-    const b = await prepare(t, s)
+    const b = await prepare(t, s, { cents: 11 })
     const results = await Promise.allSettled([submit(t, s, a), submit(t, s, b)])
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
     const rejected = results.find((r) => r.status === 'rejected')
@@ -729,7 +782,9 @@ describe('concurrency', () => {
       'TAB_STALE_PREPARE'
     )
     expect(await receiptStatuses(t)).toEqual(['ACCEPTED'])
-    expect((await account(t)).outstanding).toBe('1000000')
+    expect((await account(t)).outstanding).toBe(
+      results[0]?.status === 'fulfilled' ? a.receipt.amount : b.receipt.amount
+    )
   })
 
   it('never commits more than the balance across writers', async () => {
@@ -3394,7 +3449,7 @@ describe('signature bytes and key state at acceptance', () => {
         ]
       )
     )
-    const weak = await prepare(t, s, { keyId: 1 })
+    const weak = await prepare(t, s, { keyId: 1, cents: 11 })
     expect(
       await errorCode(submit(t, s, weak, { signature: `01${'00'.repeat(63)}` }))
     ).toBe('TAB_INVALID_SIGNATURE')
@@ -3599,6 +3654,20 @@ describe('tab screens read models (tabActivity)', () => {
     )
     expect(bySeq[2]).toEqual(['SETTLED', '22'.repeat(32)])
     expect(bySeq[1]).toEqual(['SETTLED', '11'.repeat(32)])
+    await t.run(async (ctx) => {
+      const older = (await ctx.db.query('tabReceipts').collect()).find(
+        (r) => r.seq === 1
+      )!
+      await ctx.db.patch(older._id, { settledEventId: undefined })
+    })
+    const missing = await as(t, s.readerId).query(
+      api.tabActivity.getMyTabTips,
+      {}
+    )
+    expect(missing?.tips.find((r) => r.seq === 1)).toMatchObject({
+      status: 'SETTLED',
+      settledTxHash: null,
+    })
   })
 
   it('shows no tab to another user who verified the same address', async () => {
@@ -9484,7 +9553,7 @@ describe('tab tips that were never accepted (#706)', () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     const article1 = await prepare(t, s)
-    const article2 = await prepare(t, s)
+    const article2 = await prepare(t, s, { cents: 11 })
     const passage = await prepare(t, s, { highlight: HIGHLIGHT })
     // A wallet tip in flight is resolved by the submission recheck, not here.
     const walletId = await t.run(async (ctx) => {
@@ -9586,7 +9655,8 @@ describe('tab tips that were never accepted (#706)', () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     const prepared = []
-    for (let i = 0; i < 7; i += 1) prepared.push(await prepare(t, s))
+    for (let i = 0; i < 7; i += 1)
+      prepared.push(await prepare(t, s, { cents: 10 + i }))
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const last = await tipRow(t, prepared[6]!.prepareId)
     vi.setSystemTime(last.createdAt + LIFETIME_AND_MARGIN + 1)
@@ -9612,8 +9682,8 @@ describe('tab tips that were never accepted (#706)', () => {
     await submit(t, s, accepted)
     const stale = [
       await prepare(t, s),
-      await prepare(t, s),
-      await prepare(t, s),
+      await prepare(t, s, { cents: 11 }),
+      await prepare(t, s, { cents: 12 }),
     ]
     const now = T0 + 30 * 24 * 60 * 60 * 1000
     const hour = 60 * 60 * 1000
@@ -9738,7 +9808,10 @@ describe('tab tips that were never accepted (#706)', () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     const p = await prepare(t, s)
-    const others = [await prepare(t, s), await prepare(t, s)]
+    const others = [
+      await prepare(t, s, { cents: 11 }),
+      await prepare(t, s, { cents: 12 }),
+    ]
     const { createdAt } = await tipRow(t, p.prepareId)
     vi.setSystemTime(createdAt + 60 * 60_000)
     // A page whose pass began before the rows were stale: they stay.
@@ -9804,7 +9877,7 @@ describe('tab tips that were never accepted (#706)', () => {
   it('a page whose clock is behind its pass reads nothing and leaves the table to the next run', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
-    const rows = [await prepare(t, s), await prepare(t, s)]
+    const rows = [await prepare(t, s), await prepare(t, s, { cents: 11 })]
     const { createdAt } = await tipRow(t, rows[1]!.prepareId)
     const at = createdAt + LIFETIME_AND_MARGIN + 60_000
     vi.setSystemTime(at)
@@ -9834,7 +9907,8 @@ describe('tab tips that were never accepted (#706)', () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     const rows: Prepared[] = []
-    for (let i = 0; i < 4; i += 1) rows.push(await prepare(t, s))
+    for (let i = 0; i < 4; i += 1)
+      rows.push(await prepare(t, s, { cents: 10 + i }))
     const now = T0 + 2 * 24 * 60 * 60 * 1000
     await t.run(async (ctx) => {
       for (const [i, p] of rows.entries()) {
@@ -9903,8 +9977,8 @@ describe('tab tips that were never accepted (#706)', () => {
     await submit(t, s, accepted)
     const stale = [
       await prepare(t, s),
-      await prepare(t, s),
-      await prepare(t, s),
+      await prepare(t, s, { cents: 11 }),
+      await prepare(t, s, { cents: 12 }),
     ]
     const now = T0 + 10 * 24 * 60 * 60 * 1000
     const hour = 60 * 60 * 1000

@@ -1,6 +1,7 @@
 'use client'
 
 import { useReportWebVitals } from 'next/web-vitals'
+import { safeAnalyticsPath } from '@/lib/analytics/paths'
 import { track } from '@/lib/analytics/track'
 import { webVitalProperties } from '@/lib/analytics/webVitals'
 
@@ -12,11 +13,9 @@ import { webVitalProperties } from '@/lib/analytics/webVitals'
  */
 export function WebVitalsReporter() {
   useReportWebVitals((metric) => {
-    const properties = webVitalProperties(
-      metric,
-      window.location.pathname,
-      window.innerWidth
-    )
+    const safePath = safeAnalyticsPath(window.location.pathname)
+    if (!safePath) return
+    const properties = webVitalProperties(metric, safePath, window.innerWidth)
     if (properties) track('web_vital', properties)
   })
   return null

@@ -939,6 +939,44 @@ test.describe('keyboard and screen readers', () => {
     })
   }
 
+  for (const variant of VARIANTS) {
+    test(`the ${variant} dialog waits for the earlier tip before offering another`, async ({
+      page,
+    }) => {
+      await open(page, 'tip-accepted')
+      const dialog = await openDialog(page, variant)
+      const section = tabSection(dialog)
+      const another = section.getByRole('button', { name: 'Send another' })
+      const checks: string[] = []
+      let answer = 'open'
+      await page.route('**/api/prepareTip*', (route) =>
+        route.fulfill({
+          status: 409,
+          json: { code: 'TAB_TIP_PENDING', earlierRequestId: 'original' },
+        })
+      )
+      await page.route('**/api/checkEarlierTip*', (route) => {
+        checks.push(route.request().postDataJSON().requestId)
+        return route.fulfill({ json: answer })
+      })
+
+      await sendFromTab(dialog)
+      await expect(section.getByText('Checking your earlier tip')).toBeVisible()
+      await expect.poll(() => checks.length).toBeGreaterThan(0)
+      await expect(another).toHaveCount(0)
+      await expect(
+        section.getByRole('button', { name: SEND_FROM_TAB })
+      ).toHaveCount(0)
+      answer = 'accepted'
+      await expect(
+        section.getByText('Your earlier tip was sent.')
+      ).toBeVisible()
+      await expect(another).toBeVisible()
+      expect(new Set(checks)).toEqual(new Set(['original']))
+      expect((await backend(page)).calls).not.toContain('submitTip')
+    })
+  }
+
   test('the dialog cannot close while a tab tip is sending', async ({
     page,
   }) => {

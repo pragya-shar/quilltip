@@ -375,6 +375,18 @@ export type EarningsView = {
    */
   oldestPendingAt?: number | null
   exact: { token: 'XLM'; available: string; collected: string } | null
+  /**
+   * The wallets the writer's articles pay (`convex/earnings.ts`,
+   * `walletsOf`): `earlier`, a wallet the writer changed from that some
+   * articles still pay; `current`, whether any article pays the verified
+   * wallet; `complete` false when not every article was read. Null while
+   * not read, and from a server that does not say.
+   */
+  wallets?: {
+    earlier: string | null
+    current: boolean
+    complete: boolean
+  } | null
   /** As `BalanceView.asOf`. */
   asOf?: number | null
 }

@@ -166,7 +166,7 @@ try {
   )
   await assert.rejects(
     other.mutation(api.uploads.deleteFile, { fileId: first.fileId }),
-    /Not authorized/
+    /File not found/
   )
   process.stdout.write(
     'PASS: cross-owner registration, avatar, cover, and deletion are rejected\n'

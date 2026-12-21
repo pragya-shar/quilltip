@@ -6,6 +6,7 @@ import { getSchema, getText, getTextSerializersFromSchema } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { estimateReadingMinutes } from '../../lib/reading-time'
 import { api, internal } from '../../convex/_generated/api'
+import { publishDraft } from './publishDraft'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const body = (words: number) => ({
@@ -82,9 +83,7 @@ test('saved draft edits set the reading estimate published to the Reading Room, 
     title,
     content: body(201),
   })
-  // Suppress permanent storage in this isolated in-memory fixture.
-  await t.run((ctx) => ctx.db.patch(id, { arweaveStatus: 'verified' }))
-  await author.mutation(api.articles.publishArticle, { id })
+  await publishDraft(author, id)
   expect(
     (await t.query(api.articles.listArticles, {})).articles[0]?.readTime
   ).toBe(2)

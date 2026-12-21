@@ -406,9 +406,7 @@ test('a wrong password shows the error on the form', async ({ page }) => {
   await page.goto('/dashboard/stats')
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
   await signIn(page, `${account.password}x`)
-  await expect(
-    page.getByText('That email and password do not match.')
-  ).toBeVisible()
+  await expect(page.getByText(AUTH_MESSAGES.wrongPassword)).toBeVisible()
   await expect(page.getByLabel('Password', { exact: true })).toBeFocused()
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
 })
@@ -476,9 +474,7 @@ test('a wrong password while the browser says it is offline: the server answered
     )
     .toBe(true)
   expect(await page.evaluate(() => navigator.onLine)).toBe(false)
-  await expect(
-    page.getByText('That email and password do not match.')
-  ).toBeVisible()
+  await expect(page.getByText(AUTH_MESSAGES.wrongPassword)).toBeVisible()
   await expect(page.getByLabel('Password', { exact: true })).toBeFocused()
   await expect(page.getByText(AUTH_MESSAGES.network)).toHaveCount(0)
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
@@ -727,6 +723,39 @@ test.describe('Sign out on You never does nothing', () => {
     expect(watch.uninspected, 'the watch could not inspect a chunk').toBe(false)
   })
 
+  test('You keeps the warning and retry when the browser silently keeps a stored credential', async ({
+    page,
+  }) => {
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    const original = await page.evaluateHandle(() => {
+      const remove = Storage.prototype.removeItem
+      Storage.prototype.removeItem = function (key: string) {
+        if (key.startsWith('__convexAuthRefreshToken')) return
+        return remove.call(this, key)
+      }
+      return remove
+    })
+    const button = page.getByRole('button', { name: 'Sign out', exact: true })
+    await button.click()
+    await expect(
+      page.getByText('You may still be signed in on this device. Try again.')
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(page).toHaveURL('/you')
+    await expect(button).toBeEnabled()
+    await page.evaluate((remove) => {
+      Storage.prototype.removeItem = remove
+    }, original)
+    await button.click()
+    await expect(page).toHaveURL('/', { timeout: 15_000 })
+    expect(await storedSession(page)).toEqual([])
+    await page.goto('/you')
+    await expect(page.getByText('Sign in to see your account.')).toBeVisible()
+  })
+
   test('offline, with its code warmed, the press signs out on this device', async ({
     page,
   }) => {
@@ -795,7 +824,7 @@ test.describe('signing out from a legacy page ends the session first', () => {
     await expect(
       page
         .getByRole('alert')
-        .filter({ hasText: 'Sign-out could not be confirmed on this device.' })
+        .filter({ hasText: 'You may still be signed in on this device.' })
     ).toBeVisible({ timeout: 15_000 })
     await expect(page).toHaveURL('/dashboard/stats')
     expect((await storedSession(page)).length).toBeGreaterThan(0)
@@ -1533,4 +1562,145 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
     expect(count('write:publish')).toBe(0)
     await expect(sheet.getByText('Published', { exact: true })).toHaveCount(0)
   })
+})
+
+// Capture only this page's sign-in responses. Never include the arguments,
+// response body or console contents in assertions printed on failure.
+function watchSignIn(page: Page) {
+  const consoleLines: string[] = []
+  page.on('console', (m) => {
+    if (m.text().includes('[CONVEX A(auth:signIn)]'))
+      consoleLines.push(
+        m.text().replace(/Request ID: [a-z0-9-]+/gi, 'Request ID: omitted')
+      )
+  })
+  const received: {
+    success: boolean
+    result: unknown
+    errorData?: unknown
+    logLines: string[]
+  }[] = []
+  page.on('websocket', (socket) => {
+    const ids = new Set<number>()
+    socket.on('framesent', ({ payload }) => {
+      if (typeof payload !== 'string' || !payload.includes('auth:signIn'))
+        return
+      const msg = JSON.parse(payload)
+      if (msg.type === 'Action' && msg.udfPath === 'auth:signIn')
+        ids.add(msg.requestId)
+    })
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string' || !payload.includes('ActionResponse'))
+        return
+      const msg = JSON.parse(payload)
+      if (msg.type === 'ActionResponse' && ids.delete(msg.requestId))
+        received.push({
+          success: msg.success,
+          result:
+            typeof msg.result === 'string'
+              ? msg.result.replace(
+                  /Request ID: [a-z0-9-]+/gi,
+                  'Request ID: omitted'
+                )
+              : msg.result,
+          errorData: msg.errorData,
+          logLines: msg.logLines,
+        })
+    })
+  })
+  return { consoleLines, received }
+}
+
+test('password refusals have the same browser console and response', async ({
+  page,
+}) => {
+  const url = new URL(CONVEX_URL!)
+  if (!['127.0.0.1', 'localhost'].includes(url.hostname))
+    throw new Error('Local backend required')
+  const client = new ConvexHttpClient(url.origin, { logger: false })
+  const email = crypto.randomUUID() + '@example.test'
+  const password = crypto.randomUUID()
+  const wrong = password + '-wrong'
+  const created = await client.action(api.auth.signIn, {
+    provider: 'password',
+    params: { flow: 'signUp', email, password },
+  })
+  expect(!!created.tokens).toBe(true)
+  const { consoleLines, received } = watchSignIn(page)
+  async function refusal(address: string, value: string) {
+    await page.goto('/signin')
+    consoleLines.length = 0
+    received.length = 0
+    await page.getByLabel('Email', { exact: true }).fill(address)
+    await page.getByLabel('Password', { exact: true }).fill(value)
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await expect(page.getByText(AUTH_MESSAGES.wrongPassword)).toBeVisible()
+    expect(received.length).toBe(1)
+    expect(received[0]?.success).toBe(false)
+    expect(received[0]?.errorData === 'INVALID_CREDENTIALS').toBe(true)
+    return {
+      console: JSON.stringify(consoleLines),
+      response: JSON.stringify(received[0]),
+    }
+  }
+  const unknown = await refusal(crypto.randomUUID() + '@example.test', wrong)
+  const known = await refusal(email, wrong)
+  // The first wrong password spent one attempt. Fill the nine remaining
+  // slots on this fixture only, then submit its correct password once.
+  for (let i = 1; i < 10; i++) {
+    await expect(
+      client.action(api.auth.signIn, {
+        provider: 'password',
+        params: { flow: 'signIn', email, password: wrong },
+      })
+    ).rejects.toMatchObject({ data: 'INVALID_CREDENTIALS' })
+  }
+  const limited = await refusal(email, password)
+  for (const other of [known, limited]) {
+    expect(other.console === unknown.console, 'same console').toBe(true)
+    expect(other.response === unknown.response, 'same response').toBe(true)
+  }
+})
+
+// Compare the exact server log lines forwarded to the browser's logger.
+// Keep the contents out of test reports even on a mismatch. The runner has
+// no mail credentials, so also accept the shared unavailable-mail response.
+test('reset requests and refused codes give both readers the same browser logs', async ({
+  page,
+}) => {
+  const { consoleLines, received } = watchSignIn(page)
+  const unknown = 'absent-' + crypto.randomUUID() + '@example.test'
+  for (const verify of [true, false]) {
+    received.length = 0
+    const captures: string[][] = []
+    for (const email of [account.email, unknown]) {
+      consoleLines.length = 0
+      await page.goto(verify ? '/signin/reset#code=00000000' : '/signin/reset')
+      await page.getByLabel('Email', { exact: true }).fill(email)
+      if (verify) {
+        await page.getByLabel('New password').fill('Synthetic test password')
+        await page.getByRole('button', { name: 'Change password' }).click()
+        await expect(page.getByText(/That code didn’t work/)).toBeVisible()
+      } else {
+        await page.getByRole('button', { name: 'Send a code' }).click()
+        await expect(
+          page
+            .getByText('Check your email')
+            .or(page.getByText(/no code was sent/))
+        ).toBeVisible()
+      }
+      captures.push([...consoleLines])
+    }
+    // Errors include a different request ID on each invocation. Compare
+    // without printing the console or the action's arguments on failure.
+    expect(JSON.stringify(captures[0]) === JSON.stringify(captures[1])).toBe(
+      true
+    )
+    expect(received.length).toBe(2)
+    expect(received.every((entry) => Array.isArray(entry.logLines))).toBe(true)
+    expect(
+      JSON.stringify(received[0]?.logLines) ===
+        JSON.stringify(received[1]?.logLines)
+    ).toBe(true)
+  }
 })

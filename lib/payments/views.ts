@@ -163,7 +163,12 @@ export function unansweredEntries(
 export function pendingByArticle(
   entries: OutboxEntry[],
   acceptedIds: readonly string[],
-  ended: (requestId: string) => boolean
+  ended: (requestId: string) => boolean,
+  recovered: readonly {
+    articleId: string
+    requestId: string
+    state: string
+  }[] = []
 ): Record<string, string[][]> {
   const accepted = new Set(acceptedIds)
   const out: Record<string, string[][]> = {}
@@ -178,6 +183,11 @@ export function pendingByArticle(
     ]
     if (ids.some((id) => accepted.has(id) || ended(id))) continue
     ;(out[entry.articleId] ??= []).push(ids)
+  }
+  for (const { articleId, requestId, state } of recovered) {
+    if (state !== 'pending' && state !== 'uncertain') continue
+    const list = (out[articleId] ??= [])
+    if (!list.some((ids) => ids.includes(requestId))) list.push([requestId])
   }
   return out
 }
@@ -618,6 +628,8 @@ export function earningsViewOf(input: {
       available: e.baseUnits.available,
       collected: e.baseUnits.collected,
     },
+    // An older server's answer has no `wallets`: nothing is said about them.
+    wallets: 'wallets' in e ? e.wallets : null,
   }
 }
 

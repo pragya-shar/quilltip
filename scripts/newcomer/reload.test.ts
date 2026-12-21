@@ -597,6 +597,7 @@ describe(
         requestId: 'req-1',
         endsAt: Date.now() + lifeMs,
       })
+      return before
     }
 
     /** The reloaded page, every state it says kept, and its notices. */
@@ -630,6 +631,27 @@ describe(
 
     afterEach(() => vi.unstubAllGlobals())
 
+    it('the 45-second opening timeout follows a recorded hold instead of declaring it unsent', async () => {
+      const tab = await pressedAndHeld()
+      const calls = server({
+        'firstTips:state': [
+          { holdId: 'h1', status: 'held' },
+          { holdId: 'h1', status: 'accepted' },
+        ],
+      })
+      const phases: string[] = []
+      tab.firstTip.subscribe(() => phases.push(tab.firstTip.get().phase))
+      await vi.advanceTimersByTimeAsync(45_001)
+      await flushAll()
+      expect(calls).toContain('firstTips:state')
+      expect(tab.firstTip.get().phase).toBe('opening')
+      await vi.advanceTimersByTimeAsync(10_000)
+      await flushAll()
+      expect(phases).not.toContain('refused')
+      expect(tab.firstTip.get().phase).toBe('idle')
+      expect(record()).toBeNull()
+    })
+
     it('held, then accepted with no page: "still on its way" with no press, then sent; never "not sent"', async () => {
       await pressedAndHeld()
       const calls = server({
@@ -658,6 +680,29 @@ describe(
         calls: ['firstTips:state'],
       })
     })
+
+    it.each(['state', 'release'] as const)(
+      'a closed receipt at %s never promises no charge on reload',
+      async (method) => {
+        await pressedAndHeld()
+        const closed = { status: 'failed', failure: 'TAB_NOT_ACCEPTED' }
+        const calls = server({
+          'firstTips:state': [
+            method === 'state' ? closed : { holdId: 'h1', status: 'unsigned' },
+          ],
+          'firstTips:release': [closed],
+        })
+        const r = await reloaded()
+        expect(r.said).toEqual(['idle'])
+        expect(r.toasts()).toEqual(['Your first tip did not complete.'])
+        expect(record()).toBeNull()
+        expect(calls).toEqual(
+          method === 'state'
+            ? ['firstTips:state']
+            : ['firstTips:state', 'firstTips:release']
+        )
+      }
+    )
 
     it('accepted before the reload: sent at once, nothing else said', async () => {
       await pressedAndHeld()

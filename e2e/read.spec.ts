@@ -533,6 +533,210 @@ test('the amounts stand in the bar: one tap chooses, none sends, and the press s
   expect((await server(page)).accepted.map((tip) => tip.cents)).toEqual([200])
 })
 
+test('a tip for the same choice with no outcome yet: the button reads as that tip being checked and takes no press, and another amount or a line can be tipped', async ({
+  page,
+}) => {
+  await open(page, '&recent=pending')
+  const dock = page.locator('.qt-read__dock')
+  const checking = barButton(page).filter({ hasText: 'Checking this tip' })
+  await expect(checking).toBeVisible()
+  // Named by the words it shows, the amount with them.
+  await expect(checking).toHaveAccessibleName('Checking this tip $1')
+  await expect(checking).toHaveAttribute('aria-disabled', 'true')
+  await expect(tipButton(page)).toHaveCount(0)
+  // Its words are whole beside the amounts.
+  expect(
+    await checking.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+  ).toBe(true)
+  const before = (await dock.boundingBox())!
+  await checking.click({ force: true })
+  expect((await server(page)).requests).toBe(0)
+  // Another amount is another tip, and choosing one moves nothing.
+  const amounts = dock
+    .locator('[data-when="held"]')
+    .getByRole('group', { name: 'Amount' })
+  await press(page, amounts.locator('label').filter({ hasText: '$2' }))
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $2')
+  expect(await dock.boundingBox()).toEqual(before)
+  await press(page, amounts.locator('label').filter({ hasText: '$1' }))
+  await expect(checking).toBeVisible()
+  await expect(tipButton(page)).toHaveCount(0)
+  // So is a line: the earlier tip was to the article.
+  await tapLine(page, 'person next to')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('an earlier tip for the same choice that is accepted: the button reads Sent $1, the bar says so, and the usual button returns', async ({
+  page,
+}) => {
+  await open(page, '&recent=pending')
+  const dock = page.locator('.qt-read__dock')
+  await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
+  await page.evaluate(() =>
+    (window as unknown as { recent: { end(state: string): void } }).recent.end(
+      'accepted'
+    )
+  )
+  await expect(barButton(page)).toHaveAccessibleName('Sent $1')
+  await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
+  const end = dock.locator('[data-row="earlier-end"]')
+  await expect(end).toHaveText('Your earlier tip was sent.')
+  await expect(dock.locator('.qt-read__said')).toHaveText(
+    'Your earlier tip was sent.'
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  // The sentence stands with the usual button, until another amount.
+  await expect(end).toHaveText('Your earlier tip was sent.')
+  expect((await server(page)).requests).toBe(0)
+  await press(
+    page,
+    dock
+      .locator('[data-when="held"]')
+      .getByRole('group', { name: 'Amount' })
+      .locator('label')
+      .filter({ hasText: '$2' })
+  )
+  await expect(end).toHaveCount(0)
+})
+
+for (const recent of ['pending', 'refreshable']) {
+  test(`an earlier tip refreshed and accepted between article updates is announced as sent (${recent})`, async ({
+    page,
+  }) => {
+    await open(page, `&recent=${recent}`)
+    const dock = page.locator('.qt-read__dock')
+    await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
+    await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
+    await expect(
+      dock
+        .getByRole('status')
+        .filter({ hasText: 'Checking your earlier tip for this.' })
+    ).toHaveCount(1)
+    await expect(dock).not.toContainText('did not complete')
+    await page.evaluate(() =>
+      (
+        window as unknown as { recent: { acceptReplacement(): void } }
+      ).recent.acceptReplacement()
+    )
+    await expect(barButton(page)).toHaveAccessibleName('Sent $1')
+    await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
+    await expect(dock.locator('.qt-read__said')).toHaveText(
+      'Your earlier tip was sent.'
+    )
+    await expect(dock).not.toContainText('did not complete')
+    await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+    await expect(dock.locator('[data-row="earlier-end"]')).toHaveText(
+      'Your earlier tip was sent.'
+    )
+    expect((await server(page)).requests).toBe(0)
+  })
+}
+
+test('an earlier tip for the same choice that failed: the usual button at once, the bar says it did not complete, and a press is a new tip', async ({
+  page,
+}) => {
+  await open(page, '&recent=pending')
+  const dock = page.locator('.qt-read__dock')
+  await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
+  await page.evaluate(() =>
+    (window as unknown as { recent: { end(state: string): void } }).recent.end(
+      'failed'
+    )
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  const end = dock.locator('[data-row="earlier-end"]')
+  await expect(end).toHaveText('Your earlier tip did not complete.')
+  await expect(dock).not.toContainText('Sent')
+  await expect(dock).not.toContainText('charged')
+  await press(page, tipButton(page))
+  await expect(receiptIn(page).getByRole('heading')).toHaveText(
+    'Sent $1 to Tomás Reyes'
+  )
+  expect((await server(page)).accepted.map((tip) => tip.cents)).toEqual([100])
+  await expect(end).toHaveCount(0)
+})
+
+type RecentFixture = {
+  recent: { end(state: string): void; switchAccount(): void }
+}
+const endRecent = (page: Page, state: string) =>
+  page.evaluate(
+    (state) => (window as unknown as RecentFixture).recent.end(state),
+    state
+  )
+
+/** A press whose own request is listed as pending, and is then refused
+ * because that request holds the choice: the bar holds it as this tip. */
+async function heldByOwnTip(page: Page) {
+  await open(page, '&recent=own&pay=pending-own')
+  const dock = page.locator('.qt-read__dock')
+  await press(page, tipButton(page))
+  await expect(dock).toContainText('Checking your tip for this.')
+  await expect(dock).not.toContainText('earlier')
+  await page.waitForTimeout(600)
+  await press(page, dock.getByRole('button', { name: 'Keep reading' }))
+  await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
+  await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
+  await expect(dock).not.toContainText('earlier')
+  return dock
+}
+
+test('this page’s own tip, refused because it holds the choice, then accepted: the button reads Sent $1 and the bar says it was sent', async ({
+  page,
+}) => {
+  const dock = await heldByOwnTip(page)
+  await endRecent(page, 'accepted')
+  await expect(barButton(page)).toHaveAccessibleName('Sent $1')
+  const end = dock.locator('[data-row="earlier-end"]')
+  await expect(end).toHaveText('Sent $1. You tipped Tomás.')
+  await expect(dock).not.toContainText('earlier')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+})
+
+test('this page’s own tip, refused because it holds the choice, then failed: the usual button at once, and the bar says the tip did not complete', async ({
+  page,
+}) => {
+  const dock = await heldByOwnTip(page)
+  await endRecent(page, 'failed')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  const end = dock.locator('[data-row="earlier-end"]')
+  await expect(end).toHaveText('Your tip did not complete.')
+  await expect(dock.locator('.qt-read__said')).toHaveText(
+    'Your tip did not complete.'
+  )
+  await expect(dock).not.toContainText('Sent')
+  await expect(dock).not.toContainText('charged')
+})
+
+test('another reader signs in in the same tab: the usual button, and nothing said of the first reader’s tip', async ({
+  page,
+}) => {
+  await open(page, '&recent=pending')
+  const dock = page.locator('.qt-read__dock')
+  await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
+  await endRecent(page, 'accepted')
+  await expect(barButton(page)).toHaveAccessibleName('Sent $1')
+  await page.evaluate(() =>
+    (window as unknown as RecentFixture).recent.switchAccount()
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(dock.locator('[data-row="earlier-end"]')).toHaveCount(0)
+  await expect(dock).not.toContainText('Sent')
+  await expect(dock).not.toContainText('earlier')
+})
+
+test('a line paid for on an earlier visit is marked as tipped', async ({
+  page,
+}) => {
+  await open(page, '&recent=paid')
+  const mark = page.locator('#read-body mark.qt-mark[data-state="mine"]')
+  await expect(mark).toHaveText('It rarely remembers anyone.')
+  // The mark is of that line only, and the bar offers a new tip as usual.
+  await expect(mark).toHaveCount(1)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+})
+
 test('the tip bar works by keyboard: amount, then tip', async ({ page }) => {
   test.skip(touch(page), 'Keyboard on the desktop projects')
   await open(page)

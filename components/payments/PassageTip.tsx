@@ -144,7 +144,10 @@ export function PassageTip({
     }
   else if (state.phase === 'failed')
     status = {
-      text: 'That tip did not go through. You were not charged.',
+      text:
+        state.code === 'TAB_NOT_ACCEPTED'
+          ? 'That tip did not complete.'
+          : 'That tip did not go through. You were not charged.',
       tone: 'danger',
     }
   else if (state.phase === 'offline')

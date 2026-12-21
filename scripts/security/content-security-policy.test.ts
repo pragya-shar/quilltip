@@ -160,14 +160,21 @@ describe('content security policy on proxy responses', () => {
     ])
   })
 
-  it('keeps the policy on a missing article answered with 404', async () => {
+  it("keeps the policy and passes the nonce on to a missing article's page", async () => {
     publicQuery.mockResolvedValue({ kind: 'missing' })
     const response = await pageResponse('/someone/missing-article')
-    expect(response.status).toBe(404)
-    expect(policyOf(response).get('script-src')?.[1]).toMatch(/^'nonce-/)
+    // The page answers 404 itself (notFound()), rendered per request with
+    // this nonce; a status here would make the host serve its prerendered
+    // 404, whose inline scripts carry none.
+    expect(response.status).toBe(200)
+    const script = policyOf(response).get('script-src')?.[1]
+    expect(script).toMatch(/^'nonce-/)
     expect(
       response.headers.get('x-middleware-request-content-security-policy')
     ).toBe(response.headers.get('content-security-policy'))
+    expect(
+      `'nonce-${response.headers.get(`x-middleware-request-${NONCE_HEADER}`)}'`
+    ).toBe(script)
   })
 
   it('sends no policy in development, where Fast Refresh evaluates code', async () => {

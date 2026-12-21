@@ -6,6 +6,7 @@ import { Button } from '@/system/components/Button'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
+import { labelAmount } from '@/system/money/tip'
 import { sheetStack } from '@/shell/sheetStack'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { usePocketSource } from '@/lib/pocket/source'
@@ -65,9 +66,11 @@ export default function ReceiptBody({
   // A share that reads $0.00 has no headline figure: the receipt says
   // whose tip it was, its status and the tip as sent.
   const zero = shareReadsZero(item)
-  // A writer's tip that did not arrive in full: its share and token amount
-  // are the whole tip's, so they say so. Only "Arrived so far" arrived.
-  const ifFull = !reader && item.status === 'not-paid'
+  // A tip that did not arrive in full (paid in part, or waiting for the
+  // reader's balance): its share and token amount are the whole tip's, so
+  // they say so, on both sides. Only "Paid so far" or "Arrived so far"
+  // arrived.
+  const ifFull = item.status === 'not-paid'
   // A tip the server has not accepted has no share or fee yet.
   const accepted = item.status !== 'sending'
   // Only a reader's tip that counts has a supporter number.
@@ -155,7 +158,9 @@ export default function ReceiptBody({
             <Fact
               label={
                 reader
-                  ? 'Writer’s share'
+                  ? ifFull
+                    ? 'Writer’s share if paid in full'
+                    : 'Writer’s share'
                   : ifFull
                     ? 'Your share if paid in full'
                     : 'Your share'
@@ -169,13 +174,19 @@ export default function ReceiptBody({
           {token ? (
             <Fact
               label={
-                ifFull ? 'Your share in tokens if paid in full' : 'Exact amount'
+                !ifFull
+                  ? 'Exact amount'
+                  : reader
+                    ? 'Tip as sent, in tokens'
+                    : 'Your share in tokens if paid in full'
               }
             >
               <span className="qt-pocket__token">{format.token(token)}</span>
             </Fact>
           ) : null}
-          {item.txHash ? (
+          {/* The public record is the reader's own transaction: it names
+              their account, so a writer's receipt never links it. */}
+          {reader && item.txHash ? (
             <Fact label="Public record">
               <TextLink href={recordHref(item.txHash)} external>
                 View
@@ -185,8 +196,8 @@ export default function ReceiptBody({
         </dl>
       </div>
       {/* The receipt shows dollars over the screen under it: it says the
-          testnet line itself, once. The exact amount and the public record
-          stay: they are the tip's true record. */}
+          testnet line itself, once. The exact amount and, for the reader,
+          the public record stay: they are the tip's true record. */}
       <TestnetNote />
       {reader && item.waiting && item.requestId ? (
         // Sent only by this press, once, for the reader it belongs to.
@@ -199,7 +210,7 @@ export default function ReceiptBody({
               close()
             }}
           >
-            {`Send ${item.amount.display}`}
+            {`Send ${labelAmount(item.amount)}`}
           </Button>
         </div>
       ) : reader && words.waitingForBalance && way === 'add' ? (

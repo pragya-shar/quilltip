@@ -5376,6 +5376,18 @@ describe('a held first tip, from the gift’s own path', () => {
     expect(firstPrepare.calls).toHaveLength(0)
   })
 
+  it('grantFirst: a closed receipt goes to the original hold without another prepare', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    await holdFor(s, articleId)
+    heldAccept.answer = { status: 'failed', failure: 'TAB_NOT_ACCEPTED' }
+    const g = await ask(s, { ...TIP, articleId })
+    expect(g.value).toMatchObject({ hold: 'waiting' })
+    expect(firstPrepare.calls).toHaveLength(0)
+    expect(heldAccept.calls).toHaveLength(1)
+  })
+
   it('grantFirst: a failed acceptance does not issue another prepare', async () => {
     const s = await setup()
     await indexed(s.t)

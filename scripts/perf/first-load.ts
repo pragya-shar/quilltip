@@ -122,6 +122,17 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     allowedOn: ['/[username]/[slug]'],
   },
   {
+    // The bar's balance line loads its figure after the page
+    // (components/read/BalanceCaption.tsx, from shell/balanceFigure.ts): a
+    // static import puts it back in the article and writer first loads.
+    label:
+      'the money figure on the article and writer pages (system/components/MoneyFigure; take it from shell/balanceFigure)',
+    pattern: /\[project\]\/system\/components\/Money(?:Figure|Digits)\.tsx\b/,
+    allowedOn: FIRST_LOAD_ROUTES.filter(
+      (route) => route !== '/[username]/[slug]' && route !== '/[username]'
+    ),
+  },
+  {
     // The pages take their function references from lib/convex/api:
     // `convex/_generated/api` imports `anyApi` from the `convex/server`
     // entry, which brings schemas, validators and server helpers with it.

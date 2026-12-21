@@ -15,6 +15,7 @@ import {
   tipStatusLabel,
 } from '../../components/account/TipReceiptDialog'
 import { WalletTipHistory } from '../../components/account/WalletTipHistory'
+import { TAB_TIP_RESULT } from '../../lib/copy/payment-states'
 import {
   TIP_HISTORY_USD_NOTE,
   recordedUsdNote,
@@ -81,7 +82,10 @@ describe('every status the backend writes has a label (#547)', () => {
     expect(tipStatusLabel('ACCEPTED')).toBe('Settling')
     expect(tipStatusLabel('SETTLED')).toBe('Settled')
     expect(tipStatusLabel('SHORTFALL')).toBe('Waiting for balance')
-    expect(tipStatusLabel('UNPAID')).toBe('Not paid')
+    expect(tipStatusLabel('UNPAID')).toBe('Not paid in full')
+    // The tab tip result's titles say the same on both sides.
+    expect(TAB_TIP_RESULT.unpaid.reader.title).toBe('Not paid in full')
+    expect(TAB_TIP_RESULT.unpaid.writer.title).toBe('Not paid in full')
     expect(tipStatusLabel('REJECTED')).toBe('Not settled')
     expect(tipStatusLabel('VOID_RESET')).toBe('Cleared by reset')
   })
@@ -92,15 +96,25 @@ describe('every status the backend writes has a label (#547)', () => {
       /not settled yet\. Settles on Stellar testnet, usually within a minute\./
     )
     expect(receiptStatusNote({ status: 'SHORTFALL' })).toMatch(/next top-up/)
-    expect(receiptStatusNote({ status: 'UNPAID', direction: 'sent' })).toMatch(
-      /back in your tab balance/
+    // Part of an unpaid or rejected tip may have been paid, so the notes
+    // say it was not settled in full and claim no refund and no charge.
+    expect(receiptStatusNote({ status: 'UNPAID', direction: 'sent' })).toBe(
+      'This tip was not settled in full before its quick-tip key ran out. Your tab shows its current balance.'
+    )
+    expect(receiptStatusNote({ status: 'REJECTED', direction: 'sent' })).toBe(
+      'Quilltip could not settle this tip in full. Your tab shows its current balance. We are checking it.'
+    )
+    expect(receiptStatusNote({ status: 'UNPAID', direction: 'received' })).toBe(
+      'This tip was not settled in full in time. The rest will not be paid.'
     )
     expect(
-      receiptStatusNote({ status: 'UNPAID', direction: 'received' })
-    ).toMatch(/will not be paid/)
-    expect(
       receiptStatusNote({ status: 'REJECTED', direction: 'received' })
-    ).toMatch(/not paid to you/)
+    ).toBe('Quilltip could not settle this tip in full. We are checking it.')
+    for (const status of ['UNPAID', 'REJECTED'])
+      for (const direction of ['sent', 'received'] as const)
+        expect(receiptStatusNote({ status, direction }) ?? '').not.toMatch(
+          /back in your|not charged|refund|was not paid|so it will not be paid/i
+        )
     expect(receiptStatusNote({ status: 'VOID_RESET' })).toMatch(/reset/)
     // None of them reads as an unknown record.
     for (const status of TAB_RECEIPT_STATUSES) {

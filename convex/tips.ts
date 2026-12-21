@@ -1,3 +1,4 @@
+import { historyTips } from './lib/moneyViews'
 import { getTipArticleSummary } from './lib/tipArticleSummary'
 import { v } from 'convex/values'
 import { internalQuery, query } from './_generated/server'
@@ -145,7 +146,7 @@ export const getUserSentTips = query({
       .take(LIST_LIMIT)
 
     return await Promise.all(
-      tips.map(async (tip) => ({
+      (await historyTips(ctx, tips, 'sent')).map(async (tip) => ({
         ...tip,
         contractVersion: contractVersionOf(tip),
         sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
@@ -169,7 +170,7 @@ export const listMySentTips = query({
         numItems: clampPageSize(args.paginationOpts.numItems),
       })
     const page = await Promise.all(
-      result.page.map(async (tip) => ({
+      (await historyTips(ctx, result.page, 'sent')).map(async (tip) => ({
         ...ownTipFields(tip),
         sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
       }))
@@ -200,7 +201,7 @@ export const getUserReceivedTips = query({
       .slice(0, LIST_LIMIT)
 
     return await Promise.all(
-      tips.map(async (tip) => {
+      (await historyTips(ctx, tips, 'received')).map(async (tip) => {
         const [tipper, sourceArticle] = await Promise.all([
           enrichWithUser(ctx, tip.tipperId),
           getTipArticleSummary(ctx, tip.articleId),
@@ -232,15 +233,19 @@ export const listMyReceivedTips = query({
         numItems: clampPageSize(args.paginationOpts.numItems),
       })
     const page = await Promise.all(
-      result.page
-        .filter((tip) =>
-          paidToExpectedAuthor(tip, verifiedStellarAddress(user))
+      (
+        await historyTips(
+          ctx,
+          result.page.filter((tip) =>
+            paidToExpectedAuthor(tip, verifiedStellarAddress(user))
+          ),
+          'received'
         )
-        .map(async (tip) => ({
-          ...ownTipFields(tip),
-          tipper: await withTipper(ctx.db, tip),
-          sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
-        }))
+      ).map(async (tip) => ({
+        ...ownTipFields(tip),
+        tipper: await withTipper(ctx.db, tip),
+        sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
+      }))
     )
     return { ...result, page }
   },

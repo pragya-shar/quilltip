@@ -13,7 +13,14 @@
  * The client never decides a tip is settled: the receipt status from
  * `tabActivity.getMyTabTips` does.
  */
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { refusalFromTabError, type TabRefusal } from '@/lib/payments/failures'
 import type { ProgressSource } from '@/lib/payments/ui-state'
 import { commitAcceptedTip, signTabTip } from '@/lib/stellar/v2/tab'
@@ -26,11 +33,87 @@ import {
   type TabTipOutcome,
   type TabTipStep,
 } from '@/lib/tab-ui/tip-flow'
-import type { TabTipHighlight } from '@/lib/tab-ui/types'
+import type { TabServices, TabTipHighlight } from '@/lib/tab-ui/types'
 import { useTabServices } from './TabServicesContext'
 import { useReaderTab, type ReaderTab } from './useReaderTab'
 
 export type { TabTipAvailability }
+
+export type EarlierTip = 'checking' | 'accepted' | 'closed' | 'unknown'
+
+// A normal press refreshes at most once. Allow repeated recoveries, but
+// never let an invalid chain poll forever or become a confirmed failure.
+const MAX_EARLIER_REFRESHES = 4
+
+/** A second page never signs to find out what happened. Follow only the
+ * request the server named. If it cannot be read, point to Activity without
+ * authorizing a retry. Unmount and account changes stop the observation. */
+function useEarlierTip(
+  outcome: TabTipOutcome | null,
+  check: TabServices['checkEarlierTip']
+): EarlierTip | null {
+  const blocked =
+    outcome?.kind === 'refused' &&
+    (outcome.code === 'TAB_TIP_PENDING' ||
+      outcome.code === 'TAB_FIRST_TIP_HELD')
+      ? outcome
+      : null
+  const [answer, setAnswer] = useState<{
+    press: TabTipOutcome
+    state: EarlierTip
+  } | null>(null)
+  useEffect(() => {
+    if (!blocked?.earlierRequestId) return
+    const press = blocked
+    let requestId: string = blocked.earlierRequestId
+    const seen = new Set([requestId])
+    let stopped = false
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const stop = () => {
+      stopped = true
+      clearTimeout(retry)
+      clearTimeout(limit)
+    }
+    // Even a request that never answers must not leave the sheet checking.
+    const limit = setTimeout(
+      () => {
+        stop()
+        setAnswer({ press: blocked, state: 'unknown' })
+      },
+      6 * 60_000 + 1_000
+    )
+    let delay = 500
+    async function read() {
+      const state = await check(requestId).catch(() => 'unknown' as const)
+      if (stopped) return
+      if (typeof state === 'object') {
+        const next = state.replacedByRequestId
+        if (!next || seen.has(next) || seen.size > MAX_EARLIER_REFRESHES) {
+          stop()
+          setAnswer({ press, state: 'unknown' })
+          return
+        }
+        seen.add(next)
+        requestId = next
+        // Keep the original timeout and backoff across all successors.
+        void read()
+        return
+      }
+      if (state === 'open') {
+        retry = setTimeout(read, delay)
+        delay = Math.min(10_000, delay * 2)
+        return
+      }
+      stop()
+      setAnswer({ press, state })
+    }
+    void read()
+    return stop
+  }, [blocked, check])
+  if (!blocked) return null
+  if (!blocked.earlierRequestId) return 'unknown'
+  return answer?.press === blocked ? answer.state : 'checking'
+}
 
 function availabilityOf(
   reader: ReaderTab,
@@ -118,6 +201,7 @@ export function useTabTip(target: TabTipTarget) {
         const outcome = await runTabTip(
           {
             prepareTip: services.prepareTip,
+            releasePrepare: services.releasePrepare,
             submitTip: services.submitTip,
             sign: (prepared) => signTabTip(prepared, signing),
             commit: async (accepted) => {
@@ -144,6 +228,7 @@ export function useTabTip(target: TabTipTarget) {
   const reset = useCallback(() => setStateNow({ phase: 'idle' }), [])
 
   const outcome = state.phase === 'done' ? state.outcome : null
+  const earlier = useEarlierTip(outcome, services.checkEarlierTip)
   const receipt = useMemo(() => {
     if (outcome?.kind !== 'accepted') return null
     return (
@@ -174,6 +259,7 @@ export function useTabTip(target: TabTipTarget) {
     state,
     outcome,
     receiptStatus,
+    earlier,
     settledTxHash,
     progress,
     refusal,

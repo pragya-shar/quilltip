@@ -201,6 +201,14 @@ describe('receiptPhase', () => {
     })
   })
 
+  it('says a review only for the payment that has one', () => {
+    expect(WORDS.review).toContain('We are looking into it')
+    expect(WORDS.paidElsewhere).not.toMatch(/looking into|review/i)
+    expect(WORDS.paidElsewhere).toBe(
+      'Your tip was paid to the writer’s updated address.'
+    )
+  })
+
   it('lets another tip start only after an end', () => {
     for (const phase of ['sent', 'cancelled', 'not-sent', 'review'] as const)
       expect(isFinal(phase)).toBe(true)

@@ -59,6 +59,10 @@ export type TipControlPhase =
       amount: MoneyValue
       code?: string
       final?: 'mismatch'
+      /** Refused, but no promise about a charge may be made for it
+       * (`CHARGE_NOT_CLAIMED`): its note says only that it did not go
+       * through. Set by `phaseShown` from the code. */
+      noChargeClaim?: true
     }
   /** Sent, and its answer lost: it may have been accepted. The page
    * reconciles it with the same request; nothing new is sent meanwhile. */
@@ -248,8 +252,21 @@ export function quickPicks<T extends MoneyValue>(amounts: readonly T[]): T[] {
   return quick.length > 1 ? quick : amounts.slice(-3)
 }
 
+/**
+ * Refusal codes that make no promise about a charge, so no surface may say
+ * "You were not charged." for them. `TAB_NOT_ACCEPTED`: a receipt accepted
+ * earlier closed unpaid, rejected or reset, and a partial payment may have
+ * come before the closure. The one list: the tip outcome table
+ * (`tipOutcome.ts`) and the reader's words (`refusalWords.ts`) follow it.
+ */
+export const CHARGE_NOT_CLAIMED: ReadonlySet<string> = new Set([
+  'TAB_NOT_ACCEPTED',
+])
+
 /** The line that explains a refusal (it takes focus), if any. */
 export function tipNote(state: TipControlPhase): string | null {
+  if (state.phase === 'failed' && state.noChargeClaim)
+    return state.final ? TIP_FINAL_REFUSAL_SHORT : NOT_COMPLETED.press
   if (state.phase === 'failed')
     return state.final ? TIP_FINAL_REFUSAL_WORDS : TIP_REFUSED_WORDS
   if (state.phase === 'found') {
@@ -262,9 +279,24 @@ export function tipNote(state: TipControlPhase): string | null {
   return null
 }
 
+/** A refused tip, with no claim about a charge. */
+export const TIP_NOT_THROUGH_WORDS = 'That tip did not go through.'
+
+/**
+ * A tip that did not complete, for a code or an end that makes no promise
+ * about a charge: part of it may have been paid before it closed. No words
+ * about a charge or an amount. The one place for them: the press refused
+ * (`CHARGE_NOT_CLAIMED`), an earlier tip for the same choice that ended as
+ * failed, and this page's own request that ended so while the bar held it.
+ */
+export const NOT_COMPLETED = {
+  press: 'That tip did not complete.',
+  earlier: 'Your earlier tip did not complete.',
+  own: 'Your tip did not complete.',
+} as const
+
 /** The note for a refused tip the reader can try again. */
-export const TIP_REFUSED_WORDS =
-  'That tip did not go through. You were not charged.'
+export const TIP_REFUSED_WORDS = `${TIP_NOT_THROUGH_WORDS} You were not charged.`
 
 /** A refusal no retry can change (`final`), in short: what a page shows
  * after the reader moved on (Keep reading), in its own place. */
@@ -298,6 +330,9 @@ export function phaseShown(
         phase: 'failed',
         amount: state.amount,
         ...(state.final ? { final: state.final } : {}),
+        ...(CHARGE_NOT_CLAIMED.has(state.code)
+          ? { noChargeClaim: true as const }
+          : {}),
       }
     : outcome === 'sent'
       ? { phase: 'sent', amount: state.amount }

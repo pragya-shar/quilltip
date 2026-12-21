@@ -99,7 +99,9 @@ export function ActivityRow({
             ) : null}
             <dt>When</dt>
             <dd>{new Date(item.at).toLocaleString('en-US')}</dd>
-            {item.txHash ? (
+            {/* The reader's own transaction names their account: never
+                linked on a tip received. */}
+            {reader && item.txHash ? (
               <>
                 <dt>Public record</dt>
                 <dd>

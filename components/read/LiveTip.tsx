@@ -1,6 +1,13 @@
 'use client'
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import {
   formatMoney,
   tipTargetOf,
@@ -14,6 +21,7 @@ import {
   type UnavailableReason,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
+import { paymentsStore } from '@/lib/payments/store'
 import { labelAmount } from '@/system/money/tip'
 import { useProfile } from '@/hooks/profile/useProfile'
 import { dockAddMoney, type DockAddMoney } from '@/lib/pocket/addMoneyWay'
@@ -29,7 +37,22 @@ import {
   type KeyCause,
   type KeyHold,
 } from './protectedKey'
-import { refusalWords, type ReadRefusal } from './refusalWords'
+import { OWN_CHECKING, refusalWords, type ReadRefusal } from './refusalWords'
+import { LiveBoundary } from './LiveBoundary'
+import {
+  paidLines,
+  pendingForChoice,
+  type RecentOutcome,
+} from './pendingElsewhere'
+import {
+  heldShown,
+  noteOwnIds,
+  noteSentHere,
+  sentByThisPage,
+  useHeldChoice,
+  usedByThisPage,
+} from './heldChoice'
+import { RecentOutcomesRead } from './RecentOutcomesRead'
 import { tipOutcome, type TipOutcome } from './tipOutcome'
 import {
   PRICE_PAUSE_AT_PRESS,
@@ -37,6 +60,7 @@ import {
   PRICE_PAUSE_WORDS,
 } from '@/lib/payments/pricePause'
 import type { ChosenLine } from './LineEngine'
+import type { TippedLine } from '@/hooks/read/tippedLines'
 import type { IslandArticle } from './readModel'
 import { PassageHeatSlot } from './PassageHeatSlot'
 
@@ -92,6 +116,28 @@ export type LiveTipValue = {
   devicePress?: (amount: Money | null) => true | string | null
   /** The words for this reader's earlier tips still being checked. */
   earlier?: (count: number) => ReactNode
+  /**
+   * A tip for the present choice (the same line or article, the same
+   * amount) made before: made on another device, here before a reload, or
+   * by a press of this page that stopped. While it has no outcome the
+   * button reads as that tip being checked (`said` is what the status says
+   * for it); for a moment after it was accepted, it reads Sent. Either way
+   * it takes no press: the server would refuse one (`TAB_TIP_PENDING`).
+   * The amounts stay. Null: the usual button.
+   */
+  heldChoice?: { face: 'checking' | 'sent'; said: string | null } | null
+  /**
+   * How that tip ended, in a sentence that stands in the bar until the
+   * reader changes the amount or the line, or presses. Null when it has
+   * not ended here, or its end is not known.
+   */
+  heldEnd?: string | null
+  /**
+   * The lines this reader has paid for on this article (accepted or
+   * settled tips), for the marks of a later visit. Undefined until the
+   * read answers, and when it fails.
+   */
+  tippedLines?: TippedLine[]
   /** An accepted tip's sentence (`sentWords`), for its amount. */
   sent?: (amount: Money, writer: string) => string
   /** What the bar offers a reader whose balance cannot pay here yet. */
@@ -120,6 +166,8 @@ export type LiveTipProps = {
   /** Each new reading, and null when this unmounts. */
   onLive: (live: LiveTipValue | null) => void
 }
+
+const NONE: readonly (readonly string[])[] = []
 
 const short = (amount: Money): Money => ({
   ...amount,
@@ -178,6 +226,59 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   const tip = useDayLimit(useTip(target, meta, `read:${targetKey(target)}`))
   const outcome =
     tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null
+  // The reader's tips on this article: an optional read. Not known (not
+  // answered, or failed) holds nothing back. The server refuses a repeat
+  // for the same choice too, also one pressed before this read answers, so
+  // a press does not wait for it: a refused press ends in the
+  // `TAB_TIP_PENDING` words.
+  const [recent, setRecent] = useState<readonly RecentOutcome[]>()
+  const recentUnread = useCallback(() => setRecent(undefined), [])
+  const session = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().session,
+    () => null
+  )
+  const onWay = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().pending[article.id] ?? NONE,
+    () => NONE
+  )
+  // The ids this page used itself are never called an earlier tip, and a
+  // tip whose Sent the bar has shown is not shown again by the read.
+  const present =
+    'requestId' in tip.state ? (tip.state.requestId ?? null) : null
+  noteOwnIds(present, onWay)
+  if (tip.state.phase === 'sent') noteSentHere(present)
+  const choice = {
+    articleId: article.id,
+    line: target.kind === 'passage' ? target.passage : null,
+    amountCents: tip.amount?.cents ?? null,
+  }
+  const held = heldShown(
+    useHeldChoice({
+      recent,
+      choice,
+      idle: tip.state.phase === 'idle',
+      session,
+      own: usedByThisPage,
+      shown: sentByThisPage,
+    }),
+    tip.amount ? sentWords(short(tip.amount), article.writer.firstName) : null
+  )
+  const { face: heldFace, said: heldSaid, end: heldEnd } = held
+  const heldChoice = useMemo<LiveTipValue['heldChoice']>(
+    () => (heldFace ? { face: heldFace, said: heldSaid } : null),
+    [heldFace, heldSaid]
+  )
+  // A press refused for a request this page sent itself: not "earlier".
+  const refusedForOwn =
+    tip.state.phase === 'failed' &&
+    tip.state.code === 'TAB_TIP_PENDING' &&
+    pendingForChoice(recent, choice, usedByThisPage)?.own === true
+  const tippedLines = useMemo(
+    () => paidLines(recent, article.id),
+    [recent, article.id]
+  )
   // Checked only where it decides something: a reader this device is not
   // set up for. A key that works here needs no check.
   const deviceKind = balance.deviceKind ?? null
@@ -239,12 +340,15 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       outcome,
       refusal:
         tip.state.phase === 'failed' && outcome === 'refused'
-          ? refusalWords(tip.state.code, {
-              amount: labelAmount(short(tip.state.amount)),
-              writer: article.writer.firstName,
-              canAdd: addMoney === 'add',
-              canSetUp: passkey === false,
-            })
+          ? {
+              ...refusalWords(tip.state.code, {
+                amount: labelAmount(short(tip.state.amount)),
+                writer: article.writer.firstName,
+                canAdd: addMoney === 'add',
+                canSetUp: passkey === false,
+              }),
+              ...(refusedForOwn ? { words: OWN_CHECKING } : null),
+            }
           : null,
       keyHold: shownHold,
       keyCause,
@@ -252,6 +356,9 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       words: WORDS,
       addMoney,
       earlier: earlierWords,
+      heldChoice,
+      heldEnd,
+      tippedLines,
       sent: (amount, writer) => sentWords(short(amount), writer),
       ways: heldWays,
       setUp: setUpOf(balance.deviceKind),
@@ -267,10 +374,21 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     kindLate,
     onLive,
     article.writer.firstName,
+    heldChoice,
+    heldEnd,
+    refusedForOwn,
+    tippedLines,
   ])
   useEffect(() => () => onLive(null), [onLive])
-  return profile.status === 'ready' &&
-    profile.saved.username === article.writer.username ? (
-    <PassageHeatSlot key={article.id} articleId={article.id} />
-  ) : null
+  return (
+    <>
+      <LiveBoundary retry onError={recentUnread}>
+        <RecentOutcomesRead articleId={article.id} onOutcomes={setRecent} />
+      </LiveBoundary>
+      {profile.status === 'ready' &&
+      profile.saved.username === article.writer.username ? (
+        <PassageHeatSlot key={article.id} articleId={article.id} />
+      ) : null}
+    </>
+  )
 }

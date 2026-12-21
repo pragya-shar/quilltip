@@ -274,6 +274,19 @@ test.describe('passage tip from the balance', () => {
     ).toHaveText(['$0.50', '$0.25', '$0.10'])
   })
 
+  test('a closed receipt stops the replay without promising a zero charge', async ({
+    page,
+  }) => {
+    await open(page, 'tip', 'reader-closed-receipt')
+    const bar = await choosePassage(page)
+    await tipButton(page).click()
+    await expect(bar.getByRole('status')).toHaveText(
+      'That tip did not complete.'
+    )
+    await expect(tipButton(page)).toHaveText('Try again')
+    expect((await backend(page)).calls.submit).toBe(1)
+  })
+
   test('a refused tip says so and charges nothing', async ({ page }, info) => {
     await open(page, 'tip', 'reader-refused')
     const bar = await choosePassage(page)

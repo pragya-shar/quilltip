@@ -296,6 +296,17 @@ describe('holdFirstTip', () => {
     }
   })
 
+  it('a lost ledger write after signing follows the same hold even when release has no answer', async () => {
+    sign.answer = { kind: 'retry_prepare', reason: 'concurrent_update' }
+    const r = rig({
+      'firstTips:hold': HOLD,
+      'firstTips:release': new Error('offline'),
+    })
+    expect((await holdFirstTip(r.deps, input()))?.holdId).toBe('h1')
+    expect(sign.calls).toHaveLength(1)
+    expect(r.names()).toEqual(['firstTips:hold', 'firstTips:release'])
+  })
+
   it('a write error after signing cannot fall back to a new signature', async () => {
     sign.answer = 'throw'
     const r = rig({
@@ -423,6 +434,7 @@ describe('releaseHeld', () => {
   it('answers what the server did, and forgets the leaf only of a hold never accepted', async () => {
     const cases: [unknown, string, number][] = [
       [{ status: 'failed' }, 'released', 1],
+      [{ status: 'failed', failure: 'TAB_NOT_ACCEPTED' }, 'unknown', 0],
       [refused('HOLD_NOT_FOUND'), 'unknown', 0],
       [{ status: 'accepted' }, 'accepted', 0],
       [new Error('timeout'), 'unknown', 0],
@@ -460,6 +472,15 @@ describe('heldEnd', () => {
     expect(steps.slice(fast)).toEqual(
       Array(steps.length - fast).fill(HELD_SLOW_READ_MS)
     )
+  })
+
+  it('a closed receipt goes to the shell to report the outcome without a new signature', async () => {
+    const r = rig({
+      'firstTips:state': { status: 'failed', failure: 'TAB_NOT_ACCEPTED' },
+    })
+    expect(await heldEnd(r.deps, held)).toBe('ended')
+    expect(r.names()).toEqual(['firstTips:state'])
+    expect(r.forgotten).toHaveLength(0)
   })
 
   it('a missing hold can still resolve and only a committed failure ends it', async () => {
