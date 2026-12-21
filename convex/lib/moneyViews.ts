@@ -52,7 +52,12 @@ import {
 } from './chain/settleSchedule'
 import { dueRuleFromEnv } from './chain/settler'
 import { tabShareCents } from './authorEarnings'
-import { centsFromBaseUnits, centsToStroops } from './chain/tabLedger'
+import {
+  centsFromBaseUnits,
+  centsToStroops,
+  receiptIsIndexed,
+  tabReceiptEvidence,
+} from './chain/tabLedger'
 import { verifiedStellarAddress } from './walletVerification'
 
 type EnvLike = Record<string, string | undefined>
@@ -188,48 +193,123 @@ export async function cachedPrice(
   return { usd: price.priceUsd, at: price.fetchedAt }
 }
 
-/** The transaction that paid a settled receipt, when it is recorded. */
+type Tip = Doc<'tips'> | Doc<'highlightTips'>
+
+// Use the very same identity, asset and interval checks as the recovery
+// view. A confirmation can update the ledger before this evidence arrives.
+export async function indexedPair(
+  ctx: QueryCtx,
+  receipt: Doc<'tabReceipts'>,
+  tip: Tip | null
+) {
+  if (!tip || receipt.status !== 'SETTLED') return null
+  const evidence = await tabReceiptEvidence(ctx, tip, receipt)
+  return evidence?.state === 'accepted' &&
+    receiptIsIndexed(evidence.pair, receipt)
+    ? evidence.pair
+    : null
+}
+
+// Wait briefly for the index after a confirmed payment. Older payments
+// can predate indexed ranges or have lost their event. This clock affects
+// display only. Time passing does not rerun a query, so the reader may
+// need the next data change or a reload to see the update after an hour.
+function waitingForIndex(tip: Tip | null) {
+  const at = tip?.earningsAppliedAt
+  if (at === undefined || at <= 0) return false
+  const age = Date.now() - at
+  return age >= 0 && age < 60 * 60 * 1000
+}
+
+export function receiptDisplayStatus(
+  receipt: Doc<'tabReceipts'>,
+  indexed: Doc<'tabVouchers'> | null,
+  tip: Tip | null
+): TabReceiptStatus {
+  return receipt.status === 'SETTLED' && !indexed && waitingForIndex(tip)
+    ? 'ACCEPTED'
+    : receipt.status
+}
+
+/** Project a wallet history page only. Never change the rows used for totals. */
+export async function historyTips<T extends Tip>(
+  ctx: QueryCtx,
+  rows: T[],
+  side: 'sent' | 'received'
+): Promise<T[]> {
+  const visible = await Promise.all(
+    rows.map(async (tip) => {
+      if (tip.channel !== 'tab') return tip
+      // This field belongs to direct tips. A tab links through the receipt
+      // in reader activity only, never through a cached row or to a writer.
+      if (tip.stellarTxId !== undefined) {
+        tip = { ...tip }
+        delete tip.stellarTxId
+      }
+      if (tip.status !== 'SETTLED' || !waitingForIndex(tip)) return tip
+      const id =
+        tip.tabReceiptId && ctx.db.normalizeId('tabReceipts', tip.tabReceiptId)
+      const receipt = id ? await ctx.db.get(id) : null
+      if (receipt && (await indexedPair(ctx, receipt, tip))) return tip
+      // Received lists contain only paid tips. The sender keeps a row even
+      // while indexing so a missing result never suggests another send.
+      if (side === 'received') return null
+      const pending = { ...tip, status: 'ACCEPTED' as const }
+      delete pending.earningsAppliedAt
+      return pending
+    })
+  )
+  return visible.filter((tip) => tip !== null)
+}
+
+// A payment can cover several receipts, or only the last part of one.
+// The event for this receipt must have paid its last unit.
+function paidReceipt(
+  event: Doc<'chainEvents'>,
+  receipt: Doc<'tabReceipts'>,
+  pair: Doc<'tabVouchers'>
+) {
+  if (
+    event.handled !== 'done' ||
+    event.type !== 'tab_settled' ||
+    event.network !== receipt.network ||
+    event.chainEpoch !== receipt.chainEpoch ||
+    event.contractId !== pair.tabContractId ||
+    event.topics[1] !== pair.readerAddress ||
+    event.topics[2] !== receipt.writerAddress ||
+    event.data?.key_id !== receipt.keyId ||
+    !/^[0-9a-f]{64}$/.test(event.txHash)
+  )
+    return false
+  const { paid_after: to, gross } = event.data
+  if (
+    typeof to !== 'string' ||
+    typeof gross !== 'string' ||
+    !/^[0-9]{1,39}$/.test(to) ||
+    !/^[0-9]{1,39}$/.test(gross)
+  )
+    return false
+  const end = BigInt(receipt.cumulativeAfter)
+  return (
+    BigInt(gross) <= BigInt(to) &&
+    BigInt(to) - BigInt(gross) < end &&
+    end <= BigInt(to)
+  )
+}
+
+/** The pair's latest payment can belong to a different receipt. */
 export async function settledTxHash(
   ctx: QueryCtx,
-  receipt: Doc<'tabReceipts'>
+  receipt: Doc<'tabReceipts'>,
+  indexed: Doc<'tabVouchers'> | null
 ): Promise<string | null> {
-  if (receipt.status !== 'SETTLED') return null
-  if (receipt.settledEventId) {
-    const event = await ctx.db
-      .query('chainEvents')
-      .withIndex('by_event_id', (q) => q.eq('eventId', receipt.settledEventId!))
-      .first()
-    if (event?.txHash) return event.txHash
-  }
-  if (receipt.settlementId) {
-    const settlement = await ctx.db.get(receipt.settlementId)
-    if (settlement?.txHash) return settlement.txHash
-  }
-  const pair = await ctx.db
-    .query('tabVouchers')
-    .withIndex('by_pair', (q) =>
-      q
-        .eq('tabAccountId', receipt.tabAccountId)
-        .eq('keyId', receipt.keyId)
-        .eq('writerAddress', receipt.writerAddress)
-    )
+  const id = receipt.settledEventId
+  if (!indexed || !id) return null
+  const event = await ctx.db
+    .query('chainEvents')
+    .withIndex('by_event_id', (q) => q.eq('eventId', id))
     .first()
-  if (pair?.lastSettledEventId) {
-    const event = await ctx.db
-      .query('chainEvents')
-      .withIndex('by_event_id', (q) =>
-        q.eq('eventId', pair.lastSettledEventId!)
-      )
-      .first()
-    if (event?.txHash) return event.txHash
-  }
-  if (!pair) return null
-  const recent = await ctx.db
-    .query('tabSettlements')
-    .withIndex('by_status', (q) => q.eq('status', 'CONFIRMED'))
-    .order('desc')
-    .take(50)
-  return recent.find((s) => s.voucherIds.includes(pair._id))?.txHash ?? null
+  return event && paidReceipt(event, receipt, indexed) ? event.txHash : null
 }
 
 export const PASSAGE_PREVIEW_CHARS = 160
