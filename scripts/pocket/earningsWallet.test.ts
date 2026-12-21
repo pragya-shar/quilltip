@@ -80,7 +80,7 @@ describe('the earnings wallet words', () => {
     expect(lines).toEqual([
       'Articles you turn tips on for from now pay the wallet you confirm.',
       'Articles that already take tips for GAAA…WXYZ pause. Only GAAA…WXYZ can resume them: confirm it again here.',
-      'Earnings already held for GAAA…WXYZ stay held for it. They are safe.',
+      'Earnings already held for GAAA…WXYZ, and tips on their way to it, stay held for it. They are safe.',
     ])
     expect(WALLET_WORDS.lostWallet(G)).toBe(
       'If you no longer have GAAA…WXYZ, those articles cannot take tips again for now.'

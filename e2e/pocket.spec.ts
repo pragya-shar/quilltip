@@ -4754,7 +4754,7 @@ test.describe('the earnings wallet', () => {
       '/support'
     )
     await expect(sheet).toContainText(
-      'Earnings already held for GABC…WXYZ stay held for it. They are safe.'
+      'Earnings already held for GABC…WXYZ, and tips on their way to it, stay held for it. They are safe.'
     )
     // The account has one wallet: its balance stays with the old one.
     await expect(sheet).toContainText(
