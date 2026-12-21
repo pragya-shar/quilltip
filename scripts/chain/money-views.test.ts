@@ -334,6 +334,9 @@ describe('exactly once per tip', () => {
     })
     expect(v.writerActivity.page[0]).toMatchObject({
       state: 'accepted',
+      id: first.receiptId,
+      requestId: null,
+      txHash: null,
       // The tipper is never named to the writer.
       counterparty: { name: 'A reader', username: null },
     })
@@ -684,7 +687,11 @@ describe('money states across settlement', () => {
     const s = await seed(t)
     const before = (await views(t, s)).session
     expect(before.availableCents).toBe(1000) // 10 XLM at $1
-    await tip(t, s, { cents: 100, highlight: HIGHLIGHT })
+    await tip(t, s, {
+      cents: 100,
+      highlight: HIGHLIGHT,
+      requestId: 'line-sent',
+    })
     const accepted = await checkInvariants(t, s)
     const gross = BigInt(10_000_000) // $1 at $1 per XLM
     expect(accepted.views.session).toMatchObject({
@@ -718,6 +725,16 @@ describe('money states across settlement', () => {
     )
     expect(settled.views.writerActivity.page[0]).toMatchObject({
       state: 'on-chain',
+      passage: HIGHLIGHT.text,
+      netCents: 97.5,
+      feeCents: 2.5,
+      counterparty: { name: 'A reader', username: null },
+      requestId: null,
+      txHash: null,
+    })
+    expect(settled.views.readerActivity.page[0]).toMatchObject({
+      state: 'on-chain',
+      requestId: 'line-sent',
       txHash: 'ab'.repeat(32),
     })
     expect(settled.views.readerActivity.page).toHaveLength(1)

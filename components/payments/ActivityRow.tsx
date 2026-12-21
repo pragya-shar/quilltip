@@ -4,7 +4,7 @@
  * One tip in a list (view only). The row states the tip as the reader sent
  * it, in whole cents, on both screens. A tap opens the detail: what
  * happened to the money in plain words, the writer's exact share (never
- * floored), the exact token amount, and the public record once it is paid.
+ * floored), the exact token amount, and for readers, the public record once paid.
  */
 import { useId, useState } from 'react'
 import { ChevronDown, Clock } from 'lucide-react'
@@ -33,7 +33,8 @@ export function ActivityRow({
       className="qt-row"
       data-status={item.status}
       data-lagging={item.lagging || undefined}
-      data-request-id={item.requestId ?? undefined}
+      data-request-id={reader ? (item.requestId ?? undefined) : undefined}
+      data-activity-id={reader ? undefined : item.id}
       data-testid="activity-row"
     >
       <button

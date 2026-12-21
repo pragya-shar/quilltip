@@ -178,6 +178,35 @@ needs no secret. It fails when:
 
 Run it locally with `bun --no-env-file scripts/production-check/run.ts`.
 
+Who is told: both collaborators, `pragya-shar` and `0xbhvn`. When the check
+does not pass on `main`, the workflow's `alert` job opens a public issue titled
+"Production check is failing" with the label `production-check`, the job's
+name and the run link, and assigns both; GitHub sends each of them an
+assignment notice. While that issue is open, each later run that does not pass
+adds a comment with its run link instead of a second issue. The next passing
+run on `main` comments with its run link and closes the issue. The issue holds
+no value from the check's output: the run log has the details.
+
+"Does not pass" means the check job failed or was cancelled; a skipped job
+counts for nothing. GitHub cancels a job that runs past its `timeout-minutes`
+(10 here), so a site or RPC that hangs is reported too. When a person cancels
+a run, GitHub keeps a job whose `if` still holds, and the alert job's `if`
+starts with `always()`: cancelling a run on `main` while the check runs can
+also open or comment on the issue.
+
+A drill proves that the notice arrives without touching production. Run
+`gh workflow run production-check.yml --ref <branch> -f drill=true`, from a
+branch that has this workflow or from `main`. A drill skips the check, runs one
+step that prints `drill` and fails, and reads nothing: no site, no backend, no
+RPC. Its alert goes to a separate issue, "[drill] Production check is failing",
+with the label `production-check-drill`, so a drill never comments on or closes
+the real issue, and a real pass never closes a drill issue. Close a drill
+issue by hand once both collaborators have seen the notice.
+
+A run that never starts tells nobody. GitHub may skip a scheduled run, and
+nothing notices a missing one: in practice the check has run every 3 to 6
+hours, not every hour.
+
 ### Previews
 
 Set `NEXT_PUBLIC_CONVEX_URL` separately for Production and Preview. The public

@@ -74,10 +74,14 @@ describe('fake scenarios follow the live rules', () => {
         expect(Number.isInteger(i.amount.cents)).toBe(true)
         expect(i.amount.display).toBe(formatMoney(i.amount.cents))
         expect(i.paid.cents).toBeLessThanOrEqual(i.amount.cents)
-        if (i.status === 'on-chain') expect(i.txHash).not.toBeNull()
         if (i.role === 'writer') {
+          expect(i.requestId).toBeNull()
+          expect(i.txHash).toBeNull()
           expect(i.counterparty.name).toBe('A reader')
           expect(i.status).not.toBe('sending')
+        } else {
+          expect(i.requestId).not.toBeNull()
+          expect(i.txHash !== null).toBe(i.status === 'on-chain')
         }
       }
       // A tip button states its own amount only when it can tip; a

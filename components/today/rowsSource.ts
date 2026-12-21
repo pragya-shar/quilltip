@@ -7,6 +7,8 @@ import { useQueryState, type QueryState } from '@/lib/convex/useQueryState'
 import { draftToShow, type DraftSummary } from './draftRow'
 import { skipListHere } from './finished'
 import { latestToShow, type LatestSummary } from './latestRow'
+import { thanksSeenAt, onThanksSeen } from './thanksSeen'
+import { thanksToShow, type ThanksSummary } from './thanksNotice'
 import { tipsSeenAt, onTipsSeen } from './tipsSeen'
 import { tipsToShow, type TipsSummary } from './tipsNotice'
 import { readPlaces, type ReadingPlace } from './readingPlace'
@@ -22,6 +24,7 @@ export type TodayRowsReading = {
   /** Every stored place (Your place, and the finished skip list). */
   places: ReadingPlace[] | undefined
   tips: TipsSummary | null | undefined
+  thanks: ThanksSummary | null | undefined
   latest: LatestSummary | null | undefined
   draft: DraftSummary | null | undefined
 }
@@ -81,11 +84,19 @@ export function useTodayRows(): TodayRowsReading {
     () => tipsSeenAt(account),
     () => null
   )
+  // Only the reader's own thanks, for tips that count now.
+  const received = useQueryState(api.thanks.received, signedIn ? {} : 'skip')
+  const thanksSeen = useSyncExternalStore(
+    onThanksSeen,
+    () => thanksSeenAt(account),
+    () => null
+  )
   const places = useStoredPlaces()
   return {
     account,
     places,
     tips: own(tipsToShow(answerOf(pending), seenAt)),
+    thanks: own(thanksToShow(answerOf(received), thanksSeen)),
     latest: own(latestToShow(answerOf(latest))),
     draft: own(draftToShow(answerOf(draft))),
   }

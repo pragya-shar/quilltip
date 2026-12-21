@@ -3537,6 +3537,34 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     expect(await log(page)).toMatchObject({ signed: 1, sent: 1, prepared: 1 })
   })
 
+  test('the step message is focusable only while it holds the focus, even past a blur of the window', async ({
+    page,
+    browserName,
+  }) => {
+    // Safari focuses the nearest focusable ancestor of a pressed button,
+    // not the button: a message that stayed focusable took that focus,
+    // scrolled into view, and the press was lost.
+    const sheet = await review(page, '&claim-connected')
+    const message = flowOf(page).locator('.qt-add__content')
+    await expect(message).not.toHaveAttribute('tabindex')
+    await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
+    await expect(
+      sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+    ).toBeVisible()
+    // The done step's message is read once: it holds the focus, and is
+    // focusable for as long as it does.
+    await expect(message).toBeFocused()
+    await expect(message).toHaveAttribute('tabindex', '-1')
+    // A blur of the whole window (a wallet's window, another app) leaves the
+    // message the active element: it stays focusable for the return.
+    await message.evaluate((el) => el.dispatchEvent(new FocusEvent('blur')))
+    await expect(message).toBeFocused()
+    await expect(message).toHaveAttribute('tabindex', '-1')
+    await page.keyboard.press(tabKey(browserName))
+    await expect(sheet.getByRole('button', { name: 'Done' })).toBeFocused()
+    await expect(message).not.toHaveAttribute('tabindex')
+  })
+
   test('a double press signs once', async ({ page }) => {
     const sheet = await review(page, '&claim-connected')
     await sheet
