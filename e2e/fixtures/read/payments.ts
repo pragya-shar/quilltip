@@ -374,8 +374,9 @@ const practiceOf = (left: Money = money(0)): Partial<BalanceView> =>
     : {}
 
 // Practice money again (`?refill=`, with `holds=practice&acct=passkey`):
-// the fixture's server, as the balance page's fixture has it. `ok`: the
-// grant is in the balance when the answer comes, and the account can tip;
+// the fixture's server, as the balance page's fixture has it. A grant adds
+// a whole gift to the cents left (40 left and a 500 gift read 540). `ok`:
+// the grant is in the balance when the answer comes, and the account can tip;
 // `late`: granted, in the balance only after `landRefill()`; `slow`: no
 // answer until `answerRefill()`, then as `ok`; `none`: no answer at all;
 // any other value: the server's refusal code. `refillAsks` counts the asks.
@@ -384,10 +385,12 @@ const GIFT_CENTS = 500
 let refilled: 'no' | 'waiting' | 'landed' = 'no'
 let answerRefill: (() => void) | null = null
 function landRefill() {
+  // The cents left before the grant: none with no balance, else the state's.
+  const left = scenario === 'no-balance' ? 0 : state.available
   refilled = 'landed'
   scenario = 'ready'
   base = fakePayments('ready')
-  set({ available: GIFT_CENTS })
+  set({ available: left + GIFT_CENTS })
 }
 const refillAsk: RefillAsk = async () => {
   refillWindow.refillAsks += 1

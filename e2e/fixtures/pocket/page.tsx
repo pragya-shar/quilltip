@@ -67,7 +67,7 @@ import { holdReceipts } from './convex-react'
 //   ?writer-converted, ?unwired  see below
 //   ?refill=    practice money again can be asked for (with ?passkey and
 //               a practice scenario): `ok` (granted, and the balance shows
-//               the whole gift at once), `late` (granted, on its way until
+//               a whole gift added at once), `late` (granted, on its way until
 //               `landRefill()`), `slow` (no answer until `answerRefill()`),
 //               `none` (no answer came), or a code of `practice.grantDaily`
 //               (PRACTICE_TODAY_USED, ...). `refillAsks` counts the asks.
@@ -352,7 +352,7 @@ const refillBalances = {
     ...(giftCents ? { giftCents } : {}),
   }),
   landed: withPractice(
-    practiceView(practiceAgainSession(NOW), NOW),
+    practiceView(practiceAgainSession(NOW, name === 'practice-spent'), NOW),
     giftCents ? { giftCents } : {}
   ),
 }

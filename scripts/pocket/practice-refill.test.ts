@@ -155,13 +155,18 @@ describe('one press', () => {
     })
     expect(said('PRACTICE_BUSY')).toEqual({
       button: null,
-      line: "Today's practice money for refills is given out, for every reader.",
+      line: 'There isn’t enough in the shared practice budget for this refill.',
     })
   })
 
-  it("the day's amount for everyone does not read as the reader's own limit", () => {
-    expect(REFILL_REFUSED['given-out']).toMatch(/for every reader/)
-    expect(REFILL_REFUSED['given-out']).not.toMatch(/\byou\b|your/i)
+  it("a shared budget with no room does not read as the reader's own limit, as a day's end, or as none left for anyone", () => {
+    expect(REFILL_REFUSED.budget).toBe(
+      'There isn’t enough in the shared practice budget for this refill.'
+    )
+    expect(REFILL_REFUSED.budget).not.toMatch(/\byou\b|your/i)
+    expect(REFILL_REFUSED.budget).not.toMatch(
+      /today|tomorrow|given out|every reader/i
+    )
     for (const own of ['today', 'all'] as const)
       expect(REFILL_REFUSED[own]).toMatch(/^You have had/)
   })
@@ -257,7 +262,7 @@ describe('a surface with one control (the tip bar)', () => {
       { phase: 'confirming' },
       { phase: 'said', why: 'today' },
       { phase: 'said', why: 'all' },
-      { phase: 'said', why: 'given-out' },
+      { phase: 'said', why: 'budget' },
     ] as RefillState[])
       expect(refillNext(state, { type: 'again' })).toBe(state)
   })

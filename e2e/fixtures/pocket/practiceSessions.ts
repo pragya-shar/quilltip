@@ -10,8 +10,9 @@
  *   practice money left is exactly $4.00.
  * - `practice-spent`: the same reader once the gift is spent. Tokens are
  *   left over from the margin; they are never shown.
- * - `practiceAgainSession`: that reader after practice money again (a
- *   refill), back at the whole gift.
+ * - `practiceAgainSession`: one of those readers after practice money
+ *   again (a refill): a whole gift added to what was left, so $5.00 after
+ *   the spent gift and $9.00 after the $4.00.
  * - `practice-and-own`: practice money and money of the reader's own, both
  *   in one balance (the two pots; not offered in the first release).
  */
@@ -119,18 +120,26 @@ export function practiceSpentSession(now: number): NonNullable<SessionRead> {
   })
 }
 
-/** The same reader after practice money again: topped up to the gift. */
-export function practiceAgainSession(now: number): NonNullable<SessionRead> {
+/** One of the two readers above after practice money again. The grant adds
+ * a whole gift, tokens and cents, to what was left; it does not top up to
+ * one gift. The tip that was not yet settled stays as it was. */
+export function practiceAgainSession(
+  now: number,
+  spent: boolean
+): NonNullable<SessionRead> {
+  const settled = spent ? TIP_UNITS * BigInt(5) : BigInt(0)
+  const outstanding = spent ? BigInt(0) : TIP_UNITS
+  const confirmed = GIFT_UNITS * BigInt(2) - settled
   return session(now, {
-    confirmed: GIFT_UNITS,
-    outstanding: BigInt(0),
+    confirmed,
+    outstanding,
     gift: {
-      available: GIFT_UNITS.toString(),
-      availableCents: 500,
+      available: (confirmed - outstanding).toString(),
+      availableCents: (spent ? 0 : 400) + 500,
       converted: false,
     },
     own: NO_OWN,
-    pendingCents: 0,
+    pendingCents: spent ? 0 : 100,
   })
 }
 

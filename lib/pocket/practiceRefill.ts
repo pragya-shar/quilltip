@@ -3,11 +3,15 @@ import type { BalanceView } from './types'
 
 /**
  * Practice money again for a passkey account, which no wallet can fund:
- * one press asks Quilltip's practice treasury (`practice.grantDaily`), the
- * grant raises the key this phone already holds, and the reader tips on
- * with no approval. It is Stellar testnet practice money with no cash
- * value, it can only be tipped, and it is never the reader's own money:
- * "Adding your own money comes later." stays true beside it.
+ * one press asks Quilltip's practice treasury (`practice.grantDaily`). The
+ * grant adds one whole gift to the practice money left (100 cents left and
+ * a 500 cent gift read 600 cents) and raises the account's newest live
+ * practice key, which may be a key on another phone. So nothing here says
+ * that this phone tips on: the balance says what there is to tip, and the
+ * signer says whether this phone's key sends it. It is Stellar testnet
+ * practice money with no cash value, it can only be tipped, and it is never
+ * the reader's own money: "Adding your own money comes later." stays true
+ * beside it.
  *
  * One rule and one set of words for the balance page and the tip bar, so
  * the two never say different things. Nothing here sends a tip.
@@ -19,10 +23,11 @@ export type RefillRefusal =
   | 'today'
   /** This reader's amount in all is used: no more is promised. */
   | 'all'
-  /** Today's amount for refills (the share of the day's budget that later
-   * grants may take), everyone's amount, or the fee budget is used: true
-   * for every reader, and never this reader's own limit. */
-  | 'given-out'
+  /** A shared budget has no room for this grant: the share of the day's
+   * budget that later grants may take, the amount in all, or the fee
+   * budget. Never this reader's own limit, and not "none left": a smaller
+   * grant may still fit, so the words name this refill only. */
+  | 'budget'
   | 'rate'
   | 'paused'
   | 'price'
@@ -70,7 +75,7 @@ const WAITS: Record<string, RefillState['phase']> = {
 const REFUSED: Record<string, RefillRefusal> = {
   PRACTICE_TODAY_USED: 'today',
   PRACTICE_CAP_REACHED: 'all',
-  PRACTICE_BUSY: 'given-out',
+  PRACTICE_BUSY: 'budget',
   PRACTICE_RATE_LIMITED: 'rate',
   PRACTICE_PRICE_UNAVAILABLE: 'price',
   SIGN_IN_AGAIN: 'sign-in',
@@ -139,8 +144,7 @@ export const REFILL_NO_ANSWER =
 export const REFILL_REFUSED: Record<RefillRefusal, string> = {
   today: "You have had today's practice money.",
   all: 'You have had all the practice money for this account.',
-  'given-out':
-    "Today's practice money for refills is given out, for every reader.",
+  budget: 'There isn’t enough in the shared practice budget for this refill.',
   rate: 'Too many requests for practice money. Try again in a few minutes.',
   paused: 'Practice money is not available right now.',
   price: 'No dollar price right now, so practice money is paused.',
@@ -179,9 +183,12 @@ type RefillBalance = Pick<BalanceView, 'status' | 'practice'>
 /**
  * Whether practice money again can be asked for from this phone: a passkey
  * account whose practice money started, with grants on and a live practice
- * key here (the grant raises that key, so nothing is approved and no key is
- * made), and a balance that is not being withdrawn. Never for a wallet
- * account, and never while the account's kind is not known.
+ * key here, and a balance that is not being withdrawn. The press makes no
+ * key and asks for no approval. The server raises the account's newest live
+ * granted key, which is not always this phone's, so a key here is where the
+ * press is offered and not a promise that this phone signs the next tip.
+ * Never for a wallet account, and never while the account's kind is not
+ * known.
  */
 export function refillApplies(
   balance: RefillBalance,
@@ -198,9 +205,10 @@ export function refillApplies(
 
 /**
  * Whether the balance page offers it: the practice money left is below one
- * gift. The grant gives only what was spent, so with a whole gift left there
- * is nothing to ask for. With the gift's size not known here, only once the
- * practice money left cannot pay the usual tip.
+ * gift. This is when to offer, not what the grant gives: a grant adds a
+ * whole gift to what is left, and a reader with a whole gift or more has no
+ * need of one. With the gift's size not known here, only once the practice
+ * money left cannot pay the usual tip.
  */
 export function refillLow(
   balance: Pick<BalanceView, 'practiceLeft' | 'limits' | 'practice'>

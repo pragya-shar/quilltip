@@ -18,8 +18,10 @@ function codeOf(error: unknown): string | null {
 
 /**
  * Practice money again for the signed-in reader's passkey account
- * (`practice.grantDaily`, with no device key: it raises the key this phone
- * holds). The server holds every limit; this only asks and reports the
+ * (`practice.grantDaily`, with no device key: the server raises the
+ * account's newest live granted key, which may be on another phone, so an
+ * answer here never says that this phone can sign). The server holds every
+ * limit; this only asks and reports the
  * answer: granted (and whether the index has applied it), the server's
  * refusal code, or no answer (a failed or slow call: it may have been
  * asked, and the server never sends a second grant while one is open).

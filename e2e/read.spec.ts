@@ -3220,7 +3220,7 @@ test('each answer that is not the money is one line in the slot, whole at 320 px
     ],
     [
       'PRACTICE_BUSY',
-      "Today's practice money for refills is given out, for every reader.",
+      'There isn’t enough in the shared practice budget for this refill.',
     ],
     [
       'PRACTICE_RATE_LIMITED',
@@ -3349,8 +3349,12 @@ test('practice money again is offered only where a press can get it', async ({
   await expect(refillButton(page)).toHaveCount(0)
   // A few cents left, short of every amount: the press is offered.
   await open(page, '&pay=needs-funds&holds=practice&acct=passkey&refill=ok')
+  const caption = dock.locator('.qt-balance-caption')
+  await expect(caption).toContainText('$0.40')
   await refillButton(page).click()
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  // A whole gift added to the cents left, not a top-up to one gift.
+  await expect(caption).toContainText('$5.40')
 })
 
 test('while the account kind is not known, nothing flashes and the row keeps its height', async ({

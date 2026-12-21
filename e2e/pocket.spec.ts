@@ -644,7 +644,8 @@ test.describe('every money scenario', () => {
     await expect(root).not.toContainText(/wallet|tomorrow|once a day/i)
     await press(refillButton(root))
     await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
-    // The whole gift is back: nothing more to ask for, and no sheet opened.
+    // A whole gift, added to nothing left: no more is offered, and no sheet
+    // opened.
     await expect(refillButton(root)).toHaveCount(0)
     await expect(page.getByRole('dialog', { name: /practice/i })).toHaveCount(0)
     await expect(root).toContainText('It can only be tipped.')
@@ -682,7 +683,7 @@ test.describe('every money scenario', () => {
       ],
       [
         'PRACTICE_BUSY',
-        "Today's practice money for refills is given out, for every reader.",
+        'There isn’t enough in the shared practice budget for this refill.',
       ],
     ] as const) {
       await page.goto(`${REFILL}&refill=${code}`)
@@ -761,8 +762,13 @@ test.describe('every money scenario', () => {
       '/pocket?scenario=practice&role=reader&passkey&refill=ok&giftCents=500'
     )
     let root = page.locator('.qt-pocket:visible')
+    await expect(digits(root, 'Ready to tip')).toHaveText('$4.00')
     await expect(refillButton(root)).toBeVisible()
     await expect(root).toContainText('It can only be tipped.')
+    // The grant adds a whole gift to what is left: $9.00, not back to $5.00.
+    await press(refillButton(root))
+    await expect(digits(root, 'Ready to tip')).toHaveText('$9.00')
+    await expect(refillButton(root)).toHaveCount(0)
     // The gift's size not known: $4.00 still pays the usual tip, so not yet.
     await page.goto('/pocket?scenario=practice&role=reader&passkey&refill=ok')
     root = page.locator('.qt-pocket:visible')
