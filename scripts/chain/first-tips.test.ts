@@ -2535,6 +2535,39 @@ describe('15. the gift’s own answers reach the hold', () => {
     }
   })
 
+  it('an accepted hold with a missing tip stays uncertain but its choice lock expires', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const h = await signed(t, n)
+    await gift.land(t, n)
+    await acceptOne(t, h.holdId)
+    const row = await holdRow(t, h.holdId)
+    await t.run(async (ctx) => {
+      await ctx.db.delete(row.tipRowId!)
+      await ctx.db.patch(h.holdId, { expiresAt: Date.now() - 60_000 })
+    })
+    const reader = asReader(t, n)
+    const read = async () =>
+      (await reader.query(api.tabs.recentTipOutcomes, {
+        articleId: row.articleId,
+      }))!.outcomes
+    const press = () =>
+      reader.mutation(api.tabs.prepareTip, {
+        articleId: row.articleId,
+        amountCents: row.amountCents,
+        keyId: 0,
+        requestId: 'after-hold',
+      })
+    await expect(press()).rejects.toThrow('Checking the earlier tip.')
+    await t.run((ctx) =>
+      ctx.db.patch(h.holdId, { expiresAt: Date.now() - 60_001 })
+    )
+    expect(await read()).toMatchObject([
+      { state: 'uncertain', blocksForMs: 0, receipt: null },
+    ])
+    expect((await press()).seq).toBe(2)
+  })
+
   it('a closed receipt resolves the accepted hold without another submission', async () => {
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)

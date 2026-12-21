@@ -1,7 +1,8 @@
 // A tip for the reader's present choice that has no outcome yet: which of
 // the reader's recent tips the bar holds a new press back for.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
+  watchChoiceDeadlines,
   paidLines,
   pendingForChoice,
   type RecentOutcome,
@@ -20,6 +21,31 @@ const choice = { articleId: 'a1', line: LINE, amountCents: 100 }
 const theirs = { requestId: 'r1', own: false }
 
 describe('a tip for the present choice with no outcome yet', () => {
+  it('releases a stale choice on an open page without announcing a payment or touching another account', () => {
+    vi.useFakeTimers()
+    try {
+      const update = vi.fn()
+      const rows = [
+        tip({ state: 'uncertain', blocksForMs: 2_000 }),
+        tip({ requestId: 'r2', blocksForMs: 3_000 }),
+      ]
+      const stop = watchChoiceDeadlines(rows, update)
+      vi.setSystemTime(Date.now() + 86_400_000)
+      vi.advanceTimersByTime(1_999)
+      expect(update).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(1)
+      expect(update).toHaveBeenLastCalledWith([
+        { ...rows[0], blocksForMs: 0 },
+        rows[1],
+      ])
+      stop()
+      vi.advanceTimersByTime(5_000)
+      expect(update).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('is found for the same line and amount, pending or uncertain', () => {
     expect(pendingForChoice([tip()], choice)).toEqual(theirs)
     expect(pendingForChoice([tip({ state: 'uncertain' })], choice)).toEqual(

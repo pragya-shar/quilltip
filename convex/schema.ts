@@ -485,6 +485,13 @@ export default defineSchema({
     .index('by_article', ['articleId'])
     .index('by_tipper', ['tipperId'])
     .index('by_tipper_channel_created', ['tipperId', 'channel', 'createdAt'])
+    .index('by_tab_choice', [
+      'tipperId',
+      'channel',
+      'articleId',
+      'amountCents',
+      'createdAt',
+    ])
     .index('by_author', ['authorId'])
     .index('by_status', ['status'])
     .index('by_status_created', ['status', 'createdAt']) // For paginated status queries
@@ -592,6 +599,15 @@ export default defineSchema({
     .index('by_article', ['articleId'])
     .index('by_tipper', ['tipperId'])
     .index('by_tipper_channel_created', ['tipperId', 'channel', 'createdAt'])
+    .index('by_tab_choice', [
+      'tipperId',
+      'channel',
+      'articleId',
+      'amountCents',
+      'startOffset',
+      'endOffset',
+      'createdAt',
+    ])
     .index('by_author', ['authorId'])
     .index('by_status', ['status'])
     .index('by_status_created', ['status', 'createdAt']) // For paginated status queries

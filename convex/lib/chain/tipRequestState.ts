@@ -321,8 +321,20 @@ async function recentRows(
   return { items, more }
 }
 
-/** The article read may still be loading when another device presses.
- * Use its same bounded rows and evidence, without loading display names. */
+/** Duration for which this choice is reserved, separate from the evidence
+ * of payment. Expiry never makes an uncertain receipt a refusal. */
+function blocksForMs(item: TipRow | Hold, now: number): number {
+  const expiry =
+    'devicePublicKey' in item
+      ? item.expiresAt
+      : item.createdAt + TAB_PREPARE_TTL_MS
+  return Math.max(0, expiry + TIP_CLOSED_MARGIN_MS + 1 - now)
+}
+
+/** A second device may press before its article read arrives. Check only
+ * recent rows for this choice, including older rows without an asset id.
+ * Normal prepares reserve 5 minutes plus 60 seconds. An orphaned accepted
+ * hold reserves its own 10-minute lifetime plus the same margin. */
 export async function hasUncertainChoice(
   ctx: QueryCtx,
   userId: Id<'users'>,
@@ -332,26 +344,69 @@ export async function hasUncertainChoice(
     highlight?: HighlightInput | null
   }
 ) {
-  const { items } = await recentRows(ctx, userId, args.articleId)
-  for (const item of items) {
-    if (item.amountCents !== args.amountCents) continue
-    const line =
-      'devicePublicKey' in item
-        ? item.highlight
-        : 'startOffset' in item
-          ? item
-          : null
+  const now = Date.now()
+  const since = now - TAB_PREPARE_TTL_MS - TIP_CLOSED_MARGIN_MS
+  const { articleId, amountCents, highlight } = args
+  const rows = highlight
+    ? await ctx.db
+        .query('highlightTips')
+        .withIndex('by_tab_choice', (q) =>
+          q
+            .eq('tipperId', userId)
+            .eq('channel', 'tab')
+            .eq('articleId', articleId)
+            .eq('amountCents', amountCents)
+            .eq('startOffset', highlight.startOffset)
+            .eq('endOffset', highlight.endOffset)
+            .gte('createdAt', since)
+        )
+        .order('desc')
+        .take(8)
+    : await ctx.db
+        .query('tips')
+        .withIndex('by_tab_choice', (q) =>
+          q
+            .eq('tipperId', userId)
+            .eq('channel', 'tab')
+            .eq('articleId', articleId)
+            .eq('amountCents', amountCents)
+            .gte('createdAt', since)
+        )
+        .order('desc')
+        .take(8)
+  for (const row of rows) {
+    if ('startOffset' in row && row.highlightText !== highlight?.text) continue
+    if ((await evidence(ctx, row, now)).state === 'uncertain') return true
+  }
+
+  // The accepted first hold can outlive a missing tip row. Once the row
+  // exists it alone supplies the deadline, just as it does in recentRows.
+  const holds = await ctx.db
+    .query('firstTipHolds')
+    .withIndex('by_accepted_choice', (q) =>
+      q
+        .eq('userId', userId)
+        .eq('articleId', articleId)
+        .eq('amountCents', amountCents)
+        .eq('status', 'accepted')
+        .gte('expiresAt', now - TIP_CLOSED_MARGIN_MS)
+    )
+    .order('desc')
+    .take(2)
+  for (const hold of holds) {
     if (
-      line?.startOffset !== args.highlight?.startOffset ||
-      line?.endOffset !== args.highlight?.endOffset ||
-      (line &&
-        ('highlightText' in line ? line.highlightText : line.text) !==
-          args.highlight?.text)
+      hold.highlight?.startOffset !== highlight?.startOffset ||
+      hold.highlight?.endOffset !== highlight?.endOffset ||
+      hold.highlight?.text !== highlight?.text
     )
       continue
-    if ('devicePublicKey' in item) {
-      if (item.status === 'accepted') return true
-    } else if ((await evidence(ctx, item, Date.now())).state === 'uncertain')
+    const row = await tipRowByRequest(ctx, hold.requestId)
+    if (
+      !row ||
+      row.tipperId !== userId ||
+      row.articleId !== articleId ||
+      row.channel !== 'tab'
+    )
       return true
   }
   return false
@@ -419,6 +474,9 @@ export async function recentOutcomes(
           ? (article.contentVersion ?? null)
           : null),
       createdAt: item.createdAt,
+      ...(result.state === 'uncertain' || result.state === 'pending'
+        ? { blocksForMs: blocksForMs(item, now) }
+        : {}),
       ...result,
     })
   }

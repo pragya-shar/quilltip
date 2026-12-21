@@ -756,6 +756,63 @@ describe('reader recovery and writer evidence on another device', () => {
     ).toEqual([100])
   })
 
+  it.each(['missing asset', 'missing receipt', 'wrong amount', 'line'])(
+    'keeps %s uncertain without blocking a fresh choice forever',
+    async (problem) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const reader = as(t, s.readerId)
+      const highlight = problem === 'line' ? HIGHLIGHT : undefined
+      const p = await prepare(t, s, { requestId: 'old-evidence', highlight })
+      const r = await submit(t, s, p)
+      const boundary = await t.run(
+        async () => Date.now() - TAB_PREPARE_TTL_MS - TIP_CLOSED_MARGIN_MS
+      )
+      await t.run(async (ctx) => {
+        await ctx.db.patch(p.prepareId, { createdAt: boundary })
+        if (problem === 'missing receipt') await ctx.db.delete(r.receiptId)
+        else if (problem === 'wrong amount')
+          await ctx.db.patch(r.receiptId, { amountCents: 123 })
+        else await ctx.db.patch(p.prepareId, { tokenContractId: undefined })
+      })
+      const read = async () =>
+        (await reader.query(api.tabs.recentTipOutcomes, {
+          articleId: s.articleId,
+        }))!.outcomes
+      const choice = {
+        articleId: s.articleId,
+        amountCents: 10,
+        line: highlight ?? null,
+      }
+      expect(await read()).toMatchObject([
+        { state: 'uncertain', blocksForMs: 1, createdAt: boundary },
+      ])
+      expect(pendingForChoice(await read(), choice)?.requestId).toBe(
+        'old-evidence'
+      )
+      expect(await errorCode(prepare(t, s, { highlight }))).toBe(
+        'TAB_TIP_PENDING'
+      )
+      await t.run((ctx) =>
+        ctx.db.patch(p.prepareId, { createdAt: boundary - 1 })
+      )
+      const after = await read()
+      expect(after).toMatchObject([{ state: 'uncertain', receipt: null }])
+      expect(pendingForChoice(after, choice)).toBeNull()
+      const next = await prepare(t, s, {
+        requestId: 'deliberate-second',
+        highlight,
+      })
+      expect(next.receipt.seq).toBe(2)
+      expect((await voucherRow(t)).seq).toBe(1)
+      expect(
+        await reader.mutation(api.tabs.checkTipRequests, {
+          requestIds: ['old-evidence'],
+        })
+      ).toMatchObject([{ state: 'unknown' }])
+    }
+  )
+
   it('conflicting facts and a missing receipt never become success or a retry', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)

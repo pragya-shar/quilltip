@@ -4,7 +4,7 @@ import { useEffect } from 'react'
 import { useConvexAuth, useQuery } from 'convex/react'
 import { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
-import type { RecentOutcome } from './pendingElsewhere'
+import { watchChoiceDeadlines, type RecentOutcome } from './pendingElsewhere'
 
 /**
  * The reader's tips on this article and their outcomes, for the tip bar's
@@ -30,6 +30,9 @@ export function RecentOutcomesRead({
   const me = useQuery(api.users.getCurrentUser, isAuthenticated ? {} : 'skip')
   const outcomes =
     recent && me && recent.userId === me._id ? recent.outcomes : undefined
-  useEffect(() => onOutcomes(outcomes), [outcomes, onOutcomes])
+  useEffect(
+    () => watchChoiceDeadlines(outcomes, onOutcomes),
+    [outcomes, onOutcomes]
+  )
   return null
 }

@@ -14,7 +14,30 @@ export type RecentOutcome = {
   articleId: string
   amountCents: number
   state: string
+  /** A server reservation can end without settling the old receipt. */
+  blocksForMs?: number
   passage: { startOffset: number; endOffset: number; text: string } | null
+}
+
+/** A subscription need not change just because a prepare has aged out.
+ * Count down only the server's remaining reservation. The outcome stays
+ * unknown and another press still goes through the server's own check. */
+export function watchChoiceDeadlines(
+  rows: readonly RecentOutcome[] | undefined,
+  update: (rows: readonly RecentOutcome[] | undefined) => void
+) {
+  update(rows)
+  if (!rows) return () => {}
+  const next = [...rows]
+  const timers = rows.map((row, i) =>
+    row.blocksForMs
+      ? setTimeout(() => {
+          next[i] = { ...row, blocksForMs: 0 }
+          update([...next])
+        }, row.blocksForMs)
+      : undefined
+  )
+  return () => timers.forEach(clearTimeout)
 }
 
 export type PresentChoice = {
@@ -50,6 +73,7 @@ export function pendingForChoice(
   for (const outcome of outcomes) {
     if (
       !OPEN.has(outcome.state) ||
+      outcome.blocksForMs === 0 ||
       outcome.articleId !== articleId ||
       outcome.amountCents !== amountCents
     )
