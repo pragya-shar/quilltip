@@ -308,9 +308,9 @@ test('an address whose first segment no handle can have keeps its 404', async ({
   // Handles start with a letter or digit, so this is never a writer or an
   // article; the proxy keeps its 404 for it, as before. The fixed addresses
   // with a page of their own (/_global-error, /404, /500, /index) are held by
-  // the unit cases in scripts/perf/proxy-route-header.test.ts: this server
-  // sets the status itself after the proxy ran (500 for /500), so it cannot
-  // show the proxy's answer there.
+  // the unit cases in scripts/perf/proxy-route-header.test.ts. A row here
+  // would not prove the rule: this server answers /_global-error with that
+  // page's stored 500 whatever the proxy says.
   const response = await request.get('/_qzz-nothing-0000')
   expect(response.status()).toBe(404)
 })

@@ -331,10 +331,10 @@ async function checkPublicContent(
   // A declared outage answers every public reading path at once, writer
   // pages inside their "found" window included.
   if (Date.now() < outageUntil) return { kind: 'outage' }
-  // Only full page loads carry a status that crawlers read; this skip is meant
-  // for client navigations and link prefetches (RSC requests). Under
-  // `next start`, Next.js removes the RSC header before the proxy runs
-  // (next/dist/server/web/adapter.js), so those are checked as well.
+  // This skip is meant for client navigations and link prefetches (RSC
+  // requests), whose status no crawler reads. Next.js removes the RSC header
+  // before the proxy runs (next/dist/server/web/adapter.js), under
+  // `next start` and on the host alike, so those are checked as well.
   if (request.headers.get('rsc') === '1') return null
 
   if (pathKind === 'articles') {
@@ -407,10 +407,12 @@ function outageResponse(
 }
 
 /**
- * One-segment addresses with a handle's shape that never reach the writer
- * page: Next.js answers `/404` and `/500` with its status pages, and the host
- * reads `/index` as the home page. Exact case, and only without a second
- * segment: `/500/x` and `/INDEX` have no page of their own.
+ * One-segment addresses with a handle's shape that the host answers with a
+ * page of its own instead of the writer page: Next.js's status pages at
+ * `/404` and `/500`, and the home page at `/index`. (Under `next start`,
+ * `/index` reaches the writer page, which answers 404 too.) Exact case, and
+ * only without a second segment: `/500/x` and `/INDEX` have no page of their
+ * own.
  */
 const ANSWERED_BEFORE_THE_WRITER_PAGE: ReadonlySet<string> = new Set([
   '404',
