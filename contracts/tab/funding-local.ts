@@ -97,7 +97,7 @@ for (const session of [false, true]) {
     label: string,
     tx: Transaction,
     source: Keypair,
-    success = true
+    expected: 'success' | 'host' | 58 | 61 = 'success'
   ) {
     const sourceBefore = await h.balance(source.publicKey())
     tx.sign(source)
@@ -107,7 +107,21 @@ for (const session of [false, true]) {
     const result = await h.server.pollTransaction(hash, { attempts: 30 })
     assert(result.status !== 'NOT_FOUND', hash)
     const sourceSpent = sourceBefore - (await h.balance(source.publicKey()))
-    const diagnostics = result.diagnosticEventsXdr ?? []
+    const success = expected === 'success'
+    let diagnostics = result.diagnosticEventsXdr ?? []
+    // Some RPC versions nest diagnostics under events. The parsed result
+    // exposes only the top-level form, so read the same hash in raw form.
+    if (!success && diagnostics.length === 0) {
+      const raw = (await h.server._getTransaction(hash)) as {
+        events?: { diagnosticEventsXdr?: string[] }
+        diagnosticEventsXdr?: string[]
+      }
+      diagnostics = (
+        raw.events?.diagnosticEventsXdr ??
+        raw.diagnosticEventsXdr ??
+        []
+      ).map((e) => xdr.DiagnosticEvent.fromXdr(e, 'base64'))
+    }
     const refusal = contractErrorEvent(diagnostics)
     const receipt =
       result.status === 'SUCCESS'
@@ -134,10 +148,8 @@ for (const session of [false, true]) {
       assert.equal(sourceSpent, result.resultXdr.feeCharged)
     if (!success) {
       assert.equal(result.events.contractEventsXdr.flat().length, 0)
-      if (refusal) {
-        assert.equal(refusal.contractId, tab)
-        assert.equal(refusal.code, label.startsWith('wait ') ? 58 : 61)
-      }
+      if (expected === 'host') assert.equal(refusal, null)
+      else assert.deepEqual(refusal, { contractId: tab, code: expected }, label)
     }
     return receipt
   }
@@ -211,9 +223,14 @@ for (const session of [false, true]) {
     assert(sim.error.includes(`Error(Contract, #${code})`), sim.error)
     log({ method, ref: reviewed.ref.toString('hex'), simulationCode: code })
   }
-  async function refuse(label: string, tx: Transaction, source: Keypair) {
+  async function refuse(
+    label: string,
+    tx: Transaction,
+    source: Keypair,
+    expected: 'host' | 58 | 61
+  ) {
     const before = await state()
-    await submit(label, tx, source, false)
+    await submit(label, tx, source, expected)
     assert.deepEqual(await state(), before)
   }
   await direct('deposit', [address, amount])
@@ -238,12 +255,12 @@ for (const session of [false, true]) {
     assert.equal((await state()).account.balance, BigInt(3) * XLM)
     continue
   }
-  await refuse('wait started', stale.tx, first)
+  await refuse('wait started', stale.tx, first, 58)
   await reason(stale, 58)
   const removed = await review(first, waiting.account.withdraw_unlock)
   const replaced = await review(second, waiting.account.withdraw_unlock)
   await direct('deposit', [address, amount])
-  await refuse('wait removed', removed.tx, first)
+  await refuse('wait removed', removed.tx, first, 58)
   await reason(removed, 58)
   await direct('withdraw_start', [address])
   const before = await state()
@@ -251,7 +268,7 @@ for (const session of [false, true]) {
     before.account.withdraw_unlock,
     waiting.account.withdraw_unlock
   )
-  await refuse('wait replaced', replaced.tx, second)
+  await refuse('wait replaced', replaced.tx, second, 58)
   await reason(replaced, 58)
   const unlock = before.account.withdraw_unlock
   const firstLedger = await h.latestLedger()
@@ -352,23 +369,23 @@ for (const session of [false, true]) {
   const cross = await review(second, 0)
   const other = await review(first, 0, 100, true, cross.ref)
   await submit('zero wait before and after', cross.tx, second)
-  await refuse('fresh authorization across methods', other.tx, first)
+  await refuse('fresh authorization across methods', other.tx, first, 61)
   await reason(other, 61)
   const once = await review(first, 0)
   const replay = (await h.server.prepareTransaction(
     await call(second, once.fn, once.args, [once.approval])
   )) as Transaction
   await submit('one approval', once.tx, first)
-  await refuse('same approval via second source', replay, second)
+  await refuse('same approval via second source', replay, second, 'host')
   const expired = await review(first, 0, 5)
   while ((await h.latestLedger()) <= expired.deadline)
     await new Promise((resolve) => setTimeout(resolve, 500))
-  await refuse('expired', expired.tx, first)
+  await refuse('expired', expired.tx, first, 'host')
   await reason(expired, 59)
   const fresh = await review(first, 0)
   const duplicate = await review(second, 0, 100, false, fresh.ref)
   await submit('new review', fresh.tx, first)
-  await refuse('same method fresh authorization', duplicate.tx, second)
+  await refuse('same method fresh authorization', duplicate.tx, second, 61)
   await reason(duplicate, 61)
   assert.equal((await state()).account.balance, BigInt(6) * XLM)
 }
