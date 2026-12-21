@@ -3802,18 +3802,23 @@ test('choosing a line moves the page only when the bar would cover it', async ({
   if (touch(page)) await page.touchscreen.tap(point.x, point.y)
   else await page.mouse.click(point.x, point.y)
   await expect(page.locator('.qt-read__dock .qt-keep')).toBeVisible()
+  // The page moves two frames after the choice, and slides: on a busy
+  // machine that is later than Keep. Wait until the line is clear of the
+  // bar, then until the page is still.
+  const gap = () =>
+    page.evaluate(() => {
+      const bar = document
+        .querySelector('.qt-read__dock')!
+        .getBoundingClientRect()
+      const mark = document.querySelector('mark.qt-mark[data-state="chosen"]')!
+      const rects = [...mark.getClientRects()]
+      return bar.top - Math.max(...rects.map((r) => r.bottom))
+    })
+  await expect.poll(gap).toBeGreaterThanOrEqual(0)
   await settled(page)
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(low)
-  const gap = await page.evaluate(() => {
-    const bar = document
-      .querySelector('.qt-read__dock')!
-      .getBoundingClientRect()
-    const mark = document.querySelector('mark.qt-mark[data-state="chosen"]')!
-    const rects = [...mark.getClientRects()]
-    return bar.top - Math.max(...rects.map((r) => r.bottom))
-  })
-  expect(gap).toBeGreaterThanOrEqual(0)
-  expect(gap).toBeLessThan(40)
+  expect(await gap()).toBeGreaterThanOrEqual(0)
+  expect(await gap()).toBeLessThan(40)
 })
 
 test('set-up in place: the quick-tips sheet over the same line, then the tip is ready and nothing is sent', async ({
