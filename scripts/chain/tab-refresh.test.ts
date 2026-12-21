@@ -30,7 +30,7 @@ const wake = api.tabs.refreshAfterWalletConfirmation
 const polls = (t: T) =>
   t.run(async ({ db }) =>
     (await db.system.query('_scheduled_functions').collect()).map(
-      ({ name, args }) => ({ name, args })
+      ({ name, args, scheduledTime }) => ({ name, args, scheduledTime })
     )
   )
 
@@ -87,10 +87,13 @@ describe('a reader asks for a normal index poll after wallet confirmation', () =
       page.mutation(wake, { balance: '10000000' } as never)
     ).rejects.toThrow()
     expect(await polls(t)).toEqual([])
+    vi.setSystemTime(T0 + 1000)
     expect(await page.mutation(wake, {})).toBeNull()
-    expect(await polls(t)).toEqual([
+    const jobs = await polls(t)
+    expect(jobs).toMatchObject([
       { name: getFunctionName(internal.chain.indexer.pollEvents), args: [{}] },
     ])
+    expect(jobs[0]!.scheduledTime).toBe(Date.now())
     expect(await snapshot()).toEqual(before)
   })
 
@@ -206,6 +209,23 @@ describe('a reader asks for a normal index poll after wallet confirmation', () =
     expect(await two.page.mutation(wake, {})).toBeNull()
     expect(await polls(t)).toHaveLength(2)
   })
+  it('refuses a second device after the global window opens for another reader', async () => {
+    const t = instance()
+    const { userId } = await reader(t, 0)
+    const phone = await signIn(t, userId)
+    const laptop = await signIn(t, userId)
+    const other = await signIn(t, (await reader(t, 1)).userId)
+    const start = T0 + 1000
+    vi.setSystemTime(start)
+    await phone.page.mutation(wake, {})
+    expect(await polls(t)).toHaveLength(1)
+    vi.setSystemTime(start + 10_000)
+    await laptop.page.mutation(wake, {})
+    expect(await polls(t)).toHaveLength(1)
+    await other.page.mutation(wake, {})
+    expect(await polls(t)).toHaveLength(2)
+  })
+
   it('bounds bursts from different readers to six in a minute with the same answer for everyone', async () => {
     const t = instance()
     const pages = []
