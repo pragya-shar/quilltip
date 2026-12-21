@@ -1,6 +1,6 @@
 /**
  * A ledger in memory behind the RPC methods the upgrade tool calls, for unit
- * tests. It stores real ledger entries and applies the eight steps to them;
+ * tests. It stores real ledger entries and applies upgrade steps to them;
  * it checks signature, sequence and time like the network does.
  */
 import {
@@ -36,6 +36,7 @@ const id = (name: string) =>
 export const KEYS = {
   deployer: key('deployer'),
   admin: key('admin'),
+  pauser: key('pauser'),
   upgrader: key('upgrader'),
   minter: key('minter'),
   other: key('other'),
@@ -151,7 +152,7 @@ type Call = { fn: string; given: xdr.ScVal[] }
 export class FakeLedger {
   now = START
   sequence = 1_000_000
-  passphrase = TESTNET_PASSPHRASE
+  passphrase: string = TESTNET_PASSPHRASE
   entries = new Map<string, Stored>()
   /** Envelopes handed over, in order. */
   sent: Transaction[] = []
@@ -351,6 +352,8 @@ export class FakeLedger {
 
   private callOf(tx: Transaction): Call {
     const operation = tx.operations[0]!
+    if (operation.type === 'restoreFootprint')
+      return { fn: 'restore', given: [] }
     if (operation.type === 'extendFootprintTtl')
       return { fn: 'extend', given: [args.u32(operation.extendTo)] }
     if (operation.type === 'createAccount') return { fn: 'create', given: [] }
@@ -406,6 +409,32 @@ export class FakeLedger {
     const instance = instanceKey(NFT)
     const running = this.entries.has(instance) ? codeKey(this.wasmHash) : ''
     switch (fn) {
+      case 'restore': {
+        const envelope = tx.toEnvelope()
+        const ext =
+          envelope.type === 'envelopeTypeTx' ? envelope.v1.tx.ext : null
+        if (ext?.type !== 'sorobanData') throw new Error('missing restore set')
+        return {
+          readOnly: [],
+          readWrite: ext.sorobanData.resources.footprint.readWrite.map((key) =>
+            key.toXDR('base64')
+          ),
+        }
+      }
+      case 'pause':
+        return {
+          readOnly: [
+            running,
+            roleKeys.has(
+              NFT,
+              Address.fromScVal(given[0]!).toString(),
+              'pauser'
+            ),
+          ],
+          readWrite: [instance],
+        }
+      case 'unpause':
+        return { readOnly: [running], readWrite: [instance] }
       case 'upload':
         return {
           readOnly: [],
@@ -494,7 +523,11 @@ export class FakeLedger {
     const { fn, given } = call
     for (const key of this.restoresOf(call, tx)) this.setRemaining(key, MIN_TTL)
     const native = given.map((value) => scValToNative(value) as string)
-    if (fn === 'upload') {
+    if (fn === 'pause' || fn === 'unpause') {
+      this.setInstance(this.wasmHash, {
+        Paused: xdr.ScVal.scvBool(fn === 'pause'),
+      })
+    } else if (fn === 'upload') {
       const wasm = this.uploaded(call)
       const left = this.remaining(codeKey(sha256(wasm))) ?? MIN_TTL
       this.setCode(wasm, left)
@@ -537,7 +570,9 @@ export class FakeLedger {
     if (
       operation.type !== 'invokeHostFunction' ||
       operation.func.type !== 'hostFunctionTypeInvokeContract' ||
-      !['upgrade', 'grant_role', 'revoke_role'].includes(this.callOf(tx).fn)
+      !['pause', 'unpause', 'upgrade', 'grant_role', 'revoke_role'].includes(
+        this.callOf(tx).fn
+      )
     )
       return []
     return this.auth(
@@ -571,7 +606,7 @@ export class FakeLedger {
         error: 'HostError: Error(Contract, #1)',
       }
     const restores = [
-      ...this.restoresOf(call, tx),
+      ...(call.fn === 'restore' ? [] : this.restoresOf(call, tx)),
       ...this.extraRestores,
     ].filter((key) => !this.lostRestores.includes(key))
     const found = this.footprint(this.footprintOf(call, tx))
@@ -613,7 +648,7 @@ export class FakeLedger {
       minResourceFee: String(cost),
       transactionData: data,
       // The network leaves the field out when there is no result.
-      ...(call.fn === 'extend'
+      ...(call.fn === 'extend' || call.fn === 'restore'
         ? {}
         : {
             results: [

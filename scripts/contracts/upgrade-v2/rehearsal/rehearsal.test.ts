@@ -371,6 +371,7 @@ async function landedKeys(t: Target, step: StepName, hash: string) {
 }
 
 const identities = {
+  pauser: () => pauser,
   deployer: () => deployer,
   admin: () => admin,
   upgrader: () => upgrader,
