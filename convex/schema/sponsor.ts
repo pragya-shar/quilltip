@@ -9,6 +9,58 @@ import { v } from 'convex/values'
 export const sponsorTables = {
   sponsoredCalls: defineTable({
     requestId: v.string(),
+    // Only reviewed, positive funding has these fields. The sponsor envelope
+    // and the reader's execution can be different transactions.
+    fundingIntentId: v.optional(v.string()),
+    fundingOpen: v.optional(v.boolean()),
+    fundingNextCheckAt: v.optional(v.number()),
+    funding: v.optional(
+      v.object({
+        previousId: v.union(v.string(), v.null()),
+        network: v.literal('TESTNET'),
+        chainEpoch: v.string(),
+        tabContractId: v.string(),
+        tokenContractId: v.string(),
+        parentId: v.id('passkeyCredentials'),
+        binding: v.optional(
+          v.object({
+            sessionId: v.id('authSessions'),
+            credentialId: v.string(),
+            generation: v.number(),
+          })
+        ),
+        expectedUnlock: v.number(),
+        reference: v.string(),
+        firstLedger: v.number(),
+        lastValid: v.number(),
+        releasedAt: v.optional(v.number()),
+        sponsorSource: v.string(),
+        sponsorLedger: v.optional(v.number()),
+        uncertain: v.optional(v.boolean()),
+        conflict: v.optional(v.boolean()),
+        balanceAfter: v.optional(v.string()),
+        execution: v.optional(
+          v.object({ txHash: v.string(), ledger: v.number() })
+        ),
+        receipt: v.optional(
+          v.object({
+            companionEventId: v.string(),
+            depositEventId: v.string(),
+            keyId: v.union(v.number(), v.null()),
+            keyEventId: v.union(v.string(), v.null()),
+            cancellationEventId: v.union(v.string(), v.null()),
+          })
+        ),
+        reason: v.optional(
+          v.union(
+            v.literal('stopped'),
+            v.literal('expired'),
+            v.literal('refused'),
+            v.literal('failed')
+          )
+        ),
+      })
+    ),
     /** The caller; unset for an account deploy (internal, after a verified registration). */
     userId: v.optional(v.id('users')),
     /** The caller's passkey account (a contract address); for a deploy, the new account. */
@@ -86,6 +138,12 @@ export const sponsorTables = {
     updatedAt: v.number(),
   })
     .index('by_request', ['requestId'])
+    .index('by_owner_funding_intent', ['userId', 'fundingIntentId'])
+    .index('by_reader_funding_open', ['reader', 'fundingOpen'])
+    .index('by_reader_funding_amount', ['reader', 'fundingOpen', 'amount'])
+    .index('by_funding_due', ['fundingOpen', 'fundingNextCheckAt'])
+    .index('by_funding_tx', ['txHash'])
+    .index('by_funding_day', ['fundingOpen', 'status', 'day'])
     .index('by_user_created', ['userId', 'createdAt'])
     .index('by_day_status', ['day', 'status'])
     .index('by_status_updated', ['status', 'updatedAt'])
