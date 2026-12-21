@@ -159,6 +159,7 @@ const kept: {
     context: QueueContext
     mutations: {
       prepareTip: ReactMutation<typeof api.tabs.prepareTip>
+      releasePrepare: ReactMutation<typeof api.tabs.releasePrepare>
       submitTip: ReactMutation<typeof api.tabs.submitTip>
     } | null
     onJobs:
@@ -284,6 +285,7 @@ export function PaymentsEngine() {
   const readerListedRef = useRef(false)
   readerListedRef.current = reader.status !== 'LoadingFirstPage'
   const prepareTip = useMutation(api.tabs.prepareTip)
+  const releasePrepare = useMutation(api.tabs.releasePrepare)
   const submitTip = useMutation(api.tabs.submitTip)
   const stopKey = useMutation(api.tabs.prepareRevokeKey)
   const checkTipRequests = useMutation(api.tabs.checkTipRequests)
@@ -502,13 +504,15 @@ export function PaymentsEngine() {
       alive = false
       window.clearTimeout(again)
     }
+    // Recheck when the device or indexed ledger changes, independently of price updates.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     signer,
     devicesKey,
     session?.ledger?.sequence,
     session?.ledger?.closedAt,
     readAgain,
-  ]) // eslint-disable-line react-hooks/exhaustive-deps
+  ])
 
   const device: DeviceState = !hasBalance
     ? 'unavailable'
@@ -555,7 +559,7 @@ export function PaymentsEngine() {
     signer,
     keyId: reading?.state === 'ready' ? reading.keyId : null,
   }
-  kept.live.mutations = { prepareTip, submitTip }
+  kept.live.mutations = { prepareTip, releasePrepare, submitTip }
 
   const queue = useMemo<SendQueue | null>(() => {
     if (!binding) return null
@@ -575,9 +579,6 @@ export function PaymentsEngine() {
       // queued behind one in flight never starts under another pair.
       mayStart: () => paymentsStore.bound(pair),
       outbox,
-      // A first tip refused as expired under its gift ask's request
-      // prepares once more under a new id.
-      renewsExpired: (requestId) => kept.firstPrepared.renewsExpired(requestId),
       convex: {
         // A first tip's own prepare, made by its gift ask, once; every
         // other prepare asks the server.
@@ -591,6 +592,11 @@ export function PaymentsEngine() {
             })
             .then((p) => ({ ...p, prepareId: p.prepareId as string }))
         },
+        releasePrepare: (args) =>
+          kept.live.mutations!.releasePrepare({
+            ...args,
+            prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
+          }),
         submitTip: (args) =>
           kept.live
             .mutations!.submitTip({
@@ -1003,13 +1009,22 @@ export function PaymentsEngine() {
 
   // The reader's tips with no outcome yet, per article: from the outbox,
   // as it is put, renamed, removed or changed by another tab.
+  const recovered = useSteadyQuery(
+    api.tabs.recentTipOutcomes,
+    isAuthenticated && userId ? {} : 'skip'
+  )
+  const remoteTips =
+    recovered?.userId === userId ? recovered?.outcomes : undefined
   const recentAccepted = session?.recentRequestIds
   const pending = useMemo(
     () =>
-      pendingByArticle(entries, recentAccepted ?? [], (id) =>
-        ENDED.has(jobs[id]?.status ?? '')
+      pendingByArticle(
+        entries,
+        recentAccepted ?? [],
+        (id) => ENDED.has(jobs[id]?.status ?? ''),
+        remoteTips
       ),
-    [entries, recentAccepted, jobs]
+    [entries, recentAccepted, jobs, remoteTips]
   )
   const pendingKey = JSON.stringify(pending)
   useEffect(() => {

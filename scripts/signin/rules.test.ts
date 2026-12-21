@@ -713,8 +713,8 @@ describe('errors are plain and specific', () => {
       message: AUTH_MESSAGES.wrongPassword,
     })
     expect(authFailure({ data: 'TOO_MANY_ATTEMPTS' }, 'sign-in')).toEqual({
-      field: null,
-      message: AUTH_MESSAGES.tooMany,
+      field: 'password',
+      message: AUTH_MESSAGES.wrongPassword,
     })
   })
 

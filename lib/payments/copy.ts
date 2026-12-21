@@ -43,12 +43,22 @@ export function statusCopy(item: ActivityItem): {
         tone: 'done',
       }
     case 'not-paid': {
-      // Never say nothing moved unless nothing was paid for this tip.
+      // Part of it was paid when the reader's paid amount is above zero.
+      // The writer's share of a part can still read $0.00: then it is a
+      // part, with no amount said.
       const paid = reader ? item.paid.cents : item.paidNet.cents
       const whole = reader ? item.amount.cents : (item.net?.cents ?? 0)
       const rest = Math.max(0, whole - paid)
       const final = item.reason !== 'shortfall'
-      if (paid > 0)
+      if (item.paid.cents > 0 && !reader && paid <= 0)
+        return {
+          label: 'Paid in part',
+          detail: final
+            ? 'Part of this tip arrived. The rest did not complete.'
+            : "Part of this tip arrived. The rest is waiting on the reader's balance.",
+          tone: 'danger',
+        }
+      if (item.paid.cents > 0)
         return reader
           ? {
               label: 'Paid in part',
@@ -78,17 +88,13 @@ export function statusCopy(item: ActivityItem): {
               detail: "Waiting on the reader's balance.",
               tone: 'danger',
             }
-      return reader
-        ? {
-            label: 'Did not complete',
-            detail: `Did not complete. ${short(item.amount.cents)} is back in your balance.`,
-            tone: 'danger',
-          }
-        : {
-            label: 'Did not complete',
-            detail: 'Did not complete. The reader was not charged.',
-            tone: 'danger',
-          }
+      // No part shown as paid: none, or one too small to show or not
+      // recorded. Neither side is told of a charge or a refund.
+      return {
+        label: 'Did not complete',
+        detail: 'This tip did not complete.',
+        tone: 'danger',
+      }
     }
   }
 }

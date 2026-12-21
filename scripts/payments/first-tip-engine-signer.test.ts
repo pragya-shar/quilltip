@@ -70,6 +70,7 @@ const world = vi.hoisted(() => ({
   /** The next this many submits are refused as expired, as the server
    * refuses a prepare older than 5 minutes. */
   expiredSubmits: 0,
+  releases: [] as { requestId: string; prepareId: string }[],
   /** Each voucher submitted, in order, as sent. */
   vouchers: [] as string[],
   /** The receipt's article, as Core derives it for the page's writer. */
@@ -154,6 +155,13 @@ vi.mock('convex/react', async () =>
             articleId: world.article,
           })
         }
+      if (name === 'tabs:releasePrepare')
+        return async (args: { requestId: string; prepareId: string }) => {
+          world.releases.push(args)
+          return world.vouchers.some(
+            (v) => JSON.parse(v).prepareId === args.prepareId
+          )
+        }
       if (name === 'tabs:submitTip')
         return async (args: unknown) => {
           world.calls.submit += 1
@@ -198,6 +206,7 @@ beforeEach(async () => {
   world.user = `reader-${++users}`
   world.calls = { prepare: 0, submit: 0 }
   world.expiredSubmits = 0
+  world.releases = []
   world.vouchers = []
   world.writer = WRITER_G
   world.article = bytesToHex(articleId(WRITER_G, articleRef(ARTICLE)))
@@ -356,33 +365,24 @@ describe('a handed first tip, through the engine and the real signer', () => {
   })
 
   describe("the gift ask's prepare refused as expired at the submit (a clock that missed the time)", () => {
-    it('prepared once more under a new id and sent: one tip, for the same press', async () => {
+    it('ends the press without signing another voucher', async () => {
       world.expiredSubmits = 1
-      await handFirstTip(PRESSED * 1.05, askedFor())
-      await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
-        timeout: 5000,
-      })
-      // Two vouchers: the expired one, refused, then the new prepare's,
-      // accepted once. A resume may send the saved one again, and the
-      // server answers it as already accepted.
-      expect(world.calls.prepare).toBe(1)
-      const [expired, ...renewed] = world.vouchers
-      expect(renewed.length).toBeGreaterThan(0)
-      expect(renewed.every((v) => v === renewed[0] && v !== expired)).toBe(true)
-      expect(
-        (world.server as unknown as { accepted: Map<string, unknown> }).accepted
-          .size
-      ).toBe(1)
-    })
-
-    it('refused as expired again: refused, with no third voucher', async () => {
-      world.expiredSubmits = 2
       await handFirstTip(PRESSED * 1.05, askedFor())
       await vi.waitFor(() => expect(phaseOf()?.phase).toBe('failed'), {
         timeout: 5000,
       })
-      expect(world.calls.prepare).toBe(1)
-      expect(new Set(world.vouchers).size).toBe(2)
+      expect(world.calls.prepare).toBe(0)
+      expect(new Set(world.vouchers).size).toBe(1)
+      expect(world.releases).toEqual([
+        {
+          requestId: 'first-tip-1',
+          prepareId: JSON.parse(world.vouchers[0]!).prepareId,
+        },
+      ])
+      expect(
+        (world.server as unknown as { accepted: Map<string, unknown> }).accepted
+          .size
+      ).toBe(0)
     })
 
     it("a tip not under a gift ask's request, refused as expired: refused, with no second voucher", async () => {
@@ -393,6 +393,12 @@ describe('a handed first tip, through the engine and the real signer', () => {
       })
       expect(world.calls.prepare).toBe(1)
       expect(new Set(world.vouchers).size).toBe(1)
+      expect(world.releases).toEqual([
+        {
+          requestId: expect.any(String),
+          prepareId: JSON.parse(world.vouchers[0]!).prepareId,
+        },
+      ])
     })
   })
 

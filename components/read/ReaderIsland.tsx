@@ -1,7 +1,6 @@
 'use client'
 
 import type { UseFirstTipBar } from './firstTipKit'
-import type { Id } from '@/convex/_generated/dataModel'
 import {
   useCallback,
   useEffect,
@@ -17,13 +16,14 @@ import type { KeptLine } from '@/hooks/read/useKeptLines'
 import { EmptyState } from '@/system/components/EmptyState'
 import { showToast } from '@/system/toast'
 import { lazyPart, preloadWhenIdle } from '@/system/lazyPart'
-import { usePassageActions } from '@/hooks/passages/usePassageActions'
 import { useTippedLines } from '@/hooks/read/tippedLines'
 import {
   statusAfter,
   type ArticleViewStatus,
 } from '@/hooks/read/useArticleView'
 import type { ChosenLine, LineEngineApi, SharedLine } from './LineEngine'
+import type { KeptRow } from './LineActs'
+import { LineActsPart } from './lineActsPart'
 import { LiveBoundary } from './LiveBoundary'
 import { ArticleViewRead, KeptLinesRead } from './LiveReads'
 import type { LiveTipProps, LiveTipValue } from './LiveTip'
@@ -45,13 +45,6 @@ const LineEngine = lazyPart(() =>
 ).Part
 
 const body = () => document.getElementById(READ_BODY_ID)
-
-/** Share beside Keep, kept out of the page's first load: loaded once the
- * article page is idle, or when a line is first chosen. The writer page's
- * dock (no lines) never loads it. */
-const ShareLinePart = lazyPart(() =>
-  import('./ShareLineButton').then((module) => module.ShareLineButton)
-)
 
 /**
  * Everything on the article that needs a script, attached beside the
@@ -92,9 +85,7 @@ export function ReaderIsland({
   const signedIn = useBalanceReading().auth === 'signed-in'
   // The reader's kept lines, read live; a failed read keeps none marked.
   const [keptOnServer, setKeptOnServer] = useState<KeptLine[] | undefined>()
-  const [kept, setKept] = useState<
-    (PaintedSpan & { id: Id<'highlights'>; text: string })[]
-  >([])
+  const [kept, setKept] = useState<KeptRow[]>([])
   // Kept lines come back from the server on every open; a Keep or a
   // removal here shows at once and is confirmed when the server answers.
   useEffect(() => {
@@ -105,8 +96,25 @@ export function ReaderIsland({
   const [passage, setPassage] = useState<ChosenLine | null>(null)
   // The bar's target: the chosen line, or the line a tip is in flight for.
   const { barLine, onHoldLine } = useBarLine(passage)
-  // Share is there by the time a reader chooses a line.
-  useEffect(() => (lines ? preloadWhenIdle(ShareLinePart) : undefined), [lines])
+  // Keep and Share are there by the time a reader chooses a line: asked
+  // for once the page is idle, at the first sign of a choice (a press or a
+  // selection starting in the text), and with each new chosen line, by
+  // pointer or by keys, so a load that failed comes back with the next line.
+  useEffect(() => (lines ? preloadWhenIdle(LineActsPart) : undefined), [lines])
+  useEffect(() => {
+    if (passage) LineActsPart.preload()
+  }, [passage])
+  useEffect(() => {
+    const text = lines ? body() : null
+    if (!text) return
+    const ask = () => LineActsPart.preload()
+    text.addEventListener('pointerdown', ask, { passive: true })
+    text.addEventListener('selectstart', ask)
+    return () => {
+      text.removeEventListener('pointerdown', ask)
+      text.removeEventListener('selectstart', ask)
+    }
+  }, [lines])
   const engine = useRef<LineEngineApi>(null)
   const clear = useCallback(() => engine.current?.clear(), [])
   const holdBand = useCallback(
@@ -116,8 +124,6 @@ export function ReaderIsland({
   )
   // While a tip is held, queued or sending, no line can be chosen or let go.
   const [locked, setLocked] = useState(false)
-  // Keep is a toggle: its pressed state confirms; only failures are said.
-  const actions = usePassageActions({ quiet: true })
 
   // The text never waits for this: a note only if the article moved on.
   // A failed read is `unknown`: the text stays, tipping closes. The read is
@@ -211,58 +217,27 @@ export function ReaderIsland({
     if (line) engine.current?.keepInView(line)
   }, [])
 
-  // Keep is a toggle on the chosen line (KeepButton). A kept line keeps
-  // its highlight id, so letting it go removes that highlight.
+  // Keep is a toggle on the chosen line, carried out in its part
+  // (`LineActs`), which the island hands its Keep state: a save under way,
+  // and a keep resumed after sign-in, waiting for a part drawn for its line
+  // (also through a failed load, so Try again still keeps the line); it
+  // ends when carried out or when the page is left.
   const [keepPending, setKeepPending] = useState(false)
-  // Kept only where the kept text is the chosen line's: after an edit, a
-  // kept row at these offsets may name another sentence.
-  const keptHere = passage
-    ? kept.find(
-        (k) =>
-          k.startOffset === passage.startOffset &&
-          k.endOffset === passage.endOffset &&
-          k.text === passage.text
-      )
-    : undefined
-  const keepLine = useCallback(
-    async (line: ChosenLine) => {
-      const id = await actions.keep(article.id, line)
-      if (id !== null)
-        setKept((list) => [
-          ...list,
-          {
-            startOffset: line.startOffset,
-            endOffset: line.endOffset,
-            text: line.text,
-            id,
-          },
-        ])
-    },
-    [actions, article.id]
-  )
-  const onKeepChange = useCallback(
-    async (next: boolean) => {
-      setKeepPending(true)
-      try {
-        if (next && passage) await keepLine(passage)
-        else if (!next && keptHere) {
-          if (await actions.remove(keptHere.id))
-            setKept((list) => list.filter((k) => k !== keptHere))
-        }
-      } finally {
-        setKeepPending(false)
-      }
-    },
-    [actions, keepLine, keptHere, passage]
-  )
-  // A keep resumed after sign-in: kept for the line the engine chose again.
-  const onResumedKeep = useCallback(
-    (line: ChosenLine) => {
-      setKeepPending(true)
-      void keepLine(line).finally(() => setKeepPending(false))
-    },
-    [keepLine]
-  )
+  const [resumed, setResumed] = useState<ChosenLine | null>(null)
+  // Their code did not come after its retries: with a line chosen, the
+  // reader is told once per failed load (the row keeps its room, empty);
+  // choosing a line again, or Try again, asks again.
+  const partStatus = LineActsPart.useStatus()
+  useEffect(() => {
+    if (partStatus !== 'failed' || !barLine) return
+    showToast({
+      title: 'This did not load.',
+      tone: 'failure',
+      action: { label: 'Try again', onAction: LineActsPart.preload },
+    })
+    // Once per failure: not again for each line while it lasts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partStatus])
 
   // Gone from the writer page's dock: no bar, and no message about an
   // article the reader is not on.
@@ -282,7 +257,11 @@ export function ReaderIsland({
 
   const liveReads = (
     <>
-      <LiveBoundary retry onError={statusUnknown}>
+      <LiveBoundary
+        retry
+        onError={statusUnknown}
+        answered={status !== 'unknown'}
+      >
         <ArticleViewRead
           username={article.writer.username}
           slug={article.slug}
@@ -290,7 +269,11 @@ export function ReaderIsland({
           onStatus={onStatus}
         />
       </LiveBoundary>
-      <LiveBoundary retry onError={keptUnread}>
+      <LiveBoundary
+        retry
+        onError={keptUnread}
+        answered={keptOnServer !== undefined}
+      >
         <KeptLinesRead
           articleId={article.id}
           signedIn={signedIn && lines}
@@ -310,9 +293,9 @@ export function ReaderIsland({
           kept={kept}
           keptOnServer={keptOnServer}
           tippedHere={tippedHere}
-          tippedBefore={tippedBefore.lines}
+          tippedBefore={live?.tippedLines ?? tippedBefore.lines}
           onPassage={setPassage}
-          onKeep={onResumedKeep}
+          onKeep={setResumed}
           onResumeCeiling={setResumeCeiling}
           onArrival={setArrivalArmed}
           landing={landing}
@@ -337,9 +320,14 @@ export function ReaderIsland({
           selectionMatches={(line, press) =>
             engine.current?.selectionMatches(line, press) ?? true
           }
-          kept={Boolean(keptHere)}
-          keepPending={keepPending}
-          onKeepChange={(next) => void onKeepChange(next)}
+          keep={{
+            kept,
+            setKept,
+            pending: keepPending,
+            setPending: setKeepPending,
+            resumed,
+            setResumed,
+          }}
           onLockChange={setLocked}
           onHoldLine={onHoldLine}
           onSent={onSent}
@@ -350,11 +338,7 @@ export function ReaderIsland({
           holdBand={holdBand}
           note={note}
           fine={fine}
-          lineAction={
-            lines && barLine ? (
-              <ShareLinePart.Part article={article} line={barLine} />
-            ) : undefined
-          }
+          startOpen={!!landing}
           away={!lines}
           newcomerKit={newcomerKit}
           closed={status === 'unknown'}

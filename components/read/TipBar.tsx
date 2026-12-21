@@ -2,7 +2,6 @@
 
 import { lazyPart } from '@/system/lazyPart'
 import { useRouter } from 'next/navigation'
-import { createPortal } from 'react-dom'
 import {
   useEffect,
   useId,
@@ -13,13 +12,14 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
-import { KeepButton } from '@/system/components/KeepButton'
+import { LineActsPart } from './lineActsPart'
 import { TipButtonFace } from '@/system/components/TipButtonFace'
 import { TipControl } from '@/system/components/TipControl'
 import { watchFocusSlot } from '@/system/focusSlot'
 import { Dock } from '@/shell/Dock'
 import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn, signInHref } from '@/shell/signIn'
+import { SESSION_ATTR } from '@/shell/prePaint'
 import { useBalanceReading } from '@/shell/balance'
 import type { FirstTipBar, UseFirstTipBar } from './firstTipKit'
 import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
@@ -32,11 +32,12 @@ import { targetsShown } from './targetsShown'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
 import type { Money, TipController, TipPhase } from '@/hooks/read/payments'
 import type { FirstTipRequest } from '@/lib/payments/types'
+import type { LineKeep } from './LineActs'
 import { BalanceCaption } from './BalanceCaption'
 import type { SentReceipt } from './receipt'
 import { loadReceipt } from './receiptLoader'
 import { tipStops } from './tipStops'
-import { READ_ACTS_ID, READ_FINE_ID } from './readIds'
+import { READ_FINE_ID } from './readIds'
 import type { SelectionActivation } from '@/hooks/read/usePassageSelection'
 import type { ChosenLine } from './LineEngine'
 import type { BandHold } from './bandHold'
@@ -98,11 +99,8 @@ type TipBarProps = {
     line: ChosenLine | null,
     activation: SelectionActivation
   ) => boolean
-  /** Whether the chosen line is kept, and a save is under way. */
-  kept: boolean
-  keepPending: boolean
-  /** Keeps the chosen line, or lets it go. */
-  onKeepChange: (keep: boolean) => void
+  /** The island's Keep state, for the chosen line's Keep (`LineActs`). */
+  keep: LineKeep
   /** True while a tip is held, queued or sending: lines must not change. */
   onLockChange: (locked: boolean) => void
   /**
@@ -132,8 +130,9 @@ type TipBarProps = {
    * whose bar takes a newcomer's first tip: that reader's bar is then one
    * button, this sentence under it, and two quiet ways in. */
   fine?: ReactNode
-  /** Beside Keep for a chosen line (the article: Share). */
-  lineAction?: ReactNode
+  /** The page opens on a line of its own (a shared line): a newcomer's bar
+   * is open from the first paint, not at rest. */
+  startOpen?: boolean
   /**
    * The bar is away from its article (the writer page's dock): no line
    * engine runs here to resume a signed-out tip, so sign-in carries no
@@ -193,6 +192,9 @@ const COVERED_MS = 400
  * both end together. A pause that lasts is then the layer's own. */
 export const PAUSE_MET_MS = 10_000
 
+/** How far a reader scrolls on before a bar they opened rests again. */
+export const REST_AFTER_PX = 96
+
 /** How long an accepted tip waits for the receipt to say it first. */
 const SAY_AFTER_MS = 600
 
@@ -250,6 +252,13 @@ function firstPaintTip(
 /** A button with no amount yet: the public terms were not read in time. */
 const NO_AMOUNT: Money = { cents: 0, display: '' }
 
+/** The shell's mark that this browser holds a session token. It is set
+ * before hydration and stands while auth is still loading, so a render
+ * reads it and nothing subscribes. */
+const sessionHeld = () =>
+  document.documentElement.getAttribute(SESSION_ATTR) === 'held'
+const noStore = () => () => {}
+
 /** A line's place in the text. */
 type Place = { startOffset: number; endOffset: number } | null
 
@@ -283,9 +292,7 @@ export function TipBar({
   onRetryLive = () => {},
   passage,
   selectionMatches,
-  kept,
-  keepPending,
-  onKeepChange,
+  keep,
   onLockChange,
   onHoldLine = () => {},
   onSent,
@@ -296,10 +303,10 @@ export function TipBar({
   holdBand = () => null,
   note = null,
   fine,
-  lineAction,
   away = false,
   newcomerKit,
   closed = false,
+  startOpen = false,
 }: TipBarProps) {
   // A press before the controller is ready is recorded and shown as taken,
   // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
@@ -754,8 +761,6 @@ export function TipBar({
   useEffect(() => {
     if (passage) Receipt.preload()
   }, [passage])
-  // The chosen line's actions, and the balance beside them.
-  const lineRow = !!passage && !locks
   // The wallet's action calls these from its effects: the same two for the
   // life of the bar.
   const walletSent = useRef<(sent: SentTip) => void>(() => {})
@@ -979,6 +984,75 @@ export function TipBar({
   const notMade = unmade && unmade.line === passage ? unmade.words : null
   // A press waiting for its passkey's challenge: said there, with its way out.
   const firstRow = notMade ?? newcomer?.waiting
+  // A newcomer's bar rests as one quiet row until the reader reaches for
+  // it: a chosen line, or the row's own button. The first tip's button,
+  // its amount and what it agrees to come only then, so the page opens on
+  // the article. `landing`: the page opened on a line (a shared line), and
+  // the bar stays open until that line has been here and gone.
+  const [opened, setOpened] = useState<false | 'landing' | 'press'>(
+    startOpen ? 'landing' : false
+  )
+  const restRow = useRef<HTMLDivElement>(null)
+  const hadLine = useRef(false)
+  useEffect(() => {
+    if (passage) hadLine.current = true
+    else if (hadLine.current) {
+      hadLine.current = false
+      setOpened(false)
+    }
+  }, [passage])
+  // Where read.css lets the bar rest: not while a held session's account
+  // is still being read (the shell's mark on <html>, set before hydration).
+  const tokenHeld = useSyncExternalStore(noStore, sessionHeld, () => false)
+  const resting =
+    !!cold &&
+    !passage &&
+    !opened &&
+    !locks &&
+    !receipt &&
+    !firstRow &&
+    state.phase === 'idle'
+  // Opened by its button with no line: it rests again once the reader
+  // reads on, unless a press is under way or the keyboard is in the bar.
+  const restable =
+    !!cold && opened === 'press' && !passage && !locks && !receipt && !firstRow
+  // Focus the bar held when it went to rest goes to the row's own link.
+  const focusRest = useRef(false)
+  useEffect(() => {
+    if (!restable) return
+    const from = window.scrollY
+    const onScroll = () => {
+      if (window.scrollY - from < REST_AFTER_PX) return
+      const bar = restRow.current?.parentElement
+      // A keyboard reader's focus in the bar keeps it; a press's focus (the
+      // row's own link put it on the tip button) does not, and is not
+      // dropped: it goes back to that link.
+      if (bar?.querySelector(':focus-visible')) return
+      focusRest.current = !!bar?.contains(document.activeElement)
+      setOpened(false)
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [restable])
+  // The mark is spent in the render that closed the bar, at rest or not
+  // (a press under way keeps the bar open): it never waits for a later rest.
+  useEffect(() => {
+    if (!focusRest.current) return
+    focusRest.current = false
+    if (!resting) return
+    restRow.current
+      ?.querySelector<HTMLElement>('.qt-read__chip')
+      ?.focus({ preventScroll: true })
+  }, [resting, opened])
+  const openBar = () => {
+    setOpened('press')
+    // Focus goes to the tip button the row made way for.
+    requestAnimationFrame(() =>
+      restRow.current?.parentElement
+        ?.querySelector<HTMLElement>('.qt-read__control .qt-tip__button')
+        ?.focus({ preventScroll: true })
+    )
+  }
   const label =
     passage && cold !== 'on'
       ? 'Tip this line'
@@ -1108,6 +1182,13 @@ export function TipBar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waitingKey, keyHold, keyWaitOver])
 
+  // Fail closed: nothing that moves money, or leads to it, while the article
+  // is unknown. Signed out too: the link to sign in gives way to the line.
+  const closedLine = (
+    <p className="qt-read__dock-line" role="status">
+      Tipping is not available now.
+    </p>
+  )
   let held: React.ReactNode
   if (newcomerOpening) {
     held = newcomerOpening
@@ -1119,12 +1200,7 @@ export function TipBar({
   } else if (closed && !busy) {
     // Not on its way (`busy` covers sending and sent): idle, or a refusal
     // or a stop that would offer Try again.
-    // Fail closed: nothing that moves money while the article is unknown.
-    held = (
-      <p className="qt-read__dock-line" role="status">
-        Tipping is not available now.
-      </p>
-    )
+    held = closedLine
   } else if (signedOut) {
     held = signInLink
   } else if (heldPhase && heldPhase.phase !== 'idle' && 'amount' in heldPhase) {
@@ -1194,6 +1270,10 @@ export function TipBar({
     held = (
       <TipControl
         refusal={live?.refusal}
+        // The same choice, sent before, has no outcome yet, or was just
+        // accepted: the button reads as that tip, since a press would only
+        // be refused for it. Another amount or another line is another tip.
+        earlier={live?.heldChoice}
         onLeave={() => {
           tip.reset()
           ways?.followWay(live?.refusal?.way, need)
@@ -1234,7 +1314,9 @@ export function TipBar({
   const control = (
     <div className="qt-read__switch" data-session-switch="">
       <div className="qt-read__when" data-when="signed-out">
-        {notTippable ? notTippableLine : (newcomerOpening ?? signInLink)}
+        {notTippable
+          ? notTippableLine
+          : (newcomerOpening ?? (closed ? closedLine : signInLink))}
       </div>
       <div className="qt-read__when" data-when="held">
         {held}
@@ -1253,6 +1335,7 @@ export function TipBar({
     tip.unavailable === null &&
     tip.blocked === null &&
     tip.amount !== null &&
+    !live?.heldChoice &&
     state.phase === 'idle'
   useEffect(() => {
     if (!live || !tip.ready || !aligned) return
@@ -1459,14 +1542,17 @@ export function TipBar({
   const shut = !signedOut && (showDisabledTip || state.phase === 'found')
   const stopShown = stopped && shut
   const offSaid =
-    !signedOut &&
-    ways?.offSaid(
-      stopShown,
-      pauseMet,
-      paused && shut,
-      paused && showsMoney,
-      pauseWords
-    )
+    (!signedOut &&
+      ways?.offSaid(
+        stopShown,
+        pauseMet,
+        paused && shut,
+        paused && showsMoney,
+        pauseWords
+      )) ||
+    null
+  // How an earlier tip for the present choice ended, in the same row.
+  const endSaid = (!offSaid && !signedOut && live?.heldEnd) || null
   // The off row describes the tip button while it shows: the button keeps
   // its words and takes no press. A stop's sentence is said once when it
   // comes (the pause's words are said by the effects above).
@@ -1476,11 +1562,11 @@ export function TipBar({
       'button.qt-tip__button'
     )
     if (!button) return
-    if (offSaid) button.setAttribute('aria-describedby', offId)
+    if (offSaid || endSaid) button.setAttribute('aria-describedby', offId)
     else button.removeAttribute('aria-describedby')
   })
   // So is a press that made no passkey.
-  const once = stopShown ? offSaid : firstRow
+  const once = stopShown ? offSaid : firstRow || endSaid
   useEffect(() => {
     if (!once) return
     setSaid(once)
@@ -1521,25 +1607,25 @@ export function TipBar({
     event.preventDefault()
     event.stopPropagation()
   }
-  // A newcomer's bar keeps to its one button: their Keep and Share are at
-  // the end of the page's header.
-  const headerActs =
-    cold === 'on' && wired ? document.getElementById(READ_ACTS_ID) : null
-  const acts = (
-    <div className="qt-read__acts">
-      <KeepButton
-        kept={kept}
-        pending={keepPending}
-        onChange={(next) => {
-          if (!signedOut) return onKeepChange(next)
-          // Signed out: sign in first, carrying the line; nothing is
-          // kept by signing in alone.
-          signInWith('keep', signInHref(returnTo))
-        }}
+  // Keep and Share for the chosen line, at the end of the bar's first row:
+  // beside the line's writer, and in reach while the header is away.
+  // Their code loads after the page (`LineActsPart`); the row's room is
+  // kept until it is here (read.css).
+  const acts = passage ? (
+    // Away while a press is under way (`locks`), with their room kept: the
+    // bar does not move under the reader's finger.
+    <div className="qt-read__acts" data-away={locks ? '' : undefined}>
+      <LineActsPart.Part
+        article={article}
+        line={passage}
+        share={!away}
+        keep={keep}
+        signIn={
+          signedOut ? () => signInWith('keep', signInHref(returnTo)) : null
+        }
       />
-      {lineAction}
     </div>
-  )
+  ) : null
   const available = reading.available
   // The balance left, on a receipt: not while the pause draws it at an
   // older price, and not for a tip the wallet paid.
@@ -1562,7 +1648,42 @@ export function TipBar({
   return (
     // The shell's dock: it reports its height, so toasts sit above the
     // bar and never cover a control the reader needs next.
-    <Dock className="qt-read__dock" data-cold={cold}>
+    <Dock
+      className="qt-read__dock"
+      data-cold={cold}
+      data-rests={cold === 'on' || (cold && !tokenHeld) ? '' : undefined}
+      data-open={cold && !resting ? '' : undefined}
+    >
+      {cold ? (
+        // The bar at rest (read.css shows it only then, and never over a
+        // note that stands in the bar): how a line is tipped, and the way
+        // to the article's own tip.
+        <div ref={restRow} className="qt-read__rest">
+          <p className="qt-read__rest-hint">
+            Tap a sentence to tip <bdi>{article.writer.firstName}</bdi>.
+          </p>
+          {/* A link, so a tap before the page scripts run is not lost: it
+          goes to the sign-in page, as the bar's own button does with no
+          script. With a script it opens the bar here. */}
+          <a
+            className="qt-read__chip"
+            href={signInHref(returnTo)}
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey) return
+              event.preventDefault()
+              openBar()
+            }}
+            // It acts as a button here: Space opens the bar, as Enter does.
+            onKeyDown={(event) => {
+              if (event.key !== ' ') return
+              event.preventDefault()
+              openBar()
+            }}
+          >
+            Tip the article
+          </a>
+        </div>
+      ) : null}
       {arrivalArmed ? (
         <LiveArrivalSlot
           article={article}
@@ -1589,12 +1710,17 @@ export function TipBar({
             priceRefused
           )
         : null}
-      {offSaid ? (
+      {offSaid || endSaid ? (
         // Why tipping is off here for now (a stop, or the price pause): its
         // own row above the first row, with a line chosen or not, so the
-        // dock changes height only when tipping goes off or comes back.
-        <p id={offId} className="qt-read__off" data-row="stopped">
-          {offSaid}
+        // dock changes height only when tipping goes off or comes back. An
+        // earlier tip's end stands in it too.
+        <p
+          id={offId}
+          className="qt-read__off"
+          data-row={offSaid ? 'stopped' : 'earlier-end'}
+        >
+          {offSaid || endSaid}
         </p>
       ) : null}
       {receipt ? (
@@ -1668,7 +1794,7 @@ export function TipBar({
             </p>
           ) : null}
         </div>
-        {lineRow ? (headerActs ? createPortal(acts, headerActs) : acts) : null}
+        {passage ? acts : null}
       </div>
       {/* data-live: the money layer has reported (tests read it). */}
       <div

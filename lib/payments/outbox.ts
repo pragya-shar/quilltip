@@ -35,7 +35,13 @@ export type SignedSubmit = {
 }
 
 /** The pair state before a press's first signature (lib/payments/tip.ts). */
-export type SignBase = { keyId: number; writer: string; cumulative: string }
+export type SignBase = {
+  keyId: number
+  writer: string
+  cumulative: string
+  /** Server clock, from the prepare reserved before signing. Absent on older devices. */
+  expiresAt?: number
+}
 
 export type OutboxEntry = {
   requestId: string
@@ -65,6 +71,8 @@ export type OutboxEntry = {
   /** The tip's first request id, kept when a fresh prepare renames it: the
    * name of its lock across tabs (`tipLockName`). */
   originId?: string
+  /** The unsigned prepare to retire if the page died during a rename. */
+  replacesRequestId?: string
   /** Ids between the first and the current one, after more than one fresh
    * prepare: the tip is asked about under all of them. */
   pastIds?: string[]

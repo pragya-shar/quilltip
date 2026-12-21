@@ -45,6 +45,7 @@ vi.mock('@/shell/balance', () => ({
 }))
 
 import { TipBar } from '@/components/read/TipBar'
+import { noKeep } from './lineActsFirst'
 import { firstTipKit } from '@/components/read/firstTipKit'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
@@ -309,9 +310,7 @@ beforeEach(() => {
     firstPaint: FIRST as never,
     live: live(controller()),
     passage: LINE,
-    kept: false,
-    keepPending: false,
-    onKeepChange: () => {},
+    keep: noKeep,
     onLockChange: () => {},
     onHoldLine: () => {},
     onSent: () => {},

@@ -313,17 +313,17 @@ hash. The call has run by then: read the state before you run it again.
 
 ## Maintenance schedule
 
-| Task                                 | When                                                                            | Command or place                                                                                                                             |
-| ------------------------------------ | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| TTL report and extension, `live` set | Twice a week, and within 3 days of any deploy or role change                    | `bun run contracts:extend-v2 --set live --keys-dir <dir> --submit`                                                                           |
-| TTL report, `integration` set        | Same                                                                            | `--set integration`                                                                                                                          |
-| Indexer status and flagged tips      | Daily                                                                           | `/ops/chain`: status, tabs under "Waiting for a reconciliation" and records under "Tab activity not accepted here"                           |
-| Settler runs, balance and lag alerts | Daily, and on every `TAB_SETTLER_*` log line                                    | `/ops/chain` "Last settler run" under 30 minutes ([settler not running](#settler-not-running)); fund the settler from Friendbot below 50 XLM |
-| Tab reconciliation                   | Daily                                                                           | A dry run for each tab listed ([stale settlement reserves](#stale-settlement-reserves))                                                      |
-| Roles report                         | Weekly, and after any role change                                               | `bun run contracts:roles-v2 --set live --keys-dir <dir>`                                                                                     |
-| Live deployment snapshot             | Weekly, and before a risky data change                                          | Convex dashboard snapshot export                                                                                                             |
-| Testnet reset check                  | After every announced testnet reset                                             | [Testnet reset](#testnet-reset)                                                                                                              |
-| Writers' lifetime totals             | After an `earningsTotalsBackfill:reset`, and when `progress.failed` lists a row | `scripts/live-read.ts run earningsTotalsBackfill:progress`                                                                                   |
+| Task                                 | When                                                                            | Command or place                                                                                                                                                            |
+| ------------------------------------ | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TTL report and extension, `live` set | Twice a week, and within 3 days of any deploy or role change                    | `bun run contracts:extend-v2 --set live --keys-dir <dir> --submit`                                                                                                          |
+| TTL report, `integration` set        | Same                                                                            | `--set integration`                                                                                                                                                         |
+| Indexer status and flagged tips      | Daily                                                                           | `/ops/chain`: status, tabs under "Waiting for a reconciliation" and records under "Tab activity not accepted here"                                                          |
+| Settler runs, balance and lag alerts | Daily, and on every `TAB_SETTLER_*` log line                                    | `/ops/chain` "Last settler run" under 30 minutes ([settler not running](#settler-not-running)); fund the settler from Friendbot below 50 XLM                                |
+| Tab reconciliation                   | Daily                                                                           | A dry run for each tab listed ([stale settlement reserves](#stale-settlement-reserves))                                                                                     |
+| Roles report                         | Weekly, and after any role change                                               | `bun run contracts:roles-v2 --set live --keys-dir <dir>`                                                                                                                    |
+| Live deployment snapshot             | Weekly, and before a risky data change                                          | `convex export --include-file-storage`, or the dashboard export with file storage included ([what it holds, and how to bring it back](../DEPLOYMENT.md#restore-a-snapshot)) |
+| Testnet reset check                  | After every announced testnet reset                                             | [Testnet reset](#testnet-reset)                                                                                                                                             |
+| Writers' lifetime totals             | After an `earningsTotalsBackfill:reset`, and when `progress.failed` lists a row | `scripts/live-read.ts run earningsTotalsBackfill:progress`                                                                                                                  |
 
 ## Email lookup key step
 
@@ -1060,6 +1060,8 @@ bunx convex run tabSettler:settleDue '{}'
 a contract in the same window as its deployment, before any deposit. While the
 setting is absent, the jobs run as they did before it existed, with the
 differences at the end of this section.
+
+Before the first listing, require both counts from `balanceBackfill:otherTokenRows` to be zero as described in [Collected earnings](#collected-earnings).
 
 `TAB_CONTRACT_ID` does not change while a deployment holds data; only a
 [testnet reset](#testnet-reset) changes it, after it closes the chain epoch. If

@@ -1062,7 +1062,8 @@ describe('one key for every count', () => {
         .filter(
           (r) =>
             r.key.startsWith('password-reset:') &&
-            r.key !== 'password-reset:global'
+            r.key !== 'password-reset:global' &&
+            r.key !== 'password-reset:intake'
         )
         .map((r) => [r.key, r.count])
         .sort()
@@ -1087,7 +1088,7 @@ describe('reset requests that are not addresses', () => {
         .sort()
     )
     expect(keys).toEqual([
-      ['password-reset:global', 4],
+      ['password-reset:intake', 4],
       ['password-reset:invalid', 3],
       ['password-reset:real.reader@example.test', 1],
     ])

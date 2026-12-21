@@ -85,10 +85,8 @@ export type QueueContext = {
 export type SendQueueDeps = {
   context(): QueueContext
   outbox: Pick<Outbox, 'list' | 'update' | 'remove'>
-  convex: Pick<BalanceTipDeps, 'prepareTip' | 'submitTip'>
+  convex: Pick<BalanceTipDeps, 'prepareTip' | 'submitTip' | 'releasePrepare'>
   newRequestId(): string
-  /** `BalanceTipDeps.renewsExpired`, passed to each send. */
-  renewsExpired?(requestId: string): boolean
   report(requestId: string, job: JobStatus): void
   /**
    * Whether a job may start now, read when it starts, not when it was
@@ -299,6 +297,9 @@ export function createSendQueue(
       outcome = await c.signer!.send(fresh, c.keyId, {
         // Each call checks the session again when it is made.
         prepareTip: (args) => timed(() => guard(deps.convex.prepareTip)(args)),
+        releasePrepare: deps.convex.releasePrepare
+          ? (args) => timed(() => guard(deps.convex.releasePrepare!)(args))
+          : undefined,
         submitTip: (args) => {
           if (bound()) left = true
           // Its voucher may be accepted: not known, said at once.
@@ -310,7 +311,6 @@ export function createSendQueue(
           )
         },
         newRequestId: deps.newRequestId,
-        ...(deps.renewsExpired ? { renewsExpired: deps.renewsExpired } : {}),
         saveSubmit: (requestId, submit) => {
           const kept = deps.outbox.update(requestId, { submit })
           if (kept) saved = true
@@ -334,6 +334,7 @@ export function createSendQueue(
             !deps.outbox.update(from, {
               requestId: to,
               originId: first,
+              replacesRequestId: from,
               // Every id the tip has had stays with it.
               pastIds: before,
               submit: undefined,

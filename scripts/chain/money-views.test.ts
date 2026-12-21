@@ -334,6 +334,9 @@ describe('exactly once per tip', () => {
     })
     expect(v.writerActivity.page[0]).toMatchObject({
       state: 'accepted',
+      id: first.receiptId,
+      requestId: null,
+      txHash: null,
       // The tipper is never named to the writer.
       counterparty: { name: 'A reader', username: null },
     })
@@ -684,7 +687,11 @@ describe('money states across settlement', () => {
     const s = await seed(t)
     const before = (await views(t, s)).session
     expect(before.availableCents).toBe(1000) // 10 XLM at $1
-    await tip(t, s, { cents: 100, highlight: HIGHLIGHT })
+    await tip(t, s, {
+      cents: 100,
+      highlight: HIGHLIGHT,
+      requestId: 'line-sent',
+    })
     const accepted = await checkInvariants(t, s)
     const gross = BigInt(10_000_000) // $1 at $1 per XLM
     expect(accepted.views.session).toMatchObject({
@@ -718,6 +725,16 @@ describe('money states across settlement', () => {
     )
     expect(settled.views.writerActivity.page[0]).toMatchObject({
       state: 'on-chain',
+      passage: HIGHLIGHT.text,
+      netCents: 97.5,
+      feeCents: 2.5,
+      counterparty: { name: 'A reader', username: null },
+      requestId: null,
+      txHash: null,
+    })
+    expect(settled.views.readerActivity.page[0]).toMatchObject({
+      state: 'on-chain',
+      requestId: 'line-sent',
       txHash: 'ab'.repeat(32),
     })
     expect(settled.views.readerActivity.page).toHaveLength(1)
@@ -1929,12 +1946,15 @@ describe('settlement soon after acceptance', () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     // A tip the server refuses is not accepted, so no run follows it.
-    const refused = await prepare(t, s, { cents: 10 })
+    const p = await prepare(t, s, { cents: 10 })
     expect(
-      await errorCode(submit(t, s, refused, { signature: '00'.repeat(64) }))
+      await errorCode(submit(t, s, p, { signature: '00'.repeat(64) }))
     ).not.toBe('no error')
     expect(await scheduled(t)).toHaveLength(0)
-    const p = await prepare(t, s, { cents: 10 })
+    // The original prepare is still open. Only its valid submit schedules work.
+    expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe(
+      'TAB_TIP_PENDING'
+    )
     await submit(t, s, p)
     expect(await scheduled(t)).toHaveLength(1)
     // The same submit again returns the same acceptance and schedules nothing,
@@ -2049,6 +2069,10 @@ describe('settlement soon after acceptance', () => {
         refreshedAt: Date.now(),
       })
     })
+    expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe(
+      'TAB_TIP_PENDING'
+    )
+    await submit(t, s, prepared)
     expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe('no error')
     errors.mockRestore()
   })

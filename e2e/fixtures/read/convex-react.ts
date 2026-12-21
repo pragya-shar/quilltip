@@ -24,14 +24,20 @@ const live = params.get('doc') ?? 'current'
 // until the spec calls `backend.resume()`; a read drawn after that answers.
 // As with the live client, a read drawn anew has no answer at first
 // (undefined) and answers or throws LATE_MS later. `backend.asks(name)`
-// counts those answers per function.
+// counts those answers per function. `backend.pause()` pauses it again: the
+// reads on the page hear of it at once, as a live subscription does.
 const pausing = params.get('backend') === 'paused'
 const LATE_MS = 300
 const backend = { paused: pausing, asks: new Map<string, number>() }
+const reads = new Set<() => void>()
 Object.assign(window, {
   backend: {
     resume: () => {
       backend.paused = false
+    },
+    pause: () => {
+      backend.paused = true
+      for (const draw of [...reads]) draw()
     },
     asks: (name: string) => backend.asks.get(name) ?? 0,
   },
@@ -44,6 +50,12 @@ const refusedWhilePaused = (name: string) => {
  * LATE_MS for its answer. Always true otherwise. */
 function useAnswered(name: string) {
   const [answered, setAnswered] = useState(!pausing)
+  const [, draw] = useState(0)
+  useEffect(() => {
+    const again = () => draw((n) => n + 1)
+    reads.add(again)
+    return () => void reads.delete(again)
+  }, [])
   useEffect(() => {
     if (answered) return
     const timer = setTimeout(() => {
@@ -67,6 +79,80 @@ export const KEPT_LINE = {
   text: 'It rarely remembers anyone.',
 }
 
+// `recent=pending`: a $1 tip of this reader's to the article has no outcome
+// yet (made on another device, or before a reload). `recent=refreshable`:
+// its sequence was taken and the original can still refresh. `recent=paid`: a
+// settled tip on the quote's last sentence. `recent=own`: none at first;
+// a press of the payments fixture's `pay=pending-own` lists its own request
+// as pending (`recent.add`), as the server's prepared row does.
+// `recent.end(state)` gives the tips that state from now on ('accepted',
+// 'settled', 'failed'), as the live read answers anew when a row changes.
+// `recent.switchAccount()`: another reader signs in in this tab: a new
+// session pair, a new current user, and their own tips (none).
+const recent = params.get('recent')
+const earlier = {
+  requestId: 'earlier',
+  articleId: ARTICLE._id,
+  amountCents: 100,
+  passage: null,
+}
+let recentTips: { userId: string; outcomes: unknown[]; more: boolean } | null =
+  null
+let recentAnswers = 0
+const recentListeners = new Set<() => void>()
+const subscribeRecent = (listener: () => void) => {
+  recentListeners.add(listener)
+  return () => {
+    recentListeners.delete(listener)
+  }
+}
+const answerRecent = () => {
+  recentAnswers += 1
+  recentListeners.forEach((listener) => listener())
+}
+Object.assign(window, {
+  recent: {
+    add: (outcome: unknown) => {
+      recentTips = {
+        ...(recentTips ?? { userId: meNow._id, outcomes: [], more: false }),
+        outcomes: [...(recentTips?.outcomes ?? []), outcome],
+      }
+      answerRecent()
+    },
+    switchAccount: () => {
+      meNow = { ...ME, _id: 'u2', username: 'another-reader' }
+      recentTips = { userId: meNow._id, outcomes: [], more: false }
+      session = `${meNow._id}|fixture-session`
+      settleStore()
+      answerRecent()
+    },
+    // One article update after a refresh and submit on the other device.
+    acceptReplacement: () => {
+      if (!recentTips || (recent !== 'pending' && recent !== 'refreshable'))
+        throw new Error('[fixture] no earlier tip')
+      recentTips = {
+        ...recentTips,
+        outcomes: [
+          { ...earlier, requestId: 'fresh', state: 'accepted' },
+          { ...earlier, state: 'failed', replacedByRequestId: 'fresh' },
+        ],
+      }
+      answerRecent()
+    },
+    end: (state: string) => {
+      if (!recentTips) throw new Error('[fixture] no recent tips yet')
+      recentTips = {
+        ...recentTips,
+        outcomes: recentTips.outcomes.map((outcome) => ({
+          ...(outcome as object),
+          state,
+        })),
+      }
+      answerRecent()
+    },
+  },
+})
+
 // Answers are stable objects, as the live client's are between updates.
 const LIVE_ARTICLE =
   live === 'gone'
@@ -85,6 +171,8 @@ const ME = {
   username: acct === 'writer' ? ARTICLE.author.username : 'reader',
   passkeyAccount: acct === 'passkey',
 }
+/** The signed-in user now: another after `recent.switchAccount()`. */
+let meNow = ME
 const NO_ROWS: unknown[] = []
 let keptRows: unknown[] | undefined
 
@@ -229,7 +317,7 @@ export function useQuery_experimental({
   if (args === 'skip') return { status: 'pending' }
   switch (getFunctionName(query)) {
     case 'users:getCurrentUser':
-      return { status: 'success', data: ME }
+      return { status: 'success', data: meNow }
     case 'follows:state':
       if (follow === 'silent') return { status: 'pending' }
       if (failed)
@@ -279,6 +367,12 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
     [receipt]
   )
   const answered = useAnswered(getFunctionName(ref))
+  // A change of the reader's recent tips draws the reads again.
+  useSyncExternalStore(
+    recent ? subscribeRecent : never,
+    () => recentAnswers,
+    () => 0
+  )
   if (wallet) return answer
   if (args === 'skip') return undefined
   switch (getFunctionName(ref)) {
@@ -296,7 +390,7 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
           }
         : null
     case 'users:getCurrentUser':
-      return acct === 'slow' ? undefined : ME
+      return acct === 'slow' ? undefined : meNow
     // The writer page's own-page read (`route=unguarded`, page.tsx): no
     // boundary of its own, so a pause reaches the app's error screen.
     case 'writerPage:isOwn':
@@ -325,6 +419,37 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
           kept === 'stale' ? { ...keptRow(), text: STALE_TEXT } : keptRow(),
         ]
       return keptRows
+    // The reader's own tips on this article, with their outcomes.
+    case 'tabs:recentTipOutcomes': {
+      if (!recent) return undefined
+      if (!recentTips && document.getElementById('read-body')) {
+        const { text, startOffset, endOffset } = keptRow()
+        recentTips = {
+          userId: ME._id,
+          outcomes:
+            recent === 'own'
+              ? []
+              : [
+                  recent === 'refreshable'
+                    ? {
+                        ...earlier,
+                        state: 'failed',
+                        mayRefresh: true,
+                        blocksForMs: 360_001,
+                      }
+                    : recent === 'paid'
+                      ? {
+                          ...earlier,
+                          state: 'settled',
+                          passage: { text, startOffset, endOffset },
+                        }
+                      : { ...earlier, state: 'pending' },
+                ],
+          more: false,
+        }
+      }
+      return recentTips ?? undefined
+    }
     default:
       return undefined
   }

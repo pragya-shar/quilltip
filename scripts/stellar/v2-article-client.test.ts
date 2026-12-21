@@ -22,6 +22,7 @@ import {
   NonFungibleTokenError,
 } from '../../lib/stellar/v2/bindings/nft'
 import { TabError } from '../../lib/stellar/v2/bindings/tab'
+import { NFT_CONTRACT_ERRORS } from '../../convex/lib/chain/nftEvents'
 import {
   CONTRACT_ERRORS,
   contractErrorCode,
@@ -111,6 +112,21 @@ describe('errors', () => {
       expect(CONTRACT_ERRORS.has(Number(code))).toBe(true)
     }
   })
+
+  it.each([
+    [79, 'InvalidSale', 'sale terms'],
+    [80, 'InvalidProvenance', 'article edition'],
+    [81, 'RoyaltyReceiverCannotBuy', 'cannot buy back'],
+  ] as const)(
+    'explains NFT sale error %i with its contract name',
+    (code, name, words) => {
+      expect(NFT_CONTRACT_ERRORS[code]).toBe(name)
+      expect(contractErrorMessage(code, 'nft')).toMatchObject({
+        name,
+        message: expect.stringContaining(words),
+      })
+    }
+  )
 
   it('gives Core registration errors specific messages', () => {
     expect(contractErrorMessage(2, 'core')).toMatchObject({

@@ -614,7 +614,7 @@ export const claim = internalMutation({
 })
 
 /**
- * The envelope is signed and about to be sent: store its hash, its fee and
+ * Reserve the envelope before signing. Store its hash, fee and
  * its time bound first. Throws unless the request is `submitting`, so a
  * transaction is never sent without this record.
  */
@@ -630,6 +630,12 @@ export const markSigned = internalMutation({
     const row = await byRequest(ctx, args.requestId)
     if (row.status !== 'submitting') {
       sponsorError('SPONSOR_BAD_STATE', 'The request is not being submitted.')
+    }
+    if (!Number.isSafeInteger(args.maxTime) || args.maxTime <= 0) {
+      sponsorError(
+        'SPONSOR_BAD_STATE',
+        'The envelope needs an upper time bound.'
+      )
     }
     if (row.call === 'register_article') {
       // The article's submission takes the hash in the same mutation, so the

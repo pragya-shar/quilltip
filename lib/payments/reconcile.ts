@@ -16,7 +16,8 @@
  *    marked as sent for the article on this page.
  * 3. **Refused only when confirmed.** "Closed" (prepared, not accepted, its
  *    window ended on the server's clock) for every id the tip has had ends
- *    it as `EXPIRED_CONFIRMED`. "None" (nothing prepared under the id) is
+ *    it as `EXPIRED_CONFIRMED`. A closed receipt that may have been partly
+ *    paid ends as `TAB_NOT_ACCEPTED`. "None" (nothing prepared under the id) is
  *    proof once the tip is older than the server's window and its margin, so
  *    a prepare still on its way is never called refused; a signed tip is
  *    also asked about by the prepared row its voucher names, which must
@@ -34,7 +35,8 @@ import type { FoundTip } from './types'
 /** The server's prepare window (`TAB_PREPARE_TTL_MS`) and its margin
  * (`TIP_CLOSED_MARGIN_MS`): past this, a tip with nothing prepared under its
  * id can no longer be accepted. */
-export const SERVER_WINDOW_MS = 300_000 + 60_000
+const CLOSED_MARGIN_MS = 60_000
+export const SERVER_WINDOW_MS = 300_000 + CLOSED_MARGIN_MS
 
 export type AcceptedFacts = {
   receiptId: string
@@ -47,7 +49,9 @@ export type AcceptedFacts = {
 
 export type RequestAnswer =
   | { requestId: string; state: 'accepted'; receipt: AcceptedFacts }
-  | { requestId: string; state: 'open' | 'closed' | 'none' | 'unknown' }
+  | { requestId: string; state: 'open' | 'unknown' }
+  | { requestId: string; state: 'closed'; code?: 'TAB_NOT_ACCEPTED' }
+  | { requestId: string; state: 'none'; checkedAt?: number }
 
 export type Conclusion = { requestId: string; job: JobStatus }
 
@@ -102,6 +106,7 @@ export function entriesToCheck(
   return entries.filter(
     (e) =>
       !!e.submit ||
+      !!e.signBase ||
       now - e.createdAt > OUTBOX_TTL_MS ||
       idsOf(e).some((id) => listedAccepted.has(id))
   )
@@ -138,14 +143,29 @@ function provesNone(
   answer: RequestAnswer | undefined,
   now: number
 ): boolean {
-  if (!answer) return false
-  if (answer.state === 'closed') return true
-  // Nothing prepared under the id, once the server's window and its margin
-  // have passed: no voucher under that id can be accepted. A signed tip's
-  // voucher names its own prepared row, and that row is always asked about
-  // too (`keysOf`): "none" for a request id is proof only together with the
-  // row's own answer, never alone.
-  return answer.state === 'none' && now - entry.createdAt > SERVER_WINDOW_MS
+  if (answer?.state === 'closed') return true
+  if (answer?.state !== 'none') return false
+  // A signing base or saved submit is evidence of an earlier prepare.
+  // Require a fresh, dated server answer for that request or prepare.
+  // A jump of the device clock alone cannot turn absence into a refusal.
+  const signedKey =
+    (entry.signBase && !entry.submit && answer.requestId === entry.requestId) ||
+    (entry.submit && answer.requestId === PREPARE_KEY + entry.submit.prepareId)
+  // Before signing, the prepare and the later check both use server time.
+  // Never compare either to the device's press time. Without that deadline,
+  // older signing evidence still needs an explicit answer for its own key.
+  const expiresAt = entry.signBase?.expiresAt
+  if (signedKey || expiresAt !== undefined) {
+    return (
+      expiresAt !== undefined &&
+      Number.isSafeInteger(expiresAt) &&
+      expiresAt > 0 &&
+      answer.checkedAt !== undefined &&
+      Number.isSafeInteger(answer.checkedAt) &&
+      answer.checkedAt > expiresAt + CLOSED_MARGIN_MS
+    )
+  }
+  return now - entry.createdAt > SERVER_WINDOW_MS
 }
 
 /**
@@ -188,8 +208,21 @@ export function conclude(
   if (!canRefuse) return null
   // A voucher that names no prepared row cannot be shown to be dead.
   if (entry.submit && !entry.submit.prepareId) return null
-  if (ids.every((id) => provesNone(entry, answers.get(id), now)))
-    return { requestId, job: { status: 'failed', code: EXPIRED_CONFIRMED } }
+  if (ids.every((id) => provesNone(entry, answers.get(id), now))) {
+    // A closed receipt ends the replay. It does not prove that nothing
+    // was paid before its pair closed. Keep that distinction after reload.
+    const closedReceipt = ids.some((id) => {
+      const answer = answers.get(id)
+      return answer?.state === 'closed' && answer.code === 'TAB_NOT_ACCEPTED'
+    })
+    return {
+      requestId,
+      job: {
+        status: 'failed',
+        code: closedReceipt ? 'TAB_NOT_ACCEPTED' : EXPIRED_CONFIRMED,
+      },
+    }
+  }
   return null
 }
 

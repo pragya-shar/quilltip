@@ -116,6 +116,7 @@ test('a remembered row of another account, or of no one, is dropped', () => {
       followed: null,
       latest: null,
       tips: false,
+      thanks: false,
     })
     expect(localStorage.getItem(ROWS_MEMORY_KEY)).toBeNull()
   }

@@ -41,6 +41,9 @@ const result = await Bun.build({
     // suite.
     'process.env.NEXT_PUBLIC_WALLET_TIP':
       process.env.READ_FIXTURE_WALLET_TIP === '1' ? '"on"' : '""',
+    // The held-tip reload test answers state reads on this origin.
+    'process.env.NEXT_PUBLIC_CONVEX_URL':
+      process.env.READ_FIXTURE_FIRST_TIP === '1' ? '"/fixture"' : '""',
     'process.env': '{}',
   },
   plugins: [
@@ -102,6 +105,12 @@ const result = await Bun.build({
         build.onResolve({ filter: /\/receiptLoader$/ }, () => ({
           path: path.join(here, 'receiptLoader.ts'),
         }))
+        // A chosen line's Keep and Share, held or failed by `?line-acts=`.
+        build.onResolve({ filter: /\/lineActsLoader$/ }, (args) =>
+          args.importer.includes('/e2e/fixtures/')
+            ? undefined
+            : { path: path.join(here, 'lineActsLoader.ts') }
+        )
       },
     },
   ],

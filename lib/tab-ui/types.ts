@@ -133,8 +133,19 @@ export type TabServices = {
   prepareWithdraw(): Promise<
     OperationContext & { withdrawUnlockLedger: number | null }
   >
+  /** The named request or its verified pre-sign replacement, never another press. */
+  checkEarlierTip(
+    requestId: string
+  ): Promise<
+    'accepted' | 'closed' | 'open' | 'unknown' | { replacedByRequestId: string }
+  >
+  releasePrepare?(args: {
+    requestId: string
+    prepareId: string
+  }): Promise<boolean>
   prepareTip(args: {
     requestId: string
+    replacesRequestId?: string
     articleId: string
     amountCents: number
     keyId: number

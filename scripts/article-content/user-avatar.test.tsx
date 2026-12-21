@@ -132,7 +132,7 @@ describe('profile photos (#633)', () => {
     expect(read('components/writer/writerModel.ts')).toContain(
       'avatar: safeImageSrc(read.avatar, sources)'
     )
-    const editor = read('components/profile/ProfileAvatarEditor.tsx')
+    const editor = read('hooks/profile/useAvatarEditor.ts')
     for (const gone of ['Paste image URL', 'updateProfile', 'wikimedia']) {
       expect(editor).not.toContain(gone)
     }

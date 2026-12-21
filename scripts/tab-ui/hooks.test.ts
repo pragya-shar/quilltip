@@ -170,6 +170,7 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
       refusal(),
       { ...context, withdrawUnlockLedger: null }
     ),
+    checkEarlierTip: async () => 'unknown',
     prepareTip: async () => {
       throw new Error('set per test')
     },
@@ -1296,6 +1297,134 @@ function TipProbe(props: { out: { tip?: Tip }; recipientCount?: number }) {
 }
 
 describe('useTabTip', () => {
+  it.each([
+    'accepted',
+    'closed',
+    'unknown',
+    'account change',
+    'timeout',
+    'refreshed',
+    'refreshed and closed',
+    'replacement limit',
+    'replacement cycle',
+    'replacement timeout',
+    'network failure',
+  ] as const)('follows the original request only, even on %s', async (end) => {
+    const store = createSessionKeyStore({ ...db, forceFallback: true })
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    const key = await store.generate(scope)
+    await store.bindKeyIds(scope, [{ keyId: 0, publicKey: key.info.publicKey }])
+    const world = newWorld(
+      openTab('200000000', [
+        {
+          keyId: 0,
+          publicKey: key.info.publicKey,
+          validUntilLedger: LEDGER + 7 * 17_280,
+          spendLimit: '500000000',
+          spentOnChain: '0',
+          acceptedTotal: '0',
+          revoked: false,
+          extractable: true,
+        },
+      ])
+    )
+    const services = makeServices(world, store)
+
+    services.prepareTip = async () => {
+      throw Object.assign(new Error(), {
+        data: { code: 'TAB_TIP_PENDING', earlierRequestId: 'original' },
+      })
+    }
+    const submit = vi.fn(services.submitTip)
+    services.submitTip = submit
+    type Answer = Awaited<ReturnType<TabServices['checkEarlierTip']>>
+    let finish!: (value: Answer) => void
+    let fail!: () => void
+    const check = vi.fn<TabServices['checkEarlierTip']>(
+      () =>
+        new Promise((resolve, reject) => {
+          finish = resolve
+          fail = () => reject(new Error('offline'))
+        })
+    )
+    services.checkEarlierTip = check
+    const out: { tip?: Tip } = {}
+    render(services, createElement(TipProbe, { out }))
+    await until(() => out.tip?.availability.kind === 'ready')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await act(async () => {
+        await out.tip!.send(25)
+      })
+      expect(out.tip!.earlier).toBe('checking')
+      expect(check).toHaveBeenCalledWith('original')
+      if (end === 'account change') {
+        world.address = READER_B
+        emit(world)
+        await act(async () => finish('accepted'))
+        expect(out.tip!.earlier).toBeNull()
+      } else if (end === 'network failure') {
+        await act(async () => fail())
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_000)
+        })
+        expect(out.tip!.earlier).toBe('unknown')
+        expect(check).toHaveBeenCalledTimes(1)
+      } else if (end === 'replacement cycle') {
+        await act(async () => finish({ replacedByRequestId: 'fresh' }))
+        await act(async () => finish({ replacedByRequestId: 'original' }))
+        expect(check).toHaveBeenCalledTimes(2)
+        expect(out.tip!.earlier).toBe('unknown')
+      } else if (end === 'replacement limit') {
+        for (let i = 1; i <= 4; i++) {
+          await act(async () => finish({ replacedByRequestId: 'new-' + i }))
+          expect(check).toHaveBeenLastCalledWith('new-' + i)
+          expect(out.tip!.earlier).toBe('checking')
+        }
+        await act(async () => finish({ replacedByRequestId: 'new-5' }))
+        expect(check).toHaveBeenCalledTimes(5)
+        expect(out.tip!.earlier).toBe('unknown')
+      } else if (end === 'replacement timeout') {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(360_000)
+        })
+        await act(async () => finish({ replacedByRequestId: 'fresh' }))
+        expect(check).toHaveBeenLastCalledWith('fresh')
+        expect(out.tip!.earlier).toBe('checking')
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1_000)
+        })
+        await act(async () => finish('accepted'))
+        expect(out.tip!.earlier).toBe('unknown')
+      } else if (end === 'refreshed' || end === 'refreshed and closed') {
+        await act(async () => finish({ replacedByRequestId: 'fresh' }))
+        expect(check).toHaveBeenLastCalledWith('fresh')
+        expect(out.tip!.earlier).toBe('checking')
+        await act(async () => finish('open'))
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500)
+        })
+        expect(check.mock.calls).toEqual([['original'], ['fresh'], ['fresh']])
+        const result = end === 'refreshed' ? 'accepted' : 'closed'
+        await act(async () => finish(result))
+        expect(out.tip!.earlier).toBe(result)
+      } else if (end === 'timeout') {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(362_000)
+        })
+        await act(async () => finish('closed'))
+        expect(out.tip!.earlier).toBe('unknown')
+      } else {
+        await act(async () => finish(end))
+        expect(out.tip!.earlier).toBe(end)
+      }
+      expect(submit).not.toHaveBeenCalled()
+      expect(out.tip!.receiptStatus).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('tips with the device key and no wallet, then follows the receipt to settled', async () => {
     const store = createSessionKeyStore({ ...db, forceFallback: true })
     const scope = { tabContractId: TAB, readerAddress: READER }

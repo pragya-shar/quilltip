@@ -112,7 +112,9 @@ export function useLiveTabServices(): TabServices {
   const prepareRevokeKey = useMutation(api.tabs.prepareRevokeKey)
   const prepareWithdrawStart = useMutation(api.tabs.prepareWithdrawStart)
   const prepareWithdraw = useMutation(api.tabs.prepareWithdraw)
+  const checkTipRequests = useMutation(api.tabs.checkTipRequests)
   const prepareTip = useMutation(api.tabs.prepareTip)
+  const releasePrepare = useMutation(api.tabs.releasePrepare)
   const submitTip = useMutation(api.tabs.submitTip)
 
   return useMemo<TabServices>(
@@ -155,6 +157,27 @@ export function useLiveTabServices(): TabServices {
         })
         return { ...prepared, prepareId: prepared.prepareId as string }
       },
+      checkEarlierTip: async (requestId) => {
+        const [answer] = await checkTipRequests({ requestIds: [requestId] })
+        if (
+          !answer ||
+          answer.requestId !== requestId ||
+          answer.state === 'none'
+        )
+          return 'unknown'
+        if (
+          answer.state === 'closed' &&
+          answer.replacedByRequestId !== undefined
+        )
+          return { replacedByRequestId: answer.replacedByRequestId }
+        if (answer.state === 'closed' && answer.mayRefresh) return 'open'
+        return answer.state
+      },
+      releasePrepare: (args) =>
+        releasePrepare({
+          ...args,
+          prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
+        }),
       submitTip: async (args) => {
         const accepted = await submitTip({
           ...args,
@@ -215,6 +238,8 @@ export function useLiveTabServices(): TabServices {
       prepareWithdrawStart,
       prepareWithdraw,
       prepareTip,
+      checkTipRequests,
+      releasePrepare,
       submitTip,
     ]
   )

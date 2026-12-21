@@ -4,6 +4,7 @@ import { randomBytes, createHash } from 'node:crypto'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { action } from './_generated/server'
 import { internal } from './_generated/api'
+import { uploadAddress } from '../lib/security/uploadDestination'
 
 export const issueTicket = action({
   args: {},
@@ -17,6 +18,8 @@ export const issueTicket = action({
       userId,
       tokenHash: createHash('sha256').update(token).digest('hex'),
     })
-    return { url: `${siteUrl}/image-upload`, token }
+    // The page policy must allow this address (`connect-src`); both come from
+    // lib/security/uploadDestination.
+    return { url: uploadAddress(siteUrl), token }
   },
 })

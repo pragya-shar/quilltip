@@ -25,7 +25,7 @@ const TONE: Record<PaymentPhase, string> = {
 
 /**
  * A short status for a row in a payment history, for example "Settling" or
- * "Not paid". Text carries the meaning; the dot only repeats it.
+ * "Not paid in full". Text carries the meaning; the dot only repeats it.
  */
 export function PaymentStatusLabel({
   phase,

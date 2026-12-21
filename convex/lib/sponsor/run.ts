@@ -152,6 +152,9 @@ export function sendsOn(reads: rpc.Server, sends: rpc.Server): SponsorServer {
 
 /**
  * Callbacks for the record keeping:
+ * - `reserveSignature` commits the final transaction identity before the
+ *   signing key is used. A missing acknowledgement stops the run. A
+ *   committed reservation can only be reconciled, never signed again.
  * - `onSigned` runs once the envelope is signed and BEFORE it is handed to the
  *   node, with its hash, fee and upper time bound (seconds). From then on the
  *   transaction may land, so its record must say so first. If it throws,
@@ -177,6 +180,11 @@ export type SendHooks = {
   onStage?: (stage: SendStage) => void
   signAfter?: Promise<unknown>
   beforeSign?: () => Promise<void>
+  reserveSignature?: (
+    hash: string,
+    envelopeFee: string,
+    maxTime: number
+  ) => Promise<void>
   onSigned?: (
     hash: string,
     envelopeFee: string,
@@ -355,13 +363,13 @@ async function signSendConfirm(
       hooks.onStage?.('sequence_read')
     }
   }
-  prepared.sign(d.sponsor)
+  // The transaction hash excludes the envelope signatures. Reserve exactly
+  // the transaction we will sign, after the final sequence and fee checks.
   const hash = Buffer.from(prepared.hash()).toString('hex')
-  await hooks.onSigned?.(
-    hash,
-    prepared.fee,
-    Number(prepared.timeBounds?.maxTime ?? 0)
-  )
+  const maxTime = Number(prepared.timeBounds?.maxTime ?? 0)
+  await hooks.reserveSignature?.(hash, prepared.fee, maxTime)
+  prepared.sign(d.sponsor)
+  await hooks.onSigned?.(hash, prepared.fee, maxTime)
   hooks.onStage?.('signed')
   let sent: Awaited<ReturnType<SponsorServer['sendTransaction']>> | null
   try {

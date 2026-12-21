@@ -3,6 +3,40 @@
 import {Address} from '@stellar/stellar-sdk';
 
     /**
+ * Struct: Sale
+ */
+export interface Sale {
+  article_ref: Uint8Array;
+  asset: string;
+  buyer: string;
+  content_hash: Uint8Array;
+  content_version: number;
+  price: bigint;
+  seller: string;
+  token_id: number;
+  valid_until: number;
+}
+
+/**
+ * Event: ArticleSold
+ */
+export interface ArticleSoldEvent {
+  name: "ArticleSold";
+  data: {
+    token_id: number;
+    article_id: Uint8Array;
+    content_hash?: Uint8Array;
+    content_version?: number;
+    seller?: string;
+    buyer?: string;
+    asset?: string;
+    price?: bigint;
+    author?: string;
+    royalty?: bigint;
+  };
+}
+
+/**
  * `NftError`, codes 70 to 89 (`docs/architecture/v2/04-nft-contract.md`, section 4.4).
  */
 export const NftError = {
@@ -42,7 +76,19 @@ export const NftError = {
    * `mint_eligible` got a negative Tab total, or the Core total plus the
    * Tab total overflows.
    */
-  78 : { message: "InvalidTabTotal" }
+  78 : { message: "InvalidTabTotal" },
+  /**
+   * The price, participants, time or Core state disallow this sale.
+   */
+  79 : { message: "InvalidSale" },
+  /**
+   * Original author, royalty or current edition does not match.
+   */
+  80 : { message: "InvalidProvenance" },
+  /**
+   * The original registrant cannot pay the royalty to themselves.
+   */
+  81 : { message: "RoyaltyReceiverCannotBuy" }
 }
 
 /**
@@ -333,5 +379,5 @@ export const NonFungibleTokenError = {
    */
   214 : { message: "SymbolMaxLenExceeded" }
 }
-    export type ContractEvent = NftMigratedEvent | ThresholdSetEvent | ArticleNftMintedEvent | RoleGrantedEvent | RoleRevokedEvent | RoleAdminChangedEvent | AdminTransferCompletedEvent | AdminTransferInitiatedEvent | PausedEvent | UnpausedEvent | SetTokenRoyaltyEvent | MintEvent | ApproveEvent | TransferEvent | ApproveForAllEvent;
+    export type ContractEvent = ArticleSoldEvent | NftMigratedEvent | ThresholdSetEvent | ArticleNftMintedEvent | RoleGrantedEvent | RoleRevokedEvent | RoleAdminChangedEvent | AdminTransferCompletedEvent | AdminTransferInitiatedEvent | PausedEvent | UnpausedEvent | SetTokenRoyaltyEvent | MintEvent | ApproveEvent | TransferEvent | ApproveForAllEvent;
     

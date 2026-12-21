@@ -17,11 +17,8 @@
  *   does not match), TOO_MANY_ATTEMPTS.
  */
 import { ConvexError, v } from 'convex/values'
-import {
-  getAuthSessionId,
-  getAuthUserId,
-  retrieveAccount,
-} from '@convex-dev/auth/server'
+import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
+import { checkAccountPassword } from './lib/passwordWork'
 import {
   action,
   internalMutation,
@@ -99,10 +96,8 @@ export const confirmPassword = action({
     if (accountId === 'NO_SESSION') throw new ConvexError('NOT_SIGNED_IN')
     if (!accountId) throw new ConvexError('NO_PASSWORD')
     try {
-      await retrieveAccount(ctx, {
-        provider: 'password',
-        account: { id: accountId, secret: password },
-      })
+      if ((await checkAccountPassword(ctx, accountId, password)) !== userId)
+        throw new Error('InvalidSecret')
     } catch (error) {
       const reason = error instanceof Error ? error.message : ''
       if (reason === 'TooManyFailedAttempts')

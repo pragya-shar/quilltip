@@ -816,6 +816,12 @@ describe('Convex tab refusals', () => {
       TAB_BELOW_MINIMUM: 'refused:belowMinimum',
       TAB_SELF_TIP: 'refused:selfTip',
       TAB_PRICE_UNAVAILABLE: 'refused:noPrice',
+      TAB_FIRST_TIP_HELD: 'refused:earlierTip',
+      TAB_TIP_PENDING: 'refused:earlierTip',
+      TAB_NOT_ACCEPTED: 'refused:notAccepted',
+      TAB_WRITER_REQUIRED: 'refused:writerRequired',
+      TAB_VOUCHER_INCOMPLETE: 'refused:voucherIncomplete',
+      TAB_PAGE_REQUIRED: 'refused:pageRequired',
       TAB_PREPARE_EXPIRED: 'refused:timedOut',
       TAB_DUPLICATE_REFERENCE: 'refused:duplicate',
       TAB_NO_WITHDRAWAL: 'refused:noWithdrawal',
@@ -843,6 +849,16 @@ describe('Convex tab refusals', () => {
       expect([code, key(code)]).toEqual([code, want])
     }
     expect(key('TAB_SOMETHING_NEW')).toBe('refused:generic')
+  })
+
+  test('a closed receipt points to Activity before another payment', () => {
+    expect(refusalFromTabError('TAB_NOT_ACCEPTED')).toEqual({
+      kind: 'refused',
+      copy: {
+        title: 'That tip did not complete',
+        detail: 'Check the amount in Activity before you tip again.',
+      },
+    })
   })
 
   test('every TAB_ code the tab functions throw is mapped', () => {

@@ -96,6 +96,9 @@ export const tipChainFields = {
   chainEventId: v.optional(v.string()),
   tabReceiptId: v.optional(v.string()),
   requestId: v.optional(v.string()),
+  // Only a retired, unsigned tab prepare can name a successor. Its own
+  // receipt state remains closed, including for device reconciliation.
+  replacedByRequestId: v.optional(v.string()),
   submissionId: v.optional(v.id('chainSubmissions')),
   // Expected payment fields, set at prepare and never changed.
   /** `article_id`, 32 bytes, lowercase hex. */
@@ -141,6 +144,7 @@ export const tipChainFields = {
       seq: v.number(),
       cumulativeBefore: v.string(),
       contentHash: v.string(),
+      contentVersion: v.optional(v.number()),
     })
   ),
   /**
@@ -581,6 +585,7 @@ export const tabTables = {
     updatedAt: v.number(),
   })
     .index('by_pair', ['tabAccountId', 'keyId', 'writerAddress'])
+    .index('by_account_queue', ['tabAccountId', 'settleQueue'])
     .index('by_parked_retry', ['parked.retryAt'])
     .index('by_parked_since', ['parked.since'])
     .index('by_writer', ['writerAddress'])

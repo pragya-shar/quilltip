@@ -268,9 +268,7 @@ test.describe('with script', () => {
       name: /The whole article: Against the infinite scroll/,
     })
     // The money layer's own sentence, and the testnet line once.
-    await expect(whole).toContainText(
-      'Did not complete. $1.00 is back in your balance.'
-    )
+    await expect(whole).toContainText('This tip did not complete.')
     await expect(
       tips(page).getByText(
         'Quilltip runs on Stellar testnet. Tips have no cash value.',

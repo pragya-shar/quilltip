@@ -22,15 +22,19 @@ import type {
 import {
   RESEND_BACKOFF_MS,
   SUBMIT_RESENDS,
+  afterSubmitRefusal,
   convexErrorCode,
   runTabTip,
   type TabTipOutcome,
+  type ReleasePrepare,
 } from '@/lib/tab-ui/tip-flow'
 import type { OutboxEntry, SignBase, SignedSubmit } from './outbox'
 
 export type BalanceTipDeps = {
+  releasePrepare?: ReleasePrepare
   prepareTip(args: {
     requestId: string
+    replacesRequestId?: string
     articleId: string
     amountCents: number
     keyId: number
@@ -55,14 +59,6 @@ export type BalanceTipDeps = {
    * throw) when it could not be saved: then nothing is signed.
    */
   noteSignBase?(base: SignBase): boolean
-  /**
-   * After the server refused this request's voucher as expired
-   * (`TAB_PREPARE_EXPIRED`): whether the press may prepare once more under
-   * a new id. True once, only for a first tip's request from its gift ask
-   * (`firstPrepares`). An expired prepare is never accepted, so the new
-   * voucher, for the same tip, is still the press's only one that can be.
-   */
-  renewsExpired?(requestId: string): boolean
   sleep?(ms: number): Promise<void>
 }
 
@@ -91,7 +87,14 @@ async function resubmit(
       }
     } catch (error) {
       const refusal = convexErrorCode(error)
-      if (refusal) return { kind: 'refused', ...refusal }
+      if (refusal?.code === NOT_SENT) return { kind: 'unconfirmed' }
+      if (refusal)
+        return afterSubmitRefusal(
+          refusal,
+          deps.releasePrepare,
+          entry.requestId,
+          entry.submit.prepareId
+        )
       if (attempt >= SUBMIT_RESENDS) return { kind: 'unconfirmed' }
       await sleep(RESEND_BACKOFF_MS[attempt] ?? 4_000)
     }
@@ -116,19 +119,18 @@ export async function sendBalanceTip(
   if (entry.submit) return resubmit({ ...entry, submit: entry.submit }, deps)
   let current = entry.requestId
   let first = true
-  // Once a save failed, this flow sends nothing more: no submit, and no new
-  // prepare after the refusal.
-  let unsaved = false
-  // The voucher whose save last held: its resends are not saved again.
+  // A resend reuses the saved voucher even if storage is no longer writable.
   let lastSaved: unknown = null
-  // Once a voucher has gone to the server, no new one is signed for this
-  // press: the flow ends with the submit's own answer, or as not known.
-  let left = false
-  let lastRefusal: { code: string; message: string | null } | null = null
-  const run = runTabTip(
+  return runTabTip(
     {
       prepareTip: (args) =>
-        unsaved ? Promise.reject(notSaved()) : deps.prepareTip(args),
+        deps.prepareTip({
+          ...(entry.replacesRequestId
+            ? { replacesRequestId: entry.replacesRequestId }
+            : {}),
+          ...args,
+        }),
+      releasePrepare: deps.releasePrepare,
       submitTip: async (args) => {
         // The share link the reader came from goes inside the signed
         // argument, so a resume, a resend or a reconciliation sends the same.
@@ -145,35 +147,19 @@ export async function sendBalanceTip(
           } catch {
             saved = false
           }
-          if (!saved) {
-            unsaved = true
-            throw notSaved()
-          }
+          if (!saved) throw notSaved()
           lastSaved = args
         }
-        left = true
-        try {
-          return await deps.submitTip(submit)
-        } catch (error) {
-          lastRefusal = convexErrorCode(error) ?? lastRefusal
-          throw error
-        }
+        return deps.submitTip(submit)
       },
       sign: deps.sign,
       commit: deps.commit,
       newRequestId: () => {
-        if (first || unsaved) {
+        if (first) {
           first = false
           return current
         }
-        // A fresh prepare after a voucher left would sign a second one for
-        // the same press: never, except once for a refusal as expired that
-        // `renewsExpired` allows.
-        const expired =
-          (lastRefusal as { code: string } | null)?.code ===
-          'TAB_PREPARE_EXPIRED'
-        if (left && !(expired && deps.renewsExpired?.(current) === true))
-          throw NO_NEW_VOUCHER
+        // Only a mismatch before signing reaches a second prepare.
         const next = deps.newRequestId()
         deps.renameRequest(current, next)
         current = next
@@ -188,25 +174,4 @@ export async function sendBalanceTip(
       highlight: entry.passage,
     }
   )
-  try {
-    return await run
-  } catch (error) {
-    if (error !== NO_NEW_VOUCHER) throw error
-    // The submit's own refusal decides, as for a resend of a saved voucher
-    // (the send queue): a confirmed refusal ends it, anything else leaves
-    // it not known.
-    // Set inside the flow's callbacks, so read it through its declared type.
-    const refusal = lastRefusal as {
-      code: string
-      message: string | null
-    } | null
-    return refusal
-      ? { kind: 'refused', code: refusal.code, message: refusal.message }
-      : { kind: 'unconfirmed' }
-  }
 }
-
-/** Thrown inside the flow when it would sign a second voucher for a press. */
-const NO_NEW_VOUCHER = new Error(
-  'no new voucher for a press whose voucher left'
-)

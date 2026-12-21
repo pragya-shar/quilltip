@@ -83,6 +83,13 @@ describe("the money layer's failed phase, passed as is", () => {
     ).toBe('Try again: tip $3')
   })
 
+  it('a refusal that makes no promise about a charge: did not complete, never "not charged", and Try again', async () => {
+    await render({ phase: 'failed', code: 'TAB_NOT_ACCEPTED', amount: three })
+    expect(allText()).toContain('That tip did not complete.')
+    expect(allText()).not.toContain('charged')
+    expect(allText()).toContain('Try again $3')
+  })
+
   it('a failure with no code is the caller’s refusal, as before', async () => {
     await render({ phase: 'failed', amount: three })
     expect(allText()).toContain(NOT_CHARGED)

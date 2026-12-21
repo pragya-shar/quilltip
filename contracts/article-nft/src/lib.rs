@@ -20,7 +20,9 @@ mod contract;
 mod core;
 mod errors;
 mod events;
+mod sale;
 mod storage;
+pub use sale::{ArticleSold, MarketCore, Sale};
 
 #[cfg(test)]
 mod test;
