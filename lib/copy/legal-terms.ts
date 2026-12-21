@@ -4,7 +4,7 @@ import {
   TESTNET_PRACTICE_NOTE,
 } from '@/lib/copy/network-status'
 
-/** The day the text below last changed on the site (UTC). */
+/** The day the text below last changed on the site. */
 export const termsLastUpdated = 'December 21, 2026'
 
 export const termsSections: LegalSection[] = [
