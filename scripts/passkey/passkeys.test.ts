@@ -2375,6 +2375,60 @@ describe('the deploy record', () => {
     expect((await challenge()).challengeId).toBeTruthy()
   })
 
+  it('a first gift closed with an unknown outcome defers a link while the account retries, at both steps; a failed one does not', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    const me = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    const wallet = Keypair.random()
+    const challenge = () =>
+      me.mutation(api.walletLink.createWalletChallenge, {
+        address: wallet.publicKey(),
+        origin: ORIGIN,
+      })
+    await claim(t, row._id)
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'SPONSOR_TX_FAILED',
+      retry: true,
+    })
+    const now = Date.now()
+    const gift = await t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: made.userId,
+        reader: address,
+        kind: 'session',
+        amount: '10000000',
+        day: new Date(now).toISOString().slice(0, 10),
+        status: 'failed',
+        createdAt: now,
+        updatedAt: now,
+      })
+    )
+    // Refused by the network: no money is at the address.
+    const ch = await challenge()
+    expect(ch.challengeId).toBeTruthy()
+    // As `practiceStore.closeStuckGrant` leaves it: it may have landed.
+    await t.run((ctx) =>
+      ctx.db.patch(gift, {
+        error: 'PRACTICE_CLOSED_UNKNOWN',
+        closedUnknownAt: now,
+      })
+    )
+    expect(await errorCode(challenge())).toBe('PRACTICE_ACCOUNT_OPENING')
+    expect(
+      await me.mutation(api.walletLink.verifyWalletChallenge, {
+        challengeId: ch.challengeId,
+        origin: ORIGIN,
+        proof: {
+          kind: 'message',
+          signature: Buffer.from(wallet.signMessage(ch.message)).toString(
+            'base64'
+          ),
+        },
+      })
+    ).toEqual({ ok: false, reason: 'PRACTICE_ACCOUNT_OPENING' })
+  })
+
   it('a retry that never started stops deferring a link past its limit, at both steps, and not before', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
     try {

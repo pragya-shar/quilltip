@@ -33,6 +33,7 @@ import {
 } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { countsAsGiven } from './lib/practiceTotals'
 import {
   WALLET_CHALLENGE_TTL_MS,
   challengeMessage,
@@ -83,6 +84,7 @@ export type VerifyChallengeFailure =
  * Linking a wallet would cancel the next deploy attempt. A first gift can
  * already be on its way or have landed at that exact contract address.
  * Check inside each mutation, including proofs issued before the gift.
+ * A gift closed with an unknown outcome may have landed (`countsAsGiven`).
  * A retry that never started (`RETRY_LOST_MS`) defers no link: that wait has
  * no end of its own.
  */
@@ -103,7 +105,7 @@ async function firstGiftOpening(
     if (
       grant.userId === userId &&
       grant.kind === 'session' &&
-      (grant.status === 'pending' || grant.status === 'sent')
+      countsAsGiven(grant)
     )
       return true
   }
