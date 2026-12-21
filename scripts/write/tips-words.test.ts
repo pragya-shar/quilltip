@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   EMAIL_NO_TIPS_STEP,
+  SET_UP_TIPS,
   NO_WALLET,
   SIGNED_OUT_TIPS,
   TIPS_NOT_HERE,
@@ -104,7 +105,7 @@ const after = (pair: Pair) =>
   })
 
 describe('the Tips words before and after publishing', () => {
-  it('an email writer with no wallet: plain words, no jargon, no action, the article published', () => {
+  it('an email writer with no wallet: plain words, the article published, and Set up tips before Turn on tips', () => {
     const noAddress = pairs.find((p) => p.name === 'no confirmed address')!
     const step = tipsStepView({
       recorded: tipsState(noAddress.after, noAddress.detail, 0),
@@ -116,9 +117,11 @@ describe('the Tips words before and after publishing', () => {
       noWallet: true,
     })
     expect(step.words).toBe(EMAIL_NO_TIPS_STEP)
-    expect(step.words).toMatch(/email sign-in/)
     expect(step.words).toMatch(/published/)
-    expect(step.words).not.toMatch(/Stellar|address|wallet|testnet/i)
+    // No wallet word until the writer presses Set up tips: the sheet it
+    // opens says what the wallet is for, and testnet, before asking.
+    expect(step.words).not.toMatch(/wallet|address|Stellar/i)
+    expect(step.wallet).toBe(SET_UP_TIPS)
     expect(step.action).toBeNull()
     expect(step.foot).toBeNull()
   })
@@ -195,8 +198,8 @@ describe('the Tips words before and after publishing', () => {
         ],
         [
           "no confirmed address",
-          "Need an address for your earnings",
-          "Tips need a Stellar testnet address for your earnings, and it cannot be added here yet. Your article is published and reads as usual.",
+          "Set up after publishing",
+          "Your article is published. Tips are off until you set them up.",
         ],
         [
           "a request that failed before",
@@ -221,7 +224,7 @@ describe('the Tips words before and after publishing', () => {
         [
           "registered to an address no longer confirmed",
           "Paused: they go to an address that is no longer your confirmed one.",
-          "Tips for this article are paused. They go to GABC…WXYZ, which is no longer your confirmed address for earnings, and it cannot be confirmed here yet.",
+          "Tips for this article are paused. They go to GABC…WXYZ, which is no longer your confirmed wallet for earnings. Confirm GABC…WXYZ again to resume them.",
         ],
       ]
     `)

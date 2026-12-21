@@ -314,6 +314,13 @@
   .qt-pocket__act[data-phase='failed'] .qt-pocket__act-message {
     color: var(--qt-danger);
   }
+  /* Where earnings go, and the way to confirm or change it. */
+  .qt-pocket__wallet {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--qt-space-2);
+  }
   .qt-pocket__withdraw .qt-button__label,
   .qt-pocket__withdraw-figure .qt-money__figure {
     min-inline-size: 0;

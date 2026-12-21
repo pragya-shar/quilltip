@@ -374,6 +374,21 @@
   .qt-add__whole {
     white-space: nowrap;
   }
+  /* What changing the earnings wallet does: short plain lines. */
+  .qt-add__list {
+    margin: 0;
+    padding-inline-start: 1.2em;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink);
+  }
+  .qt-add__list > li + li {
+    margin-block-start: var(--qt-space-1);
+  }
+  /* Done flows as one line of text with its mark, as Withdrawn does. */
+  .qt-add[data-sheet='pocket-wallet'] .qt-add__done {
+    display: block;
+  }
   /* Withdrawn flows as one line of text with its mark, so it wraps at
    * 320 px and 200% text rather than set its words side by side. */
   .qt-add[data-sheet='balance-withdraw'] .qt-add__done {
