@@ -44,6 +44,7 @@ import {
   LOOK_MARGIN_MS,
   LOOK_MS,
   MAX_DEPLOY_ATTEMPTS,
+  RETRY_LOST_MS,
   WALLET_LINKED,
   nextLookMs,
 } from '../../convex/passkeyAccountStore'
@@ -2200,6 +2201,319 @@ describe('the deploy record', () => {
         if (saved[k] === undefined) delete process.env[k]
         else process.env[k] = saved[k]
       }
+    }
+  })
+
+  it.each(['pending', 'sent'] as const)(
+    'defers new and outstanding wallet proofs during a retry with a %s first gift',
+    async (status) => {
+      const t = newTest()
+      const { made, row, address } = await fresh(t)
+      const { userId, sessionId } = made
+      const me = t.withIdentity({ subject: `${userId}|${sessionId}` })
+      const wallet = Keypair.random()
+      const challenge = () =>
+        me.mutation(api.walletLink.createWalletChallenge, {
+          address: wallet.publicKey(),
+          origin: ORIGIN,
+        })
+      const fail = () =>
+        finish(t, row._id, address, {
+          kind: 'failed',
+          error: 'SPONSOR_TX_FAILED',
+          retry: true,
+        })
+
+      // A retry without a gift allows a challenge. Its valid signature
+      // arrives only after another attempt and the first gift reservation.
+      await claim(t, row._id)
+      await fail()
+      const ch = await challenge()
+      const proof = {
+        kind: 'message' as const,
+        signature: Buffer.from(wallet.signMessage(ch.message)).toString(
+          'base64'
+        ),
+      }
+      const verify = () =>
+        me.mutation(api.walletLink.verifyWalletChallenge, {
+          challengeId: ch.challengeId,
+          origin: ORIGIN,
+          proof,
+        })
+      await claim(t, row._id)
+      const now = Date.now()
+      await t.run((ctx) =>
+        ctx.db.insert('xlmPriceCache', {
+          priceUsd: 0.1273,
+          source: 'test',
+          fetchedAt: now,
+        })
+      )
+      const request = {
+        userId,
+        sessionId: sessionId as Id<'authSessions'>,
+        kind: 'session' as const,
+        cents: 500,
+        marginPct: 0,
+        minGrantStroops: '10000000',
+        devicePublicKey: 'ab'.repeat(32),
+        passphrase: PASSPHRASE,
+        tabContractId: StrKey.encodeContract(Buffer.alloc(32, 8)),
+        chainEpoch: 'testnet-epoch',
+        dailyBudgetStroops: '50000000000',
+        totalBudgetStroops: '500000000000',
+        readerDailyStroops: '5000000000',
+        readerTotalStroops: '50000000000',
+        dailyFeeBudgetStroops: '50000000000',
+        keyDays: 7,
+        now,
+      }
+      const grant = await t.mutation(internal.practiceStore.reserve, request)
+      if (!('grantId' in grant)) throw Error('missing first gift')
+      const confirm = () =>
+        t.mutation(internal.practiceStore.finish, {
+          grantId: grant.grantId,
+          txHash: 'aa'.repeat(32),
+          keyId: 0,
+          ledger: 1000,
+          now,
+        })
+      if (status === 'sent') await confirm()
+      await fail()
+      const books = () =>
+        t.run(async ({ db }) => ({
+          gifts: await db.query('practiceGrants').collect(),
+          day: await db.query('practiceDays').collect(),
+          totals: await db.query('practiceTotals').collect(),
+          credits: await db.query('practiceCents').collect(),
+        }))
+      const before = await books()
+      expect(before.gifts).toMatchObject([{ reader: address, status }])
+      expect(await t.run((ctx) => hasPasskeyAccount(ctx, userId))).toBe(false)
+      expect(await errorCode(challenge())).toBe('PRACTICE_ACCOUNT_OPENING')
+      expect(
+        await t.run((ctx) => ctx.db.query('walletChallenges').collect())
+      ).toHaveLength(1)
+      expect(await verify()).toEqual({
+        ok: false,
+        reason: 'PRACTICE_ACCOUNT_OPENING',
+      })
+      expect(await verify()).toEqual({ ok: false, reason: 'CHALLENGE_USED' })
+      expect(await me.query(api.walletLink.getMyWalletLink, {})).toMatchObject({
+        state: 'none',
+      })
+      expect(await books()).toEqual(before)
+
+      // The same deploy opens the original reader. Replaying confirmation
+      // and asking from the same device cannot award a second gift.
+      expect(await claim(t, row._id)).toMatchObject({ contractId: address })
+      await finish(t, row._id, address, {
+        kind: 'deployed',
+        txHash: 'cc'.repeat(32),
+        ledger: 1001,
+      })
+      await confirm()
+      expect(
+        await t.mutation(internal.practiceStore.reserve, request)
+      ).toMatchObject({
+        replay: { status: 'sent', account: 'open' },
+      })
+      expect(await books()).toMatchObject({
+        gifts: [{ reader: address, status: 'sent' }],
+        day: before.day,
+        totals: before.totals,
+        credits: [{ userId, grantedCents: 500, spentCents: 0 }],
+      })
+      expect(await errorCode(challenge())).toBe('ADDRESS_IS_ACCOUNT')
+    }
+  )
+
+  it('only the retrying reader’s own pending or sent first gift defers a link', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    const other = await fresh(t)
+    const me = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    const challenge = () =>
+      me.mutation(api.walletLink.createWalletChallenge, {
+        address: Keypair.random().publicKey(),
+        origin: ORIGIN,
+      })
+    await claim(t, row._id)
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'SPONSOR_TX_FAILED',
+      retry: true,
+    })
+    const now = Date.now()
+    const gift = {
+      userId: made.userId,
+      reader: address,
+      kind: 'session' as const,
+      amount: '10000000',
+      day: new Date(now).toISOString().slice(0, 10),
+      status: 'sent' as const,
+      createdAt: now,
+      updatedAt: now,
+    }
+    await t.run(async ({ db }) => {
+      await db.insert('practiceGrants', { ...gift, reader: other.address })
+      await db.insert('practiceGrants', { ...gift, userId: other.made.userId })
+      await db.insert('practiceGrants', { ...gift, status: 'failed' })
+      await db.insert('practiceGrants', { ...gift, kind: 'gift' })
+      await db.insert('practiceGrants', { ...gift, kind: 'key' })
+    })
+    expect((await challenge()).challengeId).toBeTruthy()
+    await t.run(async ({ db }) => {
+      await db.insert('practiceGrants', gift)
+      // A later failed row cannot make the earlier first gift disappear.
+      await db.insert('practiceGrants', { ...gift, status: 'failed' })
+    })
+    expect(await errorCode(challenge())).toBe('PRACTICE_ACCOUNT_OPENING')
+    await claim(t, row._id)
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'SPONSOR_TX_FAILED',
+      retry: false,
+    })
+    expect((await challenge()).challengeId).toBeTruthy()
+  })
+
+  it('a first gift closed with an unknown outcome defers a link while the account retries, at both steps; a failed one does not', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    const me = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    const wallet = Keypair.random()
+    const challenge = () =>
+      me.mutation(api.walletLink.createWalletChallenge, {
+        address: wallet.publicKey(),
+        origin: ORIGIN,
+      })
+    await claim(t, row._id)
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'SPONSOR_TX_FAILED',
+      retry: true,
+    })
+    const now = Date.now()
+    const gift = await t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: made.userId,
+        reader: address,
+        kind: 'session',
+        amount: '10000000',
+        day: new Date(now).toISOString().slice(0, 10),
+        status: 'failed',
+        createdAt: now,
+        updatedAt: now,
+      })
+    )
+    // Refused by the network: no money is at the address.
+    const ch = await challenge()
+    expect(ch.challengeId).toBeTruthy()
+    // As `practiceStore.closeStuckGrant` leaves it: it may have landed.
+    await t.run((ctx) =>
+      ctx.db.patch(gift, {
+        error: 'PRACTICE_CLOSED_UNKNOWN',
+        closedUnknownAt: now,
+      })
+    )
+    expect(await errorCode(challenge())).toBe('PRACTICE_ACCOUNT_OPENING')
+    expect(
+      await me.mutation(api.walletLink.verifyWalletChallenge, {
+        challengeId: ch.challengeId,
+        origin: ORIGIN,
+        proof: {
+          kind: 'message',
+          signature: Buffer.from(wallet.signMessage(ch.message)).toString(
+            'base64'
+          ),
+        },
+      })
+    ).toEqual({ ok: false, reason: 'PRACTICE_ACCOUNT_OPENING' })
+  })
+
+  it('a retry that never started stops deferring a link past its limit, at both steps, and not before', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    try {
+      const t = newTest()
+      const { made, row, address } = await fresh(t)
+      const me = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      const wallet = Keypair.random()
+      const challenge = () =>
+        me.mutation(api.walletLink.createWalletChallenge, {
+          address: wallet.publicKey(),
+          origin: ORIGIN,
+        })
+      await claim(t, row._id)
+      await finish(t, row._id, address, {
+        kind: 'failed',
+        error: 'SPONSOR_TX_FAILED',
+        retry: true,
+      })
+      const now = Date.now()
+      await t.run((ctx) =>
+        ctx.db.insert('practiceGrants', {
+          userId: made.userId,
+          reader: address,
+          kind: 'session',
+          amount: '10000000',
+          day: new Date(now).toISOString().slice(0, 10),
+          status: 'sent',
+          createdAt: now,
+          updatedAt: now,
+        })
+      )
+      // The clock stands still: only the failure's own time moves, as the
+      // sign-in must stay fresh.
+      const failedAt = (at: number) =>
+        t.run(async (ctx) => {
+          const r = await ctx.db.get(row._id)
+          await ctx.db.patch(row._id, {
+            account: { ...r!.account!, updatedAt: at },
+          })
+        })
+      const verify = (ch: {
+        challengeId: Id<'walletChallenges'>
+        message: string
+      }) =>
+        me.mutation(api.walletLink.verifyWalletChallenge, {
+          challengeId: ch.challengeId,
+          origin: ORIGIN,
+          proof: {
+            kind: 'message',
+            signature: Buffer.from(wallet.signMessage(ch.message)).toString(
+              'base64'
+            ),
+          },
+        })
+
+      // A second to each side: the test backend moves its clock by a
+      // millisecond a call.
+      const within = now - RETRY_LOST_MS + 1_000
+      const past = now - RETRY_LOST_MS - 1_000
+      // The longest wait before a retry is over, and it may still start.
+      await failedAt(within)
+      expect(await errorCode(challenge())).toBe('PRACTICE_ACCOUNT_OPENING')
+
+      await failedAt(past)
+      const early = await challenge()
+      const late = await challenge()
+      await failedAt(within)
+      expect(await verify(early)).toEqual({
+        ok: false,
+        reason: 'PRACTICE_ACCOUNT_OPENING',
+      })
+      await failedAt(past)
+      expect(await verify(late)).toMatchObject({
+        ok: true,
+        address: wallet.publicKey(),
+      })
+      // The longest wait before a retry (10 minutes), and 10 for a late
+      // start.
+      expect(RETRY_LOST_MS).toBe(20 * 60_000)
+    } finally {
+      vi.useRealTimers()
     }
   })
 

@@ -22,6 +22,13 @@ export const EARNINGS_WITHDRAW_LABEL = 'Withdraw earnings'
 /** The first line of that withdrawal's review in the Withdraw sheet. */
 export const EARNINGS_WITHDRAW_LEAD = 'Withdraw your earnings to your wallet.'
 
+/**
+ * Why a withdrawal of earnings names XLM where "Your earnings" names
+ * dollars: beside every XLM figure of that withdrawal.
+ */
+export const EARNINGS_PAID_IN_XLM =
+  'Tips are counted in dollars when they arrive. You are paid in XLM, so the same tips can be worth more or less today.'
+
 export type RowWords = {
   /** How the row draws (ActivityRow): sending, pending, done or failed. */
   status: ActivityStatus

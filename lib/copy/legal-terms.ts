@@ -1,14 +1,11 @@
-import {
-  LEGAL_CONTACT_EMAIL,
-  LEGAL_LAST_UPDATED,
-  type LegalSection,
-} from '@/lib/copy/legal-shared'
+import { LEGAL_CONTACT_EMAIL, type LegalSection } from '@/lib/copy/legal-shared'
 import {
   MAINNET_COMING_NOTE,
   TESTNET_PRACTICE_NOTE,
 } from '@/lib/copy/network-status'
 
-export const termsLastUpdated = LEGAL_LAST_UPDATED
+/** The day the text below last changed on the site. */
+export const termsLastUpdated = 'December 21, 2026'
 
 export const termsSections: LegalSection[] = [
   {

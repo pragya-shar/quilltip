@@ -14,6 +14,7 @@ import {
   withdrawalMoney,
   withdrawalView,
 } from '@/lib/pocket/withdrawal'
+import { EARNINGS_PAID_IN_XLM } from '../copy'
 import { MoneyActPanel } from '../MoneyActPanel'
 import { WithdrawFigure } from '../WithdrawFigure'
 import { ClaimSheet } from '../money/ClaimSheet'
@@ -90,6 +91,13 @@ export default function WithdrawBody({
     ? `Received. ${receipt.display} is in your wallet.`
     : view.message
   const amount = ready ? status.amountBaseUnits : null
+  const readyMoney = withdrawalMoney(earnings, amount)
+  // An XLM figure where "Your earnings" states dollars: the amount ready
+  // that is not the page's own, or a receipt for another amount than the
+  // one pressed. One sentence says why.
+  const inTokens =
+    (ready && amount !== null && readyMoney === null) ||
+    (receipt != null && receipt.spoken === undefined)
   const isCurrentOpening = () =>
     sheetStack.get().some((entry) => entry.key === openingKey && entry.open)
 
@@ -118,7 +126,7 @@ export default function WithdrawBody({
         {ready ? (
           <>
             <WithdrawFigure
-              money={withdrawalMoney(earnings, amount)}
+              money={readyMoney}
               token={amount ? source.format.token(amount) : null}
               size="l"
             />
@@ -134,6 +142,9 @@ export default function WithdrawBody({
           </>
         ) : null}
       </MoneyActPanel>
+      {inTokens ? (
+        <p className="qt-pocket__plain">{EARNINGS_PAID_IN_XLM}</p>
+      ) : null}
       {amount || receipt ? <TestnetNote /> : null}
     </div>
   )
