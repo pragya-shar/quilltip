@@ -13,6 +13,13 @@ import type { QuickTipsChoice } from '@/lib/addMoney/plan'
 import { Rows } from './Rows'
 
 /**
+ * What the pressed button said. Only the button that reads "… and cancel
+ * the withdrawal" agrees to cancel one: the sheet takes the reader's
+ * consent from this press, never from what the page knows of a withdrawal.
+ */
+export type ReviewPress = { cancelsWithdrawal: boolean }
+
+/**
  * State 9: what the request does, with its fee, before the wallet is
  * asked. The primary button names what the reader agrees to. Quick tips
  * are stated in their exact unit (the cap in XLM, the end as a date and a
@@ -56,7 +63,8 @@ export function ReviewStep({
   /** "Also set up quick tips" / "Also renew quick tips". */
   againLabel: string
   busy: boolean
-  onPrimary: () => void
+  /** The press that asks the wallet, with what its button said. */
+  onPrimary: (press: ReviewPress) => void
   onChoice: (withQuickTips: boolean) => void
   onNotNow: () => void
 }) {
@@ -117,7 +125,7 @@ export function ReviewStep({
               variant="secondary"
               block
               loading={busy}
-              onClick={onPrimary}
+              onClick={() => onPrimary({ cancelsWithdrawal: true })}
             >
               {`${primary} and cancel the withdrawal`}
             </Button>
@@ -129,7 +137,7 @@ export function ReviewStep({
               size="l"
               block
               loading={busy}
-              onClick={onPrimary}
+              onClick={() => onPrimary({ cancelsWithdrawal: false })}
             >
               {primary}
             </Button>

@@ -20,10 +20,10 @@ export type OpenSheet = {
   emulated: AddMoneyServices
   /** The sheet's text. */
   text(): string
-  /** The button with exactly this name, or null. */
-  button(name: string): HTMLButtonElement | null
+  /** The button with exactly this name, or whose name matches, or null. */
+  button(name: string | RegExp): HTMLButtonElement | null
   /** Waits for the button, then presses it as a keyboard does. */
-  press(name: string): Promise<void>
+  press(name: string | RegExp): Promise<void>
   /** Waits until `test` holds; throws with the sheet's text when it never
    * does. */
   until(test: () => boolean, what: string): Promise<void>
@@ -78,10 +78,11 @@ export async function openSheet(
       await new Promise((done) => setTimeout(done, ms))
     })
   const text = () => host.textContent ?? ''
-  const button = (name: string) =>
-    [...host.querySelectorAll('button')].find(
-      (b) => (b.textContent ?? '').trim() === name
-    ) ?? null
+  const button = (name: string | RegExp) =>
+    [...host.querySelectorAll('button')].find((b) => {
+      const said = (b.textContent ?? '').trim()
+      return typeof name === 'string' ? said === name : name.test(said)
+    }) ?? null
   const until = async (test: () => boolean, what: string) => {
     const end = Date.now() + WAIT_MS
     while (!test()) {

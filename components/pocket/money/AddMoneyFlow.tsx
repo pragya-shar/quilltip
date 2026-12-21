@@ -63,7 +63,7 @@ import {
 import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { AmountStep } from './AmountStep'
-import { ReviewStep } from './ReviewStep'
+import { ReviewStep, type ReviewPress } from './ReviewStep'
 import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
 import { SaidOnChange } from './SaidOnChange'
@@ -335,15 +335,16 @@ export function AddMoneyFlow({
   )
 
   const sign = useCallback(
-    (request: Request, prepared: PreparedRequest) => {
+    (request: Request, prepared: PreparedRequest, press: ReviewPress) => {
       if (!reading?.address) return
       const n = ++attempt.current
       setStep({ at: 'signing', request, prepared })
       services
         .approve(prepared, reading.address, {
-          // The review of this request showed the withdrawal, and its
-          // button said adding the money cancels it.
-          cancelsWithdrawal: withdrawingRead || cancelsWait(prepared),
+          // What the pressed button said, and nothing this page knows of
+          // a withdrawal: a press on a button that does not say it cancels
+          // one never agrees to cancel one.
+          cancelsWithdrawal: press.cancelsWithdrawal,
         })
         .then(async (signed) => {
           // Cancelled while the wallet was open: never sent, and its
@@ -401,7 +402,7 @@ export function AddMoneyFlow({
             )
         )
     },
-    [reading, services, fail, withdrawingRead]
+    [reading, services, fail]
   )
 
   // A withdrawal that starts while a review with quick tips is open: the
@@ -538,6 +539,13 @@ export function AddMoneyFlow({
   // The review to return to after a wallet is connected for it.
   const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
   if (step.at === 'review') lastReview.current = step
+  // The last press on a review, with the request it was made on: an
+  // extension chosen after it signs on that press, for that request only.
+  // With no press on the request, the review is shown again.
+  const pressed = useRef<{
+    prepared: PreparedRequest
+    press: ReviewPress
+  } | null>(null)
   const backToReview = useCallback(() => {
     const r = lastReview.current
     if (r) setStep({ ...r, busy: false })
@@ -573,7 +581,12 @@ export function AddMoneyFlow({
           // asks it to sign. A web wallet opens a window, which needs a
           // fresh press: back to the review with the wallet named.
           const review = lastReview.current
-          if (row.access === 'installed' && review) {
+          const agreed = pressed.current
+          if (
+            row.access === 'installed' &&
+            review &&
+            agreed?.prepared === review.prepared
+          ) {
             // The same rule as the button: an old request is prepared again.
             if (
               needsNewRequest(
@@ -583,7 +596,7 @@ export function AddMoneyFlow({
               )
             )
               prepare(review.request)
-            else sign(review.request, review.prepared)
+            else sign(review.request, review.prepared, agreed.press)
           } else backToReview()
         })
         .catch((error) => {
@@ -619,20 +632,24 @@ export function AddMoneyFlow({
       )
   }, [step, services, fail])
 
-  const onPrimary = useCallback(() => {
-    if (step.at !== 'review' || step.busy) return
-    // Old, or near its time bound: prepared again and shown again first.
-    if (needsNewRequest(step.prepared, step.preparedAt, services.now())) {
-      prepare(step.request)
-      return
-    }
-    const current = services.connection()
-    if (!current || current.address !== reading?.address) {
-      setStep({ at: 'wallets', purpose: 'sign', pendingId: null })
-      return
-    }
-    sign(step.request, step.prepared)
-  }, [step, services, reading, prepare, sign])
+  const onPrimary = useCallback(
+    (press: ReviewPress) => {
+      if (step.at !== 'review' || step.busy) return
+      // Old, or near its time bound: prepared again and shown again first.
+      if (needsNewRequest(step.prepared, step.preparedAt, services.now())) {
+        prepare(step.request)
+        return
+      }
+      pressed.current = { prepared: step.prepared, press }
+      const current = services.connection()
+      if (!current || current.address !== reading?.address) {
+        setStep({ at: 'wallets', purpose: 'sign', pendingId: null })
+        return
+      }
+      sign(step.request, step.prepared, press)
+    },
+    [step, services, reading, prepare, sign]
+  )
 
   const retry = useCallback(() => {
     if (step.at !== 'problem') return
