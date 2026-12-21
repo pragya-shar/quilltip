@@ -25,7 +25,6 @@
  */
 import type { Doc, Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
-import { chainArticleFor } from './chain/articles'
 import type { TokenNetwork } from '../lib/tokens/registry'
 import { roundCents } from './lib/authorEarnings'
 import { collectedCentsOf } from './lib/chain/balanceFigures'
@@ -110,17 +109,20 @@ function centsByTokenOf(
   })
 }
 
-/** How many published articles `walletsOf` reads before it stops. */
-export const WALLET_WALK_CAP = 100
+/** How many registration requests `walletsOf` reads before it stops. */
+export const WALLET_WALK_CAP = 200
 
 /**
- * Which wallets the writer's articles pay, from their registrations in this
- * chain epoch: `earlier` is the newest article's address that is not the
- * verified one (a wallet the writer changed from; tips on it are held for
- * it alone), `current` whether any article pays the verified address, and
- * `complete` false when the walk stopped at `WALLET_WALK_CAP`, so neither
- * can be taken as the whole answer. No address is kept anywhere else once
- * a wallet is replaced (`convex/walletLink.ts`).
+ * Which wallets the writer's articles pay in this chain epoch, from the
+ * writer's own registration requests (every article's chain row is made
+ * with one, `convex/chain/articles.ts`) and the small chain rows they
+ * name; no article itself is read. `earlier` is the address of the newest
+ * registered article that is not the verified one (a wallet the writer
+ * changed from; tips on it are held for it alone), `current` whether any
+ * article pays the verified address, and `complete` false when the walk
+ * stopped at `WALLET_WALK_CAP`, so neither can be taken as the whole
+ * answer. No address is kept anywhere else once a wallet is replaced
+ * (`convex/walletLink.ts`).
  */
 async function walletsOf(
   ctx: QueryCtx,
@@ -128,22 +130,28 @@ async function walletsOf(
   address: string | null,
   chainEpoch: string
 ): Promise<{ earlier: string | null; current: boolean; complete: boolean }> {
-  const articles = await ctx.db
-    .query('articles')
-    .withIndex('by_author_published', (q) =>
-      q.eq('authorId', userId).eq('published', true)
+  const requests = await ctx.db
+    .query('chainSubmissions')
+    .withIndex('by_user_kind_epoch', (q) =>
+      q.eq('userId', userId).eq('kind', 'register').eq('chainEpoch', chainEpoch)
     )
     .order('desc')
     .take(WALLET_WALK_CAP + 1)
+  const read = new Set<Id<'chainArticles'>>()
   let earlier: string | null = null
   let current = false
-  for (const article of articles.slice(0, WALLET_WALK_CAP)) {
-    const row = await chainArticleFor(ctx, article._id, chainEpoch)
-    if (row?.status !== 'REGISTERED') continue
-    if (row.authorAddress === address) current = true
-    else earlier ??= row.authorAddress
+  for (const request of requests.slice(0, WALLET_WALK_CAP)) {
+    for (const related of request.related) {
+      if (related.table !== 'chainArticles' || read.has(related.id)) continue
+      read.add(related.id)
+      const row = await ctx.db.get(related.id)
+      if (row?.status !== 'REGISTERED' || row.chainEpoch !== chainEpoch)
+        continue
+      if (row.authorAddress === address) current = true
+      else earlier ??= row.authorAddress
+    }
   }
-  return { earlier, current, complete: articles.length <= WALLET_WALK_CAP }
+  return { earlier, current, complete: requests.length <= WALLET_WALK_CAP }
 }
 
 export const mine = query({

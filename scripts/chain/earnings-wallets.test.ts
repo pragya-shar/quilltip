@@ -38,13 +38,40 @@ async function verify(t: T, userId: Id<'users'>, address: string) {
   )
 }
 
+/** The registration request the account writes with every article's
+ * chain row (`convex/chain/articles.ts`, `prepareRegister`). */
+async function request(
+  t: T,
+  userId: Id<'users'>,
+  chainArticleId: Id<'chainArticles'>
+) {
+  await t.run((ctx) =>
+    ctx.db.insert('chainSubmissions', {
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      kind: 'register',
+      userId,
+      contractId: 'CCORE',
+      requestId: crypto.randomUUID(),
+      clientRefs: [],
+      maxTime: 0,
+      status: 'CONFIRMED',
+      attempts: 1,
+      related: [{ table: 'chainArticles', id: chainArticleId }],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+  )
+}
+
 async function register(
   t: T,
+  userId: Id<'users'>,
   articleId: Id<'articles'>,
   authorAddress: string,
   key: string
 ) {
-  await t.run((ctx) =>
+  const id = await t.run((ctx) =>
     ctx.db.insert('chainArticles', {
       network: 'TESTNET',
       chainEpoch: EPOCH,
@@ -59,23 +86,7 @@ async function register(
       updatedAt: Date.now(),
     })
   )
-}
-
-async function publishMore(t: T, authorId: Id<'users'>, count: number) {
-  await t.run(async (ctx) => {
-    const now = Date.now()
-    for (let i = 0; i < count; i++)
-      await ctx.db.insert('articles', {
-        slug: `more-${i}`,
-        title: `More ${i}`,
-        content: { type: 'doc', content: [] },
-        published: true,
-        authorId,
-        authorUsername: 'writer',
-        createdAt: now,
-        updatedAt: now,
-      })
-  })
+  await request(t, userId, id)
 }
 
 const wallets = async (t: T, userId: Id<'users'>) =>
@@ -84,7 +95,7 @@ const wallets = async (t: T, userId: Id<'users'>) =>
 describe('earnings.mine wallets', () => {
   it('a writer whose articles pay the verified wallet has no earlier one', async () => {
     const t = convexTest(schema, modules)
-    const s = await seed(t, { open: false })
+    const s = await seed(t, { open: false, requests: true })
     expect(await wallets(t, s.authorId)).toEqual({
       earlier: null,
       current: true,
@@ -94,7 +105,7 @@ describe('earnings.mine wallets', () => {
 
   it('after a change, the articles still registered to the old wallet name it, and none pays the new one', async () => {
     const t = convexTest(schema, modules)
-    const s = await seed(t, { open: false })
+    const s = await seed(t, { open: false, requests: true })
     await verify(t, s.authorId, NEW_WALLET)
     expect(await wallets(t, s.authorId)).toEqual({
       earlier: WRITER,
@@ -105,9 +116,9 @@ describe('earnings.mine wallets', () => {
 
   it('an article turned on for the new wallet makes it current, and the earlier one stays named', async () => {
     const t = convexTest(schema, modules)
-    const s = await seed(t, { open: false })
+    const s = await seed(t, { open: false, requests: true })
     await verify(t, s.authorId, NEW_WALLET)
-    await register(t, s.unregisteredId, NEW_WALLET, 'ef'.repeat(32))
+    await register(t, s.authorId, s.unregisteredId, NEW_WALLET, 'ef'.repeat(32))
     expect(await wallets(t, s.authorId)).toEqual({
       earlier: WRITER,
       current: true,
@@ -115,19 +126,38 @@ describe('earnings.mine wallets', () => {
     })
   })
 
-  it(`past ${WALLET_WALK_CAP} published articles the answer says it is not complete`, async () => {
+  it(`past ${WALLET_WALK_CAP} registration requests the answer says it is not complete`, async () => {
     const t = convexTest(schema, modules)
-    const s = await seed(t, { open: false })
-    // The seed's two published articles plus 99: one past the cap.
-    await publishMore(t, s.authorId, WALLET_WALK_CAP - 1)
+    const s = await seed(t, { open: false, requests: true })
+    const rows = await t.run((ctx) => ctx.db.query('chainArticles').collect())
+    const own = rows.find((row) => row.authorAddress === WRITER)!
+    // Retried requests for the seed's article, newest first: past the cap.
+    for (let i = 0; i < WALLET_WALK_CAP; i++)
+      await request(t, s.authorId, own._id)
+    expect(await wallets(t, s.authorId)).toEqual({
+      earlier: null,
+      current: true,
+      complete: false,
+    })
+  })
+
+  it('reads no article: the chain row a request names is the whole answer', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false, requests: true })
     await verify(t, s.authorId, NEW_WALLET)
-    const answer = await wallets(t, s.authorId)
-    expect(answer?.complete).toBe(false)
+    // An article's text is never read: removing the registered article
+    // (the seed's other article keeps the writer a writer) changes nothing.
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query('chainArticles').collect())
+        if (row.articleId !== s.unregisteredId)
+          await ctx.db.delete(row.articleId)
+    })
+    expect(await wallets(t, s.authorId)).toMatchObject({ earlier: WRITER })
   })
 
   it('reads only the caller’s own articles, and nothing signed out', async () => {
     const t = convexTest(schema, modules)
-    const s = await seed(t, { open: false })
+    const s = await seed(t, { open: false, requests: true })
     // Another writer's registered article never names a wallet for this one.
     expect((await wallets(t, s.otherAuthorId))?.earlier).toBeNull()
     expect(await t.query(api.earnings.mine, {})).toBeNull()
