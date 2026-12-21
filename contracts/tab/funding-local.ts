@@ -108,6 +108,7 @@ for (const session of [false, true]) {
     assert(result.status !== 'NOT_FOUND', hash)
     const sourceSpent = sourceBefore - (await h.balance(source.publicKey()))
     const success = expected === 'success'
+    let diagnosticSource = 'parsed'
     let diagnostics = result.diagnosticEventsXdr ?? []
     // Some RPC versions nest diagnostics under events. The parsed result
     // exposes only the top-level form, so read the same hash in raw form.
@@ -116,6 +117,7 @@ for (const session of [false, true]) {
         events?: { diagnosticEventsXdr?: string[] }
         diagnosticEventsXdr?: string[]
       }
+      diagnosticSource = raw.events?.diagnosticEventsXdr ? 'raw.events' : 'raw'
       diagnostics = (
         raw.events?.diagnosticEventsXdr ??
         raw.diagnosticEventsXdr ??
@@ -139,6 +141,7 @@ for (const session of [false, true]) {
       sourceSpent,
       refusal,
       diagnostics: diagnostics.map((e) => e.toXdr('base64')),
+      diagnosticSource,
       diagnosticEvents: diagnostics,
       receipt,
       state: await state(),
@@ -148,8 +151,19 @@ for (const session of [false, true]) {
       assert.equal(sourceSpent, result.resultXdr.feeCharged)
     if (!success) {
       assert.equal(result.events.contractEventsXdr.flat().length, 0)
-      if (expected === 'host') assert.equal(refusal, null)
-      else assert.deepEqual(refusal, { contractId: tab, code: expected }, label)
+      if (expected === 'host') {
+        assert.equal(refusal, null)
+        assert(
+          diagnostics.some(({ event }) => {
+            const body = event.body
+            if (body.type !== 'v0') return false
+            const error = body.v0.topics[1]
+            return error?.type === 'scvError' && error.error.type === 'sceAuth'
+          }),
+          label
+        )
+      } else
+        assert.deepEqual(refusal, { contractId: tab, code: expected }, label)
     }
     return receipt
   }
@@ -345,8 +359,11 @@ for (const session of [false, true]) {
   for (const effect of effects)
     assert(!complete(page.events.filter((e) => e.id !== effect.id)))
   assert.deepEqual(
-    effects.map((e) => scValToNative(e.topic[0]!)),
-    receipt.map((e) => e.name)
+    effects.map((e) => ({
+      topics: e.topic.map((t) => scValToNative(t)),
+      data: scValToNative(e.value),
+    })),
+    receipt.map(({ topics, data }) => ({ topics, data }))
   )
   log({
     method,
