@@ -18,7 +18,7 @@ import {
   whenLong,
 } from '../copy'
 import { ReceiptFact as Fact } from '../ReceiptFact'
-import { rowAmount } from '../rowAmount'
+import { rowAmount, shareReadsZero } from '../rowAmount'
 import { paymentsStore } from '@/lib/payments/store'
 import { NO_THANKS, thankedBy } from '@/lib/payments/thanks'
 import { tipCounts } from '@/lib/payments/tipCounts'
@@ -62,6 +62,12 @@ export default function ReceiptBody({
   const unpaid = reader ? item.unpaid : item.unpaidNet
   const rest =
     item.status === 'not-paid' && paid.cents > 0 && unpaid ? unpaid : null
+  // A share that reads $0.00 has no headline figure: the receipt says
+  // whose tip it was, its status and the tip as sent.
+  const zero = shareReadsZero(item)
+  // A writer's tip that did not arrive in full: its share and token amount
+  // are the whole tip's, so they say so. Only "Arrived so far" arrived.
+  const ifFull = !reader && item.status === 'not-paid'
   // A tip the server has not accepted has no share or fee yet.
   const accepted = item.status !== 'sending'
   // Only a reader's tip that counts has a supporter number.
@@ -83,23 +89,29 @@ export default function ReceiptBody({
   return (
     <div className="qt-pocket__receipt">
       <div className="qt-pocket__slip">
-        <MoneyFigure
-          value={rowAmount(item)}
-          size="l"
-          tone={words.status === 'failed' ? 'muted' : 'default'}
-          label={
-            item.kept ? (
-              KEPT_TITLE
-            ) : reader ? (
-              <>
-                to <bdi>{item.counterparty.name}</bdi> for{' '}
-                {item.passage ? 'this line' : 'the article'}
-              </>
-            ) : (
-              `your share of a ${item.amount.display} tip from a reader, for ${item.passage ? 'this line' : 'your article'}`
-            )
-          }
-        />
+        {zero ? (
+          <p className="qt-pocket__fine">
+            {`A tip from a reader, for ${item.passage ? 'this line' : 'your article'}`}
+          </p>
+        ) : (
+          <MoneyFigure
+            value={rowAmount(item)}
+            size="l"
+            tone={words.status === 'failed' ? 'muted' : 'default'}
+            label={
+              item.kept ? (
+                KEPT_TITLE
+              ) : reader ? (
+                <>
+                  to <bdi>{item.counterparty.name}</bdi> for{' '}
+                  {item.passage ? 'this line' : 'the article'}
+                </>
+              ) : (
+                `your share of a ${item.amount.display} tip from a reader, for ${item.passage ? 'this line' : 'your article'}`
+              )
+            }
+          />
+        )}
         {supporterOf ? <SupporterLine number={supporter} /> : null}
         {thanksHeld || thanker ? (
           <p className="qt-pocket__thanker">
@@ -115,8 +127,10 @@ export default function ReceiptBody({
           <blockquote className="qt-pocket__quote">{item.passage}</blockquote>
         ) : null}
         <dl className="qt-pocket__facts">
+          {/* "Arrived" only for a tip that reached the writer: a part paid
+          whose share reads $0.00 still says what its row says. */}
           <Fact label="Status">
-            {words.status === 'done' && !rest ? 'Arrived' : words.short}
+            {item.status === 'on-chain' ? 'Arrived' : words.short}
           </Fact>
           {rest ? (
             <Fact label={reader ? 'Paid so far' : 'Arrived so far'}>
@@ -130,20 +144,34 @@ export default function ReceiptBody({
                   : 'did not complete'}
             </Fact>
           ) : null}
-          {rest ? <Fact label="Tip as sent">{item.amount.display}</Fact> : null}
+          {rest || zero ? (
+            <Fact label="Tip as sent">{item.amount.display}</Fact>
+          ) : null}
           <Fact label="When">{whenLong(item.at)}</Fact>
           <Fact label={reader ? 'From' : 'To'}>
             {reader ? 'Your balance' : 'Your earnings'}
           </Fact>
           {accepted && words.status !== 'failed' ? (
-            <Fact label={reader ? 'Writer’s share' : 'Your share'}>
+            <Fact
+              label={
+                reader
+                  ? 'Writer’s share'
+                  : ifFull
+                    ? 'Your share if paid in full'
+                    : 'Your share'
+              }
+            >
               {item.fee && item.net
                 ? `${format.money(item.net.cents)}, after Quilltip’s ${format.money(item.fee.cents)}`
                 : '97.5%, after Quilltip’s 2.5%'}
             </Fact>
           ) : null}
           {token ? (
-            <Fact label="Exact amount">
+            <Fact
+              label={
+                ifFull ? 'Your share in tokens if paid in full' : 'Exact amount'
+              }
+            >
               <span className="qt-pocket__token">{format.token(token)}</span>
             </Fact>
           ) : null}

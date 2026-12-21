@@ -82,7 +82,7 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       status: 'not-paid',
       at: NOW - 3 * 24 * 60 * 60 * 1000,
       // The money layer's sentence for an expired tip with nothing paid.
-      note: 'Did not complete. $1.00 is back in your balance.',
+      note: 'This tip did not complete.',
       thankedBy: null,
     },
     {
