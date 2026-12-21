@@ -1534,21 +1534,21 @@ for (const [width, height] of [
         }
       })
 
-// Focus that comes into a capped bar puts the page back only where the
-// browser moved it for that focus: a move already under way (the chosen line
-// brought above the bar, a scroll of the page) goes on to its end.
+// Focus that comes into a capped bar scrolls the bar and leaves the page where
+// it is (read.css): the chosen line, brought above a capped bar at once, stays
+// there, and a scroll of the page already under way goes on to its end.
 for (const motion of ['no-preference', 'reduce'] as const)
   test(`a phone at 200% page zoom, 201 by 357, ${motion === 'reduce' ? 'with less motion asked for' : 'with motion'}: focus and a Tab in the bar while the chosen line is still being brought above it leave the line above the bar`, async ({
     page,
     browserName,
   }, info) => {
-    // With less motion the line comes at once: its move and the focus may
-    // fall in one frame.
+    // Over a capped bar the line comes at once, with motion or without: its
+    // move and the focus may fall in one frame.
     await page.emulateMedia({ reducedMotion: motion })
     await page.setViewportSize({ width: 201, height: 357 })
     await signedOut(page, info.testId, '', { resting: true })
     await tapLine(page, LINES.pesos)
-    // At once, while the page is still to move or moving.
+    // At once: before the line is brought above the bar, or in its frame.
     await bar(page).getByRole('button', { name: 'Keep this line' }).focus()
     await page.keyboard.press(tabTo(browserName))
     await expect(bar(page).getByRole('button', { name: 'Share' })).toBeFocused()
