@@ -90,15 +90,17 @@ export function earlierWallet(
           line: `Pocket did not check all of your articles for a wallet you used before. If one is still set up for an earlier wallet, its tips stay held for that wallet.${takes}`,
         }
   const old = shortAddress(wallets.earlier)
-  const resume = 'and to resume tips on the ones you still publish.'
+  // Two ways to resume an article's tips: move it from its tips step, or
+  // change back. Only changing back reaches what is already held.
+  const resume = `To resume tips on an article you still publish, move it to your current wallet from its tips step, or change your wallet back to ${old}.`
   if (!heldForEarlier(earnings))
     return {
       kind: 'shared',
-      line: `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet.${takes} Change your wallet back to ${old} to withdraw those tips, ${resume}`,
+      line: `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet.${takes} Change your wallet back to ${old} to withdraw those tips. ${resume}`,
     }
   return {
     kind: 'held',
-    line: `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${old} to withdraw them, ${resume}`,
+    line: `Articles still set up for ${old}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${old} to withdraw them. ${resume}`,
   }
 }
 

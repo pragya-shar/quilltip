@@ -4771,7 +4771,7 @@ test.describe('the earnings wallet', () => {
       'Your earnings go to GABC…WXYZ. You can confirm another Stellar testnet wallet instead.'
     )
     await expect(sheet).toContainText(
-      'Articles that already take tips for GABC…WXYZ pause. Only GABC…WXYZ can resume them: confirm it again here.'
+      'Articles that already take tips for GABC…WXYZ pause. Each one moves to your new wallet from its tips step, which GABC…WXYZ confirms first. Or confirm GABC…WXYZ again here.'
     )
     // Said before any wallet is asked, for a writer who lost that wallet.
     await expect(sheet).toContainText(
@@ -4802,7 +4802,7 @@ test.describe('the earnings wallet', () => {
       sheet.locator('.qt-add__content').getByRole('status')
     ).toContainText('Your earnings now go to GDEF…STUV on Stellar testnet.')
     await expect(sheet).toContainText(
-      'Articles you turn tips on for from now pay this wallet. Articles set up for GABC…WXYZ stay paused until you confirm GABC…WXYZ again.'
+      'Articles you turn tips on for from now pay this wallet. Articles set up for GABC…WXYZ stay paused until you move each one from its tips step, or confirm GABC…WXYZ again.'
     )
     expect((await log(page)).signed).toEqual(['link'])
   })
@@ -4899,7 +4899,7 @@ test.describe('the earnings wallet', () => {
     }) => {
       await page.goto(`${WRITER}&earlier=old`)
       await expect(earlierLine(page)).toHaveText(
-        `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${OLD} to withdraw them, and to resume tips on the ones you still publish.`
+        `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet, as does any balance you added from it. Change your wallet back to ${OLD} to withdraw them. To resume tips on an article you still publish, move it to your current wallet from its tips step, or change your wallet back to ${OLD}.`
       )
       await expect(withdrawButton(page)).toHaveCount(0)
     })
@@ -4907,7 +4907,7 @@ test.describe('the earnings wallet', () => {
     const takes =
       'Withdraw takes only what your wallet now can collect, and shows that amount before you sign.'
     const sharedWords = (withdraw: boolean) =>
-      `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet.${withdraw ? ` ${takes}` : ''} Change your wallet back to ${OLD} to withdraw those tips, and to resume tips on the ones you still publish.`
+      `Articles still set up for ${OLD}, a wallet you used before, keep their tips held for that wallet.${withdraw ? ` ${takes}` : ''} Change your wallet back to ${OLD} to withdraw those tips. To resume tips on an article you still publish, move it to your current wallet from its tips step, or change your wallet back to ${OLD}.`
     const sharedLine = sharedWords(true)
 
     test('some articles pay this wallet too: the figure counts both wallets, and the withdrawal says it takes only this wallet’s part', async ({
