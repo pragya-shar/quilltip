@@ -112,3 +112,76 @@ describe('the withdraw sheet', () => {
     expect(step()).toBe('signing')
   })
 })
+
+describe('the practice money the balance page states', () => {
+  it('goes from the Add money sheet to the withdraw sheet, which names it beside the lumens', async () => {
+    vi.resetModules()
+    history.replaceState(null, '', '/?connected&closing&gift=1')
+    const react = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    act = react.act
+    const { createElement } = react
+    const { emulatedServices } =
+      await import('../../e2e/fixtures/add-money/emulated')
+    const { AddMoneyServicesProvider } =
+      await import('@/components/pocket/money/services')
+    const { default: AddMoneySheet } =
+      await import('@/components/pocket/sheets/AddMoney')
+    const { default: BalanceWithdrawSheet } =
+      await import('@/components/pocket/sheets/BalanceWithdraw')
+    const { sheetStack } = await import('@/shell/sheetStack')
+    const root = createRoot(host)
+    leave = () => act(() => root.unmount())
+    const show = (body: ReturnType<typeof createElement>) =>
+      act(async () =>
+        root.render(
+          createElement(AddMoneyServicesProvider, {
+            services: emulatedServices,
+            children: body,
+          })
+        )
+      )
+    const until = (test: () => void) =>
+      vi.waitFor(
+        async () => {
+          await act(async () => {
+            await new Promise((done) => setTimeout(done, 20))
+          })
+          test()
+        },
+        { timeout: 4_000, interval: 5 }
+      )
+    /** As a keyboard does: a click with no pointer is never held. */
+    const press = async (name: string) => {
+      const button = () =>
+        [...host.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === name
+        )
+      await until(() => expect(button()).toBeDefined())
+      await act(async () => button()!.click())
+    }
+
+    await show(
+      createElement(AddMoneySheet, {
+        props: { practice: '$0.12' },
+        close: () => {},
+      } as Parameters<typeof AddMoneySheet>[0])
+    )
+    await press('Review $10')
+    await press('Withdraw first')
+    const [opened] = sheetStack.get()
+    expect(opened!.id).toBe('balance-withdraw')
+
+    await show(
+      createElement(BalanceWithdrawSheet, {
+        props: opened!.props,
+        close: () => {},
+      } as Parameters<typeof BalanceWithdrawSheet>[0])
+    )
+    await until(() =>
+      expect(host.textContent).toContain(
+        '$0.12 of practice money (1 XLM) stays in your balance. It can only be tipped.'
+      )
+    )
+  })
+})
