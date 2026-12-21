@@ -344,8 +344,8 @@ total that it reads itself.
     `getByArticle`, `getArticleStats`) are internal: they carry amounts, and
     amounts stay private to the tipper's receipts and the writer's own reads.
   - `canTip` requires `chainArticles.REGISTERED`.
-- **`convex/articles.ts` `publishArticle`.** Computes `contentHash` from
-  `canonicalArticleBytes`, and exposes the registration state.
+- **`convex/write.ts` `publish`.** Computes `contentHash` from
+  `canonicalArticleBytes`.
 - **`convex/arweave.ts`.** Uploads `canonicalArticleBytes` as the body. The
   upload time moves to a tag.
 - **`convex/crons.ts`.** Adds `pollEvents` (1 min), `recheckPending` (2 min),

@@ -35,6 +35,7 @@ import {
   shareCodeOf,
 } from '../../convex/shares'
 import crons from '../../convex/crons'
+import { publishDraft } from '../articles/publishDraft'
 import {
   canonicalText,
   identifyPassage,
@@ -863,7 +864,7 @@ describe('reconcileArticle and the article paths', () => {
         content: doc('The ferry leaves at seven. The tide is gentle today.'),
       })
     )
-    await author.mutation(api.articles.publishArticle, { id: ids.article })
+    await publishDraft(author, ids.article)
     await t.finishAllScheduledFunctions(vi.runAllTimers)
     expect((await shareRow(t, code))!.quote).toBeNull()
   })
