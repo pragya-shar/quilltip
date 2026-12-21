@@ -1,5 +1,4 @@
 import { firstTipUnderWay, firstTipState } from './firstTipState'
-import { lineMovesStarted } from './pageMove'
 
 /** Reading comes first: a sticky dock taller than this share of the
  * small viewport sits in the page's flow instead (`data-in-flow`, and
@@ -62,10 +61,6 @@ const IN_FLIGHT = ['sending', 'checking', 'sent'].reduce(
  * change the dock's height. */
 const ENDED =
   '.qt-tip:not([data-phase="idle"]):not([data-phase="unavailable"]), .qt-read__dock-retry, [data-wraps]'
-/** How many frames after a focus in a capped dock its page hold waits for
- * the browser's move for it: WebKit makes it in a task after the focus,
- * by the next frame, or a frame or two later on a busy page. */
-const FOCUS_MOVE_FRAMES = 3
 /** An end that stands in the bar, as the bar as drawn sees it (`keepDrawn`):
  * as ENDED, but a wallet tip's control only with its reason shown. Its
  * control has no phase of its own, so ENDED takes it for an end even idle,
@@ -163,8 +158,6 @@ export function measureDock(
   // as drawn did not hold (`keepDrawn`).
   let inputs = ''
   let refused = ''
-  // A focus's page hold, waiting for the next frame.
-  let still = 0
   // The ruler's box: a new width, or a larger small viewport, is a new view
   // at once; a smaller one at the same width waits to be settled. Its
   // height is the root's client height (the same height in iOS Safari)
@@ -273,9 +266,6 @@ export function measureDock(
     const was = node.getBoundingClientRect().top
     capped(0)
     inFlow(true)
-    // Not capped now: a focus's page hold no longer applies.
-    cancelAnimationFrame(still)
-    still = 0
     if (!seen) return
     const pad = parseFloat(getComputedStyle(node).paddingBottom) || 0
     const rows = Math.min(
@@ -296,70 +286,6 @@ export function measureDock(
       node.removeAttribute('data-capped')
       node.style.removeProperty('--qt-dock-cap')
     }
-  }
-  // Focus in a capped dock scrolls the dock, not the page. WebKit also
-  // moves the page for a control in the dock's lower part (its box, less
-  // the pinned dock's negative scroll margin, shell/shell.css, has no
-  // height left), before the focus event or in a task after it: the page
-  // is put back in the next frame, before it is drawn. Left alone: a page
-  // that is moving (a fling, a line on its way: a scroll event in the
-  // frames before), and the chosen line brought into view
-  // (shell/pageMove.ts), until the page is still.
-  let pageAt = { x: window.scrollX, y: window.scrollY }
-  // The page moves until two frames pass with no scroll event. The hold's
-  // own moves (the focus's, while it waits, and its putting back) are not
-  // counted. `lineStill`: the line moves started when the page was last
-  // still.
-  let moving = false
-  let calm = 0
-  let ticking = 0
-  let lineStill = lineMovesStarted()
-  let putBack: number | null = null
-  const tick = () => {
-    calm++
-    if (calm < 2) {
-      ticking = requestAnimationFrame(tick)
-      return
-    }
-    ticking = 0
-    moving = false
-    lineStill = lineMovesStarted()
-  }
-  const pageMoved = () => {
-    if (window.scrollX === pageAt.x && window.scrollY === pageAt.y) return
-    pageAt = { x: window.scrollX, y: window.scrollY }
-    if (putBack === window.scrollY) {
-      putBack = null
-      return
-    }
-    // The hold's wait does not count its own focus's move; a line move's
-    // scroll counts, so the hold comes back after it.
-    if (still && !lineOnItsWay()) return
-    moving = true
-    calm = 0
-    if (!ticking) ticking = requestAnimationFrame(tick)
-  }
-  const lineOnItsWay = () => lineMovesStarted() !== lineStill
-  const focusIn = (event: FocusEvent) => {
-    if (!node.hasAttribute('data-capped')) return
-    if (!(event.target instanceof Node) || !node.contains(event.target)) return
-    if (moving || lineOnItsWay()) return
-    const { x, y } = pageAt
-    const before = window.scrollX !== x || window.scrollY !== y
-    const hold = (frames: number) => {
-      still = requestAnimationFrame(() => {
-        still = 0
-        if (lineOnItsWay()) return
-        // This frame's scroll events came first: a move the focus made
-        // after its event is in `pageAt` now.
-        if (before || pageAt.x !== x || pageAt.y !== y) {
-          putBack = y
-          window.scrollTo({ left: x, top: y, behavior: 'instant' })
-        } else if (frames > 1) hold(frames - 1)
-      })
-    }
-    cancelAnimationFrame(still)
-    hold(FOCUS_MOVE_FRAMES)
   }
   // A capped dock that opens shows its first rows; a new word from the bar
   // (a press under way, its end, a wallet tip's state) is scrolled into the
@@ -508,18 +434,15 @@ export function measureDock(
   })
   const unsubscribe = firstTipState.subscribe(holdEnded)
   document.addEventListener('focusout', focusLeft)
-  node.addEventListener('focusin', focusIn)
   // The visible area moves the lift only, never the placement.
   const visible = window.visualViewport
   window.addEventListener('scroll', report, { passive: true })
-  window.addEventListener('scroll', pageMoved, { passive: true })
   window.addEventListener('resize', report)
   visible?.addEventListener('resize', report)
   visible?.addEventListener('scroll', report)
   return () => {
     cancelAnimationFrame(frame)
     window.removeEventListener('scroll', report)
-    window.removeEventListener('scroll', pageMoved)
     window.removeEventListener('resize', report)
     visible?.removeEventListener('resize', report)
     visible?.removeEventListener('scroll', report)
@@ -529,9 +452,6 @@ export function measureDock(
     node.removeEventListener('animationend', report)
     unsubscribe()
     document.removeEventListener('focusout', focusLeft)
-    node.removeEventListener('focusin', focusIn)
-    cancelAnimationFrame(still)
-    cancelAnimationFrame(ticking)
     clearTimeout(left)
     clearTimeout(quiet)
     if (sticky) inFlow(false)

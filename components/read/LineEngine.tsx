@@ -11,7 +11,6 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { sheetStack } from '@/shell/sheetStack'
-import { lineMoveStarts } from '@/shell/pageMove'
 import { parseReadAnchor, readAnchor } from '@/lib/tiptap/readAnchors'
 import { sentenceSpans } from '@/hooks/read/sentences'
 import { normalizePassageText } from '@/lib/passages/sentences'
@@ -157,23 +156,11 @@ export function keepInView(span: PaintedSpan) {
         : rect.top < top
           ? rect.top - top
           : 0
-  if (!delta) return
-  // The place, kept within the page: its largest offset is taken as the
-  // page's height less the larger of the window's height (larger with a
-  // phone browser's bars hidden) and the root's (larger with the page
-  // pinched in), so the place is never past the end the page can reach.
-  const page = document.documentElement
-  const end =
-    page.scrollHeight - Math.max(window.innerHeight, page.clientHeight)
-  const place = Math.max(0, Math.min(window.scrollY + delta, end))
-  // Less than a pixel to go may make no scroll event (whole-pixel offsets):
-  // not a move. Nor is a place the other way (the page already past the end
-  // taken here): the line would go further under the bar. A counted move
-  // always moves the page, toward the line.
-  if ((place - window.scrollY) * Math.sign(delta) < 1) return
-  // A focus in the bar that comes now does not put the page back.
-  lineMoveStarts()
-  window.scrollTo({ top: place, behavior: reduce ? 'instant' : 'smooth' })
+  if (delta)
+    window.scrollTo({
+      top: window.scrollY + delta,
+      behavior: reduce ? 'instant' : 'smooth',
+    })
 }
 
 let stopFollowing: (() => void) | null = null
