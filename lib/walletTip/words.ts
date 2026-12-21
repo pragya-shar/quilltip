@@ -44,10 +44,13 @@ export const WORDS = {
   elsewhere: 'Checking your last tip',
   cancelled: 'You cancelled in your wallet. Nothing was sent.',
   notSent: 'Nothing was sent.',
+  /** A payment that needs a person's review: the only case that says so. */
   review:
     'Your wallet sent a payment we could not match exactly. We are looking into it; do not send it again.',
-  paidElsewhere:
-    'Your tip was paid to a different address from the one shown. We are looking into it.',
+  /** The writer changed their wallet while the tip was on its way: paid in
+   * full to the new one, and nobody reviews it (history: "Sent to updated
+   * address"). */
+  paidElsewhere: 'Your tip was paid to the writer’s updated address.',
   tryAgain: 'Try again',
   anotherWallet: 'Choose another wallet',
   keepReading: 'Keep reading',

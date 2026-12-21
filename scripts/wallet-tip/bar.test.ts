@@ -282,7 +282,22 @@ describe('a tip from the wallet, in the bar', () => {
     draw()
     await press()
     await act(async () => push(view('mismatch_review')))
-    expect(note()).toBe(WORDS.review)
+    expect(note()).toBe(
+      'Your wallet sent a payment we could not match exactly. We are looking into it; do not send it again.'
+    )
+    expect(says()).toBe('Keep reading')
+    await press()
+    expect(note()).toBeNull()
+    expect(says()).toBe('Tip line $1 from wallet')
+    expect(requests).toBe(1)
+  })
+
+  it('a wallet move announces payment to the updated address and offers no retry', async () => {
+    draw()
+    await press()
+    await act(async () => push(view('mismatch_author')))
+    // Paid in full and nobody reviews it: no sentence says a review.
+    expect(note()).toBe('Your tip was paid to the writer’s updated address.')
     expect(says()).toBe('Keep reading')
     await press()
     expect(note()).toBeNull()
