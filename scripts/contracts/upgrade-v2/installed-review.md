@@ -130,10 +130,17 @@ operators and workers stopped. Leave the journal and lock untouched until
 the process is confirmed gone and both reviewers finish these checks.
 
 1. Preserve the exact bytes and their SHA-256. Compare the announced run,
-   operation and expectation with both independent start records. Require
-   exactly one complete `open` line and its final LF, with no other bytes.
-   Rebuild it from the reviewed v3 header and recorded timestamp. Match
-   the run ID, expectation digest, network, contract and both code hashes.
+   operation and expectation with both independent lists. Each must contain
+   exactly one start for this run and segment, with the SHA-256 of the empty
+   byte string as its journal digest. A later start means records are missing.
+   Require exactly one complete `open` line and its final LF, with no other
+   bytes. Rebuild the line in the order used by [the journal](log.ts)
+   (`at`, `version`, `runId`, `event`, `expectation`, `network`, `contract`,
+   `oldWasmSha256`, `newWasmSha256`, `recordSha256`). Take `at` from the
+   file. It must be no earlier than the announced start in either list and
+   no later than the last possible process activity. The checksum alone
+   cannot establish the time. Match every other header field to the reviewed
+   v3 expectation.
    Recompute `recordSha256` as the digest of the JSON array containing
    `Quilltip installed journal v3` and the line object without that field.
    Compare the entire serialized line byte for byte. Verify any predecessor
@@ -142,8 +149,11 @@ the process is confirmed gone and both reviewers finish these checks.
    `restore-roles` or a new `begin-recovery` segment, compare all four
    account sequences against the reviewed starting sequences. Verify
    complete successful and failed transaction history from the last
-   reconciled ledger through a fresh common ledger. Include fee-bumped
-   envelopes, restores, contract calls and changes to every expected key.
+   reconciled ledger through a fresh common ledger. Require its close
+   time to be at least 120 seconds after the last instant the stopped
+   process could have run and strictly past any possible envelope expiry.
+   Stop if that instant cannot be bounded. Include fee-bumped envelopes,
+   restores, contract calls and changes to every expected key.
    Require no dispatch, fee, sequence change or landed operation for this
    attempt and no change to the reviewed contract state. Confirm with each
    holder and the sending process records that no prompt, signed envelope
