@@ -70,6 +70,36 @@ const tip = (page: Page) =>
 const who = (page: Page) => bar(page).locator('.qt-read__who')
 /** The bar at rest: one row, with the way to the article's own tip. */
 const rest = (page: Page) => bar(page).locator('.qt-read__rest')
+/** Where the bar is, and where its rule puts it (shell/dockMeasure.ts): in
+ * the page's flow when the open bar takes more than two thirds of the small
+ * view, or more than half of it with less than 8rem left over the bar, and
+ * pinned otherwise. The bar is measured open, as the page measures it, so
+ * the answer holds in any font. */
+const placing = (page: Page) =>
+  bar(page).evaluate((el) => {
+    const dock = el as HTMLElement
+    const ruler = document.createElement('div')
+    ruler.style.cssText =
+      'position:fixed;inset-block-start:0;inset-inline:0;block-size:100svh;visibility:hidden;pointer-events:none;contain:strict'
+    document.body.append(ruler)
+    const view =
+      ruler.getBoundingClientRect().height ||
+      document.documentElement.clientHeight
+    ruler.remove()
+    const rests = dock.hasAttribute('data-rests')
+    if (rests) dock.setAttribute('data-measure', '')
+    const open = dock.offsetHeight
+    if (rests) dock.removeAttribute('data-measure')
+    const rem =
+      parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+    const share = open / view
+    return {
+      inFlow: dock.hasAttribute('data-in-flow'),
+      byRule: rests
+        ? share > 2 / 3 || (share > 1 / 2 && view - open < 8 * rem)
+        : share > 1 / 2,
+    }
+  })
 /** The article's tip, asked for from the bar at rest. */
 async function openBar(page: Page) {
   await rest(page).getByRole('link', { name: 'Tip the article' }).tap()
@@ -749,7 +779,9 @@ test('a line chosen while the article’s tip is under way: the bar says it was 
 })
 
 // Where the open bar sits: past two thirds of the view it is in the page's
-// flow; under that it stays pinned under the line the reader chose.
+// flow. A view as narrow as a phone at 200% page zoom is near that line, and
+// the font's width decides the side: there the place is asserted from the
+// rule and the bar's measured height, and at 200% text as a fixed answer too.
 for (const [name, width, height, size, flow] of [
   ['a phone on its side at 200% text', 740, 360, '200%', true],
   ['a phone at 200% page zoom', 195, 422, '100%', false],
@@ -765,7 +797,12 @@ for (const [name, width, height, size, flow] of [
     }, size)
     await cold(page, info.testId)
     if (flow) await expect(bar(page)).toHaveAttribute('data-in-flow', '')
-    else await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+    await expect
+      .poll(async () => {
+        const { inFlow, byRule } = await placing(page)
+        return inFlow === byRule
+      })
+      .toBe(true)
     await tip(page).scrollIntoViewIfNeeded()
     await page.waitForTimeout(500)
     await tip(page).tap()
@@ -837,7 +874,11 @@ const chosenLine = (page: Page) =>
 const SIDEWAYS_INSETS =
   ':root { --qt-safe-bottom: 20px !important; --qt-safe-left: 62px !important; --qt-safe-right: 62px !important; }'
 
-for (const [name, width, height, phrase, kept, insets, wide] of [
+/** The article's text alone made larger, the bar as it was: a sentence is
+ * then taller than the room over the bar in any font. */
+const TALL_TEXT = '#read-body p { font-size: 2.5rem !important; }'
+
+for (const [name, width, height, phrase, kept, style, wide] of [
   // A phone on its side with the browser's bars shown: the open bar is
   // under half of what is left. A sentence that fits over the bar is
   // there whole, clear of the header.
@@ -853,7 +894,9 @@ for (const [name, width, height, phrase, kept, insets, wide] of [
   ],
   // With the insets a phone has there: the inset under the bar is a
   // fifth of what the bar may take, and the bar still opens pinned, in
-  // the usual font and in a wide one.
+  // the usual font and in a wide one. (At 812 x 265 in the wide font one
+  // more line of the bar's fine sentence would leave it pinned by a few
+  // pixels only.)
   ...FONTS.flatMap(
     ([font, wide]) =>
       [
@@ -877,17 +920,18 @@ for (const [name, width, height, phrase, kept, insets, wide] of [
         ],
       ] as const
   ),
-  // The smallest phone on its side: the bar is still under half.
+  // The smallest phone on its side: the bar is still under half, by a
+  // few pixels. One more line of its fine sentence would put it in the
+  // page's flow, as the rule says, and this case would then not hold.
   ['a small phone on its side', 667, 250, LINES.pesos, 'either', '', false],
-  ['a phone at 200% page zoom', 195, 422, LINES.pesos, 'either', '', false],
   // A sentence taller than the room over the bar is kept by its start.
   [
-    'a phone at 200% page zoom, a long sentence',
-    195,
-    422,
+    'a phone on its side, a sentence taller than the room over the bar',
+    740,
+    290,
     LONGER,
     'start',
-    '',
+    TALL_TEXT,
     false,
   ],
 ] as const)
@@ -895,14 +939,14 @@ for (const [name, width, height, phrase, kept, insets, wide] of [
     page,
   }, info) => {
     await page.setViewportSize({ width, height })
-    if (insets)
+    if (style)
       await page.addInitScript((css) => {
         addEventListener('DOMContentLoaded', () => {
-          const style = document.createElement('style')
-          style.textContent = css
-          document.head.append(style)
+          const sheet = document.createElement('style')
+          sheet.textContent = css
+          document.head.append(sheet)
         })
-      }, insets)
+      }, style)
     await signedOut(page, info.testId, '', { resting: true })
     if (wide) await setInAWideFont(page)
     const top = () =>
@@ -971,7 +1015,9 @@ for (const [name, width, height, phrase, kept, insets, wide] of [
     expect(ways).toHaveLength(2)
     for (const way of ways) {
       expect(way.top).toBeGreaterThanOrEqual(barTop)
-      expect(way.bottom).toBeLessThanOrEqual(height - (insets ? 20 : 0) + 1)
+      expect(way.bottom).toBeLessThanOrEqual(
+        height - (style === SIDEWAYS_INSETS ? 20 : 0) + 1
+      )
     }
     const [first, second] = ways
     if (!first || !second) throw new Error('The bar has two other ways in.')
