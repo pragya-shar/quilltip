@@ -222,14 +222,14 @@ test.each([true, false])(
         id: ids.article,
         title: 'Not mine',
       })
-    ).rejects.toThrow('Not authorized')
+    ).rejects.toThrow('Article not found')
     await expect(
       reader.mutation(api.articles.saveDraft, {
         id: ids.article,
         title: 'Not mine',
         content: body('Not mine.'),
       })
-    ).rejects.toThrow('Not authorized')
+    ).rejects.toThrow('Draft not found')
     await expect(
       t.mutation(api.articles.saveDraft, {
         id: ids.article,

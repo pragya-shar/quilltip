@@ -997,8 +997,10 @@ export const updateArticle = mutation({
         : storedArticleContent(args.content)
 
     const article = await ctx.db.get(args.id)
-    if (!article) throw new Error('Article not found')
-    if (article.authorId !== userId) throw new Error('Not authorized')
+    // A missing article and another author's article get the same answer.
+    if (!article || article.authorId !== userId) {
+      throw new Error('Article not found')
+    }
     if (isArticleLocked(article)) {
       throw new ConvexError(PUBLISHED_ARTICLE_LOCKED_MESSAGE)
     }
@@ -1168,8 +1170,10 @@ export const deleteArticle = mutation({
     if (!userId) throw new Error('Not authenticated')
 
     const article = await ctx.db.get(args.id)
-    if (!article) throw new Error('Article not found')
-    if (article.authorId !== userId) throw new Error('Not authorized')
+    // A missing article and another author's article get the same answer.
+    if (!article || article.authorId !== userId) {
+      throw new Error('Article not found')
+    }
 
     if (!canDeleteDraft(article)) {
       throw new Error('Published articles cannot be deleted from Quilltip')
@@ -1247,8 +1251,10 @@ export const saveDraft = mutation({
     if (args.id) {
       // Update existing draft
       const article = await ctx.db.get(args.id)
-      if (!article) throw new Error('Draft not found')
-      if (article.authorId !== userId) throw new Error('Not authorized')
+      // A missing article and another author's article get the same answer.
+      if (!article || article.authorId !== userId) {
+        throw new Error('Draft not found')
+      }
       if (isArticleLocked(article)) {
         throw new ConvexError(PUBLISHED_ARTICLE_LOCKED_MESSAGE)
       }

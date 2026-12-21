@@ -250,8 +250,10 @@ export const updateArticleCoverImage = mutation({
     if (!userId) throw new Error('Not authenticated')
 
     const article = await ctx.db.get(args.articleId)
-    if (!article) throw new Error('Article not found')
-    if (article.authorId !== userId) throw new Error('Not authorized')
+    // A missing article and another author's article get the same answer.
+    if (!article || article.authorId !== userId) {
+      throw new Error('Article not found')
+    }
     if (isArticleLocked(article)) {
       throw new ConvexError(PUBLISHED_ARTICLE_LOCKED_MESSAGE)
     }
