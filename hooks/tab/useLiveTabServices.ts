@@ -170,6 +170,7 @@ export function useLiveTabServices(): TabServices {
           answer.replacedByRequestId !== undefined
         )
           return { replacedByRequestId: answer.replacedByRequestId }
+        if (answer.state === 'closed' && answer.mayRefresh) return 'open'
         return answer.state
       },
       releasePrepare: (args) =>

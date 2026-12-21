@@ -52,6 +52,8 @@ export type TipRequestState =
       state: 'closed'
       code?: typeof TAB_NOT_ACCEPTED
       replacedByRequestId?: string
+      /** Only a waiting tab keeps checking for a pre-sign replacement. */
+      mayRefresh?: true
     }
   | { requestId: string; state: 'none'; checkedAt: number }
 
@@ -194,14 +196,12 @@ async function stateOf(
   }
   const ended =
     args.now > row.createdAt + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS
-  // Submit accepts only a PREPARED row inside its window.
-  return {
-    requestId,
-    state:
-      row.status !== 'PREPARED' || ended || (await sequenceTaken(ctx, row))
-        ? 'closed'
-        : 'open',
-  }
+  if (row.status !== 'PREPARED' || ended) return { requestId, state: 'closed' }
+  // This id can no longer land, but the original tab may still replace
+  // its unsigned prepare. Reconciliation must keep seeing a closed id.
+  if (await sequenceTaken(ctx, row))
+    return { requestId, state: 'closed', mayRefresh: true }
+  return { requestId, state: 'open' }
 }
 
 type Hold = Doc<'firstTipHolds'>

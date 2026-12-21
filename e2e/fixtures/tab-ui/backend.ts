@@ -755,10 +755,9 @@ export function checkEarlierTip(state: FixtureState, requestId: string) {
       return 'unknown'
     return { replacedByRequestId: next.requestId }
   }
-  const seq = state.pairs[row.keyId + '|' + row.writer]?.seq ?? 0
-  return row.released || Date.now() > row.expiresAt + 60_000 || seq >= row.seq
-    ? 'closed'
-    : 'open'
+  // This fixture returns the observer's view. Even a taken sequence
+  // can still refresh until the original prepare is released or ages out.
+  return row.released || Date.now() > row.expiresAt + 60_000 ? 'closed' : 'open'
 }
 
 export function releasePrepare(

@@ -54,8 +54,14 @@ describe('the quick tip fixture follows prepare and release on the server', () =
       cumulative: first.amount,
       leaves: ['00'.repeat(32)],
     }
+    expect(checkEarlierTip(state, 'one')).toBe('open')
     expect(prepareTip(state, next).seq).toBe(2)
     expect(state.prepared[first.prepareId]?.released).toBe(true)
+    expect(checkEarlierTip(state, 'one')).toBe('closed')
+  })
+  it('ends the observation when an abandoned prepare ages out', () => {
+    const { state, first } = start()
+    state.prepared[first.prepareId]!.expiresAt = Date.now() - 61_000
     expect(checkEarlierTip(state, 'one')).toBe('closed')
   })
   it('holds only this choice while receipt evidence is missing and the deadline is live', () => {

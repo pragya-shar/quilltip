@@ -142,6 +142,26 @@ describe('what an answer ends', () => {
     })
   })
 
+  it('still ends the exact stale request when an observer may wait for a refresh', () => {
+    const stale = {
+      requestId: 'r1',
+      state: 'closed',
+      mayRefresh: true,
+    } as const
+    const closed = {
+      requestId: 'r1',
+      job: { status: 'failed', code: EXPIRED_CONFIRMED },
+    }
+    expect(end(entry(), stale, NOW)).toEqual(closed)
+    const signed = entry({
+      submit: { prepareId: 'p1', signature: 's' } as never,
+    })
+    const answers = new Map<string, RequestAnswer>([['r1', stale]])
+    expect(conclude(signed, answers, NOW)).toBeNull()
+    answers.set('prepare:p1', { ...stale, requestId: 'prepare:p1' })
+    expect(conclude(signed, answers, NOW)).toEqual(closed)
+  })
+
   it('a confirmed refusal only on "closed", or with nothing prepared after the server window', () => {
     expect(
       end(entry(), { requestId: 'r1', state: 'closed' }, NOW)?.job

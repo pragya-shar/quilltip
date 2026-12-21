@@ -22,6 +22,7 @@ import {
   TIP_CLOSED_MARGIN_MS,
   TIP_REQUEST_CHECK_MAX,
   hasUncertainChoice,
+  tipRequestStates,
 } from '../../convex/lib/chain/tipRequestState'
 import {
   HIGHLIGHT,
@@ -49,6 +50,43 @@ import {
 } from './tab-kit'
 
 withTabEnv()
+
+function observeReads<DB extends object>(db: DB) {
+  const counts = {
+    documents: 0,
+    indexes: [] as string[],
+    takes: [] as number[],
+  }
+  // Count documents returned by real fixture reads, not billing units.
+  // Empty accepted-hold ranges still need an upper bound on take.
+  function observe<T extends object>(target: T): T {
+    return new Proxy(target, {
+      get(object, key) {
+        const method: unknown = Reflect.get(object, key)
+        if (typeof method !== 'function') return method
+        if (key === 'withIndex')
+          return (index: string, ...args: unknown[]) => {
+            counts.indexes.push(index)
+            return observe(Reflect.apply(method, object, [index, ...args]))
+          }
+        if (['query', 'order', 'filter'].includes(String(key)))
+          return (...args: unknown[]) =>
+            observe(Reflect.apply(method, object, args))
+        if (
+          !['take', 'get', 'first', 'unique', 'collect'].includes(String(key))
+        )
+          return method.bind(object)
+        return async (...args: unknown[]) => {
+          if (key === 'take') counts.takes.push(Number(args[0]))
+          const rows: unknown = await Reflect.apply(method, object, args)
+          counts.documents += Array.isArray(rows) ? rows.length : Number(!!rows)
+          return rows
+        }
+      },
+    })
+  }
+  return { db: observe(db), counts }
+}
 
 describe('checkTipRequests', () => {
   it('answers accepted with the receipt’s facts after a submit whose reply was lost', async () => {
@@ -279,6 +317,115 @@ describe('checkTipRequests, its bound', () => {
 })
 
 describe('reader recovery and writer evidence on another device', () => {
+  it.each(['article', 'line'])(
+    'an observer waits for a stale %s while the unsigned press can refresh',
+    async (kind) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const reader = as(t, s.readerId)
+      const check = async () =>
+        (
+          await reader.mutation(api.tabs.checkTipRequests, {
+            requestIds: ['original'],
+          })
+        )[0]
+      const highlight = kind === 'line' ? HIGHLIGHT : undefined
+      const competing = await prepare(t, s, {
+        requestId: 'different',
+        highlight: kind === 'article' ? HIGHLIGHT : undefined,
+      })
+      await prepare(t, s, { requestId: 'original', highlight })
+      await expect(
+        prepare(t, s, { requestId: 'observer', highlight })
+      ).rejects.toMatchObject({
+        data: expect.objectContaining({
+          code: 'TAB_TIP_PENDING',
+          earlierRequestId: 'original',
+        }),
+      })
+      expect(await check()).toEqual({ requestId: 'original', state: 'open' })
+      await submit(t, s, competing)
+      expect(await check()).toEqual({
+        requestId: 'original',
+        state: 'closed',
+        mayRefresh: true,
+      })
+      expect(
+        await as(t, s.authorId).mutation(api.tabs.checkTipRequests, {
+          requestIds: ['original'],
+        })
+      ).toEqual([{ requestId: 'original', state: 'unknown' }])
+      const measure = () =>
+        t.run(async (ctx) => {
+          const { db, counts } = observeReads(ctx.db)
+          await tipRequestStates(
+            { ...ctx, db },
+            {
+              userId: s.readerId,
+              requestIds: ['original'],
+              now: Date.now(),
+            }
+          )
+          return counts
+        })
+      // The request and receipt, plus the highlight table for a line.
+      const lookups = Array(kind === 'article' ? 2 : 3).fill('by_request')
+      expect(await measure()).toEqual({
+        indexes: [...lookups, 'by_pair'],
+        documents: 2,
+        takes: [],
+      })
+      const next = await reader.mutation(api.tabs.prepareTip, {
+        requestId: 'fresh',
+        replacesRequestId: 'original',
+        articleId: s.articleId,
+        keyId: 0,
+        amountCents: 10,
+        highlight,
+      })
+      expect(next.receipt.seq).toBe(2)
+      await submit(t, s, next)
+      expect(await check()).toEqual({
+        requestId: 'original',
+        state: 'closed',
+        replacedByRequestId: 'fresh',
+      })
+      expect(await measure()).toEqual({
+        indexes: [...lookups, 'by_request'],
+        documents: 2,
+        takes: [],
+      })
+      expect(
+        await reader.mutation(api.tabs.checkTipRequests, {
+          requestIds: ['fresh'],
+        })
+      ).toEqual([
+        { requestId: 'fresh', state: 'accepted', receipt: expect.any(Object) },
+      ])
+    }
+  )
+
+  it('ends the wait for an abandoned stale prepare at the server deadline', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const stale = await prepare(t, s, { requestId: 'stale' })
+    const other = await prepare(t, s, { requestId: 'different', cents: 20 })
+    await submit(t, s, other)
+    const row = await t.run((ctx) => ctx.db.get(stale.prepareId))
+    const deadline = row!.createdAt + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS
+    const read = () =>
+      as(t, s.readerId).mutation(api.tabs.checkTipRequests, {
+        requestIds: ['stale'],
+      })
+    vi.setSystemTime(deadline)
+    expect(await read()).toEqual([
+      { requestId: 'stale', state: 'closed', mayRefresh: true },
+    ])
+    vi.setSystemTime(deadline + 1)
+    expect(await read()).toEqual([{ requestId: 'stale', state: 'closed' }])
+    vi.setSystemTime(T0)
+  })
+
   it('a stale line closes on both devices as soon as another choice takes its sequence', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
@@ -365,6 +512,17 @@ describe('reader recovery and writer evidence on another device', () => {
       )
       const fresh = await resume('after-reload')
       expect((await resume('after-reload')).prepareId).toBe(fresh.prepareId)
+      expect(
+        await reader.mutation(api.tabs.checkTipRequests, {
+          requestIds: ['before-reload'],
+        })
+      ).toEqual([
+        {
+          requestId: 'before-reload',
+          state: 'closed',
+          replacedByRequestId: 'after-reload',
+        },
+      ])
       expect(await errorCode(submit(t, s, old))).toBe('TAB_PREPARE_NOT_FOUND')
       await submit(t, s, fresh)
       expect(await errorCode(resume('second-replacement'))).toBe(
@@ -871,49 +1029,13 @@ describe('reader recovery and writer evidence on another device', () => {
       const highlight = kind === 'line' ? HIGHLIGHT : undefined
       const measure = () =>
         t.run(async (ctx) => {
-          const takes: number[] = []
-          let documents = 0
-          // Count documents returned by real fixture reads, not billing units.
-          // Empty accepted-hold ranges still need an upper bound on take.
-          function observe<T extends object>(target: T): T {
-            return new Proxy(target, {
-              get(object, key) {
-                const method: unknown = Reflect.get(object, key)
-                if (typeof method !== 'function') return method
-                if (
-                  ['query', 'withIndex', 'order', 'filter'].includes(
-                    String(key)
-                  )
-                )
-                  return (...args: unknown[]) =>
-                    observe(Reflect.apply(method, object, args))
-                if (
-                  !['take', 'get', 'first', 'unique', 'collect'].includes(
-                    String(key)
-                  )
-                )
-                  return method.bind(object)
-                return async (...args: unknown[]) => {
-                  if (key === 'take') takes.push(Number(args[0]))
-                  const rows: unknown = await Reflect.apply(
-                    method,
-                    object,
-                    args
-                  )
-                  documents += Array.isArray(rows)
-                    ? rows.length
-                    : Number(!!rows)
-                  return rows
-                }
-              },
-            })
-          }
-          const blocked = await hasUncertainChoice(
-            { ...ctx, db: observe(ctx.db) },
-            s.readerId,
-            { articleId: s.articleId, amountCents: 10, highlight }
-          )
-          return { blocked, documents, takes }
+          const { db, counts } = observeReads(ctx.db)
+          const blocked = await hasUncertainChoice({ ...ctx, db }, s.readerId, {
+            articleId: s.articleId,
+            amountCents: 10,
+            highlight,
+          })
+          return { blocked, documents: counts.documents, takes: counts.takes }
         })
       expect(await measure()).toEqual({
         blocked: false,
