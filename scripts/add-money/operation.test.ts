@@ -95,6 +95,46 @@ describe('the price and the cap a reader consents to', () => {
     expect(quickTipsOperation(reading).balance).toBe(String(82 * XLM))
   })
 
+  it('sizes the deposit to read back as the amount, and prepares none that would pass the room', () => {
+    const reading = { priceUsd: 0.123, available: '0' }
+    // $10.00 at $0.123: 81.3008130 XLM read back as $9.99; one stroop more
+    // reads back as $10.00.
+    const add = addOperation(reading, 1000, false)!
+    expect(add.amount).toBe('813008131')
+    expect(add.balanceAfter).toBe('813008131')
+    // A room the amount would pass: no request, never one sent short.
+    expect(addOperation(reading, 1000, false, '813008130')).toBeNull()
+    expect(addOperation(reading, 1000, false, '813008131')!.amount).toBe(
+      add.amount
+    )
+  })
+
+  it('prepares at a fresh price or with more room what it refused before, and refuses again with neither', () => {
+    // "Try again" sends the same request with the reading of that press.
+    const room = '813008130'
+    const refused = () =>
+      addOperation({ priceUsd: 0.123, available: '0' }, 1000, false, room)
+    expect(refused()).toBeNull()
+    expect(refused()).toBeNull()
+    // A higher price: fewer lumens for the same dollars.
+    expect(
+      addOperation({ priceUsd: 0.1231, available: '0' }, 1000, false, room)!
+        .amount
+    ).toBe('812347685')
+    expect(
+      addOperation(
+        { priceUsd: 0.123, available: '0' },
+        1000,
+        false,
+        '813008131'
+      )
+    ).not.toBeNull()
+    // A lower price: more lumens, further past the room.
+    expect(
+      addOperation({ priceUsd: 0.1229, available: '0' }, 1000, false, room)
+    ).toBeNull()
+  })
+
   for (const usd of [0.07, 0.1235, 0.1273, 0.33])
     it(`states the $50 cap as $50 at ${usd} dollars a Lumen`, () => {
       const plan = keyPlan({
