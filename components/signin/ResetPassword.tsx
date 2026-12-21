@@ -54,7 +54,11 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
         '',
         location.pathname + location.search
       )
-    setPrefill({ email: recallResetEmail(), code: fromLink })
+    // The request form is replaced on a link visit. Keep anything already
+    // typed or autofilled before this effect, ahead of a remembered address.
+    const address = email.current?.value || recallResetEmail()
+    // Strict Mode can repeat the effect after the fragment has gone.
+    setPrefill((old) => ({ email: address, code: fromLink || old.code }))
     if (fromLink) setStep('verify')
     // A kept intent the sheet did not hand to this page is not its own.
     keepHandedIntent({ consume: false })
@@ -206,7 +210,11 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
             <button
               type="button"
               className="qt-signin__text-button"
-              onClick={() => setStep('verify')}
+              onClick={() => {
+                const address = email.current?.value ?? ''
+                setPrefill((old) => ({ ...old, email: address }))
+                setStep('verify')
+              }}
             >
               Enter it
             </button>

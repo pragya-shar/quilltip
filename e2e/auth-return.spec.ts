@@ -1679,6 +1679,11 @@ test('reset requests and refused codes give both readers the same browser logs',
       await page.getByLabel('Email', { exact: true }).fill(email)
       if (verify) {
         await page.getByLabel('New password').fill('Synthetic test password')
+        // The link swaps the initial request form for the code form.
+        // An address filled before that swap must survive it.
+        await expect(page.getByLabel('Email', { exact: true })).toHaveValue(
+          email
+        )
         await page.getByRole('button', { name: 'Change password' }).click()
         await expect(page.getByText(/That code didn’t work/)).toBeVisible()
       } else {
