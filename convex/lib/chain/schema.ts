@@ -96,6 +96,9 @@ export const tipChainFields = {
   chainEventId: v.optional(v.string()),
   tabReceiptId: v.optional(v.string()),
   requestId: v.optional(v.string()),
+  // Only a retired, unsigned tab prepare can name a successor. Its own
+  // receipt state remains closed, including for device reconciliation.
+  replacedByRequestId: v.optional(v.string()),
   submissionId: v.optional(v.id('chainSubmissions')),
   // Expected payment fields, set at prepare and never changed.
   /** `article_id`, 32 bytes, lowercase hex. */

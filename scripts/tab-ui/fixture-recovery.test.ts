@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  checkEarlierTip,
   prepareTip,
   releasePrepare,
   serverKey,
@@ -29,6 +30,7 @@ describe('the quick tip fixture follows prepare and release on the server', () =
       requestId: args.requestId,
       prepareId: first.prepareId,
     })
+    expect(checkEarlierTip(state, args.requestId)).toBe('closed')
     expect(() => prepareTip(state, args)).toThrow('TAB_PREPARE_EXPIRED')
     expect(() =>
       submitTip(
@@ -54,6 +56,7 @@ describe('the quick tip fixture follows prepare and release on the server', () =
     }
     expect(prepareTip(state, next).seq).toBe(2)
     expect(state.prepared[first.prepareId]?.released).toBe(true)
+    expect(checkEarlierTip(state, 'one')).toBe('closed')
   })
   it('holds only this choice while receipt evidence is missing and the deadline is live', () => {
     const { state, first, next } = start()
@@ -67,6 +70,20 @@ describe('the quick tip fixture follows prepare and release on the server', () =
     state.prepared[first.prepareId]!.expiresAt = Date.now() - 61_000
     expect(prepareTip(state, next)).toBeTruthy()
   })
+  it('links a refresh only while its successor belongs to this reader', () => {
+    const { state, first, next } = start()
+    const fresh = prepareTip(state, { ...next, replacesRequestId: 'one' })
+    expect(checkEarlierTip(state, 'one')).toEqual({
+      replacedByRequestId: 'two',
+    })
+    expect(checkEarlierTip(state, 'two')).toBe('open')
+    state.prepared[fresh.prepareId]!.readerAddress = 'another'
+    expect(checkEarlierTip(state, 'one')).toBe('unknown')
+    delete state.prepared[fresh.prepareId]
+    expect(checkEarlierTip(state, 'one')).toBe('unknown')
+    expect(state.prepared[first.prepareId]?.released).toBe(true)
+  })
+
   it('allows another line without displacing the original prepare', () => {
     const { state, first, next } = start()
     expect(

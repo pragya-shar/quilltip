@@ -1303,6 +1303,12 @@ describe('useTabTip', () => {
     'unknown',
     'account change',
     'timeout',
+    'refreshed',
+    'refreshed and closed',
+    'replacement limit',
+    'replacement cycle',
+    'replacement timeout',
+    'network failure',
   ] as const)('follows the original request only, even on %s', async (end) => {
     const store = createSessionKeyStore({ ...db, forceFallback: true })
     const scope = { tabContractId: TAB, readerAddress: READER }
@@ -1331,11 +1337,14 @@ describe('useTabTip', () => {
     }
     const submit = vi.fn(services.submitTip)
     services.submitTip = submit
-    let finish!: (value: 'accepted' | 'closed' | 'unknown') => void
+    type Answer = Awaited<ReturnType<TabServices['checkEarlierTip']>>
+    let finish!: (value: Answer) => void
+    let fail!: () => void
     const check = vi.fn<TabServices['checkEarlierTip']>(
       () =>
-        new Promise((resolve) => {
+        new Promise((resolve, reject) => {
           finish = resolve
+          fail = () => reject(new Error('offline'))
         })
     )
     services.checkEarlierTip = check
@@ -1354,6 +1363,51 @@ describe('useTabTip', () => {
         emit(world)
         await act(async () => finish('accepted'))
         expect(out.tip!.earlier).toBeNull()
+      } else if (end === 'network failure') {
+        await act(async () => fail())
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_000)
+        })
+        expect(out.tip!.earlier).toBe('unknown')
+        expect(check).toHaveBeenCalledTimes(1)
+      } else if (end === 'replacement cycle') {
+        await act(async () => finish({ replacedByRequestId: 'fresh' }))
+        await act(async () => finish({ replacedByRequestId: 'original' }))
+        expect(check).toHaveBeenCalledTimes(2)
+        expect(out.tip!.earlier).toBe('unknown')
+      } else if (end === 'replacement limit') {
+        for (let i = 1; i <= 4; i++) {
+          await act(async () => finish({ replacedByRequestId: 'new-' + i }))
+          expect(check).toHaveBeenLastCalledWith('new-' + i)
+          expect(out.tip!.earlier).toBe('checking')
+        }
+        await act(async () => finish({ replacedByRequestId: 'new-5' }))
+        expect(check).toHaveBeenCalledTimes(5)
+        expect(out.tip!.earlier).toBe('unknown')
+      } else if (end === 'replacement timeout') {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(360_000)
+        })
+        await act(async () => finish({ replacedByRequestId: 'fresh' }))
+        expect(check).toHaveBeenLastCalledWith('fresh')
+        expect(out.tip!.earlier).toBe('checking')
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1_000)
+        })
+        await act(async () => finish('accepted'))
+        expect(out.tip!.earlier).toBe('unknown')
+      } else if (end === 'refreshed' || end === 'refreshed and closed') {
+        await act(async () => finish({ replacedByRequestId: 'fresh' }))
+        expect(check).toHaveBeenLastCalledWith('fresh')
+        expect(out.tip!.earlier).toBe('checking')
+        await act(async () => finish('open'))
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500)
+        })
+        expect(check.mock.calls).toEqual([['original'], ['fresh'], ['fresh']])
+        const result = end === 'refreshed' ? 'accepted' : 'closed'
+        await act(async () => finish(result))
+        expect(out.tip!.earlier).toBe(result)
       } else if (end === 'timeout') {
         await act(async () => {
           await vi.advanceTimersByTimeAsync(362_000)

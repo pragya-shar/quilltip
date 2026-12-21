@@ -47,7 +47,12 @@ export type AcceptedTipFacts = {
 export type TipRequestState =
   | { requestId: string; state: 'accepted'; receipt: AcceptedTipFacts }
   | { requestId: string; state: 'open' | 'unknown' }
-  | { requestId: string; state: 'closed'; code?: typeof TAB_NOT_ACCEPTED }
+  | {
+      requestId: string
+      state: 'closed'
+      code?: typeof TAB_NOT_ACCEPTED
+      replacedByRequestId?: string
+    }
   | { requestId: string; state: 'none'; checkedAt: number }
 
 /** The key a prepared row is answered under (`prepareIds`). */
@@ -158,6 +163,35 @@ async function stateOf(
     !['PREPARED', 'EXPIRED', 'FAILED'].includes(row.status)
   )
     return { requestId, state: 'unknown' }
+  // A refresh changes the prepare id, not the press. Keep this id closed
+  // for reconciliation. Only an observer may follow the separate link,
+  // one hop per call. Never infer it from a similar or more recent tip.
+  const nextId = row.replacedByRequestId
+  if (nextId !== undefined) {
+    const next = await ctx.db
+      .query('startOffset' in row ? 'highlightTips' : 'tips')
+      .withIndex('by_request', (q) => q.eq('requestId', nextId))
+      .first()
+    if (
+      row.status !== 'EXPIRED' ||
+      !next ||
+      next._id === row._id ||
+      next.tipperId !== args.userId ||
+      next.channel !== 'tab' ||
+      next.articleId !== row.articleId ||
+      next.amountCents !== row.amountCents ||
+      next.tabPrepare?.tabAccountId !== row.tabPrepare.tabAccountId ||
+      next.tabPrepare.keyId !== row.tabPrepare.keyId ||
+      next.tabPrepare.contentHash !== row.tabPrepare.contentHash ||
+      next.expectedAuthorAddress !== row.expectedAuthorAddress ||
+      next.expectedTipperAddress !== row.expectedTipperAddress ||
+      next.tokenContractId !== row.tokenContractId ||
+      next.chainEpoch !== row.chainEpoch ||
+      next.chainHighlightKey !== row.chainHighlightKey
+    )
+      return { requestId, state: 'unknown' }
+    return { requestId, state: 'closed', replacedByRequestId: nextId }
+  }
   const ended =
     args.now > row.createdAt + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS
   // Submit accepts only a PREPARED row inside its window.

@@ -1360,6 +1360,7 @@ export async function prepareTabTip(
   if (prior) {
     const canRetire = replacing
       ? prior.requestId === args.replacesRequestId &&
+        prior.replacedByRequestId === undefined &&
         prior.tabPrepare?.keyId === args.keyId &&
         prior.expectedAuthorAddress === check.writerAddress &&
         prior.expectedTipperAddress === check.readerAddress
@@ -1430,6 +1431,11 @@ export async function prepareTabTip(
     })
   } else {
     rowId = await ctx.db.insert('tips', common)
+  }
+  // Only the explicit pre-sign refresh continues this press. A stale
+  // sequence retired for a different press must not point at that press.
+  if (replacing && prior) {
+    await patchTipRow(ctx, prior._id, { replacedByRequestId: args.requestId })
   }
   return prepareResponse(ctx, (await ctx.db.get(rowId))!, false)
 }

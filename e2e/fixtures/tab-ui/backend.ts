@@ -132,6 +132,7 @@ export type FixtureState = {
       articleId: string
       highlight?: TabTipHighlight | null
       released?: boolean
+      replacedByRequestId?: string
     }
   >
   accepted: Record<string, SubmittedTabTip>
@@ -673,7 +674,10 @@ export function prepareTip(
     throw new FixtureError('TAB_TIP_PENDING')
   if (prior) {
     const retire = replacing
-      ? prior.requestId === args.replacesRequestId && prior.keyId === args.keyId
+      ? prior.requestId === args.replacesRequestId &&
+        prior.replacedByRequestId === undefined &&
+        prior.readerAddress === FIXTURE_READER &&
+        prior.keyId === args.keyId
       : (state.pairs[prior.keyId + '|' + prior.writer]?.seq ?? 0) >= prior.seq
     if (!retire || state.accepted[prior.prepareId])
       throw new FixtureError(
@@ -713,6 +717,7 @@ export function prepareTip(
     existing: false,
   }
   state.prepared[prepared.prepareId] = prepared
+  if (replacing && prior) prior.replacedByRequestId = prepared.requestId
   return structuredClone(prepared)
 }
 
@@ -720,7 +725,7 @@ export function checkEarlierTip(state: FixtureState, requestId: string) {
   const row = Object.values(state.prepared).find(
     (p) => p.requestId === requestId
   )
-  if (!row) return 'unknown'
+  if (!row || row.readerAddress !== FIXTURE_READER) return 'unknown'
   const receipt = state.accepted[row.prepareId]
   if (receipt) {
     const tip = state.tips.find((t) => t.receiptId === receipt.receiptId)
@@ -729,6 +734,26 @@ export function checkEarlierTip(state: FixtureState, requestId: string) {
     return ['REJECTED', 'VOID_RESET', 'UNPAID'].includes(tip.status)
       ? 'closed'
       : 'accepted'
+  }
+  if (row.replacedByRequestId !== undefined) {
+    const next = Object.values(state.prepared).find(
+      (p) => p.requestId === row.replacedByRequestId
+    )
+    if (
+      !row.released ||
+      !next ||
+      next === row ||
+      next.readerAddress !== FIXTURE_READER ||
+      next.articleId !== row.articleId ||
+      next.keyId !== row.keyId ||
+      next.writer !== row.writer ||
+      next.amount !== row.amount ||
+      next.highlight?.startOffset !== row.highlight?.startOffset ||
+      next.highlight?.endOffset !== row.highlight?.endOffset ||
+      next.highlight?.text !== row.highlight?.text
+    )
+      return 'unknown'
+    return { replacedByRequestId: next.requestId }
   }
   const seq = state.pairs[row.keyId + '|' + row.writer]?.seq ?? 0
   return row.released || Date.now() > row.expiresAt + 60_000 || seq >= row.seq

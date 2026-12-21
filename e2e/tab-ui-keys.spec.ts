@@ -271,6 +271,83 @@ test('two browser tabs tipping the same selection overlap once, then a fresh pre
   expect(await signs(other)).toBe(1)
 })
 
+test('another tab follows the same press through a ledger refresh before signing', async ({
+  page,
+}) => {
+  const session = `refresh-${crypto.randomUUID()}`
+  await open(page, 'tip-two-tabs', session)
+  const other = await page.context().newPage()
+  await open(other, 'tip-two-tabs', session)
+  const checks: string[] = []
+  other.on('request', (request) => {
+    if (request.url().includes('/api/checkEarlierTip'))
+      checks.push(request.postDataJSON().requestId)
+  })
+
+  let refresh!: () => void
+  const observed = new Promise<void>((resolve) => {
+    refresh = resolve
+  })
+  let release!: () => void
+  const followed = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const ids: string[] = []
+  await page.route('**/api/prepareTip*', async (route) => {
+    const args = route.request().postDataJSON()
+    if (args.replacesRequestId) {
+      expect(args.replacesRequestId).toBe(ids[0])
+      ids.push(args.requestId)
+      return route.continue()
+    }
+    const response = await route.fetch()
+    const original = await response.json()
+    ids.push(args.requestId)
+    await observed
+    // The first response describes a ledger ahead of this device. The real
+    // signer must refresh before it signs, with another page already watching.
+    await route.fulfill({
+      json: {
+        ...original,
+        seq: 2,
+        leafHashes: ['ab'.repeat(32)],
+        cumulativeBefore: original.amount,
+        receipt: {
+          ...original.receipt,
+          seq: 2,
+          cumulativeAfter: (BigInt(2) * BigInt(original.amount)).toString(),
+        },
+      },
+    })
+  })
+  await page.route('**/api/submitTip*', async (route) => {
+    await followed
+    await route.continue()
+  })
+  try {
+    await tip(page)
+    await expect.poll(() => ids.length).toBe(1)
+    await tip(other)
+    await expect(text(other, 'Checking your earlier tip')).toBeVisible()
+    await expect.poll(() => checks[0]).toBe(ids[0])
+    expect(await signs(page)).toBe(0)
+    refresh()
+    await expect.poll(() => ids.length).toBe(2)
+    await expect.poll(() => checks.at(-1)).toBe(ids[1])
+    await expect(text(other, 'Checking your earlier tip')).toBeVisible()
+    await expect(
+      other.getByRole('button', { name: 'Send another' })
+    ).toHaveCount(0)
+  } finally {
+    refresh()
+    release()
+  }
+  await expect(text(other, 'Your earlier tip was sent.')).toBeVisible()
+  expect(await signs(other)).toBe(0)
+  expect(await signs(page)).toBe(1)
+  expect((await backend(other)).activity.tips.map((t) => t.seq)).toEqual([1])
+})
+
 test('two browser tabs wait for a refused earlier tip before offering a fresh press', async ({
   page,
 }) => {

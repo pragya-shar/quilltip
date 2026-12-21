@@ -133,10 +133,12 @@ export type TabServices = {
   prepareWithdraw(): Promise<
     OperationContext & { withdrawUnlockLedger: number | null }
   >
-  /** Only the current reader's original request can answer a blocked press. */
+  /** The named request or its verified pre-sign replacement, never another press. */
   checkEarlierTip(
     requestId: string
-  ): Promise<'accepted' | 'closed' | 'open' | 'unknown'>
+  ): Promise<
+    'accepted' | 'closed' | 'open' | 'unknown' | { replacedByRequestId: string }
+  >
   releasePrepare?(args: {
     requestId: string
     prepareId: string

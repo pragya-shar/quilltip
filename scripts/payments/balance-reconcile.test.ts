@@ -447,6 +447,33 @@ describe('a signed tip, and a tip renamed by a fresh prepare', () => {
     })
   })
 
+  it('keeps the retired id closed and requires the refreshed id’s own answer', () => {
+    const renamed = entry({
+      requestId: 'fresh-1',
+      originId: 'pressed-1',
+      submit: SIGNED,
+      createdAt: late,
+    })
+    const retired = {
+      requestId: 'pressed-1',
+      state: 'closed' as const,
+      replacedByRequestId: 'fresh-1',
+    }
+    const answers = new Map<string, RequestAnswer>([['pressed-1', retired]])
+    expect(conclude(renamed, answers, NOW)).toBeNull()
+    answers.set('fresh-1', { requestId: 'fresh-1', state: 'open' })
+    expect(conclude(renamed, answers, NOW)).toBeNull()
+    answers.set('fresh-1', {
+      requestId: 'fresh-1',
+      state: 'accepted',
+      receipt: facts(),
+    })
+    expect(conclude(renamed, answers, NOW)).toMatchObject({
+      requestId: 'fresh-1',
+      job: { status: 'sent', receiptId: 'rc1' },
+    })
+  })
+
   it('is refused only with proof for every id it has had', () => {
     const renamed = entry({
       requestId: 'fresh-1',

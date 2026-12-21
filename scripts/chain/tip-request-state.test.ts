@@ -313,6 +313,11 @@ describe('reader recovery and writer evidence on another device', () => {
       highlight: HIGHLIGHT,
     })
     expect(again.receipt.seq).toBe(2)
+    expect(
+      await reader.mutation(api.tabs.checkTipRequests, {
+        requestIds: ['line'],
+      })
+    ).toEqual([{ requestId: 'line', state: 'closed' }])
     await submit(t, s, again)
     expect((await voucherRow(t)).seq).toBe(2)
   })
@@ -340,6 +345,11 @@ describe('reader recovery and writer evidence on another device', () => {
           })
         ).toBe(true)
       }
+      expect(
+        await reader.mutation(api.tabs.checkTipRequests, {
+          requestIds: ['before-reload'],
+        })
+      ).toEqual([{ requestId: 'before-reload', state: 'closed' }])
       const resume = (requestId: string, amountCents = 10) =>
         reader.mutation(api.tabs.prepareTip, {
           requestId,
@@ -360,6 +370,94 @@ describe('reader recovery and writer evidence on another device', () => {
         'TAB_TIP_PENDING'
       )
       expect((await voucherRow(t)).seq).toBe(1)
+    }
+  )
+
+  it.each(['article', 'line'])(
+    'links only the reader’s retired %s prepare to its actual successor',
+    async (kind) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const reader = as(t, s.readerId)
+      const highlight = kind === 'line' ? HIGHLIGHT : undefined
+      const original = await prepare(t, s, { requestId: 'original', highlight })
+      await expect(
+        prepare(t, s, { requestId: 'observer', highlight })
+      ).rejects.toMatchObject({
+        data: expect.objectContaining({
+          code: 'TAB_TIP_PENDING',
+          earlierRequestId: 'original',
+        }),
+      })
+      const next = await reader.mutation(api.tabs.prepareTip, {
+        requestId: 'fresh',
+        replacesRequestId: 'original',
+        articleId: s.articleId,
+        amountCents: 10,
+        keyId: 0,
+        highlight,
+      })
+      const check = (requestIds: string[]) =>
+        reader.mutation(api.tabs.checkTipRequests, { requestIds })
+      const retired = {
+        requestId: 'original',
+        state: 'closed',
+        replacedByRequestId: 'fresh',
+      }
+      expect(await check(['original', 'fresh'])).toEqual([
+        retired,
+        { requestId: 'fresh', state: 'open' },
+      ])
+      expect(
+        await as(t, s.authorId).mutation(api.tabs.checkTipRequests, {
+          requestIds: ['original'],
+          prepareIds: [original.prepareId],
+        })
+      ).toEqual([
+        { requestId: 'original', state: 'unknown' },
+        { requestId: 'prepare:' + original.prepareId, state: 'unknown' },
+      ])
+      const result = await submit(t, s, next)
+      expect(await check(['original', 'fresh'])).toMatchObject([
+        retired,
+        {
+          requestId: 'fresh',
+          state: 'accepted',
+          receipt: { receiptId: result.receiptId },
+        },
+      ])
+      expect((await voucherRow(t)).seq).toBe(1)
+    }
+  )
+
+  it.each(['other reader', 'missing', 'different choice'])(
+    'withholds a refresh link when its successor is %s',
+    async (condition) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const reader = as(t, s.readerId)
+      await prepare(t, s, { requestId: 'before' })
+      const next = await reader.mutation(api.tabs.prepareTip, {
+        requestId: 'after',
+        replacesRequestId: 'before',
+        articleId: s.articleId,
+        amountCents: 10,
+        keyId: 0,
+      })
+      await t.run(async ({ db }) => {
+        if (condition === 'missing') return db.delete(next.prepareId)
+        await db.patch(
+          next.prepareId,
+          condition === 'other reader'
+            ? { tipperId: s.authorId }
+            : { amountCents: 99 }
+        )
+      })
+      expect(
+        await reader.mutation(api.tabs.checkTipRequests, {
+          requestIds: ['before'],
+        })
+      ).toEqual([{ requestId: 'before', state: 'unknown' }])
     }
   )
 

@@ -165,6 +165,11 @@ export function useLiveTabServices(): TabServices {
           answer.state === 'none'
         )
           return 'unknown'
+        if (
+          answer.state === 'closed' &&
+          answer.replacedByRequestId !== undefined
+        )
+          return { replacedByRequestId: answer.replacedByRequestId }
         return answer.state
       },
       releasePrepare: (args) =>

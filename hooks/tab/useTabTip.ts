@@ -41,6 +41,10 @@ export type { TabTipAvailability }
 
 export type EarlierTip = 'checking' | 'accepted' | 'closed' | 'unknown'
 
+// A normal press refreshes at most once. Allow repeated recoveries, but
+// never let an invalid chain poll forever or become a confirmed failure.
+const MAX_EARLIER_REFRESHES = 4
+
 /** A second page never signs to find out what happened. Follow only the
  * request the server named. If it cannot be read, point to Activity without
  * authorizing a retry. Unmount and account changes stop the observation. */
@@ -61,7 +65,8 @@ function useEarlierTip(
   useEffect(() => {
     if (!blocked?.earlierRequestId) return
     const press = blocked
-    const requestId = blocked.earlierRequestId
+    let requestId: string = blocked.earlierRequestId
+    const seen = new Set([requestId])
     let stopped = false
     let retry: ReturnType<typeof setTimeout> | undefined
     const stop = () => {
@@ -81,6 +86,19 @@ function useEarlierTip(
     async function read() {
       const state = await check(requestId).catch(() => 'unknown' as const)
       if (stopped) return
+      if (typeof state === 'object') {
+        const next = state.replacedByRequestId
+        if (!next || seen.has(next) || seen.size > MAX_EARLIER_REFRESHES) {
+          stop()
+          setAnswer({ press, state: 'unknown' })
+          return
+        }
+        seen.add(next)
+        requestId = next
+        // Keep the original timeout and backoff across all successors.
+        void read()
+        return
+      }
       if (state === 'open') {
         retry = setTimeout(read, delay)
         delay = Math.min(10_000, delay * 2)
