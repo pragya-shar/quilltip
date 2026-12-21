@@ -653,9 +653,11 @@ Notes:
 9. One line, "Sending your tip…", while `submitTip` runs (`{ clientStep: 'sending' }`).
 10. `accepted` first ("Tip sent from your tab"), `settled` later. `shortfall`,
     `unpaid`, `rejected` and `void-reset` follow the result table.
-11. A refused submission (balance, limit or key changed) retries once
-    automatically from prepare, as the flow requires. If it still fails, show
-    the refusal.
+11. One press signs at most one voucher. Before signing, a stale ledger
+    sequence can trigger one fresh prepare. If a reply is lost after signing,
+    retry only the same signed voucher. Show a definite refusal and wait for a
+    new press before preparing another tip. For an unknown result or
+    `TAB_TIP_PENDING`, check the earlier tip without signing again.
 12. Only if Convex refuses tab tips while Core is paused. Settlement itself is
     never paused.
 13. These flows move no XLM from the wallet beyond the network fee, so the
