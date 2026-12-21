@@ -4179,6 +4179,37 @@ test.describe('turning tips on after publishing', () => {
     ])
   })
 
+  test('a ledger read that never answers: the step waits to its time bound, then offers the acceptance as it does when the read fails', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await pausedAs(context, page)
+    await propose(page, sheet)
+    // A connection that stalls: the network's latest ledger has no answer.
+    await context.addCookies([{ name: 'qt_ledger', value: 'never', url: BASE }])
+    await page.reload()
+    await expect(
+      page.getByText(
+        new RegExp(
+          `^${ADDRESS} confirmed the move\. Checking that it can still be accepted\.$`
+        )
+      )
+    ).toBeVisible({ timeout: 10_000 })
+    await expect(
+      page.getByRole('button', { name: 'Accept the move' })
+    ).toHaveCount(0)
+    // The read's bound is ten seconds.
+    await expect(page.getByText(accepting)).toBeVisible({ timeout: 20_000 })
+    // The acceptance reads the ledger again before anything is signed.
+    await ledger(context, 100)
+    await wallet(context, 'moved')
+    await press(page, page.getByRole('button', { name: 'Accept the move' }))
+    await chooseFreighter(page)
+    await expect(
+      page.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+  })
+
   test('declined in the wallet, or accepted with the old wallet: nothing signed, said so, and tips stay paused', async ({
     context,
     page,

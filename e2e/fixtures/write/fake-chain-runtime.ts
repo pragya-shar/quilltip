@@ -49,7 +49,11 @@ export function v2Runtime() {
       allowHttp: true,
     },
     server,
-    // The network's latest ledger (`qt_ledger`), 100 unless a test says.
-    latestLedger: async () => Number(fixtureMode('qt_ledger') || '100'),
+    // The network's latest ledger (`qt_ledger`), 100 unless a test says;
+    // `never` is a connection that stalls: the read has no answer.
+    latestLedger: async () =>
+      fixtureMode('qt_ledger') === 'never'
+        ? new Promise<number>(() => {})
+        : Number(fixtureMode('qt_ledger') || '100'),
   }
 }

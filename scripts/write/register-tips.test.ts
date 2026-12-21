@@ -12,6 +12,7 @@ import { walletPicker } from '@/lib/stellar/v2/wallet-picker'
 import { FEE_CEILING_STROOPS } from '@/lib/drafts/tipsRegistrar'
 import {
   FIXTURE_CORE,
+  MOVED,
   PASSPHRASE,
   WRITER,
 } from '../../e2e/fixtures/write/fake-stellar'
@@ -51,7 +52,12 @@ const sheets = vi.hoisted(() => {
 })
 vi.mock('@/shell/sheetStack', () => ({ sheetStack: sheets.sheetStack }))
 
-import registerTips from '@/components/write/sheets/tips/registerTips'
+import registerTips, {
+  LEDGER_READ_MS,
+  acceptMove,
+  latestLedger,
+  proposeMove,
+} from '@/components/write/sheets/tips/registerTips'
 import { settleChosen } from '@/components/write/sheets/tips/pickerChoice'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
 
@@ -105,7 +111,7 @@ beforeEach(async () => {
   sheets.open.clear()
   sheets.opened.length = 0
   await wallet.disconnect()
-  for (const name of ['qt_wallet', 'qt_fee', 'qt_rpc'])
+  for (const name of ['qt_wallet', 'qt_fee', 'qt_rpc', 'qt_ledger'])
     document.cookie = `${name}=; path=/; max-age=0`
   localStorage.clear()
 })
@@ -350,5 +356,96 @@ describe('leaving, and what the wallet hands back', () => {
     expect(result).toMatchObject({ status: 'failed' })
     expect((result as { detail: string }).detail).toMatch(/Nothing was sent\.$/)
     expect(calls.some((c) => c.name === 'submitted')).toBe(false)
+  })
+})
+
+describe('moving a paused article', () => {
+  const NOT_PREPARED = {
+    status: 'failed',
+    code: 'SERVER',
+    title: 'Quilltip could not prepare this',
+    detail: 'Check your connection and try again. Nothing was sent.',
+  }
+
+  /** The account's answer to the first step: a proposal to `newAuthor`. */
+  function moveAccount(o: { newAuthor?: string } = {}) {
+    const calls: { name: string; args: Record<string, unknown> }[] = []
+    const convex = {
+      mutation: async (_ref: unknown, args: Record<string, unknown>) => {
+        if (!('requestId' in args)) {
+          calls.push({ name: 'txHash' in args ? 'submitted' : 'failed', args })
+          return null
+        }
+        calls.push({ name: 'prepare', args })
+        const ref = articleRef(ARTICLE)
+        return {
+          submissionId: 's1',
+          existing: false,
+          kind: 'author_propose',
+          contractId: FIXTURE_CORE,
+          networkPassphrase: PASSPHRASE,
+          maxTime: Math.floor(Date.now() / 1000) + 300,
+          signer: WRITER.publicKey(),
+          articleKey: bytesToHex(chainArticleId(WRITER.publicKey(), ref)),
+          articleRef: bytesToHex(ref),
+          author: WRITER.publicKey(),
+          contentHash: 'ab'.repeat(32),
+          arweaveId: null,
+          splits: [],
+          newAuthor: o.newAuthor ?? MOVED.publicKey(),
+          liveUntilLedger: 100 + 7 * 17_280,
+        }
+      },
+    }
+    return { convex: convex as never, calls }
+  }
+
+  describe('the network’s latest ledger', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    })
+
+    it('a read that answers leaves no timer behind', async () => {
+      await expect(latestLedger()).resolves.toBe(100)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('a read that never answers fails at its time bound, not before', async () => {
+      setCookie('qt_ledger', 'never')
+      let outcome = 'pending'
+      latestLedger().then(
+        () => (outcome = 'answered'),
+        (error: Error) => (outcome = error.message)
+      )
+      await vi.advanceTimersByTimeAsync(LEDGER_READ_MS - 1)
+      expect(outcome).toBe('pending')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(outcome).toBe('The ledger read ran out of time')
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    for (const [name, move] of [
+      ['a proposal', proposeMove],
+      ['an acceptance', acceptMove],
+    ] as const)
+      it(`${name} whose ledger read never answers: it ends at the bound as a failed read does, and nothing is asked of the account or a wallet`, async () => {
+        setCookie('qt_ledger', 'never')
+        const { convex, calls } = moveAccount()
+        const signed = vi.spyOn(wallet, 'signTransaction')
+        let result: unknown = 'pending'
+        void move({
+          articleId: ARTICLE,
+          convex,
+          onPhase: () => {},
+          to: MOVED.publicKey(),
+        }).then((r) => (result = r))
+        await vi.advanceTimersByTimeAsync(LEDGER_READ_MS - 1)
+        expect(result).toBe('pending')
+        await vi.advanceTimersByTimeAsync(1)
+        expect(result).toEqual(NOT_PREPARED)
+        expect(calls).toEqual([])
+        expect(sheets.opened).toEqual([])
+        expect(signed).not.toHaveBeenCalled()
+      })
   })
 })

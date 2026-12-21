@@ -96,6 +96,30 @@ async function chooseWallet(signal: AbortSignal | undefined, untilMs: number) {
 
 const left = (): RegistrarResult => ({ status: 'cancelled' })
 
+/** How long one read of the network's latest ledger may take. */
+export const LEDGER_READ_MS = 10_000
+
+/**
+ * The network's latest ledger. The RPC client sets no time bound of its
+ * own, so a connection that stalls would hold the step with nothing to
+ * press: a read with no answer in `LEDGER_READ_MS` fails as one the
+ * network refused does.
+ */
+function readLedger(
+  runtime: Pick<ReturnType<typeof v2Runtime>, 'latestLedger'>
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const bound = setTimeout(
+      () => reject(new Error('The ledger read ran out of time')),
+      LEDGER_READ_MS
+    )
+    runtime
+      .latestLedger()
+      .then(resolve, reject)
+      .finally(() => clearTimeout(bound))
+  })
+}
+
 type Prepare = (input: {
   articleId: Id<'articles'>
   to: string | undefined
@@ -300,7 +324,7 @@ export const proposeMove = articleCall(
       {
         articleId,
         requestId: crypto.randomUUID(),
-        currentLedger: await runtime.latestLedger(),
+        currentLedger: await readLedger(runtime),
         newAuthor: to,
       }
     )
@@ -317,12 +341,12 @@ export const acceptMove = articleCall(
     convex.mutation(api.chain.articles.prepareAuthorAccept, {
       articleId,
       requestId: crypto.randomUUID(),
-      currentLedger: await runtime.latestLedger(),
+      currentLedger: await readLedger(runtime),
     }),
   'Tips cannot be moved on this site yet'
 )
 
 /** The network's latest ledger, read before an acceptance is offered. */
-export const latestLedger = (): Promise<number> => v2Runtime().latestLedger()
+export const latestLedger = (): Promise<number> => readLedger(v2Runtime())
 
 export default registerTips
