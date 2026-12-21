@@ -1,4 +1,5 @@
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
+import { Address } from '@stellar/stellar-sdk'
 import { addDaySpent } from '../../sponsorStore'
 import { readChainEnv } from '../chain/env'
 import { tabAccountForReader, tabKey } from '../chain/tabLedger'
@@ -9,6 +10,7 @@ import {
   type ExecutionEvidence,
   type FeeEvidence,
   type FundingRead,
+  type IndexedDeposit,
 } from './fundingProof'
 
 // An open add or an outstanding fee has a next check.
@@ -23,25 +25,78 @@ export async function due(ctx: QueryCtx) {
   return rows.map(asAdd)
 }
 
-// A negative RPC answer must agree with the index in this same mutation.
-// Even a pending event matters. An incomplete local scan proves nothing.
-async function clearWindow(ctx: QueryCtx, row: Add) {
-  const { firstLedger, lastValid } = row.funding
-  for (const type of ['funding_applied', 'deposited']) {
+const WINDOW_EVENTS = 2000
+const MAX_DEPOSIT_LOOKUPS = 20
+
+// The preliminary query locates possible deposits for transaction reads.
+// Always repeat the full check inside the closing mutation. The cursor or
+// events may have changed while those transactions were being read.
+export async function fundingWindow(ctx: QueryCtx, row: Add) {
+  const {
+    firstLedger,
+    lastValid,
+    network,
+    chainEpoch,
+    tabContractId,
+    reference,
+  } = row.funding
+  const cursor = await ctx.db
+    .query('chainCursor')
+    .withIndex('by_network', (q) => q.eq('network', network))
+    .unique()
+  if (
+    !cursor ||
+    cursor.chainEpoch !== chainEpoch ||
+    !Number.isSafeInteger(cursor.lastLedger) ||
+    cursor.lastLedger < lastValid ||
+    cursor.status === 'RESET_DETECTED' ||
+    cursor.status === 'BEHIND_RETENTION'
+  )
+    return 'hold' as const
+  const deposits: IndexedDeposit[] = []
+  const rawReader = new Address(row.reader).toScVal().toXdr('base64')
+  for (const type of ['undecodable', 'funding_applied', 'deposited']) {
     const events = await ctx.db
       .query('chainEvents')
       .withIndex('by_type_ledger', (q) =>
         q.eq('type', type).gte('ledger', firstLedger).lte('ledger', lastValid)
       )
-      .take(129)
-    if (events.length > 128 || events.some((e) => e.topics[1] === row.reader))
-      return false
+      .take(WINDOW_EVENTS + 1)
+    if (events.length > WINDOW_EVENTS) return 'overflow' as const
+    for (const e of events) {
+      if (
+        e.network !== network ||
+        e.chainEpoch !== chainEpoch ||
+        e.contractId !== tabContractId
+      )
+        continue
+      if (type === 'undecodable') {
+        if (e.topics.includes(row.reader) || e.topics.includes(rawReader))
+          return 'hold' as const
+        continue
+      }
+      if (e.topics[1] !== row.reader) continue
+      if (type === 'funding_applied') {
+        const ref = e.topics[2]
+        if (
+          typeof ref !== 'string' ||
+          !/^[0-9a-f]{64}$/.test(ref) ||
+          ref === reference
+        )
+          return 'hold' as const
+        continue
+      }
+      if (deposits.length >= MAX_DEPOSIT_LOOKUPS) return 'overflow' as const
+      deposits.push({ txHash: e.txHash, ledger: e.ledger, eventId: e.eventId })
+    }
   }
-  return true
+  return deposits
 }
 
 // Keep only bounded references. checkedAt comes from the start of the RPC
 // read, never from this mutation, so a retried write is not another read.
+// Repeated observations can hold work for review. An operator decision
+// requires replay from another source.
 function observe(f: Add['funding'], read: FundingRead) {
   const { checkedAt, txHash, eventId, otherTxHash, otherEventId } = read
   const hash = /^[0-9a-f]{64}$/
@@ -229,50 +284,79 @@ export async function reconcile(
     fee.hash === row.txHash
       ? fee
       : null
-  const winner = f.execution ?? found?.proof.execution
-  const companion = f.receipt ?? found?.proof.receipt
+  // A fee disagreement names the envelope and the winning companion. A
+  // dispute over which execution won (or whether one occurred) has no
+  // such authority to close the reader's review.
+  const feeOnly = () =>
+    !!f.evidence?.first.otherEventId && !f.evidence.first.eventId
+  if (found && !f.execution && !f.conflict) {
+    Object.assign(f, found.proof)
+    if (!feeOnly()) delete f.evidence
+  } else if (inScope && row.fundingOpen && execution.kind === 'contradiction') {
+    observe(f, execution.read)
+  }
+
+  const winner = f.execution
   const sent = charge
     ? charge.kind === 'paid' && charge.success
     : row.status === 'sent'
   const ledger = charge?.kind === 'paid' ? charge.ledger : f.sponsorLedger
   const checkedAt =
-    charge && found
-      ? Math.min(charge.checkedAt, found.checkedAt)
-      : (charge?.checkedAt ??
-        (row.status !== 'pending' ? found?.checkedAt : undefined))
+    charge?.checkedAt ??
+    (row.status !== 'pending' ? found?.checkedAt : undefined)
   const feeMismatch =
     row.txHash &&
     winner &&
-    companion &&
+    f.receipt &&
     checkedAt !== undefined &&
     (sent
       ? row.txHash !== winner.txHash || ledger !== winner.ledger
       : row.txHash === winner.txHash)
-  if (feeMismatch) {
+  if (feeMismatch && (!f.evidence || feeOnly())) {
     observe(f, {
       checkedAt,
       txHash: row.txHash!,
       otherTxHash: winner.txHash,
-      otherEventId: companion.companionEventId,
+      otherEventId: f.receipt!.companionEventId,
     })
-  } else if (inScope && row.fundingOpen && execution.kind === 'contradiction') {
-    observe(f, execution.read)
-  } else if (!f.conflict) {
-    // A verified matching execution supersedes a single inconsistent answer.
-    // A pending disagreement about the sponsor needs another fee answer.
-    const disputedFee = f.evidence && !f.evidence.first.eventId
-    if (
-      (found && !disputedFee) ||
-      (disputedFee && checkedAt !== undefined && winner)
-    )
-      delete f.evidence
-    if (found && !f.execution && !f.evidence) Object.assign(f, found.proof)
+  } else if (!feeMismatch && charge && feeOnly() && !f.conflict) {
+    delete f.evidence
   }
+
+  const scan =
+    row.fundingOpen && inScope && execution.kind === 'absent' && !winner
+      ? await fundingWindow(ctx, row)
+      : null
+  const clear =
+    execution.kind === 'absent' &&
+    Array.isArray(scan) &&
+    scan.every((e) =>
+      execution.unrelated?.some(
+        (other) =>
+          other.txHash === e.txHash &&
+          other.ledger === e.ledger &&
+          other.eventId === e.eventId
+      )
+    )
+  if (
+    sent &&
+    clear &&
+    row.txHash &&
+    execution.kind === 'absent' &&
+    !f.evidence?.first.eventId
+  )
+    observe(f, { txHash: row.txHash, checkedAt: execution.checkedAt })
 
   let status = row.status
   let feeStroops = row.feeStroops
-  // Don't book a disputed fee or release its commitment on the first read.
-  if (charge && (!feeMismatch || f.conflict)) {
+  // A negative answer cannot release the maximum while the sponsor may
+  // have won. In particular, repeated absence never beats its own receipt.
+  const resolvedCharge =
+    charge?.kind === 'paid'
+      ? !feeMismatch || (f.conflict && feeOnly())
+      : !feeMismatch &&
+        (winner ? winner.txHash !== row.txHash : clear && !f.evidence)
+  if (charge && resolvedCharge) {
     if (charge.kind === 'paid') {
       f.feeState = 'paid'
       status = charge.success ? 'sent' : 'failed'
@@ -286,29 +370,26 @@ export async function reconcile(
     }
   }
   const pendingFee = f.feeState === 'open'
+  const executionDispute = (f.evidence || f.conflict) && !feeOnly()
   const added =
     row.fundingOpen &&
     inScope &&
-    !f.evidence &&
-    !!f.execution &&
+    !executionDispute &&
+    !!winner &&
     (await applied(ctx, { ...row, funding: f }, decode))
   const absent =
-    row.fundingOpen &&
-    inScope &&
+    clear &&
     !f.evidence &&
-    execution.kind === 'absent' &&
-    !f.execution &&
+    !f.conflict &&
     status !== 'sent' &&
-    status !== 'pending' &&
-    (await clearWindow(ctx, row))
-  const closed = !row.fundingOpen || (!f.conflict && (added || absent))
+    status !== 'pending'
+  const closed = !row.fundingOpen || added || absent
   if (!row.txHash && (f.execution || absent || now >= row.expiresAt)) {
     status = 'failed'
     feeStroops = '0'
   }
   f.uncertain =
-    !!f.conflict ||
-    !!f.evidence ||
+    !!executionDispute ||
     (!closed &&
       (!inScope ||
         execution.kind === 'contradiction' ||
@@ -332,6 +413,7 @@ export async function reconcile(
       closed && !pendingFee ? undefined : later.fundingNextCheckAt,
     entries: closed ? [] : row.entries,
   })
+  if (scan === 'overflow') return { pollIndex: false, overflow: true }
   if (f.conflict && !row.funding.conflict) {
     // The operator can retrieve the evidence by request, without exposing
     // a reader address, credential, fee or transaction in the alert.

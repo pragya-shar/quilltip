@@ -35,6 +35,10 @@ export type DecodeReceipt = (event: Event) => null | {
 
 type Receipt = NonNullable<Add['funding']['receipt']>
 export type FundingRead = NonNullable<Add['funding']['evidence']>['first']
+export type IndexedDeposit = Pick<
+  Doc<'chainEvents'>,
+  'txHash' | 'ledger' | 'eventId'
+>
 export type Proof = {
   execution: Required<NonNullable<Add['funding']['execution']>>
   receipt: Receipt
@@ -43,7 +47,8 @@ export type Proof = {
 export type ExecutionEvidence =
   | { kind: 'found'; proof: Proof; checkedAt: number }
   | { kind: 'contradiction'; read: FundingRead }
-  | { kind: 'waiting' | 'gap' | 'absent' }
+  | { kind: 'absent'; checkedAt: number; unrelated?: IndexedDeposit[] }
+  | { kind: 'waiting' | 'gap' }
 export type FeeEvidence =
   | {
       kind: 'paid'
@@ -126,13 +131,14 @@ export function matchEffects(row: Add, events: Events, decode: DecodeReceipt) {
   }
 }
 
-function verifyExecution(
+// Apply the same envelope and event checks whether the transaction proves
+// this add or rules out a different deposit by this reader.
+function verifiedEvent(
   row: Add,
   tx: Confirmed,
-  candidate: RawRpcEvent,
-  passphrase: string,
-  decode: DecodeReceipt
-): Proof | 'gap' | null {
+  eventId: string,
+  passphrase: string
+) {
   const { ledger, txHash, applicationOrder, events, envelopeXdr } = tx
   if (
     !Number.isSafeInteger(ledger) ||
@@ -145,38 +151,55 @@ function verifyExecution(
     events.contractEventsXdr?.length !== 1 ||
     !events.contractEventsXdr[0]?.length
   )
-    return 'gap'
+    return null
   const envelope = TransactionBuilder.fromXDR(
     envelopeXdr.toXdr('base64'),
     passphrase
   )
-  if (bytesToHex(envelope.hash()) !== txHash) return 'gap'
-  // The page and the transaction must describe the same operation event.
-  // An omitted or misplaced event cannot establish a contradiction.
+  if (bytesToHex(envelope.hash()) !== txHash) return null
   const raw = events.contractEventsXdr[0].find(
-    (_, i) => operationEventId(ledger, applicationOrder, 0, i) === candidate.id
+    (_, i) => operationEventId(ledger, applicationOrder, 0, i) === eventId
   )
   if (
     raw?.type !== xdr.ContractEventType.contract ||
     !raw.contractId ||
-    StrKey.encodeContract(raw.contractId.toBytes()) !== candidate.contractId ||
+    StrKey.encodeContract(raw.contractId.toBytes()) !==
+      row.funding.tabContractId
+  )
+    return null
+  const inner =
+    'innerTransaction' in envelope ? envelope.innerTransaction : envelope
+  const op = inner.operations.length === 1 ? inner.operations[0] : undefined
+  const invocation =
+    op?.type === 'invokeHostFunction' &&
+    op.func.type === 'hostFunctionTypeInvokeContract'
+      ? { call: op.func.invokeContract, signed: op.auth ?? [] }
+      : null
+  return { raw, invocation, events: events.contractEventsXdr[0] }
+}
+
+function verifyExecution(
+  row: Add,
+  tx: Confirmed,
+  candidate: RawRpcEvent,
+  passphrase: string,
+  decode: DecodeReceipt
+): Proof | 'gap' | null {
+  const { ledger, txHash, applicationOrder } = tx
+  const verified = verifiedEvent(row, tx, candidate.id, passphrase)
+  if (!verified) return 'gap'
+  const { raw, invocation, events } = verified
+  // An omitted or misplaced event cannot establish a contradiction.
+  if (
     raw.body.v0.data.toXdr('base64') !== candidate.value ||
     raw.body.v0.topics.length !== candidate.topic.length ||
     raw.body.v0.topics.some((v, i) => v.toXdr('base64') !== candidate.topic[i])
   )
     return 'gap'
-  const inner =
-    'innerTransaction' in envelope ? envelope.innerTransaction : envelope
-  const op = inner.operations[0]
-  if (
-    inner.operations.length !== 1 ||
-    op?.type !== 'invokeHostFunction' ||
-    op.func.type !== 'hostFunctionTypeInvokeContract'
-  )
-    return null
+  if (!invocation) return null
   const spec = specForAdd(row)
   const built = balanceCallArgs(spec)
-  const call = op.func.invokeContract
+  const { call, signed } = invocation
   if (
     Address.fromScAddress(call.contractAddress).toString() !== built.contract ||
     call.functionName.toString() !== built.function ||
@@ -189,7 +212,6 @@ function verifyExecution(
   // Observation only. The sponsor still requires the prepared nonce before
   // dispatch. Another payer can relay a newly authorized, identical call.
   // Verify both trees independently, and never issue another authorization.
-  const signed = op.auth ?? []
   const prepared = row.entries.map((entry) =>
     xdr.SorobanAuthorizationEntry.fromXdr(entry, 'base64')
   )
@@ -211,7 +233,7 @@ function verifyExecution(
   else if (String(before.nonce) !== String(after.nonce))
     authorization = 'different-nonce'
   const tab: Events = []
-  for (const [index, raw] of events.contractEventsXdr[0]!.entries()) {
+  for (const [index, raw] of events.entries()) {
     if (
       raw.type !== xdr.ContractEventType.contract ||
       !raw.contractId ||
@@ -298,14 +320,11 @@ export async function readExecution(
       return { kind: 'gap' }
     if (!page.events.length) {
       if (page.latestLedger <= f.lastValid) return { kind: 'waiting' }
-      return {
-        kind:
-          through !== null &&
-          through > f.lastValid &&
-          through <= page.latestLedger
-            ? 'absent'
-            : 'gap',
-      }
+      return through !== null &&
+        through > f.lastValid &&
+        through <= page.latestLedger
+        ? { kind: 'absent', checkedAt }
+        : { kind: 'gap' }
     }
     const [candidate, other] = [...page.events].sort((a, b) =>
       a.id < b.id ? -1 : a.id > b.id ? 1 : 0
@@ -350,6 +369,84 @@ export async function readExecution(
     return { kind: 'contradiction', read }
   } catch {
     return { kind: 'gap' }
+  }
+}
+
+/** An indexed deposit by this reader might be missing its companion.
+ * Only a verified direct Tab call for a different purpose can exclude it.
+ * A wrapper, missing transaction or incomplete event list stays unresolved. */
+export async function otherDeposit(
+  row: Add,
+  event: IndexedDeposit,
+  server: Pick<SponsorServer, 'getTransaction'>,
+  passphrase: string
+) {
+  const f = row.funding
+  if (event.txHash === row.txHash) return false
+  try {
+    const tx = await server.getTransaction(event.txHash)
+    if (
+      tx.status !== 'SUCCESS' ||
+      tx.txHash !== event.txHash ||
+      tx.ledger !== event.ledger
+    )
+      return false
+    const verified = verifiedEvent(row, tx, event.eventId, passphrase)
+    if (!verified?.invocation) return false
+    const { call } = verified.invocation
+    const deposit = verified.raw.body.v0.topics
+    const reader = new Address(row.reader).toScVal().toXdr('base64')
+    if (
+      deposit[0]?.toXdr('base64') !==
+        xdr.ScVal.scvSymbol('deposited').toXdr('base64') ||
+      deposit[1]?.toXdr('base64') !== reader ||
+      Address.fromScAddress(call.contractAddress).toString() !==
+        f.tabContractId ||
+      call.args[0]?.toXdr('base64') !== reader
+    )
+      return false
+    const name = call.functionName.toString()
+    const ordinary =
+      (name === 'deposit' && call.args.length === 2) ||
+      (name === 'open_session' && call.args.length === 5)
+    const checked =
+      (name === 'deposit_checked' && call.args.length === 5) ||
+      (name === 'open_session_checked' && call.args.length === 8)
+    if (!ordinary && !checked) return false
+    const reference = checked ? call.args[call.args.length - 2] : undefined
+    if (
+      checked &&
+      (reference?.type !== 'scvBytes' ||
+        reference.bytes.toBytes().length !== 32 ||
+        bytesToHex(reference.bytes.toBytes()) === f.reference)
+    )
+      return false
+    let companion = false
+    for (const raw of verified.events) {
+      if (
+        raw.type !== xdr.ContractEventType.contract ||
+        !raw.contractId ||
+        StrKey.encodeContract(raw.contractId.toBytes()) !== f.tabContractId
+      )
+        continue
+      const { topics } = raw.body.v0
+      if (
+        topics[0]?.toXdr('base64') ===
+        xdr.ScVal.scvSymbol('funding_applied').toXdr('base64')
+      ) {
+        if (
+          !reference ||
+          companion ||
+          topics[1]?.toXdr('base64') !== reader ||
+          topics[2]?.toXdr('base64') !== reference.toXdr('base64')
+        )
+          return false
+        companion = true
+      }
+    }
+    return checked === companion
+  } catch {
+    return false
   }
 }
 

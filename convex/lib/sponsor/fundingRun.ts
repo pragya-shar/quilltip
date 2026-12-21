@@ -7,7 +7,9 @@ import type { RpcClient } from '../chain/rpc'
 import { TESTNET_PASSPHRASE } from '../stellarNetwork'
 import type { Add, Choice, reserve } from './fundingStore'
 import { specForAdd } from './fundingStore'
+import type { fundingWindow } from './fundingReconcile'
 import {
+  otherDeposit,
   readExecution,
   readFee,
   type DecodeReceipt,
@@ -158,11 +160,14 @@ export async function checkAdd(
     events: Pick<RpcClient, 'getEvents'>
     server: Pick<SponsorServer, 'getTransaction'>
     decode: DecodeReceipt
+    window: (row: Add) => ReturnType<typeof fundingWindow>
     record: (
       row: Add,
       execution: ExecutionEvidence,
       fee: FeeEvidence
-    ) => Promise<{ pollIndex: boolean } | undefined>
+    ) => Promise<
+      { pollIndex: boolean; overflow?: boolean; conflict?: boolean } | undefined
+    >
     pollIndex: () => Promise<void>
   }
 ) {
@@ -177,6 +182,18 @@ export async function checkAdd(
           deps.decode
         )
   const fee = await readFee(row, deps.server, TESTNET_PASSPHRASE)
+  if (execution.kind === 'absent') {
+    const candidates = await deps.window(row)
+    if (Array.isArray(candidates)) {
+      execution.unrelated = []
+      for (const event of candidates) {
+        if (!(await otherDeposit(row, event, deps.server, TESTNET_PASSPHRASE)))
+          break
+        execution.unrelated.push(event)
+      }
+    }
+  }
   const outcome = await deps.record(row, execution, fee)
   if (outcome?.pollIndex) await deps.pollIndex()
+  return outcome
 }
