@@ -174,33 +174,46 @@ describe('when the figure arrives', () => {
   })
 })
 
-/** An element's structure as drawn: tag, classes, attributes and text,
- * without the plain line's own marker class and without the figure's
- * visually hidden words (the button's label names it in both states). */
-type Shape = { tag: string; attrs: string[]; text?: string; kids: Shape[] }
-function shape(el: Element): Shape {
-  const kids = [...el.children]
-    .filter((kid) => !kid.classList.contains('qt-visually-hidden'))
-    .map(shape)
-  const attrs = [...el.attributes]
+/** A node's structure as drawn, every child node in its place: an element
+ * by tag and attributes (classes without the plain line's own marker), a
+ * text node by its text, any other node by its type. `hidden` keeps the
+ * visually hidden words out: the figure has them and the plain line does
+ * not (the button's label names it in both states). */
+type Shape =
+  | { tag: string; attrs: string[]; kids: Shape[] }
+  | { text: string }
+  | { node: number }
+function shape(node: Node, hidden: 'keep' | 'drop'): Shape {
+  if (node.nodeType === Node.TEXT_NODE) return { text: node.nodeValue ?? '' }
+  if (!(node instanceof Element)) return { node: node.nodeType }
+  const kids = [...node.childNodes]
+    .filter(
+      (kid) =>
+        hidden === 'keep' ||
+        !(
+          kid instanceof Element && kid.classList.contains('qt-visually-hidden')
+        )
+    )
+    .map((kid) => shape(kid, hidden))
+  const attrs = [...node.attributes]
     .map((a) =>
       a.name === 'class'
         ? `class=${a.value.replace(/\s*qt-balance-caption__plain/, '')}`
         : `${a.name}=${a.value}`
     )
     .sort()
-  return kids.length
-    ? { tag: el.tagName, attrs, kids }
-    : { tag: el.tagName, attrs, text: el.textContent ?? '', kids }
+  return { tag: node.tagName, attrs, kids }
 }
 
 describe("the plain line is the figure's markup", () => {
-  it('draws the same elements, classes, attributes and text as the figure for the same value', async () => {
+  it('draws the same nodes, classes, attributes and text as the figure for the same value', async () => {
     const cases = [
       ['exact', exact],
       ['converted', converted],
       ['under a dollar', { cents: 50, display: '$0.50' }],
       ['whole dollars', { cents: 500, display: '$5' }],
+      ['signed', { cents: -240, display: '−$2.40' }],
+      ['a display the figure cannot read', { cents: 1, display: 'abc' }],
       ['none', null],
     ] as const
     const differ: string[] = []
@@ -208,10 +221,13 @@ describe("the plain line is the figure's markup", () => {
       const code = figureCode()
       const BalanceCaption = await freshCaption()
       act(() => root.render(<BalanceCaption available={value} />))
-      const before = shape(host.querySelector('.qt-balance-caption__plain')!)
+      const before = shape(
+        host.querySelector('.qt-balance-caption__plain')!,
+        'keep'
+      )
       code.arrive()
       await drawn()
-      const after = shape(full()!)
+      const after = shape(full()!, 'drop')
       if (JSON.stringify(before) !== JSON.stringify(after))
         differ.push(
           `${name}: ${JSON.stringify(before)} != ${JSON.stringify(after)}`
