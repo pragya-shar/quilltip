@@ -1,5 +1,5 @@
 import { Address, xdr } from '@stellar/stellar-sdk'
-import { convexTest } from 'convex-test'
+import { convexTest, type TestConvex } from 'convex-test'
 import { describe, expect, it } from 'vitest'
 import { fundingAppliedOf } from '../../convex/lib/chain/fundingApplied'
 import schema from '../../convex/schema'
@@ -22,7 +22,6 @@ import {
   u32,
   withTabEnv,
   type ScEntry,
-  type T,
 } from './tab-kit'
 
 withTabEnv()
@@ -43,7 +42,7 @@ function receipt(entries = fields) {
   return raw
 }
 
-async function stored(t: T) {
+async function stored(t: TestConvex<typeof schema>) {
   return t.run((ctx) =>
     ctx.db
       .query('chainEvents')
