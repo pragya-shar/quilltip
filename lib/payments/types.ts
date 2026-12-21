@@ -5,6 +5,7 @@
  * the wallet kit or `lib/stellar` directly. Type-only imports, so this file
  * adds nothing to a bundle.
  */
+import type { RefillAsk } from '@/lib/pocket/practiceRefill'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 
@@ -471,6 +472,10 @@ export type PaymentsRuntime = {
   useEarnings(): EarningsView
   /** This reader's own tips on an article with a tip control on the page. */
   useOwnTips(articleId: string): OwnTipsView
+  /** Practice money again for a passkey account
+   * (`hooks/payments/usePracticeAsk.ts`), for a fixture. Absent: the live
+   * ask. */
+  usePracticeAsk?(): RefillAsk | null
 }
 
 /** Shown on the optimistic activity row until the server answers. */

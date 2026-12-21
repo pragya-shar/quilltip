@@ -9,12 +9,15 @@ import {
   REFILL_ON_ITS_WAY,
   REFILL_REFUSED,
   REFILL_START,
+  dockRefillOf,
   refillAfter,
   refillApplies,
   refillLow,
   refillNext,
   refillPressable,
+  refillShown,
   refillView,
+  type RefillRefusal,
   type RefillState,
 } from '@/lib/pocket/practiceRefill'
 
@@ -226,6 +229,58 @@ describe('one press', () => {
       { phase: 'no-answer' },
     ] as RefillState[])
       expect(refillNext(state, { type: 'landed' })).toBe(state)
+  })
+})
+
+describe('a surface with one control (the tip bar)', () => {
+  it('"again" brings the press back only where a press may ask', () => {
+    for (const state of [
+      { phase: 'no-answer' },
+      { phase: 'said', why: 'rate' },
+      { phase: 'said', why: 'paused' },
+      { phase: 'said', why: 'price' },
+    ] as RefillState[])
+      expect(refillNext(state, { type: 'again' })).toEqual(REFILL_START)
+    for (const state of [
+      REFILL_START,
+      { phase: 'asking' },
+      { phase: 'on-its-way' },
+      { phase: 'confirming' },
+      { phase: 'said', why: 'today' },
+      { phase: 'said', why: 'all' },
+      { phase: 'said', why: 'given-out' },
+      { phase: 'said', why: 'sign-in' },
+    ] as RefillState[])
+      expect(refillNext(state, { type: 'again' })).toBe(state)
+  })
+
+  it('draws one thing: the button, or the line in its place', () => {
+    expect(dockRefillOf(refillView(REFILL_START))).toEqual({ state: 'offer' })
+    expect(dockRefillOf(refillView({ phase: 'asking' }))).toEqual({
+      state: 'asking',
+    })
+    expect(dockRefillOf(refillView({ phase: 'on-its-way' }))).toEqual({
+      state: 'on-its-way',
+      line: REFILL_ON_ITS_WAY,
+    })
+    expect(dockRefillOf(refillView({ phase: 'confirming' }))).toEqual({
+      state: 'on-its-way',
+      line: REFILL_CONFIRMING,
+    })
+    expect(dockRefillOf(refillView({ phase: 'no-answer' }))).toEqual({
+      state: 'said',
+      line: REFILL_NO_ANSWER,
+    })
+    for (const why of Object.keys(REFILL_REFUSED) as RefillRefusal[])
+      expect(dockRefillOf(refillView({ phase: 'said', why }))).toEqual({
+        state: 'said',
+        line: REFILL_REFUSED[why],
+      })
+    // The server still waits for a grant: on its way, whatever the press.
+    expect(dockRefillOf(refillShown(REFILL_START, true))).toEqual({
+      state: 'on-its-way',
+      line: REFILL_ON_ITS_WAY,
+    })
   })
 })
 

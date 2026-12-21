@@ -3151,6 +3151,191 @@ test('an account that cannot add money gets one line, never Add money', async ({
   await expect(addMoney).toHaveCount(0)
 })
 
+// Practice money again, for a passkey account that can ask from this
+// phone: one press in the bar's slot, no sheet and no other page, and the
+// tip button comes back for the line the reader chose.
+const SPENT_PASSKEY = '&pay=no-balance&holds=practice&acct=passkey'
+const refillButton = (page: Page) =>
+  page
+    .locator('.qt-read__dock')
+    .getByRole('button', { name: 'Get practice money', exact: true })
+const refillLine = (page: Page) =>
+  page.locator('.qt-read__dock .qt-read__control .qt-read__dock-line')
+const refillAsks = (page: Page) =>
+  page.evaluate(() => (window as unknown as { refillAsks: number }).refillAsks)
+
+test('a passkey account gets practice money again in the bar and tips the same line', async ({
+  page,
+}) => {
+  await open(page, `${SPENT_PASSKEY}&refill=ok`)
+  const dock = page.locator('.qt-read__dock')
+  await tapLine(page, 'person next to')
+  await expect(refillButton(page)).toBeVisible()
+  await expect(dock.getByRole('button', { name: /Add money/ })).toHaveCount(0)
+  await expect(refillLine(page)).toHaveCount(0)
+  await refillButton(page).focus()
+  await page.keyboard.press('Enter')
+  // The same slot, the same line, the amount it had: nothing to find again.
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(tipButton(page)).toBeFocused()
+  await expect(refillButton(page)).toHaveCount(0)
+  expect(await refillAsks(page)).toBe(1)
+  expect(page.url()).toContain(ARTICLE_PATH)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  // And the tip goes through from it.
+  await page.keyboard.press('Enter')
+  await expect(receiptIn(page).getByRole('heading')).toBeVisible()
+  expect((await server(page)).accepted).toHaveLength(1)
+})
+
+test('a second press while practice money is asked for sends nothing', async ({
+  page,
+}) => {
+  await open(page, `${SPENT_PASSKEY}&refill=slow`)
+  const button = refillButton(page)
+  await button.focus()
+  await page.keyboard.press('Enter')
+  // The same button, busy, and focus stays on it.
+  await expect(button).toHaveAttribute('aria-busy', 'true')
+  await expect(button).toBeFocused()
+  await page.keyboard.press('Enter')
+  await button.click({ force: true })
+  expect(await refillAsks(page)).toBe(1)
+  await page.evaluate(() =>
+    (window as unknown as { answerRefill: () => void }).answerRefill()
+  )
+  await expect(tipButton(page)).toBeFocused()
+  expect(await refillAsks(page)).toBe(1)
+})
+
+test('each answer that is not the money is one line in the slot, whole at 320 px', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  for (const [answer, words] of [
+    ['PRACTICE_TODAY_USED', "You have had today's practice money."],
+    [
+      'PRACTICE_CAP_REACHED',
+      'You have had all the practice money for this account.',
+    ],
+    [
+      'PRACTICE_BUSY',
+      "Today's practice money for refills is given out, for every reader.",
+    ],
+    [
+      'PRACTICE_RATE_LIMITED',
+      'Too many requests for practice money. Try again in a few minutes.',
+    ],
+    ['PRACTICE_PAUSED', 'Practice money is not available right now.'],
+    [
+      'PRACTICE_PRICE_UNAVAILABLE',
+      'Dollar amounts are not available right now, so practice money is paused.',
+    ],
+    ['SIGN_IN_AGAIN', 'Sign in again to get practice money.'],
+    [
+      'none',
+      'No answer about your practice money. Check your connection and try again.',
+    ],
+    ['late', 'Your practice money is on its way.'],
+  ] as const) {
+    await open(page, `${SPENT_PASSKEY}&refill=${answer}`)
+    await refillButton(page).focus()
+    await page.keyboard.press('Enter')
+    const line = refillLine(page)
+    await expect(line, answer).toHaveText(words)
+    // Focus that was on the button is on the line now, never on the page.
+    await expect(line, answer).toBeFocused()
+    await expect(refillButton(page)).toHaveCount(0)
+    // The two-line box holds the whole sentence.
+    expect(
+      await line.evaluate((el) => el.scrollHeight - el.clientHeight),
+      answer
+    ).toBeLessThanOrEqual(1)
+    expect(await refillAsks(page)).toBe(1)
+  }
+})
+
+test('a refusal that can pass gives the press back; one that cannot stays a line', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await open(page, `${SPENT_PASSKEY}&refill=PRACTICE_RATE_LIMITED`)
+  await refillButton(page).focus()
+  await page.keyboard.press('Enter')
+  await expect(refillLine(page)).toBeFocused()
+  await page.clock.fastForward(8000)
+  await expect(refillButton(page)).toBeFocused()
+  await expect(refillLine(page)).toHaveCount(0)
+
+  await open(page, `${SPENT_PASSKEY}&refill=PRACTICE_TODAY_USED`)
+  await refillButton(page).focus()
+  await page.keyboard.press('Enter')
+  await expect(refillLine(page)).toBeFocused()
+  await page.clock.fastForward(60_000)
+  await expect(refillLine(page)).toHaveText(
+    "You have had today's practice money."
+  )
+  await expect(refillButton(page)).toHaveCount(0)
+})
+
+test('practice money on its way turns into the tip button when it lands', async ({
+  page,
+}) => {
+  await open(page, `${SPENT_PASSKEY}&refill=late`)
+  await tapLine(page, 'person next to')
+  await refillButton(page).focus()
+  await page.keyboard.press('Enter')
+  await expect(refillLine(page)).toHaveText(
+    'Your practice money is on its way.'
+  )
+  await expect(refillLine(page)).toBeFocused()
+  await page.evaluate(() =>
+    (window as unknown as { landRefill: () => void }).landRefill()
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(tipButton(page)).toBeFocused()
+  expect(await refillAsks(page)).toBe(1)
+})
+
+test('focus the reader moved away is not taken back when practice money lands', async ({
+  page,
+}) => {
+  await open(page, `${SPENT_PASSKEY}&refill=slow`)
+  await refillButton(page).click()
+  const title = page.getByRole('heading', { level: 1, name: TITLE })
+  await title.evaluate((el: HTMLElement) => {
+    el.tabIndex = -1
+    el.focus()
+  })
+  await page.evaluate(() =>
+    (window as unknown as { answerRefill: () => void }).answerRefill()
+  )
+  await expect(tipButton(page)).toBeVisible()
+  await expect(title).toBeFocused()
+})
+
+test('practice money again is offered only where a press can get it', async ({
+  page,
+}) => {
+  const dock = page.locator('.qt-read__dock')
+  // No live practice key on this phone: the line, as before.
+  await open(page, `${SPENT_PASSKEY}&practiceKey=none&refill=ok`)
+  await expect(refillLine(page)).toHaveText(
+    'Your practice money is spent. Adding your own money comes later.'
+  )
+  await expect(refillButton(page)).toHaveCount(0)
+  // A wallet account adds its own money.
+  await open(page, '&pay=no-balance&refill=ok')
+  await expect(
+    dock.getByRole('button', { name: 'Add money to tip $1' })
+  ).toBeVisible()
+  await expect(refillButton(page)).toHaveCount(0)
+  // A few cents left, short of every amount: the press is offered.
+  await open(page, '&pay=needs-funds&holds=practice&acct=passkey&refill=ok')
+  await refillButton(page).click()
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+})
+
 test('while the account kind is not known, nothing flashes and the row keeps its height', async ({
   page,
 }) => {

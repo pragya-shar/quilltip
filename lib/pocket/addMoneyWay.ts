@@ -1,4 +1,5 @@
 import type { BalanceView } from './types'
+import type { DockRefillState } from './practiceRefill'
 
 /**
  * How this account can add money now. One rule for every place that offers
@@ -33,16 +34,36 @@ export const PRACTICE_ON_ITS_WAY = 'Your practice money is on its way.'
 /**
  * The tip bar's way forward when no amount fits (`addMoneyWay`): `add`
  * opens the add-money sheet; an account that cannot add money gets one
- * line; null while the account kind is not known. Worked out where the
+ * line; null while the account kind is not known. A passkey account that
+ * can ask for practice money again gets that press instead of the line
+ * (`DockRefill`, built where the press is held: `LiveTip`). Worked out where the
  * balance is read (`LiveTip`), so the bar every signed-out reader loads
  * carries none of it.
  */
-export type DockAddMoney = 'add' | { line: string } | null
+export type DockAddMoney = 'add' | { line: string } | DockRefill | null
+
+/**
+ * Practice money again in the tip bar's slot (`practiceRefill.ts`), for a
+ * passkey account that can ask for it from this phone: one button
+ * (`offer`, and the same button busy while `asking`), or one line in its
+ * place (`on-its-way`, or `said`: the answer in its own sentence). `fine`
+ * is the sentence that stays true beside the press, for the bar's note
+ * row. Nothing opens and nothing navigates: when the balance covers the
+ * tip again the bar draws its tip button in the same slot.
+ */
+export type DockRefill = {
+  refill: {
+    state: DockRefillState
+    line?: string
+    fine: string
+    onPress(): void
+  }
+}
 
 export function dockAddMoney(
   balance: Pick<BalanceView, 'holds' | 'practice' | 'available'>,
   passkey: boolean | null
-): DockAddMoney {
+): 'add' | { line: string } | null {
   const way = addMoneyWay(balance, passkey)
   if (way === 'add' || way === null) return way
   if (way === 'on-its-way') return { line: PRACTICE_ON_ITS_WAY }

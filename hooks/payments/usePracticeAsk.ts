@@ -3,6 +3,7 @@
 import { useMemo } from 'react'
 import { useConvex } from 'convex/react'
 import { api } from '@/lib/convex/api'
+import { usePaymentsRuntime } from '@/lib/payments/runtime'
 import type { RefillAnswer, RefillAsk } from '@/lib/pocket/practiceRefill'
 
 /** How long one ask may take before it reads as no answer, ms: a grant is
@@ -25,6 +26,13 @@ function codeOf(error: unknown): string | null {
  * Null where there is no backend client.
  */
 export function usePracticeAsk(): RefillAsk | null {
+  // A fixture's runtime answers in the server's place; the runtime is the
+  // same one for the life of the tree, so the hook called does not change.
+  const useAsk = usePaymentsRuntime().usePracticeAsk ?? useLivePracticeAsk
+  return useAsk()
+}
+
+function useLivePracticeAsk(): RefillAsk | null {
   const client = useConvex()
   return useMemo<RefillAsk | null>(() => {
     if (!client) return null

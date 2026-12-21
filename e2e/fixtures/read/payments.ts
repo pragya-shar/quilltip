@@ -25,6 +25,7 @@ import type {
   TipTarget,
   UnavailableReason,
 } from '../../../lib/payments/types'
+import type { RefillAsk } from '../../../lib/pocket/practiceRefill'
 import type { BalanceReading } from '../../../shell/balance'
 
 export type Scenario =
@@ -210,7 +211,9 @@ function unavailable(): UnavailableReason | null {
   }
 }
 
-const blocked: TipController['blocked'] =
+// Read at each use: practice money again (`?refill=`) turns a blocked
+// account into one that can tip.
+const blocked = (): TipController['blocked'] =>
   scenario === 'needs-funds'
     ? 'balance'
     : scenario === 'no-price'
@@ -219,7 +222,7 @@ const blocked: TipController['blocked'] =
 /** No amount fits: loading, signed out, unavailable or blocked. */
 // No balance: the layer has no amounts and no limits to offer, as live.
 const noAmount = () =>
-  blocked !== null ||
+  blocked() !== null ||
   scenario === 'no-balance' ||
   scenario === 'loading' ||
   scenario === 'signed-out' ||
@@ -308,7 +311,7 @@ function controller(target: TipTarget): TipController {
         ? { phase: 'idle' }
         : state.phase,
     amount: noAmount() ? null : money(state.cents),
-    blocked,
+    blocked: blocked(),
     amounts: noAmount() ? [] : AMOUNTS,
     setAmount: (cents) => set({ cents }),
     tip: () => tip(target),
@@ -365,10 +368,50 @@ const practiceOf = (left: Money = money(0)): Partial<BalanceView> =>
           started: true,
           keyHere: params.get('practiceKey') !== 'none',
           grantsOn: true,
-          grantWaiting: false,
+          grantWaiting: refilled === 'waiting',
         },
       }
     : {}
+
+// Practice money again (`?refill=`, with `holds=practice&acct=passkey`):
+// the fixture's server, as the balance page's fixture has it. `ok`: the
+// grant is in the balance when the answer comes, and the account can tip;
+// `late`: granted, in the balance only after `landRefill()`; `slow`: no
+// answer until `answerRefill()`, then as `ok`; `none`: no answer at all;
+// any other value: the server's refusal code. `refillAsks` counts the asks.
+const refill = params.get('refill')
+const GIFT_CENTS = 500
+let refilled: 'no' | 'waiting' | 'landed' = 'no'
+let answerRefill: (() => void) | null = null
+function landRefill() {
+  refilled = 'landed'
+  scenario = 'ready'
+  base = fakePayments('ready')
+  set({ available: GIFT_CENTS })
+}
+const refillAsk: RefillAsk = async () => {
+  refillWindow.refillAsks += 1
+  if (refill === 'slow') await new Promise<void>((go) => (answerRefill = go))
+  if (refill === 'none') return { ok: false, code: null }
+  if (refill === 'ok' || refill === 'slow') {
+    landRefill()
+    return { ok: true, ready: true }
+  }
+  if (refill === 'late') {
+    refilled = 'waiting'
+    set({})
+    return { ok: true, ready: false }
+  }
+  return { ok: false, code: refill }
+}
+const refillWindow = Object.assign(
+  window as unknown as {
+    refillAsks: number
+    answerRefill: () => void
+    landRefill: () => void
+  },
+  { refillAsks: 0, answerRefill: () => answerRefill?.(), landRefill }
+)
 
 function balanceView(s: typeof state): BalanceView {
   if (scenario === 'signed-out' || scenario === 'loading') return base.balance
@@ -412,6 +455,8 @@ const NO_OWN_TIPS: OwnTipsView = { status: 'ready', tips: [], complete: true }
 /** The layer's runtime (`PaymentsRuntime`), for `PaymentsRuntimeContext`. */
 export const fakeRuntime: PaymentsRuntime = {
   useOwnTips: () => NO_OWN_TIPS,
+  // Absent `?refill=`, no ask: the account's line, as before the refill.
+  usePracticeAsk: () => (refill ? refillAsk : null),
   useActivity: (role) =>
     role === 'reader' ? base.readerActivity : base.writerActivity,
   useEarnings: () => base.earnings,

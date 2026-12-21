@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react'
 import type { BalanceView } from './types'
 import {
+  REFILL_AGAIN_MS,
   REFILL_INDEX_WAIT_MS,
   REFILL_SHOWN_WAIT_MS,
   REFILL_START,
@@ -23,7 +24,11 @@ import {
  */
 export function usePracticeRefill(
   balance: Pick<BalanceView, 'practice' | 'practiceLeft'>,
-  ask: RefillAsk | null
+  ask: RefillAsk | null,
+  /** A surface with room for one control (the tip bar): a line stands in
+   * the press's place, so where a press may ask again it comes back after
+   * `REFILL_AGAIN_MS`. */
+  oneControl = false
 ): { view: RefillView; press: () => void } {
   const [state, dispatch] = useReducer(refillNext, REFILL_START)
   const live = useRef(true)
@@ -80,6 +85,14 @@ export function usePracticeRefill(
     )
     return () => clearTimeout(late)
   }, [waiting])
+
+  const comesBack =
+    oneControl && state.phase !== 'offer' && refillPressable(state)
+  useEffect(() => {
+    if (!comesBack) return
+    const again = setTimeout(() => dispatch({ type: 'again' }), REFILL_AGAIN_MS)
+    return () => clearTimeout(again)
+  }, [comesBack])
 
   return { view: refillShown(state, grantWaiting), press }
 }

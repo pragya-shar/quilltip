@@ -6,6 +6,7 @@ import { declaredSheet } from '@/shell/sheets'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
 import type { DockAddMoney } from '@/lib/pocket/addMoneyWay'
+import { REFILL_LABEL } from '@/lib/pocket/practiceRefill'
 import type { BalanceView, Money } from '@/hooks/read/payments'
 import { amountWithin } from './amountWithin'
 import type { ChosenLine } from './LineEngine'
@@ -188,6 +189,38 @@ function funds({
         {amount ? `Add money to tip ${amount}` : 'Add money'}
       </Button>
     )
+  if (addMoney && 'refill' in addMoney) {
+    // Practice money again (`DockRefill`). One button for the offer and
+    // the ask: busy while it asks, still in the tab order, and a second
+    // press sends nothing. Any answer that is not the money itself is one
+    // line in the button's place; the line can take focus, so focus that
+    // was on the button goes to it (`watchFocusSlot`), and from it to the
+    // button that comes next: this one again where a press may ask again,
+    // or the tip button once the balance covers the tip.
+    const { state, line, onPress } = addMoney.refill
+    if (state === 'offer' || state === 'asking')
+      return (
+        <Button
+          variant="primary"
+          block
+          loading={state === 'asking'}
+          onClick={onPress}
+        >
+          {REFILL_LABEL}
+        </Button>
+      )
+    return (
+      <p
+        className="qt-read__dock-line"
+        role="status"
+        tabIndex={-1}
+        data-focus-main=""
+        data-refill={state}
+      >
+        {line}
+      </p>
+    )
+  }
   // An account that cannot add money: no way to add money that would lead
   // nowhere, one line that is true for it. While the account kind is not
   // known, an empty line: nothing that may turn into another control, and

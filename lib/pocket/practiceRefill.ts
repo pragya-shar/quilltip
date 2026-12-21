@@ -55,6 +55,9 @@ export type RefillEvent =
   | { type: 'answer'; answer: RefillAnswer }
   /** The balance shows the grant, or the server no longer waits for one. */
   | { type: 'landed' }
+  /** A surface with room for one control showed a line in the button's
+   * place for long enough: the press comes back, where a press may ask. */
+  | { type: 'again' }
 
 export const REFILL_START: RefillState = { phase: 'offer' }
 
@@ -102,6 +105,10 @@ export function refillNext(
     return refillPressable(state) ? { phase: 'asking' } : state
   if (event.type === 'answer')
     return state.phase === 'asking' ? refillAfter(event.answer) : state
+  if (event.type === 'again')
+    return state.phase !== 'offer' && refillPressable(state)
+      ? REFILL_START
+      : state
   return state.phase === 'on-its-way' || state.phase === 'confirming'
     ? REFILL_START
     : state
@@ -215,3 +222,28 @@ export function refillShown(
 export const REFILL_SHOWN_WAIT_MS = 10_000
 /** The same for a grant the index had not applied when the answer came. */
 export const REFILL_INDEX_WAIT_MS = 120_000
+/** How long the tip bar shows a line in the press's place before a press
+ * that may ask again comes back, ms. */
+export const REFILL_AGAIN_MS = 8_000
+
+/**
+ * The tip bar's slot holds one control: the press, or one line in its
+ * place. `offer` and `asking` are the same button (busy while asking);
+ * `on-its-way` is a grant the reader waits for; `said` is any other line.
+ */
+export type DockRefillState = 'offer' | 'asking' | 'on-its-way' | 'said'
+
+export function dockRefillOf(view: RefillView): {
+  state: DockRefillState
+  line?: string
+} {
+  if (view.line === null)
+    return { state: view.button === 'busy' ? 'asking' : 'offer' }
+  return {
+    state:
+      view.line === REFILL_ON_ITS_WAY || view.line === REFILL_CONFIRMING
+        ? 'on-its-way'
+        : 'said',
+    line: view.line,
+  }
+}
