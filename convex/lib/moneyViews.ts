@@ -210,11 +210,25 @@ export async function indexedPair(
     : null
 }
 
+// Wait briefly for the index after a confirmed payment. Older payments
+// can predate indexed ranges or have lost their event. This clock affects
+// display only. Time passing does not rerun a query, so the reader may
+// need the next data change or a reload to see the update after an hour.
+function waitingForIndex(tip: Tip | null) {
+  const at = tip?.earningsAppliedAt
+  if (at === undefined || at <= 0) return false
+  const age = Date.now() - at
+  return age >= 0 && age < 60 * 60 * 1000
+}
+
 export function receiptDisplayStatus(
   receipt: Doc<'tabReceipts'>,
-  indexed: Doc<'tabVouchers'> | null
+  indexed: Doc<'tabVouchers'> | null,
+  tip: Tip | null
 ): TabReceiptStatus {
-  return receipt.status === 'SETTLED' && !indexed ? 'ACCEPTED' : receipt.status
+  return receipt.status === 'SETTLED' && !indexed && waitingForIndex(tip)
+    ? 'ACCEPTED'
+    : receipt.status
 }
 
 /** Project a wallet history page only. Never change the rows used for totals. */
@@ -232,7 +246,7 @@ export async function historyTips<T extends Tip>(
         tip = { ...tip }
         delete tip.stellarTxId
       }
-      if (tip.status !== 'SETTLED') return tip
+      if (tip.status !== 'SETTLED' || !waitingForIndex(tip)) return tip
       const id =
         tip.tabReceiptId && ctx.db.normalizeId('tabReceipts', tip.tabReceiptId)
       const receipt = id ? await ctx.db.get(id) : null
@@ -289,34 +303,13 @@ export async function settledTxHash(
   receipt: Doc<'tabReceipts'>,
   indexed: Doc<'tabVouchers'> | null
 ): Promise<string | null> {
-  if (!indexed) return null
-  if (receipt.settledEventId) {
-    const event = await ctx.db
-      .query('chainEvents')
-      .withIndex('by_event_id', (q) => q.eq('eventId', receipt.settledEventId!))
-      .first()
-    if (event && paidReceipt(event, receipt, indexed)) return event.txHash
-  }
-  if (!receipt.settlementId) return null
-  const payment = await ctx.db.get(receipt.settlementId)
-  if (
-    payment?.status !== 'CONFIRMED' ||
-    !payment.txHash ||
-    payment.network !== receipt.network ||
-    payment.chainEpoch !== receipt.chainEpoch ||
-    payment.tabContractId !== indexed.tabContractId ||
-    !payment.voucherIds.includes(indexed._id)
-  )
-    return null
-  // A confirmed batch may skip a voucher. Verify the actual interval in
-  // this transaction. An incomplete lookup simply omits the link.
-  const events = await ctx.db
+  const id = receipt.settledEventId
+  if (!indexed || !id) return null
+  const event = await ctx.db
     .query('chainEvents')
-    .withIndex('by_tx', (q) => q.eq('txHash', payment.txHash!))
-    .take(50)
-  return events.some((e) => paidReceipt(e, receipt, indexed))
-    ? payment.txHash
-    : null
+    .withIndex('by_event_id', (q) => q.eq('eventId', id))
+    .first()
+  return event && paidReceipt(event, receipt, indexed) ? event.txHash : null
 }
 
 export const PASSAGE_PREVIEW_CHARS = 160

@@ -169,7 +169,7 @@ export const getMyTabTips = query({
       const indexed = await indexedPair(ctx, receipt, row)
       tips.push({
         receiptId: receipt._id,
-        status: receiptDisplayStatus(receipt, indexed),
+        status: receiptDisplayStatus(receipt, indexed, row),
         amount: receipt.amount,
         writer: receipt.writerAddress,
         keyId: receipt.keyId,

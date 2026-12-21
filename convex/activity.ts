@@ -113,7 +113,9 @@ async function entryOf(
   const cents = await receiptCents(ctx, receipt)
   const author = await ctx.db.get(receipt.authorId)
   const indexed = await indexedPair(ctx, receipt, row)
-  const { state, reason } = moneyStateOf(receiptDisplayStatus(receipt, indexed))
+  const { state, reason } = moneyStateOf(
+    receiptDisplayStatus(receipt, indexed, row)
+  )
   const net = receiptNet(receipt)
   const paid = await paidOf(ctx, receipt, indexed)
   const gross = BigInt(receipt.amount)
@@ -292,13 +294,17 @@ export const mineOnArticle = query({
               endOffset: row.endOffset,
             }
           : null
+      const status = receiptDisplayStatus(
+        receipt,
+        await indexedPair(ctx, receipt, row),
+        row
+      )
       tips.push({
         requestId: receipt.requestId ?? row?.requestId ?? null,
         passage,
         amountCents: await receiptCents(ctx, receipt),
-        state: (await indexedPair(ctx, receipt, row))
-          ? ('on-chain' as const)
-          : ('accepted' as const),
+        state:
+          status === 'SETTLED' ? ('on-chain' as const) : ('accepted' as const),
         at: receipt.acceptedAt,
       })
     }
