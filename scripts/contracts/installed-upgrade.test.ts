@@ -119,7 +119,7 @@ function review(step: ResumeStep = 'resume'): ResumeReview {
 function acknowledgements(operation: InstalledStep | 'begin-recovery') {
   const before = sha256(existsSync(e.stepLog) ? journal() : Buffer.alloc(0))
   const scope = ['start', operation, e.runId, digest(e), before].join(' ')
-  return { coordinator: 'A ' + scope, tester: 'E ' + scope }
+  return { coordinator: 'coordinator ' + scope, tester: 'tester ' + scope }
 }
 const options = (
   step: InstalledStep,
@@ -521,12 +521,53 @@ describe('ending a pause without upgrading', () => {
 })
 
 describe('installed start records', () => {
+  it('refuses a signer request without its own start even with a complete checksum chain', async () => {
+    await beforeUpgrade()
+    const lines = log().lines.filter(
+      (line) => line.event !== 'start' || line.operation !== 'pause'
+    )
+    let previous = 'Quilltip installed journal v3'
+    const records = lines.map((line) => {
+      previous = digest([previous, line])
+      return JSON.stringify({ ...line, recordSha256: previous }) + '\n'
+    })
+    writeFileSync(e.stepLog, records.join(''))
+    expect(log).toThrow('missing start before a signer request')
+  })
+  it('requires a fresh review when a failed attempt is resolved after the start', async () => {
+    await beforeUpgrade()
+    ledger.next = 'fail'
+    await expect(send('resume-abort')).rejects.toEqual(fail('TX_FAILED'))
+    const records = journal().toString().trimEnd().split('\n')
+    expect(log().lines.at(-1)?.event).toBe('outcome')
+    writeFileSync(e.stepLog, records.slice(0, -1).join('\n') + '\n')
+    expect(log().open()?.step).toBe('resume-abort')
+    const signers = vi.fn()
+    await expect(
+      runStep(options('resume-abort', { submit: true, signers }))
+    ).rejects.toThrow('review the updated journal before resuming')
+    expect(signers).not.toHaveBeenCalled()
+    expect(log().open()).toBeUndefined()
+    expect(ledger.sent).toHaveLength(3)
+    expect((await dry('resume-abort')).status).toBe('planned')
+  })
+  it('refuses a start without the journal lock even with both replies', () => {
+    const current = log()
+    const step = 'restore-roles'
+    expect(() => current.recordStart(step, acknowledgements(step))).toThrow(
+      'need both start acknowledgements'
+    )
+    expect(current.lines).toEqual([])
+    expect(existsSync(e.stepLog)).toBe(false)
+  })
   it('requires two matching start acknowledgements before any prompt or journal write', async () => {
     const signers = vi.fn()
     const pair = acknowledgements('restore-roles')
     for (const startAcknowledgements of [
       undefined,
       { ...pair, coordinator: '' },
+      { ...pair, coordinator: pair.coordinator.replace('coordinator ', '') },
+      { ...pair, tester: pair.tester.replace('tester ', '') },
       { ...pair, tester: '' },
       { ...pair, tester: pair.coordinator },
       acknowledgements('pause'),
@@ -1090,6 +1131,23 @@ describe('reconciliation and fee limits', () => {
     )
     writeFileSync(e.previous!.file, bytes({ ...e, runId: digest('different') }))
     expect(start).toThrow('circular')
+  })
+  it('refuses to begin recovery twice in a nonempty segment', async () => {
+    await beforeUpgrade()
+    moveAnchors()
+    const current = log()
+    current.lock()
+    try {
+      const operation = 'begin-recovery'
+      current.beginRecovery(acknowledgements(operation))
+      const saved = journal()
+      expect(() =>
+        current.recordStart(operation, acknowledgements(operation))
+      ).toThrow('expected a new recovery segment')
+      expect(journal()).toEqual(saved)
+    } finally {
+      current.unlock()
+    }
   })
   it('binds opening a recovery segment to its own two acknowledgements', async () => {
     await beforeUpgrade()

@@ -86,12 +86,13 @@ The operator keeps one active machine. Before each run, announce its step,
 run ID and segment out of band to the coordinator and independent tester.
 Both acknowledge and record the start. Before any v3 journal-writing
 invocation, including proof retries and opening a recovery segment, collect
-the following two private replies separately. A sends the first, E the
-second. Use single spaces, without brackets or a trailing line break.
+the following two private replies separately. The coordinator sends the first
+and the independent tester sends the second. Use single spaces, without
+brackets or a trailing line break.
 
 ```text
-A start <operation> <runId> <expectation> <journalSha256>
-E start <operation> <runId> <expectation> <journalSha256>
+coordinator start <operation> <runId> <expectation> <journalSha256>
+tester start <operation> <runId> <expectation> <journalSha256>
 ```
 
 Use the step name or `begin-recovery` for the operation. The parsed expectation
@@ -103,8 +104,10 @@ records before collecting replies. Supply the two exact strings as
 the same pair to `beginRecovery`. The tool checks them under lock and flushes
 the start record before any prompt. A refusal after that point changes the
 journal. Obtain new acknowledgements and a new resume review on retry.
-A start record documents the two statements. It cannot establish identity
-or substitute for the separate end records. Dry reads leave the log alone.
+Anyone with the expectation and journal can type both statements. The tool
+cannot prove who agreed. The coordinator and tester each keep their own
+list of starts sent and end digests. Both compare their records with the
+journal before any resume. Dry reads leave the log alone.
 
 At the end of every run and every
 segment, including refusals and absent outcomes, send the journal digest
@@ -118,6 +121,42 @@ by an absent outcome. The latter would reopen the abort route. Stop if either
 record is missing or differs. Keep the worker quiet. Recheck the review,
 journal and on-chain state around any prompt. A changed review requires
 a new dry run.
+
+## Interruption after only the header
+
+The first write creates the header. The next write records both replies
+before any signer prompt. The tool refuses a header alone. Keep other
+operators and workers stopped. Leave the journal and lock untouched until
+the process is confirmed gone and both reviewers finish these checks.
+
+1. Preserve the exact bytes and their SHA-256. Compare the announced run,
+   operation and expectation with both independent start records. Require
+   exactly one complete `open` line and its final LF, with no other bytes.
+   Rebuild it from the reviewed v3 header and recorded timestamp. Match
+   the run ID, expectation digest, network, contract and both code hashes.
+   Recompute `recordSha256` as the digest of the JSON array containing
+   `Quilltip installed journal v3` and the line object without that field.
+   Compare the entire serialized line byte for byte. Verify any predecessor
+   separately against its last end digest.
+2. A short file alone cannot rule out a dropped tail. For the original
+   `restore-roles` or a new `begin-recovery` segment, compare all four
+   account sequences against the reviewed starting sequences. Verify
+   complete successful and failed transaction history from the last
+   reconciled ledger through a fresh common ledger. Include fee-bumped
+   envelopes, restores, contract calls and changes to every expected key.
+   Require no dispatch, fee, sequence change or landed operation for this
+   attempt and no change to the reviewed contract state. Confirm with each
+   holder and the sending process records that no prompt, signed envelope
+   or pending submission exists. Stop on a gap, disagreement or ambiguity.
+3. Only after both reviewers record that outcome and the final digest,
+   preserve the file under a unique UTC-dated name in the same private
+   directory. Move it without overwriting anything, verify the digest
+   again and never delete, truncate or append to it. Retain the lock
+   evidence as well. Restart only with a newly reviewed expectation,
+   fresh run ID and unused path, the same reconciled prior history and
+   fees, a fresh dry review and two new acknowledgements. A partial line,
+   another record or any uncertain transaction requires reconciliation
+   instead.
 
 ## Holder custody
 

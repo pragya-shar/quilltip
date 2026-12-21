@@ -46,7 +46,7 @@ import {
 export type StartAcknowledgements = { coordinator: string; tester: string }
 type StartOperation = StepName | 'begin-recovery'
 
-/** A and E supply these words independently. Only their scope can be checked here. */
+/** The coordinator and tester reply independently. Only scope is checked here. */
 function matchesStart(
   expect: InstalledExpectation,
   operation: StartOperation,
@@ -60,7 +60,10 @@ function matchesStart(
     digest(expect),
     journal,
   ].join(' ')
-  return ack?.coordinator === 'A ' + scope && ack.tester === 'E ' + scope
+  return (
+    ack?.coordinator === 'coordinator ' + scope &&
+    ack.tester === 'tester ' + scope
+  )
 }
 
 export type LogEvent =
