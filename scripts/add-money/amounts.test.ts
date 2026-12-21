@@ -264,10 +264,38 @@ describe('the deposit for a dollar amount', () => {
         true
       )
       expect(readBack(op.amount, priceUsd), `${priceUsd}`).toBe(offer.maxCents)
-      // The balance after, as the review shows it, is the amount stated.
+      // The balance after, as the review shows it, is the amount stated:
+      // this balance is empty.
       expect(readBack(op.balanceAfter, priceUsd), `${priceUsd}`).toBe(
         offer.maxCents
       )
     }
+  })
+
+  it('over a balance that holds part of a cent, the balance after can read one cent above the two figures added, never less', () => {
+    // A balance from an earlier $10.00 sent as the plain conversion reads
+    // "≈ $9.99" at $0.1273. $10.00 more reads "≈ $20.00": the part of a
+    // cent already held and the new deposit make a whole cent.
+    const held = centsToBaseUnits(1000, 0.1273).toString()
+    expect(readBack(held, 0.1273)).toBe(999)
+    const op = addOperation({ priceUsd: 0.1273, available: held }, 1000, false)!
+    expect(readBack(op.amount, 0.1273)).toBe(1000)
+    expect(readBack(op.balanceAfter, 0.1273)).toBe(2000)
+    // At every pair, over each such balance: the two figures added, or one
+    // cent more.
+    const over = new Set<number>()
+    for (const { price, cents } of pairs)
+      for (const before of AMOUNTS) {
+        const held = centsToBaseUnits(before, price).toString()
+        const op = addOperation(
+          { priceUsd: price, available: held },
+          cents,
+          false
+        )!
+        over.add(
+          readBack(op.balanceAfter, price) - readBack(held, price) - cents
+        )
+      }
+    expect([...over].sort()).toEqual([0, 1])
   })
 })

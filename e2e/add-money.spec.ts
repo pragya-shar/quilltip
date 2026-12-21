@@ -1336,6 +1336,17 @@ test('no deposit reads back as the dollars stated: no lumens are named, and the 
     'Quilltip could not prepare this. Nothing was sent.'
   )
   await expect(s.getByRole('button', { name: 'Try again' })).toBeVisible()
+  await expect(s.getByRole('button', { name: 'Cancel' })).toBeVisible()
+  expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+  // The same price and the same room: refused again, and still nothing
+  // sent. A fresh price is what lets it through.
+  await press(s.getByRole('button', { name: 'Try again' }))
+  await expect(s).toContainText(
+    'Quilltip could not prepare this. Nothing was sent.'
+  )
+  expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+  await press(s.getByRole('button', { name: 'Cancel' }))
+  await expect(s).toBeHidden()
   expect(await log(page)).toMatchObject({ signed: [], sent: [] })
 })
 
