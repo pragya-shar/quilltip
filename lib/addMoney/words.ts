@@ -59,6 +59,15 @@ export const MONEY_ONLY_LINE =
   'Only money is added. This device will ask your wallet before it tips.'
 
 export const NOTHING_ADDED = 'Nothing was added, and nothing was sent.'
+/** While the wallet is asked to confirm it is the reader's. The way back is
+ * said: a request the wallet does not answer is the reader's to leave. */
+export const LINK_WAITING =
+  'Waiting for your wallet. Don’t see the request? Open your wallet. To choose another wallet, press Cancel.'
+/** Over the amounts, when the reader pressed Cancel after the wallet's
+ * confirmation had already reached Quilltip: the wallet is linked, and the
+ * sheet says so. No money moved, as the line before it said. */
+export const LINKED_AFTER_CANCEL =
+  'Your wallet is linked. Its confirmation reached Quilltip before you pressed Cancel.'
 export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
 
 /**

@@ -32,7 +32,10 @@
  * the network reports it failed: nothing is read back), paused (the server
  * refuses the next prepare: Quilltip's payments are switched off),
  * late-read (the wallet takes 1.5 s to sign a link, and the account's
- * read names it 1.5 s after that).
+ * read names it 1.5 s after that), unanswered (the wallet never answers a
+ * link; the wait ends after 2 s as the live services end it at their limit),
+ * answer-held (the wallet signs a link and the proof goes to Quilltip, whose
+ * answer waits for `window.__wallet.answerLink()`, the earliest first).
  *
  * `window.__chain` steers the index: `withhold` keeps the next confirmed
  * request out of the balance until `release()`; `revokeSent` lists the next
@@ -106,6 +109,12 @@ type Next =
   /** The wallet takes 1.5 s to sign a link; the account's read names it
    * 1.5 s after that. */
   | 'late-read'
+  /** The wallet never answers a link: after 2 s the wait ends as the live
+   * services end it at their time limit, as the reader's choice. */
+  | 'unanswered'
+  /** The wallet signs a link and the proof is sent; Quilltip's answer
+   * waits for `answerLink()`. */
+  | 'answer-held'
 
 type Log = {
   /** Every request the wallet was asked to sign, by kind. */
@@ -124,7 +133,13 @@ type Log = {
 
 declare global {
   interface Window {
-    __wallet: { next: Next; log: Log }
+    __wallet: {
+      next: Next
+      log: Log
+      /** Lets Quilltip answer the earliest link whose proof it holds
+       * (`answer-held`). */
+      answerLink: () => void
+    }
     __chain: {
       withhold: boolean
       revokeSent: boolean
@@ -153,8 +168,11 @@ declare global {
     }
   }
 }
+/** Links whose proof Quilltip holds, in the order sent. */
+const heldLinks: Array<() => void> = []
 window.__wallet = {
   next: 'approve',
+  answerLink: () => heldLinks.shift()?.(),
   log: {
     signed: [],
     sent: [],
@@ -499,15 +517,35 @@ export const emulatedServices: AddMoneyServices = {
   async disconnect() {
     connection = null
   },
-  async link() {
-    await pause(window.__wallet.next === 'late-read' ? 1500 : 300)
+  async link(stop?: AbortSignal) {
+    if (window.__wallet.next === 'unanswered') {
+      window.__wallet.next = 'approve'
+      await pause(2000)
+      throw new StepError({ kind: 'cancelled' })
+    }
+    // The address is the one asked about. As the live services, a sheet
+    // closed during the wait ends its connection and still holds the request.
+    const address = connection!.address
+    const slow = window.__wallet.next === 'slow'
+    if (slow) window.__wallet.next = 'approve'
+    await pause(slow ? 3000 : window.__wallet.next === 'late-read' ? 1500 : 300)
     const failure = walletAnswer(connection?.walletName ?? 'Your wallet')
     if (failure) {
       window.__wallet.next = 'approve'
       throw new StepError(failure)
     }
+    // The wallet signed. As the live services: a signature that arrives
+    // after the reader went back is not sent to Quilltip, so nothing links.
     window.__wallet.log.signed.push('link')
-    const address = connection!.address
+    if (stop?.aborted) throw new StepError({ kind: 'cancelled' })
+    // Sent: from here the reader's going back stops nothing, as with the
+    // live services once the proof has reached Quilltip.
+    if (window.__wallet.next === 'answer-held') {
+      window.__wallet.next = 'approve'
+      await new Promise<void>((answered) => {
+        heldLinks.push(answered)
+      })
+    }
     if (window.__wallet.next === 'late-read') {
       window.__wallet.next = 'approve'
       setTimeout(() => set({ address }), 1500)

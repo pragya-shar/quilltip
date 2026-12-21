@@ -269,6 +269,74 @@ describe('the live services build only what the review shows', () => {
   })
 })
 
+describe('confirming the wallet is the reader’s (the link)', () => {
+  /** The live services with a wallet that signs a message when `signed`
+   * runs, in a page with an address. */
+  const linking = (signed: () => void) => {
+    vi.stubGlobal('window', { location: { origin: 'https://quilltip.test' } })
+    const h = harness()
+    Object.assign(h.deps.wallet, {
+      signMessage: vi.fn(async () => {
+        signed()
+        return { signedMessage: 'SIGNATURE' }
+      }),
+    })
+    const asked = () => h.calls.map((call) => call.name)
+    return { ...h, asked }
+  }
+
+  it('sends the wallet’s signature to Quilltip when the reader stayed', async () => {
+    const { services, asked } = linking(() => {})
+    await services.link(new AbortController().signal).catch(() => {})
+    expect(asked()).toEqual([
+      'walletLink:createWalletChallenge',
+      'walletLink:verifyWalletChallenge',
+    ])
+    vi.unstubAllGlobals()
+  })
+
+  it('sends nothing to Quilltip when the signature arrives after the reader went back', async () => {
+    const stop = new AbortController()
+    const { services, asked, deps } = linking(() => stop.abort())
+    expect(await code(services.link(stop.signal))).toBe('cancelled')
+    expect(asked()).toEqual(['walletLink:createWalletChallenge'])
+    expect(deps.wallet.signTransaction).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('asks the wallet nothing when the reader went back while Quilltip was asked for the request', async () => {
+    const stop = new AbortController()
+    const { services, asked, deps, calls } = linking(() => {})
+    // The reader goes back during the first call to Quilltip.
+    const push = calls.push.bind(calls)
+    calls.push = (...added) => {
+      stop.abort()
+      return push(...added)
+    }
+    expect(await code(services.link(stop.signal))).toBe('cancelled')
+    expect(asked()).toEqual(['walletLink:createWalletChallenge'])
+    expect(
+      (deps.wallet as unknown as { signMessage: ReturnType<typeof vi.fn> })
+        .signMessage
+    ).not.toHaveBeenCalled()
+    expect(deps.wallet.signTransaction).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('asks the wallet nothing when the reader had gone back before it was asked', async () => {
+    const stop = new AbortController()
+    stop.abort()
+    const { services, asked, deps } = linking(() => {})
+    expect(await code(services.link(stop.signal))).toBe('cancelled')
+    expect(asked()).toEqual([])
+    expect(
+      (deps.wallet as unknown as { signMessage: ReturnType<typeof vi.fn> })
+        .signMessage
+    ).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+})
+
 describe('the reader’s balance withdrawal (Tab.withdraw)', () => {
   const unlocked = { currentLedger: 2_000, withdrawUnlockLedger: 2_000 }
   const withdraw = { kind: 'withdraw' as const }

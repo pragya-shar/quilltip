@@ -941,6 +941,192 @@ test.describe('from the balance (B and C)', () => {
   })
 })
 
+test.describe('from the balance, a wallet confirmation that is left', () => {
+  const NOTHING = 'Nothing was added, and nothing was sent.'
+  const cancel = (page: Page) =>
+    sheet(page).getByRole('button', { name: 'Cancel' })
+  const confirm = (page: Page) =>
+    sheet(page).getByRole('button', { name: 'Confirm wallet' })
+
+  /** A reader with no linked wallet, at "Step 1 of 2". */
+  const toConfirm = async (page: Page) => {
+    await open(page, 'linked=no&balance=0', '/balance')
+    await press(page.getByRole('button', { name: 'Add money' }))
+    await connectAlbedo(page)
+    await expect(sheet(page)).toContainText('Step 1 of 2')
+  }
+  /** The choice of a wallet again, under the one neutral line: never the
+   * amounts' "Checking your wallet.", which has nothing to check. */
+  const atWallets = async (page: Page) => {
+    const s = sheet(page)
+    await expect(s.getByRole('button', { name: /Albedo/ })).toBeVisible()
+    await expect(s).toContainText(NOTHING)
+    await expect(s).not.toContainText('Checking your wallet.')
+  }
+
+  test('Cancel, or a decline in the wallet, goes back to the choice of a wallet, and the wallet can be confirmed after all', async ({
+    page,
+  }) => {
+    await toConfirm(page)
+    await press(cancel(page))
+    await atWallets(page)
+    expect((await log(page)).signed).toEqual([])
+    // Chosen again: the line is gone, and the wallet declines this time.
+    await connectAlbedo(page)
+    await expect(sheet(page)).toContainText('Step 1 of 2')
+    await expect(sheet(page)).not.toContainText(NOTHING)
+    await answer(page, 'decline')
+    await press(confirm(page))
+    await atWallets(page)
+    await connectAlbedo(page)
+    await press(confirm(page))
+    await expect(
+      sheet(page).getByRole('button', { name: 'Review $10' })
+    ).toBeVisible()
+    expect((await log(page)).signed).toEqual(['link'])
+  })
+
+  test('a wallet that never answers: the wait says the way back, and ends by itself at the choice of a wallet', async ({
+    page,
+  }) => {
+    await toConfirm(page)
+    await answer(page, 'unanswered')
+    await press(confirm(page))
+    // Announced, and it names the way back.
+    await expect(
+      sheet(page).getByText(
+        'Waiting for your wallet. Don’t see the request? Open your wallet. To choose another wallet, press Cancel.'
+      )
+    ).toHaveAttribute('role', 'status')
+    await expect(cancel(page)).toBeEnabled()
+    await atWallets(page)
+  })
+
+  /** Add money opened again: no wallet is linked, so the choice of a wallet
+   * and never the amounts. */
+  const opensUnlinked = async (page: Page) => {
+    await press(page.getByRole('button', { name: 'Add money' }))
+    const s = sheet(page)
+    await expect(s.getByRole('button', { name: /Albedo/ })).toBeVisible()
+    await expect(s).not.toContainText(NOTHING)
+    await expect(s).not.toContainText('Checking your wallet.')
+    await expect(s.getByRole('button', { name: /^Review/ })).toHaveCount(0)
+  }
+
+  test('Cancel while the wallet is asked goes back at once, and a signature that arrives after it links nothing', async ({
+    page,
+  }) => {
+    await toConfirm(page)
+    // The wallet signs 3 s after it is asked.
+    await answer(page, 'slow')
+    await press(confirm(page))
+    await press(cancel(page))
+    await atWallets(page)
+    // The reader goes on: the wallet chosen again, its confirmation shown.
+    await connectAlbedo(page)
+    const s = sheet(page)
+    await expect(s).toContainText('Step 1 of 2')
+    // The first request's signature arrives: the sheet stays where the
+    // reader is, and nothing was linked.
+    await expect.poll(async () => (await log(page)).signed).toEqual(['link'])
+    await page.waitForTimeout(600)
+    await expect(s).toContainText('Step 1 of 2')
+    await expect(confirm(page)).toBeEnabled()
+    await expect(s).not.toContainText(NOTHING)
+    await expect(s.getByRole('button', { name: /^Review/ })).toHaveCount(0)
+    // And the account has no wallet: opened again, it asks for one.
+    await press(s.getByRole('button', { name: 'Close' }))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await opensUnlinked(page)
+  })
+
+  test('Cancel after the confirmation reached Quilltip: the wallet is linked and the sheet says so, and a second confirmation left open never writes over the deposit', async ({
+    page,
+  }) => {
+    await toConfirm(page)
+    // The wallet signs, the proof is sent, and the answer is held.
+    await answer(page, 'answer-held')
+    await press(confirm(page))
+    await expect.poll(async () => (await log(page)).signed).toEqual(['link'])
+    await press(cancel(page))
+    await atWallets(page)
+    // The reader goes on before the answer: the wallet chosen again and
+    // asked again, and this time it never answers.
+    await connectAlbedo(page)
+    const s = sheet(page)
+    await expect(s).toContainText('Step 1 of 2')
+    await answer(page, 'unanswered')
+    await press(confirm(page))
+    const asked = Date.now()
+    // The first confirmation's answer arrives: linked, and said.
+    await page.evaluate(() => window.__wallet.answerLink())
+    const linked = s.getByText(
+      'Your wallet is linked. Its confirmation reached Quilltip before you pressed Cancel.'
+    )
+    await expect(linked).toBeVisible()
+    await expect(s).not.toContainText(NOTHING)
+    // The deposit, while the second confirmation is still open.
+    await press(s.getByRole('button', { name: 'Review $10' }))
+    await expect(s).toContainText('Step 2 of 2')
+    await press(s.getByRole('button', { name: /^Add \$10/ }))
+    await expect(s).toContainText('Added $10.00')
+    // The second confirmation ends (2 s after it was asked): the sheet
+    // keeps the deposit's result, and says nothing about "nothing sent".
+    await page.waitForTimeout(Math.max(0, 2600 - (Date.now() - asked)))
+    await expect(s).toContainText('Added $10.00')
+    await expect(s).not.toContainText(NOTHING)
+    await expect(s.getByRole('button', { name: /Albedo/ })).toHaveCount(0)
+    expect((await log(page)).signed.filter((k) => k === 'link')).toEqual([
+      'link',
+    ])
+  })
+
+  test('two confirmations that both reached Quilltip: the second one’s answer changes nothing once the sheet has moved on', async ({
+    page,
+  }) => {
+    await toConfirm(page)
+    await answer(page, 'answer-held')
+    await press(confirm(page))
+    await expect.poll(async () => (await log(page)).signed).toEqual(['link'])
+    await press(cancel(page))
+    await atWallets(page)
+    await connectAlbedo(page)
+    const s = sheet(page)
+    await expect(s).toContainText('Step 1 of 2')
+    await answer(page, 'answer-held')
+    await press(confirm(page))
+    await expect
+      .poll(async () => (await log(page)).signed)
+      .toEqual(['link', 'link'])
+    // The first answer: linked, and on to the deposit.
+    await page.evaluate(() => window.__wallet.answerLink())
+    await press(s.getByRole('button', { name: 'Review $10' }))
+    await expect(s).toContainText('Step 2 of 2')
+    await press(s.getByRole('button', { name: /^Add \$10/ }))
+    await expect(s).toContainText('Added $10.00')
+    // The second answer arrives over the deposit's result.
+    await page.evaluate(() => window.__wallet.answerLink())
+    await page.waitForTimeout(600)
+    await expect(s).toContainText('Added $10.00')
+    await expect(s).not.toContainText('Checking your wallet.')
+    await expect(s.getByRole('button', { name: /^Review/ })).toHaveCount(0)
+  })
+
+  test('closed while the wallet is asked, a signature that arrives after it links nothing and opens nothing', async ({
+    page,
+  }) => {
+    await toConfirm(page)
+    await answer(page, 'slow')
+    await press(confirm(page))
+    await press(sheet(page).getByRole('button', { name: 'Close' }))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect.poll(async () => (await log(page)).signed).toEqual(['link'])
+    await page.waitForTimeout(600)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await opensUnlinked(page)
+  })
+})
+
 test('a new reader: confirm the wallet (step 1 of 2), then add (step 2 of 2)', async ({
   page,
 }) => {

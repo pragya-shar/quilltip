@@ -41,6 +41,8 @@ import {
   type WalletRow,
 } from '@/lib/addMoney/services'
 import {
+  LINK_WAITING,
+  LINKED_AFTER_CANCEL,
   NOTHING_ADDED,
   TESTNET_FOOT,
   noWalletLine,
@@ -79,7 +81,11 @@ type Request = {
 /** The reader and the wallet a deposit was sent for. */
 
 type Step =
-  | { at: 'checking' }
+  | {
+      at: 'checking'
+      /** One line to show over the amounts, once they are read. */
+      note?: string
+    }
   | {
       at: 'stop'
       why:
@@ -90,7 +96,13 @@ type Step =
         | 'no-wallet'
         | 'unavailable'
     }
-  | { at: 'wallets'; purpose: 'link' | 'sign'; pendingId: string | null }
+  | {
+      at: 'wallets'
+      purpose: 'link' | 'sign'
+      pendingId: string | null
+      /** One neutral line over the choice, after a step the reader left. */
+      note?: string
+    }
   | { at: 'link'; connection: WalletConnection; busy: boolean }
   | { at: 'amount'; note: string | null }
   | { at: 'preparing'; request: Request }
@@ -168,6 +180,15 @@ export function AddMoneyFlow({
   // only (`attempt`), so the sheet works again at once.
   const left = useRef(false)
   const attempt = useRef(0)
+  // The wallet's confirmation (step 1 of 2): which ask is the current one,
+  // and the way to end it when the reader goes back.
+  const linkAttempt = useRef(0)
+  const linkStop = useRef<AbortController | null>(null)
+  // Where the sheet is now, for an answer that arrives later: a
+  // confirmation's answer changes the sheet only while the sheet is still
+  // at the wallet's confirmation.
+  const stepNow = useRef(step)
+  stepNow.current = step
   const isCurrent = (n: number) => !left.current && attempt.current === n
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(
@@ -193,6 +214,9 @@ export function AddMoneyFlow({
       // A poll under way runs on: a failure it finds ends the confirming
       // state at once (its note goes), even with the sheet closed.
       left.current = true
+      // A wallet still asked to confirm it is the reader's: a signature
+      // that arrives now links nothing.
+      linkStop.current?.abort()
       if (madeConnection.current) void services.disconnect()
     },
     [services]
@@ -209,8 +233,21 @@ export function AddMoneyFlow({
   /** The reader's choice not to go on: never an error. */
   const choseNotTo = useCallback(() => {
     if (entry === 'tip') leaveForTip(NOTHING_ADDED)
+    // No wallet is linked yet (its confirmation was left, or the wallet
+    // never answered): there are no amounts to go back to, so back to the
+    // choice of a wallet.
+    else if (!reading?.address)
+      setStep({
+        at: 'wallets',
+        purpose: 'link',
+        pendingId: null,
+        note: NOTHING_ADDED,
+      })
+    // A wallet linked elsewhere meanwhile: what it allows is not read yet,
+    // so it is read first, and the line stays over the amounts.
+    else if (!facts) setStep({ at: 'checking', note: NOTHING_ADDED })
     else setStep({ at: 'amount', note: NOTHING_ADDED })
-  }, [entry, leaveForTip])
+  }, [entry, leaveForTip, reading?.address, facts])
 
   const fail = useCallback(
     (failure: StepFailure, request: Request | null) => {
@@ -248,7 +285,10 @@ export function AddMoneyFlow({
       .then((f) => {
         if (!alive) return
         setFacts(f)
-        setStep({ at: 'amount', note: null })
+        setStep((s) => ({
+          at: 'amount',
+          note: (s.at === 'checking' && s.note) || null,
+        }))
       })
       .catch(() => alive && setStep({ at: 'stop', why: 'unavailable' }))
     return () => {
@@ -526,7 +566,11 @@ export function AddMoneyFlow({
           madeConnection.current = true
           setConnection(c)
           if (purpose === 'link') {
-            setStep({ at: 'link', connection: c, busy: false })
+            // Not when an earlier confirmation's answer linked the wallet
+            // meanwhile: the sheet has moved on, and stays there.
+            const now = stepNow.current
+            if (now.at === 'wallets' && now.purpose === 'link')
+              setStep({ at: 'link', connection: c, busy: false })
             return
           }
           if (reading?.address && c.address !== reading.address) {
@@ -571,24 +615,61 @@ export function AddMoneyFlow({
   )
 
   const link = useCallback(() => {
-    if (step.at !== 'link') return
+    if (step.at !== 'link' || step.busy) return
+    const n = ++linkAttempt.current
+    const stop = new AbortController()
+    linkStop.current = stop
     setStep({ ...step, busy: true })
     services
-      .link()
+      .link(stop.signal)
       .then(() => {
         if (left.current) return
+        // Only while the sheet is still at the wallet's confirmation (this
+        // step, or the choice of a wallet after a Cancel). Later, the
+        // wallet is linked already and the sheet has moved on: an answer
+        // changes nothing there, least of all a deposit under way.
+        const now = stepNow.current
+        if (
+          now.at !== 'link' &&
+          !(now.at === 'wallets' && now.purpose === 'link')
+        )
+          return
+        // Also after the reader went back: a proof that reached Quilltip
+        // before that press did link the wallet, and the sheet says so. A
+        // signature that arrives after the press is never sent on (`stop`),
+        // so it ends in the catch below, unheard.
+        const wentBack = linkAttempt.current !== n
+        // The wallet is linked: every other confirmation ends here, and
+        // none of them writes to the sheet after this.
+        linkAttempt.current++
+        linkStop.current?.abort()
         setLinkedHere(true)
-        setStep({ at: 'checking' })
+        setStep(
+          wentBack
+            ? { at: 'checking', note: LINKED_AFTER_CANCEL }
+            : { at: 'checking' }
+        )
       })
-      .catch((error) =>
+      .catch((error) => {
+        // Not the current confirmation, or the sheet is no longer at it:
+        // its end is not the reader's step, and it says nothing.
+        if (linkAttempt.current !== n || stepNow.current.at !== 'link') return
         fail(
           error instanceof StepError
             ? error.failure
             : { kind: 'refused', message: 'Your wallet was not linked.' },
           null
         )
-      )
+      })
   }, [step, services, fail])
+
+  /** Cancel at the wallet's confirmation, also while the wallet is asked:
+   * that request ends here, and the sheet goes back. */
+  const leaveLink = useCallback(() => {
+    linkAttempt.current++
+    linkStop.current?.abort()
+    choseNotTo()
+  }, [choseNotTo])
 
   const onPrimary = useCallback(() => {
     if (step.at !== 'review' || step.busy) return
@@ -661,14 +742,17 @@ export function AddMoneyFlow({
     )
   } else if (step.at === 'wallets') {
     body = (
-      <WalletChoice
-        title={`Add from a ${network} wallet`}
-        load={services.wallets}
-        pendingId={step.pendingId}
-        onChoose={(row) => choose(row, step.purpose)}
-        onNoWallet={() => setStep({ at: 'stop', why: 'no-wallet' })}
-        note={noWalletLine(reading?.passkeyTipAvailable === true)}
-      />
+      <>
+        {step.note ? <p className="qt-add__note">{step.note}</p> : null}
+        <WalletChoice
+          title={`Add from a ${network} wallet`}
+          load={services.wallets}
+          pendingId={step.pendingId}
+          onChoose={(row) => choose(row, step.purpose)}
+          onNoWallet={() => setStep({ at: 'stop', why: 'no-wallet' })}
+          note={noWalletLine(reading?.passkeyTipAvailable === true)}
+        />
+      </>
     )
   } else if (step.at === 'link') {
     body = (
@@ -691,7 +775,12 @@ export function AddMoneyFlow({
         >
           Confirm wallet
         </Button>
-        <Button variant="quiet" block disabled={step.busy} onClick={choseNotTo}>
+        {step.busy ? (
+          <p className="qt-add__fine" role="status">
+            {LINK_WAITING}
+          </p>
+        ) : null}
+        <Button variant="quiet" block onClick={leaveLink}>
           Cancel
         </Button>
       </div>
