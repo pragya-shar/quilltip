@@ -1407,17 +1407,28 @@ describe('the signed-in account, on every load', () => {
       },
     })
   })
-  afterEach(() => {
+  /** The renewal a case sent. */
+  let renewal: Promise<unknown> | null = null
+  afterEach(async () => {
+    // A case that ran out of time failed with its renewal on its way. It
+    // ends here, in its own stand-ins, never in the next case's.
+    await renewal?.catch(() => {})
+    renewal = null
     held.keys = []
     balanceSession = null
     vi.unstubAllGlobals()
   })
 
-  it("a fresh load renews the key quietly: the account is the session's, before any key scope is read", async () => {
+  it("a fresh load renews the key quietly: the account is the session's, before any key scope is read", async ({
+    signal,
+  }) => {
     const m = await load()
     const { paymentsStore } = await import('@/lib/payments/store')
     const { giftMark } = await import('@/components/newcomer/giftMark')
     const { renewQuietly } = await import('@/components/newcomer/practiceHere')
+    // The first import of these can outlast the case on a busy machine. The
+    // next case runs by then: nothing is written or sent any more.
+    signal.throwIfAborted()
     vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
     paymentsStore.setSession('user-a|s1')
     // An earlier load of this browser held the key, which ends in 5 min.
@@ -1440,7 +1451,8 @@ describe('the signed-in account, on every load', () => {
     const live = m.liveServices()
     try {
       expect(live.account()).toBe('user-a')
-      expect(await renewQuietly(live)).toBe('renewed')
+      renewal = renewQuietly(live)
+      expect(await renewal).toBe('renewed')
       expect(c.convex.action).toHaveBeenCalledTimes(1)
     } finally {
       paymentsStore.setSession(null)
