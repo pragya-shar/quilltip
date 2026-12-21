@@ -244,9 +244,10 @@ expire after 15 minutes, and work once. Email goes through
   which delivers only to the Resend account owner.
 
 Without `AUTH_RESEND_KEY` the request step says reset email is unavailable and
-sends nothing. The response is the same for known and unknown emails; requests
-are limited to 3 per email per hour and 50 per 10 minutes overall, and wrong
-codes count toward Convex Auth's failed sign-in limit. A completed reset signs
+sends nothing. The limits of 3 requests per address per hour, 300 counted requests
+for unknown addresses per 10 minutes and 50 email deliveries per 10 minutes
+are silent and give every address the same response.
+Wrong codes count toward Convex Auth's failed sign-in limit. A completed reset signs
 out other sessions and returns the person to log in.
 
 ### Payments v2

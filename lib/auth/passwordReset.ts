@@ -4,8 +4,6 @@
 
 const EMAIL_KEY = 'quilltip.reset-email'
 
-export const RESET_CODE_TTL_MINUTES = 15
-
 export function rememberResetEmail(email: string) {
   try {
     window.sessionStorage.setItem(EMAIL_KEY, email.trim())
@@ -34,9 +32,6 @@ export function forgetResetEmail() {
 export function resetRequestErrorCopy(code: unknown): string {
   if (code === 'PASSWORD_RESET_UNAVAILABLE') {
     return 'We can’t send reset emails right now, so no code was sent. Contact us and we’ll help you back into your account.'
-  }
-  if (code === 'PASSWORD_RESET_RATE_LIMITED') {
-    return 'Too many reset requests for this email. Wait an hour, then try again.'
   }
   return 'We couldn’t send the request. Check your connection and try again.'
 }

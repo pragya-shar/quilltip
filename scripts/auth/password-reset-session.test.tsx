@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   signOutAnswers: true,
 }))
 
+vi.mock('@/components/signin/signin.css', () => ({}))
 vi.mock('convex/react', () => ({
   useConvex: () => ({ url: 'https://local.convex.cloud' }),
 }))
@@ -49,8 +50,8 @@ vi.mock('@convex-dev/auth/react', () => ({
 
 const { usePasswordReset } = await import('@/hooks/auth/usePasswordReset')
 const { SIGN_OUT_SERVER_LIMIT_MS } = await import('@/shell/signOut/thisDevice')
-const { resetRequestErrorCopy, resetVerifyErrorCopy } =
-  await import('@/lib/auth/passwordReset')
+const { ResetPassword } = await import('@/components/signin/ResetPassword')
+const { resetVerifyErrorCopy } = await import('@/lib/auth/passwordReset')
 const { AUTH_MESSAGES } = await import('@/lib/auth/authErrors')
 
 let reset: ReturnType<typeof usePasswordReset>
@@ -85,6 +86,40 @@ const details = {
 }
 
 describe('a password reset', () => {
+  it.each([false, true])(
+    'shows the same code step, including a legacy request limit (%s)',
+    async (limited) => {
+      const container = document.createElement('div')
+      const formRoot = createRoot(container)
+      try {
+        if (limited)
+          h.fail = Object.assign(new Error('limited'), {
+            data: 'PASSWORD_RESET_RATE_LIMITED',
+          })
+        act(() => formRoot.render(createElement(ResetPassword)))
+        container.querySelector('input')!.value = details.email
+        await act(async () => {
+          container
+            .querySelector('form')!
+            .dispatchEvent(
+              new Event('submit', { bubbles: true, cancelable: true })
+            )
+          await vi.dynamicImportSettled()
+        })
+        expect(container.textContent).toContain(
+          'If this email has an account and we can send a code, check your inbox. Delivery may take a few minutes.'
+        )
+        expect(container.textContent).not.toMatch(
+          /too many reset requests|wait an hour/i
+        )
+        act(() => container.querySelector('button')!.click())
+        expect(container.querySelector('#reset-code')).toBeTruthy()
+      } finally {
+        act(() => formRoot.unmount())
+      }
+    }
+  )
+
   it('asking for a code signs nothing out', async () => {
     expect(await reset.requestCode(details.email)).toBe('sent')
     expect(h.steps).toEqual(['signIn reset'])
@@ -143,10 +178,7 @@ describe('a password reset', () => {
       h.fail = Object.assign(new Error('refused'), {
         data: 'PASSWORD_RESET_RATE_LIMITED',
       })
-      expect(await reset.requestCode(details.email)).toEqual({
-        field: null,
-        message: resetRequestErrorCopy('PASSWORD_RESET_RATE_LIMITED'),
-      })
+      expect(await reset.requestCode(details.email)).toBe('sent')
       // With no code, the connection sentence stays.
       h.fail = new Error('x')
       expect(await reset.requestCode(details.email)).toEqual({

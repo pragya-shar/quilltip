@@ -70,13 +70,19 @@ export function usePasswordReset() {
       once(async (): Promise<ResetFailure | 'sent'> => {
         try {
           await signIn('password', { email: email.trim(), flow: 'reset' })
-          rememberResetEmail(email)
-          return 'sent'
         } catch (error) {
-          if (isNetwork(error))
-            return { field: null, message: AUTH_MESSAGES.network }
-          return { field: null, message: resetRequestErrorCopy(codeOf(error)) }
+          // Older backends can still send this code during a rollout.
+          if (codeOf(error) !== 'PASSWORD_RESET_RATE_LIMITED') {
+            if (isNetwork(error))
+              return { field: null, message: AUTH_MESSAGES.network }
+            return {
+              field: null,
+              message: resetRequestErrorCopy(codeOf(error)),
+            }
+          }
         }
+        rememberResetEmail(email)
+        return 'sent'
       }),
     [once, signIn]
   )
