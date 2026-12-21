@@ -28,7 +28,7 @@ impl Add {
     }
 
     fn authorize(&self, f: &Fixture, r: &Address) {
-        self.authorize_terms(f, r, START_LEDGER + 500, XLM, Some(self.amount));
+        self.authorize_terms(f, r, f.now() + 500, XLM, Some(self.amount));
     }
 
     fn authorize_terms(
@@ -74,7 +74,7 @@ impl Add {
                     r,
                     &self.amount,
                     &self.pk,
-                    &(START_LEDGER + 500),
+                    &(f.now() + 500),
                     &XLM,
                     &self.unlock,
                     &self.reference,
@@ -279,11 +279,11 @@ fn reviewed_terms_and_exact_transfer_are_required() {
             assert!(add.invoke(&f, &r).is_err());
         }
         for transfer in [None, Some(2 * XLM)] {
-            add.authorize_terms(&f, &r, START_LEDGER + 500, XLM, transfer);
+            add.authorize_terms(&f, &r, f.now() + 500, XLM, transfer);
             assert!(add.invoke(&f, &r).is_err());
         }
         if session {
-            for (until, limit) in [(START_LEDGER + 501, XLM), (START_LEDGER + 500, 2 * XLM)] {
+            for (until, limit) in [(f.now() + 501, XLM), (f.now() + 500, 2 * XLM)] {
                 add.authorize_terms(&f, &r, until, limit, Some(XLM));
                 assert!(add.invoke(&f, &r).is_err());
             }
@@ -294,5 +294,45 @@ fn reviewed_terms_and_exact_transfer_are_required() {
         assert_eq!(f.client().account(&r), before);
         add.authorize(&f, &r);
         add.invoke(&f, &r).unwrap();
+    }
+}
+
+#[test]
+fn absent_account_has_no_wait_to_cancel() {
+    for session in [false, true] {
+        let f = Fixture::quiet();
+        let r = Address::generate(&f.e);
+        f.mint(&r, XLM);
+        assert_eq!(f.client().account(&r), None);
+        let mut add = Add::new(&f, session, 1);
+        add.unlock = f.now() + crate::WITHDRAW_DELAY;
+        add.refuse(&f, &r, Some(WithdrawalChanged));
+        add.unlock = 0;
+        add.authorize(&f, &r);
+        assert_eq!(add.invoke(&f, &r), Ok(session.then_some(0)));
+        assert_eq!(f.client().account(&r).unwrap().balance, XLM);
+    }
+}
+
+#[test]
+fn unlocked_but_uncollected_wait_still_requires_exact_consent() {
+    for session in [false, true] {
+        let f = Fixture::quiet();
+        let r = Address::generate(&f.e);
+        f.mint(&r, 2 * XLM);
+        f.deposit(&r, XLM);
+        f.withdraw_start(&r);
+        let unlock = f.client().account(&r).unwrap().withdraw_unlock;
+        f.advance(crate::WITHDRAW_DELAY + 1);
+        assert!(f.now() > unlock);
+        let mut add = Add::new(&f, session, 1);
+        add.refuse(&f, &r, Some(WithdrawalChanged));
+        add.unlock = unlock - 1;
+        add.refuse(&f, &r, Some(WithdrawalChanged));
+        add.unlock = unlock;
+        add.authorize(&f, &r);
+        assert_eq!(add.invoke(&f, &r), Ok(session.then_some(0)));
+        let account = f.client().account(&r).unwrap();
+        assert_eq!((account.withdraw_unlock, account.balance), (0, 2 * XLM));
     }
 }
