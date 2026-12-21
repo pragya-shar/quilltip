@@ -29,6 +29,12 @@ vi.mock('@/shell/balance', () => ({
   }),
 }))
 
+import { heldWays } from '@/components/read/heldWays'
+import {
+  PRICE_PAUSE_AT_PRESS,
+  PRICE_PAUSE_FIGURE,
+  PRICE_PAUSE_WORDS,
+} from '@/lib/payments/pricePause'
 import { noKeep } from './lineActsFirst'
 
 const ARTICLE = {
@@ -161,5 +167,54 @@ describe("the balance in a signed-in reader's bar", () => {
       act(() => root.unmount())
       host.remove()
     }
+  })
+})
+
+describe("the price pause in a signed-in reader's bar", () => {
+  /** The money layer's answer with the price pause met: the article takes
+   * a tip from a balance by its live read, and the pause's own words. */
+  const paused = () => ({
+    ...live('price-paused'),
+    ways: heldWays,
+    pause: {
+      before: PRICE_PAUSE_WORDS,
+      atPress: PRICE_PAUSE_AT_PRESS,
+      figure: PRICE_PAUSE_FIGURE,
+    },
+  })
+  /** The bar drawn in the browser over the money layer's answer. */
+  async function drawn(article: object, check: (host: HTMLElement) => void) {
+    const TipBar = await tipBar(false)
+    ;(
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      act(() => root.render(createElement(TipBar, props(article, paused()))))
+      check(host)
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
+  }
+  const off = (host: HTMLElement) =>
+    host.querySelector('.qt-read__off')?.textContent
+
+  it('says the pause, and the figure it uses, beside the balance it draws', async () => {
+    await drawn(ARTICLE, (host) => {
+      expect(off(host)).toBe(`${PRICE_PAUSE_WORDS} ${PRICE_PAUSE_FIGURE}`)
+      expect(caption(host)?.textContent).toContain('$18.40')
+    })
+  })
+
+  // The page was drawn with the article taking no tip, and the live read
+  // then says it does (registered since, or on the reader's own chain).
+  it('says the pause without a word of a figure where no balance is drawn', async () => {
+    await drawn({ ...ARTICLE, tippable: false }, (host) => {
+      expect(off(host)).toBe(PRICE_PAUSE_WORDS)
+      expect(caption(host)).toBeNull()
+    })
   })
 })
