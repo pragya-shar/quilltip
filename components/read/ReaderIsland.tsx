@@ -100,10 +100,13 @@ export function ReaderIsland({
   // The bar's target: the chosen line, or the line a tip is in flight for.
   const { barLine, onHoldLine } = useBarLine(passage)
   // Keep and Share are there by the time a reader chooses a line: asked
-  // for once the page is idle, and at the first sign of a choice (a press
-  // or a selection starting in the text). Asked again at each, so a load
-  // that failed comes back with the next line.
+  // for once the page is idle, at the first sign of a choice (a press or a
+  // selection starting in the text), and with each new chosen line, by
+  // pointer or by keys, so a load that failed comes back with the next line.
   useEffect(() => (lines ? preloadWhenIdle(LineActsPart) : undefined), [lines])
+  useEffect(() => {
+    if (passage) LineActsPart.preload()
+  }, [passage])
   useEffect(() => {
     const text = lines ? body() : null
     if (!text) return
@@ -262,6 +265,18 @@ export function ReaderIsland({
     setKeepPending(false)
     showToast({ title: 'That did not save. Try again.', tone: 'failure' })
   }, [partStatus, waiting])
+  // With a line chosen and nothing waiting, the reader is told once per
+  // failed load; the row keeps its room, empty.
+  useEffect(() => {
+    if (partStatus === 'failed' && barLine && !waiting)
+      showToast({
+        title:
+          'Keep and Share did not load. Choose the line again to try again.',
+        tone: 'failure',
+      })
+    // Once per failure: not again for each line or press while it lasts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partStatus])
   const keepLine = useCallback(
     async (mutations: PassageActions, line: ChosenLine) => {
       const id = await mutations.keep(article.id, line)

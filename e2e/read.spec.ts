@@ -1346,6 +1346,34 @@ test('with no idle moment, Keep and Share are asked for at the first press in th
   expect((await lineActsChunk(page)).attempts).toBe(1)
 })
 
+test('Keep and Share that do not load are said once, and come back with the next line chosen by keys', async ({
+  page,
+}) => {
+  test.skip(touch(page), 'Keyboard on the desktop projects')
+  await open(page, '&line-acts=fail')
+  await page.locator('#read-body').focus()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  const said = page.getByText(
+    'Keep and Share did not load. Choose the line again to try again.'
+  )
+  // After the retries while the line is drawn: said once.
+  await expect(said).toHaveCount(1, { timeout: 15_000 })
+  await expect(actsRow(page).locator('button')).toHaveCount(0)
+  // The file can come now: the next line, by keys only, brings them.
+  await releaseLineActs(page)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(
+    actsRow(page).getByRole('button', { name: 'Keep this line' })
+  ).toBeVisible()
+  await expect(
+    actsRow(page).getByRole('button', { name: 'Share', exact: true })
+  ).toBeVisible()
+  expect(await said.count()).toBeLessThanOrEqual(1)
+})
+
 test('Keep and Share that failed to load once come with the line', async ({
   page,
 }) => {

@@ -147,6 +147,38 @@ describe("a chosen line's Keep and Share in the island", () => {
     expect(loads.count).toBe(before + 2)
   })
 
+  it('each new chosen line asks again, by keys too, and a failed load with a line chosen is said once per failure', async () => {
+    const said = () =>
+      vi
+        .mocked(showToast)
+        .mock.calls.filter(([toast]) => /did not load/.test(toast.title))
+    // A failure with no line chosen says nothing.
+    expect(said()).toHaveLength(0)
+    const before = loads.count
+    // A line chosen with no press in the text (by keys): asked for.
+    act(() => seen.engine!.onPassage(LINE))
+    expect(loads.count).toBe(before + 1)
+    await failLoads()
+    expect(said()).toEqual([
+      [
+        {
+          title:
+            'Keep and Share did not load. Choose the line again to try again.',
+          tone: 'failure',
+        },
+      ],
+    ])
+    // The same failure: nothing more while it lasts (the island draws
+    // again for kept lines that answer).
+    act(() => seen.keptRead!.onLines([]))
+    expect(said()).toHaveLength(1)
+    // The next line, by keys: asked again, and a new failure said once.
+    act(() => seen.engine!.onPassage({ ...LINE, startOffset: 40 }))
+    expect(loads.count).toBeGreaterThan(before + 1)
+    await failLoads()
+    expect(said()).toHaveLength(2)
+  })
+
   it('a keep resumed after sign-in waits for their mutations, then keeps the line once', async () => {
     const keep = vi.fn(async () => 'h1')
     const remove = vi.fn(async () => true)
