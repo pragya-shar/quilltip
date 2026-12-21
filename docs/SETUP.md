@@ -254,10 +254,10 @@ the article will be stored permanently.
   visitor IP addresses are not shared with PostHog. Same-origin header
   verification stops third-party pages in a browser, not a forged request from
   a non-browser script; the relay's 2,048-byte body limit, fixed event list,
-  property allowlists, UUID-only `distinct_id`, and path allowlist are the
-  protection there. Only `$pageview`, `waitlist_joined`, `feedback_sent`, and
-  `web_vital` are accepted, with fixed allowlisted properties and safe public
-  paths only (private account, writing, wallet, dashboard, operator, reset,
+  property allowlists, UUID-only `distinct_id`, and path allowlist limit what
+  such a request can carry, though they do not stop it from being counted. Only
+  `$pageview`, `waitlist_joined`, `feedback_sent`, and `web_vital` are
+  accepted, with fixed allowlisted properties and safe public paths only (private account, writing, wallet, dashboard, operator, reset,
   contact, and share-code routes are excluded; `feedback_sent` carries no page
   path). Upstream rejections return `502` and log status and region only.
   - **Before enabling collection on a live deployment:** confirm the PostHog
