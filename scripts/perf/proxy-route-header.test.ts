@@ -32,12 +32,14 @@ beforeAll(() => {
     async (_input: RequestInfo | URL, init?: RequestInit) => {
       const { path, args } = JSON.parse(String(init?.body)) as {
         path: string
-        args: [{ slug?: string }]
+        args: [{ username?: string; slug?: string }]
       }
       const value =
         path === 'publicRoutes:publicRouteExists'
           ? false
-          : JSON.stringify(args).includes(MISSING_WRITER)
+          : JSON.stringify(args).includes(MISSING_WRITER) ||
+              // No handle starts with "_" (lib/profile/handleRules.ts).
+              args[0].username?.startsWith('_')
             ? { kind: 'missing' }
             : args[0].slug
               ? { kind: 'found', version: 'a1:1' }
@@ -150,3 +152,25 @@ test.each([
     expect(route).toBe('missing')
   }
 )
+
+// A first segment no handle can have (it starts with "_"): never a link to a
+// writer or an article, and Next.js serves pages of its own at some of these
+// addresses. The proxy's "missing" answer keeps its 404 there, so the host
+// answers them as before; the request headers and the route answer pass on
+// as for every other path.
+test.each([
+  '/_global-error',
+  '/_not-found',
+  '/_anything',
+  '/_global-error/x',
+  '/_not-found/x',
+  '/_anything/x',
+])('%s, which no handle can start, keeps the 404', async (path) => {
+  const response = await load(path)
+  expect(response.status).toBe(404)
+  expect(response.headers.get('x-middleware-rewrite')).toBeNull()
+  expect(response.headers.get('x-middleware-next')).toBe('1')
+  const { names, route } = passed(response)
+  expect(names).toContain('accept')
+  expect(route).toBe('missing')
+})

@@ -229,6 +229,17 @@ test('any other unknown address: 404, "Page not found · Quilltip"', async ({
   await expect(page).toHaveTitle('Page not found · Quilltip')
 })
 
+test('an address whose first segment no handle can have keeps its 404', async ({
+  request,
+}) => {
+  // Handles start with a letter or digit, so these are never a writer or an
+  // article; the proxy keeps its 404 for them, as before.
+  for (const path of ['/_global-error', '/_qzz-nothing-0000']) {
+    const response = await request.get(path)
+    expect(response.status(), path).toBe(404)
+  }
+})
+
 /** Every <title> in the document, in order: the page must have one. */
 async function titleElements(page: Page) {
   return page
