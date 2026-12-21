@@ -561,6 +561,16 @@ describe('moving a paused article to the confirmed wallet', () => {
     ).toBe('Stellar testnet would refuse this')
   })
 
+  it('never says the article pays a wallet that is no longer yours while it is the confirmed one', () => {
+    // The record still says paused; the wallet it pays is confirmed again.
+    const shown = view(paused({ stage: 'start', lapsed: false }), null, {
+      address: 'GOLD…WXYZ',
+    })
+    expect(shown.words).toBe(view({ kind: 'confirming' } as TipsState).words)
+    expect(JSON.stringify(shown)).not.toMatch(/no longer your/)
+    expect(shown.action).toBeNull()
+  })
+
   it('the request that turned tips on is not taken for a step of the move', () => {
     const start = paused({ stage: 'start', lapsed: false })
     for (const run of ['turn-on', undefined] as const) {
@@ -666,7 +676,7 @@ describe('moving a paused article to the confirmed wallet', () => {
     expect(view(paused({ stage: 'failed' })).notice).toEqual({
       tone: 'failure',
       title: 'The move was not confirmed',
-      text: 'Stellar testnet did not confirm the request, or it expired. Tips for this article stay paused.',
+      text: 'Stellar testnet did not confirm the request, or the request ran out of time. Tips for this article stay paused.',
     })
     expect(
       view(paused({ stage: 'unfinished', step: 'accept', until: NOW + 60_000 }))

@@ -671,6 +671,10 @@ export const prepareAuthorAccept = mutation({
     if (!Number.isInteger(args.currentLedger) || args.currentLedger < 1) {
       fail('INVALID_PREPARE', 'currentLedger must be a positive integer.')
     }
+    // The later of the client's ledger and the indexer's: a client ledger
+    // below the indexer's is ignored, and a higher one can only make the
+    // caller's own acceptance read as lapsed and be refused, never make a
+    // lapsed proposal read as open. A refusal writes nothing.
     const ledger = Math.max(
       args.currentLedger,
       (await latestKnownLedger(ctx)) ?? 0

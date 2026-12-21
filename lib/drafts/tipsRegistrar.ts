@@ -435,6 +435,16 @@ export function tipsStepView(input: {
     ? `They go to your receiving address ${input.address}. Your wallet asks you to approve this once, from that address.`
     : null
 
+  // "No longer your wallet" is said only while it is true: the address the
+  // article pays differs from the confirmed one this page shows. Equal, the
+  // account has not caught up with a wallet confirmed again yet.
+  if (
+    recorded.kind === 'paused' &&
+    recorded.address &&
+    input.address &&
+    short(recorded.address) === input.address
+  )
+    return view({ words: CHECKING })
   if (recorded.kind === 'paused' && recorded.address && input.address)
     return pausedView(
       { ...input, recorded, network },
@@ -510,7 +520,7 @@ export function tipsStepView(input: {
       notice: {
         tone: 'failure',
         title: 'Tips were not turned on',
-        text: `${network} did not confirm the request, or it expired. Your article is published; tips are off.`,
+        text: `${network} did not confirm the request, or the request ran out of time. Your article is published; tips are off.`,
       },
     })
   }
@@ -709,7 +719,7 @@ function notConfirmed(network: string): StepView['notice'] {
   return {
     tone: 'failure',
     title: 'The move was not confirmed',
-    text: `${network} did not confirm the request, or it expired. Tips for this article stay paused.`,
+    text: `${network} did not confirm the request, or the request ran out of time. Tips for this article stay paused.`,
   }
 }
 

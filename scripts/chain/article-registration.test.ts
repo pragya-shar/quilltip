@@ -1330,6 +1330,63 @@ describe('author change', () => {
     })
   })
 
+  it('takes the later of the client’s ledger and the indexer’s: a lower one is ignored, a higher one refuses only that acceptance and writes nothing', async () => {
+    const { t, s, reg } = await moveSetup()
+    await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
+      events: [
+        rpcEvent(
+          proposed({
+            articleKey: reg.articleKey,
+            newAuthor: NEW_WALLET,
+            liveUntil: 6_100_000,
+          }),
+          HASH2
+        ),
+      ],
+    })
+    const accept = (currentLedger: number) =>
+      as(t, s.authorId).mutation(api.chain.articles.prepareAuthorAccept, {
+        articleId: s.articleId,
+        requestId: rid(),
+        currentLedger,
+      })
+    const submissions = () =>
+      t.run(
+        async (ctx) => (await ctx.db.query('chainSubmissions').collect()).length
+      )
+    const before = await submissions()
+    const pending = (await chainRow(t, s))?.pendingAuthorLiveUntil
+
+    // Absurdly high: only this acceptance is refused, and nothing is written.
+    expect(await codeOf(accept(2_000_000_000))).toBe('MOVE_LAPSED')
+    expect(await submissions()).toBe(before)
+    expect((await chainRow(t, s))?.pendingAuthor).toBe(NEW_WALLET)
+    expect((await chainRow(t, s))?.pendingAuthorLiveUntil).toBe(pending)
+    expect(
+      await as(t, s.authorId).query(api.chain.articles.getRegistration, {
+        articleId: s.articleId,
+      })
+    ).toMatchObject({ canAccept: true, moveLapsed: false })
+
+    // The indexer past the last ledger; a client ledger below it is ignored.
+    await t.run((ctx) =>
+      ctx.db.insert('chainCursor', {
+        network: 'TESTNET',
+        chainEpoch: 'testnet-test',
+        lastLedger: 6_100_001,
+        lastLedgerCloseTime: Math.floor(Date.now() / 1000),
+        latestLedger: 6_100_001,
+        oldestLedger: 5_900_000,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: Date.now(),
+      })
+    )
+    expect(await codeOf(accept(1))).toBe('MOVE_LAPSED')
+    expect(await submissions()).toBe(before)
+  })
+
   it('refuses a proposal and an acceptance while Core is paused, and says so', async () => {
     const { t, s, reg } = await moveSetup()
     await t.mutation(internal.chain.indexer.ingestBackfill, {
