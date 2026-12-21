@@ -71,15 +71,18 @@ export function VolunteerSignup() {
     <section id="volunteer" aria-labelledby="volunteer-title">
       <h2 id="volunteer-title">Help us improve Quilltip</h2>
       <p>
-        Join us for 15–25 minutes on your phone. Read an article or publish a
-        short original piece publicly. We’ll watch how it goes and listen to
-        your feedback. Everything runs on Stellar testnet with practice funds
-        that have no cash value.
+        Spend 15–25 minutes reading or writing on your phone and tell us how it
+        feels. Reading is free. Writers publish a short original article in
+        public with permanent storage off.
       </p>
       <p>
-        We’ll keep your signup private for up to 90 days. We’ll ask separately
-        before you take part. You can stop or ask us to delete your signup at
-        any time.
+        We use Stellar testnet. Practice funds have no cash value. You never
+        need to pay or share a password, key or recovery phrase.
+      </p>
+      <p>
+        We keep your email, role, phone type and permission private for up to 90
+        days to arrange the study. We’ll ask separately before you take part.
+        You can stop or ask us to delete your signup at any time.
       </p>
       {done ? (
         <p ref={receipt} tabIndex={-1} role="status">
@@ -150,8 +153,8 @@ export function VolunteerSignup() {
       ) : (
         <noscript>
           To volunteer by email, tell us whether you’d like to read or write,
-          whether you use an iPhone or Android, and that we may contact you
-          about this study.
+          whether you use Safari on iPhone or Chrome on Android, and that we may
+          contact you about this study.
         </noscript>
       )}
       <p className="qt-resource__action">

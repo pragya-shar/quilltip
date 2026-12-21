@@ -193,8 +193,13 @@ export const volunteer = mutation({
     const email = signUpAddress(args.email)
     if (!email) throw new ConvexError('Enter a valid email address.')
     if (args.website.trim()) return { ok: true as const }
+    // Never persist email-derived keys in the shared rate limit table.
+    // Count repeats too, so a full window cannot reveal membership.
     const limit = await consumeFixedWindow(ctx, 'pilot:volunteer', 15, 60_000)
-    if (!limit.ok) throw new ConvexError('Please try again in a minute.')
+    if (!limit.ok)
+      throw new ConvexError(
+        'Please try again in a minute or volunteer by email at support@quilltip.me.'
+      )
     const key = emailKey(email)
     const existing = await ctx.db
       .query('pilotVolunteers')
@@ -228,5 +233,15 @@ export const expireVolunteer = internalMutation({
   handler: async (ctx, { id }) => {
     if (await ctx.db.get(id)) await ctx.db.delete(id)
     return null
+  },
+})
+
+// A bounded operator check. Interest alone is never a participation count.
+export const volunteerCount = internalQuery({
+  args: {},
+  returns: v.object({ count: v.number(), more: v.boolean() }),
+  handler: async (ctx) => {
+    const rows = await ctx.db.query('pilotVolunteers').take(101)
+    return { count: Math.min(100, rows.length), more: rows.length > 100 }
   },
 })

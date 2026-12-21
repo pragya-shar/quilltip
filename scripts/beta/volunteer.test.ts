@@ -54,6 +54,10 @@ test('study contact is separate from the waitlist, private and immutable on repe
     device: 'android',
   })
   expect(await t.query(internal.waitlist.list, {})).toHaveLength(1)
+  expect(await t.query(internal.waitlist.volunteerCount, {})).toEqual({
+    count: 2,
+    more: false,
+  })
 })
 
 test('requires one valid address, the specific opt-in and an empty bot field', async () => {
@@ -77,8 +81,16 @@ test('a full minute blocks new and duplicate requests equally', async () => {
   for (const email of [input.email, 'other@example.test'])
     await expect(
       t.mutation(api.waitlist.volunteer, { ...input, email })
-    ).rejects.toThrow('try again')
+    ).rejects.toThrow('support@quilltip.me')
   expect(await rows(t)).toHaveLength(1)
+  // Move wall time without firing long jobs. The fixture timer clamps
+  // delays over 2^31 ms to a single tick. Verify the stored due time below.
+  vi.setSystemTime(Date.now() + 60000)
+  await t.mutation(api.waitlist.volunteer, {
+    ...input,
+    email: 'other@example.test',
+  })
+  expect(await rows(t)).toHaveLength(2)
 })
 
 test('withdrawal and expiry never remove a newer signup for the same address', async () => {
@@ -87,7 +99,7 @@ test('withdrawal and expiry never remove a newer signup for the same address', a
   const [first] = await rows(t)
   await t.mutation(internal.waitlist.expireVolunteer, { id: first!._id })
   expect(await rows(t)).toHaveLength(0)
-  vi.advanceTimersByTime(10000)
+  vi.setSystemTime(Date.now() + 10000)
   await t.mutation(api.waitlist.volunteer, input)
   await t.mutation(internal.waitlist.expireVolunteer, { id: first!._id })
   expect(await rows(t)).toHaveLength(1)
@@ -97,6 +109,28 @@ test('withdrawal and expiry never remove a newer signup for the same address', a
   expect(jobs).toHaveLength(2)
   expect(jobs[1]!.scheduledTime).toBe(Date.now() + 90 * 86400000)
   expect(jobs[1]!.args).toEqual([{ id: (await rows(t))[0]!._id }])
+  vi.setSystemTime(jobs[1]!.scheduledTime)
   await t.finishAllScheduledFunctions(vi.runAllTimers)
   expect(await rows(t)).toHaveLength(0)
+})
+
+test('operator summary reports overflow without returning contact details', async () => {
+  const t = setup()
+  await t.run(async (ctx) => {
+    for (let n = 0; n < 101; n++) {
+      const email = 'candidate' + n + '@example.test'
+      await ctx.db.insert('pilotVolunteers', {
+        email,
+        emailKey: email,
+        device: 'android',
+        role: 'writer',
+        consent: 'pilot-contact-v1',
+        consentAt: Date.now(),
+      })
+    }
+  })
+  expect(await t.query(internal.waitlist.volunteerCount, {})).toEqual({
+    count: 100,
+    more: true,
+  })
 })

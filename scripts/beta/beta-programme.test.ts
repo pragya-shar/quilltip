@@ -443,6 +443,7 @@ test('only waitlist join and feedback submit are callable from clients', async (
     'waitlist:join': 'public',
     'waitlist:volunteer': 'public',
     'waitlist:expireVolunteer': 'internal',
+    'waitlist:volunteerCount': 'internal',
     'waitlist:list': 'internal',
     'waitlist:invite': 'internal',
     'feedback:submit': 'public',
