@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 // A chosen line's Keep and Share (components/read/LineActs.tsx), drawn
-// alone: a keep resumed after sign-in is carried out once, also when React
-// runs effects twice (strict mode) or draws the part again before the
-// island's update lands, and a signed-out Keep only signs in.
+// alone: a keep resumed after sign-in is carried out once, for its own
+// line only, also when React runs effects twice (strict mode) or draws the
+// part again before the island's update lands; it shows as saving while it
+// waits; and a signed-out Keep only signs in.
 import { StrictMode, act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -84,6 +85,26 @@ describe("a chosen line's Keep, drawn alone", () => {
     await draw({ ...keep })
     expect(mutations.keep).toHaveBeenCalledTimes(1)
     expect(keep.setKept).toHaveBeenCalledTimes(1)
+  })
+
+  it('a keep resumed for its line shows Saving from the first draw, before the island says so', async () => {
+    mutations.keep.mockImplementation(() => new Promise(() => {}))
+    // The island has not set pending, and its waiting keep is not cleared
+    // yet: the line's Keep is busy all the same.
+    await draw(state({ resumed: LINE }))
+    const keep = host.querySelector('.qt-keep')!
+    expect(keep.getAttribute('aria-busy')).toBe('true')
+    expect(keep.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('a keep resumed for another line is dropped, and this line is not kept', async () => {
+    const other = { ...LINE, text: 'Another line.', startOffset: 40 }
+    const keep = state({ resumed: other as ChosenLine })
+    await draw(keep)
+    expect(mutations.keep).not.toHaveBeenCalled()
+    expect(keep.setResumed).toHaveBeenCalledWith(null)
+    expect(keep.setPending).not.toHaveBeenCalled()
+    expect(host.querySelector('.qt-keep')!.getAttribute('aria-busy')).toBeNull()
   })
 
   it('signed out, Keep signs in and keeps nothing', async () => {

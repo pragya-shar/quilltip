@@ -12,6 +12,13 @@ import { ShareLineButton } from './ShareLineButton'
 /** A line the reader kept on this article, with its highlight's id. */
 export type KeptRow = PaintedSpan & { id: Id<'highlights'>; text: string }
 
+/** The same sentence at the same place: after an edit, a row at these
+ * offsets may name another sentence. */
+const sameLine = (a: KeptRow | ChosenLine, b: ChosenLine) =>
+  a.startOffset === b.startOffset &&
+  a.endOffset === b.endOffset &&
+  a.text === b.text
+
 /**
  * The island's Keep state, handed through the bar to the chosen line's
  * Keep: the kept lines, a save under way, and a keep resumed after
@@ -23,7 +30,9 @@ export type LineKeep = {
   setKept: Dispatch<SetStateAction<KeptRow[]>>
   pending: boolean
   setPending: (pending: boolean) => void
-  /** A keep resumed after sign-in, for the line the engine chose again. */
+  /** A keep resumed after sign-in, for the line the engine chose again:
+   * waiting until a part is drawn for a line, then carried out for that
+   * line or, for any other, dropped. */
   resumed: ChosenLine | null
   setResumed: (line: null) => void
 }
@@ -50,14 +59,8 @@ export function LineActs({
 }) {
   // Keep is a toggle: its pressed state confirms; only failures are said.
   const actions = usePassageActions({ quiet: true })
-  // Kept only where the kept text is the line's: after an edit, a kept row
-  // at these offsets may name another sentence.
-  const here = kept.find(
-    (k) =>
-      k.startOffset === line.startOffset &&
-      k.endOffset === line.endOffset &&
-      k.text === line.text
-  )
+  // Kept only where the kept text is the line's.
+  const here = kept.find((k) => sameLine(k, line))
   // Saving shows until the server answers, also if the line is let go or
   // chosen again meanwhile (the island holds it).
   const run = (save: Promise<unknown>) => {
@@ -79,21 +82,24 @@ export function LineActs({
           ])
       })
     )
-  // A keep resumed after sign-in: carried out once, when the part is drawn
-  // for the line the engine chose again.
+  // A keep resumed after sign-in, taken by the first part drawn while it
+  // waits: carried out once if the part is for its line, else dropped (the
+  // reader chose another line), so it never lands on a line not asked for.
+  // Until then it shows as saving on its line.
+  const waits = resumed !== null && sameLine(resumed, line)
   const took = useRef<ChosenLine | null>(null)
   useEffect(() => {
     if (!resumed || took.current === resumed) return
     took.current = resumed
     setResumed(null)
-    keepLine(resumed)
+    if (waits) keepLine(resumed)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resumed])
   return (
     <>
       <KeepButton
         kept={Boolean(here)}
-        pending={pending}
+        pending={pending || waits}
         onChange={(next) => {
           // Signed out: sign in first, carrying the line; nothing is kept
           // by signing in alone.

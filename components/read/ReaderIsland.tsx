@@ -219,17 +219,16 @@ export function ReaderIsland({
 
   // Keep is a toggle on the chosen line, carried out in its part
   // (`LineActs`), which the island hands its Keep state: a save under way,
-  // and a keep resumed after sign-in, waiting for the part to be drawn.
+  // and a keep resumed after sign-in, waiting for a part to be drawn (also
+  // through a failed load, so Try again still keeps the line).
   const [keepPending, setKeepPending] = useState(false)
   const [resumed, setResumed] = useState<ChosenLine | null>(null)
   // Their code did not come after its retries: with a line chosen, the
-  // reader is told once per failed load (the row keeps its room, empty), a
-  // waiting keep is forgotten so it never lands later, and choosing a line
-  // again, or Try again, asks again.
+  // reader is told once per failed load (the row keeps its room, empty);
+  // choosing a line again, or Try again, asks again.
   const partStatus = LineActsPart.useStatus()
   useEffect(() => {
     if (partStatus !== 'failed' || !barLine) return
-    setResumed(null)
     showToast({
       title: 'This did not load.',
       tone: 'failure',

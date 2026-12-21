@@ -3,8 +3,10 @@
 // (components/read/lineActsPart.ts) and carry out Keep themselves with the
 // island's Keep state: the part is asked for at the first sign of a choice
 // and with each chosen line, a failed load is said once, and a keep resumed
-// after sign-in is carried out once, by the part, when it is drawn.
-import { act, createElement } from 'react'
+// after sign-in is carried out once, for its own line only. Each case has
+// its own copy of the modules (the part's code not here yet) and runs
+// under strict mode, as the app does in development.
+import { StrictMode, act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LineKeep } from '@/components/read/LineActs'
@@ -18,6 +20,10 @@ const seen = vi.hoisted(() => ({
   },
   bar: null as null | { keep: LineKeep },
   keptRead: null as null | { onLines: (lines: unknown[]) => void },
+  // The case's own copy of the part, which the bar draws.
+  part: null as null | {
+    Part: (props: Record<string, unknown>) => unknown
+  },
 }))
 // Each load of the part's file, settled by the test: here or failed.
 const loads = vi.hoisted(() => ({
@@ -42,12 +48,11 @@ vi.mock('@/components/read/LineEngine', () => ({
 // The bar draws the part as the tip bar does, for the chosen line.
 vi.mock('@/components/read/TipBar', async () => {
   const { createElement } = await import('react')
-  const { LineActsPart } = await import('@/components/read/lineActsPart')
   return {
     TipBar: (props: { article: unknown; passage: unknown; keep: LineKeep }) => {
       seen.bar = props
       return props.passage
-        ? createElement(LineActsPart.Part, {
+        ? createElement(seen.part!.Part as never, {
             article: props.article as never,
             line: props.passage as never,
             share: false,
@@ -98,8 +103,8 @@ vi.mock('@/hooks/read/tippedLines', () => ({
 }))
 vi.mock('@/system/toast', () => ({ showToast: toast.show }))
 
-import { ReaderIsland } from '@/components/read/ReaderIsland'
-import { LineActsPart } from '@/components/read/lineActsPart'
+let ReaderIsland: typeof import('@/components/read/ReaderIsland').ReaderIsland
+let LineActsPart: typeof import('@/components/read/lineActsPart').LineActsPart
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345'
 const ARTICLE = {
@@ -118,6 +123,7 @@ const ARTICLE = {
 } as never
 const FIRST = { control: true, known: true, offer: null } as never
 const LINE = { text: 'A line.', startOffset: 10, endOffset: 17, anchor: null }
+const OTHER = { ...LINE, text: 'Another line.', startOffset: 40, endOffset: 53 }
 const KEPT = {
   startOffset: LINE.startOffset,
   endOffset: LINE.endOffset,
@@ -143,14 +149,21 @@ const failDrawn = async () => {
 }
 const fakeTimers = () =>
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-/** Lets every load of the part's file on its way come. */
+/** Lets every load of the part's file on its way come, until it is here. */
 const letLoads = async () => {
-  await act(async () => {
-    for (const settle of loads.open.splice(0)) settle(true)
-    await vi.dynamicImportSettled()
+  await vi.waitFor(async () => {
+    await act(async () => {
+      for (const settle of loads.open.splice(0)) settle(true)
+      await vi.dynamicImportSettled()
+    })
+    expect(LineActsPart.status()).toBe('ready')
   })
-  await vi.waitFor(() => expect(LineActsPart.status()).toBe('ready'))
   await act(async () => {})
+}
+/** The part's code here before the case chooses a line. */
+const partHere = async () => {
+  act(() => LineActsPart.preload())
+  await letLoads()
 }
 const keepButton = () => host.querySelector<HTMLButtonElement>('.qt-keep')
 const press = () => act(async () => keepButton()!.click())
@@ -158,6 +171,14 @@ const failures = () =>
   toast.show.mock.calls.filter(
     ([said]: [ToastInput]) => said.tone === 'failure'
   )
+/** A server answer held until the case gives it. */
+const heldKeep = () => {
+  let answer: (id: string) => void = () => {}
+  mutations.keep.mockImplementation(
+    () => new Promise((resolve) => (answer = resolve))
+  )
+  return (id: string) => act(async () => answer(id))
+}
 
 let root: Root
 let host: HTMLElement
@@ -166,7 +187,12 @@ beforeEach(async () => {
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
+  vi.resetModules()
+  ;({ ReaderIsland } = await import('@/components/read/ReaderIsland'))
+  ;({ LineActsPart } = await import('@/components/read/lineActsPart'))
+  seen.part = LineActsPart as never
   seen.engine = seen.bar = seen.keptRead = null
+  loads.open.splice(0)
   toast.show.mockClear()
   mutations.keep.mockReset().mockResolvedValue('h1')
   mutations.remove.mockReset().mockResolvedValue(true)
@@ -176,12 +202,18 @@ beforeEach(async () => {
   document.body.append(text, host)
   root = createRoot(host)
   await act(async () => {
-    root.render(createElement(ReaderIsland, { article: ARTICLE, tip: FIRST }))
+    root.render(
+      createElement(
+        StrictMode,
+        null,
+        createElement(ReaderIsland, { article: ARTICLE, tip: FIRST })
+      )
+    )
   })
   await act(() => vi.dynamicImportSettled())
-  // Each case starts with nothing on its way: before the part's code is
-  // here, a case starts with it not here.
+  // Each case starts with the part's code not here and nothing on its way.
   await failLoads()
+  expect(LineActsPart.status()).not.toBe('ready')
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -190,8 +222,6 @@ afterEach(() => {
   host.remove()
 })
 
-// In order: the part's code stays once it is here, so the cases where it
-// does not come run first.
 describe("a chosen line's Keep and Share in the island", () => {
   it('are asked for at a press or a selection starting in the text, and again at each after a failed load', async () => {
     const before = loads.count
@@ -214,7 +244,7 @@ describe("a chosen line's Keep and Share in the island", () => {
     expect(failures()).toHaveLength(0)
   })
 
-  it('each new chosen line asks again, by keys too, and a failed load with a line chosen is said once per failure, with Try again', async () => {
+  it('each new chosen line asks again, by keys too', async () => {
     fakeTimers()
     let before = loads.count
     // A line chosen with no press in the text (by keys): asked for.
@@ -222,6 +252,19 @@ describe("a chosen line's Keep and Share in the island", () => {
     expect(loads.count).toBe(before + 1)
     // Before the code is here the row has no Keep: nothing to press.
     expect(keepButton()).toBeNull()
+    await failDrawn()
+    // The next line, by keys, while the row stays drawn: asked again.
+    before = loads.count
+    act(() => seen.engine!.onPassage(OTHER))
+    expect(loads.count).toBe(before + 1)
+    vi.useRealTimers()
+    await letLoads()
+    expect(keepButton()).not.toBeNull()
+  })
+
+  it('a failed load with a line chosen is said once per failure, with Try again, which brings them', async () => {
+    fakeTimers()
+    act(() => seen.engine!.onPassage(LINE))
     await failDrawn()
     expect(failures()).toEqual([
       [
@@ -236,73 +279,86 @@ describe("a chosen line's Keep and Share in the island", () => {
     // again for kept lines that answer).
     act(() => seen.keptRead!.onLines([]))
     expect(failures()).toHaveLength(1)
-    // Try again asks again, and its failure is said once.
-    before = loads.count
+    // Try again asks again; a new failure is said once more.
+    const before = loads.count
     await act(async () => failures()[0]![0].action!.onAction())
     expect(loads.count).toBe(before + 1)
     await failDrawn()
     expect(failures()).toHaveLength(2)
-    // The next line, by keys: asked again, and a new failure said once.
-    before = loads.count
-    act(() => seen.engine!.onPassage({ ...LINE, startOffset: 40 }))
-    expect(loads.count).toBe(before + 1)
-    await failDrawn()
-    expect(failures()).toHaveLength(3)
+    // Try again once more, and the code comes: Keep for the line.
+    await act(async () => failures()[1]![0].action!.onAction())
+    vi.useRealTimers()
+    await letLoads()
+    expect(keepButton()!.getAttribute('aria-pressed')).toBe('false')
+    expect(failures()).toHaveLength(2)
     expect(mutations.keep).not.toHaveBeenCalled()
   })
 
-  it('a keep resumed after sign-in whose part does not load is said to have failed, once, and is not kept later', async () => {
+  it('a keep resumed after sign-in waits through a failed load, and Try again keeps its line, once', async () => {
     fakeTimers()
-    // The engine chooses the line again and resumes the keep.
     act(() => seen.engine!.onPassage(LINE))
     act(() => seen.engine!.onKeep(LINE))
-    expect(seen.bar!.keep.resumed).toEqual(LINE)
     await failDrawn()
     expect(failures()).toHaveLength(1)
-    // Forgotten: it never lands later.
-    expect(seen.bar!.keep.resumed).toBeNull()
-    expect(seen.bar!.keep.pending).toBe(false)
-    // The code comes later, under another line: the old keep is not kept.
-    vi.useRealTimers()
-    act(() => seen.engine!.onPassage({ ...LINE, startOffset: 40 }))
-    await letLoads()
-    expect(keepButton()).not.toBeNull()
-    expect(mutations.keep).not.toHaveBeenCalled()
-    expect(failures()).toHaveLength(1)
-  })
-
-  it('a keep resumed after sign-in waits for the part to be drawn for its line, then is carried out by it, once', async () => {
-    let answer: (id: string) => void = () => {}
-    mutations.keep.mockImplementation(
-      () => new Promise((resolve) => (answer = resolve))
-    )
-    // The code is here (the case before let it come); no line is drawn yet.
-    expect(LineActsPart.status()).toBe('ready')
-    act(() => seen.engine!.onKeep(LINE))
+    // Still waiting for its line: nothing kept, nothing dropped.
     expect(seen.bar!.keep.resumed).toEqual(LINE)
     expect(mutations.keep).not.toHaveBeenCalled()
-    // Drawn for the line: the part keeps it, Saving shows, and the
-    // island's waiting keep is taken.
+    await act(async () => failures()[0]![0].action!.onAction())
+    vi.useRealTimers()
+    const answer = heldKeep()
+    await letLoads()
+    expect(mutations.keep).toHaveBeenCalledTimes(1)
+    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
+    expect(keepButton()!.getAttribute('aria-busy')).toBe('true')
+    expect(seen.bar!.keep.resumed).toBeNull()
+    await answer('h1')
+    expect(keepButton()!.getAttribute('aria-pressed')).toBe('true')
+    expect(seen.engine!.kept).toEqual([KEPT])
+    expect(mutations.keep).toHaveBeenCalledTimes(1)
+  })
+
+  it('a keep resumed after sign-in is dropped when the reader chooses another line, and lands on no line later', async () => {
+    act(() => seen.engine!.onPassage(LINE))
+    act(() => seen.engine!.onKeep(LINE))
+    // Let go and another line chosen before the code comes.
+    act(() => seen.engine!.onPassage(null))
+    act(() => seen.engine!.onPassage(OTHER))
+    await letLoads()
+    expect(keepButton()!.getAttribute('aria-busy')).toBeNull()
+    expect(seen.bar!.keep.resumed).toBeNull()
+    // Back on its line: it was dropped, so nothing is kept.
+    act(() => seen.engine!.onPassage(LINE))
+    expect(keepButton()!.getAttribute('aria-pressed')).toBe('false')
+    expect(mutations.keep).not.toHaveBeenCalled()
+  })
+
+  it('a keep resumed after sign-in is carried out once for its line, through a redraw and a part drawn anew', async () => {
+    const answer = heldKeep()
+    await partHere()
+    act(() => seen.engine!.onKeep(LINE))
+    expect(mutations.keep).not.toHaveBeenCalled()
+    // Drawn for its line: kept once, Saving shows, the waiting keep taken.
     act(() => seen.engine!.onPassage(LINE))
     expect(mutations.keep).toHaveBeenCalledTimes(1)
     expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
     expect(keepButton()!.getAttribute('aria-busy')).toBe('true')
     expect(seen.bar!.keep.resumed).toBeNull()
-    await act(async () => answer('h1'))
+    // A redraw, then the line let go and chosen again (the part drawn
+    // anew) while the server has not answered: still one keep, and Saving.
+    act(() => seen.keptRead!.onLines([]))
+    act(() => seen.engine!.onPassage(null))
+    act(() => seen.engine!.onPassage({ ...LINE }))
+    expect(keepButton()!.getAttribute('aria-busy')).toBe('true')
+    await answer('h1')
     expect(seen.bar!.keep.pending).toBe(false)
     expect(keepButton()!.getAttribute('aria-pressed')).toBe('true')
     expect(seen.engine!.kept).toEqual([KEPT])
-    // A redraw (kept lines answer, the same line chosen again): kept once.
-    act(() => seen.keptRead!.onLines([KEPT]))
-    act(() => seen.engine!.onPassage({ ...LINE }))
     expect(mutations.keep).toHaveBeenCalledTimes(1)
   })
 
   it('Keep keeps the chosen line with its mutations, Saving until the server answers', async () => {
-    let answer: (id: string) => void = () => {}
-    mutations.keep.mockImplementation(
-      () => new Promise((resolve) => (answer = resolve))
-    )
+    const answer = heldKeep()
+    await partHere()
     act(() => seen.engine!.onPassage(LINE))
     expect(keepButton()!.getAttribute('aria-pressed')).toBe('false')
     await press()
@@ -312,13 +368,14 @@ describe("a chosen line's Keep and Share in the island", () => {
     // A press while saving waits.
     await press()
     expect(mutations.keep).toHaveBeenCalledTimes(1)
-    await act(async () => answer('h1'))
+    await answer('h1')
     expect(keepButton()!.getAttribute('aria-busy')).toBeNull()
     expect(keepButton()!.getAttribute('aria-pressed')).toBe('true')
     expect(seen.engine!.kept).toEqual([KEPT])
   })
 
   it('letting a kept line go removes its highlight', async () => {
+    await partHere()
     act(() => seen.keptRead!.onLines([KEPT]))
     act(() => seen.engine!.onPassage(LINE))
     expect(keepButton()!.getAttribute('aria-pressed')).toBe('true')
@@ -332,10 +389,8 @@ describe("a chosen line's Keep and Share in the island", () => {
   })
 
   it('a line let go while its keep is on its way is still kept, once; chosen again, it shows Saving until the answer', async () => {
-    let answer: (id: string) => void = () => {}
-    mutations.keep.mockImplementation(
-      () => new Promise((resolve) => (answer = resolve))
-    )
+    const answer = heldKeep()
+    await partHere()
     act(() => seen.engine!.onPassage(LINE))
     await press()
     expect(mutations.keep).toHaveBeenCalledTimes(1)
@@ -349,7 +404,7 @@ describe("a chosen line's Keep and Share in the island", () => {
     await press()
     expect(mutations.keep).toHaveBeenCalledTimes(1)
     act(() => seen.engine!.onPassage(null))
-    await act(async () => answer('h1'))
+    await answer('h1')
     expect(mutations.keep).toHaveBeenCalledTimes(1)
     expect(seen.bar!.keep.pending).toBe(false)
     expect(seen.engine!.kept).toEqual([KEPT])

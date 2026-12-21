@@ -3514,7 +3514,7 @@ test('a signed-out Keep is kept after sign-in, once, across a full load', async 
   expect(await mutations()).toHaveLength(1)
 })
 
-test('a signed-out Keep whose Keep and Share do not load after sign-in is said to have failed, once, and is never kept', async ({
+test('a signed-out Keep whose Keep and Share do not load after sign-in: the failure is said once, and the keep never lands on another line', async ({
   page,
 }) => {
   await open(page, '&pay=signed-out')
@@ -3532,7 +3532,7 @@ test('a signed-out Keep whose Keep and Share do not load after sign-in is said t
       name: string
     }[]
   expect(await mutations()).toEqual([])
-  // The file can come now: the next line has Keep, unpressed and ready,
+  // The file can come now: another line has Keep, unpressed and ready,
   // and the earlier keep is not made under it.
   await releaseLineActs(page)
   await tapLine(page, 'person next to')
