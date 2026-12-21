@@ -30,6 +30,7 @@ const reading = vi.hoisted(() => ({
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
 import { TipBar, type SentTip } from '@/components/read/TipBar'
+import { noKeep } from './lineActsFirst'
 import { paymentsStore } from '@/lib/payments/store'
 import { heldWays } from '@/components/read/heldWays'
 
@@ -73,9 +74,7 @@ const props = () => ({
   firstPaint: FIRST as never,
   live: null,
   passage: null,
-  kept: false,
-  keepPending: false,
-  onKeepChange: () => {},
+  keep: noKeep,
   onLockChange: () => {},
   onSent: (tip: SentTip) => void sent.push(tip),
 })
