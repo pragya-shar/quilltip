@@ -5,7 +5,15 @@
 // account's own user.
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'
@@ -96,6 +104,14 @@ import { paymentsStore } from '@/lib/payments/store'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { dismissToast, toastStore } from '@/system/toast'
 import { heldWays } from '@/components/read/heldWays'
+import { LineActsPart } from '@/components/read/lineActsPart'
+
+// A chosen line's Keep and Share load after the page: here before any
+// test draws a line.
+beforeAll(async () => {
+  LineActsPart.preload()
+  await vi.waitFor(() => expect(LineActsPart.status()).toBe('ready'))
+})
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {

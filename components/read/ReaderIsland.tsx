@@ -17,13 +17,14 @@ import type { KeptLine } from '@/hooks/read/useKeptLines'
 import { EmptyState } from '@/system/components/EmptyState'
 import { showToast } from '@/system/toast'
 import { lazyPart, preloadWhenIdle } from '@/system/lazyPart'
-import { usePassageActions } from '@/hooks/passages/usePassageActions'
+import type { PassageActions } from '@/hooks/passages/usePassageActions'
 import { useTippedLines } from '@/hooks/read/tippedLines'
 import {
   statusAfter,
   type ArticleViewStatus,
 } from '@/hooks/read/useArticleView'
 import type { ChosenLine, LineEngineApi, SharedLine } from './LineEngine'
+import { LineActsPart } from './lineActsPart'
 import { LiveBoundary } from './LiveBoundary'
 import { ArticleViewRead, KeptLinesRead } from './LiveReads'
 import type { LiveTipProps, LiveTipValue } from './LiveTip'
@@ -45,13 +46,6 @@ const LineEngine = lazyPart(() =>
 ).Part
 
 const body = () => document.getElementById(READ_BODY_ID)
-
-/** Share beside Keep, kept out of the page's first load: loaded once the
- * article page is idle, or when a line is first chosen. The writer page's
- * dock (no lines) never loads it. */
-const ShareLinePart = lazyPart(() =>
-  import('./ShareLineButton').then((module) => module.ShareLineButton)
-)
 
 /**
  * Everything on the article that needs a script, attached beside the
@@ -105,8 +99,22 @@ export function ReaderIsland({
   const [passage, setPassage] = useState<ChosenLine | null>(null)
   // The bar's target: the chosen line, or the line a tip is in flight for.
   const { barLine, onHoldLine } = useBarLine(passage)
-  // Share is there by the time a reader chooses a line.
-  useEffect(() => (lines ? preloadWhenIdle(ShareLinePart) : undefined), [lines])
+  // Keep and Share are there by the time a reader chooses a line: asked
+  // for once the page is idle, and at the first sign of a choice (a press
+  // or a selection starting in the text). Asked again at each, so a load
+  // that failed comes back with the next line.
+  useEffect(() => (lines ? preloadWhenIdle(LineActsPart) : undefined), [lines])
+  useEffect(() => {
+    const text = lines ? body() : null
+    if (!text) return
+    const ask = () => LineActsPart.preload()
+    text.addEventListener('pointerdown', ask, { passive: true })
+    text.addEventListener('selectstart', ask)
+    return () => {
+      text.removeEventListener('pointerdown', ask)
+      text.removeEventListener('selectstart', ask)
+    }
+  }, [lines])
   const engine = useRef<LineEngineApi>(null)
   const clear = useCallback(() => engine.current?.clear(), [])
   const holdBand = useCallback(
@@ -116,8 +124,9 @@ export function ReaderIsland({
   )
   // While a tip is held, queued or sending, no line can be chosen or let go.
   const [locked, setLocked] = useState(false)
-  // Keep is a toggle: its pressed state confirms; only failures are said.
-  const actions = usePassageActions({ quiet: true })
+  // Keep's mutations come with the chosen line's actions (`LineActsPart`),
+  // set once their code is here.
+  const [actions, setActions] = useState<PassageActions | null>(null)
 
   // The text never waits for this: a note only if the article moved on.
   // A failed read is `unknown`: the text stays, tipping closes. The read is
@@ -226,6 +235,7 @@ export function ReaderIsland({
     : undefined
   const keepLine = useCallback(
     async (line: ChosenLine) => {
+      if (!actions) return
       const id = await actions.keep(article.id, line)
       if (id !== null)
         setKept((list) => [
@@ -245,7 +255,7 @@ export function ReaderIsland({
       setKeepPending(true)
       try {
         if (next && passage) await keepLine(passage)
-        else if (!next && keptHere) {
+        else if (!next && keptHere && actions) {
           if (await actions.remove(keptHere.id))
             setKept((list) => list.filter((k) => k !== keptHere))
         }
@@ -255,14 +265,19 @@ export function ReaderIsland({
     },
     [actions, keepLine, keptHere, passage]
   )
-  // A keep resumed after sign-in: kept for the line the engine chose again.
-  const onResumedKeep = useCallback(
-    (line: ChosenLine) => {
-      setKeepPending(true)
-      void keepLine(line).finally(() => setKeepPending(false))
-    },
-    [keepLine]
-  )
+  // A keep resumed after sign-in: kept for the line the engine chose again,
+  // once Keep's mutations are here (that line draws their part).
+  const [resumedKeep, setResumedKeep] = useState<ChosenLine | null>(null)
+  const onResumedKeep = useCallback((line: ChosenLine) => {
+    setKeepPending(true)
+    setResumedKeep(line)
+    LineActsPart.preload()
+  }, [])
+  useEffect(() => {
+    if (!resumedKeep || !actions) return
+    setResumedKeep(null)
+    void keepLine(resumedKeep).finally(() => setKeepPending(false))
+  }, [resumedKeep, actions, keepLine])
 
   // Gone from the writer page's dock: no bar, and no message about an
   // article the reader is not on.
@@ -359,11 +374,7 @@ export function ReaderIsland({
           note={note}
           fine={fine}
           startOpen={!!landing}
-          lineAction={
-            lines && barLine ? (
-              <ShareLinePart.Part article={article} line={barLine} />
-            ) : undefined
-          }
+          onKeepActions={setActions}
           away={!lines}
           newcomerKit={newcomerKit}
           closed={status === 'unknown'}

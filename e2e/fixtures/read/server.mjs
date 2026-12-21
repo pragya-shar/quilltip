@@ -102,6 +102,12 @@ const result = await Bun.build({
         build.onResolve({ filter: /\/receiptLoader$/ }, () => ({
           path: path.join(here, 'receiptLoader.ts'),
         }))
+        // A chosen line's Keep and Share, held or failed by `?line-acts=`.
+        build.onResolve({ filter: /\/lineActsLoader$/ }, (args) =>
+          args.importer.includes('/e2e/fixtures/')
+            ? undefined
+            : { path: path.join(here, 'lineActsLoader.ts') }
+        )
       },
     },
   ],

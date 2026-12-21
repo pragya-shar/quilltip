@@ -1,0 +1,135 @@
+// @vitest-environment happy-dom
+// The island and a chosen line's Keep and Share, which load as a part
+// (components/read/lineActsPart.ts): the part is asked for at the first
+// sign of a choice in the text, and a keep resumed after sign-in waits for
+// Keep's mutations, which come with the part.
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const seen = vi.hoisted(() => ({
+  engine: null as null | { onKeep: (line: unknown) => void },
+  bar: null as null | {
+    keepPending: boolean
+    onKeepActions?: (actions: {
+      keep: (articleId: string, line: unknown) => Promise<string | null>
+      remove: (id: string) => Promise<boolean>
+    }) => void
+  },
+  loads: 0,
+}))
+
+vi.mock('@/components/read/LineEngine', () => ({
+  LineEngine: (props: { onKeep: (line: unknown) => void }) => {
+    seen.engine = props
+    return null
+  },
+}))
+vi.mock('@/components/read/TipBar', () => ({
+  TipBar: (props: typeof seen.bar) => {
+    seen.bar = props
+    return null
+  },
+}))
+// The part's file: counted, and failing, so each ask is a new load.
+vi.mock('@/components/read/lineActsLoader', () => ({
+  loadLineActs: () => {
+    seen.loads++
+    return Promise.reject(new Error('not here (test)'))
+  },
+}))
+vi.mock('@/components/read/liveTipLoader', () => ({
+  loadLiveTip: () =>
+    Promise.resolve({ LiveTip: () => null as unknown as never }),
+}))
+vi.mock('@/components/read/LiveReads', () => ({
+  ArticleViewRead: () => null,
+  KeptLinesRead: () => null,
+}))
+vi.mock('@/shell/balance', () => ({
+  useBalanceReading: () => ({
+    auth: 'signed-in',
+    available: null,
+    status: 'ready',
+  }),
+}))
+vi.mock('@/hooks/read/tippedLines', () => ({
+  useTippedLines: () => ({ status: 'ready', lines: [] }),
+}))
+vi.mock('@/system/toast', () => ({ showToast: vi.fn() }))
+
+import { ReaderIsland } from '@/components/read/ReaderIsland'
+
+const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345'
+const ARTICLE = {
+  id: ARTICLE_ID,
+  slug: 'ledger',
+  title: 'The Ledger',
+  href: '/tomas/ledger',
+  tippable: true,
+  version: { updatedAt: 1, contentVersion: 1 },
+  writer: {
+    name: 'Tomás Reyes',
+    firstName: 'Tomás',
+    username: 'tomas',
+    payTo: null,
+  },
+} as never
+const FIRST = { control: true, known: true, offer: null } as never
+const LINE = { text: 'A line.', startOffset: 10, endOffset: 17, anchor: null }
+
+let root: Root
+let text: HTMLElement
+beforeEach(async () => {
+  ;(
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true
+  seen.engine = seen.bar = null
+  text = document.createElement('div')
+  text.id = 'read-body'
+  document.body.append(text)
+  root = createRoot(document.createElement('div'))
+  await act(async () => {
+    root.render(createElement(ReaderIsland, { article: ARTICLE, tip: FIRST }))
+  })
+  await act(() => vi.dynamicImportSettled())
+})
+afterEach(() => {
+  act(() => root.unmount())
+  text.remove()
+})
+
+describe("a chosen line's Keep and Share in the island", () => {
+  it('are asked for at a press or a selection starting in the text, and again at each after a failed load', async () => {
+    const before = seen.loads
+    await act(async () => {
+      text.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    })
+    expect(seen.loads).toBe(before + 1)
+    await act(async () => {
+      text.dispatchEvent(new Event('selectstart', { bubbles: true }))
+    })
+    expect(seen.loads).toBe(before + 2)
+    // A press outside the text is no sign of a choice.
+    await act(async () => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    })
+    expect(seen.loads).toBe(before + 2)
+  })
+
+  it('a keep resumed after sign-in waits for their mutations, then keeps the line once', async () => {
+    const keep = vi.fn(async () => 'h1')
+    const remove = vi.fn(async () => true)
+    act(() => seen.engine!.onKeep(LINE))
+    // Saving shows at once; nothing is kept before the mutations are here.
+    expect(seen.bar!.keepPending).toBe(true)
+    expect(keep).not.toHaveBeenCalled()
+    await act(async () => seen.bar!.onKeepActions!({ keep, remove }))
+    expect(keep).toHaveBeenCalledTimes(1)
+    expect(keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
+    expect(seen.bar!.keepPending).toBe(false)
+    // The same mutations again (a redraw): kept once only.
+    await act(async () => seen.bar!.onKeepActions!({ keep, remove }))
+    expect(keep).toHaveBeenCalledTimes(1)
+  })
+})

@@ -12,7 +12,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
-import { KeepButton } from '@/system/components/KeepButton'
+import { LineActsPart } from './lineActsPart'
 import { TipButtonFace } from '@/system/components/TipButtonFace'
 import { TipControl } from '@/system/components/TipControl'
 import { watchFocusSlot } from '@/system/focusSlot'
@@ -32,6 +32,7 @@ import { targetsShown } from './targetsShown'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
 import type { Money, TipController, TipPhase } from '@/hooks/read/payments'
 import type { FirstTipRequest } from '@/lib/payments/types'
+import type { PassageActions } from '@/hooks/passages/usePassageActions'
 import { BalanceCaption } from './BalanceCaption'
 import type { SentReceipt } from './receipt'
 import { loadReceipt } from './receiptLoader'
@@ -135,8 +136,8 @@ type TipBarProps = {
   /** The page opens on a line of its own (a shared line): a newcomer's bar
    * is open from the first paint, not at rest. */
   startOpen?: boolean
-  /** Beside Keep for a chosen line (the article: Share). */
-  lineAction?: ReactNode
+  /** Keep's mutations, once the chosen line's actions have loaded. */
+  onKeepActions?: (actions: PassageActions) => void
   /**
    * The bar is away from its article (the writer page's dock): no line
    * engine runs here to resume a signed-out tip, so sign-in carries no
@@ -309,7 +310,7 @@ export function TipBar({
   holdBand = () => null,
   note = null,
   fine,
-  lineAction,
+  onKeepActions,
   away = false,
   newcomerKit,
   closed = false,
@@ -1608,23 +1609,28 @@ export function TipBar({
   }
   // Keep and Share for the chosen line, at the end of the bar's first row:
   // beside the line's writer, and in reach while the header is away.
-  const acts = (
+  // Their code loads after the page (`LineActsPart`); the row's room is
+  // kept until it is here (read.css).
+  const acts = passage ? (
     // Away while a press is under way (`locks`), with their room kept: the
     // bar does not move under the reader's finger.
     <div className="qt-read__acts" data-away={locks ? '' : undefined}>
-      <KeepButton
+      <LineActsPart.Part
+        article={article}
+        line={passage}
+        share={!away}
         kept={kept}
         pending={keepPending}
-        onChange={(next) => {
+        onKeep={(next) => {
           if (!signedOut) return onKeepChange(next)
           // Signed out: sign in first, carrying the line; nothing is
           // kept by signing in alone.
           signInWith('keep', signInHref(returnTo))
         }}
+        onActions={onKeepActions}
       />
-      {lineAction}
     </div>
-  )
+  ) : null
   const available = reading.available
   // The balance left, on a receipt: not while the pause draws it at an
   // older price, and not for a tip the wallet paid.
