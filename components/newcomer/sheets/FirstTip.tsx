@@ -29,6 +29,8 @@ export type FirstTipProps =
       anchor?: unknown
       /** The article's title: the sheet names a tip under way by it. */
       articleTitle?: unknown
+      /** The writer's payee as the page shows it. */
+      payTo?: unknown
       /** Opened for a signed-in press whose practice key was refused. */
       refused?: unknown
       /** That press's reader, as the press read them. */
@@ -114,6 +116,7 @@ export default function FirstTipBody({
   const signedIn = props?.signedIn === true
   const articleTitle =
     typeof props?.articleTitle === 'string' ? props.articleTitle : null
+  const payTo = typeof props?.payTo === 'string' ? props.payTo : null
   useEffect(() => {
     if (!pressed) return
     if (refusedHere) flow.refusedHere(pressed, refusedHere, pressedBy)
@@ -122,8 +125,18 @@ export default function FirstTipBody({
         signedIn,
         ...(articleTitle ? { articleTitle } : {}),
         ...(anchor ? { anchor } : {}),
+        ...(payTo ? { payTo } : {}),
       })
-  }, [flow, pressed, refusedHere, pressedBy, signedIn, articleTitle, anchor])
+  }, [
+    flow,
+    pressed,
+    refusedHere,
+    pressedBy,
+    signedIn,
+    articleTitle,
+    anchor,
+    payTo,
+  ])
   // What the sheet shows and what is sent are one thing: a tip under way
   // keeps its own line and amount; otherwise this press.
   const intent = pressed ? flow.shown(pressed) : null

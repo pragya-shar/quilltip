@@ -1,4 +1,6 @@
 /// <reference types="vite/client" />
+import { Scrypt } from 'lucia'
+import { withSlowPassword } from '../lib/slowPassword'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
@@ -100,6 +102,48 @@ test('reset requests answer the same for known and unknown emails', async () => 
     `https://app.example.test/signin/reset#code=${lastCode()}`
   )
   expect(sent[0]?.text).not.toContain(encodeURIComponent(EMAIL))
+})
+
+test('a reset request logs nothing, for a known or an unknown email', async () => {
+  const t = newTest()
+  await signUp(t)
+  // A development deployment sends an action's own log lines to the
+  // caller's console, so any line here could tell the two apart.
+  const lines: string[] = []
+  const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+    (level) =>
+      vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+        lines.push(JSON.stringify(args))
+      })
+  )
+  const request = async (email: string) => {
+    lines.length = 0
+    const outcome = await t
+      .action(api.auth.signIn, {
+        provider: 'password',
+        params: { email, flow: 'reset' },
+      })
+      .then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error: String(error) })
+      )
+    // Convex Auth's own line, written inside its nested store mutation; a
+    // nested function's lines do not reach the caller.
+    const own = lines.filter((line) => !line.includes('`auth:store` type: '))
+    return { outcome, lines: own }
+  }
+  try {
+    const known = await request(EMAIL)
+    const unknown = await request('nobody@example.test')
+    expect(known.outcome).toEqual({ value: { tokens: null } })
+    expect(unknown.outcome).toEqual(known.outcome)
+    expect(known.lines).toEqual([])
+    expect(unknown.lines).toEqual([])
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+  }
+  await flush(t)
+  expect(sent).toHaveLength(1)
 })
 
 test('a valid code sets the new password once', async () => {
@@ -525,4 +569,98 @@ test('a new password of 8 lowercase letters is accepted', async () => {
     flow: 'reset-verification',
   })
   expect(result.tokens).toBeTruthy()
+})
+
+test('slow password work completes during sign-up', async () => {
+  const t = newTest()
+  expect((await withSlowPassword('hash', () => signUp(t))).tokens).toBeTruthy()
+}, 15000)
+
+test('slow password work verifies an existing Lucia hash unchanged and rejects supplied hashes', async () => {
+  const t = newTest()
+  await signUp(t)
+  const stored = await new Scrypt().hash(OLD_PASSWORD)
+  const id = await t.run(async (ctx) => {
+    const account = (await ctx.db.query('authAccounts').first())!
+    await ctx.db.patch(account._id, { secret: stored })
+    return account._id
+  })
+  const attempt = (password: string) =>
+    signIn(t, { flow: 'signIn', email: EMAIL, password })
+  for (const value of [stored, '\u0000create-only\u0000' + stored]) {
+    expect(await errorData(attempt(value))).toBe('INVALID_CREDENTIALS')
+  }
+  expect(
+    (await withSlowPassword('verify', () => attempt(OLD_PASSWORD))).tokens
+  ).toBeTruthy()
+  expect(
+    await t.run(async (ctx) => (await ctx.db.get(id))?.secret === stored)
+  ).toBe(true)
+}, 15000)
+
+test('slow password work completes after reset code verification', async () => {
+  const t = newTest()
+  await signUp(t)
+  await signIn(t, { flow: 'reset', email: EMAIL })
+  const code = lastCode()!
+  const result = await withSlowPassword('hash', () =>
+    signIn(t, {
+      flow: 'reset-verification',
+      email: EMAIL,
+      code,
+      newPassword: NEW_PASSWORD,
+    })
+  )
+  expect(result.tokens).toBeTruthy()
+  expect(
+    (await signIn(t, { flow: 'signIn', email: EMAIL, password: NEW_PASSWORD }))
+      .tokens
+  ).toBeTruthy()
+}, 15000)
+
+test('a password change during verification invalidates the earlier result', async () => {
+  const t = newTest()
+  await signUp(t)
+  const replacement = await new Scrypt().hash(NEW_PASSWORD)
+  const original = Scrypt.prototype.verify
+  const spy = vi
+    .spyOn(Scrypt.prototype, 'verify')
+    .mockImplementationOnce(async function (this: Scrypt, stored, value) {
+      const matched = await original.call(this, stored, value)
+      await t.run(async (ctx) => {
+        const account = (await ctx.db.query('authAccounts').first())!
+        await ctx.db.patch(account._id, { secret: replacement })
+      })
+      return matched
+    })
+  try {
+    expect(
+      await errorData(
+        signIn(t, { flow: 'signIn', email: EMAIL, password: OLD_PASSWORD })
+      )
+    ).toBe('INVALID_CREDENTIALS')
+    expect(spy).toHaveBeenCalledTimes(1)
+  } finally {
+    spy.mockRestore()
+  }
+  expect(
+    (await signIn(t, { flow: 'signIn', email: EMAIL, password: NEW_PASSWORD }))
+      .tokens
+  ).toBeTruthy()
+})
+
+test('reset validates the raw password before consuming the code', async () => {
+  const t = newTest()
+  await signUp(t)
+  await signIn(t, { flow: 'reset', email: EMAIL })
+  const code = lastCode()!
+  const reset = (newPassword: string) =>
+    signIn(t, { flow: 'reset-verification', email: EMAIL, code, newPassword })
+  for (const value of [
+    '\u0000create-only\u0000' + NEW_PASSWORD,
+    NEW_PASSWORD + '\u0000',
+  ]) {
+    expect(await errorData(reset(value))).toBe('INVALID_PASSWORD')
+  }
+  expect((await reset(NEW_PASSWORD)).tokens).toBeTruthy()
 })

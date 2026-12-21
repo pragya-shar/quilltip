@@ -436,6 +436,7 @@ no_event` and `needsReview = true`. No retry is offered either.
    | `Deposited`, `WithdrawStarted`, `WithdrawCancelled`, `Withdrawn`, `KeyRegistered`, `KeyRevoked` | Update tabs                                                                                                                                                                                                                                  |
    | `Claimed`                                                                                       | Update `authorEarnings.collected`                                                                                                                                                                                                            |
    | `ArticleNftMinted`, OpenZeppelin `transfer`                                                     | Update NFTs                                                                                                                                                                                                                                  |
+   | `ArticleSold`                                                                                   | Record the sale and royalty terms. Only the standard transfer updates ownership. Leave article authorship and tip earnings unchanged.                                                                                                        |
 
 5. **Cursor.** It saves the new cursor, `lastLedger` and its close time,
    `latestLedger` and `oldestLedger` (both from `getHealth`), and

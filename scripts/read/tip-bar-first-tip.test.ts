@@ -926,7 +926,14 @@ describe('the tip bar with the first tip on', () => {
         tipFromPracticeHere: () => true,
       }
       const tip = { kind: 'tip' } as never
-      openPress(bar, tip, null, 'The Ledger', () => {}, false)
+      openPress(
+        bar,
+        tip,
+        null,
+        { title: 'The Ledger', payTo: null },
+        () => {},
+        false
+      )
       await act(async () => void (await vi.advanceTimersByTimeAsync(1000)))
       expect(posts).toHaveLength(2)
     })
@@ -1326,6 +1333,43 @@ describe('the tip bar with the first tip on', () => {
     await flush()
     expect(dockText()).toContain('Sending')
     expect(dockText()).toContain('Opening your account')
+  })
+
+  it('a reloaded page that cannot yet read its held tip: "Checking", busy, never "Sending"; then the held words under "Sending"', async () => {
+    render()
+    await pressSignedOut()
+    await act(async () =>
+      firstTipWriter.set({
+        ...opening,
+        words: 'Checking',
+        detail: 'Your first tip',
+      })
+    )
+    await flush()
+    const checking = {
+      text: dockText(),
+      busy: host.querySelector('button[aria-busy="true"]') !== null,
+    }
+    await act(async () =>
+      firstTipWriter.set({
+        ...opening,
+        detail: 'Your first tip is still on its way.',
+      })
+    )
+    await flush()
+    expect({
+      checking: checking.text.includes('Checking'),
+      sendingThen: checking.text.includes('Sending'),
+      busy: checking.busy,
+      held: dockText().includes('Sending'),
+      heldWords: dockText().includes('Your first tip is still on its way.'),
+    }).toEqual({
+      checking: true,
+      sendingThen: false,
+      busy: true,
+      held: true,
+      heldWords: true,
+    })
   })
 
   it('the store ends it unsent: the bar says the account is ready and the tip was not sent, under the usual button', async () => {

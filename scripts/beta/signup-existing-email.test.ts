@@ -503,11 +503,8 @@ describe('sign-up only creates', () => {
           profile: { email: EMAIL },
         },
       })
-    // Baseline: an unmarked secret that matches the stored one is accepted.
-    const plain = (await create(PASSWORD)) as {
-      account: { providerAccountId: string }
-    }
-    expect(plain.account.providerAccountId).toBe(EMAIL)
+    // Even a correct password cannot skip the action's work.
+    expect(await create(PASSWORD)).toBe('AccountAlreadyExists')
     // The marked secret sign-up sends: refused, whatever the password. The
     // library's `createAccount` turns this answer into the error that
     // convex/auth.ts matches (the test above runs that path).

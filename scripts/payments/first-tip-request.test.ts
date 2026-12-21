@@ -108,28 +108,6 @@ describe('a send uses the request only while its prepare lasts, by both clocks',
   })
 })
 
-describe("a refusal as expired renews only a gift ask's request, once", () => {
-  it('a request sent under: renewed once', () => {
-    const held = firstPrepares()
-    held.offer('r1', prepared())
-    expect(held.renewsExpired('r1')).toBe(true)
-    expect(held.renewsExpired('r1')).toBe(false)
-  })
-
-  it('a request with no prepare from its ask: renewed once too', () => {
-    const held = firstPrepares()
-    held.offer('r1')
-    expect(held.take({ requestId: 'r1', keyId: 0 })).toBeNull()
-    expect(held.renewsExpired('r1')).toBe(true)
-  })
-
-  it('any other request: never', () => {
-    const held = firstPrepares()
-    held.offer('r1', prepared())
-    expect(held.renewsExpired('r2')).toBe(false)
-  })
-})
-
 describe('the prepare goes to one prepare of its id, with its key', () => {
   it('given once: a second prepare of the same id asks the server', () => {
     const held = firstPrepares()

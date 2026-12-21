@@ -249,6 +249,16 @@ describe('a signed tip, and a tip renamed by a fresh prepare', () => {
       createdAt: late,
     })
     const none: RequestAnswer = { requestId: 'r1', state: 'none' }
+    expect(
+      conclude(
+        signed,
+        new Map<string, RequestAnswer>([
+          ['r1', none],
+          ['prepare:p1', { requestId: 'prepare:p1', state: 'none' }],
+        ]),
+        NOW + 86400000
+      )
+    ).toBeNull()
     expect(conclude(signed, new Map([['r1', none]]), NOW)).toBeNull()
     expect(
       conclude(

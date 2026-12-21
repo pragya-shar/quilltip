@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { convexAuth } from '@convex-dev/auth/server'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
@@ -23,6 +24,13 @@ import {
 // make thirty of them: give these tests more than the default 5 s on a
 // shared runner.
 vi.setConfig({ testTimeout: 30_000 })
+
+// Observe the actual SDK configuration without replacing its implementation.
+// Omitting the explicit limit otherwise passes while the SDK defaults to ten.
+vi.mock(import('@convex-dev/auth/server'), async (importOriginal) => {
+  const sdk = await importOriginal()
+  return { ...sdk, convexAuth: vi.fn(sdk.convexAuth) }
+})
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const newTest = () => convexTest(schema, modules)
@@ -432,4 +440,66 @@ test('the bound is 256 characters, counted as the reader sees them', async () =>
   expect(
     (await signUp(t, 'eight@emoji.test', '🙂🙂🙂🙂🙂🙂🙂🙂')).tokens
   ).toBeTruthy()
+})
+
+test('password precheck and SDK agree on the exact refill boundary', async () => {
+  const t = newTest()
+  const email = 'refill@example.test'
+  const password = 'a long passphrase'
+  await signUp(t, email, password)
+  const now = Date.now() + 1000
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(now)
+  const verify = vi.spyOn(Scrypt.prototype, 'verify')
+  try {
+    const id = await t.run(async (ctx) => {
+      const account = (await ctx.db.query('authAccounts').first())!
+      return ctx.db.insert('authRateLimits', {
+        identifier: account._id,
+        attemptsLeft: 0,
+        lastAttemptTime: now,
+      })
+    })
+    const login = () => signIn(t, { email, password, flow: 'signIn' })
+    const calls = vi.mocked(convexAuth).mock.calls
+    const limit = calls[0]?.[0].signIn?.maxFailedAttempsPerHour
+    expect(limit).toBe(10)
+    const refill = now + Math.ceil(3_600_000 / limit!)
+    vi.setSystemTime(refill - 1)
+    // Ask the pinned SDK independently, without the action precheck.
+    const probe = () =>
+      t.mutation(internal.auth.preparedStore, {
+        args: {
+          type: 'retrieveAccountWithCredentials',
+          provider: 'password',
+          account: { id: email, secret: '' },
+        },
+      })
+    const beforeProbe = calls.length
+    expect(await probe()).toBe('TooManyFailedAttempts')
+    // The prepared store creates a separate SDK instance for this operation.
+    expect(calls[beforeProbe]?.[0].signIn?.maxFailedAttempsPerHour).toBe(limit)
+    expect(await refusal(login())).toBe('TOO_MANY_ATTEMPTS')
+    expect(verify).not.toHaveBeenCalled()
+    // Action time is explicit even if a previous query result is cached.
+    expect(
+      (await t.query(internal.auth.passwordForCheck, {
+        id: email,
+        now: refill - 1,
+      })) === false
+    ).toBe(true)
+    expect(
+      typeof (await t.query(internal.auth.passwordForCheck, {
+        id: email,
+        now: refill,
+      }))
+    ).toBe('string')
+    vi.setSystemTime(refill)
+    expect(await login().then((r) => !!r.tokens)).toBe(true)
+    expect(verify).toHaveBeenCalledTimes(1)
+    expect(await t.run((ctx) => ctx.db.get(id))).toBeNull()
+  } finally {
+    verify.mockRestore()
+    vi.useRealTimers()
+  }
 })

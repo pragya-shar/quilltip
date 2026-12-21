@@ -20,11 +20,8 @@
  *    be submitted for 5 minutes from when it was made, which is after the
  *    request was made (`madeAt`). A send more than `FIRST_TIP_FOR_MS`
  *    after that, by the larger of the steady and the wall clock's ages,
- *    gets a new id and prepares as usual. Both clocks can be wrong (a
- *    device that slept with a stopped steady clock and a wall clock set
- *    back), and the age is read at the press, not at the submit: so a
- *    submit the server refuses as expired under the request's id gets one
- *    more prepare under a new id (`renewsExpired`).
+ *    gets a new id and prepares as usual. Once a signed voucher
+ *    leaves the device, a server refusal ends that authorization.
  * 4. **Nothing else changes.** The signer checks the prepare as it checks
  *    any other, and `tabs.submitTip` is still the only acceptance.
  */
@@ -101,20 +98,11 @@ export function sameFirstTip(
  */
 export function firstPrepares() {
   const held = new Map<string, PreparedTabTip>()
-  const renewable = new Set<string>()
   return {
     /** A send goes under this gift ask's request, with its prepare if any. */
     offer(requestId: string, prepared?: PreparedTabTip) {
-      renewable.add(requestId)
       if (prepared) held.set(requestId, prepared)
       else held.delete(requestId)
-    },
-    /**
-     * Whether a send under `requestId`, refused as expired, may prepare
-     * once more under a new id: once, and only for a gift ask's request.
-     */
-    renewsExpired(requestId: string): boolean {
-      return renewable.delete(requestId)
     },
     /** The prepare for this request id and key, once; null otherwise. */
     take(args: { requestId: string; keyId: number }): PreparedTabTip | null {

@@ -5,7 +5,9 @@ import type { ActivityItem, BalanceView } from '@/lib/pocket/types'
  * The Pocket's words. Second person, plain, no jargon. One word for one
  * state: "On its way" means accepted and not yet arrived, "Arrived" means it
  * reached the writer.
- * "You were not charged" is said only when nothing of the tip was paid.
+ * A tip that did not complete makes no claim about a charge or a refund
+ * unless part of it was paid: a paid amount of $0.00 in a receipt can
+ * stand for a part too small to show, or for one not recorded.
  */
 
 /** A tip kept through a sign-out keeps no words of its own: this title, no
@@ -113,14 +115,12 @@ export function rowWords(item: ActivityItem): RowWords {
             : "Waiting on the reader's balance.",
           waitingForBalance: true,
         }
+      // No part shown as paid: none, or one too small to show. Neither
+      // side is told what the reader was charged.
       return {
         status: 'failed',
-        short: reader
-          ? 'Did not complete. You were not charged.'
-          : 'Did not complete',
-        long: reader
-          ? 'This tip did not complete. You were not charged.'
-          : 'This tip did not complete. The reader was not charged.',
+        short: 'Did not complete',
+        long: 'This tip did not complete.',
       }
     }
   }

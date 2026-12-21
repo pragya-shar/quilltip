@@ -24,4 +24,10 @@ pub enum NftError {
     /// `mint_eligible` got a negative Tab total, or the Core total plus the
     /// Tab total overflows.
     InvalidTabTotal = 78,
+    /// The price, participants, time or Core state disallow this sale.
+    InvalidSale = 79,
+    /// Original author, royalty or current edition does not match.
+    InvalidProvenance = 80,
+    /// The original registrant cannot pay the royalty to themselves.
+    RoyaltyReceiverCannotBuy = 81,
 }

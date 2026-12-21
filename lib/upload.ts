@@ -10,6 +10,7 @@ import { ConvexReactClient } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import { convexErrorMessage } from '@/lib/feedback/convexErrorMessage'
 import { Id } from '@/convex/_generated/dataModel'
+import { shrinkImage } from '@/lib/imageShrink'
 
 export const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
 
@@ -66,8 +67,6 @@ interface UploadProgress {
   total: number
   percentage: number
 }
-
-const COMPRESS_IMAGE_TIMEOUT_MS = 30_000
 
 function makeAbortError(message = 'Upload canceled'): DOMException {
   return new DOMException(message, 'AbortError')
@@ -298,7 +297,10 @@ export function generateUniqueFilename(originalName: string): string {
 }
 
 /**
- * Compress image before upload (basic client-side compression).
+ * Shrink an image before upload: at most `maxWidth` wide, in its own type
+ * (lib/imageShrink.ts). The width cap applies when the shrunk result is
+ * used. A GIF, a result in another type, a result that is not smaller and a
+ * canvas that fails leave the original file to upload.
  *
  * Rejects on decode failure, abort, or a 30s timeout so callers never hang.
  */
@@ -308,86 +310,16 @@ export function compressImage(
   quality: number = 0.8,
   signal?: AbortSignal
 ): Promise<File> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(makeAbortError())
-      return
-    }
-
-    const canvas = document.createElement('canvas')
-    const ctx = canvas.getContext('2d')
-    if (!ctx) {
-      reject(new Error('Failed to get 2D canvas context'))
-      return
-    }
-
-    const img = new Image()
-    const objectUrl = URL.createObjectURL(file)
-    let settled = false
-
-    const cleanup = () => {
-      window.clearTimeout(timeoutId)
-      signal?.removeEventListener('abort', onAbort)
-      URL.revokeObjectURL(objectUrl)
-      img.onload = null
-      img.onerror = null
-    }
-
-    const settle = (fn: () => void) => {
-      if (settled) return
-      settled = true
-      cleanup()
-      fn()
-    }
-
-    const onAbort = () => settle(() => reject(makeAbortError()))
-
-    const timeoutId = window.setTimeout(() => {
-      settle(() =>
-        reject(new Error('Image compression timed out. Try a smaller image.'))
-      )
-    }, COMPRESS_IMAGE_TIMEOUT_MS)
-
-    signal?.addEventListener('abort', onAbort)
-
-    img.onload = () => {
-      let { width, height } = img
-      if (width > maxWidth) {
-        height = (height * maxWidth) / width
-        width = maxWidth
-      }
-
-      canvas.width = width
-      canvas.height = height
-      ctx.drawImage(img, 0, 0, width, height)
-
-      canvas.toBlob(
-        (blob) => {
-          if (blob) {
-            const compressedFile = new File([blob], file.name, {
-              type: file.type,
-              lastModified: Date.now(),
-            })
-            settle(() => resolve(compressedFile))
-          } else {
-            settle(() => resolve(file))
-          }
-        },
-        file.type,
-        quality
-      )
-    }
-
-    img.onerror = () => {
-      settle(() =>
-        reject(
-          new Error(
-            'Could not read image. The file may be corrupt or unsupported.'
-          )
-        )
-      )
-    }
-
-    img.src = objectUrl
-  })
+  return shrinkImage(
+    file,
+    {
+      maxWidth,
+      maxHeight: Number.POSITIVE_INFINITY,
+      type: 'same',
+      quality,
+      keepAtMostBytes: 0,
+      square: false,
+    },
+    { signal }
+  )
 }
